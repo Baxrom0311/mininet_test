@@ -14,6 +14,7 @@ import json
 import os
 import re
 import secrets
+import tempfile
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -168,10 +169,13 @@ def create_app(driver_name="demo", token=None):
         project["name"] = name
         errors = validate_project(project)
         path = _proj_path(name)
-        tmp = path + ".tmp"
-        with open(tmp, "w") as f:
-            json.dump(project, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, path)
+        # Concurrent saves need separate drafts on the destination filesystem.
+        # A failed write/replace must leave the saved project intact and no draft.
+        with tempfile.TemporaryDirectory(prefix=f".{name}-", dir=PROJECTS_DIR) as directory:
+            tmp = os.path.join(directory, "project.json")
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(project, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, path)
         return {"ok": True, "warnings": errors}
 
     @app.delete("/api/projects/{name}")
