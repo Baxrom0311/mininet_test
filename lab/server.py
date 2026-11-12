@@ -243,6 +243,28 @@ def create_app(driver_name="demo", token=None):
         driver.set_capture(body.get("on", True))
         return driver.status()
 
+    @app.post("/api/net/ping")
+    def net_ping(body: dict = Body(...)):
+        src = body.get("src")
+        dst = body.get("dst")
+        count = int(body.get("count", 3))
+        timeout = float(body.get("timeout", 2.0))
+        if not src or not dst:
+            raise HTTPException(400, "src va dst ko'rsatilishi shart")
+        if not hasattr(driver, "ping"):
+            raise HTTPException(400, "Joriy drayver ping funksiyasini qo'llab-quvvatlamaydi")
+        return driver.ping(src, dst, count=count, timeout=timeout)
+
+    @app.post("/api/net/traceroute")
+    def net_traceroute(body: dict = Body(...)):
+        src = body.get("src")
+        dst = body.get("dst")
+        if not src or not dst:
+            raise HTTPException(400, "src va dst ko'rsatilishi shart")
+        if not hasattr(driver, "traceroute"):
+            raise HTTPException(400, "Joriy drayver traceroute funksiyasini qo'llab-quvvatlamaydi")
+        return driver.traceroute(src, dst)
+
     # P4
     @app.post("/api/p4/compile")
     def p4_compile(body: dict = Body(...)):

@@ -1036,6 +1036,134 @@ class DemoDriver(BaseDriver):
                 lines += ["router ospf"] + [f" network {ipi.network} area 0" for _p, _i, ipi in n.ifaces(name) if ipi] + ["!"]
             return (cfg.get("startup") or "\n".join(lines)).strip()
 
+    def ping(self, src: str, dst: str, count: int = 3, timeout: float = 2.0) -> dict:
+        """Qurilmalararo tezkor ICMP ping sinovi (Demo driver)."""
+        with self.lock:
+            self._require_running()
+            devs = self.project.get("devices") or {}
+            if src not in devs or dst not in devs:
+                raise DriverError(f"Qurilma topilmadi: {src} yoki {dst}")
+
+            n = Net(self.project)
+            dst_ip_obj = None
+            dst_ip_str = None
+            for _port, _ifn, ipi in n.ifaces(dst):
+                if ipi:
+                    dst_ip_obj = ipi.ip
+                    dst_ip_str = str(ipi.ip)
+                    break
+            if not dst_ip_obj:
+                cfg_ifs = (devs[dst].get("config") or {}).get("interfaces") or {}
+                for if_data in cfg_ifs.values():
+                    raw_ip = (if_data or {}).get("ip")
+                    if raw_ip and raw_ip != "dhcp":
+                        try:
+                            dst_ip_obj = ipaddress.ip_interface(raw_ip).ip
+                            dst_ip_str = str(dst_ip_obj)
+                            break
+                        except ValueError:
+                            pass
+            if not dst_ip_obj:
+                raise DriverError(f"{dst} qurilmasida sozlangan IP manzil topilmadi")
+
+            ok, why, hops, links, delay = n.forward(src, dst_ip_obj)
+            if ok:
+                rtt_avg = max(0.4, round((delay * 2) + 0.35, 2))
+                rtt_min = round(rtt_avg * 0.85, 2)
+                rtt_max = round(rtt_avg * 1.25, 2)
+                self._emit_path(links, "ICMP", f"IP {src} > {dst}: ICMP Echo Request")
+                back_links = [(lid, "ba" if d == "ab" else "ab") for lid, d in reversed(links)]
+                self._emit_path(back_links, "ICMP", f"IP {dst} > {src}: ICMP Echo Reply", start_delay=0.15)
+                return {
+                    "ok": True,
+                    "src": src,
+                    "dst": dst,
+                    "dst_ip": dst_ip_str,
+                    "transmitted": count,
+                    "received": count,
+                    "loss_pct": 0.0,
+                    "rtt_min_ms": rtt_min,
+                    "rtt_avg_ms": rtt_avg,
+                    "rtt_max_ms": rtt_max,
+                    "hops": [h[0] for h in hops],
+                    "summary": f"{count} packets transmitted, {count} received, 0% packet loss, rtt avg {rtt_avg} ms"
+                }
+            else:
+                if links:
+                    self._emit_path(links, "ICMP", f"IP {src} > {dst}: ICMP Drop")
+                return {
+                    "ok": False,
+                    "src": src,
+                    "dst": dst,
+                    "dst_ip": dst_ip_str,
+                    "transmitted": count,
+                    "received": 0,
+                    "loss_pct": 100.0,
+                    "rtt_min_ms": None,
+                    "rtt_avg_ms": None,
+                    "rtt_max_ms": None,
+                    "hops": [h[0] for h in hops],
+                    "error": why,
+                    "summary": f"{count} packets transmitted, 0 received, 100% packet loss ({why})"
+                }
+
+    def traceroute(self, src: str, dst: str) -> dict:
+        """Qurilmalararo tezkor traceroute marshrut tahlili (Demo driver)."""
+        with self.lock:
+            self._require_running()
+            devs = self.project.get("devices") or {}
+            if src not in devs or dst not in devs:
+                raise DriverError(f"Qurilma topilmadi: {src} yoki {dst}")
+
+            n = Net(self.project)
+            dst_ip_obj = None
+            dst_ip_str = None
+            for _port, _ifn, ipi in n.ifaces(dst):
+                if ipi:
+                    dst_ip_obj = ipi.ip
+                    dst_ip_str = str(ipi.ip)
+                    break
+            if not dst_ip_obj:
+                cfg_ifs = (devs[dst].get("config") or {}).get("interfaces") or {}
+                for if_data in cfg_ifs.values():
+                    raw_ip = (if_data or {}).get("ip")
+                    if raw_ip and raw_ip != "dhcp":
+                        try:
+                            dst_ip_obj = ipaddress.ip_interface(raw_ip).ip
+                            dst_ip_str = str(dst_ip_obj)
+                            break
+                        except ValueError:
+                            pass
+            if not dst_ip_obj:
+                raise DriverError(f"{dst} qurilmasida sozlangan IP manzil topilmadi")
+
+            ok, why, hops, links, delay = n.forward(src, dst_ip_obj)
+            hop_results = []
+            cur_delay = 0.0
+            step = max(0.4, round(delay / max(1, len(hops)), 2))
+            for idx, (h_dev, h_ip) in enumerate(hops, 1):
+                cur_delay += step
+                hop_results.append({
+                    "hop": idx,
+                    "device": h_dev,
+                    "ip": h_ip,
+                    "rtt_ms": round(cur_delay, 2)
+                })
+
+            if ok and links:
+                self._emit_path(links, "UDP", f"UDP traceroute: {src} -> {dst}")
+
+            return {
+                "ok": ok,
+                "src": src,
+                "dst": dst,
+                "dst_ip": dst_ip_str,
+                "hops": hop_results,
+                "total_hops": len(hop_results),
+                "total_delay_ms": round(cur_delay, 2),
+                "error": None if ok else why
+            }
+
 
 def parse_p4_outline(src):
     """P4_16 manbadan taxminiy pipeline tuzilmasi (kompilyatorsiz, demo uchun)."""

@@ -1,9 +1,11 @@
 /** Topologiya kanvasi (SVG): joylash, ko'chirish, kabel ulash, pan/zoom, paket animatsiyasi,
  *  kabel yuklamasi, Wi-Fi qamrovi va radio yorliqlari, ssenariy harakatlari, masshtab. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Maximize2, Minus, Pause, Play, Plus, SkipForward } from 'lucide-react'
+import { Maximize2, Minus, Pause, Play, Plus, Radio, SkipForward } from 'lucide-react'
 import { ICON_PATHS } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/toast'
+import { api } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { PROTO_COLORS, fmtBps } from '@/lib/format'
 import { addDevice, addLink, devLabel, moveDevice, openWin, pushHistory, removeDevice, removeLink, select, setMode, useStore } from '@/lib/store'
@@ -35,6 +37,7 @@ export function Canvas() {
   const mode = useStore((s) => s.mode)
   const placeType = useStore((s) => s.placeType)
   const linkSrc = useStore((s) => s.linkSrc)
+  const pingSrc = useStore((s) => s.pingSrc)
   const stats = useStore((s) => s.stats)
   const running = useStore((s) => s.status.running)
   const overlay = useStore((s) => s.overlay)
@@ -249,6 +252,32 @@ export function Canvas() {
         else if (st.linkSrc !== name) { const a = st.linkSrc; useStore.setState({ linkSrc: null }); setGhost(null); addLink(a, name) }
         return
       }
+      if (st.mode === 'ping') {
+        if (!st.pingSrc) {
+          useStore.setState({ pingSrc: name })
+          toast(`Ping manbasi: ${name}. Endi qabul qiluvchi qurilmani tanlang.`, 'ok')
+        } else if (st.pingSrc === name) {
+          useStore.setState({ pingSrc: null })
+          toast("Ping sinovi bekor qilindi.", 'ok')
+        } else {
+          const src = st.pingSrc
+          useStore.setState({ pingSrc: null })
+          ;(async () => {
+            try {
+              toast(`Ping jo'natilmoqda: ${src} → ${name}...`, 'ok')
+              const res = await api.post<any>('/api/net/ping', { src, dst: name, count: 3 })
+              if (res.ok) {
+                toast(`✓ Ping muvaffaqiyatli: ${src} → ${name} (RTT: ${res.rtt_avg_ms} ms, 0% loss)`, 'ok')
+              } else {
+                toast(`✕ Ping yetib bormadi: ${src} → ${name} (${res.summary || res.error || '100% loss'})`, 'error')
+              }
+            } catch (e: any) {
+              toast(`Ping xatosi: ${e.message}`, 'error')
+            }
+          })()
+        }
+        return
+      }
       const now = performance.now()
       if (lastClick.current.name === name && now - lastClick.current.t < 380) { lastClick.current = { name: '', t: 0 }; openWin('device', name); return }
       lastClick.current = { name, t: now }
@@ -290,6 +319,7 @@ export function Canvas() {
 
   // ---- render ----
   const hint = mode === 'link' ? (linkSrc ? `Kabel: ${linkSrc} → ikkinchi qurilmani bosing` : 'Kabel: birinchi qurilmani bosing (Esc — bekor)')
+    : mode === 'ping' ? (pingSrc ? `Ping: ${pingSrc} → qabul qiluvchi qurilmani bosing (Esc — bekor)` : "Ping (Simple PDU): jo'natuvchi qurilmani bosing (Esc — bekor)")
     : mode === 'delete' ? "O'chirish: qurilma yoki kabelni bosing" : mode === 'place' && placeType ? `Joylash: ${devLabel(placeType)} — kanvasga bosing (Shift — bir nechta)`
       : mode === 'pick' ? 'Harakat manzili: kanvasdagi nuqtani bosing (Esc — bekor)' : ''
   const m = mppOf(project)
@@ -301,7 +331,7 @@ export function Canvas() {
   const prevPos: Record<string, [number, number]> = {}
 
   return (
-    <div className={cn('relative h-full w-full overflow-hidden', (mode === 'link' || mode === 'place' || mode === 'pick') && 'cursor-crosshair', mode === 'delete' && 'cursor-not-allowed')}>
+    <div className={cn('relative h-full w-full overflow-hidden', (mode === 'link' || mode === 'place' || mode === 'pick' || mode === 'ping') && 'cursor-crosshair', mode === 'delete' && 'cursor-not-allowed')}>
       <svg ref={svgRef} className="block h-full w-full touch-none select-none"
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onDragOver={(e) => e.preventDefault()}
@@ -377,12 +407,16 @@ export function Canvas() {
           {/* qurilmalar */}
           {Object.entries(project.devices).map(([name, d]) => {
             const sel = selection?.kind === 'device' && selection.id === name
+            const isPingSrc = pingSrc === name
             const ips = Object.values((d.config?.interfaces || {}) as Record<string, { ip?: string }>).map((i) => i.ip).filter(Boolean) as string[]
             const lbl = { paintOrder: 'stroke' as const, stroke: 'hsl(var(--background))', strokeWidth: 3 }
             return (
               <g key={name} data-dev={name} transform={`translate(${d.x},${d.y})`} className="group cursor-pointer">
-                <circle r={R + 7} fill="none" stroke={linkSrc === name ? 'hsl(var(--success))' : sel ? 'hsl(var(--foreground))' : 'none'} strokeWidth={sel || linkSrc === name ? 1.8 : 0} strokeDasharray={sel ? '4 3' : undefined} />
-                <circle r={R} fill="hsl(var(--card))" stroke="hsl(var(--border))" strokeWidth={1.5} className="transition-[stroke] group-hover:stroke-[hsl(var(--foreground)/0.6)]" />
+                {isPingSrc && (
+                  <circle r={R + 10} fill="none" stroke="#10b981" strokeWidth={2.5} strokeDasharray="5 3" className="animate-pulse" />
+                )}
+                <circle r={R + 7} fill="none" stroke={linkSrc === name ? 'hsl(var(--success))' : isPingSrc ? '#10b981' : sel ? 'hsl(var(--foreground))' : 'none'} strokeWidth={sel || linkSrc === name || isPingSrc ? 1.8 : 0} strokeDasharray={sel ? '4 3' : undefined} />
+                <circle r={R} fill="hsl(var(--card))" stroke={isPingSrc ? '#10b981' : 'hsl(var(--border))'} strokeWidth={1.5} className="transition-[stroke] group-hover:stroke-[hsl(var(--foreground)/0.6)]" />
                 <g transform="translate(-17,-17) scale(0.708)" fill="none" stroke="hsl(var(--foreground))" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"
                   style={{ color: 'hsl(var(--foreground))' }} dangerouslySetInnerHTML={{ __html: ICON_PATHS[d.type] }} />
                 {running && <circle cx={R * 0.72} cy={-R * 0.72} r={4.5} fill="hsl(var(--success))" stroke="hsl(var(--background))" strokeWidth={1.5} />}
@@ -456,6 +490,21 @@ export function Canvas() {
             {sp}x
           </button>
         ))}
+
+        <div className="mx-1 h-4 w-px bg-border" />
+        <Button
+          variant={mode === 'ping' ? 'secondary' : 'ghost'}
+          size="sm"
+          className={cn(
+            "h-7 px-2 text-[11px] font-medium gap-1.5 transition-colors",
+            mode === 'ping' && "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
+          )}
+          onClick={() => setMode(mode === 'ping' ? 'select' : 'ping')}
+          title="Tezkor Ping (Simple PDU sinovi, P tugmasi)"
+        >
+          <Radio className="h-3.5 w-3.5 text-emerald-400" />
+          <span>Ping (PDU)</span>
+        </Button>
       </div>
 
       <div className="absolute bottom-3 right-3 flex gap-1.5">

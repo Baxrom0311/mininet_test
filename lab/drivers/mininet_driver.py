@@ -2047,3 +2047,102 @@ exit 0
                 out[lid].update(queue_ab=qa[0], queue_ba=qb[0], qdrops=qa[2] + qb[2])
             if out:
                 self.bus.publish({"type": "stats", "links": out})
+
+    def ping(self, src: str, dst: str, count: int = 3, timeout: float = 2.0) -> dict:
+        """Haqiqiy Mininet tugunlari o'rtasida ICMP ping sinovi."""
+        with self.lock:
+            if not self.net:
+                raise DriverError("Tarmoq ishga tushirilmagan")
+            if src not in self.net or dst not in self.net:
+                raise DriverError(f"Qurilma topilmadi: {src} yoki {dst}")
+
+            src_node = self.net.get(src)
+            dst_node = self.net.get(dst)
+            dst_ip = dst_node.IP()
+            if not dst_ip:
+                cfg = (self.project.get("devices", {}).get(dst, {}).get("config", {}) or {})
+                for _ifn, ifc in (cfg.get("interfaces") or {}).items():
+                    if ifc.get("ip"):
+                        dst_ip = ifc["ip"].split("/")[0]
+                        break
+            if not dst_ip:
+                raise DriverError(f"{dst} da IP manzil topilmadi")
+
+            cmd = f"ping -c {count} -W {int(max(1, timeout))} {dst_ip}"
+            out = src_node.cmd(cmd)
+
+            import re
+            transmitted = count
+            received = 0
+            loss_pct = 100.0
+            m_stat = re.search(r"(\d+)\s+packets transmitted,\s+(\d+)\s+(?:packets\s+)?received,\s+([\d\.]+)%\s+packet loss", out)
+            if m_stat:
+                transmitted = int(m_stat.group(1))
+                received = int(m_stat.group(2))
+                loss_pct = float(m_stat.group(3))
+
+            rtt_min, rtt_avg, rtt_max = None, None, None
+            m_rtt = re.search(r"rtt min/avg/max/mdev = ([\d\.]+)/([\d\.]+)/([\d\.]+)/([\d\.]+)\s+ms", out)
+            if m_rtt:
+                rtt_min = float(m_rtt.group(1))
+                rtt_avg = float(m_rtt.group(2))
+                rtt_max = float(m_rtt.group(3))
+
+            ok = received > 0 and loss_pct < 100.0
+            return {
+                "ok": ok,
+                "src": src,
+                "dst": dst,
+                "dst_ip": dst_ip,
+                "transmitted": transmitted,
+                "received": received,
+                "loss_pct": loss_pct,
+                "rtt_min_ms": rtt_min,
+                "rtt_avg_ms": rtt_avg,
+                "rtt_max_ms": rtt_max,
+                "raw": out.strip(),
+                "summary": f"{transmitted} transmitted, {received} received, {loss_pct}% loss, avg {rtt_avg or '-'} ms"
+            }
+
+    def traceroute(self, src: str, dst: str) -> dict:
+        """Haqiqiy Mininet tugunlari o'rtasida traceroute sinovi."""
+        with self.lock:
+            if not self.net:
+                raise DriverError("Tarmoq ishga tushirilmagan")
+            if src not in self.net or dst not in self.net:
+                raise DriverError(f"Qurilma topilmadi: {src} yoki {dst}")
+
+            src_node = self.net.get(src)
+            dst_node = self.net.get(dst)
+            dst_ip = dst_node.IP()
+            if not dst_ip:
+                cfg = (self.project.get("devices", {}).get(dst, {}).get("config", {}) or {})
+                for _ifn, ifc in (cfg.get("interfaces") or {}).items():
+                    if ifc.get("ip"):
+                        dst_ip = ifc["ip"].split("/")[0]
+                        break
+            if not dst_ip:
+                raise DriverError(f"{dst} da IP manzil topilmadi")
+
+            out = src_node.cmd(f"traceroute -n -w 1 -q 1 {dst_ip}")
+            hops = []
+            import re
+            for line in out.splitlines():
+                line = line.strip()
+                m = re.match(r"^(\d+)\s+([0-9\.]+)\s+([\d\.]+)\s+ms", line)
+                if m:
+                    hops.append({
+                        "hop": int(m.group(1)),
+                        "ip": m.group(2),
+                        "rtt_ms": float(m.group(3))
+                    })
+
+            return {
+                "ok": len(hops) > 0 and hops[-1]["ip"] == dst_ip,
+                "src": src,
+                "dst": dst,
+                "dst_ip": dst_ip,
+                "hops": hops,
+                "total_hops": len(hops),
+                "raw": out.strip()
+            }

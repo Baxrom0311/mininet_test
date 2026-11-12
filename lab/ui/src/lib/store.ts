@@ -8,7 +8,7 @@ import { renameScenarioDevice } from './scenario'
 import { toast } from '@/components/ui/toast'
 import type { Device, DeviceType, Info, Link, LinkParams, LinkStats, Project, ScenarioEvent, Selection, Status } from './types'
 
-export type Mode = 'select' | 'link' | 'delete' | 'place' | 'pick'
+export type Mode = 'select' | 'link' | 'delete' | 'place' | 'pick' | 'ping'
 export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education'
 export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'results'
 export interface Win { id: string; kind: WinKind; ref: string; tab?: string; z: number; x: number; y: number; w: number; h: number; arg?: any }
@@ -32,6 +32,7 @@ interface State {
   mode: Mode
   placeType: DeviceType | null
   linkSrc: string | null
+  pingSrc: string | null
   overlay: ScenarioEvent[]
   pickCb: ((x: number, y: number) => void) | null
   busy: string | null
@@ -48,7 +49,7 @@ interface State {
 
 export const useStore = create<State>(() => ({
   info: null, templates: { p4: {}, sdn: {} }, status: { running: false }, project: emptyProject(), selection: null, dirty: false,
-  stats: {}, history: {}, mode: 'select', placeType: null, linkSrc: null, overlay: [], pickCb: null, busy: null, wsOk: false, wins: [], zTop: 10,
+  stats: {}, history: {}, mode: 'select', placeType: null, linkSrc: null, pingSrc: null, overlay: [], pickCb: null, busy: null, wsOk: false, wins: [], zTop: 10,
   theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
   canUndo: false, canRedo: false,
   activeTab: 'canvas',
@@ -290,7 +291,8 @@ export async function saveProject(name?: string) {
 }
 
 // ---------------- kanvas rejimi / oynalar ----------------
-export const setMode = (mode: Mode, placeType: DeviceType | null = null) => set({ mode, placeType, linkSrc: null, ...(mode !== 'pick' ? { pickCb: null } : {}) })
+export const setMode = (mode: Mode, placeType: DeviceType | null = null) => set({ mode, placeType, linkSrc: null, pingSrc: null, ...(mode !== 'pick' ? { pickCb: null } : {}) })
+export const setPingSrc = (pingSrc: string | null) => set({ pingSrc })
 export const pickPoint = (cb: (x: number, y: number) => void) => set({ mode: 'pick', pickCb: cb })
 export const setActiveTab = (activeTab: ActiveTab) => set({ activeTab })
 export const toggleSidebar = () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed }))

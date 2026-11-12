@@ -113,6 +113,7 @@ function useKeys() {
       const k = e.key.toLowerCase()
       if (k === 'v') setMode('select')
       else if (k === 'c') setMode('link')
+      else if (k === 'p') setMode('ping')
       else if (k === 'd') setMode('delete')
       else if (k === 'f') canvasApi.fit()
       else if ((k === 'delete' || k === 'backspace') && st.selection) {

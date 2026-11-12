@@ -8,6 +8,7 @@ import {
   MousePointer2,
   Network,
   Plus,
+  Radio,
   Trash2,
 } from 'lucide-react'
 import { DeviceIcon } from '@/components/DeviceIcon'
@@ -54,6 +55,7 @@ export function Sidebar() {
   const tools: [typeof mode, string, string, React.ReactNode][] = [
     ['select', "Tanlash / ko'chirish", 'V', <MousePointer2 key="s" className="h-4 w-4" />],
     ['link', 'Kabel ulash', 'C', <Cable key="l" className="h-4 w-4" />],
+    ['ping', 'Ping sinovi (Simple PDU)', 'P', <Radio key="p" className="h-4 w-4 text-emerald-400" />],
     ['delete', "O'chirish", 'D', <Trash2 key="d" className="h-4 w-4" />],
   ]
 
