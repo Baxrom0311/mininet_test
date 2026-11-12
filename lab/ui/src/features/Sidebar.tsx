@@ -498,8 +498,8 @@ function NewResourceDialog({ kind, onClose }: { kind: null | 'p4' | 'sdn' | 'sce
       })
       openWin('scenario', n, { w: 940, h: 680 })
     } else {
-      const re = kind === 'p4' ? /^[a-z][a-z0-9_]{0,23}$/ : /^[a-z][a-z0-9]{0,7}$/
-      if (!re.test(n)) return toast(kind === 'p4' ? 'Nom: kichik harf, [a-z0-9_], 1-24' : 'Nom: kichik harf, [a-z0-9], 1-8', 'error')
+      const re = kind === 'p4' ? /^[a-z][a-z0-9_]{0,23}$/ : /^[a-z][a-z0-9_]{0,15}$/
+      if (!re.test(n)) return toast(kind === 'p4' ? 'Nom: kichik harf, [a-z0-9_], 1-24' : 'Nom: kichik harf, [a-z0-9_], 1-16', 'error')
       const src = tpl && tpl !== '__empty__' ? tpls[tpl] : ''
       if (kind === 'p4') {
         if (p.p4_programs[n]) return toast('Bu nom band', 'error')

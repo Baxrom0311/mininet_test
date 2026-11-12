@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { Activity, Check, Copy, Cpu, ExternalLink, Loader2, Network, Terminal } from 'lucide-react'
+import { Activity, Check, Code2, Copy, Cpu, ExternalLink, Loader2, Network, Terminal } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -387,6 +387,7 @@ export function SdnWindow({ win }: { win: Win }) {
   const cname = win.ref
   const c = useStore((s) => s.project.controllers[cname])
   const devices = useStore((s) => s.project.devices)
+  const templates = useStore((s) => s.templates)
 
   const [type, setType] = useState<ControllerType>((c?.type as ControllerType) || 'ryu')
   const [ip, setIp] = useState(c?.ip ?? '127.0.0.1')
@@ -397,6 +398,24 @@ export function SdnWindow({ win }: { win: Win }) {
     return c?.type === 'pox' && c?.code && c.code.trim().length > 0 ? 'code' : 'modules'
   })
   const [log, setLog] = useState<{ text: string; err: boolean } | null>(null)
+  const [validating, setValidating] = useState(false)
+
+  const handleValidateCode = async () => {
+    try {
+      setValidating(true)
+      const res = await api.post<{ ok: boolean; valid: boolean; line?: number; error?: string }>('/api/net/sdn/validate', { code })
+      if (res.valid) {
+        toast("Python kodi sintaksisi to'g'ri (OK)", 'ok')
+      } else {
+        toast(`Sintaksis xatosi: ${res.error}`, 'error')
+        setLog({ text: `[Sintaksis xatosi]\n${res.error}\nIltimos, xatoni to'g'rilab qayta saqlang.`, err: true })
+      }
+    } catch (e: any) {
+      toast(`Tekshiruv xatosi: ${e.message}`, 'error')
+    } finally {
+      setValidating(false)
+    }
+  }
 
   if (!c) return null
   const users = Object.entries(devices).filter(([, d]) => d.config?.controller === cname).map(([n]) => n)
@@ -533,12 +552,64 @@ export function SdnWindow({ win }: { win: Win }) {
 
         {/* Asosiy ish maydoni */}
         {type === 'ryu' && (
-          <CodeArea value={code} onChange={setCode} />
+          <div className="flex flex-1 flex-col gap-2 min-h-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/60 p-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="outline" className="border-emerald-500/40 text-emerald-400 font-mono text-[10.5px]">
+                  OpenFlow 1.3
+                </Badge>
+                <span className="text-muted-foreground">Shablon yuklash:</span>
+                <Select
+                  className="h-7 w-48 text-xs font-mono"
+                  value=""
+                  onChange={(tpl) => {
+                    if (!tpl) return
+                    const src = templates.sdn?.[tpl]
+                    if (src) {
+                      if (code.trim() && !confirm("Joriy kod shablon bilan almashtirilsinmi?")) return
+                      setCode(src)
+                      toast(`'${tpl}' shabloni yuklandi`, 'ok')
+                    }
+                  }}
+                  options={[
+                    { value: '', label: '— Shablon tanlang —' },
+                    ...Object.keys(templates.sdn || {}).map((t) => ({ value: t, label: t })),
+                  ]}
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs gap-1.5"
+                onClick={handleValidateCode}
+                disabled={validating}
+              >
+                {validating ? <Loader2 className="h-3 w-3 animate-spin" /> : <Code2 className="h-3 w-3 text-sky-400" />}
+                <span>Kodni tekshirish</span>
+              </Button>
+            </div>
+            <CodeArea value={code} onChange={setCode} />
+          </div>
         )}
 
         {type === 'pox' && (
           poxMode === 'code' ? (
             <div className="flex flex-1 flex-col gap-2 min-h-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/60 p-2 text-xs">
+                <Badge variant="outline" className="border-orange-500/40 text-orange-400 font-mono text-[10.5px]">
+                  OpenFlow 1.0 (POX Custom app.py)
+                </Badge>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1.5"
+                  onClick={handleValidateCode}
+                  disabled={validating}
+                >
+                  {validating ? <Loader2 className="h-3 w-3 animate-spin" /> : <Code2 className="h-3 w-3 text-sky-400" />}
+                  <span>Kodni tekshirish</span>
+                </Button>
+              </div>
               <CodeArea value={code} onChange={setCode} />
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>POX Python kodi <code>app.py</code> sifatida yuklanadi va <code>launch()</code> orqali chaqiriladi.</span>
