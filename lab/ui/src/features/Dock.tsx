@@ -8,6 +8,7 @@ import { emit, on } from '@/lib/bus'
 import { PROTO_COLORS, clock, storage } from '@/lib/format'
 import { openWin, useStore } from '@/lib/store'
 import { setHiddenProtos } from './Canvas'
+import { LivePacketDrawer } from './LivePacketDrawer'
 import { cn } from '@/lib/utils'
 
 type Pkt = { ts: number; link: string; dir: string; proto: string; summary: string }
@@ -16,7 +17,7 @@ type Log = { ts: number; level: string; msg: string; device?: string }
 export const logLocal = (level: string, msg: string, device?: string) => emit('ev:log', { ts: Date.now() / 1000, level, msg, device })
 
 export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
-  const [tab, setTab] = useState<'pkt' | 'log'>('pkt')
+  const [tab, setTab] = useState<'wireshark' | 'pkt' | 'log'>('wireshark')
   const [paused, setPaused] = useState(false)
   const [hidden, setHidden] = useState<Set<string>>(() => new Set(storage.get<string[]>('netlab.hiddenProto', ['STP', 'LLDP', 'IPv6'])))
   const pkts = useRef<Pkt[]>([]), logs = useRef<Log[]>([])
@@ -76,10 +77,37 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
     }
   }
 
+  if (tab === 'wireshark') {
+    return (
+      <div className="flex flex-col h-full w-full">
+        <div className="flex items-center gap-3 border-b px-2 py-1 bg-card/40">
+          <Segmented
+            value={tab}
+            onChange={setTab}
+            items={[
+              { value: 'wireshark', label: 'Mini-Wireshark' },
+              { value: 'pkt', label: 'Klassik Paketlar' },
+              { value: 'log', label: 'Hodisalar' },
+            ]}
+          />
+        </div>
+        <LivePacketDrawer collapsed={collapsed} onToggle={onToggle} className="flex-1 rounded-t-none border-t-0" />
+      </div>
+    )
+  }
+
   return (
     <section className="glass flex min-h-0 flex-col overflow-hidden rounded-xl">
       <div className="flex items-center gap-3 border-b px-2 py-1.5">
-        <Segmented value={tab} onChange={setTab} items={[{ value: 'pkt', label: 'Paketlar' }, { value: 'log', label: 'Hodisalar' }]} />
+        <Segmented
+          value={tab}
+          onChange={setTab}
+          items={[
+            { value: 'wireshark', label: 'Mini-Wireshark' },
+            { value: 'pkt', label: 'Klassik Paketlar' },
+            { value: 'log', label: 'Hodisalar' },
+          ]}
+        />
         {tab === 'pkt' && !collapsed && (
           <div className="flex flex-wrap gap-x-2 gap-y-0.5">
             {Object.keys(PROTO_COLORS).map((p) => (

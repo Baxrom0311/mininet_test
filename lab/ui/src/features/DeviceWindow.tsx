@@ -16,6 +16,7 @@ import { devLabel, devMac, ifname, openWin, portsOf, renameDevice, running, save
 import type { InspectSection, Pipeline } from '@/lib/types'
 import { apConfig, essKey, linkEstimate } from '@/lib/wifi'
 import { KeepAliveTabs, WindowFrame } from './WindowFrame'
+import { RoutingTableExplorer } from './RoutingTableExplorer'
 import { cn } from '@/lib/utils'
 
 export function DeviceWindow({ win }: { win: Win }) {
@@ -30,6 +31,7 @@ export function DeviceWindow({ win }: { win: Win }) {
         { id: 'cfg', label: 'Sozlama', render: () => <ConfigPane key={name + JSON.stringify(d.config)} name={name} /> },
         { id: 'cli', label: 'CLI', flush: true, render: () => <TerminalPane name={name} active={tab === 'cli'} /> },
         { id: 'tbl', label: 'Jadvallar', render: () => <InspectPane name={name} which="tables" active={tab === 'tbl'} /> },
+        { id: 'routes', label: 'Routing / LPM', render: () => <RoutingTableExplorer deviceName={name} /> },
         { id: 'hw', label: 'Hardware', render: () => <InspectPane name={name} which="hw" active={tab === 'hw'} /> },
       ]} />
     </WindowFrame>

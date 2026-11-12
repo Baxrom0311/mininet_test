@@ -41,7 +41,11 @@ export interface LinkPoint { t: number; util: number; ab_bps: number; ba_bps: nu
 export interface NodePoint { t: number; routes: number; fwd_pps: number; rx_pps: number; tx_pps: number; noroute: number; discards: number }
 export interface RouteEvent { t: number; dev: string; added: string[]; removed: string[] }
 export interface Convergence { t: number; action: string; link: string; converged_s: number | null; last_change: number | null; devices: string[] }
-export type Selection = { kind: 'device' | 'link'; id: string } | null
+export type Selection =
+  | { kind: 'device'; id: string }
+  | { kind: 'link'; id: string }
+  | { kind: 'multi'; ids: string[] }
+  | null
 export interface InspectSection { title: string; kind: 'table' | 'text' | 'pipeline'; columns?: string[]; rows?: any[][]; text?: string; data?: Pipeline; hint?: string }
 export interface Pipeline {
   parsers: { name: string; states: { name: string; extracts: string[]; next: string[] }[] }[]

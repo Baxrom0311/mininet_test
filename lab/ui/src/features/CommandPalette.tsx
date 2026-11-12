@@ -46,6 +46,7 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'security', group: 'Buyruqlar', label: 'Security Studio (Conntrack & Attack Simulator)', icon: <Shield />, run: () => openWin('security', 'studio', { w: 1060, h: 680 }) },
       { id: 'sdwan', group: 'Buyruqlar', label: 'SD-WAN Studio (VXLAN EVPN & WireGuard)', icon: <Globe />, run: () => openWin('sdwan', 'studio', { w: 1060, h: 680 }) },
       { id: 'twin', group: 'Buyruqlar', label: 'Digital Twin Studio (What-If Solveri)', icon: <Cpu />, run: () => openWin('twin', 'studio', { w: 1060, h: 680 }) },
+      { id: 'routing', group: 'Buyruqlar', label: 'Routing Table & LPM Explorer (FIB Tahlilchisi)', icon: <Network />, run: () => openWin('routing', 'main', { w: 980, h: 640 }) },
       { id: 'education', group: 'Buyruqlar', label: 'NetAcad Auto-Grader Workbench', icon: <GraduationCap />, run: () => openWin('education', 'studio', { w: 1060, h: 680 }) },
       { id: 'theme', group: 'Buyruqlar', label: 'Kun / tun mavzusi', icon: <Moon />, run: onToggleTheme },
       { id: 'new', group: 'Buyruqlar', label: 'Yangi loyiha', icon: <FilePlus2 />, run: () => {

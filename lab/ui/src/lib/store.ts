@@ -9,7 +9,7 @@ import { toast } from '@/components/ui/toast'
 import type { Device, DeviceType, Info, Link, LinkParams, LinkStats, Project, ScenarioEvent, Selection, Status } from './types'
 
 export type Mode = 'select' | 'link' | 'delete' | 'place' | 'pick' | 'ping'
-export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education'
+export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'routing'
 export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'results'
 export interface Win { id: string; kind: WinKind; ref: string; tab?: string; z: number; x: number; y: number; w: number; h: number; arg?: any }
 
@@ -83,8 +83,12 @@ export function pushHistory(prev: Project, coalesce = true) {
 function restore(p: Project) {
   set((s) => ({
     project: p, dirty: true,
-    selection: s.selection && (s.selection.kind === 'device' ? p.devices[s.selection.id] : p.links[s.selection.id]) ? s.selection : null,
-    wins: s.wins.filter((w) => w.kind === 'results' || w.kind === 'telemetry' || w.kind === 'pdu' || w.kind === 'security' || (w.kind === 'device' ? p.devices[w.ref] : w.kind === 'p4' ? p.p4_programs[w.ref] != null
+    selection: s.selection && (
+      s.selection.kind === 'device' ? p.devices[s.selection.id] :
+      s.selection.kind === 'link' ? p.links[s.selection.id] :
+      s.selection.kind === 'multi' ? s.selection.ids.some((id) => p.devices[id]) : false
+    ) ? s.selection : null,
+    wins: s.wins.filter((w) => w.kind === 'results' || w.kind === 'telemetry' || w.kind === 'pdu' || w.kind === 'security' || w.kind === 'routing' || (w.kind === 'device' ? p.devices[w.ref] : w.kind === 'p4' ? p.p4_programs[w.ref] != null
       : w.kind === 'sdn' ? p.controllers[w.ref] : p.scenarios?.[w.ref])),
   }))
   storage.set('netlab.draft', p)
@@ -187,8 +191,38 @@ export async function removeDevice(name: string) {
     for (const x of Object.values(portsOf(p, name))) delete p.links[x.lid]
     delete p.devices[name]
   })
-  set((s) => ({ selection: s.selection?.id === name ? null : s.selection, wins: s.wins.filter((w) => !(w.kind === 'device' && w.ref === name)) }))
+  set((s) => {
+    let nextSel = s.selection
+    if (s.selection?.kind === 'device' && s.selection.id === name) {
+      nextSel = null
+    } else if (s.selection?.kind === 'multi') {
+      const remaining = s.selection.ids.filter((id) => id !== name)
+      nextSel = remaining.length > 1 ? { kind: 'multi', ids: remaining } : remaining.length === 1 ? { kind: 'device', id: remaining[0] } : null
+    }
+    return {
+      selection: nextSel,
+      wins: s.wins.filter((w) => !(w.kind === 'device' && w.ref === name)),
+    }
+  })
   await live(() => api.del('/api/net/device/' + name), undefined, before)
+}
+
+export async function removeDevices(names: string[]) {
+  const before = S().project
+  const nameSet = new Set(names)
+  mutate((p) => {
+    for (const name of names) {
+      for (const x of Object.values(portsOf(p, name))) delete p.links[x.lid]
+      delete p.devices[name]
+    }
+  })
+  set((s) => ({
+    selection: null,
+    wins: s.wins.filter((w) => !(w.kind === 'device' && nameSet.has(w.ref))),
+  }))
+  for (const name of names) {
+    await live(() => api.del('/api/net/device/' + name), undefined, before)
+  }
 }
 
 export function renameDevice(oldName: string, newName: string) {
@@ -216,6 +250,23 @@ export function moveDevice(name: string, x: number, y: number, persist = false) 
   const p = S().project
   const d = p.devices[name]; if (!d) return
   const np = { ...p, devices: { ...p.devices, [name]: { ...d, x, y } } }
+  set({ project: np, dirty: persist ? true : S().dirty })
+  if (persist) storage.set('netlab.draft', np)
+}
+
+export function moveDevices(deltas: Record<string, { x: number; y: number }>, persist = false) {
+  const p = S().project
+  const nextDevices = { ...p.devices }
+  let changed = false
+  for (const [name, pos] of Object.entries(deltas)) {
+    const d = p.devices[name]
+    if (d && (d.x !== pos.x || d.y !== pos.y)) {
+      nextDevices[name] = { ...d, x: pos.x, y: pos.y }
+      changed = true
+    }
+  }
+  if (!changed) return
+  const np = { ...p, devices: nextDevices }
   set({ project: np, dirty: persist ? true : S().dirty })
   if (persist) storage.set('netlab.draft', np)
 }
@@ -256,7 +307,7 @@ export async function removeLink(lid: string) {
     }
     delete p.links[lid]
   })
-  set((s) => ({ selection: s.selection?.id === lid ? null : s.selection }))
+  set((s) => ({ selection: s.selection?.kind === 'link' && s.selection.id === lid ? null : s.selection }))
   await live(() => api.del('/api/net/link/' + lid), undefined, before)
 }
 

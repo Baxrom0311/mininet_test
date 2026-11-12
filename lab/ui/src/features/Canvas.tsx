@@ -1,14 +1,16 @@
 /** Topologiya kanvasi (SVG): joylash, ko'chirish, kabel ulash, pan/zoom, paket animatsiyasi,
  *  kabel yuklamasi, Wi-Fi qamrovi va radio yorliqlari, ssenariy harakatlari, masshtab. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Maximize2, Minus, Pause, Play, Plus, Radio, SkipForward } from 'lucide-react'
+import { BoxSelect, Layers, Maximize2, Minus, Pause, Play, Plus, Radio, SkipForward, Trash2, X } from 'lucide-react'
 import { ICON_PATHS } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
 import { api } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { PROTO_COLORS, fmtBps } from '@/lib/format'
-import { addDevice, addLink, devLabel, moveDevice, openWin, pushHistory, removeDevice, removeLink, select, setMode, useStore } from '@/lib/store'
+import { CanvasZones, type ZoneMode } from './CanvasZones'
+import { alignDevices, computeMarqueeRect, distributeDevices, findDevicesInMarquee, type AlignmentType, type MarqueeRect } from '@/lib/marquee'
+import { addDevice, addLink, devLabel, moveDevice, moveDevices, openWin, pushHistory, removeDevice, removeDevices, removeLink, select, setMode, useStore } from '@/lib/store'
 import type { DeviceType, Project } from '@/lib/types'
 import { apConfig, linkEstimate, mpp as mppOf, range, rangeForSnr } from '@/lib/wifi'
 import { cn } from '@/lib/utils'
@@ -47,13 +49,55 @@ export function Canvas() {
   const [view, setView] = useState({ tx: 0, ty: 0, k: 1 })
   const viewRef = useRef(view); viewRef.current = view
   const [ghost, setGhost] = useState<{ x: number; y: number } | null>(null)
-  const drag = useRef<{ name?: string; dx?: number; dy?: number; pan?: { x: number; y: number; tx: number; ty: number }; moved?: boolean; before?: Project } | null>(null)
+  const drag = useRef<{
+    name?: string
+    dx?: number
+    dy?: number
+    multi?: { name: string; offsets: Record<string, { dx: number; dy: number }> }
+    marquee?: { startWorld: { x: number; y: number } }
+    pan?: { x: number; y: number; tx: number; ty: number }
+    moved?: boolean
+    before?: Project
+  } | null>(null)
   const lastClick = useRef({ name: '', t: 0 })
+  const [zoneMode, setZoneMode] = useState<ZoneMode>('subnet')
+  const [marqueeBox, setMarqueeBox] = useState<MarqueeRect | null>(null)
+  const [marqueeHighlighted, setMarqueeHighlighted] = useState<string[]>([])
+  const [boxSelectTool, setBoxSelectTool] = useState(false)
   const [simPaused, setSimPaused] = useState(false)
   const [simSpeed, setSimSpeed] = useState<number>(1)
   const simPausedRef = useRef(simPaused); simPausedRef.current = simPaused
   const simSpeedRef = useRef(simSpeed); simSpeedRef.current = simSpeed
   const activePktsRef = useRef<ActivePacket[]>([])
+
+  const selectedDevNames = useMemo(() => {
+    if (!selection) return []
+    if (selection.kind === 'device') return [selection.id]
+    if (selection.kind === 'multi') return selection.ids
+    return []
+  }, [selection])
+
+  const handleAlign = (type: AlignmentType) => {
+    if (selection?.kind !== 'multi' || selection.ids.length <= 1) return
+    const before = useStore.getState().project
+    const aligned = alignDevices(before.devices, selection.ids, type)
+    if (Object.keys(aligned).length > 0) {
+      pushHistory(before)
+      moveDevices(aligned, true)
+      toast(`Qurilmalar tekislandi: ${type}`, 'ok')
+    }
+  }
+
+  const handleDistribute = (direction: 'horizontal' | 'vertical') => {
+    if (selection?.kind !== 'multi' || selection.ids.length <= 2) return
+    const before = useStore.getState().project
+    const distributed = distributeDevices(before.devices, selection.ids, direction)
+    if (Object.keys(distributed).length > 0) {
+      pushHistory(before)
+      moveDevices(distributed, true)
+      toast(`Qurilmalar bir tekis taqsimlandi (${direction === 'horizontal' ? 'gorizontal' : 'vertikal'})`, 'ok')
+    }
+  }
 
   // ---- kabel geometriyasi (parallel kabellar ajratiladi) ----
   const geom = useMemo(() => {
@@ -281,6 +325,39 @@ export function Canvas() {
       const now = performance.now()
       if (lastClick.current.name === name && now - lastClick.current.t < 380) { lastClick.current = { name: '', t: 0 }; openWin('device', name); return }
       lastClick.current = { name, t: now }
+
+      if (ev.shiftKey) {
+        if (st.selection?.kind === 'multi') {
+          const next = st.selection.ids.includes(name)
+            ? st.selection.ids.filter((id) => id !== name)
+            : [...st.selection.ids, name]
+          if (next.length === 0) select(null)
+          else if (next.length === 1) select({ kind: 'device', id: next[0] })
+          else select({ kind: 'multi', ids: next })
+        } else if (st.selection?.kind === 'device') {
+          if (st.selection.id === name) select(null)
+          else select({ kind: 'multi', ids: [st.selection.id, name] })
+        } else {
+          select({ kind: 'device', id: name })
+        }
+        return
+      }
+
+      if (st.selection?.kind === 'multi' && st.selection.ids.includes(name)) {
+        const offsets: Record<string, { dx: number; dy: number }> = {}
+        for (const id of st.selection.ids) {
+          const cd = st.project.devices[id]
+          if (cd) offsets[id] = { dx: w.x - cd.x, dy: w.y - cd.y }
+        }
+        drag.current = {
+          multi: { name, offsets },
+          moved: false,
+          before: st.project,
+        }
+        svgRef.current!.setPointerCapture(ev.pointerId)
+        return
+      }
+
       select({ kind: 'device', id: name })
       const d = st.project.devices[name]
       drag.current = { name, dx: w.x - d.x, dy: w.y - d.y, moved: false, before: st.project }
@@ -292,11 +369,42 @@ export function Canvas() {
       if (st.mode === 'delete') { removeLink(lid); return }
       select({ kind: 'link', id: lid }); return
     }
+
+    if (ev.shiftKey || boxSelectTool) {
+      drag.current = { marquee: { startWorld: w }, moved: false }
+      setMarqueeBox({ x: w.x, y: w.y, width: 0, height: 0 })
+      setMarqueeHighlighted([])
+      svgRef.current!.setPointerCapture(ev.pointerId)
+      return
+    }
+
     drag.current = { pan: { x: ev.clientX, y: ev.clientY, tx: viewRef.current.tx, ty: viewRef.current.ty }, moved: false }
     svgRef.current!.setPointerCapture(ev.pointerId)
   }
   const onPointerMove = (ev: React.PointerEvent) => {
     const dr = drag.current
+    if (dr?.marquee) {
+      const w = toWorld(ev.clientX, ev.clientY)
+      dr.moved = true
+      const rect = computeMarqueeRect(dr.marquee.startWorld, w)
+      setMarqueeBox(rect)
+      const matched = findDevicesInMarquee(useStore.getState().project.devices, rect, { mode: 'intersects', deviceRadius: R })
+      setMarqueeHighlighted(matched)
+      return
+    }
+    if (dr?.multi) {
+      const w = toWorld(ev.clientX, ev.clientY)
+      dr.moved = true
+      const deltas: Record<string, { x: number; y: number }> = {}
+      for (const [id, off] of Object.entries(dr.multi.offsets)) {
+        let nx = w.x - off.dx
+        let ny = w.y - off.dy
+        if (!ev.altKey) { nx = Math.round(nx / 8) * 8; ny = Math.round(ny / 8) * 8 }
+        deltas[id] = { x: nx, y: ny }
+      }
+      moveDevices(deltas)
+      return
+    }
     if (dr?.name) {
       const w = toWorld(ev.clientX, ev.clientY)
       let nx = w.x - dr.dx!, ny = w.y - dr.dy!
@@ -312,6 +420,35 @@ export function Canvas() {
   }
   const onPointerUp = () => {
     const dr = drag.current
+    if (dr?.marquee) {
+      const rect = marqueeBox
+      setMarqueeBox(null)
+      setMarqueeHighlighted([])
+      if (dr.moved && rect && (rect.width > 4 || rect.height > 4)) {
+        const matched = findDevicesInMarquee(useStore.getState().project.devices, rect, { mode: 'intersects', deviceRadius: R })
+        if (matched.length === 1) {
+          select({ kind: 'device', id: matched[0] })
+          toast(`1 ta qurilma tanlandi: ${matched[0]}`, 'ok')
+        } else if (matched.length > 1) {
+          select({ kind: 'multi', ids: matched })
+          toast(`${matched.length} ta qurilma tanlandi`, 'ok')
+        } else {
+          select(null)
+        }
+      } else if (!dr.moved && useStore.getState().selection) {
+        select(null)
+      }
+      drag.current = null
+      return
+    }
+    if (dr?.multi) {
+      if (dr.moved) {
+        pushHistory(dr.before!, false)
+        moveDevices({}, true)
+      }
+      drag.current = null
+      return
+    }
     if (dr?.name && dr.moved) { const d = useStore.getState().project.devices[dr.name]; pushHistory(dr.before!, false); moveDevice(dr.name, d.x, d.y, true) }
     if (dr?.pan && !dr.moved && useStore.getState().selection) select(null)
     drag.current = null
@@ -342,9 +479,26 @@ export function Canvas() {
         </defs>
         <g transform={`translate(${view.tx},${view.ty}) scale(${view.k})`}>
           <rect x={-20000} y={-20000} width={40000} height={40000} fill="url(#gridp)" />
+
+          {/* Subnet & VLAN Visual Boundaries (Zonalar) */}
+          <CanvasZones
+            project={project}
+            mode={zoneMode}
+            selectedDeviceIds={selectedDevNames}
+            onSelectZone={(devs) => {
+              if (devs.length === 1) {
+                select({ kind: 'device', id: devs[0] })
+              } else if (devs.length > 1) {
+                select({ kind: 'multi', ids: devs })
+              }
+            }}
+          />
+
           {/* Wi-Fi qamrovi */}
           {wifi && Object.entries(project.devices).filter(([, d]) => d.type === 'wifiap').map(([n, d]) => {
-            const c = apConfig(wifi, d), sel = selection?.id === n
+            const c = apConfig(wifi, d)
+            const isMultiSel = selection?.kind === 'multi' && selection.ids.includes(n)
+            const sel = (selection?.kind === 'device' && selection.id === n) || isMultiSel
             const rMax = range(wifi, c) / m, rHi = rangeForSnr(wifi, c, 25) / m
             return (
               <g key={'cov' + n} className="pointer-events-none">
@@ -406,7 +560,10 @@ export function Canvas() {
           <g ref={pktRef} className="pointer-events-none" />
           {/* qurilmalar */}
           {Object.entries(project.devices).map(([name, d]) => {
-            const sel = selection?.kind === 'device' && selection.id === name
+            const isDirectSel = selection?.kind === 'device' && selection.id === name
+            const isMultiSel = selection?.kind === 'multi' && selection.ids.includes(name)
+            const isMarqueeSel = marqueeHighlighted.includes(name)
+            const sel = isDirectSel || isMultiSel || isMarqueeSel
             const isPingSrc = pingSrc === name
             const ips = Object.values((d.config?.interfaces || {}) as Record<string, { ip?: string }>).map((i) => i.ip).filter(Boolean) as string[]
             const lbl = { paintOrder: 'stroke' as const, stroke: 'hsl(var(--background))', strokeWidth: 3 }
@@ -415,8 +572,20 @@ export function Canvas() {
                 {isPingSrc && (
                   <circle r={R + 10} fill="none" stroke="#10b981" strokeWidth={2.5} strokeDasharray="5 3" className="animate-pulse" />
                 )}
-                <circle r={R + 7} fill="none" stroke={linkSrc === name ? 'hsl(var(--success))' : isPingSrc ? '#10b981' : sel ? 'hsl(var(--foreground))' : 'none'} strokeWidth={sel || linkSrc === name || isPingSrc ? 1.8 : 0} strokeDasharray={sel ? '4 3' : undefined} />
-                <circle r={R} fill="hsl(var(--card))" stroke={isPingSrc ? '#10b981' : 'hsl(var(--border))'} strokeWidth={1.5} className="transition-[stroke] group-hover:stroke-[hsl(var(--foreground)/0.6)]" />
+                <circle
+                  r={R + 7}
+                  fill="none"
+                  stroke={linkSrc === name ? 'hsl(var(--success))' : isPingSrc ? '#10b981' : isMultiSel || isMarqueeSel ? '#38bdf8' : sel ? 'hsl(var(--foreground))' : 'none'}
+                  strokeWidth={sel || linkSrc === name || isPingSrc ? 1.8 : 0}
+                  strokeDasharray={sel ? '4 3' : undefined}
+                />
+                <circle
+                  r={R}
+                  fill="hsl(var(--card))"
+                  stroke={isPingSrc ? '#10b981' : isMultiSel || isMarqueeSel ? '#38bdf8' : 'hsl(var(--border))'}
+                  strokeWidth={isMultiSel || isMarqueeSel ? 2 : 1.5}
+                  className="transition-[stroke] group-hover:stroke-[hsl(var(--foreground)/0.6)]"
+                />
                 <g transform="translate(-17,-17) scale(0.708)" fill="none" stroke="hsl(var(--foreground))" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"
                   style={{ color: 'hsl(var(--foreground))' }} dangerouslySetInnerHTML={{ __html: ICON_PATHS[d.type] }} />
                 {running && <circle cx={R * 0.72} cy={-R * 0.72} r={4.5} fill="hsl(var(--success))" stroke="hsl(var(--background))" strokeWidth={1.5} />}
@@ -428,8 +597,87 @@ export function Canvas() {
           {ghost && linkSrc && project.devices[linkSrc] && (
             <line x1={project.devices[linkSrc].x} y1={project.devices[linkSrc].y} x2={ghost.x} y2={ghost.y} stroke="hsl(var(--success))" strokeWidth={2} strokeDasharray="5 4" className="pointer-events-none" />
           )}
+
+          {/* Marquee Ramkasi (Box Selection overlay) */}
+          {marqueeBox && (
+            <rect
+              x={marqueeBox.x}
+              y={marqueeBox.y}
+              width={marqueeBox.width}
+              height={marqueeBox.height}
+              fill="rgba(56, 189, 248, 0.12)"
+              stroke="#38bdf8"
+              strokeWidth={1.5}
+              strokeDasharray="4 3"
+              rx={2}
+              className="pointer-events-none"
+            />
+          )}
         </g>
       </svg>
+      {/* Guruhlab tanlanganda suzuvchi asboblar paneli (Floating Alignment & Action Toolbar) */}
+      {selection?.kind === 'multi' && selection.ids.length > 1 && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-lg border bg-card/95 px-3 py-1.5 shadow-2xl backdrop-blur animate-in fade-in slide-in-from-top-2 duration-150 select-none">
+          <div className="flex items-center gap-1.5 mr-1.5 pr-2 border-r border-border/70 text-xs font-medium text-foreground">
+            <Layers className="h-3.5 w-3.5 text-primary" />
+            <span>{selection.ids.length} ta tanlandi</span>
+          </div>
+
+          <div className="flex items-center gap-0.5">
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('left')} title="Chapga tekislash (⇤)">
+              ⇤
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('center')} title="Gorizontal markazga tekislash (⇥⇤)">
+              ⇥⇤
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('right')} title="O'ngga tekislash (⇥)">
+              ⇥
+            </Button>
+            <div className="mx-0.5 h-3.5 w-px bg-border/60" />
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('top')} title="Yuqoriga tekislash (⇡)">
+              ⇡
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('middle')} title="Vertikal o'rtaga tekislash (⇣⇡)">
+              ⇣⇡
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('bottom')} title="Pastga tekislash (⇣)">
+              ⇣
+            </Button>
+          </div>
+
+          {selection.ids.length >= 3 && (
+            <>
+              <div className="mx-0.5 h-3.5 w-px bg-border/60" />
+              <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleDistribute('horizontal')} title="Gorizontal bir tekis taqsimlash (↔)">
+                ↔
+              </Button>
+              <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleDistribute('vertical')} title="Vertikal bir tekis taqsimlash (↕)">
+                ↕
+              </Button>
+            </>
+          )}
+
+          <div className="mx-1 h-3.5 w-px bg-border/70" />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 text-destructive hover:bg-destructive/10"
+            onClick={() => removeDevices(selection.ids)}
+            title="Tanlangan barcha qurilmalarni o'chirish (Delete)"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 text-muted-foreground hover:bg-muted"
+            onClick={() => select(null)}
+            title="Tanlashni bekor qilish (Esc)"
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      )}
       {hint && <div className="glass pointer-events-none absolute left-3 top-3 rounded-md px-3 py-1.5 text-xs text-muted-foreground">{hint}</div>}
       {!Object.keys(project.devices).length && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center text-center text-sm leading-7 text-muted-foreground">
@@ -504,6 +752,45 @@ export function Canvas() {
         >
           <Radio className="h-3.5 w-3.5 text-emerald-400" />
           <span>Ping (PDU)</span>
+        </Button>
+
+        <div className="mx-1 h-4 w-px bg-border" />
+        {/* Zonalar: O'chiq | Subnet | VLAN | Barchasi */}
+        <Button
+          variant={zoneMode !== 'none' ? 'secondary' : 'ghost'}
+          size="sm"
+          className={cn(
+            "h-7 px-2 text-[11px] font-medium gap-1.5 transition-colors",
+            zoneMode !== 'none' && "bg-primary/15 text-primary border border-primary/30"
+          )}
+          onClick={() => {
+            const nextMode: ZoneMode = zoneMode === 'none' ? 'subnet' : zoneMode === 'subnet' ? 'vlan' : zoneMode === 'vlan' ? 'all' : 'none'
+            setZoneMode(nextMode)
+            const labels: Record<ZoneMode, string> = { none: "Zonalar o'chirildi", subnet: "Subnet zonalari yoqildi", vlan: "VLAN zonalari yoqildi", all: "Barcha zonalar yoqildi" }
+            toast(labels[nextMode], 'ok')
+          }}
+          title="Zonalar qatlamini almashtirish (Subnet / VLAN / Barchasi / O'chiq)"
+        >
+          <Layers className="h-3.5 w-3.5 text-primary" />
+          <span>Zonalar: {zoneMode === 'none' ? "O'chiq" : zoneMode === 'subnet' ? 'Subnet' : zoneMode === 'vlan' ? 'VLAN' : 'Barchasi'}</span>
+        </Button>
+
+        {/* Marquee Box Selection Tool */}
+        <Button
+          variant={boxSelectTool ? 'secondary' : 'ghost'}
+          size="sm"
+          className={cn(
+            "h-7 px-2 text-[11px] font-medium gap-1.5 transition-colors",
+            boxSelectTool && "bg-sky-500/20 text-sky-400 border border-sky-500/40"
+          )}
+          onClick={() => {
+            setBoxSelectTool(!boxSelectTool)
+            toast(!boxSelectTool ? "Ramka orqali tanlash rejimi yoqildi (yoki Shift+Drag)" : "Oddiy ko'chirish rejimi", 'ok')
+          }}
+          title="To'rtburchak ramka (Marquee box) orqali guruhlab tanlash (yoki Shift tugmasini bosib torting)"
+        >
+          <BoxSelect className="h-3.5 w-3.5 text-sky-400" />
+          <span className="hidden sm:inline">Ramka</span>
         </Button>
       </div>
 

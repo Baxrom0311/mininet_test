@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Cable, Folder, Radio, X } from 'lucide-react'
+import { Cable, Folder, Layers, Radio, Trash2, X } from 'lucide-react'
 import { DeviceIcon } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -7,7 +7,8 @@ import { Field, Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { toast } from '@/components/ui/toast'
 import { fmtBps } from '@/lib/format'
-import { devLabel, mutate, openWin, portsOf, removeDevice, removeLink, running, select, setInspectorOpen, updateLink, useStore } from '@/lib/store'
+import { alignDevices, distributeDevices, type AlignmentType } from '@/lib/marquee'
+import { devLabel, moveDevices, mutate, openWin, portsOf, pushHistory, removeDevice, removeDevices, removeLink, running, select, setInspectorOpen, updateLink, useStore } from '@/lib/store'
 import { apConfig, linkEstimate } from '@/lib/wifi'
 
 function Head({
@@ -70,6 +71,8 @@ export function Inspector({ onClose }: { onClose?: () => void }) {
         <DeviceInsp name={sel.id} onClose={handleClose} />
       ) : sel?.kind === 'link' && project.links[sel.id] ? (
         <LinkInsp key={sel.id} lid={sel.id} onClose={handleClose} />
+      ) : sel?.kind === 'multi' ? (
+        <MultiInsp ids={sel.ids} onClose={handleClose} />
       ) : (
         <ProjectInsp onClose={handleClose} />
       )}
@@ -323,6 +326,90 @@ function LinkInsp({ lid, onClose }: { lid: string; onClose?: () => void }) {
             </svg>
           </div>
         )}
+      </div>
+    </>
+  )
+}
+
+function MultiInsp({ ids, onClose }: { ids: string[]; onClose?: () => void }) {
+  const p = useStore((s) => s.project)
+  const isRunning = useStore((s) => s.status.running)
+  const validDevices = ids.map((id) => ({ id, dev: p.devices[id] })).filter((x) => !!x.dev)
+
+  const handleAlign = (type: AlignmentType) => {
+    const before = useStore.getState().project
+    const aligned = alignDevices(before.devices, ids, type)
+    if (Object.keys(aligned).length > 0) {
+      pushHistory(before)
+      moveDevices(aligned, true)
+      toast(`Qurilmalar tekislandi: ${type}`, 'ok')
+    }
+  }
+
+  const handleDistribute = (dir: 'horizontal' | 'vertical') => {
+    const before = useStore.getState().project
+    const distributed = distributeDevices(before.devices, ids, dir)
+    if (Object.keys(distributed).length > 0) {
+      pushHistory(before)
+      moveDevices(distributed, true)
+      toast(`Qurilmalar bir tekis taqsimlandi`, 'ok')
+    }
+  }
+
+  return (
+    <>
+      <Head
+        icon={<Layers className="h-4 w-4 text-primary" />}
+        title="Guruhlab tanlangan"
+        sub={`${validDevices.length} ta qurilma`}
+        onClose={onClose}
+      />
+      <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div className="rounded-lg border border-border/50 bg-card/30 p-2.5 space-y-2">
+          <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Tekislash (Alignment)</div>
+          <div className="grid grid-cols-3 gap-1">
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('left')}>⇤ Chap</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('center')}>⇥⇤ Markaz</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('right')}>⇥ O'ng</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('top')}>⇡ Yuqori</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('middle')}>⇣⇡ O'rta</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('bottom')}>⇣ Past</Button>
+          </div>
+          {validDevices.length >= 3 && (
+            <div className="grid grid-cols-2 gap-1 pt-1 border-t border-border/40">
+              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleDistribute('horizontal')}>↔ Gorizontal</Button>
+              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleDistribute('vertical')}>↕ Vertikal</Button>
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Qurilmalar ro'yxati</div>
+          <div className="max-h-48 overflow-y-auto space-y-1 rounded-md border border-border/40 bg-card/20 p-1.5">
+            {validDevices.map(({ id, dev }) => (
+              <div key={id} className="flex items-center justify-between px-2 py-1 rounded bg-card/40 hover:bg-card/70 text-xs">
+                <span className="font-mono font-medium">{id}</span>
+                <span className="text-[10.5px] text-muted-foreground font-mono">{dev.type} ({dev.x}, {dev.y})</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="pt-2">
+          <Button
+            variant="destructive"
+            size="sm"
+            className="w-full gap-2"
+            disabled={isRunning}
+            onClick={() => {
+              removeDevices(ids)
+              onClose?.()
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Tanlanganlarni o'chirish ({validDevices.length})</span>
+          </Button>
+        </div>
       </div>
     </>
   )

@@ -318,3 +318,16 @@ def export_packets_to_pcap(packets: List[Any], filepath: Optional[str] = None) -
     res = writer.to_bytes()
     writer.close()
     return res
+
+
+def create_pcap_bytes(packets: List[Any]) -> bytes:
+    """Creates binary PCAP bytes from a list of packets/dicts."""
+    from lab.pcap_exporter import create_pcap_bytes as _cpb
+    return _cpb(packets)
+
+
+def export_link_pcap(project: Dict[str, Any], driver: Any = None, lid: str = "") -> bytes:
+    """Exports a PCAP file containing frames for a specific topology link."""
+    from lab.pcap_exporter import export_link_pcap as _elp
+    return _elp(project, driver=driver, lid=lid)
+

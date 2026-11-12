@@ -12,6 +12,7 @@ import {
   openWin,
   redo,
   removeDevice,
+  removeDevices,
   removeLink,
   saveProject,
   setInspectorOpen,
@@ -31,6 +32,7 @@ import { Dock, logLocal } from '@/features/Dock'
 import { EducationStudio } from '@/features/EducationStudio'
 import { Inspector } from '@/features/Inspector'
 import { PDUInspectorWindow } from '@/features/PDUInspector'
+import { RoutingTableWindow } from '@/features/RoutingTableExplorer'
 import { ResultsWindow } from '@/features/ResultsWindow'
 import { ScenarioWindow } from '@/features/ScenarioWindow'
 import { SDWANStudio } from '@/features/SDWANStudio'
@@ -61,6 +63,8 @@ function Windows() {
           <SecurityStudio key={w.id} win={w} />
         ) : w.kind === 'twin' ? (
           <DigitalTwinStudio key={w.id} win={w} />
+        ) : w.kind === 'routing' ? (
+          <RoutingTableWindow key={w.id} win={w} />
         ) : w.kind === 'sdwan' ? (
           <SDWANStudio key={w.id} win={w} />
         ) : (w.kind === 'education' || (w.kind as any) === 'grader') ? (
@@ -118,7 +122,9 @@ function useKeys() {
       else if (k === 'f') canvasApi.fit()
       else if ((k === 'delete' || k === 'backspace') && st.selection) {
         e.preventDefault()
-        st.selection.kind === 'device' ? removeDevice(st.selection.id) : removeLink(st.selection.id)
+        if (st.selection.kind === 'device') removeDevice(st.selection.id)
+        else if (st.selection.kind === 'link') removeLink(st.selection.id)
+        else if (st.selection.kind === 'multi') removeDevices(st.selection.ids)
       } else if (k === 'enter' && st.selection?.kind === 'device') {
         openWin('device', st.selection.id)
       }
@@ -233,7 +239,7 @@ export default function App() {
                 </main>
 
                 {/* Pastki Paketlar va Hodisalar Konsoli (Dock) */}
-                <div className={cn('shrink-0 transition-all duration-200', dockCollapsed ? 'h-9' : 'h-44')}>
+                <div className={cn('shrink-0 transition-all duration-200', dockCollapsed ? 'h-9' : 'h-64')}>
                   <Dock collapsed={dockCollapsed} onToggle={() => setDockCollapsed(!dockCollapsed)} />
                 </div>
               </div>

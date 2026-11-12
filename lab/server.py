@@ -307,6 +307,49 @@ def create_app(driver_name="demo", token=None):
     def frr_running(name: str):
         return {"config": driver.frr_running_config(name)}
 
+    # ───────────── Routing Table & LPM (Longest Prefix Match) & Fabric ─────────────
+    @app.get("/api/routing/routes/{name}")
+    def routing_device_routes(name: str):
+        from lab.routing_lpm import get_device_routes
+        proj = getattr(driver, "project", None)
+        routes = get_device_routes(proj, driver, name)
+        return {"device": name, "routes": routes, "count": len(routes)}
+
+    @app.post("/api/routing/lpm")
+    def routing_solve_lpm(body: dict = Body(...)):
+        from lab.routing_lpm import get_device_routes, solve_lpm
+        target_ip = body.get("target_ip")
+        if not target_ip:
+            raise HTTPException(400, "target_ip kiritilishi shart")
+        routes = body.get("routes")
+        dev = body.get("device")
+        if routes is None and dev:
+            proj = getattr(driver, "project", None)
+            routes = get_device_routes(proj, driver, dev)
+        elif routes is None:
+            routes = []
+        return solve_lpm(routes, target_ip)
+
+    @app.post("/api/fabric/ecmp/hash")
+    def fabric_ecmp_hash(body: dict = Body(...)):
+        from lab.fabric import hash_5tuple
+        return hash_5tuple(
+            src_ip=body.get("src_ip", "10.0.0.1"),
+            dst_ip=body.get("dst_ip", "10.0.0.2"),
+            proto=body.get("proto", "tcp"),
+            src_port=int(body.get("src_port", 0)),
+            dst_port=int(body.get("dst_port", 0)),
+            num_paths=int(body.get("num_paths", 1)),
+            seed=int(body.get("seed", 0)),
+            symmetric=bool(body.get("symmetric", False)),
+        )
+
+    @app.post("/api/fabric/validate")
+    def fabric_validate(body: dict = Body(...)):
+        from lab.fabric import validate_spine_leaf_fabric
+        spec = body.get("spec") or body
+        return validate_spine_leaf_fabric(spec)
+
     # ───────────── ssenariylar va natijalar (OPNET: DES -> Results -> Compare) ─────────────
     @app.get("/api/engines")
     def engines():
@@ -1007,6 +1050,70 @@ def create_app(driver_name="demo", token=None):
             media_type="application/vnd.tcpdump.pcap",
             headers={"Content-Disposition": f'attachment; filename="{filename}"'},
         )
+
+    @app.get("/metrics")
+    @app.get("/api/telemetry/metrics")
+    def telemetry_prometheus_metrics():
+        from lab.telemetry.prometheus_exporter import generate_metrics
+        proj = driver.project if getattr(driver, "project", None) else {}
+        metrics_text = generate_metrics(proj, driver=driver)
+        return Response(content=metrics_text, media_type="text/plain; version=0.0.4; charset=utf-8")
+
+    @app.get("/api/telemetry/pcap/link/{lid}")
+    def telemetry_link_pcap_download(lid: str):
+        from lab.pcap_exporter import export_link_pcap
+        proj = driver.project if getattr(driver, "project", None) else {}
+        pcap_data = export_link_pcap(proj, driver=driver, lid=lid)
+        return Response(
+            content=pcap_data,
+            media_type="application/vnd.tcpdump.pcap",
+            headers={"Content-Disposition": f'attachment; filename="link_{lid}.pcap"'},
+        )
+
+    @app.get("/api/automation/ansible")
+    @app.get("/api/projects/{name}/export/ansible.zip")
+    def export_project_ansible(name: Optional[str] = None):
+        from lab.automation.ansible_exporter import generate_ansible_bundle
+        if name:
+            try:
+                proj = get_project(name, example=False)
+            except Exception:
+                try:
+                    proj = get_project(name, example=True)
+                except Exception:
+                    proj = empty_project(name)
+        else:
+            proj = getattr(driver, "project", None) or empty_project("untitled")
+        bundle = generate_ansible_bundle(proj)
+        pname = proj.get("name", name or "netlab")
+        return Response(
+            content=bundle,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{pname}_ansible.zip"'},
+        )
+
+    @app.get("/api/automation/terraform")
+    @app.get("/api/projects/{name}/export/terraform.tf")
+    def export_project_terraform(name: Optional[str] = None):
+        from lab.automation.terraform_exporter import generate_terraform_hcl
+        if name:
+            try:
+                proj = get_project(name, example=False)
+            except Exception:
+                try:
+                    proj = get_project(name, example=True)
+                except Exception:
+                    proj = empty_project(name)
+        else:
+            proj = getattr(driver, "project", None) or empty_project("untitled")
+        hcl = generate_terraform_hcl(proj)
+        pname = proj.get("name", name or "netlab")
+        return Response(
+            content=hcl,
+            media_type="text/plain; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{pname}_topology.tf"'},
+        )
+
 
     # ───────────── Xavfsizlik: Conntrack, Attack Simulator, IDS Ogohlantirishlari ─────────────
     @app.get("/api/security/conntrack")

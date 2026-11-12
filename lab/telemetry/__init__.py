@@ -31,6 +31,7 @@ from lab.telemetry.int_collector import (
     int_simulator,
 )
 from lab.telemetry.pcap_exporter import PCAPWriter, export_packets_to_pcap, synthesize_ethernet_frame
+from lab.telemetry.prometheus_exporter import generate_metrics, PrometheusMetricsBuilder
 
 __all__ = [
     "TCPInfoCollector",
@@ -66,4 +67,6 @@ __all__ = [
     "PCAPWriter",
     "export_packets_to_pcap",
     "synthesize_ethernet_frame",
+    "generate_metrics",
+    "PrometheusMetricsBuilder",
 ]
