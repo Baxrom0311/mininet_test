@@ -2042,6 +2042,10 @@ def create_app(driver_name="demo", token=None):
     from lab.qos.api import qos_router
     app.include_router(qos_router)
 
+    # ───────────── Segment Routing (SRv6/SR-MPLS) & BGP Looking Glass ─────────────
+    from lab.routing.api import routing_router
+    app.include_router(routing_router)
+
     # ───────────── statik UI ─────────────
     if os.path.isdir(SHARED_CSS):
         app.mount("/shared", StaticFiles(directory=SHARED_CSS), name="shared")

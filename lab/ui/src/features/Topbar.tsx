@@ -26,6 +26,7 @@ import {
   Sun,
   Undo2,
   Upload,
+  Zap,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -381,6 +382,17 @@ export function Topbar() {
         >
           <BarChart3 className="h-3.5 w-3.5 text-amber-400" />
           <span>Tahlil & Natijalar</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('routing')}
+          className={cn(
+            'flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all',
+            activeTab === 'routing' ? 'bg-background text-foreground shadow-sm font-semibold' : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <Zap className="h-3.5 w-3.5 text-amber-500" />
+          <span>SR & BGP Glass</span>
         </button>
       </div>
 

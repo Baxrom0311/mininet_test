@@ -37,6 +37,7 @@ import { PDUInspectorWindow } from '@/features/PDUInspector'
 import { RoutingTableWindow } from '@/features/RoutingTableExplorer'
 import { ResultsWindow } from '@/features/ResultsWindow'
 import { ScenarioWindow } from '@/features/ScenarioWindow'
+import { RoutingStudio } from '@/features/RoutingStudio'
 import { SDWANStudio } from '@/features/SDWANStudio'
 import { ChaosStudio } from '@/features/ChaosStudio'
 import { SecurityStudio } from '@/features/SecurityStudio'
@@ -229,6 +230,8 @@ export default function App() {
             <EducationStudio />
           ) : activeTab === 'results' ? (
             <ResultsWindow />
+          ) : activeTab === 'routing' ? (
+            <RoutingStudio />
           ) : (
             // Topologiya Kanvasi (Maksimal Kenglik va Qulaylik)
             <div className="flex h-full w-full gap-2.5 overflow-hidden">
