@@ -393,6 +393,8 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/services/preset")
     @app.post("/api/net/device/{name}/services/preset")
+    @app.post("/api/device/{name}/preset")
+    @app.post("/api/net/device/{name}/preset")
     def set_device_services_preset(name: str, body: dict = Body(...)):
         _dev, cfg = _get_device_services_cfg(name)
         role = body.get("role") or body.get("preset")
@@ -404,6 +406,8 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/services/http/request")
     @app.post("/api/net/device/{name}/services/http/request")
+    @app.post("/api/device/{name}/http/request")
+    @app.post("/api/net/device/{name}/http/request")
     def device_http_request(name: str, body: dict = Body(...)):
         _dev, cfg = _get_device_services_cfg(name)
         url = body.get("url", "/")
@@ -415,6 +419,8 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/services/dns/query")
     @app.post("/api/net/device/{name}/services/dns/query")
+    @app.post("/api/device/{name}/dns/query")
+    @app.post("/api/net/device/{name}/dns/query")
     def device_dns_query(name: str, body: dict = Body(...)):
         _dev, cfg = _get_device_services_cfg(name)
         domain = body.get("domain", "")
@@ -424,6 +430,8 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/services/syslog/send")
     @app.post("/api/net/device/{name}/services/syslog/send")
+    @app.post("/api/device/{name}/syslog/send")
+    @app.post("/api/net/device/{name}/syslog/send")
     def device_syslog_send(name: str, body: dict = Body(...)):
         _dev, cfg = _get_device_services_cfg(name)
         source = body.get("source", "client")
@@ -435,6 +443,8 @@ def create_app(driver_name="demo", token=None):
 
     @app.get("/api/device/{name}/services/syslog/logs")
     @app.get("/api/net/device/{name}/services/syslog/logs")
+    @app.get("/api/device/{name}/syslog/logs")
+    @app.get("/api/net/device/{name}/syslog/logs")
     def device_syslog_logs(
         name: str,
         min_severity: Optional[int] = None,
@@ -447,6 +457,8 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/services/tftp/transfer")
     @app.post("/api/net/device/{name}/services/tftp/transfer")
+    @app.post("/api/device/{name}/tftp/transfer")
+    @app.post("/api/net/device/{name}/tftp/transfer")
     def device_tftp_transfer(name: str, body: dict = Body(...)):
         _dev, cfg = _get_device_services_cfg(name)
         action = body.get("action", "GET")
@@ -457,6 +469,8 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/services/aaa/auth")
     @app.post("/api/net/device/{name}/services/aaa/auth")
+    @app.post("/api/device/{name}/aaa/auth")
+    @app.post("/api/net/device/{name}/aaa/auth")
     def device_aaa_auth(name: str, body: dict = Body(...)):
         _dev, cfg = _get_device_services_cfg(name)
         username = body.get("username", "")

@@ -240,10 +240,13 @@ function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: st
     return (
       <Card className="flex-1 overflow-auto border-amber-500/30 bg-amber-500/5">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-sm text-amber-400">
-            <Terminal className="h-4 w-4" />
-            OpenDaylight (ODL) Kontrolleri — Docker orqali tezkor ishga tushirish
-          </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-sm text-amber-400">
+              <Terminal className="h-4 w-4" />
+              OpenDaylight (ODL) Kontrolleri — Docker orqali tezkor ishga tushirish
+            </CardTitle>
+            <ControllerProbeButton ip={ip} port={port} />
+          </div>
         </CardHeader>
         <CardContent className="space-y-3 text-xs leading-relaxed">
           <div>
@@ -287,10 +290,13 @@ function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: st
     return (
       <Card className="flex-1 overflow-auto border-emerald-500/30 bg-emerald-500/5">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-sm text-emerald-400">
-            <Terminal className="h-4 w-4" />
-            Floodlight Kontrolleri — Docker orqali tezkor ishga tushirish
-          </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-sm text-emerald-400">
+              <Terminal className="h-4 w-4" />
+              Floodlight Kontrolleri — Docker orqali tezkor ishga tushirish
+            </CardTitle>
+            <ControllerProbeButton ip={ip} port={port} />
+          </div>
         </CardHeader>
         <CardContent className="space-y-3 text-xs leading-relaxed">
           <div>
@@ -327,10 +333,13 @@ function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: st
   return (
     <Card className="flex-1 overflow-auto border-purple-500/30 bg-purple-500/5">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-sm text-purple-400">
-          <Terminal className="h-4 w-4" />
-          Masofaviy SDN Kontroller (Remote) — Quickstart Docker tavsiyalari
-        </CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="flex items-center gap-2 text-sm text-purple-400">
+            <Terminal className="h-4 w-4" />
+            Masofaviy SDN Kontroller (Remote) — Quickstart Docker tavsiyalari
+          </CardTitle>
+          <ControllerProbeButton ip={ip} port={port} />
+        </div>
       </CardHeader>
       <CardContent className="space-y-3 text-xs leading-relaxed">
         <p className="text-muted-foreground">

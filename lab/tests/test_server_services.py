@@ -6,6 +6,7 @@ from lab.drivers.demo_driver import DemoDriver
 from lab.server import create_app
 from lab.server_roles import (
     DEFAULT_PRESETS,
+    SEVERITY_NAMES,
     SERVER_ROLES,
     apply_server_role,
     get_server_services,
@@ -61,7 +62,6 @@ def get_enterprise_server_project():
     }
 
 
-
 class TestServerServices(unittest.TestCase):
 
     def test_server_roles_and_presets_completeness(self):
@@ -75,7 +75,12 @@ class TestServerServices(unittest.TestCase):
             assert info["role"] == r
             if r != "multi":
                 assert r in info["active_services"]
+            else:
+                assert len(info["active_services"]) >= 8
 
+        # Invalid role raises ValueError
+        with self.assertRaises(ValueError):
+            apply_server_role({}, "invalid_role")
 
     def test_http_request_processing_and_logging(self):
         cfg = {}
@@ -92,21 +97,26 @@ class TestServerServices(unittest.TestCase):
         assert res_custom["status"] == 200
         assert res_custom["body"] == "<h1>Custom Page</h1>"
 
+        # POST / upload file or data endpoint
+        cfg["services"]["web"]["files"]["/api/data"] = '{"ok": true}'
+        res_post = process_http_request(cfg, url="/api/data", method="POST", body='{"key": "value"}', client_ip="10.0.1.22")
+        assert res_post["status"] == 200
+
         # HEAD request
         res_head = process_http_request(cfg, url="/index.html", method="HEAD")
         assert res_head["status"] == 200
         assert res_head["body"] == ""
         assert "Content-Length" in res_head["headers"]
 
-        # 404
+        # 404 Not Found
         res_404 = process_http_request(cfg, url="/notfound.html")
         assert res_404["status"] == 404
 
-        # Access logs
+        # Access logs verification
         logs = cfg["services"]["web"]["logs"]
-        assert len(logs) == 4
+        assert len(logs) == 5
         assert logs[0]["client_ip"] == "10.0.1.20"
-
+        assert logs[0]["method"] == "GET"
 
     def test_dns_queries_a_cname_and_reverse_ptr(self):
         cfg = {}
@@ -115,6 +125,8 @@ class TestServerServices(unittest.TestCase):
         cfg["services"]["dns"]["records"].extend([
             {"domain": "alias.lab", "type": "CNAME", "target": "web.lab", "ttl": 300},
             {"domain": "10.0.1.10.in-addr.arpa", "type": "PTR", "target": "web.lab", "ttl": 3600},
+            {"domain": "corp.lab", "type": "MX", "target": "mail.corp.lab", "ttl": 3600},
+            {"domain": "corp.lab", "type": "TXT", "target": "v=spf1 include:mail.corp.lab ~all", "ttl": 3600},
         ])
 
         # 1. A Record
@@ -134,10 +146,19 @@ class TestServerServices(unittest.TestCase):
         assert res_ptr["status"] == "NOERROR"
         assert any("web.lab" in ans["target"] or "dns.lab" in ans["target"] for ans in res_ptr["answers"])
 
-        # 4. NXDOMAIN
+        # 4. MX Record
+        res_mx = process_dns_query(cfg, domain="corp.lab", qtype="MX")
+        assert res_mx["status"] == "NOERROR"
+        assert res_mx["answers"][0]["target"] == "mail.corp.lab"
+
+        # 5. TXT Record
+        res_txt = process_dns_query(cfg, domain="corp.lab", qtype="TXT")
+        assert res_txt["status"] == "NOERROR"
+        assert "v=spf1" in res_txt["answers"][0]["target"]
+
+        # 6. NXDOMAIN
         res_nx = process_dns_query(cfg, domain="nonexistent.lab", qtype="A")
         assert res_nx["status"] == "NXDOMAIN"
-
 
     def test_dhcp_pools_and_option_6_resolution(self):
         enterprise_server_project = get_enterprise_server_project()
@@ -165,24 +186,24 @@ class TestServerServices(unittest.TestCase):
         assert l["dns"] == "10.0.1.10"
         assert l["gateway"] == "10.0.1.1"
 
-        # Check client config updated
+        # Check client config updated with DHCP lease
         pc = proj_res["devices"]["pc1"]["config"]
         assert pc["dns"] == "10.0.1.10"
         assert pc["gateway"] == "10.0.1.1"
-
 
     def test_syslog_severity_and_filtering(self):
         cfg = {}
         apply_server_role(cfg, "syslog")
 
-        # Log severities 0 through 7
+        # Verify all severity levels 0 through 7
         for sev in range(8):
+            assert sev in SEVERITY_NAMES
             log_syslog_message(
                 cfg,
                 source=f"dev{sev}",
                 severity=sev,
                 facility="LOCAL7" if sev % 2 == 0 else "SYS",
-                message=f"System event severity {sev}"
+                message=f"System event severity {sev} ({SEVERITY_NAMES[sev]})"
             )
 
         assert len(cfg["services"]["syslog"]["buffer"]) == 8
@@ -203,7 +224,6 @@ class TestServerServices(unittest.TestCase):
         dev0_logs = get_syslog_logs(cfg, source="dev0")
         assert len(dev0_logs) == 1
         assert dev0_logs[0]["source"] == "dev0"
-
 
     def test_tftp_file_transfer_simulation(self):
         cfg = {}
@@ -231,6 +251,9 @@ class TestServerServices(unittest.TestCase):
         assert read_back["ok"] is True
         assert "service password-encryption" in read_back["data"]
 
+        # Nonexistent file
+        missing = process_tftp_transfer(cfg, action="GET", filename="not-found.bin")
+        assert missing["ok"] is False
 
     def test_aaa_radius_authentication(self):
         cfg = {}
@@ -254,6 +277,35 @@ class TestServerServices(unittest.TestCase):
         auth_secret = process_aaa_auth(cfg, username="admin", password="Cisco123!", secret="badsecret")
         assert auth_secret["authenticated"] is False
 
+        # Unknown user
+        auth_unknown = process_aaa_auth(cfg, username="nobody", password="Cisco123!", secret="cisco123")
+        assert auth_unknown["authenticated"] is False
+
+    def test_ntp_and_mail_simulation(self):
+        cfg = {}
+        apply_server_role(cfg, "multi")
+
+        # NTP query
+        ntp_res = process_ntp_query(cfg, client_ip="10.0.1.50")
+        assert ntp_res["ok"] is True
+        assert ntp_res["stratum"] == 1
+        assert "reference" in ntp_res
+        assert "timestamp" in ntp_res
+        assert ntp_res["client_ip"] == "10.0.1.50"
+
+        # Mail send and list
+        mail_res = process_mail_send(
+            cfg,
+            sender="alice@corp.lab",
+            recipient="admin@corp.lab",
+            subject="Test Mail",
+            body="Hello from enterprise lab."
+        )
+        assert mail_res["ok"] is True
+
+        inbox = process_mail_list(cfg, recipient="admin@corp.lab")
+        assert len(inbox) >= 2
+        assert any(m["subject"] == "Test Mail" for m in inbox)
 
     def test_server_inspect_all_seven_sections(self):
         enterprise_server_project = get_enterprise_server_project()
@@ -278,7 +330,6 @@ class TestServerServices(unittest.TestCase):
         finally:
             drv.stop()
 
-
     def test_server_api_full_flow(self):
         enterprise_server_project = get_enterprise_server_project()
         app = create_app("demo")
@@ -290,22 +341,22 @@ class TestServerServices(unittest.TestCase):
             assert r.status_code == 200
             assert "active_services" in r.json()
 
-            # 2. Preset
+            # 2. Preset (/services/preset)
             r = c.post("/api/device/srv1/services/preset", json={"role": "web"})
             assert r.status_code == 200
             assert r.json()["role"] == "web"
 
-            # 3. HTTP Request
+            # 3. HTTP Request (/services/http/request)
             r = c.post("/api/device/srv1/services/http/request", json={"url": "/index.html"})
             assert r.status_code == 200
             assert "NetLab Web Server" in r.json()["body"]
 
-            # 4. DNS Query
+            # 4. DNS Query (/services/dns/query)
             r = c.post("/api/device/srv1/services/dns/query", json={"domain": "router.lab"})
             assert r.status_code == 200
             assert r.json()["status"] == "NOERROR"
 
-            # 5. Syslog Send & Logs
+            # 5. Syslog Send & Logs (/services/syslog/send and /services/syslog/logs)
             r = c.post("/api/device/srv1/services/syslog/send", json={
                 "source": "router1",
                 "severity": 2,
@@ -319,7 +370,7 @@ class TestServerServices(unittest.TestCase):
             assert r_logs.status_code == 200
             assert len(r_logs.json()["logs"]) >= 1
 
-            # 6. TFTP
+            # 6. TFTP (/services/tftp/transfer)
             r = c.post("/api/device/srv1/services/tftp/transfer", json={
                 "action": "GET",
                 "filename": "c2900-universalk9-mz.SPA.151-4.M4.bin"
@@ -327,7 +378,7 @@ class TestServerServices(unittest.TestCase):
             assert r.status_code == 200
             assert r.json()["ok"] is True
 
-            # 7. AAA Auth
+            # 7. AAA Auth (/services/aaa/auth)
             r = c.post("/api/device/srv1/services/aaa/auth", json={
                 "username": "operator",
                 "password": "Operator123!",
@@ -335,6 +386,63 @@ class TestServerServices(unittest.TestCase):
             })
             assert r.status_code == 200
             assert r.json()["authenticated"] is True
+
+            c.post("/api/net/stop")
+
+    def test_server_api_direct_endpoints(self):
+        """Tests the direct REST API endpoint paths: /preset, /http/request, /dns/query, /syslog/send, /tftp/transfer, /aaa/auth."""
+        enterprise_server_project = get_enterprise_server_project()
+        app = create_app("demo")
+        with TestClient(app) as c:
+            c.post("/api/net/start", json={"project": enterprise_server_project})
+
+            # /preset
+            r_preset = c.post("/api/device/srv1/preset", json={"role": "multi"})
+            assert r_preset.status_code == 200
+            assert r_preset.json()["role"] == "multi"
+
+            # /http/request
+            r_http = c.post("/api/device/srv1/http/request", json={"url": "/index.html", "method": "GET"})
+            assert r_http.status_code == 200
+            assert "NetLab Web Server" in r_http.json()["body"]
+
+            # /dns/query
+            r_dns = c.post("/api/device/srv1/dns/query", json={"domain": "web.lab", "qtype": "A"})
+            assert r_dns.status_code == 200
+            assert r_dns.json()["status"] == "NOERROR"
+            assert r_dns.json()["answers"][0]["target"] == "10.0.1.10"
+
+            # /syslog/send and /syslog/logs
+            r_syslog = c.post("/api/device/srv1/syslog/send", json={
+                "source": "firewall1",
+                "severity": 1,
+                "facility": "SECURITY",
+                "message": "Direct alert logged"
+            })
+            assert r_syslog.status_code == 200
+            assert r_syslog.json()["ok"] is True
+
+            r_logs = c.get("/api/device/srv1/syslog/logs?source=firewall1")
+            assert r_logs.status_code == 200
+            assert len(r_logs.json()["logs"]) == 1
+
+            # /tftp/transfer
+            r_tftp = c.post("/api/device/srv1/tftp/transfer", json={
+                "action": "GET",
+                "filename": "router-running-config.cfg"
+            })
+            assert r_tftp.status_code == 200
+            assert r_tftp.json()["ok"] is True
+
+            # /aaa/auth
+            r_aaa = c.post("/api/device/srv1/aaa/auth", json={
+                "username": "admin",
+                "password": "Cisco123!",
+                "secret": "cisco123"
+            })
+            assert r_aaa.status_code == 200
+            assert r_aaa.json()["authenticated"] is True
+            assert r_aaa.json()["privilege"] == 15
 
             c.post("/api/net/stop")
 
