@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Pause, Play, Trash } from 'lucide-react'
+import { ChevronDown, ChevronUp, Download, Pause, Play, Trash } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Segmented } from '@/components/ui/tabs'
@@ -51,6 +51,31 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
     return `${a.dev}:${a.port} → ${b.dev}:${b.port}`
   }
   const rows = tab === 'pkt' ? pkts.current.filter((p) => !hidden.has(p.proto)).slice(-300) : []
+
+  const exportPcap = async () => {
+    try {
+      const payload = pkts.current.length > 0 ? pkts.current : rows
+      if (payload.length === 0) {
+        return toast("Eksport qilish uchun paketlar yo'q", 'warn')
+      }
+      const res = await fetch('/api/telemetry/pcap/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ packets: payload, filename: `capture_${Date.now()}.pcap` }),
+      })
+      if (!res.ok) throw new Error('PCAP yaratishda xatolik')
+      const blob = await res.blob()
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `netlab_capture_${Date.now()}.pcap`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+      toast("Wireshark PCAP fayli yuklab olindi", 'ok')
+    } catch (e: any) {
+      toast(`Xatolik: ${e.message}`, 'error')
+    }
+  }
+
   return (
     <section className="glass flex min-h-0 flex-col overflow-hidden rounded-xl">
       <div className="flex items-center gap-3 border-b px-2 py-1.5">
@@ -65,6 +90,11 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
         )}
         <div className="flex-1" />
         <span className="text-[11px] text-muted-foreground">{count} paket</span>
+        {tab === 'pkt' && (
+          <Button size="xs" variant="ghost" onClick={exportPcap} title="Barcha ushlangan paketlarni Wireshark (.pcap) formatida yuklab olish">
+            <Download className="h-3 w-3 mr-1" /> PCAP
+          </Button>
+        )}
         <Button size="xs" variant="ghost" onClick={() => setPaused(!paused)}>{paused ? <><Play /> Davom</> : <><Pause /> Pauza</>}</Button>
         <Button size="xs" variant="ghost" onClick={() => { (tab === 'pkt' ? pkts : logs).current = []; force((x) => x + 1) }}><Trash /> Tozalash</Button>
         <Button size="icon" variant="ghost" className="h-7 w-7" onClick={onToggle}>{collapsed ? <ChevronUp /> : <ChevronDown />}</Button>

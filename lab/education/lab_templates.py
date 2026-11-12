@@ -117,6 +117,48 @@ LAB_TEMPLATES: Dict[str, Dict[str, Any]] = {
             {"id": "default_deny", "name": "Default Deny Security Posture", "points": 10.0, "remediation_hint": "Set default firewall policy to 'drop'."},
         ],
     },
+    "lab5": {
+        "lab_id": "lab5",
+        "title": "Lab 5: BGP Multi-Homing & Path Selection",
+        "description": "Validation of BGP ASN configuration, eBGP neighbor peering, prefix advertisement, local preference, and AS-path prepending.",
+        "max_score": 100.0,
+        "passing_threshold_pct": 70.0,
+        "rubric": [
+            {"id": "bgp_asn", "name": "BGP Autonomous System Number (ASN)", "points": 20.0, "remediation_hint": "Configure valid 2-byte or 4-byte ASN in router bgp <ASN>."},
+            {"id": "bgp_neighbor", "name": "eBGP Remote Neighbor Peering", "points": 25.0, "remediation_hint": "Configure 'neighbor <IP> remote-as <ASN>' statement."},
+            {"id": "network_stmt", "name": "IPv4 Prefix Advertisement (Network)", "points": 20.0, "remediation_hint": "Add 'network <prefix> mask <mask>' in BGP configuration."},
+            {"id": "local_pref", "name": "Outbound Path Selection: Local-Preference", "points": 20.0, "remediation_hint": "Set route-map applying local-preference 200 for primary uplink."},
+            {"id": "as_prepend", "name": "Inbound Traffic Engineering: AS-Path Prepending", "points": 15.0, "remediation_hint": "Configure 'set as-path prepend <ASN> <ASN>' on backup peering."},
+        ],
+    },
+    "lab6": {
+        "lab_id": "lab6",
+        "title": "Lab 6: Enterprise SD-WAN & VXLAN Overlay",
+        "description": "Validation of multi-cloud network overlay: VTEP endpoints, VNI 100/200 mapping, WireGuard crypto tunnels, and dynamic SLA steering.",
+        "max_score": 100.0,
+        "passing_threshold_pct": 70.0,
+        "rubric": [
+            {"id": "vtep_cfg", "name": "VXLAN Tunnel End Point (VTEP) Provisioning", "points": 20.0, "remediation_hint": "Configure VTEP interface with local loopback endpoint."},
+            {"id": "vni_map", "name": "VXLAN Network Identifier (VNI) Segmentation", "points": 20.0, "remediation_hint": "Bind VLANs to VNIs (e.g. VNI 100 for Corp, 200 for Guest)."},
+            {"id": "wg_vpn", "name": "WireGuard Noise IK Cryptographic Peering", "points": 20.0, "remediation_hint": "Configure WireGuard public key and allowed-ips 0.0.0.0/0."},
+            {"id": "sla_policy", "name": "Application-Aware SLA Policy Mapping", "points": 25.0, "remediation_hint": "Map VoIP EF to jitter < 10ms and Video AF41 to loss < 1%."},
+            {"id": "failover", "name": "Dynamic Sub-50ms SD-WAN Path Failover", "points": 15.0, "remediation_hint": "Verify secondary path failover when primary link suffers packet loss."},
+        ],
+    },
+    "lab7": {
+        "lab_id": "lab7",
+        "title": "Lab 7: P4-16 In-Band Telemetry (INT)",
+        "description": "Validation of P4-16 programmable dataplane pipeline, INT v2.1 hop-by-hop metadata insertion, switch latency tracking, and queue depth.",
+        "max_score": 100.0,
+        "passing_threshold_pct": 70.0,
+        "rubric": [
+            {"id": "p4_pipeline", "name": "P4-16 Match-Action Ingress/Egress Pipeline", "points": 20.0, "remediation_hint": "Define parser, ingress processing, and deparser blocks."},
+            {"id": "int_header", "name": "INT v2.1 Header Shim & Instruction Bitmask", "points": 25.0, "remediation_hint": "Insert INT shim header with instruction mask (0x8000 for switch_id, 0x4000 for latency)."},
+            {"id": "switch_latency", "name": "Hop-by-Hop Switch Egress Latency Telemetry", "points": 20.0, "remediation_hint": "Record standard_metadata.egress_global_timestamp delta."},
+            {"id": "queue_occupancy", "name": "Buffer Occupancy & Queue Depth Telemetry", "points": 20.0, "remediation_hint": "Append standard_metadata.deq_qdepth to INT metadata stack."},
+            {"id": "int_sink", "name": "INT Sink Decapsulation & Report Export", "points": 15.0, "remediation_hint": "At egress edge switch, strip INT header and emit telemetry report."},
+        ],
+    },
 }
 
 

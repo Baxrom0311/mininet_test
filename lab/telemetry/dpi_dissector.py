@@ -425,6 +425,40 @@ class DPIDissector:
     def _detect_app(sport: int, dport: int, payload: bytes) -> Optional[str]:
         """Port va xom yuklama asosida L7 protokolini aniqlaydi."""
         ports = {sport, dport}
+
+        # VXLAN Overlay (UDP 4789)
+        if 4789 in ports:
+            if len(payload) >= 8 and (payload[0] & 0x08):
+                vni = (payload[4] << 16) | (payload[5] << 8) | payload[6]
+                return f"VXLAN (VNI {vni})"
+            return "VXLAN Encapsulation"
+
+        # WireGuard VPN (UDP 51820)
+        if 51820 in ports:
+            if len(payload) >= 4:
+                msg_type = payload[0]
+                type_names = {1: "Handshake Initiation", 2: "Handshake Response", 3: "Cookie Reply", 4: "Transport Data"}
+                return f"WireGuard ({type_names.get(msg_type, 'Packet')})"
+            return "WireGuard VPN"
+
+        # QUIC / HTTP/3 (UDP 443 / 8443)
+        if (443 in ports or 8443 in ports) and len(payload) >= 5:
+            first_byte = payload[0]
+            if first_byte & 0x80:  # Long Header
+                quic_type = (first_byte & 0x30) >> 4
+                types_map = {0: "Initial", 1: "0-RTT", 2: "Handshake", 3: "Retry"}
+                return f"HTTP/3 QUIC ({types_map.get(quic_type, 'Long Header')})"
+            elif first_byte & 0x40:  # Short Header 1-RTT
+                return "HTTP/3 QUIC (1-RTT Data)"
+
+        # BGP Routing (TCP 179)
+        if 179 in ports:
+            if len(payload) >= 19 and payload[:16] == b"\xff" * 16:
+                bgp_type = payload[18]
+                bgp_names = {1: "OPEN", 2: "UPDATE", 3: "NOTIFICATION", 4: "KEEPALIVE", 5: "ROUTE-REFRESH"}
+                return f"BGP ({bgp_names.get(bgp_type, f'Type {bgp_type}')})"
+            return "BGP Routing"
+
         if 80 in ports or 8080 in ports:
             return "HTTP"
         if 443 in ports or 8443 in ports:
@@ -444,6 +478,10 @@ class DPIDissector:
         if 5004 in ports or 5005 in ports:
             return "RTP"
         if 6633 in ports or 6653 in ports:
+            if len(payload) >= 4:
+                of_ver = payload[0]
+                of_type = payload[1]
+                return f"OpenFlow v{of_ver}.0 (Type {of_type})"
             return "OpenFlow"
 
         # Bayt tekshiruvi (masalan HTTP metodlari)

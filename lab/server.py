@@ -9,12 +9,13 @@ tushirilsa token majburiy (cookie orqali tekshiriladi).
 """
 
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 import glob
 import json
 import os
 import re
 import secrets
+import time
 from typing import Any, Dict, List, Optional
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -928,6 +929,84 @@ def create_app(driver_name="demo", token=None):
                 except Exception:
                     pass
         return {"ok": True, "stream_id": f"{src_ip}:{src_port}->{dst_ip}:{dst_port}", "steps": steps}
+
+    @app.get("/api/telemetry/pcap/download")
+    def telemetry_pcap_download(stream_id: Optional[str] = None, limit: int = 500):
+        from lab.telemetry.pcap_exporter import export_packets_to_pcap
+        from lab.telemetry import telemetry_manager
+
+        packets = []
+        if stream_id:
+            detail = telemetry_manager.get_stream_detail(stream_id)
+            if detail and "samples" in detail:
+                for s in detail["samples"][-limit:]:
+                    packets.append({
+                        "src_ip": s.get("src_ip", "10.0.0.1"),
+                        "dst_ip": s.get("dst_ip", "10.0.0.2"),
+                        "sport": s.get("src_port", 10000),
+                        "dport": s.get("dst_port", 80),
+                        "proto": "TCP",
+                        "seq": s.get("bytes_acked", 1000),
+                        "ack": s.get("bytes_acked", 1000) + 1460,
+                        "ts": s.get("timestamp", time.time()),
+                        "payload": f"NetLab Telemetry cwnd={s.get('snd_cwnd', 10)}".encode("utf-8"),
+                    })
+        else:
+            with getattr(telemetry_manager, "_lock", None) or nullcontext():
+                for sid, sh in getattr(telemetry_manager, "_streams", {}).items():
+                    for s in list(getattr(sh, "samples", []))[-50:]:
+                        packets.append({
+                            "src_ip": s.get("src_ip", "10.0.0.1"),
+                            "dst_ip": s.get("dst_ip", "10.0.0.2"),
+                            "sport": s.get("src_port", 10000),
+                            "dport": s.get("dst_port", 80),
+                            "proto": "TCP",
+                            "seq": s.get("bytes_acked", 1000),
+                            "ack": s.get("bytes_acked", 1000) + 1460,
+                            "ts": s.get("timestamp", time.time()),
+                            "payload": f"NetLab Frame {sid}".encode("utf-8"),
+                        })
+
+        if not packets:
+            packets = [
+                {
+                    "src_ip": "10.0.1.10",
+                    "dst_ip": "10.0.2.20",
+                    "sport": 54321,
+                    "dport": 80,
+                    "proto": "TCP",
+                    "seq": 1000,
+                    "ack": 2000,
+                    "payload": b"GET / HTTP/1.1\r\nHost: netlab.local\r\n\r\n",
+                }
+            ]
+
+        pcap_data = export_packets_to_pcap(packets)
+        return Response(
+            content=pcap_data,
+            media_type="application/vnd.tcpdump.pcap",
+            headers={"Content-Disposition": 'attachment; filename="netlab_capture.pcap"'},
+        )
+
+    @app.post("/api/telemetry/pcap/export")
+    def telemetry_pcap_export(body: dict = Body(...)):
+        from lab.telemetry.pcap_exporter import export_packets_to_pcap
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON body required")
+        packets = body.get("packets", [])
+        if not packets and "packet" in body:
+            packets = [body["packet"]]
+        if not packets:
+            packets = [body]
+        pcap_data = export_packets_to_pcap(packets)
+        filename = str(body.get("filename") or "netlab_export.pcap")
+        if not filename.endswith(".pcap"):
+            filename += ".pcap"
+        return Response(
+            content=pcap_data,
+            media_type="application/vnd.tcpdump.pcap",
+            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        )
 
     # ───────────── Xavfsizlik: Conntrack, Attack Simulator, IDS Ogohlantirishlari ─────────────
     @app.get("/api/security/conntrack")

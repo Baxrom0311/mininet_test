@@ -30,6 +30,7 @@ from lab.telemetry.int_collector import (
     int_telemetry_collector,
     int_simulator,
 )
+from lab.telemetry.pcap_exporter import PCAPWriter, export_packets_to_pcap, synthesize_ethernet_frame
 
 __all__ = [
     "TCPInfoCollector",
@@ -62,4 +63,7 @@ __all__ = [
     "INTSimulator",
     "int_telemetry_collector",
     "int_simulator",
+    "PCAPWriter",
+    "export_packets_to_pcap",
+    "synthesize_ethernet_frame",
 ]
