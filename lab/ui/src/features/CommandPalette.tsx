@@ -1,7 +1,7 @@
 /** Buyruqlar palitrasi (Ctrl+K): qurilma, ssenariy, dastur, namuna va buyruqlarni tez qidirish. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { Activity, BarChart3, Cpu, FilePlus2, FolderOpen, LineChart, Maximize2, Moon, Network, Play, Redo2, Save, Search, Shield, Square, Undo2 } from 'lucide-react'
+import { Activity, BarChart3, Cpu, FilePlus2, FolderOpen, Globe, GraduationCap, LineChart, Maximize2, Moon, Network, Play, Redo2, Save, Search, Shield, Square, Undo2 } from 'lucide-react'
 import { DeviceIcon } from '@/components/DeviceIcon'
 import { toast } from '@/components/ui/toast'
 import { api } from '@/lib/api'
@@ -32,6 +32,9 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'ws-canvas', group: 'Ishchi Fazolar', label: 'Topologiya Kanvasi', icon: <Network />, run: () => setActiveTab('canvas') },
       { id: 'ws-telemetry', group: 'Ishchi Fazolar', label: 'L4 Telemetriya Observatoriyasi', icon: <Activity />, run: () => setActiveTab('telemetry') },
       { id: 'ws-security', group: 'Ishchi Fazolar', label: 'Security Studio & Conntrack', icon: <Shield />, run: () => setActiveTab('security') },
+      { id: 'ws-sdwan', group: 'Ishchi Fazolar', label: 'SD-WAN & Multi-Cloud Overlay', icon: <Globe />, run: () => setActiveTab('sdwan') },
+      { id: 'ws-twin', group: 'Ishchi Fazolar', label: 'Network Digital Twin Studio', icon: <Cpu />, run: () => setActiveTab('twin') },
+      { id: 'ws-education', group: 'Ishchi Fazolar', label: 'Cisco NetAcad Auto-Grader', icon: <GraduationCap />, run: () => setActiveTab('education') },
       { id: 'ws-results', group: 'Ishchi Fazolar', label: 'Natijalar va Tahlil', icon: <BarChart3 />, run: () => setActiveTab('results') },
       { id: 'run', group: 'Buyruqlar', label: isRunning ? "Tarmoqni to'xtatish" : 'Tarmoqni ishga tushirish', icon: isRunning ? <Square /> : <Play />, run: () => (isRunning ? stopNet() : startNet()) },
       { id: 'save', group: 'Buyruqlar', label: 'Loyihani saqlash', hint: 'Ctrl+S', icon: <Save />, run: () => saveProject().catch((e) => toast(e.message, 'error')) },
@@ -41,6 +44,9 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'results', group: 'Buyruqlar', label: 'Natijalar va solishtirish', icon: <BarChart3 />, run: () => openWin('results', 'main', { w: 1060, h: 700 }) },
       { id: 'telemetry', group: 'Buyruqlar', label: 'L4 Observatory (Transport Qatlami Telemetriyasi)', icon: <Activity />, run: () => openWin('telemetry', 'main', { w: 980, h: 680 }) },
       { id: 'security', group: 'Buyruqlar', label: 'Security Studio (Conntrack & Attack Simulator)', icon: <Shield />, run: () => openWin('security', 'studio', { w: 1060, h: 680 }) },
+      { id: 'sdwan', group: 'Buyruqlar', label: 'SD-WAN Studio (VXLAN EVPN & WireGuard)', icon: <Globe />, run: () => openWin('sdwan', 'studio', { w: 1060, h: 680 }) },
+      { id: 'twin', group: 'Buyruqlar', label: 'Digital Twin Studio (What-If Solveri)', icon: <Cpu />, run: () => openWin('twin', 'studio', { w: 1060, h: 680 }) },
+      { id: 'education', group: 'Buyruqlar', label: 'NetAcad Auto-Grader Workbench', icon: <GraduationCap />, run: () => openWin('education', 'studio', { w: 1060, h: 680 }) },
       { id: 'theme', group: 'Buyruqlar', label: 'Kun / tun mavzusi', icon: <Moon />, run: onToggleTheme },
       { id: 'new', group: 'Buyruqlar', label: 'Yangi loyiha', icon: <FilePlus2 />, run: () => {
         if (running()) return toast("Avval tarmoqni to'xtating", 'warn')

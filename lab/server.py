@@ -9,6 +9,7 @@ tushirilsa token majburiy (cookie orqali tekshiriladi).
 """
 
 import asyncio
+from contextlib import asynccontextmanager
 import glob
 import json
 import os
@@ -65,25 +66,24 @@ def create_app(driver_name="demo", token=None):
         from lab.drivers.demo_driver import DemoDriver
         driver = DemoDriver(bus)
 
-    app = FastAPI(title="NetLab", docs_url="/api/docs", redoc_url=None)
-    app.state.driver = driver
-    app.state.bus = bus
-    app.state.token = token
     runs = RunManager(bus, driver)
-    app.state.runs = runs
     os.makedirs(PROJECTS_DIR, exist_ok=True)
 
-    @app.on_event("startup")
-    async def _startup():
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
         bus.bind_loop(asyncio.get_running_loop())
-
-    @app.on_event("shutdown")
-    def _shutdown():
+        yield
         runs.close()
         try:
             driver.stop()
         except Exception:  # noqa: BLE001
             pass
+
+    app = FastAPI(title="NetLab", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
+    app.state.driver = driver
+    app.state.bus = bus
+    app.state.token = token
+    app.state.runs = runs
 
     # ───────────── token himoyasi ─────────────
     def _authorized(cookies, query):

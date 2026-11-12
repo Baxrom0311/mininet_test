@@ -3,9 +3,12 @@ import {
   Activity,
   BarChart3,
   ChevronDown,
+  Cpu,
   Download,
   FilePlus2,
   FolderOpen,
+  Globe,
+  GraduationCap,
   Moon,
   Network,
   Play,
@@ -251,7 +254,40 @@ export function Topbar() {
           )}
         >
           <Shield className="h-3.5 w-3.5 text-rose-400" />
-          <span>Xavfsizlik Studio</span>
+          <span>Xavfsizlik</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('sdwan')}
+          className={cn(
+            'flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all',
+            activeTab === 'sdwan' ? 'bg-background text-foreground shadow-sm font-semibold' : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <Globe className="h-3.5 w-3.5 text-cyan-400" />
+          <span>SD-WAN</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('twin')}
+          className={cn(
+            'flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all',
+            activeTab === 'twin' ? 'bg-background text-foreground shadow-sm font-semibold' : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <Cpu className="h-3.5 w-3.5 text-purple-400" />
+          <span>Raqamli Egizak</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('education')}
+          className={cn(
+            'flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all',
+            activeTab === 'education' || activeTab === 'grader' ? 'bg-background text-foreground shadow-sm font-semibold' : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <GraduationCap className="h-3.5 w-3.5 text-amber-400" />
+          <span>NetAcad Grader</span>
         </button>
 
         <button
