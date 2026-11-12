@@ -153,7 +153,7 @@ export function EducationStudio({ win }: { win?: Win }) {
   const curLab = labs.find((l) => l.lab_id === selectedLabId) || labs[0]
 
   const content = (
-    <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
+    <div className="flex h-full w-full min-h-0 flex-1 flex-col gap-3 overflow-auto p-3">
       {/* Yuqori Header Banner */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-card/60 p-3.5 shadow-sm">
         <div className="flex items-center gap-3">
