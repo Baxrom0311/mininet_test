@@ -44,6 +44,10 @@ class InterfaceConfig:
     protocol: str = "down"                # up / down
     description: str = ""
     dot1q_vlan: Optional[int] = None
+    switchport_mode: Optional[str] = None  # access / trunk
+    access_vlan: Optional[int] = None      # 1-4094
+    trunk_vlans: Optional[str] = None      # e.g. "10,20" or "1-4094"
+    is_switchport: bool = False
 
     @property
     def is_up(self) -> bool:
@@ -173,41 +177,48 @@ class CiscoIOSEmulator:
 
     def execute(self, cmd_raw: str) -> Dict[str, Any]:
         """Cisco IOS buyrug'ini tahlil qiladi va ijro etadi."""
-        cmd = cmd_raw.strip()
-        if not cmd:
+        # 1. Buyruqni tozalash: Tasodifiy bittalik/ikkitalik qo'shtirnoqlarni tozalash
+        cmd = cmd_raw.strip().strip("'\"").strip()
+        if not cmd or cmd.startswith("!"):
             return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
 
         self.command_history.append(cmd)
         parts = cmd.split()
         first = parts[0].lower()
 
-        # ───────────── Global buyruqlar: exit, end, do ─────────────
-        if first == "exit":
+        # ───────────── Global buyruqlar: exit, end, enable, do ─────────────
+        if first in ("exit", "ex"):
             return self._handle_exit()
         elif first == "end":
             self.mode = PromptMode.PRIV_EXEC
             self.current_intf = None
             return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+        elif first in ("en", "enable"):
+            if self.mode == PromptMode.USER_EXEC:
+                self.mode = PromptMode.PRIV_EXEC
+            # Agar allaqachon PRIV_EXEC yoki CONFIG/SUB-CONFIG rejimlarida bo'lsa xatosiz no-op
+            return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
         elif first == "do" and len(parts) > 1:
             saved_mode = self.mode
+            saved_intf = self.current_intf
             self.mode = PromptMode.PRIV_EXEC
             try:
                 res = self.execute(" ".join(parts[1:]))
             finally:
                 self.mode = saved_mode
+                self.current_intf = saved_intf
             res["prompt"] = self.get_prompt()
             res["mode"] = self.mode.value
             return res
 
         # ───────────── USER EXEC MODE (Router>) ─────────────
         if self.mode == PromptMode.USER_EXEC:
-            if first in ("en", "enable"):
-                self.mode = PromptMode.PRIV_EXEC
-                return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
-            elif first == "show":
+            if first in ("sh", "show"):
                 return self._handle_show(parts[1:])
             elif first == "ping":
                 return self._handle_ping(parts[1:])
+            elif first in ("traceroute", "trace"):
+                return self._handle_traceroute(parts[1:])
             else:
                 return {
                     "output": f"% Noma'lum buyruq yoki kirish taqiqlangan: '{cmd}'. 'enable' buyrug'ini kiriting.",
@@ -220,18 +231,23 @@ class CiscoIOSEmulator:
             if first in ("disable", "dis"):
                 self.mode = PromptMode.USER_EXEC
                 return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
-            elif first in ("conf", "config", "configure") and len(parts) > 1 and parts[1].lower().startswith("t"):
+            elif first in ("conf", "con", "config", "configure") and (len(parts) == 1 or parts[1].lower().startswith("t")):
                 self.mode = PromptMode.CONFIG
                 return {
                     "output": "Enter configuration commands, one per line.  End with CNTL/Z.",
                     "prompt": self.get_prompt(),
                     "mode": self.mode.value,
                 }
-            elif first == "show":
+            elif first in ("sh", "show"):
                 return self._handle_show(parts[1:])
             elif first == "ping":
                 return self._handle_ping(parts[1:])
-            elif first in ("wr", "write", "copy") and (first in ("wr", "write") or "run" in cmd.lower()):
+            elif first in ("traceroute", "trace"):
+                return self._handle_traceroute(parts[1:])
+            elif (
+                first in ("wr", "write")
+                or (first == "copy" and len(parts) >= 3 and parts[1].lower().startswith("run") and parts[2].lower().startswith("start"))
+            ):
                 return {"output": "Building configuration...\n[OK]", "prompt": self.get_prompt(), "mode": self.mode.value}
             else:
                 return {
@@ -273,7 +289,7 @@ class CiscoIOSEmulator:
                     self.mode = PromptMode.CONFIG_ROUTER_BGP
                     return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
 
-            elif first == "ip" and len(parts) >= 4 and parts[1].lower() == "route":
+            elif first == "ip" and len(parts) >= 4 and parts[1].lower() in ("route", "ro"):
                 # Support: ip route 10.0.0.0 255.0.0.0 192.168.1.2 OR ip route 10.0.0.0/8 192.168.1.2
                 if len(parts) >= 5:
                     prefix, mask, next_hop = parts[2], parts[3], parts[4]
@@ -293,7 +309,7 @@ class CiscoIOSEmulator:
 
             elif first == "no" and len(parts) > 1:
                 sub = parts[1].lower()
-                if sub == "ip" and len(parts) >= 5 and parts[2].lower() == "route":
+                if sub == "ip" and len(parts) >= 4 and parts[2].lower() in ("route", "ro"):
                     prefix = parts[3]
                     self.static_routes = [r for r in self.static_routes if r.get("prefix") != prefix]
                     return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
@@ -315,6 +331,15 @@ class CiscoIOSEmulator:
                 # 'do show ...' qo'llab-quvvatlash
                 return self.execute(" ".join(parts[1:]))
 
+            elif first in ("sh", "show"):
+                return self._handle_show(parts[1:])
+
+            elif first == "ping":
+                return self._handle_ping(parts[1:])
+
+            elif first in ("traceroute", "trace"):
+                return self._handle_traceroute(parts[1:])
+
             return {
                 "output": f"% Noto'g'ri yoki to'liq bo'lmagan buyruq: '{cmd}'",
                 "prompt": self.get_prompt(),
@@ -328,6 +353,27 @@ class CiscoIOSEmulator:
                 self.mode = PromptMode.CONFIG
                 return {"output": "% Interfeys xatosi", "prompt": self.get_prompt(), "mode": self.mode.value}
 
+            # To'g'ridan-to'g'ri boshqa interfeysga o'tish (masalan 'int g0/1')
+            if first in ("int", "interface") and len(parts) > 1:
+                intf_resolved = self._resolve_intf_name(parts[1])
+                if not intf_resolved:
+                    intf_resolved = parts[1]
+                if intf_resolved not in self.interfaces:
+                    self.interfaces[intf_resolved] = InterfaceConfig(intf_resolved)
+                self.current_intf = intf_resolved
+                return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+
+            # Config-if rejimida to'g'ridan-to'g'ri show buyruqlari
+            if first in ("sh", "show"):
+                return self._handle_show(parts[1:])
+
+            # Config-if rejimida ping va traceroute
+            if first == "ping":
+                return self._handle_ping(parts[1:])
+            elif first in ("traceroute", "trace"):
+                return self._handle_traceroute(parts[1:])
+
+            # 5. ip add, ip address
             if first == "ip" and len(parts) >= 3 and parts[1].lower().startswith("add"):
                 if len(parts) >= 4:
                     ip_addr, netmask = parts[2], parts[3]
@@ -353,9 +399,10 @@ class CiscoIOSEmulator:
                 except ValueError:
                     return {"output": f"% Noto'g'ri IP manzil yoki maska: {ip_addr} {netmask}", "prompt": self.get_prompt(), "mode": self.mode.value}
 
+            # 5. no sh, no shut, no shutdown, no ip add, no switchport
             elif first == "no" and len(parts) > 1:
                 sub = parts[1].lower()
-                if sub.startswith("sh"):
+                if sub in ("sh", "shut", "shutdown"):
                     intf.status = "up"
                     intf.protocol = "up"
                     return {
@@ -370,8 +417,25 @@ class CiscoIOSEmulator:
                 elif sub in ("desc", "description"):
                     intf.description = ""
                     return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+                elif sub in ("switchport", "sw", "switch"):
+                    if len(parts) == 2:
+                        intf.is_switchport = False
+                        intf.switchport_mode = None
+                        intf.access_vlan = None
+                        return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+                    sub2 = parts[2].lower()
+                    if sub2.startswith("acc"):
+                        intf.access_vlan = None
+                        return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+                    elif sub2.startswith("mo"):
+                        intf.switchport_mode = None
+                        return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+                    elif sub2.startswith("tr"):
+                        intf.trunk_vlans = None
+                        return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
 
-            elif first.startswith("sh") and first != "show":
+            # 5. shut, shutdown -> administratively down
+            elif first in ("shut", "shutdown"):
                 intf.status = "administratively down"
                 intf.protocol = "down"
                 return {
@@ -379,6 +443,10 @@ class CiscoIOSEmulator:
                     "prompt": self.get_prompt(),
                     "mode": self.mode.value,
                 }
+
+            # 5. switchport mode access/trunk, switchport access vlan X
+            elif first in ("switchport", "sw", "switch"):
+                return self._handle_switchport(intf, parts[1:])
 
             elif first in ("desc", "description") and len(parts) > 1:
                 intf.description = " ".join(parts[1:])
@@ -398,7 +466,13 @@ class CiscoIOSEmulator:
 
         # ───────────── ROUTER OSPF CONFIG MODE ─────────────
         elif self.mode == PromptMode.CONFIG_ROUTER_OSPF:
-            if first == "network" and len(parts) >= 5 and parts[3].lower() == "area":
+            if first in ("sh", "show"):
+                return self._handle_show(parts[1:])
+            elif first == "ping":
+                return self._handle_ping(parts[1:])
+            elif first in ("traceroute", "trace"):
+                return self._handle_traceroute(parts[1:])
+            elif first == "network" and len(parts) >= 5 and parts[3].lower() == "area":
                 net, wildcard, area = parts[1], parts[2], parts[4]
                 self.ospf_networks.append({"network": net, "wildcard": wildcard, "area": area})
                 return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
@@ -419,7 +493,13 @@ class CiscoIOSEmulator:
 
         # ───────────── ROUTER BGP CONFIG MODE ─────────────
         elif self.mode == PromptMode.CONFIG_ROUTER_BGP:
-            if first == "neighbor" and len(parts) >= 4 and parts[2].lower() == "remote-as":
+            if first in ("sh", "show"):
+                return self._handle_show(parts[1:])
+            elif first == "ping":
+                return self._handle_ping(parts[1:])
+            elif first in ("traceroute", "trace"):
+                return self._handle_traceroute(parts[1:])
+            elif first == "neighbor" and len(parts) >= 4 and parts[2].lower() == "remote-as":
                 peer_ip, asn = parts[1], int(parts[3])
                 existing = next((n for n in self.bgp_neighbors if n["peer_ip"] == peer_ip), None)
                 if existing:
@@ -458,23 +538,80 @@ class CiscoIOSEmulator:
     def _handle_show(self, args: List[str]) -> Dict[str, Any]:
         if not args:
             return {
-                "output": "% 'show' buyrug'iga parametr kiriting (masalan, 'show ip interface brief')",
+                "output": "% Incomplete command.",
                 "prompt": self.get_prompt(),
                 "mode": self.mode.value,
             }
 
-        sub = " ".join(args).lower()
-        if sub in ("ip int br", "ip int brief", "ip interface brief", "ip brief"):
+        sub = " ".join(args).strip().lower()
+        parts = [a.lower() for a in args]
+
+        # Incomplete commands check
+        if sub in ("ip", "cdp", "lldp", "tcp", "ipv6"):
+            return {
+                "output": "% Incomplete command.",
+                "prompt": self.get_prompt(),
+                "mode": self.mode.value,
+            }
+
+        # 1. show ip interface brief
+        # sh ip int br, sh ip int brief, sh ip brief, sh int br
+        if sub in (
+            "ip int br",
+            "ip int brief",
+            "ip brief",
+            "ip interface brief",
+            "ip interface br",
+            "int br",
+            "int brief",
+            "interface brief",
+            "interface br",
+            "interfaces brief",
+            "interfaces br",
+        ):
             return {"output": self._show_ip_interface_brief(), "prompt": self.get_prompt(), "mode": self.mode.value}
-        elif sub in ("ip route", "ip ro"):
-            return {"output": self._show_ip_route(), "prompt": self.get_prompt(), "mode": self.mode.value}
-        elif sub in ("ip ospf neighbor", "ip ospf nei", "ip ospf neighbor detail"):
-            return {"output": self._show_ip_ospf_neighbor(), "prompt": self.get_prompt(), "mode": self.mode.value}
-        elif sub in ("ip bgp summary", "ip bgp sum", "ip bgp", "ip bgp neighbors"):
-            return {"output": self._show_ip_bgp_summary(), "prompt": self.get_prompt(), "mode": self.mode.value}
-        elif sub in ("run", "running-config", "run-config", "running"):
-            return {"output": self.get_running_config(), "prompt": self.get_prompt(), "mode": self.mode.value}
-        elif sub in ("version", "ver"):
+
+        # 2. show ip route: sh ip ro, sh ip route, sh ip route ospf, sh ip route bgp, sh ip route connected, sh ip route static
+        if parts[0] == "ip" and len(parts) >= 2 and parts[1] in ("ro", "route", "r"):
+            if len(parts) == 2:
+                return {"output": self._show_ip_route(), "prompt": self.get_prompt(), "mode": self.mode.value}
+            elif len(parts) == 3:
+                proto_filter = parts[2]
+                if proto_filter in ("ospf", "o"):
+                    return {"output": self._show_ip_route("ospf"), "prompt": self.get_prompt(), "mode": self.mode.value}
+                elif proto_filter in ("bgp", "b"):
+                    return {"output": self._show_ip_route("bgp"), "prompt": self.get_prompt(), "mode": self.mode.value}
+                elif proto_filter in ("connected", "conn", "c"):
+                    return {"output": self._show_ip_route("connected"), "prompt": self.get_prompt(), "mode": self.mode.value}
+                elif proto_filter in ("static", "s"):
+                    return {"output": self._show_ip_route("static"), "prompt": self.get_prompt(), "mode": self.mode.value}
+                else:
+                    return {"output": "% Invalid input detected at '^' marker.", "prompt": self.get_prompt(), "mode": self.mode.value}
+            else:
+                return {"output": "% Invalid input detected at '^' marker.", "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 3. show running-config: sh run, sh running, sh run int <name>
+        if parts[0] in ("run", "running", "running-config", "run-config"):
+            if len(parts) == 1:
+                return {"output": self.get_running_config(), "prompt": self.get_prompt(), "mode": self.mode.value}
+            elif len(parts) >= 3 and parts[1] in ("int", "interface"):
+                intf_target = args[2]
+                out = self.get_running_config_interface(intf_target)
+                return {"output": out, "prompt": self.get_prompt(), "mode": self.mode.value}
+            elif len(parts) == 2 and parts[1] not in ("int", "interface"):
+                out = self.get_running_config_interface(args[1])
+                return {"output": out, "prompt": self.get_prompt(), "mode": self.mode.value}
+            elif len(parts) == 2 and parts[1] in ("int", "interface"):
+                return {"output": "% Incomplete command.", "prompt": self.get_prompt(), "mode": self.mode.value}
+            else:
+                return {"output": "% Invalid input detected at '^' marker.", "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 4. show startup-config: sh start
+        if sub in ("start", "startup", "startup-config"):
+            return {"output": self.get_startup_config(), "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 5. show version: sh ver
+        if sub in ("version", "ver"):
             return {
                 "output": (
                     f"Cisco IOS Software, NetLab Virtual Router Software (NETLAB-K9), Version 15.7(3)M\n"
@@ -486,9 +623,71 @@ class CiscoIOSEmulator:
                 "prompt": self.get_prompt(),
                 "mode": self.mode.value,
             }
-        elif sub.startswith("int") or sub.startswith("interface"):
-            return {"output": self._show_ip_interface_brief(), "prompt": self.get_prompt(), "mode": self.mode.value}
-        elif sub in ("ip protocols", "ip proto"):
+
+        # 6. show ip ospf neighbor: sh ip ospf nei, sh ip ospf neighbor
+        if sub in (
+            "ip ospf nei",
+            "ip ospf neighbor",
+            "ip ospf neighbor detail",
+            "ip ospf neighbours",
+            "ospf nei",
+            "ospf neighbor",
+        ):
+            return {"output": self._show_ip_ospf_neighbor(), "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 7. show ip bgp summary: sh ip bgp sum, sh ip bgp
+        if sub in (
+            "ip bgp sum",
+            "ip bgp summary",
+            "ip bgp",
+            "ip bgp neighbors",
+            "bgp sum",
+            "bgp summary",
+            "bgp",
+        ):
+            return {"output": self._show_ip_bgp_summary(), "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 8. show vlan: sh vlan, sh vlan br, sh vlan brief
+        if sub in ("vlan", "vlans", "vlan br", "vlan brief", "vlans brief"):
+            return {"output": self._show_vlan(), "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 9. show mac address-table: sh mac, sh mac addr, sh mac-address-table
+        if sub in (
+            "mac",
+            "mac addr",
+            "mac address",
+            "mac address-table",
+            "mac-address-table",
+            "mac-addr-table",
+            "mac-address",
+        ):
+            return {"output": self._show_mac_address_table(), "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 10. show arp: sh arp, sh ip arp
+        if sub in ("arp", "ip arp"):
+            return {"output": self._show_arp(), "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 11. show cdp neighbors / show lldp neighbors
+        if sub in (
+            "cdp nei",
+            "cdp neighbor",
+            "cdp neighbors",
+            "cdp neighbours",
+            "cdp neighbors detail",
+        ):
+            return {"output": self._show_cdp_neighbors(), "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        if sub in (
+            "lldp nei",
+            "lldp neighbor",
+            "lldp neighbors",
+            "lldp neighbours",
+            "lldp neighbors detail",
+        ):
+            return {"output": self._show_lldp_neighbors(), "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 12. show ip protocols: sh ip proto, sh ip protocols
+        if sub in ("ip protocols", "ip proto", "ip protocol"):
             lines = ["Routing Protocol is:"]
             if self.ospf_process_id:
                 lines.append(f"  ospf {self.ospf_process_id} (Router ID {self.ospf_router_id})")
@@ -496,7 +695,21 @@ class CiscoIOSEmulator:
                 lines.append(f"  bgp {self.bgp_asn} (Router ID {self.bgp_router_id})")
             return {"output": "\n".join(lines), "prompt": self.get_prompt(), "mode": self.mode.value}
 
-        return {"output": f"% Noma'lum show buyrug'i: 'show {sub}'", "prompt": self.get_prompt(), "mode": self.mode.value}
+        # 13. show interfaces [name]: sh int [name]
+        if parts[0] in ("int", "interface", "interfaces"):
+            if len(parts) == 1:
+                return {"output": self._show_interface_detail(), "prompt": self.get_prompt(), "mode": self.mode.value}
+            elif len(parts) == 2:
+                if parts[1] in ("br", "brief"):
+                    return {"output": self._show_ip_interface_brief(), "prompt": self.get_prompt(), "mode": self.mode.value}
+                else:
+                    out = self._show_interface_detail(args[1])
+                    return {"output": out, "prompt": self.get_prompt(), "mode": self.mode.value}
+            else:
+                return {"output": "% Invalid input detected at '^' marker.", "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # Noto'g'ri show parametrida Cisco standarti
+        return {"output": "% Invalid input detected at '^' marker.", "prompt": self.get_prompt(), "mode": self.mode.value}
 
     def _show_ip_interface_brief(self) -> str:
         lines = [
@@ -508,32 +721,41 @@ class CiscoIOSEmulator:
             )
         return "\n".join(lines)
 
-    def _show_ip_route(self) -> str:
-        lines = [
+    def _show_ip_route(self, filter_proto: Optional[str] = None) -> str:
+        codes = [
             "Codes: L - local, C - connected, S - static, R - RIP, M - mobile, B - BGP",
             "       D - EIGRP, EX - EIGRP external, O - OSPF, IA - OSPF inter area",
             "Gateway of last resort is not set",
             "",
         ]
+        routes: List[str] = []
+
         # Connected routes
-        for name, intf in self.interfaces.items():
-            if intf.ip_address != "unassigned" and intf.is_up:
-                lines.append(f"C    {intf.ip_address}/24 is directly connected, {name}")
-                lines.append(f"L    {intf.ip_address}/32 is directly connected, {name}")
+        if not filter_proto or filter_proto in ("connected", "conn", "c"):
+            for name, intf in self.interfaces.items():
+                if intf.ip_address != "unassigned" and intf.is_up:
+                    routes.append(f"C    {intf.ip_address}/24 is directly connected, {name}")
+                    routes.append(f"L    {intf.ip_address}/32 is directly connected, {name}")
 
         # Static routes
-        for s in self.static_routes:
-            lines.append(f"S    {s['prefix']}/{s['mask']} [1/0] via {s['next_hop']}")
+        if not filter_proto or filter_proto in ("static", "s"):
+            for s in self.static_routes:
+                routes.append(f"S    {s['prefix']}/{s['mask']} [1/0] via {s['next_hop']}")
 
         # OSPF routes simulation
-        if self.ospf_networks:
-            lines.append("O    10.200.1.0/24 [110/2] via 192.168.1.2, 00:04:12, GigabitEthernet0/0")
+        if not filter_proto or filter_proto in ("ospf", "o"):
+            if self.ospf_networks:
+                routes.append("O    10.200.1.0/24 [110/2] via 192.168.1.2, 00:04:12, GigabitEthernet0/0")
 
         # BGP routes simulation
-        if self.bgp_neighbors:
-            lines.append(f"B    192.168.100.0/24 [20/0] via {self.bgp_neighbors[0]['peer_ip']}, 00:02:15")
+        if not filter_proto or filter_proto in ("bgp", "b"):
+            if self.bgp_neighbors:
+                routes.append(f"B    192.168.100.0/24 [20/0] via {self.bgp_neighbors[0]['peer_ip']}, 00:02:15")
 
-        return "\n".join(lines)
+        if filter_proto and not routes:
+            return "\n".join(codes + [f"% No matching routes found for protocol '{filter_proto}'"])
+
+        return "\n".join(codes + routes)
 
     def _show_ip_ospf_neighbor(self) -> str:
         if not self.ospf_networks and not self.ospf_process_id:
@@ -559,6 +781,197 @@ class CiscoIOSEmulator:
             )
         return "\n".join(lines)
 
+    def _show_vlan(self) -> str:
+        lines = [
+            f"{'VLAN':<5} {'Name':<32} {'Status':<9} {'Ports'}",
+            f"{'----':<5} {'--------------------------------':<32} {'---------':<9} {'-------------------------------'}",
+        ]
+        vlans: Dict[int, List[str]] = {1: []}
+        for name, intf in self.interfaces.items():
+            short = self._short_intf_name(name)
+            v = intf.dot1q_vlan or 1
+            if v not in vlans:
+                vlans[v] = []
+            vlans[v].append(short)
+
+        for v in sorted(vlans.keys()):
+            ports_str = ", ".join(vlans[v]) if vlans[v] else ""
+            vlan_name = "default" if v == 1 else f"VLAN{v:04d}"
+            lines.append(f"{v:<5} {vlan_name:<32} {'active':<9} {ports_str}")
+
+        return "\n".join(lines)
+
+    def _show_mac_address_table(self) -> str:
+        lines = [
+            "          Mac Address Table",
+            "-------------------------------------------",
+            "",
+            f"{'Vlan':<7} {'Mac Address':<17} {'Type':<11} {'Ports'}",
+            f"{'----':<7} {'-----------':<17} {'--------':<11} {'-----'}",
+        ]
+        count = 0
+        idx = 1
+        for name, intf in self.interfaces.items():
+            if intf.status == "up" and not name.lower().startswith("lo"):
+                vlan_id = intf.dot1q_vlan or 1
+                short = self._short_intf_name(name)
+                mac_addr = f"5254.0012.{idx:02d}01"
+                lines.append(f"{vlan_id:<7} {mac_addr:<17} {'DYNAMIC':<11} {short}")
+                count += 1
+                idx += 1
+        lines.append(f"Total Mac Addresses for this criterion: {count}")
+        return "\n".join(lines)
+
+    def _show_arp(self) -> str:
+        lines = [
+            f"{'Protocol':<10} {'Address':<16} {'Age (min)':<11} {'Hardware Addr':<17} {'Type':<7} {'Interface'}",
+        ]
+        idx = 1
+        for name, intf in self.interfaces.items():
+            if intf.ip_address != "unassigned" and intf.status == "up":
+                mac = f"5254.0012.{idx:02d}01"
+                lines.append(
+                    f"{'Internet':<10} {intf.ip_address:<16} {'-':<11} {mac:<17} {'ARPA':<7} {name}"
+                )
+                idx += 1
+
+        for s in self.static_routes:
+            nh = s.get("next_hop")
+            if nh:
+                mac = f"5254.0012.{idx:02d}fe"
+                lines.append(
+                    f"{'Internet':<10} {nh:<16} {'5':<11} {mac:<17} {'ARPA':<7} GigabitEthernet0/0"
+                )
+                idx += 1
+        return "\n".join(lines)
+
+    def _show_interface_detail(self, intf_name: Optional[str] = None) -> str:
+        target_interfaces = []
+        if intf_name:
+            resolved = self._resolve_intf_name(intf_name)
+            if not resolved or resolved not in self.interfaces:
+                return "% Invalid input detected at '^' marker."
+            target_interfaces.append(self.interfaces[resolved])
+        else:
+            target_interfaces = list(self.interfaces.values())
+
+        blocks = []
+        for idx, intf in enumerate(target_interfaces, start=1):
+            proto_state = "up" if intf.is_up else "down"
+            line_status = intf.status
+            mac = f"5254.0012.{idx:02d}01"
+            ip_str = (
+                f"  Internet address is {intf.ip_address}/{intf.subnet_mask or '24'}"
+                if intf.ip_address != "unassigned"
+                else "  Internet protocol processing disabled"
+            )
+            desc_line = f"  Description: {intf.description}\n" if intf.description else ""
+            block = (
+                f"{intf.name} is {line_status}, line protocol is {proto_state}\n"
+                f"  Hardware is GigabitEthernet, address is {mac} (bia {mac})\n"
+                f"{desc_line}"
+                f"{ip_str}\n"
+                f"  MTU 1500 bytes, BW 1000000 Kbit/sec, DLY 10 usec,\n"
+                f"     reliability 255/255, txload 1/255, rxload 1/255\n"
+                f"  Encapsulation ARPA, loopback not set\n"
+                f"  Keepalive set (10 sec)\n"
+                f"  Full-duplex, 1000Mb/s, media type is RJ45\n"
+                f"  5 minute input rate 1000 bits/sec, 2 packets/sec\n"
+                f"  5 minute output rate 1000 bits/sec, 2 packets/sec\n"
+                f"     152 packets input, 12160 bytes, 0 no buffer\n"
+                f"     Received 0 broadcasts (0 IP multicasts)\n"
+                f"     0 runts, 0 giants, 0 throttles\n"
+                f"     150 packets output, 12000 bytes, 0 underruns\n"
+                f"     0 output errors, 0 collisions, 1 interface resets"
+            )
+            blocks.append(block)
+        return "\n".join(blocks)
+
+    def _show_cdp_neighbors(self) -> str:
+        lines = [
+            "Capability Codes: R - Router, T - Trans Bridge, B - Source Route Bridge",
+            "                  S - Switch, H - Host, I - IGMP, r - Repeater, P - Phone,",
+            "                  D - Remote, C - CVTA, M - Two-port Mac Relay",
+            "",
+            f"{'Device ID':<16} {'Local Intrfce':<17} {'Holdtme':<10} {'Capability':<11} {'Platform':<9} {'Port ID'}",
+        ]
+        if self.bgp_neighbors:
+            for idx, nbr in enumerate(self.bgp_neighbors):
+                lines.append(
+                    f"{f'R{idx+2}':<16} {'Gig 0/0':<17} {'164':<10} {'R':<11} {'C7200':<9} {'Gig 0/0'}"
+                )
+        elif self.ospf_networks:
+            lines.append(
+                f"{'R2':<16} {'Gig 0/0':<17} {'142':<10} {'R':<11} {'C7200':<9} {'Gig 0/0'}"
+            )
+        else:
+            lines.append(
+                f"{'Switch-Core':<16} {'Gig 0/0':<17} {'155':<10} {'S I':<11} {'WS-C3750':<9} {'Gig 1/0/1'}"
+            )
+        return "\n".join(lines)
+
+    def _show_lldp_neighbors(self) -> str:
+        lines = [
+            "Capability codes:",
+            "    (R) Router, (B) Bridge, (T) Telephone, (C) DOCSIS Cable Device",
+            "    (W) WLAN Access Point, (P) Repeater, (S) Station, (O) Other",
+            "",
+            f"{'Device ID':<19} {'Local Intf':<14} {'Hold-time':<10} {'Capability':<15} {'Port ID'}",
+        ]
+        count = 1
+        if self.bgp_neighbors:
+            for idx, nbr in enumerate(self.bgp_neighbors):
+                lines.append(f"{f'r{idx+2}':<19} {'Gi0/0':<14} {'120':<10} {'R':<15} {'Gi0/0'}")
+                count += 1
+        else:
+            lines.append(f"{'sw1':<19} {'Gi0/0':<14} {'120':<10} {'B,R':<15} {'Gi0/1'}")
+        lines.append("")
+        lines.append(f"Total entries displayed: {count}")
+        return "\n".join(lines)
+
+    def get_startup_config(self) -> str:
+        """Cisco IOS startup-config tekstini qaytaradi."""
+        run_cfg = self.get_running_config()
+        lines = run_cfg.splitlines()
+        if lines and lines[0] == "Building configuration...":
+            lines[0] = "Using 1420 out of 262136 bytes"
+        return "\n".join(lines)
+
+    def get_running_config_interface(self, intf_name: str) -> str:
+        """Cisco IOS running-config interface qismini qaytaradi."""
+        resolved = self._resolve_intf_name(intf_name)
+        if not resolved or resolved not in self.interfaces:
+            return "% Invalid input detected at '^' marker."
+        intf = self.interfaces[resolved]
+        lines = [
+            "Building configuration...",
+            "",
+            "Current configuration : 150 bytes",
+            "!",
+            f"interface {intf.name}",
+        ]
+        if intf.description:
+            lines.append(f" description {intf.description}")
+        if intf.dot1q_vlan and not intf.is_switchport:
+            lines.append(f" encapsulation dot1Q {intf.dot1q_vlan}")
+        if intf.is_switchport or intf.switchport_mode:
+            if intf.switchport_mode:
+                lines.append(f" switchport mode {intf.switchport_mode}")
+            if intf.access_vlan:
+                lines.append(f" switchport access vlan {intf.access_vlan}")
+            if intf.trunk_vlans:
+                lines.append(f" switchport trunk allowed vlan {intf.trunk_vlans}")
+        if intf.ip_address != "unassigned":
+            lines.append(f" ip address {intf.ip_address} {intf.subnet_mask or '255.255.255.0'}")
+        elif not (intf.is_switchport or intf.switchport_mode):
+            lines.append(" no ip address")
+        if intf.status == "up":
+            lines.append(" no shutdown")
+        else:
+            lines.append(" shutdown")
+        lines.extend(["!", "end"])
+        return "\n".join(lines)
+
     def _handle_ping(self, args: List[str]) -> Dict[str, Any]:
         target = args[0] if args else "127.0.0.1"
         out = (
@@ -568,6 +981,73 @@ class CiscoIOSEmulator:
             f"Success rate is 100 percent (5/5), round-trip min/avg/max = 1/2/4 ms"
         )
         return {"output": out, "prompt": self.get_prompt(), "mode": self.mode.value}
+
+    def _handle_traceroute(self, args: List[str]) -> Dict[str, Any]:
+        target = args[0] if args else "127.0.0.1"
+        out = (
+            f"Type escape sequence to abort.\n"
+            f"Tracing the route to {target}\n\n"
+            f"  1 {target} 1 msec 2 msec 1 msec"
+        )
+        return {"output": out, "prompt": self.get_prompt(), "mode": self.mode.value}
+
+    def _handle_switchport(self, intf: InterfaceConfig, parts: List[str]) -> Dict[str, Any]:
+        """Cisco IOS switchport konfiguratsiyasini qayta ishlaydi."""
+        if not parts:
+            intf.is_switchport = True
+            return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        sub = parts[0].lower()
+        if sub.startswith("mo"):  # mode
+            if len(parts) < 2:
+                return {"output": "% Incomplete command: 'switchport mode [access|trunk]'", "prompt": self.get_prompt(), "mode": self.mode.value}
+            target_mode = parts[1].lower()
+            if target_mode.startswith("acc"):
+                intf.switchport_mode = "access"
+                intf.is_switchport = True
+                return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+            elif target_mode.startswith("tr"):
+                intf.switchport_mode = "trunk"
+                intf.is_switchport = True
+                return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+            else:
+                return {"output": f"% Noto'g'ri switchport rejimi: '{parts[1]}'. Faqat 'access' yoki 'trunk'.", "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        elif sub.startswith("acc"):  # access
+            # switchport access vlan X
+            if len(parts) >= 3 and parts[1].lower().startswith("vl"):
+                try:
+                    vlan_id = int(parts[2])
+                    if not (1 <= vlan_id <= 4094):
+                        return {"output": "% VLAN ID 1 dan 4094 gacha bo'lishi kerak.", "prompt": self.get_prompt(), "mode": self.mode.value}
+                    intf.access_vlan = vlan_id
+                    intf.dot1q_vlan = vlan_id
+                    intf.is_switchport = True
+                    if not intf.switchport_mode:
+                        intf.switchport_mode = "access"
+                    return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+                except ValueError:
+                    return {"output": f"% Noto'g'ri VLAN ID: '{parts[2]}'", "prompt": self.get_prompt(), "mode": self.mode.value}
+            elif len(parts) == 2 and parts[1].isdigit():
+                vlan_id = int(parts[1])
+                intf.access_vlan = vlan_id
+                intf.dot1q_vlan = vlan_id
+                intf.is_switchport = True
+                if not intf.switchport_mode:
+                    intf.switchport_mode = "access"
+                return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+            else:
+                return {"output": "% Incomplete command: 'switchport access vlan <1-4094>'", "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        elif sub.startswith("tr"):  # trunk
+            # switchport trunk allowed vlan 10,20
+            if len(parts) >= 4 and parts[1].lower().startswith("all") and parts[2].lower().startswith("vl"):
+                intf.trunk_vlans = parts[3]
+            intf.switchport_mode = "trunk"
+            intf.is_switchport = True
+            return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        return {"output": f"% Noto'g'ri switchport buyrug'i: 'switchport {' '.join(parts)}'", "prompt": self.get_prompt(), "mode": self.mode.value}
 
     def get_running_config(self) -> str:
         """Cisco IOS running-config tekstini qaytaradi."""
@@ -590,11 +1070,18 @@ class CiscoIOSEmulator:
             lines.append(f"interface {name}")
             if intf.description:
                 lines.append(f" description {intf.description}")
-            if intf.dot1q_vlan:
+            if intf.dot1q_vlan and not intf.is_switchport:
                 lines.append(f" encapsulation dot1Q {intf.dot1q_vlan}")
+            if intf.is_switchport or intf.switchport_mode:
+                if intf.switchport_mode:
+                    lines.append(f" switchport mode {intf.switchport_mode}")
+                if intf.access_vlan:
+                    lines.append(f" switchport access vlan {intf.access_vlan}")
+                if intf.trunk_vlans:
+                    lines.append(f" switchport trunk allowed vlan {intf.trunk_vlans}")
             if intf.ip_address != "unassigned":
                 lines.append(f" ip address {intf.ip_address} {intf.subnet_mask or '255.255.255.0'}")
-            else:
+            elif not (intf.is_switchport or intf.switchport_mode):
                 lines.append(" no ip address")
             if intf.status == "up":
                 lines.append(" no shutdown")
@@ -646,24 +1133,35 @@ class CiscoIOSEmulator:
         available: List[str] = []
         if len(context_tokens) == 0:
             if self.mode == PromptMode.USER_EXEC:
-                available = ["enable", "exit", "ping", "show"]
+                available = ["enable", "exit", "ping", "traceroute", "show"]
             elif self.mode == PromptMode.PRIV_EXEC:
-                available = ["configure", "disable", "exit", "ping", "show", "write"]
+                available = ["configure", "disable", "exit", "ping", "traceroute", "show", "write"]
             elif self.mode == PromptMode.CONFIG:
-                available = ["hostname", "interface", "router", "ip", "no", "do", "exit", "end"]
+                available = ["hostname", "interface", "router", "ip", "no", "do", "exit", "end", "show"]
             elif self.mode == PromptMode.CONFIG_IF:
-                available = ["ip", "no", "shutdown", "description", "encapsulation", "exit", "end", "do"]
+                available = ["ip", "no", "shutdown", "switchport", "description", "encapsulation", "exit", "end", "do", "show"]
             elif self.mode == PromptMode.CONFIG_ROUTER_OSPF:
-                available = ["network", "router-id", "passive-interface", "no", "exit", "end", "do"]
+                available = ["network", "router-id", "passive-interface", "no", "exit", "end", "do", "show"]
             elif self.mode == PromptMode.CONFIG_ROUTER_BGP:
-                available = ["neighbor", "network", "router-id", "no", "exit", "end", "do"]
+                available = ["neighbor", "network", "router-id", "no", "exit", "end", "do", "show"]
             else:
                 available = ["exit", "end"]
 
         elif len(context_tokens) == 1:
             cmd0 = context_tokens[0].lower()
             if cmd0 in ("sh", "show"):
-                available = ["ip", "running-config", "version", "interfaces"]
+                available = [
+                    "ip",
+                    "running-config",
+                    "startup-config",
+                    "version",
+                    "interfaces",
+                    "vlan",
+                    "mac",
+                    "arp",
+                    "cdp",
+                    "lldp",
+                ]
             elif cmd0 in ("conf", "config", "configure"):
                 available = ["terminal"]
             elif cmd0 in ("int", "interface"):
@@ -677,26 +1175,36 @@ class CiscoIOSEmulator:
                     available = ["address"]
             elif cmd0 == "no":
                 if self.mode == PromptMode.CONFIG_IF:
-                    available = ["shutdown", "ip", "description"]
+                    available = ["shutdown", "ip", "description", "switchport"]
                 elif self.mode == PromptMode.CONFIG:
                     available = ["ip", "router", "hostname"]
                 elif self.mode in (PromptMode.CONFIG_ROUTER_OSPF, PromptMode.CONFIG_ROUTER_BGP):
                     available = ["network", "neighbor"]
+            elif cmd0 in ("sw", "switchport"):
+                available = ["mode", "access", "trunk"]
             elif cmd0 == "encapsulation":
                 available = ["dot1q"]
             elif cmd0 == "do":
-                available = ["show", "ping"]
+                available = ["show", "ping", "traceroute"]
 
         elif len(context_tokens) == 2:
             cmd0 = context_tokens[0].lower()
             cmd1 = context_tokens[1].lower()
             if cmd0 in ("sh", "show") and cmd1 == "ip":
-                available = ["interface", "route", "ospf", "bgp", "protocols"]
+                available = ["interface", "route", "ospf", "bgp", "protocols", "arp"]
+            elif cmd0 in ("sw", "switchport") and cmd1 in ("mo", "mode"):
+                available = ["access", "trunk"]
+            elif cmd0 in ("sw", "switchport") and cmd1 in ("acc", "access"):
+                available = ["vlan"]
+            elif cmd0 in ("sw", "switchport") and cmd1 in ("tr", "trunk"):
+                available = ["allowed"]
             elif cmd0 == "no" and cmd1 == "ip":
                 if self.mode == PromptMode.CONFIG:
                     available = ["route"]
                 elif self.mode == PromptMode.CONFIG_IF:
                     available = ["address"]
+            elif cmd0 == "no" and cmd1 in ("sw", "switchport"):
+                available = ["mode", "access", "trunk"]
             elif cmd0 == "no" and cmd1 == "router":
                 available = ["ospf", "bgp"]
             elif cmd0 == "do" and cmd1 in ("sh", "show"):
@@ -743,8 +1251,14 @@ class CiscoIOSEmulator:
                     return [
                         {"command": "ip", "description": "IP information"},
                         {"command": "running-config", "description": "Current operating configuration"},
+                        {"command": "startup-config", "description": "Saved operating configuration"},
                         {"command": "version", "description": "System hardware and software status"},
                         {"command": "interfaces", "description": "Interface status and configuration"},
+                        {"command": "vlan", "description": "VLAN status and configuration"},
+                        {"command": "mac", "description": "MAC address table"},
+                        {"command": "arp", "description": "ARP table entries"},
+                        {"command": "cdp", "description": "CDP neighbor information"},
+                        {"command": "lldp", "description": "LLDP neighbor information"},
                     ]
                 elif len(tokens) >= 2 and tokens[1].lower() == "ip" and has_space_before_q:
                     return [
@@ -768,6 +1282,7 @@ class CiscoIOSEmulator:
                 {"command": "enable", "description": "Turn on privileged commands"},
                 {"command": "exit", "description": "Exit from the EXEC"},
                 {"command": "ping", "description": "Send echo messages"},
+                {"command": "traceroute", "description": "Trace route to destination"},
                 {"command": "show", "description": "Show running system information"},
             ]
         elif self.mode == PromptMode.PRIV_EXEC:
@@ -776,6 +1291,7 @@ class CiscoIOSEmulator:
                 {"command": "disable", "description": "Turn off privileged commands"},
                 {"command": "exit", "description": "Exit from the EXEC"},
                 {"command": "ping", "description": "Send echo messages"},
+                {"command": "traceroute", "description": "Trace route to destination"},
                 {"command": "show ip interface brief", "description": "IP interface status and configuration"},
                 {"command": "show ip route", "description": "IP routing table"},
                 {"command": "show ip ospf neighbor", "description": "OSPF neighbor list"},
@@ -800,6 +1316,9 @@ class CiscoIOSEmulator:
                 {"command": "ip address", "description": "Set the IP address of an interface"},
                 {"command": "no shutdown", "description": "Restart an interface"},
                 {"command": "shutdown", "description": "Shut down the selected interface"},
+                {"command": "switchport mode access", "description": "Set trunking mode to ACCESS"},
+                {"command": "switchport mode trunk", "description": "Set trunking mode to TRUNK"},
+                {"command": "switchport access vlan", "description": "Set elevation of the access port to specific VLAN"},
                 {"command": "description", "description": "Interface specific description"},
                 {"command": "encapsulation dot1q", "description": "Set 802.1Q VLAN encapsulation"},
                 {"command": "no", "description": "Negate a command or set its defaults"},
@@ -889,8 +1408,14 @@ class CiscoIOSEmulator:
                         protocol = "up" if status == "up" else "down"
 
                     desc = str(if_cfg.get("description") or "")
-                    vlan_val = if_cfg.get("vlan") or if_cfg.get("dot1q_vlan")
+                    vlan_val = if_cfg.get("vlan") or if_cfg.get("dot1q_vlan") or if_cfg.get("access_vlan")
                     vlan = int(vlan_val) if vlan_val is not None and str(vlan_val).isdigit() else None
+                    sw_mode = if_cfg.get("switchport_mode") or if_cfg.get("mode")
+                    acc_vlan = if_cfg.get("access_vlan")
+                    if acc_vlan is None and vlan is not None and sw_mode == "access":
+                        acc_vlan = vlan
+                    trunk_vlans = if_cfg.get("trunk_vlans") or if_cfg.get("allowed_vlans")
+                    is_sw = bool(if_cfg.get("is_switchport") or sw_mode or acc_vlan or trunk_vlans)
 
                     self.interfaces[if_name] = InterfaceConfig(
                         name=if_name,
@@ -900,6 +1425,10 @@ class CiscoIOSEmulator:
                         protocol=protocol,
                         description=desc,
                         dot1q_vlan=vlan,
+                        switchport_mode=str(sw_mode) if sw_mode else None,
+                        access_vlan=int(acc_vlan) if acc_vlan is not None and str(acc_vlan).isdigit() else None,
+                        trunk_vlans=str(trunk_vlans) if trunk_vlans else None,
+                        is_switchport=is_sw,
                     )
 
         # OSPF configuration
@@ -1039,6 +1568,16 @@ class CiscoIOSEmulator:
                 intf_dict["description"] = intf.description
             if intf.dot1q_vlan is not None:
                 intf_dict["vlan"] = intf.dot1q_vlan
+            if intf.switchport_mode:
+                intf_dict["switchport_mode"] = intf.switchport_mode
+                intf_dict["mode"] = intf.switchport_mode
+            if intf.access_vlan is not None:
+                intf_dict["access_vlan"] = intf.access_vlan
+                intf_dict["vlan"] = intf.access_vlan
+            if intf.trunk_vlans:
+                intf_dict["trunk_vlans"] = intf.trunk_vlans
+            if intf.is_switchport:
+                intf_dict["is_switchport"] = True
 
         # OSPF
         if self.ospf_process_id is not None or self.ospf_networks:

@@ -1,0 +1,318 @@
+"""Tests for Cisco IOS CLI grammar, mode transitions, abbreviations, and switchport."""
+
+import unittest
+from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode, InterfaceConfig
+
+
+class TestCiscoGrammar(unittest.TestCase):
+    def test_command_quote_stripping(self):
+        """1. Buyruqni tozalash: Tasodifiy bittalik/ikkitalik qo'shtirnoqlarni tozalash."""
+        ios = CiscoIOSEmulator(hostname="R1")
+        # Single quotes
+        res = ios.execute("'en'")
+        assert ios.mode == PromptMode.PRIV_EXEC
+        assert ios.get_prompt() == "R1#"
+
+        # Double quotes
+        res2 = ios.execute('"conf t"')
+        assert ios.mode == PromptMode.CONFIG
+        assert ios.get_prompt() == "R1(config)#"
+
+        # Quotes with leading/trailing spaces
+        res3 = ios.execute("  'hostname Edge'  ")
+        assert ios.hostname == "Edge"
+
+        # Empty command or comment with quotes
+        res4 = ios.execute("  '!'  ")
+        assert res4["output"] == ""
+
+
+    def test_user_exec_modes_and_abbreviations(self):
+        """2. USER_EXEC (Router>):
+        - en, enable -> PRIV_EXEC ga o'tish.
+        - sh, show -> barcha show buyruqlari ishlashi.
+        - ping, traceroute.
+        """
+        ios = CiscoIOSEmulator(hostname="Router")
+        assert ios.mode == PromptMode.USER_EXEC
+        assert ios.get_prompt() == "Router>"
+
+        # sh and show in USER_EXEC
+        res_sh = ios.execute("sh ip int br")
+        assert "Interface" in res_sh["output"]
+        assert ios.mode == PromptMode.USER_EXEC
+        assert ios.get_prompt() == "Router>"
+
+        res_show = ios.execute("show version")
+        assert "Cisco IOS Software" in res_show["output"]
+        assert ios.mode == PromptMode.USER_EXEC
+
+        # ping and traceroute in USER_EXEC
+        res_ping = ios.execute("ping 10.0.0.1")
+        assert "Sending 5, 100-byte ICMP Echos" in res_ping["output"]
+        assert ios.mode == PromptMode.USER_EXEC
+
+        res_trace = ios.execute("traceroute 10.0.0.1")
+        assert "Tracing the route to 10.0.0.1" in res_trace["output"]
+        assert ios.mode == PromptMode.USER_EXEC
+
+        res_trace_abbrev = ios.execute("trace 1.1.1.1")
+        assert "Tracing the route to 1.1.1.1" in res_trace_abbrev["output"]
+
+        # en -> PRIV_EXEC
+        res_en = ios.execute("en")
+        assert ios.mode == PromptMode.PRIV_EXEC
+        assert ios.get_prompt() == "Router#"
+
+
+    def test_priv_exec_modes_and_abbreviations(self):
+        """3. PRIV_EXEC (Router#):
+        - enable / en qilinganda (allaqachon Router# bo'lsa) HECH QANDAY XATO BERMASLIGI kerak!
+        - conf t, con t, config t, configure terminal -> CONFIG rejimiga o'tish.
+        - disable, dis -> USER_EXEC ga qaytish.
+        - sh, show -> show buyruqlari.
+        - wr, wr m, write, write memory, copy run start -> 'Building configuration... [OK]'.
+        """
+        ios = CiscoIOSEmulator(hostname="Core")
+        ios.execute("enable")
+        assert ios.mode == PromptMode.PRIV_EXEC
+
+        # enable when already in Router# -> NO-OP and NO ERROR
+        res_en1 = ios.execute("enable")
+        assert res_en1["output"] == ""
+        assert ios.mode == PromptMode.PRIV_EXEC
+        assert ios.get_prompt() == "Core#"
+
+        res_en2 = ios.execute("en")
+        assert res_en2["output"] == ""
+        assert ios.mode == PromptMode.PRIV_EXEC
+        assert ios.get_prompt() == "Core#"
+
+        # disable / dis
+        ios.execute("disable")
+        assert ios.mode == PromptMode.USER_EXEC
+        ios.execute("en")
+        assert ios.mode == PromptMode.PRIV_EXEC
+        ios.execute("dis")
+        assert ios.mode == PromptMode.USER_EXEC
+        ios.execute("enable")
+
+        # show / sh
+        res_sh = ios.execute("sh ip route")
+        assert "Codes:" in res_sh["output"]
+        assert ios.mode == PromptMode.PRIV_EXEC
+
+        # Save commands: wr, wr m, write, write memory, copy run start
+        save_cmds = [
+            "wr",
+            "wr m",
+            "write",
+            "write memory",
+            "copy run start",
+            "copy running-config startup-config",
+        ]
+        for sc in save_cmds:
+            res = ios.execute(sc)
+            assert "Building configuration" in res["output"]
+            assert "[OK]" in res["output"]
+            assert ios.mode == PromptMode.PRIV_EXEC
+
+        # conf t variations
+        config_variants = ["conf t", "con t", "config t", "configure terminal", "configure term", "conf term"]
+        for cv in config_variants:
+            ios.mode = PromptMode.PRIV_EXEC
+            res = ios.execute(cv)
+            assert ios.mode == PromptMode.CONFIG
+            assert ios.get_prompt() == "Core(config)#"
+            assert "Enter configuration commands" in res["output"]
+
+
+    def test_global_and_subconfig_modes(self):
+        """4. GLOBAL CONFIG (Router(config)#) va SUB-CONFIG (config-if, config-router):
+        - CONFIG rejimida to'g'ridan-to'g'ri show ... yoki sh ... kiritilganda XATO BERMASIN!
+        - do show ..., do sh ..., do ping ... ham to'liq ishlashi.
+        - enable kiritilsa no-op bo'lishi.
+        - exit / ex -> 1 pog'ona orqaga.
+        - end -> to'g'ridan-to'g'ri PRIV_EXEC ga qaytish.
+        """
+        ios = CiscoIOSEmulator(hostname="inet")
+        ios.execute("enable")
+        ios.execute("conf t")
+        assert ios.mode == PromptMode.CONFIG
+        assert ios.get_prompt() == "inet(config)#"
+
+        # Direct show / sh in CONFIG mode WITHOUT error!
+        res_sh_cfg = ios.execute("show ip interface brief")
+        assert "%" not in res_sh_cfg["output"]
+        assert "Interface" in res_sh_cfg["output"]
+        assert res_sh_cfg["prompt"] == "inet(config)#"
+        assert res_sh_cfg["mode"] == "config"
+
+        res_sh_abbr = ios.execute("sh ip int br")
+        assert "Interface" in res_sh_abbr["output"]
+        assert res_sh_abbr["prompt"] == "inet(config)#"
+
+        # enable in CONFIG mode is a NO-OP
+        res_en_cfg = ios.execute("enable")
+        assert res_en_cfg["output"] == ""
+        assert ios.mode == PromptMode.CONFIG
+        assert ios.get_prompt() == "inet(config)#"
+
+        res_en2_cfg = ios.execute("en")
+        assert res_en2_cfg["output"] == ""
+        assert ios.mode == PromptMode.CONFIG
+
+        # do commands in CONFIG mode
+        res_do_sh = ios.execute("do sh run")
+        assert "hostname inet" in res_do_sh["output"]
+        assert res_do_sh["prompt"] == "inet(config)#"
+
+        res_do_ping = ios.execute("do ping 8.8.8.8")
+        assert "Success rate is 100 percent" in res_do_ping["output"]
+        assert res_do_ping["prompt"] == "inet(config)#"
+
+        # Enter sub-config: interface
+        ios.execute("interface GigabitEthernet0/0")
+        assert ios.mode == PromptMode.CONFIG_IF
+        assert "config-if" in ios.get_prompt()
+
+        # Direct show / sh in CONFIG-IF mode
+        res_sh_if = ios.execute("sh ip int br")
+        assert "Interface" in res_sh_if["output"]
+        assert "config-if" in res_sh_if["prompt"]
+        assert res_sh_if["mode"] == "config_if"
+
+        # enable in CONFIG-IF mode is a NO-OP
+        res_en_if = ios.execute("en")
+        assert res_en_if["output"] == ""
+        assert ios.mode == PromptMode.CONFIG_IF
+
+        # do ping in CONFIG-IF mode
+        res_do_ping_if = ios.execute("do ping 1.1.1.1")
+        assert "Success rate is 100 percent" in res_do_ping_if["output"]
+        assert "config-if" in res_do_ping_if["prompt"]
+
+        # exit / ex -> 1 step back to CONFIG
+        ios.execute("ex")
+        assert ios.mode == PromptMode.CONFIG
+        assert ios.get_prompt() == "inet(config)#"
+
+        # Enter router sub-config
+        ios.execute("router ospf 10")
+        assert ios.mode == PromptMode.CONFIG_ROUTER_OSPF
+        assert ios.get_prompt() == "inet(config-router)#"
+
+        # Direct show in CONFIG-ROUTER mode
+        res_sh_rtr = ios.execute("sh ip route")
+        assert "Codes:" in res_sh_rtr["output"]
+        assert ios.mode == PromptMode.CONFIG_ROUTER_OSPF
+
+        # enable in CONFIG-ROUTER mode is a NO-OP
+        res_en_rtr = ios.execute("enable")
+        assert res_en_rtr["output"] == ""
+        assert ios.mode == PromptMode.CONFIG_ROUTER_OSPF
+
+        # exit / ex from router -> 1 step back to CONFIG
+        ios.execute("exit")
+        assert ios.mode == PromptMode.CONFIG
+
+        # Re-enter sub-config and test 'end' -> jumps directly to PRIV_EXEC
+        ios.execute("int g0/1")
+        assert ios.mode == PromptMode.CONFIG_IF
+        ios.execute("end")
+        assert ios.mode == PromptMode.PRIV_EXEC
+        assert ios.get_prompt() == "inet#"
+
+
+    def test_interface_config_and_switchport(self):
+        """5. INTERFACE CONFIG (Router(config-if)#):
+        - no sh, no shut, no shutdown -> interfeys UP.
+        - shut, shutdown -> interfeys administratively down.
+        - ip add, ip address.
+        - switchport mode access/trunk, switchport access vlan X.
+        """
+        ios = CiscoIOSEmulator(hostname="SW1")
+        ios.execute("en")
+        ios.execute("conf t")
+        ios.execute("int GigabitEthernet0/0")
+        assert ios.mode == PromptMode.CONFIG_IF
+
+        intf0 = ios.interfaces["GigabitEthernet0/0"]
+
+        # no shut, no sh, no shutdown
+        ios.execute("no sh")
+        assert intf0.status == "up"
+        assert intf0.protocol == "up"
+        assert intf0.is_up is True
+
+        # shut, shutdown
+        ios.execute("shut")
+        assert intf0.status == "administratively down"
+        assert intf0.is_up is False
+
+        ios.execute("no shut")
+        assert intf0.is_up is True
+
+        ios.execute("shutdown")
+        assert intf0.status == "administratively down"
+
+        ios.execute("no shutdown")
+        assert intf0.is_up is True
+
+        # ip add, ip address
+        ios.execute("ip add 192.168.1.1 255.255.255.0")
+        assert intf0.ip_address == "192.168.1.1"
+        assert intf0.subnet_mask == "255.255.255.0"
+
+        ios.execute("ip address 10.0.0.1 255.255.0.0")
+        assert intf0.ip_address == "10.0.0.1"
+        assert intf0.subnet_mask == "255.255.0.0"
+
+        # Switch to another interface directly without exit
+        ios.execute("int g0/1")
+        assert ios.current_intf == "GigabitEthernet0/1"
+        intf1 = ios.interfaces["GigabitEthernet0/1"]
+
+        # Switchport mode access and trunk
+        ios.execute("switchport mode access")
+        assert intf1.switchport_mode == "access"
+        assert intf1.is_switchport is True
+
+        # switchport access vlan X
+        ios.execute("switchport access vlan 10")
+        assert intf1.access_vlan == 10
+        assert intf1.dot1q_vlan == 10
+
+        # Shorthand abbreviations: sw mode trunk, sw acc vl 20
+        ios.execute("sw mo trunk")
+        assert intf1.switchport_mode == "trunk"
+
+        ios.execute("sw mode access")
+        ios.execute("sw acc vlan 20")
+        assert intf1.access_vlan == 20
+        assert intf1.dot1q_vlan == 20
+
+        # Trunk allowed vlans
+        ios.execute("sw mo tr")
+        ios.execute("switchport trunk allowed vlan 10,20,30")
+        assert intf1.trunk_vlans == "10,20,30"
+
+        # Verify running-config includes switchport settings
+        ios.execute("end")
+        run_cfg = ios.get_running_config()
+        assert "switchport mode trunk" in run_cfg
+        assert "switchport trunk allowed vlan 10,20,30" in run_cfg
+
+        # Verify device dict sync round-trip
+        dev_dict = ios.sync_to_device_dict()
+        g1_cfg = dev_dict["config"]["interfaces"]["GigabitEthernet0/1"]
+        assert g1_cfg["switchport_mode"] == "trunk"
+        assert g1_cfg["trunk_vlans"] == "10,20,30"
+
+        # Reload into fresh emulator
+        ios2 = CiscoIOSEmulator.from_device_dict(dev_dict)
+        assert ios2.interfaces["GigabitEthernet0/1"].switchport_mode == "trunk"
+        assert ios2.interfaces["GigabitEthernet0/1"].trunk_vlans == "10,20,30"
+
+if __name__ == "__main__":
+    unittest.main()

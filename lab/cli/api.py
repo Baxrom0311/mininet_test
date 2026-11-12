@@ -217,7 +217,7 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
                 except UnicodeDecodeError:
                     text_data = ""
 
-            if text_data is None:
+            if not text_data:
                 continue
 
             # Check if payload is structured JSON
@@ -315,9 +315,66 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
                     })
                     continue
 
-                # 6. xterm.js input wrapper: {"t": "in", "d": "..."}
+                # 6. Control operations via JSON
+                msg_type = str(msg_dict.get("type") or msg_dict.get("action") or "").lower()
+                if msg_type in ("ctrl_c", "cancel") or msg_dict.get("key") == "\x03":
+                    line_buffer = ""
+                    await ws.send_json({
+                        "type": "ctrl_c",
+                        "prompt": emu.get_prompt(),
+                        "mode": emu.mode.value,
+                        "line": "",
+                    })
+                    continue
+
+                if msg_type in ("ctrl_z", "end") or msg_dict.get("key") == "\x1a":
+                    emu.mode = PromptMode.PRIV_EXEC
+                    emu.current_intf = None
+                    line_buffer = ""
+                    cli_manager.sync_device(dev_id, ws.app)
+                    await ws.send_json({
+                        "type": "ctrl_z",
+                        "prompt": emu.get_prompt(),
+                        "mode": emu.mode.value,
+                        "line": "",
+                    })
+                    continue
+
+                if msg_type in ("ctrl_u", "clear_line") or msg_dict.get("key") == "\x15":
+                    line_buffer = ""
+                    await ws.send_json({
+                        "type": "ctrl_u",
+                        "prompt": emu.get_prompt(),
+                        "mode": emu.mode.value,
+                        "line": "",
+                    })
+                    continue
+
+                if msg_type in ("ctrl_w", "delete_word") or msg_dict.get("key") == "\x17":
+                    if line_buffer:
+                        trimmed = line_buffer.rstrip(" ")
+                        if not trimmed:
+                            line_buffer = ""
+                        else:
+                            last_space = trimmed.rfind(" ")
+                            if last_space == -1:
+                                line_buffer = ""
+                            else:
+                                line_buffer = line_buffer[:last_space + 1]
+                    await ws.send_json({
+                        "type": "ctrl_w",
+                        "prompt": emu.get_prompt(),
+                        "mode": emu.mode.value,
+                        "line": line_buffer,
+                    })
+                    continue
+
+                # 7. xterm.js input wrapper: {"t": "in", "d": "..."}
                 if msg_dict.get("t") == "in":
                     text_data = str(msg_dict.get("d", ""))
+
+            if not text_data:
+                continue
 
             # Handle raw text commands or multi-char strings with newlines
             if any(ch in text_data for ch in ("\r", "\n")):
@@ -330,10 +387,12 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
                         line_buffer = ""
                         res = emu.execute(cmd_to_run)
                         cli_manager.sync_device(dev_id, ws.app)
+                        prompt_str = res["prompt"] if res["prompt"].endswith(" ") else f"{res['prompt']} "
                         if res["output"]:
-                            outputs.append(f"\r\n{res['output']}\r\n{res['prompt']} ")
+                            formatted_out = res["output"].replace("\r\n", "\n").replace("\n", "\r\n")
+                            outputs.append(f"\r\n{formatted_out}\r\n{prompt_str}")
                         else:
-                            outputs.append(f"\r\n{res['prompt']} ")
+                            outputs.append(f"\r\n{prompt_str}")
                     else:
                         # Remainder after the last newline
                         if segment:
@@ -343,22 +402,17 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
                     await ws.send_text("".join(outputs))
                 continue
 
-            # Check if entire string is a complete command without newline
-            if len(text_data) > 1 and not any(ch in text_data for ch in ("?", "\t", "\x08", "\x7f")):
-                first_token = text_data.strip().split()[0].lower() if text_data.strip() else ""
-                if first_token in KNOWN_COMMAND_STARTS:
-                    cmd_to_run = (line_buffer + text_data).strip()
-                    line_buffer = ""
-                    res = emu.execute(cmd_to_run)
-                    cli_manager.sync_device(dev_id, ws.app)
-                    if res["output"]:
-                        out_msg = f"\r\n{res['output']}\r\n{res['prompt']} "
-                    else:
-                        out_msg = f"\r\n{res['prompt']} "
-                    await ws.send_text(out_msg)
-                    continue
+            # Ignore ANSI terminal escape sequences (e.g. arrow keys)
+            if text_data.startswith("\x1b"):
+                continue
 
-            # Process character-by-character for keystrokes
+            # Fast path for regular text without control keys or newlines
+            if not any(ch in text_data for ch in ("\r", "\n", "?", "\t", "\x08", "\x7f", "\x03", "\x1a", "\x15", "\x17")):
+                line_buffer += text_data
+                await ws.send_text(text_data)
+                continue
+
+            # Process character-by-character for keystrokes and control codes
             for char in text_data:
                 # Help character '?'
                 if char == "?":
@@ -366,7 +420,10 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
                     lines = [""]
                     for item in help_items:
                         lines.append(f"  {item['command']:<22} {item['description']}")
-                    lines.append(f"{emu.get_prompt()}{line_buffer}")
+                    prompt_str = emu.get_prompt()
+                    if not prompt_str.endswith(" "):
+                        prompt_str += " "
+                    lines.append(f"{prompt_str}{line_buffer}")
                     await ws.send_text("\r\n".join(lines))
 
                 # Tab completion '\t'
@@ -380,7 +437,10 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
                         lines = [""]
                         for c in candidates:
                             lines.append(f"  {c}")
-                        lines.append(f"{emu.get_prompt()}{line_buffer}")
+                        prompt_str = emu.get_prompt()
+                        if not prompt_str.endswith(" "):
+                            prompt_str += " "
+                        lines.append(f"{prompt_str}{line_buffer}")
                         await ws.send_text("\r\n".join(lines))
 
                 # Backspace / delete
@@ -389,17 +449,54 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
                         line_buffer = line_buffer[:-1]
                         await ws.send_text("\b \b")
 
-                # Ctrl+C
+                # Ctrl+C (clear current line)
                 elif char == "\x03":
                     line_buffer = ""
-                    await ws.send_text(f"\r\n{emu.get_prompt()} ")
+                    prompt_str = emu.get_prompt()
+                    if not prompt_str.endswith(" "):
+                        prompt_str += " "
+                    await ws.send_text(f"\r\n{prompt_str}")
 
-                # Ctrl+Z
+                # Ctrl+Z (return to PRIV_EXEC mode)
                 elif char == "\x1a":
                     emu.mode = PromptMode.PRIV_EXEC
                     emu.current_intf = None
                     line_buffer = ""
-                    await ws.send_text(f"\r\n{emu.get_prompt()} ")
+                    cli_manager.sync_device(dev_id, ws.app)
+                    prompt_str = emu.get_prompt()
+                    if not prompt_str.endswith(" "):
+                        prompt_str += " "
+                    await ws.send_text(f"\r\n{prompt_str}")
+
+                # Ctrl+U (clear entire line buffer)
+                elif char == "\x15":
+                    if line_buffer:
+                        chars_to_delete = len(line_buffer)
+                        line_buffer = ""
+                        await ws.send_text("\b \b" * chars_to_delete)
+
+                # Ctrl+W (delete last word)
+                elif char == "\x17":
+                    if line_buffer:
+                        trimmed = line_buffer.rstrip(" ")
+                        if not trimmed:
+                            chars_to_delete = len(line_buffer)
+                            line_buffer = ""
+                        else:
+                            last_space = trimmed.rfind(" ")
+                            if last_space == -1:
+                                chars_to_delete = len(line_buffer)
+                                line_buffer = ""
+                            else:
+                                new_buffer = line_buffer[:last_space + 1]
+                                chars_to_delete = len(line_buffer) - len(new_buffer)
+                                line_buffer = new_buffer
+                        if chars_to_delete > 0:
+                            await ws.send_text("\b \b" * chars_to_delete)
+
+                # Ignore non-printable control characters
+                elif ord(char) < 32:
+                    continue
 
                 # Regular character
                 else:
