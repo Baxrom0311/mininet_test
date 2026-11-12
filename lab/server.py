@@ -25,6 +25,7 @@ from fastapi.staticfiles import StaticFiles
 from lab.drivers.base import DriverError, EventBus, p4_compile_standalone, p4_pipeline_from_json
 from lab.engines.run_queue import QueuedRunManager as RunManager
 from lab.web_security import same_origin
+from lab.cli.api import cli_router
 from lab.model import (APP_TYPES, DEVICE_TYPES, EVENT_ACTIONS, FRR_DAEMONS, PROJECT_VERSION, empty_project,
                        validate_project, validate_scenario)
 
@@ -85,6 +86,7 @@ def create_app(driver_name="demo", token=None):
     app.state.bus = bus
     app.state.token = token
     app.state.runs = runs
+    app.include_router(cli_router)
 
     # ───────────── token himoyasi ─────────────
     def _authorized(cookies, query):
@@ -266,6 +268,29 @@ def create_app(driver_name="demo", token=None):
             raise HTTPException(400, "Joriy drayver traceroute funksiyasini qo'llab-quvvatlamaydi")
         return driver.traceroute(src, dst)
 
+    # Multi-Device Cluster CLI & Broadcast Runner
+    @app.post("/api/net/cluster/exec")
+    def net_cluster_exec(body: dict = Body(...)):
+        from lab.cluster_cli import exec_cluster_command, get_device_groups
+        devices = body.get("devices")
+        command = body.get("command", "")
+        timeout = float(body.get("timeout", 5.0))
+        group = body.get("group")
+        if not devices and group:
+            groups = get_device_groups(driver)
+            devices = groups.get(group, [])
+        return exec_cluster_command(driver, devices=devices, command=command, timeout=timeout)
+
+    @app.get("/api/net/cluster/presets")
+    def net_cluster_presets():
+        from lab.cluster_cli import DIAGNOSTIC_PRESETS
+        return DIAGNOSTIC_PRESETS
+
+    @app.get("/api/net/cluster/groups")
+    def net_cluster_groups():
+        from lab.cluster_cli import get_device_groups
+        return get_device_groups(driver)
+
     # P4
     @app.post("/api/p4/compile")
     def p4_compile(body: dict = Body(...)):
@@ -349,6 +374,50 @@ def create_app(driver_name="demo", token=None):
         from lab.fabric import validate_spine_leaf_fabric
         spec = body.get("spec") or body
         return validate_spine_leaf_fabric(spec)
+
+    # ───────────── Subnet & VLSM Addressing Studio (IPAM) ─────────────
+    @app.post("/api/ipam/vlsm/calculate")
+    def ipam_vlsm_calculate(body: dict = Body(...)):
+        from lab.ipam import calculate_vlsm
+        root_cidr = body.get("root_cidr")
+        if not root_cidr:
+            raise HTTPException(400, "root_cidr ko'rsatilishi shart (masalan '10.0.0.0/16')")
+        subnets_spec = body.get("subnets") or body.get("subnets_spec") or []
+        try:
+            return calculate_vlsm(root_cidr, subnets_spec)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.post("/api/ipam/vlsm/apply")
+    def ipam_vlsm_apply(body: dict = Body(...)):
+        from lab.ipam import apply_ip_plan
+        allocations = body.get("allocations") or body.get("plan") or body.get("subnets")
+        if not allocations:
+            raise HTTPException(400, "allocations yoki plan kiritilishi shart")
+        project = body.get("project")
+        if project is None:
+            project = getattr(driver, "project", None)
+        if not project:
+            raise HTTPException(400, "Loyiha (project) topilmadi")
+        return apply_ip_plan(project, allocations)
+
+    @app.post("/api/ipam/export/cisco")
+    def ipam_export_cisco(body: dict = Body(...)):
+        from lab.ipam import export_cisco_ios
+        allocations = body.get("allocations") or body.get("plan") or body.get("subnets") or body
+        return {"config": export_cisco_ios(allocations)}
+
+    @app.post("/api/ipam/export/csv")
+    def ipam_export_csv(body: dict = Body(...)):
+        from lab.ipam import export_csv
+        allocations = body.get("allocations") or body.get("plan") or body.get("subnets") or body
+        return Response(content=export_csv(allocations), media_type="text/csv")
+
+    @app.get("/api/ipam/suggest")
+    def ipam_suggest():
+        from lab.ipam import suggest_subnets_for_project
+        project = getattr(driver, "project", None)
+        return {"suggestions": suggest_subnets_for_project(project or {})}
 
     # ───────────── ssenariylar va natijalar (OPNET: DES -> Results -> Compare) ─────────────
     @app.get("/api/engines")
@@ -1659,6 +1728,72 @@ def create_app(driver_name="demo", token=None):
         res["report"] = report.to_dict()
         return res
 
+    # ───────────── Guided Interactive Labs & Auto-Scorer ─────────────
+    @app.get("/api/education/guided/labs")
+    def education_guided_labs():
+        from lab.education.interactive_runner import get_guided_labs_catalog
+        return {
+            "ok": True,
+            "labs": get_guided_labs_catalog(),
+        }
+
+    @app.post("/api/education/guided/check")
+    def education_guided_check(body: dict = Body(...)):
+        from lab.education.interactive_runner import check_lab_step
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON tana kerak")
+        lab_id = body.get("lab_id")
+        step_id = body.get("step_id")
+        if not lab_id or not step_id:
+            raise HTTPException(400, "'lab_id' va 'step_id' ko'rsatilishi shart")
+
+        submission = body.get("project") or body.get("submission") or body.get("topology")
+        if not submission and hasattr(driver, "project") and isinstance(driver.project, dict):
+            submission = driver.project
+
+        result = check_lab_step(project=submission, driver=driver, lab_id=lab_id, step_id=step_id)
+        return result
+
+    @app.post("/api/education/guided/autofix")
+    def education_guided_autofix(body: dict = Body(...)):
+        from lab.education.interactive_runner import apply_step_autofix, check_lab_step
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON tana kerak")
+        lab_id = body.get("lab_id")
+        step_id = body.get("step_id")
+        if not lab_id or not step_id:
+            raise HTTPException(400, "'lab_id' va 'step_id' ko'rsatilishi shart")
+
+        submission = body.get("project") or body.get("submission") or body.get("topology")
+        if submission is None and hasattr(driver, "project") and isinstance(driver.project, dict):
+            submission = driver.project
+
+        fix_res = apply_step_autofix(project=submission, lab_id=lab_id, step_id=step_id)
+
+        # Re-check step after auto-fix
+        step_res = check_lab_step(project=fix_res.get("project"), driver=driver, lab_id=lab_id, step_id=step_id)
+        fix_res["step_result"] = step_res
+
+        return fix_res
+
+    @app.post("/api/education/guided/certificate")
+    def education_guided_certificate(body: dict = Body(...)):
+        from lab.education.interactive_runner import generate_certificate
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON tana kerak")
+        student_name = body.get("student_name", "Talaba")
+        lab_id = body.get("lab_id")
+        if not lab_id:
+            raise HTTPException(400, "'lab_id' ko'rsatilishi shart")
+        score = float(body.get("score", 100.0))
+        max_score = float(body.get("max_score", 100.0))
+
+        cert = generate_certificate(student_name=student_name, lab_id=lab_id, score=score, max_score=max_score)
+        return {
+            "ok": True,
+            "certificate": cert,
+        }
+
     @app.websocket("/ws/telemetry")
     async def ws_telemetry(ws: WebSocket):
         if not same_origin(ws.headers.get("origin"), ws.url):
@@ -1783,6 +1918,10 @@ def create_app(driver_name="demo", token=None):
         finally:
             task.cancel()
             term.close()
+
+    # ───────────── Converters (Cisco Packet Tracer / CML / GNS3) ─────────────
+    from lab.converters.api import converters_router
+    app.include_router(converters_router)
 
     # ───────────── statik UI ─────────────
     if os.path.isdir(SHARED_CSS):

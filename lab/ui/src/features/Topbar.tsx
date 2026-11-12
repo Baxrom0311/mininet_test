@@ -269,6 +269,17 @@ export function Topbar() {
         </button>
 
         <button
+          onClick={() => setActiveTab('ipam')}
+          className={cn(
+            'flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all',
+            activeTab === 'ipam' ? 'bg-background text-foreground shadow-sm font-semibold' : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <Network className="h-3.5 w-3.5 text-emerald-400" />
+          <span>Subnet & VLSM</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('twin')}
           className={cn(
             'flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all',

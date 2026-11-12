@@ -8,6 +8,7 @@ import { emit, on } from '@/lib/bus'
 import { PROTO_COLORS, clock, storage } from '@/lib/format'
 import { openWin, useStore } from '@/lib/store'
 import { setHiddenProtos } from './Canvas'
+import { ClusterCliDrawer } from './ClusterCliDrawer'
 import { LivePacketDrawer } from './LivePacketDrawer'
 import { cn } from '@/lib/utils'
 
@@ -17,7 +18,7 @@ type Log = { ts: number; level: string; msg: string; device?: string }
 export const logLocal = (level: string, msg: string, device?: string) => emit('ev:log', { ts: Date.now() / 1000, level, msg, device })
 
 export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
-  const [tab, setTab] = useState<'wireshark' | 'pkt' | 'log'>('wireshark')
+  const [tab, setTab] = useState<'wireshark' | 'cluster' | 'pkt' | 'log'>('wireshark')
   const [paused, setPaused] = useState(false)
   const [hidden, setHidden] = useState<Set<string>>(() => new Set(storage.get<string[]>('netlab.hiddenProto', ['STP', 'LLDP', 'IPv6'])))
   const pkts = useRef<Pkt[]>([]), logs = useRef<Log[]>([])
@@ -86,12 +87,33 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
             onChange={setTab}
             items={[
               { value: 'wireshark', label: 'Mini-Wireshark' },
+              { value: 'cluster', label: 'Cluster CLI' },
               { value: 'pkt', label: 'Klassik Paketlar' },
               { value: 'log', label: 'Hodisalar' },
             ]}
           />
         </div>
         <LivePacketDrawer collapsed={collapsed} onToggle={onToggle} className="flex-1 rounded-t-none border-t-0" />
+      </div>
+    )
+  }
+
+  if (tab === 'cluster') {
+    return (
+      <div className="flex flex-col h-full w-full">
+        <div className="flex items-center gap-3 border-b px-2 py-1 bg-card/40">
+          <Segmented
+            value={tab}
+            onChange={setTab}
+            items={[
+              { value: 'wireshark', label: 'Mini-Wireshark' },
+              { value: 'cluster', label: 'Cluster CLI' },
+              { value: 'pkt', label: 'Klassik Paketlar' },
+              { value: 'log', label: 'Hodisalar' },
+            ]}
+          />
+        </div>
+        <ClusterCliDrawer collapsed={collapsed} onToggle={onToggle} className="flex-1 rounded-t-none border-t-0" />
       </div>
     )
   }
@@ -104,6 +126,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
           onChange={setTab}
           items={[
             { value: 'wireshark', label: 'Mini-Wireshark' },
+            { value: 'cluster', label: 'Cluster CLI' },
             { value: 'pkt', label: 'Klassik Paketlar' },
             { value: 'log', label: 'Hodisalar' },
           ]}

@@ -24,12 +24,14 @@ import {
 } from '@/lib/store'
 import type { Info, Project } from '@/lib/types'
 import { Canvas, canvasApi } from '@/features/Canvas'
+import { ClusterCliWindow } from '@/features/ClusterCliDrawer'
 import { CommandPalette, paletteState } from '@/features/CommandPalette'
 import { P4Window, SdnWindow } from '@/features/CodeWindows'
 import { DeviceWindow } from '@/features/DeviceWindow'
 import { DigitalTwinStudio } from '@/features/DigitalTwinStudio'
 import { Dock, logLocal } from '@/features/Dock'
 import { EducationStudio } from '@/features/EducationStudio'
+import { GuidedLabRunner } from '@/features/GuidedLabRunner'
 import { Inspector } from '@/features/Inspector'
 import { PDUInspectorWindow } from '@/features/PDUInspector'
 import { RoutingTableWindow } from '@/features/RoutingTableExplorer'
@@ -37,6 +39,7 @@ import { ResultsWindow } from '@/features/ResultsWindow'
 import { ScenarioWindow } from '@/features/ScenarioWindow'
 import { SDWANStudio } from '@/features/SDWANStudio'
 import { SecurityStudio } from '@/features/SecurityStudio'
+import { SubnetPlannerStudio } from '@/features/SubnetPlannerStudio'
 import { Sidebar } from '@/features/Sidebar'
 import { Topbar } from '@/features/Topbar'
 import { TransportObservatory } from '@/features/TransportObservatory'
@@ -67,6 +70,12 @@ function Windows() {
           <RoutingTableWindow key={w.id} win={w} />
         ) : w.kind === 'sdwan' ? (
           <SDWANStudio key={w.id} win={w} />
+        ) : w.kind === 'ipam' ? (
+          <SubnetPlannerStudio key={w.id} win={w} />
+        ) : w.kind === 'guided_lab' ? (
+          <GuidedLabRunner key={w.id} win={w} />
+        ) : w.kind === 'cluster_cli' ? (
+          <ClusterCliWindow key={w.id} win={w} />
         ) : (w.kind === 'education' || (w.kind as any) === 'grader') ? (
           <EducationStudio key={w.id} win={w} />
         ) : (
@@ -208,6 +217,8 @@ export default function App() {
             <SDWANStudio />
           ) : activeTab === 'twin' ? (
             <DigitalTwinStudio />
+          ) : activeTab === 'ipam' ? (
+            <SubnetPlannerStudio />
           ) : (activeTab === 'education' || activeTab === 'grader') ? (
             <EducationStudio />
           ) : activeTab === 'results' ? (

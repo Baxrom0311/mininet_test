@@ -1,7 +1,7 @@
 /** Buyruqlar palitrasi (Ctrl+K): qurilma, ssenariy, dastur, namuna va buyruqlarni tez qidirish. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { Activity, BarChart3, Cpu, FilePlus2, FolderOpen, Globe, GraduationCap, LineChart, Maximize2, Moon, Network, Play, Redo2, Save, Search, Shield, Square, Undo2 } from 'lucide-react'
+import { Activity, BarChart3, Cpu, FilePlus2, FolderOpen, Globe, GraduationCap, LineChart, Maximize2, Moon, Network, Play, Redo2, Save, Search, Shield, Square, Terminal, Undo2 } from 'lucide-react'
 import { DeviceIcon } from '@/components/DeviceIcon'
 import { toast } from '@/components/ui/toast'
 import { api } from '@/lib/api'
@@ -33,6 +33,7 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'ws-telemetry', group: 'Ishchi Fazolar', label: 'L4 Telemetriya Observatoriyasi', icon: <Activity />, run: () => setActiveTab('telemetry') },
       { id: 'ws-security', group: 'Ishchi Fazolar', label: 'Security Studio & Conntrack', icon: <Shield />, run: () => setActiveTab('security') },
       { id: 'ws-sdwan', group: 'Ishchi Fazolar', label: 'SD-WAN & Multi-Cloud Overlay', icon: <Globe />, run: () => setActiveTab('sdwan') },
+      { id: 'ws-ipam', group: 'Ishchi Fazolar', label: 'Subnet & VLSM Addressing Studio (IPAM)', icon: <Network />, run: () => setActiveTab('ipam') },
       { id: 'ws-twin', group: 'Ishchi Fazolar', label: 'Network Digital Twin Studio', icon: <Cpu />, run: () => setActiveTab('twin') },
       { id: 'ws-education', group: 'Ishchi Fazolar', label: 'Cisco NetAcad Auto-Grader', icon: <GraduationCap />, run: () => setActiveTab('education') },
       { id: 'ws-results', group: 'Ishchi Fazolar', label: 'Natijalar va Tahlil', icon: <BarChart3 />, run: () => setActiveTab('results') },
@@ -45,8 +46,10 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'telemetry', group: 'Buyruqlar', label: 'L4 Observatory (Transport Qatlami Telemetriyasi)', icon: <Activity />, run: () => openWin('telemetry', 'main', { w: 980, h: 680 }) },
       { id: 'security', group: 'Buyruqlar', label: 'Security Studio (Conntrack & Attack Simulator)', icon: <Shield />, run: () => openWin('security', 'studio', { w: 1060, h: 680 }) },
       { id: 'sdwan', group: 'Buyruqlar', label: 'SD-WAN Studio (VXLAN EVPN & WireGuard)', icon: <Globe />, run: () => openWin('sdwan', 'studio', { w: 1060, h: 680 }) },
+      { id: 'ipam', group: 'Buyruqlar', label: 'VLSM Subnet Kalkulyatori & IPAM Studio', icon: <Network />, run: () => openWin('ipam', 'studio', { w: 1080, h: 700 }) },
       { id: 'twin', group: 'Buyruqlar', label: 'Digital Twin Studio (What-If Solveri)', icon: <Cpu />, run: () => openWin('twin', 'studio', { w: 1060, h: 680 }) },
       { id: 'routing', group: 'Buyruqlar', label: 'Routing Table & LPM Explorer (FIB Tahlilchisi)', icon: <Network />, run: () => openWin('routing', 'main', { w: 980, h: 640 }) },
+      { id: 'cluster_cli', group: 'Buyruqlar', label: 'Multi-Device Cluster CLI & Broadcast Runner', icon: <Terminal />, run: () => openWin('cluster_cli', 'main', { w: 1040, h: 680 }) },
       { id: 'education', group: 'Buyruqlar', label: 'NetAcad Auto-Grader Workbench', icon: <GraduationCap />, run: () => openWin('education', 'studio', { w: 1060, h: 680 }) },
       { id: 'theme', group: 'Buyruqlar', label: 'Kun / tun mavzusi', icon: <Moon />, run: onToggleTheme },
       { id: 'new', group: 'Buyruqlar', label: 'Yangi loyiha', icon: <FilePlus2 />, run: () => {

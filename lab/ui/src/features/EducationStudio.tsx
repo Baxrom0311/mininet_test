@@ -19,6 +19,7 @@ import { api } from '@/lib/api'
 import { useStore, type Win } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { WindowFrame } from './WindowFrame'
+import { GuidedLabRunner } from './GuidedLabRunner'
 
 export interface LabSummary {
   lab_id: string
@@ -54,6 +55,7 @@ export interface GradeResult {
 
 export function EducationStudio({ win }: { win?: Win }) {
   const project = useStore((s) => s.project)
+  const [viewMode, setViewMode] = useState<'guided' | 'classic'>('guided')
   const [labs, setLabs] = useState<LabSummary[]>([])
   const [selectedLabId, setSelectedLabId] = useState<string>('lab1')
   const [rubricDetails, setRubricDetails] = useState<any>(null)
@@ -172,17 +174,47 @@ export function EducationStudio({ win }: { win?: Win }) {
         </div>
 
         <div className="flex items-center gap-2">
-          <Button
-            size="sm"
-            onClick={runAutoGrade}
-            disabled={grading}
-            className="gap-1.5 shadow-sm bg-primary text-primary-foreground font-semibold hover:bg-primary/90"
-          >
-            {grading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4 fill-current" />}
-            <span>{grading ? 'Tekshirilmoqda...' : 'Topologiyani Baholash'}</span>
-          </Button>
+          {/* Mode Switcher */}
+          <div className="flex items-center rounded-lg border border-border/60 bg-muted/50 p-0.5 text-xs">
+            <button
+              onClick={() => setViewMode('guided')}
+              className={cn(
+                'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-all',
+                viewMode === 'guided'
+                  ? 'bg-amber-500 text-white shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Interaktiv Guided Lab</span>
+            </button>
+            <button
+              onClick={() => setViewMode('classic')}
+              className={cn(
+                'flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold transition-all',
+                viewMode === 'classic'
+                  ? 'bg-primary text-primary-foreground shadow-xs'
+                  : 'text-muted-foreground hover:text-foreground'
+              )}
+            >
+              <FileCheck className="h-3.5 w-3.5" />
+              <span>Klassik Baholovchi</span>
+            </button>
+          </div>
 
-          {gradeResult && (
+          {viewMode === 'classic' && (
+            <Button
+              size="sm"
+              onClick={runAutoGrade}
+              disabled={grading}
+              className="gap-1.5 shadow-sm bg-primary text-primary-foreground font-semibold hover:bg-primary/90"
+            >
+              {grading ? <RefreshCw className="h-4 w-4 animate-spin" /> : <Play className="h-4 w-4 fill-current" />}
+              <span>{grading ? 'Tekshirilmoqda...' : 'Topologiyani Baholash'}</span>
+            </Button>
+          )}
+
+          {viewMode === 'classic' && gradeResult && (
             <Button size="sm" variant="outline" onClick={downloadCertificate} className="gap-1.5">
               <Download className="h-4 w-4" />
               <span>Sertifikat (JSON)</span>
@@ -191,8 +223,13 @@ export function EducationStudio({ win }: { win?: Win }) {
         </div>
       </div>
 
-      {/* Asosiy Ish Maydoni: Chapda laboratoriyalar ro'yxati, O'ngda natijalar va rubrika */}
-      <div className="grid min-h-[520px] flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
+      {viewMode === 'guided' ? (
+        <div className="flex-1 min-h-0 overflow-hidden rounded-xl">
+          <GuidedLabRunner embedded={true} />
+        </div>
+      ) : (
+        /* Asosiy Ish Maydoni: Chapda laboratoriyalar ro'yxati, O'ngda natijalar va rubrika */
+        <div className="grid min-h-[520px] flex-1 grid-cols-1 gap-3 lg:grid-cols-12">
         {/* Chap Panel (4 ustun): Laboratoriyalar katalogi */}
         <div className="flex flex-col gap-2 rounded-xl border bg-card/30 p-3 lg:col-span-4">
           <div className="flex items-center justify-between border-b pb-2">
@@ -416,6 +453,7 @@ export function EducationStudio({ win }: { win?: Win }) {
           )}
         </div>
       </div>
+      )}
     </div>
   )
 

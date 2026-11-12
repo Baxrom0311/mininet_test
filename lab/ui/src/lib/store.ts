@@ -9,8 +9,8 @@ import { toast } from '@/components/ui/toast'
 import type { Device, DeviceType, Info, Link, LinkParams, LinkStats, Project, ScenarioEvent, Selection, Status } from './types'
 
 export type Mode = 'select' | 'link' | 'delete' | 'place' | 'pick' | 'ping'
-export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'routing'
-export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'results'
+export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'routing' | 'ipam' | 'guided_lab' | 'cluster_cli'
+export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'results' | 'ipam'
 export interface Win { id: string; kind: WinKind; ref: string; tab?: string; z: number; x: number; y: number; w: number; h: number; arg?: any }
 
 const TYPE_PREFIX: Record<DeviceType, string> = { host: 'pc', server: 'srv', switch: 's', p4switch: 'p', router: 'r', sdnrouter: 'sr', wifiap: 'ap' }
@@ -88,7 +88,7 @@ function restore(p: Project) {
       s.selection.kind === 'link' ? p.links[s.selection.id] :
       s.selection.kind === 'multi' ? s.selection.ids.some((id) => p.devices[id]) : false
     ) ? s.selection : null,
-    wins: s.wins.filter((w) => w.kind === 'results' || w.kind === 'telemetry' || w.kind === 'pdu' || w.kind === 'security' || w.kind === 'routing' || (w.kind === 'device' ? p.devices[w.ref] : w.kind === 'p4' ? p.p4_programs[w.ref] != null
+    wins: s.wins.filter((w) => w.kind === 'results' || w.kind === 'telemetry' || w.kind === 'pdu' || w.kind === 'security' || w.kind === 'routing' || w.kind === 'sdwan' || w.kind === 'twin' || w.kind === 'education' || w.kind === 'grader' || w.kind === 'ipam' || (w.kind === 'device' ? p.devices[w.ref] : w.kind === 'p4' ? p.p4_programs[w.ref] != null
       : w.kind === 'sdn' ? p.controllers[w.ref] : p.scenarios?.[w.ref])),
   }))
   storage.set('netlab.draft', p)
