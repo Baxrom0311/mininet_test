@@ -2,7 +2,7 @@
  *  kabel yuklamasi, Wi-Fi qamrovi va radio yorliqlari, ssenariy harakatlari, masshtab. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BoxSelect, ChevronDown, Layers, Maximize2, Minus, Pause, Play, Plus, Radio, SkipForward, Sparkles, Trash2, X } from 'lucide-react'
-import { ICON_PATHS } from '@/components/DeviceIcon'
+import { ICON_PATHS, getServerIconHtml } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
 import { api } from '@/lib/api'
@@ -11,8 +11,8 @@ import { PROTO_COLORS, fmtBps } from '@/lib/format'
 import { CanvasZones, type ZoneMode } from './CanvasZones'
 import { alignDevices, computeMarqueeRect, distributeDevices, findDevicesInMarquee, type AlignmentType, type MarqueeRect } from '@/lib/marquee'
 import { animateLayoutTransition, computeLayout, type LayoutType } from '@/lib/layout'
-import { addDevice, addLink, devLabel, moveDevice, moveDevices, openWin, pushHistory, removeDevice, removeDevices, removeLink, select, setMode, useStore } from '@/lib/store'
-import type { DeviceType, Project } from '@/lib/types'
+import { addDevice, addLink, devLabel, moveDevice, moveDevices, openWin, pushHistory, removeDevice, removeDevices, removeLink, select, serverRoleLabel, setMode, useStore } from '@/lib/store'
+import type { DeviceType, Project, ServerRole } from '@/lib/types'
 import { apConfig, linkEstimate, mpp as mppOf, range, rangeForSnr } from '@/lib/wifi'
 import { cn } from '@/lib/utils'
 
@@ -39,6 +39,7 @@ export function Canvas() {
   const selection = useStore((s) => s.selection)
   const mode = useStore((s) => s.mode)
   const placeType = useStore((s) => s.placeType)
+  const placeRole = useStore((s) => s.placeRole)
   const linkSrc = useStore((s) => s.linkSrc)
   const pingSrc = useStore((s) => s.pingSrc)
   const stats = useStore((s) => s.stats)
@@ -318,7 +319,7 @@ export function Canvas() {
     const w = toWorld(ev.clientX, ev.clientY)
     const st = useStore.getState()
     if (st.mode === 'pick') { const cb = st.pickCb; setMode('select'); cb?.(w.x, w.y); return }
-    if (st.mode === 'place' && !devEl && st.placeType) { addDevice(st.placeType, w.x, w.y); if (!ev.shiftKey) setMode('select'); return }
+    if (st.mode === 'place' && !devEl && st.placeType) { addDevice(st.placeType, w.x, w.y, st.placeRole || undefined); if (!ev.shiftKey) setMode('select'); return }
     if (devEl) {
       const name = devEl.getAttribute('data-dev')!
       if (st.mode === 'delete') { removeDevice(name); return }
@@ -488,7 +489,7 @@ export function Canvas() {
   // ---- render ----
   const hint = mode === 'link' ? (linkSrc ? `Kabel: ${linkSrc} → ikkinchi qurilmani bosing` : 'Kabel: birinchi qurilmani bosing (Esc — bekor)')
     : mode === 'ping' ? (pingSrc ? `Ping: ${pingSrc} → qabul qiluvchi qurilmani bosing (Esc — bekor)` : "Ping (Simple PDU): jo'natuvchi qurilmani bosing (Esc — bekor)")
-    : mode === 'delete' ? "O'chirish: qurilma yoki kabelni bosing" : mode === 'place' && placeType ? `Joylash: ${devLabel(placeType)} — kanvasga bosing (Shift — bir nechta)`
+    : mode === 'delete' ? "O'chirish: qurilma yoki kabelni bosing" : mode === 'place' && placeType ? (placeType === 'server' && placeRole ? `Joylash: ${serverRoleLabel(placeRole)} — kanvasga bosing (Shift — bir nechta)` : `Joylash: ${devLabel(placeType)} — kanvasga bosing (Shift — bir nechta)`)
       : mode === 'pick' ? 'Harakat manzili: kanvasdagi nuqtani bosing (Esc — bekor)' : ''
   const m = mppOf(project)
   const scale = (() => {
@@ -503,7 +504,7 @@ export function Canvas() {
       <svg ref={svgRef} className="block h-full w-full touch-none select-none"
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => { e.preventDefault(); const t = e.dataTransfer.getData('text/netlab-type') as DeviceType; if (t) { const w = toWorld(e.clientX, e.clientY); addDevice(t, w.x, w.y); setMode('select') } }}>
+        onDrop={(e) => { e.preventDefault(); const t = e.dataTransfer.getData('text/netlab-type') as DeviceType; const role = (e.dataTransfer.getData('text/netlab-role') as ServerRole) || undefined; if (t) { const w = toWorld(e.clientX, e.clientY); addDevice(t, w.x, w.y, role); setMode('select') } }}>
         <defs>
           <pattern id="gridp" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1.1" fill="hsl(var(--grid))" /></pattern>
           <marker id="mvarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="hsl(var(--foreground))" /></marker>
@@ -597,9 +598,16 @@ export function Canvas() {
             const sel = isDirectSel || isMultiSel || isMarqueeSel
             const isPingSrc = pingSrc === name
             const ips = Object.values((d.config?.interfaces || {}) as Record<string, { ip?: string }>).map((i) => i.ip).filter(Boolean) as string[]
+            const isPhone = d.type === 'ipphone'
+            const phoneExt = d.config?.extension || (isPhone ? String(100 + d.id) : null)
+            const wifiLinks = Object.values(project.links).filter(
+              (l) => (l.a.dev === name || l.b.dev === name) && l.params?.medium === 'wifi' && l.up !== false
+            )
+            const isWifiConnected = wifiLinks.length > 0 || !!d.config?.wifi_associated_ap
             const lbl = { paintOrder: 'stroke' as const, stroke: 'hsl(var(--background))', strokeWidth: 3 }
             return (
               <g key={name} data-dev={name} transform={`translate(${d.x},${d.y})`} className="group cursor-pointer">
+                <title>{`${name} (${devLabel(d.type)})${isPhone && phoneExt ? ` · Ext: ${phoneExt}` : ''}${isWifiConnected ? ' · Wi-Fi faol' : ''}`}</title>
                 {isPingSrc && (
                   <circle r={R + 10} fill="none" stroke="#10b981" strokeWidth={2.5} strokeDasharray="5 3" className="animate-pulse" />
                 )}
@@ -618,10 +626,18 @@ export function Canvas() {
                   className="transition-[stroke] group-hover:stroke-[hsl(var(--foreground)/0.6)]"
                 />
                 <g transform="translate(-17,-17) scale(0.708)" fill="none" stroke="hsl(var(--foreground))" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"
-                  style={{ color: 'hsl(var(--foreground))' }} dangerouslySetInnerHTML={{ __html: ICON_PATHS[d.type] }} />
+                  style={{ color: 'hsl(var(--foreground))' }} dangerouslySetInnerHTML={{ __html: d.type === 'server' && d.config?.role ? getServerIconHtml(d.config.role) : (ICON_PATHS[d.type] || ICON_PATHS.host) }} />
                 {running && <circle cx={R * 0.72} cy={-R * 0.72} r={4.5} fill="hsl(var(--success))" stroke="hsl(var(--background))" strokeWidth={1.5} />}
+                {isPhone && <circle cx={-R * 0.72} cy={-R * 0.72} r={4} fill="#38bdf8" stroke="hsl(var(--background))" strokeWidth={1.5} />}
+                {!isPhone && isWifiConnected && <circle cx={-R * 0.72} cy={-R * 0.72} r={4} fill="#0ea5e9" stroke="hsl(var(--background))" strokeWidth={1.5} />}
                 <text y={R + 17} textAnchor="middle" className="fill-foreground text-[12.5px] font-semibold" style={lbl}>{name}</text>
-                {ips.length > 0 && <text y={R + 30} textAnchor="middle" className="fill-muted-foreground font-mono text-[10.5px]" style={lbl}>{ips[0]}{ips.length > 1 ? ` +${ips.length - 1}` : ''}</text>}
+                {ips.length > 0 ? (
+                  <text y={R + 30} textAnchor="middle" className="fill-muted-foreground font-mono text-[10.5px]" style={lbl}>{ips[0]}{ips.length > 1 ? ` +${ips.length - 1}` : ''}</text>
+                ) : isPhone && phoneExt ? (
+                  <text y={R + 30} textAnchor="middle" className="fill-sky-400 font-mono text-[10.5px]" style={lbl}>ext: {phoneExt}</text>
+                ) : isWifiConnected ? (
+                  <text y={R + 30} textAnchor="middle" className="fill-sky-400 font-mono text-[10px]" style={lbl}>📶 Wi-Fi</text>
+                ) : null}
               </g>
             )
           })}

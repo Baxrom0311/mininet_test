@@ -271,7 +271,7 @@ class Net:
             ifn = next((x[2] for x in rt if x[1] is None and via in x[0]), None)
             if ifn:
                 rt.append((net, via, ifn, "static"))
-        if d["type"] in ("host", "server") and cfg.get("gateway"):
+        if d["type"] in ("host", "server", "laptop", "workstation", "ipphone", "smartphone") and cfg.get("gateway"):
             try:
                 gw = ipaddress.ip_address(cfg["gateway"])
                 ifn = next((x[2] for x in rt if x[1] is None and gw in x[0]), None)
@@ -348,7 +348,7 @@ class Net:
             for port, ifn, ipi in self.ifaces(cur):
                 if ipi and ipi.ip == dst:
                     return True, "ok", hops, links, delay
-            if hops and self.devs[cur]["type"] in ("host", "server"):
+            if hops and self.devs[cur]["type"] in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
                 return False, f"{cur}: host paketni uzatmaydi", hops, links, delay
             r = self.lookup(cur, dst)
             if not r:
@@ -679,6 +679,9 @@ class DemoDriver(BaseDriver):
                         secs.append({"title": "FRR: show ip bgp", "kind": "table",
                                      "columns": ["Prefiks", "Next hop", "Interfeys", "AS_PATH / tur"],
                                      "rows": [[str(r[0]), str(r[1]), r[2], r[3]] for r in rows_b.get(name, [])]})
+            if t == "server" or (d.get("config") or {}).get("services") or (d.get("config") or {}).get("server_role"):
+                from lab.server_roles import server_inspect_sections
+                secs.extend(server_inspect_sections(self.project, name, d, n))
             if t == "wifiap":
                 rows = []
                 for p_, (lid_, peer_, _pp) in sorted(ports.items()):

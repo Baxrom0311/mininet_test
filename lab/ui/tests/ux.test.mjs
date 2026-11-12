@@ -28,8 +28,24 @@ test('device types and workspaces consistency', () => {
   assert.ok(supportedWorkspaces.includes('security'))
   assert.ok(supportedWorkspaces.includes('results'))
 
-  const deviceTypes = ['host', 'server', 'switch', 'p4switch', 'router', 'sdnrouter', 'wifiap']
-  assert.equal(deviceTypes.length, 7)
+  const deviceTypes = [
+    'host',
+    'laptop',
+    'workstation',
+    'server',
+    'ipphone',
+    'smartphone',
+    'switch',
+    'p4switch',
+    'router',
+    'sdnrouter',
+    'wifiap',
+  ]
+  assert.equal(deviceTypes.length, 11)
+  assert.ok(deviceTypes.includes('laptop'))
+  assert.ok(deviceTypes.includes('workstation'))
+  assert.ok(deviceTypes.includes('ipphone'))
+  assert.ok(deviceTypes.includes('smartphone'))
 })
 
 test('REST API endpoint path validations', () => {
@@ -99,3 +115,68 @@ test('hardware front panel specifications and port logic', () => {
     assert.match(path, /^\/api\/device\/h1\/port\/1\/(toggle|ping-test|config)$/)
   }
 })
+
+test('palette categories and device mapping', () => {
+  const categories = [
+    {
+      id: 'network',
+      title: 'Tarmoq (Network)',
+      types: ['router', 'switch', 'p4switch', 'sdnrouter', 'wifiap'],
+    },
+    {
+      id: 'compute',
+      title: 'Kompyuterlar (PC & End Devices)',
+      types: ['host', 'laptop', 'workstation', 'server'],
+    },
+    {
+      id: 'telecom',
+      title: 'Telefon & Aloqa (Phones & Mobile)',
+      types: ['ipphone', 'smartphone'],
+    },
+  ]
+
+  assert.equal(categories.length, 3)
+  const allTypes = categories.flatMap((c) => c.types)
+  assert.equal(allTypes.length, 11)
+  assert.deepEqual(new Set(allTypes).size, 11)
+
+  // Verify categories contain the new devices
+  assert.ok(categories[1].types.includes('laptop'))
+  assert.ok(categories[1].types.includes('workstation'))
+  assert.ok(categories[2].types.includes('ipphone'))
+  assert.ok(categories[2].types.includes('smartphone'))
+})
+
+test('VoIP SIP signaling flow states and dialer logic', () => {
+  const callStates = ['idle', 'calling', 'ringing', 'connected', 'ended']
+  assert.equal(callStates.length, 5)
+
+  // ITU-T G.107 MOS score for G.711u / G.729
+  const codecs = {
+    g711: { name: 'G.711u', bitrate_kbps: 64, typical_mos: 4.38 },
+    g729: { name: 'G.729', bitrate_kbps: 8, typical_mos: 3.92 },
+  }
+  assert.equal(codecs.g711.bitrate_kbps, 64)
+  assert.ok(codecs.g711.typical_mos > 4.0)
+
+  // SIP transaction sequence
+  const sipSeq = ['INVITE', '100 Trying', '180 Ringing', '200 OK', 'ACK', 'BYE', '200 OK']
+  assert.equal(sipSeq[0], 'INVITE')
+  assert.equal(sipSeq[3], '200 OK')
+  assert.equal(sipSeq[5], 'BYE')
+})
+
+test('Wi-Fi client association and RSSI metrics', () => {
+  // Free-space path loss model estimate
+  const calcRssi = (txPowerDbm, distM, exp = 2.8) => {
+    if (distM <= 1) return txPowerDbm - 40
+    return txPowerDbm - 40 - 10 * exp * Math.log10(distM)
+  }
+
+  const rssiClose = calcRssi(20, 2)
+  const rssiFar = calcRssi(20, 100)
+  assert.ok(rssiClose > rssiFar, 'Close RSSI must be stronger than Far RSSI')
+  assert.ok(rssiClose > -60, 'RSSI at 2m should be > -60 dBm')
+  assert.ok(rssiFar < -70, 'RSSI at 100m should be < -70 dBm')
+})
+

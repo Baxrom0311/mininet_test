@@ -9,6 +9,7 @@ import { toast } from '@/components/ui/toast'
 import { fmtBps } from '@/lib/format'
 import { alignDevices, distributeDevices, type AlignmentType } from '@/lib/marquee'
 import { devLabel, moveDevices, mutate, openWin, portsOf, pushHistory, removeDevice, removeDevices, removeLink, running, select, setInspectorOpen, updateLink, useStore } from '@/lib/store'
+import type { DeviceType } from '@/lib/types'
 import { apConfig, linkEstimate } from '@/lib/wifi'
 
 function Head({
@@ -138,25 +139,95 @@ function ProjectInsp({ onClose }: { onClose?: () => void }) {
   )
 }
 
+export const DEVICE_TYPE_LABELS: Record<DeviceType, string> = {
+  router: 'Cisco L3 Marshrutizator (Router)',
+  switch: 'L2 Kommutator (Switch)',
+  p4switch: 'BMv2 Dasturlanuvchi P4 Switch',
+  sdnrouter: 'SDN OpenFlow L3 Router',
+  wifiap: '802.11 ax/ac Simsiz Kirish Nuqtasi (AP)',
+  host: 'Desktop PC (Shaxsiy kompyuter)',
+  laptop: 'Noutbuk (Laptop Wi-Fi / Ethernet)',
+  workstation: 'Ish stansiyasi (High-End Workstation)',
+  server: 'Server (Tarmoq xizmatlari)',
+  ipphone: 'IP Telefon (VoIP / SIP Phone)',
+  smartphone: 'Smartfon (Mobil Wi-Fi Terminal)',
+}
+
 function DeviceInsp({ name, onClose }: { name: string; onClose?: () => void }) {
   const p = useStore((s) => s.project)
+  const isRunning = useStore((s) => s.status.running)
+  const wifi = useStore((s) => s.info?.wifi)
   const d = p.devices[name]
   if (!d) return null
   const cfg = d.config || {}
   const ports = portsOf(p, name)
   const rows: [string, React.ReactNode][] = [
-    ['Tur', devLabel(d.type)],
+    ['Tur', DEVICE_TYPE_LABELS[d.type] || devLabel(d.type)],
     ['ID / dpid', `${d.id} / ${d.id.toString(16).padStart(16, '0')}`],
   ]
+  if (cfg.role) rows.push(['Server vazifasi', cfg.role])
   if (cfg.mode) rows.push(['Rejim', cfg.mode + (cfg.stp ? ' + STP' : '')])
   if (cfg.controller) rows.push(['Kontroller', cfg.controller])
   if (cfg.program) rows.push(['P4 dastur', cfg.program])
   if (cfg.daemons) rows.push(['FRR', ['zebra', 'staticd', ...cfg.daemons].join(', ')])
   if (cfg.gateway) rows.push(['Gateway', cfg.gateway])
-  if (d.type === 'wifiap') {
-    const c = apConfig(useStore.getState().info?.wifi, d)
-    rows.push(['Radio', `${c.standard.replace('80211', '802.11')} · ${c.band} GHz · kanal ${c.channel} · ${c.tx_power} dBm`])
+
+  // VoIP Holati va sozlamalari
+  const isPhone = d.type === 'ipphone' || !!cfg.extension
+  if (isPhone) {
+    const ext = cfg.extension || String(100 + d.id)
+    const pbx = cfg.sip_server || '10.0.1.254'
+    const codec = cfg.codec || 'g711'
+    rows.push([
+      'VoIP Holati',
+      <span key="voip-st" className="inline-flex items-center gap-1 font-semibold text-emerald-400">
+        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_4px_#34d399]" />
+        {isRunning ? 'Registered (200 OK)' : 'Standby'}
+      </span>,
+    ])
+    rows.push(['Ichki raqam', ext])
+    rows.push(['SIP PBX Server', pbx])
+    rows.push(['VoIP Kodek', codec === 'g729' ? 'G.729 (8 kbps)' : 'G.711u (64 kbps)'])
   }
+
+  // Wi-Fi Holati va stansiya ma'lumotlari
+  if (d.type === 'wifiap') {
+    const c = apConfig(wifi, d)
+    rows.push(['Radio', `${c.standard.replace('80211', '802.11')} · ${c.band} GHz · kanal ${c.channel} · ${c.tx_power} dBm`])
+  } else {
+    const wifiLinks = Object.entries(p.links).filter(
+      ([_, l]) => (l.a.dev === name || l.b.dev === name) && l.params?.medium === 'wifi'
+    )
+    const activeWifi = wifiLinks.find(([_, l]) => l.up !== false)
+    const wifiApName = activeWifi
+      ? (activeWifi[1].a.dev === name ? activeWifi[1].b.dev : activeWifi[1].a.dev)
+      : cfg.wifi_associated_ap || null
+
+    if (wifiApName || d.type === 'laptop' || d.type === 'smartphone') {
+      const apDev = wifiApName ? p.devices[wifiApName] : null
+      const ssid = apDev?.config?.ssid || (wifiApName ? 'netlab-' + wifiApName : cfg.wifi_ssid || null)
+      const est = activeWifi && wifi ? linkEstimate(wifi, p, activeWifi[0]) : null
+
+      if (ssid) {
+        rows.push([
+          'Wi-Fi Holati',
+          <span key="wifi-st" className="inline-flex items-center gap-1 font-semibold text-sky-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_4px_#38bdf8]" />
+            {activeWifi ? 'Ulangan (Connected)' : 'Standby'}
+          </span>,
+        ])
+        rows.push(['Wi-Fi SSID', ssid])
+        if (wifiApName) rows.push(['Kirish nuqtasi', wifiApName])
+        if (est) {
+          rows.push(['Wi-Fi Signal', `${est.rssi_dbm.toFixed(1)} dBm (SNR ${est.snr_db.toFixed(1)} dB)`])
+          rows.push(['Wi-Fi Tezlik', `~${est.thr_mbps.toFixed(1)} Mbit/s (MCS${est.mcs})`])
+        }
+      } else {
+        rows.push(['Wi-Fi', <span key="wifi-none" className="text-muted-foreground">Ulanmagan (AP qidirilmoqda)</span>])
+      }
+    }
+  }
+
   Object.keys(ports)
     .map(Number)
     .sort((a, b) => a - b)
@@ -173,6 +244,16 @@ function DeviceInsp({ name, onClose }: { name: string; onClose?: () => void }) {
         <KV rows={rows} />
         <div className="grid grid-cols-2 gap-1.5 pt-1">
           <Button size="sm" className="col-span-2" onClick={() => open()}>Qurilmaga kirish (Terminal)</Button>
+          {isPhone && (
+            <Button size="sm" variant="secondary" className="col-span-2 bg-sky-600 hover:bg-sky-500 text-white" onClick={() => open('voip')}>
+              VoIP / SIP Teruvchi
+            </Button>
+          )}
+          {(d.type === 'laptop' || d.type === 'smartphone') && (
+            <Button size="sm" variant="secondary" className="col-span-2 bg-sky-600 hover:bg-sky-500 text-white" onClick={() => open('wifi')}>
+              Wi-Fi Sozlamalari
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={() => open('cli')}>CLI</Button>
           <Button size="sm" variant="outline" onClick={() => open('tbl')}>Jadvallar</Button>
           <Button size="sm" variant="outline" onClick={() => open('hw')}>Hardware</Button>
@@ -196,7 +277,7 @@ function LinkInsp({ lid, onClose }: { lid: string; onClose?: () => void }) {
   if (!l) return null
   const prm = l.params
   const [f, setF] = useState({ bw: String(prm.bw), delay: prm.delay, jitter: prm.jitter, loss: String(prm.loss), queue: String(prm.queue) })
-  const ta = p.devices[l.a.dev]?.type, tb = p.devices[l.b.dev]?.type, L3 = ['host', 'server', 'router']
+  const ta = p.devices[l.a.dev]?.type, tb = p.devices[l.b.dev]?.type, L3 = ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'router']
   const canWifi = (ta === 'wifiap' && L3.includes(tb)) || (tb === 'wifiap' && L3.includes(ta))
   const est = wifi ? linkEstimate(wifi, p, lid) : null
 

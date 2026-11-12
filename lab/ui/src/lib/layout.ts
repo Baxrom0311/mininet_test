@@ -60,8 +60,11 @@ function classifyTier(name: string, dev: any, adj: Record<string, string[]>, dev
   const dtype = (dev.type || '').toLowerCase()
   const nameL = name.toLowerCase()
 
-  // 1. Host va serverlar har doim pastki qatlam (Tier 3)
-  if (['host', 'server'].includes(dtype) || ['pc', 'srv', 'server', 'host', 'client'].some((k) => nameL.includes(k))) {
+  // 1. Host, laptop, workstation, ipphone, smartphone va serverlar har doim pastki qatlam (Tier 3)
+  if (
+    ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone'].includes(dtype) ||
+    ['pc', 'lap', 'ws', 'phone', 'sp', 'srv', 'server', 'host', 'client', 'laptop', 'workstation', 'ipphone', 'smartphone'].some((k) => nameL.includes(k))
+  ) {
     return 3
   }
 
@@ -89,7 +92,7 @@ function classifyTier(name: string, dev: any, adj: Record<string, string[]>, dev
   // 5. Kalitlar (Switch / P4Switch)
   if (['switch', 'p4switch'].includes(dtype)) {
     const neighbors = adj[name] || []
-    const hasHost = neighbors.some((nbr) => ['host', 'server'].includes(devices[nbr]?.type))
+    const hasHost = neighbors.some((nbr) => ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone'].includes(devices[nbr]?.type))
     const hasRouter = neighbors.some((nbr) => ['router', 'sdnrouter'].includes(devices[nbr]?.type))
 
     if (hasRouter && !hasHost) return 0 // Spine switch

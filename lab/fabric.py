@@ -381,7 +381,7 @@ def validate_spine_leaf_fabric(fabric_spec: Dict[str, Any]) -> Dict[str, Any]:
                     "asn": bgp_cfg.get("asn", 65001),
                     "vtep_ip": cfg.get("vtep_ip") or bgp_cfg.get("router_id"),
                 })
-            elif dtype in ("host", "server"):
+            elif dtype in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
                 hosts.append({"name": name, "leaf": cfg.get("gateway")})
 
         for lk in fabric_spec.get("links", []):

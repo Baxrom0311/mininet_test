@@ -409,6 +409,9 @@ export function suggestSubnetsFromProject(project: Project): SubnetRequirement[]
     const ta = devs[da].type
     const tb = devs[db].type
 
+    const isL2 = (t: string) => ['switch', 'p4switch', 'wifiap'].includes(t)
+    const isHost = (t: string) => ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone'].includes(t)
+
     // Router-to-Router -> WAN link
     if ((ta === 'router' || ta === 'sdnrouter') && (tb === 'router' || tb === 'sdnrouter')) {
       const key = [da, db].sort().join('-')
@@ -424,21 +427,21 @@ export function suggestSubnetsFromProject(project: Project): SubnetRequirement[]
           color: '#f59e0b',
         })
       }
-    } else if ((ta === 'router' || ta === 'sdnrouter') && (tb === 'host' || tb === 'server' || tb === 'switch')) {
+    } else if ((ta === 'router' || ta === 'sdnrouter') && (isHost(tb) || isL2(tb))) {
       suggestions.push({
         id: `lan-${lid}`,
         name: `LAN_${da}_eth${pa}`,
-        hosts: tb === 'switch' ? 50 : 14,
+        hosts: isL2(tb) ? 50 : 14,
         device: da,
         interface: `${da}-eth${pa}`,
         description: `LAN on ${da}-eth${pa} (${tb} ${db})`,
         color: '#3b82f6',
       })
-    } else if ((tb === 'router' || tb === 'sdnrouter') && (ta === 'host' || ta === 'server' || ta === 'switch')) {
+    } else if ((tb === 'router' || tb === 'sdnrouter') && (isHost(ta) || isL2(ta))) {
       suggestions.push({
         id: `lan-${lid}`,
         name: `LAN_${db}_eth${pb}`,
-        hosts: ta === 'switch' ? 50 : 14,
+        hosts: isL2(ta) ? 50 : 14,
         device: db,
         interface: `${db}-eth${pb}`,
         description: `LAN on ${db}-eth${pb} (${ta} ${da})`,

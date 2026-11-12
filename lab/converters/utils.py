@@ -22,6 +22,10 @@ def sanitize_device_name(raw_name: str, existing_names: Set[str], dev_type: str 
         "wifiap": "ap",
         "p4switch": "p",
         "sdnrouter": "sr",
+        "laptop": "lap",
+        "workstation": "ws",
+        "ipphone": "phone",
+        "smartphone": "sp",
     }
     default_prefix = type_prefix_map.get(dev_type, "d")
 
@@ -49,16 +53,24 @@ def sanitize_device_name(raw_name: str, existing_names: Set[str], dev_type: str 
 
 def classify_device_type(raw_type: str = "", raw_model: str = "", name: str = "") -> str:
     """Classify device into NetLab DEVICE_TYPES:
-    host, server, switch, router, p4switch, sdnrouter, wifiap.
+    host, server, switch, router, p4switch, sdnrouter, wifiap, laptop, workstation, ipphone, smartphone.
     """
     combined = f"{raw_type} {raw_model} {name}".lower()
     if any(k in combined for k in ["p4", "bmv2"]):
         return "p4switch"
-    if any(k in combined for k in ["wifi", "ap", "wap", "wireless"]):
-        return "wifiap"
     if any(k in combined for k in ["server", "srv", "http-server", "dns-server", "dhcp-server"]):
         return "server"
-    if any(k in combined for k in ["pc", "laptop", "host", "desktop", "workstation", "vpcs", "client"]):
+    if any(k in combined for k in ["smartphone", "smart phone", "mobile", "cellphone", "pda", "tablet"]):
+        return "smartphone"
+    if any(k in combined for k in ["ipphone", "ip phone", "voip", "7960", "8800", "phone"]):
+        return "ipphone"
+    if any(k in combined for k in ["laptop", "notebook"]):
+        return "laptop"
+    if any(k in combined for k in ["workstation"]):
+        return "workstation"
+    if any(k in combined for k in ["wifi", "ap", "wap", "wireless"]):
+        return "wifiap"
+    if any(k in combined for k in ["pc", "host", "desktop", "vpcs", "client"]):
         return "host"
     if any(k in combined for k in ["switch", "2960", "2950", "3560", "3650", "3750", "3850", "catalyst", "iosv-l2", "unmanaged_switch", "ethernet_switch"]):
         return "switch"

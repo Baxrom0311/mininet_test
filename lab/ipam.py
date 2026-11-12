@@ -359,7 +359,7 @@ def apply_ip_plan(project: Dict[str, Any], allocations: Union[Dict[str, Any], Li
             })
 
             # Agar host yoki server bo'lsa, uning default gateway sini ham o'rnatamiz
-            if dev_type in ("host", "server") and gateway:
+            if dev_type in ("host", "server", "laptop", "workstation", "ipphone", "smartphone") and gateway:
                 cfg["gateway"] = gateway
                 changes.append({
                     "device": dev_name,
@@ -389,7 +389,7 @@ def apply_ip_plan(project: Dict[str, Any], allocations: Union[Dict[str, Any], Li
                         pport_num = peer.get("port")
                         if pdev_name in devices:
                             pdev = devices[pdev_name]
-                            if pdev.get("type") in ("host", "server"):
+                            if pdev.get("type") in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
                                 pcfg = pdev.setdefault("config", {})
                                 pifs = pcfg.setdefault("interfaces", {})
                                 pif_name = f"{pdev_name}-eth{pport_num}"
@@ -425,7 +425,7 @@ def apply_ip_plan(project: Dict[str, Any], allocations: Union[Dict[str, Any], Li
                     client_ip = int_to_ip(base_ip_int + m_idx)
                     client_ip_cidr = f"{client_ip}/{prefix_len}"
                     mifs[m_target_if]["ip"] = client_ip_cidr
-                    if mdev.get("type") in ("host", "server") and gateway:
+                    if mdev.get("type") in ("host", "server", "laptop", "workstation", "ipphone", "smartphone") and gateway:
                         mcfg["gateway"] = gateway
                     changes.append({
                         "device": m_name,
@@ -617,7 +617,7 @@ def suggest_subnets_for_project(project: Dict[str, Any]) -> List[Dict[str, Any]]
                     "color": "#f59e0b",
                 })
         # Router-to-Switch yoki Router-to-Host (LAN)
-        elif type_a in ("router", "sdnrouter") and type_b in ("host", "server", "switch"):
+        elif type_a in ("router", "sdnrouter") and type_b in ("host", "server", "switch", "laptop", "workstation", "ipphone", "smartphone"):
             suggestions.append({
                 "name": f"LAN_{dev_a}_eth{port_a}",
                 "hosts": 50 if type_b == "switch" else 14,
@@ -626,7 +626,7 @@ def suggest_subnets_for_project(project: Dict[str, Any]) -> List[Dict[str, Any]]
                 "description": f"LAN network on {dev_a}-eth{port_a} ({type_b} {dev_b})",
                 "color": "#3b82f6",
             })
-        elif type_b in ("router", "sdnrouter") and type_a in ("host", "server", "switch"):
+        elif type_b in ("router", "sdnrouter") and type_a in ("host", "server", "switch", "laptop", "workstation", "ipphone", "smartphone"):
             suggestions.append({
                 "name": f"LAN_{dev_b}_eth{port_b}",
                 "hosts": 50 if type_a == "switch" else 14,

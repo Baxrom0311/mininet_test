@@ -54,8 +54,8 @@ export function groupDevicesByType(devices: Record<string, { type: string }>): R
   const all = Object.keys(devices)
   const routers = all.filter((d) => ['router', 'sdnrouter'].includes(devices[d]?.type))
   const switches = all.filter((d) => ['switch', 'p4switch', 'wifiap'].includes(devices[d]?.type))
-  const hosts = all.filter((d) => ['host', 'server'].includes(devices[d]?.type))
-  const l3 = all.filter((d) => ['router', 'sdnrouter', 'host', 'server'].includes(devices[d]?.type))
+  const hosts = all.filter((d) => ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone'].includes(devices[d]?.type))
+  const l3 = all.filter((d) => ['router', 'sdnrouter', 'host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone'].includes(devices[d]?.type))
   const l2 = all.filter((d) => ['switch', 'p4switch', 'wifiap'].includes(devices[d]?.type))
 
   return {

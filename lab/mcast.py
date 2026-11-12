@@ -67,7 +67,7 @@ def validate_app(project, a):
     for r in rc:
         if r not in devs:
             errs.append(f"qabul qiluvchi '{r}' yo'q")
-        elif not isinstance(devs[r], dict) or devs[r].get("type") not in ("host", "server"):
+        elif not isinstance(devs[r], dict) or devs[r].get("type") not in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             errs.append(f"qabul qiluvchi '{r}' host/server bo'lsin")
     if a.get("src") in rc:
         errs.append("manba qabul qiluvchilar ichida bo'lmasin")

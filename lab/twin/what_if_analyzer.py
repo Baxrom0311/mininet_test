@@ -501,7 +501,7 @@ class WhatIfAnalyzer:
             flows.append(flow)
 
         if not flows:
-            hosts = [name for name, node in g.nodes.items() if node.type in ("host", "server")]
+            hosts = [name for name, node in g.nodes.items() if node.type in ("host", "server", "laptop", "workstation", "ipphone", "smartphone")]
             for i in range(len(hosts)):
                 for j in range(i + 1, min(i + 3, len(hosts))):
                     flows.append(

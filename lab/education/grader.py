@@ -359,7 +359,7 @@ class NetAcadGrader:
         checklist: List[ChecklistItem] = []
         devices = topo.get("devices", {})
 
-        hosts = [d for d in devices.values() if d.get("type") in ("host", "server", "pc")]
+        hosts = [d for d in devices.values() if d.get("type") in ("host", "server", "pc", "laptop", "workstation", "ipphone", "smartphone")]
         routers = [d for d in devices.values() if d.get("type") == "router"]
 
         # Item 1: Host IP Addressing & Subnet Range (20 pts)

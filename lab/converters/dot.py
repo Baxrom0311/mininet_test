@@ -42,6 +42,10 @@ def export_graphviz_dot(project: Dict[str, Any]) -> str:
         "router": {"shape": "box3d", "fill": "#dbeafe", "color": "#2563eb"},
         "switch": {"shape": "box", "fill": "#e0e7ff", "color": "#4f46e5"},
         "host": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
+        "laptop": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
+        "workstation": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
+        "ipphone": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
+        "smartphone": {"shape": "ellipse", "fill": "#dcfce7", "color": "#16a34a"},
         "server": {"shape": "cylinder", "fill": "#fef3c7", "color": "#d97706"},
         "p4switch": {"shape": "diamond", "fill": "#f3e8ff", "color": "#9333ea"},
         "wifiap": {"shape": "hexagon", "fill": "#ffedd5", "color": "#ea580c"},
@@ -289,3 +293,9 @@ def import_graphviz_dot(dot_str: str) -> Dict[str, Any]:
 
     validate_project(project)
     return project
+
+
+# Aliases
+export_dot = export_graphviz_dot
+import_dot = import_graphviz_dot
+

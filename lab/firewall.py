@@ -48,7 +48,7 @@ def validate_firewall(project):
         if not fw:
             continue
         w = f"{name}: firewall"
-        if d.get("type") not in ("router", "host", "server"):
+        if d.get("type") not in ("router", "host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             errors.append(f"{w} faqat router/host/server'da")
             continue
         if fw.get("default", "accept") not in ("accept", "drop"):

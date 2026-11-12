@@ -191,7 +191,7 @@ def _parse_pkt_xml(xml_text: str) -> Dict[str, Any]:
             if mac_val:
                 intf_entry["mac"] = mac_val.lower()
 
-            if intf_entry or dev_type in ("router", "host", "server"):
+            if intf_entry or dev_type in ("router", "host", "server", "laptop", "workstation", "ipphone", "smartphone"):
                 dev_dict["config"]["interfaces"][netlab_ifn] = intf_entry
 
             # Switchport VLANs
@@ -273,7 +273,7 @@ def _parse_pkt_xml(xml_text: str) -> Dict[str, Any]:
 
         # 4. Default Gateway
         gw = _find_text(dev_el, ["gateway", "default_gateway", "ip_default_gateway"]) or parsed_ios.get("gateway")
-        if gw and dev_type in ("host", "server"):
+        if gw and dev_type in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             dev_dict["config"]["gateway"] = gw
 
         # 5. Static routes
@@ -446,7 +446,7 @@ def _parse_pkt_json(data: Dict[str, Any] | List[Any]) -> Dict[str, Any]:
 
         # Gateway
         gw = dev_raw.get("gateway") or dev_raw.get("default_gateway")
-        if gw and dev_type in ("host", "server"):
+        if gw and dev_type in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             dev_dict["config"]["gateway"] = gw
 
         project["devices"][clean_name] = dev_dict
@@ -500,6 +500,10 @@ def export_cisco_pkt(project: Dict[str, Any]) -> str:
         "router": "2911",
         "switch": "2960-24TT",
         "host": "PC-PT",
+        "laptop": "Laptop-PT",
+        "workstation": "PC-PT",
+        "ipphone": "IP Phone",
+        "smartphone": "Smartphone",
         "server": "Server-PT",
         "wifiap": "AccessPoint-PT",
         "p4switch": "BMv2-P4",

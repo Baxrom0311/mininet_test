@@ -34,6 +34,38 @@ test('hierarchicalLayout properly ranks Core -> Switch -> Host in TB direction',
   assert.notEqual(coords.pc1.x, coords.pc2.x)
 })
 
+test('hierarchicalLayout ranks laptop, workstation, ipphone, smartphone as leaf nodes', () => {
+  const project = {
+    version: 1,
+    name: 'test_devices_hierarchy',
+    devices: {
+      r1: { id: 1, type: 'router', x: 0, y: 0 },
+      s1: { id: 2, type: 'switch', x: 0, y: 0 },
+      lap1: { id: 3, type: 'laptop', x: 0, y: 0 },
+      ws1: { id: 4, type: 'workstation', x: 0, y: 0 },
+      phone1: { id: 5, type: 'ipphone', x: 0, y: 0 },
+      sp1: { id: 6, type: 'smartphone', x: 0, y: 0 },
+    },
+    links: {
+      l1: { a: { dev: 'r1', port: 1 }, b: { dev: 's1', port: 1 } },
+      l2: { a: { dev: 's1', port: 2 }, b: { dev: 'lap1', port: 1 } },
+      l3: { a: { dev: 's1', port: 3 }, b: { dev: 'ws1', port: 1 } },
+      l4: { a: { dev: 's1', port: 4 }, b: { dev: 'phone1', port: 1 } },
+      l5: { a: { dev: 's1', port: 5 }, b: { dev: 'sp1', port: 1 } },
+    },
+  }
+
+  const coords = hierarchicalLayout(project, 'TB')
+  assert.equal(Object.keys(coords).length, 6)
+
+  // Router Y < switch Y < leaf devices Y
+  assert.ok(coords.r1.y < coords.s1.y)
+  assert.ok(coords.s1.y < coords.lap1.y)
+  assert.equal(coords.lap1.y, coords.ws1.y)
+  assert.equal(coords.ws1.y, coords.phone1.y)
+  assert.equal(coords.phone1.y, coords.sp1.y)
+})
+
 test('hierarchicalLayout works with LR direction', () => {
   const project = {
     version: 1,

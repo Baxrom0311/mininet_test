@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Check, Copy, Cpu, ExternalLink, Network, Terminal } from 'lucide-react'
+import { Activity, Check, Copy, Cpu, ExternalLink, Loader2, Network, Terminal } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -133,6 +134,45 @@ def launch():
     log.info("POX L2 learning switch faollashtirildi")
 `
 
+function ControllerProbeButton({ ip, port }: { ip: string; port: string | number }) {
+  const [probing, setProbing] = useState(false)
+  const [result, setResult] = useState<{ reachable: boolean; rtt_ms: number; error?: string } | null>(null)
+
+  const handleProbe = async () => {
+    try {
+      setProbing(true)
+      const res = await api.post<{ ok: boolean; reachable: boolean; rtt_ms: number; error?: string }>('/api/net/sdn/probe', {
+        ip: (ip || '127.0.0.1').trim(),
+        port: parseInt(String(port), 10) || 6653,
+      })
+      setResult(res)
+      if (res.reachable) {
+        toast(`Kontrollerga ulandi: ${ip || '127.0.0.1'}:${port} (${res.rtt_ms}ms)`, 'ok')
+      } else {
+        toast(`Kontrollerga ulanib bo'lmadi: ${res.error || 'Port yopiq'}`, 'warn')
+      }
+    } catch (e: any) {
+      toast(`Tekshiruv xatosi: ${e.message}`, 'error')
+    } finally {
+      setProbing(false)
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" onClick={handleProbe} disabled={probing}>
+        {probing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5 text-sky-400" />}
+        <span>Ulanishni tekshirish</span>
+      </Button>
+      {result && (
+        <Badge variant={result.reachable ? 'success' : 'destructive'} className="text-[10px]">
+          {result.reachable ? `Online (${result.rtt_ms}ms)` : 'Offline (Port yopiq)'}
+        </Badge>
+      )}
+    </div>
+  )
+}
+
 function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: string; port: string }) {
   const [copied, setCopied] = useState<string | null>(null)
   const copyCmd = (cmd: string, id: string) => {
@@ -148,10 +188,13 @@ function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: st
     return (
       <Card className="flex-1 overflow-auto border-blue-500/30 bg-blue-500/5">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-sm text-blue-400">
-            <Terminal className="h-4 w-4" />
-            ONOS SDN Kontrolleri — Docker orqali tezkor ishga tushirish
-          </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-sm text-blue-400">
+              <Terminal className="h-4 w-4" />
+              ONOS SDN Kontrolleri — Docker orqali tezkor ishga tushirish
+            </CardTitle>
+            <ControllerProbeButton ip={ip} port={port} />
+          </div>
         </CardHeader>
         <CardContent className="space-y-3 text-xs leading-relaxed">
           <div>
@@ -544,7 +587,13 @@ export function SdnWindow({ win }: { win: Win }) {
         )}
 
         {isRemoteLike && (
-          <DockerQuickstartCard type={type} ip={ip} port={port} />
+          <>
+            <DockerQuickstartCard type={type} ip={ip} port={port} />
+            <div className="flex items-center justify-between p-2 rounded-lg bg-card border border-border/60">
+              <span className="text-xs text-muted-foreground">Kontroller ulanishini tekshirish:</span>
+              <ControllerProbeButton ip={ip} port={port} />
+            </div>
+          </>
         )}
 
         {/* Pastki harakatlar paneli */}

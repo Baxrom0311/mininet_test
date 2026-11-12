@@ -1,4 +1,4 @@
-export type DeviceType = 'host' | 'server' | 'switch' | 'p4switch' | 'router' | 'sdnrouter' | 'wifiap'
+export type DeviceType = 'host' | 'laptop' | 'workstation' | 'server' | 'ipphone' | 'smartphone' | 'switch' | 'p4switch' | 'router' | 'sdnrouter' | 'wifiap'
 
 export interface LinkParams { bw: number; delay: string; jitter: string; loss: number; queue: number; medium?: 'wire' | 'wifi'; qdisc?: 'fifo' | 'prio' | 'fq_codel' }
 export interface Endpoint { dev: string; port: number }
@@ -37,7 +37,7 @@ export interface Info {
 export interface LinkStats { ab_bps: number; ba_bps: number; ab_pps?: number; ba_pps?: number; util: number; drops?: number; queue_ab?: number; queue_ba?: number; qdrops?: number }
 /** natijadagi kabel nuqtasi (soniyalik) */
 export interface LinkPoint { t: number; util: number; ab_bps: number; ba_bps: number; queue_ab?: number; queue_ba?: number; drops_ab?: number; drops_ba?: number }
-/** qurilma nuqtasi (L3: host/server/router) */
+/** qurilma nuqtasi (L3: host/laptop/workstation/server/ipphone/smartphone/router) */
 export interface NodePoint { t: number; routes: number; fwd_pps: number; rx_pps: number; tx_pps: number; noroute: number; discards: number }
 export interface RouteEvent { t: number; dev: string; added: string[]; removed: string[] }
 export interface Convergence { t: number; action: string; link: string; converged_s: number | null; last_change: number | null; devices: string[] }
@@ -128,3 +128,122 @@ export interface SurvivabilityReport {
   min_cut?: Record<string, number | string | null>
   srlg?: Record<string, string[]>; srlg_broken?: Record<string, string[]>; exclude_access?: boolean
 }
+
+export type ServerRole = 'web' | 'dns' | 'dhcp' | 'syslog' | 'ntp' | 'tftp' | 'aaa' | 'mail' | 'multi'
+
+export interface HttpServerConfig {
+  enabled: boolean
+  port: number
+  https_port?: number
+  files: Record<string, string>
+  logs?: { timestamp: string; method: string; url: string; status: number; client_ip: string }[]
+}
+
+export interface DnsRecord {
+  name: string
+  type: 'A' | 'CNAME' | 'TXT' | 'MX'
+  value: string
+}
+
+export interface DnsServerConfig {
+  enabled: boolean
+  port: number
+  records: DnsRecord[]
+  logs?: { timestamp: string; domain: string; type: string; answer: string; client_ip: string }[]
+}
+
+export interface DhcpPoolConfig {
+  iface?: string
+  gateway: string
+  dns?: string
+  start: string
+  end: string
+  mask: string
+  lease?: number
+}
+
+export interface DhcpLease {
+  mac: string
+  ip: string
+  hostname?: string
+  expires?: string
+}
+
+export interface DhcpServerConfig {
+  enabled: boolean
+  pools: DhcpPoolConfig[]
+  leases?: DhcpLease[]
+}
+
+export interface SyslogEvent {
+  timestamp: string
+  severity: number
+  facility?: number
+  source: string
+  message: string
+}
+
+export interface SyslogServerConfig {
+  enabled: boolean
+  port: number
+  events: SyslogEvent[]
+}
+
+export interface NtpServerConfig {
+  enabled: boolean
+  port: number
+  stratum: number
+  clients?: string[]
+}
+
+export interface TftpFile {
+  name: string
+  size: string
+  type: string
+  content?: string
+}
+
+export interface TftpServerConfig {
+  enabled: boolean
+  port: number
+  files: TftpFile[]
+}
+
+export interface AaaNasClient {
+  ip: string
+  secret: string
+}
+
+export interface AaaUser {
+  username: string
+  password?: string
+  privilege: number
+}
+
+export interface AaaServerConfig {
+  enabled: boolean
+  port: number
+  secret: string
+  nas_clients: AaaNasClient[]
+  users: AaaUser[]
+}
+
+export interface MailServerConfig {
+  enabled: boolean
+  domain: string
+  users: string[]
+  inbox?: { id: string; from: string; to: string; subject: string; body: string; date: string }[]
+}
+
+export interface ServerServicesConfig {
+  role?: ServerRole
+  http?: HttpServerConfig
+  dns?: DnsServerConfig
+  dhcp?: DhcpServerConfig
+  syslog?: SyslogServerConfig
+  ntp?: NtpServerConfig
+  tftp?: TftpServerConfig
+  aaa?: AaaServerConfig
+  mail?: MailServerConfig
+}
+

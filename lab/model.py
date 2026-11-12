@@ -23,13 +23,17 @@ import re
 NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,7}$")
 
 DEVICE_TYPES = {
-    "host":      {"label": "PC",          "ns": True,  "l3": True,  "prefix": "pc"},
-    "server":    {"label": "Server",      "ns": True,  "l3": True,  "prefix": "srv"},
-    "switch":    {"label": "Switch (OVS)", "ns": False, "l3": False, "prefix": "s"},
-    "p4switch":  {"label": "P4 Switch",   "ns": False, "l3": False, "prefix": "p"},
-    "router":    {"label": "Router (FRR)", "ns": True,  "l3": True,  "prefix": "r"},
-    "sdnrouter": {"label": "SDN Router",  "ns": False, "l3": True,  "prefix": "sr"},
-    "wifiap":    {"label": "Wi-Fi AP",    "ns": False, "l3": False, "prefix": "ap"},
+    "host":        {"label": "Desktop PC",                 "ns": True,  "l3": True,  "prefix": "pc"},
+    "laptop":      {"label": "Laptop (Noutbuk)",          "ns": True,  "l3": True,  "prefix": "lap"},
+    "workstation": {"label": "Workstation (Ish stansiyasi)", "ns": True, "l3": True,  "prefix": "ws"},
+    "ipphone":     {"label": "IP Telefon (VoIP)",          "ns": True,  "l3": True,  "prefix": "phone"},
+    "smartphone":  {"label": "Smartfon (Mobile)",          "ns": True,  "l3": True,  "prefix": "sp"},
+    "server":      {"label": "Server",                     "ns": True,  "l3": True,  "prefix": "srv"},
+    "switch":      {"label": "Switch (OVS)",               "ns": False, "l3": False, "prefix": "s"},
+    "p4switch":    {"label": "P4 Switch",                  "ns": False, "l3": False, "prefix": "p"},
+    "router":      {"label": "Router (FRR)",               "ns": True,  "l3": True,  "prefix": "r"},
+    "sdnrouter":   {"label": "SDN Router",                 "ns": False, "l3": True,  "prefix": "sr"},
+    "wifiap":      {"label": "Wi-Fi AP",                   "ns": False, "l3": False, "prefix": "ap"},
 }
 
 FRR_DAEMONS = ["ospfd", "bgpd", "ripd", "isisd", "ospf6d", "eigrpd", "pimd", "ldpd", "bfdd", "vrrpd"]
@@ -209,7 +213,7 @@ def _validate_project(p):
         cfg = d.get("config") or {}
         for ifn, ic in (cfg.get("interfaces") or {}).items():
             if (ic.get("ip") or "").lower() == "dhcp":
-                if d["type"] not in ("host", "server", "router"):
+                if d["type"] not in ("host", "server", "router", "laptop", "workstation", "ipphone", "smartphone"):
                     errors.append(f"{name}/{ifn}: DHCP mijoz faqat host/server/router'da")
             else:
                 _check_ip(ic.get("ip"), f"{name}/{ifn}", errors)
@@ -314,7 +318,7 @@ def _validate_project(p):
             errors.append(f"link {lid}: qurilma o'ziga ulanmaydi")
         if (l.get("params") or {}).get("medium") == "wifi":
             ends = [devs.get((l.get(s_) or {}).get("dev"), {}).get("type") for s_ in ("a", "b")]
-            if ends.count("wifiap") != 1 or not any(t in ("host", "server", "router") for t in ends):
+            if ends.count("wifiap") != 1 or not any(t in ("host", "server", "router", "laptop", "workstation", "ipphone", "smartphone") for t in ends):
                 errors.append(f"link {lid}: Wi-Fi kabeli faqat Wi-Fi AP <-> host/server/router orasida")
             else:
                 sta = l["a"]["dev"] if ends[1] == "wifiap" else l["b"]["dev"]

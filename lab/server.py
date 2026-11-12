@@ -28,6 +28,17 @@ from lab.web_security import same_origin
 from lab.cli.api import cli_router
 from lab.model import (APP_TYPES, DEVICE_TYPES, EVENT_ACTIONS, FRR_DAEMONS, PROJECT_VERSION, empty_project,
                        ifname, link_ports, validate_project, validate_scenario)
+from lab.server_roles import (
+    SERVER_ROLES,
+    apply_server_role,
+    get_server_services,
+    process_http_request,
+    process_dns_query,
+    log_syslog_message,
+    get_syslog_logs,
+    process_tftp_transfer,
+    process_aaa_auth,
+)
 
 LAB_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(LAB_DIR)
@@ -349,6 +360,111 @@ def create_app(driver_name="demo", token=None):
             "peer_port": pp
         }
 
+    # ───────────── Server Roles & Multi-Service Engine ─────────────
+    def _get_device_services_cfg(name: str):
+        if not driver.project:
+            raise HTTPException(400, "Tarmoq ishga tushirilmagan")
+        dev = driver.project.get("devices", {}).get(name)
+        if not dev:
+            raise HTTPException(404, f"Qurilma {name} topilmadi")
+        cfg = dev.setdefault("config", {})
+        if not cfg.get("services") and not cfg.get("server_role"):
+            role = "multi" if dev.get("type") == "server" else "custom"
+            if dev.get("type") == "server":
+                apply_server_role(cfg, role)
+        return dev, cfg
+
+    @app.get("/api/device/{name}/services")
+    @app.get("/api/net/device/{name}/services")
+    def get_device_services(name: str):
+        _dev, cfg = _get_device_services_cfg(name)
+        return get_server_services(cfg)
+
+    @app.post("/api/device/{name}/services")
+    @app.post("/api/net/device/{name}/services")
+    def update_device_services(name: str, body: dict = Body(...)):
+        _dev, cfg = _get_device_services_cfg(name)
+        services_data = body.get("services") if "services" in body and isinstance(body.get("services"), dict) else body
+        cfg["services"] = services_data
+        if "role" in services_data:
+            cfg["server_role"] = services_data["role"]
+        driver.apply_device_config(driver.project, name)
+        return {"ok": True, "device": name, "services": get_server_services(cfg)}
+
+    @app.post("/api/device/{name}/services/preset")
+    @app.post("/api/net/device/{name}/services/preset")
+    def set_device_services_preset(name: str, body: dict = Body(...)):
+        _dev, cfg = _get_device_services_cfg(name)
+        role = body.get("role") or body.get("preset")
+        if not role or str(role).lower() not in SERVER_ROLES:
+            raise HTTPException(400, f"Noto'g'ri server roli: {role}. Ruxsat etilgan: {list(SERVER_ROLES.keys())}")
+        apply_server_role(cfg, str(role).lower())
+        driver.apply_device_config(driver.project, name)
+        return {"ok": True, "device": name, "role": str(role).lower(), "services": get_server_services(cfg)}
+
+    @app.post("/api/device/{name}/services/http/request")
+    @app.post("/api/net/device/{name}/services/http/request")
+    def device_http_request(name: str, body: dict = Body(...)):
+        _dev, cfg = _get_device_services_cfg(name)
+        url = body.get("url", "/")
+        method = body.get("method", "GET")
+        req_body = body.get("body")
+        headers = body.get("headers")
+        client_ip = body.get("client_ip", "127.0.0.1")
+        return process_http_request(cfg, url=url, method=method, body=req_body, headers=headers, client_ip=client_ip)
+
+    @app.post("/api/device/{name}/services/dns/query")
+    @app.post("/api/net/device/{name}/services/dns/query")
+    def device_dns_query(name: str, body: dict = Body(...)):
+        _dev, cfg = _get_device_services_cfg(name)
+        domain = body.get("domain", "")
+        qtype = body.get("qtype", "A")
+        client_ip = body.get("client_ip", "127.0.0.1")
+        return process_dns_query(cfg, domain=domain, qtype=qtype, client_ip=client_ip)
+
+    @app.post("/api/device/{name}/services/syslog/send")
+    @app.post("/api/net/device/{name}/services/syslog/send")
+    def device_syslog_send(name: str, body: dict = Body(...)):
+        _dev, cfg = _get_device_services_cfg(name)
+        source = body.get("source", "client")
+        severity = body.get("severity", 6)
+        facility = body.get("facility", "SYS")
+        message = body.get("message", "")
+        entry = log_syslog_message(cfg, source=source, severity=severity, facility=facility, message=message)
+        return {"ok": True, "entry": entry}
+
+    @app.get("/api/device/{name}/services/syslog/logs")
+    @app.get("/api/net/device/{name}/services/syslog/logs")
+    def device_syslog_logs(
+        name: str,
+        min_severity: Optional[int] = None,
+        facility: Optional[str] = None,
+        source: Optional[str] = None,
+    ):
+        _dev, cfg = _get_device_services_cfg(name)
+        logs = get_syslog_logs(cfg, min_severity=min_severity, facility=facility, source=source)
+        return {"ok": True, "device": name, "logs": logs}
+
+    @app.post("/api/device/{name}/services/tftp/transfer")
+    @app.post("/api/net/device/{name}/services/tftp/transfer")
+    def device_tftp_transfer(name: str, body: dict = Body(...)):
+        _dev, cfg = _get_device_services_cfg(name)
+        action = body.get("action", "GET")
+        filename = body.get("filename", "")
+        data = body.get("data")
+        client_ip = body.get("client_ip", "127.0.0.1")
+        return process_tftp_transfer(cfg, action=action, filename=filename, data=data, client_ip=client_ip)
+
+    @app.post("/api/device/{name}/services/aaa/auth")
+    @app.post("/api/net/device/{name}/services/aaa/auth")
+    def device_aaa_auth(name: str, body: dict = Body(...)):
+        _dev, cfg = _get_device_services_cfg(name)
+        username = body.get("username", "")
+        password = body.get("password", "")
+        client_ip = body.get("client_ip", "127.0.0.1")
+        secret = body.get("secret")
+        return process_aaa_auth(cfg, username=username, password=password, client_ip=client_ip, secret=secret)
+
     @app.post("/api/net/capture")
     def net_capture(body: dict = Body(...)):
         driver.set_capture(body.get("on", True))
@@ -508,6 +624,49 @@ def create_app(driver_name="demo", token=None):
     @app.get("/api/net/sdn/{cname}/log")
     def sdn_log(cname: str):
         return {"log": driver.controller_log(cname)}
+
+    @app.post("/api/net/sdn/probe")
+    def sdn_probe(body: dict = Body(...)):
+        """Test TCP connection to an OpenFlow controller (IP:Port) with latency measurement."""
+        import socket
+        import time
+        ip = str(body.get("ip") or "127.0.0.1").strip()
+        port = int(body.get("port") or 6653)
+        timeout = float(body.get("timeout") or 2.0)
+        t0 = time.perf_counter()
+        reachable = False
+        err = None
+        try:
+            with socket.create_connection((ip, port), timeout=timeout):
+                reachable = True
+        except Exception as e:
+            err = str(e)
+        rtt_ms = round((time.perf_counter() - t0) * 1000, 2)
+        return {
+            "ok": True,
+            "ip": ip,
+            "port": port,
+            "reachable": reachable,
+            "rtt_ms": rtt_ms,
+            "error": err if not reachable else None,
+        }
+
+    @app.post("/api/net/sdn/validate")
+    def sdn_validate_code(body: dict = Body(...)):
+        """Validate Python syntax for Ryu/POX controller scripts."""
+        import ast
+        code = str(body.get("code") or "")
+        try:
+            ast.parse(code)
+            return {"ok": True, "valid": True}
+        except SyntaxError as e:
+            return {
+                "ok": True,
+                "valid": False,
+                "line": e.lineno,
+                "offset": e.offset,
+                "error": f"Qator {e.lineno}: {e.msg}",
+            }
 
     # FRR
     @app.get("/api/net/frr/{name}/running-config")

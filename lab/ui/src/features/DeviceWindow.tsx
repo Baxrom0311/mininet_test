@@ -14,29 +14,62 @@ import { toast } from '@/components/ui/toast'
 import { api, wsUrl } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { clock, fmtBps } from '@/lib/format'
-import { devLabel, devMac, ifname, openWin, portsOf, renameDevice, running, saveDeviceConfig, startNet, updateLink, updateWin, useStore, type Win } from '@/lib/store'
-import type { InspectSection, Pipeline } from '@/lib/types'
+import { addLink, devLabel, devMac, ifname, openWin, portsOf, renameDevice, running, saveDeviceConfig, serverRoleLabel, startNet, updateLink, updateWin, useStore, type Win } from '@/lib/store'
+import type { DeviceType, InspectSection, Pipeline } from '@/lib/types'
 import { apConfig, essKey, linkEstimate } from '@/lib/wifi'
 import { KeepAliveTabs, WindowFrame } from './WindowFrame'
 import { RoutingTableExplorer } from './RoutingTableExplorer'
+import { ServicesPane } from './ServicesPane'
+import { BrowserPane } from './BrowserPane'
 import { cn } from '@/lib/utils'
-import { Activity, ArrowDown, ArrowUp, Loader2, Power, RefreshCw, Settings, Zap } from 'lucide-react'
+import { Activity, ArrowDown, ArrowUp, Loader2, Phone, PhoneCall, PhoneOff, Power, Radio, RefreshCw, Settings, Volume2, Wifi, WifiOff, Zap } from 'lucide-react'
 
 export function DeviceWindow({ win }: { win: Win }) {
   const name = win.ref
   const d = useStore((s) => s.project.devices[name])
   const isRunning = useStore((s) => s.status.running)
   if (!d) return null
-  const tab = win.tab || (isRunning ? 'cli' : 'cfg')
+
+  const isServer = d.type === 'server' || !!d.config?.services || !!d.config?.role
+  const isHost = d.type === 'host' || d.type === 'laptop' || d.type === 'workstation'
+  const isVoip = d.type === 'ipphone'
+  const isWifi = d.type === 'laptop' || d.type === 'smartphone'
+  const isRouter = d.type === 'router' || d.type === 'sdnrouter'
+
+  const defaultTab = win.tab || (isServer ? 'services' : isVoip ? 'voip' : isHost ? 'browser' : isRunning ? 'cli' : 'cfg')
+
+  const tabs = [
+    ...(isServer
+      ? [{ id: 'services', label: 'Xizmatlar (Services)', render: () => <ServicesPane name={name} /> }]
+      : []),
+    ...(isHost
+      ? [{ id: 'browser', label: 'Veb-brauzer (Browser)', render: () => <BrowserPane name={name} /> }]
+      : []),
+    { id: 'cfg', label: 'Sozlama', render: () => <ConfigPane key={name + JSON.stringify(d.config)} name={name} /> },
+    ...(isVoip
+      ? [{ id: 'voip', label: 'VoIP / SIP Teruvchi', render: () => <VoipDialerPane name={name} /> }]
+      : []),
+    ...(isWifi
+      ? [{ id: 'wifi', label: 'Wi-Fi Sozlamalari', render: () => <WifiClientPane name={name} /> }]
+      : []),
+    { id: 'cli', label: 'CLI', flush: true, render: () => <TerminalPane name={name} active={defaultTab === 'cli'} /> },
+    { id: 'hw', label: 'Hardware & Portlar', render: () => <InspectPane name={name} which="hw" active={defaultTab === 'hw'} /> },
+    { id: 'tbl', label: 'Jadvallar', render: () => <InspectPane name={name} which="tables" active={defaultTab === 'tbl'} /> },
+    ...(isRouter
+      ? [{ id: 'routes', label: 'Routing / LPM', render: () => <RoutingTableExplorer deviceName={name} /> }]
+      : []),
+  ]
+
+  const activeTab = tabs.some((t) => t.id === defaultTab) ? defaultTab : (isServer ? 'services' : 'cfg')
+
   return (
-    <WindowFrame win={win} icon={<DeviceIcon type={d.type} size={20} />} title={name} sub={`${devLabel(d.type)} · id ${d.id}`}>
-      <KeepAliveTabs active={tab} onChange={(t) => updateWin(win.id, { tab: t })} tabs={[
-        { id: 'cfg', label: 'Sozlama', render: () => <ConfigPane key={name + JSON.stringify(d.config)} name={name} /> },
-        { id: 'cli', label: 'CLI', flush: true, render: () => <TerminalPane name={name} active={tab === 'cli'} /> },
-        { id: 'tbl', label: 'Jadvallar', render: () => <InspectPane name={name} which="tables" active={tab === 'tbl'} /> },
-        { id: 'routes', label: 'Routing / LPM', render: () => <RoutingTableExplorer deviceName={name} /> },
-        { id: 'hw', label: 'Hardware', render: () => <InspectPane name={name} which="hw" active={tab === 'hw'} /> },
-      ]} />
+    <WindowFrame
+      win={win}
+      icon={<DeviceIcon type={d.type} role={d.config?.role} size={20} />}
+      title={name}
+      sub={`${d.type === 'server' && d.config?.role ? serverRoleLabel(d.config.role) : devLabel(d.type)} · id ${d.id}`}
+    >
+      <KeepAliveTabs active={activeTab} onChange={(t) => updateWin(win.id, { tab: t })} tabs={tabs} />
     </WindowFrame>
   )
 }
@@ -63,17 +96,17 @@ function ConfigPane({ name }: { name: string }) {
 
   return (
     <>
-      {['host', 'server', 'router', 'sdnrouter'].includes(t) && (
+      {['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'router', 'sdnrouter'].includes(t) && (
         <Section title="Interfeyslar (IPv4)">
           <DataTable empty="Kabel ulanmagan — avval kanvasda kabel torting (C)." columns={['Interfeys', 'Ulangan', 'MAC', 'IP/prefiks']} rows={portNums.map((pt) => {
             const ifn = ifname(name, pt)
-            return [ifn, `${ports[pt].peer}:eth${ports[pt].peerPort}`, ['host', 'server', 'router'].includes(t) ? devMac(d.id, pt) : 'OVS port MAC',
+            return [ifn, `${ports[pt].peer}:eth${ports[pt].peerPort}`, ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'router'].includes(t) ? devMac(d.id, pt) : 'OVS port MAC',
               <Input key={ifn} className="h-7 w-44 font-mono text-xs" placeholder="10.0.1.1/24" value={cfg.interfaces?.[ifn]?.ip || ''}
                 onChange={(e) => { const ifs = { ...(cfg.interfaces || {}) }; if (e.target.value.trim()) ifs[ifn] = { ip: e.target.value.trim() }; else delete ifs[ifn]; upd({ interfaces: ifs }) }} />]
           })} />
         </Section>
       )}
-      {['host', 'server'].includes(t) && <Field label="Default gateway"><Input value={cfg.gateway || ''} placeholder="10.0.1.1" onChange={(e) => upd({ gateway: e.target.value.trim() })} /></Field>}
+      {['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone'].includes(t) && <Field label="Default gateway"><Input value={cfg.gateway || ''} placeholder="10.0.1.1" onChange={(e) => upd({ gateway: e.target.value.trim() })} /></Field>}
       {t === 'router' && (
         <>
           <Section title="FRR daemonlari (zebra va staticd har doim ishlaydi)">
@@ -110,7 +143,7 @@ function ConfigPane({ name }: { name: string }) {
         </>
       )}
       {t === 'wifiap' && <WifiApConfig name={name} cfg={cfg} upd={upd} />}
-      {['host', 'server', 'router', 'sdnrouter'].includes(t) && (
+      {['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'router', 'sdnrouter'].includes(t) && (
         <Field label={t === 'router' ? "Statik marshrutlar (kernel; FRR uchun startup-config'da \"ip route\")" : 'Statik marshrutlar'}>
           <Textarea rows={3} className="min-h-[60px] font-mono text-xs" value={routesText} onChange={(e) => setRoutesText(e.target.value)} placeholder="10.9.0.0/16 via 10.0.12.2" />
         </Field>
@@ -125,7 +158,7 @@ function ConfigPane({ name }: { name: string }) {
           <Section title="Portlar → qo'shni MAC (jadval yozish uchun)">
             <pre className="p-3 font-mono text-[11.5px] text-muted-foreground">{portNums.map((pt) => {
               const peer = p.devices[ports[pt].peer]
-              const mac = peer && ['host', 'server', 'router'].includes(peer.type) ? devMac(peer.id, ports[pt].peerPort) : '(switch)'
+              const mac = peer && ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'router'].includes(peer.type) ? devMac(peer.id, ports[pt].peerPort) : '(switch)'
               return `port ${pt} → ${ports[pt].peer}:eth${ports[pt].peerPort}  ${mac}`
             }).join('\n') || "(kabel yo'q)"}</pre>
           </Section>
@@ -194,6 +227,668 @@ export function LogBox({ text, err }: { text: string; err?: boolean }) {
   return <pre className={cn('max-h-56 shrink-0 overflow-auto whitespace-pre-wrap rounded-lg border bg-background/60 p-2.5 font-mono text-[11.5px]', err ? 'text-destructive' : 'text-muted-foreground')}>{text}</pre>
 }
 
+export const CHASSIS_NAMES: Record<DeviceType, string> = {
+  router: 'Cisco 2901 ISR Chassis (Dual GE RJ45 + HWIC)',
+  switch: 'Catalyst 2960-X Switch Chassis (24x Gigabit)',
+  p4switch: 'BMv2 / Tofino Programmable P4 Chassis',
+  sdnrouter: 'SDN OpenFlow Whitebox Router Chassis',
+  wifiap: 'Cisco Catalyst 9100 Wi-Fi 6 AP Chassis',
+  host: 'Desktop PC Standard Tower Chassis',
+  laptop: 'Lenovo ThinkPad Mobile Workstation (RJ45 + Wi-Fi 6)',
+  workstation: 'Precision High-End Workstation (Dual 10GbE / GbE)',
+  ipphone: 'Cisco Unified IP Phone 8800 (Dual Gigabit RJ45)',
+  smartphone: 'Mobile Terminal Chassis (Wi-Fi 6 ax + Cellular)',
+  server: 'Enterprise 1U Rack Server (Quad Gigabit)',
+}
+
+// ======================= VoIP / SIP Teruvchi =======================
+function VoipDialerPane({ name }: { name: string }) {
+  const p = useStore((s) => s.project)
+  const isRunning = useStore((s) => s.status.running)
+  const d = p.devices[name]
+  const [cfg, setCfg] = useState<Record<string, any>>(() => JSON.parse(JSON.stringify(d?.config || {})))
+  const [ext, setExt] = useState<string>(cfg.extension || String(100 + (d?.id ?? 1)))
+  const [sipServer, setSipServer] = useState<string>(cfg.sip_server || '10.0.1.254')
+  const [codec, setCodec] = useState<string>(cfg.codec || 'g711')
+
+  const [dialNum, setDialNum] = useState<string>('')
+  const [callState, setCallState] = useState<'idle' | 'calling' | 'ringing' | 'connected' | 'ended'>('idle')
+  const [callDuration, setCallDuration] = useState<number>(0)
+  const [sipLogs, setSipLogs] = useState<string[]>([
+    `[${clock()}] SIP User-Agent: Cisco-IPPhone/8845-SIP Initialized`,
+    `[${clock()}] Ext: ${cfg.extension || String(100 + (d?.id ?? 1))} | PBX: ${cfg.sip_server || '10.0.1.254'}:5060`,
+    `[${clock()}] Holat: Ro'yxatdan o'tgan (200 OK, expires=3600)`,
+  ])
+
+  useEffect(() => {
+    let t: any
+    if (callState === 'connected') {
+      t = setInterval(() => setCallDuration((d) => d + 1), 1000)
+    } else {
+      setCallDuration(0)
+    }
+    return () => clearInterval(t)
+  }, [callState])
+
+  const playTone = (freq1: number, freq2: number) => {
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext
+      if (!AudioCtx) return
+      const ctx = new AudioCtx()
+      const osc1 = ctx.createOscillator()
+      const osc2 = ctx.createOscillator()
+      const gain = ctx.createGain()
+      osc1.frequency.value = freq1
+      osc2.frequency.value = freq2
+      gain.gain.value = 0.04
+      osc1.connect(gain)
+      osc2.connect(gain)
+      gain.connect(ctx.destination)
+      osc1.start()
+      osc2.start()
+      setTimeout(() => {
+        osc1.stop()
+        osc2.stop()
+        ctx.close()
+      }, 100)
+    } catch {
+      // Audio not supported or permitted
+    }
+  }
+
+  const handleKeyPress = (char: string) => {
+    if (callState === 'connected' || callState === 'idle') {
+      setDialNum((prev) => prev + char)
+      const freqs: Record<string, [number, number]> = {
+        '1': [697, 1209], '2': [697, 1336], '3': [697, 1477],
+        '4': [770, 1209], '5': [770, 1336], '6': [770, 1477],
+        '7': [852, 1209], '8': [852, 1336], '9': [852, 1477],
+        '*': [941, 1209], '0': [941, 1336], '#': [941, 1477],
+      }
+      if (freqs[char]) playTone(freqs[char][0], freqs[char][1])
+    }
+  }
+
+  const handleCall = () => {
+    if (!dialNum.trim()) {
+      toast('Raqamni kiriting (masalan: 102)', 'warn')
+      return
+    }
+    setCallState('calling')
+    const target = dialNum.trim()
+    setSipLogs((prev) => [
+      ...prev,
+      `[${clock()}] --> INVITE sip:${target}@${sipServer}:5060 SIP/2.0`,
+      `[${clock()}]     From: <sip:${ext}@${sipServer}>;tag=netlab-c7a`,
+      `[${clock()}]     To: <sip:${target}@${sipServer}>`,
+      `[${clock()}]     Call-ID: call-${Date.now()}@${name}`,
+      `[${clock()}]     CSeq: 101 INVITE`,
+      `[${clock()}]     Content-Type: application/sdp (m=audio RTP/AVP ${codec === 'g729' ? 18 : 0})`,
+    ])
+
+    setTimeout(() => {
+      setSipLogs((prev) => [
+        ...prev,
+        `[${clock()}] <-- SIP/2.0 100 Trying (PBX marshrutlash)`,
+      ])
+    }, 450)
+
+    setTimeout(() => {
+      setCallState('ringing')
+      setSipLogs((prev) => [
+        ...prev,
+        `[${clock()}] <-- SIP/2.0 180 Ringing (Qurilma jiringlamoqda)`,
+      ])
+    }, 1100)
+
+    setTimeout(() => {
+      setCallState('connected')
+      setSipLogs((prev) => [
+        ...prev,
+        `[${clock()}] <-- SIP/2.0 200 OK (Chaqiruv qabul qilindi)`,
+        `[${clock()}] --> ACK sip:${target}@${sipServer}:5060 SIP/2.0`,
+        `[${clock()}] <=== RTP Ovoz oqimi faol: Codec ${codec.toUpperCase()} · 50 pkt/s · MOS 4.38 ===>`,
+      ])
+      toast(`📞 VoIP aloqa o'rnatildi: Ext ${target}`, 'ok')
+    }, 2200)
+  }
+
+  const handleEndCall = () => {
+    const target = dialNum.trim()
+    setCallState('ended')
+    setSipLogs((prev) => [
+      ...prev,
+      `[${clock()}] --> BYE sip:${target}@${sipServer}:5060 SIP/2.0`,
+      `[${clock()}] <-- SIP/2.0 200 OK (Aloqa yakunlandi)`,
+      `[${clock()}] Qo'ng'iroq davomiyligi: ${fmtDuration(callDuration)}`,
+    ])
+    toast(`Qo'ng'iroq yakunlandi`, 'info')
+    setTimeout(() => {
+      setCallState('idle')
+    }, 1500)
+  }
+
+  const saveSettings = async () => {
+    const updated = {
+      ...cfg,
+      extension: ext.trim(),
+      sip_server: sipServer.trim(),
+      codec,
+    }
+    setCfg(updated)
+    await saveDeviceConfig(name, updated)
+    toast(`${name}: VoIP sozlamalari saqlandi (Ext: ${ext.trim()})`, 'ok')
+  }
+
+  const otherPhones = Object.entries(p.devices)
+    .filter(([n]) => n !== name)
+    .map(([n, dev]) => ({
+      name: n,
+      type: dev.type,
+      ext: dev.config?.extension || (dev.type === 'ipphone' ? String(100 + dev.id) : n),
+    }))
+
+  const fmtDuration = (sec: number) => {
+    const m = Math.floor(sec / 60)
+    const s = sec % 60
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+  }
+
+  return (
+    <div className="flex flex-col gap-4 p-1">
+      {/* Top Banner */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/50 bg-card/40 p-3">
+        <div className="flex items-center gap-2.5">
+          <div className="grid h-9 w-9 place-items-center rounded-lg bg-sky-500/10 text-sky-400">
+            <Phone className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-foreground text-sm">Cisco Unified IP Phone 8845</span>
+              <Badge variant="outline" className="text-[10px] border-sky-500/40 text-sky-400">
+                VoIP / SIP
+              </Badge>
+            </div>
+            <div className="text-xs text-muted-foreground">
+              Ichki raqam: <strong className="text-foreground font-mono">{ext}</strong> · PBX Server: <strong className="text-foreground font-mono">{sipServer}</strong>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className={cn(
+            "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium",
+            isRunning ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
+          )}>
+            <span className={cn("h-2 w-2 rounded-full", isRunning ? "bg-emerald-400 animate-pulse shadow-[0_0_6px_#34d399]" : "bg-amber-400")} />
+            {isRunning ? "SIP REG: 200 OK" : "STANDBY"}
+          </span>
+        </div>
+      </div>
+
+      {/* Main Grid: Dialer Console & Settings/Logs */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        {/* Left Column: Realistic IP Phone Console (5 cols) */}
+        <div className="lg:col-span-5 flex flex-col gap-3 rounded-2xl border border-zinc-700/80 bg-gradient-to-b from-zinc-900 via-neutral-900 to-zinc-950 p-4 shadow-xl">
+          {/* LCD Screen Display */}
+          <div className="flex flex-col justify-between overflow-hidden rounded-xl border-2 border-zinc-700 bg-gradient-to-b from-sky-950/60 to-zinc-950 p-3 shadow-inner min-h-[140px]">
+            <div className="flex items-center justify-between text-[11px] font-mono text-sky-300/80 border-b border-sky-800/40 pb-1.5">
+              <span className="flex items-center gap-1">
+                <Volume2 className="h-3 w-3 text-sky-400" />
+                <span>L1: Ext {ext}</span>
+              </span>
+              <span className="text-[10px] text-zinc-400">{clock()}</span>
+            </div>
+
+            {/* Dialed digits / Call Status */}
+            <div className="my-2 flex flex-col justify-center">
+              <div className="font-mono text-2xl font-bold tracking-wider text-white select-all break-all">
+                {dialNum || (callState === 'idle' ? <span className="text-zinc-500 text-lg">Raqamni tering...</span> : '')}
+              </div>
+              <div className="mt-1 flex items-center gap-1.5 text-xs font-mono">
+                {callState === 'idle' && (
+                  <span className="text-zinc-400 text-[11px]">Tayyor · SIP 200 OK</span>
+                )}
+                {callState === 'calling' && (
+                  <span className="text-amber-300 animate-pulse flex items-center gap-1">
+                    <Loader2 className="h-3 w-3 animate-spin" /> INVITE yuborilmoqda...
+                  </span>
+                )}
+                {callState === 'ringing' && (
+                  <span className="text-sky-300 animate-pulse flex items-center gap-1">
+                    <PhoneCall className="h-3 w-3" /> 180 Ringing (Jiringlamoqda)...
+                  </span>
+                )}
+                {callState === 'connected' && (
+                  <span className="text-emerald-400 font-semibold flex items-center gap-1">
+                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
+                    ALOQADA · {fmtDuration(callDuration)}
+                  </span>
+                )}
+                {callState === 'ended' && (
+                  <span className="text-rose-400">Aloqa yakunlandi</span>
+                )}
+              </div>
+            </div>
+
+            {/* Active Call Audio Stats / Waveform */}
+            {callState === 'connected' ? (
+              <div className="mt-1 pt-1.5 border-t border-emerald-900/40 flex items-center justify-between text-[10px] font-mono text-emerald-300/90">
+                <div className="flex items-center gap-1">
+                  <span className="h-2 w-1 bg-emerald-400 animate-bounce" style={{ animationDelay: '0ms' }} />
+                  <span className="h-3 w-1 bg-emerald-400 animate-bounce" style={{ animationDelay: '150ms' }} />
+                  <span className="h-4 w-1 bg-emerald-400 animate-bounce" style={{ animationDelay: '300ms' }} />
+                  <span className="h-2 w-1 bg-emerald-400 animate-bounce" style={{ animationDelay: '450ms' }} />
+                  <span className="ml-1">MOS: 4.38 (A'lo)</span>
+                </div>
+                <span>Codec: {codec.toUpperCase()}</span>
+              </div>
+            ) : (
+              <div className="text-[10px] text-zinc-500 font-mono flex items-center justify-between">
+                <span>Cisco IP Phone 8845</span>
+                <span>HD Audio</span>
+              </div>
+            )}
+          </div>
+
+          {/* 3x4 Matrix Keypad */}
+          <div className="grid grid-cols-3 gap-2">
+            {[
+              ['1', ''],
+              ['2', 'ABC'],
+              ['3', 'DEF'],
+              ['4', 'GHI'],
+              ['5', 'JKL'],
+              ['6', 'MNO'],
+              ['7', 'PQRS'],
+              ['8', 'TUV'],
+              ['9', 'WXYZ'],
+              ['*', ''],
+              ['0', '+'],
+              ['#', ''],
+            ].map(([k, sub]) => (
+              <button
+                key={k}
+                onClick={() => handleKeyPress(k)}
+                className="group flex flex-col items-center justify-center h-11 rounded-lg border border-zinc-700/80 bg-gradient-to-b from-zinc-800 to-zinc-850 hover:from-zinc-700 hover:to-zinc-800 active:scale-95 shadow font-mono text-zinc-200 transition-all select-none"
+              >
+                <span className="text-base font-bold leading-tight group-hover:text-white">{k}</span>
+                {sub && <span className="text-[8px] tracking-wider text-zinc-400 -mt-0.5">{sub}</span>}
+              </button>
+            ))}
+          </div>
+
+          {/* Action Call / End & Clear Buttons */}
+          <div className="grid grid-cols-2 gap-2 pt-1">
+            {callState === 'connected' || callState === 'calling' || callState === 'ringing' ? (
+              <Button
+                variant="destructive"
+                className="col-span-2 h-10 gap-2 bg-rose-600 hover:bg-rose-500 text-white font-semibold shadow-lg transition-transform active:scale-95"
+                onClick={handleEndCall}
+              >
+                <PhoneOff className="h-4 w-4" />
+                Aloqani tugatish
+              </Button>
+            ) : (
+              <Button
+                className="col-span-2 h-10 gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-lg transition-transform active:scale-95"
+                onClick={handleCall}
+              >
+                <PhoneCall className="h-4 w-4" />
+                Qo'ng'iroq qilish
+              </Button>
+            )}
+
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-zinc-700 bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700 hover:text-white"
+              onClick={() => setDialNum((p) => p.slice(0, -1))}
+            >
+              ⌫ O'chirish
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="border-zinc-700 bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700 hover:text-white"
+              onClick={() => setDialNum('')}
+            >
+              Tozalash (C)
+            </Button>
+          </div>
+        </div>
+
+        {/* Right Column: SIP Settings, Quick Contacts, and SIP Protocol Log (7 cols) */}
+        <div className="lg:col-span-7 flex flex-col gap-3">
+          {/* Settings Section */}
+          <Section title="SIP va PBX Server Konfiguratsiyasi">
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 p-3">
+              <Field label="Ichki raqam (Extension)">
+                <Input value={ext} onChange={(e) => setExt(e.target.value.trim())} placeholder="101" />
+              </Field>
+              <Field label="SIP / PBX Server IP">
+                <Input value={sipServer} onChange={(e) => setSipServer(e.target.value.trim())} placeholder="10.0.1.254" />
+              </Field>
+              <Field label="Audio Codec">
+                <Select
+                  value={codec}
+                  onChange={setCodec}
+                  options={[
+                    { value: 'g711', label: 'G.711u (PCMU · 64 kbps)' },
+                    { value: 'g711a', label: 'G.711a (PCMA · 64 kbps)' },
+                    { value: 'g729', label: 'G.729 (8 kbps · siqilgan)' },
+                  ]}
+                />
+              </Field>
+            </div>
+            <div className="px-3 pb-3 flex justify-end">
+              <Button size="sm" onClick={saveSettings}>
+                Sozlamalarni saqlash
+              </Button>
+            </div>
+          </Section>
+
+          {/* Quick Contacts Selector */}
+          {otherPhones.length > 0 && (
+            <Section title="Tezkor terish (Topologiyadagi boshqa qurilmalar)">
+              <div className="flex flex-wrap gap-2 p-3">
+                {otherPhones.map((ph) => (
+                  <button
+                    key={ph.name}
+                    onClick={() => setDialNum(ph.ext)}
+                    className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-card/50 px-2.5 py-1 text-xs hover:border-foreground/40 hover:bg-accent transition-colors"
+                  >
+                    <DeviceIcon type={ph.type} size={16} />
+                    <span className="font-medium text-foreground">{ph.name}</span>
+                    <span className="font-mono text-[10.5px] text-muted-foreground">({ph.ext})</span>
+                  </button>
+                ))}
+              </div>
+            </Section>
+          )}
+
+          {/* SIP Signaling Transaction Protocol Log */}
+          <Section
+            title="SIP Protokoli Signallash Oqimi (Call Flow Telemetriya)"
+            right={
+              <Button
+                size="xs"
+                variant="ghost"
+                className="h-6 text-[11px]"
+                onClick={() => setSipLogs([`[${clock()}] SIP log tozalandi`])}
+              >
+                Tozalash
+              </Button>
+            }
+          >
+            <pre className="max-h-56 overflow-auto rounded-b-lg bg-zinc-950/90 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
+              {sipLogs.join('\n')}
+            </pre>
+          </Section>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ======================= Wi-Fi Mijoz Sozlamalari (Laptop & Smartphone) =======================
+function WifiClientPane({ name }: { name: string }) {
+  const p = useStore((s) => s.project)
+  const wifi = useStore((s) => s.info?.wifi)
+  const d = p.devices[name]
+  const [cfg, setCfg] = useState<Record<string, any>>(() => JSON.parse(JSON.stringify(d?.config || {})))
+  const [wifiEnabled, setWifiEnabled] = useState<boolean>(cfg.wifi_enabled !== false)
+  const [scanning, setScanning] = useState<boolean>(false)
+
+  // Find existing Wi-Fi links for this device
+  const wifiLinks = Object.entries(p.links).filter(
+    ([_, l]) => (l.a.dev === name || l.b.dev === name) && l.params.medium === 'wifi'
+  )
+  const activeWifiLink = wifiLinks.find(([_, l]) => l.up !== false)
+  const currentApName = activeWifiLink
+    ? (activeWifiLink[1].a.dev === name ? activeWifiLink[1].b.dev : activeWifiLink[1].a.dev)
+    : cfg.wifi_associated_ap || null
+
+  const aps = Object.entries(p.devices).filter(([_, dev]) => dev.type === 'wifiap')
+
+  const scanNetworks = () => {
+    setScanning(true)
+    setTimeout(() => {
+      setScanning(false)
+      toast(`Wi-Fi skanlash yakunlandi: ${aps.length} ta kirish nuqtasi (AP) topildi`, 'ok')
+    }, 600)
+  }
+
+  const connectToAp = async (apName: string) => {
+    const apDev = p.devices[apName]
+    if (!apDev) return
+    const ssid = apDev.config?.ssid || 'netlab-' + apName
+
+    const existing = Object.entries(p.links).find(
+      ([_, l]) => (l.a.dev === name && l.b.dev === apName) || (l.a.dev === apName && l.b.dev === name)
+    )
+
+    if (existing) {
+      await updateLink(existing[0], { medium: 'wifi' }, true)
+    } else {
+      await addLink(name, apName)
+    }
+
+    const updated = {
+      ...cfg,
+      wifi_enabled: true,
+      wifi_ssid: ssid,
+      wifi_associated_ap: apName,
+    }
+    setCfg(updated)
+    await saveDeviceConfig(name, updated)
+    toast(`Wi-Fi: "${ssid}" (${apName}) tarmog'iga ulandi!`, 'ok')
+  }
+
+  const disconnectWifi = async () => {
+    if (activeWifiLink) {
+      await updateLink(activeWifiLink[0], undefined, false)
+    }
+    const updated = {
+      ...cfg,
+      wifi_associated_ap: null,
+    }
+    setCfg(updated)
+    await saveDeviceConfig(name, updated)
+    toast(`Wi-Fi tarmog'idan uzildi`, 'info')
+  }
+
+  const currentApDev = currentApName ? p.devices[currentApName] : null
+  const currentEstimate = activeWifiLink && wifi ? linkEstimate(wifi, p, activeWifiLink[0]) : null
+  const currentSsid = currentApDev?.config?.ssid || (currentApName ? 'netlab-' + currentApName : cfg.wifi_ssid || null)
+
+  const ports = portsOf(p, name)
+  const ethPorts = Object.entries(ports).filter(([_, info]) => {
+    const l = p.links[info.lid]
+    return l && l.params.medium !== 'wifi'
+  })
+
+  return (
+    <div className="flex flex-col gap-4 p-1">
+      {/* Top Card: Wi-Fi Radio Adapter Status */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/50 bg-card/40 p-3.5">
+        <div className="flex items-center gap-3">
+          <div className={cn(
+            "grid h-10 w-10 place-items-center rounded-xl transition-colors",
+            currentSsid ? "bg-sky-500/15 text-sky-400" : "bg-muted text-muted-foreground"
+          )}>
+            <Wifi className="h-5 w-5" />
+          </div>
+          <div>
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-foreground text-sm">
+                Wi-Fi 6 (802.11ax) Simsiz Adapter (wlan0)
+              </span>
+              {currentSsid ? (
+                <Badge variant="outline" className="border-emerald-500/40 bg-emerald-500/10 text-emerald-400 text-[10px]">
+                  Ulangan: {currentSsid}
+                </Badge>
+              ) : (
+                <Badge variant="outline" className="border-border text-muted-foreground text-[10px]">
+                  Ulanmagan
+                </Badge>
+              )}
+            </div>
+            <div className="text-xs text-muted-foreground mt-0.5">
+              MAC: <span className="font-mono text-foreground">{devMac(d.id, 9)}</span> · Adapter: Intel Wi-Fi 6 AX200 Dual-Band
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Checkbox
+            checked={wifiEnabled}
+            onChange={(v) => {
+              setWifiEnabled(v)
+              if (!v && activeWifiLink) disconnectWifi()
+            }}
+            label="Wi-Fi Radio Yoqilgan"
+          />
+        </div>
+      </div>
+
+      {/* Dual Interface Display: wlan0 (Wi-Fi) alongside eth0 (Ethernet) */}
+      <Section title="Tarmoq Interfeyslari (Simsiz Wi-Fi va Simli Ethernet)">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3">
+          {/* wlan0 Card */}
+          <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-card/50 p-3">
+            <div className="flex items-center justify-between border-b border-border/40 pb-2">
+              <div className="flex items-center gap-2">
+                <Wifi className="h-4 w-4 text-sky-400" />
+                <span className="font-mono text-xs font-semibold text-foreground">wlan0 (Simsiz Wi-Fi)</span>
+              </div>
+              <Badge variant="outline" className={currentSsid ? "border-emerald-500/30 text-emerald-400" : "text-muted-foreground"}>
+                {currentSsid ? "ASSOCIATED" : "DISCONNECTED"}
+              </Badge>
+            </div>
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-xs">
+              <span className="text-muted-foreground">SSID:</span>
+              <span className="font-mono font-medium text-foreground">{currentSsid || "—"}</span>
+              <span className="text-muted-foreground">Kirish nuqtasi (AP):</span>
+              <span className="font-mono text-foreground">{currentApName || "—"}</span>
+              <span className="text-muted-foreground">IP manzil:</span>
+              <span className="font-mono text-foreground">{cfg.interfaces?.[`${name}-wlan0`]?.ip || cfg.interfaces?.[`${name}-eth0`]?.ip || "DHCP / Avto"}</span>
+              {currentEstimate && (
+                <>
+                  <span className="text-muted-foreground">Signal (RSSI):</span>
+                  <span className="font-mono text-emerald-400 font-semibold">{currentEstimate.rssi_dbm.toFixed(1)} dBm</span>
+                  <span className="text-muted-foreground">Tezlik (PHY):</span>
+                  <span className="font-mono text-sky-400">~{currentEstimate.phy_mbps.toFixed(1)} Mbit/s (MCS{currentEstimate.mcs})</span>
+                </>
+              )}
+            </div>
+            {currentSsid && (
+              <div className="mt-1 pt-2 border-t border-border/40 flex justify-end">
+                <Button size="xs" variant="outline" className="text-rose-400 hover:bg-rose-500/10" onClick={disconnectWifi}>
+                  <WifiOff className="h-3 w-3 mr-1" />
+                  Wi-Fi dan uzish
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {/* eth0 Card */}
+          <div className="flex flex-col gap-2 rounded-xl border border-border/60 bg-card/50 p-3">
+            <div className="flex items-center justify-between border-b border-border/40 pb-2">
+              <div className="flex items-center gap-2">
+                <Activity className="h-4 w-4 text-emerald-400" />
+                <span className="font-mono text-xs font-semibold text-foreground">eth0 (Simli Ethernet RJ45)</span>
+              </div>
+              <Badge variant="outline" className={ethPorts.length > 0 ? "border-emerald-500/30 text-emerald-400" : "text-muted-foreground"}>
+                {ethPorts.length > 0 ? "CABLE CONNECTED" : "NO CABLE"}
+              </Badge>
+            </div>
+            <div className="grid grid-cols-2 gap-x-2 gap-y-1 text-xs">
+              <span className="text-muted-foreground">Kabel holati:</span>
+              <span className="font-medium text-foreground">{ethPorts.length > 0 ? `eth0 ↔ ${ethPorts[0][1].peer}` : "Kabel ulanmagan"}</span>
+              <span className="text-muted-foreground">MAC:</span>
+              <span className="font-mono text-foreground">{devMac(d.id, 0)}</span>
+              <span className="text-muted-foreground">IP manzil:</span>
+              <span className="font-mono text-foreground">{cfg.interfaces?.[`${name}-eth0`]?.ip || "—"}</span>
+              <span className="text-muted-foreground">O'tkazuvchanlik:</span>
+              <span className="font-mono text-foreground">1000BASE-T Gigabit</span>
+            </div>
+          </div>
+        </div>
+      </Section>
+
+      {/* Available AP Networks List */}
+      <Section
+        title="Mavjud Wi-Fi Tarmoqlari (Kirish Nuqtalari)"
+        right={
+          <Button size="xs" variant="secondary" onClick={scanNetworks} disabled={scanning}>
+            <RefreshCw className={cn("mr-1.5 h-3.5 w-3.5", scanning && "animate-spin")} />
+            Skanlash
+          </Button>
+        }
+      >
+        {!aps.length ? (
+          <div className="p-4 text-center text-xs text-muted-foreground">
+            Topologiyada Wi-Fi AP topilmadi. Yon paneldan Wi-Fi AP qo'shing.
+          </div>
+        ) : (
+          <div className="divide-y divide-border/40">
+            {aps.map(([apName, apDev]) => {
+              const c = apConfig(wifi, apDev)
+              const ssid = apDev.config?.ssid || 'netlab-' + apName
+              const distM = Math.hypot(apDev.x - d.x, apDev.y - d.y) * (p.meters_per_px ?? 0.25)
+              const isConnected = currentApName === apName
+
+              return (
+                <div key={apName} className="flex flex-wrap items-center justify-between gap-3 p-3 hover:bg-accent/30 transition-colors">
+                  <div className="flex items-center gap-3">
+                    <div className={cn(
+                      "grid h-8 w-8 place-items-center rounded-lg",
+                      isConnected ? "bg-emerald-500/15 text-emerald-400" : "bg-sky-500/10 text-sky-400"
+                    )}>
+                      <Radio className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-foreground text-xs">{ssid}</span>
+                        <span className="rounded border border-border bg-card/60 px-1.5 py-0.2 font-mono text-[10px] text-muted-foreground">
+                          {apName}
+                        </span>
+                        {isConnected && (
+                          <Badge variant="outline" className="border-emerald-500/40 text-emerald-400 text-[9.5px]">
+                            ULANGAN
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground mt-0.5">
+                        {c.standard.replace('80211', '802.11')} · {c.band} GHz · Kanal {c.channel} ({c.width} MHz) · Masofa: ~{distM.toFixed(1)} m
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    {isConnected ? (
+                      <Button size="xs" variant="outline" className="text-rose-400 hover:bg-rose-500/10" onClick={disconnectWifi}>
+                        <WifiOff className="h-3 w-3 mr-1" />
+                        Uzish
+                      </Button>
+                    ) : (
+                      <Button size="xs" className="bg-sky-600 hover:bg-sky-500 text-white" onClick={() => connectToAp(apName)}>
+                        <Wifi className="h-3 w-3 mr-1" />
+                        Ulanish
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </Section>
+    </div>
+  )
+}
+
 // ======================= Terminal =======================
 function TerminalPane({ name, active }: { name: string; active: boolean }) {
   const d = useStore((s) => s.project.devices[name])
@@ -203,6 +898,8 @@ function TerminalPane({ name, active }: { name: string; active: boolean }) {
     ? [['cisco', 'Cisco IOS CLI (IOS-XE)'], ['bash', 'bash']]
     : d.type === 'p4switch'
     ? [['cisco', 'Cisco IOS CLI'], ['cli', 'simple_switch_CLI'], ['bash', 'bash']]
+    : d.type === 'ipphone'
+    ? [['cisco', 'Cisco Unified Phone CLI'], ['bash', 'bash']]
     : [['cisco', 'Cisco IOS CLI'], ['default', 'bash']]
   const [shell, setShell] = useState(shells[0][0])
   const [state, setState] = useState('')
@@ -448,7 +1145,7 @@ function PortPanel({ name }: { name: string }) {
                 {devLabel(d.type)} Front Panel
               </span>
               <Badge variant="outline" className="border-zinc-600 bg-zinc-800/80 font-mono text-[10px] text-zinc-300">
-                {d.type === 'router' ? 'Cisco 2901 ISR Chassis' : d.type === 'switch' ? 'Catalyst 2960 Switch' : 'Workstation 1U Chassis'}
+                {CHASSIS_NAMES[d.type] || 'Standard Chassis'}
               </Badge>
             </div>
 
@@ -516,7 +1213,7 @@ function PortPanel({ name }: { name: string }) {
                 const currentBps = tx + rx
                 const capBps = (l.params.bw || 50) * 1_000_000
                 const utilPct = Math.min(100, Math.max(0, (currentBps / capBps) * 100))
-                const mac = ['host', 'server', 'router'].includes(d.type) ? devMac(d.id, pt) : '00:00:00:00:01:0' + pt
+                const mac = ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'router'].includes(d.type) ? devMac(d.id, pt) : '00:00:00:00:01:0' + pt
                 const pingInfo = pingResult[pt]
                 const isPinging = !!pinging[pt]
                 const isActActive = isPinging || (up && currentBps > 0)

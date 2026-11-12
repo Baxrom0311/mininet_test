@@ -16,8 +16,8 @@ export function ScenarioApplications({project,sc,update}:{project:Project;sc:Sce
   const editorId=useId()
   const [active,setActive]=useState(0)
   const editor=useRef<HTMLDivElement>(null)
-  const endpoints=Object.entries(project.devices).filter(([,device])=>['host','server','router'].includes(device.type)).map(([id])=>id).sort()
-  const receivers=endpoints.filter(id=>['host','server'].includes(project.devices[id].type))
+  const endpoints=Object.entries(project.devices).filter(([,device])=>['host','laptop','workstation','server','ipphone','smartphone','router'].includes(device.type)).map(([id])=>id).sort()
+  const receivers=endpoints.filter(id=>['host','laptop','workstation','server','ipphone','smartphone'].includes(project.devices[id].type))
   useEffect(()=>{if(active>=sc.apps.length) setActive(Math.max(0,sc.apps.length-1))},[sc.apps.length,active])
   const canLeave=()=>validInputs(editor.current)
   const add=(copy?:ScenarioApp)=>{

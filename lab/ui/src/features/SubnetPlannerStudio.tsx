@@ -207,7 +207,7 @@ export function SubnetPlannerStudio({ win }: { win?: Win }) {
               const ifName = sub.interface || Object.keys(ifaces)[0] || `${sub.device}-eth1`
               if (!ifaces[ifName]) ifaces[ifName] = {}
               ifaces[ifName].ip = `${sub.gateway}/${sub.prefix_len}`
-              if (dev.type === 'host' || dev.type === 'server') {
+              if (['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone'].includes(dev.type)) {
                 cfg.gateway = sub.gateway
               }
               appliedCount++

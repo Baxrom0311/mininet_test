@@ -676,7 +676,7 @@ class MininetDriver(BaseDriver):
         LabHost, FRRRouter, P4Switch = _mn_classes()
         from mininet.node import OVSSwitch
         t, cfg, did = d["type"], d.get("config") or {}, d["id"]
-        if t in ("host", "server"):
+        if t in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             self.net.addHost(name, cls=LabHost, ip=None)
         elif t == "router":
             self.net.addHost(name, cls=FRRRouter, ip=None)
@@ -746,7 +746,7 @@ class MininetDriver(BaseDriver):
         node = self.net.get(name)
         cfg = d.get("config") or {}
         cmds = []
-        if d["type"] in ("host", "server"):
+        if d["type"] in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             cmds.append("sysctl -qw net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1")
         ics = cfg.get("interfaces") or {}
         want_sub = set()
@@ -779,10 +779,10 @@ class MininetDriver(BaseDriver):
         if d["type"] == "router":
             cmds += self._nat_cmds(cfg)
             cmds += self._vrrp_macvlan_cmds(node, cfg)
-        if d["type"] in ("host", "server", "router"):
+        if d["type"] in ("host", "server", "router", "laptop", "workstation", "ipphone", "smartphone"):
             self._apply_firewall(name, d)
         gw = cfg.get("gateway")
-        if gw and d["type"] in ("host", "server"):
+        if gw and d["type"] in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             cmds.append(f"ip route replace default via {gw}")
         for r in cfg.get("routes") or []:
             # router'da ham kernel marshruti (zebra uni "K" sifatida ko'radi)
@@ -1165,7 +1165,7 @@ exit 0
             self._set_project(project, collection="devices", key=name)
             d = self.project["devices"][name]
             t = d["type"]
-            if t in ("host", "server", "router"):
+            if t in ("host", "server", "router", "laptop", "workstation", "ipphone", "smartphone"):
                 self._config_ns_node(name)
                 if t == "router" and (d.get("config") or {}).get("vrrp") != ((old or {}).get("config") or {}).get("vrrp"):
                     self._vrrp_apply(name, d)
@@ -1778,7 +1778,7 @@ exit 0
             t = d["type"]
             secs = []
             counters = _read_net_dev(node.pid)
-            if t in ("host", "server", "router"):
+            if t in ("host", "server", "router", "laptop", "workstation", "ipphone", "smartphone"):
                 rows = []
                 for i in self._ns_json(node, "ip -j addr"):
                     if i.get("ifname") == "lo":
@@ -1836,6 +1836,9 @@ exit 0
                     qd.append(_run(["mnexec", "-a", str(node.pid), "tc", "-s", "qdisc", "show",
                                     "dev", ifname(name, port)]))
                 secs.append(self._text("Hardware: interfeys navbatlari (tc qdisc)", "\n\n".join(qd)))
+                if t == "server" or (d.get("config") or {}).get("services") or (d.get("config") or {}).get("server_role"):
+                    from lab.server_roles import server_inspect_sections
+                    secs.extend(server_inspect_sections(self.project, name, d, None))
             elif t in ("switch", "sdnrouter", "wifiap"):
                 rows = []
                 for port, (lid, peer, pport) in sorted(link_ports(self.project, name).items()):
@@ -2188,7 +2191,9 @@ exit 0
             lines += [f"alias p4cli='simple_switch_CLI --thrift-port {THRIFT_BASE + d['id']}'",
                       f"echo 'NetLab {name} (BMv2). p4cli — runtime CLI'"]
         else:
-            lines += [f"echo 'NetLab {name}. ip a, ip r, ping, traceroute, tcpdump, iperf3 ...'"]
+            label = DEVICE_TYPES.get(t, {}).get("label")
+            desc = f" ({label})" if label else ""
+            lines += [f"echo 'NetLab {name}{desc}. ip a, ip r, ping, traceroute, tcpdump, iperf3 ...'"]
         with open(path, "w") as f:
             f.write("\n".join(lines) + "\n")
         return path
