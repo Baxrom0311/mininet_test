@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronUp, Download, Pause, Play, Trash } from 'lucide-react'
+import { ChevronDown, ChevronUp, Download, Flame, Pause, Play, StopCircle, Trash, Zap, Activity, Scissors, ExternalLink } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Segmented } from '@/components/ui/tabs'
@@ -10,6 +10,7 @@ import { openWin, useStore } from '@/lib/store'
 import { setHiddenProtos } from './Canvas'
 import { ClusterCliDrawer } from './ClusterCliDrawer'
 import { LivePacketDrawer } from './LivePacketDrawer'
+import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 type Pkt = { ts: number; link: string; dir: string; proto: string; summary: string }
@@ -18,7 +19,7 @@ type Log = { ts: number; level: string; msg: string; device?: string }
 export const logLocal = (level: string, msg: string, device?: string) => emit('ev:log', { ts: Date.now() / 1000, level, msg, device })
 
 export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
-  const [tab, setTab] = useState<'wireshark' | 'cluster' | 'pkt' | 'log'>('wireshark')
+  const [tab, setTab] = useState<'wireshark' | 'cluster' | 'chaos' | 'pkt' | 'log'>('wireshark')
   const [paused, setPaused] = useState(false)
   const [hidden, setHidden] = useState<Set<string>>(() => new Set(storage.get<string[]>('netlab.hiddenProto', ['STP', 'LLDP', 'IPv6'])))
   const pkts = useRef<Pkt[]>([]), logs = useRef<Log[]>([])
@@ -88,6 +89,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
             items={[
               { value: 'wireshark', label: 'Mini-Wireshark' },
               { value: 'cluster', label: 'Cluster CLI' },
+              { value: 'chaos', label: 'Chaos Monkey' },
               { value: 'pkt', label: 'Klassik Paketlar' },
               { value: 'log', label: 'Hodisalar' },
             ]}
@@ -108,12 +110,46 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
             items={[
               { value: 'wireshark', label: 'Mini-Wireshark' },
               { value: 'cluster', label: 'Cluster CLI' },
+              { value: 'chaos', label: 'Chaos Monkey' },
               { value: 'pkt', label: 'Klassik Paketlar' },
               { value: 'log', label: 'Hodisalar' },
             ]}
           />
         </div>
         <ClusterCliDrawer collapsed={collapsed} onToggle={onToggle} className="flex-1 rounded-t-none border-t-0" />
+      </div>
+    )
+  }
+
+  if (tab === 'chaos') {
+    return (
+      <div className="flex flex-col h-full w-full">
+        <div className="flex items-center gap-3 border-b px-2 py-1 bg-card/40">
+          <Segmented
+            value={tab}
+            onChange={setTab}
+            items={[
+              { value: 'wireshark', label: 'Mini-Wireshark' },
+              { value: 'cluster', label: 'Cluster CLI' },
+              { value: 'chaos', label: 'Chaos Monkey' },
+              { value: 'pkt', label: 'Klassik Paketlar' },
+              { value: 'log', label: 'Hodisalar' },
+            ]}
+          />
+          <div className="flex-1" />
+          <Button
+            size="xs"
+            variant="outline"
+            className="text-xs text-rose-400 border-rose-500/40"
+            onClick={() => openWin('chaos', 'studio', { w: 1080, h: 700 })}
+          >
+            <ExternalLink className="h-3 w-3 mr-1" /> To'liq Studiya
+          </Button>
+          <Button size="icon" variant="ghost" className="h-7 w-7" onClick={onToggle}>
+            {collapsed ? <ChevronUp /> : <ChevronDown />}
+          </Button>
+        </div>
+        {!collapsed && <ChaosMiniDock />}
       </div>
     )
   }
@@ -127,6 +163,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
           items={[
             { value: 'wireshark', label: 'Mini-Wireshark' },
             { value: 'cluster', label: 'Cluster CLI' },
+            { value: 'chaos', label: 'Chaos Monkey' },
             { value: 'pkt', label: 'Klassik Paketlar' },
             { value: 'log', label: 'Hodisalar' },
           ]}
@@ -173,5 +210,111 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
         </div>
       )}
     </section>
+  )
+}
+
+function ChaosMiniDock() {
+  const [status, setStatus] = useState<any>({ active: false, active_count: 0, events: [] })
+  const [loading, setLoading] = useState(false)
+
+  const fetchStatus = async () => {
+    try {
+      const res = await api.get('/api/chaos/status')
+      if (res) setStatus(res)
+    } catch {
+      /* ignore */
+    }
+  }
+
+  useEffect(() => {
+    fetchStatus()
+    const timer = setInterval(fetchStatus, 2000)
+    return () => clearInterval(timer)
+  }, [])
+
+  const emergencyStop = async () => {
+    setLoading(true)
+    try {
+      await api.post('/api/chaos/stop', {})
+      toast("EMERGENCY STOP: Barcha xaos to'xtatildi, kabellar UP holatiga qaytarildi", 'ok')
+      fetchStatus()
+    } catch (e: any) {
+      toast(`Xato: ${e.message}`, 'error')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  const quickStart = async (preset: string) => {
+    try {
+      await api.post('/api/chaos/start', { preset, params: { duration_s: 20 } })
+      toast(`Xaos (${preset}) ishga tushirildi`, 'warn')
+      fetchStatus()
+    } catch (e: any) {
+      toast(`Xato: ${e.message}`, 'error')
+    }
+  }
+
+  return (
+    <div className="flex flex-col h-full overflow-hidden p-2.5 gap-2 bg-card/20">
+      <div className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-lg border bg-card/60">
+        <div className="flex items-center gap-2">
+          <Flame className={cn("h-4 w-4", status.active ? "text-rose-500 animate-bounce" : "text-muted-foreground")} />
+          <span className="text-xs font-semibold">
+            {status.active ? `⚠️ XAOS FAOL: ${status.active_count} ta buzilish` : "Xaos Monkey Tayyor (Normal Rejim)"}
+          </span>
+        </div>
+        <div className="flex items-center gap-1.5">
+          <Button
+            size="xs"
+            variant="destructive"
+            className="font-bold text-xs shadow-sm shadow-rose-600/30"
+            onClick={emergencyStop}
+            disabled={loading}
+          >
+            <StopCircle className="h-3.5 w-3.5 mr-1" />
+            EMERGENCY STOP
+          </Button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] text-muted-foreground font-medium">Tezkor Ssenariylar:</span>
+        <Button size="xs" variant="outline" className="text-amber-400 border-amber-500/30 h-6 text-[11px]" onClick={() => quickStart('link_flapping')}>
+          <Activity className="h-3 w-3 mr-1" /> 1. Link Flap (2.5s)
+        </Button>
+        <Button size="xs" variant="outline" className="text-orange-400 border-orange-500/30 h-6 text-[11px]" onClick={() => quickStart('latency_jitter_surge')}>
+          <Zap className="h-3 w-3 mr-1" /> 2. Surge (+100ms)
+        </Button>
+        <Button size="xs" variant="outline" className="text-rose-400 border-rose-500/30 h-6 text-[11px]" onClick={() => quickStart('split_brain_partition')}>
+          <Scissors className="h-3 w-3 mr-1" /> 3. Split-Brain
+        </Button>
+        <Button size="xs" variant="outline" className="text-red-400 border-red-500/30 h-6 text-[11px]" onClick={() => quickStart('random_chaos_storm')}>
+          <Flame className="h-3 w-3 mr-1" /> 4. Chaos Storm
+        </Button>
+      </div>
+
+      <div className="flex-1 overflow-auto rounded border border-border/40 bg-card/30 p-2 font-mono text-[11px] space-y-1">
+        {status.events?.length === 0 ? (
+          <div className="text-center py-4 text-muted-foreground">Hozircha xaos voqealari yo'q.</div>
+        ) : (
+          status.events?.slice(0, 15).map((ev: any) => (
+            <div key={ev.id} className="flex items-center gap-2 text-muted-foreground">
+              <span className="text-[10px]">{clock(ev.timestamp)}</span>
+              <span className={cn(
+                "font-bold text-[10px] uppercase",
+                ev.severity === 'error' && 'text-rose-400',
+                ev.severity === 'warn' && 'text-amber-400',
+                ev.severity === 'ok' && 'text-emerald-400',
+                ev.severity === 'info' && 'text-sky-400'
+              )}>
+                [{ev.type}]
+              </span>
+              <span className="truncate text-foreground/85">{ev.message}</span>
+            </div>
+          ))
+        )}
+      </div>
+    </div>
   )
 }

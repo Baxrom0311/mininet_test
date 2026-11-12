@@ -69,6 +69,8 @@ def create_app(driver_name="demo", token=None):
         driver = DemoDriver(bus)
 
     runs = RunManager(bus, driver)
+    from lab.chaos import ChaosManager
+    chaos_manager = ChaosManager(driver, bus)
     os.makedirs(PROJECTS_DIR, exist_ok=True)
 
     @asynccontextmanager
@@ -76,6 +78,10 @@ def create_app(driver_name="demo", token=None):
         bus.bind_loop(asyncio.get_running_loop())
         yield
         runs.close()
+        try:
+            chaos_manager.emergency_stop_all()
+        except Exception:
+            pass
         try:
             driver.stop()
         except Exception:  # noqa: BLE001
@@ -86,6 +92,7 @@ def create_app(driver_name="demo", token=None):
     app.state.bus = bus
     app.state.token = token
     app.state.runs = runs
+    app.state.chaos_manager = chaos_manager
     app.include_router(cli_router)
 
     # ───────────── token himoyasi ─────────────
@@ -290,6 +297,80 @@ def create_app(driver_name="demo", token=None):
     def net_cluster_groups():
         from lab.cluster_cli import get_device_groups
         return get_device_groups(driver)
+
+    # Topology Auto-Layout & Force-Directed Physics Engine
+    @app.post("/api/net/layout/apply")
+    def net_layout_apply(body: dict = Body(...)):
+        from lab.layout import apply_layout, hierarchical_layout, force_directed_layout, circular_layout
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON tana kerak")
+        project = body.get("project")
+        if not project or not isinstance(project, dict):
+            raise HTTPException(400, "'project' obyekti ko'rsatilishi shart")
+
+        layout_type = body.get("layout_type") or body.get("type")
+        coords = body.get("coords") or body.get("new_coords")
+        opts = body.get("options") or {}
+
+        if not coords and layout_type:
+            lt = str(layout_type).lower().strip()
+            if lt in ("hierarchical", "layered", "hierarchy", "layer"):
+                direction = opts.get("direction") or body.get("direction") or "TB"
+                coords = hierarchical_layout(project, direction=direction)
+            elif lt in ("force", "force_directed", "force-directed", "physics", "fr"):
+                iterations = int(opts.get("iterations") or body.get("iterations") or 120)
+                width = int(opts.get("width") or body.get("width") or 1200)
+                height = int(opts.get("height") or body.get("height") or 800)
+                coords = force_directed_layout(project, iterations=iterations, width=width, height=height)
+            elif lt in ("circular", "circle", "ring", "halqa"):
+                radius = int(opts.get("radius") or body.get("radius") or 320)
+                coords = circular_layout(project, radius=radius)
+            else:
+                raise HTTPException(400, f"Noma'lum layout turi: {layout_type}")
+
+        if not coords:
+            raise HTTPException(400, "'coords' yoki 'layout_type' ko'rsatilishi shart")
+
+        updated_project = apply_layout(project, coords)
+        return {
+            "ok": True,
+            "project": updated_project,
+            "coords": coords,
+            "count": len(coords),
+        }
+
+    @app.post("/api/net/layout/calculate")
+    def net_layout_calculate(body: dict = Body(...)):
+        from lab.layout import hierarchical_layout, force_directed_layout, circular_layout
+        if not isinstance(body, dict):
+            raise HTTPException(400, "JSON tana kerak")
+        project = body.get("project")
+        if not project or not isinstance(project, dict):
+            raise HTTPException(400, "'project' obyekti ko'rsatilishi shart")
+
+        layout_type = str(body.get("layout_type") or body.get("type") or "hierarchical").lower().strip()
+        opts = body.get("options") or {}
+
+        if layout_type in ("hierarchical", "layered", "hierarchy", "layer"):
+            direction = opts.get("direction") or body.get("direction") or "TB"
+            coords = hierarchical_layout(project, direction=direction)
+        elif layout_type in ("force", "force_directed", "force-directed", "physics", "fr"):
+            iterations = int(opts.get("iterations") or body.get("iterations") or 120)
+            width = int(opts.get("width") or body.get("width") or 1200)
+            height = int(opts.get("height") or body.get("height") or 800)
+            coords = force_directed_layout(project, iterations=iterations, width=width, height=height)
+        elif layout_type in ("circular", "circle", "ring", "halqa"):
+            radius = int(opts.get("radius") or body.get("radius") or 320)
+            coords = circular_layout(project, radius=radius)
+        else:
+            raise HTTPException(400, f"Noma'lum layout turi: {layout_type}")
+
+        return {
+            "ok": True,
+            "layout_type": layout_type,
+            "coords": coords,
+            "count": len(coords),
+        }
 
     # P4
     @app.post("/api/p4/compile")
@@ -1794,6 +1875,36 @@ def create_app(driver_name="demo", token=None):
             "certificate": cert,
         }
 
+    # ───────────── Network Chaos Engineering (Chaos Monkey) ─────────────
+    @app.get("/api/chaos/presets")
+    def get_chaos_presets():
+        return chaos_manager.get_presets()
+
+    @app.get("/api/chaos/status")
+    def get_chaos_status():
+        return chaos_manager.status()
+
+    @app.post("/api/chaos/start")
+    def start_chaos_preset(body: Dict[str, Any] = Body(...)):
+        preset = body.get("preset") or body.get("scenario") or body.get("type")
+        if not preset:
+            raise HTTPException(400, "Xaos ssenariysi (preset) ko'rsatilmadi")
+        params = body.get("params") or {}
+        try:
+            return chaos_manager.start_preset(preset, params)
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        except Exception as e:
+            raise HTTPException(500, f"Xaosni ishga tushirishda xatolik: {e}")
+
+    @app.post("/api/chaos/stop")
+    def stop_chaos(body: Optional[Dict[str, Any]] = Body(None)):
+        body = body or {}
+        job_id = body.get("job_id")
+        if job_id and job_id != "all":
+            return chaos_manager.stop_job(job_id)
+        return chaos_manager.emergency_stop_all()
+
     @app.websocket("/ws/telemetry")
     async def ws_telemetry(ws: WebSocket):
         if not same_origin(ws.headers.get("origin"), ws.url):
@@ -1922,6 +2033,14 @@ def create_app(driver_name="demo", token=None):
     # ───────────── Converters (Cisco Packet Tracer / CML / GNS3) ─────────────
     from lab.converters.api import converters_router
     app.include_router(converters_router)
+
+    # ───────────── Automation (pyATS / Genie Testbed Exporter) ─────────────
+    from lab.automation.api import automation_router
+    app.include_router(automation_router)
+
+    # ───────────── Cisco Modular QoS CLI (MQC) Engine ─────────────
+    from lab.qos.api import qos_router
+    app.include_router(qos_router)
 
     # ───────────── statik UI ─────────────
     if os.path.isdir(SHARED_CSS):

@@ -38,9 +38,11 @@ import { RoutingTableWindow } from '@/features/RoutingTableExplorer'
 import { ResultsWindow } from '@/features/ResultsWindow'
 import { ScenarioWindow } from '@/features/ScenarioWindow'
 import { SDWANStudio } from '@/features/SDWANStudio'
+import { ChaosStudio } from '@/features/ChaosStudio'
 import { SecurityStudio } from '@/features/SecurityStudio'
 import { SubnetPlannerStudio } from '@/features/SubnetPlannerStudio'
 import { Sidebar } from '@/features/Sidebar'
+import { TopologyConverterModal } from '@/features/TopologyConverterModal'
 import { Topbar } from '@/features/Topbar'
 import { TransportObservatory } from '@/features/TransportObservatory'
 import { cn } from '@/lib/utils'
@@ -76,6 +78,8 @@ function Windows() {
           <GuidedLabRunner key={w.id} win={w} />
         ) : w.kind === 'cluster_cli' ? (
           <ClusterCliWindow key={w.id} win={w} />
+        ) : w.kind === 'chaos' ? (
+          <ChaosStudio key={w.id} win={w} />
         ) : (w.kind === 'education' || (w.kind as any) === 'grader') ? (
           <EducationStudio key={w.id} win={w} />
         ) : (
@@ -215,6 +219,8 @@ export default function App() {
             <SecurityStudio />
           ) : activeTab === 'sdwan' ? (
             <SDWANStudio />
+          ) : activeTab === 'chaos' ? (
+            <ChaosStudio />
           ) : activeTab === 'twin' ? (
             <DigitalTwinStudio />
           ) : activeTab === 'ipam' ? (
@@ -267,6 +273,7 @@ export default function App() {
       </div>
 
       <Windows />
+      <TopologyConverterModal />
       <CommandPalette onToggleTheme={toggleTheme} />
       <Toaster />
     </TooltipProvider>

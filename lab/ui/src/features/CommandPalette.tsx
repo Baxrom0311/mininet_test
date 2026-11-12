@@ -1,13 +1,14 @@
 /** Buyruqlar palitrasi (Ctrl+K): qurilma, ssenariy, dastur, namuna va buyruqlarni tez qidirish. */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { Activity, BarChart3, Cpu, FilePlus2, FolderOpen, Globe, GraduationCap, LineChart, Maximize2, Moon, Network, Play, Redo2, Save, Search, Shield, Square, Terminal, Undo2 } from 'lucide-react'
+import { Activity, ArrowDownToLine, ArrowRightLeft, ArrowUpFromLine, BarChart3, Cpu, FilePlus2, Flame, FolderOpen, Globe, GraduationCap, LineChart, Maximize2, Moon, Network, Play, Redo2, Save, Search, Shield, Square, StopCircle, Terminal, Undo2 } from 'lucide-react'
 import { DeviceIcon } from '@/components/DeviceIcon'
 import { toast } from '@/components/ui/toast'
 import { api } from '@/lib/api'
 import { addDevice, devLabel, emptyProject, loadProject, openWin, redo, running, saveProject, select, setActiveTab, startNet, stopNet, undo, useStore } from '@/lib/store'
 import type { DeviceType, Project } from '@/lib/types'
 import { canvasApi } from './Canvas'
+import { converterModalState } from './TopologyConverterModal'
 import { cn } from '@/lib/utils'
 
 type Cmd = { id: string; group: string; label: string; hint?: string; icon?: React.ReactNode; run: () => void }
@@ -35,6 +36,7 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'ws-sdwan', group: 'Ishchi Fazolar', label: 'SD-WAN & Multi-Cloud Overlay', icon: <Globe />, run: () => setActiveTab('sdwan') },
       { id: 'ws-ipam', group: 'Ishchi Fazolar', label: 'Subnet & VLSM Addressing Studio (IPAM)', icon: <Network />, run: () => setActiveTab('ipam') },
       { id: 'ws-twin', group: 'Ishchi Fazolar', label: 'Network Digital Twin Studio', icon: <Cpu />, run: () => setActiveTab('twin') },
+      { id: 'ws-chaos', group: 'Ishchi Fazolar', label: 'Network Chaos Monkey Studio (Xaos & Barqarorlik)', icon: <Flame />, run: () => setActiveTab('chaos') },
       { id: 'ws-education', group: 'Ishchi Fazolar', label: 'Cisco NetAcad Auto-Grader', icon: <GraduationCap />, run: () => setActiveTab('education') },
       { id: 'ws-results', group: 'Ishchi Fazolar', label: 'Natijalar va Tahlil', icon: <BarChart3 />, run: () => setActiveTab('results') },
       { id: 'run', group: 'Buyruqlar', label: isRunning ? "Tarmoqni to'xtatish" : 'Tarmoqni ishga tushirish', icon: isRunning ? <Square /> : <Play />, run: () => (isRunning ? stopNet() : startNet()) },
@@ -51,6 +53,14 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'routing', group: 'Buyruqlar', label: 'Routing Table & LPM Explorer (FIB Tahlilchisi)', icon: <Network />, run: () => openWin('routing', 'main', { w: 980, h: 640 }) },
       { id: 'cluster_cli', group: 'Buyruqlar', label: 'Multi-Device Cluster CLI & Broadcast Runner', icon: <Terminal />, run: () => openWin('cluster_cli', 'main', { w: 1040, h: 680 }) },
       { id: 'education', group: 'Buyruqlar', label: 'NetAcad Auto-Grader Workbench', icon: <GraduationCap />, run: () => openWin('education', 'studio', { w: 1060, h: 680 }) },
+      { id: 'topology_converter', group: 'Buyruqlar', label: 'Universal Topology Converter (Containerlab, GraphML, DOT, CML)', icon: <ArrowRightLeft />, run: () => converterModalState.open('export') },
+      { id: 'export_topology', group: 'Buyruqlar', label: 'Topologiyani Eksport qilish (Containerlab .clab, GraphML, DOT)', icon: <ArrowUpFromLine />, run: () => converterModalState.open('export') },
+      { id: 'import_topology', group: 'Buyruqlar', label: 'Topologiyani Import qilish (Containerlab .clab, GraphML, DOT, CML)', icon: <ArrowDownToLine />, run: () => converterModalState.open('import') },
+      { id: 'chaos-studio', group: 'Buyruqlar', label: 'Chaos Monkey Studio (Fault Injection & Resilience)', icon: <Flame />, run: () => openWin('chaos', 'studio', { w: 1080, h: 700 }) },
+      { id: 'chaos-stop', group: 'Buyruqlar', label: "EMERGENCY STOP (Barcha Xaosni To'xtatish & Tiklash)", icon: <StopCircle />, run: async () => { await api.post('/api/chaos/stop', {}); toast("EMERGENCY STOP: Barcha kabellar tiklandi", 'ok') } },
+      { id: 'chaos-flap', group: 'Buyruqlar', label: 'Chaos: Link Flapping (OSPF/BGP tebranish sinovi)', icon: <Activity />, run: async () => { await api.post('/api/chaos/start', { preset: 'link_flapping', params: { duration_s: 30 } }); toast("Link Flapping ishga tushirildi", 'warn') } },
+      { id: 'chaos-surge', group: 'Buyruqlar', label: 'Chaos: Latency & Jitter Surge (+100ms, 25% loss)', icon: <Flame />, run: async () => { await api.post('/api/chaos/start', { preset: 'latency_jitter_surge', params: { duration_s: 20 } }); toast("Latency Surge boshlandi", 'warn') } },
+      { id: 'chaos-split', group: 'Buyruqlar', label: "Chaos: Split-Brain Partition (Orollarga bo'lish)", icon: <Flame />, run: async () => { await api.post('/api/chaos/start', { preset: 'split_brain_partition', params: { duration_s: 25 } }); toast("Split-Brain boshlandi", 'warn') } },
       { id: 'theme', group: 'Buyruqlar', label: 'Kun / tun mavzusi', icon: <Moon />, run: onToggleTheme },
       { id: 'new', group: 'Buyruqlar', label: 'Yangi loyiha', icon: <FilePlus2 />, run: () => {
         if (running()) return toast("Avval tarmoqni to'xtating", 'warn')

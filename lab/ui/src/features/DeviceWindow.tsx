@@ -194,7 +194,13 @@ export function LogBox({ text, err }: { text: string; err?: boolean }) {
 // ======================= Terminal =======================
 function TerminalPane({ name, active }: { name: string; active: boolean }) {
   const d = useStore((s) => s.project.devices[name])
-  const shells = d.type === 'router' ? [['vtysh', 'vtysh (FRR CLI)'], ['bash', 'bash']] : d.type === 'p4switch' ? [['cli', 'simple_switch_CLI'], ['bash', 'bash']] : [['default', 'bash']]
+  const shells = d.type === 'router'
+    ? [['cisco', 'Cisco IOS CLI'], ['vtysh', 'vtysh (FRR CLI)'], ['bash', 'bash']]
+    : d.type === 'switch'
+    ? [['cisco', 'Cisco IOS CLI (IOS-XE)'], ['bash', 'bash']]
+    : d.type === 'p4switch'
+    ? [['cisco', 'Cisco IOS CLI'], ['cli', 'simple_switch_CLI'], ['bash', 'bash']]
+    : [['cisco', 'Cisco IOS CLI'], ['default', 'bash']]
   const [shell, setShell] = useState(shells[0][0])
   const [state, setState] = useState('')
   const host = useRef<HTMLDivElement>(null)
@@ -207,17 +213,33 @@ function TerminalPane({ name, active }: { name: string; active: boolean }) {
         : { background: '#fafafa', foreground: '#18181b', cursor: '#18181b', selectionBackground: '#18181b22' } })
     const f = new FitAddon(); t.loadAddon(f); t.open(host.current!)
     term.current = t; fit.current = f
-    t.onData((data) => ws.current?.readyState === 1 && ws.current.send(JSON.stringify({ t: 'in', d: data })))
+    t.onData((data) => {
+      if (ws.current?.readyState === 1) {
+        if (shell === 'cisco') {
+          ws.current.send(data)
+        } else {
+          ws.current.send(JSON.stringify({ t: 'in', d: data }))
+        }
+      }
+    })
     const ro = new ResizeObserver(() => { try { f.fit(); sendSize() } catch { /* yashirin */ } })
     ro.observe(host.current!)
     return () => { ro.disconnect(); t.dispose() }
-  }, [])
-  const sendSize = () => { const t = term.current; if (ws.current?.readyState === 1 && t) ws.current.send(JSON.stringify({ t: 'resize', cols: t.cols, rows: t.rows })) }
+  }, [shell])
+  const sendSize = () => {
+    const t = term.current
+    if (ws.current?.readyState === 1 && t && shell !== 'cisco') {
+      ws.current.send(JSON.stringify({ t: 'resize', cols: t.cols, rows: t.rows }))
+    }
+  }
   useEffect(() => {
-    if (!useStore.getState().status.running) setState("Tarmoq ishlamayapti — yuqoridagi \"Ishga tushirish\"")
+    if (!useStore.getState().status.running && shell !== 'cisco') {
+      setState("Tarmoq ishlamayapti — yuqoridagi \"Ishga tushirish\"")
+    }
     ws.current?.close()
     term.current?.clear()
-    const s = new WebSocket(wsUrl(`/ws/term/${name}?shell=${shell}`))
+    const endpoint = shell === 'cisco' ? `/ws/device/${name}/cli` : `/ws/term/${name}?shell=${shell}`
+    const s = new WebSocket(wsUrl(endpoint))
     s.binaryType = 'arraybuffer'
     s.onopen = () => { setState('ulangan'); sendSize(); term.current?.focus() }
     s.onmessage = (m) => term.current?.write(typeof m.data === 'string' ? m.data : new Uint8Array(m.data))

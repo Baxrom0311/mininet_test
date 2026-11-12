@@ -1,11 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Activity,
+  ArrowDownToLine,
+  ArrowRightLeft,
+  ArrowUpFromLine,
   BarChart3,
   ChevronDown,
   Cpu,
   Download,
   FilePlus2,
+  Flame,
   FolderOpen,
   Globe,
   GraduationCap,
@@ -18,6 +22,7 @@ import {
   Search,
   Shield,
   Square,
+  StopCircle,
   Sun,
   Undo2,
   Upload,
@@ -46,6 +51,7 @@ import {
 import type { Project } from '@/lib/types'
 import { canvasApi } from './Canvas'
 import { paletteState } from './CommandPalette'
+import { converterModalState } from './TopologyConverterModal'
 import { cn } from '@/lib/utils'
 
 export function Topbar() {
@@ -61,8 +67,33 @@ export function Topbar() {
   const [openDlg, setOpenDlg] = useState(false)
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
   const [capsOpen, setCapsOpen] = useState(false)
+  const [chaosActive, setChaosActive] = useState(false)
   const [name, setName] = useState(project.name)
   const menuRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    const checkChaos = async () => {
+      try {
+        const res = await api.get<any>('/api/chaos/status')
+        if (res) setChaosActive(!!res.active)
+      } catch {
+        /* ignore */
+      }
+    }
+    checkChaos()
+    const timer = setInterval(checkChaos, 2500)
+    return () => clearInterval(timer)
+  }, [])
+
+  const emergencyStopAll = async () => {
+    try {
+      await api.post('/api/chaos/stop', {})
+      setChaosActive(false)
+      toast("EMERGENCY STOP: Barcha xaos to'xtatildi, kabellar UP holatiga qaytarildi", 'ok')
+    } catch (e: any) {
+      toast(`Xato: ${e.message}`, 'error')
+    }
+  }
 
   useEffect(() => setName(project.name), [project.name])
 
@@ -203,6 +234,25 @@ export function Topbar() {
               >
                 <Upload className="h-3.5 w-3.5 text-muted-foreground" /> Import (JSON)
               </button>
+              <div className="my-1 h-px bg-border/60" />
+              <button
+                className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors"
+                onClick={() => {
+                  setProjectMenuOpen(false)
+                  converterModalState.open('export')
+                }}
+              >
+                <ArrowUpFromLine className="h-3.5 w-3.5 text-sky-400" /> Eksport (Clab / GraphML / DOT)
+              </button>
+              <button
+                className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors"
+                onClick={() => {
+                  setProjectMenuOpen(false)
+                  converterModalState.open('import')
+                }}
+              >
+                <ArrowDownToLine className="h-3.5 w-3.5 text-emerald-400" /> Import (Clab / GraphML / DOT)
+              </button>
             </div>
           )}
         </div>
@@ -217,6 +267,16 @@ export function Topbar() {
           <Tip content="Qaytarish (Ctrl+Shift+Z)">
             <Button variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground" disabled={!canRedo} onClick={redo}>
               <Redo2 className="h-3.5 w-3.5" />
+            </Button>
+          </Tip>
+          <Tip content="Universal Topologiya Konverteri (Containerlab, GraphML, DOT)">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+              onClick={() => converterModalState.open('export')}
+            >
+              <ArrowRightLeft className="h-3.5 w-3.5 text-primary" />
             </Button>
           </Tip>
         </div>
@@ -291,6 +351,17 @@ export function Topbar() {
         </button>
 
         <button
+          onClick={() => setActiveTab('chaos')}
+          className={cn(
+            'flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all',
+            activeTab === 'chaos' ? 'bg-background text-foreground shadow-sm font-semibold' : 'text-muted-foreground hover:text-foreground'
+          )}
+        >
+          <Flame className={cn('h-3.5 w-3.5 text-rose-500', chaosActive && 'animate-pulse')} />
+          <span>Chaos Studio</span>
+        </button>
+
+        <button
           onClick={() => setActiveTab('education')}
           className={cn(
             'flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-all',
@@ -316,6 +387,19 @@ export function Topbar() {
       {/* ─── O'ng Qism: Simulyatsiya Boshqaruvi va Tizim Holati ─── */}
       <div className="flex items-center gap-2">
         {busy && <span className="text-[11px] text-muted-foreground animate-pulse mr-1">{busy}</span>}
+
+        {chaosActive && (
+          <Button
+            size="xs"
+            variant="destructive"
+            className="h-7 px-2.5 text-xs font-bold animate-pulse shadow-sm shadow-rose-600/30"
+            onClick={emergencyStopAll}
+            title="Barcha xaosni darhol to'xtatish va barcha kabellarni tiklash"
+          >
+            <StopCircle className="h-3.5 w-3.5 mr-1" />
+            Chaos Stop
+          </Button>
+        )}
 
         {/* Tizim Holati Pill (Hover/Click orqali qobiliyatlarni ko'rsatish) */}
         <div className="relative">

@@ -1,7 +1,7 @@
 /** Topologiya kanvasi (SVG): joylash, ko'chirish, kabel ulash, pan/zoom, paket animatsiyasi,
  *  kabel yuklamasi, Wi-Fi qamrovi va radio yorliqlari, ssenariy harakatlari, masshtab. */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { BoxSelect, Layers, Maximize2, Minus, Pause, Play, Plus, Radio, SkipForward, Trash2, X } from 'lucide-react'
+import { BoxSelect, ChevronDown, Layers, Maximize2, Minus, Pause, Play, Plus, Radio, SkipForward, Sparkles, Trash2, X } from 'lucide-react'
 import { ICON_PATHS } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
@@ -10,6 +10,7 @@ import { on } from '@/lib/bus'
 import { PROTO_COLORS, fmtBps } from '@/lib/format'
 import { CanvasZones, type ZoneMode } from './CanvasZones'
 import { alignDevices, computeMarqueeRect, distributeDevices, findDevicesInMarquee, type AlignmentType, type MarqueeRect } from '@/lib/marquee'
+import { animateLayoutTransition, computeLayout, type LayoutType } from '@/lib/layout'
 import { addDevice, addLink, devLabel, moveDevice, moveDevices, openWin, pushHistory, removeDevice, removeDevices, removeLink, select, setMode, useStore } from '@/lib/store'
 import type { DeviceType, Project } from '@/lib/types'
 import { apConfig, linkEstimate, mpp as mppOf, range, rangeForSnr } from '@/lib/wifi'
@@ -64,6 +65,7 @@ export function Canvas() {
   const [marqueeBox, setMarqueeBox] = useState<MarqueeRect | null>(null)
   const [marqueeHighlighted, setMarqueeHighlighted] = useState<string[]>([])
   const [boxSelectTool, setBoxSelectTool] = useState(false)
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false)
   const [simPaused, setSimPaused] = useState(false)
   const [simSpeed, setSimSpeed] = useState<number>(1)
   const simPausedRef = useRef(simPaused); simPausedRef.current = simPaused
@@ -97,6 +99,35 @@ export function Canvas() {
       moveDevices(distributed, true)
       toast(`Qurilmalar bir tekis taqsimlandi (${direction === 'horizontal' ? 'gorizontal' : 'vertikal'})`, 'ok')
     }
+  }
+
+  const handleAutoLayout = (type: LayoutType) => {
+    const before = useStore.getState().project
+    if (!Object.keys(before.devices || {}).length) {
+      toast("Kanvasda tekislash uchun qurilmalar mavjud emas", 'error')
+      return
+    }
+    pushHistory(before)
+    const newCoords = computeLayout(type, before, { direction: 'TB', iterations: 120, radius: 320 })
+    const startPositions: Record<string, { x: number; y: number }> = {}
+    for (const [name, target] of Object.entries(newCoords)) {
+      startPositions[name] = before.devices[name] ? { x: before.devices[name].x, y: before.devices[name].y } : { ...target }
+    }
+    const titles: Record<LayoutType, string> = {
+      hierarchical: "📐 Qatlamli tekislash (Hierarchical)",
+      force: "🌐 Kuchli tekislash (Force-Directed)",
+      circular: "⭕ Halqa tekislash (Circular)",
+    }
+    animateLayoutTransition(
+      startPositions,
+      newCoords,
+      (deltas) => moveDevices(deltas, false),
+      () => {
+        moveDevices(newCoords, true)
+        toast(`${titles[type]} muvaffaqiyatli qo'llandi`, 'ok')
+      }
+    )
+    api.post('/api/net/layout/apply', { project: before, coords: newCoords }).catch(() => {})
   }
 
   // ---- kabel geometriyasi (parallel kabellar ajratiladi) ----
@@ -792,6 +823,80 @@ export function Canvas() {
           <BoxSelect className="h-3.5 w-3.5 text-sky-400" />
           <span className="hidden sm:inline">Ramka</span>
         </Button>
+
+        <div className="mx-1 h-4 w-px bg-border" />
+
+        {/* Avto-tekislash (Auto-Layout) menyusi */}
+        <div className="relative">
+          <Button
+            variant={layoutMenuOpen ? 'secondary' : 'ghost'}
+            size="sm"
+            className={cn(
+              "h-7 px-2 text-[11px] font-medium gap-1.5 transition-colors",
+              layoutMenuOpen && "bg-indigo-500/20 text-indigo-400 border border-indigo-500/40"
+            )}
+            onClick={() => setLayoutMenuOpen(!layoutMenuOpen)}
+            title="Topologiyani avto-tekislash (Auto-Layout) menyusi"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+            <span>Avto-tekislash</span>
+            <ChevronDown className={cn("h-3 w-3 transition-transform text-muted-foreground", layoutMenuOpen && "rotate-180")} />
+          </Button>
+
+          {layoutMenuOpen && (
+            <div
+              className="absolute bottom-full mb-2 right-0 sm:left-1/2 sm:-translate-x-1/2 min-w-[280px] rounded-lg border bg-popover/95 p-1.5 shadow-2xl backdrop-blur animate-in fade-in slide-in-from-bottom-2 z-50 flex flex-col gap-1"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-2 py-1 text-[10.5px] font-semibold text-muted-foreground border-b border-border/50 flex items-center justify-between">
+                <span>Avto-tekislash (Auto-Layout)</span>
+                <span className="text-[9.5px] text-indigo-400 font-mono">60fps silliq</span>
+              </div>
+              <button
+                type="button"
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-accent-foreground transition-colors group cursor-pointer"
+                onClick={() => {
+                  setLayoutMenuOpen(false)
+                  handleAutoLayout('hierarchical')
+                }}
+              >
+                <span className="text-sm">📐</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Qatlamli (Hierarchical)</span>
+                  <span className="text-[10px] text-muted-foreground">Spine/Core ➔ Leaf/Dist ➔ Host/Access</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-accent-foreground transition-colors group cursor-pointer"
+                onClick={() => {
+                  setLayoutMenuOpen(false)
+                  handleAutoLayout('force')
+                }}
+              >
+                <span className="text-sm">🌐</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Kuchli (Force-Directed)</span>
+                  <span className="text-[10px] text-muted-foreground">Fruchterman-Reingold fizika simulyatsiyasi</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-accent-foreground transition-colors group cursor-pointer"
+                onClick={() => {
+                  setLayoutMenuOpen(false)
+                  handleAutoLayout('circular')
+                }}
+              >
+                <span className="text-sm">⭕</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Halqa (Circular)</span>
+                  <span className="text-[10px] text-muted-foreground">Ring va doiraviy topologiyalar uchun</span>
+                </div>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="absolute bottom-3 right-3 flex gap-1.5">

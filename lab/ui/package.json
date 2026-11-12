@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit -p . && vite build",
     "typecheck": "tsc --noEmit -p .",
-    "test": "tsc --target ES2020 --module ESNext --moduleResolution bundler --skipLibCheck --outDir .test-build src/lib/results.ts src/lib/chartSampling.ts src/lib/format.ts src/lib/scenario.ts src/lib/convexHull.ts src/lib/marquee.ts src/lib/packetFilter.ts src/lib/routingLpm.ts src/lib/ipam.ts src/lib/clusterCli.ts && node --test tests/*.test.mjs",
+    "test": "tsc --target ES2020 --module ESNext --moduleResolution bundler --skipLibCheck --outDir .test-build src/lib/results.ts src/lib/chartSampling.ts src/lib/format.ts src/lib/scenario.ts src/lib/convexHull.ts src/lib/marquee.ts src/lib/packetFilter.ts src/lib/routingLpm.ts src/lib/ipam.ts src/lib/clusterCli.ts src/lib/layout.ts src/lib/topologyConverters.ts && node --test tests/*.test.mjs",
     "test:browser": "node tests/results.browser.mjs",
     "test:scenario": "node tests/scenario.browser.mjs"
   },
