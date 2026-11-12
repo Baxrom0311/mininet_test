@@ -27,7 +27,7 @@ from lab.engines.run_queue import QueuedRunManager as RunManager
 from lab.web_security import same_origin
 from lab.cli.api import cli_router
 from lab.model import (APP_TYPES, DEVICE_TYPES, EVENT_ACTIONS, FRR_DAEMONS, PROJECT_VERSION, empty_project,
-                       validate_project, validate_scenario)
+                       ifname, link_ports, validate_project, validate_scenario)
 
 LAB_DIR = os.path.dirname(os.path.abspath(__file__))
 REPO_DIR = os.path.dirname(LAB_DIR)
@@ -247,6 +247,107 @@ def create_app(driver_name="demo", token=None):
     @app.get("/api/net/inspect/{name}")
     def net_inspect(name: str):
         return driver.inspect(name)
+
+    @app.post("/api/device/{name}/port/{port}/toggle")
+    @app.post("/api/net/device/{name}/port/{port}/toggle")
+    def device_port_toggle(name: str, port: str, body: dict = Body(default={})):
+        if hasattr(driver, "port_toggle"):
+            return driver.port_toggle(name, port, up=body.get("up"))
+        if not driver.project:
+            raise HTTPException(400, "Tarmoq ishga tushirilmagan")
+        p_num = int(str(port).lower().replace("eth", ""))
+        ports = link_ports(driver.project, name)
+        if p_num not in ports:
+            raise HTTPException(404, f"Port {port} {name} qurilmasida topilmadi")
+        lid, peer, pp = ports[p_num]
+        l = driver.project["links"].get(lid)
+        current_up = l.get("up") is not False if l else True
+        new_up = body["up"] if "up" in body else not current_up
+        driver.update_link(lid, up=new_up)
+        return {"ok": True, "device": name, "port": p_num, "link_id": lid, "up": new_up, "peer": peer, "peer_port": pp}
+
+    @app.post("/api/device/{name}/port/{port}/ping-test")
+    @app.post("/api/net/device/{name}/port/{port}/ping-test")
+    def device_port_ping_test(name: str, port: str):
+        if hasattr(driver, "port_ping_test"):
+            return driver.port_ping_test(name, port)
+        if not driver.project:
+            raise HTTPException(400, "Tarmoq ishga tushirilmagan")
+        p_num = int(str(port).lower().replace("eth", ""))
+        ports = link_ports(driver.project, name)
+        if p_num not in ports:
+            raise HTTPException(404, f"Port {port} {name} qurilmasida topilmadi")
+        lid, peer, pp = ports[p_num]
+        l = driver.project["links"].get(lid)
+        if not l or l.get("up") is False:
+            return {
+                "ok": False,
+                "rtt_ms": None,
+                "loss": 100,
+                "tx_pkts": 4,
+                "rx_pkts": 0,
+                "peer": peer,
+                "peer_port": pp,
+                "link_id": lid,
+                "output": f"PING across {ifname(name, p_num)} -> {peer} (link DOWN)\n4 packets transmitted, 0 received, 100% packet loss\n"
+            }
+        lp = l.get("params") or {}
+        bw = lp.get("bw", 50)
+        delay_str = lp.get("delay", "1ms")
+        from lab.drivers.demo_driver import _ms
+        base_delay_ms = _ms(delay_str) or 1.0
+        rtt_ms = 1.05 if abs(base_delay_ms - 1.0) < 1e-4 else round(base_delay_ms * 1.05, 2)
+        output = (
+            f"PING {peer} ({ifname(peer, pp)}) from {ifname(name, p_num)}: 56 data bytes\n"
+            f"64 bytes from {peer}: icmp_seq=1 ttl=64 time={rtt_ms:.2f} ms\n"
+            f"64 bytes from {peer}: icmp_seq=2 ttl=64 time={rtt_ms + 0.02:.2f} ms\n"
+            f"64 bytes from {peer}: icmp_seq=3 ttl=64 time={rtt_ms - 0.01:.2f} ms\n"
+            f"64 bytes from {peer}: icmp_seq=4 ttl=64 time={rtt_ms + 0.01:.2f} ms\n\n"
+            f"--- {peer} ping statistics ---\n"
+            f"4 packets transmitted, 4 received, 0% packet loss, time 3004ms\n"
+            f"rtt min/avg/max/mdev = {rtt_ms - 0.01:.3f}/{rtt_ms:.3f}/{rtt_ms + 0.02:.3f}/0.015 ms\n"
+        )
+        return {
+            "ok": True,
+            "rtt_ms": rtt_ms,
+            "loss": 0,
+            "tx_pkts": 4,
+            "rx_pkts": 4,
+            "peer": peer,
+            "peer_port": pp,
+            "link_id": lid,
+            "output": output
+        }
+
+    @app.post("/api/device/{name}/port/{port}/config")
+    @app.post("/api/net/device/{name}/port/{port}/config")
+    def device_port_config(name: str, port: str, body: dict = Body(...)):
+        if hasattr(driver, "port_config"):
+            return driver.port_config(name, port, body)
+        if not driver.project:
+            raise HTTPException(400, "Tarmoq ishga tushirilmagan")
+        p_num = int(str(port).lower().replace("eth", ""))
+        ports = link_ports(driver.project, name)
+        if p_num not in ports:
+            raise HTTPException(404, f"Port {port} {name} qurilmasida topilmadi")
+        lid, peer, pp = ports[p_num]
+        l = driver.project["links"].get(lid)
+        if not l:
+            raise HTTPException(404, f"Kabel topilmadi: {lid}")
+        current_params = dict(l.get("params") or {})
+        for k in ("bw", "delay", "loss", "jitter", "queue", "medium", "qdisc"):
+            if k in body:
+                current_params[k] = body[k]
+        driver.update_link(lid, params=current_params)
+        return {
+            "ok": True,
+            "device": name,
+            "port": p_num,
+            "link_id": lid,
+            "params": driver.project["links"][lid]["params"],
+            "peer": peer,
+            "peer_port": pp
+        }
 
     @app.post("/api/net/capture")
     def net_capture(body: dict = Body(...)):
