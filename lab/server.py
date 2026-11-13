@@ -2377,6 +2377,82 @@ def create_app(driver_name="demo", token=None):
     from lab.geo.api import geo_router
     app.include_router(geo_router)
 
+    # ───────────── Global Internet Observatory & Architecture Engine ─────────────
+    from lab.engines.internet_observatory import (
+        get_observatory_info,
+        trace_dns,
+        calculate_bgp_path,
+        validate_rpki,
+        calculate_subsea_latency,
+        simulate_anycast,
+        trace_packet_journey,
+        generate_mini_internet_project,
+    )
+
+    @app.get("/api/internet/info")
+    def api_internet_info():
+        return get_observatory_info()
+
+    @app.post("/api/internet/dns-trace")
+    def api_internet_dns_trace(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
+        body = body or {}
+        domain = body.get("domain") or request.query_params.get("domain") or "uztelecom.uz"
+        qtype = body.get("qtype") or request.query_params.get("qtype") or "A"
+        return trace_dns(domain, qtype)
+
+    @app.post("/api/internet/bgp-path")
+    def api_internet_bgp_path(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
+        body = body or {}
+        src = body.get("source_as") or request.query_params.get("source_as") or 2852
+        dst = body.get("dest_as") or request.query_params.get("dest_as") or 15169
+        prefix = body.get("prefix") or request.query_params.get("prefix")
+        return calculate_bgp_path(int(src), int(dst), prefix)
+
+    @app.post("/api/internet/subsea-calc")
+    def api_internet_subsea_calc(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
+        body = body or {}
+        city_a = body.get("city_a") or request.query_params.get("city_a") or "Tashkent"
+        city_b = body.get("city_b") or request.query_params.get("city_b") or "Frankfurt"
+        return calculate_subsea_latency(city_a, city_b)
+
+    @app.post("/api/internet/packet-journey")
+    def api_internet_packet_journey(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
+        body = body or {}
+        url = body.get("url") or request.query_params.get("url") or "https://www.google.com"
+        client_geo = body.get("client_geo") or request.query_params.get("client_geo") or "Tashkent"
+        return trace_packet_journey(url, client_geo)
+
+    @app.post("/api/internet/mini-internet")
+    def api_internet_mini_internet(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
+        body = body or {}
+        proj = generate_mini_internet_project()
+
+        # Save to projects directory
+        os.makedirs(PROJECTS_DIR, exist_ok=True)
+        proj_path = os.path.join(PROJECTS_DIR, "mini_internet.json")
+        try:
+            with open(proj_path, "w", encoding="utf-8") as f:
+                json.dump(proj, f, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+
+        start = body.get("start", False)
+        if start:
+            driver = getattr(request.app.state, "driver", None)
+            if driver:
+                try:
+                    if getattr(driver, "running", False):
+                        driver.stop()
+                    driver.start(proj)
+                except Exception:
+                    pass
+
+        return {
+            "ok": True,
+            "project": proj,
+            "message": "Mini-Internet topologiyasi muvaffaqiyatli yuklandi",
+        }
+
     # ───────────── statik UI ─────────────
     if os.path.isdir(SHARED_CSS):
         app.mount("/shared", StaticFiles(directory=SHARED_CSS), name="shared")

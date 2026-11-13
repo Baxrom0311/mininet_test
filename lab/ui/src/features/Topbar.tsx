@@ -192,6 +192,7 @@ export function Topbar() {
   ]
 
   const auxTabs = [
+    { id: 'internet' as const, label: 'Internet Studio', icon: Globe, color: 'text-indigo-400' },
     { id: 'isp' as const, label: 'ISP Operator & City NOC', icon: Globe, color: 'text-cyan-400' },
     { id: 'ipam' as const, label: 'Subnet & VLSM', icon: Network, color: 'text-emerald-400' },
     { id: 'twin' as const, label: 'Raqamli Egizak', icon: Cpu, color: 'text-purple-400' },
@@ -281,6 +282,19 @@ export function Topbar() {
                 <Globe className="h-3 w-3 text-cyan-400" />
                 <span>Global Internet & NOC Shablonlari</span>
               </div>
+              <button
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors group cursor-pointer"
+                onClick={() => {
+                  setProjectMenuOpen(false)
+                  setActiveTab('internet')
+                }}
+              >
+                <span className="text-sm">🌐</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Global Internet Observatory</span>
+                  <span className="text-[10px] text-muted-foreground">DNS Root, BGP, Subsea, TLS 1.3, Packet Journey</span>
+                </div>
+              </button>
               <button
                 className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors group cursor-pointer"
                 onClick={() => {
