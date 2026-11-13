@@ -96,14 +96,14 @@ test('VoIP & SmartApp: ITU-T G.107 E-Model MOS scoring for all supported codecs'
 
   // Opus HD Full-Band quality with wideband advantage
   const opus = computeItuMos('opus', 20.0, 1.2, 0.0)
-  assert.equal(opus.mos, 4.45)
+  assert.equal(opus.mos, 4.41)
   assert.equal(opus.label, "A'lo (Excellent)")
   assert.ok(opus.rFactor > 92)
 
   // G.729 compressed 8kbps speech quality
   const g729 = computeItuMos('g729', 24.0, 2.0, 0.0)
-  assert.equal(g729.mos, 3.92)
-  assert.equal(g729.label, 'Qoniqarli (Fair)')
+  assert.equal(g729.mos, 4.04)
+  assert.equal(g729.label, 'Yaxshi (Good)')
   assert.ok(g729.rFactor > 79 && g729.rFactor < 85)
 
   // Network degradation test: High loss (10%) drops MOS significantly

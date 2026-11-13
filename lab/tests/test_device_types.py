@@ -40,8 +40,10 @@ class TestDeviceTypesModel(unittest.TestCase):
             "host": {"label": "Desktop PC", "ns": True, "l3": True, "prefix": "pc"},
             "laptop": {"label": "Laptop (Noutbuk)", "ns": True, "l3": True, "prefix": "lap"},
             "workstation": {"label": "Workstation (Ish stansiyasi)", "ns": True, "l3": True, "prefix": "ws"},
+            "tablet": {"label": "Planshet", "ns": True, "l3": True, "prefix": "tab"},
             "ipphone": {"label": "IP Telefon (VoIP)", "ns": True, "l3": True, "prefix": "phone"},
             "smartphone": {"label": "Smartfon (Mobile)", "ns": True, "l3": True, "prefix": "sp"},
+            "iot": {"label": "IoT Qurilma / Kamera", "ns": True, "l3": True, "prefix": "iot"},
         }
         for dtype, spec in expected_specs.items():
             self.assertIn(dtype, DEVICE_TYPES, f"{dtype} missing from DEVICE_TYPES")
