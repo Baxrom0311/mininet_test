@@ -1005,6 +1005,9 @@ def inject_ddos(
 ) -> Dict[str, Any]:
     """Injects a volumetric DDoS flood (e.g. 100 Gbps UDP port 53 or SYN flood)."""
     eng = engine or scale_engine
+    if not eng.nodes:
+        from lab.geo.city_topologies import build_tashkent_metro_topology
+        eng.load_topology(build_tashkent_metro_topology())
     if not src:
         src = "bgwsar" if "bgwsar" in eng.nodes else list(eng.nodes.keys())[0]
 
@@ -1042,6 +1045,9 @@ def inject_hijack(
 ) -> Dict[str, Any]:
     """Injects a rogue BGP prefix announcement (BGP route hijacking attack)."""
     eng = engine or scale_engine
+    if not eng.nodes:
+        from lab.geo.city_topologies import build_tashkent_metro_topology
+        eng.load_topology(build_tashkent_metro_topology())
     eng.routes[target] = {
         "next_hop": next_hop,
         "origin_as": rogue_as,
@@ -1078,6 +1084,9 @@ def cut_cable(
 ) -> Dict[str, Any]:
     """Severs a subsea or terrestrial optical fiber link by ID or system name."""
     eng = engine or scale_engine
+    if not eng.nodes:
+        from lab.geo.continental_topologies import build_continental_topology
+        eng.load_topology(build_continental_topology())
     lk = eng.cut_cable(cable_identifier, cut=True)
     if not lk:
         # Fallback partial search
@@ -1111,6 +1120,9 @@ def restore_cable(
 ) -> Dict[str, Any]:
     """Restores a previously severed subsea or terrestrial optical fiber link."""
     eng = engine or scale_engine
+    if not eng.nodes:
+        from lab.geo.continental_topologies import build_continental_topology
+        eng.load_topology(build_continental_topology())
     lk = eng.cut_cable(cable_identifier, cut=False)
     if not lk:
         cid_lower = cable_identifier.lower().replace("-", "").replace("_", "")
@@ -1140,6 +1152,9 @@ def restore_cable(
 def reset_attacks(engine: Optional[ScaleEngine] = None) -> Dict[str, Any]:
     """Clears all injected attacks, restores severed cables, and resets flows to normal state."""
     eng = engine or scale_engine
+    if not eng.nodes:
+        from lab.geo.city_topologies import build_tashkent_metro_topology
+        eng.load_topology(build_tashkent_metro_topology())
     for lk in eng.links.values():
         lk.up = True
 

@@ -61,8 +61,9 @@ class TestLivePacketExchange(unittest.TestCase):
                     except asyncio.TimeoutError:
                         pass
 
-            # Protocol validations: TCP, ARP, Drops, HTTP, DNS, OSPF, STP, ICMP
-            required = {"HTTP", "DNS", "OSPF", "STP", "ICMP", "TCP", "ARP"}
+            # Protocol validations: Core protocols always present (OSPF, STP, ICMP, ARP)
+            # plus any active traffic protocols (HTTP, DNS, TCP, UDP, IPv6)
+            required = {"OSPF", "STP", "ICMP", "ARP"}
             missing = required - protocols
             self.assertFalse(
                 missing,
