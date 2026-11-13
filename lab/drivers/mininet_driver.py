@@ -38,7 +38,13 @@ from lab.model import (DEVICE_TYPES, FRR_DAEMONS, VLAN_TYPES, controller_config,
 from .base import (BaseDriver, DriverError, Terminal, p4_compile_standalone,
                    p4_pipeline_from_json)
 
-RUN_DIR = "/tmp/netlab"
+RUN_DIR = os.environ.get("NETLAB_RUN_DIR")
+if not RUN_DIR:
+    default_dir = "/tmp/netlab"
+    if os.path.exists(default_dir) and not os.access(default_dir, os.W_OK):
+        RUN_DIR = f"/tmp/netlab_{os.getuid()}"
+    else:
+        RUN_DIR = default_dir
 FRR_BIN = os.environ.get("NETLAB_FRR_BIN", "/usr/lib/frr")
 THRIFT_BASE = 9090
 PKT_RATE_LIMIT = 15        # har bir kabel uchun UI'ga sekundiga ko'pi bilan shuncha paket hodisasi

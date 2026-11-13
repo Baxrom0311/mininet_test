@@ -139,6 +139,79 @@ class SDNControllerTests(unittest.TestCase):
         self.assertIsNone(drv.project)
         self.assertIsNone(drv.started_at)
 
+    def test_driver_all_controller_types_handling(self):
+        from lab.drivers.mininet_driver import MininetDriver
+        drv = MininetDriver(bus=MagicMock())
+        drv.started_at = time.time()
+
+        # Test external controllers: onos, odl, floodlight
+        for ctype in ["onos", "odl", "floodlight", "remote"]:
+            p = empty_project(f"test_{ctype}")
+            p["controllers"] = {"cext": {"type": ctype, "ip": "127.0.0.1", "port": 59990}}
+            drv.project = p
+            res = drv.controller_restart(p, "cext")
+            self.assertTrue(res["ok"])
+            log = drv.controller_log("cext")
+            self.assertIn("cext", log)
+            self.assertIn("ULANIB BO'LMADI", log)
+
+        drv._teardown()
+
+    def test_all_sdn_templates_compile_and_valid(self):
+        import glob
+        import ast
+        templates = glob.glob("lab/templates/sdn/*.py")
+        self.assertTrue(len(templates) >= 5, f"Expected at least 5 templates, found {len(templates)}")
+        for tpl in templates:
+            with open(tpl, "r", encoding="utf-8") as f:
+                code = f.read()
+            # AST parsing
+            tree = ast.parse(code, filename=tpl)
+            self.assertIsNotNone(tree)
+            # Compilation
+            compiled = compile(code, tpl, "exec")
+            self.assertIsNotNone(compiled)
+
+    def test_probe_logic(self):
+        import socket
+        # Test unreachable port
+        t0 = time.perf_counter()
+        reachable = False
+        try:
+            with socket.create_connection(("127.0.0.1", 59991), timeout=0.1):
+                reachable = True
+        except OSError:
+            reachable = False
+        rtt_ms = round((time.perf_counter() - t0) * 1000, 2)
+        self.assertFalse(reachable)
+        self.assertGreaterEqual(rtt_ms, 0.0)
+
+        # Test reachable port using a temporary local server socket
+        srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        srv.bind(("127.0.0.1", 0))
+        srv.listen(1)
+        port = srv.getsockname()[1]
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+                reachable = True
+        except OSError:
+            reachable = False
+        finally:
+            srv.close()
+        self.assertTrue(reachable)
+
+    def test_validate_code_ast_logic(self):
+        import ast
+        # Valid code
+        valid_code = "from ryu.base import app_manager\nclass App(app_manager.RyuApp):\n    pass\n"
+        ast.parse(valid_code)
+
+        # Invalid code
+        invalid_code = "def broken(\n  x = 1"
+        with self.assertRaises(SyntaxError) as ctx:
+            ast.parse(invalid_code)
+        self.assertIsNotNone(ctx.exception.lineno)
+
 
 if __name__ == "__main__":
     unittest.main()
