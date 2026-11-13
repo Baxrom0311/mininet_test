@@ -33,6 +33,22 @@ from lab.geo.blueprints import (
 from lab.geo.anycast import (
     anycast_manager,
 )
+from lab.geo.city_topologies import (
+    build_tashkent_metro_topology,
+)
+from lab.geo.continental_topologies import (
+    build_continental_topology,
+)
+from lab.geo.scale_engine import (
+    scale_engine,
+)
+from lab.geo.isp_missions import (
+    get_isp_mission,
+    inject_live_attack,
+    list_isp_missions,
+    start_isp_mission,
+    verify_isp_mission,
+)
 
 geo_router = APIRouter(prefix="/api/geo", tags=["geo"])
 
@@ -300,5 +316,173 @@ def api_anycast_failover(body: Dict[str, Any] = Body(...)):
     client = body.get("client", "tashkent")
     try:
         return anycast_manager.simulate_failover(service_ip=service, failed_node=failed_node, client_city=client)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6. MASSIVE SCALE TOPOLOGIES & ENGINE (50-250+ NODES)
+# ─────────────────────────────────────────────────────────────────────────────
+@geo_router.get("/scale/topologies")
+def api_get_scale_topologies():
+    """Lists massive authentic city and continental scale internet topologies (50-250+ nodes)."""
+    return {
+        "ok": True,
+        "count": 2,
+        "topologies": [
+            {
+                "id": "tashkent_metro_64",
+                "name": "Tashkent City Metropolitan & National Network",
+                "nodes": 64,
+                "links": 74,
+                "region": "Central Asia",
+                "country": "Uzbekistan",
+                "description": (
+                    "Authentic Tashkent metro carrier network: 8 Core DWDM/MPLS P-routers (100G Central Ring), "
+                    "8 BNG/BRAS Edge Routers, Tashkent-IX (UzIX) Peering Switch with BIRD/FRR Route Server and 8 Uzbek ISPs "
+                    "(UZTELECOM AS28513, Sarkor AS28910, Beeline AS28490, East Telecom AS34770, Turon AS43197, Comnet AS42610, "
+                    "TPS AS21034, Uzinfocom AS44030), 4 International Border Gateways (Kazakhstan, Afghanistan, Tajikistan, Turkmenistan), "
+                    "16 Access OLTs & GPON zones across districts, and 20 Customer clusters."
+                ),
+                "features": ["100G DWDM Optical Ring", "BGP Peering at UzIX", "MPLS/OSPF Core", "GPON FTTH Access Pools"],
+            },
+            {
+                "id": "eurasia_global_128",
+                "name": "Eurasia & Global Tier-1 Backbone",
+                "nodes": 128,
+                "links": 140,
+                "region": "Global & Eurasia",
+                "description": (
+                    "Authentic planetary-scale carrier internet backbone: 32 Major Global Internet Hubs "
+                    "(Tashkent, Frankfurt, London, Ashburn, Tokyo, Singapore, Dubai, etc.), 10 Tier-1 Global Transit Providers "
+                    "(Lumen, Arelion, NTT, Cogent, Tata, Hurricane Electric, China Telecom, Rostelecom, Kazakhtelecom, UZTELECOM), "
+                    "16 Submarine & Terrestrial Optical Systems (TAT-14, MAREA, FASTER, Southern Cross, SEA-ME-WE-5, TAE Silk Road Fiber, "
+                    "Trans-Siberian Optical Backbone, Central Asian Optical Ring), 16 CLS landing stations, 16 Major IXPs, and 24 Cloud DCs."
+                ),
+                "features": ["16 Submarine/Terrestrial Systems", "10 Tier-1 Providers", "BGP Peering Fabrics", "Anycast DNS Nodes"],
+            },
+        ],
+    }
+
+
+@geo_router.post("/scale/load")
+def api_load_scale_topology(
+    request: Request,
+    body: Dict[str, Any] = Body(default={}),
+    start: bool = Query(True, description="Whether to start active network driver"),
+):
+    """Loads massive city or continental topology into scale simulation engine and server state."""
+    name = (body.get("topology") or body.get("name") or "tashkent_metro_64").lower().strip()
+    if name in ("tashkent_metro_64", "tashkent", "city", "metro"):
+        bp = build_tashkent_metro_topology()
+    elif name in ("eurasia_global_128", "eurasia", "continental", "global", "tier1"):
+        bp = build_continental_topology()
+    else:
+        raise HTTPException(404, f"Unknown scale topology '{name}'. Choose 'tashkent_metro_64' or 'eurasia_global_128'.")
+
+    # Load into scale engine
+    scale_engine.load_topology(bp)
+
+    # Optionally persist and update driver if initialized
+    driver = getattr(request.app.state, "driver", None)
+    driver_status = {}
+    try:
+        from lab.server import PROJECTS_DIR
+        os.makedirs(PROJECTS_DIR, exist_ok=True)
+        proj_path = os.path.join(PROJECTS_DIR, f"{bp['name']}.json")
+        with open(proj_path, "w", encoding="utf-8") as f:
+            json.dump(bp, f, indent=2, ensure_ascii=False)
+
+        if driver and start:
+            if getattr(driver, "running", False):
+                driver.stop()
+            driver_status = driver.start(bp)
+        elif driver:
+            driver.project = bp
+    except Exception as e:
+        driver_status = {"driver_note": f"Saved in scale engine (driver notice: {e})"}
+
+    return {
+        "ok": True,
+        "name": bp["name"],
+        "nodes": len(bp["devices"]),
+        "links": len(bp["links"]),
+        "project": bp,
+        "driver_status": driver_status,
+        "message": f"Successfully loaded scale topology '{bp['name']}' with {len(bp['devices'])} nodes and {len(bp['links'])} links",
+    }
+
+
+@geo_router.get("/scale/telemetry")
+def api_get_scale_telemetry():
+    """Returns real-time link traffic matrix in Gbps, packet drops, queue depths, and RTTs."""
+    return {
+        "ok": True,
+        **scale_engine.get_telemetry(),
+    }
+
+
+@geo_router.post("/scale/cli")
+def api_scale_cli(body: Dict[str, Any] = Body(...)):
+    """Selective Deep Inspection CLI: executes vtysh/Cisco commands on ANY router without spawning heavy OS processes."""
+    node = body.get("node")
+    cmd = body.get("command") or body.get("cmd") or "show ip bgp summary"
+
+    if not node:
+        raise HTTPException(400, "Provide 'node' router name")
+
+    if node not in scale_engine.nodes:
+        raise HTTPException(404, f"Node '{node}' not found in active scale topology")
+
+    cli = scale_engine.attach_cli(node)
+    output = cli.execute(cmd)
+    return {
+        "ok": True,
+        "node": node,
+        "command": cmd,
+        "output": output,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 7. ISP OPERATOR PRACTICE MISSIONS
+# ─────────────────────────────────────────────────────────────────────────────
+@geo_router.get("/missions")
+def api_get_missions():
+    """Lists real-world hands-on ISP operator practice missions."""
+    return {
+        "ok": True,
+        "count": len(list_isp_missions()),
+        "missions": list_isp_missions(),
+    }
+
+
+@geo_router.post("/missions/{id}/start")
+def api_start_mission(id: str):
+    """Activates the ISP training mission scenario in the scale engine."""
+    try:
+        return start_isp_mission(id, scale_engine)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@geo_router.post("/missions/{id}/verify")
+def api_verify_mission(id: str):
+    """Automated verification and grading of student's configuration & score."""
+    try:
+        return verify_isp_mission(id, scale_engine)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+
+
+@geo_router.post("/attack/inject")
+def api_inject_attack(body: Dict[str, Any] = Body(...)):
+    """Injects live volumetric DDoS or BGP Route Hijacking into the active topology."""
+    attack_type = body.get("type") or body.get("attack_type") or "ddos"
+    target = body.get("target") or "195.158.5.50"
+    rate_gbps = float(body.get("rate_gbps", 100.0))
+
+    try:
+        return inject_live_attack(attack_type, target=target, rate_gbps=rate_gbps, engine=scale_engine)
     except ValueError as e:
         raise HTTPException(400, str(e))

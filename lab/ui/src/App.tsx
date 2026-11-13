@@ -42,6 +42,7 @@ import { SDWANStudio } from '@/features/SDWANStudio'
 import { ChaosStudio } from '@/features/ChaosStudio'
 import { SecurityStudio } from '@/features/SecurityStudio'
 import { SubnetPlannerStudio } from '@/features/SubnetPlannerStudio'
+import { ISPOperatorStudio } from '@/features/ISPOperatorStudio'
 import { Sidebar } from '@/features/Sidebar'
 import { TopologyConverterModal } from '@/features/TopologyConverterModal'
 import { Topbar } from '@/features/Topbar'
@@ -83,6 +84,8 @@ function Windows() {
           <ChaosStudio key={w.id} win={w} />
         ) : (w.kind === 'education' || (w.kind as any) === 'grader') ? (
           <EducationStudio key={w.id} win={w} />
+        ) : w.kind === 'isp' ? (
+          <ISPOperatorStudio key={w.id} win={w} />
         ) : (
           <ResultsWindow key={w.id} win={w} />
         )
@@ -232,6 +235,8 @@ export default function App() {
             <ResultsWindow />
           ) : activeTab === 'routing' ? (
             <RoutingStudio />
+          ) : activeTab === 'isp' ? (
+            <ISPOperatorStudio />
           ) : (
             // Topologiya Kanvasi (Maksimal Kenglik va Qulaylik)
             <div className="flex h-full w-full gap-2.5 overflow-hidden">

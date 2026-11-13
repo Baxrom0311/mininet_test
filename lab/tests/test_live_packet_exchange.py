@@ -28,7 +28,9 @@ class TestLivePacketExchange(unittest.TestCase):
 
             async with httpx.AsyncClient() as client:
                 st = (await client.get(f"{SERVER_HTTP_URL}/api/net/status")).json()
-                if not st.get("running"):
+                if not st.get("running") or st.get("project") != project.get("name"):
+                    if st.get("running"):
+                        await client.post(f"{SERVER_HTTP_URL}/api/net/stop", timeout=5.0)
                     resp = await client.post(
                         f"{SERVER_HTTP_URL}/api/net/start",
                         json={"project": project},

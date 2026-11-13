@@ -28,6 +28,8 @@ import {
   SUBSEA_CABLES,
   ANYCAST_NODES,
   GEO_BLUEPRINTS,
+  TASHKENT_DISTRICTS,
+  type TashkentDistrict,
   calculateFiberMetrics,
   projectEquirectangular,
   generateCurvedGeoPath,
@@ -72,10 +74,26 @@ export function GeoMapCanvas({ onSwitchToSchematic }: GeoMapCanvasProps) {
 
     for (const [devName, dev] of Object.entries(project.devices)) {
       const cityName = (dev.config?.city || '').toLowerCase()
-      // Shahar nomi bo'yicha yoki ID orqali aniqlash
+      const districtName = (dev.config?.district || '').toLowerCase()
+      let lat = dev.config?.lat
+      let lon = dev.config?.lon
+
       let matchedCity: CityPreset | undefined = Object.values(CITY_PRESETS).find(
         (c) => c.name.toLowerCase() === cityName || c.uzName.toLowerCase() === cityName || c.id === cityName
       )
+
+      if (districtName && TASHKENT_DISTRICTS[districtName]) {
+        const d = TASHKENT_DISTRICTS[districtName]
+        lat = d.lat
+        lon = d.lon
+        matchedCity = CITY_PRESETS.tashkent
+      }
+
+      if (lat !== undefined && lon !== undefined) {
+        const { x, y } = projectEquirectangular(lat, lon, W, H, currentBounds)
+        map[devName] = { devName, city: matchedCity || CITY_PRESETS.tashkent, x, y }
+        continue
+      }
 
       if (!matchedCity) {
         // Dev nomidan qidirish (masalan r_uztel -> tashkent, r_fra -> frankfurt, r_nyc -> new_york)
@@ -101,6 +119,40 @@ export function GeoMapCanvas({ onSwitchToSchematic }: GeoMapCanvasProps) {
     }
     return map
   }, [project.devices, currentBounds])
+
+  // Tashkent 11 Tuman proyeksiyalari
+  const projectedDistricts = useMemo(() => {
+    const res: Record<string, { district: TashkentDistrict; x: number; y: number }> = {}
+    for (const d of Object.values(TASHKENT_DISTRICTS)) {
+      const { x, y } = projectEquirectangular(d.lat, d.lon, W, H, currentBounds)
+      if (x >= -60 && x <= W + 60 && y >= -60 && y <= H + 60) {
+        res[d.id] = { district: d, x, y }
+      }
+    }
+    return res
+  }, [currentBounds])
+
+  // Loyiha kabellari va qurilmalararo linklar
+  const projectedDeviceLinks = useMemo(() => {
+    if (!project?.links) return []
+    const res: { id: string; x1: number; y1: number; x2: number; y2: number; bw?: number; up?: boolean }[] = []
+    for (const [lId, l] of Object.entries(project.links)) {
+      const d1 = deviceLocations[l.a.dev]
+      const d2 = deviceLocations[l.b.dev]
+      if (d1 && d2) {
+        res.push({
+          id: lId,
+          x1: d1.x,
+          y1: d1.y,
+          x2: d2.x,
+          y2: d2.y,
+          bw: l.params?.bw,
+          up: l.up !== false,
+        })
+      }
+    }
+    return res
+  }, [project.links, deviceLocations])
 
   // Shaharlarning ekrandagi koordinatalari
   const projectedCities = useMemo(() => {
@@ -263,31 +315,49 @@ export function GeoMapCanvas({ onSwitchToSchematic }: GeoMapCanvasProps) {
             <span className="text-[10px] text-cyan-500/70 border-l border-cyan-500/30 pl-1.5">v2.5 Optical Core</span>
           </div>
 
-          {/* Hududiy ko'rinish filtrlari */}
-          <div className="flex items-center rounded-md bg-slate-900/80 p-0.5 border border-slate-800 text-[11px]">
+          {/* Hududiy ko'rinish filtrlari (World ➔ Continent ➔ City) */}
+          <div className="flex items-center rounded-md bg-slate-900/80 p-0.5 border border-slate-800 text-[11px] overflow-x-auto">
             <button
               onClick={() => setViewMode('world')}
               className={cn(
-                'flex items-center gap-1 rounded px-2 py-1 transition-all',
+                'flex items-center gap-1 rounded px-2 py-1 transition-all whitespace-nowrap',
                 viewMode === 'world' ? 'bg-cyan-600 text-white font-semibold shadow' : 'text-slate-400 hover:text-white'
               )}
             >
               <span>🌍 Dunyo</span>
             </button>
             <button
+              onClick={() => setViewMode('eurasia')}
+              className={cn(
+                'flex items-center gap-1 rounded px-2 py-1 transition-all whitespace-nowrap',
+                viewMode === 'eurasia' ? 'bg-indigo-600 text-white font-semibold shadow' : 'text-slate-400 hover:text-white'
+              )}
+            >
+              <span>🌐 Yevroosiyo</span>
+            </button>
+            <button
               onClick={() => setViewMode('central_asia')}
               className={cn(
-                'flex items-center gap-1 rounded px-2 py-1 transition-all',
+                'flex items-center gap-1 rounded px-2 py-1 transition-all whitespace-nowrap',
                 viewMode === 'central_asia' ? 'bg-emerald-600 text-white font-semibold shadow' : 'text-slate-400 hover:text-white'
               )}
             >
               <span>🇺🇿 O'zbekiston</span>
             </button>
             <button
+              onClick={() => setViewMode('tashkent_city')}
+              className={cn(
+                'flex items-center gap-1 rounded px-2 py-1 transition-all whitespace-nowrap',
+                viewMode === 'tashkent_city' ? 'bg-teal-600 text-white font-semibold shadow' : 'text-slate-400 hover:text-white'
+              )}
+            >
+              <span>🏙️ Toshkent Shahar (11 Tuman)</span>
+            </button>
+            <button
               onClick={() => setViewMode('europe')}
               className={cn(
-                'flex items-center gap-1 rounded px-2 py-1 transition-all',
-                viewMode === 'europe' ? 'bg-indigo-600 text-white font-semibold shadow' : 'text-slate-400 hover:text-white'
+                'flex items-center gap-1 rounded px-2 py-1 transition-all whitespace-nowrap',
+                viewMode === 'europe' ? 'bg-sky-600 text-white font-semibold shadow' : 'text-slate-400 hover:text-white'
               )}
             >
               <span>🇪🇺 Yevropa</span>
@@ -295,7 +365,7 @@ export function GeoMapCanvas({ onSwitchToSchematic }: GeoMapCanvasProps) {
             <button
               onClick={() => setViewMode('north_america')}
               className={cn(
-                'flex items-center gap-1 rounded px-2 py-1 transition-all',
+                'flex items-center gap-1 rounded px-2 py-1 transition-all whitespace-nowrap',
                 viewMode === 'north_america' ? 'bg-amber-600 text-white font-semibold shadow' : 'text-slate-400 hover:text-white'
               )}
             >
@@ -723,6 +793,43 @@ export function GeoMapCanvas({ onSwitchToSchematic }: GeoMapCanvasProps) {
               )
             })}
           </g>
+
+          {/* Tashkent 11 Tumanlari (Tashkent City yoki Regional Mode) */}
+          {(viewMode === 'tashkent_city' || viewMode === 'central_asia') && (
+            <g className="tashkent-districts">
+              {Object.values(projectedDistricts).map(({ district, x, y }) => (
+                <g key={district.id} transform={`translate(${x}, ${y})`} className="cursor-pointer group">
+                  <circle r="14" fill={district.color} fillOpacity="0.2" stroke={district.color} strokeWidth="1" className="animate-ping" />
+                  <circle r="6" fill={district.color} stroke="#ffffff" strokeWidth="1" />
+                  <g transform="translate(0, 14)">
+                    <rect x="-35" y="-7" width="70" height="14" rx="2" fill="#020617" fillOpacity="0.8" stroke="#1e293b" />
+                    <text x="0" y="3" textAnchor="middle" fill="#f8fafc" fontSize="7.5" fontWeight="bold">
+                      {district.name}
+                    </text>
+                  </g>
+                </g>
+              ))}
+            </g>
+          )}
+
+          {/* Loyiha qurilmalari orasidagi faol kabellar va o'tkazuvchanlik */}
+          {projectedDeviceLinks.length > 0 && (
+            <g className="project-device-links">
+              {projectedDeviceLinks.map((dl) => (
+                <line
+                  key={dl.id}
+                  x1={dl.x1}
+                  y1={dl.y1}
+                  x2={dl.x2}
+                  y2={dl.y2}
+                  stroke={dl.up ? (dl.bw && dl.bw >= 40000 ? '#06b6d4' : '#10b981') : '#ef4444'}
+                  strokeWidth={dl.bw && dl.bw >= 100000 ? '2' : '1.2'}
+                  strokeOpacity={dl.up ? '0.7' : '0.9'}
+                  strokeDasharray={dl.up ? undefined : '4 2'}
+                />
+              ))}
+            </g>
+          )}
         </svg>
 
         {/* ─── 1-Click Kabelni Uzish / Tiklash Tezkor Floating Kartochkasi ─── */}

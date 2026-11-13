@@ -9,8 +9,8 @@ import { toast } from '@/components/ui/toast'
 import type { Device, DeviceType, Info, Link, LinkParams, LinkStats, Project, ScenarioEvent, Selection, Status, ServerRole, ServerServicesConfig } from './types'
 
 export type Mode = 'select' | 'link' | 'delete' | 'place' | 'pick' | 'ping'
-export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'routing' | 'ipam' | 'guided_lab' | 'cluster_cli' | 'chaos'
-export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'results' | 'ipam' | 'chaos' | 'routing'
+export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'routing' | 'ipam' | 'guided_lab' | 'cluster_cli' | 'chaos' | 'isp'
+export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'results' | 'ipam' | 'chaos' | 'routing' | 'isp'
 export interface Win { id: string; kind: WinKind; ref: string; tab?: string; z: number; x: number; y: number; w: number; h: number; arg?: any }
 
 const TYPE_PREFIX: Record<DeviceType, string> = {

@@ -45,6 +45,7 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
       { id: 'redo', group: 'Buyruqlar', label: 'Qaytarish', hint: 'Ctrl+Shift+Z', icon: <Redo2 />, run: redo },
       { id: 'fit', group: 'Buyruqlar', label: "Hammasini ko'rsatish", hint: 'F', icon: <Maximize2 />, run: () => canvasApi.fit() },
       { id: 'results', group: 'Buyruqlar', label: 'Natijalar va solishtirish', icon: <BarChart3 />, run: () => openWin('results', 'main', { w: 1060, h: 700 }) },
+      { id: 'isp', group: 'Buyruqlar', label: 'ISP Operator & City NOC Studio (Toshkent 64 / Eurasia 128)', icon: <Globe />, run: () => setActiveTab('isp') },
       { id: 'telemetry', group: 'Buyruqlar', label: 'L4 Observatory (Transport Qatlami Telemetriyasi)', icon: <Activity />, run: () => openWin('telemetry', 'main', { w: 980, h: 680 }) },
       { id: 'security', group: 'Buyruqlar', label: 'Security Studio (Conntrack & Attack Simulator)', icon: <Shield />, run: () => openWin('security', 'studio', { w: 1060, h: 680 }) },
       { id: 'sdwan', group: 'Buyruqlar', label: 'SD-WAN Studio (VXLAN EVPN & WireGuard)', icon: <Globe />, run: () => openWin('sdwan', 'studio', { w: 1060, h: 680 }) },

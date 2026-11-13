@@ -192,6 +192,7 @@ export function Topbar() {
   ]
 
   const auxTabs = [
+    { id: 'isp' as const, label: 'ISP Operator & City NOC', icon: Globe, color: 'text-cyan-400' },
     { id: 'ipam' as const, label: 'Subnet & VLSM', icon: Network, color: 'text-emerald-400' },
     { id: 'twin' as const, label: 'Raqamli Egizak', icon: Cpu, color: 'text-purple-400' },
     { id: 'chaos' as const, label: 'Chaos Studio', icon: Flame, color: 'text-rose-500' },
@@ -278,8 +279,41 @@ export function Topbar() {
               <div className="my-1 h-px bg-border/60" />
               <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
                 <Globe className="h-3 w-3 text-cyan-400" />
-                <span>Global Internet Shablonlari</span>
+                <span>Global Internet & NOC Shablonlari</span>
               </div>
+              <button
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors group cursor-pointer"
+                onClick={() => {
+                  setProjectMenuOpen(false)
+                  setActiveTab('isp')
+                }}
+              >
+                <span className="text-sm">🌐</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">ISP Operator & City NOC Studio</span>
+                  <span className="text-[10px] text-muted-foreground">Toshkent Yadrosi (64 nodes) va BGP Topshiriqlari</span>
+                </div>
+              </button>
+              <button
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors group cursor-pointer"
+                onClick={() => loadGeoBlueprint('tashkent_city_core')}
+              >
+                <span className="text-sm">🏙️</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Toshkent Shahar Yadrosi (64 nodes)</span>
+                  <span className="text-[10px] text-muted-foreground">11 tuman, Central DWDM ring, UzIX, 8 ISPs</span>
+                </div>
+              </button>
+              <button
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors group cursor-pointer"
+                onClick={() => loadGeoBlueprint('eurasia_tier1_magistral')}
+              >
+                <span className="text-sm">🌍</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Yevroosiyo Tier-1 (128 nodes)</span>
+                  <span className="text-[10px] text-muted-foreground">32 global hubs, Tier-1 ASes, subsea fibers</span>
+                </div>
+              </button>
               <button
                 className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors group cursor-pointer"
                 onClick={() => loadGeoBlueprint('uzbekistan_backbone')}
