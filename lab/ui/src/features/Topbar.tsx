@@ -55,6 +55,7 @@ import { canvasApi } from './Canvas'
 import { paletteState } from './CommandPalette'
 import { converterModalState } from './TopologyConverterModal'
 import { cn } from '@/lib/utils'
+import { GEO_BLUEPRINTS } from '@/lib/geo'
 
 export function Topbar() {
   const project = useStore((s) => s.project)
@@ -152,6 +153,26 @@ export function Topbar() {
     setProjectMenuOpen(false)
   }
 
+  const loadGeoBlueprint = async (bpKey: string) => {
+    setProjectMenuOpen(false)
+    if (running()) return toast("Avval tarmoqni to'xtating", 'warn')
+    if (!confirmDirty()) return
+
+    const bp = GEO_BLUEPRINTS[bpKey]
+    if (!bp) return
+
+    try {
+      await api.post(`/api/geo/blueprints/${bpKey}/load`, {})
+      loadProject(bp.get())
+    } catch {
+      loadProject(bp.get())
+    }
+
+    canvasApi.setGeoMode?.(true)
+    setTimeout(canvasApi.fit, 60)
+    toast(`${bp.title} yuklandi!`, 'ok')
+  }
+
   const caps: [string, string][] = [
     ['mininet', 'Mininet'],
     ['ovs', 'OVS'],
@@ -223,7 +244,7 @@ export function Topbar() {
           </Button>
 
           {projectMenuOpen && (
-            <div className="glass absolute left-0 top-full mt-1.5 z-50 flex w-48 flex-col gap-0.5 rounded-lg border bg-popover/95 p-1 text-popover-foreground shadow-xl backdrop-blur-md animate-in fade-in-50 zoom-in-95">
+            <div className="glass absolute left-0 top-full mt-1.5 z-50 flex w-72 flex-col gap-0.5 rounded-lg border bg-popover/95 p-1 text-popover-foreground shadow-xl backdrop-blur-md animate-in fade-in-50 zoom-in-95">
               <button
                 className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors"
                 onClick={() => {
@@ -253,6 +274,43 @@ export function Topbar() {
               >
                 <Save className="h-3.5 w-3.5 text-muted-foreground" /> Saqlash <span className="kbd ml-auto">Ctrl S</span>
               </button>
+
+              <div className="my-1 h-px bg-border/60" />
+              <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground flex items-center gap-1.5">
+                <Globe className="h-3 w-3 text-cyan-400" />
+                <span>Global Internet Shablonlari</span>
+              </div>
+              <button
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors group cursor-pointer"
+                onClick={() => loadGeoBlueprint('uzbekistan_backbone')}
+              >
+                <span className="text-sm">🇺🇿</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">O'zbekiston Milliy Magistrali</span>
+                  <span className="text-[10px] text-muted-foreground">UzIX + UZTELECOM AS28513</span>
+                </div>
+              </button>
+              <button
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors group cursor-pointer"
+                onClick={() => loadGeoBlueprint('global_transcontinental')}
+              >
+                <span className="text-sm">🌍</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Global Qit'alararo Tier-1</span>
+                  <span className="text-[10px] text-muted-foreground">DE-CIX, TAT-14, FASTER, Anycast</span>
+                </div>
+              </button>
+              <button
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors group cursor-pointer"
+                onClick={() => loadGeoBlueprint('city_ftth_gpon')}
+              >
+                <span className="text-sm">🏙️</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Toshkent GPON / FTTH Tarmog'i</span>
+                  <span className="text-[10px] text-muted-foreground">100G Metro, BNG, OLT, 1:32 Splitter</span>
+                </div>
+              </button>
+
               <div className="my-1 h-px bg-border/60" />
               <button
                 className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors"

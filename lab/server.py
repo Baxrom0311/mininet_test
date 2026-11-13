@@ -2373,6 +2373,10 @@ def create_app(driver_name="demo", token=None):
     from lab.routing.api import routing_router
     app.include_router(routing_router)
 
+    # ───────────── Geo Physics, Global Fiber & BGP Anycast ─────────────
+    from lab.geo.api import geo_router
+    app.include_router(geo_router)
+
     # ───────────── statik UI ─────────────
     if os.path.isdir(SHARED_CSS):
         app.mount("/shared", StaticFiles(directory=SHARED_CSS), name="shared")

@@ -1,0 +1,484 @@
+{
+  "version": 1,
+  "name": "city_ftth_gpon",
+  "notes": "City FTTH GPON (Gigabit Passive Optical Network) & 5G Mobile Backhaul Architecture:\n- City Metro Core Router (metrocr) with 10G uplink\n- Broadband Network Gateway (bng01): Subscriber policy, IP pools, IPTV multicasting, and AAA\n- 4K IPTV / VoD Headend Content Server (iptv01)\n- Optical Line Terminal (olt01): GPON/XGS-PON central office optical shelf\n- 1:32 Passive Optical Splitter (split1): Optical Distribution Network (ODN) feeder/drop\n- Residential ONTs (ont01, ont02) connecting subscriber PCs and laptops via Gigabit LAN\n- 5G gNodeB base station (gnodeb) and 5G UPF (upf01) User Plane Function edge core.",
+  "p4_programs": {},
+  "controllers": {},
+  "devices": {
+    "metrocr": {
+      "id": 1,
+      "type": "router",
+      "x": 80,
+      "y": 200,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.3111,
+        "lon": 69.2797
+      },
+      "config": {
+        "interfaces": {
+          "metrocr-eth1": {
+            "ip": "10.100.0.1/30"
+          },
+          "metrocr-eth2": {
+            "ip": "10.10.0.1/30"
+          }
+        },
+        "routes": [
+          {
+            "prefix": "10.20.0.0/24",
+            "via": "10.10.0.2"
+          },
+          {
+            "prefix": "10.50.0.0/24",
+            "via": "10.10.0.2"
+          }
+        ]
+      }
+    },
+    "bng01": {
+      "id": 2,
+      "type": "router",
+      "x": 220,
+      "y": 200,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.31,
+        "lon": 69.28
+      },
+      "config": {
+        "interfaces": {
+          "bng01-eth1": {
+            "ip": "10.10.0.2/30"
+          },
+          "bng01-eth2": {
+            "ip": "10.20.0.1/24"
+          },
+          "bng01-eth3": {
+            "ip": "10.50.0.1/24"
+          }
+        },
+        "gateway": "10.10.0.1",
+        "routes": []
+      }
+    },
+    "iptv01": {
+      "id": 3,
+      "type": "server",
+      "x": 220,
+      "y": 60,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.312,
+        "lon": 69.282
+      },
+      "config": {
+        "interfaces": {
+          "iptv01-eth1": {
+            "ip": "10.50.0.10/24"
+          }
+        },
+        "gateway": "10.50.0.1",
+        "routes": []
+      }
+    },
+    "olt01": {
+      "id": 4,
+      "type": "switch",
+      "x": 380,
+      "y": 200,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.309,
+        "lon": 69.285
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": false
+      }
+    },
+    "split1": {
+      "id": 5,
+      "type": "switch",
+      "x": 520,
+      "y": 200,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.305,
+        "lon": 69.29
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": false
+      }
+    },
+    "ont01": {
+      "id": 6,
+      "type": "switch",
+      "x": 680,
+      "y": 120,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.302,
+        "lon": 69.292
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": false
+      }
+    },
+    "ont02": {
+      "id": 7,
+      "type": "switch",
+      "x": 680,
+      "y": 240,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.301,
+        "lon": 69.293
+      },
+      "config": {
+        "mode": "standalone",
+        "stp": false
+      }
+    },
+    "subpc1": {
+      "id": 8,
+      "type": "host",
+      "x": 820,
+      "y": 120,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.3015,
+        "lon": 69.2925
+      },
+      "config": {
+        "interfaces": {
+          "subpc1-eth1": {
+            "ip": "10.20.0.11/24"
+          }
+        },
+        "gateway": "10.20.0.1",
+        "routes": []
+      }
+    },
+    "sublap": {
+      "id": 9,
+      "type": "laptop",
+      "x": 820,
+      "y": 240,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.3005,
+        "lon": 69.2935
+      },
+      "config": {
+        "interfaces": {
+          "sublap-eth1": {
+            "ip": "10.20.0.12/24"
+          }
+        },
+        "gateway": "10.20.0.1",
+        "routes": []
+      }
+    },
+    "gnodeb": {
+      "id": 10,
+      "type": "wifiap",
+      "x": 520,
+      "y": 360,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.304,
+        "lon": 69.288
+      },
+      "config": {
+        "channel": 36,
+        "txpower": 20
+      }
+    },
+    "upf01": {
+      "id": 11,
+      "type": "server",
+      "x": 380,
+      "y": 360,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.308,
+        "lon": 69.284
+      },
+      "config": {
+        "interfaces": {
+          "upf01-eth1": {
+            "ip": "10.20.0.50/24"
+          }
+        },
+        "gateway": "10.20.0.1",
+        "routes": []
+      }
+    },
+    "phone1": {
+      "id": 12,
+      "type": "smartphone",
+      "x": 680,
+      "y": 360,
+      "geo": {
+        "city": "tashkent",
+        "lat": 41.3035,
+        "lon": 69.2875
+      },
+      "config": {
+        "interfaces": {
+          "phone1-eth1": {
+            "ip": "10.20.0.51/24"
+          }
+        },
+        "gateway": "10.20.0.1",
+        "routes": []
+      }
+    }
+  },
+  "links": {
+    "l_metro_bng": {
+      "a": {
+        "dev": "metrocr",
+        "port": 2
+      },
+      "b": {
+        "dev": "bng01",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 2000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_bng_iptv": {
+      "a": {
+        "dev": "bng01",
+        "port": 3
+      },
+      "b": {
+        "dev": "iptv01",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_bng_olt": {
+      "a": {
+        "dev": "bng01",
+        "port": 2
+      },
+      "b": {
+        "dev": "olt01",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_olt_split": {
+      "a": {
+        "dev": "olt01",
+        "port": 2
+      },
+      "b": {
+        "dev": "split1",
+        "port": 1
+      },
+      "params": {
+        "bw": 2500,
+        "delay": "0.05ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber",
+        "label": "GPON Feeder (2.5G/1.25G Single-Mode Fiber)"
+      },
+      "up": true
+    },
+    "l_split_ont1": {
+      "a": {
+        "dev": "split1",
+        "port": 2
+      },
+      "b": {
+        "dev": "ont01",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "0.01ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber",
+        "label": "Optical Drop Cable"
+      },
+      "up": true
+    },
+    "l_split_ont2": {
+      "a": {
+        "dev": "split1",
+        "port": 3
+      },
+      "b": {
+        "dev": "ont02",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "0.01ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber",
+        "label": "Optical Drop Cable"
+      },
+      "up": true
+    },
+    "l_ont1_pc": {
+      "a": {
+        "dev": "ont01",
+        "port": 2
+      },
+      "b": {
+        "dev": "subpc1",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "0.1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire"
+      },
+      "up": true
+    },
+    "l_ont2_lap": {
+      "a": {
+        "dev": "ont02",
+        "port": 2
+      },
+      "b": {
+        "dev": "sublap",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "0.1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire"
+      },
+      "up": true
+    },
+    "l_olt_gnodeb": {
+      "a": {
+        "dev": "olt01",
+        "port": 3
+      },
+      "b": {
+        "dev": "gnodeb",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.05ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber",
+        "label": "5G Fronthaul/Backhaul"
+      },
+      "up": true
+    },
+    "l_gnodeb_upf": {
+      "a": {
+        "dev": "gnodeb",
+        "port": 2
+      },
+      "b": {
+        "dev": "upf01",
+        "port": 1
+      },
+      "params": {
+        "bw": 10000,
+        "delay": "0.1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wire",
+        "cable_type": "fiber"
+      },
+      "up": true
+    },
+    "l_gnodeb_sp": {
+      "a": {
+        "dev": "gnodeb",
+        "port": 3
+      },
+      "b": {
+        "dev": "phone1",
+        "port": 1
+      },
+      "params": {
+        "bw": 500,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000,
+        "medium": "wifi"
+      },
+      "up": true
+    }
+  },
+  "scenarios": {
+    "gpon_iptv_stream": {
+      "duration": 30,
+      "notes": "4K IPTV video multicasting from iptv01 to subscriber PC and laptop over GPON network.",
+      "apps": [
+        {
+          "id": "video_stream",
+          "type": "udp",
+          "src": "iptv01",
+          "dst": "subpc1",
+          "rate": "25Mbps",
+          "size": 1316,
+          "start": 1,
+          "stop": 29,
+          "label": "4K IPTV Stream (25 Mbps)"
+        }
+      ],
+      "events": []
+    }
+  }
+}

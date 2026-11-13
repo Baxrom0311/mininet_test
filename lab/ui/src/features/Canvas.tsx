@@ -15,10 +15,14 @@ import { addDevice, addLink, devLabel, moveDevice, moveDevices, openWin, pushHis
 import type { DeviceType, Project, ServerRole } from '@/lib/types'
 import { apConfig, linkEstimate, mpp as mppOf, range, rangeForSnr } from '@/lib/wifi'
 import { cn } from '@/lib/utils'
+import { GeoMapCanvas } from './GeoMapCanvas'
 
 const R = 26
 
-export interface CanvasApi { fit: () => void }
+export interface CanvasApi {
+  fit: () => void
+  setGeoMode?: (geo: boolean) => void
+}
 export const canvasApi: CanvasApi = { fit: () => {} }
 export let hiddenProtos = new Set<string>()
 export const setHiddenProtos = (s: Set<string>) => { hiddenProtos = s }
@@ -72,6 +76,11 @@ export function Canvas() {
   const simPausedRef = useRef(simPaused); simPausedRef.current = simPaused
   const simSpeedRef = useRef(simSpeed); simSpeedRef.current = simSpeed
   const activePktsRef = useRef<ActivePacket[]>([])
+  const [canvasViewMode, setCanvasViewMode] = useState<'schematic' | 'geo'>('schematic')
+
+  useEffect(() => {
+    canvasApi.setGeoMode = (geo: boolean) => setCanvasViewMode(geo ? 'geo' : 'schematic')
+  }, [])
 
   const selectedDevNames = useMemo(() => {
     if (!selection) return []
@@ -499,8 +508,55 @@ export function Canvas() {
   })()
   const prevPos: Record<string, [number, number]> = {}
 
+  if (canvasViewMode === 'geo') {
+    return (
+      <div className="relative h-full w-full overflow-hidden">
+        {/* Kanvas ko'rinishini almashtirish: Sxematik doska / Geografik Xarita */}
+        <div className="absolute top-3 left-3 z-30 flex items-center gap-1 rounded-lg border bg-card/90 p-0.5 shadow-md backdrop-blur select-none">
+          <button
+            type="button"
+            onClick={() => setCanvasViewMode('geo')}
+            className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold bg-cyan-600 text-white shadow-sm transition-all"
+            title="Geografik xarita, suvosti tolalari va BGP Anycast monitoringi"
+          >
+            <span>🗺️ Geografik Xarita (Geo-Map)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCanvasViewMode('schematic')}
+            className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-all"
+            title="Sxematik tarmoq topologiyasi doskasi"
+          >
+            <span>📐 Sxematik doska (Schematic)</span>
+          </button>
+        </div>
+
+        <GeoMapCanvas onSwitchToSchematic={() => setCanvasViewMode('schematic')} />
+      </div>
+    )
+  }
+
   return (
     <div className={cn('relative h-full w-full overflow-hidden', (mode === 'link' || mode === 'place' || mode === 'pick' || mode === 'ping') && 'cursor-crosshair', mode === 'delete' && 'cursor-not-allowed')}>
+      {/* Kanvas ko'rinishini almashtirish: Sxematik doska / Geografik Xarita */}
+      <div className="absolute top-3 left-3 z-20 flex items-center gap-1 rounded-lg border bg-card/90 p-0.5 shadow-md backdrop-blur select-none">
+        <button
+          type="button"
+          onClick={() => setCanvasViewMode('schematic')}
+          className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold bg-primary text-primary-foreground shadow-sm transition-all"
+          title="Sxematik tarmoq topologiyasi doskasi"
+        >
+          <span>📐 Sxematik doska (Schematic)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setCanvasViewMode('geo')}
+          className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-all"
+          title="Geografik xarita, suvosti tolalari va BGP Anycast monitoringi"
+        >
+          <span>🗺️ Geografik Xarita (Geo-Map)</span>
+        </button>
+      </div>
       <svg ref={svgRef} className="block h-full w-full touch-none select-none"
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onDragOver={(e) => e.preventDefault()}
@@ -725,7 +781,7 @@ export function Canvas() {
           </Button>
         </div>
       )}
-      {hint && <div className="glass pointer-events-none absolute left-3 top-3 rounded-md px-3 py-1.5 text-xs text-muted-foreground">{hint}</div>}
+      {hint && <div className="glass pointer-events-none absolute left-3 top-12 rounded-md px-3 py-1.5 text-xs text-muted-foreground">{hint}</div>}
       {!Object.keys(project.devices).length && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center text-center text-sm leading-7 text-muted-foreground">
           <div>Chapdagi paneldan qurilma tanlang va shu yerga bosing.<br />Kabel: <span className="kbd">C</span> — ikki qurilmani ketma-ket bosing. Qurilmaga kirish: ikki marta bosing.</div>

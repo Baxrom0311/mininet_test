@@ -2518,18 +2518,27 @@ exit 0
         with self.lock:
             if not self.net:
                 raise DriverError("Tarmoq ishga tushirilmagan")
-            if src not in self.net or dst not in self.net:
-                raise DriverError(f"Qurilma topilmadi: {src} yoki {dst}")
+            if src not in self.net:
+                raise DriverError(f"Qurilma topilmadi: {src}")
 
             src_node = self.net.get(src)
-            dst_node = self.net.get(dst)
-            dst_ip = dst_node.IP()
-            if not dst_ip:
-                cfg = (self.project.get("devices", {}).get(dst, {}).get("config", {}) or {})
-                for _ifn, ifc in (cfg.get("interfaces") or {}).items():
-                    if ifc.get("ip"):
-                        dst_ip = ifc["ip"].split("/")[0]
-                        break
+            dst_ip = None
+            if dst in self.net:
+                dst_node = self.net.get(dst)
+                dst_ip = dst_node.IP()
+                if not dst_ip:
+                    cfg = (self.project.get("devices", {}).get(dst, {}).get("config", {}) or {})
+                    for _ifn, ifc in (cfg.get("interfaces") or {}).items():
+                        if ifc.get("ip"):
+                            dst_ip = ifc["ip"].split("/")[0]
+                            break
+            else:
+                try:
+                    ipaddress.ip_address(dst)
+                    dst_ip = dst
+                except ValueError:
+                    pass
+
             if not dst_ip:
                 raise DriverError(f"{dst} da IP manzil topilmadi")
 
@@ -2574,18 +2583,27 @@ exit 0
         with self.lock:
             if not self.net:
                 raise DriverError("Tarmoq ishga tushirilmagan")
-            if src not in self.net or dst not in self.net:
-                raise DriverError(f"Qurilma topilmadi: {src} yoki {dst}")
+            if src not in self.net:
+                raise DriverError(f"Qurilma topilmadi: {src}")
 
             src_node = self.net.get(src)
-            dst_node = self.net.get(dst)
-            dst_ip = dst_node.IP()
-            if not dst_ip:
-                cfg = (self.project.get("devices", {}).get(dst, {}).get("config", {}) or {})
-                for _ifn, ifc in (cfg.get("interfaces") or {}).items():
-                    if ifc.get("ip"):
-                        dst_ip = ifc["ip"].split("/")[0]
-                        break
+            dst_ip = None
+            if dst in self.net:
+                dst_node = self.net.get(dst)
+                dst_ip = dst_node.IP()
+                if not dst_ip:
+                    cfg = (self.project.get("devices", {}).get(dst, {}).get("config", {}) or {})
+                    for _ifn, ifc in (cfg.get("interfaces") or {}).items():
+                        if ifc.get("ip"):
+                            dst_ip = ifc["ip"].split("/")[0]
+                            break
+            else:
+                try:
+                    ipaddress.ip_address(dst)
+                    dst_ip = dst
+                except ValueError:
+                    pass
+
             if not dst_ip:
                 raise DriverError(f"{dst} da IP manzil topilmadi")
 

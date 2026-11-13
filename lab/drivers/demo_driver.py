@@ -1269,7 +1269,7 @@ class DemoDriver(BaseDriver):
                 mac = device_mac(n.devs[src_dev]["id"], 1)
                 self._fdb.setdefault(b["dev"], {})[mac] = (b["port"], now)
 
-    def _emit_path(self, links, proto, summary, start_delay=0.0):
+    def _emit_path(self, links, proto, summary, start_delay=0.0, size=98, bytes_count=None, **kwargs):
         """Paket hodisalarini yo'l bo'yicha ketma-ket yuborish (animatsiya)."""
         t = start_delay
         with self.lock:
@@ -1278,19 +1278,28 @@ class DemoDriver(BaseDriver):
             return
         for lid, direction in links:
             l = proj["links"].get(lid)
-            if not l:
+            if not l or l.get("up") is False:
                 continue
             dl = max(_ms((l.get("params") or {}).get("delay", "1ms")), 1.0)
-            threading.Timer(t, self._pkt, args=(lid, direction, proto, summary)).start()
+            threading.Timer(t, self._pkt, args=(lid, direction, proto, summary, size, bytes_count), kwargs=kwargs).start()
             t += 0.18 + dl / 1000.0
         return t
 
-    def _pkt(self, lid, direction, proto, summary, size=98):
+    def _pkt(self, lid, direction, proto, summary, size=98, bytes_count=None, **kwargs):
         if self.capture_on and self.project:
-            self.bus.publish({"type": "packet", "link": lid, "dir": direction, "proto": proto,
-                              "summary": summary})
+            pkt_ev = {
+                "type": "packet",
+                "link": lid,
+                "dir": direction,
+                "proto": proto,
+                "summary": summary,
+                "size": size,
+            }
+            pkt_ev.update(kwargs)
+            self.bus.publish(pkt_ev)
         tr = self._traffic.setdefault(lid, [0, 0])
-        tr[0 if direction == "ab" else 1] += size
+        inc = bytes_count if bytes_count is not None else size
+        tr[0 if direction == "ab" else 1] += inc
         l = (self.project.get("links") or {}).get(lid) if self.project else None
         if l:
             dev_tx = l["a"]["dev"] if direction == "ab" else l["b"]["dev"]
@@ -1299,10 +1308,14 @@ class DemoDriver(BaseDriver):
             port_rx = l["b"]["port"] if direction == "ab" else l["a"]["port"]
             c_tx = self._port_counters.setdefault((dev_tx, port_tx), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
             c_tx["tx_pkts"] += 1
-            c_tx["tx_bytes"] += size
+            c_tx["tx_bytes"] += inc
             c_rx = self._port_counters.setdefault((dev_rx, port_rx), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
             c_rx["rx_pkts"] += 1
-            c_rx["rx_bytes"] += size
+            c_rx["rx_bytes"] += inc
+            if kwargs.get("dropped"):
+                c_rx["drops"] += 1
+                ld = self.__dict__.setdefault("_link_drops", {})
+                ld[lid] = ld.get(lid, 0) + 1
 
     def _ping_job(self, sh, name, dst, count, stop):
         sent = recv = 0
@@ -1386,6 +1399,334 @@ class DemoDriver(BaseDriver):
         sh.finish()
 
     # ---- fon: routing protokol hello'lari va statistika ----
+    def _simulate_background_traffic(self, proj, n, tick):
+        """Simulate recurring realistic background traffic (HTTP, DNS, VoIP UDP, ICMP, TCP, ARP, Drops) across topology links."""
+        if not self.running or not self.project:
+            return
+
+        if not proj.get("links") or len(n.devs) < 2:
+            return
+
+        scenarios = proj.get("scenarios") or {}
+
+        devs = n.devs
+
+        def _dev_ip(dev_name):
+            ipi = n.ip_of(dev_name)
+            if ipi:
+                return ipi.ip
+            cfg = (devs.get(dev_name, {}).get("config") or {}).get("interfaces") or {}
+            for if_data in cfg.values():
+                raw = (if_data or {}).get("ip")
+                if raw and raw != "dhcp":
+                    try:
+                        return ipaddress.ip_interface(raw).ip
+                    except ValueError:
+                        pass
+            return None
+
+        def _resolve_ip(target):
+            if isinstance(target, (ipaddress.IPv4Address, ipaddress.IPv6Address)):
+                return target
+            try:
+                return ipaddress.ip_address(str(target))
+            except ValueError:
+                return _dev_ip(str(target))
+
+        def _send_flow(src_dev, dst_target, proto, fwd_summary, rev_summary,
+                       fwd_size=98, rev_size=98, sport=None, dport=None,
+                       flow_bytes=15000, start_delay=0.0, delay_between=0.06):
+            dst_ip = _resolve_ip(dst_target)
+            if not dst_ip:
+                return
+            src_ip = _dev_ip(src_dev)
+            if not src_ip:
+                return
+
+            dst_dev, _ = n.owner_of(dst_ip)
+            if not dst_dev and isinstance(dst_target, str) and dst_target in devs:
+                dst_dev = dst_target
+
+            ok, why, hops, links, delay = n.forward(src_dev, dst_ip)
+            back_links = []
+            if ok:
+                if dst_dev:
+                    ok2, why2, hops2, back_links, delay2 = n.reply(src_dev, src_ip, dst_dev, dst_ip, hops)
+                if not back_links and links:
+                    back_links = [(lid, "ba" if d == "ab" else "ab") for lid, d in reversed(links)]
+
+            kw_fwd = {
+                "size": fwd_size,
+                "bytes_count": flow_bytes,
+                "src_ip": str(src_ip),
+                "dst_ip": str(dst_ip),
+            }
+            if sport: kw_fwd["src_port"] = sport
+            if dport: kw_fwd["dst_port"] = dport
+
+            kw_rev = {
+                "size": rev_size,
+                "bytes_count": flow_bytes,
+                "src_ip": str(dst_ip),
+                "dst_ip": str(src_ip),
+            }
+            if dport: kw_rev["src_port"] = dport
+            if sport: kw_rev["dst_port"] = sport
+
+            if links:
+                t_fwd = self._emit_path(links, proto, fwd_summary, start_delay=start_delay, **kw_fwd)
+                if back_links and rev_summary:
+                    self._emit_path(back_links, proto, rev_summary,
+                                    start_delay=(t_fwd or (start_delay + 0.08)) + delay_between, **kw_rev)
+            else:
+                p_links = list(link_ports(proj, src_dev).values())
+                if p_links:
+                    lid = p_links[0][0]
+                    l = proj["links"].get(lid)
+                    if l and l.get("up") is not False:
+                        dir_ab = "ab" if l["a"]["dev"] == src_dev else "ba"
+                        self._pkt(lid, dir_ab, proto, fwd_summary, **kw_fwd)
+                        if rev_summary:
+                            self._pkt(lid, "ba" if dir_ab == "ab" else "ab", proto, rev_summary, **kw_rev)
+
+        clients = [nm for nm, d in devs.items() if d.get("type") in ("host", "laptop", "workstation", "ipphone", "smartphone")]
+        servers = [nm for nm, d in devs.items() if d.get("type") == "server"]
+        routers = [nm for nm, d in devs.items() if d.get("type") in ("router", "sdnrouter")]
+        phones = [nm for nm, d in devs.items() if d.get("type") == "ipphone" or "phone" in nm.lower()]
+
+        if not clients:
+            clients = [nm for nm, d in devs.items() if d.get("type") not in ("switch", "p4switch")]
+        if not servers and len(clients) >= 2:
+            servers = [clients[-1]]
+            clients = clients[:-1]
+        elif not servers:
+            servers = clients
+
+        http_servers = [
+            s for s in servers
+            if ((devs[s].get("config") or {}).get("services") or {}).get("web", {}).get("enabled")
+            or (devs[s].get("config") or {}).get("role") in ("web", "http")
+            or "srv1" in s or "web" in s or "http" in s
+        ] or servers or [nm for nm in devs if nm.startswith("srv")]
+
+        dns_servers = [
+            s for s in servers
+            if ((devs[s].get("config") or {}).get("services") or {}).get("dns", {}).get("enabled")
+            or (devs[s].get("config") or {}).get("role") == "dns"
+            or "srv2" in s or "dns" in s
+        ] or servers or [nm for nm in devs if nm.startswith("srv")]
+
+        # Collect any defined apps from scenarios (e.g. enterprise_live)
+        scenario_apps = []
+        if isinstance(scenarios, dict):
+            if "enterprise_live" in scenarios and isinstance(scenarios["enterprise_live"], dict):
+                scenario_apps = scenarios["enterprise_live"].get("apps") or []
+            if not scenario_apps:
+                for sc in scenarios.values():
+                    if isinstance(sc, dict) and sc.get("apps"):
+                        scenario_apps.extend(sc.get("apps") or [])
+
+        # Categorize apps if present
+        http_apps = [a for a in scenario_apps if a.get("dport") == 80 or "http" in a.get("id", "") or a.get("type") == "http"]
+        dns_apps = [a for a in scenario_apps if a.get("dport") == 53 or "dns" in a.get("id", "") or a.get("type") == "dns"]
+        voip_apps = [a for a in scenario_apps if a.get("dport") == 5060 or "voip" in a.get("id", "") or a.get("type") == "voip"]
+        ping_apps = [a for a in scenario_apps if a.get("type") in ("ping", "icmp") or "ping" in a.get("id", "")]
+
+        # 1. HTTP web traffic (GET/200 OK)
+        if http_apps:
+            h_app = http_apps[tick % len(http_apps)]
+            src, dst = h_app["src"], h_app["dst"]
+        else:
+            src = clients[tick % len(clients)] if clients else (next(iter(devs)) if devs else None)
+            dst = http_servers[tick % len(http_servers)] if http_servers else (servers[0] if servers else None)
+
+        if src and dst and src != dst:
+            s_ip = _dev_ip(src)
+            d_ip = _resolve_ip(dst)
+            if s_ip and d_ip:
+                sport = 49152 + (tick * 17) % 15000
+                urls = ["/index.html", "/portal/dashboard", "/api/v1/metrics", "/styles.css", "/assets/logo.png"]
+                url = urls[(tick // 2) % len(urls)]
+                fwd_sum = f"IP {s_ip}.{sport} > {d_ip}.80: HTTP GET {url} HTTP/1.1"
+                rev_sum = f"IP {d_ip}.80 > {s_ip}.{sport}: HTTP/1.1 200 OK (Content-Type: text/html; length=1024)"
+                _send_flow(src, dst, "HTTP", fwd_sum, rev_sum,
+                           fwd_size=random.randint(180, 260), rev_size=random.randint(650, 1400),
+                           sport=sport, dport=80, flow_bytes=140000, start_delay=0.0)
+
+        # 2. DNS query/response packets
+        if dns_apps:
+            d_app = dns_apps[(tick + 1) % len(dns_apps)]
+            src, dst = d_app["src"], d_app["dst"]
+        else:
+            src = clients[(tick + 1) % len(clients)] if clients else (next(iter(devs)) if devs else None)
+            dst = dns_servers[(tick + 1) % len(dns_servers)] if dns_servers else (servers[0] if servers else None)
+
+        if src and dst and src != dst:
+            s_ip = _dev_ip(src)
+            d_ip = _resolve_ip(dst)
+            if s_ip and d_ip:
+                sport = 51000 + (tick * 23) % 14000
+                tx_id = (tick * 101) % 65535 + 1
+                domains = ["srv1.enterprise.net", "web.lab", "portal.corp.lan", "dns.enterprise.net", "datacenter.lan"]
+                dom = domains[tick % len(domains)]
+                res_ip = str(_dev_ip(dst)) if _dev_ip(dst) else "10.10.1.10"
+                fwd_sum = f"IP {s_ip}.{sport} > {d_ip}.53: DNS Standard query 0x{tx_id:04x} A {dom}"
+                rev_sum = f"IP {d_ip}.53 > {s_ip}.{sport}: DNS Standard query response 0x{tx_id:04x} A {dom} -> {res_ip}"
+                _send_flow(src, dst, "DNS", fwd_sum, rev_sum,
+                           fwd_size=74, rev_size=118, sport=sport, dport=53, flow_bytes=16000, start_delay=0.10)
+
+        # 3. VoIP UDP packet streams
+        if voip_apps:
+            v_app = voip_apps[tick % len(voip_apps)]
+            src, dst = v_app["src"], v_app["dst"]
+            dport = v_app.get("dport", 5060)
+        else:
+            src = phones[0] if phones else (clients[(tick + 2) % len(clients)] if clients else None)
+            dst = http_servers[0] if http_servers else (servers[0] if servers else (routers[0] if routers else None))
+            dport = 5060
+
+        if src and dst and src != dst:
+            s_ip = _dev_ip(src)
+            d_ip = _resolve_ip(dst)
+            if s_ip and d_ip:
+                sport = 5060
+                voip_seq = (tick * 20) % 65535
+                fwd_sum = f"IP {s_ip}.{sport} > {d_ip}.{dport}: VoIP RTP/UDP stream [seq={voip_seq}, codec=G.711u, pt=0]"
+                rev_sum = f"IP {d_ip}.{dport} > {s_ip}.{sport}: VoIP RTP/UDP stream [seq={voip_seq+1}, codec=G.711u, pt=0]"
+                _send_flow(src, dst, "UDP", fwd_sum, rev_sum,
+                           fwd_size=218, rev_size=218, sport=sport, dport=dport, flow_bytes=32000, start_delay=0.22)
+
+        # 4. ICMP health-check pings
+        if ping_apps:
+            p_app = ping_apps[tick % len(ping_apps)]
+            src, dst = p_app["src"], p_app["dst"]
+        else:
+            src = clients[(tick + 3) % len(clients)] if clients else (next(iter(devs)) if devs else None)
+            dst = routers[tick % len(routers)] if routers else (servers[0] if servers else None)
+
+        if src and dst and src != dst:
+            s_ip = _dev_ip(src)
+            d_ip = _resolve_ip(dst)
+            if s_ip and d_ip:
+                icmp_seq = (tick % 500) + 1
+                fwd_sum = f"IP {s_ip} > {d_ip}: ICMP echo request, seq {icmp_seq}"
+                rev_sum = f"IP {d_ip} > {s_ip}: ICMP echo reply, seq {icmp_seq}"
+                _send_flow(src, dst, "ICMP", fwd_sum, rev_sum,
+                           fwd_size=98, rev_size=98, flow_bytes=8000, start_delay=0.35)
+
+        # 5. TCP 3-Way Handshake & Streams (SYN, SYN-ACK, ACK, Data)
+        tcp_apps = [a for a in scenario_apps if a.get("type") == "tcp" and a.get("dport") != 80]
+        if tcp_apps:
+            t_app = tcp_apps[tick % len(tcp_apps)]
+            t_src, t_dst = t_app["src"], t_app["dst"]
+            t_dport = t_app.get("dport", 443)
+        else:
+            t_src = clients[(tick * 2) % len(clients)] if clients else None
+            t_dst = servers[tick % len(servers)] if servers else (routers[0] if routers else None)
+            t_dport = [443, 22, 3306, 8080][tick % 4]
+
+        if t_src and t_dst and t_src != t_dst:
+            ts_ip = _dev_ip(t_src)
+            td_ip = _resolve_ip(t_dst)
+            if ts_ip and td_ip:
+                t_sport = 49152 + (tick * 43) % 15000
+                t_seq = (tick * 34567) % 2147483647 + 1000
+                t_ack = (tick * 76543) % 2147483647 + 5000
+                td_dev, _ = n.owner_of(td_ip)
+                if not td_dev and isinstance(t_dst, str) and t_dst in devs:
+                    td_dev = t_dst
+                t_ok, _twhy, t_hops, t_links, _tdelay = n.forward(t_src, td_ip)
+                t_back_links = []
+                if t_ok:
+                    if td_dev:
+                        _ok2, _why2, _hops2, t_back_links, _d2 = n.reply(t_src, ts_ip, td_dev, td_ip, t_hops)
+                    if not t_back_links and t_links:
+                        t_back_links = [(lid, "ba" if d == "ab" else "ab") for lid, d in reversed(t_links)]
+
+                if t_links:
+                    syn_sum = f"IP {ts_ip}.{t_sport} > {td_ip}.{t_dport}: Flags [S], seq {t_seq}, win 65535, length 0"
+                    t_syn = self._emit_path(t_links, "TCP", syn_sum, start_delay=0.04, size=74,
+                                            sport=t_sport, dport=t_dport, src_ip=str(ts_ip), dst_ip=str(td_ip))
+                    if t_back_links:
+                        synack_sum = f"IP {td_ip}.{t_dport} > {ts_ip}.{t_sport}: Flags [S.], seq {t_ack}, ack {t_seq + 1}, win 65535, length 0"
+                        t_sa = self._emit_path(t_back_links, "TCP", synack_sum, start_delay=(t_syn or 0.1) + 0.05, size=74,
+                                               sport=t_dport, dport=t_sport, src_ip=str(td_ip), dst_ip=str(ts_ip))
+                        ack_sum = f"IP {ts_ip}.{t_sport} > {td_ip}.{t_dport}: Flags [.], ack {t_ack + 1}, win 65535, length 0"
+                        self._emit_path(t_links, "TCP", ack_sum, start_delay=(t_sa or 0.2) + 0.05, size=66,
+                                        sport=t_sport, dport=t_dport, src_ip=str(ts_ip), dst_ip=str(td_ip))
+                        if tick % 2 == 0:
+                            dlen = random.randint(250, 950)
+                            data_sum = f"IP {ts_ip}.{t_sport} > {td_ip}.{t_dport}: Flags [P.], seq {t_seq + 1}:{t_seq + 1 + dlen}, ack {t_ack + 1}, length {dlen}"
+                            self._emit_path(t_links, "TCP", data_sum, start_delay=(t_sa or 0.2) + 0.12, size=dlen + 66,
+                                            sport=t_sport, dport=t_dport, src_ip=str(ts_ip), dst_ip=str(td_ip), bytes_count=dlen * 10)
+
+        # 6. ARP Request & Reply (Address Resolution Protocol)
+        arp_client = clients[(tick * 3) % len(clients)] if clients else None
+        if arp_client:
+            c_ip = _dev_ip(arp_client)
+            if c_ip:
+                c_links = list(link_ports(proj, arp_client).values())
+                if c_links:
+                    c_lid = c_links[0][0]
+                    c_link_obj = proj["links"].get(c_lid)
+                    if c_link_obj and c_link_obj.get("up") is not False:
+                        gw_ip = None
+                        gw_mac = None
+                        for r in routers:
+                            for _p, _ifn, ipi in n.ifaces(r):
+                                if ipi and ipi.network == ipaddress.ip_interface(f"{c_ip}/24").network:
+                                    gw_ip = ipi.ip
+                                    gw_mac = device_mac(devs[r].get("id", 1), _p)
+                                    break
+                            if gw_ip:
+                                break
+                        if not gw_ip:
+                            gw_ip = ipaddress.ip_address(int(c_ip) & ~255 | 1)
+                            gw_mac = "00:00:00:00:01:01"
+
+                        dir_fwd = "ab" if c_link_obj["a"]["dev"] == arp_client else "ba"
+                        dir_rev = "ba" if dir_fwd == "ab" else "ab"
+                        arp_req = f"ARP, Request who-has {gw_ip} tell {c_ip}, length 46"
+                        arp_rep = f"ARP, Reply {gw_ip} is-at {gw_mac}, length 46"
+
+                        self._pkt(c_lid, dir_fwd, "ARP", arp_req, size=46, src_ip=str(c_ip), dst_ip=str(gw_ip), bytes_count=46)
+                        threading.Timer(0.12, self._pkt, args=(c_lid, dir_rev, "ARP", arp_rep, 46, 46),
+                                        kwargs={"src_ip": str(gw_ip), "dst_ip": str(c_ip)}).start()
+
+        # 7. Dropped Packets (Firewall ACL Deny, Host Unreachable, Queue Drops)
+        candidate_links = [lid for lid, l in proj["links"].items() if l.get("up") is not False]
+        border_routers = [r for r in routers if any(k in r.lower() for k in ("inet", "gw", "border"))] or routers
+        border_r = border_routers[0] if border_routers else (routers[0] if routers else None)
+        b_links = [l_info[0] for l_info in link_ports(proj, border_r).values()] if border_r else candidate_links
+        drop_link = b_links[tick % len(b_links)] if b_links else (candidate_links[0] if candidate_links else None)
+
+        if drop_link:
+            drop_mode = tick % 3
+            d_dir = "ab"
+            if drop_mode == 0:
+                atk_ips = ["198.51.100.23", "203.0.113.88", "192.0.2.14", "45.33.32.156"]
+                atk_ip = atk_ips[tick % len(atk_ips)]
+                target_ip = str(_dev_ip(servers[0])) if servers and _dev_ip(servers[0]) else "10.10.1.10"
+                blocked_port = [22, 3389, 445, 23][(tick // 3) % 4]
+                atk_sport = 49152 + (tick * 67) % 15000
+                drop_sum = f"IP {atk_ip}.{atk_sport} > {target_ip}.{blocked_port}: Flags [S], drop (ACL border_in deny rule 10)"
+                self._pkt(drop_link, d_dir, "TCP", drop_sum, size=74, dropped=True,
+                          src_ip=atk_ip, dst_ip=target_ip, src_port=atk_sport, dst_port=blocked_port)
+            elif drop_mode == 1:
+                c_dev = clients[tick % len(clients)] if clients else "pc1"
+                s_ip = str(_dev_ip(c_dev)) if _dev_ip(c_dev) else "10.10.20.11"
+                dead_ip = f"192.168.99.{(tick * 17) % 250 + 1}"
+                drop_sum = f"IP {s_ip} > {dead_ip}: ICMP destination host unreachable (drop)"
+                self._pkt(drop_link, d_dir, "ICMP", drop_sum, size=98, dropped=True,
+                          src_ip=s_ip, dst_ip=dead_ip)
+            else:
+                c_dev = phones[0] if phones else (clients[0] if clients else "phone1")
+                s_ip = str(_dev_ip(c_dev)) if _dev_ip(c_dev) else "10.10.30.11"
+                target_ip = str(_dev_ip(servers[0])) if servers and _dev_ip(servers[0]) else "10.10.1.10"
+                drop_sum = f"IP {s_ip}.5060 > {target_ip}.5060: VoIP RTP drop (RED queue congestion tail-drop)"
+                self._pkt(drop_link, d_dir, "UDP", drop_sum, size=218, dropped=True,
+                          src_ip=s_ip, dst_ip=target_ip, src_port=5060, dst_port=5060)
+
     def _bg_loop(self):
         tick = 0
         while not self._stop.wait(1.0):
@@ -1395,7 +1736,7 @@ class DemoDriver(BaseDriver):
                     continue
                 proj = self.project
                 n = Net(copy.deepcopy(proj))
-            if tick % 5 == 0:
+            if tick == 1 or tick % 3 == 0:
                 for name in n.devs:
                     mine = n.dyn_daemons(name)
                     if not mine:
@@ -1406,19 +1747,26 @@ class DemoDriver(BaseDriver):
                             self._emit_path(path, proto.split("v")[0] if proto.startswith("OSPF") else proto,
                                             f"IP {ipi.ip} > 224.0.0.5: {proto} Hello")
             stp = [nm for nm, d in n.devs.items() if d["type"] == "switch" and (d.get("config") or {}).get("stp")]
-            if tick % 2 == 0:
+            if tick == 1 or tick % 2 == 0:
                 for nm in stp:
                     for p, (lid, peer, pp) in link_ports(proj, nm).items():
                         l = proj["links"].get(lid)
                         if l and l.get("up") is not False:
                             self._pkt(lid, "ab" if l["a"]["dev"] == nm else "ba", "STP", "STP 802.1d, Config BPDU", 64)
+            try:
+                self._simulate_background_traffic(proj, n, tick)
+            except Exception:
+                pass
             out = {}
             for lid, l in proj["links"].items():
                 ab, ba = self._traffic.get(lid, [0, 0])
                 bw = float((l.get("params") or {}).get("bw", 100)) * 1e6
+                drops_count = getattr(self, "_link_drops", {}).get(lid, 0)
                 out[lid] = {"ab_bps": ab * 8, "ba_bps": ba * 8, "ab_pps": round(ab / 98, 1),
-                            "ba_pps": round(ba / 98, 1), "util": round(min(max(ab, ba) * 8 / bw, 1), 5), "drops": 0}
+                            "ba_pps": round(ba / 98, 1), "util": round(min(max(ab, ba) * 8 / bw, 1), 5), "drops": drops_count}
             self._traffic = {}
+            if hasattr(self, "_link_drops"):
+                self._link_drops = {}
             self.bus.publish({"type": "stats", "links": out})
 
     # ---- P4 / SDN / FRR (demo) ----
@@ -1472,28 +1820,37 @@ class DemoDriver(BaseDriver):
         with self.lock:
             self._require_running()
             devs = self.project.get("devices") or {}
-            if src not in devs or dst not in devs:
-                raise DriverError(f"Qurilma topilmadi: {src} yoki {dst}")
+            if src not in devs:
+                raise DriverError(f"Qurilma topilmadi: {src}")
 
-            n = Net(self.project)
             dst_ip_obj = None
             dst_ip_str = None
-            for _port, _ifn, ipi in n.ifaces(dst):
-                if ipi:
-                    dst_ip_obj = ipi.ip
-                    dst_ip_str = str(ipi.ip)
-                    break
-            if not dst_ip_obj:
-                cfg_ifs = (devs[dst].get("config") or {}).get("interfaces") or {}
-                for if_data in cfg_ifs.values():
-                    raw_ip = (if_data or {}).get("ip")
-                    if raw_ip and raw_ip != "dhcp":
-                        try:
-                            dst_ip_obj = ipaddress.ip_interface(raw_ip).ip
-                            dst_ip_str = str(dst_ip_obj)
-                            break
-                        except ValueError:
-                            pass
+            try:
+                dst_ip_obj = ipaddress.ip_address(dst)
+                dst_ip_str = str(dst_ip_obj)
+            except ValueError:
+                pass
+
+            n = Net(self.project)
+            if dst in devs:
+                for _port, _ifn, ipi in n.ifaces(dst):
+                    if ipi:
+                        dst_ip_obj = ipi.ip
+                        dst_ip_str = str(ipi.ip)
+                        break
+                if not dst_ip_obj:
+                    cfg_ifs = (devs[dst].get("config") or {}).get("interfaces") or {}
+                    for if_data in cfg_ifs.values():
+                        raw_ip = (if_data or {}).get("ip")
+                        if raw_ip and raw_ip != "dhcp":
+                            try:
+                                dst_ip_obj = ipaddress.ip_interface(raw_ip).ip
+                                dst_ip_str = str(dst_ip_obj)
+                                break
+                            except ValueError:
+                                pass
+            elif not dst_ip_obj:
+                raise DriverError(f"Qurilma topilmadi: {dst}")
             if not dst_ip_obj:
                 raise DriverError(f"{dst} qurilmasida sozlangan IP manzil topilmadi")
 
@@ -1543,28 +1900,37 @@ class DemoDriver(BaseDriver):
         with self.lock:
             self._require_running()
             devs = self.project.get("devices") or {}
-            if src not in devs or dst not in devs:
-                raise DriverError(f"Qurilma topilmadi: {src} yoki {dst}")
+            if src not in devs:
+                raise DriverError(f"Qurilma topilmadi: {src}")
 
-            n = Net(self.project)
             dst_ip_obj = None
             dst_ip_str = None
-            for _port, _ifn, ipi in n.ifaces(dst):
-                if ipi:
-                    dst_ip_obj = ipi.ip
-                    dst_ip_str = str(ipi.ip)
-                    break
-            if not dst_ip_obj:
-                cfg_ifs = (devs[dst].get("config") or {}).get("interfaces") or {}
-                for if_data in cfg_ifs.values():
-                    raw_ip = (if_data or {}).get("ip")
-                    if raw_ip and raw_ip != "dhcp":
-                        try:
-                            dst_ip_obj = ipaddress.ip_interface(raw_ip).ip
-                            dst_ip_str = str(dst_ip_obj)
-                            break
-                        except ValueError:
-                            pass
+            try:
+                dst_ip_obj = ipaddress.ip_address(dst)
+                dst_ip_str = str(dst_ip_obj)
+            except ValueError:
+                pass
+
+            n = Net(self.project)
+            if dst in devs:
+                for _port, _ifn, ipi in n.ifaces(dst):
+                    if ipi:
+                        dst_ip_obj = ipi.ip
+                        dst_ip_str = str(ipi.ip)
+                        break
+                if not dst_ip_obj:
+                    cfg_ifs = (devs[dst].get("config") or {}).get("interfaces") or {}
+                    for if_data in cfg_ifs.values():
+                        raw_ip = (if_data or {}).get("ip")
+                        if raw_ip and raw_ip != "dhcp":
+                            try:
+                                dst_ip_obj = ipaddress.ip_interface(raw_ip).ip
+                                dst_ip_str = str(dst_ip_obj)
+                                break
+                            except ValueError:
+                                pass
+            elif not dst_ip_obj:
+                raise DriverError(f"Qurilma topilmadi: {dst}")
             if not dst_ip_obj:
                 raise DriverError(f"{dst} qurilmasida sozlangan IP manzil topilmadi")
 

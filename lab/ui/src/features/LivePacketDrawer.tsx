@@ -77,11 +77,18 @@ export function parseWiresharkFilter(query: string): FilterResult {
 
         let matcher: (p: LivePacket) => boolean
 
-        // Protocol shortcut: tcp, udp, icmp, ospf, arp, dns, bgp
-        const protoShortcuts = ['tcp', 'udp', 'icmp', 'ospf', 'arp', 'bgp', 'dns', 'stp', 'lldp']
+        // Protocol shortcut: tcp, udp, icmp, ospf, arp, dns, bgp, http, https, ssh
+        const protoShortcuts = ['tcp', 'udp', 'icmp', 'ospf', 'arp', 'bgp', 'dns', 'stp', 'lldp', 'http', 'https', 'ssh']
         if (protoShortcuts.includes(trimmed.toLowerCase())) {
-          const target = trimmed.toUpperCase()
-          matcher = (p) => p.proto === target
+          const t = trimmed.toLowerCase()
+          if (t === 'tcp') {
+            matcher = (p) => p.proto === 'TCP' || p.proto === 'HTTP' || p.proto === 'HTTPS' || p.proto === 'SSH' || p.proto === 'BGP'
+          } else if (t === 'udp') {
+            matcher = (p) => p.proto === 'UDP' || p.proto === 'DNS' || p.proto === 'DHCP' || p.proto === 'NTP'
+          } else {
+            const target = trimmed.toUpperCase()
+            matcher = (p) => p.proto === target
+          }
         } else if (trimmed.toLowerCase() === 'drop' || trimmed.toLowerCase() === 'drops') {
           matcher = (p) => p.dropped
         } else if (/^ip\.addr\s*==\s*(\S+)$/i.test(trimmed)) {
@@ -179,12 +186,17 @@ export function parseIncomingPacket(raw: any, seq: number, startTs: number, link
     }
   }
 
-  // ARP format: "ARP, Request who-has 10.0.1.1 tell 10.0.1.10"
+  // ARP format: "ARP, Request who-has 10.0.1.1 tell 10.0.1.10" or "ARP, Reply 10.0.1.1 is-at 00:00:00:00:01:01"
   if (!srcIp && /who-has\s+(\S+)\s+tell\s+(\S+)/i.test(summary)) {
     const arpMatch = summary.match(/who-has\s+(\S+)\s+tell\s+(\S+)/i)
     if (arpMatch) {
       dstIp = arpMatch[1]
       srcIp = arpMatch[2]
+    }
+  } else if (!srcIp && /Reply\s+(\S+)\s+is-at/i.test(summary)) {
+    const replyMatch = summary.match(/Reply\s+(\S+)\s+is-at/i)
+    if (replyMatch) {
+      srcIp = replyMatch[1]
     }
   }
 
@@ -291,8 +303,8 @@ export function LivePacketDrawer({
     for (const p of packets) {
       if (p.dropped) drops++
       const pr = p.proto
-      if (pr === 'TCP') tcp++
-      else if (pr === 'UDP') udp++
+      if (pr === 'TCP' || pr === 'HTTP' || pr === 'HTTPS' || pr === 'SSH' || pr === 'BGP') tcp++
+      else if (pr === 'UDP' || pr === 'DNS' || pr === 'DHCP' || pr === 'NTP') udp++
       else if (pr === 'ICMP') icmp++
       else if (pr === 'OSPF') ospf++
       else if (pr === 'ARP') arp++
@@ -310,8 +322,8 @@ export function LivePacketDrawer({
     let list = packets
 
     // 1. Protokol Chip Filter
-    if (activeProto === 'TCP') list = list.filter((p) => p.proto === 'TCP')
-    else if (activeProto === 'UDP') list = list.filter((p) => p.proto === 'UDP')
+    if (activeProto === 'TCP') list = list.filter((p) => p.proto === 'TCP' || p.proto === 'HTTP' || p.proto === 'HTTPS' || p.proto === 'SSH' || p.proto === 'BGP')
+    else if (activeProto === 'UDP') list = list.filter((p) => p.proto === 'UDP' || p.proto === 'DNS' || p.proto === 'DHCP' || p.proto === 'NTP')
     else if (activeProto === 'ICMP') list = list.filter((p) => p.proto === 'ICMP')
     else if (activeProto === 'OSPF') list = list.filter((p) => p.proto === 'OSPF')
     else if (activeProto === 'ARP') list = list.filter((p) => p.proto === 'ARP')
@@ -434,8 +446,15 @@ export function LivePacketDrawer({
     }
     switch (p.proto) {
       case 'TCP':
+      case 'HTTP':
+      case 'HTTPS':
+      case 'SSH':
+      case 'BGP':
         return 'hover:bg-emerald-500/10 text-emerald-300/90'
       case 'UDP':
+      case 'DNS':
+      case 'DHCP':
+      case 'NTP':
         return 'hover:bg-sky-500/10 text-sky-300/90'
       case 'ICMP':
         return 'hover:bg-amber-500/10 text-amber-300/90'
