@@ -6,7 +6,6 @@ import { DeviceIcon } from '@/components/DeviceIcon'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { Dialog } from '@/components/ui/dialog'
 import { Field, Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { DataTable, Section } from '@/components/ui/table'
@@ -21,6 +20,7 @@ import { KeepAliveTabs, WindowFrame } from './WindowFrame'
 import { RoutingTableExplorer } from './RoutingTableExplorer'
 import { ServicesPane } from './ServicesPane'
 import { BrowserPane } from './BrowserPane'
+import { HardwareConfigDialog } from './HardwareConfigDialog'
 import { cn } from '@/lib/utils'
 import { Activity, ArrowDown, ArrowUp, Loader2, Phone, PhoneCall, PhoneOff, Power, Radio, RefreshCw, Settings, Volume2, Wifi, WifiOff, Zap } from 'lucide-react'
 
@@ -996,7 +996,13 @@ export function PipelineView({ data }: { data: Pipeline }) {
   )
 }
 
-function SectionView({ s }: { s: InspectSection }) {
+function SectionView({
+  s,
+  onConfigure,
+}: {
+  s: InspectSection
+  onConfigure?: (tab: 'port_nic' | 'qdisc' | 'cable_tdr' | 'phy_regs') => void
+}) {
   const formatCell = (val: any) => {
     if (val == null) return ''
     const str = String(val)
@@ -1019,8 +1025,38 @@ function SectionView({ s }: { s: InspectSection }) {
     return str
   }
 
+  let targetTab: 'port_nic' | 'qdisc' | 'cable_tdr' | 'phy_regs' | null = null
+  if (/tdr|kabel|cable/i.test(s.title)) {
+    targetTab = 'cable_tdr'
+  } else if (/qdisc|navbat|shaper|traffic/i.test(s.title)) {
+    targetTab = 'qdisc'
+  } else if (/phy|registr|loopback|eee|bmsr/i.test(s.title)) {
+    targetTab = 'phy_regs'
+  } else if (/interfeys|interface|nic|port/i.test(s.title)) {
+    targetTab = 'port_nic'
+  }
+
   return (
-    <Section title={s.title} right={s.hint && <span className="text-[10.5px] font-normal text-muted-foreground">{s.hint}</span>}>
+    <Section
+      title={s.title}
+      right={
+        <div className="flex items-center gap-2">
+          {s.hint && <span className="text-[10.5px] font-normal text-muted-foreground">{s.hint}</span>}
+          {targetTab && onConfigure && (
+            <Button
+              size="xs"
+              variant="outline"
+              className="h-5 px-1.5 font-mono text-[10px] gap-1 border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 hover:text-white transition-all"
+              onClick={() => onConfigure(targetTab!)}
+              title={`${s.title} apparat parametrlarini sozlash`}
+            >
+              <Settings className="h-2.5 w-2.5" />
+              Sozlash
+            </Button>
+          )}
+        </div>
+      }
+    >
       {s.kind === 'table' ? (
         <DataTable
           columns={s.columns || []}
@@ -1047,7 +1083,7 @@ function PortPanel({ name }: { name: string }) {
 
   const [pinging, setPinging] = useState<Record<number, boolean>>({})
   const [pingResult, setPingResult] = useState<Record<number, { rtt_ms: number; loss: number; tx_pkts?: number; rx_pkts?: number; timestamp: string }>>({})
-  const [editingPort, setEditingPort] = useState<{ pt: number; lid: string; bw: number; delay: string; loss: number; jitter: string } | null>(null)
+  const [hwDialogPort, setHwDialogPort] = useState<number | null>(null)
 
   if (!d) return null
 
@@ -1108,24 +1144,6 @@ function PortPanel({ name }: { name: string }) {
         setPinging((prev) => ({ ...prev, [pt]: false }))
       }, 1800)
     }
-  }
-
-  const saveLinkConfig = async () => {
-    if (!editingPort) return
-    const { pt, lid, bw, delay, loss, jitter } = editingPort
-    try {
-      await api.post(`/api/device/${encodeURIComponent(name)}/port/${pt}/config`, {
-        bw,
-        delay,
-        loss,
-        jitter,
-      })
-    } catch {
-      // fallback
-    }
-    await updateLink(lid, { bw, delay, loss, jitter })
-    toast(`eth${pt} link parametrlari saqlandi: ${bw}M, ${delay}`, 'ok')
-    setEditingPort(null)
   }
 
   return (
@@ -1442,22 +1460,13 @@ function PortPanel({ name }: { name: string }) {
                         ⚡ Test Ping
                       </Button>
 
-                      {/* Quick Edit Link Parameters Button */}
+                      {/* Quick Hardware & Port Configuration Button */}
                       <Button
                         size="xs"
                         variant="outline"
-                        className="ml-auto h-6 px-2 font-mono text-[10px] gap-1 border-zinc-700 text-zinc-300 hover:bg-zinc-800 hover:text-white"
-                        onClick={() =>
-                          setEditingPort({
-                            pt,
-                            lid: info.lid,
-                            bw: l.params.bw || 50,
-                            delay: l.params.delay || '1ms',
-                            loss: l.params.loss || 0,
-                            jitter: l.params.jitter || '0ms',
-                          })
-                        }
-                        title="Link parametrlarini sozlash (BW 50M, Delay 1ms)"
+                        className="ml-auto h-6 px-2 font-mono text-[10px] gap-1 border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20 hover:text-white transition-all"
+                        onClick={() => setHwDialogPort(pt)}
+                        title="Port apparat parametrlari (NIC, Speed, Duplex, MTU, MAC, Qdisc, Kabel TDR)"
                       >
                         <Settings className="h-2.5 w-2.5" />
                         Sozlash
@@ -1471,64 +1480,22 @@ function PortPanel({ name }: { name: string }) {
         </div>
       </div>
 
-      {/* Quick Edit Link Parameters Modal */}
-      {editingPort && (
-        <Dialog
-          open={!!editingPort}
-          onOpenChange={(open) => !open && setEditingPort(null)}
-          title={`Port eth${editingPort.pt} (${name}) — Link parametrlari`}
-          description={`${name} port eth${editingPort.pt} interfeysining jismoniy kabel tezligi va kechikishini belgilash.`}
-          footer={
-            <>
-              <Button size="sm" variant="outline" onClick={() => setEditingPort(null)}>
-                Bekor qilish
-              </Button>
-              <Button size="sm" onClick={saveLinkConfig}>
-                Saqlash
-              </Button>
-            </>
-          }
-        >
-          <div className="grid grid-cols-2 gap-3 py-2">
-            <Field label="O'tkazish qobiliyati (Mbit/s)">
-              <Input
-                type="number"
-                min="1"
-                max="10000"
-                value={editingPort.bw}
-                onChange={(e) => setEditingPort({ ...editingPort, bw: parseFloat(e.target.value) || 1 })}
-              />
-            </Field>
-            <Field label="Kechikish (Delay, masalan 1ms, 5ms)">
-              <Input
-                value={editingPort.delay}
-                onChange={(e) => setEditingPort({ ...editingPort, delay: e.target.value.trim() })}
-              />
-            </Field>
-            <Field label="Paket yo'qotish (Loss %)">
-              <Input
-                type="number"
-                min="0"
-                max="100"
-                step="0.1"
-                value={editingPort.loss}
-                onChange={(e) => setEditingPort({ ...editingPort, loss: parseFloat(e.target.value) || 0 })}
-              />
-            </Field>
-            <Field label="Jitter (masalan 0ms, 2ms)">
-              <Input
-                value={editingPort.jitter}
-                onChange={(e) => setEditingPort({ ...editingPort, jitter: e.target.value.trim() })}
-              />
-            </Field>
-          </div>
-        </Dialog>
+      {/* Interactive Hardware & Port Configuration Modal */}
+      {hwDialogPort !== null && (
+        <HardwareConfigDialog
+          open={hwDialogPort !== null}
+          onOpenChange={(open) => !open && setHwDialogPort(null)}
+          deviceName={name}
+          initialPort={hwDialogPort}
+          initialTab="port_nic"
+        />
       )}
     </Section>
   )
 }
 
 function InspectPane({ name, which, active }: { name: string; which: 'tables' | 'hw'; active: boolean }) {
+  const p = useStore((s) => s.project)
   const isRunning = useStore((s) => s.status.running)
   const isBusy = useStore((s) => !!s.busy)
   const [secs, setSecs] = useState<InspectSection[] | null>(null)
@@ -1536,6 +1503,19 @@ function InspectPane({ name, which, active }: { name: string; which: 'tables' | 
   const [auto, setAuto] = useState(false)
   const [loading, setLoading] = useState(false)
   const [isStarting, setIsStarting] = useState(false)
+
+  // Hardware config modal state for quick action buttons from inspection section headers
+  const [hwModalOpen, setHwModalOpen] = useState(false)
+  const [hwModalTab, setHwModalTab] = useState<'port_nic' | 'qdisc' | 'cable_tdr' | 'phy_regs'>('port_nic')
+  const [hwModalPort, setHwModalPort] = useState<number>(1)
+
+  const handleOpenHwConfig = (tab: 'port_nic' | 'qdisc' | 'cable_tdr' | 'phy_regs') => {
+    const ports = portsOf(p, name)
+    const nums = Object.keys(ports).map(Number).sort((a, b) => a - b)
+    setHwModalPort(nums[0] || 1)
+    setHwModalTab(tab)
+    setHwModalOpen(true)
+  }
 
   const load = async () => {
     const st = useStore.getState()
@@ -1655,8 +1635,20 @@ function InspectPane({ name, which, active }: { name: string; which: 'tables' | 
 
       {/* Inspection Sections (Interfeyslar, tc qdisc shaper, TDR cable diagnostic, PHY stats) */}
       {secs?.map((s, i) => (
-        <SectionView key={i} s={s} />
+        <SectionView key={i} s={s} onConfigure={handleOpenHwConfig} />
       ))}
+
+      {/* Quick Hardware Config Dialog opened from Inspection Section Headers */}
+      {hwModalOpen && (
+        <HardwareConfigDialog
+          open={hwModalOpen}
+          onOpenChange={setHwModalOpen}
+          deviceName={name}
+          initialPort={hwModalPort}
+          initialTab={hwModalTab}
+          onSaved={load}
+        />
+      )}
     </>
   )
 }

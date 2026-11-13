@@ -360,6 +360,59 @@ def create_app(driver_name="demo", token=None):
             "peer_port": pp
         }
 
+    @app.post("/api/device/{name}/port/{port}/hardware")
+    @app.post("/api/net/device/{name}/port/{port}/hardware")
+    def device_port_hardware_post(name: str, port: str, body: dict = Body(default={})):
+        if hasattr(driver, "port_hardware_config"):
+            return driver.port_hardware_config(name, port, body)
+        if not driver.project:
+            raise HTTPException(400, "Tarmoq ishga tushirilmagan")
+        if name not in driver.project.get("devices", {}):
+            raise HTTPException(404, f"Qurilma topilmadi: {name}")
+        p_num = int(str(port).lower().replace("eth", ""))
+        ports = link_ports(driver.project, name)
+        if p_num not in ports:
+            raise HTTPException(404, f"Port {port} {name} qurilmasida topilmadi")
+        dev = driver.project["devices"][name]
+        hw = dev.setdefault("config", {}).setdefault("hardware", {}).setdefault(str(p_num), {})
+        hw.update(body)
+        lid, peer, pp = ports[p_num]
+        return {
+            "ok": True,
+            "device": name,
+            "port": p_num,
+            "link_id": lid,
+            "hardware": hw,
+            "peer": peer,
+            "peer_port": pp
+        }
+
+    @app.get("/api/device/{name}/port/{port}/hardware")
+    @app.get("/api/net/device/{name}/port/{port}/hardware")
+    def device_port_hardware_get(name: str, port: str):
+        if hasattr(driver, "get_port_hardware"):
+            return driver.get_port_hardware(name, port)
+        if not driver.project:
+            raise HTTPException(400, "Tarmoq ishga tushirilmagan")
+        if name not in driver.project.get("devices", {}):
+            raise HTTPException(404, f"Qurilma topilmadi: {name}")
+        p_num = int(str(port).lower().replace("eth", ""))
+        ports = link_ports(driver.project, name)
+        if p_num not in ports:
+            raise HTTPException(404, f"Port {port} {name} qurilmasida topilmadi")
+        dev = driver.project["devices"][name]
+        hw = (dev.get("config") or {}).get("hardware", {}).get(str(p_num), {})
+        lid, peer, pp = ports[p_num]
+        return {
+            "ok": True,
+            "device": name,
+            "port": p_num,
+            "link_id": lid,
+            "hardware": hw,
+            "peer": peer,
+            "peer_port": pp
+        }
+
     # ───────────── Server Roles & Multi-Service Engine ─────────────
     def _get_device_services_cfg(name: str):
         if not driver.project:

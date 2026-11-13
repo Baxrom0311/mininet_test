@@ -738,7 +738,18 @@ class DemoDriver(BaseDriver):
                 lines.append(f"{c} {net} is directly connected, {ifn}")
         return "\n".join(lines)
 
-    def _hardware_sections(self, name, ports, d, n):
+    def _hardware_sections(self, name, ports=None, d=None, n=None):
+        return self._inspect_hardware(name, ports, d, n)
+
+    def _inspect_hardware(self, name, ports=None, d=None, n=None):
+        if d is None:
+            d = self.project["devices"][name]
+        if ports is None:
+            ports = link_ports(self.project, name)
+        if n is None:
+            n = self._engine
+        hw_dict = (d.get("config") or {}).get("hardware") or {}
+
         ip_map = {}
         if hasattr(n, "ifaces"):
             for port, _ifn, ipi in n.ifaces(name):
@@ -761,6 +772,7 @@ class DemoDriver(BaseDriver):
 
         for port, (lid, peer, pport) in sorted(ports.items()):
             ifn = f"eth{port}"
+            hw_cfg = hw_dict.get(str(port)) or hw_dict.get(port) or {}
             l = self.project["links"].get(lid, {})
             lp = l.get("params") or {}
             bw_raw = lp.get("bw", 50)
@@ -786,17 +798,35 @@ class DemoDriver(BaseDriver):
             rx_pkt = c.get("rx_pkts", 0)
             drop = c.get("drops", 0)
 
-            mac = device_mac(d["id"], port)
+            # Hardware configuration overrides
+            mac = hw_cfg.get("mac") or device_mac(d["id"], port)
             ip_val = ip_map.get(port, "—")
             conn_str = f"{peer}:eth{pport}"
-            operstate = "UP" if up else "DOWN"
-            transceiver = "1000BASE-T RJ45" if medium == "wire" else "802.11ac Wi-Fi"
-            speed_str = f"{bw} Mbps"
+
+            cable_fault = hw_cfg.get("cable_fault", "none")
+            power_mode = hw_cfg.get("power", "normal")
+            if not up or cable_fault in ("open_pair_1_2", "short_pair_3_6"):
+                operstate = "DOWN"
+            elif power_mode == "standby":
+                operstate = "STANDBY"
+            elif power_mode == "low_power":
+                operstate = "LOW POWER"
+            else:
+                operstate = "UP"
+
+            transceiver = hw_cfg.get("transceiver") or ("1000BASE-T RJ45" if medium == "wire" else "802.11ac Wi-Fi")
+            if hw_cfg.get("speed") is not None:
+                s_val = hw_cfg["speed"]
+                speed_str = str(s_val) if ("bps" in str(s_val).lower() or "b/s" in str(s_val).lower()) else f"{s_val} Mbps"
+            else:
+                speed_str = f"{bw} Mbps"
             delay_display = f"{delay_ms:.1f} ms"
+            mtu = int(hw_cfg.get("mtu", 1500))
+            duplex = hw_cfg.get("duplex") or "Full"
 
             port_rows.append([
                 port, ifn, conn_str, operstate, mac, ip_val,
-                transceiver, speed_str, delay_display, 1500, "Full",
+                transceiver, speed_str, delay_display, mtu, duplex,
                 tx_pkt, rx_pkt, drop
             ])
 
@@ -806,23 +836,109 @@ class DemoDriver(BaseDriver):
                 f"  netem: latency {delay_ms:.1f}ms loss {loss}% jitter {jitter_ms:.1f}ms"
             )
 
-            cable_type = "Cat6 UTP" if medium == "wire" else "802.11ac Wi-Fi"
-            cable_status = "NORMAL (Pins 1-8 OK)" if up else "FAULT / LINK DOWN (Disconnected)"
-            tdr_rows.append([lid, conn_str, cable_type, delay_display, speed_str, f"{loss}%", cable_status])
+            cable_type = hw_cfg.get("cable_type") or ("Cat6 UTP" if medium == "wire" else "802.11ac Wi-Fi")
+            cable_len = float(hw_cfg.get("cable_length_m", 2.0))
+            if cable_fault == "open_pair_1_2":
+                cable_status = f"FAULT / OPEN: Break on Pairs 1-2 at ~{cable_len:.1f}m (Link DOWN)"
+                loss_str = "100%"
+            elif cable_fault == "short_pair_3_6":
+                cable_status = f"FAULT / SHORT: Short circuit on Pairs 3-6 at ~{cable_len:.1f}m (Link DOWN)"
+                loss_str = "100%"
+            elif cable_fault == "cross_talk":
+                cable_status = f"FAULT / CROSSTALK: High NEXT noise at ~{cable_len:.1f}m"
+                loss_str = f"{loss}%"
+            elif cable_fault == "attenuation":
+                cable_status = f"FAULT / ATTENUATION: Signal loss exceeds limit at ~{cable_len:.1f}m"
+                loss_str = f"{loss}%"
+            elif not up:
+                cable_status = "FAULT / LINK DOWN (Disconnected)"
+                loss_str = f"{loss}%"
+            else:
+                cable_status = f"NORMAL (Pins 1-8 OK) (~{cable_len:.1f}m)"
+                loss_str = f"{loss}%"
+
+            tdr_rows.append([lid, conn_str, cable_type, delay_display, speed_str, loss_str, cable_status])
 
         is_any_up = any(self.project["links"].get(lid, {}).get("up") is not False for lid, _, _ in ports.values()) if ports else False
+
+        # Aggregate PHY telemetry from hardware configs
+        active_loopback = None
+        mdix_setting = None
+        ber_setting = None
+        eee_setting = None
+        phy_tdr_len = 2.0
+        phy_tdr_fault = "none"
+
+        for p in sorted(ports.keys()):
+            p_cfg = hw_dict.get(str(p)) or hw_dict.get(p) or {}
+            if p_cfg.get("loopback") and p_cfg["loopback"] != "none":
+                active_loopback = p_cfg["loopback"]
+            if p_cfg.get("mdix"):
+                mdix_setting = p_cfg["mdix"]
+            if p_cfg.get("ber"):
+                ber_setting = p_cfg["ber"]
+            if "eee" in p_cfg:
+                eee_setting = bool(p_cfg["eee"])
+            if "cable_length_m" in p_cfg:
+                phy_tdr_len = float(p_cfg["cable_length_m"])
+            if p_cfg.get("cable_fault") and p_cfg["cable_fault"] != "none":
+                phy_tdr_fault = p_cfg["cable_fault"]
+
+        if active_loopback == "internal":
+            bmsr_str = "0x796d (Internal Loopback Active, BMCR.14=1)"
+        elif active_loopback == "remote":
+            bmsr_str = "0x796d (Remote Loopback Active, BMCR.14=1)"
+        elif is_any_up:
+            bmsr_str = "0x796d (Link UP, Auto-Neg Complete)"
+        else:
+            bmsr_str = "0x7949 (Link DOWN)"
+
+        if mdix_setting == "mdi":
+            mdix_str = "MDI (To'g'ri kabel / Straight-Through)"
+        elif mdix_setting == "mdix":
+            mdix_str = "MDI-X (Krossover kabel / Crossover)"
+        else:
+            mdix_str = "Auto-MDIX (To'g'ri kabel aniqlangan)"
+
+        if ber_setting == "1.0e-5":
+            ber_str = "1.0e-5 (Kritik xatolik darajasi / High BER)"
+        elif ber_setting == "1.0e-9":
+            ber_str = "1.0e-9 (Degradatsiyalangan, xatoliklar mavjud)"
+        elif ber_setting and "< 1.0e-12" in ber_setting:
+            ber_str = "< 1.0e-12 (Xatoliksiz)"
+        elif ber_setting:
+            ber_str = f"{ber_setting}"
+        else:
+            ber_str = "< 1.0e-12 (Xatoliksiz)"
+
+        if eee_setting is False:
+            eee_str = "O'chirilgan (Disabled / IEEE 802.3az Off)"
+        else:
+            eee_str = "Faol (IEEE 802.3az Low Power Idle)"
+
+        if phy_tdr_fault == "open_pair_1_2":
+            tdr_str = f"Pairs 1-2: OPEN (~{phy_tdr_len:.1f}m), Pairs 3-8: OK"
+        elif phy_tdr_fault == "short_pair_3_6":
+            tdr_str = f"Pairs 3-6: SHORT (~{phy_tdr_len:.1f}m), Pairs 1-2, 7-8: OK"
+        elif phy_tdr_fault == "cross_talk":
+            tdr_str = f"Pairs 1-8: CROSSTALK (~{phy_tdr_len:.1f}m)"
+        elif phy_tdr_fault == "attenuation":
+            tdr_str = f"Pairs 1-8: ATTENUATION (~{phy_tdr_len:.1f}m)"
+        else:
+            tdr_str = f"Pairs 1-8: NORMAL (~{phy_tdr_len:.1f}m)"
+
         phy_rows = [
             ["PHY Chip ID", "0x001374 (Broadcom BCM54616S)", "Gigabit Ethernet PHY transceiver"],
-            ["Link Status Register (BMSR)", "0x796d (Link UP, Auto-Neg Complete)" if is_any_up else "0x7949 (Link DOWN)", "MII Basic Mode Status Register"],
+            ["Link Status Register (BMSR)", bmsr_str, "MII Basic Mode Status Register"],
             ["Auto-Negotiation Advertisement (ANAR)", "0x01e1 (1000BASE-T Full/Half, 100BASE-TX)", "IEEE 802.3 Clause 28 e'lon registri"],
             ["Link Partner Ability (LPA)", "0x41e1 (1000BASE-T Full, Pause cap)", "Qarama-qarshi tomon PHY imkoniyatlari"],
             ["1000BASE-T Control (MSRC)", "0x0e00 (Master mode, 1000BASE-T preferred)", "Gigabit PHY boshqaruv registri"],
-            ["MDI/MDI-X Holati", "Auto-MDIX (To'g'ri kabel aniqlangan)", "Fizik qatlam pin konfiguratsiyasi"],
-            ["Kabel Diagnostikasi (TDR)", "Pairs 1-8: NORMAL (~2.0m)", "Time-Domain Reflectometry (kabel test)"],
+            ["MDI/MDI-X Holati", mdix_str, "Fizik qatlam pin konfiguratsiyasi"],
+            ["Kabel Diagnostikasi (TDR)", tdr_str, "Time-Domain Reflectometry (kabel test)"],
             ["Signal-shovqin nisbati (SNR)", "34.5 dB (Margin +12.5 dB)", "Kabel signali sifati ko'rsatkichi"],
-            ["Bit Error Rate (BER)", "< 1.0e-12 (Xatoliksiz)", "Fizik sath bit xatolik ko'rsatkichi"],
+            ["Bit Error Rate (BER)", ber_str, "Fizik sath bit xatolik ko'rsatkichi"],
             ["PHY Harorati", "37.8 °C", "Ichki chip termal datchigi"],
-            ["Energy Efficient Ethernet (EEE)", "Faol (IEEE 802.3az Low Power Idle)", "Kam quvvatli tejamkor rejim"]
+            ["Energy Efficient Ethernet (EEE)", eee_str, "Kam quvvatli tejamkor rejim"]
         ]
 
         return [
@@ -964,6 +1080,69 @@ class DemoDriver(BaseDriver):
                 "port": p_num,
                 "link_id": lid,
                 "params": self.project["links"][lid]["params"],
+                "peer": peer,
+                "peer_port": pp
+            }
+
+    def port_hardware_config(self, name: str, port: int | str, config: dict) -> dict:
+        with self.lock:
+            self._require_running()
+            if name not in self.project["devices"]:
+                raise DriverError(f"{name} yo'q")
+            p_num = int(str(port).lower().replace("eth", ""))
+            ports = link_ports(self.project, name)
+            if p_num not in ports:
+                raise DriverError(f"Port {port} {name} qurilmasida ulanmagan")
+            lid, peer, pp = ports[p_num]
+            dev = self.project["devices"][name]
+            hw_store = dev.setdefault("config", {}).setdefault("hardware", {}).setdefault(str(p_num), {})
+            hw_store.update(config)
+
+            # Cable fault simulation
+            if "cable_fault" in config:
+                fault = config["cable_fault"]
+                if fault in ("open_pair_1_2", "short_pair_3_6"):
+                    self.update_link(lid, up=False)
+                elif fault in ("cross_talk", "attenuation"):
+                    loss_val = 50 if fault == "cross_talk" else 25
+                    l = self.project["links"].get(lid)
+                    if l:
+                        cur_params = dict(l.get("params") or {})
+                        cur_params["loss"] = loss_val
+                        self.update_link(lid, params=cur_params)
+                elif fault == "none":
+                    l = self.project["links"].get(lid)
+                    if l and l.get("up") is False:
+                        self.update_link(lid, up=True)
+
+            return {
+                "ok": True,
+                "device": name,
+                "port": p_num,
+                "link_id": lid,
+                "hardware": dev["config"]["hardware"][str(p_num)],
+                "peer": peer,
+                "peer_port": pp
+            }
+
+    def get_port_hardware(self, name: str, port: int | str) -> dict:
+        with self.lock:
+            self._require_running()
+            if name not in self.project["devices"]:
+                raise DriverError(f"{name} yo'q")
+            p_num = int(str(port).lower().replace("eth", ""))
+            ports = link_ports(self.project, name)
+            if p_num not in ports:
+                raise DriverError(f"Port {port} {name} qurilmasida ulanmagan")
+            lid, peer, pp = ports[p_num]
+            dev = self.project["devices"][name]
+            hw = (dev.get("config") or {}).get("hardware", {}).get(str(p_num), {})
+            return {
+                "ok": True,
+                "device": name,
+                "port": p_num,
+                "link_id": lid,
+                "hardware": hw,
                 "peer": peer,
                 "peer_port": pp
             }
