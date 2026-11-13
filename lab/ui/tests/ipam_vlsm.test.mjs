@@ -194,7 +194,7 @@ test('suggestSubnetsFromProject: detects WAN and LAN links from topology', () =>
   assert.ok(suggestions.some((s) => s.hosts >= 14 && s.name.startsWith('LAN_')))
 })
 
-test('suggestSubnetsFromProject: detects LAN links for laptop, workstation, ipphone, smartphone', () => {
+test('suggestSubnetsFromProject: detects LAN links for laptop, workstation, ipphone, smartphone, tablet, iot', () => {
   const project = {
     version: 1,
     name: 'test_endpoints_ipam',
@@ -204,16 +204,20 @@ test('suggestSubnetsFromProject: detects LAN links for laptop, workstation, ipph
       ws1: { id: 3, type: 'workstation' },
       phone1: { id: 4, type: 'ipphone' },
       sp1: { id: 5, type: 'smartphone' },
+      tab1: { id: 6, type: 'tablet' },
+      iot1: { id: 7, type: 'iot' },
     },
     links: {
       l1: { a: { dev: 'r1', port: 1 }, b: { dev: 'lap1', port: 1 } },
       l2: { a: { dev: 'r1', port: 2 }, b: { dev: 'ws1', port: 1 } },
       l3: { a: { dev: 'r1', port: 3 }, b: { dev: 'phone1', port: 1 } },
       l4: { a: { dev: 'r1', port: 4 }, b: { dev: 'sp1', port: 1 } },
+      l5: { a: { dev: 'r1', port: 5 }, b: { dev: 'tab1', port: 1 } },
+      l6: { a: { dev: 'r1', port: 6 }, b: { dev: 'iot1', port: 1 } },
     },
   }
 
   const suggestions = suggestSubnetsFromProject(project)
-  assert.equal(suggestions.length, 4)
+  assert.equal(suggestions.length, 6)
   assert.ok(suggestions.every((s) => s.hosts === 14 && s.name.startsWith('LAN_')))
 })

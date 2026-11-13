@@ -118,14 +118,16 @@ export const PALETTE_CATEGORIES: PaletteCategory[] = [
       { type: 'host', label: 'Desktop PC', sublabel: 'Desktop', tooltip: 'Standart shaxsiy kompyuter (Desktop PC)' },
       { type: 'laptop', label: 'Noutbuk', sublabel: 'Laptop', tooltip: 'Portativ noutbuk (Ethernet va Wi-Fi)' },
       { type: 'workstation', label: 'Ish stansiyasi', sublabel: 'Workstation', tooltip: 'Yuqori unumdor ish stansiyasi (Workstation)' },
+      { type: 'tablet', label: 'Planshet', sublabel: 'Tablet', tooltip: 'Portativ planshet (Wi-Fi va Sensor ekran)' },
       { type: 'server', label: 'Server', sublabel: 'Server 1U', tooltip: 'Tarmoq xizmatlari va dasturlar serveri' },
+      { type: 'iot', label: 'IoT Sensor', sublabel: 'IoT / Kamera', tooltip: 'Aqlli IoT datchik / sensor va monitoring kamerasi' },
     ],
   },
   {
     id: 'telecom',
     title: 'Telefon & Aloqa (Phones & Mobile)',
     items: [
-      { type: 'ipphone', label: 'IP Telefon VoIP', sublabel: 'VoIP Phone', tooltip: 'Cisco / SIP ovozli IP telefon (VoIP)' },
+      { type: 'ipphone', label: 'VoIP IP Telefon', sublabel: 'VoIP Phone', tooltip: 'Cisco / SIP ovozli IP telefon (VoIP)' },
       { type: 'smartphone', label: 'Smartfon', sublabel: 'Mobile', tooltip: 'Zamonaviy smartfon (Wi-Fi mobil aloqa)' },
     ],
   },

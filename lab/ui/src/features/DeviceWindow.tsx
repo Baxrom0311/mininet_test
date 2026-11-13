@@ -22,7 +22,13 @@ import { ServicesPane } from './ServicesPane'
 import { BrowserPane } from './BrowserPane'
 import { HardwareConfigDialog } from './HardwareConfigDialog'
 import { cn } from '@/lib/utils'
-import { Activity, ArrowDown, ArrowUp, Loader2, Phone, PhoneCall, PhoneOff, Power, Radio, RefreshCw, Settings, Volume2, Wifi, WifiOff, Zap } from 'lucide-react'
+import {
+  Activity, ArrowDown, ArrowUp, Battery,
+  Globe, History as HistoryIcon, Loader2, Phone, PhoneCall, PhoneForwarded,
+  PhoneIncoming, PhoneMissed, PhoneOff, PhoneOutgoing, Power,
+  Radio, RefreshCw, Settings, TerminalSquare,
+  Volume2, Wifi, WifiOff, Zap
+} from 'lucide-react'
 
 export function DeviceWindow({ win }: { win: Win }) {
   const name = win.ref
@@ -31,28 +37,36 @@ export function DeviceWindow({ win }: { win: Win }) {
   if (!d) return null
 
   const isServer = d.type === 'server' || !!d.config?.services || !!d.config?.role
-  const isHost = d.type === 'host' || d.type === 'laptop' || d.type === 'workstation'
-  const isVoip = d.type === 'ipphone'
-  const isWifi = d.type === 'laptop' || d.type === 'smartphone'
+  const isHost = d.type === 'host' || d.type === 'laptop' || d.type === 'workstation' || d.type === 'tablet' || d.type === 'smartphone'
+  const isVoip = d.type === 'ipphone' || d.type === 'smartphone'
+  const isWifi = d.type === 'laptop' || d.type === 'smartphone' || d.type === 'tablet'
   const isRouter = d.type === 'router' || d.type === 'sdnrouter'
+  const isSmartphone = d.type === 'smartphone'
 
-  const defaultTab = win.tab || (isServer ? 'services' : isVoip ? 'voip' : isHost ? 'browser' : isRunning ? 'cli' : 'cfg')
+  const defaultTab = win.tab || (
+    isServer ? 'services'
+    : d.type === 'ipphone' ? 'voip'
+    : d.type === 'smartphone' ? 'voip'
+    : (d.type === 'host' || d.type === 'laptop' || d.type === 'workstation' || d.type === 'tablet') ? 'browser'
+    : isRunning ? 'cli'
+    : 'cfg'
+  )
 
   const tabs = [
+    ...(isVoip
+      ? [{ id: 'voip', label: isSmartphone ? '📱 Telefon' : 'VoIP / SIP Teruvchi', render: () => <VoipDialerPane name={name} isSmartphone={isSmartphone} /> }]
+      : []),
+    ...(isHost
+      ? [{ id: 'browser', label: isSmartphone ? '🌐 Veb-brauzer' : 'Veb-brauzer (Browser)', render: () => <BrowserPane name={name} /> }]
+      : []),
+    ...(isWifi
+      ? [{ id: 'wifi', label: isSmartphone ? '📶 Wi-Fi' : 'Wi-Fi Sozlamalari', render: () => <WifiClientPane name={name} /> }]
+      : []),
     ...(isServer
       ? [{ id: 'services', label: 'Xizmatlar (Services)', render: () => <ServicesPane name={name} /> }]
       : []),
-    ...(isHost
-      ? [{ id: 'browser', label: 'Veb-brauzer (Browser)', render: () => <BrowserPane name={name} /> }]
-      : []),
-    { id: 'cfg', label: 'Sozlama', render: () => <ConfigPane key={name + JSON.stringify(d.config)} name={name} /> },
-    ...(isVoip
-      ? [{ id: 'voip', label: 'VoIP / SIP Teruvchi', render: () => <VoipDialerPane name={name} /> }]
-      : []),
-    ...(isWifi
-      ? [{ id: 'wifi', label: 'Wi-Fi Sozlamalari', render: () => <WifiClientPane name={name} /> }]
-      : []),
-    { id: 'cli', label: 'CLI', flush: true, render: () => <TerminalPane name={name} active={defaultTab === 'cli'} /> },
+    { id: 'cfg', label: isSmartphone ? '⚙️ Sozlama' : 'Sozlama', render: () => <ConfigPane key={name + JSON.stringify(d.config)} name={name} /> },
+    { id: 'cli', label: isSmartphone ? '💻 Terminal' : 'CLI', flush: true, render: () => <TerminalPane name={name} active={defaultTab === 'cli'} /> },
     { id: 'hw', label: 'Hardware & Portlar', render: () => <InspectPane name={name} which="hw" active={defaultTab === 'hw'} /> },
     { id: 'tbl', label: 'Jadvallar', render: () => <InspectPane name={name} which="tables" active={defaultTab === 'tbl'} /> },
     ...(isRouter
@@ -60,7 +74,7 @@ export function DeviceWindow({ win }: { win: Win }) {
       : []),
   ]
 
-  const activeTab = tabs.some((t) => t.id === defaultTab) ? defaultTab : (isServer ? 'services' : 'cfg')
+  const activeTab = tabs.some((t) => t.id === defaultTab) ? defaultTab : (isServer ? 'services' : isVoip ? 'voip' : 'cfg')
 
   return (
     <WindowFrame
@@ -69,6 +83,13 @@ export function DeviceWindow({ win }: { win: Win }) {
       title={name}
       sub={`${d.type === 'server' && d.config?.role ? serverRoleLabel(d.config.role) : devLabel(d.type)} · id ${d.id}`}
     >
+      {isSmartphone && (
+        <SmartphoneHeader
+          name={name}
+          activeTab={activeTab}
+          onSelectTab={(tabId) => updateWin(win.id, { tab: tabId })}
+        />
+      )}
       <KeepAliveTabs active={activeTab} onChange={(t) => updateWin(win.id, { tab: t })} tabs={tabs} />
     </WindowFrame>
   )
@@ -239,35 +260,366 @@ export const CHASSIS_NAMES: Record<DeviceType, string> = {
   ipphone: 'Cisco Unified IP Phone 8800 (Dual Gigabit RJ45)',
   smartphone: 'Mobile Terminal Chassis (Wi-Fi 6 ax + Cellular)',
   server: 'Enterprise 1U Rack Server (Quad Gigabit)',
+  tablet: 'Touch Tablet Chassis (Wi-Fi 6 ax)',
+  iot: 'IoT Edge Gateway (Embedded Controller)',
+}
+
+// ======================= Smartphone Mobil Holat Paneli & Mini-Ilovalar =======================
+function SmartphoneHeader({
+  name,
+  activeTab,
+  onSelectTab,
+}: {
+  name: string
+  activeTab: string
+  onSelectTab: (tabId: string) => void
+}) {
+  const p = useStore((s) => s.project)
+  const d = p.devices[name]
+  const [time, setTime] = useState(() => new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setTime(new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))
+    }, 1000)
+    return () => clearInterval(timer)
+  }, [])
+
+  // Check Wi-Fi association
+  const wifiLinks = Object.entries(p.links).filter(
+    ([_, l]) => (l.a.dev === name || l.b.dev === name) && l.params.medium === 'wifi'
+  )
+  const activeWifiLink = wifiLinks.find(([_, l]) => l.up !== false)
+  const currentAp = activeWifiLink
+    ? (activeWifiLink[1].a.dev === name ? activeWifiLink[1].b.dev : activeWifiLink[1].a.dev)
+    : d?.config?.wifi_associated_ap || null
+  const wifiSsid = currentAp ? (p.devices[currentAp]?.config?.ssid || `netlab-${currentAp}`) : null
+
+  const miniApps = [
+    { id: 'voip', label: 'Telefon (Dialer)', icon: Phone, badge: d?.config?.extension || 'VoIP' },
+    { id: 'browser', label: 'Veb-brauzer', icon: Globe },
+    { id: 'wifi', label: 'Wi-Fi Tezkor', icon: Wifi, badge: wifiSsid || (activeWifiLink ? 'Ulangan' : 'Uzilgan') },
+    { id: 'cfg', label: 'Sozlamalar', icon: Settings },
+    { id: 'cli', label: 'Terminal', icon: TerminalSquare },
+  ]
+
+  return (
+    <div className="flex flex-col border-b border-border/60 bg-gradient-to-b from-zinc-950 via-zinc-900 to-zinc-950">
+      {/* Mobil holat paneli (Status Bar) */}
+      <div className="flex items-center justify-between px-3 py-1.5 text-xs select-none border-b border-zinc-800/80">
+        {/* Signal kuchi (📶 5G NetLab Mobile) */}
+        <div className="flex items-center gap-1.5 font-mono text-[11px] text-zinc-300">
+          <span className="flex items-end gap-0.5 h-3" title="Mobil Tarmoq: 5G SA (4/4 Bar)">
+            <span className="w-1 h-1.5 rounded-xs bg-emerald-400" />
+            <span className="w-1 h-2 rounded-xs bg-emerald-400" />
+            <span className="w-1 h-2.5 rounded-xs bg-emerald-400" />
+            <span className="w-1 h-3 rounded-xs bg-emerald-400" />
+          </span>
+          <span className="font-bold text-[10px] text-emerald-400 tracking-tight">5G</span>
+          <span className="hidden sm:inline text-zinc-400 text-[10px]">NetLab</span>
+        </div>
+
+        {/* Dynamic Notch / Front Camera / Soat */}
+        <div className="flex items-center gap-1.5 px-3 py-0.5 rounded-full bg-zinc-900 border border-zinc-700/60 shadow-inner">
+          <span className="h-2 w-2 rounded-full bg-zinc-950 border border-zinc-600 ring-1 ring-zinc-800" />
+          <span className="font-mono text-[11px] font-semibold text-zinc-200">{time}</span>
+        </div>
+
+        {/* Wi-Fi & Batareya 99% */}
+        <div className="flex items-center gap-2 font-mono text-[11px]">
+          {currentAp ? (
+            <span className="flex items-center gap-1 text-sky-400 text-[10px]" title={`Wi-Fi ulangan: ${wifiSsid} (${currentAp})`}>
+              <Wifi className="h-3 w-3" />
+              <span className="hidden sm:inline max-w-[80px] truncate">{wifiSsid}</span>
+            </span>
+          ) : (
+            <span className="flex items-center gap-1 text-zinc-500 text-[10px]" title="Wi-Fi ulanmagan">
+              <WifiOff className="h-3 w-3" />
+            </span>
+          )}
+          <span className="flex items-center gap-1 font-semibold text-emerald-400 text-[10.5px]">
+            <Battery className="h-3.5 w-3.5 fill-emerald-400/20 text-emerald-400" />
+            <span>99%</span>
+          </span>
+        </div>
+      </div>
+
+      {/* Mini-Ilovalar Switcher (Dock) */}
+      <div className="flex items-center gap-1 px-2 py-1.5 bg-zinc-950/70 overflow-x-auto select-none">
+        {miniApps.map((app) => {
+          const Icon = app.icon
+          const isActive = activeTab === app.id
+          return (
+            <button
+              key={app.id}
+              onClick={() => onSelectTab(app.id)}
+              className={cn(
+                "flex-1 min-w-[70px] flex items-center justify-center gap-1.5 py-1 px-2 rounded-lg text-xs font-medium transition-all",
+                isActive
+                  ? "bg-gradient-to-r from-sky-600 to-indigo-600 text-white shadow font-semibold"
+                  : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800/60"
+              )}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{app.label}</span>
+              {app.badge && (
+                <span className={cn(
+                  "hidden md:inline text-[9px] px-1 py-0.2 rounded font-mono",
+                  isActive ? "bg-white/20 text-white" : "bg-zinc-800 text-zinc-400"
+                )}>
+                  {app.badge}
+                </span>
+              )}
+            </button>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+// ======================= ITU-T G.107 E-Model MOS Calculation =======================
+interface ItuMosResult {
+  rFactor: number
+  mos: number
+  label: string
+  color: 'emerald' | 'lime' | 'amber' | 'orange' | 'rose'
+}
+
+function computeItuMos(codec: string, rttMs: number, jitterMs: number, lossPct: number): ItuMosResult {
+  const oneWayDelay = rttMs / 2 + jitterMs * 2
+  let Id = 0
+  if (oneWayDelay < 100) {
+    Id = 0.024 * oneWayDelay
+  } else {
+    Id = 0.024 * oneWayDelay + 0.11 * (oneWayDelay - 177.3)
+  }
+
+  let Ie0 = 0
+  let Bpl = 4.3
+  let A = 0 // advantage factor
+
+  if (codec === 'g711' || codec === 'g711u') {
+    Ie0 = 0
+    Bpl = 4.3
+  } else if (codec === 'g711a') {
+    Ie0 = 0
+    Bpl = 4.3
+  } else if (codec === 'g729') {
+    Ie0 = 11
+    Bpl = 19.0
+  } else if (codec === 'opus') {
+    Ie0 = 1.5
+    Bpl = 22.0
+    A = 3.0 // ITU-T G.107.1 wideband/fullband advantage
+  }
+
+  const effectiveLoss = Math.min(100, Math.max(0, lossPct))
+  const Ie = Ie0 + (95 - Ie0) * (effectiveLoss / (effectiveLoss + Bpl))
+
+  const R0 = 93.2
+  const Is = 1.4
+  let R = R0 - Is - Id - Ie + A
+  R = Math.max(0, Math.min(100, R))
+
+  let mos = 1.0
+  if (R <= 0) {
+    mos = 1.0
+  } else if (R >= 100) {
+    mos = 4.5
+  } else {
+    mos = 1 + 0.035 * R + R * (R - 60) * (100 - R) * 7e-6
+  }
+  mos = Math.max(1.0, Math.min(4.5, mos))
+
+  let label = "A'lo (Excellent)"
+  let color: 'emerald' | 'lime' | 'amber' | 'orange' | 'rose' = 'emerald'
+  if (mos >= 4.30) {
+    label = "A'lo (Excellent)"
+    color = 'emerald'
+  } else if (mos >= 4.03) {
+    label = "Yaxshi (Good)"
+    color = 'lime'
+  } else if (mos >= 3.60) {
+    label = "Qoniqarli (Fair)"
+    color = 'amber'
+  } else if (mos >= 3.10) {
+    label = "Yomon (Poor)"
+    color = 'orange'
+  } else {
+    label = "Yaroqsiz (Bad)"
+    color = 'rose'
+  }
+
+  return {
+    rFactor: Math.round(R * 10) / 10,
+    mos: Math.round(mos * 100) / 100,
+    label,
+    color,
+  }
+}
+
+interface CallRecord {
+  id: string
+  direction: 'incoming' | 'outgoing' | 'missed'
+  number: string
+  contactName: string
+  timestamp: string
+  duration: number
+  codec: string
+  mos: number
+}
+
+const CODEC_DETAILS: Record<string, { label: string; short: string; bitRate: string; sampleRate: string; pt: number; desc: string }> = {
+  opus: {
+    label: 'Opus HD (Adaptive VBR · 32 kbps · 48 kHz · RFC 6716)',
+    short: 'Opus HD',
+    bitRate: '32 kbps',
+    sampleRate: '48 kHz (Fullband)',
+    pt: 111,
+    desc: 'Yuqori sifatli Full-Band moslashuvchan audio kodek',
+  },
+  g711u: {
+    label: 'G.711 u-law (PCMU · 64 kbps · 8 kHz · ITU-T G.711)',
+    short: 'G.711u (PCMU)',
+    bitRate: '64 kbps',
+    sampleRate: '8 kHz (Narrowband)',
+    pt: 0,
+    desc: 'Standart Shimoliy Amerika & Yaponiya PCM kodeki',
+  },
+  g711a: {
+    label: 'G.711 a-law (PCMA · 64 kbps · 8 kHz · ITU-T G.711)',
+    short: 'G.711a (PCMA)',
+    bitRate: '64 kbps',
+    sampleRate: '8 kHz (Narrowband)',
+    pt: 8,
+    desc: 'Standart Yevropa va Xalqaro PCM kodeki',
+  },
+  g729: {
+    label: 'G.729 (CS-ACELP · 8 kbps · 8 kHz · ITU-T G.729A)',
+    short: 'G.729 (8 kbps)',
+    bitRate: '8 kbps',
+    sampleRate: '8 kHz (Narrowband)',
+    pt: 18,
+    desc: 'Yuqori siqish koeffitsiyenti bilan tarmoq tejamkor kodek',
+  },
 }
 
 // ======================= VoIP / SIP Teruvchi =======================
-function VoipDialerPane({ name }: { name: string }) {
+function VoipDialerPane({ name, isSmartphone }: { name: string; isSmartphone?: boolean }) {
   const p = useStore((s) => s.project)
   const isRunning = useStore((s) => s.status.running)
   const d = p.devices[name]
   const [cfg, setCfg] = useState<Record<string, any>>(() => JSON.parse(JSON.stringify(d?.config || {})))
   const [ext, setExt] = useState<string>(cfg.extension || String(100 + (d?.id ?? 1)))
   const [sipServer, setSipServer] = useState<string>(cfg.sip_server || '10.0.1.254')
-  const [codec, setCodec] = useState<string>(cfg.codec || 'g711')
+  const [codec, setCodec] = useState<string>(cfg.codec || (isSmartphone ? 'opus' : 'g711u'))
 
   const [dialNum, setDialNum] = useState<string>('')
-  const [callState, setCallState] = useState<'idle' | 'calling' | 'ringing' | 'connected' | 'ended'>('idle')
+  const [callState, setCallState] = useState<'idle' | 'calling' | 'ringing' | 'connected' | 'ended' | 'incoming'>('idle')
   const [callDuration, setCallDuration] = useState<number>(0)
-  const [sipLogs, setSipLogs] = useState<string[]>([
-    `[${clock()}] SIP User-Agent: Cisco-IPPhone/8845-SIP Initialized`,
-    `[${clock()}] Ext: ${cfg.extension || String(100 + (d?.id ?? 1))} | PBX: ${cfg.sip_server || '10.0.1.254'}:5060`,
-    `[${clock()}] Holat: Ro'yxatdan o'tgan (200 OK, expires=3600)`,
+  const [targetContact, setTargetContact] = useState<string>('')
+  const [incomingCaller, setIncomingCaller] = useState<{ number: string; name: string }>({ number: '102', name: 'IP Phone 2' })
+
+  // Active view tab in right pane / mobile view
+  const [dialerViewTab, setDialerViewTab] = useState<'telemetry' | 'history' | 'contacts' | 'sip' | 'settings'>('telemetry')
+  const [historyFilter, setHistoryFilter] = useState<'all' | 'incoming' | 'outgoing' | 'missed'>('all')
+
+  // Live call quality telemetry metrics
+  const [telemetry, setTelemetry] = useState<{
+    rtt: number
+    jitter: number
+    loss: number
+    pktsSent: number
+    pktsRecv: number
+  }>({
+    rtt: 22.4,
+    jitter: 1.8,
+    loss: 0.0,
+    pktsSent: 0,
+    pktsRecv: 0,
+  })
+
+  // Equalizer visualizer heights (8 bars)
+  const [equalizerBars, setEqualizerBars] = useState<number[]>([15, 30, 60, 85, 70, 45, 90, 25])
+
+  // Call History
+  const [callHistory, setCallHistory] = useState<CallRecord[]>([
+    {
+      id: 'h1',
+      direction: 'incoming',
+      number: '102',
+      contactName: 'IP Phone 2 (Oshxona)',
+      timestamp: 'Bugun 14:15',
+      duration: 142,
+      codec: 'opus',
+      mos: 4.45,
+    },
+    {
+      id: 'h2',
+      direction: 'outgoing',
+      number: '103',
+      contactName: 'IP Phone 3 (Direktor)',
+      timestamp: 'Bugun 11:30',
+      duration: 88,
+      codec: 'g711u',
+      mos: 4.38,
+    },
+    {
+      id: 'h3',
+      direction: 'missed',
+      number: '104',
+      contactName: 'Smartfon (Menejer)',
+      timestamp: 'Kecha 17:48',
+      duration: 0,
+      codec: 'g729',
+      mos: 3.92,
+    },
   ])
 
+  const [sipLogs, setSipLogs] = useState<string[]>([
+    `[${clock()}] SIP User-Agent: ${isSmartphone ? 'NetLab-Mobile-VoLTE/2.4' : 'Cisco-IPPhone/8845-SIP'} Initialized`,
+    `[${clock()}] Ext: ${cfg.extension || String(100 + (d?.id ?? 1))} | PBX: ${cfg.sip_server || '10.0.1.254'}:5060`,
+    `[${clock()}] Holat: Ro'yxatdan o'tgan (200 OK, expires=3600, Contact: <sip:${ext}@${name}>)`,
+  ])
+
+  // Timer for connected call
   useEffect(() => {
-    let t: any
+    let timer: any
+    let packetTimer: any
+    let eqTimer: any
+
     if (callState === 'connected') {
-      t = setInterval(() => setCallDuration((d) => d + 1), 1000)
+      timer = setInterval(() => setCallDuration((d) => d + 1), 1000)
+
+      packetTimer = setInterval(() => {
+        setTelemetry((prev) => {
+          const jitterDelta = (Math.random() - 0.5) * 0.4
+          const rttDelta = (Math.random() - 0.5) * 1.5
+          return {
+            ...prev,
+            rtt: Math.max(16, Math.min(38, Math.round((prev.rtt + rttDelta) * 10) / 10)),
+            jitter: Math.max(0.8, Math.min(3.5, Math.round((prev.jitter + jitterDelta) * 10) / 10)),
+            pktsSent: prev.pktsSent + 50,
+            pktsRecv: prev.pktsRecv + 50,
+          }
+        })
+      }, 1000)
+
+      eqTimer = setInterval(() => {
+        setEqualizerBars(Array.from({ length: 8 }, () => Math.floor(Math.random() * 80) + 15))
+      }, 150)
     } else {
-      setCallDuration(0)
+      if (callState !== 'ended') {
+        setCallDuration(0)
+      }
     }
-    return () => clearInterval(t)
+
+    return () => {
+      clearInterval(timer)
+      clearInterval(packetTimer)
+      clearInterval(eqTimer)
+    }
   }, [callState])
 
   const playTone = (freq1: number, freq2: number) => {
@@ -292,7 +644,7 @@ function VoipDialerPane({ name }: { name: string }) {
         ctx.close()
       }, 100)
     } catch {
-      // Audio not supported or permitted
+      // Audio not permitted/supported
     }
   }
 
@@ -309,32 +661,49 @@ function VoipDialerPane({ name }: { name: string }) {
     }
   }
 
+  const getContactNameByNum = (num: string): string => {
+    const match = Object.entries(p.devices).find(([n, dev]) => {
+      const devExt = dev.config?.extension || (dev.type === 'ipphone' ? String(100 + dev.id) : n)
+      return devExt === num || n === num
+    })
+    if (match) return `${match[0]} (${match[1].type === 'smartphone' ? 'Smartfon' : 'IP-Phone'})`
+    return `Abonent ${num}`
+  }
+
+  const ituMos = computeItuMos(codec, telemetry.rtt, telemetry.jitter, telemetry.loss)
+
   const handleCall = () => {
     if (!dialNum.trim()) {
       toast('Raqamni kiriting (masalan: 102)', 'warn')
       return
     }
-    setCallState('calling')
     const target = dialNum.trim()
+    const cName = getContactNameByNum(target)
+    setTargetContact(cName)
+    setCallState('calling')
+
+    const pt = CODEC_DETAILS[codec]?.pt ?? 0
     setSipLogs((prev) => [
       ...prev,
       `[${clock()}] --> INVITE sip:${target}@${sipServer}:5060 SIP/2.0`,
-      `[${clock()}]     From: <sip:${ext}@${sipServer}>;tag=netlab-c7a`,
+      `[${clock()}]     From: <sip:${ext}@${sipServer}>;tag=netlab-${Math.random().toString(36).slice(2, 7)}`,
       `[${clock()}]     To: <sip:${target}@${sipServer}>`,
       `[${clock()}]     Call-ID: call-${Date.now()}@${name}`,
       `[${clock()}]     CSeq: 101 INVITE`,
-      `[${clock()}]     Content-Type: application/sdp (m=audio RTP/AVP ${codec === 'g729' ? 18 : 0})`,
+      `[${clock()}]     Contact: <sip:${ext}@${name}:5060>`,
+      `[${clock()}]     Content-Type: application/sdp (m=audio RTP/AVP ${pt} · Codec: ${codec.toUpperCase()})`,
     ])
 
     setTimeout(() => {
       setSipLogs((prev) => [
         ...prev,
-        `[${clock()}] <-- SIP/2.0 100 Trying (PBX marshrutlash)`,
+        `[${clock()}] <-- SIP/2.0 100 Trying (PBX marshrutlash boshlandi)`,
       ])
     }, 450)
 
     setTimeout(() => {
       setCallState('ringing')
+      playTone(440, 480)
       setSipLogs((prev) => [
         ...prev,
         `[${clock()}] <-- SIP/2.0 180 Ringing (Qurilma jiringlamoqda)`,
@@ -343,29 +712,120 @@ function VoipDialerPane({ name }: { name: string }) {
 
     setTimeout(() => {
       setCallState('connected')
+      setTelemetry((prev) => ({ ...prev, pktsSent: 50, pktsRecv: 50 }))
       setSipLogs((prev) => [
         ...prev,
         `[${clock()}] <-- SIP/2.0 200 OK (Chaqiruv qabul qilindi)`,
         `[${clock()}] --> ACK sip:${target}@${sipServer}:5060 SIP/2.0`,
-        `[${clock()}] <=== RTP Ovoz oqimi faol: Codec ${codec.toUpperCase()} · 50 pkt/s · MOS 4.38 ===>`,
+        `[${clock()}] <=== RTP Ovoz oqimi faol: ${codec.toUpperCase()} · 50 pkt/s · MOS ${ituMos.mos} (${ituMos.label}) ===>`,
       ])
       toast(`📞 VoIP aloqa o'rnatildi: Ext ${target}`, 'ok')
     }, 2200)
   }
 
   const handleEndCall = () => {
-    const target = dialNum.trim()
+    const target = dialNum.trim() || targetContact || '102'
+    const durationSnapshot = callDuration
     setCallState('ended')
+
     setSipLogs((prev) => [
       ...prev,
       `[${clock()}] --> BYE sip:${target}@${sipServer}:5060 SIP/2.0`,
-      `[${clock()}] <-- SIP/2.0 200 OK (Aloqa yakunlandi)`,
-      `[${clock()}] Qo'ng'iroq davomiyligi: ${fmtDuration(callDuration)}`,
+      `[${clock()}] <-- SIP/2.0 200 OK (Aloqa muvaffaqiyatli yakunlandi)`,
+      `[${clock()}] Qo'ng'iroq davomiyligi: ${fmtDuration(durationSnapshot)} · Yakuniy MOS: ${ituMos.mos}`,
     ])
-    toast(`Qo'ng'iroq yakunlandi`, 'info')
+    toast(`Qo'ng'iroq yakunlandi (${fmtDuration(durationSnapshot)})`, 'info')
+
+    // Append to call history
+    const newRecord: CallRecord = {
+      id: 'rec-' + Date.now(),
+      direction: 'outgoing',
+      number: target,
+      contactName: targetContact || getContactNameByNum(target),
+      timestamp: `Bugun ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+      duration: durationSnapshot,
+      codec,
+      mos: ituMos.mos,
+    }
+    setCallHistory((prev) => [newRecord, ...prev])
+
     setTimeout(() => {
       setCallState('idle')
+      setCallDuration(0)
     }, 1500)
+  }
+
+  const handleSimulateIncomingCall = () => {
+    if (callState !== 'idle') return
+    const randomCallers = [
+      { number: '102', name: 'IP Phone 2 (Bosh ofis)' },
+      { number: '103', name: 'Smartfon (Menejer)' },
+      { number: '105', name: 'VoIP Reception' },
+    ]
+    const chosen = randomCallers[Math.floor(Math.random() * randomCallers.length)]
+    setIncomingCaller(chosen)
+    setDialNum(chosen.number)
+    setTargetContact(chosen.name)
+    setCallState('incoming')
+    playTone(440, 480)
+
+    setSipLogs((prev) => [
+      ...prev,
+      `[${clock()}] <-- INVITE sip:${ext}@${sipServer}:5060 SIP/2.0`,
+      `[${clock()}]     From: <sip:${chosen.number}@${sipServer}>;tag=pbx-in-${Date.now().toString().slice(-4)}`,
+      `[${clock()}]     To: <sip:${ext}@${sipServer}>`,
+      `[${clock()}] --> SIP/2.0 180 Ringing (Kiruvchi chaqiruv jiringlamoqda)`,
+    ])
+    toast(`📲 Kiruvchi qo'ng'iroq: ${chosen.name} (${chosen.number})`, 'info')
+  }
+
+  const handleAnswerIncoming = () => {
+    setCallState('connected')
+    setTelemetry((prev) => ({ ...prev, pktsSent: 50, pktsRecv: 50 }))
+    setSipLogs((prev) => [
+      ...prev,
+      `[${clock()}] --> SIP/2.0 200 OK (Chaqiruv qabul qilindi)`,
+      `[${clock()}] <-- ACK sip:${ext}@${sipServer}:5060 SIP/2.0`,
+      `[${clock()}] <=== RTP Ovoz oqimi faol: ${codec.toUpperCase()} · MOS ${ituMos.mos} ===>`,
+    ])
+    toast(`Qo'ng'iroq qabul qilindi!`, 'ok')
+  }
+
+  const handleDeclineIncoming = () => {
+    const callerSnapshot = incomingCaller
+    setCallState('ended')
+    setSipLogs((prev) => [
+      ...prev,
+      `[${clock()}] --> SIP/2.0 486 Busy Here (Chaqiruv rad etildi)`,
+      `[${clock()}] <-- ACK sip:${ext}@${sipServer}:5060 SIP/2.0`,
+    ])
+    toast(`Kiruvchi chaqiruv rad etildi`, 'warn')
+
+    // Append to call history as missed
+    const missedRecord: CallRecord = {
+      id: 'missed-' + Date.now(),
+      direction: 'missed',
+      number: callerSnapshot.number,
+      contactName: callerSnapshot.name,
+      timestamp: `Bugun ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+      duration: 0,
+      codec,
+      mos: 0,
+    }
+    setCallHistory((prev) => [missedRecord, ...prev])
+
+    setTimeout(() => {
+      setCallState('idle')
+      setCallDuration(0)
+    }, 1200)
+  }
+
+  const handleRedial = (number: string) => {
+    setDialNum(number)
+    const cName = getContactNameByNum(number)
+    setTargetContact(cName)
+    setDialerViewTab('telemetry')
+    toast(`${number} terildi`, 'info')
   }
 
   const saveSettings = async () => {
@@ -377,7 +837,7 @@ function VoipDialerPane({ name }: { name: string }) {
     }
     setCfg(updated)
     await saveDeviceConfig(name, updated)
-    toast(`${name}: VoIP sozlamalari saqlandi (Ext: ${ext.trim()})`, 'ok')
+    toast(`${name}: VoIP sozlamalari saqlandi (Ext: ${ext.trim()}, Codec: ${codec})`, 'ok')
   }
 
   const otherPhones = Object.entries(p.devices)
@@ -394,28 +854,51 @@ function VoipDialerPane({ name }: { name: string }) {
     return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
   }
 
+  const filteredHistory = callHistory.filter((rec) => {
+    if (historyFilter === 'all') return true
+    return rec.direction === historyFilter
+  })
+
   return (
-    <div className="flex flex-col gap-4 p-1">
-      {/* Top Banner */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/50 bg-card/40 p-3">
+    <div className="flex flex-col gap-3 p-1">
+      {/* Top Banner with Device Identity and Status */}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border/50 bg-card/40 p-3 shadow-xs">
         <div className="flex items-center gap-2.5">
           <div className="grid h-9 w-9 place-items-center rounded-lg bg-sky-500/10 text-sky-400">
             <Phone className="h-5 w-5" />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <span className="font-semibold text-foreground text-sm">Cisco Unified IP Phone 8845</span>
+              <span className="font-semibold text-foreground text-sm">
+                {isSmartphone ? 'Smartphone VoLTE / SIP Client' : 'Cisco Unified IP Phone 8845'}
+              </span>
               <Badge variant="outline" className="text-[10px] border-sky-500/40 text-sky-400">
-                VoIP / SIP
+                {isSmartphone ? 'VoLTE / Wi-Fi Calling' : 'SIP / RTP Phone'}
+              </Badge>
+              <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-400">
+                {CODEC_DETAILS[codec]?.short || codec.toUpperCase()}
               </Badge>
             </div>
             <div className="text-xs text-muted-foreground">
-              Ichki raqam: <strong className="text-foreground font-mono">{ext}</strong> · PBX Server: <strong className="text-foreground font-mono">{sipServer}</strong>
+              Ichki raqam: <strong className="text-foreground font-mono">{ext}</strong> · PBX: <strong className="text-foreground font-mono">{sipServer}:5060</strong>
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
+          {callState === 'idle' && (
+            <Button
+              size="xs"
+              variant="outline"
+              className="h-7 text-xs border-dashed gap-1 text-sky-400 hover:text-sky-300"
+              onClick={handleSimulateIncomingCall}
+              title="Tashqi qurilmadan kiruvchi qo'ng'iroqni simulyatsiya qilish"
+            >
+              <PhoneIncoming className="h-3.5 w-3.5" />
+              <span>Kiruvchi qo'ng'iroqni sinash</span>
+            </Button>
+          )}
+
           <span className={cn(
             "inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium",
             isRunning ? "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30" : "bg-amber-500/15 text-amber-300 border border-amber-500/30"
@@ -426,12 +909,13 @@ function VoipDialerPane({ name }: { name: string }) {
         </div>
       </div>
 
-      {/* Main Grid: Dialer Console & Settings/Logs */}
+      {/* Main Grid: Left Column (LCD Screen & Matrix Keypad), Right Column (Tabs: Telemetry, History, Contacts, SIP) */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-        {/* Left Column: Realistic IP Phone Console (5 cols) */}
+        {/* Left Column: Realistic IP Phone Console / Smartphone Dialer (5 cols) */}
         <div className="lg:col-span-5 flex flex-col gap-3 rounded-2xl border border-zinc-700/80 bg-gradient-to-b from-zinc-900 via-neutral-900 to-zinc-950 p-4 shadow-xl">
           {/* LCD Screen Display */}
-          <div className="flex flex-col justify-between overflow-hidden rounded-xl border-2 border-zinc-700 bg-gradient-to-b from-sky-950/60 to-zinc-950 p-3 shadow-inner min-h-[140px]">
+          <div className="flex flex-col justify-between overflow-hidden rounded-xl border-2 border-zinc-700 bg-gradient-to-b from-sky-950/60 to-zinc-950 p-3 shadow-inner min-h-[145px]">
+            {/* Screen Header */}
             <div className="flex items-center justify-between text-[11px] font-mono text-sky-300/80 border-b border-sky-800/40 pb-1.5">
               <span className="flex items-center gap-1">
                 <Volume2 className="h-3 w-3 text-sky-400" />
@@ -440,59 +924,77 @@ function VoipDialerPane({ name }: { name: string }) {
               <span className="text-[10px] text-zinc-400">{clock()}</span>
             </div>
 
-            {/* Dialed digits / Call Status */}
+            {/* Dialed digits / Live Call Status */}
             <div className="my-2 flex flex-col justify-center">
-              <div className="font-mono text-2xl font-bold tracking-wider text-white select-all break-all">
-                {dialNum || (callState === 'idle' ? <span className="text-zinc-500 text-lg">Raqamni tering...</span> : '')}
-              </div>
-              <div className="mt-1 flex items-center gap-1.5 text-xs font-mono">
-                {callState === 'idle' && (
-                  <span className="text-zinc-400 text-[11px]">Tayyor · SIP 200 OK</span>
-                )}
-                {callState === 'calling' && (
-                  <span className="text-amber-300 animate-pulse flex items-center gap-1">
-                    <Loader2 className="h-3 w-3 animate-spin" /> INVITE yuborilmoqda...
-                  </span>
-                )}
-                {callState === 'ringing' && (
-                  <span className="text-sky-300 animate-pulse flex items-center gap-1">
-                    <PhoneCall className="h-3 w-3" /> 180 Ringing (Jiringlamoqda)...
-                  </span>
-                )}
-                {callState === 'connected' && (
-                  <span className="text-emerald-400 font-semibold flex items-center gap-1">
-                    <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
-                    ALOQADA · {fmtDuration(callDuration)}
-                  </span>
-                )}
-                {callState === 'ended' && (
-                  <span className="text-rose-400">Aloqa yakunlandi</span>
-                )}
-              </div>
+              {callState === 'incoming' ? (
+                <div className="flex flex-col items-center justify-center py-1 text-center animate-pulse">
+                  <div className="text-[11px] uppercase tracking-wider text-amber-300 font-semibold flex items-center gap-1">
+                    <PhoneIncoming className="h-3.5 w-3.5 animate-bounce" /> Kiruvchi qo'ng'iroq
+                  </div>
+                  <div className="font-mono text-xl font-bold text-white mt-0.5">
+                    {incomingCaller.name} ({incomingCaller.number})
+                  </div>
+                  <div className="text-[10px] text-zinc-400 font-mono">SIP INVITE qabul qilindi</div>
+                </div>
+              ) : (
+                <>
+                  <div className="font-mono text-2xl font-bold tracking-wider text-white select-all break-all">
+                    {dialNum || (callState === 'idle' ? <span className="text-zinc-500 text-lg">Raqamni tering...</span> : '')}
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5 text-xs font-mono">
+                    {callState === 'idle' && (
+                      <span className="text-zinc-400 text-[11px]">Tayyor · SIP 200 OK</span>
+                    )}
+                    {callState === 'calling' && (
+                      <span className="text-amber-300 animate-pulse flex items-center gap-1 font-semibold">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" /> INVITE yuborilmoqda...
+                      </span>
+                    )}
+                    {callState === 'ringing' && (
+                      <span className="text-sky-300 animate-pulse flex items-center gap-1 font-semibold">
+                        <PhoneCall className="h-3.5 w-3.5 animate-bounce" /> 180 Ringing (Jiringlamoqda)...
+                      </span>
+                    )}
+                    {callState === 'connected' && (
+                      <span className="text-emerald-400 font-semibold flex items-center gap-1.5">
+                        <span className="h-2 w-2 rounded-full bg-emerald-400 animate-ping" />
+                        ALOQADA · {fmtDuration(callDuration)}
+                      </span>
+                    )}
+                    {callState === 'ended' && (
+                      <span className="text-rose-400 font-medium">Qo'ng'iroq yakunlandi</span>
+                    )}
+                  </div>
+                </>
+              )}
             </div>
 
             {/* Active Call Audio Stats / Waveform */}
             {callState === 'connected' ? (
-              <div className="mt-1 pt-1.5 border-t border-emerald-900/40 flex items-center justify-between text-[10px] font-mono text-emerald-300/90">
+              <div className="mt-1 pt-1.5 border-t border-emerald-900/40 flex items-center justify-between text-[10.5px] font-mono text-emerald-300/90">
                 <div className="flex items-center gap-1">
-                  <span className="h-2 w-1 bg-emerald-400 animate-bounce" style={{ animationDelay: '0ms' }} />
-                  <span className="h-3 w-1 bg-emerald-400 animate-bounce" style={{ animationDelay: '150ms' }} />
-                  <span className="h-4 w-1 bg-emerald-400 animate-bounce" style={{ animationDelay: '300ms' }} />
-                  <span className="h-2 w-1 bg-emerald-400 animate-bounce" style={{ animationDelay: '450ms' }} />
-                  <span className="ml-1">MOS: 4.38 (A'lo)</span>
+                  {equalizerBars.slice(0, 6).map((h, i) => (
+                    <span
+                      key={i}
+                      className="w-1 rounded-xs bg-emerald-400 transition-all duration-150"
+                      style={{ height: `${Math.max(4, Math.floor(h / 6))}px` }}
+                    />
+                  ))}
+                  <span className="ml-1 font-semibold">MOS: {ituMos.mos}</span>
+                  <span className="text-[9.5px] opacity-80">({ituMos.label})</span>
                 </div>
-                <span>Codec: {codec.toUpperCase()}</span>
+                <span>Codec: {CODEC_DETAILS[codec]?.short}</span>
               </div>
             ) : (
               <div className="text-[10px] text-zinc-500 font-mono flex items-center justify-between">
-                <span>Cisco IP Phone 8845</span>
-                <span>HD Audio</span>
+                <span>{isSmartphone ? '5G HD Voice / VoLTE' : 'Cisco IP Phone 8845'}</span>
+                <span>ITU-T G.107 E-Model</span>
               </div>
             )}
           </div>
 
           {/* 3x4 Matrix Keypad */}
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-2 select-none">
             {[
               ['1', ''],
               ['2', 'ABC'],
@@ -510,7 +1012,8 @@ function VoipDialerPane({ name }: { name: string }) {
               <button
                 key={k}
                 onClick={() => handleKeyPress(k)}
-                className="group flex flex-col items-center justify-center h-11 rounded-lg border border-zinc-700/80 bg-gradient-to-b from-zinc-800 to-zinc-850 hover:from-zinc-700 hover:to-zinc-800 active:scale-95 shadow font-mono text-zinc-200 transition-all select-none"
+                disabled={callState === 'calling' || callState === 'ringing'}
+                className="group flex flex-col items-center justify-center h-11 rounded-lg border border-zinc-700/80 bg-gradient-to-b from-zinc-800 to-zinc-850 hover:from-zinc-700 hover:to-zinc-800 active:scale-95 shadow font-mono text-zinc-200 transition-all select-none disabled:opacity-50"
               >
                 <span className="text-base font-bold leading-tight group-hover:text-white">{k}</span>
                 {sub && <span className="text-[8px] tracking-wider text-zinc-400 -mt-0.5">{sub}</span>}
@@ -518,16 +1021,34 @@ function VoipDialerPane({ name }: { name: string }) {
             ))}
           </div>
 
-          {/* Action Call / End & Clear Buttons */}
+          {/* Action Call / End / Answer Buttons */}
           <div className="grid grid-cols-2 gap-2 pt-1">
-            {callState === 'connected' || callState === 'calling' || callState === 'ringing' ? (
+            {callState === 'incoming' ? (
+              <>
+                <Button
+                  className="h-10 gap-2 bg-emerald-600 hover:bg-emerald-500 text-white font-semibold shadow-lg transition-transform active:scale-95"
+                  onClick={handleAnswerIncoming}
+                >
+                  <PhoneCall className="h-4 w-4" />
+                  Javob berish
+                </Button>
+                <Button
+                  variant="destructive"
+                  className="h-10 gap-2 bg-rose-600 hover:bg-rose-500 text-white font-semibold shadow-lg transition-transform active:scale-95"
+                  onClick={handleDeclineIncoming}
+                >
+                  <PhoneOff className="h-4 w-4" />
+                  Rad etish
+                </Button>
+              </>
+            ) : callState === 'connected' || callState === 'calling' || callState === 'ringing' ? (
               <Button
                 variant="destructive"
                 className="col-span-2 h-10 gap-2 bg-rose-600 hover:bg-rose-500 text-white font-semibold shadow-lg transition-transform active:scale-95"
                 onClick={handleEndCall}
               >
                 <PhoneOff className="h-4 w-4" />
-                Aloqani tugatish
+                Aloqani tugatish ({fmtDuration(callDuration)})
               </Button>
             ) : (
               <Button
@@ -544,6 +1065,7 @@ function VoipDialerPane({ name }: { name: string }) {
               size="sm"
               className="border-zinc-700 bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700 hover:text-white"
               onClick={() => setDialNum((p) => p.slice(0, -1))}
+              disabled={callState !== 'idle' && callState !== 'connected'}
             >
               ⌫ O'chirish
             </Button>
@@ -552,79 +1074,399 @@ function VoipDialerPane({ name }: { name: string }) {
               size="sm"
               className="border-zinc-700 bg-zinc-800/80 text-zinc-300 hover:bg-zinc-700 hover:text-white"
               onClick={() => setDialNum('')}
+              disabled={callState !== 'idle' && callState !== 'connected'}
             >
               Tozalash (C)
             </Button>
           </div>
         </div>
 
-        {/* Right Column: SIP Settings, Quick Contacts, and SIP Protocol Log (7 cols) */}
+        {/* Right Column: Tabbed Views (7 cols) - Telemetry, History, Contacts, SIP Protocol */}
         <div className="lg:col-span-7 flex flex-col gap-3">
-          {/* Settings Section */}
-          <Section title="SIP va PBX Server Konfiguratsiyasi">
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 p-3">
-              <Field label="Ichki raqam (Extension)">
-                <Input value={ext} onChange={(e) => setExt(e.target.value.trim())} placeholder="101" />
-              </Field>
-              <Field label="SIP / PBX Server IP">
-                <Input value={sipServer} onChange={(e) => setSipServer(e.target.value.trim())} placeholder="10.0.1.254" />
-              </Field>
-              <Field label="Audio Codec">
-                <Select
-                  value={codec}
-                  onChange={setCodec}
-                  options={[
-                    { value: 'g711', label: 'G.711u (PCMU · 64 kbps)' },
-                    { value: 'g711a', label: 'G.711a (PCMA · 64 kbps)' },
-                    { value: 'g729', label: 'G.729 (8 kbps · siqilgan)' },
-                  ]}
-                />
-              </Field>
-            </div>
-            <div className="px-3 pb-3 flex justify-end">
-              <Button size="sm" onClick={saveSettings}>
-                Sozlamalarni saqlash
-              </Button>
-            </div>
-          </Section>
+          {/* Sub Navigation Bar for Right Column */}
+          <div className="flex items-center gap-1 rounded-xl border border-border/60 bg-muted/30 p-1 select-none overflow-x-auto">
+            <button
+              onClick={() => setDialerViewTab('telemetry')}
+              className={cn(
+                "flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-medium transition-colors",
+                dialerViewTab === 'telemetry' ? "bg-background text-foreground shadow-xs font-semibold" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Activity className="h-3.5 w-3.5 text-emerald-400" />
+              <span>MOS Telemetriya</span>
+            </button>
+            <button
+              onClick={() => setDialerViewTab('history')}
+              className={cn(
+                "flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-medium transition-colors",
+                dialerViewTab === 'history' ? "bg-background text-foreground shadow-xs font-semibold" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <HistoryIcon className="h-3.5 w-3.5 text-sky-400" />
+              <span>Qo'ng'iroqlar tarixi</span>
+              {callHistory.length > 0 && (
+                <span className="text-[10px] px-1 rounded-full bg-sky-500/10 text-sky-400 font-mono">
+                  {callHistory.length}
+                </span>
+              )}
+            </button>
+            <button
+              onClick={() => setDialerViewTab('contacts')}
+              className={cn(
+                "flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-medium transition-colors",
+                dialerViewTab === 'contacts' ? "bg-background text-foreground shadow-xs font-semibold" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <PhoneForwarded className="h-3.5 w-3.5 text-amber-400" />
+              <span>Kontaktlar</span>
+            </button>
+            <button
+              onClick={() => setDialerViewTab('sip')}
+              className={cn(
+                "flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-medium transition-colors",
+                dialerViewTab === 'sip' ? "bg-background text-foreground shadow-xs font-semibold" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Radio className="h-3.5 w-3.5 text-purple-400" />
+              <span>SIP Log</span>
+            </button>
+            <button
+              onClick={() => setDialerViewTab('settings')}
+              className={cn(
+                "flex-1 flex items-center justify-center gap-1.5 py-1.5 px-2 rounded-lg text-xs font-medium transition-colors",
+                dialerViewTab === 'settings' ? "bg-background text-foreground shadow-xs font-semibold" : "text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Settings className="h-3.5 w-3.5" />
+              <span>Sozlash</span>
+            </button>
+          </div>
 
-          {/* Quick Contacts Selector */}
-          {otherPhones.length > 0 && (
-            <Section title="Tezkor terish (Topologiyadagi boshqa qurilmalar)">
-              <div className="flex flex-wrap gap-2 p-3">
+          {/* Tab 1: ITU-T G.107 MOS Telemetriya View */}
+          {dialerViewTab === 'telemetry' && (
+            <div className="flex flex-col gap-3">
+              {/* MOS Card */}
+              <div className="rounded-xl border border-border/60 bg-card/60 p-3.5 shadow-xs">
+                <div className="flex items-center justify-between pb-2 border-b border-border/40">
+                  <div className="flex items-center gap-2">
+                    <span className="font-semibold text-foreground text-sm">ITU-T G.107 E-Model MOS Bahosi</span>
+                    <Badge variant="outline" className="text-[10px] border-emerald-500/40 text-emerald-400">
+                      Standard E-Model
+                    </Badge>
+                  </div>
+                  <div className="text-xs font-mono text-muted-foreground">
+                    R-Factor: <strong className="text-foreground">{ituMos.rFactor}</strong> / 100
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 my-3">
+                  {/* Big MOS Display */}
+                  <div className="flex flex-col items-center justify-center p-3 rounded-xl bg-gradient-to-b from-zinc-900 to-zinc-950 border border-zinc-800">
+                    <div className="text-xs text-muted-foreground uppercase tracking-wide">MOS Bahosi</div>
+                    <div className="font-mono text-3xl font-extrabold text-emerald-400 my-0.5">
+                      {ituMos.mos}
+                    </div>
+                    <Badge className={cn(
+                      "text-[10px] font-medium mt-0.5",
+                      ituMos.color === 'emerald' ? "bg-emerald-500/20 text-emerald-300 border-emerald-500/40"
+                      : ituMos.color === 'lime' ? "bg-lime-500/20 text-lime-300 border-lime-500/40"
+                      : ituMos.color === 'amber' ? "bg-amber-500/20 text-amber-300 border-amber-500/40"
+                      : "bg-rose-500/20 text-rose-300 border-rose-500/40"
+                    )}>
+                      {ituMos.label}
+                    </Badge>
+                  </div>
+
+                  {/* Delay & Jitter */}
+                  <div className="flex flex-col justify-between p-3 rounded-xl bg-zinc-900/60 border border-zinc-800">
+                    <div>
+                      <div className="text-[11px] text-muted-foreground">Kechikish (RTT)</div>
+                      <div className="font-mono text-lg font-bold text-foreground">
+                        {telemetry.rtt} <span className="text-xs text-muted-foreground font-normal">ms</span>
+                      </div>
+                    </div>
+                    <div className="mt-2 pt-2 border-t border-zinc-800/80">
+                      <div className="text-[11px] text-muted-foreground">Jitter (O'zgaruvchanlik)</div>
+                      <div className="font-mono text-lg font-bold text-sky-400">
+                        {telemetry.jitter} <span className="text-xs text-muted-foreground font-normal">ms</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Loss & Packets */}
+                  <div className="flex flex-col justify-between p-3 rounded-xl bg-zinc-900/60 border border-zinc-800">
+                    <div>
+                      <div className="text-[11px] text-muted-foreground">Paket Yo'qotish (Loss)</div>
+                      <div className="font-mono text-lg font-bold text-emerald-400">
+                        {telemetry.loss.toFixed(1)} <span className="text-xs text-muted-foreground font-normal">%</span>
+                      </div>
+                    </div>
+                    <div className="mt-2 pt-2 border-t border-zinc-800/80">
+                      <div className="text-[11px] text-muted-foreground">RTP Oqimi (Chiquvchi/Kiruvchi)</div>
+                      <div className="font-mono text-sm font-semibold text-foreground">
+                        {callState === 'connected' ? '50 pkt/s' : '0 pkt/s'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
+                {/* MOS Rating Scale Progress Bar */}
+                <div className="space-y-1.5 mt-2">
+                  <div className="flex items-center justify-between text-[10.5px] font-mono text-muted-foreground">
+                    <span>1.0 Yaroqsiz</span>
+                    <span>3.1 Yomon</span>
+                    <span>3.6 Qoniqarli</span>
+                    <span>4.0 Yaxshi</span>
+                    <span className="text-emerald-400 font-semibold">4.5 A'lo</span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800 flex">
+                    <div
+                      className="h-full bg-gradient-to-r from-rose-500 via-amber-400 to-emerald-400 transition-all duration-300"
+                      style={{ width: `${Math.min(100, Math.max(10, ((ituMos.mos - 1) / 3.5) * 100))}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Codec Details Card */}
+              <div className="rounded-xl border border-border/60 bg-card/60 p-3.5 shadow-xs">
+                <div className="flex items-center justify-between pb-2 border-b border-border/40">
+                  <span className="font-semibold text-foreground text-sm">Tanlangan Kodek Parametrlari</span>
+                  <Badge variant="outline" className="text-[10px] font-mono">
+                    PT: {CODEC_DETAILS[codec]?.pt}
+                  </Badge>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 my-3 text-xs">
+                  <div className="p-2.5 rounded-lg bg-muted/40 border border-border/40">
+                    <div className="text-[10.5px] text-muted-foreground">Kodek Nomi</div>
+                    <div className="font-semibold text-foreground font-mono mt-0.5">{CODEC_DETAILS[codec]?.short}</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-muted/40 border border-border/40">
+                    <div className="text-[10.5px] text-muted-foreground">Bit Tezligi (Bitrate)</div>
+                    <div className="font-semibold text-foreground font-mono mt-0.5">{CODEC_DETAILS[codec]?.bitRate}</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-muted/40 border border-border/40">
+                    <div className="text-[10.5px] text-muted-foreground">Chastota (Sample Rate)</div>
+                    <div className="font-semibold text-foreground font-mono mt-0.5">{CODEC_DETAILS[codec]?.sampleRate}</div>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-muted/40 border border-border/40">
+                    <div className="text-[10.5px] text-muted-foreground">Paketizatsiya (ptime)</div>
+                    <div className="font-semibold text-foreground font-mono mt-0.5">20 ms (50 pps)</div>
+                  </div>
+                </div>
+                <div className="text-[11px] text-muted-foreground italic">
+                  {CODEC_DETAILS[codec]?.desc}
+                </div>
+              </div>
+
+              {/* Live Audio Equalizer Visualizer during Call */}
+              {callState === 'connected' && (
+                <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 p-3 flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Volume2 className="h-4 w-4 text-emerald-400 animate-pulse" />
+                    <span className="text-xs font-medium text-emerald-300">RTP Audio Spektr & Equalizer (Jonli Ovoz)</span>
+                  </div>
+                  <div className="flex items-end gap-1.5 h-6">
+                    {equalizerBars.map((h, i) => (
+                      <span
+                        key={i}
+                        className="w-1.5 rounded-t-xs bg-emerald-400 transition-all duration-150"
+                        style={{ height: `${Math.max(4, Math.floor(h / 4))}px` }}
+                      />
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Tab 2: Qo'ng'iroqlar Tarixi (Call History) */}
+          {dialerViewTab === 'history' && (
+            <div className="flex flex-col gap-3">
+              {/* History Filters */}
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1 rounded-lg border border-border/60 bg-muted/30 p-0.5 text-xs">
+                  {(['all', 'incoming', 'outgoing', 'missed'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      onClick={() => setHistoryFilter(mode)}
+                      className={cn(
+                        "py-1 px-2.5 rounded-md font-medium transition-colors",
+                        historyFilter === mode ? "bg-background text-foreground shadow-xs font-semibold" : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {mode === 'all' && 'Barchasi'}
+                      {mode === 'incoming' && 'Kiruvchi ↙️'}
+                      {mode === 'outgoing' && 'Chiquvchi ↗️'}
+                      {mode === 'missed' && 'Qoldirilgan ❌'}
+                    </button>
+                  ))}
+                </div>
+
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="h-7 text-xs text-muted-foreground hover:text-foreground"
+                  onClick={() => setCallHistory([])}
+                >
+                  Tarixni tozalash
+                </Button>
+              </div>
+
+              {/* History List */}
+              <div className="flex flex-col gap-1.5 max-h-[380px] overflow-y-auto pr-1">
+                {filteredHistory.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-border/80 p-8 text-center text-xs text-muted-foreground">
+                    Qo'ng'iroqlar tarixi mavjud emas
+                  </div>
+                ) : (
+                  filteredHistory.map((rec) => (
+                    <div
+                      key={rec.id}
+                      className="flex items-center justify-between p-2.5 rounded-xl border border-border/50 bg-card/40 hover:bg-card/70 transition-colors"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className={cn(
+                          "grid h-8 w-8 place-items-center rounded-lg",
+                          rec.direction === 'incoming' ? "bg-emerald-500/15 text-emerald-400"
+                          : rec.direction === 'outgoing' ? "bg-sky-500/15 text-sky-400"
+                          : "bg-rose-500/15 text-rose-400"
+                        )}>
+                          {rec.direction === 'incoming' && <PhoneIncoming className="h-4 w-4" />}
+                          {rec.direction === 'outgoing' && <PhoneOutgoing className="h-4 w-4" />}
+                          {rec.direction === 'missed' && <PhoneMissed className="h-4 w-4" />}
+                        </div>
+                        <div>
+                          <div className="flex items-center gap-2">
+                            <span className="font-semibold text-foreground text-xs">{rec.contactName}</span>
+                            <span className="font-mono text-[11px] text-muted-foreground">({rec.number})</span>
+                            {rec.direction === 'missed' && (
+                              <Badge variant="destructive" className="text-[9px] px-1.5 py-0">Qoldirilgan</Badge>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 text-[10.5px] text-muted-foreground font-mono mt-0.5">
+                            <span>{rec.timestamp}</span>
+                            <span>·</span>
+                            <span>{rec.duration > 0 ? fmtDuration(rec.duration) : "00:00"}</span>
+                            {rec.codec && (
+                              <>
+                                <span>·</span>
+                                <span className="uppercase text-sky-400">{rec.codec}</span>
+                              </>
+                            )}
+                            {rec.mos > 0 && (
+                              <>
+                                <span>·</span>
+                                <span className="text-emerald-400 font-semibold">MOS {rec.mos}</span>
+                              </>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        className="h-7 gap-1 text-xs border-zinc-700 bg-zinc-800 hover:bg-zinc-700 text-zinc-200"
+                        onClick={() => handleRedial(rec.number)}
+                        title="Qayta terish"
+                      >
+                        <PhoneCall className="h-3 w-3 text-emerald-400" />
+                        <span className="hidden sm:inline">Qayta terish</span>
+                      </Button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 3: Kontaktlar (Quick Contacts) */}
+          {dialerViewTab === 'contacts' && (
+            <div className="flex flex-col gap-3">
+              <div className="text-xs text-muted-foreground">
+                Topologiyada mavjud boshqa VoIP telefonlar va smartfonlar:
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                 {otherPhones.map((ph) => (
                   <button
                     key={ph.name}
-                    onClick={() => setDialNum(ph.ext)}
-                    className="flex items-center gap-1.5 rounded-lg border border-border/60 bg-card/50 px-2.5 py-1 text-xs hover:border-foreground/40 hover:bg-accent transition-colors"
+                    onClick={() => handleRedial(ph.ext)}
+                    className="flex items-center justify-between p-2.5 rounded-xl border border-border/60 bg-card/50 hover:border-foreground/40 hover:bg-accent/60 transition-colors text-left"
                   >
-                    <DeviceIcon type={ph.type} size={16} />
-                    <span className="font-medium text-foreground">{ph.name}</span>
-                    <span className="font-mono text-[10.5px] text-muted-foreground">({ph.ext})</span>
+                    <div className="flex items-center gap-2.5">
+                      <div className="grid h-8 w-8 place-items-center rounded-lg bg-sky-500/10 text-sky-400">
+                        <DeviceIcon type={ph.type} size={18} />
+                      </div>
+                      <div>
+                        <div className="font-medium text-foreground text-xs">{ph.name}</div>
+                        <div className="font-mono text-[10.5px] text-muted-foreground">
+                          Ext: <strong className="text-foreground">{ph.ext}</strong>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 text-xs text-emerald-400 font-medium">
+                      <PhoneCall className="h-3.5 w-3.5" />
+                      <span>Terish</span>
+                    </div>
                   </button>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* Tab 4: SIP Signallash Oqimi (Call Flow Log) */}
+          {dialerViewTab === 'sip' && (
+            <Section
+              title="SIP Protokoli Signallash Oqimi (RFC 3261 Call Flow)"
+              right={
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  className="h-6 text-[11px]"
+                  onClick={() => setSipLogs([`[${clock()}] SIP signallash jurnali tozalandi`])}
+                >
+                  Tozalash
+                </Button>
+              }
+            >
+              <pre className="max-h-64 overflow-auto rounded-b-lg bg-zinc-950/95 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
+                {sipLogs.join('\n')}
+              </pre>
             </Section>
           )}
 
-          {/* SIP Signaling Transaction Protocol Log */}
-          <Section
-            title="SIP Protokoli Signallash Oqimi (Call Flow Telemetriya)"
-            right={
-              <Button
-                size="xs"
-                variant="ghost"
-                className="h-6 text-[11px]"
-                onClick={() => setSipLogs([`[${clock()}] SIP log tozalandi`])}
-              >
-                Tozalash
-              </Button>
-            }
-          >
-            <pre className="max-h-56 overflow-auto rounded-b-lg bg-zinc-950/90 p-3 font-mono text-[11px] leading-relaxed text-zinc-300">
-              {sipLogs.join('\n')}
-            </pre>
-          </Section>
+          {/* Tab 5: Sozlash (SIP Configuration) */}
+          {dialerViewTab === 'settings' && (
+            <Section title="SIP va PBX Server Konfiguratsiyasi">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 p-3">
+                <Field label="Ichki raqam (Extension)">
+                  <Input value={ext} onChange={(e) => setExt(e.target.value.trim())} placeholder="101" />
+                </Field>
+                <Field label="SIP / PBX Server IP">
+                  <Input value={sipServer} onChange={(e) => setSipServer(e.target.value.trim())} placeholder="10.0.1.254" />
+                </Field>
+                <Field label="Standart Kodek">
+                  <Select
+                    value={codec}
+                    onChange={setCodec}
+                    options={[
+                      { value: 'opus', label: 'Opus HD (Adaptive · 48 kHz)' },
+                      { value: 'g711u', label: 'G.711 u-law (PCMU · 64 kbps)' },
+                      { value: 'g711a', label: 'G.711 a-law (PCMA · 64 kbps)' },
+                      { value: 'g729', label: 'G.729 (8 kbps · siqilgan)' },
+                    ]}
+                  />
+                </Field>
+              </div>
+              <div className="px-3 pb-3 flex justify-end">
+                <Button size="sm" onClick={saveSettings}>
+                  Sozlamalarni saqlash
+                </Button>
+              </div>
+            </Section>
+          )}
         </div>
       </div>
     </div>

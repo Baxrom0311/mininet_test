@@ -623,5 +623,106 @@ class TestCiscoIOSCLI(unittest.TestCase):
         assert len(cands) == 3
 
 
+    # ═══════════════════════════════════════════════════════════════════
+    # 8. Cisco CLI & Terminal Enhancements Verification Tests
+    # ═══════════════════════════════════════════════════════════════════
+
+    def test_api_quote_cleaning_and_execution(self):
+        """REST API orqali buyruqlardagi ortiqcha va yopilmagan tirnoqlarni tozalash."""
+        app = create_app()
+        client = TestClient(app)
+
+        payload = {
+            "commands": [
+                "show ip interface brief'",
+                "show ip route\"",
+                "'show version'",
+            ]
+        }
+        resp = client.post("/api/device/R-Quote/cli/exec", json=payload)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert len(data["results"]) == 3
+        assert "GigabitEthernet0/0" in data["results"][0]["output"]
+        assert "Codes:" in data["results"][1]["output"]
+        assert "Cisco IOS Software" in data["results"][2]["output"]
+
+    def test_api_enable_disable_noop(self):
+        """USER_EXEC da disable no-op, PRIV_EXEC da enable no-op bo'lishi."""
+        app = create_app()
+        client = TestClient(app)
+
+        # 1. USER_EXEC rejimida disable -> no-op
+        resp1 = client.post("/api/device/R-Noop/cli/exec", json={"command": "disable"})
+        assert resp1.status_code == 200
+        assert resp1.json()["prompt"] == "R-Noop>"
+        assert resp1.json()["mode"] == "user_exec"
+        assert resp1.json()["output"] == ""
+
+        # 2. PRIV_EXEC ga o'tish
+        client.post("/api/device/R-Noop/cli/exec", json={"command": "enable"})
+
+        # 3. PRIV_EXEC rejimida enable -> no-op
+        resp2 = client.post("/api/device/R-Noop/cli/exec", json={"command": "enable"})
+        assert resp2.status_code == 200
+        assert resp2.json()["prompt"] == "R-Noop#"
+        assert resp2.json()["mode"] == "priv_exec"
+        assert resp2.json()["output"] == ""
+
+        resp3 = client.post("/api/device/R-Noop/cli/exec", json={"command": "en"})
+        assert resp3.status_code == 200
+        assert resp3.json()["prompt"] == "R-Noop#"
+        assert resp3.json()["output"] == ""
+
+    def test_api_show_alone_incomplete(self):
+        """Yolg'iz 'show' kiritilganda yo'naltiruvchi incomplete command xabari."""
+        app = create_app()
+        client = TestClient(app)
+
+        resp = client.post("/api/device/R-Sh/cli/exec", json={"command": "show"})
+        assert resp.status_code == 200
+        expected = "% Incomplete command. Masalan: show ip interface brief, show running-config, show ip route, show version, show interfaces"
+        assert resp.json()["output"] == expected
+
+    def test_api_linux_commands_guidance(self):
+        """Cisco CLI ichida Linux buyruqlari kiritilganda tushunarli yo'naltiruvchi xabar berish."""
+        app = create_app()
+        client = TestClient(app)
+
+        linux_cmds = ["ls", "cat /etc/passwd", "pwd", "cd /var", "grep foo test", "mkdir mylab", "ifconfig", "ip a"]
+        for cmd in linux_cmds:
+            resp = client.post("/api/device/R-Linux/cli/exec", json={"command": cmd})
+            assert resp.status_code == 200
+            expected = f"% Noma'lum Cisco buyrug'i: '{cmd}'. Bu Cisco IOS qobig'i. Linux buyruqlari uchun terminal qobig'ini 'bash' ga o'tkazing."
+            assert resp.json()["output"] == expected
+
+    def test_all_config_modes_direct_show_api(self):
+        """Barcha config rejimlarida to'g'ridan-to'g'ri 'show' va 'do show' ishlashi."""
+        app = create_app()
+        client = TestClient(app)
+
+        # CONFIG rejimida
+        setup = client.post("/api/device/R-CfgShow/cli/exec", json={"commands": ["en", "conf t"]})
+        assert setup.json()["prompt"] == "R-CfgShow(config)#"
+
+        r_show = client.post("/api/device/R-CfgShow/cli/exec", json={"command": "show ip interface brief"})
+        assert "GigabitEthernet0/0" in r_show.json()["output"]
+        assert r_show.json()["prompt"] == "R-CfgShow(config)#"
+
+        r_doshow = client.post("/api/device/R-CfgShow/cli/exec", json={"command": "do show ip route"})
+        assert "Codes:" in r_doshow.json()["output"]
+        assert r_doshow.json()["prompt"] == "R-CfgShow(config)#"
+
+        # CONFIG_IF rejimida
+        client.post("/api/device/R-CfgShow/cli/exec", json={"command": "interface GigabitEthernet0/0"})
+        r_if_show = client.post("/api/device/R-CfgShow/cli/exec", json={"command": "show running-config"})
+        assert "hostname R-CfgShow" in r_if_show.json()["output"]
+        assert "config-if" in r_if_show.json()["prompt"]
+
+        r_if_doshow = client.post("/api/device/R-CfgShow/cli/exec", json={"command": "do show version"})
+        assert "Cisco IOS Software" in r_if_doshow.json()["output"]
+        assert "config-if" in r_if_doshow.json()["prompt"]
+
+
 if __name__ == "__main__":
     unittest.main()

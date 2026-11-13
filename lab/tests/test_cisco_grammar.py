@@ -314,5 +314,179 @@ class TestCiscoGrammar(unittest.TestCase):
         assert ios2.interfaces["GigabitEthernet0/1"].switchport_mode == "trunk"
         assert ios2.interfaces["GigabitEthernet0/1"].trunk_vlans == "10,20,30"
 
+    def test_user_exec_disable_noop(self):
+        """USER_EXEC (>) rejimida 'disable' yoki 'dis' no-op bo'lishi kerak."""
+        ios = CiscoIOSEmulator(hostname="R1")
+        assert ios.mode == PromptMode.USER_EXEC
+        assert ios.get_prompt() == "R1>"
+
+        res_dis1 = ios.execute("disable")
+        assert res_dis1["output"] == ""
+        assert ios.mode == PromptMode.USER_EXEC
+        assert ios.get_prompt() == "R1>"
+
+        res_dis2 = ios.execute("dis")
+        assert res_dis2["output"] == ""
+        assert ios.mode == PromptMode.USER_EXEC
+        assert ios.get_prompt() == "R1>"
+
+    def test_priv_exec_enable_noop(self):
+        """PRIV_EXEC (#) rejimida 'enable' yoki 'en' no-op bo'lishi kerak."""
+        ios = CiscoIOSEmulator(hostname="R1")
+        ios.execute("enable")
+        assert ios.mode == PromptMode.PRIV_EXEC
+        assert ios.get_prompt() == "R1#"
+
+        res_en1 = ios.execute("enable")
+        assert res_en1["output"] == ""
+        assert ios.mode == PromptMode.PRIV_EXEC
+        assert ios.get_prompt() == "R1#"
+
+        res_en2 = ios.execute("en")
+        assert res_en2["output"] == ""
+        assert ios.mode == PromptMode.PRIV_EXEC
+        assert ios.get_prompt() == "R1#"
+
+    def test_all_config_modes_direct_show_and_do_show(self):
+        """Barcha config rejimlarida ((config)#, (config-if)#, router ospf, router bgp)
+        to'g'ridan-to'g'ri 'show ...' va 'do show ...' ishlashi."""
+        ios = CiscoIOSEmulator(hostname="R-Config")
+        ios.execute("enable")
+        ios.execute("conf t")
+        assert ios.mode == PromptMode.CONFIG
+
+        # 1. Global config mode (config)#
+        res1 = ios.execute("show ip interface brief")
+        assert "GigabitEthernet0/0" in res1["output"]
+        assert ios.mode == PromptMode.CONFIG
+        assert ios.get_prompt() == "R-Config(config)#"
+
+        res2 = ios.execute("do show ip interface brief")
+        assert "GigabitEthernet0/0" in res2["output"]
+        assert ios.mode == PromptMode.CONFIG
+        assert ios.get_prompt() == "R-Config(config)#"
+
+        # 2. Interface config mode (config-if)#
+        ios.execute("interface GigabitEthernet0/0")
+        assert ios.mode == PromptMode.CONFIG_IF
+        res3 = ios.execute("show ip route")
+        assert "Codes:" in res3["output"]
+        assert ios.mode == PromptMode.CONFIG_IF
+        assert "config-if" in ios.get_prompt()
+
+        res4 = ios.execute("do show ip route")
+        assert "Codes:" in res4["output"]
+        assert ios.mode == PromptMode.CONFIG_IF
+        assert "config-if" in ios.get_prompt()
+
+        # 3. Router OSPF mode (config-router)#
+        ios.execute("exit")
+        ios.execute("router ospf 1")
+        assert ios.mode == PromptMode.CONFIG_ROUTER_OSPF
+        res5 = ios.execute("show running-config")
+        assert "hostname R-Config" in res5["output"]
+        assert ios.mode == PromptMode.CONFIG_ROUTER_OSPF
+        assert "config-router" in ios.get_prompt()
+
+        res6 = ios.execute("do show running-config")
+        assert "hostname R-Config" in res6["output"]
+        assert ios.mode == PromptMode.CONFIG_ROUTER_OSPF
+        assert "config-router" in ios.get_prompt()
+
+        # 4. Router BGP mode (config-router)#
+        ios.execute("exit")
+        ios.execute("router bgp 65001")
+        assert ios.mode == PromptMode.CONFIG_ROUTER_BGP
+        res7 = ios.execute("show version")
+        assert "Cisco IOS Software" in res7["output"]
+        assert ios.mode == PromptMode.CONFIG_ROUTER_BGP
+        assert "config-router" in ios.get_prompt()
+
+        res8 = ios.execute("do show version")
+        assert "Cisco IOS Software" in res8["output"]
+        assert ios.mode == PromptMode.CONFIG_ROUTER_BGP
+        assert "config-router" in ios.get_prompt()
+
+    def test_quote_cleaning_advanced(self):
+        """Buyruqlarni tozalashda yopilmagan yoki ortiqcha tirnoqlar (' va \") to'liq tozalanadi."""
+        ios = CiscoIOSEmulator(hostname="R1")
+        # Trailing single quote
+        res1 = ios.execute("show ip interface brief'")
+        assert "Interface" in res1["output"]
+        assert "GigabitEthernet0/0" in res1["output"]
+
+        # Trailing double quote
+        res2 = ios.execute('show ip route"')
+        assert "Codes:" in res2["output"]
+
+        # Leading quote without closing
+        res3 = ios.execute("'show version")
+        assert "Cisco IOS Software" in res3["output"]
+
+        # Inner stray quotes
+        res4 = ios.execute("show 'ip' interface 'brief'")
+        assert "Interface" in res4["output"]
+
+        # In config mode with quotes
+        ios.execute("enable")
+        ios.execute("conf t")
+        res5 = ios.execute("do show 'ip int br'")
+        assert "Interface" in res5["output"]
+
+        # Typographic quotes
+        res6 = ios.execute("‘show version’")
+        assert "Cisco IOS Software" in res6["output"]
+
+    def test_show_alone_incomplete_command(self):
+        """Agar 'show' yolg'iz kiritilsa:
+        '% Incomplete command. Masalan: show ip interface brief, show running-config, show ip route, show version, show interfaces'
+        """
+        ios = CiscoIOSEmulator(hostname="R1")
+        expected = "% Incomplete command. Masalan: show ip interface brief, show running-config, show ip route, show version, show interfaces"
+
+        res1 = ios.execute("show")
+        assert res1["output"] == expected
+
+        res2 = ios.execute("sh")
+        assert res2["output"] == expected
+
+        # In config mode
+        ios.execute("en")
+        ios.execute("conf t")
+        res3 = ios.execute("show")
+        assert res3["output"] == expected
+
+        res4 = ios.execute("do show")
+        assert res4["output"] == expected
+
+    def test_linux_commands_guidance(self):
+        """Agar Cisco CLI ichida Linux buyruqlari ('ls', 'cat', 'pwd', 'cd', 'grep', 'mkdir', 'ifconfig', 'ip a')
+        kiritilsa, yo'naltiruvchi xabar berishi."""
+        ios = CiscoIOSEmulator(hostname="R1")
+        linux_cmds = ["ls", "cat /etc/hosts", "pwd", "cd /tmp", "grep foo bar", "mkdir test", "ifconfig", "ip a"]
+
+        for cmd in linux_cmds:
+            res = ios.execute(cmd)
+            expected = f"% Noma'lum Cisco buyrug'i: '{cmd}'. Bu Cisco IOS qobig'i. Linux buyruqlari uchun terminal qobig'ini 'bash' ga o'tkazing."
+            assert res["output"] == expected, f"Failed for cmd: {cmd}, got: {res['output']}"
+            assert ios.mode == PromptMode.USER_EXEC
+            assert ios.get_prompt() == "R1>"
+
+        # In PRIV_EXEC mode
+        ios.execute("enable")
+        for cmd in ["ls -la", "pwd", "ifconfig eth0", "ip a"]:
+            res = ios.execute(cmd)
+            expected = f"% Noma'lum Cisco buyrug'i: '{cmd}'. Bu Cisco IOS qobig'i. Linux buyruqlari uchun terminal qobig'ini 'bash' ga o'tkazing."
+            assert res["output"] == expected
+            assert ios.get_prompt() == "R1#"
+
+        # In CONFIG mode
+        ios.execute("conf t")
+        for cmd in ["ls", "ip a", "mkdir net"]:
+            res = ios.execute(cmd)
+            expected = f"% Noma'lum Cisco buyrug'i: '{cmd}'. Bu Cisco IOS qobig'i. Linux buyruqlari uchun terminal qobig'ini 'bash' ga o'tkazing."
+            assert res["output"] == expected
+            assert ios.get_prompt() == "R1(config)#"
+
 if __name__ == "__main__":
     unittest.main()

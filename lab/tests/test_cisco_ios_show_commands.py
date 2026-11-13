@@ -355,7 +355,9 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         ]
         for cmd in incomplete_commands:
             res = r.execute(cmd)
-            assert res["output"] == "% Incomplete command.", f"Expected '% Incomplete command.' for '{cmd}', got: '{res['output']}'"
+            assert res["output"].startswith("% Incomplete command."), f"Expected '% Incomplete command.' for '{cmd}', got: '{res['output']}'"
+            if cmd in ("show", "sh"):
+                assert "Masalan: show ip interface brief, show running-config, show ip route, show version, show interfaces" in res["output"]
 
 
     # ==============================================================================

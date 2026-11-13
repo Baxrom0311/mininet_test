@@ -32,7 +32,9 @@ test('device types and workspaces consistency', () => {
     'host',
     'laptop',
     'workstation',
+    'tablet',
     'server',
+    'iot',
     'ipphone',
     'smartphone',
     'switch',
@@ -41,9 +43,12 @@ test('device types and workspaces consistency', () => {
     'sdnrouter',
     'wifiap',
   ]
-  assert.equal(deviceTypes.length, 11)
+  assert.equal(deviceTypes.length, 13)
   assert.ok(deviceTypes.includes('laptop'))
   assert.ok(deviceTypes.includes('workstation'))
+  assert.ok(deviceTypes.includes('tablet'))
+  assert.ok(deviceTypes.includes('server'))
+  assert.ok(deviceTypes.includes('iot'))
   assert.ok(deviceTypes.includes('ipphone'))
   assert.ok(deviceTypes.includes('smartphone'))
 })
@@ -126,7 +131,7 @@ test('palette categories and device mapping', () => {
     {
       id: 'compute',
       title: 'Kompyuterlar (PC & End Devices)',
-      types: ['host', 'laptop', 'workstation', 'server'],
+      types: ['host', 'laptop', 'workstation', 'tablet', 'server', 'iot'],
     },
     {
       id: 'telecom',
@@ -137,12 +142,15 @@ test('palette categories and device mapping', () => {
 
   assert.equal(categories.length, 3)
   const allTypes = categories.flatMap((c) => c.types)
-  assert.equal(allTypes.length, 11)
-  assert.deepEqual(new Set(allTypes).size, 11)
+  assert.equal(allTypes.length, 13)
+  assert.deepEqual(new Set(allTypes).size, 13)
 
   // Verify categories contain the new devices
   assert.ok(categories[1].types.includes('laptop'))
   assert.ok(categories[1].types.includes('workstation'))
+  assert.ok(categories[1].types.includes('tablet'))
+  assert.ok(categories[1].types.includes('server'))
+  assert.ok(categories[1].types.includes('iot'))
   assert.ok(categories[2].types.includes('ipphone'))
   assert.ok(categories[2].types.includes('smartphone'))
 })

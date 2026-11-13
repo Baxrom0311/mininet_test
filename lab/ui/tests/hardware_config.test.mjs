@@ -116,6 +116,12 @@ test('getDefaultHardwareConfig: initializes correct defaults for host, router, a
   const swConfig = getDefaultHardwareConfig(2, 2, 'switch')
   assert.equal(swConfig.mac, '00:00:00:00:01:02')
 
+  // Tablet and IoT L3 MAC verification
+  const tabConfig = getDefaultHardwareConfig(3, 1, 'tablet')
+  assert.equal(tabConfig.mac, '00:00:00:00:03:01')
+  const iotConfig = getDefaultHardwareConfig(4, 1, 'iot')
+  assert.equal(iotConfig.mac, '00:00:00:00:04:01')
+
   // Custom link params override
   const customConfig = getDefaultHardwareConfig(1, 1, 'router', {
     bw: 1000,

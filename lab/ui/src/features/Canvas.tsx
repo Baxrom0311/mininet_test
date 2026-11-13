@@ -620,8 +620,32 @@ export function Canvas() {
             const sel = selection?.kind === 'link' && selection.id === lid
             const st = stats[lid]
             const util = running && st && !down ? st.util || 0 : 0
-            const stroke = down ? 'hsl(var(--destructive))' : util > 0.001 ? `hsl(${Math.round(150 - Math.min(util, 1) * 150)} 80% 50%)` : sel ? 'hsl(var(--foreground))' : 'hsl(var(--muted-foreground) / 0.8)'
-            const sw = sel ? 3 : 2 + Math.min(util, 1) * 4
+            
+            // OPNET Industrial Link Heatmap Gradient
+            let stroke = sel ? 'hsl(var(--foreground))' : 'hsl(var(--muted-foreground) / 0.65)'
+            let sw = sel ? 3.5 : 2.2
+            let pulseHeat = false
+
+            if (down) {
+              stroke = '#ef4444' // OPNET Failure
+              sw = 2.4
+            } else if (running && util > 0.001) {
+              if (util < 0.50) {
+                stroke = '#10b981' // Normal (<50%): Emerald
+                sw = 2.4
+              } else if (util < 0.80) {
+                stroke = '#f59e0b' // Moderate (50-80%): Amber
+                sw = 3.2
+              } else if (util < 0.95) {
+                stroke = '#f97316' // Heavy (80-95%): Orange
+                sw = 4.2
+              } else {
+                stroke = '#ef4444' // Saturated (>95%): Crimson Pulsing
+                sw = 5.2
+                pulseHeat = true
+              }
+            }
+
             const d0 = R + 20
             const peak = st ? Math.max(st.ab_bps || 0, st.ba_bps || 0) : 0
             const lbl = { paintOrder: 'stroke' as const, stroke: 'hsl(var(--background))', strokeWidth: 3 }
@@ -631,13 +655,24 @@ export function Canvas() {
               l.params.bw && l.params.bw !== 1000 && l.params.bw !== 100 ? `${l.params.bw}M` : '',
             ].filter(Boolean).join(' · ') : ''
             return (
-              <g key={lid} data-link={lid} className="cursor-pointer">
+              <g key={lid} data-link={lid} className="cursor-pointer group">
                 <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke={stroke} strokeWidth={sw} strokeLinecap="round"
-                  strokeDasharray={est ? '2 5' : down ? '6 5' : undefined} className="pointer-events-none" />
-                <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke="transparent" strokeWidth={14} />
-                <text x={g.x1 + g.ux * d0 + g.nx * 9} y={g.y1 + g.uy * d0 + g.ny * 9 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9.5px]" style={lbl}>eth{l.a.port}</text>
-                <text x={g.x2 - g.ux * d0 + g.nx * 9} y={g.y2 - g.uy * d0 + g.ny * 9 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9.5px]" style={lbl}>eth{l.b.port}</text>
-                {running && peak > 0 && !down && <text x={(g.x1 + g.x2) / 2 - g.nx * 10} y={(g.y1 + g.y2) / 2 - g.ny * 10 + 3} textAnchor="middle" className="pointer-events-none fill-foreground font-mono text-[9.5px]" style={lbl}>{fmtBps(peak)}</text>}
+                  strokeDasharray={est ? '2 5' : down ? '6 5' : undefined}
+                  className={cn('pointer-events-none transition-all duration-300', pulseHeat && 'animate-pulse')} />
+                <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke="transparent" strokeWidth={16} />
+                <text x={g.x1 + g.ux * d0 + g.nx * 9} y={g.y1 + g.uy * d0 + g.ny * 9 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9px]" style={lbl}>eth{l.a.port}</text>
+                <text x={g.x2 - g.ux * d0 + g.nx * 9} y={g.y2 - g.uy * d0 + g.ny * 9 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9px]" style={lbl}>eth{l.b.port}</text>
+                {running && peak > 0 && !down && (
+                  <text x={(g.x1 + g.x2) / 2 - g.nx * 10} y={(g.y1 + g.y2) / 2 - g.ny * 10 + 3} textAnchor="middle" className="pointer-events-none fill-foreground font-mono text-[9.5px] font-bold" style={lbl}>
+                    {fmtBps(peak)} {util >= 0.05 && `(${Math.round(util * 100)}%)`}
+                  </text>
+                )}
+                {down && (
+                  <g transform={`translate(${(g.x1 + g.x2) / 2}, ${(g.y1 + g.y2) / 2})`} className="pointer-events-none">
+                    <rect x="-26" y="-8" width="52" height="16" rx="4" fill="#7f1d1d" stroke="#ef4444" strokeWidth="1" />
+                    <text textAnchor="middle" dy="3.5" fontSize="9" fill="#fca5a5" fontFamily="monospace" fontWeight="bold">✂ UZILGAN</text>
+                  </g>
+                )}
                 {pLabels && <text x={(g.x1 + g.x2) / 2 - g.nx * 10} y={(g.y1 + g.y2) / 2 - g.ny * 10 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9px]" style={lbl}>{pLabels}</text>}
                 {est && <text x={(g.x1 + g.x2) / 2 + g.nx * 12} y={(g.y1 + g.y2) / 2 + g.ny * 12 + 3} textAnchor="middle"
                   className={cn('pointer-events-none font-mono text-[9.5px]', est.ok ? 'fill-muted-foreground' : 'fill-destructive')} style={lbl}>
@@ -654,12 +689,13 @@ export function Canvas() {
             const sel = isDirectSel || isMultiSel || isMarqueeSel
             const isPingSrc = pingSrc === name
             const ips = Object.values((d.config?.interfaces || {}) as Record<string, { ip?: string }>).map((i) => i.ip).filter(Boolean) as string[]
-            const isPhone = d.type === 'ipphone'
+            const isPhone = d.type === 'ipphone' || d.type === 'smartphone'
             const phoneExt = d.config?.extension || (isPhone ? String(100 + d.id) : null)
+            const isWifiCapable = d.type === 'laptop' || d.type === 'smartphone' || d.type === 'tablet'
             const wifiLinks = Object.values(project.links).filter(
               (l) => (l.a.dev === name || l.b.dev === name) && l.params?.medium === 'wifi' && l.up !== false
             )
-            const isWifiConnected = wifiLinks.length > 0 || !!d.config?.wifi_associated_ap
+            const isWifiConnected = isWifiCapable && (wifiLinks.length > 0 || !!d.config?.wifi_associated_ap)
             const lbl = { paintOrder: 'stroke' as const, stroke: 'hsl(var(--background))', strokeWidth: 3 }
             return (
               <g key={name} data-dev={name} transform={`translate(${d.x},${d.y})`} className="group cursor-pointer">
@@ -685,7 +721,16 @@ export function Canvas() {
                   style={{ color: 'hsl(var(--foreground))' }} dangerouslySetInnerHTML={{ __html: d.type === 'server' && d.config?.role ? getServerIconHtml(d.config.role) : (ICON_PATHS[d.type] || ICON_PATHS.host) }} />
                 {running && <circle cx={R * 0.72} cy={-R * 0.72} r={4.5} fill="hsl(var(--success))" stroke="hsl(var(--background))" strokeWidth={1.5} />}
                 {isPhone && <circle cx={-R * 0.72} cy={-R * 0.72} r={4} fill="#38bdf8" stroke="hsl(var(--background))" strokeWidth={1.5} />}
-                {!isPhone && isWifiConnected && <circle cx={-R * 0.72} cy={-R * 0.72} r={4} fill="#0ea5e9" stroke="hsl(var(--background))" strokeWidth={1.5} />}
+                {isWifiConnected && (
+                  <circle
+                    cx={isPhone ? -R * 0.72 : -R * 0.72}
+                    cy={isPhone ? R * 0.72 : -R * 0.72}
+                    r={4}
+                    fill="#0ea5e9"
+                    stroke="hsl(var(--background))"
+                    strokeWidth={1.5}
+                  />
+                )}
                 <text y={R + 17} textAnchor="middle" className="fill-foreground text-[12.5px] font-semibold" style={lbl}>{name}</text>
                 {ips.length > 0 ? (
                   <text y={R + 30} textAnchor="middle" className="fill-muted-foreground font-mono text-[10.5px]" style={lbl}>{ips[0]}{ips.length > 1 ? ` +${ips.length - 1}` : ''}</text>

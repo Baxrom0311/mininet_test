@@ -17,17 +17,19 @@ test('groupDevicesByType categorizes routers, switches, hosts properly', () => {
     pc1: { type: 'host' },
     lap1: { type: 'laptop' },
     ws1: { type: 'workstation' },
+    tab1: { type: 'tablet' },
     srv1: { type: 'server' },
+    iot1: { type: 'iot' },
     phone1: { type: 'ipphone' },
     sp1: { type: 'smartphone' },
   }
 
   const groups = groupDevicesByType(devices)
-  assert.deepEqual(groups.all, ['r1', 'r2', 's1', 's2', 'ap1', 'pc1', 'lap1', 'ws1', 'srv1', 'phone1', 'sp1'])
+  assert.deepEqual(groups.all, ['r1', 'r2', 's1', 's2', 'ap1', 'pc1', 'lap1', 'ws1', 'tab1', 'srv1', 'iot1', 'phone1', 'sp1'])
   assert.deepEqual(groups.routers, ['r1', 'r2'])
   assert.deepEqual(groups.switches, ['s1', 's2', 'ap1'])
-  assert.deepEqual(groups.hosts, ['pc1', 'lap1', 'ws1', 'srv1', 'phone1', 'sp1'])
-  assert.deepEqual(groups.l3, ['r1', 'r2', 'pc1', 'lap1', 'ws1', 'srv1', 'phone1', 'sp1'])
+  assert.deepEqual(groups.hosts, ['pc1', 'lap1', 'ws1', 'tab1', 'srv1', 'iot1', 'phone1', 'sp1'])
+  assert.deepEqual(groups.l3, ['r1', 'r2', 'pc1', 'lap1', 'ws1', 'tab1', 'srv1', 'iot1', 'phone1', 'sp1'])
   assert.deepEqual(groups.l2, ['s1', 's2', 'ap1'])
 })
 

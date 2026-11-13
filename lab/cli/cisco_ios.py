@@ -54,6 +54,61 @@ class InterfaceConfig:
         return self.status == "up" and self.protocol == "up"
 
 
+def clean_cisco_command(cmd_raw: str) -> str:
+    """Cisco IOS buyruqlarini tozalash:
+    - Boshidagi va oxiridagi bo'sh joylarni tozalash
+    - Yopilmagan yoki ortiqcha tirnoqlarni (' va \") to'liq tozalash (masalan: show ip interface brief')
+    - Typographic/smart tirnoqlarni to'g'irlash
+    """
+    if not cmd_raw:
+        return ""
+
+    cmd = (
+        cmd_raw.replace("‘", "'")
+        .replace("’", "'")
+        .replace("“", '"')
+        .replace("”", '"')
+        .strip()
+    )
+
+    # 1. Boshidagi va oxiridagi qo'shtirnoqlarni tozalash
+    while len(cmd) >= 2 and (
+        (cmd[0] == "'" and cmd[-1] == "'") or (cmd[0] == '"' and cmd[-1] == '"')
+    ):
+        cmd = cmd[1:-1].strip()
+
+    # 2. Chetdagi yopilmagan/ortiqcha tirnoqlarni tozalash (masalan: show ip interface brief')
+    cmd = cmd.strip("'\"").strip()
+
+    # 3. Description komandalaridan tashqari barcha buyruqlardan ortiqcha tirnoqlarni tozalash
+    tokens = cmd.split(maxsplit=2)
+    first_token = tokens[0].lower() if tokens else ""
+    is_desc = first_token in ("desc", "description") or (
+        len(tokens) > 1 and tokens[0].lower() == "do" and tokens[1].lower() in ("desc", "description")
+    )
+
+    if not is_desc:
+        cmd = cmd.replace("'", "").replace('"', "")
+    else:
+        # Description buyrug'ida yopilmagan yoki ortiqcha tirnoqlarni tozalash
+        if cmd.count("'") % 2 != 0:
+            cmd = cmd.replace("'", "")
+        if cmd.count('"') % 2 != 0:
+            cmd = cmd.replace('"', "")
+        desc_parts = cmd.split(maxsplit=1)
+        if len(desc_parts) == 2 and desc_parts[0].lower() in ("desc", "description"):
+            val = desc_parts[1].strip().strip("'\"").strip()
+            cmd = f"{desc_parts[0]} {val}"
+        elif len(desc_parts) == 2 and desc_parts[0].lower() == "do":
+            sub_parts = desc_parts[1].split(maxsplit=1)
+            if len(sub_parts) == 2 and sub_parts[0].lower() in ("desc", "description"):
+                val = sub_parts[1].strip().strip("'\"").strip()
+                cmd = f"do {sub_parts[0]} {val}"
+
+    # Ortiqcha bo'shliqlarni normalizatsiya qilish
+    return " ".join(cmd.split())
+
+
 class _FromDeviceDictDescriptor:
     """Supports both CiscoIOSEmulator.from_device_dict(d) and emu.from_device_dict(d)."""
     def __get__(self, instance, owner):
@@ -175,12 +230,57 @@ class CiscoIOSEmulator:
 
         return name_clean
 
+    def _is_linux_command(self, cmd: str) -> bool:
+        """Foydalanuvchi Cisco CLI ichida Linux buyrug'ini kiritganini aniqlaydi."""
+        parts = cmd.split()
+        if not parts:
+            return False
+        first = parts[0].lower()
+
+        # Standart Linux buyruqlari
+        linux_cmds = {
+            "ls", "cat", "pwd", "cd", "grep", "mkdir", "ifconfig",
+            "rm", "rmdir", "chmod", "chown", "sudo", "top", "htop",
+            "ps", "nano", "vim", "vi", "touch", "apt", "apt-get",
+            "systemctl", "uname", "whoami", "df", "free", "netstat", "ss",
+        }
+        if first in linux_cmds:
+            return True
+
+        # Linux 'ip' buyruqlari ('ip a', 'ip addr', 'ip link', etc.)
+        if first == "ip":
+            if len(parts) == 1:
+                return True
+            second = parts[1].lower()
+            if second in ("address", "add", "addr"):
+                if self.mode == PromptMode.CONFIG_IF:
+                    return False
+                return True
+            if second in ("route", "ro"):
+                if len(parts) > 2 and parts[2].lower() in ("show", "list", "get"):
+                    return True
+                if self.mode != PromptMode.CONFIG:
+                    return True
+                return False
+            if second in ("a", "link", "-br", "-c"):
+                return True
+
+        return False
+
     def execute(self, cmd_raw: str) -> Dict[str, Any]:
         """Cisco IOS buyrug'ini tahlil qiladi va ijro etadi."""
-        # 1. Buyruqni tozalash: Tasodifiy bittalik/ikkitalik qo'shtirnoqlarni tozalash
-        cmd = cmd_raw.strip().strip("'\"").strip()
+        # 1. Buyruqni tozalash: Yopilmagan yoki ortiqcha tirnoqlar (' va ") to'liq tozalanadi
+        cmd = clean_cisco_command(cmd_raw)
         if not cmd or cmd.startswith("!"):
             return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+
+        # 2. Linux buyruqlari kiritilsa tushunarli yo'naltiruvchi xabar berish
+        if self._is_linux_command(cmd):
+            return {
+                "output": f"% Noma'lum Cisco buyrug'i: '{cmd}'. Bu Cisco IOS qobig'i. Linux buyruqlari uchun terminal qobig'ini 'bash' ga o'tkazing.",
+                "prompt": self.get_prompt(),
+                "mode": self.mode.value,
+            }
 
         self.command_history.append(cmd)
         parts = cmd.split()
@@ -198,7 +298,13 @@ class CiscoIOSEmulator:
                 self.mode = PromptMode.PRIV_EXEC
             # Agar allaqachon PRIV_EXEC yoki CONFIG/SUB-CONFIG rejimlarida bo'lsa xatosiz no-op
             return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
-        elif first == "do" and len(parts) > 1:
+        elif first == "do":
+            if len(parts) == 1:
+                return {
+                    "output": "% Incomplete command.",
+                    "prompt": self.get_prompt(),
+                    "mode": self.mode.value,
+                }
             saved_mode = self.mode
             saved_intf = self.current_intf
             self.mode = PromptMode.PRIV_EXEC
@@ -213,7 +319,10 @@ class CiscoIOSEmulator:
 
         # ───────────── USER EXEC MODE (Router>) ─────────────
         if self.mode == PromptMode.USER_EXEC:
-            if first in ("sh", "show"):
+            if first in ("disable", "dis"):
+                # USER_EXEC (>) rejimida 'disable' no-op bo'lsin
+                return {"output": "", "prompt": self.get_prompt(), "mode": self.mode.value}
+            elif first in ("sh", "show"):
                 return self._handle_show(parts[1:])
             elif first == "ping":
                 return self._handle_ping(parts[1:])
@@ -538,7 +647,7 @@ class CiscoIOSEmulator:
     def _handle_show(self, args: List[str]) -> Dict[str, Any]:
         if not args:
             return {
-                "output": "% Incomplete command.",
+                "output": "% Incomplete command. Masalan: show ip interface brief, show running-config, show ip route, show version, show interfaces",
                 "prompt": self.get_prompt(),
                 "mode": self.mode.value,
             }

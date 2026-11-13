@@ -17,7 +17,9 @@ const TYPE_PREFIX: Record<DeviceType, string> = {
   host: 'pc',
   laptop: 'lap',
   workstation: 'ws',
+  tablet: 'tab',
   server: 'srv',
+  iot: 'iot',
   ipphone: 'phone',
   smartphone: 'sp',
   switch: 's',
@@ -26,7 +28,7 @@ const TYPE_PREFIX: Record<DeviceType, string> = {
   sdnrouter: 'sr',
   wifiap: 'ap',
 }
-export const L3: DeviceType[] = ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'router']
+export const L3: DeviceType[] = ['host', 'laptop', 'workstation', 'tablet', 'server', 'iot', 'ipphone', 'smartphone', 'router']
 
 export const emptyProject = (name = 'untitled'): Project => ({
   version: 1, name, devices: {}, links: {}, p4_programs: {}, controllers: {}, scenarios: {}, notes: '', meters_per_px: 0.25,
@@ -394,6 +396,8 @@ function defaultConfig(p: Project, type: DeviceType, rolePreset?: ServerRole): R
     case 'host':
     case 'laptop':
     case 'workstation':
+    case 'tablet':
+    case 'iot':
     case 'ipphone':
     case 'smartphone':
       return { interfaces: {}, gateway: '', routes: [] }
@@ -634,5 +638,11 @@ export function toggleTheme() {
   set({ theme: dark ? 'dark' : 'light' })      // grafiklar CSS ranglarini qayta o'qiydi
 }
 
-export const devLabel = (t: string) => S().info?.device_types[t]?.label || t
+export const devLabel = (t: string) => {
+  const lbl = S().info?.device_types[t]?.label
+  if (lbl) return lbl
+  if (t === 'tablet') return 'Planshet'
+  if (t === 'iot') return 'IoT Qurilma / Kamera'
+  return t
+}
 export type { Device }

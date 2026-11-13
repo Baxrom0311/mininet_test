@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Cable, Folder, Layers, Radio, Trash2, X } from 'lucide-react'
+import { Cable, Folder, Layers, Radio, Scissors, Trash2, X } from 'lucide-react'
 import { DeviceIcon } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -151,6 +151,8 @@ export const DEVICE_TYPE_LABELS: Record<DeviceType, string> = {
   server: 'Server (Tarmoq xizmatlari)',
   ipphone: 'IP Telefon (VoIP / SIP Phone)',
   smartphone: 'Smartfon (Mobil Wi-Fi Terminal)',
+  tablet: 'Planshet (Mobil Simsiz Terminal)',
+  iot: 'IoT Qurilma / Sensor',
 }
 
 function DeviceInsp({ name, onClose }: { name: string; onClose?: () => void }) {
@@ -277,7 +279,7 @@ function LinkInsp({ lid, onClose }: { lid: string; onClose?: () => void }) {
   if (!l) return null
   const prm = l.params
   const [f, setF] = useState({ bw: String(prm.bw), delay: prm.delay, jitter: prm.jitter, loss: String(prm.loss), queue: String(prm.queue) })
-  const ta = p.devices[l.a.dev]?.type, tb = p.devices[l.b.dev]?.type, L3 = ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'router']
+  const ta = p.devices[l.a.dev]?.type, tb = p.devices[l.b.dev]?.type, L3 = ['host', 'laptop', 'workstation', 'tablet', 'server', 'iot', 'ipphone', 'smartphone', 'router']
   const canWifi = (ta === 'wifiap' && L3.includes(tb)) || (tb === 'wifiap' && L3.includes(ta))
   const est = wifi ? linkEstimate(wifi, p, lid) : null
 
@@ -382,6 +384,25 @@ function LinkInsp({ lid, onClose }: { lid: string; onClose?: () => void }) {
           <Button size="sm" onClick={apply}>Qo'llash</Button>
           <Button size="sm" variant="outline" className="text-destructive hover:bg-destructive/10" onClick={() => removeLink(lid)}>
             Kabelni o'chirish
+          </Button>
+        </div>
+        <div className="pt-1 border-t">
+          <Button
+            size="sm"
+            variant={l.up === false ? "default" : "destructive"}
+            className="w-full gap-1.5 font-bold"
+            onClick={async () => {
+              const nextUp = l.up === false ? true : false
+              await updateLink(lid, null, nextUp)
+              if (!nextUp) {
+                toast(`✂️ Liniya '${lid}' uzildi! OPNET zaxira yo'lga qayta qurilish tahlili boshlandi.`, 'warn')
+              } else {
+                toast(`✅ Liniya '${lid}' tiklandi!`, 'ok')
+              }
+            }}
+          >
+            <Scissors className="h-3.5 w-3.5" />
+            <span>{l.up === false ? "Kabelni Tiklash (Restore)" : "OPNET: Liniyani Uzish (Cut Link)"}</span>
           </Button>
         </div>
         {isRunning && (

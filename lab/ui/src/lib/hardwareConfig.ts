@@ -146,7 +146,7 @@ export function getStandardPinout(): { pin: number; pair: '1-2' | '3-6' | '4-5' 
  * Generates default MAC address according to NetLab device rules
  */
 export function getDefaultMac(deviceId = 1, port = 1, deviceType = 'host'): string {
-  const isL3 = ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'router'].includes(deviceType)
+  const isL3 = ['host', 'laptop', 'workstation', 'tablet', 'server', 'iot', 'ipphone', 'smartphone', 'router'].includes(deviceType)
   if (isL3) {
     const b1 = ((deviceId >> 8) & 255).toString(16).padStart(2, '0')
     const b2 = (deviceId & 255).toString(16).padStart(2, '0')

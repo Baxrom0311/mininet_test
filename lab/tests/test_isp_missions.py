@@ -14,6 +14,11 @@ from lab.isp_missions import (
     Mission5GPONMulticast,
     get_isp_mission,
     inject_live_attack,
+    inject_ddos,
+    inject_hijack,
+    cut_cable,
+    restore_cable,
+    reset_attacks,
     list_isp_missions,
     start_isp_mission,
     verify_isp_mission,
@@ -191,6 +196,36 @@ class TestISPMissionsLogic(unittest.TestCase):
         with self.assertRaises(ValueError):
             verify_isp_mission("nonexistent_mission_id", self.engine)
 
+    def test_multilingual_metadata_and_remediation_details(self):
+        missions = list_isp_missions()
+        for m in missions:
+            # Bilingual fields
+            self.assertIn("title_uz", m)
+            self.assertTrue(m["title_uz"])
+            self.assertIn("description_uz", m)
+            self.assertTrue(m["description_uz"])
+            self.assertIn("objectives_uz", m)
+            self.assertGreaterEqual(len(m["objectives_uz"]), 3)
+            self.assertIn("steps", m)
+            self.assertGreaterEqual(len(m["steps"]), 3)
+            self.assertIn("steps_uz", m)
+            self.assertGreaterEqual(len(m["steps_uz"]), 3)
+            self.assertIn("cli_hints", m)
+
+        # Verification result bilingual details
+        start_isp_mission("bgp_traffic_eng", self.engine)
+        v = verify_isp_mission("bgp_traffic_eng", self.engine)
+        self.assertIn("feedback_uz", v)
+        self.assertIn("feedback_en", v)
+        self.assertIn("summary", v)
+        self.assertEqual(v["summary"]["total_points"], 100)
+        for c in v["checks"]:
+            self.assertIn("name_uz", c)
+            self.assertIn("details_uz", c)
+            self.assertIn("remediation", c)
+            self.assertIn("remediation_uz", c)
+
+
 
 class TestThreatInjectors(unittest.TestCase):
     """Verifies live volumetric DDoS and BGP Route Hijack attack injectors."""
@@ -230,6 +265,36 @@ class TestThreatInjectors(unittest.TestCase):
     def test_invalid_attack_type(self):
         with self.assertRaises(ValueError):
             inject_live_attack("quantum_teleport_exploit", engine=self.engine)
+
+    def test_direct_threat_helpers(self):
+        # 1. inject_ddos
+        ddos_res = inject_ddos(target="195.158.5.50", rate_gbps=90.0, engine=self.engine)
+        self.assertTrue(ddos_res["ok"])
+        self.assertEqual(ddos_res["attack_type"], "VOLUMETRIC_DDOS")
+        self.assertEqual(ddos_res["rate_gbps"], 90.0)
+
+        # 2. inject_hijack
+        hijack_res = inject_hijack(target="195.158.5.0/24", rogue_as=64999, engine=self.engine)
+        self.assertTrue(hijack_res["ok"])
+        self.assertEqual(hijack_res["attack_type"], "BGP_ROUTE_HIJACK")
+        self.assertEqual(hijack_res["rogue_as"], 64999)
+
+        # 3. reset_attacks
+        reset_res = reset_attacks(engine=self.engine)
+        self.assertTrue(reset_res["ok"])
+        self.assertNotIn("195.158.5.0/24", self.engine.routes)
+
+        # 4. cut_cable and restore_cable on continental topology
+        from lab.geo.continental_topologies import build_continental_topology
+        self.engine.load_topology(build_continental_topology())
+        cut_res = cut_cable("smw5", engine=self.engine)
+        self.assertTrue(cut_res["ok"])
+        self.assertEqual(cut_res["status"], "SEVERED")
+
+        restore_res = restore_cable("smw5", engine=self.engine)
+        self.assertTrue(restore_res["ok"])
+        self.assertEqual(restore_res["status"], "RESTORED")
+
 
 
 class TestISPMissionsRestApi(unittest.TestCase):
@@ -311,6 +376,12 @@ class TestISPMissionsRestApi(unittest.TestCase):
                 json={"type": "unsupported_attack"},
             )
             self.assertEqual(r_err.status_code, 400)
+
+            # 4. Attack reset endpoint
+            r_reset = client.post("/api/geo/attack/reset")
+            self.assertEqual(r_reset.status_code, 200)
+            self.assertTrue(r_reset.json()["ok"])
+
 
 
 if __name__ == "__main__":

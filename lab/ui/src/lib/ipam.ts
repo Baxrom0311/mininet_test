@@ -410,7 +410,7 @@ export function suggestSubnetsFromProject(project: Project): SubnetRequirement[]
     const tb = devs[db].type
 
     const isL2 = (t: string) => ['switch', 'p4switch', 'wifiap'].includes(t)
-    const isHost = (t: string) => ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone'].includes(t)
+    const isHost = (t: string) => ['host', 'laptop', 'workstation', 'tablet', 'server', 'iot', 'ipphone', 'smartphone'].includes(t)
 
     // Router-to-Router -> WAN link
     if ((ta === 'router' || ta === 'sdnrouter') && (tb === 'router' || tb === 'sdnrouter')) {

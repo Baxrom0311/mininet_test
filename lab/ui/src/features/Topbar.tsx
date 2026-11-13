@@ -6,6 +6,7 @@ import {
   ArrowUpFromLine,
   BarChart3,
   ChevronDown,
+  Clock,
   Cpu,
   Download,
   FilePlus2,
@@ -22,6 +23,7 @@ import {
   Save,
   Search,
   Shield,
+  Sparkles,
   Square,
   StopCircle,
   Sun,
@@ -36,6 +38,7 @@ import { Input } from '@/components/ui/input'
 import { Tip } from '@/components/ui/tooltip'
 import { toast } from '@/components/ui/toast'
 import { api } from '@/lib/api'
+import { on } from '@/lib/bus'
 import {
   emptyProject,
   loadProject,
@@ -69,13 +72,107 @@ export function Topbar() {
   const canUndo = useStore((s) => s.canUndo), canRedo = useStore((s) => s.canRedo)
   const [openDlg, setOpenDlg] = useState(false)
   const [projectMenuOpen, setProjectMenuOpen] = useState(false)
+  const [presetsMenuOpen, setPresetsMenuOpen] = useState(false)
   const [capsOpen, setCapsOpen] = useState(false)
   const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const [chaosActive, setChaosActive] = useState(false)
   const [name, setName] = useState(project.name)
+  const [simTime, setSimTime] = useState(0)
+  const [simSpeed, setSimSpeed] = useState<number>(1)
+  const [eventCount, setEventCount] = useState(0)
   const menuRef = useRef<HTMLDivElement>(null)
+  const presetsRef = useRef<HTMLDivElement>(null)
   const moreMenuRef = useRef<HTMLDivElement>(null)
   const capsRef = useRef<HTMLDivElement>(null)
+
+  const OPNET_PRESETS = [
+    {
+      id: 'enterprise_backbone_lab',
+      label: 'Enterprise Backbone Lab',
+      badge: '15 tugun · Core/Campus/DC',
+      desc: 'Real enterprise tarmogʻi: OSPF marshrutlash, STP halqalar, DMZ va jonli multi-flow trafik',
+      icon: '🏢',
+      color: 'border-l-indigo-500',
+    },
+    {
+      id: 'stp_lab',
+      label: 'STP Campus Halqalari',
+      badge: 'L2 Redundancy & Recovery',
+      desc: 'Spanning Tree ortiqcha liniyalar, Root Bridge tanlovi va kabel uzilganda avto-tiklanish',
+      icon: '🔄',
+      color: 'border-l-emerald-500',
+    },
+    {
+      id: 'firewall_lab',
+      label: 'Firewall & DMZ Xavfsizlik',
+      badge: 'ACL & Threat Defense',
+      desc: 'Chegara xavfsizlik devori, port-scan blokirovkasi, DMZ veb-server va xavfsiz trafik',
+      icon: '🛡️',
+      color: 'border-l-rose-500',
+    },
+    {
+      id: 'sdn_router_lab',
+      label: 'Datacenter Spine-Leaf (CLOS)',
+      badge: 'ECMP & Cloud Fabric',
+      desc: 'Maʼlumotlar markazi: CLOS matrisasi, 5-tuple ECMP yuklama balansi va yuqori oʻtkazuvchanlik',
+      icon: '☁️',
+      color: 'border-l-cyan-500',
+    },
+    {
+      id: 'bgp_lab',
+      label: 'Multi-AS BGP Internet Backbone',
+      badge: 'Global Routing & AS',
+      desc: 'Avtonom tizimlararo (eBGP/iBGP) peering va magistral paket marshrutlash',
+      icon: '🌐',
+      color: 'border-l-amber-500',
+    },
+  ]
+
+  const loadAndAutoRunPreset = async (filename: string, label: string) => {
+    setPresetsMenuOpen(false)
+    try {
+      toast(`${label} yuklanmoqda...`, 'info')
+      if (status.running) {
+        await api.post('/api/net/stop')
+      }
+      const p = await api.get<Project>(`/api/projects/${encodeURIComponent(filename)}?example=true`)
+      loadProject(p)
+      const res = await api.post('/api/net/start', { project: p })
+      useStore.setState({ status: res })
+      toast(`OPNET Namunasi: '${label}' jonli trafik bilan ishga tushdi!`, 'ok')
+    } catch (e: any) {
+      toast(`Xatolik: ${e.message}`, 'error')
+    }
+  }
+
+  // OPNET Simulation Time Tracker
+  useEffect(() => {
+    let timer: any = null
+    if (status.running) {
+      const start = Date.now()
+      timer = setInterval(() => {
+        setSimTime(((Date.now() - start) / 1000) * simSpeed)
+      }, 100)
+    } else {
+      setSimTime(0)
+    }
+    return () => clearInterval(timer)
+  }, [status.running, simSpeed])
+
+  // Packet & Event Counter
+  useEffect(() => {
+    const unsub = on('ev:packet', () => {
+      setEventCount((c) => c + 1)
+    })
+    return () => unsub()
+  }, [])
+
+  const fmtSimTime = (s: number) => {
+    const mins = Math.floor(s / 60)
+    const secs = Math.floor(s % 60)
+    const ms = Math.floor((s % 1) * 100)
+    return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(ms).padStart(2, '0')}`
+  }
 
   useEffect(() => {
     const checkChaos = async () => {
@@ -109,6 +206,9 @@ export function Topbar() {
       const target = e.target as Node
       if (menuRef.current && !menuRef.current.contains(target)) {
         setProjectMenuOpen(false)
+      }
+      if (presetsRef.current && !presetsRef.current.contains(target)) {
+        setPresetsMenuOpen(false)
       }
       if (moreMenuRef.current && !moreMenuRef.current.contains(target)) {
         setMoreMenuOpen(false)
@@ -395,6 +495,56 @@ export function Topbar() {
           )}
         </div>
 
+        {/* OPNET Tezkor Namunalar (Presets Dropdown) */}
+        <div className="relative" ref={presetsRef}>
+          <Button
+            variant="outline"
+            size="sm"
+            className="h-7 gap-1.5 px-2.5 text-xs font-semibold bg-gradient-to-r from-primary/15 via-primary/10 to-transparent border-primary/40 text-primary hover:border-primary hover:bg-primary/20 transition-all shadow-xs"
+            onClick={() => setPresetsMenuOpen(!presetsMenuOpen)}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-primary animate-pulse" />
+            <span className="hidden sm:inline">Namunalar</span>
+            <ChevronDown className="h-3 w-3 opacity-60" />
+          </Button>
+
+          {presetsMenuOpen && (
+            <div className="glass absolute left-0 top-full mt-1.5 z-50 flex w-84 flex-col gap-1 rounded-xl border border-border/80 bg-popover/95 p-1.5 text-popover-foreground shadow-2xl backdrop-blur-md animate-in fade-in-50 zoom-in-95">
+              <div className="px-2.5 py-1 text-[10.5px] font-bold uppercase tracking-wider text-muted-foreground border-b border-border/40 flex items-center justify-between">
+                <span>OPNET Sanoat Namunasi (1-Click Run)</span>
+                <span className="text-[9px] font-mono text-primary font-normal">Avto Play</span>
+              </div>
+              <div className="flex flex-col gap-1 max-h-[360px] overflow-y-auto p-0.5">
+                {OPNET_PRESETS.map((pr) => (
+                  <button
+                    key={pr.id}
+                    className={cn(
+                      'flex items-start gap-2.5 rounded-lg border-l-4 p-2 text-left transition-all hover:bg-accent/80 group cursor-pointer border border-transparent hover:border-border/60',
+                      pr.color
+                    )}
+                    onClick={() => loadAndAutoRunPreset(pr.id, pr.label)}
+                  >
+                    <span className="text-xl shrink-0 mt-0.5">{pr.icon}</span>
+                    <div className="flex flex-col min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-xs text-foreground group-hover:text-primary transition-colors truncate">
+                          {pr.label}
+                        </span>
+                        <Badge variant="outline" className="text-[9px] px-1 py-0 h-4 shrink-0 font-mono">
+                          {pr.badge}
+                        </Badge>
+                      </div>
+                      <span className="text-[10.5px] text-muted-foreground leading-snug mt-0.5 line-clamp-2">
+                        {pr.desc}
+                      </span>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+
         {/* Undo / Redo */}
         <div className="hidden xl:flex items-center">
           <Tip content="Bekor qilish (Ctrl+Z)">
@@ -592,6 +742,37 @@ export function Topbar() {
           >
             Paketlar: {status.capture === false ? 'off' : 'on'}
           </Button>
+        )}
+
+        {/* OPNET Simulation Timeline Console */}
+        {status.running && (
+          <div className="hidden md:flex items-center gap-1.5 rounded-lg border border-border/70 bg-card/60 px-2.5 py-1 font-mono text-[11px] shadow-inner backdrop-blur shrink-0">
+            <div className="flex items-center gap-1.5 text-emerald-400 font-bold" title="OPNET Discrete Event Simulation (DES) Vaqti">
+              <Clock className="h-3.5 w-3.5 text-emerald-400 animate-pulse" />
+              <span>{fmtSimTime(simTime)}</span>
+            </div>
+            <div className="h-3.5 w-px bg-border/60 mx-0.5" />
+            <div className="flex items-center gap-0.5" title="Simulyatsiya tezligi ko'paytirgichi">
+              {[0.5, 1, 2, 5].map((spd) => (
+                <button
+                  key={spd}
+                  onClick={() => setSimSpeed(spd)}
+                  className={cn(
+                    'px-1.5 py-0.5 rounded text-[9.5px] font-bold transition-all',
+                    simSpeed === spd
+                      ? 'bg-primary text-primary-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-accent'
+                  )}
+                >
+                  {spd}x
+                </button>
+              ))}
+            </div>
+            <div className="h-3.5 w-px bg-border/60 mx-0.5" />
+            <span className="text-[10px] text-muted-foreground font-medium" title="Uzatilgan jami paketlar va hodisalar soni">
+              Ev: <b className="text-foreground">{eventCount > 9999 ? `${(eventCount / 1000).toFixed(1)}k` : eventCount}</b>
+            </span>
+          </div>
         )}
 
         {/* Asosiy Simulyatsiya Tugmasi */}

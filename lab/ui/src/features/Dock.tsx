@@ -10,6 +10,8 @@ import { openWin, useStore } from '@/lib/store'
 import { setHiddenProtos } from './Canvas'
 import { ClusterCliDrawer } from './ClusterCliDrawer'
 import { LivePacketDrawer } from './LivePacketDrawer'
+import { FailureReRoutePane } from './FailureReRoutePane'
+import { OPNETDESTelemetryPane } from './OPNETDESTelemetryPane'
 import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
@@ -19,7 +21,7 @@ type Log = { ts: number; level: string; msg: string; device?: string }
 export const logLocal = (level: string, msg: string, device?: string) => emit('ev:log', { ts: Date.now() / 1000, level, msg, device })
 
 export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: () => void }) {
-  const [tab, setTab] = useState<'wireshark' | 'cluster' | 'chaos' | 'pkt' | 'log'>('wireshark')
+  const [tab, setTab] = useState<'wireshark' | 'des' | 'failure' | 'cluster' | 'chaos' | 'pkt' | 'log'>('wireshark')
   const [paused, setPaused] = useState(false)
   const [hidden, setHidden] = useState<Set<string>>(() => new Set(storage.get<string[]>('netlab.hiddenProto', ['STP', 'LLDP', 'IPv6'])))
   const pkts = useRef<Pkt[]>([]), logs = useRef<Log[]>([])
@@ -79,6 +81,16 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
     }
   }
 
+  const DOCK_TABS: { value: typeof tab; label: React.ReactNode }[] = [
+    { value: 'wireshark', label: 'Mini-Wireshark' },
+    { value: 'des', label: 'OPNET DES Telemetriya' },
+    { value: 'failure', label: 'Failure & Re-Route' },
+    { value: 'cluster', label: 'Cluster CLI' },
+    { value: 'chaos', label: 'Chaos Monkey' },
+    { value: 'pkt', label: 'Klassik Paketlar' },
+    { value: 'log', label: 'Hodisalar' },
+  ]
+
   if (tab === 'wireshark') {
     return (
       <div className="flex flex-col h-full w-full">
@@ -86,16 +98,46 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
           <Segmented
             value={tab}
             onChange={setTab}
-            items={[
-              { value: 'wireshark', label: 'Mini-Wireshark' },
-              { value: 'cluster', label: 'Cluster CLI' },
-              { value: 'chaos', label: 'Chaos Monkey' },
-              { value: 'pkt', label: 'Klassik Paketlar' },
-              { value: 'log', label: 'Hodisalar' },
-            ]}
+            items={DOCK_TABS}
           />
         </div>
         <LivePacketDrawer collapsed={collapsed} onToggle={onToggle} className="flex-1 rounded-t-none border-t-0" />
+      </div>
+    )
+  }
+
+  if (tab === 'des') {
+    return (
+      <div className="flex flex-col h-full w-full">
+        <div className="flex items-center justify-between border-b px-2 py-1 bg-card/40">
+          <Segmented
+            value={tab}
+            onChange={setTab}
+            items={DOCK_TABS}
+          />
+          <Button size="icon" variant="ghost" className="h-7 w-7" onClick={onToggle}>
+            {collapsed ? <ChevronUp /> : <ChevronDown />}
+          </Button>
+        </div>
+        {!collapsed && <OPNETDESTelemetryPane />}
+      </div>
+    )
+  }
+
+  if (tab === 'failure') {
+    return (
+      <div className="flex flex-col h-full w-full">
+        <div className="flex items-center justify-between border-b px-2 py-1 bg-card/40">
+          <Segmented
+            value={tab}
+            onChange={setTab}
+            items={DOCK_TABS}
+          />
+          <Button size="icon" variant="ghost" className="h-7 w-7" onClick={onToggle}>
+            {collapsed ? <ChevronUp /> : <ChevronDown />}
+          </Button>
+        </div>
+        {!collapsed && <FailureReRoutePane />}
       </div>
     )
   }
@@ -107,13 +149,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
           <Segmented
             value={tab}
             onChange={setTab}
-            items={[
-              { value: 'wireshark', label: 'Mini-Wireshark' },
-              { value: 'cluster', label: 'Cluster CLI' },
-              { value: 'chaos', label: 'Chaos Monkey' },
-              { value: 'pkt', label: 'Klassik Paketlar' },
-              { value: 'log', label: 'Hodisalar' },
-            ]}
+            items={DOCK_TABS}
           />
         </div>
         <ClusterCliDrawer collapsed={collapsed} onToggle={onToggle} className="flex-1 rounded-t-none border-t-0" />
@@ -128,13 +164,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
           <Segmented
             value={tab}
             onChange={setTab}
-            items={[
-              { value: 'wireshark', label: 'Mini-Wireshark' },
-              { value: 'cluster', label: 'Cluster CLI' },
-              { value: 'chaos', label: 'Chaos Monkey' },
-              { value: 'pkt', label: 'Klassik Paketlar' },
-              { value: 'log', label: 'Hodisalar' },
-            ]}
+            items={DOCK_TABS}
           />
           <div className="flex-1" />
           <Button
@@ -160,13 +190,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
         <Segmented
           value={tab}
           onChange={setTab}
-          items={[
-            { value: 'wireshark', label: 'Mini-Wireshark' },
-            { value: 'cluster', label: 'Cluster CLI' },
-            { value: 'chaos', label: 'Chaos Monkey' },
-            { value: 'pkt', label: 'Klassik Paketlar' },
-            { value: 'log', label: 'Hodisalar' },
-          ]}
+          items={DOCK_TABS}
         />
         {tab === 'pkt' && !collapsed && (
           <div className="flex flex-wrap gap-x-2 gap-y-0.5">

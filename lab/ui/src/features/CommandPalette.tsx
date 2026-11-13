@@ -68,7 +68,7 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
         if (!useStore.getState().dirty || confirm("Saqlanmagan o'zgarishlar bor. Davom etilsinmi?")) loadProject(emptyProject())
       } },
     ]
-    const types: DeviceType[] = ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone', 'switch', 'p4switch', 'router', 'sdnrouter', 'wifiap']
+    const types: DeviceType[] = ['host', 'laptop', 'workstation', 'tablet', 'server', 'iot', 'ipphone', 'smartphone', 'switch', 'p4switch', 'router', 'sdnrouter', 'wifiap']
     for (const t of types) out.push({ id: 'add-' + t, group: "Qurilma qo'shish", label: `${devLabel(t)} qo'shish`, icon: <DeviceIcon type={t} size={16} />,
       run: () => { const ds = Object.values(useStore.getState().project.devices); const x = ds.length ? Math.max(...ds.map((d) => d.x)) + 120 : 300; const y = ds.length ? ds.reduce((a, d) => a + d.y, 0) / ds.length : 300; addDevice(t, x, y) } })
     for (const [n, d] of Object.entries(project.devices)) {

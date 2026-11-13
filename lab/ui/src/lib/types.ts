@@ -1,4 +1,4 @@
-export type DeviceType = 'host' | 'laptop' | 'workstation' | 'server' | 'ipphone' | 'smartphone' | 'switch' | 'p4switch' | 'router' | 'sdnrouter' | 'wifiap'
+export type DeviceType = 'host' | 'laptop' | 'workstation' | 'tablet' | 'server' | 'iot' | 'ipphone' | 'smartphone' | 'switch' | 'p4switch' | 'router' | 'sdnrouter' | 'wifiap'
 
 export interface LinkParams { bw: number; delay: string; jitter: string; loss: number; queue: number; medium?: 'wire' | 'wifi'; qdisc?: 'fifo' | 'prio' | 'fq_codel' }
 export interface Endpoint { dev: string; port: number }

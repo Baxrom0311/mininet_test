@@ -19,7 +19,7 @@ from fastapi import APIRouter, Body, HTTPException, Request, WebSocket, WebSocke
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode
+from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode, clean_cisco_command
 from lab.web_security import same_origin
 
 COOKIE = "netlab_token"

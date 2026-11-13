@@ -163,7 +163,7 @@ export function ClusterCliContent({
   const groups = useMemo(() => {
     const routers = allDeviceNames.filter((d) => ['router', 'sdnrouter'].includes(devicesMap[d]?.type))
     const switches = allDeviceNames.filter((d) => ['switch', 'p4switch', 'wifiap'].includes(devicesMap[d]?.type))
-    const hosts = allDeviceNames.filter((d) => ['host', 'laptop', 'workstation', 'server', 'ipphone', 'smartphone'].includes(devicesMap[d]?.type))
+    const hosts = allDeviceNames.filter((d) => ['host', 'laptop', 'workstation', 'tablet', 'server', 'iot', 'ipphone', 'smartphone'].includes(devicesMap[d]?.type))
 
     let selected: string[] = []
     if (selection) {

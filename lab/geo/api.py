@@ -35,6 +35,13 @@ from lab.geo.anycast import (
 )
 from lab.geo.city_topologies import (
     build_tashkent_metro_topology,
+    get_all_district_stats,
+    get_border_gateway_table,
+    get_district_stats,
+    get_isp_peering_summary,
+    get_isp_peering_table,
+    get_olt_gpon_inventory,
+    get_subscriber_pool_usage,
 )
 from lab.geo.continental_topologies import (
     build_continental_topology,
@@ -46,6 +53,7 @@ from lab.geo.isp_missions import (
     get_isp_mission,
     inject_live_attack,
     list_isp_missions,
+    reset_attacks,
     start_isp_mission,
     verify_isp_mission,
 )
@@ -321,7 +329,69 @@ def api_anycast_failover(body: Dict[str, Any] = Body(...)):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# 6. MASSIVE SCALE TOPOLOGIES & ENGINE (50-250+ NODES)
+# 6. TASHKENT CITY MAN & NATIONAL BACKBONE DATA
+# ─────────────────────────────────────────────────────────────────────────────
+@geo_router.get("/city/districts")
+def api_get_city_districts():
+    """Returns rich metadata, GPS coordinates, OLT allocations, and BNG pools for all 11 Tashkent districts."""
+    return {
+        "ok": True,
+        "count": 11,
+        "districts": get_all_district_stats(),
+    }
+
+
+@geo_router.get("/city/districts/{name}")
+def api_get_city_district(name: str):
+    """Returns rich metadata and stats for a specific Tashkent district."""
+    try:
+        return {
+            "ok": True,
+            "district": get_district_stats(name),
+        }
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+
+
+@geo_router.get("/city/peering")
+def api_get_city_peering():
+    """Returns Tashkent-IX (UzIX 195.158.0.0/24) peering matrix and BGP configs for all 8 Uzbek ISPs."""
+    return {
+        "ok": True,
+        **get_isp_peering_summary(),
+    }
+
+
+@geo_router.get("/city/borders")
+def api_get_city_borders():
+    """Returns transit capacity, crossings, and BGP session details for all 4 International Border Gateways."""
+    return {
+        "ok": True,
+        "count": 4,
+        "border_gateways": get_border_gateway_table(),
+    }
+
+
+@geo_router.get("/city/subscriber-pools")
+def api_get_city_subscriber_pools(district: Optional[str] = Query(None)):
+    """Returns CGNAT (100.64.0.0/10) and Public IPv4 subscriber pools across districts."""
+    return {
+        "ok": True,
+        "pools": get_subscriber_pool_usage(district),
+    }
+
+
+@geo_router.get("/city/olt-inventory")
+def api_get_city_olt_inventory(district: Optional[str] = Query(None)):
+    """Returns inventory of 16 Access OLTs with GPON 16-port allocations."""
+    return {
+        "ok": True,
+        "inventory": get_olt_gpon_inventory(district),
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 7. MASSIVE SCALE TOPOLOGIES & ENGINE (50-250+ NODES)
 # ─────────────────────────────────────────────────────────────────────────────
 @geo_router.get("/scale/topologies")
 def api_get_scale_topologies():
@@ -486,3 +556,10 @@ def api_inject_attack(body: Dict[str, Any] = Body(...)):
         return inject_live_attack(attack_type, target=target, rate_gbps=rate_gbps, engine=scale_engine)
     except ValueError as e:
         raise HTTPException(400, str(e))
+
+
+@geo_router.post("/attack/reset")
+def api_reset_attacks():
+    """Resets all injected attacks, clears rogue routes, and restores topology links."""
+    return reset_attacks(scale_engine)
+
