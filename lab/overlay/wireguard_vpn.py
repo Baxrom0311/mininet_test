@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import base64
 from dataclasses import dataclass
-import hashlib
 import ipaddress
 import secrets
 import time
@@ -37,6 +36,46 @@ REKEY_AFTER_TIME_S: int = 120
 REJECT_AFTER_TIME_S: int = 180
 
 
+_X25519_P = 2**255 - 19
+_X25519_A24 = 121665
+
+
+def _x25519(k: bytes, u: bytes) -> bytes:
+    """RFC 7748 X25519 (Montgomery ladder) — `cryptography` bo'lmaganda ishlatiladi.
+
+    Sof Python va doimiy vaqtli emas: faqat simulyatsiya uchun, haqiqiy maxfiylik uchun emas.
+    """
+    kb = bytearray(k)
+    kb[0] &= 248
+    kb[31] &= 127
+    kb[31] |= 64
+    scalar = int.from_bytes(kb, "little")
+    x1 = int.from_bytes(u, "little") & ((1 << 255) - 1)
+    p = _X25519_P
+    x2, z2, x3, z3, swap = 1, 0, x1, 1, 0
+    for t in reversed(range(255)):
+        bit = (scalar >> t) & 1
+        swap ^= bit
+        if swap:
+            x2, x3, z2, z3 = x3, x2, z3, z2
+        swap = bit
+        a, b = (x2 + z2) % p, (x2 - z2) % p
+        aa, bb = a * a % p, b * b % p
+        e = (aa - bb) % p
+        c, d = (x3 + z3) % p, (x3 - z3) % p
+        da, cb = d * a % p, c * b % p
+        x3 = (da + cb) ** 2 % p
+        z3 = x1 * (da - cb) ** 2 % p
+        x2 = aa * bb % p
+        z2 = e * (aa + _X25519_A24 * e) % p
+    if swap:
+        x2, x3, z2, z3 = x3, x2, z3, z2
+    return (x2 * pow(z2, p - 2, p) % p).to_bytes(32, "little")
+
+
+_X25519_BASE = (9).to_bytes(32, "little")
+
+
 class Curve25519Key:
     """Curve25519 (RFC 7748) Kalitlarini generatsiya qilish va tekshirish."""
 
@@ -57,23 +96,19 @@ class Curve25519Key:
             )
             return base64.b64encode(priv_b).decode("ascii"), base64.b64encode(pub_b).decode("ascii")
 
-        # Fallback pseudo-Curve25519 generatsiyasi
+        # Fallback: sof Python RFC 7748 X25519
         raw_priv = bytearray(secrets.token_bytes(32))
-        # RFC 7748 clamping
         raw_priv[0] &= 248
         raw_priv[31] &= 127
         raw_priv[31] |= 64
-        priv_str = base64.b64encode(bytes(raw_priv)).decode("ascii")
-        # Pseudo public key
-        pub_hash = hashlib.sha256(bytes(raw_priv) + b"Curve25519_PUB").digest()
-        pub_str = base64.b64encode(pub_hash).decode("ascii")
-        return priv_str, pub_str
+        pub = _x25519(bytes(raw_priv), _X25519_BASE)
+        return base64.b64encode(bytes(raw_priv)).decode("ascii"), base64.b64encode(pub).decode("ascii")
 
     @staticmethod
     def validate_key(key_b64: str) -> bool:
         """Base64 kalitning 32 baytli Curve25519 formati ekanligini tekshirish."""
         try:
-            raw = base64.b64decode(key_b64.encode("ascii"))
+            raw = base64.b64decode(key_b64.encode("ascii"), validate=True)
             return len(raw) == 32
         except Exception:
             return False
@@ -81,19 +116,19 @@ class Curve25519Key:
     @staticmethod
     def derive_shared_secret(priv_b64: str, pub_b64: str) -> str:
         """Diffie-Hellman umumiy maxfiy kalitini hisoblash."""
+        priv_b = base64.b64decode(priv_b64.encode("ascii"), validate=True)
+        pub_b = base64.b64decode(pub_b64.encode("ascii"), validate=True)
+        if len(priv_b) != 32 or len(pub_b) != 32:
+            raise ValueError("Curve25519 kalitlari 32 bayt bo'lishi kerak")
         if HAS_CRYPTOGRAPHY:
-            try:
-                priv_b = base64.b64decode(priv_b64.encode("ascii"))
-                pub_b = base64.b64decode(pub_b64.encode("ascii"))
-                priv_obj = x25519.X25519PrivateKey.from_private_bytes(priv_b)
-                pub_obj = x25519.X25519PublicKey.from_public_bytes(pub_b)
-                shared = priv_obj.exchange(pub_obj)
-                return base64.b64encode(shared).decode("ascii")
-            except Exception:
-                pass
-        # Fallback
-        h = hashlib.sha256(priv_b64.encode() + pub_b64.encode()).digest()
-        return base64.b64encode(h).decode("ascii")
+            priv_obj = x25519.X25519PrivateKey.from_private_bytes(priv_b)
+            pub_obj = x25519.X25519PublicKey.from_public_bytes(pub_b)
+            shared = priv_obj.exchange(pub_obj)
+        else:
+            shared = _x25519(priv_b, pub_b)
+            if shared == bytes(32):
+                raise ValueError("Kichik tartibli (low-order) public key")
+        return base64.b64encode(shared).decode("ascii")
 
 
 @dataclass

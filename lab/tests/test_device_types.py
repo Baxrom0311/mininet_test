@@ -5,6 +5,7 @@ laptop, workstation, ipphone, smartphone (and host).
 import copy
 import json
 import os
+import importlib.util
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -28,6 +29,9 @@ from lab.converters.gns3_cml import export_cml_yaml
 from lab.firewall import validate_firewall
 from lab.services import resolve_dhcp
 from lab.ipam import suggest_subnets_for_project
+
+
+HAS_MININET = importlib.util.find_spec("mininet") is not None
 
 
 class TestDeviceTypesModel(unittest.TestCase):
@@ -416,6 +420,7 @@ class TestMininetDriverCompatibility(unittest.TestCase):
             self.assertIn(expected_banner, content)
             self.assertIn("iperf3", content)
 
+    @unittest.skipUnless(HAS_MININET, "Mininet o'rnatilmagan")
     def test_mininet_add_node_mapping(self):
         drv = MininetDriver.__new__(MininetDriver)
         drv.net = MagicMock()

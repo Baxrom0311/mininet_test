@@ -168,6 +168,27 @@ class TestVXLANDataPlaneAndEVPN(unittest.TestCase):
 class TestWireGuardVPN(unittest.TestCase):
     """WireGuard kriptografik tunnel, Noise IK va IPsec taqqoslashi."""
 
+    def test_pure_python_x25519_fallback(self):
+        """`cryptography` bo'lmaganda ham RFC 7748 natijasi va simmetrik DH."""
+        from unittest.mock import patch
+        from lab.overlay import wireguard_vpn
+
+        k = bytes.fromhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
+        u = bytes.fromhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
+        self.assertEqual(
+            wireguard_vpn._x25519(k, u).hex(),
+            "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552",
+        )
+        with patch.object(wireguard_vpn, "HAS_CRYPTOGRAPHY", False):
+            priv_a, pub_a = Curve25519Key.generate_keypair()
+            priv_b, pub_b = Curve25519Key.generate_keypair()
+            self.assertEqual(
+                Curve25519Key.derive_shared_secret(priv_a, pub_b),
+                Curve25519Key.derive_shared_secret(priv_b, pub_a),
+            )
+            with self.assertRaises(ValueError):
+                Curve25519Key.derive_shared_secret(priv_a, "not-a-key")
+
     def test_curve25519_keypair_and_secret_derivation(self):
         """Curve25519 kalit juftligini yaratish va umumiy maxfiy kalit hisoblash."""
         priv_a, pub_a = Curve25519Key.generate_keypair()

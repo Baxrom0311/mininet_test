@@ -1916,8 +1916,9 @@ def create_app(driver_name="demo", token=None):
         if not public_key:
             # Agar peer mavjud bo'lmasa namuna qo'shamiz
             if not wireguard_engine.peers:
+                from lab.overlay.wireguard_vpn import Curve25519Key
                 wireguard_engine.add_peer(
-                    public_key="demo_peer_pubkey_abcdef1234567890=",
+                    public_key=Curve25519Key.generate_keypair()[1],
                     endpoint="198.51.100.2:51820",
                     allowed_ips=["10.50.1.0/24"],
                 )
@@ -1987,6 +1988,9 @@ def create_app(driver_name="demo", token=None):
         pubkey = body.get("public_key")
         if not pubkey:
             raise HTTPException(400, "'public_key' ko'rsatilishi shart")
+        from lab.overlay.wireguard_vpn import Curve25519Key
+        if not isinstance(pubkey, str) or not Curve25519Key.validate_key(pubkey):
+            raise HTTPException(400, "'public_key' 32 baytli base64 Curve25519 kaliti bo'lishi kerak")
         endpoint = str(body.get("endpoint", "198.51.100.10:51820"))
         allowed_ips = body.get("allowed_ips", ["10.50.2.0/24"])
         if isinstance(allowed_ips, str):
