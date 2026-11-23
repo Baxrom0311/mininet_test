@@ -52,40 +52,65 @@ class Impairments:
         self.net = net
         self._running = False
         self._thread = None
-        self._restore_threads = []  # har impairment o'zining "restore_*" fon-threadini shu yerga qo'shadi
+        self._restore_threads = []  # har impairment o'zining restore fon-threadini shu yerga qo'shadi
         self._log = os.path.join(DATA_DIR, "stats/impairment_log.jsonl")
+        # stop() restore threadlarini darhol uyg'otadi: ular hodisa oxirini
+        # kutmasdan tc/link holatini tiklaydi (ilgari har biri 65s gacha join qilinardi).
+        self._stop_evt = threading.Event()
+        # Faol hodisasi bor interfeyslar. Ikki hodisa bitta interfeysni ustma-ust
+        # o'zgartirsa, birinchisining restore'i ikkinchisini muddatidan oldin bekor
+        # qilib, logdagi davomiylik va yorliqlarni noto'g'ri qilardi.
+        self._busy = set()
+        self._busy_lock = threading.Lock()
 
     def start(self):
         self._running = True
+        self._stop_evt.clear()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
 
     def stop(self):
         self._running = False
+        self._stop_evt.set()
         if self._thread:
             self._thread.join(timeout=10)
-        # Restore threadlar hodisa davomiyligicha (dur, eng ko'pi ~60s) uxlab
-        # yotadi va shundan keyingina tc'ni asl holatga qaytarib log yozadi.
-        # Ularni join qilmasak, dataset_builder impairment_log.jsonl'ni
-        # to'liq bo'lmagan holatda o'qib qolishi yoki net.stop() interfeys
-        # allaqachon yo'q qilingandan keyin tc buyrug'i bilan poyga qilishi
-        # mumkin edi.
+        # Restore threadlar stop hodisasi bilan uyg'onib, tc/link'ni asl holatga
+        # qaytaradi va "_end" logini yozadi. Ularni join qilmasak, dataset_builder
+        # impairment_log.jsonl'ni to'liq bo'lmagan holatda o'qib qolishi yoki
+        # net.stop() bilan poyga qilishi mumkin.
         for t in self._restore_threads:
-            t.join(timeout=65)
+            t.join(timeout=10)
 
-    def _spawn_restore(self, target):
-        t = threading.Thread(target=target, daemon=True)
+    def _claim(self, *ifnames):
+        with self._busy_lock:
+            if any(i in self._busy for i in ifnames):
+                return False
+            self._busy.update(ifnames)
+            return True
+
+    def _release(self, *ifnames):
+        with self._busy_lock:
+            self._busy.difference_update(ifnames)
+
+    def _spawn_restore(self, dur, restore, ifnames):
+        """`dur` soniya (yoki stop() gacha) kutib `restore()` ni chaqiradi, so'ng
+        interfeyslarni bo'shatadi."""
+        def run():
+            try:
+                self._stop_evt.wait(dur)
+                restore()
+            finally:
+                self._release(*ifnames)
+        self._restore_threads = [t for t in self._restore_threads if t.is_alive()]
+        t = threading.Thread(target=run, daemon=True)
         t.start()
         self._restore_threads.append(t)
         return t
 
     def _restore_base(self, node, ifname, band_name):
         """Band'ni network_build o'rnatgan ASL netem parametrlariga qaytaradi.
-        Ilgari restore "delay 0ms" bilan bajarilar edi — bu netem'ni ALMASHTIRAR
-        (o'chirmas) edi, natijada link'ning bazaviy delay/jitter/loss/limit
-        qiymatlari butun run davomida yo'qolardi. Endi asl satr aynan tiklanadi.
-        Baza noma'lum bo'lsa (masalan QoS qdisc o'rnatilmagan interfeys) eski
-        xatti-harakat: delay/loss'ni nolga tushirish + ogohlantirish logi."""
+        Baza noma'lum bo'lsa (masalan QoS qdisc o'rnatilmagan interfeys):
+        delay/loss'ni nolga tushirish + ogohlantirish logi."""
         base = get_base_netem(ifname, band_name)
         if base is None:
             _tc_change(node, ifname, BAND_HANDLES[band_name], "delay 0ms loss 0%")
@@ -93,178 +118,173 @@ class Impairments:
             return
         _tc_change(node, ifname, BAND_HANDLES[band_name], base)
 
+    def _restore_bands(self, node, ifname, bands):
+        for bname in bands:
+            try:
+                self._restore_base(node, ifname, bname)
+            except Exception:
+                pass
+
     def _loop(self):
         sw_links = [l for l in self.net.links
                      if l.intf1.node.name.startswith("s") and l.intf2.node.name.startswith("s")]
         while self._running:
-            time.sleep(random.randint(8, 30))
+            self._stop_evt.wait(random.randint(8, 30))
             if not self._running:
                 break
             link = random.choice(sw_links)
-            intf = link.intf1
-            node = intf.node
-            src, dst = link.intf1.node.name, link.intf2.node.name
             event = random.choice(IMPAIRMENT_EVENTS)
             if random.random() > event["prob"]:
                 continue
             dur = random.randint(event["dur"][0], event["dur"][1])
-            ename = event["name"]
+            ifnames = ((link.intf1.name, link.intf2.name) if event["name"] == "link_flap"
+                       else (link.intf1.name,))
+            if not self._claim(*ifnames):
+                continue  # bu interfeysda boshqa hodisa hali faol
+            try:
+                started = self._apply(link, event, dur, ifnames)
+            except Exception:
+                started = False
+            if not started:
+                self._release(*ifnames)
 
-            if ename == "link_flap":
-                self._log_event("link_flap_start", src, dst, dur)
+    def _apply(self, link, event, dur, ifnames):
+        """Hodisani qo'llaydi. Start logi faqat qo'llash muvaffaqiyatli bo'lgandan
+        keyin yoziladi (ilgari xato bo'lsa "_end"siz yetim start yozuvi qolardi).
+        Muvaffaqiyatli bo'lsa True qaytaradi; xato bo'lsa istisno ko'taradi."""
+        intf = link.intf1
+        node = intf.node
+        src, dst = link.intf1.node.name, link.intf2.node.name
+        ename = event["name"]
+
+        if ename == "link_flap":
+            locked_cmd(link.intf1.node, f"ip link set {link.intf1.name} down")
+            try:
+                locked_cmd(link.intf2.node, f"ip link set {link.intf2.name} down")
+            except Exception:
+                locked_cmd(link.intf1.node, f"ip link set {link.intf1.name} up")
+                raise
+            self._log_event("link_flap_start", src, dst, dur)
+
+            def restore():
                 try:
-                    locked_cmd(link.intf1.node, f"ip link set {link.intf1.name} down")
-                    locked_cmd(link.intf2.node, f"ip link set {link.intf2.name} down")
+                    locked_cmd(link.intf1.node, f"ip link set {link.intf1.name} up")
+                    locked_cmd(link.intf2.node, f"ip link set {link.intf2.name} up")
                 except Exception:
-                    continue
-                def restore(l=link, d=dur, s=src, ds=dst):
-                    time.sleep(d)
+                    pass
+                self._log_event("link_flap_end", src, dst, 0)
+
+        elif ename == "packet_reorder":
+            # Real paket tartibsizligi — tc netem reorder. Fon-trafik
+            # hodisasi: faqat BE bandiga ta'sir qiladi.
+            reorder_pct = random.randint(5, 25)
+            gap = random.randint(3, 10)
+            _tc_change(node, intf.name, BAND_HANDLES["BE"],
+                       f"delay 10ms reorder {reorder_pct}% gap {gap}")
+            self._log_event("packet_reorder", src, dst, dur,
+                            reorder_pct=reorder_pct, gap=gap, bands=["BE"])
+
+            def restore():
+                self._restore_bands(node, intf.name, ["BE"])
+                self._log_event("packet_reorder_end", src, dst, 0, bands=["BE"])
+
+        elif ename == "buffer_bloat":
+            # Buffer bloat — katta queue delay, past loss. Fon-trafik
+            # hodisasi: faqat BE bandiga ta'sir qiladi.
+            delay_add = random.randint(event["delay"][0], event["delay"][1])
+            _tc_change(node, intf.name, BAND_HANDLES["BE"],
+                       f"delay {delay_add}ms {delay_add//4}ms distribution normal")
+            self._log_event("buffer_bloat", src, dst, dur, delay_add=delay_add, bands=["BE"])
+
+            def restore():
+                self._restore_bands(node, intf.name, ["BE"])
+                self._log_event("buffer_bloat_end", src, dst, 0, bands=["BE"])
+
+        elif ename == "mtu_blackhole":
+            # MTU blackhole — katta paketlar yo'qoladi (band-agnostik,
+            # interfeys darajasida). Asl MTU tiklash uchun saqlanadi.
+            cur = locked_cmd(node, f"cat /sys/class/net/{intf.name}/mtu 2>/dev/null").strip()
+            orig_mtu = int(cur) if cur.isdigit() else 1500
+            locked_cmd(node, f"ip link set {intf.name} mtu 576")
+            self._log_event("mtu_blackhole", src, dst, dur, mtu=576)
+
+            def restore():
+                try:
+                    locked_cmd(node, f"ip link set {intf.name} mtu {orig_mtu}")
+                except Exception:
+                    pass
+                self._log_event("mtu_blackhole_end", src, dst, 0)
+
+        elif ename == "duplicate":
+            # Paket duplikatsiyasi. Fon-trafik hodisasi: faqat BE bandiga
+            # ta'sir qiladi.
+            dup_pct = random.randint(1, 10)
+            _tc_change(node, intf.name, BAND_HANDLES["BE"], f"duplicate {dup_pct}%")
+            self._log_event("duplicate", src, dst, dur, duplicate_pct=dup_pct, bands=["BE"])
+
+            def restore():
+                self._restore_bands(node, intf.name, ["BE"])
+                self._log_event("duplicate_end", src, dst, 0, bands=["BE"])
+
+        elif ename == "jitter_spike":
+            # Kuchli jitter — VoIP/gaming uchun yomon. Fon-trafik
+            # hodisasi: faqat BE bandiga ta'sir qiladi.
+            delay_add = random.randint(event["delay"][0], event["delay"][1])
+            jitter = delay_add * random.uniform(0.5, 1.5)
+            corr = random.randint(20, 50)
+            _tc_change(node, intf.name, BAND_HANDLES["BE"],
+                       f"delay {delay_add}ms {int(jitter)}ms {corr}%")
+            self._log_event("jitter_spike", src, dst, dur,
+                            delay_add=delay_add, jitter=round(jitter, 1), correlation=corr,
+                            bands=["BE"])
+
+            def restore():
+                self._restore_bands(node, intf.name, ["BE"])
+                self._log_event("jitter_spike_end", src, dst, 0, bands=["BE"])
+
+        else:
+            # congestion, micro_burst, link_degrade, route_change — barchasi
+            # BE bandiga to'liq miqyosda tegadi. congestion/micro_burst
+            # qo'shimcha ravishda EF/AF21'ga ham kichikroq (~20-25%)
+            # miqyosda "sizib kiradi" — bu haqiqiy link-keng saturationda
+            # ham sodir bo'ladi (priority scheduler kamaytiradi, lekin
+            # butunlay yo'q qilmaydi). link_degrade/route_change esa shu
+            # simulyatorda fon-trafik hodisasi sifatida modellashtirilgan
+            # — BE'dan tashqariga chiqmaydi.
+            delay_add = random.randint(event["delay"][0], event["delay"][1])
+            loss_add = random.uniform(event["loss"][0], event["loss"][1])
+            leak = ename in _LEAK_EVENTS
+            leak_delay = leak_loss = 0
+            if leak:
+                leak_factor = random.uniform(*_LEAK_FACTOR_RANGE)
+                leak_delay = int(round(delay_add * leak_factor))
+                leak_loss = round(loss_add * leak_factor, 2)
+
+            _tc_change(node, intf.name, BAND_HANDLES["BE"],
+                       f"delay {delay_add}ms {delay_add//3}ms 25% loss {loss_add}% 25%")
+            affected = ["BE"]
+            if leak:
+                for bname in ("EF", "AF21"):
                     try:
-                        locked_cmd(l.intf1.node, f"ip link set {l.intf1.name} up")
-                        locked_cmd(l.intf2.node, f"ip link set {l.intf2.name} up")
+                        _tc_change(node, intf.name, BAND_HANDLES[bname],
+                                   f"delay {leak_delay}ms {leak_delay//3}ms 25% "
+                                   f"loss {leak_loss}% 25%")
+                        affected.append(bname)
                     except Exception:
                         pass
-                    self._log_event("link_flap_end", s, ds, 0)
-                self._spawn_restore(restore)
 
-            elif ename == "packet_reorder":
-                # Real paket tartibsizligi — tc netem reorder. Fon-trafik
-                # hodisasi: faqat BE bandiga ta'sir qiladi.
-                reorder_pct = random.randint(5, 25)
-                gap = random.randint(3, 10)
-                self._log_event("packet_reorder", src, dst, dur,
-                               reorder_pct=reorder_pct, gap=gap, bands=["BE"])
-                try:
-                    _tc_change(node, intf.name, BAND_HANDLES["BE"],
-                               f"delay 10ms reorder {reorder_pct}% gap {gap}")
-                except Exception:
-                    continue
-                def restore_reorder(n=node, i=intf.name, d=dur, s=src, ds=dst):
-                    time.sleep(d)
-                    try: self._restore_base(n, i, "BE")
-                    except Exception: pass
-                    self._log_event("packet_reorder_end", s, ds, 0, bands=["BE"])
-                self._spawn_restore(restore_reorder)
+            log_extra = {"delay_add": delay_add, "loss_add": round(loss_add, 2)}
+            if leak:
+                log_extra.update(leak_delay_ms=leak_delay, leak_loss_pct=leak_loss)
+            # Faqat haqiqatan o'zgartirilgan bandlar loglanadi.
+            self._log_event(ename, src, dst, dur, bands=list(affected), **log_extra)
 
-            elif ename == "buffer_bloat":
-                # Buffer bloat — katta queue delay, past loss. Fon-trafik
-                # hodisasi: faqat BE bandiga ta'sir qiladi.
-                delay_add = random.randint(event["delay"][0], event["delay"][1])
-                self._log_event("buffer_bloat", src, dst, dur, delay_add=delay_add, bands=["BE"])
-                try:
-                    _tc_change(node, intf.name, BAND_HANDLES["BE"],
-                               f"delay {delay_add}ms {delay_add//4}ms distribution normal")
-                except Exception:
-                    continue
-                def restore_bloat(n=node, i=intf.name, d=dur, s=src, ds=dst):
-                    time.sleep(d)
-                    try: self._restore_base(n, i, "BE")
-                    except Exception: pass
-                    self._log_event("buffer_bloat_end", s, ds, 0, bands=["BE"])
-                self._spawn_restore(restore_bloat)
+            def restore():
+                self._restore_bands(node, intf.name, affected)
+                self._log_event(f"{ename}_end", src, dst, 0, bands=list(affected))
 
-            elif ename == "mtu_blackhole":
-                # MTU blackhole — katta paketlar yo'qoladi (band-agnostik,
-                # interfeys darajasida).
-                self._log_event("mtu_blackhole", src, dst, dur, mtu=576)
-                try:
-                    locked_cmd(node, f"ip link set {intf.name} mtu 576")
-                except Exception:
-                    continue
-                def restore_mtu(n=node, i=intf.name, d=dur, s=src, ds=dst):
-                    time.sleep(d)
-                    try: locked_cmd(n, f"ip link set {i} mtu 1500")
-                    except Exception: pass
-                    self._log_event("mtu_blackhole_end", s, ds, 0)
-                self._spawn_restore(restore_mtu)
-
-            elif ename == "duplicate":
-                # Paket duplikatsiyasi. Fon-trafik hodisasi: faqat BE bandiga
-                # ta'sir qiladi.
-                dup_pct = random.randint(1, 10)
-                self._log_event("duplicate", src, dst, dur, duplicate_pct=dup_pct, bands=["BE"])
-                try:
-                    _tc_change(node, intf.name, BAND_HANDLES["BE"], f"duplicate {dup_pct}%")
-                except Exception:
-                    continue
-                def restore_dup(n=node, i=intf.name, d=dur, s=src, ds=dst):
-                    time.sleep(d)
-                    try: self._restore_base(n, i, "BE")
-                    except Exception: pass
-                    self._log_event("duplicate_end", s, ds, 0, bands=["BE"])
-                self._spawn_restore(restore_dup)
-
-            elif ename == "jitter_spike":
-                # Kuchli jitter — VoIP/gaming uchun yomon. Fon-trafik
-                # hodisasi: faqat BE bandiga ta'sir qiladi.
-                delay_add = random.randint(event["delay"][0], event["delay"][1])
-                jitter = delay_add * random.uniform(0.5, 1.5)
-                corr = random.randint(20, 50)
-                self._log_event("jitter_spike", src, dst, dur,
-                               delay_add=delay_add, jitter=round(jitter, 1), correlation=corr,
-                               bands=["BE"])
-                try:
-                    _tc_change(node, intf.name, BAND_HANDLES["BE"],
-                               f"delay {delay_add}ms {int(jitter)}ms {corr}%")
-                except Exception:
-                    continue
-                def restore_jitter(n=node, i=intf.name, d=dur, s=src, ds=dst):
-                    time.sleep(d)
-                    try: self._restore_base(n, i, "BE")
-                    except Exception: pass
-                    self._log_event("jitter_spike_end", s, ds, 0, bands=["BE"])
-                self._spawn_restore(restore_jitter)
-
-            else:
-                # congestion, micro_burst, link_degrade, route_change — barchasi
-                # BE bandiga to'liq miqyosda tegadi. congestion/micro_burst
-                # qo'shimcha ravishda EF/AF21'ga ham kichikroq (~20-25%)
-                # miqyosda "sizib kiradi" — bu haqiqiy link-keng saturationda
-                # ham sodir bo'ladi (priority scheduler kamaytiradi, lekin
-                # butunlay yo'q qilmaydi). link_degrade/route_change esa shu
-                # simulyatorda fon-trafik hodisasi sifatida modellashtirilgan
-                # — BE'dan tashqariga chiqmaydi.
-                delay_add = random.randint(event["delay"][0], event["delay"][1])
-                loss_add = random.uniform(event["loss"][0], event["loss"][1])
-                leak = ename in _LEAK_EVENTS
-                leak_delay = leak_loss = 0
-                if leak:
-                    leak_factor = random.uniform(*_LEAK_FACTOR_RANGE)
-                    leak_delay = int(round(delay_add * leak_factor))
-                    leak_loss = round(loss_add * leak_factor, 2)
-
-                log_extra = {"delay_add": delay_add, "loss_add": round(loss_add, 2)}
-                if leak:
-                    log_extra.update(leak_delay_ms=leak_delay, leak_loss_pct=leak_loss)
-                self._log_event(ename, src, dst, dur,
-                               bands=(["BE", "EF", "AF21"] if leak else ["BE"]), **log_extra)
-
-                try:
-                    _tc_change(node, intf.name, BAND_HANDLES["BE"],
-                               f"delay {delay_add}ms {delay_add//3}ms 25% loss {loss_add}% 25%")
-                except Exception:
-                    continue
-
-                affected = ["BE"]
-                if leak:
-                    for bname in ("EF", "AF21"):
-                        try:
-                            _tc_change(node, intf.name, BAND_HANDLES[bname],
-                                       f"delay {leak_delay}ms {leak_delay//3}ms 25% "
-                                       f"loss {leak_loss}% 25%")
-                            affected.append(bname)
-                        except Exception:
-                            pass
-
-                def restore_netem(n=node, i=intf.name, d=dur, s=src, ds=dst, en=ename, bnds=affected):
-                    time.sleep(d)
-                    for bname in bnds:
-                        try:
-                            self._restore_base(n, i, bname)
-                        except Exception:
-                            pass
-                    self._log_event(f"{en}_end", s, ds, 0, bands=bnds)
-                self._spawn_restore(restore_netem)
+        self._spawn_restore(dur, restore, ifnames)
+        return True
 
     def _log_event(self, event_type, src, dst, dur, **extra):
         entry = {"ts": time.time(), "event": event_type, "link": f"{src}-{dst}", "duration": dur, **extra}
