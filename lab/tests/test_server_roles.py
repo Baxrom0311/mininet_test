@@ -3,10 +3,8 @@ from fastapi.testclient import TestClient
 
 from lab.drivers.base import EventBus
 from lab.drivers.demo_driver import DemoDriver
-from lab.drivers.mininet_driver import MininetDriver
 from lab.server import create_app
 from lab.server_roles import (
-    DEFAULT_PRESETS,
     SERVER_ROLES,
     apply_server_role,
     get_server_services,
@@ -18,7 +16,6 @@ from lab.server_roles import (
     process_mail_send,
     process_ntp_query,
     process_tftp_transfer,
-    server_inspect_sections,
 )
 from lab.services import resolve_dhcp, validate_services
 

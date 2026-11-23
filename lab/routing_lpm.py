@@ -521,7 +521,6 @@ def solve_lpm(routes: List[Dict[str, Any]], target_ip: str) -> Dict[str, Any]:
 
         # Check if target is inside network
         if target in net:
-            net_bin_compact = _ip_to_compact_bin(net.network_address)
             matched_prefix_bits = target_bin_compact[: net.prefixlen]
 
             # Binary visualization with highlighted match

@@ -9,17 +9,15 @@ Provides:
 
 from __future__ import annotations
 
-import asyncio
 import json
 import re
 import secrets
 from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Body, HTTPException, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode, clean_cisco_command
+from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode
 from lab.web_security import same_origin
 
 COOKIE = "netlab_token"

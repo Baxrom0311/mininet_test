@@ -23,7 +23,7 @@ from lab.converters.utils import (
     sanitize_device_name,
     wildcard_to_cidr,
 )
-from lab.model import PROJECT_VERSION, empty_project
+from lab.model import empty_project
 
 
 def _find_text(el: ET.Element, tags: List[str], default: Optional[str] = None) -> Optional[str]:
@@ -108,7 +108,7 @@ def parse_cisco_pkt(content: str | bytes | dict) -> Dict[str, Any]:
         xml_slice = text[xml_start : xml_end + 1]
         try:
             return _parse_pkt_xml(xml_slice)
-        except Exception as e:
+        except Exception:
             # If substring failed, try parsing entire text
             return _parse_pkt_xml(text)
 

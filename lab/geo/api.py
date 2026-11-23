@@ -12,21 +12,17 @@
 
 import json
 import os
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from lab.geo.coordinates import (
-    CITY_DATABASE,
-    get_city,
     list_cities,
     search_cities,
 )
 from lab.geo.physics import (
     calculate_fiber_distance_and_delay,
-    haversine_distance,
 )
 from lab.geo.blueprints import (
-    BLUEPRINTS,
     get_blueprint,
     list_blueprints,
 )
@@ -39,7 +35,6 @@ from lab.geo.city_topologies import (
     get_border_gateway_table,
     get_district_stats,
     get_isp_peering_summary,
-    get_isp_peering_table,
     get_olt_gpon_inventory,
     get_subscriber_pool_usage,
 )
@@ -50,7 +45,6 @@ from lab.geo.scale_engine import (
     scale_engine,
 )
 from lab.geo.isp_missions import (
-    get_isp_mission,
     inject_live_attack,
     list_isp_missions,
     reset_attacks,

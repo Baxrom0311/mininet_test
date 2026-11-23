@@ -1,10 +1,9 @@
 import unittest
 """Tests for Cisco IOS CLI emulator, state synchronization, and REST/WebSocket APIs."""
 
-import json
 from fastapi.testclient import TestClient
 
-from lab.cli.cisco_ios import CiscoIOSEmulator, InterfaceConfig, PromptMode
+from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode
 from lab.cli.api import cli_manager
 from lab.server import create_app
 
@@ -24,12 +23,12 @@ class TestCiscoIOSCLI(unittest.TestCase):
 
     def test_enable_and_disable(self):
         ios = CiscoIOSEmulator(hostname="R1")
-        res = ios.execute("enable")
+        ios.execute("enable")
         assert ios.mode == PromptMode.PRIV_EXEC
         assert ios.get_prompt() == "R1#"
 
         # disable back to user exec
-        res2 = ios.execute("disable")
+        ios.execute("disable")
         assert ios.mode == PromptMode.USER_EXEC
         assert ios.get_prompt() == "R1>"
 
@@ -49,7 +48,7 @@ class TestCiscoIOSCLI(unittest.TestCase):
         assert "config-if" in ios.get_prompt()
 
         # Configure IP
-        res_ip = ios.execute("ip address 10.0.0.1 255.255.255.252")
+        ios.execute("ip address 10.0.0.1 255.255.255.252")
         assert "10.0.0.1" in ios.interfaces["GigabitEthernet0/0"].ip_address
 
         # No shutdown

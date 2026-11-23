@@ -4,11 +4,10 @@ import unittest
 from fastapi.testclient import TestClient
 
 from lab.server import create_app
-from lab.telemetry.tcp_info_collector import TCPInfoCollector, TCPInfoSample, parse_rate_string, hex_to_ip
+from lab.telemetry.tcp_info_collector import TCPInfoCollector, parse_rate_string
 from lab.telemetry.dpi_dissector import DPIDissector, calculate_rfc3550_jitter, UDPJitterTracker
-from lab.telemetry.ebpf_tracker import EBPFTracker, EBPFEvent
-from lab.telemetry.queue_tracker import QueueTracker, QueueStats
-from lab.telemetry.manager import TelemetryManager, StreamHistory
+from lab.telemetry.ebpf_tracker import EBPFTracker
+from lab.telemetry.manager import TelemetryManager
 
 
 class TelemetryTests(unittest.TestCase):
@@ -541,7 +540,7 @@ ESTAB 0 0 10.0.1.10:45678 10.0.2.20:80
         self.assertEqual(r3["total_pkts"], 3)
 
         # Packet 3 arrives late (out of order: seq 3 < seq 5)
-        r4 = tracker.update(s_id, arrival_time=1.090, seq=3, transit_ms=16.0)
+        tracker.update(s_id, arrival_time=1.090, seq=3, transit_ms=16.0)
         self.assertEqual(tracker._streams[s_id]["out_of_order"], 1)
 
     def test_ebpf_tracker_history_cap_and_resilience(self):

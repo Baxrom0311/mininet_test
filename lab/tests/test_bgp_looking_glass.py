@@ -12,12 +12,10 @@ Exhaustively verifies:
 import pytest
 
 from lab.routing.bgp_looking_glass import (
-    ASPathVisualizer,
     AutonomousSystem,
     BGPCommunity,
     BGPLookingGlassEngine,
     BGPNeighbor,
-    BGPNeighborState,
     BGPOrigin,
     BGPPathAttribute,
     BGPRoute,

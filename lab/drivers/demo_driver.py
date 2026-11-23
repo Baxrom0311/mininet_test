@@ -1008,7 +1008,6 @@ class DemoDriver(BaseDriver):
                 }
 
             lp = l.get("params") or {}
-            bw = lp.get("bw", 50)
             delay_str = lp.get("delay", "1ms")
             base_delay_ms = _ms(delay_str) or 1.0
             rtt_ms = 1.05 if abs(base_delay_ms - 1.0) < 1e-4 else round(base_delay_ms * 1.05, 2)

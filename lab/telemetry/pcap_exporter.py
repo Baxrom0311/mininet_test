@@ -23,7 +23,6 @@ tcpdump, and TShark.
 from __future__ import annotations
 
 import io
-import ipaddress
 import struct
 import time
 from typing import Any, Dict, List, Optional, Union

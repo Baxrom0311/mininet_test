@@ -16,7 +16,7 @@ import os
 import re
 import secrets
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -303,7 +303,6 @@ def create_app(driver_name="demo", token=None):
                 "output": f"PING across {ifname(name, p_num)} -> {peer} (link DOWN)\n4 packets transmitted, 0 received, 100% packet loss\n"
             }
         lp = l.get("params") or {}
-        bw = lp.get("bw", 50)
         delay_str = lp.get("delay", "1ms")
         from lab.drivers.demo_driver import _ms
         base_delay_ms = _ms(delay_str) or 1.0
@@ -2018,7 +2017,7 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/overlay/sdwan/evaluate")
     def overlay_sdwan_evaluate(body: dict = Body(default={})):
-        from lab.overlay import sdwan_manager, TrafficClass
+        from lab.overlay import sdwan_manager
         body = body or {}
         if not isinstance(body, dict):
             raise HTTPException(400, "JSON tana kerak")
@@ -2382,9 +2381,7 @@ def create_app(driver_name="demo", token=None):
         get_observatory_info,
         trace_dns,
         calculate_bgp_path,
-        validate_rpki,
         calculate_subsea_latency,
-        simulate_anycast,
         trace_packet_journey,
         generate_mini_internet_project,
     )

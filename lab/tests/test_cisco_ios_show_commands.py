@@ -5,7 +5,7 @@ incomplete command handling, and invalid command error markers.
 """
 
 import unittest
-from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode
+from lab.cli.cisco_ios import CiscoIOSEmulator
 
 
 def get_configured_router():

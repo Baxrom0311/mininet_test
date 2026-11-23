@@ -2,7 +2,6 @@
 installation, and routing convergence verification helpers."""
 
 import json
-import os
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -381,7 +380,7 @@ class TestRouterLifecycle(unittest.TestCase):
         self.assertTrue(topo_has_frr(topo))
         net_instance = MagicMock()
         mock_mn.return_value = net_instance
-        net = build_topology(topo)
+        build_topology(topo)
         hosts_added = [call[0][0] for call in net_instance.addHost.call_args_list]
         self.assertIn("h1", hosts_added)
         self.assertIn("r1", hosts_added)

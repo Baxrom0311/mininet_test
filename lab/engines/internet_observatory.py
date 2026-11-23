@@ -14,7 +14,7 @@ import hashlib
 import math
 import re
 import unicodedata
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 1. OPTICAL CONSTANTS & PHYSICAL LAWS

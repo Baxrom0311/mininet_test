@@ -2,23 +2,16 @@
 
 from __future__ import annotations
 
-import typing
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 
 from lab.routing.segment_routing import (
     SegmentRoutingEngine,
-    SRv6Header,
-    SRv6SID,
-    SRMPLSSegment,
     TILFACalculator,
 )
 from lab.routing.bgp_looking_glass import (
-    BGPLookingGlassEngine,
-    BGPNeighbor,
     BGPRoute,
     BGPPathAttribute,
-    BGPOrigin,
     looking_glass_engine,
 )
 

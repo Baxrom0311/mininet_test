@@ -12,8 +12,7 @@ Authentic carrier-grade telecommunications topology of Tashkent metropolitan are
 - End-user customer clusters (Residential FTTH, Enterprise, Banking, Government)
 """
 
-from typing import Any, Dict, List, Optional, Tuple
-from lab.geo.physics import calculate_fiber_distance_and_delay, haversine_distance
+from typing import Any, Dict, List, Optional
 
 # ─────────────────────────────────────────────────────────────────────────────
 # 11 TASHKENT DISTRICTS METADATA & SPECS

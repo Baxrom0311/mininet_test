@@ -24,8 +24,7 @@ jobs:
       - name: Install lightweight deps
         run: pip install --quiet pandas numpy networkx
 
-      # Root modules only (the same set the Dockerfile COPYs); legacy/ is not lazy and
-      # is not part of the active code path.
+      # Root modules only (the same set the Dockerfile COPYs).
       - name: Syntax check (py_compile) root modules
         run: python -m py_compile *.py
 

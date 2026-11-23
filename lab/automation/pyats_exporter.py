@@ -7,7 +7,7 @@ ready for automated testing, device connectivity, and topology verification.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Tuple
 from urllib.parse import urlparse
 import yaml
 

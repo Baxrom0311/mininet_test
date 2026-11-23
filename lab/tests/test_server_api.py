@@ -6,10 +6,6 @@ import unittest
 
 from lab.drivers.base import EventBus
 from lab.drivers.demo_driver import DemoDriver
-from lab.tests.test_server_services import (
-    TestServerServices,
-    get_enterprise_server_project,
-)
 
 
 class TestTrafficEngineBackgroundFlows(unittest.TestCase):

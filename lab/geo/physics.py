@@ -2,7 +2,7 @@
 
 import math
 from typing import Any, Dict, Optional, Tuple, Union
-from lab.geo.coordinates import find_city_by_coords, get_city, normalize_city_key
+from lab.geo.coordinates import get_city, normalize_city_key
 
 # ─── PHYSICAL CONSTANTS ───
 EARTH_RADIUS_KM = 6371.0088

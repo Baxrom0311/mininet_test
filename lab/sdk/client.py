@@ -101,11 +101,6 @@ class NetLabClient:
 
         # Raise HTTP errors with detailed response body
         if hasattr(resp, "is_error") and resp.is_error:
-            error_detail = ""
-            try:
-                error_detail = resp.text
-            except Exception:
-                pass
             resp.raise_for_status()
         elif hasattr(resp, "status_code") and resp.status_code >= 400:
             resp.raise_for_status()

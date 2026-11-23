@@ -19,7 +19,7 @@ import time
 import unittest
 from fastapi.testclient import TestClient
 
-from lab.chaos import ChaosManager, PRESETS
+from lab.chaos import ChaosManager
 from lab.server import create_app
 
 

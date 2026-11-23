@@ -3,7 +3,6 @@
 import io
 import struct
 import time
-import pytest
 from lab.telemetry.pcap_exporter import (
     PCAPWriter,
     PCAP_MAGIC_MICROSECONDS,
@@ -11,7 +10,6 @@ from lab.telemetry.pcap_exporter import (
     PCAP_VERSION_MINOR,
     LINKTYPE_ETHERNET,
     synthesize_ethernet_frame,
-    packet_dict_to_bytes,
     export_packets_to_pcap,
     in_cksum,
     mac_str_to_bytes,

@@ -11,19 +11,13 @@ import unittest
 from fastapi.testclient import TestClient
 
 from lab.geo.coordinates import (
-    CITY_DATABASE,
     find_city_by_coords,
     get_city,
-    list_cities,
-    normalize_city_key,
     search_cities,
 )
 from lab.geo.physics import (
     DELAY_PER_KM_MS,
-    EARTH_RADIUS_KM,
     FIBER_REFRACTIVE_INDEX_N,
-    ROUTING_FACTOR_SUBMARINE,
-    ROUTING_FACTOR_TERRESTRIAL,
     SPEED_OF_LIGHT_FIBER_KM_S,
     SPEED_OF_LIGHT_VACUUM_KM_S,
     assign_geo_link_params,
@@ -31,16 +25,12 @@ from lab.geo.physics import (
     haversine_distance,
 )
 from lab.geo.blueprints import (
-    BLUEPRINTS,
-    get_blueprint,
     get_city_ftth_gpon_blueprint,
     get_global_transcontinental_blueprint,
     get_uzbekistan_backbone_blueprint,
-    list_blueprints,
 )
 from lab.geo.anycast import (
     AnycastEngine,
-    anycast_manager,
 )
 from lab.model import validate_project
 from lab.server import create_app

@@ -5,13 +5,11 @@ from fastapi.testclient import TestClient
 
 from lab.geo.city_topologies import build_tashkent_metro_topology
 from lab.geo.continental_topologies import build_continental_topology
-from lab.geo.scale_engine import ScaleEngine, scale_engine
+from lab.geo.scale_engine import ScaleEngine
 from lab.geo.isp_missions import (
     list_isp_missions,
-    get_isp_mission,
     start_isp_mission,
     verify_isp_mission,
-    inject_live_attack,
 )
 from lab.model import validate_project
 from lab.server import create_app
@@ -154,7 +152,7 @@ class TestScaleEngine(unittest.TestCase):
         self.assertGreater(len(flow1.path), 1)
 
         # Heavy flow exceeding capacity (150 Gbps)
-        flow_heavy = self.engine.add_flow("coreyun", "coremir", rate_gbps=150.0)
+        self.engine.add_flow("coreyun", "coremir", rate_gbps=150.0)
         tel = self.engine.get_telemetry()
         self.assertGreater(tel["summary"]["total_drops_gbps"], 0.0)
         self.assertEqual(tel["summary"]["network_health"], "DEGRADED")

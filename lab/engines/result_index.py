@@ -1,6 +1,6 @@
 """Reconcile JSON result files without rereading unchanged series on every poll."""
 
-import json
+import json  # noqa: F401 -- tests patch result_index.json.load
 import os
 from pathlib import Path
 import re

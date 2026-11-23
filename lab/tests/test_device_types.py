@@ -8,13 +8,11 @@ import os
 import unittest
 from unittest.mock import MagicMock, patch
 
-from lab.drivers.base import EventBus
 from lab.model import (
     DEVICE_TYPES,
     empty_project,
     validate_project,
     device_mac,
-    ifname,
 )
 from lab.converters.utils import (
     classify_device_type,
@@ -22,7 +20,7 @@ from lab.converters.utils import (
 )
 from lab.scenario_validation import validate_scenario
 from lab.drivers.demo_driver import DemoDriver, FakeShell, Net
-from lab.drivers.mininet_driver import MininetDriver, RUN_DIR
+from lab.drivers.mininet_driver import MininetDriver
 from lab.converters.cisco_pkt import export_cisco_pkt
 from lab.converters.dot import export_graphviz_dot
 from lab.converters.graphml import export_graphml

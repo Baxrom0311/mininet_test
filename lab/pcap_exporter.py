@@ -22,10 +22,9 @@ Fully compatible with Wireshark, tcpdump, and tshark.
 from __future__ import annotations
 
 import io
-import ipaddress
 import struct
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional
 
 PCAP_MAGIC_MICROSECONDS = 0xA1B2C3D4
 PCAP_VERSION_MAJOR = 2

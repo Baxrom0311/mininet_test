@@ -7,9 +7,7 @@ import pytest
 from starlette.testclient import TestClient
 import yaml
 
-from lab.automation.api import automation_router
 from lab.automation.pyats_exporter import export_pyats_testbed
-from lab.model import empty_project
 from lab.sdk.client import NetLabClient
 from lab.server import create_app
 

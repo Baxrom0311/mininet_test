@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import datetime
 import math
-import random
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
@@ -308,7 +307,6 @@ class AttackSimulator:
         profile = reflector_profiles.get(ref_type, reflector_profiles["dns"])
         amp_ratio = profile["ratio"]
         req_size = profile["req_size"]
-        resp_size = profile["resp_size"]
 
         # Tezliklar hisobi
         outbound_request_mbps = (request_pps * req_size * 8.0) / 1_000_000.0

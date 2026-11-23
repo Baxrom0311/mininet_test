@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import csv
 import io
-import ipaddress
 import unittest
 
 from lab.ipam import (

@@ -8,7 +8,6 @@ shart. Barcha qaytish qiymatlari JSON-serializable (dict/list/son/matn).
 """
 
 import base64
-import glob
 import json
 import os
 import re

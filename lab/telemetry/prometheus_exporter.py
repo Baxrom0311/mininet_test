@@ -13,7 +13,6 @@ Generates standards-compliant Prometheus metrics:
 
 from __future__ import annotations
 
-import ipaddress
 import re
 from typing import Any, Dict, List, Optional, Tuple
 

@@ -3,12 +3,7 @@
 import unittest
 from lab.geo.continental_topologies import (
     GLOBAL_HUB_DEFS,
-    TIER1_PROVIDERS,
     TIER1_PROVIDER_POPS,
-    CLS_GATEWAY_DEFS,
-    IXP_SWITCH_DEFS,
-    GLOBAL_CLOUD_DEFS,
-    OPTICAL_SYSTEM_METRICS,
     build_continental_topology,
     get_cable_systems,
     get_cable_path,

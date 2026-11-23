@@ -9,7 +9,7 @@ import sys
 import time
 
 from lab.real_lock import serial_real_test
-from lab.tests.real_integration import FAILS, EventBus, MininetDriver, check, load, ping, wait_ping
+from lab.tests.real_integration import FAILS, EventBus, MininetDriver, check, load, wait_ping
 
 
 def _iperf_pair(drv, pairs, secs=6):

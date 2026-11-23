@@ -13,7 +13,7 @@ import re
 import socket
 import struct
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional
 
 
 ICMP4_TYPES = {

@@ -52,7 +52,7 @@ except ImportError:
     create_app = None
 
 from lab.model import empty_project
-from lab.telemetry.prometheus_exporter import generate_metrics, PrometheusMetricsBuilder
+from lab.telemetry.prometheus_exporter import generate_metrics
 from lab.automation.ansible_exporter import generate_ansible_bundle
 from lab.automation.terraform_exporter import generate_terraform_hcl
 from lab.pcap_exporter import (

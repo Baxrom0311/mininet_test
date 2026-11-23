@@ -5,7 +5,6 @@ from lab.server import create_app
 from lab.telemetry.int_collector import (
     INTHeader,
     INTHopMetadata,
-    INTReport,
     INTTelemetryCollector,
     INTSimulator,
     int_telemetry_collector,

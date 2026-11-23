@@ -274,11 +274,9 @@ class TelemetryComparator:
 
             # AQM Target sojourn time (CAKE ~3.2ms, FQ-CoDel ~5.2ms)
             if clean_b == "cake":
-                aqm_queue_depth_pkts = 10
                 aqm_sojourn_time_ms = 3.2
                 aqm_drops = int(fifo_drops * 0.70)
             else:
-                aqm_queue_depth_pkts = 15
                 aqm_sojourn_time_ms = 5.2
                 aqm_drops = int(fifo_drops * 0.80)
             aqm_bloat = False
@@ -288,7 +286,6 @@ class TelemetryComparator:
             fifo_drops = 0
             fifo_bloat = False
 
-            aqm_queue_depth_pkts = 4
             aqm_sojourn_time_ms = 1.8 if clean_b != "cake" else 1.2
             aqm_drops = 0
             aqm_bloat = False

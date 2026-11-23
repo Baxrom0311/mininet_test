@@ -4,11 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import select
 import signal
-import subprocess
 import sys
 import threading
 import tempfile
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch

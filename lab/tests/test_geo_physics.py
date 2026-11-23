@@ -4,13 +4,6 @@ import math
 import unittest
 from fastapi.testclient import TestClient
 
-from lab.geo.coordinates import (
-    CITY_DATABASE,
-    find_city_by_coords,
-    get_city,
-    list_cities,
-    search_cities,
-)
 from lab.geo.physics import (
     DELAY_PER_KM_MS,
     DELAY_PER_KM_US,
@@ -26,7 +19,6 @@ from lab.geo.physics import (
 )
 from lab.geo.anycast import (
     AnycastEngine,
-    anycast_manager,
 )
 from lab.server import create_app
 

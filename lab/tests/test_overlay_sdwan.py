@@ -16,36 +16,21 @@ from lab.server import create_app
 from lab.overlay.vxlan_evpn import (
     VXLAN_UDP_PORT,
     VXLAN_ENCAP_OVERHEAD,
-    EVPNRouteType,
-    VXLANHeader,
     EthernetFrame,
     IPv4Packet,
     VXLANPacket,
     EVPNRouteType2,
     EVPNRouteType5,
-    VTEP,
     VXLANOverlayEngine,
     LeafSpineVXLANTopology,
-    vxlan_engine,
 )
 from lab.overlay.wireguard_vpn import (
     Curve25519Key,
-    WireGuardPeer,
     WireGuardEngine,
-    wireguard_engine,
-    WIREGUARD_OVERHEAD_BYTES,
 )
 from lab.overlay.sdwan_manager import (
     TrafficClass,
-    SLASpec,
-    SDWANTunnel,
-    WANPath,
-    FailoverEvent,
-    SDWANRouter,
     SDWANManager,
-    DEFAULT_SLAS,
-    sdwan_manager,
-    sdwan_router,
 )
 
 

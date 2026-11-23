@@ -9,10 +9,8 @@ records, DNS, HTTP, TCP states, NAT translations, anomalies/attacks). Most code 
 help text, and print output are in Uzbek.
 
 The **active simulator** is a set of task-based Python modules at the repo root, orchestrated
-by `light_simulation.py`. Two older, non-interoperating generations of the simulator have been
-moved to `legacy/` and are not part of the active code path — see "The `legacy/` archive"
-below. Know which generation you're touching before editing; if a request doesn't specify, the
-active modules at repo root are almost always what's meant.
+by `light_simulation.py`. Two older generations of the simulator (formerly `legacy/`) have been
+removed from the tree; see "Removed `legacy/` archive" below.
 
 ## Repo layout (root modules)
 
@@ -45,23 +43,12 @@ imported and unit-tested on a machine without Mininet/OVS installed — e.g. thi
 Mac. **Never move a Mininet/os-ken import to module top-level.** When adding code, follow the
 same pattern: `import` inside the function that actually touches the network.
 
-## The `legacy/` archive
+## Removed `legacy/` archive
 
-`legacy/` holds two older, fully independent simulator generations that predate the current
-module split. They are archived for reference only — **not run, not maintained, not part of
-the active code path**:
-
-- `legacy/main.py` + `legacy/ryu_transport_controller.py` — a minimal 9-switch Mininet lab with
-  a standalone Ryu/os-ken controller process, plus a `--mode test` smoke test.
-- `legacy/run_simulation.py` + `legacy/realistic_internet/` — an older v3 design built around an
-  external **ONOS** controller in Docker, a fixed 5-AS/24-switch topology, and sFlow-RT-based
-  collection. Requires Docker + the `onosproject/onos` image.
-- `legacy/test_basic.py` — a throwaway 2-switch/2-host smoke test.
-- `legacy/install.sh` — installer for the ONOS/v3 generation above.
-
-If asked to add a topology, routing mode, traffic type, or anomaly, that work belongs in the
-root modules (`topologies.py`, `routing.py`, `traffic_gen.py`, `impairments.py`) — not in
-`legacy/`. Only touch `legacy/` if explicitly asked to.
+The old ONOS/v3 and minimal-Ryu simulator generations were deleted. They remain in git
+history (`git checkout 40b757f -- legacy/`). New topologies, routing modes, traffic types and
+anomalies belong in the root modules (`topologies.py`, `routing.py`, `traffic_gen.py`,
+`impairments.py`).
 
 ## Commands
 

@@ -8,11 +8,7 @@ from fastapi.testclient import TestClient
 from lab.security import (
     FirewallGenerator,
     FirewallRule,
-    PortForwardRule,
-    NATRule,
     IDSEngine,
-    IDSRule,
-    ids_engine,
     SecurityAlertManager,
 )
 import lab.p4 as p4

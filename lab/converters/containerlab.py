@@ -8,7 +8,7 @@ into NetLab project schema.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Set, Tuple
 import yaml
 
 from lab.converters.utils import (

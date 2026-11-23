@@ -314,7 +314,6 @@ class TrafficGen:
         methods = ["GET"] * 8 + ["POST"] * 2  # 80% GET, 20% POST
         curl_w = "%{http_code} %{size_download} %{time_total}"
         while self._running:
-            load = self._get_load_factor()
             client = random.choice(cli_list)
             server = random.choice(srv_list)
             method = random.choice(methods)
@@ -485,7 +484,6 @@ class TrafficGen:
         """Xavfli/anomal trafik — IDS/IPS dataset uchun."""
         cli_list = list(self.clients.values())
         srv_list = list(self.servers.values())
-        all_hosts = list(self.net.hosts)
         while self._running:
             time.sleep(random.randint(5, 20))
             if not self._running:
@@ -662,15 +660,6 @@ class TrafficGen:
                 elif buffer_ratio < 0.8 and current_quality > 0:
                     current_quality -= 1  # Quality down (buffering)
                 rebuffer = real_time > duration * 1.2
-                entry = {
-                    "ts": time.time(), "client": client.name, "server": server.name,
-                    "segment": seg, "quality": quality_name, "bitrate_kbps": rate,
-                    "segment_duration_sec": round(duration, 2),
-                    "download_time_sec": round(real_time, 2),
-                    "buffer_ratio": round(buffer_ratio, 2),
-                    "rebuffer_event": rebuffer,
-                    "quality_change": seg > 0,
-                }
                 self._log_event("abr_stream", client.name, server.name, "tcp",
                                f"{quality_name}:{rate}K", rebuffer=rebuffer,
                                buffer_ratio=round(buffer_ratio, 2))

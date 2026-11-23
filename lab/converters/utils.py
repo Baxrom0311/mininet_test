@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 NETLAB_NAME_RE = re.compile(r"^[a-z][a-z0-9]{0,7}$")
 

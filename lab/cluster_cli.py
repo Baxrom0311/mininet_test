@@ -9,8 +9,6 @@ ip a, ping, traceroute va h.k.) qo'llab-quvvatlash uchun xizmat qiladi.
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
-import ipaddress
-import re
 import shutil
 import subprocess
 import time
@@ -503,7 +501,7 @@ def exec_single_device(driver: Any, dev_name: str, command: str, timeout: float 
                         "elapsed_ms": elapsed,
                         "ok": False,
                     }
-                except Exception as ex:
+                except Exception:
                     # Fallback to node.cmd
                     pass
 

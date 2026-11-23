@@ -1,7 +1,7 @@
 """Tests for Cisco IOS CLI grammar, mode transitions, abbreviations, and switchport."""
 
 import unittest
-from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode, InterfaceConfig
+from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode
 
 
 class TestCiscoGrammar(unittest.TestCase):
@@ -9,17 +9,17 @@ class TestCiscoGrammar(unittest.TestCase):
         """1. Buyruqni tozalash: Tasodifiy bittalik/ikkitalik qo'shtirnoqlarni tozalash."""
         ios = CiscoIOSEmulator(hostname="R1")
         # Single quotes
-        res = ios.execute("'en'")
+        ios.execute("'en'")
         assert ios.mode == PromptMode.PRIV_EXEC
         assert ios.get_prompt() == "R1#"
 
         # Double quotes
-        res2 = ios.execute('"conf t"')
+        ios.execute('"conf t"')
         assert ios.mode == PromptMode.CONFIG
         assert ios.get_prompt() == "R1(config)#"
 
         # Quotes with leading/trailing spaces
-        res3 = ios.execute("  'hostname Edge'  ")
+        ios.execute("  'hostname Edge'  ")
         assert ios.hostname == "Edge"
 
         # Empty command or comment with quotes
@@ -60,7 +60,7 @@ class TestCiscoGrammar(unittest.TestCase):
         assert "Tracing the route to 1.1.1.1" in res_trace_abbrev["output"]
 
         # en -> PRIV_EXEC
-        res_en = ios.execute("en")
+        ios.execute("en")
         assert ios.mode == PromptMode.PRIV_EXEC
         assert ios.get_prompt() == "Router#"
 

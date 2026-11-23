@@ -1,6 +1,6 @@
 """Multi-homed BGP Anycast routing and failover simulation engine."""
 
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, Union
 from lab.geo.coordinates import get_city, normalize_city_key
 from lab.geo.physics import calculate_fiber_distance_and_delay
 

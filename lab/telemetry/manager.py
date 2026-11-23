@@ -14,7 +14,7 @@ from typing import Any, Deque, Dict, List, Optional, Set
 
 from lab.telemetry.dpi_dissector import DPIDissector
 from lab.telemetry.ebpf_tracker import EBPFEvent, EBPFTracker
-from lab.telemetry.tcp_info_collector import TCPInfoCollector, TCPInfoSample
+from lab.telemetry.tcp_info_collector import TCPInfoCollector
 
 
 class StreamHistory:

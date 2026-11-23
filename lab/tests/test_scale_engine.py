@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from lab.geo.city_topologies import build_tashkent_metro_topology
 from lab.geo.continental_topologies import build_continental_topology
-from lab.scale_engine import Flow, LinkState, ScaleEngine, VirtualCLISession, scale_engine
+from lab.geo.scale_engine import Flow, ScaleEngine, VirtualCLISession
 from lab.model import validate_project
 from lab.server import create_app
 
