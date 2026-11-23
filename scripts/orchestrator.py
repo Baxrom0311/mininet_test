@@ -30,6 +30,7 @@ SESSION_NAME = "ai-agents"
 WORKSPACE = "/home/user/mininet_test"
 REAL_HOME = os.environ.get("AGY_REAL_HOME", "/home/user")
 STATUS_CORE = os.path.join(REAL_HOME, ".local", "bin", "agy-status-core.py")
+BOARD_FILE = os.path.join(WORKSPACE, ".agy", "board.jsonl")
 
 # ANSI Ranglar
 RST = "\033[0m"
@@ -346,6 +347,58 @@ def cmd_status():
         print(f"  {YEL}○ Tmux sessiyasi to'xtatilgan.{RST} Ishga tushirish uchun: {BLD}agyo up{RST}\n")
 
 
+def log_board_message(sender: str, target: str, message: str):
+    """Xabarni markaziy board.jsonl fayliga yozadi."""
+    try:
+        os.makedirs(os.path.dirname(BOARD_FILE), exist_ok=True)
+        record = {
+            "ts": time.time(),
+            "time_str": time.strftime("%H:%M:%S"),
+            "sender": sender,
+            "target": target,
+            "message": message,
+        }
+        with open(BOARD_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+def cmd_board(limit: int = 25):
+    """Agentlararo aloqa taxtasi (Message Board) dagi oxirgi xabarlarni ko'rsatadi."""
+    if not os.path.exists(BOARD_FILE):
+        print(f"\n{DIM}Hozircha agentlararo xabarlar yo'q.{RST}")
+        print(f"Xabar yuborish uchun: {BLD}agyo send <agent> \"xabar\"{RST}\n")
+        return
+
+    messages = []
+    try:
+        with open(BOARD_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if line:
+                    messages.append(json.loads(line))
+    except Exception as e:
+        print(f"{RED}Xatolik: {e}{RST}")
+        return
+
+    if not messages:
+        print(f"\n{DIM}Xabarlar taxtasi bo'sh.{RST}\n")
+        return
+
+    recent = messages[-limit:]
+    print(f"\n{BLD}{CYN}╔══════════════════════════════════════════════════════════════════════════════════════════════════╗{RST}")
+    print(f"{BLD}{CYN}║  📋 NETLAB AGENTLARARO ALOQA TAXTASI (Inter-Agent Message Board)                                ║{RST}")
+    print(f"{BLD}{CYN}╚══════════════════════════════════════════════════════════════════════════════════════════════════╝{RST}")
+    for m in recent:
+        t_str = m.get("time_str", "")
+        snd = m.get("sender", "User")
+        tgt = m.get("target", "All")
+        msg = m.get("message", "")
+        print(f"  {DIM}[{t_str}]{RST} {BLD}{GRN}{snd}{RST} ➔ {BLD}{CYN}{tgt}{RST}: {msg}")
+    print("  " + "─" * 94 + "\n")
+
+
 def cmd_send(agent_target: str, prompt: str):
     """Muayyan bitta agentga vazifa matnini yuboradi."""
     idx = resolve_agent(agent_target)
@@ -361,6 +414,10 @@ def cmd_send(agent_target: str, prompt: str):
     cfg = AGENTS_CONFIG[idx]
     pane_target = f"{SESSION_NAME}:1.{idx}"
 
+    sender = os.environ.get("AGY_PROFILE", "User/Orchestrator")
+    target_tag = f"[{idx}] {cfg['tag']}"
+    log_board_message(sender, target_tag, prompt)
+
     # Promptni panelga kiritish va Enter bosish
     run_cmd(["tmux", "send-keys", "-t", pane_target, prompt, "C-m"])
     print(f"\n{GRN}✅ Vazifa [{idx}] {cfg['icon']} {cfg['name']} ({cfg['profile']}) ga jo'natildi:{RST}")
@@ -372,6 +429,9 @@ def cmd_broadcast(prompt: str):
     if not session_exists():
         print(f"{RED}Xato: Tmux sessiyasi ishlamayapti. Avval 'agyo up' qiling.{RST}")
         return
+
+    sender = os.environ.get("AGY_PROFILE", "User/Orchestrator")
+    log_board_message(sender, "ALL_9_AGENTS", prompt)
 
     print(f"\n{CYN}📢 Barcha 9 ta agentga xabar yuborilmoqda:{RST} {DIM}\"{prompt}\"{RST}")
     for idx in range(1, 10):
@@ -561,10 +621,15 @@ def main():
     # attach
     sub.add_parser("attach", help="Tmux sessiyasiga ulanish")
 
+    # board / messages
+    sub.add_parser("board", aliases=["msg", "messages", "log"], help="Agentlararo aloqa taxtasini ko'rish")
+
     args = parser.parse_args()
 
     if not args.command or args.command in ("status", "ls", "list"):
         cmd_status()
+    elif args.command in ("board", "msg", "messages", "log"):
+        cmd_board()
     elif args.command in ("up", "start"):
         cmd_up(force_restart=getattr(args, "force", False))
     elif args.command in ("send", "run"):
