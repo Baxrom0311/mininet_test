@@ -275,6 +275,7 @@ class TelemetryManager:
             self._streams.clear()
             self._expired_streams = self._evicted_streams = 0
             self._sim_start_time = time.time()
+            self.ebpf_tracker.reset()
         if self.queue_tracker:
             try:
                 self.queue_tracker.reset()

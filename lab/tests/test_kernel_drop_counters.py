@@ -26,8 +26,10 @@ class KernelCounterTests(unittest.TestCase):
         self.sample('h1', 1, 2)
         self.sample('h2', 100, 200)
         events = self.sample('h1', 2, 3)
-        self.assertEqual([e['event_type'] for e in events], ['tcp_drop', 'tcp_retransmit'])
-        self.assertEqual(events[0]['drop_reason'], 'RTO_TIMEOUT')
+        # TCPTimeouts counts RTO expiries, not packet drops.
+        self.assertEqual([e['event_type'] for e in events], ['tcp_timeout', 'tcp_retransmit'])
+        self.assertEqual(events[0]['counter'], 'TCPTimeouts')
+        self.assertEqual(events[0]['count'], 1)
         self.assertEqual(self.sample('h2', 100, 200), [])
         self.assertEqual(self.sample('h1', 2, 3), [])
 

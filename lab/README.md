@@ -1199,3 +1199,24 @@ Ishlab chiquvchi `TelemetryManager(history_len=200, max_streams=512,
 stream_idle_timeout=300)` orqali chegaralarni o‘zgartirishi mumkin. Oqimning
 o‘z timestamp’i eskirgan yoki kelajakda bo‘lsa ham chiqarish muddati
 serverdagi monotonic qabul vaqti bo‘yicha hisoblanadi.
+
+## Kernel TCP hisoblagichlari manbasi
+
+`/proc/net/netstat` fallback’i `TCPTimeouts` va `TCPFastRetrans` o‘sishini har
+bir Mininet hosti uchun alohida solishtiradi. Birinchi kuzatuv baseline bo‘ladi;
+boshqa hostning qiymati bilan ayirma olinmaydi. Node obyekti yoki PID o‘zgarsa,
+hisob qaytadan boshlanadi. O‘qish xatosi yoki yetishmagan maydon nol deb olinmaydi.
+
+Qaytgan kernel yozuvida `node`, `source="proc_netstat"`, `counter`, `count`
+maydonlari bor. `count` — shu hostning ikki kuzatuvi orasidagi hisoblagich
+o‘sishi. `TCPTimeouts` — `tcp_timeout`, `TCPFastRetrans` — `tcp_retransmit`
+sifatida chiqariladi. Bu namespace bo‘yicha yig‘ma hisob, aniq bir oqimga
+yoki alohida yo‘qolgan paketga tegishli eBPF trace emas. Endpointlar noma’lum
+bo‘lgani uchun eski kontraktdagi `0.0.0.0:0` qiymatlari saqlangan.
+
+`get_recent_drops()` eski nomini saqlaydi va oxirgi 500 hodisa yozuvini beradi;
+ro‘yxat uzunligi paket yo‘qotishlarining jami emas. Qo‘lda yozilgan drop/retransmit
+hodisalari `source="manual"`, `count=1` bilan qoladi. `reset()` baseline va
+hodisalarni tozalaydi, callbacklar saqlanadi. Standart baseline keshi 1024 ta
+node bilan cheklangan (`EBPFTracker(max_nodes=...)`); keshdan chiqarilgan
+node qaytsa uning birinchi snapshot’i qayta baseline bo‘ladi.
