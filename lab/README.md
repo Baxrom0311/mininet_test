@@ -1178,3 +1178,24 @@ token majburiy. Token URL'ini begonalarga bermang.
 - Mininet dvigateli (`engines/emulation.py`) faqat statik tekshirilgan — birinchi real ishga tushirishda xato chiqishi mumkin.
 - Wi-Fi: qo'shni (ustma-ust tushmaydigan) kanallarning qisman xalaqiti va roaming'da kanallararo skanerlash modellashtirilmaydi.
 - Rejada: LTE/5G, harakatlanuvchi stansiyalar, bir nechta parametrli tadqiqot (2D), ns-3'da kabel yuklamasi statistikasi, VLAN/trunk, pcap yuklab olish.
+
+## TCP telemetriya tarixining saqlanish chegarasi
+
+L4 Observatory oxirgi ko‘rilgan **512 ta TCP oqim** uchun har biriga ko‘pi bilan
+**200 ta namuna** saqlaydi. Oxirgi namuna qabul qilinganidan **300 soniya**
+o‘tgach keyingi poll, o‘qish yoki namuna qabulida oqim tarixi chiqariladi. Chegara to‘lsa eng uzoq yangilanmagan oqim
+chiqariladi; yangi namuna faol oqimning navbatini yangilaydi. Tarixni UI’dan
+ko‘rish uning saqlanish muddatini uzaytirmaydi. Bu siyosat TCP history uchun;
+DPI va boshqa kollektorlarning alohida xotirasini to‘liq chegaralamaydi.
+
+`GET /api/telemetry/l4/stats` javobidagi `retention` obyekti `max_streams`,
+`idle_timeout_seconds`, `retained_streams`, `expired_streams`, `evicted_streams`
+qiymatlarini beradi. Oxirgi ikkita hisoblagich `reset()`da nolga tushadi.
+Oqim statistikasi saqlanayotgan oynani ifodalaydi, butun tajribaning jami
+trafik hisoblagichi emas. Oldingi `active_streams_count` maydoni nomi saqlangan:
+u yaqinda kuzatilgan saqlangan oqimlar soni, barchasi ESTABLISHED degani emas.
+
+Ishlab chiquvchi `TelemetryManager(history_len=200, max_streams=512,
+stream_idle_timeout=300)` orqali chegaralarni o‘zgartirishi mumkin. Oqimning
+o‘z timestamp’i eskirgan yoki kelajakda bo‘lsa ham chiqarish muddati
+serverdagi monotonic qabul vaqti bo‘yicha hisoblanadi.

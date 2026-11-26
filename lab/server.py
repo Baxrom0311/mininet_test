@@ -2167,21 +2167,21 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
                         "payload": f"NetLab Telemetry cwnd={s.get('snd_cwnd', 10)}".encode("utf-8"),
                     })
         else:
-            with getattr(telemetry_manager, "_lock", None) or nullcontext():
-                for sid, sh in getattr(telemetry_manager, "_streams", {}).items():
-                    for s in list(getattr(sh, "samples", []))[-50:]:
-                        packets.append({
-                            "src_ip": s.get("src_ip", "10.0.0.1"),
-                            "dst_ip": s.get("dst_ip", "10.0.0.2"),
-                            "sport": s.get("src_port", 10000),
-                            "dport": s.get("dst_port", 80),
-                            "proto": "TCP",
-                            "seq": s.get("bytes_acked", 1000),
-                            "ack": s.get("bytes_acked", 1000) + 1460,
-                            "ts": s.get("timestamp", time.time()),
-                            "payload": f"NetLab Frame {sid}".encode("utf-8"),
-                        })
-
+            for stream in telemetry_manager.get_active_streams():
+                sid = stream["stream_id"]
+                detail = telemetry_manager.get_stream_detail(sid) or {}
+                for s in detail.get("samples", [])[-50:]:
+                    packets.append({
+                        "src_ip": s.get("src_ip", "10.0.0.1"),
+                        "dst_ip": s.get("dst_ip", "10.0.0.2"),
+                        "sport": s.get("src_port", 10000),
+                        "dport": s.get("dst_port", 80),
+                        "proto": "TCP",
+                        "seq": s.get("bytes_acked", 1000),
+                        "ack": s.get("bytes_acked", 1000) + 1460,
+                        "ts": s.get("timestamp", time.time()),
+                        "payload": f"NetLab Frame {sid}".encode("utf-8"),
+                    })
         if not packets:
             packets = [
                 {

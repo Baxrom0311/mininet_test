@@ -7,7 +7,8 @@ FastAPI hamda WebSockets uchun ma'lumot yetkazib beruvchi markaziy menejer.
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import OrderedDict, deque
+import math
 import threading
 import time
 from typing import Any, Deque, Dict, List, Optional, Set
@@ -26,6 +27,7 @@ class StreamHistory:
         self.samples: Deque[Dict[str, Any]] = deque(maxlen=max_points)
         self.last_update = time.time()
         self.created_at = time.time()
+        self.last_seen_monotonic = time.monotonic()
         self.latest_data: Dict[str, Any] = {}
 
     def append(self, sample_dict: Dict[str, Any]) -> None:
@@ -64,10 +66,22 @@ class StreamHistory:
 class TelemetryManager:
     """Transport qatlami (L4) ning barcha telemetriyasini boshqaruvchi markaziy klass."""
 
-    def __init__(self, driver=None, bus=None, history_len: int = 200):
+    def __init__(self, driver=None, bus=None, history_len: int = 200, *,
+                 max_streams: int = 512, stream_idle_timeout: float = 300.0):
+        for name, value in (("history_len", history_len), ("max_streams", max_streams)):
+            if type(value) is not int or value < 1:
+                raise ValueError(f"{name} must be a positive integer")
+        if (isinstance(stream_idle_timeout, bool) or not isinstance(stream_idle_timeout, (int, float))
+                or not math.isfinite(stream_idle_timeout) or stream_idle_timeout <= 0):
+            raise ValueError("stream_idle_timeout must be positive and finite")
         self.driver = driver
         self.bus = bus
         self.history_len = history_len
+        self.max_streams = max_streams
+        self.stream_idle_timeout = float(stream_idle_timeout)
+        self._clock = time.monotonic
+        self._expired_streams = 0
+        self._evicted_streams = 0
 
         # Dvigatellar
         self.tcp_collector = TCPInfoCollector(driver)
@@ -100,7 +114,7 @@ class TelemetryManager:
             self._latex_generator = None
 
         # Saqlash xotiralari
-        self._streams: Dict[str, StreamHistory] = {}
+        self._streams: OrderedDict[str, StreamHistory] = OrderedDict()
         self._lock = threading.RLock()
         self._ws_lock = threading.Lock()
         self._subscribers: Set[asyncio.Queue] = set()
@@ -154,6 +168,21 @@ class TelemetryManager:
             except Exception:
                 pass
 
+    def _prune_streams(self, now: float) -> None:
+        """Drop idle histories in reception order. Caller must hold _lock."""
+        while self._streams:
+            oldest = next(iter(self._streams.values()))
+            if now - oldest.last_seen_monotonic < self.stream_idle_timeout:
+                break
+            self._streams.popitem(last=False)
+            self._expired_streams += 1
+
+    def _retention_stats(self) -> Dict[str, Any]:
+        """These counters describe retained histories, not lifetime traffic totals."""
+        return {"max_streams": self.max_streams, "idle_timeout_seconds": self.stream_idle_timeout,
+                "retained_streams": len(self._streams), "expired_streams": self._expired_streams,
+                "evicted_streams": self._evicted_streams}
+
     def ingest_tcp_sample(self, sample: Any) -> Dict[str, Any]:
         """Yangi TCP namunasini qabul qilib, oqimlar tarixiga qo'shadi va WebSocketga translyatsiya qiladi."""
         if hasattr(sample, "to_dict"):
@@ -171,9 +200,18 @@ class TelemetryManager:
             return d
 
         with self._lock:
+            now = self._clock()
+            self._prune_streams(now)
             if sid not in self._streams:
+                if len(self._streams) >= self.max_streams:
+                    self._streams.popitem(last=False)
+                    self._evicted_streams += 1
                 self._streams[sid] = StreamHistory(sid, max_points=self.history_len)
-            self._streams[sid].append(d)
+            history = self._streams[sid]
+            history.append(d)
+            # Use receive time, not the producer's possibly old/future wall clock.
+            history.last_seen_monotonic = now
+            self._streams.move_to_end(sid)
 
             # SLA va Workload baholash
             if self.sla_monitor and isinstance(d, dict):
@@ -235,6 +273,7 @@ class TelemetryManager:
     def reset(self) -> None:
         with self._lock:
             self._streams.clear()
+            self._expired_streams = self._evicted_streams = 0
             self._sim_start_time = time.time()
         if self.queue_tracker:
             try:
@@ -260,6 +299,8 @@ class TelemetryManager:
                 self._poll_task = None
 
     def poll_once(self) -> List[Dict[str, Any]]:
+        with self._lock:
+            self._prune_streams(self._clock())
         discovered: List[Dict[str, Any]] = []
         is_real_mininet = (
             self.driver is not None
@@ -319,6 +360,7 @@ class TelemetryManager:
     def get_active_streams(self) -> List[Dict[str, Any]]:
         """Barcha faol oqimlarning eng so'nggi holatini qaytaradi."""
         with self._lock:
+            self._prune_streams(self._clock())
             return [
                 {"stream_id": sid, **sh.latest_data, "points_count": len(sh.samples)}
                 for sid, sh in self._streams.items()
@@ -328,6 +370,7 @@ class TelemetryManager:
     def get_stream_detail(self, stream_id: str) -> Optional[Dict[str, Any]]:
         """Bitta oqimning to'liq tarixi va parametrlarini qaytaradi."""
         with self._lock:
+            self._prune_streams(self._clock())
             sh = self._streams.get(stream_id)
             if sh:
                 return sh.to_dict()
@@ -335,6 +378,8 @@ class TelemetryManager:
 
     def get_global_stats(self) -> Dict[str, Any]:
         with self._lock:
+            self._prune_streams(self._clock())
+            retention = self._retention_stats()
             active = [sh.latest_data for sh in self._streams.values() if sh.latest_data]
             total_history_points = sum(len(sh.samples) for sh in self._streams.values())
 
@@ -345,6 +390,7 @@ class TelemetryManager:
         total = len(active)
         if total == 0:
             return {
+                "retention": retention,
                 "active_streams_count": 0,
                 "total_delivery_rate_bps": 0.0,
                 "total_pacing_rate_bps": 0.0,
@@ -369,6 +415,7 @@ class TelemetryManager:
         total_ret = sum(s.get("total_retrans", s.get("retrans", 0)) for s in active)
 
         return {
+            "retention": retention,
             "active_streams_count": total,
             "total_delivery_rate_bps": round(total_rate, 2),
             "total_pacing_rate_bps": round(total_pacing, 2),
