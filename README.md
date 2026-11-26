@@ -94,6 +94,11 @@ pip install -r docker/requirements.txt
 sudo python3 light_simulation.py --topology five_as --routing spf --duration 300
 ```
 
+`/data` va uning `pcap`, `stats`, `flows`, `datasets` kataloglari `sudo` orqali
+chaqirgan foydalanuvchiga beriladi; bevosita root orqali o‘rnatilganda egasi root.
+Boshqa egani belgilash: `sudo NETLAB_DATA_USER=user bash install_light.sh`.
+Mavjud dataset fayllarining egaligi rekursiv o‘zgartirilmaydi.
+
 ## Ishlatish
 
 ### Asosiy buyruqlar
