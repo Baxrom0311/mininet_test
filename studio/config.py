@@ -10,6 +10,7 @@ DEFAULTS = {
     "ssh_host": "",
     "ssh_user": "incubation",
     "ssh_pass": "",
+    "ssh_transport": "linux",
     "wsl_distro": "Ubuntu-24.04",
     "remote_repo": "/root/mininet",     # serverdagi repo yo'li
     "default_duration": 300,
@@ -24,14 +25,19 @@ def load_config():
     if os.path.exists(_CONFIG_PATH):
         try:
             with open(_CONFIG_PATH) as f:
-                cfg.update(json.load(f))
+                saved = json.load(f)
+                cfg.update(saved)
+                if "ssh_transport" not in saved:
+                    cfg["ssh_transport"] = "wsl"
         except Exception:
             pass
     return cfg
 
 
 def save_config(cfg):
+    from studio.remote import ssh_transport
     merged = load_config()
+    ssh_transport({**merged, **cfg})
     # faqat ma'lum kalitlarni qabul qilamiz
     for k in DEFAULTS:
         if k in cfg:

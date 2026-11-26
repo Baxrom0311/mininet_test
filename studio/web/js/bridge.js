@@ -6,7 +6,7 @@
  * ekranlarni backend'siz ham chizib ko'rish mumkin.
  *
  * BACKEND KONTRAKTI (studio/api.py da aynan shu nomlar bilan bo'lishi shart):
- *   get_config()                       -> {ssh_host, ssh_user, ssh_pass, wsl_distro, default_duration, default_seed, results_dir, theme}
+ *   get_config()                       -> {ssh_host, ssh_user, ssh_pass, ssh_transport, wsl_distro, default_duration, default_seed, results_dir, theme}
  *   save_config(cfg)                   -> {ok}
  *   test_ssh(cfg)                      -> {ok, message}
  *   list_topologies()                  -> {builtin:[..], custom:[..]}
@@ -47,7 +47,7 @@
   }
 
   const MOCK = {
-    get_config: () => ({ ssh_host: '', ssh_user: 'incubation', ssh_pass: '', wsl_distro: 'Ubuntu-24.04', default_duration: 300, default_seed: 42, results_dir: 'results', theme: 'dark' }),
+    get_config: () => ({ ssh_host: '', ssh_user: 'incubation', ssh_pass: '', ssh_transport: 'linux', wsl_distro: 'Ubuntu-24.04', default_duration: 300, default_seed: 42, results_dir: 'results', theme: 'dark' }),
     routing_modes: () => ['l2_learn', 'rip', 'ospf', 'isis', 'eigrp', 'bgp', 'ecmp', 'spf', 'policy', 'static', 'hybrid'],
     list_topologies: () => ({ builtin: ['three_as', 'five_as', 'datacenter', 'campus'], custom: [] }),
     dataset_folders: () => [{ path: 'results/combined', label: 'combined', has_datasets: true }],

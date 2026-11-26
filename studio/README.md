@@ -41,7 +41,7 @@ python3 -m studio.studio
 - **Analitika** — Routing / Anomaliya / DNS / QoS grafiklari + erkin SQL so'rov (DuckDB).
 - **Simulyatsiya** — topologiya/rejim/duration/seed tanlab, **serverda** (SSH orqali)
   ishga tushirish, jonli progress + log, natijani import qilish.
-- **Sozlamalar** — SSH server (host/user/parol/WSL distro/repo yo'li), standart
+- **Sozlamalar** — SSH server (host/user/parol/server turi/WSL distro/repo yo'li), standart
   qiymatlar, mavzu. "Ulanishni tekshirish" tugmasi.
 
 ## Muhim
@@ -51,3 +51,34 @@ python3 -m studio.studio
   serverda SSH orqali ishga tushiradi. Server ma'lumotlari Sozlamalarda.
 - `studio/config.json` (SSH paroli bo'lishi mumkin) **git'ga yozilmaydi** (gitignore).
 - Barcha frontend offline — tashqi kutubxona/CDN yo'q.
+
+## Oddiy Ubuntu / Linux SSH serveri
+
+Sozlamalarda **Server turi → Ubuntu / Linux (SSH)** ni tanlang va server hosti,
+foydalanuvchisi, paroli hamda repo’ning absolyut yo‘lini kiriting (masalan,
+`/home/user/mininet_test`). Bu rejim WSL yoki Windows diskini talab qilmaydi:
+buyruqlar Bash orqali, dataset arxivi esa to‘g‘ridan-to‘g‘ri SFTP orqali olinadi.
+Importning vaqtinchalik arxivlari muvaffaqiyatda ham, xatoda ham tozalanadi.
+
+Yangi konfiguratsiyalarda Linux rejimi standart. Oldingi konfiguratsiyalar
+`ssh_transport` maydonisiz saqlangan bo‘lsa, WSL rejimi avtomatik saqlanadi.
+Windows OpenSSH serveri uchun **Windows + WSL** va distributiv nomini tanlang.
+`studio/config.json` qiymati: `"ssh_transport": "linux"` yoki `"wsl"`.
+
+SSH foydalanuvchisi real simulyatsiya uchun zarur root huquqlariga ega bo‘lishi
+kerak; Studio avtomatik `sudo` qilmaydi. Ulanish testi huquq yoki Mininet
+prerequisite’lari mavjudligini tasdiqlamaydi. SSH host kalitini oldindan tekshirib,
+`known_hosts`ga qo‘shish talabi ikkala rejimda ham saqlanadi.
+
+## Transport tekshiruvlari
+
+```bash
+python -m unittest lab.tests.test_studio_transport -v
+# Ixtiyoriy brauzer tekshiruvi: Playwright + Chromium o‘rnatilgan muhitda
+python studio/tests/settings_browser.py
+```
+
+Backend regression testlari haqiqiy Bash/tar va vaqtinchalik datasetlardan
+foydalanadi; SSH/SFTP test dublari bilan almashtirilgan. Brauzer testi
+Linux/WSL tanlash, maydonlar ko‘rinishi, saqlash va ulanish testi parametrlarini
+tekshiradi. Brauzer testi serverga ulanmaydi va Mininet ishga tushirmaydi.
