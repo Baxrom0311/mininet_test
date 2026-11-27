@@ -5,6 +5,8 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
+from types import SimpleNamespace
+import threading
 
 from fastapi.testclient import TestClient
 
@@ -18,6 +20,10 @@ class TelemetryRetentionTests(unittest.TestCase):
         self.clock = Mock(return_value=100.0)
         self.manager = TelemetryManager(history_len=3, max_streams=2, stream_idle_timeout=10)
         self.manager._clock = self.clock
+
+    def manager_for_app(self, driver, bus):
+        self.manager.driver, self.manager.bus = driver, bus
+        return self.manager
 
     def sample(self, key, rate=100.0, timestamp=0):
         return {"stream_id": key, "src_ip": "10.0.0.1", "dst_ip": "10.0.0.2",
@@ -88,8 +94,8 @@ class TelemetryRetentionTests(unittest.TestCase):
     def test_poll_prunes_idle_histories_even_when_no_tcp_socket_is_discovered(self):
         self.ingest("gone")
         self.clock.return_value = 111
-        self.manager.driver = Mock()
-        self.manager.driver.net.hosts = []
+        self.manager.driver = SimpleNamespace(name="real", project={}, started_at=None, running=True,
+                                             lock=threading.RLock(), net=SimpleNamespace(hosts=[]))
         self.manager.queue_tracker = None
         self.assertEqual(self.manager.poll_once(), [])
         self.assertEqual(len(self.manager._streams), 0)
@@ -156,14 +162,13 @@ class TelemetryRetentionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
                 patch("lab.server.PROJECTS_DIR", str(Path(directory) / "projects")), \
                 patch("lab.engines.manager.RESULTS_DIR", str(Path(directory) / "results")), \
-                patch("lab.telemetry.telemetry_manager", self.manager), \
-                patch("lab.telemetry.manager.telemetry_manager", self.manager):
+                patch("lab.telemetry.manager.TelemetryManager", side_effect=self.manager_for_app):
             with TestClient(create_app("demo")) as client:
                 self.ingest("gone")
                 self.clock.return_value = 110
                 response = client.get("/api/telemetry/pcap/download")
                 self.assertEqual(response.status_code, 200)
-                # The legacy empty-export fixture is separate from retained histories.
+                self.assertEqual(len(response.content), 24)
                 self.assertNotIn(b"NetLab Frame gone", response.content)
                 self.assertEqual(len(self.manager._streams), 0)
 
@@ -171,12 +176,11 @@ class TelemetryRetentionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
                 patch("lab.server.PROJECTS_DIR", str(Path(directory) / "projects")), \
                 patch("lab.engines.manager.RESULTS_DIR", str(Path(directory) / "results")), \
-                patch("lab.telemetry.telemetry_manager", self.manager), \
-                patch("lab.telemetry.manager.telemetry_manager", self.manager):
+                patch("lab.telemetry.manager.TelemetryManager", side_effect=self.manager_for_app):
             with TestClient(create_app("demo")) as client:
                 self.ingest("expired")
                 self.assertEqual(len(client.get("/api/telemetry/streams").json()["streams"]), 1)
-                self.assertIn('stream="expired"', generate_metrics())
+                self.assertIn('stream="expired"', generate_metrics(telemetry=self.manager))
                 self.clock.return_value = 110
                 self.assertEqual(client.get("/api/telemetry/l4/streams").json(), {"streams": []})
                 self.assertEqual(client.get("/api/telemetry/stream/expired").status_code, 404)
@@ -185,7 +189,7 @@ class TelemetryRetentionTests(unittest.TestCase):
                 stats = response.json()
                 self.assertEqual(stats["active_streams_count"], 0)
                 self.assertEqual(stats["retention"]["expired_streams"], 1)
-                text = generate_metrics()
+                text = generate_metrics(telemetry=self.manager)
                 self.assertIn("netlab_tcp_active_connections 0", text)
                 self.assertNotIn('stream="expired"', text)
 

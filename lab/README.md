@@ -1220,3 +1220,32 @@ hodisalari `source="manual"`, `count=1` bilan qoladi. `reset()` baseline va
 hodisalarni tozalaydi, callbacklar saqlanadi. Standart baseline keshi 1024 ta
 node bilan cheklangan (`EBPFTracker(max_nodes=...)`); keshdan chiqarilgan
 node qaytsa uning birinchi snapshot’i qayta baseline bo‘ladi.
+
+## Telemetriya: server va loyiha hayot sikli
+
+Har bir `create_app()` o‘z `app.state.telemetry` kollektoriga ega. REST,
+WebSocket va `/metrics` shu serverning driveri va telemetriyasidan foydalanadi;
+parallel server nusxalarining oqimlari bir-biriga aralashmaydi. Eski Python
+skriptlari uchun modul singleton’i hamda `generate_metrics()`ning standalone
+fallback’i saqlangan; HTTP server ular orqali umumiy holat o‘qimaydi.
+
+Lifespan polling’ni boshlaydi. Blocking kernel/namespace o‘qishlari event loop’dan
+tashqarida, driver lock’i ostida bajariladi. Yopilishda kollektor tugashi
+kutiladi, keyin driver to‘xtatiladi. `stop_polling()` to‘xtashni so‘raydi;
+`await manager.aclose()` ishlab turgan polling tugashini ham kutadi.
+
+Project nomi yoki `started_at` avlodi o‘zgarsa TCP tarixi, drop hisoblari,
+navbatlar, SLA, video va DPI holati yangidan boshlanadi. Bu tekshiruv o‘qishlarda
+ham bajariladi, navbatdagi polling’ni kutish shart emas. Bir xil ishlayotgan
+loyihadagi oddiy live edit butun tarixni o‘chirmaydi.
+
+To‘xtagan driver yoki hali Mininet tarmog‘i yo‘q real driver avtomatik demo
+namunalarini yaratmaydi. Demo polling va `/api/telemetry/simulate` namunalari
+`source="model"`, real `ss` kollektoridan kelganlari `source="kernel"` bilan
+belgilanadi. Bu tag o‘lchovning kalibrlangani yoki barcha maydonlar kernelda
+mavjudligini o‘z-o‘zidan tasdiqlamaydi.
+
+Telemetry PCAP — namunalardan qayta tiklangan kadrlar. Namuna yo‘q bo‘lsa
+capture faqat global sarlavha (24 bayt) bilan qaytadi; yo‘q oqimga 404 qaytadi.
+`limit` 1..1000 oralig‘ida bo‘lib, bulk eksportdagi umumiy yozuvlarga ham
+qo‘llanadi. Haqiqiy captured packet sifatida sintetik HTTP kadr qo‘shilmaydi.

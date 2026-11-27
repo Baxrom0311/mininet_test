@@ -159,11 +159,12 @@ def test_pcap_api_endpoints():
     assert res.headers["content-type"] == "application/vnd.tcpdump.pcap"
     assert "attachment" in res.headers["content-disposition"]
     data = res.content
-    assert len(data) > 24
+    assert len(data) == 24  # No stream means an empty capture, not a fabricated HTTP frame.
     assert data[:4] == b"\xa1\xb2\xc3\xd4"
 
     # Simulate active telemetry stream
-    from lab.telemetry import telemetry_manager, TCPInfoSample
+    from lab.telemetry import TCPInfoSample
+    telemetry_manager = app.state.telemetry
     sample = TCPInfoSample(
         timestamp=time.time(),
         src_ip="10.0.1.1",

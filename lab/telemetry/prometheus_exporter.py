@@ -81,6 +81,7 @@ def generate_metrics(
     project: Optional[Dict[str, Any]] = None,
     driver: Any = None,
     telemetry_manager: Any = None,
+    telemetry: Any = None,
 ) -> str:
     """Generates OpenMetrics/Prometheus formatted text for the given project and driver."""
     builder = PrometheusMetricsBuilder()
@@ -201,6 +202,8 @@ def generate_metrics(
             builder.add_sample("netlab_interface_tx_drops_total", {"device": dname, "interface": ifname}, tx_drops)
 
     # 3. Queue metrics
+    if telemetry_manager is None:
+        telemetry_manager = telemetry
     if telemetry_manager is None:
         telemetry_manager = getattr(driver, "telemetry_manager", None)
     if telemetry_manager is None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict, deque
+from contextlib import nullcontext
 import math
 import threading
 import time
@@ -121,6 +122,8 @@ class TelemetryManager:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
         self._running = False
         self._poll_task: Optional[asyncio.Task] = None
+        self._poll_stop: Optional[asyncio.Event] = None
+        self._network = (None, None)
         self._sim_start_time = time.time()
 
         # eBPF hodisalarini bus/ws ga uzatish
@@ -185,6 +188,7 @@ class TelemetryManager:
 
     def ingest_tcp_sample(self, sample: Any) -> Dict[str, Any]:
         """Yangi TCP namunasini qabul qilib, oqimlar tarixiga qo'shadi va WebSocketga translyatsiya qiladi."""
+        self._sync_network()
         if hasattr(sample, "to_dict"):
             d = sample.to_dict()
             sid = getattr(sample, "stream_key", getattr(sample, "stream_id", None)) or d.get("stream_id")
@@ -232,9 +236,7 @@ class TelemetryManager:
         return d
 
     def start_polling(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
-        """Polling'ni boshlaydi; berilgan yoki yopilgan loop o'rniga hozirgi ishlayotgan loop'ga bog'lanadi."""
-        self._running = True
-        self._sim_start_time = time.time()
+        """Polling'ni app loop'iga bog'laydi; loop berilmasa ishlayotgan loop olinadi."""
         if loop is not None:
             self._loop = loop
         elif self._loop is None or self._loop.is_closed():
@@ -242,33 +244,44 @@ class TelemetryManager:
                 self._loop = asyncio.get_running_loop()
             except RuntimeError:
                 self._loop = None
-        if self._loop and (self._poll_task is None or self._poll_task.done()):
+        if self._poll_task and not self._poll_task.done():
+            return
+        self._running = True
+        self._sim_start_time = time.time()
+        if self._loop:
+            self._poll_stop = asyncio.Event()
             self._poll_task = self._loop.create_task(self._poll_loop())
 
     def stop_polling(self) -> None:
+        # Do not cancel to_thread: cancellation cannot stop its driver operation.
+        # Signal a graceful stop and let aclose await the in-flight collection.
         self._running = False
-        task = self._poll_task
-        self._poll_task = None
-        if task and not task.done():
-            loop = self._loop
-            try:
-                running_loop = asyncio.get_running_loop()
-            except RuntimeError:
-                running_loop = None
-            if loop is not None and loop.is_running() and running_loop is not loop:
-                loop.call_soon_threadsafe(task.cancel)
+        if self._poll_stop:
+            if self._loop and self._loop.is_running():
+                self._loop.call_soon_threadsafe(self._poll_stop.set)
             else:
-                task.cancel()
+                self._poll_stop.set()
 
-    async def astop_polling(self) -> None:
-        """Async shutdown helper for FastAPI lifespan: cancels polling and awaits exit."""
+    async def aclose(self) -> None:
         task = self._poll_task
         self.stop_polling()
-        if task and not task.done():
-            try:
-                await task
-            except asyncio.CancelledError:
-                pass
+        if task is not None:
+            await asyncio.shield(task)
+
+    # Backwards-compatible name used before the app-scoped lifecycle.
+    astop_polling = aclose
+
+    def _sync_network(self) -> None:
+        if self.driver is None:
+            return
+        lock = getattr(self.driver, "lock", None)
+        with lock if lock is not None else nullcontext():
+            project = getattr(self.driver, "project", None) or {}
+            network = (getattr(self.driver, "started_at", None), project.get("name"))
+            with self._lock:
+                if network != self._network:
+                    self.reset()
+                    self._network = network
 
     def reset(self) -> None:
         with self._lock:
@@ -276,6 +289,12 @@ class TelemetryManager:
             self._expired_streams = self._evicted_streams = 0
             self._sim_start_time = time.time()
             self.ebpf_tracker.reset()
+            self.dpi = DPIDissector()
+            if self.sla_monitor:
+                self.sla_monitor.reset()
+            if self.video_session:
+                self.video_session = type(self.video_session)(self.video_session.session_id,
+                                                            self.video_session.target_buffer_sec)
         if self.queue_tracker:
             try:
                 self.queue_tracker.reset()
@@ -286,20 +305,38 @@ class TelemetryManager:
         try:
             while self._running:
                 try:
-                    self.poll_once()
-                except asyncio.CancelledError:
-                    raise
+                    await asyncio.to_thread(self.poll_once)
                 except Exception:
                     pass
-                await asyncio.sleep(0.5)
-        except asyncio.CancelledError:
-            pass
+                if not self._running:
+                    break
+                try:
+                    await asyncio.wait_for(self._poll_stop.wait(), timeout=0.5)
+                except asyncio.TimeoutError:
+                    pass
         finally:
-            self._running = False
             if self._poll_task is asyncio.current_task():
                 self._poll_task = None
 
     def poll_once(self) -> List[Dict[str, Any]]:
+        lock = getattr(self.driver, "lock", None) if self.driver is not None else None
+        # A long driver operation (start/stop/topology edit) holds the lock;
+        # skip this tick instead of queueing behind it. The next tick retries.
+        if lock is not None and not lock.acquire(blocking=False):
+            return []
+        try:
+            self._sync_network()
+            if self.driver is not None and not self.driver.running:
+                return []
+            if (getattr(self.driver, "name", None) == "real"
+                    and getattr(self.driver, "net", None) is None):
+                return []
+            return self._collect_once()
+        finally:
+            if lock is not None:
+                lock.release()
+
+    def _collect_once(self) -> List[Dict[str, Any]]:
         with self._lock:
             self._prune_streams(self._clock())
         discovered: List[Dict[str, Any]] = []
@@ -310,32 +347,24 @@ class TelemetryManager:
         )
 
         if is_real_mininet:
-            drv_lock = getattr(self.driver, "lock", None)
-            acquired = False
-            if drv_lock is not None:
-                acquired = drv_lock.acquire(blocking=False)
-                if not acquired:
-                    return discovered
-            try:
-                net = self.driver.net
-                for node_name in getattr(net, "hosts", []):
-                    name = getattr(node_name, "name", str(node_name))
-                    node_obj = net.get(name) if hasattr(net, "get") else None
-                    s_list = self.tcp_collector.collect_live_node(name, node_obj)
-                    for s in s_list:
-                        self.ingest_tcp_sample(s)
-                        discovered.append(s)
-                    self.ebpf_tracker.collect_kernel_drops(node_obj, name)
-                if self.queue_tracker:
-                    try:
-                        q_samples = self.queue_tracker.collect_live_net(net)
-                        for qs in q_samples:
-                            discovered.append({"type": "queue", **qs.to_dict()})
-                    except Exception:
-                        pass
-            finally:
-                if acquired:
-                    drv_lock.release()
+            net = self.driver.net
+            for node_name in getattr(net, "hosts", []):
+                name = getattr(node_name, "name", str(node_name))
+                node_obj = net.get(name) if hasattr(net, "get") else None
+                s_list = self.tcp_collector.collect_live_node(name, node_obj)
+                for s in s_list:
+                    data = s.to_dict() if hasattr(s, "to_dict") else dict(s)
+                    data["source"] = "kernel"
+                    self.ingest_tcp_sample(data)
+                    discovered.append(data)
+                self.ebpf_tracker.collect_kernel_drops(node_obj, name)
+            if self.queue_tracker:
+                try:
+                    q_samples = self.queue_tracker.collect_live_net(net)
+                    for qs in q_samples:
+                        discovered.append({"type": "queue", **qs.to_dict()})
+                except Exception:
+                    pass
         else:
             now = time.time()
             elapsed = now - self._sim_start_time
@@ -345,9 +374,10 @@ class TelemetryManager:
             s2 = self.tcp_collector.simulate_sample(
                 "10.0.1.20", 53488, "10.0.3.30", 443, step=(int(elapsed * 2) + 7) % 30, base_rtt=25.0
             )
-            self.ingest_tcp_sample(s1)
-            self.ingest_tcp_sample(s2)
-            discovered.extend([s1.to_dict(), s2.to_dict()])
+            data1, data2 = {**s1.to_dict(), "source": "model"}, {**s2.to_dict(), "source": "model"}
+            self.ingest_tcp_sample(data1)
+            self.ingest_tcp_sample(data2)
+            discovered.extend([data1, data2])
             if self.queue_tracker:
                 try:
                     q_samples = self.queue_tracker.simulate_step(elapsed)
@@ -360,6 +390,7 @@ class TelemetryManager:
 
     def get_active_streams(self) -> List[Dict[str, Any]]:
         """Barcha faol oqimlarning eng so'nggi holatini qaytaradi."""
+        self._sync_network()
         with self._lock:
             self._prune_streams(self._clock())
             return [
@@ -370,6 +401,7 @@ class TelemetryManager:
 
     def get_stream_detail(self, stream_id: str) -> Optional[Dict[str, Any]]:
         """Bitta oqimning to'liq tarixi va parametrlarini qaytaradi."""
+        self._sync_network()
         with self._lock:
             self._prune_streams(self._clock())
             sh = self._streams.get(stream_id)
@@ -378,6 +410,7 @@ class TelemetryManager:
         return None
 
     def get_global_stats(self) -> Dict[str, Any]:
+        self._sync_network()
         with self._lock:
             self._prune_streams(self._clock())
             retention = self._retention_stats()
@@ -432,6 +465,7 @@ class TelemetryManager:
         }
 
     def get_recent_drops(self, limit: int = 50) -> List[Dict[str, Any]]:
+        self._sync_network()
         safe_limit = max(1, min(int(limit), 1000))
         return self.ebpf_tracker.get_recent_drops(limit=safe_limit)
 
@@ -447,27 +481,32 @@ class TelemetryManager:
         return self.dpi.build_cisco_pdu_inspection(packet_info, device_name=device_name, device_type=device_type)
 
     def get_queues(self, dev: Optional[str] = None) -> List[Dict[str, Any]]:
+        self._sync_network()
         if self.queue_tracker:
             return self.queue_tracker.get_latest_stats(dev=dev)
         return []
 
     def get_queue_history(self, dev: str, handle: Optional[str] = None) -> List[Dict[str, Any]]:
+        self._sync_network()
         if self.queue_tracker:
             return self.queue_tracker.get_history(dev=dev, handle=handle)
         return []
 
     def get_bufferbloat_report(self) -> Dict[str, Any]:
+        self._sync_network()
         if self.queue_tracker:
             return self.queue_tracker.get_bufferbloat_report()
         return {"devices": {}, "bloated_count": 0}
 
     def get_queue_summary(self) -> Dict[str, Any]:
+        self._sync_network()
         if self.queue_tracker:
             return self.queue_tracker.get_summary()
         return {}
 
     def get_sla_report(self) -> Dict[str, Any]:
         """SLA qoidalariga rioya qilinishi va buzilishlar hisobotini qaytaradi."""
+        self._sync_network()
         if self.sla_monitor:
             return self.sla_monitor.get_summary()
         return {
@@ -493,6 +532,7 @@ class TelemetryManager:
 
     def get_video_streaming_stats(self) -> Dict[str, Any]:
         """Adaptiv video oqimi (HLS/DASH) holatini qaytaradi."""
+        self._sync_network()
         if self.video_session:
             curr = self.video_session.LADDER[self.video_session.current_rep_idx]
             qoe = self.video_session.get_qoe_score() if hasattr(self.video_session, "get_qoe_score") else 4.5

@@ -266,6 +266,10 @@ class SLAMonitor:
         self.total_evaluations = 0
         self.compliant_evaluations = 0
 
+    def reset(self) -> None:
+        self.violations.clear()
+        self.total_evaluations = self.compliant_evaluations = 0
+
     def evaluate_stream(
         self,
         stream_id: str,

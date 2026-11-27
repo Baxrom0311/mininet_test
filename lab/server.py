@@ -19,7 +19,7 @@ import tempfile
 import time
 from typing import Annotated, Any, Dict, List, Optional, Union
 
-from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import Body, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator
@@ -772,6 +772,8 @@ def _read_templates():
 def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_bytes: int = MAX_BODY_BYTES):
     """allowed_hosts: ruxsat etilgan Host sarlavhalari to'plami (DNS rebinding himoyasi).
     Token yo'q rejimda (--no-token) avtomatik qo'yiladi; token bo'lsa kerak emas."""
+    from lab.telemetry.manager import TelemetryManager
+
     bus = EventBus()
     if driver_name == "real":
         from lab.drivers.mininet_driver import MininetDriver
@@ -781,6 +783,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
         driver = DemoDriver(bus)
 
     runs = RunManager(bus, driver)
+    telemetry_manager = TelemetryManager(driver, bus)
     from lab.chaos import ChaosManager
     chaos_manager = ChaosManager(driver, bus)
     os.makedirs(PROJECTS_DIR, exist_ok=True)
@@ -788,16 +791,20 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         bus.bind_loop(asyncio.get_running_loop())
-        yield
-        runs.close()
+        telemetry_manager.start_polling(asyncio.get_running_loop())
         try:
-            chaos_manager.emergency_stop_all()
-        except Exception:
-            pass
-        try:
-            driver.stop()
-        except Exception:  # noqa: BLE001
-            pass
+            yield
+        finally:
+            await telemetry_manager.aclose()
+            runs.close()
+            try:
+                chaos_manager.emergency_stop_all()
+            except Exception:
+                pass
+            try:
+                driver.stop()
+            except Exception:  # noqa: BLE001
+                pass
 
     app = FastAPI(title="NetLab", docs_url="/api/docs", redoc_url=None, lifespan=lifespan)
     app.state.driver = driver
@@ -807,6 +814,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     app.state.chaos_manager = chaos_manager
     app.state.allowed_hosts = frozenset(h.lower() for h in allowed_hosts) if allowed_hosts else None
     app.state.max_body_bytes = max_body_bytes
+    app.state.telemetry = telemetry_manager
     app.include_router(cli_router)
 
     # ───────────── token himoyasi ─────────────
@@ -1942,14 +1950,12 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     @app.get("/api/telemetry/streams")
     @app.get("/api/telemetry/l4/streams")
     def telemetry_streams():
-        from lab.telemetry import telemetry_manager
         return {"streams": telemetry_manager.get_active_streams()}
 
     @app.get("/api/telemetry/stream/{stream_id:path}")
     @app.get("/api/telemetry/l4/streams/{stream_id:path}")
     def telemetry_stream_detail(stream_id: str):
         from urllib.parse import unquote
-        from lab.telemetry import telemetry_manager
         detail = telemetry_manager.get_stream_detail(stream_id)
         if not detail and ("%" in stream_id or "+" in stream_id):
             detail = telemetry_manager.get_stream_detail(unquote(stream_id))
@@ -1960,20 +1966,17 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     @app.get("/api/telemetry/stats")
     @app.get("/api/telemetry/l4/stats")
     def telemetry_stats():
-        from lab.telemetry import telemetry_manager
         return telemetry_manager.get_global_stats()
 
     @app.get("/api/telemetry/drops")
     @app.get("/api/telemetry/l4/drops")
     def telemetry_drops(limit: int = 50):
-        from lab.telemetry import telemetry_manager
         safe_limit = max(1, min(int(limit), 1000))
         return {"drops": telemetry_manager.get_recent_drops(limit=safe_limit)}
 
     @app.get("/api/telemetry/queues")
     @app.get("/api/telemetry/l4/queues")
     def telemetry_queues(dev: Optional[str] = None, bloat_only: bool = False):
-        from lab.telemetry import telemetry_manager
         queues = telemetry_manager.get_queues(dev=dev)
         if not queues and not getattr(telemetry_manager, "_running", False):
             telemetry_manager.poll_once()
@@ -1989,13 +1992,11 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     @app.get("/api/telemetry/bufferbloat")
     @app.get("/api/telemetry/l4/bufferbloat")
     def telemetry_bufferbloat():
-        from lab.telemetry import telemetry_manager
         return telemetry_manager.get_bufferbloat_report()
 
     @app.get("/api/telemetry/queue/{dev:path}")
     @app.get("/api/telemetry/l4/queues/{dev:path}")
     def telemetry_queue_detail(dev: str):
-        from lab.telemetry import telemetry_manager
         queues = telemetry_manager.get_queues(dev=dev)
         if not queues:
             raise HTTPException(404, f"Interfeys '{dev}' navbat telemetriyasi topilmadi")
@@ -2009,7 +2010,6 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     @app.get("/api/dataplane/health")
     @app.get("/api/net/dataplane/health")
     def dataplane_health():
-        from lab.telemetry import telemetry_manager
         drv_st = driver.status()
         q_summary = telemetry_manager.get_queue_summary()
         bloat = telemetry_manager.get_bufferbloat_report()
@@ -2026,7 +2026,6 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     @app.post("/api/telemetry/dissect")
     @app.post("/api/telemetry/l4/dissect")
     def telemetry_dissect(body: TelemetryDissectBody):
-        from lab.telemetry import telemetry_manager
         raw_hex = body.hex
         raw_b64 = body.base64
         if raw_hex is not None:
@@ -2055,7 +2054,6 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
 
     @app.post("/api/pdu/inspect")
     def pdu_inspect(body: PduInspectBody):
-        from lab.telemetry import telemetry_manager
         pkt = body.packet if body.packet is not None else body.model_dump(exclude={"device", "device_type", "packet"})
         return telemetry_manager.inspect_pdu(pkt, device_name=body.device, device_type=body.device_type)
 
@@ -2067,24 +2065,20 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
         loss_pct: float = 0.0,
         codec: str = "G.711",
     ):
-        from lab.telemetry import telemetry_manager
         return telemetry_manager.evaluate_voip_call(
             delay_ms=delay_ms, jitter_ms=jitter_ms, loss_pct=loss_pct, codec=codec
         )
 
     @app.get("/api/telemetry/l4/workloads/video")
     def telemetry_workload_video():
-        from lab.telemetry import telemetry_manager
         return telemetry_manager.get_video_streaming_stats()
 
     @app.get("/api/telemetry/l4/sla")
     def telemetry_sla():
-        from lab.telemetry import telemetry_manager
         return telemetry_manager.get_sla_report()
 
     @app.get("/api/telemetry/l4/report/latex")
     def telemetry_latex_report(title: str = "NetLab Research Evaluation Report"):
-        from lab.telemetry import telemetry_manager
         latex = telemetry_manager.export_latex_report(title=title)
         return Response(content=latex, media_type="text/plain; charset=utf-8")
 
@@ -2097,7 +2091,6 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
         rtt_ms: float = 30.0,
         loss_pct: float = 1.0,
     ):
-        from lab.telemetry import telemetry_manager
         return telemetry_manager.compare_algorithms(
             algo_a=algo_a,
             algo_b=algo_b,
@@ -2113,7 +2106,6 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
         link_mbps: float = 10.0,
         load_pct: float = 120.0,
     ):
-        from lab.telemetry import telemetry_manager
         return telemetry_manager.compare_queuing(
             qdisc_a=qdisc_a,
             qdisc_b=qdisc_b,
@@ -2123,12 +2115,11 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
 
     @app.post("/api/telemetry/l4/compare/streams")
     def telemetry_compare_streams(body: TelemetryCompareStreamsBody):
-        from lab.telemetry import telemetry_manager
         return telemetry_manager.compare_streams(body.stream_a, body.stream_b, label_a=body.label_a, label_b=body.label_b)
 
     @app.post("/api/telemetry/simulate")
     def telemetry_simulate(body: TelemetrySimulateBody):
-        from lab.telemetry import telemetry_manager, TCPInfoCollector
+        from lab.telemetry import TCPInfoCollector
         steps = max(1, min(body.steps, 200))
 
         for step in range(steps):
@@ -2136,7 +2127,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
             sample = TCPInfoCollector.simulate_sample(
                 body.src_ip, body.src_port, body.dst_ip, body.dst_port, step, has_loss=is_loss, algo=body.algo
             )
-            telemetry_manager.ingest_tcp_sample(sample)
+            telemetry_manager.ingest_tcp_sample({**sample.to_dict(), "source": "model"})
             if getattr(telemetry_manager, "queue_tracker", None):
                 try:
                     telemetry_manager.queue_tracker.simulate_step(float(step))
@@ -2145,15 +2136,16 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
         return {"ok": True, "stream_id": f"{body.src_ip}:{body.src_port}->{body.dst_ip}:{body.dst_port}", "steps": steps}
 
     @app.get("/api/telemetry/pcap/download")
-    def telemetry_pcap_download(stream_id: Optional[str] = None, limit: int = 500):
+    def telemetry_pcap_download(stream_id: Optional[str] = None, limit: int = Query(500, ge=1, le=1000)):
         from lab.telemetry.pcap_exporter import export_packets_to_pcap
-        from lab.telemetry import telemetry_manager
 
         safe_limit = max(1, min(int(limit), 5000))
         packets = []
         if stream_id:
             detail = telemetry_manager.get_stream_detail(stream_id)
-            if detail and "samples" in detail:
+            if detail is None:
+                raise HTTPException(404, "Telemetry stream not found")
+            if "samples" in detail:
                 for s in detail["samples"][-safe_limit:]:
                     packets.append({
                         "src_ip": s.get("src_ip", "10.0.0.1"),
@@ -2182,21 +2174,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
                         "ts": s.get("timestamp", time.time()),
                         "payload": f"NetLab Frame {sid}".encode("utf-8"),
                     })
-        if not packets:
-            packets = [
-                {
-                    "src_ip": "10.0.1.10",
-                    "dst_ip": "10.0.2.20",
-                    "sport": 54321,
-                    "dport": 80,
-                    "proto": "TCP",
-                    "seq": 1000,
-                    "ack": 2000,
-                    "payload": b"GET / HTTP/1.1\r\nHost: netlab.local\r\n\r\n",
-                }
-            ]
-
-        pcap_data = export_packets_to_pcap(packets)
+        pcap_data = export_packets_to_pcap(packets[-limit:])
         return Response(
             content=pcap_data,
             media_type="application/vnd.tcpdump.pcap",
@@ -2226,7 +2204,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     def telemetry_prometheus_metrics():
         from lab.telemetry.prometheus_exporter import generate_metrics
         proj = driver.project if getattr(driver, "project", None) else {}
-        metrics_text = generate_metrics(proj, driver=driver)
+        metrics_text = generate_metrics(proj, driver=driver, telemetry=telemetry_manager)
         return Response(content=metrics_text, media_type="text/plain; version=0.0.4; charset=utf-8")
 
     @app.get("/api/telemetry/pcap/link/{lid}")
@@ -2820,13 +2798,13 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
         if not await _ws_guard(ws):
             return
         await ws.accept()
-        from lab.telemetry import telemetry_manager
         try:
             telemetry_manager.bind_loop(asyncio.get_running_loop())
         except Exception:
             pass
         q = telemetry_manager.subscribe()
-        await ws.send_json({"type": "init", "streams": telemetry_manager.get_active_streams()})
+        streams = await asyncio.to_thread(telemetry_manager.get_active_streams)
+        await ws.send_json({"type": "init", "streams": streams})
 
         async def pump():
             try:
@@ -2847,6 +2825,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
             pass
         finally:
             task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
             telemetry_manager.unsubscribe(q)
             try:
                 await ws.close()
