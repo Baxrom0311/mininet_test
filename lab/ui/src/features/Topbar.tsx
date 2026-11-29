@@ -55,10 +55,8 @@ import {
 } from '@/lib/store'
 import type { Project } from '@/lib/types'
 import { canvasApi } from './Canvas'
-import { paletteState } from './CommandPalette'
-import { converterModalState } from './TopologyConverterModal'
+import { converterModalState, paletteState } from '@/lib/modals'
 import { cn } from '@/lib/utils'
-import { GEO_BLUEPRINTS } from '@/lib/geo'
 
 export function Topbar() {
   const project = useStore((s) => s.project)
@@ -258,6 +256,7 @@ export function Topbar() {
     if (running()) return toast("Avval tarmoqni to'xtating", 'warn')
     if (!confirmDirty()) return
 
+    const { GEO_BLUEPRINTS } = await import('@/lib/geo')
     const bp = GEO_BLUEPRINTS[bpKey]
     if (!bp) return
 

@@ -71,6 +71,13 @@ class MockBus:
 
 
 class TestChaosEngineering(unittest.TestCase):
+    def _wait_until(self, predicate, timeout=2.0, step=0.005):
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            if time.monotonic() >= deadline:
+                self.fail("Condition not met within timeout")
+            time.sleep(step)
+
     def test_chaos_manager_presets(self):
         manager = ChaosManager()
         presets = manager.get_presets()
@@ -93,7 +100,7 @@ class TestChaosEngineering(unittest.TestCase):
         manager = ChaosManager(driver=driver, bus=bus)
 
         # Start flapping on link l1 with short interval
-        res = manager.link_flapping(link_ids=["l1"], interval_s=0.1, duration_s=10.0)
+        res = manager.link_flapping(link_ids=["l1"], interval_s=0.02, duration_s=10.0)
         self.assertTrue(res["ok"])
         job_id = res["job_id"]
 
@@ -104,7 +111,7 @@ class TestChaosEngineering(unittest.TestCase):
         self.assertIn("l1", st["affected_links"])
 
         # Give worker time to toggle
-        time.sleep(0.3)
+        self._wait_until(lambda: len(driver.updates) > 0)
         self.assertGreater(len(driver.updates), 0)
 
         # Stop specific job
@@ -125,7 +132,7 @@ class TestChaosEngineering(unittest.TestCase):
             extra_delay_ms=100.0,
             jitter_ms=25.0,
             loss_percent=25.0,
-            duration_s=0.4,
+            duration_s=0.08,
         )
         self.assertTrue(res["ok"])
 
@@ -133,13 +140,13 @@ class TestChaosEngineering(unittest.TestCase):
         self.assertTrue(st["active"])
 
         # Check that link params were modified to include high delay and loss
-        time.sleep(0.1)
+        self._wait_until(lambda: driver.project["links"]["l1"]["params"].get("loss") == 25.0)
         l1_params = driver.project["links"]["l1"]["params"]
         self.assertTrue("105" in str(l1_params.get("delay")) or "100" in str(l1_params.get("delay")))
         self.assertEqual(l1_params.get("loss"), 25.0)
 
         # Wait for duration to expire naturally
-        time.sleep(0.5)
+        self._wait_until(lambda: not manager.status()["active"])
         st_after = manager.status()
         self.assertFalse(st_after["active"])
 
@@ -169,7 +176,7 @@ class TestChaosEngineering(unittest.TestCase):
         self.assertTrue(res["ok"])
         self.assertIn("l1", res["targets"])
 
-        time.sleep(0.1)
+        self._wait_until(lambda: not driver.project["links"]["l1"]["up"])
         # Border link l1 between r1 and r2 must be DOWN
         self.assertFalse(driver.project["links"]["l1"]["up"])
 
@@ -181,11 +188,11 @@ class TestChaosEngineering(unittest.TestCase):
         driver = MockDriver()
         manager = ChaosManager(driver=driver)
 
-        res = manager.random_chaos_storm(interval_s=0.1, duration_s=0.4, intensity="high")
+        res = manager.random_chaos_storm(interval_s=0.02, duration_s=0.08, intensity="high")
         self.assertTrue(res["ok"])
         self.assertTrue(res["status"]["active"])
 
-        time.sleep(0.5)
+        self._wait_until(lambda: not manager.status()["active"])
         self.assertFalse(manager.status()["active"])
         # All links must be restored to UP
         for l in driver.project["links"].values():
@@ -199,7 +206,7 @@ class TestChaosEngineering(unittest.TestCase):
         manager.link_flapping(link_ids=["l1"], interval_s=0.2, duration_s=15.0)
         manager.latency_jitter_surge(link_ids=["l2"], extra_delay_ms=100.0, duration_s=15.0)
 
-        time.sleep(0.1)
+        self._wait_until(lambda: len(driver.updates) >= 2)
         self.assertEqual(manager.status()["active_count"], 2)
 
         # Trigger EMERGENCY STOP

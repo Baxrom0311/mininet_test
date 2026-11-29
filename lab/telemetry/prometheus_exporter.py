@@ -77,7 +77,11 @@ class PrometheusMetricsBuilder:
         return "\n".join(lines) + "\n"
 
 
-def generate_metrics(project: Optional[Dict[str, Any]] = None, driver: Any = None) -> str:
+def generate_metrics(
+    project: Optional[Dict[str, Any]] = None,
+    driver: Any = None,
+    telemetry_manager: Any = None,
+) -> str:
     """Generates OpenMetrics/Prometheus formatted text for the given project and driver."""
     builder = PrometheusMetricsBuilder()
     proj = project or {}
@@ -130,6 +134,7 @@ def generate_metrics(project: Optional[Dict[str, Any]] = None, driver: Any = Non
 
     # Get driver traffic counters if available
     driver_traffic = getattr(driver, "_traffic", {}) if driver else {}
+    driver_port_counters = getattr(driver, "_port_counters", None) if driver else None
 
     for dname, dev in devices.items():
         cfg = dev.get("config") or {}
@@ -157,7 +162,7 @@ def generate_metrics(project: Optional[Dict[str, Any]] = None, driver: Any = Non
             elif not driver_running:
                 if_up = 0
 
-            # Traffic counters
+            # Traffic counters: prefer cumulative monotonic _port_counters when driver provides it
             rx_bytes = 0
             tx_bytes = 0
             rx_pkts = 0
@@ -165,16 +170,25 @@ def generate_metrics(project: Optional[Dict[str, Any]] = None, driver: Any = Non
             rx_drops = 0
             tx_drops = 0
 
-            if lid and lid in driver_traffic:
+            if isinstance(driver_port_counters, dict):
+                pc = driver_port_counters.get((dname, port_num))
+                if isinstance(pc, dict):
+                    rx_bytes = max(0, int(pc.get("rx_bytes", 0)))
+                    tx_bytes = max(0, int(pc.get("tx_bytes", 0)))
+                    rx_pkts = max(0, int(pc.get("rx_pkts", 0)))
+                    tx_pkts = max(0, int(pc.get("tx_pkts", 0)))
+                    tx_drops = max(0, int(pc.get("drops", pc.get("tx_drops", 0))))
+                    rx_drops = max(0, int(pc.get("rx_drops", 0)))
+            elif lid and lid in driver_traffic:
                 traf = driver_traffic[lid]
                 if isinstance(traf, (list, tuple)) and len(traf) >= 2:
                     # traf is [dir_ab_bytes, dir_ba_bytes]
                     link_obj = links.get(lid, {})
                     end_a, _, end_b, _ = parse_link_endpoints(link_obj)
                     if end_a == dname:
-                        tx_bytes, rx_bytes = traf[0], traf[1]
+                        tx_bytes, rx_bytes = max(0, int(traf[0])), max(0, int(traf[1]))
                     else:
-                        rx_bytes, tx_bytes = traf[0], traf[1]
+                        rx_bytes, tx_bytes = max(0, int(traf[0])), max(0, int(traf[1]))
                     rx_pkts = max(1, rx_bytes // 1500) if rx_bytes > 0 else 0
                     tx_pkts = max(1, tx_bytes // 1500) if tx_bytes > 0 else 0
 
@@ -187,15 +201,27 @@ def generate_metrics(project: Optional[Dict[str, Any]] = None, driver: Any = Non
             builder.add_sample("netlab_interface_tx_drops_total", {"device": dname, "interface": ifname}, tx_drops)
 
     # 3. Queue metrics
-    from lab.telemetry.manager import telemetry_manager
+    if telemetry_manager is None:
+        telemetry_manager = getattr(driver, "telemetry_manager", None)
+    if telemetry_manager is None:
+        from lab.telemetry.manager import telemetry_manager as _global_tm
+        telemetry_manager = _global_tm
 
     # Attempt to pull real queues from telemetry_manager
     live_queues: Dict[str, Any] = {}
     try:
         q_list = telemetry_manager.get_queues()
         for q in q_list:
-            dev_iface = f"{q.device}:{q.iface}"
-            live_queues[dev_iface] = q
+            if isinstance(q, dict):
+                node = q.get("node") or q.get("device") or ""
+                iface = q.get("dev") or q.get("iface") or ""
+            else:
+                node = getattr(q, "node", None) or getattr(q, "device", "")
+                iface = getattr(q, "dev", None) or getattr(q, "iface", "")
+            if iface:
+                if node:
+                    live_queues[f"{node}:{iface}"] = q
+                live_queues.setdefault(iface, q)
     except Exception:
         pass
 
@@ -207,11 +233,20 @@ def generate_metrics(project: Optional[Dict[str, Any]] = None, driver: Any = Non
 
         # Check live queue if any
         src_iface = f"{src}-eth{src_port}"
-        live_q = live_queues.get(f"{src}:{src_iface}")
+        live_q = live_queues.get(f"{src}:{src_iface}") or live_queues.get(src_iface)
 
-        depth_pkts = live_q.backlog_packets if live_q else 0
-        depth_bytes = live_q.backlog_bytes if live_q else 0
-        drops = live_q.drops if live_q else 0
+        if isinstance(live_q, dict):
+            depth_pkts = live_q.get("backlog_packets", 0)
+            depth_bytes = live_q.get("backlog_bytes", 0)
+            drops = live_q.get("dropped", live_q.get("drops", 0))
+        elif live_q is not None:
+            depth_pkts = getattr(live_q, "backlog_packets", 0)
+            depth_bytes = getattr(live_q, "backlog_bytes", 0)
+            drops = getattr(live_q, "dropped", getattr(live_q, "drops", 0))
+        else:
+            depth_pkts = 0
+            depth_bytes = 0
+            drops = 0
 
         builder.add_sample(
             "netlab_queue_limit_packets",

@@ -1,6 +1,6 @@
 /** Topologiya kanvasi (SVG): joylash, ko'chirish, kabel ulash, pan/zoom, paket animatsiyasi,
  *  kabel yuklamasi, Wi-Fi qamrovi va radio yorliqlari, ssenariy harakatlari, masshtab. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { BoxSelect, ChevronDown, Layers, Maximize2, Minus, Pause, Play, Plus, Radio, SkipForward, Sparkles, Trash2, X } from 'lucide-react'
 import { ICON_PATHS, getServerIconHtml } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
@@ -15,7 +15,8 @@ import { addDevice, addLink, devLabel, moveDevice, moveDevices, openWin, pushHis
 import type { DeviceType, Project, ServerRole } from '@/lib/types'
 import { apConfig, linkEstimate, mpp as mppOf, range, rangeForSnr } from '@/lib/wifi'
 import { cn } from '@/lib/utils'
-import { GeoMapCanvas } from './GeoMapCanvas'
+
+const GeoMapCanvas = lazy(() => import('./GeoMapCanvas').then((m) => ({ default: m.GeoMapCanvas })))
 
 const R = 26
 
@@ -531,7 +532,9 @@ export function Canvas() {
           </button>
         </div>
 
-        <GeoMapCanvas onSwitchToSchematic={() => setCanvasViewMode('schematic')} />
+        <Suspense fallback={<div className="grid h-full w-full place-items-center text-xs text-muted-foreground">Geografik xarita yuklanmoqda…</div>}>
+          <GeoMapCanvas onSwitchToSchematic={() => setCanvasViewMode('schematic')} />
+        </Suspense>
       </div>
     )
   }

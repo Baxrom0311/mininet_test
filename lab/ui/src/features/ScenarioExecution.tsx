@@ -13,7 +13,7 @@ import { statusLabel } from '@/lib/results'
 import { FIELD_LABEL, PARAM_DEFAULTS, paramOptions, parseStudyValues, toParam } from '@/lib/scenario'
 import { openWin } from '@/lib/store'
 import type { Project, Scenario } from '@/lib/types'
-import { LogBox } from './DeviceWindow'
+import { LogBox } from './PipelineLogView'
 import { type ScenarioJob, useScenarioJob } from './useScenarioJob'
 import { useScenarioPreflight } from './useScenarioPreflight'
 

@@ -30,7 +30,7 @@ class TestCiscoTerminalWebSocket(unittest.TestCase):
     def test_ws_no_premature_execution_without_enter(self):
         """Commands must NEVER execute until Enter (\\r, \\n) is sent."""
         cli_manager.reset("R-Term1")
-        with self.client.websocket_connect("/ws/device/R-Term1/cli") as ws:
+        with self.client.websocket_connect("/ws/device/R-Term1/cli", headers={"origin": "http://testserver"}) as ws:
             # Type "enable" without newline
             ws.send_text("enable")
             # Should just echo "enable", NOT execute or switch prompt
@@ -49,7 +49,7 @@ class TestCiscoTerminalWebSocket(unittest.TestCase):
     def test_ws_enter_commit_and_empty_enter(self):
         """Enter commits line_buffer to emu.execute() and returns output and prompt."""
         cli_manager.reset("R-Term2")
-        with self.client.websocket_connect("/ws/device/R-Term2/cli") as ws:
+        with self.client.websocket_connect("/ws/device/R-Term2/cli", headers={"origin": "http://testserver"}) as ws:
             # Empty enter produces newline and prompt
             ws.send_text("\r")
             reply = ws.receive_text()
@@ -69,7 +69,7 @@ class TestCiscoTerminalWebSocket(unittest.TestCase):
     def test_ws_backspace_handling(self):
         """Backspace (\\x7f or \\x08) deletes one char and sends backspace escape."""
         cli_manager.reset("R-Term3")
-        with self.client.websocket_connect("/ws/device/R-Term3/cli") as ws:
+        with self.client.websocket_connect("/ws/device/R-Term3/cli", headers={"origin": "http://testserver"}) as ws:
             # Backspace on empty buffer does nothing
             ws.send_text("\x7f")
 
@@ -99,7 +99,7 @@ class TestCiscoTerminalWebSocket(unittest.TestCase):
     def test_ws_ctrl_c_cancels_line(self):
         """Ctrl+C (\\x03) clears line buffer and reprints prompt on new line."""
         cli_manager.reset("R-Term4")
-        with self.client.websocket_connect("/ws/device/R-Term4/cli") as ws:
+        with self.client.websocket_connect("/ws/device/R-Term4/cli", headers={"origin": "http://testserver"}) as ws:
             ws.send_text("show ip interface brief")
             self.assertEqual(ws.receive_text(), "show ip interface brief")
 
@@ -116,7 +116,7 @@ class TestCiscoTerminalWebSocket(unittest.TestCase):
     def test_ws_ctrl_z_returns_to_priv_exec(self):
         """Ctrl+Z (\\x1a) exits any configuration mode back to PRIV_EXEC (Router#)."""
         cli_manager.reset("R-Term5")
-        with self.client.websocket_connect("/ws/device/R-Term5/cli") as ws:
+        with self.client.websocket_connect("/ws/device/R-Term5/cli", headers={"origin": "http://testserver"}) as ws:
             # Move into interface configuration mode
             ws.send_text("enable\r\nconfigure terminal\r\ninterface GigabitEthernet0/0\r\n")
             reply = ws.receive_text()
@@ -135,7 +135,7 @@ class TestCiscoTerminalWebSocket(unittest.TestCase):
     def test_ws_ctrl_u_clears_entire_line(self):
         """Ctrl+U (\\x15) deletes all characters in line_buffer and erases them on terminal."""
         cli_manager.reset("R-Term6")
-        with self.client.websocket_connect("/ws/device/R-Term6/cli") as ws:
+        with self.client.websocket_connect("/ws/device/R-Term6/cli", headers={"origin": "http://testserver"}) as ws:
             ws.send_text("configure terminal")
             self.assertEqual(ws.receive_text(), "configure terminal")
 
@@ -153,7 +153,7 @@ class TestCiscoTerminalWebSocket(unittest.TestCase):
     def test_ws_ctrl_w_deletes_last_word(self):
         """Ctrl+W (\\x17) deletes the last word from line_buffer."""
         cli_manager.reset("R-Term7")
-        with self.client.websocket_connect("/ws/device/R-Term7/cli") as ws:
+        with self.client.websocket_connect("/ws/device/R-Term7/cli", headers={"origin": "http://testserver"}) as ws:
             # Type "show ip int"
             ws.send_text("show ip int")
             self.assertEqual(ws.receive_text(), "show ip int")
@@ -176,7 +176,7 @@ class TestCiscoTerminalWebSocket(unittest.TestCase):
     def test_ws_context_help_and_tab_completion(self):
         """'?' shows context help, Tab auto-completes unique words or lists candidates."""
         cli_manager.reset("R-Term8")
-        with self.client.websocket_connect("/ws/device/R-Term8/cli") as ws:
+        with self.client.websocket_connect("/ws/device/R-Term8/cli", headers={"origin": "http://testserver"}) as ws:
             # Question mark at empty prompt
             ws.send_text("?")
             help_text = ws.receive_text()
@@ -206,7 +206,7 @@ class TestCiscoTerminalWebSocket(unittest.TestCase):
     def test_ws_json_control_actions(self):
         """JSON protocol supports ctrl_c, ctrl_z, ctrl_u, and ctrl_w."""
         cli_manager.reset("R-Term9")
-        with self.client.websocket_connect("/ws/device/R-Term9/cli") as ws:
+        with self.client.websocket_connect("/ws/device/R-Term9/cli", headers={"origin": "http://testserver"}) as ws:
             ws.send_json({"command": "enable"})
             self.assertEqual(ws.receive_json()["prompt"], "R-Term9#")
 

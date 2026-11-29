@@ -1,7 +1,7 @@
 """Unit tests for Server API endpoints and DemoDriver background traffic generation."""
 
 import json
-import time
+import threading
 import unittest
 
 from lab.drivers.base import EventBus
@@ -18,25 +18,44 @@ class TestTrafficEngineBackgroundFlows(unittest.TestCase):
         bus = EventBus()
         packets = []
         stats_events = []
+        ready = threading.Event()
+        lock = threading.Lock()
+        required_protos = {"HTTP", "DNS", "UDP", "ICMP", "STP", "OSPF"}
 
         orig_publish = bus.publish
 
         def capture_publish(ev):
-            if ev.get("type") == "packet":
-                packets.append(ev)
-            elif ev.get("type") == "stats":
-                stats_events.append(ev)
+            with lock:
+                if ev.get("type") == "packet":
+                    packets.append(ev)
+                elif ev.get("type") == "stats":
+                    stats_events.append(ev)
+                if not ready.is_set() and len(packets) > 10 and stats_events:
+                    protos = {p.get("proto") for p in packets}
+                    if required_protos <= protos:
+                        http_pkts = [p for p in packets if p.get("proto") == "HTTP"]
+                        dns_pkts = [p for p in packets if p.get("proto") == "DNS"]
+                        udp_pkts = [p for p in packets if p.get("proto") == "UDP"]
+                        icmp_pkts = [p for p in packets if p.get("proto") == "ICMP"]
+                        if (any("GET" in p.get("summary", "") for p in http_pkts)
+                                and any("200 OK" in p.get("summary", "") for p in http_pkts)
+                                and any("query" in p.get("summary", "").lower() for p in dns_pkts)
+                                and any("VoIP" in p.get("summary", "") or "RTP" in p.get("summary", "") for p in udp_pkts)
+                                and any("echo request" in p.get("summary", "").lower() for p in icmp_pkts)):
+                            ready.set()
             orig_publish(ev)
 
         bus.publish = capture_publish
 
         driver = DemoDriver(bus)
+        orig_wait = driver._stop.wait
+        driver._stop.wait = lambda timeout=None: orig_wait(min(timeout, 0.05) if timeout is not None else None)
         status = driver.start(project)
         self.assertTrue(status.get("running"))
         self.assertTrue(driver.running)
 
-        # Allow background loop to run for a few ticks
-        time.sleep(5.5)
+        # Wait until background loop emits required traffic and stats
+        self.assertTrue(ready.wait(6.0), "Timed out waiting for DemoDriver background traffic")
         driver.stop()
         self.assertFalse(driver.running)
 

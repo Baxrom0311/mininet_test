@@ -49,8 +49,8 @@ class TelemetryComparator:
         jit_b = float(stream_b.get("rttvar_ms") or 0.5)
 
         # 4. Retransmissions
-        ret_a = int(stream_a.get("total_retrans", stream_a.get("retrans", 0)))
-        ret_b = int(stream_b.get("total_retrans", stream_b.get("retrans", 0)))
+        ret_a = max(0, int(stream_a.get("total_retrans", stream_a.get("retrans", 0))))
+        ret_b = max(0, int(stream_b.get("total_retrans", stream_b.get("retrans", 0))))
 
         # 5. CWND
         cwnd_a = int(stream_a.get("cwnd", stream_a.get("snd_cwnd", 10)))
@@ -93,8 +93,8 @@ class TelemetryComparator:
         # Yo'qotish foizini retransmit / total acked orqali taxminlash
         acked_a = max(1, stream_a.get("bytes_acked", 14600) // 1460)
         acked_b = max(1, stream_b.get("bytes_acked", 14600) // 1460)
-        loss_pct_a = min(50.0, (ret_a / (ret_a + acked_a)) * 100.0)
-        loss_pct_b = min(50.0, (ret_b / (ret_b + acked_b)) * 100.0)
+        loss_pct_a = max(0.0, min(100.0, (ret_a / (ret_a + acked_a)) * 100.0))
+        loss_pct_b = max(0.0, min(100.0, (ret_b / (ret_b + acked_b)) * 100.0))
 
         mos_a_res = VoIPMOSCalculator.calculate(delay_ms=rtt_a / 2.0, jitter_ms=jit_a, loss_pct=loss_pct_a)
         mos_b_res = VoIPMOSCalculator.calculate(delay_ms=rtt_b / 2.0, jitter_ms=jit_b, loss_pct=loss_pct_b)
@@ -156,13 +156,26 @@ class TelemetryComparator:
         bdp_bytes = (eff_bottleneck * (eff_rtt_ms / 1000.0)) / 8.0
         bdp_packets = max(10, int(bdp_bytes / 1460))
 
+        if eff_loss >= 100.0:
+            return {
+                "stream_id": f"sim_{algo}",
+                "congestion_algo": algo,
+                "delivery_rate_bps": 0.0,
+                "rtt_ms": round(eff_rtt_ms, 2),
+                "rttvar_ms": 0.0,
+                "total_retrans": 0,
+                "cwnd": 1,
+                "bytes_acked": 0,
+                "ca_state": "loss",
+            }
+
         if algo == "bbr":
             # BBR model (BtlBw and RTprop):
-            # Tasodifiy paket yo'qotishga sezgir emas (20% gacha barqaror)
+            # Tasodifiy paket yo'qotishga sezgir emas, lekin yetkazilgan goodput (1 - p) * BtlBw dan oshmaydi
             if eff_loss < 20.0:
-                rate = eff_bottleneck * 0.94
+                rate = eff_bottleneck * 0.94 * (1.0 - eff_loss / 100.0)
             else:
-                rate = eff_bottleneck * max(0.05, 1.0 - (eff_loss / 100.0))
+                rate = eff_bottleneck * max(0.0, 1.0 - (eff_loss / 100.0))
 
             # BBR navbatda minimal paket ushlaydi (~1.15-1.25 BDP), Bufferbloat hosil qilmaydi
             q_delay_ms = (bdp_packets * 0.20 * 1460 * 8 / eff_bottleneck) * 1000.0
@@ -175,7 +188,7 @@ class TelemetryComparator:
         elif algo in ("reno", "newreno"):
             # Reno AIMD model: Mathis formulasi bilan cheklanadi
             mathis_bps = (1.22 * 1460 * 8) / ((eff_rtt_ms / 1000.0) * math.sqrt(p))
-            rate = min(eff_bottleneck * 0.88, mathis_bps)
+            rate = min(eff_bottleneck * 0.88 * (1.0 - eff_loss / 100.0), mathis_bps)
             # Fills buffer until drop (DropTail bufferbloat)
             q_delay_ms = (eff_buffer * 1460 * 8 / eff_bottleneck) * 1000.0
             rtt = eff_rtt_ms + q_delay_ms * 0.75
@@ -188,7 +201,7 @@ class TelemetryComparator:
             # Default CUBIC model (RFC 8312):
             # CUBIC oynasi C*(t-K)^3 bo'yicha tezroq tiklanadi, beta=0.7
             mathis_bps = (1.22 * 1460 * 8) / ((eff_rtt_ms / 1000.0) * math.sqrt(p))
-            rate = min(eff_bottleneck * 0.95, mathis_bps * 1.15)
+            rate = min(eff_bottleneck * 0.95 * (1.0 - eff_loss / 100.0), mathis_bps * 1.15)
             # Navbat buferini to'ldirishga moyil
             q_delay_ms = (eff_buffer * 1460 * 8 / eff_bottleneck) * 1000.0
             rtt = eff_rtt_ms + q_delay_ms * 0.70
@@ -272,21 +285,21 @@ class TelemetryComparator:
             fifo_drops = int((eff_load_pct - 100.0) * 10)
             fifo_bloat = True
 
-            # AQM Target sojourn time (CAKE ~3.2ms, FQ-CoDel ~5.2ms)
+            # AQM Target sojourn time (CAKE ~3.2ms, FQ-CoDel ~5.2ms), capped below overloaded FIFO
             if clean_b == "cake":
-                aqm_sojourn_time_ms = 3.2
+                aqm_sojourn_time_ms = min(3.2, fifo_sojourn_time_ms * 0.25)
                 aqm_drops = int(fifo_drops * 0.70)
             else:
-                aqm_sojourn_time_ms = 5.2
+                aqm_sojourn_time_ms = min(5.2, fifo_sojourn_time_ms * 0.25)
                 aqm_drops = int(fifo_drops * 0.80)
             aqm_bloat = False
         else:
             fifo_queue_depth_pkts = 5
-            fifo_sojourn_time_ms = 2.0
+            fifo_sojourn_time_ms = min(2.0, (fifo_queue_depth_pkts * 1500 * 8 / eff_link_bps) * 1000.0)
             fifo_drops = 0
             fifo_bloat = False
 
-            aqm_sojourn_time_ms = 1.8 if clean_b != "cake" else 1.2
+            aqm_sojourn_time_ms = min(1.8 if clean_b != "cake" else 1.2, fifo_sojourn_time_ms)
             aqm_drops = 0
             aqm_bloat = False
 

@@ -8,12 +8,12 @@ import { api } from '@/lib/api'
 import { addDevice, devLabel, emptyProject, loadProject, openWin, redo, running, saveProject, select, setActiveTab, startNet, stopNet, undo, useStore } from '@/lib/store'
 import type { DeviceType, Project } from '@/lib/types'
 import { canvasApi } from './Canvas'
-import { converterModalState } from './TopologyConverterModal'
+import { converterModalState, paletteState } from '@/lib/modals'
 import { cn } from '@/lib/utils'
 
 type Cmd = { id: string; group: string; label: string; hint?: string; icon?: React.ReactNode; run: () => void }
 
-export const paletteState = { open: (_v: boolean) => {} }
+export { paletteState }
 
 export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void }) {
   const [open, setOpen] = useState(false)
@@ -23,7 +23,7 @@ export function CommandPalette({ onToggleTheme }: { onToggleTheme: () => void })
   const listRef = useRef<HTMLDivElement>(null)
   const project = useStore((s) => s.project)
   const isRunning = useStore((s) => s.status.running)
-  paletteState.open = setOpen
+  useEffect(() => paletteState.register(setOpen), [])
   useEffect(() => {
     if (open) { setQ(''); setIdx(0); api.get('/api/projects').then((r) => setExamples(r.examples.map((x: { name: string }) => x.name))).catch(() => {}) }
   }, [open])

@@ -10,7 +10,7 @@ import { api } from '@/lib/api'
 import { mutate, running, useStore, type Win } from '@/lib/store'
 import type { Controller, ControllerType, Pipeline } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { LogBox, PipelineView } from './DeviceWindow'
+import { LogBox, PipelineView } from './PipelineLogView'
 import { WindowFrame } from './WindowFrame'
 
 function CodeArea({ value, onChange }: { value: string; onChange: (v: string) => void }) {

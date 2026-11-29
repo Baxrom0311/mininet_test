@@ -28,12 +28,11 @@ import {
   downloadFile,
   summarizeProject,
 } from '@/lib/topologyConverters'
+import { converterModalState } from '@/lib/modals'
 import { loadProject, running, useStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 
-export const converterModalState = {
-  open: (_initialTab: 'export' | 'import' = 'export', _format?: ConverterFormat) => {},
-}
+export { converterModalState }
 
 export function TopologyConverterModal() {
   const [open, setOpen] = useState(false)
@@ -61,12 +60,14 @@ export function TopologyConverterModal() {
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   // Register opener in global state
-  converterModalState.open = (initialTab = 'export', initialFormat) => {
-    setTab(initialTab)
-    if (initialFormat) setFormat(initialFormat)
-    setImportValidation(null)
-    setOpen(true)
-  }
+  useEffect(() => {
+    return converterModalState.register((initialTab = 'export', initialFormat) => {
+      setTab(initialTab)
+      if (initialFormat) setFormat(initialFormat)
+      setImportValidation(null)
+      setOpen(true)
+    })
+  }, [])
 
   const currentSpec: FormatSpec =
     CONVERTER_FORMATS.find((f) => f.id === format) || CONVERTER_FORMATS[0]

@@ -488,5 +488,107 @@ class TestCiscoGrammar(unittest.TestCase):
             assert res["output"] == expected
             assert ios.get_prompt() == "R1(config)#"
 
+    def test_exact_prompts_and_new_config_modes(self):
+        """Prompt rejimlari (config-if bo'shliqsiz, config-subif, config-vlan, config-line) va EXEC cheklovlari."""
+        ios = CiscoIOSEmulator(hostname="SW1")
+
+        # USER_EXEC rejects 'show running-config' and 'do'
+        assert "% Invalid input detected" in ios.execute("show running-config")["output"]
+        assert "% Invalid input detected" in ios.execute("do show version")["output"]
+
+        ios.execute("enable")
+        assert "% Invalid input detected" in ios.execute("do show version")["output"]
+        ios.execute("terminal length 0")
+        assert ios.terminal_length == 0
+        ios.execute("clear ip route *")
+        assert "Erase of nvram: complete" in ios.execute("write erase")["output"]
+
+        ios.execute("conf t")
+        assert ios.get_prompt() == "SW1(config)#"
+
+        # CONFIG_IF prompt has NO trailing space
+        ios.execute("int g0/0")
+        assert ios.mode == PromptMode.CONFIG_IF
+        assert ios.get_prompt() == "SW1(config-if)#"
+        ios.execute("duplex full")
+        ios.execute("speed 1000")
+        ios.execute("bandwidth 500000")
+        ios.execute("exit")
+        assert ios.mode == PromptMode.CONFIG
+
+        # Subinterface prompt is (config-subif)#
+        ios.execute("int g0/0.10")
+        assert ios.mode == PromptMode.CONFIG_IF
+        assert ios.get_prompt() == "SW1(config-subif)#"
+        ios.execute("encapsulation dot1q 10")
+        ios.execute("ip address 10.10.10.1 255.255.255.0")
+        ios.execute("exit")
+
+        # CONFIG_VLAN mode
+        ios.execute("vlan 30")
+        assert ios.mode == PromptMode.CONFIG_VLAN
+        assert ios.get_prompt() == "SW1(config-vlan)#"
+        ios.execute("name SERVERS")
+        ios.execute("exit")
+        assert ios.mode == PromptMode.CONFIG
+        assert ios.vlans[30] == "SERVERS"
+
+        # Interface Vlan 30 (with space)
+        ios.execute("interface vlan 30")
+        assert ios.mode == PromptMode.CONFIG_IF
+        assert ios.current_intf == "Vlan30"
+        ios.execute("ip address 10.30.0.1 255.255.255.0")
+        ios.execute("no shutdown")
+        ios.execute("exit")
+
+        # CONFIG_LINE mode
+        ios.execute("line vty 0 4")
+        assert ios.mode == PromptMode.CONFIG_LINE
+        assert ios.get_prompt() == "SW1(config-line)#"
+        ios.execute("password cisco")
+        ios.execute("login local")
+        ios.execute("transport input ssh")
+        ios.execute("exec-timeout 10 0")
+        ios.execute("end")
+        assert ios.mode == PromptMode.PRIV_EXEC
+        assert ios.get_prompt() == "SW1#"
+
+        # Global config extras in running-config
+        ios.execute("conf t")
+        ios.execute("enable secret mysecret")
+        ios.execute("service password-encryption")
+        ios.execute("banner motd #Authorized Only#")
+        ios.execute("no ip routing")
+        ios.execute("ip default-gateway 10.30.0.254")
+        ios.execute("router ospf 1")
+        ios.execute("passive-interface g0/0")
+        ios.execute("default-information originate")
+        ios.execute("exit")
+        ios.execute("router bgp 65001")
+        ios.execute("network 10.30.0.0 mask 255.255.255.0")
+        ios.execute("neighbor 10.0.0.2 remote-as 65002")
+        ios.execute("neighbor 10.0.0.2 description Upstream")
+        ios.execute("end")
+
+        run_cfg = ios.execute("show running-config")["output"]
+        assert "enable secret 5 mysecret" in run_cfg
+        assert "service password-encryption" in run_cfg
+        assert "banner motd ^CAuthorized Only^C" in run_cfg
+        assert "no ip routing" in run_cfg
+        assert "ip default-gateway 10.30.0.254" in run_cfg
+        assert "vlan 30\n name SERVERS" in run_cfg
+        assert "duplex full" in run_cfg
+        assert "speed 1000" in run_cfg
+        assert "bandwidth 500000" in run_cfg
+        assert "passive-interface GigabitEthernet0/0" in run_cfg
+        assert "default-information originate" in run_cfg
+        assert "network 10.30.0.0 mask 255.255.255.0" in run_cfg
+        assert "neighbor 10.0.0.2 description Upstream" in run_cfg
+        assert "transport input ssh" in run_cfg
+
+        # show ip route with 'no ip routing' shows default gateway
+        route_out = ios.execute("show ip route")["output"]
+        assert "Default gateway is 10.30.0.254" in route_out
+
 if __name__ == "__main__":
     unittest.main()

@@ -20,8 +20,13 @@ EXAMPLES_DIR = os.path.join(LAB_DIR, "examples")
 
 
 def _resolve_project(app_state: Any, name: Optional[str] = None) -> Dict[str, Any]:
-    """Resolves project dict from name, active running driver, or empty fallback."""
+    """Resolves project dict from name, active running driver, or empty fallback.
+    Sanitizes the project name to prevent path traversal.
+    """
     if name:
+        import re
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+            raise HTTPException(status_code=400, detail=f"Invalid project name: {name}")
         for folder in (PROJECTS_DIR, EXAMPLES_DIR):
             path = os.path.join(folder, f"{name}.json")
             if os.path.exists(path):

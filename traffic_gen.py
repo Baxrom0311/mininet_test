@@ -5,6 +5,7 @@ ham shu yerda amalga oshiriladi."""
 import json
 import os
 import random
+import re
 import shlex
 import threading
 import time
@@ -248,6 +249,8 @@ class TrafficGen:
             load = self._get_load_factor()
             if random.random() > load:
                 continue  # Kechasi burst kam
+            if not self.clients or not self.servers:
+                continue
             srv = random.choice(list(self.servers.values()))
             clients = random.sample(list(self.clients.values()), min(3, len(self.clients)))
             dscp_name, tos, band = DSCP_MAP["web"]  # burst = to'satdan interaktiv yuklanish
@@ -269,13 +272,15 @@ class TrafficGen:
             if load < 0.5:
                 continue
             # Eng kichik bandwidth linkni topish va uni to'ldirish
+            if not self.clients or not self.servers or not self.topo.get("links"):
+                continue
             min_bw_link = min(self.topo["links"].items(), key=lambda x: x[1]["bw"])
             bw = min_bw_link[1]["bw"]
             # Bottleneck'ni to'ldiradigan trafik
             srv = random.choice(list(self.servers.values()))
             dscp_name, tos, band = DSCP_MAP["bulk"]  # bottleneck to'ldirish = fon trafik
             for c in list(self.clients.values()):
-                rate = int(bw * 1000 * 0.3)  # Link kapasitetining 30%
+                rate = max(1, int(bw * 1000 * 0.3))  # Link kapasitetining 30% (>=1K)
                 self._safe_cmd(c, f"iperf3 -c {srv.IP()} -p {self._congestion_port(c)} -t 5 -b {rate}K -S {tos} --logfile /dev/null &")
             self._log_event("congestion_gen", "all_clients", srv.name, "tcp",
                            f"{bw}Mbps_link", load_factor=round(load, 2),
@@ -405,7 +410,7 @@ class TrafficGen:
         # authoritative javob domenning o'z TTL'siga bog'liq.
         ROOT_TTL = 21600   # ~6 soat — root NS ma'lumoti uzoq keshlanadi
         TLD_TTL = 3600     # 1 soat — TLD NS ma'lumoti
-        STAGE_MULT = {"root": (0.8, 1.2), "tld": (1.0, 1.8), "authoritative": (1.0, 2.5)}
+        STAGE_MULT = {"root": (1.0, 1.4), "tld": (1.0, 1.8), "authoritative": (1.0, 2.5)}
         resolution_counter = 0
         while self._running:
             client = random.choice(cli_list)
@@ -449,8 +454,17 @@ class TrafficGen:
             # so'ng har bosqich shu asosda o'z ulushini qo'shadi (real
             # zanjirda har bosqich alohida RTT sarflaydi).
             start_t = time.time()
-            self._safe_cmd(client, f"ping -c 1 -W 1 {dns_srv.IP()} > /dev/null 2>&1")
+            ping_out = self._safe_cmd(client, f"ping -c 1 -W 1 {dns_srv.IP()} 2>&1; echo RC=$?")
             base_rtt = max((time.time() - start_t) * 1000, 0.2)
+            ping_ok = True
+            if ping_out:
+                m_rtt = re.search(r"time[=<]([\d.]+)\s*ms", ping_out)
+                if m_rtt:
+                    base_rtt = max(0.05, float(m_rtt.group(1)))
+                else:
+                    m_rc = re.search(r"RC=(\d+)", ping_out)
+                    if m_rc and int(m_rc.group(1)) != 0:
+                        ping_ok = False
 
             stages = []
             if not root_fresh:
@@ -473,7 +487,9 @@ class TrafficGen:
                 is_suspicious = False
                 if is_final:
                     is_suspicious = "malware" in domain or "hidden" in domain
-                    if is_suspicious:
+                    if not ping_ok:
+                        rcode = "SERVFAIL"
+                    elif is_suspicious:
                         rcode = random.choice(["NXDOMAIN", "NOERROR", "SERVFAIL"])
                     elif random.random() < 0.02:
                         rcode = random.choice(["NXDOMAIN", "SERVFAIL", "REFUSED"])

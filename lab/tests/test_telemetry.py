@@ -576,6 +576,69 @@ ESTAB 0 0 10.0.1.10:45678 10.0.2.20:80
             res_drops_zero = client.get("/api/telemetry/l4/drops?limit=-10")
             self.assertEqual(res_drops_zero.status_code, 200)
 
+    def test_polling_lifespan_start_stop_and_restart(self):
+        """start_polling/stop_polling FastAPI lifespan ichida to'g'ri ishga tushib to'xtashi kerak."""
+        import asyncio
+        from contextlib import asynccontextmanager
+        from fastapi import FastAPI
+
+        mgr = TelemetryManager()
+        seen_tasks = []
+
+        @asynccontextmanager
+        async def lifespan(_app: FastAPI):
+            mgr.start_polling()
+            self.assertTrue(mgr._running)
+            self.assertIsNotNone(mgr._poll_task)
+            self.assertFalse(mgr._poll_task.done())
+            seen_tasks.append(mgr._poll_task)
+            yield
+            mgr.stop_polling()
+            await asyncio.sleep(0)
+
+        app = FastAPI(lifespan=lifespan)
+
+        @app.get("/streams")
+        def get_streams():
+            return {"count": len(mgr.get_active_streams())}
+
+        with TestClient(app) as client:
+            res = client.get("/streams")
+            self.assertEqual(res.status_code, 200)
+            self.assertGreaterEqual(res.json()["count"], 1)
+
+        self.assertFalse(mgr._running)
+        self.assertIsNone(mgr._poll_task)
+        self.assertTrue(seen_tasks[0].done())
+
+        # Restartability check (no stale done task blocking second start)
+        with TestClient(app) as client:
+            res = client.get("/streams")
+            self.assertEqual(res.status_code, 200)
+        self.assertFalse(mgr._running)
+        self.assertIsNone(mgr._poll_task)
+        self.assertEqual(len(seen_tasks), 2)
+        self.assertTrue(seen_tasks[1].done())
+
+    def test_poll_once_skips_when_driver_lock_busy(self):
+        """Real driver lock band bo'lsa, poll_once event loopni bloklamasdan skip qilishi kerak."""
+        import threading
+
+        class DummyNet:
+            hosts = ["h1"]
+            def get(self, name):
+                raise AssertionError("lock band bo'lganda node.get chaqirilmasligi kerak")
+
+        class DummyDriver:
+            def __init__(self):
+                self.lock = threading.Lock()
+                self.net = DummyNet()
+
+        drv = DummyDriver()
+        mgr = TelemetryManager(driver=drv)
+        with drv.lock:
+            self.assertEqual(mgr.poll_once(), [])
+
 
 if __name__ == "__main__":
     unittest.main()

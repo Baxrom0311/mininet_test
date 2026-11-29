@@ -147,13 +147,13 @@ class UDPJitterTracker:
                 "total_pkts": 1,
             }
 
-        delta_ms = (arrival_time - st["last_arrival"]) * 1000.0
+        delta_ms = max(0.0, (arrival_time - st["last_arrival"]) * 1000.0)
         curr_transit = transit_ms if transit_ms is not None else delta_ms
         prev_transit = st["last_transit"]
         new_jitter = calculate_rfc3550_jitter(st["jitter_ms"], prev_transit, curr_transit)
         st["jitter_ms"] = new_jitter
         st["last_transit"] = curr_transit
-        st["last_arrival"] = arrival_time
+        st["last_arrival"] = max(st["last_arrival"], arrival_time)
         st["total_pkts"] += 1
 
         if seq is not None and st["last_seq"] is not None:
@@ -162,7 +162,7 @@ class UDPJitterTracker:
                 st["lost_pkts"] += (diff - 1)
             elif diff < 0:
                 st["out_of_order"] += 1
-            st["last_seq"] = seq
+            st["last_seq"] = max(st["last_seq"], seq)
 
         return {
             "jitter_ms": round(new_jitter, 3),

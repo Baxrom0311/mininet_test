@@ -74,8 +74,18 @@ def main():
         token = args.token or secrets.token_urlsafe(18)
 
     import uvicorn
+    from fastapi import Request, Response
     from lab.server import create_app
     app = create_app(driver, token)
+
+    # If token is not required, enforce Host header matches the configured host to mitigate DNS rebinding
+    if token is None:
+        @app.middleware("http")
+        async def enforce_host_header(request: Request, call_next):
+            host_header = request.headers.get("host", "").split(":")[0]
+            if host_header != args.host:
+                return Response(status_code=400, content="Invalid Host header")
+            return await call_next(request)
 
     shown_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = f"http://{shown_host}:{args.port}/" + (f"?token={token}" if token else "")

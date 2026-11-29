@@ -4,6 +4,7 @@ buffer bloat, MTU blackhole, duplicate, jitter spike."""
 import json
 import os
 import random
+import re
 import threading
 import time
 
@@ -45,6 +46,43 @@ def _tc_change(node, ifname, band_handle, netem_args):
     xil bo'lishi shart (network_build._setup_qos_qdisc bilan mos)."""
     handle = band_handle.split(":")[1]
     locked_cmd(node, f"tc qdisc change dev {ifname} parent {band_handle} handle {handle}: netem {netem_args}")
+
+
+def _parse_base_netem(base_str):
+    """Bazaviy netem satridan (delay, jitter, loss, limit) ni ajratadi."""
+    if not base_str:
+        return 0.0, 0.0, 0.0, None
+    delay = jitter = loss = 0.0
+    limit = None
+    m_d = re.search(r"\bdelay\s+([\d.]+)ms(?:\s+([\d.]+)ms)?", base_str)
+    if m_d:
+        delay = max(0.0, float(m_d.group(1)))
+        if m_d.group(2):
+            jitter = max(0.0, float(m_d.group(2)))
+    m_l = re.search(r"\bloss\s+([\d.]+)%", base_str)
+    if m_l:
+        loss = max(0.0, min(100.0, float(m_l.group(1))))
+    m_lim = re.search(r"\blimit\s+(\d+)", base_str)
+    if m_lim:
+        limit = int(m_lim.group(1))
+    return delay, jitter, loss, limit
+
+
+def _format_netem(delay_ms, jitter_ms=0.0, loss_pct=0.0, limit=None, extra=""):
+    """Fizik chegaralar ichida tc netem argument satrini tuzadi."""
+    d = max(0.0, float(delay_ms))
+    j = max(0.0, float(jitter_ms))
+    l = max(0.0, min(100.0, float(loss_pct)))
+    parts = [f"delay {d:.2f}ms" if not d.is_integer() else f"delay {int(d)}ms"]
+    if j > 0:
+        parts.append(f"{j:.2f}ms" if not j.is_integer() else f"{int(j)}ms")
+    if extra:
+        parts.append(extra.strip())
+    if l > 0:
+        parts.append(f"loss {l:.2f}%")
+    if limit is not None and limit > 0:
+        parts.append(f"limit {int(limit)}")
+    return " ".join(parts)
 
 
 class Impairments:
@@ -128,6 +166,8 @@ class Impairments:
     def _loop(self):
         sw_links = [l for l in self.net.links
                      if l.intf1.node.name.startswith("s") and l.intf2.node.name.startswith("s")]
+        if not sw_links:
+            return
         while self._running:
             self._stop_evt.wait(random.randint(8, 30))
             if not self._running:
@@ -179,8 +219,10 @@ class Impairments:
             # hodisasi: faqat BE bandiga ta'sir qiladi.
             reorder_pct = random.randint(5, 25)
             gap = random.randint(3, 10)
+            base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
+            eff_delay = max(base_d, 10.0)
             _tc_change(node, intf.name, BAND_HANDLES["BE"],
-                       f"delay 10ms reorder {reorder_pct}% gap {gap}")
+                       _format_netem(eff_delay, base_j, base_l, base_lim, f"reorder {reorder_pct}% gap {gap}"))
             self._log_event("packet_reorder", src, dst, dur,
                             reorder_pct=reorder_pct, gap=gap, bands=["BE"])
 
@@ -192,8 +234,11 @@ class Impairments:
             # Buffer bloat — katta queue delay, past loss. Fon-trafik
             # hodisasi: faqat BE bandiga ta'sir qiladi.
             delay_add = random.randint(event["delay"][0], event["delay"][1])
+            base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
+            total_delay = base_d + delay_add
+            total_jitter = base_j + delay_add / 4.0
             _tc_change(node, intf.name, BAND_HANDLES["BE"],
-                       f"delay {delay_add}ms {delay_add//4}ms distribution normal")
+                       _format_netem(total_delay, total_jitter, base_l, base_lim, "distribution normal"))
             self._log_event("buffer_bloat", src, dst, dur, delay_add=delay_add, bands=["BE"])
 
             def restore():
@@ -219,7 +264,9 @@ class Impairments:
             # Paket duplikatsiyasi. Fon-trafik hodisasi: faqat BE bandiga
             # ta'sir qiladi.
             dup_pct = random.randint(1, 10)
-            _tc_change(node, intf.name, BAND_HANDLES["BE"], f"duplicate {dup_pct}%")
+            base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
+            _tc_change(node, intf.name, BAND_HANDLES["BE"],
+                       _format_netem(base_d, base_j, base_l, base_lim, f"duplicate {dup_pct}%"))
             self._log_event("duplicate", src, dst, dur, duplicate_pct=dup_pct, bands=["BE"])
 
             def restore():
@@ -232,8 +279,9 @@ class Impairments:
             delay_add = random.randint(event["delay"][0], event["delay"][1])
             jitter = delay_add * random.uniform(0.5, 1.5)
             corr = random.randint(20, 50)
+            base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
             _tc_change(node, intf.name, BAND_HANDLES["BE"],
-                       f"delay {delay_add}ms {int(jitter)}ms {corr}%")
+                       _format_netem(base_d + delay_add, base_j + jitter, base_l, base_lim, f"{corr}%"))
             self._log_event("jitter_spike", src, dst, dur,
                             delay_add=delay_add, jitter=round(jitter, 1), correlation=corr,
                             bands=["BE"])
@@ -251,24 +299,29 @@ class Impairments:
             # butunlay yo'q qilmaydi). link_degrade/route_change esa shu
             # simulyatorda fon-trafik hodisasi sifatida modellashtirilgan
             # — BE'dan tashqariga chiqmaydi.
-            delay_add = random.randint(event["delay"][0], event["delay"][1])
-            loss_add = random.uniform(event["loss"][0], event["loss"][1])
+            delay_add = max(0, random.randint(event["delay"][0], event["delay"][1]))
+            loss_add = max(0.0, min(100.0, random.uniform(event["loss"][0], event["loss"][1])))
             leak = ename in _LEAK_EVENTS
             leak_delay = leak_loss = 0
             if leak:
                 leak_factor = random.uniform(*_LEAK_FACTOR_RANGE)
                 leak_delay = int(round(delay_add * leak_factor))
-                leak_loss = round(loss_add * leak_factor, 2)
+                leak_loss = max(0.0, min(100.0, round(loss_add * leak_factor, 2)))
 
-            _tc_change(node, intf.name, BAND_HANDLES["BE"],
-                       f"delay {delay_add}ms {delay_add//3}ms 25% loss {loss_add}% 25%")
+            base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
+            be_loss = max(0.0, min(100.0, base_l + loss_add))
+            be_args = _format_netem(base_d + delay_add, base_j + delay_add / 3.0, be_loss, base_lim)
+            if delay_add > 0 or base_j > 0:
+                be_args = _format_netem(base_d + delay_add, base_j + delay_add / 3.0, 0.0, None) + (f" 25% loss {be_loss:.2f}% 25%" if be_loss > 0 else " 25%") + (f" limit {base_lim}" if base_lim else "")
+            _tc_change(node, intf.name, BAND_HANDLES["BE"], be_args)
             affected = ["BE"]
             if leak:
                 for bname in ("EF", "AF21"):
                     try:
-                        _tc_change(node, intf.name, BAND_HANDLES[bname],
-                                   f"delay {leak_delay}ms {leak_delay//3}ms 25% "
-                                   f"loss {leak_loss}% 25%")
+                        bd, bj, bl, blim = _parse_base_netem(get_base_netem(intf.name, bname))
+                        l_loss = max(0.0, min(100.0, bl + leak_loss))
+                        l_args = _format_netem(bd + leak_delay, bj + leak_delay / 3.0, 0.0, None) + (f" 25% loss {l_loss:.2f}% 25%" if l_loss > 0 else " 25%") + (f" limit {blim}" if blim else "")
+                        _tc_change(node, intf.name, BAND_HANDLES[bname], l_args)
                         affected.append(bname)
                     except Exception:
                         pass

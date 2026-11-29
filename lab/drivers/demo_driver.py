@@ -500,9 +500,12 @@ class DemoDriver(BaseDriver):
     def __init__(self, bus):
         super().__init__(bus)
         self._stop = threading.Event()
-        self._traffic = {}   # link_id -> [ab_bytes, ba_bytes] oxirgi sekundda
-        self._arp = {}       # dev -> {ip: (mac, ifname)}
-        self._fdb = {}       # switch -> {mac: port}
+        self._stats_lock = threading.Lock()
+        self._traffic = {}       # link_id -> [ab_bytes, ba_bytes] oxirgi sekundda
+        self._traffic_pkts = {}  # link_id -> [ab_pkts, ba_pkts] oxirgi sekundda
+        self._link_drops = {}    # link_id -> drops oxirgi sekundda
+        self._arp = {}           # dev -> {ip: (mac, ifname)}
+        self._fdb = {}           # switch -> {mac: port}
         self._port_counters = {}  # (dev, port) -> {"tx_pkts": int, "rx_pkts": int, "tx_bytes": int, "rx_bytes": int, "drops": int}
 
     def capabilities(self):
@@ -520,6 +523,8 @@ class DemoDriver(BaseDriver):
             self._set_project(project)
             self.started_at = time.time()
             self._arp, self._fdb, self._traffic = {}, {}, {}
+            self._traffic_pkts = {}
+            self._link_drops = {}
             self._port_counters = {}
             self._stop.clear()
             threading.Thread(target=self._bg_loop, daemon=True).start()
@@ -555,6 +560,8 @@ class DemoDriver(BaseDriver):
             for port, (lid, _p, _pp) in list(link_ports(self.project, name).items()):
                 self.project["links"].pop(lid, None)
                 self._traffic.pop(lid, None)
+                self._traffic_pkts.pop(lid, None)
+                self._link_drops.pop(lid, None)
             self.project["devices"].pop(name, None)
             self._arp.pop(name, None)
             self._fdb.pop(name, None)
@@ -568,6 +575,8 @@ class DemoDriver(BaseDriver):
             self._require_running()
             self.project["links"].pop(link_id, None)
             self._traffic.pop(link_id, None)
+            self._traffic_pkts.pop(link_id, None)
+            self._link_drops.pop(link_id, None)
         return {"ok": True}
 
     def update_link(self, link_id, params=None, up=None):
@@ -780,13 +789,14 @@ class DemoDriver(BaseDriver):
                 bw = int(bw_raw) if float(bw_raw).is_integer() else float(bw_raw)
             except Exception:
                 bw = bw_raw
-            delay_str = lp.get("delay", "1ms")
-            delay_ms = _ms(delay_str) or 1.0
+            delay_str = lp.get("delay")
+            delay_ms = _ms(delay_str) if delay_str is not None else 1.0
             jitter_str = lp.get("jitter", "0ms")
-            jitter_ms = _ms(jitter_str)
+            jitter_ms = max(0.0, _ms(jitter_str))
             loss_raw = lp.get("loss", 0)
             try:
-                loss = int(loss_raw) if float(loss_raw).is_integer() else float(loss_raw)
+                loss_f = max(0.0, min(100.0, float(loss_raw)))
+                loss = int(loss_f) if loss_f.is_integer() else loss_f
             except Exception:
                 loss = loss_raw
             queue = lp.get("queue", 1000)
@@ -831,7 +841,7 @@ class DemoDriver(BaseDriver):
             ])
 
             tc_lines.append(
-                f"qdisc netem 1: dev {ifn} root refcnt 2 limit {queue} delay {delay_ms:.1f}ms rate {bw}Mbit backlog 0b 0p requeues 0 drops 0\n"
+                f"qdisc netem 1: dev {ifn} root refcnt 2 limit {queue} delay {delay_ms:.1f}ms rate {bw}Mbit backlog 0b 0p requeues 0 drops {drop}\n"
                 f"  token bucket rate: {float(bw):.1f}Mbit burst 31Kb cburst 31Kb\n"
                 f"  netem: latency {delay_ms:.1f}ms loss {loss}% jitter {jitter_ms:.1f}ms"
             )
@@ -991,42 +1001,71 @@ class DemoDriver(BaseDriver):
             if not l:
                 raise DriverError(f"Kabel {lid} topilmadi")
             is_up = l.get("up") is not False
-            if not is_up:
-                c = self._port_counters.setdefault((name, p_num), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
-                c["tx_pkts"] += 4
-                c["drops"] += 4
+            lp = l.get("params") or {}
+            delay_str = lp.get("delay")
+            base_delay_ms = max(0.0, _ms(delay_str) if delay_str is not None else 1.0)
+            link_loss = max(0.0, min(100.0, float(lp.get("loss", 0) or 0)))
+            tx_pkts = 4
+
+            if not is_up or link_loss >= 100.0:
+                with self._stats_lock:
+                    c = self._port_counters.setdefault((name, p_num), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
+                    c["tx_pkts"] += tx_pkts
+                    c["tx_bytes"] += tx_pkts * 84
+                    c["drops"] += tx_pkts
+                reason = "link DOWN" if not is_up else "100% link loss"
                 return {
                     "ok": False,
                     "rtt_ms": None,
                     "loss": 100,
-                    "tx_pkts": 4,
+                    "tx_pkts": tx_pkts,
                     "rx_pkts": 0,
                     "peer": peer,
                     "peer_port": pp,
                     "link_id": lid,
-                    "output": f"PING across {ifname(name, p_num)} -> {peer} (link DOWN)\n4 packets transmitted, 0 received, 100% packet loss\n"
+                    "output": f"PING across {ifname(name, p_num)} -> {peer} ({reason})\n{tx_pkts} packets transmitted, 0 received, 100% packet loss\n"
                 }
 
-            lp = l.get("params") or {}
-            delay_str = lp.get("delay", "1ms")
-            base_delay_ms = _ms(delay_str) or 1.0
-            rtt_ms = 1.05 if abs(base_delay_ms - 1.0) < 1e-4 else round(base_delay_ms * 1.05, 2)
-            tx_pkts = 4
-            rx_pkts = 4
-            loss = 0
+            dropped_pkts = int(round(tx_pkts * link_loss / 100.0))
+            rx_pkts = max(0, tx_pkts - dropped_pkts)
+            loss = int(round(100.0 * dropped_pkts / tx_pkts))
 
-            # Update packet counters
-            c1 = self._port_counters.setdefault((name, p_num), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
-            c1["tx_pkts"] += 4
-            c1["rx_pkts"] += 4
-            c1["tx_bytes"] += 4 * 84
-            c1["rx_bytes"] += 4 * 84
+            if rx_pkts == 0:
+                with self._stats_lock:
+                    c = self._port_counters.setdefault((name, p_num), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
+                    c["tx_pkts"] += tx_pkts
+                    c["tx_bytes"] += tx_pkts * 84
+                    c["drops"] += tx_pkts
+                return {
+                    "ok": False,
+                    "rtt_ms": None,
+                    "loss": 100,
+                    "tx_pkts": tx_pkts,
+                    "rx_pkts": 0,
+                    "peer": peer,
+                    "peer_port": pp,
+                    "link_id": lid,
+                    "output": f"PING across {ifname(name, p_num)} -> {peer} (packet loss)\n{tx_pkts} packets transmitted, 0 received, 100% packet loss\n"
+                }
 
-            c2 = self._port_counters.setdefault((peer, pp), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
-            c2["tx_pkts"] += 4
-            c2["rx_pkts"] += 4
-            c2["tx_bytes"] += 4 * 84
-            c2["rx_bytes"] += 4 * 84
+            # Round-trip time must be >= 2 * one-way propagation delay
+            min_prop_rtt = 2.0 * base_delay_ms
+            rtt_ms = round(min_prop_rtt + 0.05, 2)
+
+            # Update packet counters monotonically
+            with self._stats_lock:
+                c1 = self._port_counters.setdefault((name, p_num), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
+                c1["tx_pkts"] += tx_pkts
+                c1["rx_pkts"] += rx_pkts
+                c1["tx_bytes"] += tx_pkts * 84
+                c1["rx_bytes"] += rx_pkts * 84
+                c1["drops"] += dropped_pkts
+
+                c2 = self._port_counters.setdefault((peer, pp), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
+                c2["tx_pkts"] += rx_pkts
+                c2["rx_pkts"] += rx_pkts
+                c2["tx_bytes"] += rx_pkts * 84
+                c2["rx_bytes"] += rx_pkts * 84
 
             # Emit packet animations
             dir_fwd = "ab" if l["a"]["dev"] == name else "ba"
@@ -1034,20 +1073,27 @@ class DemoDriver(BaseDriver):
             self.bus.publish({"type": "packet", "link": lid, "dir": dir_fwd, "proto": "ICMP", "summary": f"Ping impulse {name} -> {peer}"})
             self.bus.publish({"type": "packet", "link": lid, "dir": dir_rev, "proto": "ICMP", "summary": f"Ping reply {peer} -> {name}"})
 
+            rtt_1 = rtt_ms
+            rtt_2 = round(rtt_ms + 0.02, 2)
+            rtt_3 = round(max(min_prop_rtt, rtt_ms - 0.01), 2)
+            rtt_4 = round(rtt_ms + 0.01, 2)
+            seq_rtts = [rtt_1, rtt_2, rtt_3, rtt_4][:rx_pkts]
+            rtt_min_s = min(seq_rtts)
+            rtt_max_s = max(seq_rtts)
+            rtt_avg_s = sum(seq_rtts) / len(seq_rtts)
+            seq_lines = "".join(f"64 bytes from {peer}: icmp_seq={i} ttl=64 time={t:.2f} ms\n" for i, t in enumerate(seq_rtts, 1))
+
             output = (
                 f"PING {peer} ({ifname(peer, pp)}) from {ifname(name, p_num)}: 56 data bytes\n"
-                f"64 bytes from {peer}: icmp_seq=1 ttl=64 time={rtt_ms:.2f} ms\n"
-                f"64 bytes from {peer}: icmp_seq=2 ttl=64 time={rtt_ms + 0.02:.2f} ms\n"
-                f"64 bytes from {peer}: icmp_seq=3 ttl=64 time={rtt_ms - 0.01:.2f} ms\n"
-                f"64 bytes from {peer}: icmp_seq=4 ttl=64 time={rtt_ms + 0.01:.2f} ms\n\n"
+                f"{seq_lines}\n"
                 f"--- {peer} ping statistics ---\n"
-                f"4 packets transmitted, 4 received, 0% packet loss, time 3004ms\n"
-                f"rtt min/avg/max/mdev = {rtt_ms - 0.01:.3f}/{rtt_ms:.3f}/{rtt_ms + 0.02:.3f}/0.015 ms\n"
+                f"{tx_pkts} packets transmitted, {rx_pkts} received, {loss}% packet loss, time 3004ms\n"
+                f"rtt min/avg/max/mdev = {rtt_min_s:.3f}/{rtt_avg_s:.3f}/{rtt_max_s:.3f}/0.015 ms\n"
             )
 
             return {
                 "ok": True,
-                "rtt_ms": rtt_ms,
+                "rtt_ms": round(rtt_avg_s, 2),
                 "loss": loss,
                 "tx_pkts": tx_pkts,
                 "rx_pkts": rx_pkts,
@@ -1285,7 +1331,14 @@ class DemoDriver(BaseDriver):
         return t
 
     def _pkt(self, lid, direction, proto, summary, size=98, bytes_count=None, **kwargs):
-        if self.capture_on and self.project:
+        proj = self.project
+        if not proj:
+            return
+        l = (proj.get("links") or {}).get(lid)
+        if not l:
+            return
+        is_dropped = bool(kwargs.get("dropped")) or (l.get("up") is False)
+        if self.capture_on:
             pkt_ev = {
                 "type": "packet",
                 "link": lid,
@@ -1295,26 +1348,29 @@ class DemoDriver(BaseDriver):
                 "size": size,
             }
             pkt_ev.update(kwargs)
+            if is_dropped:
+                pkt_ev["dropped"] = True
             self.bus.publish(pkt_ev)
-        tr = self._traffic.setdefault(lid, [0, 0])
         inc = bytes_count if bytes_count is not None else size
-        tr[0 if direction == "ab" else 1] += inc
-        l = (self.project.get("links") or {}).get(lid) if self.project else None
-        if l:
-            dev_tx = l["a"]["dev"] if direction == "ab" else l["b"]["dev"]
-            port_tx = l["a"]["port"] if direction == "ab" else l["b"]["port"]
-            dev_rx = l["b"]["dev"] if direction == "ab" else l["a"]["dev"]
-            port_rx = l["b"]["port"] if direction == "ab" else l["a"]["port"]
+        dev_tx = l["a"]["dev"] if direction == "ab" else l["b"]["dev"]
+        port_tx = l["a"]["port"] if direction == "ab" else l["b"]["port"]
+        dev_rx = l["b"]["dev"] if direction == "ab" else l["a"]["dev"]
+        port_rx = l["b"]["port"] if direction == "ab" else l["a"]["port"]
+        with self._stats_lock:
             c_tx = self._port_counters.setdefault((dev_tx, port_tx), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
             c_tx["tx_pkts"] += 1
             c_tx["tx_bytes"] += inc
             c_rx = self._port_counters.setdefault((dev_rx, port_rx), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
-            c_rx["rx_pkts"] += 1
-            c_rx["rx_bytes"] += inc
-            if kwargs.get("dropped"):
-                c_rx["drops"] += 1
-                ld = self.__dict__.setdefault("_link_drops", {})
-                ld[lid] = ld.get(lid, 0) + 1
+            if is_dropped:
+                c_tx["drops"] += 1
+                self._link_drops[lid] = self._link_drops.get(lid, 0) + 1
+            else:
+                tr = self._traffic.setdefault(lid, [0, 0])
+                tr[0 if direction == "ab" else 1] += inc
+                tp = self._traffic_pkts.setdefault(lid, [0, 0])
+                tp[0 if direction == "ab" else 1] += 1
+                c_rx["rx_pkts"] += 1
+                c_rx["rx_bytes"] += inc
 
     def _ping_job(self, sh, name, dst, count, stop):
         sent = recv = 0
@@ -1380,19 +1436,44 @@ class DemoDriver(BaseDriver):
             sh.out(f"rtt min/avg/max = {min(rtts):.2f}/{avg:.2f}/{max(rtts):.2f} ms\n")
         sh.finish()
 
+    def _hop_one_way_delays(self, n, hops, links, total_delay):
+        """Har bir L3 hop uchun jamlangan bir tomonlama tarqalish kechikishini (ms) hisoblaydi."""
+        if not hops:
+            return []
+        cum = 0.0
+        by_dev = {}
+        for lid, direction in links:
+            l = (n.p.get("links") or {}).get(lid)
+            if not l:
+                continue
+            cum += max(0.0, _ms((l.get("params") or {}).get("delay", "1ms")))
+            rx_dev = l["b"]["dev"] if direction == "ab" else l["a"]["dev"]
+            by_dev[rx_dev] = cum
+        out = []
+        prev = 0.0
+        for idx, (h_dev, _ip) in enumerate(hops, 1):
+            d = by_dev.get(h_dev)
+            if d is None or d < prev:
+                d = max(prev, total_delay * idx / len(hops))
+            out.append(d)
+            prev = d
+        return out
+
     def _trace_job(self, sh, name, dst, _count, stop):
         with self.lock:
             n = Net(copy.deepcopy(self.project), ip_version=dst.version)
         ok, why, hops, links, delay = n.forward(name, dst)
         sh.out(f"traceroute to {dst}, 16 hops max\n")
         self._emit_path(links, "UDP", f"UDP traceroute -> {dst}")
-        acc = 0.0
-        for i, (dev, ip) in enumerate(hops, 1):
+        hop_delays = self._hop_one_way_delays(n, hops, links, delay)
+        prev_rtt = 0.0
+        for i, ((dev, ip), one_way) in enumerate(zip(hops, hop_delays), 1):
             if stop.is_set():
                 break
-            acc += random.uniform(0.3, 1.2)
+            rtt = max(prev_rtt + 0.1, 2.0 * one_way + random.uniform(0.3, 1.2))
+            prev_rtt = rtt
             time.sleep(0.35)
-            sh.out(f" {i:>2}  {ip} ({dev})  {acc:.2f} ms\n")
+            sh.out(f" {i:>2}  {ip} ({dev})  {rtt:.2f} ms\n")
         if not ok:
             sh.out(f" *  {why}\n")
         sh.finish()
@@ -1756,17 +1837,50 @@ class DemoDriver(BaseDriver):
                 self._simulate_background_traffic(proj, n, tick)
             except Exception:
                 pass
-            out = {}
-            for lid, l in proj["links"].items():
-                ab, ba = self._traffic.get(lid, [0, 0])
-                bw = float((l.get("params") or {}).get("bw", 100)) * 1e6
-                drops_count = getattr(self, "_link_drops", {}).get(lid, 0)
-                out[lid] = {"ab_bps": ab * 8, "ba_bps": ba * 8, "ab_pps": round(ab / 98, 1),
-                            "ba_pps": round(ba / 98, 1), "util": round(min(max(ab, ba) * 8 / bw, 1), 5), "drops": drops_count}
-            self._traffic = {}
-            if hasattr(self, "_link_drops"):
-                self._link_drops = {}
+            out = self._compute_link_stats(proj)
             self.bus.publish({"type": "stats", "links": out})
+
+    def _compute_link_stats(self, proj):
+        """Oxirgi sekunddagi link trafigini hisoblaydi; tezlikni link sig'imi (bw) bilan cheklaydi."""
+        with self._stats_lock:
+            traffic = self._traffic
+            traffic_pkts = self._traffic_pkts
+            link_drops = self._link_drops
+            self._traffic = {}
+            self._traffic_pkts = {}
+            self._link_drops = {}
+        out = {}
+        for lid, l in proj["links"].items():
+            ab, ba = traffic.get(lid, [0, 0])
+            ab_p, ba_p = traffic_pkts.get(lid, [0, 0])
+            bw_mbps = float((l.get("params") or {}).get("bw", 100) or 0)
+            bw_bps = max(1.0, bw_mbps * 1e6)
+            drops_count = link_drops.get(lid, 0)
+            if l.get("up") is False or bw_mbps <= 0:
+                ab = ba = ab_p = ba_p = 0
+            else:
+                max_bytes = bw_bps / 8.0
+                if ab > max_bytes:
+                    kept_p = int(ab_p * (max_bytes / ab)) if ab_p else 0
+                    drops_count += max(1, ab_p - kept_p) if ab_p else 1
+                    ab_p = kept_p
+                    ab = max_bytes
+                if ba > max_bytes:
+                    kept_p = int(ba_p * (max_bytes / ba)) if ba_p else 0
+                    drops_count += max(1, ba_p - kept_p) if ba_p else 1
+                    ba_p = kept_p
+                    ba = max_bytes
+            ab_bps = round(ab * 8.0, 2)
+            ba_bps = round(ba * 8.0, 2)
+            out[lid] = {
+                "ab_bps": ab_bps,
+                "ba_bps": ba_bps,
+                "ab_pps": round(ab_p if ab_p else (ab / 98.0 if ab > 0 else 0.0), 1),
+                "ba_pps": round(ba_p if ba_p else (ba / 98.0 if ba > 0 else 0.0), 1),
+                "util": round(min(max(ab_bps, ba_bps) / bw_bps, 1.0), 5),
+                "drops": drops_count,
+            }
+        return out
 
     # ---- P4 / SDN / FRR (demo) ----
     def p4_load(self, project, name):
@@ -1853,13 +1967,74 @@ class DemoDriver(BaseDriver):
             if not dst_ip_obj:
                 raise DriverError(f"{dst} qurilmasida sozlangan IP manzil topilmadi")
 
+            r_lk = n.lookup(src, dst_ip_obj)
+            src_ip_obj = next((ipi for _p, ifn, ipi in n.ifaces(src) if r_lk and ifn == r_lk[2] and ipi), None) if r_lk else None
+            if not src_ip_obj:
+                src_ip_obj = n.ip_of(src)
             ok, why, hops, links, delay = n.forward(src, dst_ip_obj)
             if ok:
-                rtt_avg = max(0.4, round((delay * 2) + 0.35, 2))
-                rtt_min = round(rtt_avg * 0.85, 2)
-                rtt_max = round(rtt_avg * 1.25, 2)
+                dst_dev, _ = n.owner_of(dst_ip_obj)
+                back_links = []
+                d2 = delay
+                if dst_dev and src_ip_obj:
+                    ok2, why2, _hops2, back_links, d2 = n.reply(src, src_ip_obj.ip, dst_dev, dst_ip_obj, hops)
+                    if not ok2:
+                        if links:
+                            self._emit_path(links, "ICMP", f"IP {src} > {dst}: ICMP Drop")
+                        return {
+                            "ok": False,
+                            "src": src,
+                            "dst": dst,
+                            "dst_ip": dst_ip_str,
+                            "transmitted": count,
+                            "received": 0,
+                            "loss_pct": 100.0,
+                            "rtt_min_ms": None,
+                            "rtt_avg_ms": None,
+                            "rtt_max_ms": None,
+                            "hops": [h[0] for h in hops],
+                            "error": f"qaytish yo'li: {why2}",
+                            "summary": f"{count} packets transmitted, 0 received, 100% packet loss ({why2})"
+                        }
+                if not back_links and links:
+                    back_links = [(lid, "ba" if d == "ab" else "ab") for lid, d in reversed(links)]
+
+                surv = 1.0
+                for lid, _dir in links + back_links:
+                    lp = (self.project.get("links", {}).get(lid, {}).get("params") or {})
+                    l_pct = max(0.0, min(100.0, float(lp.get("loss", 0) or 0)))
+                    surv *= (1.0 - l_pct / 100.0)
+                path_loss_pct = max(0.0, min(100.0, (1.0 - surv) * 100.0))
+                if path_loss_pct >= 100.0:
+                    received = 0
+                elif path_loss_pct == 0.0:
+                    received = count
+                else:
+                    received = sum(1 for _ in range(count) if random.random() * 100.0 >= path_loss_pct)
+                actual_loss_pct = round(100.0 * (count - received) / count, 2) if count else 0.0
+
                 self._emit_path(links, "ICMP", f"IP {src} > {dst}: ICMP Echo Request")
-                back_links = [(lid, "ba" if d == "ab" else "ab") for lid, d in reversed(links)]
+                if received == 0:
+                    return {
+                        "ok": False,
+                        "src": src,
+                        "dst": dst,
+                        "dst_ip": dst_ip_str,
+                        "transmitted": count,
+                        "received": 0,
+                        "loss_pct": 100.0,
+                        "rtt_min_ms": None,
+                        "rtt_avg_ms": None,
+                        "rtt_max_ms": None,
+                        "hops": [h[0] for h in hops],
+                        "error": "100% packet loss",
+                        "summary": f"{count} packets transmitted, 0 received, 100% packet loss"
+                    }
+
+                prop_rtt = delay + d2
+                rtt_min = max(prop_rtt, round(prop_rtt + 0.05, 2))
+                rtt_avg = max(rtt_min, round(prop_rtt + 0.35, 2))
+                rtt_max = max(rtt_avg, round(prop_rtt + 0.55, 2))
                 self._emit_path(back_links, "ICMP", f"IP {dst} > {src}: ICMP Echo Reply", start_delay=0.15)
                 return {
                     "ok": True,
@@ -1867,13 +2042,13 @@ class DemoDriver(BaseDriver):
                     "dst": dst,
                     "dst_ip": dst_ip_str,
                     "transmitted": count,
-                    "received": count,
-                    "loss_pct": 0.0,
+                    "received": received,
+                    "loss_pct": actual_loss_pct,
                     "rtt_min_ms": rtt_min,
                     "rtt_avg_ms": rtt_avg,
                     "rtt_max_ms": rtt_max,
                     "hops": [h[0] for h in hops],
-                    "summary": f"{count} packets transmitted, {count} received, 0% packet loss, rtt avg {rtt_avg} ms"
+                    "summary": f"{count} packets transmitted, {received} received, {actual_loss_pct:g}% packet loss, rtt avg {rtt_avg} ms"
                 }
             else:
                 if links:
@@ -1935,16 +2110,18 @@ class DemoDriver(BaseDriver):
 
             ok, why, hops, links, delay = n.forward(src, dst_ip_obj)
             hop_results = []
-            cur_delay = 0.0
-            step = max(0.4, round(delay / max(1, len(hops)), 2))
-            for idx, (h_dev, h_ip) in enumerate(hops, 1):
-                cur_delay += step
+            hop_delays = self._hop_one_way_delays(n, hops, links, delay)
+            prev_rtt = 0.0
+            for idx, ((h_dev, h_ip), one_way) in enumerate(zip(hops, hop_delays), 1):
+                rtt_ms = round(max(prev_rtt + 0.2, 2.0 * one_way + 0.4), 2)
+                prev_rtt = rtt_ms
                 hop_results.append({
                     "hop": idx,
                     "device": h_dev,
                     "ip": h_ip,
-                    "rtt_ms": round(cur_delay, 2)
+                    "rtt_ms": rtt_ms
                 })
+            cur_delay = prev_rtt
 
             if ok and links:
                 self._emit_path(links, "UDP", f"UDP traceroute: {src} -> {dst}")
