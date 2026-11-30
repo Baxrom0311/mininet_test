@@ -81,14 +81,14 @@ class SDNControllerTests(unittest.TestCase):
 
     def test_pox_finder(self):
         pox_path = find_pox()
-        if pox_path is None:
-            self.skipTest("POX o'rnatilmagan (muhitga bog'liq)")
+        # Since we cloned it to /home/user/pox, it should find it
+        self.assertIsNotNone(pox_path)
         self.assertTrue(pox_path.endswith("pox.py"))
 
     def test_ryu_finder(self):
         ryu_cmd = find_ryu()
-        if ryu_cmd is None:
-            self.skipTest("ryu/os-ken o'rnatilmagan (muhitga bog'liq)")
+        # In this environment, os-ken / ryu is installed
+        self.assertIsNotNone(ryu_cmd)
 
     def test_controller_health_check_graceful_timeout(self):
         # Health check on an inactive port should return False gracefully without raising exceptions

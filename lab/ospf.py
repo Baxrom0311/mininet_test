@@ -175,6 +175,11 @@ def frr_config(project_or_dev, name=None):
     if not rid:
         did_int = int(did) if isinstance(did, (int, str)) and str(did).isdigit() else 1
         rid = f"1.1.{did_int // 256}.{did_int % 256}"
+    else:
+        try:
+            ipaddress.IPv4Address(str(rid))
+        except ValueError:
+            raise ValueError(f"ospf router_id noto'g'ri IPv4: {rid!r}")
 
     lines = ["router ospf", f" ospf router-id {rid}"]
 
@@ -187,19 +192,44 @@ def frr_config(project_or_dev, name=None):
         lines.append(f" passive-interface {pif}")
 
     configured_nets = ospf_cfg.get("networks")
+    seen_nets = set()
     if configured_nets:
         for net_entry in configured_nets:
             if isinstance(net_entry, dict):
                 pfx = net_entry.get("network") or net_entry.get("prefix")
+                if not pfx:
+                    raise ValueError(f"ospf network yozuvi 'network' yoki 'prefix' talab qiladi: {net_entry!r}")
+                try:
+                    pfx = str(ipaddress.ip_network(pfx, strict=False))
+                except ValueError:
+                    raise ValueError(f"ospf network noto'g'ri prefiks: {pfx!r}")
                 area = net_entry.get("area", 0)
-                lines.append(f" network {pfx} area {area}")
+                key = (pfx, area)
+                if key not in seen_nets:
+                    seen_nets.add(key)
+                    lines.append(f" network {pfx} area {area}")
             elif isinstance(net_entry, (list, tuple)) and len(net_entry) >= 2:
-                lines.append(f" network {net_entry[0]} area {net_entry[1]}")
+                try:
+                    pfx = str(ipaddress.ip_network(net_entry[0], strict=False))
+                except ValueError:
+                    raise ValueError(f"ospf network noto'g'ri prefiks: {net_entry[0]!r}")
+                key = (pfx, net_entry[1])
+                if key not in seen_nets:
+                    seen_nets.add(key)
+                    lines.append(f" network {pfx} area {net_entry[1]}")
             elif isinstance(net_entry, str):
                 if "area" in net_entry:
                     lines.append(f" network {net_entry}")
                 else:
-                    lines.append(f" network {net_entry} area 0")
+                    try:
+                        pfx = str(ipaddress.ip_network(net_entry, strict=False))
+                    except ValueError:
+                        raise ValueError(f"ospf network noto'g'ri prefiks: {net_entry!r}")
+                    if pfx not in seen_nets:
+                        seen_nets.add(pfx)
+                        lines.append(f" network {pfx} area 0")
+            else:
+                raise ValueError(f"ospf network yozuvi dict, list yoki str bo'lsin: {net_entry!r}")
     else:
         policy = parse(dev)
         for ifn, ic in sorted(ifs.items()):

@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, List, Optional, Union
 from fastapi import APIRouter, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from lab.qos.mqc_engine import (
     ClassMap,
@@ -17,26 +17,88 @@ qos_router = APIRouter(prefix="/api/qos", tags=["qos"])
 
 # Pydantic models for request bodies
 class AttachPolicyRequest(BaseModel):
-    device: str = Field(..., description="Device name (e.g. R1)")
-    interface: str = Field(..., description="Interface name (e.g. GigabitEthernet0/1)")
-    direction: str = Field("output", description="Traffic direction: 'input' or 'output'")
-    policy_name: Optional[str] = Field(None, description="Name of registered PolicyMap")
+    device: str = Field(..., min_length=1, max_length=64, description="Device name (e.g. R1)")
+    interface: str = Field(..., min_length=1, max_length=128, description="Interface name (e.g. GigabitEthernet0/1)")
+    direction: str = Field("output", min_length=1, max_length=16, description="Traffic direction: 'input' or 'output'")
+    policy_name: Optional[str] = Field(None, min_length=1, max_length=128, description="Name of registered PolicyMap")
     policy: Optional[Union[str, Dict[str, Any]]] = Field(None, description="Policy name or full PolicyMap object")
+
+    @field_validator("direction")
+    @classmethod
+    def _validate_direction(cls, v: str) -> str:
+        norm = v.strip().lower()
+        if norm not in ("input", "output"):
+            raise ValueError(f"direction must be 'input' or 'output', got '{v}'")
+        return norm
 
 
 class SimulateRequest(BaseModel):
-    device: str = Field("R1", description="Device name")
-    interface: str = Field("GigabitEthernet0/1", description="Interface name")
-    voip_count: int = Field(50, description="Number of VoIP (EF) packets")
-    video_count: int = Field(50, description="Number of Video (AF41) packets")
-    be_count: int = Field(50, description="Number of Best-Effort (default) packets")
+    device: str = Field("R1", min_length=1, max_length=64, description="Device name")
+    interface: str = Field("GigabitEthernet0/1", min_length=1, max_length=128, description="Interface name")
+    voip_count: int = Field(50, ge=0, le=100_000, description="Number of VoIP (EF) packets")
+    video_count: int = Field(50, ge=0, le=100_000, description="Number of Video (AF41) packets")
+    be_count: int = Field(50, ge=0, le=100_000, description="Number of Best-Effort (default) packets")
 
 
 class ProcessPacketRequest(BaseModel):
-    device: str = Field("R1", description="Device name")
-    interface: str = Field("GigabitEthernet0/1", description="Interface name")
-    direction: str = Field("output", description="input or output")
+    device: str = Field("R1", min_length=1, max_length=64, description="Device name")
+    interface: str = Field("GigabitEthernet0/1", min_length=1, max_length=128, description="Interface name")
+    direction: str = Field("output", min_length=1, max_length=16, description="input or output")
     packet: Dict[str, Any] = Field(..., description="Packet payload containing dscp, protocol, size, etc.")
+
+    @field_validator("direction")
+    @classmethod
+    def _validate_direction(cls, v: str) -> str:
+        norm = v.strip().lower()
+        if norm not in ("input", "output"):
+            raise ValueError(f"direction must be 'input' or 'output', got '{v}'")
+        return norm
+
+    @field_validator("packet")
+    @classmethod
+    def _validate_packet(cls, pkt: Dict[str, Any]) -> Dict[str, Any]:
+        for size_key in ("size", "length", "bytes"):
+            if size_key in pkt and pkt[size_key] is not None:
+                try:
+                    sz = int(pkt[size_key])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f"packet.{size_key} must be an integer") from exc
+                if not (0 <= sz <= 65535):
+                    raise ValueError(f"packet.{size_key} must be between 0 and 65535")
+        return pkt
+
+
+class ClassMapRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    match_type: str = Field("match-all", min_length=1, max_length=32)
+    rules: List[Union[str, Dict[str, Any]]] = Field(default_factory=list, max_length=256)
+    description: str = Field("", max_length=512)
+
+    @field_validator("match_type")
+    @classmethod
+    def _validate_match_type(cls, v: str) -> str:
+        norm = v.strip().lower()
+        if norm not in ("match-all", "match-any"):
+            raise ValueError("match_type must be 'match-all' or 'match-any'")
+        return norm
+
+
+class PolicyClassSpec(BaseModel):
+    class_name: str = Field(..., min_length=1, max_length=128)
+    priority: Optional[Union[bool, int, float]] = None
+    bandwidth_percent: Optional[float] = Field(None, ge=0.0, le=100.0, allow_inf_nan=False)
+    police: Optional[Dict[str, Any]] = None
+    random_detect: Optional[Union[bool, Dict[str, Any]]] = None
+    set_dscp: Optional[Union[int, str]] = None
+    set_precedence: Optional[Union[int, str]] = None
+    queue_limit: Optional[int] = Field(None, ge=1, le=1_000_000)
+
+
+class PolicyMapRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    description: str = Field("", max_length=512)
+    classes: List[PolicyClassSpec] = Field(default_factory=list, max_length=256)
+    class_maps: List[ClassMapRequest] = Field(default_factory=list, max_length=256)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -77,19 +139,26 @@ async def register_policy(request: Request) -> Dict[str, Any]:
 
     # If payload is wrapped in {"policy": ...}
     policy_data = body.get("policy", body)
+    if not isinstance(policy_data, dict):
+        raise HTTPException(status_code=422, detail="'policy' must be a JSON object")
 
     # Optional nested or sibling class-maps registration
-    class_maps_data = body.get("class_maps") or policy_data.get("class_maps", [])
-    if isinstance(class_maps_data, list):
-        for cm_item in class_maps_data:
-            if isinstance(cm_item, dict) and "name" in cm_item:
-                engine.register_class_map(ClassMap.from_dict(cm_item))
+    raw_class_maps = body.get("class_maps") or policy_data.get("class_maps", [])
+    if isinstance(raw_class_maps, list):
+        for cm_item in raw_class_maps:
+            if isinstance(cm_item, dict):
+                try:
+                    cm_req = ClassMapRequest.model_validate(cm_item)
+                except ValidationError as exc:
+                    raise HTTPException(status_code=422, detail=exc.errors()) from exc
+                engine.register_class_map(ClassMap.from_dict(cm_req.model_dump()))
 
-    # Parse and register PolicyMap
-    if "name" not in policy_data:
-        raise HTTPException(status_code=400, detail="PolicyMap must have a 'name' field")
+    try:
+        validated = PolicyMapRequest.model_validate(policy_data)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.errors()) from exc
 
-    policy_map = PolicyMap.from_dict(policy_data)
+    policy_map = PolicyMap.from_dict(validated.model_dump())
     engine.register_policy_map(policy_map)
 
     return {
@@ -100,18 +169,10 @@ async def register_policy(request: Request) -> Dict[str, Any]:
 
 
 @qos_router.post("/class-map")
-async def register_class_map(request: Request) -> Dict[str, Any]:
+async def register_class_map(req: ClassMapRequest) -> Dict[str, Any]:
     """Register or update a standalone ClassMap."""
     engine = get_qos_engine()
-    try:
-        body = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
-
-    if not isinstance(body, dict) or "name" not in body:
-        raise HTTPException(status_code=400, detail="ClassMap must have a 'name' field")
-
-    cmap = ClassMap.from_dict(body)
+    cmap = ClassMap.from_dict(req.model_dump())
     engine.register_class_map(cmap)
     return {
         "status": "ok",

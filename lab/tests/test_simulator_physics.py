@@ -18,8 +18,9 @@ from unittest.mock import patch
 from lab.drivers.base import EventBus
 from lab.drivers.demo_driver import DemoDriver
 from lab.telemetry.comparison import TelemetryComparator
-from lab.telemetry.dpi_dissector import UDPJitterTracker
+from lab.telemetry.dpi_dissector import UDPJitterTracker, calculate_rfc3550_jitter
 from lab.telemetry.int_collector import INTSimulator, INTTelemetryCollector
+from lab.telemetry.opnet_workloads import AdaptiveVideoSession, VoIPMOSCalculator
 from lab.telemetry.pcap_exporter import PCAPWriter
 from lab.telemetry.prometheus_exporter import generate_metrics
 from lab.telemetry.queue_tracker import QueueTracker
@@ -164,6 +165,98 @@ class DemoDriverPhysicsTests(unittest.TestCase):
         finally:
             drv.stop()
 
+    def test_distance_propagation_delay_and_loss_clamping(self):
+        # 1000 km per link at 200,000 km/s => 5 ms one-way per hop => >= 20 ms RTT across 2 hops
+        proj = _demo_project(delay="0ms", bw=100, loss=0)
+        proj["links"]["l1"]["params"]["distance_km"] = 1000.0
+        proj["links"]["l2"]["params"]["distance_km"] = 1000.0
+        drv = DemoDriver(EventBus())
+        drv.start(proj)
+        try:
+            pp = drv.port_ping_test("pc1", 1)
+            self.assertTrue(pp["ok"])
+            self.assertGreaterEqual(pp["rtt_ms"], 10.0)
+
+            p = drv.ping("pc1", "pc2", count=3)
+            self.assertTrue(p["ok"])
+            self.assertGreaterEqual(p["rtt_min_ms"], 20.0)
+
+            tr = drv.traceroute("pc1", "pc2")
+            self.assertTrue(tr["ok"])
+            self.assertGreaterEqual(tr["hops"][0]["rtt_ms"], 10.0)
+            self.assertGreaterEqual(tr["hops"][1]["rtt_ms"], 20.0)
+
+            # Out-of-range loss values must be rejected by port_config and clamped in ping/port_ping_test
+            with self.assertRaises(ValueError):
+                drv.port_config("pc1", 1, {"loss": -25})
+            drv.project["links"]["l1"]["params"]["loss"] = -25
+            p_neg = drv.ping("pc1", "pc2", count=3)
+            self.assertGreaterEqual(p_neg["loss_pct"], 0.0)
+            self.assertLessEqual(p_neg["loss_pct"], 100.0)
+            pp_neg = drv.port_ping_test("pc1", 1)
+            self.assertGreaterEqual(pp_neg["loss"], 0)
+            self.assertLessEqual(pp_neg["loss"], 100)
+
+            drv.project["links"]["l1"]["params"]["loss"] = 250
+            p_over = drv.ping("pc1", "pc2", count=3)
+            self.assertFalse(p_over["ok"])
+            self.assertEqual(p_over["loss_pct"], 100.0)
+        finally:
+            drv.stop()
+
+    def test_wifi_capacity_cap_and_monotonic_negative_pkt_guard(self):
+        proj = _demo_project(delay="2ms", bw=1000)
+        proj["devices"]["r1"] = {
+            "id": 2, "type": "wifiap", "x": 100, "y": 0,
+            "config": {"standard": "80211n", "band": 2.4, "width": 20},
+        }
+        proj["devices"]["pc1"]["x"] = 0
+        proj["devices"]["pc1"]["y"] = 0
+        proj["links"] = {
+            "w1": {
+                "a": {"dev": "pc1", "port": 1},
+                "b": {"dev": "r1", "port": 1},
+                "up": True,
+                "params": {"bw": 1000, "delay": "2ms", "loss": 0, "jitter": "0ms", "queue": 100, "medium": "wifi", "qdisc": "fifo"},
+            }
+        }
+        drv = DemoDriver(EventBus())
+        drv.start(proj)
+        try:
+            from lab.wifi import link_estimate
+            est = link_estimate(proj, "w1")
+            self.assertTrue(est["ok"])
+            with drv._stats_lock:
+                drv._traffic["w1"] = [500_000_000, 0]
+                drv._traffic_pkts["w1"] = [1000, 0]
+            stats = drv._compute_link_stats(drv.project)
+            self.assertLessEqual(stats["w1"]["ab_bps"], est["thr_mbps"] * 1e6)
+
+            # Negative size must not decrease monotonic counters
+            before = drv._port_counters.get(("pc1", 1), {}).get("tx_bytes", 0)
+            drv._pkt("w1", "ab", "TCP", "neg size", size=-500)
+            after = drv._port_counters[("pc1", 1)]["tx_bytes"]
+            self.assertGreaterEqual(after, before)
+        finally:
+            drv.stop()
+
+    def test_same_seed_gives_identical_ping_results(self):
+        proj = _demo_project(delay="5ms", bw=10, loss=40)
+        proj["links"]["l1"]["params"]["jitter"] = "4ms"
+        results = []
+        for _ in range(2):
+            drv = DemoDriver(EventBus(), seed=12345)
+            drv.start(proj)
+            try:
+                results.append(drv.ping("pc1", "pc2", count=20))
+            finally:
+                drv.stop()
+        self.assertEqual(results[0]["received"], results[1]["received"])
+        self.assertEqual(results[0]["loss_pct"], results[1]["loss_pct"])
+        self.assertEqual(results[0]["rtt_min_ms"], results[1]["rtt_min_ms"])
+        self.assertEqual(results[0]["rtt_avg_ms"], results[1]["rtt_avg_ms"])
+        self.assertEqual(results[0]["rtt_max_ms"], results[1]["rtt_max_ms"])
+
 
 class TrafficGenPhysicsTests(unittest.TestCase):
     def test_congestion_loop_never_requests_unlimited_0k_rate(self):
@@ -230,6 +323,40 @@ class TrafficGenPhysicsTests(unittest.TestCase):
         self.assertTrue(final)
         self.assertEqual(final[0]["rcode"], "SERVFAIL")
 
+    def test_traffic_gen_same_seed_is_deterministic(self):
+        from traffic_gen import TrafficGen
+
+        class _FakeNode:
+            def __init__(self, name, ip):
+                self.name = name
+                self._ip = ip
+
+            def IP(self):
+                return self._ip
+
+            def cmd(self, _c):
+                return ""
+
+        topo = {
+            "hosts": {"c1": {"role": "client"}, "c2": {"role": "client"}, "s1": {"role": "server"}},
+            "links": {"l1": {"bw": 10}},
+        }
+        net = types.SimpleNamespace(
+            get=lambda n: _FakeNode(n, "10.0.0.1" if n.startswith("c") else "10.0.1.1")
+        )
+        g1 = TrafficGen(net, topo, seed=777)
+        g2 = TrafficGen(net, topo, seed=777)
+        g1._sim_start = 100.0
+        g2._sim_start = 100.0
+        with patch("traffic_gen.time.time", return_value=130.0):
+            seq1 = [g1._get_load_factor() for _ in range(10)]
+            seq2 = [g2._get_load_factor() for _ in range(10)]
+        self.assertEqual(seq1, seq2)
+        self.assertEqual(
+            [g1._rand().randint(1, 1000) for _ in range(10)],
+            [g2._rand().randint(1, 1000) for _ in range(10)],
+        )
+
 
 class ImpairmentsPhysicsTests(unittest.TestCase):
     def test_impairment_adds_to_base_delay_and_clamps_loss(self):
@@ -268,8 +395,25 @@ class ImpairmentsPhysicsTests(unittest.TestCase):
                         self.assertIsNotNone(m_l)
                         self.assertLessEqual(float(m_l.group(1)), 100.0)
                         self.assertGreaterEqual(float(m_l.group(1)), 0.0)
+                    # Jitter in netem command (second ms arg) must never be negative
+                    m_j = re.search(r"delay\s+[\d.]+ms\s+(-?[\d.]+)ms", be_cmd)
+                    if m_j:
+                        self.assertGreaterEqual(float(m_j.group(1)), 0.0)
                     imp.stop()
                     imp._stop_evt.clear()
+
+                # Same seed => identical impairment parameters
+                ev_cong = dict(next(e for e in IMPAIRMENT_EVENTS if e["name"] == "congestion"))
+                runs = []
+                for _ in range(2):
+                    imp_s = Impairments(types.SimpleNamespace(links=[link]), seed=99)
+                    imp_s._log = str(Path(tmp.name, "imp_seed.jsonl"))
+                    cmds.clear()
+                    imp_s._claim("s1-eth1")
+                    imp_s._apply(link, ev_cong, 5, ("s1-eth1",))
+                    runs.append(list(cmds))
+                    imp_s.stop()
+                self.assertEqual(runs[0], runs[1])
         finally:
             tmp.cleanup()
 
@@ -286,9 +430,34 @@ class TelemetryPhysicsTests(unittest.TestCase):
             self.assertGreaterEqual(s["bytes_acked"], 0)
             prev_retrans = s["total_retrans"]
 
-        neg = TCPInfoCollector.simulate_sample(step=-5, base_rtt=-3.0)
+        neg = TCPInfoCollector.simulate_sample(step=-5, base_rtt=-3.0, bottleneck_bps=500_000.0)
         self.assertGreater(neg.rtt_ms, 0.0)
+        self.assertGreaterEqual(neg.rttvar_ms, 0.0)
         self.assertGreaterEqual(neg.bytes_acked, 0)
+        self.assertLessEqual(neg.delivery_rate_bps, 500_000.0)
+
+        # Zero capacity link => zero delivery rate; RTT >= base_rtt; monotonic counters
+        zero_cap = TCPInfoCollector.simulate_sample(step=5, base_rtt=25.0, bottleneck_bps=0.0)
+        self.assertEqual(zero_cap.delivery_rate_bps, 0.0)
+        self.assertGreaterEqual(zero_cap.rtt_ms, 25.0)
+        prev_acked = prev_sent = prev_recv = 0
+        for st in range(15):
+            smp = TCPInfoCollector.simulate_sample(step=st, base_rtt=15.0, bottleneck_bps=2_000_000.0)
+            self.assertGreaterEqual(smp.rtt_ms, 15.0)
+            self.assertGreaterEqual(smp.rttvar_ms, 0.0)
+            self.assertLessEqual(smp.delivery_rate_bps, 2_000_000.0)
+            self.assertGreaterEqual(smp.bytes_acked, prev_acked)
+            self.assertGreaterEqual(smp.bytes_sent, prev_sent)
+            self.assertGreaterEqual(smp.bytes_received, prev_recv)
+            prev_acked, prev_sent, prev_recv = smp.bytes_acked, smp.bytes_sent, smp.bytes_received
+
+        # Same seed => identical synthetic stream output
+        a = TCPInfoCollector.generate_synthetic_stream("s1", t=12.5, base_rtt_ms=20.0, seed=314)
+        b = TCPInfoCollector.generate_synthetic_stream("s1", t=12.5, base_rtt_ms=20.0, seed=314)
+        self.assertEqual(a, b)
+        self.assertGreaterEqual(a["rttvar_ms"], 0.0)
+        zero_syn = TCPInfoCollector.generate_synthetic_stream("s1", t=5.0, bottleneck_bps=0.0, seed=314)
+        self.assertEqual(zero_syn["delivery_rate_bps"], 0.0)
 
     def test_queue_tracker_monotonic_counters_and_backlog_within_limit(self):
         qt = QueueTracker()
@@ -314,6 +483,20 @@ class TelemetryPhysicsTests(unittest.TestCase):
                     self.assertGreaterEqual(s.early_drops, prev.early_drops)
                     self.assertGreaterEqual(s.ecn_marks, prev.ecn_marks)
                 prev_by_qid[s.queue_id] = s
+
+        # Overflowing queue limit in packet, byte, and zero-buffer modes must clamp <= limit
+        ov_p = qt.simulate_sample(dev="eth0", kind="pfifo", backlog_packets=250, backlog_bytes=250 * 1460, limit=100, limit_unit="p")
+        self.assertLessEqual(ov_p.backlog_packets, 100)
+        self.assertGreaterEqual(ov_p.dropped, 150)
+
+        ov_b = qt.simulate_sample(dev="eth1", kind="bfifo", backlog_packets=20, backlog_bytes=30000, limit=15000, limit_unit="b")
+        self.assertLessEqual(ov_b.backlog_bytes, 15000)
+        self.assertGreater(ov_b.dropped, 0)
+
+        ov_z = qt.simulate_sample(dev="eth2", kind="pfifo", backlog_packets=10, backlog_bytes=14600, limit=0, limit_unit="p")
+        self.assertEqual(ov_z.backlog_packets, 0)
+        self.assertEqual(ov_z.backlog_bytes, 0)
+        self.assertGreaterEqual(ov_z.dropped, 10)
 
     def test_int_simulator_causal_timestamps_and_bounded_utilization(self):
         sim = INTSimulator(INTTelemetryCollector())
@@ -343,6 +526,25 @@ class TelemetryPhysicsTests(unittest.TestCase):
         for algo in ("bbr", "cubic", "reno"):
             res = TelemetryComparator._model_algorithm_metrics(algo, 100_000_000.0, 20.0, 100.0, 200)
             self.assertEqual(res["delivery_rate_bps"], 0.0)
+            for loss_val in (-10.0, 0.0, 1.0, 50.0):
+                r = TelemetryComparator._model_algorithm_metrics(algo, 10_000_000.0, 25.0, loss_val, 150)
+                self.assertLessEqual(r["delivery_rate_bps"], 10_000_000.0)
+                self.assertGreaterEqual(r["rtt_ms"], 25.0)
+                self.assertGreaterEqual(r["rttvar_ms"], 0.0)
+            z = TelemetryComparator._model_algorithm_metrics(algo, 0.0, 25.0, 1.0, 150)
+            self.assertEqual(z["delivery_rate_bps"], 0.0)
+
+        # Negative / zero jitter clamping in compare_streams
+        comp = TelemetryComparator.compare_streams(
+            {"stream_id": "a", "delivery_rate_bps": -500, "rtt_ms": 20.0, "rttvar_ms": -4.0, "total_retrans": -1},
+            {"stream_id": "b", "delivery_rate_bps": 5_000_000, "rtt_ms": 25.0, "rttvar_ms": 0.0, "total_retrans": 0},
+        )
+        m_map = {m["metric"]: m for m in comp["metrics"]}
+        self.assertEqual(m_map["Yetkazib berish tezligi (Throughput)"]["baseline"], 0.0)
+        self.assertEqual(m_map["Kechikish tebranishi (Jitter)"]["baseline"], 0.0)
+        self.assertEqual(m_map["Kechikish tebranishi (Jitter)"]["candidate"], 0.0)
+        self.assertGreaterEqual(comp["voip_eval_a"]["loss_pct"], 0.0)
+        self.assertLessEqual(comp["voip_eval_a"]["loss_pct"], 100.0)
 
         q10g = TelemetryComparator.compare_queuing("pfifo", "fq_codel", link_bps=10_000_000_000.0, load_pct=130.0)
         self.assertGreater(q10g["comparison"]["sojourn_time_ms"]["reduction_pct"], 0.0)
@@ -367,17 +569,44 @@ class TelemetryPhysicsTests(unittest.TestCase):
             drv.stop()
 
     def test_udp_jitter_reordering_does_not_double_count_losses_and_pcap_negative_ts(self):
+        self.assertGreaterEqual(calculate_rfc3550_jitter(-10.0, 5.0, 5.0), 0.0)
+
         jt = UDPJitterTracker()
         jt.update("s1", 1.00, seq=1, transit_ms=10.0)
         jt.update("s1", 1.02, seq=2, transit_ms=10.0)
         jt.update("s1", 1.04, seq=5, transit_ms=10.0)  # lost = 2 (3,4)
-        jt.update("s1", 1.05, seq=3, transit_ms=10.0)  # out of order
+        r_ooo = jt.update("s1", 1.03, seq=3, transit_ms=12.0)  # out-of-order timestamp
+        self.assertGreaterEqual(r_ooo["jitter_ms"], 0.0)
+        self.assertGreaterEqual(r_ooo["delta_ms"], 0.0)
         r_next = jt.update("s1", 1.06, seq=6, transit_ms=10.0)  # must NOT count seq=5 as lost again!
         self.assertEqual(r_next["lost_pkts"], 2)
+        self.assertGreaterEqual(r_next["jitter_ms"], 0.0)
 
         w = PCAPWriter()
         w.write_packet(b"\x00" * 60, timestamp=-10.0)
         self.assertGreater(len(w.to_bytes()), 24)
+
+    def test_opnet_workloads_buffer_bounds_loss_clamping_and_monotonic_stalls(self):
+        v_neg = VoIPMOSCalculator.calculate(delay_ms=-5.0, jitter_ms=-2.0, loss_pct=-10.0)
+        self.assertEqual(v_neg.loss_pct, 0.0)
+        self.assertEqual(v_neg.jitter_ms, 0.0)
+        v_hi = VoIPMOSCalculator.calculate(delay_ms=10.0, jitter_ms=1.0, loss_pct=250.0)
+        self.assertEqual(v_hi.loss_pct, 100.0)
+
+        sess = AdaptiveVideoSession("abr_test", target_buffer_sec=12.0)
+        prev_stalls = 0
+        prev_stall_sec = 0.0
+        prev_switches = 0
+        for bw in (100_000_000.0, 100_000_000.0, 50_000.0, 50_000.0, 50_000.0, 50_000.0, 50_000.0, 50_000.0):
+            pt = sess.update(bw)
+            self.assertGreaterEqual(pt["buffer_sec"], 0.0)
+            self.assertLessEqual(pt["buffer_sec"], sess.target_buffer_sec)
+            self.assertGreaterEqual(pt["stalls"], prev_stalls)
+            self.assertGreaterEqual(pt["total_stall_sec"], prev_stall_sec)
+            self.assertGreaterEqual(pt["quality_switches"], prev_switches)
+            prev_stalls = pt["stalls"]
+            prev_stall_sec = pt["total_stall_sec"]
+            prev_switches = pt["quality_switches"]
 
 
 if __name__ == "__main__":

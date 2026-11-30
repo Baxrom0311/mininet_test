@@ -38,6 +38,32 @@ def _ms(v):
     return {"us": x / 1000, "s": x * 1000}.get(m.group(2) or "ms", x)
 
 
+def _link_delay_ms(link):
+    """Linkning bir tomonlama kechikishini (ms) qaytaradi; masofa berilgan bo'lsa
+    tarqalish kechikishi (masofa / 200000 km/s) dan kam bo'lmasligini kafolatlaydi."""
+    lp = (link or {}).get("params") or {}
+    delay_str = lp.get("delay")
+    configured = max(0.0, _ms(delay_str)) if delay_str is not None else 1.0
+    dist_km = lp.get("distance_km")
+    if dist_km is None:
+        dist_km = lp.get("fiber_distance_km")
+    if dist_km is None and isinstance(link, dict):
+        dist_km = link.get("distance_km")
+    if dist_km is not None:
+        try:
+            d_km = max(0.0, float(dist_km))
+        except (TypeError, ValueError):
+            d_km = 0.0
+        if d_km > 0.0:
+            medium = str(lp.get("medium") or "wire").lower().strip()
+            speed_km_s = 299792.458 if medium in ("air", "wireless", "microwave", "freespace", "satellite") else 200000.0
+            prop_ms = (d_km / speed_km_s) * 1000.0
+            if delay_str is None:
+                return prop_ms
+            return max(configured, prop_ms)
+    return configured
+
+
 class Net:
     """Loyiha modelidan L3 forwarding hisoblovchi yordamchi."""
 
@@ -368,7 +394,7 @@ class Net:
             nd, path, nip = target
             links += path
             for lid, _dir in path:
-                delay += _ms((self.p["links"][lid].get("params") or {}).get("delay", "1ms"))
+                delay += _link_delay_ms(self.p["links"][lid])
             hops.append((nd, str(nip)))
             cur = nd
         return False, "TTL tugadi (marshrut halqasi?)", hops, links, delay
@@ -497,8 +523,10 @@ class FakeShell(Terminal):
 class DemoDriver(BaseDriver):
     name = "demo"
 
-    def __init__(self, bus):
+    def __init__(self, bus, seed=None):
         super().__init__(bus)
+        self._seed = seed
+        self._rng = random.Random(seed) if seed is not None else None
         self._stop = threading.Event()
         self._stats_lock = threading.Lock()
         self._traffic = {}       # link_id -> [ab_bytes, ba_bytes] oxirgi sekundda
@@ -507,6 +535,9 @@ class DemoDriver(BaseDriver):
         self._arp = {}           # dev -> {ip: (mac, ifname)}
         self._fdb = {}           # switch -> {mac: port}
         self._port_counters = {}  # (dev, port) -> {"tx_pkts": int, "rx_pkts": int, "tx_bytes": int, "rx_bytes": int, "drops": int}
+
+    def _rand(self):
+        return self._rng if self._rng is not None else random
 
     def capabilities(self):
         return {"root": False, "mininet": False, "ovs": False, "frr": False, "p4": False,
@@ -521,6 +552,8 @@ class DemoDriver(BaseDriver):
             if errors:
                 raise DriverError("; ".join(errors[:5]))
             self._set_project(project)
+            eff_seed = self._seed if self._seed is not None else project.get("seed")
+            self._rng = random.Random(eff_seed) if eff_seed is not None else None
             self.started_at = time.time()
             self._arp, self._fdb, self._traffic = {}, {}, {}
             self._traffic_pkts = {}
@@ -789,8 +822,7 @@ class DemoDriver(BaseDriver):
                 bw = int(bw_raw) if float(bw_raw).is_integer() else float(bw_raw)
             except Exception:
                 bw = bw_raw
-            delay_str = lp.get("delay")
-            delay_ms = _ms(delay_str) if delay_str is not None else 1.0
+            delay_ms = _link_delay_ms(l)
             jitter_str = lp.get("jitter", "0ms")
             jitter_ms = max(0.0, _ms(jitter_str))
             loss_raw = lp.get("loss", 0)
@@ -799,7 +831,10 @@ class DemoDriver(BaseDriver):
                 loss = int(loss_f) if loss_f.is_integer() else loss_f
             except Exception:
                 loss = loss_raw
-            queue = lp.get("queue", 1000)
+            try:
+                queue = max(1, int(lp.get("queue", 1000) or 1000))
+            except (TypeError, ValueError):
+                queue = 1000
             medium = lp.get("medium", "wire")
             up = l.get("up") is not False
 
@@ -1002,8 +1037,7 @@ class DemoDriver(BaseDriver):
                 raise DriverError(f"Kabel {lid} topilmadi")
             is_up = l.get("up") is not False
             lp = l.get("params") or {}
-            delay_str = lp.get("delay")
-            base_delay_ms = max(0.0, _ms(delay_str) if delay_str is not None else 1.0)
+            base_delay_ms = _link_delay_ms(l)
             link_loss = max(0.0, min(100.0, float(lp.get("loss", 0) or 0)))
             tx_pkts = 4
 
@@ -1325,7 +1359,7 @@ class DemoDriver(BaseDriver):
             l = proj["links"].get(lid)
             if not l or l.get("up") is False:
                 continue
-            dl = max(_ms((l.get("params") or {}).get("delay", "1ms")), 1.0)
+            dl = max(_link_delay_ms(l), 1.0)
             threading.Timer(t, self._pkt, args=(lid, direction, proto, summary, size, bytes_count), kwargs=kwargs).start()
             t += 0.18 + dl / 1000.0
         return t
@@ -1351,7 +1385,11 @@ class DemoDriver(BaseDriver):
             if is_dropped:
                 pkt_ev["dropped"] = True
             self.bus.publish(pkt_ev)
-        inc = bytes_count if bytes_count is not None else size
+        raw_inc = bytes_count if bytes_count is not None else size
+        try:
+            inc = max(0, int(raw_inc))
+        except (TypeError, ValueError):
+            inc = 0
         dev_tx = l["a"]["dev"] if direction == "ab" else l["b"]["dev"]
         port_tx = l["a"]["port"] if direction == "ab" else l["b"]["port"]
         dev_rx = l["b"]["dev"] if direction == "ab" else l["a"]["dev"]
@@ -1410,7 +1448,7 @@ class DemoDriver(BaseDriver):
                 t = self._emit_path(links, "ICMP", f"IP {src_ip.ip if src_ip else '?'} > {dst}: ICMP echo request, seq {seq}")
                 if ok2:
                     self._emit_path(back, "ICMP", f"IP {dst} > {src_ip.ip}: ICMP echo reply, seq {seq}", t or 0)
-                    rtt = d1 + d2 + random.uniform(0.05, 0.4) * (len(links) + len(back))
+                    rtt = d1 + d2 + self._rand().uniform(0.05, 0.4) * (len(links) + len(back))
                     rtts.append(rtt)
                     recv += 1
                     self._learn(n, name, links)
@@ -1446,7 +1484,7 @@ class DemoDriver(BaseDriver):
             l = (n.p.get("links") or {}).get(lid)
             if not l:
                 continue
-            cum += max(0.0, _ms((l.get("params") or {}).get("delay", "1ms")))
+            cum += _link_delay_ms(l)
             rx_dev = l["b"]["dev"] if direction == "ab" else l["a"]["dev"]
             by_dev[rx_dev] = cum
         out = []
@@ -1470,7 +1508,7 @@ class DemoDriver(BaseDriver):
         for i, ((dev, ip), one_way) in enumerate(zip(hops, hop_delays), 1):
             if stop.is_set():
                 break
-            rtt = max(prev_rtt + 0.1, 2.0 * one_way + random.uniform(0.3, 1.2))
+            rtt = max(prev_rtt + 0.1, 2.0 * one_way + self._rand().uniform(0.3, 1.2))
             prev_rtt = rtt
             time.sleep(0.35)
             sh.out(f" {i:>2}  {ip} ({dev})  {rtt:.2f} ms\n")
@@ -1630,7 +1668,7 @@ class DemoDriver(BaseDriver):
                 fwd_sum = f"IP {s_ip}.{sport} > {d_ip}.80: HTTP GET {url} HTTP/1.1"
                 rev_sum = f"IP {d_ip}.80 > {s_ip}.{sport}: HTTP/1.1 200 OK (Content-Type: text/html; length=1024)"
                 _send_flow(src, dst, "HTTP", fwd_sum, rev_sum,
-                           fwd_size=random.randint(180, 260), rev_size=random.randint(650, 1400),
+                           fwd_size=self._rand().randint(180, 260), rev_size=self._rand().randint(650, 1400),
                            sport=sport, dport=80, flow_bytes=140000, start_delay=0.0)
 
         # 2. DNS query/response packets
@@ -1735,7 +1773,7 @@ class DemoDriver(BaseDriver):
                         self._emit_path(t_links, "TCP", ack_sum, start_delay=(t_sa or 0.2) + 0.05, size=66,
                                         sport=t_sport, dport=t_dport, src_ip=str(ts_ip), dst_ip=str(td_ip))
                         if tick % 2 == 0:
-                            dlen = random.randint(250, 950)
+                            dlen = self._rand().randint(250, 950)
                             data_sum = f"IP {ts_ip}.{t_sport} > {td_ip}.{t_dport}: Flags [P.], seq {t_seq + 1}:{t_seq + 1 + dlen}, ack {t_ack + 1}, length {dlen}"
                             self._emit_path(t_links, "TCP", data_sum, start_delay=(t_sa or 0.2) + 0.12, size=dlen + 66,
                                             sport=t_sport, dport=t_dport, src_ip=str(ts_ip), dst_ip=str(td_ip), bytes_count=dlen * 10)
@@ -1853,10 +1891,20 @@ class DemoDriver(BaseDriver):
         for lid, l in proj["links"].items():
             ab, ba = traffic.get(lid, [0, 0])
             ab_p, ba_p = traffic_pkts.get(lid, [0, 0])
-            bw_mbps = float((l.get("params") or {}).get("bw", 100) or 0)
+            lp = l.get("params") or {}
+            bw_mbps = float(lp.get("bw", 100) or 0)
+            link_down = l.get("up") is False or bw_mbps <= 0
+            if not link_down and lp.get("medium") == "wifi":
+                est = wifi_link_estimate(proj, lid)
+                if not est or not est.get("ok"):
+                    link_down = True
+                else:
+                    bw_mbps = min(bw_mbps, float(est.get("thr_mbps") or 0.0))
+                    if bw_mbps <= 0:
+                        link_down = True
             bw_bps = max(1.0, bw_mbps * 1e6)
             drops_count = link_drops.get(lid, 0)
-            if l.get("up") is False or bw_mbps <= 0:
+            if link_down:
                 ab = ba = ab_p = ba_p = 0
             else:
                 max_bytes = bw_bps / 8.0
@@ -1928,10 +1976,12 @@ class DemoDriver(BaseDriver):
                 lines += ["router ospf"] + [f" network {ipi.network} area 0" for _p, _i, ipi in n.ifaces(name) if ipi] + ["!"]
             return (cfg.get("startup") or "\n".join(lines)).strip()
 
-    def ping(self, src: str, dst: str, count: int = 3, timeout: float = 2.0) -> dict:
+    def ping(self, src: str, dst: str, count: int = 3, timeout: float = 2.0, seed: int | None = None) -> dict:
         """Qurilmalararo tezkor ICMP ping sinovi (Demo driver)."""
         with self.lock:
             self._require_running()
+            rng = random.Random(seed) if seed is not None else self._rand()
+            count = max(1, int(count))
             devs = self.project.get("devices") or {}
             if src not in devs:
                 raise DriverError(f"Qurilma topilmadi: {src}")
@@ -2010,7 +2060,7 @@ class DemoDriver(BaseDriver):
                 elif path_loss_pct == 0.0:
                     received = count
                 else:
-                    received = sum(1 for _ in range(count) if random.random() * 100.0 >= path_loss_pct)
+                    received = sum(1 for _ in range(count) if rng.random() * 100.0 >= path_loss_pct)
                 actual_loss_pct = round(100.0 * (count - received) / count, 2) if count else 0.0
 
                 self._emit_path(links, "ICMP", f"IP {src} > {dst}: ICMP Echo Request")
@@ -2032,9 +2082,17 @@ class DemoDriver(BaseDriver):
                     }
 
                 prop_rtt = delay + d2
-                rtt_min = max(prop_rtt, round(prop_rtt + 0.05, 2))
-                rtt_avg = max(rtt_min, round(prop_rtt + 0.35, 2))
-                rtt_max = max(rtt_avg, round(prop_rtt + 0.55, 2))
+                path_jitter = sum(
+                    max(0.0, _ms((self.project.get("links", {}).get(lid, {}).get("params") or {}).get("jitter", "0ms")))
+                    for lid, _dir in links + back_links
+                )
+                samples = [
+                    max(prop_rtt, prop_rtt + 0.05 + rng.uniform(0.0, 0.50 + path_jitter))
+                    for _ in range(received)
+                ]
+                rtt_min = max(prop_rtt, round(min(samples), 2))
+                rtt_avg = max(rtt_min, round(sum(samples) / len(samples), 2))
+                rtt_max = max(rtt_avg, round(max(samples), 2))
                 self._emit_path(back_links, "ICMP", f"IP {dst} > {src}: ICMP Echo Reply", start_delay=0.15)
                 return {
                     "ok": True,

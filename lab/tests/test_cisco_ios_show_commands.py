@@ -83,7 +83,7 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
             out = res["output"]
             assert "Codes: L - local, C - connected, S - static" in out
             assert "192.168.1.0/24 is directly connected" in out
-            assert "L    192.168.1.1/32 is directly connected" in out
+            assert "L        192.168.1.1/32 is directly connected" in out
             assert "172.16.0.0/16 [1/0] via 192.168.1.254" in out
             assert "10.200.1.0/24" in out
             assert "192.168.100.0/24" in out
@@ -94,9 +94,9 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         for cmd in ("sh ip route ospf", "sh ip ro ospf", "show ip route ospf", "sh ip ro o"):
             res = r.execute(cmd)
             out = res["output"]
-            assert "O    10.200.1.0/24" in out
-            assert "S    172.16.0.0" not in out
-            assert "B    192.168.100.0" not in out
+            assert "O        10.200.1.0/24" in out
+            assert "S        172.16.0.0" not in out
+            assert "B        192.168.100.0" not in out
 
 
     def test_show_ip_route_bgp_filter(self):
@@ -104,9 +104,9 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         for cmd in ("sh ip route bgp", "sh ip ro bgp", "show ip route bgp", "sh ip ro b"):
             res = r.execute(cmd)
             out = res["output"]
-            assert "B    192.168.100.0/24" in out
-            assert "O    10.200.1.0" not in out
-            assert "S    172.16.0.0" not in out
+            assert "B        192.168.100.0/24" in out
+            assert "O        10.200.1.0" not in out
+            assert "S        172.16.0.0" not in out
 
 
     def test_show_ip_route_connected_filter(self):
@@ -114,10 +114,10 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         for cmd in ("sh ip route connected", "sh ip ro connected", "sh ip ro conn", "sh ip ro c"):
             res = r.execute(cmd)
             out = res["output"]
-            assert "C    192.168.1.0/24 is directly connected" in out
-            assert "C    1.1.1.1/32 is directly connected, Loopback0" in out
-            assert "O    10.200.1.0" not in out
-            assert "B    192.168.100.0" not in out
+            assert "C        192.168.1.0/24 is directly connected" in out
+            assert "C        1.1.1.1/32 is directly connected, Loopback0" in out
+            assert "O        10.200.1.0" not in out
+            assert "B        192.168.100.0" not in out
 
 
     def test_show_ip_route_static_filter(self):
@@ -125,9 +125,9 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         for cmd in ("sh ip route static", "sh ip ro static", "sh ip ro s"):
             res = r.execute(cmd)
             out = res["output"]
-            assert "S    172.16.0.0/16" in out
-            assert "O    10.200.1.0" not in out
-            assert "B    192.168.100.0" not in out
+            assert "S        172.16.0.0/16" in out
+            assert "O        10.200.1.0" not in out
+            assert "B        192.168.100.0" not in out
 
 
     # ==============================================================================
@@ -405,7 +405,7 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
 
         out = r.execute("show ip route")["output"]
         assert "Gateway of last resort is 192.168.1.254 to network 0.0.0.0" in out
-        assert "S*   0.0.0.0/0 [1/0] via 192.168.1.254" in out
+        assert "S*       0.0.0.0/0 [1/0] via 192.168.1.254" in out
 
         lookup = r.execute("show ip route 172.16.5.10")["output"]
         assert "Routing entry for 172.16.0.0/16" in lookup

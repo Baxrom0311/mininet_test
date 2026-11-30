@@ -808,15 +808,15 @@ class QueueTracker:
         """Bitta interfeys uchun `tc -s qdisc` va `tc -s class` buyruqlarini bajarib, natijalarni yig'adi."""
         results: List[QueueStats] = []
         try:
-            cmd_qdisc = f"tc -s qdisc show dev {dev}"
-            cmd_class = f"tc -s class show dev {dev}"
+            cmd_qdisc = ["tc", "-s", "qdisc", "show", "dev", dev]
+            cmd_class = ["tc", "-s", "class", "show", "dev", dev]
             if node_obj is not None and hasattr(node_obj, "cmd"):
-                out_qdisc = node_obj.cmd(cmd_qdisc)
-                out_class = node_obj.cmd(cmd_class)
+                out_qdisc = node_obj.cmd(f"tc -s qdisc show dev {dev}")
+                out_class = node_obj.cmd(f"tc -s class show dev {dev}")
             else:
-                r1 = subprocess.run(cmd_qdisc.split(), capture_output=True, text=True, timeout=2.0)
+                r1 = subprocess.run(cmd_qdisc, capture_output=True, text=True, timeout=2.0)
                 out_qdisc = r1.stdout
-                r2 = subprocess.run(cmd_class.split(), capture_output=True, text=True, timeout=2.0)
+                r2 = subprocess.run(cmd_class, capture_output=True, text=True, timeout=2.0)
                 out_class = r2.stdout
 
             q_stats = self.parse_tc_qdisc_output(out_qdisc, dev=dev, node=node_name)
@@ -917,8 +917,13 @@ class QueueTracker:
             ldelay_ms = max(0.0, float(ldelay_ms))
 
         # Enforce queue limit: backlog cannot exceed configured queue capacity; excess is dropped.
-        if limit is not None and limit > 0:
-            if limit_unit == "b" and backlog_bytes > limit:
+        if limit is not None:
+            if limit <= 0:
+                excess_pkts = backlog_packets if limit_unit != "b" else (backlog_bytes + 1459) // 1460
+                dropped += max(0, excess_pkts)
+                backlog_bytes = 0
+                backlog_packets = 0
+            elif limit_unit == "b" and backlog_bytes > limit:
                 excess_pkts = max(1, (backlog_bytes - limit + 1459) // 1460)
                 dropped += excess_pkts
                 backlog_bytes = limit

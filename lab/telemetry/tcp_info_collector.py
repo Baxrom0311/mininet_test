@@ -513,12 +513,12 @@ class TCPInfoCollector:
 
     def collect_live_node(self, node_name: str, node_obj: Any = None) -> List[Dict[str, Any]]:
         """Mininet tugunidan (namespace ichida) jonli `ss` natijalarini oladi."""
-        cmd = "ss -tiemOn state connected"
+        cmd_argv = ["ss", "-tiemOn", "state", "connected"]
         try:
             if node_obj is not None and hasattr(node_obj, "cmd"):
-                out = node_obj.cmd(cmd)
+                out = node_obj.cmd("ss -tiemOn state connected")
             else:
-                r = subprocess.run(cmd.split(), capture_output=True, text=True, timeout=2.0)
+                r = subprocess.run(cmd_argv, capture_output=True, text=True, timeout=2.0)
                 out = r.stdout
             return self.collect_from_output(out, node=node_name)
         except Exception:
@@ -562,8 +562,11 @@ class TCPInfoCollector:
 
         rtt = eff_base_rtt + (cwnd / 20.0)
         delivery_rate = (cwnd * 1460 * 8) / (max(0.001, rtt / 1000.0))
-        if bottleneck_bps is not None and bottleneck_bps > 0:
-            delivery_rate = min(delivery_rate, float(bottleneck_bps))
+        if bottleneck_bps is not None:
+            if float(bottleneck_bps) <= 0.0:
+                delivery_rate = 0.0
+            else:
+                delivery_rate = min(delivery_rate, float(bottleneck_bps))
 
         return TCPInfoSample(
             src_ip=src_ip,
@@ -601,6 +604,7 @@ class TCPInfoCollector:
         algo: str = "cubic",
         base_rtt_ms: float = 12.0,
         bottleneck_bps: Optional[float] = None,
+        seed: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Demo rejim va testlar uchun realistik TCP transport oqimi simulyatsiyasi."""
         eff_t = max(0.0, float(t))
@@ -630,11 +634,15 @@ class TCPInfoCollector:
             retrans = 0
             total_retrans = (cycle_idx + 1) * 3
 
-        rtt_jitter = abs(random.gauss(0, eff_base_rtt * 0.08))
+        rng = random.Random(seed) if seed is not None else random
+        rtt_jitter = abs(rng.gauss(0, eff_base_rtt * 0.08))
         current_rtt = max(eff_base_rtt, eff_base_rtt + (cwnd / 40.0) + rtt_jitter)
         delivery_rate = (cwnd * 1460 * 8) / (max(0.001, current_rtt / 1000.0))
-        if bottleneck_bps is not None and bottleneck_bps > 0:
-            delivery_rate = min(delivery_rate, float(bottleneck_bps))
+        if bottleneck_bps is not None:
+            if float(bottleneck_bps) <= 0.0:
+                delivery_rate = 0.0
+            else:
+                delivery_rate = min(delivery_rate, float(bottleneck_bps))
 
         sample = TCPInfoSample(
             src_ip=src_ip,

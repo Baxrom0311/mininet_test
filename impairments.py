@@ -86,8 +86,10 @@ def _format_netem(delay_ms, jitter_ms=0.0, loss_pct=0.0, limit=None, extra=""):
 
 
 class Impairments:
-    def __init__(self, net):
+    def __init__(self, net, seed=None):
         self.net = net
+        self._seed = seed
+        self._rng = random.Random(seed) if seed is not None else None
         self._running = False
         self._thread = None
         self._restore_threads = []  # har impairment o'zining restore fon-threadini shu yerga qo'shadi
@@ -101,8 +103,14 @@ class Impairments:
         self._busy = set()
         self._busy_lock = threading.Lock()
 
+    def _rand(self):
+        rng = getattr(self, "_rng", None)
+        return rng if rng is not None else random
+
     def start(self):
         self._running = True
+        if getattr(self, "_seed", None) is not None:
+            self._rng = random.Random(self._seed)
         self._stop_evt.clear()
         self._thread = threading.Thread(target=self._loop, daemon=True)
         self._thread.start()
@@ -168,15 +176,16 @@ class Impairments:
                      if l.intf1.node.name.startswith("s") and l.intf2.node.name.startswith("s")]
         if not sw_links:
             return
+        rng = self._rand()
         while self._running:
-            self._stop_evt.wait(random.randint(8, 30))
+            self._stop_evt.wait(rng.randint(8, 30))
             if not self._running:
                 break
-            link = random.choice(sw_links)
-            event = random.choice(IMPAIRMENT_EVENTS)
-            if random.random() > event["prob"]:
+            link = rng.choice(sw_links)
+            event = rng.choice(IMPAIRMENT_EVENTS)
+            if rng.random() > event["prob"]:
                 continue
-            dur = random.randint(event["dur"][0], event["dur"][1])
+            dur = rng.randint(event["dur"][0], event["dur"][1])
             ifnames = ((link.intf1.name, link.intf2.name) if event["name"] == "link_flap"
                        else (link.intf1.name,))
             if not self._claim(*ifnames):
@@ -217,8 +226,9 @@ class Impairments:
         elif ename == "packet_reorder":
             # Real paket tartibsizligi — tc netem reorder. Fon-trafik
             # hodisasi: faqat BE bandiga ta'sir qiladi.
-            reorder_pct = random.randint(5, 25)
-            gap = random.randint(3, 10)
+            rng = self._rand()
+            reorder_pct = rng.randint(5, 25)
+            gap = rng.randint(3, 10)
             base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
             eff_delay = max(base_d, 10.0)
             _tc_change(node, intf.name, BAND_HANDLES["BE"],
@@ -233,7 +243,7 @@ class Impairments:
         elif ename == "buffer_bloat":
             # Buffer bloat — katta queue delay, past loss. Fon-trafik
             # hodisasi: faqat BE bandiga ta'sir qiladi.
-            delay_add = random.randint(event["delay"][0], event["delay"][1])
+            delay_add = self._rand().randint(event["delay"][0], event["delay"][1])
             base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
             total_delay = base_d + delay_add
             total_jitter = base_j + delay_add / 4.0
@@ -263,7 +273,7 @@ class Impairments:
         elif ename == "duplicate":
             # Paket duplikatsiyasi. Fon-trafik hodisasi: faqat BE bandiga
             # ta'sir qiladi.
-            dup_pct = random.randint(1, 10)
+            dup_pct = self._rand().randint(1, 10)
             base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
             _tc_change(node, intf.name, BAND_HANDLES["BE"],
                        _format_netem(base_d, base_j, base_l, base_lim, f"duplicate {dup_pct}%"))
@@ -276,9 +286,10 @@ class Impairments:
         elif ename == "jitter_spike":
             # Kuchli jitter — VoIP/gaming uchun yomon. Fon-trafik
             # hodisasi: faqat BE bandiga ta'sir qiladi.
-            delay_add = random.randint(event["delay"][0], event["delay"][1])
-            jitter = delay_add * random.uniform(0.5, 1.5)
-            corr = random.randint(20, 50)
+            rng = self._rand()
+            delay_add = rng.randint(event["delay"][0], event["delay"][1])
+            jitter = delay_add * rng.uniform(0.5, 1.5)
+            corr = rng.randint(20, 50)
             base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
             _tc_change(node, intf.name, BAND_HANDLES["BE"],
                        _format_netem(base_d + delay_add, base_j + jitter, base_l, base_lim, f"{corr}%"))
@@ -299,12 +310,13 @@ class Impairments:
             # butunlay yo'q qilmaydi). link_degrade/route_change esa shu
             # simulyatorda fon-trafik hodisasi sifatida modellashtirilgan
             # — BE'dan tashqariga chiqmaydi.
-            delay_add = max(0, random.randint(event["delay"][0], event["delay"][1]))
-            loss_add = max(0.0, min(100.0, random.uniform(event["loss"][0], event["loss"][1])))
+            rng = self._rand()
+            delay_add = max(0, rng.randint(event["delay"][0], event["delay"][1]))
+            loss_add = max(0.0, min(100.0, rng.uniform(event["loss"][0], event["loss"][1])))
             leak = ename in _LEAK_EVENTS
             leak_delay = leak_loss = 0
             if leak:
-                leak_factor = random.uniform(*_LEAK_FACTOR_RANGE)
+                leak_factor = rng.uniform(*_LEAK_FACTOR_RANGE)
                 leak_delay = int(round(delay_add * leak_factor))
                 leak_loss = max(0.0, min(100.0, round(loss_add * leak_factor, 2)))
 
