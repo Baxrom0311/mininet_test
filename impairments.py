@@ -48,17 +48,27 @@ def _tc_change(node, ifname, band_handle, netem_args):
     locked_cmd(node, f"tc qdisc change dev {ifname} parent {band_handle} handle {handle}: netem {netem_args}")
 
 
+def _time_to_ms(val, unit):
+    x = max(0.0, float(val))
+    u = (unit or "ms").lower()
+    if u in ("us", "usec"):
+        return x / 1000.0
+    if u in ("s", "sec"):
+        return x * 1000.0
+    return x
+
+
 def _parse_base_netem(base_str):
     """Bazaviy netem satridan (delay, jitter, loss, limit) ni ajratadi."""
     if not base_str:
         return 0.0, 0.0, 0.0, None
     delay = jitter = loss = 0.0
     limit = None
-    m_d = re.search(r"\bdelay\s+([\d.]+)ms(?:\s+([\d.]+)ms)?", base_str)
+    m_d = re.search(r"\bdelay\s+([\d.]+)\s*(us|ms|s)?(?:\s+([\d.]+)\s*(us|ms|s)?)?", base_str)
     if m_d:
-        delay = max(0.0, float(m_d.group(1)))
-        if m_d.group(2):
-            jitter = max(0.0, float(m_d.group(2)))
+        delay = _time_to_ms(m_d.group(1), m_d.group(2))
+        if m_d.group(3):
+            jitter = _time_to_ms(m_d.group(3), m_d.group(4))
     m_l = re.search(r"\bloss\s+([\d.]+)%", base_str)
     if m_l:
         loss = max(0.0, min(100.0, float(m_l.group(1))))
@@ -230,7 +240,7 @@ class Impairments:
             reorder_pct = rng.randint(5, 25)
             gap = rng.randint(3, 10)
             base_d, base_j, base_l, base_lim = _parse_base_netem(get_base_netem(intf.name, "BE"))
-            eff_delay = max(base_d, 10.0)
+            eff_delay = max(base_d, 1.0)
             _tc_change(node, intf.name, BAND_HANDLES["BE"],
                        _format_netem(eff_delay, base_j, base_l, base_lim, f"reorder {reorder_pct}% gap {gap}"))
             self._log_event("packet_reorder", src, dst, dur,

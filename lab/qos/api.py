@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Dict, List, Optional, Union
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from lab.qos.mqc_engine import (
@@ -11,8 +12,10 @@ from lab.qos.mqc_engine import (
     PolicyMap,
     get_qos_engine,
 )
+from lab.web_security import require_mutation_auth
 
 qos_router = APIRouter(prefix="/api/qos", tags=["qos"])
+MAX_QOS_BODY_BYTES = 2 * 1024 * 1024
 
 
 # Pydantic models for request bodies
@@ -125,12 +128,26 @@ async def get_policies() -> Dict[str, Any]:
     }
 
 
-@qos_router.post("/policy")
+@qos_router.post("/policy", dependencies=[Depends(require_mutation_auth)])
 async def register_policy(request: Request) -> Dict[str, Any]:
     """Register or update a PolicyMap (and any included ClassMaps)."""
     engine = get_qos_engine()
+    raw_cl = request.headers.get("content-length")
+    if raw_cl is not None:
+        try:
+            if int(raw_cl) > MAX_QOS_BODY_BYTES:
+                raise HTTPException(status_code=413, detail="Request body too large")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+    chunks = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > MAX_QOS_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Request body too large")
+        chunks.append(chunk)
     try:
-        body = await request.json()
+        body = json.loads(b"".join(chunks).decode("utf-8"))
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Invalid JSON payload: {exc}") from exc
 
@@ -168,7 +185,7 @@ async def register_policy(request: Request) -> Dict[str, Any]:
     }
 
 
-@qos_router.post("/class-map")
+@qos_router.post("/class-map", dependencies=[Depends(require_mutation_auth)])
 async def register_class_map(req: ClassMapRequest) -> Dict[str, Any]:
     """Register or update a standalone ClassMap."""
     engine = get_qos_engine()
@@ -181,7 +198,7 @@ async def register_class_map(req: ClassMapRequest) -> Dict[str, Any]:
     }
 
 
-@qos_router.post("/attach")
+@qos_router.post("/attach", dependencies=[Depends(require_mutation_auth)])
 async def attach_policy(req: AttachPolicyRequest) -> Dict[str, Any]:
     """Attach a policy to an interface."""
     engine = get_qos_engine()
@@ -217,7 +234,7 @@ async def get_interface_stats(device: str, interface: str) -> Dict[str, Any]:
     return engine.get_interface_stats(device, interface)
 
 
-@qos_router.post("/simulate")
+@qos_router.post("/simulate", dependencies=[Depends(require_mutation_auth)])
 async def simulate_burst(req: Optional[SimulateRequest] = None) -> Dict[str, Any]:
     """Simulate a burst of VoIP (EF), Video (AF41), and Best-Effort packets through the QoS engine."""
     engine = get_qos_engine()
@@ -237,7 +254,7 @@ async def simulate_burst(req: Optional[SimulateRequest] = None) -> Dict[str, Any
     return results
 
 
-@qos_router.post("/process")
+@qos_router.post("/process", dependencies=[Depends(require_mutation_auth)])
 async def process_packet(req: ProcessPacketRequest) -> Dict[str, Any]:
     """Process a single packet through the QoS engine."""
     engine = get_qos_engine()
@@ -249,7 +266,7 @@ async def process_packet(req: ProcessPacketRequest) -> Dict[str, Any]:
     )
 
 
-@qos_router.delete("/stats/{device}/{interface:path}")
+@qos_router.delete("/stats/{device}/{interface:path}", dependencies=[Depends(require_mutation_auth)])
 async def reset_interface_stats(device: str, interface: str) -> Dict[str, Any]:
     """Reset statistics for a specific device interface."""
     engine = get_qos_engine()

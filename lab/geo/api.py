@@ -12,9 +12,11 @@
 
 import json
 import os
+import re
 from typing import Any, Dict, List, Literal, Optional
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
+from lab.web_security import require_mutation_auth
 
 from lab.geo.coordinates import (
     list_cities,
@@ -143,10 +145,28 @@ def api_get_cities(
     }
 
 
+def _safe_project_path(projects_dir: str, name: str) -> str:
+    """Resolve {name}.json under projects_dir and reject traversal or symlinks."""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        raise HTTPException(400, f"Invalid project name: {name}")
+    base_resolved = os.path.realpath(projects_dir)
+    raw_target = os.path.join(base_resolved, f"{name}.json")
+    if os.path.islink(raw_target):
+        raise HTTPException(400, f"Symlink project path denied: {name}")
+    resolved = os.path.realpath(raw_target)
+    try:
+        inside = os.path.commonpath([base_resolved, resolved]) == base_resolved and resolved != base_resolved
+    except ValueError:
+        inside = False
+    if not inside:
+        raise HTTPException(400, f"Project path escapes root directory: {name}")
+    return resolved
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 2. DISTANCE & FIBER LATENCY PHYSICS
 # ─────────────────────────────────────────────────────────────────────────────
-@geo_router.post("/distance")
+@geo_router.post("/distance", dependencies=[Depends(require_mutation_auth)])
 def api_calculate_distance(body: GeoDistanceRequest):
     """Calculates geodesic distance (km), optical cable distance, propagation delay,
 
@@ -177,7 +197,7 @@ def api_list_blueprints():
     }
 
 
-@geo_router.post("/blueprints/{name}/load")
+@geo_router.post("/blueprints/{name}/load", dependencies=[Depends(require_mutation_auth)])
 def api_load_blueprint(
     name: str,
     request: Request,
@@ -196,7 +216,7 @@ def api_load_blueprint(
     # Save to user's projects directory
     from lab.server import PROJECTS_DIR
     os.makedirs(PROJECTS_DIR, exist_ok=True)
-    proj_path = os.path.join(PROJECTS_DIR, f"{name}.json")
+    proj_path = _safe_project_path(PROJECTS_DIR, name)
     with open(proj_path, "w", encoding="utf-8") as f:
         json.dump(bp, f, indent=2, ensure_ascii=False)
 
@@ -221,7 +241,7 @@ def api_load_blueprint(
 # ─────────────────────────────────────────────────────────────────────────────
 # 4. CABLE CUT & BGP FAILOVER
 # ─────────────────────────────────────────────────────────────────────────────
-@geo_router.post("/cable-cut")
+@geo_router.post("/cable-cut", dependencies=[Depends(require_mutation_auth)])
 def api_cable_cut(
     request: Request,
     body: GeoCableCutRequest = Body(default_factory=GeoCableCutRequest),
@@ -352,7 +372,7 @@ def api_anycast_status():
     return anycast_manager.get_status()
 
 
-@geo_router.post("/anycast/query")
+@geo_router.post("/anycast/query", dependencies=[Depends(require_mutation_auth)])
 def api_anycast_query(body: GeoAnycastQueryRequest):
     """Simulates Anycast DNS/CDN resolution from a given client location."""
     client = body.client or body.src or "tashkent"
@@ -364,7 +384,7 @@ def api_anycast_query(body: GeoAnycastQueryRequest):
         raise HTTPException(400, str(e))
 
 
-@geo_router.post("/anycast/failover")
+@geo_router.post("/anycast/failover", dependencies=[Depends(require_mutation_auth)])
 def api_anycast_failover(body: GeoAnycastFailoverRequest):
     """Simulates POP failover when an Anycast node or primary transit link goes down."""
     try:
@@ -482,7 +502,7 @@ def api_get_scale_topologies():
     }
 
 
-@geo_router.post("/scale/load")
+@geo_router.post("/scale/load", dependencies=[Depends(require_mutation_auth)])
 def api_load_scale_topology(
     request: Request,
     body: GeoScaleLoadRequest = Body(default_factory=GeoScaleLoadRequest),
@@ -506,7 +526,7 @@ def api_load_scale_topology(
     try:
         from lab.server import PROJECTS_DIR
         os.makedirs(PROJECTS_DIR, exist_ok=True)
-        proj_path = os.path.join(PROJECTS_DIR, f"{bp['name']}.json")
+        proj_path = _safe_project_path(PROJECTS_DIR, bp["name"])
         with open(proj_path, "w", encoding="utf-8") as f:
             json.dump(bp, f, indent=2, ensure_ascii=False)
 
@@ -539,7 +559,7 @@ def api_get_scale_telemetry():
     }
 
 
-@geo_router.post("/scale/cli")
+@geo_router.post("/scale/cli", dependencies=[Depends(require_mutation_auth)])
 def api_scale_cli(body: GeoScaleCliRequest):
     """Selective Deep Inspection CLI: executes vtysh/Cisco commands on ANY router without spawning heavy OS processes."""
     node = body.node
@@ -571,7 +591,7 @@ def api_get_missions():
     }
 
 
-@geo_router.post("/missions/{id}/start")
+@geo_router.post("/missions/{id}/start", dependencies=[Depends(require_mutation_auth)])
 def api_start_mission(id: str):
     """Activates the ISP training mission scenario in the scale engine."""
     try:
@@ -580,7 +600,7 @@ def api_start_mission(id: str):
         raise HTTPException(404, str(e))
 
 
-@geo_router.post("/missions/{id}/verify")
+@geo_router.post("/missions/{id}/verify", dependencies=[Depends(require_mutation_auth)])
 def api_verify_mission(id: str):
     """Automated verification and grading of student's configuration & score."""
     try:
@@ -589,7 +609,7 @@ def api_verify_mission(id: str):
         raise HTTPException(404, str(e))
 
 
-@geo_router.post("/attack/inject")
+@geo_router.post("/attack/inject", dependencies=[Depends(require_mutation_auth)])
 def api_inject_attack(body: GeoAttackRequest):
     """Injects live volumetric DDoS or BGP Route Hijacking into the active topology."""
     attack_type = body.type or body.attack_type or "ddos"
@@ -602,7 +622,7 @@ def api_inject_attack(body: GeoAttackRequest):
         raise HTTPException(400, str(e))
 
 
-@geo_router.post("/attack/reset")
+@geo_router.post("/attack/reset", dependencies=[Depends(require_mutation_auth)])
 def api_reset_attacks():
     """Resets all injected attacks, clears rogue routes, and restores topology links."""
     return reset_attacks(scale_engine)

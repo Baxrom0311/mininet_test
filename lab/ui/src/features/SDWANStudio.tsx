@@ -16,7 +16,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Segmented } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { type Win } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { WindowFrame } from './WindowFrame'
@@ -80,8 +80,8 @@ export function SDWANStudio({ win }: { win?: Win }) {
       const res = await api.post<any>('/api/overlay/sdwan/steer', { app_class: selectedApp })
       setSteerResult(res)
       toast(`Yo'nalish aniqlandi: ${res.selected_tunnel?.name}`, 'ok')
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -97,8 +97,8 @@ export function SDWANStudio({ win }: { win?: Win }) {
       })
       toast(`Degradatsiya qo'shildi: ${res.failovers_triggered} ta avtomatik failover faollashdi`, 'ok')
       fetchTunnels()
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -114,8 +114,8 @@ export function SDWANStudio({ win }: { win?: Win }) {
       })
       setEncapResult(res)
       toast("VXLAN enkapsulyatsiyasi hisoblandi (50B overhead)", 'ok')
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     }
   }
 
@@ -125,8 +125,8 @@ export function SDWANStudio({ win }: { win?: Win }) {
       setHsResult(res)
       toast("WireGuard Noise IK handshake muvaffaqiyatli o'rnatildi", 'ok')
       fetchWg()
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     }
   }
 

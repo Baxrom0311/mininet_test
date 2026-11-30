@@ -1274,5 +1274,322 @@ class TestIntegrationFlows(unittest.TestCase):
         assert "VLAN0050" not in out2
 
 
+# ===========================================================================
+# 13. Extended IOS Features: EIGRP, Named ACLs, Interface Range, STP, Ping/Trace, Errors
+# ===========================================================================
+
+class TestEigrpCli(unittest.TestCase):
+
+    def test_eigrp_config_show_and_no(self):
+        emu = CiscoIOSEmulator(hostname="R-EIGRP")
+        emu.execute("enable")
+        emu.execute("conf t")
+        res = emu.execute("router eigrp 100")
+        assert emu.mode == PromptMode.CONFIG_ROUTER_EIGRP
+        assert res["prompt"] == "R-EIGRP(config-router)#"
+
+        emu.execute("eigrp router-id 10.10.10.10")
+        emu.execute("network 10.0.0.0 0.255.255.255")
+        emu.execute("network 192.168.1.0")
+        emu.execute("passive-interface g0/1")
+        emu.execute("no auto-summary")
+        emu.execute("end")
+
+        proto_out = emu.execute("show ip protocols")["output"]
+        assert 'Routing Protocol is "eigrp 100"' in proto_out
+        assert "10.10.10.10" in proto_out
+        assert "GigabitEthernet0/1" in proto_out
+
+        route_out = emu.execute("show ip route eigrp")["output"]
+        assert "D        10.210.1.0/24 [90/28416]" in route_out
+
+        nei_out = emu.execute("show ip eigrp neighbors")["output"]
+        assert "EIGRP-IPv4 Neighbors for AS(100)" in nei_out
+
+        topo_out = emu.execute("show ip eigrp topology")["output"]
+        assert "EIGRP-IPv4 Topology Table for AS(100)" in topo_out
+
+        run_cfg = emu.execute("show running-config")["output"]
+        assert "router eigrp 100" in run_cfg
+        assert "eigrp router-id 10.10.10.10" in run_cfg
+        assert "no auto-summary" in run_cfg
+
+        # Round-trip sync
+        dev = emu.sync_to_device_dict()
+        emu2 = CiscoIOSEmulator.from_device_dict(dev)
+        assert emu2.eigrp_asn == 100
+        assert emu2.eigrp_router_id == "10.10.10.10"
+
+        # 'no' variants
+        emu.execute("conf t")
+        emu.execute("router eigrp 100")
+        emu.execute("no network 192.168.1.0")
+        assert len(emu.eigrp_networks) == 1
+        emu.execute("no passive-interface g0/1")
+        assert emu.eigrp_passive_interfaces == []
+        emu.execute("exit")
+        emu.execute("no router eigrp 100")
+        assert emu.eigrp_asn is None
+        assert emu.eigrp_networks == []
+        emu.execute("end")
+        assert "No matching routes" in emu.execute("show ip route eigrp")["output"]
+
+
+class TestNamedAccessLists(unittest.TestCase):
+
+    def test_named_standard_and_extended_acls(self):
+        emu = CiscoIOSEmulator(hostname="R-ACL")
+        emu.execute("enable")
+        emu.execute("conf t")
+
+        r1 = emu.execute("ip access-list standard MGMT_ONLY")
+        assert emu.mode == PromptMode.CONFIG_STD_NACL
+        assert r1["prompt"] == "R-ACL(config-std-nacl)#"
+        emu.execute("remark Allow management")
+        emu.execute("permit 10.0.0.0 0.0.0.255")
+        emu.execute("35 deny any")
+        emu.execute("exit")
+
+        r2 = emu.execute("ip access-list extended WEB_IN")
+        assert emu.mode == PromptMode.CONFIG_EXT_NACL
+        assert r2["prompt"] == "R-ACL(config-ext-nacl)#"
+        emu.execute("permit tcp any any eq 443")
+        emu.execute("deny ip any any")
+        emu.execute("exit")
+
+        emu.execute("int g0/0")
+        emu.execute("ip access-group WEB_IN in")
+        emu.execute("ip access-group MGMT_ONLY out")
+        emu.execute("end")
+
+        acl_out = emu.execute("show access-lists")["output"]
+        assert "Standard IP access list MGMT_ONLY" in acl_out
+        assert "20 permit 10.0.0.0 0.0.0.255" in acl_out
+        assert "35 deny any" in acl_out
+        assert "Extended IP access list WEB_IN" in acl_out
+        assert "10 permit tcp any any eq 443" in acl_out
+
+        filtered = emu.execute("show ip access-lists WEB_IN")["output"]
+        assert "WEB_IN" in filtered
+        assert "MGMT_ONLY" not in filtered
+
+        run_cfg = emu.execute("show running-config")["output"]
+        assert "ip access-list standard MGMT_ONLY" in run_cfg
+        assert "ip access-list extended WEB_IN" in run_cfg
+        assert "ip access-group WEB_IN in" in run_cfg
+        assert "ip access-group MGMT_ONLY out" in run_cfg
+
+        # Delete specific seq & entire ACL + no access-group
+        emu.execute("conf t")
+        emu.execute("ip access-list standard MGMT_ONLY")
+        emu.execute("no 35")
+        emu.execute("exit")
+        assert "35 deny any" not in emu.execute("show access-lists MGMT_ONLY")["output"]
+
+        emu.execute("int g0/0")
+        emu.execute("no ip access-group WEB_IN in")
+        assert emu.interfaces["GigabitEthernet0/0"].access_group_in is None
+        emu.execute("exit")
+
+        emu.execute("no ip access-list extended WEB_IN")
+        assert "WEB_IN" not in emu.execute("show access-lists")["output"]
+
+
+class TestInterfaceRangeAndVlans(unittest.TestCase):
+
+    def test_interface_range_and_no_variants(self):
+        emu = CiscoIOSEmulator(hostname="SW-Range")
+        emu.execute("enable")
+        emu.execute("conf t")
+        res = emu.execute("interface range GigabitEthernet0/0 - 2")
+        assert emu.mode == PromptMode.CONFIG_IF_RANGE
+        assert res["prompt"] == "SW-Range(config-if-range)#"
+        assert emu.current_intf_range == [
+            "GigabitEthernet0/0",
+            "GigabitEthernet0/1",
+            "GigabitEthernet0/2",
+        ]
+
+        emu.execute("switchport mode access")
+        emu.execute("switchport access vlan 20")
+        emu.execute("spanning-tree portfast")
+        emu.execute("no shutdown")
+        emu.execute("exit")
+        assert emu.mode == PromptMode.CONFIG
+
+        for name in ("GigabitEthernet0/0", "GigabitEthernet0/1", "GigabitEthernet0/2"):
+            intf = emu.interfaces[name]
+            assert intf.is_up is True
+            assert intf.switchport_mode == "access"
+            assert intf.access_vlan == 20
+            assert intf.stp_portfast is True
+
+        # Comma + hyphen range creation
+        emu.execute("int range fa0/1-2, fa0/4")
+        assert "FastEthernet0/1" in emu.interfaces
+        assert "FastEthernet0/2" in emu.interfaces
+        assert "FastEthernet0/4" in emu.interfaces
+        emu.execute("description Access-Ports")
+        emu.execute("no switchport access vlan")
+        emu.execute("end")
+        assert emu.interfaces["FastEthernet0/2"].description == "Access-Ports"
+        assert emu.interfaces["FastEthernet0/2"].access_vlan is None
+
+        # Invalid range returns IOS invalid input marker
+        emu.execute("conf t")
+        bad = emu.execute("interface range g0/2 - 0")
+        assert bad["output"] == "% Invalid input detected at '^' marker."
+
+    def test_vlan_batch_and_states(self):
+        emu = CiscoIOSEmulator(hostname="SW-Vlan")
+        emu.execute("enable")
+        emu.execute("conf t")
+        emu.execute("vlan 10-12,20")
+        assert all(v in emu.vlans for v in (10, 11, 12, 20))
+        emu.execute("vlan 10")
+        emu.execute("name VOICE")
+        emu.execute("state suspend")
+        emu.execute("exit")
+        assert "suspend" in emu.execute("show vlan id 10")["output"]
+        emu.execute("vlan 10")
+        emu.execute("no state")
+        emu.execute("exit")
+        assert "active" in emu.execute("show vlan id 10")["output"]
+        emu.execute("no vlan 11-12")
+        assert 11 not in emu.vlans and 12 not in emu.vlans
+
+
+class TestSpanningTreeCommands(unittest.TestCase):
+
+    def test_spanning_tree_global_interface_and_no_variants(self):
+        emu = CiscoIOSEmulator(hostname="SW-STP2")
+        emu.execute("enable")
+        emu.execute("conf t")
+        emu.execute("vlan 10")
+        emu.execute("exit")
+        emu.execute("spanning-tree mode rapid-pvst")
+        emu.execute("spanning-tree portfast default")
+        emu.execute("spanning-tree portfast bpduguard default")
+        emu.execute("spanning-tree vlan 10 priority 4096")
+        emu.execute("spanning-tree vlan 1 root primary")
+        emu.execute("int g0/0")
+        emu.execute("no shutdown")
+        emu.execute("spanning-tree portfast")
+        emu.execute("spanning-tree bpduguard enable")
+        emu.execute("spanning-tree cost 19")
+        emu.execute("spanning-tree port-priority 64")
+        emu.execute("end")
+
+        stp_out = emu.execute("show spanning-tree")["output"]
+        assert "Spanning tree enabled protocol rstp" in stp_out
+        assert "Priority    24577" in stp_out  # 24576 + 1
+        assert "Priority    4106" in stp_out   # 4096 + 10
+        assert "P2p Edge" in stp_out
+        assert "19" in stp_out
+        assert "64.1" in stp_out
+
+        sum_out = emu.execute("show spanning-tree summary")["output"]
+        assert "rapid-pvst mode" in sum_out
+        assert "PortFast Default               is enabled" in sum_out
+        assert "PortFast BPDU Guard Default    is enabled" in sum_out
+
+        run_cfg = emu.execute("show running-config")["output"]
+        assert "spanning-tree mode rapid-pvst" in run_cfg
+        assert "spanning-tree vlan 10 priority 4096" in run_cfg
+        assert "spanning-tree portfast" in run_cfg
+        assert "spanning-tree cost 19" in run_cfg
+
+        # 'no' variants
+        emu.execute("conf t")
+        emu.execute("no spanning-tree mode")
+        assert emu.stp_mode == "pvst"
+        emu.execute("no spanning-tree vlan 10 priority")
+        assert 10 not in emu.stp_vlan_priorities
+        emu.execute("no spanning-tree portfast default")
+        assert emu.stp_portfast_default is False
+        emu.execute("int g0/0")
+        emu.execute("no spanning-tree cost")
+        emu.execute("no spanning-tree portfast")
+        assert emu.interfaces["GigabitEthernet0/0"].stp_cost is None
+        assert emu.interfaces["GigabitEthernet0/0"].stp_portfast is None
+
+
+class TestPingTracerouteOspfDbMacAndErrors(unittest.TestCase):
+
+    def test_ospf_database_and_mac_static(self):
+        emu = CiscoIOSEmulator(hostname="R-Show")
+        emu.execute("enable")
+        emu.execute("conf t")
+        emu.execute("router ospf 5")
+        emu.execute("router-id 5.5.5.5")
+        emu.execute("network 10.5.0.0 0.0.255.255 area 0")
+        emu.execute("exit")
+        emu.execute("mac address-table static aabb.ccdd.eeff vlan 1 interface g0/0")
+        emu.execute("end")
+
+        db_out = emu.execute("show ip ospf database")["output"]
+        assert "OSPF Router with ID (5.5.5.5) (Process ID 5)" in db_out
+        assert "Router Link States (Area 0)" in db_out
+        assert "Net Link States (Area 0)" in db_out
+
+        mac_out = emu.execute("show mac address-table static")["output"]
+        assert "aabb.ccdd.eeff" in mac_out
+        assert "STATIC" in mac_out
+
+    def test_ping_and_traceroute_outputs(self):
+        emu = CiscoIOSEmulator(hostname="R-Net")
+        emu.execute("enable")
+        emu.execute("conf t")
+        emu.execute("int g0/0")
+        emu.execute("ip address 192.168.1.1 255.255.255.0")
+        emu.execute("no shutdown")
+        emu.execute("exit")
+        emu.execute("int g0/2")
+        emu.execute("ip address 10.99.99.1 255.255.255.0")
+        emu.execute("shutdown")
+        emu.execute("exit")
+        emu.execute("ip route 8.8.8.0 255.255.255.0 192.168.1.254")
+        emu.execute("end")
+
+        p_ok = emu.execute("ping 8.8.8.8 repeat 3 size 1500")["output"]
+        assert "Sending 3, 1500-byte ICMP Echos to 8.8.8.8" in p_ok
+        assert "!!!" in p_ok
+        assert "Success rate is 100 percent (3/3)" in p_ok
+
+        p_down = emu.execute("ping 10.99.99.1")["output"]
+        assert "....." in p_down
+        assert "Success rate is 0 percent (0/5)" in p_down
+
+        tr_out = emu.execute("traceroute 8.8.8.8")["output"]
+        assert "Tracing the route to 8.8.8.8" in tr_out
+        assert "1 192.168.1.254" in tr_out
+        assert "2 8.8.8.8" in tr_out
+
+        assert emu.execute("ping")["output"] == "% Incomplete command."
+        assert emu.execute("traceroute")["output"] == "% Incomplete command."
+
+    def test_ios_standard_error_messages(self):
+        emu = CiscoIOSEmulator(hostname="R-Err")
+        emu.execute("enable")
+        assert emu.execute("boguscmd")["output"] == "% Invalid input detected at '^' marker."
+        emu.execute("conf t")
+        assert emu.execute("bogusglobal")["output"] == "% Invalid input detected at '^' marker."
+        assert emu.execute("spanning-tree mode bogus")["output"] == "% Invalid input detected at '^' marker."
+        assert emu.execute("spanning-tree vlan 10 priority 123")["output"] == "% Invalid input detected at '^' marker."
+        emu.execute("int g0/0")
+        assert emu.execute("ip address not-an-ip")["output"] == "% Invalid input detected at '^' marker."
+        assert emu.execute("switchport mode invalid")["output"] == "% Invalid input detected at '^' marker."
+        assert emu.execute("bogusif")["output"] == "% Invalid input detected at '^' marker."
+        emu.execute("exit")
+        emu.execute("router ospf 1")
+        assert emu.execute("bogusospf")["output"] == "% Invalid input detected at '^' marker."
+        emu.execute("exit")
+        emu.execute("router bgp 65001")
+        assert emu.execute("bogusbgp")["output"] == "% Invalid input detected at '^' marker."
+        emu.execute("exit")
+        emu.execute("router eigrp 100")
+        assert emu.execute("boguseigrp")["output"] == "% Invalid input detected at '^' marker."
+
+
 if __name__ == "__main__":
     unittest.main()

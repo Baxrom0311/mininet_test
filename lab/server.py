@@ -21,11 +21,11 @@ from typing import Annotated, Any, Dict, List, Optional, Union
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, ValidationError, field_validator
 
 from lab.drivers.base import DriverError, EventBus, p4_compile_standalone, p4_pipeline_from_json
 from lab.engines.run_queue import QueuedRunManager as RunManager
-from lab.web_security import same_origin
+from lab.web_security import host_allowed, is_cross_site_fetch, same_origin
 from lab.cli.api import cli_router
 from lab.model import (APP_TYPES, DEVICE_TYPES, EVENT_ACTIONS, FRR_DAEMONS, PROJECT_VERSION, empty_project,
                        ifname, link_ports, validate_project, validate_scenario)
@@ -49,8 +49,40 @@ SHARED_CSS = os.path.join(REPO_DIR, "studio", "web", "css")
 PROJECTS_DIR = os.path.join(LAB_DIR, "projects")
 EXAMPLES_DIR = os.path.join(LAB_DIR, "examples")
 TEMPLATES_DIR = os.path.join(LAB_DIR, "templates")
-PROJ_NAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,40}$")
+PROJ_NAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,40}\Z")
 COOKIE = "netlab_token"
+MAX_BODY_BYTES = 10 * 1024 * 1024  # 10 MiB DoS cap
+
+
+def _safe_resolve_under(base_dir: str, rel_path: str, *, reject_symlink: bool = True) -> str:
+    """Resolve rel_path under base_dir and reject symlinks or path traversal outside root."""
+    base_resolved = os.path.realpath(base_dir)
+    raw_target = os.path.join(base_resolved, rel_path)
+    if reject_symlink and os.path.islink(raw_target):
+        raise HTTPException(400, "Symlink yo'liga ruxsat berilmaydi")
+    resolved = os.path.realpath(raw_target)
+    try:
+        inside = os.path.commonpath([base_resolved, resolved]) == base_resolved and resolved != base_resolved
+    except ValueError:
+        inside = False
+    if not inside:
+        raise HTTPException(400, "Yo'l ruxsat etilgan katalogdan tashqarida")
+    return resolved
+
+
+def _safe_filename(raw: Any, default: str = "download") -> str:
+    """Sanitize a filename for safe inclusion in Content-Disposition headers."""
+    name = os.path.basename(str(raw or "").strip())
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._-")
+    return name[:100] or default
+
+
+def _validate_body_or_400(model_cls: type[BaseModel], data: Any) -> BaseModel:
+    """Validate request dict using Pydantic model, raising ValueError (HTTP 400) on error."""
+    try:
+        return model_cls.model_validate(data)
+    except ValidationError as exc:
+        raise ValueError(str(exc)) from exc
 
 # ───────────── Pydantic request validation models ─────────────
 _VALID_HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
@@ -584,6 +616,134 @@ class InternetMiniInternetBody(BaseModel):
     start: bool = False
 
 
+class ProjectSaveBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    name: Optional[str] = Field(None, max_length=128)
+    version: Optional[int] = Field(None, ge=1, le=100)
+    devices: Optional[Dict[str, Any]] = None
+    links: Optional[Dict[str, Any]] = None
+    scenarios: Optional[Dict[str, Any]] = None
+
+
+class ProjectEnvelopeBody(BaseModel):
+    project: Dict[str, Any]
+
+
+class NetLinkPatchBody(BaseModel):
+    params: Optional[Dict[str, Any]] = None
+    up: Optional[StrictBool] = None
+
+
+class ScenarioValidateBody(BaseModel):
+    project: Optional[Any] = None
+    scenario: Optional[Union[str, Dict[str, Any]]] = None
+
+
+class RunStartBody(BaseModel):
+    project: Dict[str, Any]
+    scenario: Optional[str] = Field(None, min_length=1, max_length=128)
+    engine: str = Field("analytic", min_length=1, max_length=32)
+
+
+class StudyStartBody(BaseModel):
+    project: Dict[str, Any]
+    scenario: Optional[str] = Field(None, min_length=1, max_length=128)
+    engine: str = Field("analytic", min_length=1, max_length=32)
+    param: Dict[str, Any] = Field(default_factory=dict)
+    values: List[Any] = Field(default_factory=list, max_length=1000)
+    param2: Optional[Dict[str, Any]] = None
+    values2: Optional[List[Any]] = Field(None, max_length=1000)
+
+
+class ExperimentStartBody(BaseModel):
+    project: Dict[str, Any]
+    scenario: Optional[str] = Field(None, min_length=1, max_length=128)
+    engine: str = Field("analytic", min_length=1, max_length=32)
+    repetitions: StrictInt = Field(10, ge=2, le=500)
+    seed: StrictInt = Field(1, ge=0, le=2_147_483_647)
+
+
+class CampaignBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    project: Dict[str, Any]
+    scenario: Optional[str] = Field(None, min_length=1, max_length=128)
+    engine: str = Field("analytic", min_length=1, max_length=32)
+    param: Dict[str, Any]
+    values: List[Any] = Field(..., min_length=1, max_length=8)
+    repetitions: StrictInt = Field(3, ge=2, le=25)
+    seed: StrictInt = Field(1, ge=0, le=2_147_483_647)
+    start_s: Optional[float] = Field(None, ge=0.0, le=86400.0, allow_inf_nan=False)
+    end_s: Optional[float] = Field(None, ge=0.0, le=86400.0, allow_inf_nan=False)
+
+
+class ExperimentCompareBody(BaseModel):
+    project: str = Field(..., min_length=1, max_length=64)
+    baseline_id: str = Field(..., min_length=1, max_length=64)
+    candidate_id: str = Field(..., min_length=1, max_length=64)
+    start_s: Optional[float] = Field(None, ge=0.0, le=86400.0, allow_inf_nan=False)
+    end_s: Optional[float] = Field(None, ge=0.0, le=86400.0, allow_inf_nan=False)
+
+
+class TopogenBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    kind: str = Field(..., min_length=1, max_length=32)
+
+
+class TrafficImportBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    project: Dict[str, Any]
+    csv: Optional[str] = Field(None, max_length=5_000_000)
+    mode: Optional[str] = Field(None, min_length=1, max_length=32)
+    duration: Optional[float] = Field(None, gt=0.0, le=86400.0, allow_inf_nan=False)
+
+    @field_validator("duration", mode="before")
+    @classmethod
+    def _reject_bool_duration(cls, v):
+        if isinstance(v, bool):
+            raise ValueError("duration must be a number, not bool")
+        return v
+
+
+class SurvivabilityBody(BaseModel):
+    project: Dict[str, Any]
+    scenario: Union[str, Dict[str, Any]]
+    targets: str = Field("both", min_length=1, max_length=16)
+    order: Optional[StrictInt] = Field(1, ge=1, le=2)
+    max_cases: Optional[StrictInt] = Field(2000, ge=1, le=20_000)
+    include_hosts: bool = False
+    exclude_access: bool = False
+    srlg: Optional[Any] = None
+
+    @field_validator("targets")
+    @classmethod
+    def _val_targets(cls, v: str) -> str:
+        if v not in ("links", "devices", "both"):
+            raise ValueError("targets: links | devices | both")
+        return v
+
+
+class RunLabelBody(BaseModel):
+    label: Optional[str] = Field("", max_length=256)
+
+
+class ReportCompareBody(BaseModel):
+    project: str = Field(..., min_length=1, max_length=64)
+    run_ids: List[Annotated[str, Field(min_length=1, max_length=128)]] = Field(..., min_length=1, max_length=20)
+
+
+class ReportLatexBody(BaseModel):
+    run: Optional[Dict[str, Any]] = None
+    runs: Optional[List[Dict[str, Any]]] = Field(None, min_length=1, max_length=20)
+    project: Optional[str] = Field(None, min_length=1, max_length=64)
+    run_ids: Optional[List[Annotated[str, Field(min_length=1, max_length=128)]]] = Field(None, min_length=1, max_length=20)
+    run_id: Optional[str] = Field(None, min_length=1, max_length=128)
+    id: Optional[str] = Field(None, min_length=1, max_length=128)
+
+
 def _topology_options(body):
     # Preserve form clients' omitted-value convention for known options. Unknown
     # keys reach the generator's schema check instead of being silently dropped.
@@ -596,13 +756,19 @@ def _topology_options(body):
 def _read_templates():
     out = {"p4": {}, "sdn": {}}
     for kind, ext in (("p4", "*.p4"), ("sdn", "*.py")):
-        for path in sorted(glob.glob(os.path.join(TEMPLATES_DIR, kind, ext))):
-            with open(path) as f:
-                out[kind][os.path.splitext(os.path.basename(path))[0]] = f.read()
+        base_dir = os.path.realpath(os.path.join(TEMPLATES_DIR, kind))
+        for path in sorted(glob.glob(os.path.join(base_dir, ext))):
+            if os.path.islink(path):
+                continue
+            resolved = os.path.realpath(path)
+            if os.path.commonpath([base_dir, resolved]) != base_dir:
+                continue
+            with open(resolved) as f:
+                out[kind][os.path.splitext(os.path.basename(resolved))[0]] = f.read()
     return out
 
 
-def create_app(driver_name="demo", token=None, allowed_hosts=None):
+def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_bytes: int = MAX_BODY_BYTES):
     """allowed_hosts: ruxsat etilgan Host sarlavhalari to'plami (DNS rebinding himoyasi).
     Token yo'q rejimda (--no-token) avtomatik qo'yiladi; token bo'lsa kerak emas."""
     bus = EventBus()
@@ -638,7 +804,8 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
     app.state.token = token
     app.state.runs = runs
     app.state.chaos_manager = chaos_manager
-    app.state.allowed_hosts = frozenset(allowed_hosts) if allowed_hosts else None
+    app.state.allowed_hosts = frozenset(h.lower() for h in allowed_hosts) if allowed_hosts else None
+    app.state.max_body_bytes = max_body_bytes
     app.include_router(cli_router)
 
     # ───────────── token himoyasi ─────────────
@@ -650,22 +817,56 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
 
     @app.middleware("http")
     async def _auth(request: Request, call_next):
-        if request.method not in ("GET", "HEAD", "OPTIONS") and not same_origin(request.headers.get("origin"), request.url):
-            return JSONResponse({"error": "Origin denied"}, status_code=403)
+        if request.method not in ("GET", "HEAD", "OPTIONS"):
+            if is_cross_site_fetch(request.headers) or not same_origin(request.headers.get("origin"), request.url):
+                return JSONResponse({"error": "Origin denied"}, status_code=403)
         # DNS rebinding himoyasi: token yo'q rejimda Host sarlavhasi tekshiriladi
-        if not app.state.token and app.state.allowed_hosts:
-            host_header = (request.headers.get("host") or "").split(":")[0].lower()
-            if host_header not in app.state.allowed_hosts:
-                return JSONResponse({"error": "Invalid Host header"}, status_code=400)
-        if not app.state.token:
-            return await call_next(request)
-        q = request.query_params
-        if q.get("token") and secrets.compare_digest(q.get("token"), app.state.token):
-            resp = RedirectResponse(url=request.url.path) if request.url.path == "/" else await call_next(request)
-            resp.set_cookie(COOKIE, app.state.token, httponly=True, samesite="strict", secure=request.url.scheme == "https")
-            return resp
-        if not _authorized(request.cookies, q):
-            return JSONResponse({"error": "token kerak: http://host:port/?token=..."}, status_code=401)
+        if not app.state.token and not host_allowed(request.headers, app.state.allowed_hosts):
+            return JSONResponse({"error": "Invalid Host header"}, status_code=400)
+        if app.state.token:
+            q = request.query_params
+            if q.get("token") and secrets.compare_digest(q.get("token"), app.state.token):
+                if request.method in ("POST", "PUT", "PATCH"):
+                    cap = app.state.max_body_bytes
+                    raw_cl = request.headers.get("content-length")
+                    if raw_cl is not None:
+                        try:
+                            cl = int(raw_cl)
+                        except ValueError:
+                            return JSONResponse({"error": "Invalid Content-Length"}, status_code=400)
+                        if cl < 0 or cl > cap:
+                            return JSONResponse({"error": "Request body too large"}, status_code=413)
+                    chunks = []
+                    total = 0
+                    async for chunk in request.stream():
+                        total += len(chunk)
+                        if total > cap:
+                            return JSONResponse({"error": "Request body too large"}, status_code=413)
+                        chunks.append(chunk)
+                    request._body = b"".join(chunks)
+                resp = RedirectResponse(url=request.url.path) if request.url.path == "/" else await call_next(request)
+                resp.set_cookie(COOKIE, app.state.token, httponly=True, samesite="strict", secure=request.url.scheme == "https")
+                return resp
+            if not _authorized(request.cookies, q):
+                return JSONResponse({"error": "token kerak: http://host:port/?token=..."}, status_code=401)
+        if request.method in ("POST", "PUT", "PATCH"):
+            cap = app.state.max_body_bytes
+            raw_cl = request.headers.get("content-length")
+            if raw_cl is not None:
+                try:
+                    cl = int(raw_cl)
+                except ValueError:
+                    return JSONResponse({"error": "Invalid Content-Length"}, status_code=400)
+                if cl < 0 or cl > cap:
+                    return JSONResponse({"error": "Request body too large"}, status_code=413)
+            chunks = []
+            total = 0
+            async for chunk in request.stream():
+                total += len(chunk)
+                if total > cap:
+                    return JSONResponse({"error": "Request body too large"}, status_code=413)
+                chunks.append(chunk)
+            request._body = b"".join(chunks)
         return await call_next(request)
 
     @app.exception_handler(DriverError)
@@ -705,17 +906,23 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
 
     # ───────────── loyihalar ─────────────
     def _proj_path(name, examples=False):
-        if not PROJ_NAME_RE.match(name or ""):
+        if not isinstance(name, str) or not PROJ_NAME_RE.fullmatch(name):
             raise HTTPException(400, "Loyiha nomi: harf/raqam/_/- (1-40)")
-        return os.path.join(EXAMPLES_DIR if examples else PROJECTS_DIR, f"{name}.json")
+        return _safe_resolve_under(EXAMPLES_DIR if examples else PROJECTS_DIR, f"{name}.json")
 
     @app.get("/api/projects")
     def list_projects():
         def ls(d, example):
             out = []
-            for p in sorted(glob.glob(os.path.join(d, "*.json"))):
-                n = os.path.splitext(os.path.basename(p))[0]
-                out.append({"name": n, "example": example, "mtime": os.path.getmtime(p)})
+            base_resolved = os.path.realpath(d)
+            for p in sorted(glob.glob(os.path.join(base_resolved, "*.json"))):
+                if os.path.islink(p):
+                    continue
+                resolved = os.path.realpath(p)
+                if os.path.commonpath([base_resolved, resolved]) != base_resolved:
+                    continue
+                n = os.path.splitext(os.path.basename(resolved))[0]
+                out.append({"name": n, "example": example, "mtime": os.path.getmtime(resolved)})
             return out
         return {"projects": ls(PROJECTS_DIR, False), "examples": ls(EXAMPLES_DIR, True)}
 
@@ -728,7 +935,8 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
             return json.load(f)
 
     @app.put("/api/projects/{name}")
-    def save_project(name: str, project: dict = Body(...)):
+    def save_project(name: str, body: ProjectSaveBody):
+        project = body.model_dump()
         project["name"] = name
         errors = validate_project(project)
         path = _proj_path(name)
@@ -746,7 +954,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
         return {"ok": True}
 
     @app.post("/api/validate")
-    def validate(project: dict = Body(...)):
+    def validate(project: Dict[str, Any] = Body(...)):
         return {"errors": validate_project(project)}
 
     @app.get("/api/new")
@@ -764,36 +972,41 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
         return {"running": driver.running, "project": driver.project}
 
     @app.post("/api/net/start")
-    def net_start(project: dict = Body(..., embed=True)):
-        return driver.start(project)
+    def net_start(body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(ProjectEnvelopeBody, body)
+        return driver.start(parsed.project)
 
     @app.post("/api/net/stop")
     def net_stop():
         return driver.stop()
 
     @app.post("/api/net/device/{name}")
-    def net_add_device(name: str, project: dict = Body(..., embed=True)):
-        return driver.add_device(project, name)
+    def net_add_device(name: str, body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(ProjectEnvelopeBody, body)
+        return driver.add_device(parsed.project, name)
 
     @app.delete("/api/net/device/{name}")
     def net_remove_device(name: str):
         return driver.remove_device(name)
 
     @app.put("/api/net/device/{name}/config")
-    def net_device_config(name: str, project: dict = Body(..., embed=True)):
-        return driver.apply_device_config(project, name)
+    def net_device_config(name: str, body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(ProjectEnvelopeBody, body)
+        return driver.apply_device_config(parsed.project, name)
 
     @app.post("/api/net/link/{lid}")
-    def net_add_link(lid: str, project: dict = Body(..., embed=True)):
-        return driver.add_link(project, lid)
+    def net_add_link(lid: str, body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(ProjectEnvelopeBody, body)
+        return driver.add_link(parsed.project, lid)
 
     @app.delete("/api/net/link/{lid}")
     def net_remove_link(lid: str):
         return driver.remove_link(lid)
 
     @app.patch("/api/net/link/{lid}")
-    def net_update_link(lid: str, body: dict = Body(...)):
-        return driver.update_link(lid, params=body.get("params"), up=body.get("up"))
+    def net_update_link(lid: str, body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(NetLinkPatchBody, body)
+        return driver.update_link(lid, params=parsed.params, up=parsed.up)
 
     @app.get("/api/net/inspect/{name}")
     def net_inspect(name: str):
@@ -1183,8 +1396,9 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
         return res
 
     @app.post("/api/net/p4/{name}/load")
-    def p4_load(name: str, project: dict = Body(..., embed=True)):
-        res = driver.p4_load(project, name)
+    def p4_load(name: str, body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(ProjectEnvelopeBody, body)
+        res = driver.p4_load(parsed.project, name)
         if res.get("ok") and res.get("json_path"):
             res["pipeline"] = p4_pipeline_from_json(res["json_path"])
         res.pop("json_path", None)
@@ -1196,8 +1410,9 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
 
     # SDN
     @app.post("/api/net/sdn/{cname}/restart")
-    def sdn_restart(cname: str, project: dict = Body(..., embed=True)):
-        return driver.controller_restart(project, cname)
+    def sdn_restart(cname: str, body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(ProjectEnvelopeBody, body)
+        return driver.controller_restart(parsed.project, cname)
 
     @app.get("/api/net/sdn/{cname}/log")
     def sdn_log(cname: str):
@@ -1336,26 +1551,29 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
         return {"engines": runs.engines(), "app_types": APP_TYPES, "event_actions": EVENT_ACTIONS}
 
     @app.post("/api/scenario/validate")
-    def scenario_validate(body: dict = Body(...)):
-        project = body.get("project")
+    def scenario_validate(body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(ScenarioValidateBody, body)
+        project = parsed.project
         errors = validate_project(project)
         if not errors:
             from lab.project_shape import project_for_execution
-            errors = validate_scenario(project_for_execution(project), body.get("scenario"))
+            errors = validate_scenario(project_for_execution(project), parsed.scenario)
         return {"errors": errors}
 
     @app.post("/api/traffic/import")
-    def traffic_import(body: dict = Body(...)):
+    def traffic_import(body: Dict[str, Any] = Body(...)):
         from lab.traffic import import_matrix
+        _validate_body_or_400(TrafficImportBody, body)
         return import_matrix(body.get("project"), body)
 
     @app.post("/api/scenario/preflight")
-    def scenario_preflight(body: dict = Body(...)):
+    def scenario_preflight(body: Dict[str, Any] = Body(...)):
         return runs.preflight(body.get("project"), body.get("scenario"), body.get("engine", "analytic"))
 
     @app.post("/api/runs")
-    def run_start(body: dict = Body(...)):
-        return runs.start(body.get("project") or {}, body.get("scenario"), body.get("engine", "analytic"))
+    def run_start(body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(RunStartBody, body)
+        return runs.start(parsed.project, parsed.scenario, parsed.engine)
 
     @app.post("/api/runs/{project}/{run_id}/cancel")
     def run_cancel(project: str, run_id: str):
@@ -1365,10 +1583,11 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
             raise HTTPException(404, "run not found")
 
     @app.post("/api/studies")
-    def study_start(body: dict = Body(...)):
-        return runs.start_study(body.get("project") or {}, body.get("scenario"), body.get("engine", "analytic"),
-                                body.get("param") or {}, body.get("values") or [],
-                                body.get("param2") or None, body.get("values2") or None)
+    def study_start(body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(StudyStartBody, body)
+        return runs.start_study(parsed.project, parsed.scenario, parsed.engine,
+                                parsed.param, parsed.values,
+                                parsed.param2, parsed.values2)
 
     @app.get("/api/studies/{project}/{study_id}")
     def study_status(project: str, study_id: str):
@@ -1387,16 +1606,19 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
             raise HTTPException(404, "tadqiqot topilmadi")
 
     @app.post("/api/experiments")
-    def experiment_start(body: dict = Body(...)):
-        return runs.start_experiment(body.get("project") or {}, body.get("scenario"), body.get("engine", "analytic"),
-                                     body.get("repetitions", 10), body.get("seed", 1))
+    def experiment_start(body: Dict[str, Any] = Body(...)):
+        parsed = _validate_body_or_400(ExperimentStartBody, body)
+        return runs.start_experiment(parsed.project, parsed.scenario, parsed.engine,
+                                     parsed.repetitions, parsed.seed)
 
     @app.post("/api/campaigns/preview")
-    def campaign_preview(body: dict = Body(...)):
+    def campaign_preview(body: Dict[str, Any] = Body(...)):
+        _validate_body_or_400(CampaignBody, body)
         return runs.campaigns.preview(body)
 
     @app.post("/api/campaigns")
-    def campaign_start(body: dict = Body(...)):
+    def campaign_start(body: Dict[str, Any] = Body(...)):
+        _validate_body_or_400(CampaignBody, body)
         return runs.campaigns.start(body)
 
     def _campaign_call(method, project, cid):
@@ -1429,14 +1651,15 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
     def campaign_html(project: str, cid: str):
         from lab.campaign_report import campaign_report
         report = _campaign_call(runs.campaigns.analysis, project, cid)[1]
-        return _html(campaign_report(report), f"{cid}.html")
+        return _html(campaign_report(report), f"{_safe_filename(cid, 'campaign')}.html")
 
     @app.get("/api/campaigns/{project}/{cid}/export.zip")
     def campaign_zip(project: str, cid: str):
         from lab.campaign_report import campaign_bundle
         plan, report, cohorts = _campaign_call(runs.campaigns.analysis, project, cid)
+        safe_cid = _safe_filename(cid, "campaign")
         return Response(campaign_bundle(plan, report, cohorts), media_type="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="{cid}.zip"'})
+                        headers={"Content-Disposition": f'attachment; filename="{safe_cid}.zip"'})
 
     def _experiment_runs(project, experiment_id):
         if not isinstance(experiment_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", experiment_id):
@@ -1456,22 +1679,23 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
 
     def _comparison(body):
         from lab.experiment_comparison import compare
-        baseline = _experiment_runs(body.get("project"), body.get("baseline_id"))
-        candidate = _experiment_runs(body.get("project"), body.get("candidate_id"))
-        result = compare(baseline, candidate, start_s=body.get("start_s"), end_s=body.get("end_s"))
+        parsed = _validate_body_or_400(ExperimentCompareBody, body)
+        baseline = _experiment_runs(parsed.project, parsed.baseline_id)
+        candidate = _experiment_runs(parsed.project, parsed.candidate_id)
+        result = compare(baseline, candidate, start_s=parsed.start_s, end_s=parsed.end_s)
         return baseline, candidate, result
 
     @app.post("/api/experiments/compare")
-    def experiment_compare(body: dict = Body(...)):
+    def experiment_compare(body: Dict[str, Any] = Body(...)):
         return _comparison(body)[2]
 
     @app.post("/api/experiments/compare/report.html")
-    def experiment_compare_html(body: dict = Body(...)):
+    def experiment_compare_html(body: Dict[str, Any] = Body(...)):
         from lab.experiment_comparison_report import comparison_report
         return _html(comparison_report(_comparison(body)[2]), "experiment-comparison.html")
 
     @app.post("/api/experiments/compare/export.zip")
-    def experiment_compare_zip(body: dict = Body(...)):
+    def experiment_compare_zip(body: Dict[str, Any] = Body(...)):
         from lab.experiment_comparison_report import comparison_bundle
         baseline, candidate, result = _comparison(body)
         return Response(comparison_bundle(baseline, candidate, result), media_type="application/zip",
@@ -1484,19 +1708,22 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
     @app.get("/api/experiments/{project}/{experiment_id}/report.html")
     def experiment_html(project: str, experiment_id: str, start_s: float | None = None, end_s: float | None = None):
         from lab.report import experiment_report
-        return _html(experiment_report(_experiment(project, experiment_id, start_s, end_s)[1]), f"{experiment_id}.html")
+        return _html(experiment_report(_experiment(project, experiment_id, start_s, end_s)[1]),
+                     f"{_safe_filename(experiment_id, 'experiment')}.html")
 
     @app.get("/api/experiments/{project}/{experiment_id}/export.zip")
     def experiment_zip(project: str, experiment_id: str, start_s: float | None = None, end_s: float | None = None):
         from lab.report import experiment_bundle
         rs, summary = _experiment(project, experiment_id, start_s, end_s)
+        safe_eid = _safe_filename(experiment_id, "experiment")
         return Response(experiment_bundle(rs, summary), media_type="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="{experiment_id}.zip"'})
+                        headers={"Content-Disposition": f'attachment; filename="{safe_eid}.zip"'})
 
     @app.post("/api/topogen")
-    def topogen(body: dict = Body(...)):
+    def topogen(body: Dict[str, Any] = Body(...)):
         """Topologiya generatori (ring | star | tree | campus) -> loyiha JSON (saqlanmaydi)."""
         from lab.topogen import generate
+        _validate_body_or_400(TopogenBody, body)
         p = generate(body.get("kind"), **_topology_options(body))
         errs = validate_project(p)
         if errs:
@@ -1504,45 +1731,39 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
         return p
 
     @app.post("/api/topogen/plan")
-    def topogen_plan(body: dict = Body(...)):
+    def topogen_plan(body: Dict[str, Any] = Body(...)):
         """Count nodes, links and applications without allocating a topology."""
         from lab.topogen import plan
+        _validate_body_or_400(TopogenBody, body)
         return plan(body.get("kind"), **_topology_options(body))
 
     @app.post("/api/analysis/survivability")
-    def survivability(body: dict = Body(...)):
+    def survivability(body: Dict[str, Any] = Body(...)):
         """Nosozliklar ta'siri (N-1; order=2 — N-2 juftliklar; srlg — umumiy xavf guruhlari) + sig'im
         rejasi — analitik model, sinxron (N-1 bir necha soniya, N-2 o'nlab soniyagacha)."""
         from lab.survivability import analyze
-        project = body.get("project") or {}
+        parsed = _validate_body_or_400(SurvivabilityBody, body)
+        project = parsed.project
         errs = validate_project(project)
         if errs:
             raise ValueError("; ".join(errs[:5]))
-        sc = body.get("scenario")
+        sc = parsed.scenario
         sc_obj = (project.get("scenarios") or {}).get(sc) if isinstance(sc, str) else sc
         if not sc_obj:
             raise ValueError(f"ssenariy '{sc}' yo'q")
         errs = validate_scenario(project, sc_obj)
         if errs:
             raise ValueError("; ".join(errs[:5]))
-        targets = body.get("targets", "both")
-        if targets not in ("links", "devices", "both"):
-            raise ValueError("targets: links | devices | both")
-        try:
-            order = int(body.get("order") or 1)
-            max_cases = int(body.get("max_cases") or 2000)
-        except (TypeError, ValueError):
-            raise ValueError("order / max_cases butun son bo'lsin")
-        if order not in (1, 2) or not 1 <= max_cases <= 20000:
-            raise ValueError("order: 1 | 2; max_cases 1..20000")
-        rep = analyze(project, sc_obj, targets, include_hosts=bool(body.get("include_hosts")),
-                      order=order, srlg=body.get("srlg"), max_cases=max_cases,
-                      exclude_access=bool(body.get("exclude_access")))
+        order = parsed.order if parsed.order is not None else 1
+        max_cases = parsed.max_cases if parsed.max_cases is not None else 2000
+        rep = analyze(project, sc_obj, parsed.targets, include_hosts=parsed.include_hosts,
+                      order=order, srlg=parsed.srlg, max_cases=max_cases,
+                      exclude_access=parsed.exclude_access)
         rep["scenario"] = sc if isinstance(sc, str) else rep.get("scenario")
         return rep
 
     @app.post("/api/analysis/survivability/report")
-    def survivability_report_html(body: dict = Body(...)):
+    def survivability_report_html(body: Dict[str, Any] = Body(...)):
         from lab.report import survivability_report
         return _html(survivability_report(survivability(body)), "survivability.html")
 
@@ -1594,8 +1815,8 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
             raise HTTPException(404, "natija topilmadi")
 
     @app.patch("/api/runs/{project}/{run_id}")
-    def run_label(project: str, run_id: str, body: dict = Body(...)):
-        return runs.update_label(project, run_id, body.get("label", ""))
+    def run_label(project: str, run_id: str, body: RunLabelBody):
+        return runs.update_label(project, run_id, body.label or "")
 
     @app.delete("/api/runs/{project}/{run_id}")
     def run_delete(project: str, run_id: str):
@@ -1610,24 +1831,27 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
             raise HTTPException(404, "natija topilmadi")
 
     def _html(doc, fname):
-        return HTMLResponse(doc, headers={"Content-Disposition": f'inline; filename="{fname}"'})
+        safe_fname = _safe_filename(fname, "report.html")
+        return HTMLResponse(doc, headers={"Content-Disposition": f'inline; filename="{safe_fname}"'})
 
     @app.get("/api/runs/{project}/{run_id}/report.html")
     def run_report_html(project: str, run_id: str):
         from lab.report import run_report
-        return _html(run_report(_run_or_404(project, run_id)), f"{run_id}.html")
+        return _html(run_report(_run_or_404(project, run_id)), f"{_safe_filename(run_id, 'run')}.html")
 
     @app.get("/api/runs/{project}/{id}/report.tex")
     def run_report_tex(project: str, id: str):
         from lab.report_latex import generate_run_latex
+        safe_id_name = _safe_filename(id, "report")
         return Response(generate_run_latex(_run_or_404(project, id)), media_type="application/x-tex",
-                        headers={"Content-Disposition": f'attachment; filename="{id}.tex"'})
+                        headers={"Content-Disposition": f'attachment; filename="{safe_id_name}.tex"'})
 
     @app.get("/api/runs/{project}/{run_id}/report.tex", include_in_schema=False)
     def run_report_tex_alias(project: str, run_id: str):
         from lab.report_latex import generate_run_latex
+        safe_id_name = _safe_filename(run_id, "report")
         return Response(generate_run_latex(_run_or_404(project, run_id)), media_type="application/x-tex",
-                        headers={"Content-Disposition": f'attachment; filename="{run_id}.tex"'})
+                        headers={"Content-Disposition": f'attachment; filename="{safe_id_name}.tex"'})
 
     @app.get("/api/runs/{project}/{run_id}/window")
     def run_window(project: str, run_id: str, start_s: float | None = None, end_s: float | None = None):
@@ -1638,55 +1862,52 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
     def run_export_zip(project: str, run_id: str):
         from lab.report import csv_bundle
         data = csv_bundle(_run_or_404(project, run_id))
+        safe_id_name = _safe_filename(run_id, "run")
         return Response(data, media_type="application/zip",
-                        headers={"Content-Disposition": f'attachment; filename="{run_id}.zip"'})
+                        headers={"Content-Disposition": f'attachment; filename="{safe_id_name}.zip"'})
 
     @app.post("/api/reports/compare")
-    def report_compare(body: dict = Body(...)):
+    def report_compare(body: Dict[str, Any] = Body(...)):
         from lab.report import compare_report
-        project, ids = body.get("project"), body.get("run_ids") or []
-        if not isinstance(ids, list) or not (1 <= len(ids) <= 20):
-            raise ValueError("run_ids: 1..20 ta natija")
-        return _html(compare_report([_run_or_404(project, rid) for rid in ids]), "solishtirish.html")
+        parsed = _validate_body_or_400(ReportCompareBody, body)
+        return _html(compare_report([_run_or_404(parsed.project, rid) for rid in parsed.run_ids]), "solishtirish.html")
 
     @app.post("/api/reports/latex")
-    def report_latex(body: dict = Body(...)):
+    def report_latex(body: Dict[str, Any] = Body(...)):
         from lab.report_latex import generate_run_latex, generate_comparison_latex
-        if not isinstance(body, dict):
-            raise ValueError("so'rov tanasi lug'at bo'lishi kerak")
+        parsed = _validate_body_or_400(ReportLatexBody, body)
 
         # Direct run payload
-        if "run" in body and isinstance(body["run"], dict):
-            run = body["run"]
-            fname = f"{run.get('run_id', 'report')}.tex"
+        if parsed.run is not None:
+            run = parsed.run
+            fname = f"{_safe_filename(run.get('run_id'), 'report')}.tex"
             return Response(generate_run_latex(run), media_type="application/x-tex",
                             headers={"Content-Disposition": f'attachment; filename="{fname}"'})
 
         # Direct runs array
-        if "runs" in body and isinstance(body["runs"], list):
-            target_runs = body["runs"]
-            if not target_runs:
-                raise ValueError("runs: kamida bitta natija kerak")
+        if parsed.runs is not None:
+            target_runs = parsed.runs
             if len(target_runs) == 1:
+                fname = f"{_safe_filename(target_runs[0].get('run_id'), 'report')}.tex"
                 return Response(generate_run_latex(target_runs[0]), media_type="application/x-tex",
-                                headers={"Content-Disposition": f'attachment; filename="{target_runs[0].get("run_id", "report")}.tex"'})
+                                headers={"Content-Disposition": f'attachment; filename="{fname}"'})
             return Response(generate_comparison_latex(target_runs), media_type="application/x-tex",
                             headers={"Content-Disposition": 'attachment; filename="solishtirish.tex"'})
 
         # Project and run_ids or run_id or id
-        project = body.get("project")
-        ids = body.get("run_ids")
-        if ids is None and "run_id" in body:
-            ids = [body["run_id"]]
-        if ids is None and "id" in body:
-            ids = [body["id"]]
-        if not isinstance(ids, list) or not (1 <= len(ids) <= 20):
+        project = parsed.project
+        ids = parsed.run_ids
+        if ids is None and parsed.run_id is not None:
+            ids = [parsed.run_id]
+        if ids is None and parsed.id is not None:
+            ids = [parsed.id]
+        if not project or not isinstance(ids, list) or not (1 <= len(ids) <= 20):
             raise ValueError("run_ids: 1..20 ta natija")
 
         target_runs = [_run_or_404(project, rid) for rid in ids]
         if len(target_runs) == 1:
             doc = generate_run_latex(target_runs[0])
-            fname = f"{ids[0]}.tex"
+            fname = f"{_safe_filename(ids[0], 'report')}.tex"
         else:
             doc = generate_comparison_latex(target_runs)
             fname = "solishtirish.tex"
@@ -1711,7 +1932,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
             state = status(runs, project, study_id)
         except FileNotFoundError:
             raise HTTPException(404, "tadqiqot natijalari topilmadi")
-        return _html(study_report(rs, state), f"{study_id}.html")
+        return _html(study_report(rs, state), f"{_safe_filename(study_id, 'study')}.html")
 
     # ───────────── Telemetriya: L4 Observatory ─────────────
     @app.get("/api/telemetry/streams")
@@ -1924,11 +2145,12 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
         from lab.telemetry.pcap_exporter import export_packets_to_pcap
         from lab.telemetry import telemetry_manager
 
+        safe_limit = max(1, min(int(limit), 5000))
         packets = []
         if stream_id:
             detail = telemetry_manager.get_stream_detail(stream_id)
             if detail and "samples" in detail:
-                for s in detail["samples"][-limit:]:
+                for s in detail["samples"][-safe_limit:]:
                     packets.append({
                         "src_ip": s.get("src_ip", "10.0.0.1"),
                         "dst_ip": s.get("dst_ip", "10.0.0.2"),
@@ -2008,28 +2230,37 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
         from lab.pcap_exporter import export_link_pcap
         proj = driver.project if getattr(driver, "project", None) else {}
         pcap_data = export_link_pcap(proj, driver=driver, lid=lid)
+        safe_lid = _safe_filename(lid, "link")
         return Response(
             content=pcap_data,
             media_type="application/vnd.tcpdump.pcap",
-            headers={"Content-Disposition": f'attachment; filename="link_{lid}.pcap"'},
+            headers={"Content-Disposition": f'attachment; filename="link_{safe_lid}.pcap"'},
         )
+
+    def _load_project_or_empty(name: str) -> Dict[str, Any]:
+        _proj_path(name)  # validate name format strictly (400 on traversal/bad chars)
+        try:
+            return get_project(name, example=False)
+        except HTTPException as exc:
+            if exc.status_code != 404:
+                raise
+            try:
+                return get_project(name, example=True)
+            except HTTPException as exc2:
+                if exc2.status_code != 404:
+                    raise
+                return empty_project(name)
 
     @app.get("/api/automation/ansible")
     @app.get("/api/projects/{name}/export/ansible.zip")
     def export_project_ansible(name: Optional[str] = None):
         from lab.automation.ansible_exporter import generate_ansible_bundle
-        if name:
-            try:
-                proj = get_project(name, example=False)
-            except Exception:
-                try:
-                    proj = get_project(name, example=True)
-                except Exception:
-                    proj = empty_project(name)
+        if name is not None:
+            proj = _load_project_or_empty(name)
         else:
             proj = getattr(driver, "project", None) or empty_project("untitled")
         bundle = generate_ansible_bundle(proj)
-        pname = proj.get("name", name or "netlab")
+        pname = _safe_filename(proj.get("name", name or "netlab"), "netlab")
         return Response(
             content=bundle,
             media_type="application/zip",
@@ -2040,18 +2271,12 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
     @app.get("/api/projects/{name}/export/terraform.tf")
     def export_project_terraform(name: Optional[str] = None):
         from lab.automation.terraform_exporter import generate_terraform_hcl
-        if name:
-            try:
-                proj = get_project(name, example=False)
-            except Exception:
-                try:
-                    proj = get_project(name, example=True)
-                except Exception:
-                    proj = empty_project(name)
+        if name is not None:
+            proj = _load_project_or_empty(name)
         else:
             proj = getattr(driver, "project", None) or empty_project("untitled")
         hcl = generate_terraform_hcl(proj)
-        pname = proj.get("name", name or "netlab")
+        pname = _safe_filename(proj.get("name", name or "netlab"), "netlab")
         return Response(
             content=hcl,
             media_type="text/plain; charset=utf-8",
@@ -2069,12 +2294,13 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
         mode: Optional[str] = None,
     ):
         from lab.security import conntrack_engine
+        safe_limit = max(1, min(int(limit), 1000))
         if mode == "system" and os.path.exists("/proc/net/nf_conntrack"):
             try:
                 with open("/proc/net/nf_conntrack", "r") as f:
                     entries = conntrack_engine.parse_proc_conntrack(f.read())
                     return {
-                        "connections": [e.to_dict() for e in entries[:limit]],
+                        "connections": [e.to_dict() for e in entries[:safe_limit]],
                         "summary": {
                             "total_connections": len(entries),
                             "tcp_established": sum(1 for e in entries if e.tcp_state == "ESTABLISHED"),
@@ -2099,7 +2325,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
         if search:
             filters["search"] = search
 
-        connections = conntrack_engine.get_active_connections(filters)[:limit]
+        connections = conntrack_engine.get_active_connections(filters)[:safe_limit]
         return {
             "connections": connections,
             "summary": conntrack_engine.get_summary_stats(),
@@ -2573,13 +2799,21 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
             return chaos_manager.stop_job(job_id)
         return chaos_manager.emergency_stop_all()
 
-    @app.websocket("/ws/telemetry")
-    async def ws_telemetry(ws: WebSocket):
-        if not same_origin(ws.headers.get("origin"), ws.url):
-            await ws.close(code=1008, reason="Origin denied")
-            return
+    async def _ws_guard(ws: WebSocket) -> bool:
         if not _authorized(ws.cookies, ws.query_params):
             await ws.close(code=4401)
+            return False
+        if not app.state.token and not host_allowed(ws.headers, app.state.allowed_hosts):
+            await ws.close(code=1008, reason="Invalid Host header")
+            return False
+        if is_cross_site_fetch(ws.headers) or not same_origin(ws.headers.get("origin"), ws.url):
+            await ws.close(code=1008, reason="Origin denied")
+            return False
+        return True
+
+    @app.websocket("/ws/telemetry")
+    async def ws_telemetry(ws: WebSocket):
+        if not await _ws_guard(ws):
             return
         await ws.accept()
         from lab.telemetry import telemetry_manager
@@ -2618,11 +2852,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
     # ───────────── WebSocket: hodisalar ─────────────
     @app.websocket("/ws/events")
     async def ws_events(ws: WebSocket):
-        if not same_origin(ws.headers.get("origin"), ws.url):
-            await ws.close(code=1008, reason="Origin denied")
-            return
-        if not _authorized(ws.cookies, ws.query_params):
-            await ws.close(code=4401)
+        if not await _ws_guard(ws):
             return
         await ws.accept()
         q = bus.subscribe()
@@ -2650,11 +2880,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
     # ───────────── WebSocket: terminal ─────────────
     @app.websocket("/ws/term/{name}")
     async def ws_term(ws: WebSocket, name: str, shell: str = "default"):
-        if not same_origin(ws.headers.get("origin"), ws.url):
-            await ws.close(code=1008, reason="Origin denied")
-            return
-        if not _authorized(ws.cookies, ws.query_params):
-            await ws.close(code=4401)
+        if not await _ws_guard(ws):
             return
         await ws.accept()
         loop = asyncio.get_running_loop()
@@ -2763,7 +2989,7 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None):
 
         # Save to projects directory
         os.makedirs(PROJECTS_DIR, exist_ok=True)
-        proj_path = os.path.join(PROJECTS_DIR, "mini_internet.json")
+        proj_path = _safe_resolve_under(PROJECTS_DIR, "mini_internet.json")
         try:
             with open(proj_path, "w", encoding="utf-8") as f:
                 json.dump(proj, f, indent=2, ensure_ascii=False)

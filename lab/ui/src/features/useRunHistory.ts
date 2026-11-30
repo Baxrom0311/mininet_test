@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { isActive, runState } from '@/lib/results'
 import type { RunPage } from '@/lib/types'
@@ -40,7 +40,7 @@ export function useRunHistory(project: string) {
         setData(result); setVersion(value => value+1); setError('')
         delay = result.runs.some(run => isActive(runState(run))) ? 3000 : 15000
       } catch (failure) {
-        if (!controller.signal.aborted) setError(failure instanceof Error ? failure.message : 'Natijalarni yuklab bo‘lmadi')
+        if (!controller.signal.aborted) setError(formatApiError(failure, 'Natijalarni yuklab bo‘lmadi'))
       } finally {
         if (!controller.signal.aborted) { setLoading(false); timer = setTimeout(read,delay) }
       }

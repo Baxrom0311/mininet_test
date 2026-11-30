@@ -269,3 +269,232 @@ class QueueTrackerArgvTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# ───────────────── Path traversal, symlinks, DoS, Origin/Token audit tests ─────────────────
+class SymlinkAndPathContainmentTests(unittest.TestCase):
+    """Loyiha, blueprint, automation va export endpointlarda symlink/traversal himoyasi."""
+
+    def test_project_symlink_outside_root_rejected_and_not_listed(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj_dir = root / "projects"
+            proj_dir.mkdir()
+            outside = root / "secret.json"
+            outside.write_text('{"secret": true}', encoding="utf-8")
+            sym = proj_dir / "escape.json"
+            os.symlink(outside, sym)
+
+            with patch("lab.server.PROJECTS_DIR", str(proj_dir)), \
+                    TestClient(create_app("demo")) as client:
+                listed = client.get("/api/projects").json()["projects"]
+                self.assertEqual([p["name"] for p in listed], [])
+                self.assertEqual(client.get("/api/projects/escape").status_code, 400)
+                self.assertEqual(client.put("/api/projects/escape", json={"devices": {}, "links": {}}).status_code, 400)
+                self.assertEqual(client.delete("/api/projects/escape").status_code, 400)
+                # Outside file must remain untouched
+                self.assertEqual(outside.read_text(encoding="utf-8"), '{"secret": true}')
+
+    def test_project_trailing_newline_rejected(self):
+        with TestClient(create_app("demo")) as client:
+            resp = client.get("/api/projects/valid_name%0A")
+            self.assertEqual(resp.status_code, 400)
+
+    def test_automation_resolve_project_rejects_symlink_escape(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from fastapi import HTTPException
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj_dir = root / "projects"
+            ex_dir = root / "examples"
+            proj_dir.mkdir()
+            ex_dir.mkdir()
+            outside = root / "secret.json"
+            outside.write_text('{"leak": 1}', encoding="utf-8")
+            os.symlink(outside, proj_dir / "leak.json")
+
+            with patch("lab.automation.api.PROJECTS_DIR", str(proj_dir)), \
+                    patch("lab.automation.api.EXAMPLES_DIR", str(ex_dir)):
+                with self.assertRaises(HTTPException) as ctx:
+                    _resolve_project(None, "leak")
+                self.assertEqual(ctx.exception.status_code, 400)
+
+    def test_ansible_and_terraform_export_reject_invalid_project_name(self):
+        with TestClient(create_app("demo")) as client:
+            for url in ("/api/automation/ansible?name=../evil", "/api/automation/terraform?name=../evil"):
+                r = client.get(url)
+                self.assertEqual(r.status_code, 400, url)
+
+    def test_geo_blueprint_and_scale_load_reject_symlink_overwrite(self):
+        import os
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            proj_dir = root / "projects"
+            proj_dir.mkdir()
+            outside = root / "outside.json"
+            outside.write_text("KEEP", encoding="utf-8")
+            os.symlink(outside, proj_dir / "global_transcontinental.json")
+            os.symlink(outside, proj_dir / "tashkent_metro_64.json")
+
+            with patch("lab.server.PROJECTS_DIR", str(proj_dir)), \
+                    TestClient(create_app("demo")) as client:
+                r1 = client.post("/api/geo/blueprints/global_transcontinental/load?start=false")
+                self.assertEqual(r1.status_code, 400)
+                r2 = client.post("/api/geo/scale/load?start=false", json={"topology": "tashkent_metro_64"})
+                # scale/load catches driver/save error into driver_note OR fails cleanly; outside file must NOT be overwritten
+                self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP")
+
+
+class ContentDispositionSanitizationTests(unittest.TestCase):
+    """Export va report endpointlarida Content-Disposition header injection'ga qarshi testlar."""
+
+    def test_converter_export_sanitizes_filename(self):
+        with TestClient(create_app("demo")) as client:
+            proj = {"name": '../../evil"\r\nX-Injected: 1', "devices": {"r1": {"type": "router"}}, "links": {}}
+            for url in ("/api/convert/export/cml", "/api/convert/export/cisco", "/api/convert/export/clab"):
+                r = client.post(url, json=proj)
+                self.assertEqual(r.status_code, 200, url)
+                cd = r.headers.get("content-disposition", "")
+                self.assertNotIn("..", cd)
+                self.assertNotIn("\r", cd)
+                self.assertNotIn("\n", cd)
+                self.assertEqual(cd.count('"'), 2)
+                self.assertNotIn("x-injected", {k.lower() for k in r.headers})
+
+    def test_automation_pyats_post_sanitizes_filename(self):
+        with TestClient(create_app("demo")) as client:
+            proj = {"name": '../../bad"\nInjected', "devices": {"r1": {"type": "router"}}, "links": {}}
+            r = client.post("/api/automation/pyats/testbed", json=proj)
+            self.assertEqual(r.status_code, 200)
+            cd = r.headers.get("content-disposition", "")
+            self.assertNotIn("..", cd)
+            self.assertNotIn("\n", cd)
+
+    def test_report_latex_and_pcap_sanitize_filename(self):
+        with TestClient(create_app("demo")) as client:
+            r1 = client.post("/api/reports/latex", json={"run": {"run_id": '../../evil"\r\nX', "status": "done", "flows": {}}})
+            self.assertEqual(r1.status_code, 200)
+            cd1 = r1.headers.get("content-disposition", "")
+            self.assertNotIn("..", cd1)
+            self.assertNotIn("\r", cd1)
+
+            r2 = client.get('/api/telemetry/pcap/link/l1";evil=1')
+            self.assertEqual(r2.status_code, 200)
+            cd2 = r2.headers.get("content-disposition", "")
+            self.assertNotIn(";", cd2.split("filename=")[-1])
+
+
+class RequestBodySizeDoSTests(unittest.TestCase):
+    """Katta so'rov tanalari (DoS) 413 bilan rad etilishini tekshiradi."""
+
+    def test_server_rejects_oversized_body_with_and_without_content_length(self):
+        app = create_app("demo", max_body_bytes=512)
+        with TestClient(app) as client:
+            # 1. Oversized payload (TestClient sets Content-Length)
+            r1 = client.post("/api/validate", json={"pad": "x" * 1024})
+            self.assertEqual(r1.status_code, 413)
+            # 2. Invalid Content-Length
+            r2 = client.post("/api/validate", content=b"{}", headers={"content-length": "not-a-number"})
+            self.assertEqual(r2.status_code, 400)
+            # 3. Small valid payload passes
+            r3 = client.post("/api/validate", json={"devices": {}, "links": {}})
+            self.assertEqual(r3.status_code, 200)
+
+    def test_converter_rejects_oversized_upload_standalone(self):
+        from unittest.mock import patch
+        from fastapi import FastAPI
+        from lab.converters.api import converters_router
+
+        standalone = FastAPI()
+        standalone.include_router(converters_router)
+        with patch("lab.converters.api.MAX_CONVERTER_BODY_BYTES", 256), \
+                TestClient(standalone) as client:
+            r1 = client.post("/api/convert/import/cml", content=b"nodes:\n" + b"x" * 512)
+            self.assertEqual(r1.status_code, 413)
+            r2 = client.post("/api/convert/import/cml", files={"file": ("topo.yaml", b"x" * 512, "application/x-yaml")})
+            self.assertEqual(r2.status_code, 413)
+            r3 = client.post("/api/convert/export/cml", json={"devices": {"r1": {"type": "router"}}, "pad": "x" * 512})
+            self.assertEqual(r3.status_code, 413)
+
+    def test_qos_policy_rejects_oversized_body_standalone(self):
+        from unittest.mock import patch
+        from fastapi import FastAPI
+        from lab.qos.api import qos_router
+
+        standalone = FastAPI()
+        standalone.include_router(qos_router)
+        with patch("lab.qos.api.MAX_QOS_BODY_BYTES", 128), \
+                TestClient(standalone) as client:
+            r = client.post("/api/qos/policy", json={"name": "P", "description": "x" * 300})
+            self.assertEqual(r.status_code, 413)
+
+
+class MutationAuthAndWebSocketSecurityTests(unittest.TestCase):
+    """Mutatsiya qiluvchi endpointlar va WebSocket'larda Origin/Host/Token himoyasi."""
+
+    def test_sec_fetch_site_cross_site_rejected(self):
+        with TestClient(create_app("demo")) as client:
+            r = client.post("/api/net/stop", headers={"sec-fetch-site": "cross-site"})
+            self.assertEqual(r.status_code, 403)
+
+    def test_same_origin_rejects_empty_target_hostname(self):
+        from lab.web_security import same_origin
+        self.assertFalse(same_origin("http://:80", "ws://:80/ws/events"))
+
+    def test_ipv6_host_allowed_in_no_token_mode(self):
+        app = create_app("demo", None, allowed_hosts={"::1", "localhost"})
+        with TestClient(app) as client:
+            self.assertEqual(client.get("/api/info", headers={"host": "[::1]:8000"}).status_code, 200)
+            self.assertEqual(client.get("/api/info", headers={"host": "evil.example"}).status_code, 400)
+
+    def test_websockets_enforce_allowed_hosts_and_token_order(self):
+        # DNS rebinding protection on WebSockets in --no-token mode
+        app_no_tok = create_app("demo", None, allowed_hosts={"localhost", "testserver"})
+        with TestClient(app_no_tok) as client:
+            for endpoint in ("/ws/events", "/ws/telemetry", "/ws/term/pc1"):
+                with self.assertRaises(WebSocketDisconnect) as ctx:
+                    with client.websocket_connect(
+                        endpoint,
+                        headers={"host": "evil.attacker.com:8000", "origin": "http://evil.attacker.com:8000"},
+                    ):
+                        pass
+                self.assertEqual(ctx.exception.code, 1008, endpoint)
+
+        # Token checked before Origin on all server WebSockets (4401)
+        app_tok = create_app("demo", "secret-tok")
+        with TestClient(app_tok) as client:
+            for endpoint in ("/ws/events", "/ws/telemetry", "/ws/term/pc1"):
+                with self.assertRaises(WebSocketDisconnect) as ctx:
+                    with client.websocket_connect(endpoint, headers={"origin": "http://evil.example"}):
+                        pass
+                self.assertEqual(ctx.exception.code, 4401, endpoint)
+
+    def test_subrouter_mutations_require_token_and_origin(self):
+        with TestClient(create_app("demo", token="sub-secret")) as client:
+            for method, url, payload in (
+                ("post", "/api/qos/simulate", {}),
+                ("post", "/api/routing/bgp/traceroute", {}),
+                ("post", "/api/geo/distance", {"city_a": "Tashkent", "city_b": "Frankfurt"}),
+                ("post", "/api/automation/pyats/testbed", {"devices": {}}),
+                ("post", "/api/convert/export/cml", {"devices": {}}),
+            ):
+                # Without token -> 401
+                r_no_tok = getattr(client, method)(url, json=payload)
+                self.assertEqual(r_no_tok.status_code, 401, url)
+                # Foreign origin -> 403
+                r_bad_orig = getattr(client, method)(url, json=payload, headers={"origin": "http://evil.example"})
+                self.assertEqual(r_bad_orig.status_code, 403, url)
+
