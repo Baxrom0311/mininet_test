@@ -26,7 +26,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import {
   useStore,
   loadProject,
@@ -231,8 +231,8 @@ export function ISPOperatorStudio({ win }: ISPOperatorStudioProps) {
         loadProject(bp)
         toast("Yevroosiyo va Global Tier-1 (128 nodes) kanvasga yuklandi!", 'ok')
       }
-    } catch (e: any) {
-      toast(`Yuklashda xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Yuklashda xato: ${formatApiError(e)}`, 'error')
     }
   }
 

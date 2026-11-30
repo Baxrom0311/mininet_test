@@ -9,7 +9,7 @@ import { PROTO_COLORS, clock, storage } from '@/lib/format'
 import { openWin, useStore } from '@/lib/store'
 import { setHiddenProtos } from './Canvas'
 import { LivePacketDrawer } from './LivePacketDrawer'
-import { api } from '@/lib/api'
+import { api, formatApiError, readApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 const ClusterCliDrawer = lazy(() => import('./ClusterCliDrawer').then((m) => ({ default: m.ClusterCliDrawer })))
@@ -71,7 +71,7 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ packets: payload, filename: `capture_${Date.now()}.pcap` }),
       })
-      if (!res.ok) throw new Error('PCAP yaratishda xatolik')
+      if (!res.ok) throw new Error(await readApiError(res, 'PCAP yaratishda xatolik'))
       const blob = await res.blob()
       const a = document.createElement('a')
       a.href = URL.createObjectURL(blob)
@@ -79,8 +79,8 @@ export function Dock({ collapsed, onToggle }: { collapsed: boolean; onToggle: ()
       a.click()
       setTimeout(() => URL.revokeObjectURL(a.href), 2000)
       toast("Wireshark PCAP fayli yuklab olindi", 'ok')
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e, 'PCAP yaratishda xatolik')}`, 'error')
     }
   }
 
@@ -267,8 +267,8 @@ function ChaosMiniDock() {
       await api.post('/api/chaos/stop', {})
       toast("EMERGENCY STOP: Barcha xaos to'xtatildi, kabellar UP holatiga qaytarildi", 'ok')
       fetchStatus()
-    } catch (e: any) {
-      toast(`Xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xato: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -279,8 +279,8 @@ function ChaosMiniDock() {
       await api.post('/api/chaos/start', { preset, params: { duration_s: 20 } })
       toast(`Xaos (${preset}) ishga tushirildi`, 'warn')
       fetchStatus()
-    } catch (e: any) {
-      toast(`Xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xato: ${formatApiError(e)}`, 'error')
     }
   }
 

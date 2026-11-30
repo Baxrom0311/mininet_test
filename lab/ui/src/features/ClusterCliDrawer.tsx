@@ -18,7 +18,7 @@ import { DeviceIcon } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { devLabel, openWin, useStore, type Win } from '@/lib/store'
 import { WindowFrame } from './WindowFrame'
 import { cn } from '@/lib/utils'
@@ -219,8 +219,8 @@ export function ClusterCliContent({
       setResults(res || {})
       const successCount = Object.values(res || {}).filter((r) => r.ok).length
       toast(`Klaster buyrug'i yakunlandi: ${successCount}/${selectedDevices.length} qurilma OK`, 'ok')
-    } catch (e: any) {
-      toast(`Ijro xatosi: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Ijro xatosi: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }

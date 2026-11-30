@@ -1027,3 +1027,92 @@ class TestTelemetrySecurityOverlayTwinEduValidation:
     def test_internet_dns_trace_domain_too_long(self, client):
         resp = client.post("/api/internet/dns-trace", json={"domain": "a" * 254})
         _assert_error(resp, "internet dns-trace domain > 253")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Qolgan POST/PUT/PATCH endpointlar uchun Pydantic validatsiya testlari
+# ─────────────────────────────────────────────────────────────────────────────
+class TestRemainingMutationValidation:
+    def test_project_save_invalid_version(self, client):
+        resp = client.put("/api/projects/valid_proj_test", json={"version": 9999, "devices": {}, "links": {}})
+        _assert_error(resp, "project save version > 100")
+
+    def test_project_save_non_dict_devices(self, client):
+        resp = client.put("/api/projects/valid_proj_test", json={"devices": ["bad"]})
+        _assert_error(resp, "project save non-dict devices")
+
+    def test_run_label_too_long(self, client):
+        resp = client.patch("/api/runs/proj/run1", json={"label": "x" * 300})
+        _assert_error(resp, "run label > 256")
+
+    def test_run_label_non_string(self, client):
+        resp = client.patch("/api/runs/proj/run1", json={"label": ["bad"]})
+        _assert_error(resp, "run label non-string")
+
+    def test_reports_compare_empty_run_ids(self, client):
+        resp = client.post("/api/reports/compare", json={"project": "ospf_lab", "run_ids": []})
+        _assert_error(resp, "reports compare empty run_ids")
+
+    def test_reports_compare_too_many_run_ids(self, client):
+        resp = client.post("/api/reports/compare", json={
+            "project": "ospf_lab",
+            "run_ids": [f"r{i}" for i in range(21)],
+        })
+        _assert_error(resp, "reports compare > 20 run_ids")
+
+    def test_reports_latex_too_many_runs(self, client):
+        resp = client.post("/api/reports/latex", json={"runs": [{"run_id": f"r{i}"} for i in range(21)]})
+        _assert_error(resp, "reports latex > 20 runs")
+
+    def test_reports_latex_empty_project(self, client):
+        resp = client.post("/api/reports/latex", json={"project": "", "run_ids": ["r1"]})
+        _assert_error(resp, "reports latex empty project")
+
+    def test_experiments_compare_negative_start(self, client):
+        resp = client.post("/api/experiments/compare", json={
+            "project": "ospf_lab", "baseline_id": "e1", "candidate_id": "e2", "start_s": -5.0,
+        })
+        _assert_error(resp, "experiments compare negative start_s")
+
+    def test_experiments_compare_missing_candidate(self, client):
+        resp = client.post("/api/experiments/compare", json={"project": "ospf_lab", "baseline_id": "e1"})
+        _assert_error(resp, "experiments compare missing candidate_id")
+
+    def test_survivability_invalid_targets(self, client):
+        resp = client.post("/api/analysis/survivability", json={
+            "project": {"devices": {}, "links": {}}, "scenario": "s", "targets": "invalid",
+        })
+        _assert_error(resp, "survivability invalid targets")
+
+    def test_survivability_max_cases_overflow(self, client):
+        resp = client.post("/api/analysis/survivability", json={
+            "project": {"devices": {}, "links": {}}, "scenario": "s", "max_cases": 50000,
+        })
+        _assert_error(resp, "survivability max_cases > 20000")
+
+    def test_net_link_patch_strict_bool(self, client):
+        resp = client.patch("/api/net/link/l1", json={"up": "false"})
+        _assert_error(resp, "net link patch string up")
+
+    def test_experiments_repetitions_overflow(self, client):
+        resp = client.post("/api/experiments", json={
+            "project": {"devices": {}, "links": {}}, "scenario": "s", "repetitions": 1000,
+        })
+        _assert_error(resp, "experiments repetitions > 500")
+
+    def test_campaigns_too_many_values(self, client):
+        resp = client.post("/api/campaigns", json={
+            "project": {"devices": {}, "links": {}}, "scenario": "s",
+            "param": {"kind": "link", "link": "l1", "field": "bw"},
+            "values": list(range(12)),
+        })
+        _assert_error(resp, "campaigns values > 8")
+
+    def test_automation_pyats_post_non_dict_devices(self, client):
+        resp = client.post("/api/automation/pyats/testbed", json={"devices": ["bad"]})
+        _assert_error(resp, "automation pyats non-dict devices")
+
+    def test_converter_export_empty_name(self, client):
+        resp = client.post("/api/convert/export/cml", json={"name": "", "devices": {}})
+        _assert_error(resp, "converter export empty name")
+

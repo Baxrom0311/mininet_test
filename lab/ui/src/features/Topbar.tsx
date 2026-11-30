@@ -37,7 +37,7 @@ import { Dialog } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Tip } from '@/components/ui/tooltip'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { on } from '@/lib/bus'
 import {
   emptyProject,
@@ -139,8 +139,8 @@ export function Topbar() {
       const res = await api.post('/api/net/start', { project: p })
       useStore.setState({ status: res })
       toast(`OPNET Namunasi: '${label}' jonli trafik bilan ishga tushdi!`, 'ok')
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     }
   }
 
@@ -192,8 +192,8 @@ export function Topbar() {
       await api.post('/api/chaos/stop', {})
       setChaosActive(false)
       toast("EMERGENCY STOP: Barcha xaos to'xtatildi, kabellar UP holatiga qaytarildi", 'ok')
-    } catch (e: any) {
-      toast(`Xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xato: ${formatApiError(e)}`, 'error')
     }
   }
 
@@ -244,8 +244,8 @@ export function Topbar() {
         if (!p.devices) throw new Error('NetLab loyihasi emas')
         loadProject(p, true)
         setTimeout(canvasApi.fit, 50)
-      } catch (e: any) {
-        toast('Import: ' + e.message, 'error')
+      } catch (e: unknown) {
+        toast('Import: ' + formatApiError(e), 'error')
       }
     }
     f.click()
@@ -371,7 +371,7 @@ export function Topbar() {
                 className="flex items-center gap-2 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-foreground transition-colors"
                 onClick={() => {
                   setProjectMenuOpen(false)
-                  saveProject().then(() => toast('Loyiha saqlandi', 'ok')).catch((e) => toast(e.message, 'error'))
+                  saveProject().then(() => toast('Loyiha saqlandi', 'ok')).catch((e) => toast(formatApiError(e), 'error'))
                 }}
               >
                 <Save className="h-3.5 w-3.5 text-muted-foreground" /> Saqlash <span className="kbd ml-auto">Ctrl S</span>
@@ -735,8 +735,8 @@ export function Topbar() {
             onClick={async () => {
               try {
                 useStore.setState({ status: await api.post('/api/net/capture', { on: !status.capture }) })
-              } catch (e: any) {
-                toast(e.message, 'error')
+              } catch (e: unknown) {
+                toast(formatApiError(e), 'error')
               }
             }}
           >
@@ -846,7 +846,7 @@ export function Topbar() {
 function OpenProjectDialog({ open, onClose, confirmDirty }: { open: boolean; onClose: () => void; confirmDirty: () => boolean }) {
   const [list, setList] = useState<{ projects: { name: string; mtime: number }[]; examples: { name: string }[] } | null>(null)
   useEffect(() => {
-    if (open) api.get('/api/projects').then(setList).catch((e) => toast(e.message, 'error'))
+    if (open) api.get('/api/projects').then(setList).catch((e) => toast(formatApiError(e), 'error'))
   }, [open])
 
   const pick = async (n: string, ex: boolean) => {
@@ -856,8 +856,8 @@ function OpenProjectDialog({ open, onClose, confirmDirty }: { open: boolean; onC
       loadProject(p, ex)
       onClose()
       setTimeout(canvasApi.fit, 60)
-    } catch (e: any) {
-      toast(e.message, 'error')
+    } catch (e: unknown) {
+      toast(formatApiError(e), 'error')
     }
   }
 

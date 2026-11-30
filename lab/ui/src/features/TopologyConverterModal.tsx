@@ -17,7 +17,7 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Dialog } from '@/components/ui/dialog'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { canvasApi } from '@/features/Canvas'
 import {
   CONVERTER_FORMATS,
@@ -88,9 +88,9 @@ export function TopologyConverterModal() {
         setExportContent(res.content || '')
         setExportFilename(res.filename || `${project.name || 'topology'}${currentSpec.ext}`)
       })
-      .catch((err: any) => {
+      .catch((err: unknown) => {
         if (isCancelled) return
-        toast(`Eksport xatosi (${format}): ${err.message}`, 'error')
+        toast(`Eksport xatosi (${format}): ${formatApiError(err)}`, 'error')
         setExportContent('')
       })
       .finally(() => {
@@ -171,12 +171,13 @@ export function TopologyConverterModal() {
         project: importedProj,
       })
       toast("Sintaksis muvaffaqiyatli tekshirildi! Barcha qoidalar to'g'ri.", 'ok')
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const msg = formatApiError(err, 'Topologiyani tahlil qilishda xatolik yuz berdi.')
       setImportValidation({
         ok: false,
-        message: err.message || 'Topologiyani tahlil qilishda xatolik yuz berdi.',
+        message: msg,
       })
-      toast(`Import xatosi: ${err.message}`, 'error')
+      toast(`Import xatosi: ${msg}`, 'error')
     } finally {
       setImportLoading(false)
     }
@@ -201,9 +202,9 @@ export function TopologyConverterModal() {
         targetProject = await api.post<any>(`/api/convert/import/${format}`, {
           content: textToTest,
         })
-      } catch (err: any) {
+      } catch (err: unknown) {
         setImportLoading(false)
-        toast(`Import xatosi: ${err.message}`, 'error')
+        toast(`Import xatosi: ${formatApiError(err)}`, 'error')
         return
       }
     }

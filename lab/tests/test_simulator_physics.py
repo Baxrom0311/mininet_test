@@ -257,6 +257,61 @@ class DemoDriverPhysicsTests(unittest.TestCase):
         self.assertEqual(results[0]["rtt_avg_ms"], results[1]["rtt_avg_ms"])
         self.assertEqual(results[0]["rtt_max_ms"], results[1]["rtt_max_ms"])
 
+    def test_calibrated_short_link_delay_and_pkt_loss_within_10_pct(self):
+        # 1ms one-way => 2ms RTT on 1 hop; ping/traceroute overhead must stay <= 10%
+        proj = _demo_project(delay="1ms", bw=100, loss=0)
+        drv = DemoDriver(EventBus(), seed=42)
+        drv.start(proj)
+        try:
+            p_hop1 = drv.ping("pc1", "r1", count=5)
+            self.assertTrue(p_hop1["ok"])
+            self.assertGreaterEqual(p_hop1["rtt_avg_ms"], 2.0)
+            self.assertLessEqual(p_hop1["rtt_avg_ms"], 2.20)
+
+            p_hop2 = drv.ping("pc1", "pc2", count=5)
+            self.assertTrue(p_hop2["ok"])
+            self.assertGreaterEqual(p_hop2["rtt_avg_ms"], 4.0)
+            self.assertLessEqual(p_hop2["rtt_avg_ms"], 4.40)
+
+            tr = drv.traceroute("pc1", "pc2")
+            self.assertTrue(tr["ok"])
+            self.assertLessEqual(tr["hops"][0]["rtt_ms"], 2.20)
+            self.assertLessEqual(tr["hops"][1]["rtt_ms"], 4.40)
+
+            # _pkt must honor configured link loss %
+            drv.port_config("pc1", 1, {"loss": 10})
+            for i in range(200):
+                drv._pkt("l1", "ab", "TCP", f"pkt {i}", size=1000)
+            drops = drv._port_counters[("pc1", 1)]["drops"]
+            self.assertGreaterEqual(drops, 10)
+            self.assertLessEqual(drops, 35)
+        finally:
+            drv.stop()
+
+    def test_calibrated_scenario_throughput_matches_real_scale_within_10_pct(self):
+        from lab.topogen import generate
+
+        proj = generate("ring", routers=10, hosts=1, flows=4)
+        drv = DemoDriver(EventBus(), seed=42)
+        drv.start(proj)
+        try:
+            res = drv.simulate_scenario_flows()
+            # real-scale-2026-11-06.json: TCP ~85.5-90.9 Mbps on 100Mbps LAN; UDP 5Mbps ~4.73-5.24 Mbps
+            self.assertGreaterEqual(res["f0"]["throughput_bps"], 80_000_000.0)
+            self.assertLessEqual(res["f0"]["throughput_bps"], 100_000_000.0)
+            self.assertGreaterEqual(res["f2"]["throughput_bps"], 80_000_000.0)
+            self.assertLessEqual(res["f2"]["throughput_bps"], 100_000_000.0)
+            self.assertGreaterEqual(res["f1"]["throughput_bps"], 4_500_000.0)
+            self.assertLessEqual(res["f1"]["throughput_bps"], 5_500_000.0)
+            self.assertEqual(res["f1"]["loss_pct"], 0.0)
+            self.assertGreaterEqual(res["f3"]["throughput_bps"], 4_500_000.0)
+            self.assertLessEqual(res["f3"]["throughput_bps"], 5_500_000.0)
+
+            stats = drv._compute_link_stats(drv.project)
+            self.assertTrue(any(st["ab_bps"] > 0 or st["ba_bps"] > 0 for st in stats.values()))
+        finally:
+            drv.stop()
+
 
 class TrafficGenPhysicsTests(unittest.TestCase):
     def test_congestion_loop_never_requests_unlimited_0k_rate(self):
@@ -414,6 +469,38 @@ class ImpairmentsPhysicsTests(unittest.TestCase):
                     runs.append(list(cmds))
                     imp_s.stop()
                 self.assertEqual(runs[0], runs[1])
+        finally:
+            tmp.cleanup()
+
+    def test_parse_base_netem_units_and_reorder_preserves_short_delay(self):
+        from impairments import IMPAIRMENT_EVENTS, Impairments, _parse_base_netem
+
+        d, j, l, lim = _parse_base_netem("delay 500us 100us loss 2.5% limit 150")
+        self.assertAlmostEqual(d, 0.5)
+        self.assertAlmostEqual(j, 0.1)
+        self.assertAlmostEqual(l, 2.5)
+        self.assertEqual(lim, 150)
+
+        tmp = tempfile.TemporaryDirectory()
+        try:
+            s1, s2 = types.SimpleNamespace(name="s1"), types.SimpleNamespace(name="s2")
+            link = types.SimpleNamespace(
+                intf1=types.SimpleNamespace(name="s1-eth1", node=s1),
+                intf2=types.SimpleNamespace(name="s2-eth1", node=s2),
+            )
+            imp = Impairments(types.SimpleNamespace(links=[link]))
+            imp._log = str(Path(tmp.name, "imp_reord.jsonl"))
+            cmds = []
+            ev_reord = dict(next(e for e in IMPAIRMENT_EVENTS if e["name"] == "packet_reorder"))
+            with patch("impairments.locked_cmd", side_effect=lambda _n, c: cmds.append(c) or ""), \
+                 patch("impairments.get_base_netem", return_value="delay 1.0ms 0.0ms loss 0% limit 100"):
+                imp._claim("s1-eth1")
+                imp._apply(link, ev_reord, 5, ("s1-eth1",))
+                import re
+                m_d = re.search(r"delay\s+([\d.]+)ms", cmds[0])
+                self.assertIsNotNone(m_d)
+                self.assertLessEqual(float(m_d.group(1)), 1.5)
+                imp.stop()
         finally:
             tmp.cleanup()
 
@@ -607,6 +694,20 @@ class TelemetryPhysicsTests(unittest.TestCase):
             prev_stalls = pt["stalls"]
             prev_stall_sec = pt["total_stall_sec"]
             prev_switches = pt["quality_switches"]
+
+    def test_lab_cli_lazy_loads_cisco_ios_leaf(self):
+        import subprocess
+        import sys
+
+        code = (
+            "import sys, lab.cli, lab.cli.api\n"
+            "assert 'lab.cli.cisco_ios' not in sys.modules\n"
+            "from lab.cli import CiscoIOSEmulator, InterfaceConfig, PromptMode, cli_router, cli_manager\n"
+            "assert 'lab.cli.cisco_ios' in sys.modules\n"
+            "assert CiscoIOSEmulator and InterfaceConfig and PromptMode and cli_router and cli_manager\n"
+        )
+        res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
 
 if __name__ == "__main__":

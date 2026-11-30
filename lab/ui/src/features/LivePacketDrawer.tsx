@@ -18,6 +18,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
+import { formatApiError, readApiError } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { PROTO_COLORS, clock } from '@/lib/format'
 import { openWin, useStore } from '@/lib/store'
@@ -422,7 +423,7 @@ export function LivePacketDrawer({
         }),
       })
 
-      if (!res.ok) throw new Error("PCAP eksport qilib bo'lmadi")
+      if (!res.ok) throw new Error(await readApiError(res, "PCAP eksport qilib bo'lmadi"))
       const blob = await res.blob()
       const url = URL.createObjectURL(blob)
       const a = document.createElement('a')
@@ -431,8 +432,8 @@ export function LivePacketDrawer({
       a.click()
       setTimeout(() => URL.revokeObjectURL(url), 2000)
       toast("Wireshark (.pcap) fayli muvaffaqiyatli yuklandi!", 'ok')
-    } catch (e: any) {
-      toast(`PCAP xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`PCAP xatolik: ${formatApiError(e, "PCAP eksport qilib bo'lmadi")}`, 'error')
     }
   }
 

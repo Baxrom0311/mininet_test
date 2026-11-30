@@ -17,8 +17,14 @@ from typing import Any, Dict, List, Optional, Union
 from fastapi import APIRouter, Body, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode
 from lab.web_security import same_origin
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("CiscoIOSEmulator", "PromptMode"):
+        from lab.cli import cisco_ios
+        return getattr(cisco_ios, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 COOKIE = "netlab_token"
 
@@ -40,6 +46,8 @@ class CLIManager:
     def get_or_create(self, dev_id: str, app: Optional[Any] = None) -> CiscoIOSEmulator:
         if dev_id in self.sessions:
             return self.sessions[dev_id]
+
+        from lab.cli.cisco_ios import CiscoIOSEmulator
 
         # Check if NetLab driver has active project device data
         if app and hasattr(app, "state") and hasattr(app.state, "driver"):
@@ -337,6 +345,7 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
                     continue
 
                 if msg_type in ("ctrl_z", "end") or msg_dict.get("key") == "\x1a":
+                    from lab.cli.cisco_ios import PromptMode
                     emu.mode = PromptMode.PRIV_EXEC
                     emu.current_intf = None
                     line_buffer = ""
@@ -468,6 +477,7 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
 
                 # Ctrl+Z (return to PRIV_EXEC mode)
                 elif char == "\x1a":
+                    from lab.cli.cisco_ios import PromptMode
                     emu.mode = PromptMode.PRIV_EXEC
                     emu.current_intf = None
                     line_buffer = ""

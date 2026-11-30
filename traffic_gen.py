@@ -716,7 +716,7 @@ class TrafficGen:
                 # yuklab olamiz: o'lchami = bitrate * davomiylik. Yuklash vaqti
                 # tarmoq imkoniyatini aks ettiradi (ilgari `-t int(duration)`
                 # ishlatilgani uchun vaqt tarmoqqa emas, butunlashga bog'liq edi).
-                segment_kb = max(1, int(rate * duration / 8))
+                segment_kb = max(1, int(rate * duration / 8.192))
                 start_t = time.time()
                 out = self._safe_cmd(client,
                     f"iperf3 -c {server.IP()} -p {PORT_ABR} -R -n {segment_kb}K "
