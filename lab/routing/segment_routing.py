@@ -1580,7 +1580,6 @@ class SegmentRoutingEngine:
                 mpls_labels.append(psid.label)
 
         # Construct SRv6 Header for path
-        dst_end = self.get_node_srv6_end_sid(dst)
         path_srv6_list = [self.get_node_srv6_end_sid(n).address for n in path[1:] if self.get_node_srv6_end_sid(n)]
         # RFC 8754 reverse order for segment_list
         srh = SRv6Header(segment_list=list(reversed(path_srv6_list)))

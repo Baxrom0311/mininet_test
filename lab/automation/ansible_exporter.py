@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import io
 import ipaddress
-import re
 from typing import Any, Dict, List, Optional
 import zipfile
 
@@ -59,7 +58,7 @@ def generate_ansible_bundle(project: Optional[Dict[str, Any]] = None) -> bytes:
     proj = project or {}
     proj_name = proj.get("name", "netlab_topology")
     devices = proj.get("devices") or {}
-    links = proj.get("links") or {}
+    proj.get("links") or {}
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:

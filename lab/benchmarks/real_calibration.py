@@ -28,7 +28,7 @@ import time
 
 from lab.real_lock import serial_real_test
 from lab.benchmarks.calibration_probes import Pinger, poll
-from lab.benchmarks.calibration_collection import FIELDS, collect
+from lab.benchmarks.calibration_collection import collect
 from lab.drivers.base import EventBus
 from lab.drivers.mininet_driver import MininetDriver
 from lab.tests.real_integration import load, wait_ping

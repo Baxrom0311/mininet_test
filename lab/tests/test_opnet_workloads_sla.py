@@ -9,7 +9,6 @@ from lab.telemetry.opnet_workloads import (
     VoIPMOSCalculator,
     generate_latex_report,
 )
-from lab.telemetry.manager import TelemetryManager
 
 
 class TestOpnetWorkloadsAndSLA(unittest.TestCase):

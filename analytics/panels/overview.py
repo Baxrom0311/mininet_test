@@ -1,6 +1,5 @@
 """Umumiy statistika: har dataset necha qator, routing rejimlar taqsimoti."""
 
-import tkinter as tk
 from tkinter import ttk
 
 

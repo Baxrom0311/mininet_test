@@ -5,6 +5,7 @@ ham shu yerda amalga oshiriladi."""
 import json
 import os
 import random
+import re
 import shlex
 import threading
 import time
@@ -63,11 +64,21 @@ ANOMALY_MIX = [
 # TCP congestion control algoritmlari
 TCP_CC_ALGORITHMS = ["cubic", "reno", "bbr"]
 
+# iperf3 server bir vaqtda faqat BITTA testga xizmat qiladi ("server is busy").
+# Shuning uchun bir vaqtda ishlashi mumkin bo'lgan har bir oqim o'z portiga ega:
+#   5201/5202 — _app_loop (TCP/UDP), 5203 — fon oqimi, 5204 — ABR, 5205 — data_exfil,
+#   5300+i — burst (i = klient indeksi), 5300+N+i — congestion_gen.
+PORT_APP_TCP, PORT_APP_UDP, PORT_BACKGROUND = 5201, 5202, 5203
+PORT_ABR, PORT_EXFIL = 5204, 5205
+PORT_PER_CLIENT_BASE = 5300
+
 
 class TrafficGen:
-    def __init__(self, net, topo):
+    def __init__(self, net, topo, seed=None):
         self.net = net
         self.topo = topo
+        self._seed = seed
+        self._rng = random.Random(seed) if seed is not None else None
         self._running = False
         self._threads = []
         self._log = os.path.join(DATA_DIR, "stats/traffic_log.jsonl")
@@ -83,6 +94,11 @@ class TrafficGen:
         self._dns_cache = {}  # DNS cache simulyatsiyasi
         self._conn_counter = 0
         self._host_cc = {}  # host_name -> TCP congestion control algoritmi
+        self._client_index = {n: i for i, n in enumerate(self.clients)}
+
+    def _rand(self):
+        rng = getattr(self, "_rng", None)
+        return rng if rng is not None else random
 
     def _safe_cmd(self, host, cmd_str):
         # locked_cmd — bir node'da bir vaqtda faqat bitta .cmd() ishlashini
@@ -115,6 +131,12 @@ class TrafficGen:
         # Muvaffaqiyatli test chiqishida doim natija jadvali/"sender" bo'ladi.
         return ("sender" in low) or ("receiver" in low) or ("bitrate" in low)
 
+    def _burst_port(self, client):
+        return PORT_PER_CLIENT_BASE + self._client_index[client.name]
+
+    def _congestion_port(self, client):
+        return PORT_PER_CLIENT_BASE + len(self.clients) + self._client_index[client.name]
+
     def _get_load_factor(self):
         """Vaqtga bog'liq yuklanish koeffitsienti (diurnal pattern)."""
         elapsed = time.time() - self._sim_start
@@ -124,11 +146,13 @@ class TrafficGen:
         morning_peak = 0.4 * max(0, math.exp(-0.5 * (sim_hour - 12) ** 2 / 4))
         evening_peak = 0.5 * max(0, math.exp(-0.5 * (sim_hour - 20) ** 2 / 3))
         night_dip = -0.2 * max(0, math.exp(-0.5 * (sim_hour - 4) ** 2 / 4))
-        noise = random.uniform(-0.05, 0.05)
+        noise = self._rand().uniform(-0.05, 0.05)
         return max(0.1, min(1.0, base + morning_peak + evening_peak + night_dip + noise))
 
     def start(self):
         self._running = True
+        if getattr(self, "_seed", None) is not None:
+            self._rng = random.Random(self._seed)
         srv_list = list(self.servers.values())
 
         # ── 1. Real HTTP serverlar ──
@@ -137,10 +161,11 @@ class TrafficGen:
         # oqimi 5201'dagi yagona test daemon'ini band qilib qo'yardi, shu
         # sababli ko'p foreground TCP test rad etilardi (lekin baribir
         # "bajarilgan" deb loglanardi). Endi fon oqimi 5203'da yashaydi.
+        n_cli = len(self.clients)
+        daemon_ports = ([PORT_APP_TCP, PORT_APP_UDP, PORT_BACKGROUND, PORT_ABR, PORT_EXFIL]
+                        + list(range(PORT_PER_CLIENT_BASE, PORT_PER_CLIENT_BASE + 2 * n_cli)))
         for name, host in self.servers.items():
-            self._safe_cmd(host, "iperf3 -s -p 5201 -D 2>/dev/null")
-            self._safe_cmd(host, "iperf3 -s -p 5202 -D 2>/dev/null")
-            self._safe_cmd(host, "iperf3 -s -p 5203 -D 2>/dev/null")
+            self._safe_cmd(host, " ; ".join(f"iperf3 -s -p {p} -D 2>/dev/null" for p in daemon_ports))
             # Real HTTP server (Python) — yengil fayllar
             self._safe_cmd(host, "mkdir -p /tmp/www")
             self._safe_cmd(host, "dd if=/dev/urandom of=/tmp/www/small.bin bs=1K count=5 2>/dev/null")
@@ -153,18 +178,18 @@ class TrafficGen:
         # Server tomonining CC algoritmi ham muhim — server->client yuklab
         # olishda oqim server tomonidagi algoritm bilan boshqariladi.
         for name, host in list(self.clients.items()) + list(self.servers.items()):
-            cc = random.choice(TCP_CC_ALGORITHMS)
+            cc = self._rand().choice(TCP_CC_ALGORITHMS)
             self._safe_cmd(host, f"sysctl -w net.ipv4.tcp_congestion_control={cc} 2>/dev/null")
             self._host_cc[name] = cc
             self._log_event("tcp_cc_set", name, "", "config", cc, tcp_cc=cc)
 
         # ── 3. Background traffic ──
         for name, client in self.clients.items():
-            srv = random.choice(srv_list)
-            bw = random.choice(["30K", "50K", "100K"])
+            srv = self._rand().choice(srv_list)
+            bw = self._rand().choice(["30K", "50K", "100K"])
             # Fon oqimi ALOHIDA 5203 portida — 5201/5202 foreground testlar
             # uchun bo'sh qoladi.
-            self._safe_cmd(client, f"iperf3 -c {srv.IP()} -p 5203 -t 86400 -b {bw} --logfile /dev/null &")
+            self._safe_cmd(client, f"iperf3 -c {srv.IP()} -p {PORT_BACKGROUND} -t 86400 -b {bw} --logfile /dev/null &")
             self._log_event("background", name, srv.name, "tcp", bw, tcp_cc=self._host_cc.get(name))
 
         # ── 4. Barcha loop'lar ──
@@ -180,15 +205,19 @@ class TrafficGen:
         self._running = False
         for h in list(self.servers.values()) + list(self.clients.values()):
             self._safe_cmd(h, "killall -9 iperf3 2>/dev/null")
+        # `python3 -m http.server 80 &` host namespace'ida qolib ketmasin
+        for h in self.servers.values():
+            self._safe_cmd(h, "pkill -f 'http.server 80' 2>/dev/null")
         for t in self._threads:
             t.join(timeout=5)
 
     def _app_loop(self):
         srv_list = list(self.servers.values())
         cli_list = list(self.clients.values())
+        rng = self._rand()
         while self._running:
             load = self._get_load_factor()
-            r = random.random()
+            r = rng.random()
             cumul = 0
             chosen = TRAFFIC_MIX[0]
             for mix in TRAFFIC_MIX:
@@ -198,12 +227,13 @@ class TrafficGen:
                     break
             name, _, proto, rate_range = chosen
             # Rate scales with load factor
-            base_rate = random.randint(rate_range[0], rate_range[1])
-            rate = int(base_rate * load)
-            duration = random.randint(2, 20)
-            client = random.choice(cli_list)
-            server = random.choice(srv_list)
-            port = 5201 if proto == "tcp" else 5202
+            base_rate = rng.randint(rate_range[0], rate_range[1])
+            # -b 0 iperf3'da "cheksiz" degani — past yuklamada ham kamida 1K.
+            rate = max(1, int(base_rate * load))
+            duration = rng.randint(2, 20)
+            client = rng.choice(cli_list)
+            server = rng.choice(srv_list)
+            port = PORT_APP_TCP if proto == "tcp" else PORT_APP_UDP
             flag = "" if proto == "tcp" else "-u "
             dscp_name, tos, band = DSCP_MAP.get(name, DEFAULT_DSCP)
             # Foreground testni SINXRON (background `&` emas) ishga tushiramiz
@@ -218,22 +248,25 @@ class TrafficGen:
                 self._log_event(name, client.name, server.name, proto, f"{rate}K",
                                load_factor=round(load, 2), tcp_cc=self._host_cc.get(client.name),
                                dscp=dscp_name, queue_band=band, connected=True)
-            time.sleep(random.uniform(0.3, 2.0))
+            time.sleep(rng.uniform(0.3, 2.0))
 
     def _burst_loop(self):
+        rng = self._rand()
         while self._running:
-            time.sleep(random.randint(15, 50))
+            time.sleep(rng.randint(15, 50))
             if not self._running:
                 break
             load = self._get_load_factor()
-            if random.random() > load:
+            if rng.random() > load:
                 continue  # Kechasi burst kam
-            srv = random.choice(list(self.servers.values()))
-            clients = random.sample(list(self.clients.values()), min(3, len(self.clients)))
+            if not self.clients or not self.servers:
+                continue
+            srv = rng.choice(list(self.servers.values()))
+            clients = rng.sample(list(self.clients.values()), min(3, len(self.clients)))
             dscp_name, tos, band = DSCP_MAP["web"]  # burst = to'satdan interaktiv yuklanish
             for c in clients:
-                rate = random.randint(2000, 8000)
-                self._safe_cmd(c, f"iperf3 -c {srv.IP()} -p 5201 -t 3 -b {rate}K -S {tos} --logfile /dev/null &")
+                rate = rng.randint(2000, 8000)
+                self._safe_cmd(c, f"iperf3 -c {srv.IP()} -p {self._burst_port(c)} -t 3 -b {rate}K -S {tos} --logfile /dev/null &")
             self._log_event("burst", ",".join(c.name for c in clients), srv.name, "tcp", "high",
                            load_factor=round(load, 2),
                            tcp_cc=",".join(self._host_cc.get(c.name, "") for c in clients),
@@ -241,22 +274,28 @@ class TrafficGen:
 
     def _congestion_loop(self):
         """Maxsus congestion - bottleneck linkni to'ldirish."""
+        rng = self._rand()
         while self._running:
-            time.sleep(random.randint(20, 60))
+            time.sleep(rng.randint(20, 60))
             if not self._running:
                 break
             load = self._get_load_factor()
             if load < 0.5:
                 continue
             # Eng kichik bandwidth linkni topish va uni to'ldirish
-            min_bw_link = min(self.topo["links"].items(), key=lambda x: x[1]["bw"])
-            bw = min_bw_link[1]["bw"]
+            if not self.clients or not self.servers or not self.topo.get("links"):
+                continue
+            valid_links = [(k, v) for k, v in self.topo["links"].items() if float(v.get("bw", 0) or 0) > 0]
+            if not valid_links:
+                continue
+            min_bw_link = min(valid_links, key=lambda x: float(x[1]["bw"]))
+            bw = float(min_bw_link[1]["bw"])
             # Bottleneck'ni to'ldiradigan trafik
-            srv = random.choice(list(self.servers.values()))
+            srv = rng.choice(list(self.servers.values()))
             dscp_name, tos, band = DSCP_MAP["bulk"]  # bottleneck to'ldirish = fon trafik
             for c in list(self.clients.values()):
-                rate = int(bw * 1000 * 0.3)  # Link kapasitetining 30%
-                self._safe_cmd(c, f"iperf3 -c {srv.IP()} -p 5201 -t 5 -b {rate}K -S {tos} --logfile /dev/null &")
+                rate = max(1, int(bw * 1000 * 0.3))  # Link kapasitetining 30% (>=1K)
+                self._safe_cmd(c, f"iperf3 -c {srv.IP()} -p {self._congestion_port(c)} -t 5 -b {rate}K -S {tos} --logfile /dev/null &")
             self._log_event("congestion_gen", "all_clients", srv.name, "tcp",
                            f"{bw}Mbps_link", load_factor=round(load, 2),
                            dscp=dscp_name, queue_band=band)
@@ -289,11 +328,11 @@ class TrafficGen:
             except ValueError:
                 pass
             try:
-                bytes_dl = int(float(parts[-2]))
+                bytes_dl = max(0, int(float(parts[-2])))
             except ValueError:
                 pass
             try:
-                time_ms = round(float(parts[-1]) * 1000, 2)
+                time_ms = max(0.0, round(float(parts[-1]) * 1000, 2))
             except ValueError:
                 pass
         return status_code, bytes_dl, time_ms, rc
@@ -313,12 +352,12 @@ class TrafficGen:
         files = ["index.html", "small.bin", "medium.bin", "large.bin"]
         methods = ["GET"] * 8 + ["POST"] * 2  # 80% GET, 20% POST
         curl_w = "%{http_code} %{size_download} %{time_total}"
+        rng = self._rand()
         while self._running:
-            load = self._get_load_factor()
-            client = random.choice(cli_list)
-            server = random.choice(srv_list)
-            method = random.choice(methods)
-            target = random.choice(files)
+            client = rng.choice(cli_list)
+            server = rng.choice(srv_list)
+            method = rng.choice(methods)
+            target = rng.choice(files)
             url = f"http://{server.IP()}/{target}"
             start_t = time.time()
             if method == "GET":
@@ -330,7 +369,7 @@ class TrafficGen:
                 # oqimni --max-time gacha cheksiz xotiraga bufer qilardi. Endi
                 # aniq o'lchamdagi vaqtinchalik faylni --data-binary bilan
                 # yuboramiz.
-                payload_size = random.randint(100, 5000)
+                payload_size = rng.randint(100, 5000)
                 payload_file = f"/tmp/http_post_{client.name}.bin"
                 result = self._safe_cmd(client,
                     f"head -c {payload_size} /dev/urandom > {payload_file} 2>/dev/null; "
@@ -361,7 +400,7 @@ class TrafficGen:
             self._log_event("http", client.name, server.name, "tcp", f"{method}:{target}",
                            status=status_code, response_ms=response_ms,
                            tcp_cc=self._host_cc.get(client.name))
-            time.sleep(random.uniform(0.3, 1.5))
+            time.sleep(rng.uniform(0.3, 1.5))
 
     # ── DNS Resolution zanjiri (root -> TLD -> authoritative) ──
     def _dns_loop(self):
@@ -386,12 +425,13 @@ class TrafficGen:
         # authoritative javob domenning o'z TTL'siga bog'liq.
         ROOT_TTL = 21600   # ~6 soat — root NS ma'lumoti uzoq keshlanadi
         TLD_TTL = 3600     # 1 soat — TLD NS ma'lumoti
-        STAGE_MULT = {"root": (0.8, 1.2), "tld": (1.0, 1.8), "authoritative": (1.0, 2.5)}
+        STAGE_MULT = {"root": (1.0, 1.4), "tld": (1.0, 1.8), "authoritative": (1.0, 2.5)}
         resolution_counter = 0
+        rng = self._rand()
         while self._running:
-            client = random.choice(cli_list)
-            domain, qtype, ttl = random.choice(domains)
-            dns_srv = random.choice(dns_servers)
+            client = rng.choice(cli_list)
+            domain, qtype, ttl = rng.choice(domains)
+            dns_srv = rng.choice(dns_servers)
             tld = domain.rsplit(".", 1)[-1]
             now = time.time()
 
@@ -418,20 +458,29 @@ class TrafficGen:
                     "dns_server": dns_srv.name, "dns_server_ip": dns_srv.IP(),
                     "domain": domain, "query_type": qtype, "ttl": ttl,
                     "stage": "cache", "referral_to": "",
-                    "response_time_ms": round(random.uniform(0.1, 0.5), 2),
+                    "response_time_ms": round(rng.uniform(0.1, 0.5), 2),
                     "cache_hit": True, "source": "cache",
                     "rcode": "NOERROR", "is_suspicious": False,
                 }
                 self._append_dns(entry)
-                time.sleep(random.uniform(0.5, 4.0))
+                time.sleep(rng.uniform(0.5, 4.0))
                 continue
 
             # Bazaviy tarmoq kechikishini bitta real ping bilan o'lchaymiz,
             # so'ng har bosqich shu asosda o'z ulushini qo'shadi (real
             # zanjirda har bosqich alohida RTT sarflaydi).
             start_t = time.time()
-            self._safe_cmd(client, f"ping -c 1 -W 1 {dns_srv.IP()} > /dev/null 2>&1")
+            ping_out = self._safe_cmd(client, f"ping -c 1 -W 1 {dns_srv.IP()} 2>&1; echo RC=$?")
             base_rtt = max((time.time() - start_t) * 1000, 0.2)
+            ping_ok = True
+            if ping_out:
+                m_rtt = re.search(r"time[=<]([\d.]+)\s*ms", ping_out)
+                if m_rtt:
+                    base_rtt = max(0.05, float(m_rtt.group(1)))
+                else:
+                    m_rc = re.search(r"RC=(\d+)", ping_out)
+                    if m_rc and int(m_rc.group(1)) != 0:
+                        ping_ok = False
 
             stages = []
             if not root_fresh:
@@ -446,7 +495,7 @@ class TrafficGen:
             total_time = 0.0
             for stage_name, referral_to in stages:
                 lo, hi = STAGE_MULT[stage_name]
-                stage_time = base_rtt * random.uniform(lo, hi)
+                stage_time = base_rtt * rng.uniform(lo, hi)
                 total_time += stage_time
 
                 is_final = stage_name == "authoritative"
@@ -454,10 +503,12 @@ class TrafficGen:
                 is_suspicious = False
                 if is_final:
                     is_suspicious = "malware" in domain or "hidden" in domain
-                    if is_suspicious:
-                        rcode = random.choice(["NXDOMAIN", "NOERROR", "SERVFAIL"])
-                    elif random.random() < 0.02:
-                        rcode = random.choice(["NXDOMAIN", "SERVFAIL", "REFUSED"])
+                    if not ping_ok:
+                        rcode = "SERVFAIL"
+                    elif is_suspicious:
+                        rcode = rng.choice(["NXDOMAIN", "NOERROR", "SERVFAIL"])
+                    elif rng.random() < 0.02:
+                        rcode = rng.choice(["NXDOMAIN", "SERVFAIL", "REFUSED"])
 
                 entry = {
                     "ts": now, "resolution_id": resolution_id,
@@ -471,7 +522,7 @@ class TrafficGen:
                     "rcode": rcode, "is_suspicious": is_suspicious,
                 }
                 self._append_dns(entry)
-            time.sleep(random.uniform(0.5, 4.0))
+            time.sleep(rng.uniform(0.5, 4.0))
 
     def _append_dns(self, entry):
         try:
@@ -485,18 +536,18 @@ class TrafficGen:
         """Xavfli/anomal trafik — IDS/IPS dataset uchun."""
         cli_list = list(self.clients.values())
         srv_list = list(self.servers.values())
-        all_hosts = list(self.net.hosts)
+        rng = self._rand()
         while self._running:
-            time.sleep(random.randint(5, 20))
+            time.sleep(rng.randint(5, 20))
             if not self._running:
                 break
             load = self._get_load_factor()
             # Anomallar tunda ko'p (attackerlar tunda faol)
             anomaly_prob = 0.6 if load < 0.3 else 0.35
-            if random.random() > anomaly_prob:
+            if rng.random() > anomaly_prob:
                 continue
 
-            r = random.random()
+            r = rng.random()
             cumul = 0
             chosen = ANOMALY_MIX[0]
             for mix in ANOMALY_MIX:
@@ -506,9 +557,9 @@ class TrafficGen:
                     break
 
             a_name, _, proto, rate_range = chosen
-            attacker = random.choice(cli_list)
-            target = random.choice(srv_list)
-            duration = random.randint(2, 15)
+            attacker = rng.choice(cli_list)
+            target = rng.choice(srv_list)
+            duration = rng.randint(2, 15)
 
             commands = []
             targets = [target.IP()]
@@ -516,22 +567,22 @@ class TrafficGen:
                 commands.append(command)
 
             if a_name == "port_scan":
-                start_port = random.randint(1, 1000)
-                count = random.randint(5, 20)
+                start_port = rng.randint(1, 1000)
+                count = rng.randint(5, 20)
                 enqueue(attacker,
                     f"hping3 -S -p ++{start_port} -c {count} "
                     f"{target.IP()} 2>/dev/null &")
                 details = f"ports={start_port}-{start_port+count}"
             elif a_name == "syn_flood":
-                count = random.randint(50, 200)
-                port = random.choice([80, 443, 22, 8080])
+                count = rng.randint(50, 200)
+                port = rng.choice([80, 443, 22, 8080])
                 enqueue(attacker,
                     f"hping3 -S -p {port} -i u10000 "
                     f"-c {count} {target.IP()} 2>/dev/null &")
                 details = f"port={port} count={count}"
             elif a_name == "udp_flood":
-                count = random.randint(50, 200)
-                port = random.choice([53, 123, 161, 1900])
+                count = rng.randint(50, 200)
+                port = rng.choice([53, 123, 161, 1900])
                 enqueue(attacker,
                     f"hping3 --udp -p {port} -i u10000 -c {count} {target.IP()} 2>/dev/null &")
                 details = f"port={port} count={count}"
@@ -547,19 +598,19 @@ class TrafficGen:
                 enqueue(attacker, f"ping -c 1 -W 1 {subnet}.254 > /dev/null 2>&1 &")
                 details = f"subnet={subnet}.0/24"
             elif a_name == "brute_force":
-                for _ in range(random.randint(2, 5)):
+                for _ in range(rng.randint(2, 5)):
                     enqueue(attacker,
                         f"curl -s -o /dev/null --max-time 2 "
-                        f"'http://{target.IP()}/login?user=admin&pass={random.randint(1000,9999)}' 2>/dev/null &")
+                        f"'http://{target.IP()}/login?user=admin&pass={rng.randint(1000,9999)}' 2>/dev/null &")
                 details = "http_brute_force"
             elif a_name == "data_exfil":
-                rate = random.randint(rate_range[0], rate_range[1])
+                rate = rng.randint(rate_range[0], rate_range[1])
                 enqueue(attacker,
-                    f"iperf3 -c {target.IP()} -p 5201 -t {min(duration,5)} -b {rate}K --logfile /dev/null &")
+                    f"iperf3 -c {target.IP()} -p {PORT_EXFIL} -t {min(duration,5)} -b {rate}K --logfile /dev/null &")
                 details = f"exfil_rate={rate}K"
             else:
                 # slowloris
-                for _ in range(random.randint(2, 5)):
+                for _ in range(rng.randint(2, 5)):
                     enqueue(attacker,
                         f"curl -s -o /dev/null --max-time {min(duration,5)} "
                         f"http://{target.IP()}/large.bin 2>/dev/null &")
@@ -592,24 +643,18 @@ class TrafficGen:
     # ── TCP Connection state tracking ──
     def _connection_state_loop(self):
         """TCP connection holatlari — SYN, ESTABLISHED, FIN_WAIT, TIME_WAIT."""
+        rng = self._rand()
         while self._running:
             time.sleep(8)
             if not self._running:
                 break
-            for host in random.sample(list(self.net.hosts), min(4, len(self.net.hosts))):
+            for host in rng.sample(list(self.net.hosts), min(4, len(self.net.hosts))):
                 try:
                     # ss (socket statistics) orqali connection holatlarini o'qish
-                    result = self._safe_cmd(host, "ss -tan state all 2>/dev/null | tail -30")
+                    result = self._safe_cmd(host, "ss -tan 2>/dev/null")
                     if not result:
                         continue
-                    states = {"LISTEN": 0, "SYN-SENT": 0, "SYN-RECV": 0,
-                              "ESTAB": 0, "FIN-WAIT-1": 0, "FIN-WAIT-2": 0,
-                              "CLOSE-WAIT": 0, "CLOSING": 0, "LAST-ACK": 0,
-                              "TIME-WAIT": 0, "CLOSED": 0}
-                    for line in result.split("\n"):
-                        for state in states:
-                            if state in line:
-                                states[state] += 1
+                    states = self._count_tcp_states(result)
                     entry = {
                         "ts": time.time(), "host": host.name, "host_ip": host.IP(),
                         **states,
@@ -624,6 +669,21 @@ class TrafficGen:
                 except Exception:
                     pass
 
+    _TCP_STATES = ("LISTEN", "SYN-SENT", "SYN-RECV", "ESTAB", "FIN-WAIT-1", "FIN-WAIT-2",
+                   "CLOSE-WAIT", "CLOSING", "LAST-ACK", "TIME-WAIT", "CLOSED")
+
+    @classmethod
+    def _count_tcp_states(cls, ss_output):
+        """`ss -tan` chiqishidagi har qatorning BIRINCHI ustuni (State) bo'yicha sanaydi.
+        Ilgari `| tail -30` jami sonni 30 bilan cheklardi (SYN flood paytida aynan
+        eng muhim qiymat kesilardi) va substring moslash ishlatilardi."""
+        states = dict.fromkeys(cls._TCP_STATES, 0)
+        for line in ss_output.splitlines():
+            parts = line.split(None, 1)
+            if parts and parts[0] in states:
+                states[parts[0]] += 1
+        return states
+
     # ── Adaptive Bitrate Streaming (ABR) ──
     def _adaptive_bitrate_loop(self):
         """Video streaming — bitrate dinamik o'zgaradi tarmoq holatiga qarab."""
@@ -633,47 +693,53 @@ class TrafficGen:
             ("240p", 300), ("360p", 700), ("480p", 1500),
             ("720p", 3000), ("1080p", 6000), ("4K", 15000),
         ]
+        rng = self._rand()
         while self._running:
-            time.sleep(random.randint(5, 15))
+            time.sleep(rng.randint(5, 15))
             if not self._running:
                 break
             load = self._get_load_factor()
-            if random.random() > load * 0.6:
+            if rng.random() > load * 0.6:
                 continue
-            client = random.choice(cli_list)
-            server = random.choice(srv_list)
+            client = rng.choice(cli_list)
+            server = rng.choice(srv_list)
             # Avval kichik segment (bitrate probe)
             current_quality = 2  # 480p dan boshlash
-            segments = random.randint(3, 8)
+            segments = rng.randint(3, 8)
             for seg in range(segments):
                 if not self._running:
                     break
                 quality_name, bitrate = quality_levels[current_quality]
-                duration = random.uniform(2, 4)  # segment davomiyligi
-                rate = int(bitrate * random.uniform(0.8, 1.2))
+                duration = rng.uniform(2, 4)  # segment davomiyligi (s)
+                rate = int(bitrate * rng.uniform(0.8, 1.2))
+                # Segmentni server->klient (-R) yo'nalishida, tezlik cheklovisiz
+                # yuklab olamiz: o'lchami = bitrate * davomiylik. Yuklash vaqti
+                # tarmoq imkoniyatini aks ettiradi (ilgari `-t int(duration)`
+                # ishlatilgani uchun vaqt tarmoqqa emas, butunlashga bog'liq edi).
+                segment_kb = max(1, int(rate * duration / 8))
                 start_t = time.time()
-                self._safe_cmd(client,
-                    f"iperf3 -c {server.IP()} -p 5201 -t {int(duration)} -b {rate}K --logfile /dev/null")
+                out = self._safe_cmd(client,
+                    f"iperf3 -c {server.IP()} -p {PORT_ABR} -R -n {segment_kb}K "
+                    f"--connect-timeout 2000 2>&1")
                 real_time = time.time() - start_t
-                # Buffer ratio — agar segment tez yuklansa quality oshadi
-                buffer_ratio = duration / max(real_time, 0.1)
+                if not self._iperf_connected(out):
+                    # Segment yuklanmadi — bu tez tarmoq emas, uzilish.
+                    self._log_event("abr_stream", client.name, server.name, "tcp",
+                                   f"{quality_name}:{rate}K", rebuffer=True, buffer_ratio=0.0,
+                                   segment_kb=segment_kb, connected=False)
+                    if current_quality > 0:
+                        current_quality -= 1
+                    continue
+                buffer_ratio = duration / max(real_time, 0.01)
                 if buffer_ratio > 1.5 and current_quality < len(quality_levels) - 1:
                     current_quality += 1  # Quality up
                 elif buffer_ratio < 0.8 and current_quality > 0:
                     current_quality -= 1  # Quality down (buffering)
-                rebuffer = real_time > duration * 1.2
-                entry = {
-                    "ts": time.time(), "client": client.name, "server": server.name,
-                    "segment": seg, "quality": quality_name, "bitrate_kbps": rate,
-                    "segment_duration_sec": round(duration, 2),
-                    "download_time_sec": round(real_time, 2),
-                    "buffer_ratio": round(buffer_ratio, 2),
-                    "rebuffer_event": rebuffer,
-                    "quality_change": seg > 0,
-                }
+                rebuffer = real_time > duration
                 self._log_event("abr_stream", client.name, server.name, "tcp",
                                f"{quality_name}:{rate}K", rebuffer=rebuffer,
-                               buffer_ratio=round(buffer_ratio, 2))
+                               buffer_ratio=round(buffer_ratio, 2), segment_kb=segment_kb,
+                               download_time_sec=round(real_time, 3), connected=True)
 
     def _log_event(self, traffic_type, client, server, proto, rate, **extra):
         entry = {"ts": time.time(), "type": traffic_type, "client": client,

@@ -15,8 +15,7 @@ import copy
 import csv
 import io
 import ipaddress
-import math
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Union
 
 
 def ip_to_int(ip_str: str) -> int:
@@ -314,7 +313,6 @@ def apply_ip_plan(project: Dict[str, Any], allocations: Union[Dict[str, Any], Li
         first_usable = subnet.get("first_usable")
         dev_name = subnet.get("device")
         ifname = subnet.get("interface")
-        vlan = subnet.get("vlan")
         sub_name = subnet.get("name", "Subnet")
 
         if not cidr or prefix_len is None:
@@ -482,7 +480,6 @@ def export_cisco_ios(allocations: Union[Dict[str, Any], List[Dict[str, Any]]]) -
         req_hosts = sub.get("requested_hosts", 0)
         usable_hosts = sub.get("usable_hosts", 0)
         vlan = sub.get("vlan")
-        dev = sub.get("device", "")
         raw_ifname = sub.get("interface", "")
 
         # Interfeys nomini Cisco standartiga moslashtirish

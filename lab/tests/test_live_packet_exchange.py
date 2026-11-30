@@ -1,42 +1,44 @@
 """End-to-end verification test for live packet exchange over WebSocket.
 
-Connects to the running server's ws://127.0.0.1:8080/ws/events and asserts:
+Opt-in: runs only with NETLAB_LIVE_SERVER=1 against a server started with --no-token
+(default http://127.0.0.1:8080, override with NETLAB_LIVE_URL). WARNING: it stops the
+project currently running on that server and starts enterprise_backbone_lab.
+
+Connects to the server's /ws/events and asserts:
 1. Continuous packet events (type: 'packet') are received.
-2. Multiple protocols (HTTP, DNS, OSPF, STP, ICMP, UDP) are actively present.
+2. Core protocols (OSPF, STP, ICMP, ARP) are present and dropped packets are reported.
 3. Link traffic utilization stats (type: 'stats') reflect active traffic.
 """
 
 import asyncio
 import json
+import os
 import unittest
 import httpx
 import websockets
 
-SERVER_HTTP_URL = "http://127.0.0.1:8080"
-SERVER_WS_URL = "ws://127.0.0.1:8080/ws/events"
-LAB_TOPOLOGY_PATH = "lab/examples/enterprise_backbone_lab.json"
+SERVER_HTTP_URL = os.environ.get("NETLAB_LIVE_URL", "http://127.0.0.1:8080").rstrip("/")
+SERVER_WS_URL = "ws" + SERVER_HTTP_URL[len("http"):] + "/ws/events"
+LAB_TOPOLOGY_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "examples", "enterprise_backbone_lab.json",
+)
 
 
+@unittest.skipUnless(os.environ.get("NETLAB_LIVE_SERVER") == "1",
+                     "live server test: set NETLAB_LIVE_SERVER=1 to run")
 class TestLivePacketExchange(unittest.TestCase):
     """End-to-end live packet exchange verification suite."""
 
     def test_live_packet_exchange_stream(self):
-        # Gracefully skip if external live server daemon is not currently active
-        try:
-            with httpx.Client(timeout=1.0) as check_client:
-                st_chk = check_client.get(f"{SERVER_HTTP_URL}/api/net/status")
-                if st_chk.status_code != 200:
-                    self.skipTest("Live server returned non-200 on /api/net/status")
-        except Exception as exc:
-            self.skipTest(f"Live server not currently reachable on 8080: {exc}")
-
         async def run_ws_verification():
-            # Ensure topology file exists and is valid
             with open(LAB_TOPOLOGY_PATH, "r", encoding="utf-8") as f:
                 project = json.load(f)
 
             async with httpx.AsyncClient() as client:
-                st = (await client.get(f"{SERVER_HTTP_URL}/api/net/status")).json()
+                st_resp = await client.get(f"{SERVER_HTTP_URL}/api/net/status", timeout=5.0)
+                self.assertEqual(st_resp.status_code, 200, st_resp.text)
+                st = st_resp.json()
                 if not st.get("running") or st.get("project") != project.get("name"):
                     if st.get("running"):
                         await client.post(f"{SERVER_HTTP_URL}/api/net/stop", timeout=5.0)
@@ -70,18 +72,15 @@ class TestLivePacketExchange(unittest.TestCase):
                     except asyncio.TimeoutError:
                         pass
 
-            # Protocol validations: Core protocols always present (OSPF, STP, ICMP, ARP, UDP, etc.)
-            core_protocols = {"OSPF", "STP", "ICMP", "ARP", "UDP", "IPv6", "other"}
-            self.assertTrue(
-                len(protocols.intersection(core_protocols)) >= 2,
-                f"Expected at least 2 active protocols in stream, got: {protocols}"
+            # Core control-plane protocols must always be present.
+            required = {"OSPF", "STP", "ICMP", "ARP"}
+            missing = required - protocols
+            self.assertFalse(
+                missing,
+                f"Missing expected protocols in live stream: {missing}. Observed: {protocols}",
             )
             drops = [p for p in packets if p.get("dropped") is True]
-            self.assertGreaterEqual(
-                len(drops),
-                0,
-                f"Drops recorded in stream: {len(drops)}"
-            )
+            self.assertGreater(len(drops), 0, "Expected dropped packets in stream, got 0")
             self.assertGreaterEqual(
                 len(packets),
                 25,

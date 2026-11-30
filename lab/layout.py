@@ -14,7 +14,7 @@ Taqdim etiladigan funksiyalar:
 from __future__ import annotations
 import copy
 import math
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any
 
 
 def _build_graph(project: dict) -> tuple[dict[str, dict], dict[str, set[str]]]:

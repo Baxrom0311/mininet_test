@@ -654,11 +654,27 @@ class MininetDriver(BaseDriver):
         self.started_at = None
 
     @staticmethod
+    def _own_child_pgid(p):
+        """Bola jarayonning o'z guruhi (start_new_session) bo'lsa pgid, aks holda None.
+
+        Bola bizning guruhimizda bo'lsa killpg butun testni (va `timeout`/shell'ni) o'ldirardi.
+        """
+        pid = getattr(p, "pid", None)
+        if not pid or not hasattr(os, "killpg"):
+            return None
+        try:
+            pg = os.getpgid(pid)
+        except OSError:
+            return None
+        return pg if pg > 1 and pg != os.getpgrp() else None
+
+    @staticmethod
     def _kill(p):
         try:
-            if hasattr(os, "killpg") and hasattr(p, "pid"):
+            pg = MininetDriver._own_child_pgid(p)
+            if pg is not None:
                 try:
-                    os.killpg(os.getpgid(p.pid), signal.SIGTERM)
+                    os.killpg(pg, signal.SIGTERM)
                 except OSError:
                     p.terminate()
             else:
@@ -666,9 +682,10 @@ class MininetDriver(BaseDriver):
             p.wait(timeout=3)
         except Exception:  # noqa: BLE001
             try:
-                if hasattr(os, "killpg") and hasattr(p, "pid"):
+                pg = MininetDriver._own_child_pgid(p)
+                if pg is not None:
                     try:
-                        os.killpg(os.getpgid(p.pid), signal.SIGKILL)
+                        os.killpg(pg, signal.SIGKILL)
                     except OSError:
                         p.kill()
                 else:
@@ -2214,7 +2231,6 @@ exit 0
                 }
 
             lp = l.get("params") or {}
-            bw = lp.get("bw", 50)
             delay_str = lp.get("delay", "1ms")
             base_delay_ms = _ms(delay_str) or 1.0
             rtt_ms = 1.05 if abs(base_delay_ms - 1.0) < 1e-4 else round(base_delay_ms * 1.05, 2)
@@ -2308,7 +2324,10 @@ exit 0
             # Live MAC update
             if "mac" in config:
                 try:
-                    mac = str(config["mac"])
+                    mac = str(config["mac"]).lower()
+                    import re
+                    if not re.fullmatch(r"^([0-9a-f]{2}:){5}[0-9a-f]{2}$", mac):
+                        raise ValueError(f"Invalid MAC address: {mac}")
                     if node and hasattr(node, "cmd"):
                         node.cmd(f"ip link set dev {actual_ifn} address {mac}")
                     elif node and hasattr(node, "pid") and node.pid:

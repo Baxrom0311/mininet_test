@@ -16,22 +16,17 @@ Covers:
 9. JSON serialization and deserialization roundtrip.
 """
 
-import json
 import pytest
 from lab.routing.segment_routing import (
-    CandidatePath,
     SegmentRoutingEngine,
     SegmentRoutingGlobalBlock,
-    SRLink,
     SRMPLSSegment,
     SRMPLSSegmentType,
-    SRNode,
     SRPolicy,
     SRv6Behavior,
     SRv6Header,
     SRv6SID,
     TILFACalculator,
-    TILFAResult,
 )
 
 
@@ -480,7 +475,7 @@ class TestSegmentRoutingEngine:
         r3 = engine.add_node("R3")
 
         link1 = engine.add_link("R1", "R2", metric=10, latency=4.2)
-        link2 = engine.add_link("R2", "R3", metric=20, latency=6.5)
+        engine.add_link("R2", "R3", metric=20, latency=6.5)
 
         engine.auto_allocate_sids()
 
@@ -575,7 +570,7 @@ class TestSRPolicy:
     def test_sr_policy_candidate_paths(self):
         """Verify active path selection by highest preference."""
         policy = SRPolicy(name="POL-LOW-LATENCY", color=100, endpoint="R4", headend="R1")
-        cp1 = policy.add_candidate_path(segment_list=[16002, 16004], preference=100, weight=1)
+        policy.add_candidate_path(segment_list=[16002, 16004], preference=100, weight=1)
         cp2 = policy.add_candidate_path(segment_list=[16003, 16004], preference=200, weight=1)
 
         assert policy.active_path == cp2

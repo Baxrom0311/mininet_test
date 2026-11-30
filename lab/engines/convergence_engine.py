@@ -7,10 +7,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 import math
 import random
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List
 
 
 # ─────────────────────────────────────────────────────────────
@@ -197,7 +197,6 @@ class QueueDynamicsSimulator:
 
         # CoDel parametrlari
         target_delay_ms = 5.0
-        codel_dropping = False
 
         for idx, arrival_pps in enumerate(arrival_rates_pps):
             t = idx * step_duration_s

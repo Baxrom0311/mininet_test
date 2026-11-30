@@ -4,13 +4,6 @@ import math
 import unittest
 from fastapi.testclient import TestClient
 
-from lab.geo.coordinates import (
-    CITY_DATABASE,
-    find_city_by_coords,
-    get_city,
-    list_cities,
-    search_cities,
-)
 from lab.geo.physics import (
     DELAY_PER_KM_MS,
     DELAY_PER_KM_US,
@@ -26,7 +19,6 @@ from lab.geo.physics import (
 )
 from lab.geo.anycast import (
     AnycastEngine,
-    anycast_manager,
 )
 from lab.server import create_app
 
@@ -147,6 +139,23 @@ class TestGeoPhysicsCalculations(unittest.TestCase):
         self.assertIn("distance_km", p)
         self.assertTrue(p["delay"].endswith("ms"))
 
+    def test_uncalibrated_air_and_error_paths(self):
+        # Pure physics when use_calibrated=False
+        phys = calculate_fiber_distance_and_delay("tashkent", "frankfurt", medium="fiber", use_calibrated=False)
+        self.assertNotEqual(phys["rtt_ms"], 46.0)
+        self.assertGreater(phys["rtt_ms"], 50.0)
+
+        # Air / satellite links travel at c in vacuum with inflation 1.0
+        sat = calculate_fiber_distance_and_delay("tashkent", "frankfurt", medium="satellite")
+        self.assertEqual(sat["routing_factor"], 1.0)
+        self.assertAlmostEqual(sat["speed_km_s"], SPEED_OF_LIGHT_VACUUM_KM_S, places=1)
+        self.assertLess(sat["rtt_ms"], phys["rtt_ms"])
+
+        with self.assertRaises(ValueError):
+            calculate_fiber_distance_and_delay("unknown_atlantis_city", "frankfurt")
+        with self.assertRaises(ValueError):
+            calculate_fiber_distance_and_delay({"bad": "shape"}, "frankfurt")
+
 
 class TestBgpAnycastEngine(unittest.TestCase):
     """Verifies BGP Anycast resolution and failover."""
@@ -178,6 +187,27 @@ class TestBgpAnycastEngine(unittest.TestCase):
         self.assertEqual(res["previous_edge"]["node_id"], "tashkent")
         self.assertEqual(res["failover_edge"]["node_id"], "frankfurt")
         self.assertGreater(res["rtt_delta_ms"], 40.0)
+        # Original node state must be restored after simulation
+        self.assertTrue(self.engine.get_service("1.1.1.1")["nodes"]["tashkent"]["active"])
+
+    def test_anycast_8888_disable_all_and_errors(self):
+        res_8 = self.engine.resolve("ashburn", "8.8.8.8")
+        self.assertTrue(res_8["ok"])
+        self.assertEqual(res_8["selected_node"], "ashburn")
+
+        with self.assertRaises(ValueError):
+            self.engine.resolve("tashkent", "9.9.9.9")
+        with self.assertRaises(ValueError):
+            self.engine.resolve("unknown_atlantis_city", "1.1.1.1")
+        with self.assertRaises(ValueError):
+            self.engine.simulate_failover("1.1.1.1", failed_node="nonexistent", client_city="tashkent")
+
+        for nid in list(self.engine.get_service("1.1.1.1")["nodes"].keys()):
+            out = self.engine.set_node_active("1.1.1.1", nid, False)
+            self.assertFalse(out["active"])
+        down = self.engine.resolve("tashkent", "1.1.1.1")
+        self.assertIsNone(down["selected_node"])
+        self.assertEqual(down["status"], "ALL_NODES_DOWN")
 
 
 class TestGeoPhysicsAPI(unittest.TestCase):
@@ -244,6 +274,22 @@ class TestGeoPhysicsAPI(unittest.TestCase):
             })
             self.assertEqual(r_f.status_code, 200)
             self.assertEqual(r_f.json()["failover_edge"]["node_id"], "frankfurt")
+
+            # Error cases: invalid city/service/node/blueprint/cable
+            self.assertEqual(c.post("/api/geo/distance", json={"city_a": "tashkent"}).status_code, 400)
+            self.assertEqual(c.post("/api/geo/distance", json={"city_a": "atlantis", "city_b": "frankfurt"}).status_code, 400)
+            self.assertEqual(c.post("/api/geo/blueprints/no_such_bp/load").status_code, 404)
+            self.assertEqual(c.post("/api/geo/anycast/query", json={"client": "atlantis", "service": "1.1.1.1"}).status_code, 400)
+            self.assertEqual(c.post("/api/geo/anycast/query", json={"client": "tashkent", "service": "9.9.9.9"}).status_code, 400)
+            self.assertEqual(c.post("/api/geo/anycast/failover", json={"service": "1.1.1.1", "failed_node": "nope", "client": "tashkent"}).status_code, 400)
+
+            # Cable-cut name match & error path
+            c.post("/api/geo/blueprints/global_transcontinental/load")
+            r_faster = c.post("/api/geo/cable-cut", json={"cable": "faster", "cut": True})
+            self.assertEqual(r_faster.status_code, 200)
+            self.assertEqual(r_faster.json()["link_id"], "l_faster")
+            self.assertEqual(r_faster.json()["new_rtt_ms"], 200.0)
+            self.assertEqual(c.post("/api/geo/cable-cut", json={"link_id": "nonexistent_link", "cut": True}).status_code, 404)
 
 
 if __name__ == "__main__":

@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import ipaddress
 import re
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, Set, Tuple
 import yaml
 
 from lab.converters.utils import (
@@ -12,13 +11,11 @@ from lab.converters.utils import (
     format_ip_cidr,
     generate_cisco_ios_config,
     get_or_allocate_port,
-    mask_to_cidr,
     netlab_port_to_cisco_name,
     parse_cisco_ios_config,
     sanitize_device_name,
-    wildcard_to_cidr,
 )
-from lab.model import PROJECT_VERSION, empty_project
+from lab.model import empty_project
 
 
 def parse_cml_yaml(yaml_text: str) -> Dict[str, Any]:
@@ -149,7 +146,7 @@ def parse_cml_yaml(yaml_text: str) -> Dict[str, Any]:
 
         # 5. Default Gateway
         gw = parsed_ios.get("gateway") or node.get("gateway")
-        if gw and dev_type in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
+        if gw and dev_type in ("host", "server", "laptop", "workstation", "tablet", "ipphone", "smartphone", "iot"):
             dev_dict["config"]["gateway"] = gw
 
         # 6. Static routes
@@ -252,8 +249,10 @@ def export_cml_yaml(project: Dict[str, Any]) -> str:
         "host": "desktop",
         "laptop": "desktop",
         "workstation": "desktop",
+        "tablet": "desktop",
         "ipphone": "desktop",
         "smartphone": "desktop",
+        "iot": "desktop",
         "server": "server",
         "wifiap": "external",
         "p4switch": "external",

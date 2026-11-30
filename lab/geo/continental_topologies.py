@@ -14,9 +14,8 @@ Authentic planetary-scale carrier internet architecture:
 """
 
 import math
-from typing import Any, Dict, List, Optional, Set, Tuple
-from lab.geo.coordinates import CITY_DATABASE, get_city
-from lab.geo.physics import calculate_fiber_distance_and_delay, haversine_distance
+from typing import Any, Dict, List, Optional
+from lab.geo.coordinates import get_city
 
 # ─────────────────────────────────────────────────────────────────────────────
 # PHYSICAL CONSTANTS

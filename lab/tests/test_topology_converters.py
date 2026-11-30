@@ -2,14 +2,12 @@
 
 import gzip
 import io
-import json
 import zipfile
 import zlib
 import unittest
 from starlette.testclient import TestClient
 import yaml
 
-from lab.converters.api import converters_router
 from lab.converters.cisco_pkt import export_cisco_pkt, parse_cisco_pkt
 from lab.converters.containerlab import export_containerlab, import_containerlab
 from lab.converters.dot import export_graphviz_dot, import_graphviz_dot
@@ -18,10 +16,8 @@ from lab.converters.graphml import export_graphml, import_graphml
 from lab.converters.utils import (
     classify_device_type,
     format_ip_cidr,
-    generate_cisco_ios_config,
     get_or_allocate_port,
     mask_to_cidr,
-    parse_cisco_ios_config,
     sanitize_device_name,
     wildcard_to_cidr,
 )

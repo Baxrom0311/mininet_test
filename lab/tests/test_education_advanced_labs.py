@@ -1,9 +1,8 @@
 """Tests for advanced NetAcad labs (BGP, SD-WAN, P4) and enhanced DPI dissector."""
 
 import struct
-import pytest
 from lab.education.grader import NetAcadGrader
-from lab.education.lab_templates import list_available_labs, get_lab_template
+from lab.education.lab_templates import list_available_labs
 from lab.telemetry.dpi_dissector import DPIDissector
 
 

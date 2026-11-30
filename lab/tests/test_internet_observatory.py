@@ -23,19 +23,16 @@ from lab.engines.internet_observatory import (
     IXPS,
     KNOWN_DOMAINS,
     ROOT_SERVERS,
-    ROUTING_FACTOR_SUBSEA,
-    ROUTING_FACTOR_TERRESTRIAL,
     SPEED_OF_LIGHT_FIBER_KM_S,
     SPEED_OF_LIGHT_VACUUM_KM_S,
     SUBSEA_CABLES,
     TLD_REGISTRY,
+    InternetObservatoryEngine,
     calculate_bgp_path,
     calculate_subsea_latency,
     generate_mini_internet_project,
-    get_observatory_info,
     haversine_distance,
     internet_observatory,
-    normalize_city_name,
     resolve_city_coords,
     simulate_anycast,
     trace_dns,
@@ -77,6 +74,14 @@ class TestInternetObservatoryPhysics(unittest.TestCase):
         dist_lon_ny = haversine_distance(london_coords, ny_coords)
         self.assertGreater(dist_lon_ny, 5400.0)
         self.assertLess(dist_lon_ny, 5700.0)
+        # Antipodal points must not raise ValueError
+        import math
+        self.assertAlmostEqual(haversine_distance((0.0, 0.0), (0.0, 180.0)), math.pi * EARTH_RADIUS_KM, delta=1.0)
+        self.assertAlmostEqual(
+            haversine_distance((41.2995, 69.2401), (-41.2995, -110.7599)),
+            math.pi * EARTH_RADIUS_KM,
+            delta=1.0,
+        )
 
     def test_city_resolution(self):
         name, coords = resolve_city_coords("Tashkent")
@@ -133,6 +138,15 @@ class TestSubseaCablesAndLatency(unittest.TestCase):
         self.assertIn("EllaLink", res["subsea_cables_traversed"])
         self.assertEqual(res["real_world_measured_rtt_ms"], 112.0)
 
+    def test_calculate_subsea_latency_uncalibrated_pair(self):
+        res = calculate_subsea_latency("Tokyo", "Sydney")
+        self.assertTrue(res["ok"])
+        self.assertGreater(res["geodesic_distance_km"], 7000.0)
+        self.assertGreater(res["real_world_measured_rtt_ms"], res["theoretical_rtt_ms"])
+        self.assertGreater(res["optical_efficiency_pct"], 0.0)
+        self.assertLessEqual(res["optical_efficiency_pct"], 100.0)
+        self.assertIn("edfa_repeater_fec_ms", res["breakdown"])
+
 
 class TestDNSHierarchyAndResolution(unittest.TestCase):
     """Tests DNS Root clusters, TLDs, Authoritative servers, and recursive tracer."""
@@ -140,16 +154,24 @@ class TestDNSHierarchyAndResolution(unittest.TestCase):
     def test_thirteen_root_clusters(self):
         letters = [chr(c) for c in range(ord("A"), ord("M") + 1)]
         self.assertEqual(len(letters), 13)
+        fqdns, ipv4s, ipv6s = set(), set(), set()
         for letter in letters:
             self.assertIn(letter, ROOT_SERVERS)
             root = ROOT_SERVERS[letter]
             self.assertEqual(root["letter"], letter)
-            self.assertTrue(root["fqdn"].endswith(".root-servers.net"))
+            self.assertEqual(root["fqdn"], f"{letter.lower()}.root-servers.net")
             self.assertTrue(root["ipv4"])
             self.assertTrue(root["ipv6"])
             self.assertTrue(root["operator"])
             self.assertGreater(root["sites_count"], 0)
             self.assertTrue(root["dnssec"])
+            self.assertGreater(root["asn"], 0)
+            fqdns.add(root["fqdn"])
+            ipv4s.add(root["ipv4"])
+            ipv6s.add(root["ipv6"])
+        self.assertEqual(len(fqdns), 13)
+        self.assertEqual(len(ipv4s), 13)
+        self.assertEqual(len(ipv6s), 13)
 
     def test_tld_registry(self):
         for tld in ["uz", "com", "net", "org", "io"]:
@@ -195,6 +217,29 @@ class TestDNSHierarchyAndResolution(unittest.TestCase):
         self.assertFalse(res["dnssec"]["valid"])
         self.assertEqual(res["dnssec"]["status"], "INSECURE")
 
+    def test_trace_dns_qtypes_and_root_selection(self):
+        # .uz uses K-root; .com/.dev use J-root
+        uz_soa = trace_dns("uztelecom.uz", "SOA")
+        self.assertTrue(uz_soa["ok"])
+        self.assertEqual(uz_soa["steps"][0]["server_name"], "k.root-servers.net")
+        self.assertEqual(len(uz_soa["answers"]), 1)
+        self.assertIn("ns1.uztelecom.uz", uz_soa["answers"][0])
+
+        for qtype in ("AAAA", "MX", "TXT"):
+            res = trace_dns("uztelecom.uz", qtype)
+            self.assertTrue(res["ok"])
+            self.assertTrue(res["answers"])
+            self.assertEqual(res["qtype"], qtype)
+
+        # Unknown TLD + URL/port stripping + deterministic synthetic domain output
+        d1 = trace_dns("http://www.custom-service.dev:8443/health", "A")
+        d2 = trace_dns("custom-service.dev", "A")
+        self.assertEqual(d1["domain"], "custom-service.dev")
+        self.assertEqual(d1["steps"][0]["server_name"], "j.root-servers.net")
+        self.assertEqual(d1["steps"][1]["server_name"], "a.nic.dev")
+        self.assertEqual(d1["final_ip"], d2["final_ip"])
+        self.assertEqual(d1["dnssec"]["key_tag"], d2["dnssec"]["key_tag"])
+
 
 class TestGlobalBGPAndRPKI(unittest.TestCase):
     """Tests BGP fabric, Best Path Selection RFC 4271, and RPKI ROA validation."""
@@ -237,6 +282,37 @@ class TestGlobalBGPAndRPKI(unittest.TestCase):
         res = validate_rpki(2852, "192.0.2.0/24")
         self.assertEqual(res["status"], "NOT_FOUND")
         self.assertFalse(res["valid"])
+
+    def test_rpki_subprefix_and_invalid_max_length(self):
+        # Covered sub-prefix within ROA max_length (/24 inside 142.250.0.0/16 max /24)
+        valid_sub = validate_rpki(15169, "142.250.185.0/24")
+        self.assertEqual(valid_sub["status"], "VALID")
+        self.assertTrue(valid_sub["valid"])
+
+        # More-specific sub-prefix exceeding max_length (/25 > /24)
+        too_long = validate_rpki(15169, "142.250.185.0/25")
+        self.assertEqual(too_long["status"], "INVALID_MAX_LENGTH")
+        self.assertFalse(too_long["valid"])
+
+        # Sub-prefix announced by unauthorized ASN
+        hijack_sub = validate_rpki(99999, "142.250.185.0/24")
+        self.assertEqual(hijack_sub["status"], "INVALID_ASN")
+        self.assertFalse(hijack_sub["valid"])
+
+    def test_calculate_bgp_path_uztelecom_to_cloudflare(self):
+        res = calculate_bgp_path(2852, 13335)
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["best_path"], [2852, 13335])
+        self.assertEqual(res["rpki"]["status"], "VALID")
+
+    def test_calculate_bgp_path_no_tier1_as_loops(self):
+        res_arelion = calculate_bgp_path(1299, 16509)
+        for cand in res_arelion["candidates"]:
+            path = cand["as_path"]
+            self.assertEqual(len(path), len(set(path)), f"Duplicate ASN in path: {path}")
+
+        res_same = calculate_bgp_path(3356, 3356)
+        self.assertEqual(res_same["best_path"], [3356])
 
     def test_calculate_bgp_path_uztelecom_to_google(self):
         res = calculate_bgp_path(2852, 15169)
@@ -422,6 +498,18 @@ class TestServerRESTEndpoints(unittest.TestCase):
         # Validate project received from endpoint
         errs = validate_project(data["project"])
         self.assertEqual(errs, [])
+
+    def test_engine_wrapper_methods(self):
+        eng = InternetObservatoryEngine()
+        self.assertEqual(eng.get_info()["root_servers_count"], 13)
+        self.assertTrue(eng.trace_dns("cloudflare.com", "A")["ok"])
+        self.assertTrue(eng.calculate_bgp_path(2852, 13335)["ok"])
+        self.assertEqual(eng.validate_rpki(13335, "1.1.1.0/24")["status"], "VALID")
+        self.assertTrue(eng.calculate_subsea_latency("London", "New York")["ok"])
+        self.assertTrue(eng.simulate_anycast("Dubai", "8.8.8.8")["ok"])
+        self.assertEqual(eng.trace_packet_journey("https://uztelecom.uz", "Tashkent")["total_hops"], 14)
+        self.assertEqual(eng.generate_mini_internet_project()["name"], "mini_internet")
+        self.assertIsInstance(internet_observatory, InternetObservatoryEngine)
 
 
 if __name__ == "__main__":

@@ -23,7 +23,6 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import math
-import socket
 import struct
 from typing import Any, Dict, List, Optional, Tuple, Union
 import zlib

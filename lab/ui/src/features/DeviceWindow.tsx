@@ -1,7 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
-import { Terminal as XTerm } from '@xterm/xterm'
-import { FitAddon } from '@xterm/addon-fit'
-import '@xterm/xterm/css/xterm.css'
+import { Suspense, lazy, useEffect, useState } from 'react'
 import { DeviceIcon } from '@/components/DeviceIcon'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -10,17 +7,14 @@ import { Field, Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { DataTable, Section } from '@/components/ui/table'
 import { toast } from '@/components/ui/toast'
-import { api, wsUrl } from '@/lib/api'
+import { api } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { clock, fmtBps } from '@/lib/format'
 import { addLink, devLabel, devMac, ifname, openWin, portsOf, renameDevice, running, saveDeviceConfig, serverRoleLabel, startNet, updateLink, updateWin, useStore, type Win } from '@/lib/store'
-import type { DeviceType, InspectSection, Pipeline } from '@/lib/types'
+import type { DeviceType, InspectSection } from '@/lib/types'
 import { apConfig, essKey, linkEstimate } from '@/lib/wifi'
 import { KeepAliveTabs, WindowFrame } from './WindowFrame'
-import { RoutingTableExplorer } from './RoutingTableExplorer'
-import { ServicesPane } from './ServicesPane'
-import { BrowserPane } from './BrowserPane'
-import { HardwareConfigDialog } from './HardwareConfigDialog'
+import { LogBox, PipelineView } from './PipelineLogView'
 import { cn } from '@/lib/utils'
 import {
   Activity, ArrowDown, ArrowUp, Battery,
@@ -29,6 +23,16 @@ import {
   Radio, RefreshCw, Settings, TerminalSquare,
   Volume2, Wifi, WifiOff, Zap
 } from 'lucide-react'
+
+export { LogBox, PipelineView }
+
+const RoutingTableExplorer = lazy(() => import('./RoutingTableExplorer').then((m) => ({ default: m.RoutingTableExplorer })))
+const ServicesPane = lazy(() => import('./ServicesPane').then((m) => ({ default: m.ServicesPane })))
+const BrowserPane = lazy(() => import('./BrowserPane').then((m) => ({ default: m.BrowserPane })))
+const HardwareConfigDialog = lazy(() => import('./HardwareConfigDialog').then((m) => ({ default: m.HardwareConfigDialog })))
+const TerminalPane = lazy(() => import('./TerminalPane').then((m) => ({ default: m.TerminalPane })))
+
+const PaneFallback = () => <div className="grid flex-1 place-items-center p-4 text-xs text-muted-foreground">Yuklanmoqda…</div>
 
 export function DeviceWindow({ win }: { win: Win }) {
   const name = win.ref
@@ -57,20 +61,20 @@ export function DeviceWindow({ win }: { win: Win }) {
       ? [{ id: 'voip', label: isSmartphone ? '📱 Telefon' : 'VoIP / SIP Teruvchi', render: () => <VoipDialerPane name={name} isSmartphone={isSmartphone} /> }]
       : []),
     ...(isHost
-      ? [{ id: 'browser', label: isSmartphone ? '🌐 Veb-brauzer' : 'Veb-brauzer (Browser)', render: () => <BrowserPane name={name} /> }]
+      ? [{ id: 'browser', label: isSmartphone ? '🌐 Veb-brauzer' : 'Veb-brauzer (Browser)', render: () => <Suspense fallback={<PaneFallback />}><BrowserPane name={name} /></Suspense> }]
       : []),
     ...(isWifi
       ? [{ id: 'wifi', label: isSmartphone ? '📶 Wi-Fi' : 'Wi-Fi Sozlamalari', render: () => <WifiClientPane name={name} /> }]
       : []),
     ...(isServer
-      ? [{ id: 'services', label: 'Xizmatlar (Services)', render: () => <ServicesPane name={name} /> }]
+      ? [{ id: 'services', label: 'Xizmatlar (Services)', render: () => <Suspense fallback={<PaneFallback />}><ServicesPane name={name} /></Suspense> }]
       : []),
     { id: 'cfg', label: isSmartphone ? '⚙️ Sozlama' : 'Sozlama', render: () => <ConfigPane key={name + JSON.stringify(d.config)} name={name} /> },
-    { id: 'cli', label: isSmartphone ? '💻 Terminal' : 'CLI', flush: true, render: () => <TerminalPane name={name} active={defaultTab === 'cli'} /> },
+    { id: 'cli', label: isSmartphone ? '💻 Terminal' : 'CLI', flush: true, render: () => <Suspense fallback={<PaneFallback />}><TerminalPane name={name} active={defaultTab === 'cli'} /></Suspense> },
     { id: 'hw', label: 'Hardware & Portlar', render: () => <InspectPane name={name} which="hw" active={defaultTab === 'hw'} /> },
     { id: 'tbl', label: 'Jadvallar', render: () => <InspectPane name={name} which="tables" active={defaultTab === 'tbl'} /> },
     ...(isRouter
-      ? [{ id: 'routes', label: 'Routing / LPM', render: () => <RoutingTableExplorer deviceName={name} /> }]
+      ? [{ id: 'routes', label: 'Routing / LPM', render: () => <Suspense fallback={<PaneFallback />}><RoutingTableExplorer deviceName={name} /></Suspense> }]
       : []),
   ]
 
@@ -242,10 +246,6 @@ function WifiApConfig({ name, cfg, upd }: { name: string; cfg: Record<string, an
       </Section>
     </>
   )
-}
-
-export function LogBox({ text, err }: { text: string; err?: boolean }) {
-  return <pre className={cn('max-h-56 shrink-0 overflow-auto whitespace-pre-wrap rounded-lg border bg-background/60 p-2.5 font-mono text-[11.5px]', err ? 'text-destructive' : 'text-muted-foreground')}>{text}</pre>
 }
 
 export const CHASSIS_NAMES: Record<DeviceType, string> = {
@@ -1731,113 +1731,7 @@ function WifiClientPane({ name }: { name: string }) {
   )
 }
 
-// ======================= Terminal =======================
-function TerminalPane({ name, active }: { name: string; active: boolean }) {
-  const d = useStore((s) => s.project.devices[name])
-  const shells = d.type === 'router'
-    ? [['cisco', 'Cisco IOS CLI'], ['vtysh', 'vtysh (FRR CLI)'], ['bash', 'bash']]
-    : d.type === 'switch'
-    ? [['cisco', 'Cisco IOS CLI (IOS-XE)'], ['bash', 'bash']]
-    : d.type === 'p4switch'
-    ? [['cisco', 'Cisco IOS CLI'], ['cli', 'simple_switch_CLI'], ['bash', 'bash']]
-    : d.type === 'ipphone'
-    ? [['cisco', 'Cisco Unified Phone CLI'], ['bash', 'bash']]
-    : [['cisco', 'Cisco IOS CLI'], ['default', 'bash']]
-  const [shell, setShell] = useState(shells[0][0])
-  const [state, setState] = useState('')
-  const host = useRef<HTMLDivElement>(null)
-  const term = useRef<XTerm>(), fit = useRef<FitAddon>(), ws = useRef<WebSocket>()
-  const [gen, setGen] = useState(0)
-  useEffect(() => {
-    const dark = document.documentElement.classList.contains('dark')
-    const t = new XTerm({ fontFamily: 'JetBrains Mono, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 13, cursorBlink: true, scrollback: 5000,
-      theme: dark ? { background: '#09090b', foreground: '#e4e4e7', cursor: '#fafafa', selectionBackground: '#fafafa33' }
-        : { background: '#fafafa', foreground: '#18181b', cursor: '#18181b', selectionBackground: '#18181b22' } })
-    const f = new FitAddon(); t.loadAddon(f); t.open(host.current!)
-    term.current = t; fit.current = f
-    t.onData((data) => {
-      if (ws.current?.readyState === 1) {
-        if (shell === 'cisco') {
-          ws.current.send(data)
-        } else {
-          ws.current.send(JSON.stringify({ t: 'in', d: data }))
-        }
-      }
-    })
-    const ro = new ResizeObserver(() => { try { f.fit(); sendSize() } catch { /* yashirin */ } })
-    ro.observe(host.current!)
-    return () => { ro.disconnect(); t.dispose() }
-  }, [shell])
-  const sendSize = () => {
-    const t = term.current
-    if (ws.current?.readyState === 1 && t && shell !== 'cisco') {
-      ws.current.send(JSON.stringify({ t: 'resize', cols: t.cols, rows: t.rows }))
-    }
-  }
-  useEffect(() => {
-    if (!useStore.getState().status.running && shell !== 'cisco') {
-      setState("Tarmoq ishlamayapti — yuqoridagi \"Ishga tushirish\"")
-    }
-    ws.current?.close()
-    term.current?.clear()
-    const endpoint = shell === 'cisco' ? `/ws/device/${name}/cli` : `/ws/term/${name}?shell=${shell}`
-    const s = new WebSocket(wsUrl(endpoint))
-    s.binaryType = 'arraybuffer'
-    s.onopen = () => { setState('ulangan'); sendSize(); term.current?.focus() }
-    s.onmessage = (m) => term.current?.write(typeof m.data === 'string' ? m.data : new Uint8Array(m.data))
-    s.onclose = () => setState('uzildi')
-    ws.current = s
-    return () => s.close()
-  }, [name, shell, gen])
-  useEffect(() => { if (active) setTimeout(() => { try { fit.current?.fit() } catch { /* */ } term.current?.focus() }, 30) }, [active])
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
-        Qobiq: <Select className="h-7 w-48" value={shell} onChange={setShell} options={shells.map(([v, l]) => ({ value: v, label: l }))} />
-        <Button size="xs" variant="outline" onClick={() => setGen((g) => g + 1)}>Qayta ulash</Button>
-        <span>{state}</span>
-      </div>
-      <div className="min-h-0 flex-1 bg-[#fafafa] p-2 dark:bg-[#09090b]" onClick={() => term.current?.focus()}><div ref={host} className="h-full w-full" /></div>
-    </div>
-  )
-}
-
 // ======================= Jadvallar / Hardware =======================
-export function PipelineView({ data }: { data: Pipeline }) {
-  const Box = ({ title, children }: { title: string; children: React.ReactNode }) => (
-    <div className="flex min-w-[170px] flex-col gap-1.5 rounded-lg border bg-background/40 p-2.5">
-      <div className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">{title}</div>{children}
-    </div>
-  )
-  const Node = ({ n, d, chips }: { n: string; d?: string; chips?: string[] }) => (
-    <div className="rounded-md border bg-card/60 px-2 py-1.5 text-[11px]">
-      <div className="font-mono font-semibold">{n}</div>
-      {d && <div className="whitespace-pre-wrap font-mono text-muted-foreground">{d}</div>}
-      {chips && <div className="mt-1 flex flex-wrap gap-1">{chips.map((c) => <span key={c} className="rounded border bg-muted px-1.5 font-mono text-[10px]">{c}</span>)}</div>}
-    </div>
-  )
-  const Arrow = () => <div className="self-center text-lg text-muted-foreground">→</div>
-  const extra = [data.headers?.length && 'Headerlar: ' + data.headers.join(', '), data.counters?.length && 'Counterlar: ' + data.counters.join(', '),
-    data.registers?.length && 'Registerlar: ' + data.registers.map((r) => r.name + (r.size ? `[${r.size}]` : '')).join(', ')].filter(Boolean)
-  return (
-    <div className="flex flex-col gap-2 p-3">
-      <div className="flex items-stretch gap-2 overflow-x-auto pb-1">
-        <Box title="Parser">{(data.parsers[0]?.states || []).map((s) => <Node key={s.name} n={s.name} d={(s.extracts.length ? 'extract ' + s.extracts.join(', ') : '—') + '\n→ ' + s.next.join(' | ')} />)}</Box>
-        {(data.pipelines || []).map((pl) => (
-          <div key={pl.name} className="flex gap-2"><Arrow />
-            <Box title={pl.name.replace(/^My/, '') + ' — match-action'}>
-              {!pl.tables.length && <div className="text-[11px] text-muted-foreground">jadval yo'q</div>}
-              {pl.tables.map((t) => <Node key={t.name} n={t.name + (t.size ? ` [${t.size}]` : '')} d={'key: ' + (t.match.map((m) => `${m.field} (${m.type})`).join(', ') || '—')} chips={t.actions} />)}
-            </Box>
-          </div>
-        ))}
-        <Arrow /><Box title="Deparser">{(data.deparsers[0]?.order || []).map((x) => <Node key={x} n={'emit ' + x} />)}</Box>
-      </div>
-      {!!extra.length && <div className="text-[11px] text-muted-foreground">{extra.join('   ·   ')}</div>}
-    </div>
-  )
-}
-
 function SectionView({
   s,
   onConfigure,
@@ -2324,13 +2218,15 @@ function PortPanel({ name }: { name: string }) {
 
       {/* Interactive Hardware & Port Configuration Modal */}
       {hwDialogPort !== null && (
-        <HardwareConfigDialog
-          open={hwDialogPort !== null}
-          onOpenChange={(open) => !open && setHwDialogPort(null)}
-          deviceName={name}
-          initialPort={hwDialogPort}
-          initialTab="port_nic"
-        />
+        <Suspense fallback={null}>
+          <HardwareConfigDialog
+            open={hwDialogPort !== null}
+            onOpenChange={(open) => !open && setHwDialogPort(null)}
+            deviceName={name}
+            initialPort={hwDialogPort}
+            initialTab="port_nic"
+          />
+        </Suspense>
       )}
     </Section>
   )
@@ -2482,14 +2378,16 @@ function InspectPane({ name, which, active }: { name: string; which: 'tables' | 
 
       {/* Quick Hardware Config Dialog opened from Inspection Section Headers */}
       {hwModalOpen && (
-        <HardwareConfigDialog
-          open={hwModalOpen}
-          onOpenChange={setHwModalOpen}
-          deviceName={name}
-          initialPort={hwModalPort}
-          initialTab={hwModalTab}
-          onSaved={load}
-        />
+        <Suspense fallback={null}>
+          <HardwareConfigDialog
+            open={hwModalOpen}
+            onOpenChange={setHwModalOpen}
+            deviceName={name}
+            initialPort={hwModalPort}
+            initialTab={hwModalTab}
+            onSaved={load}
+          />
+        </Suspense>
       )}
     </>
   )

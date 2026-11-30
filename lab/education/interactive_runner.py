@@ -12,12 +12,9 @@ from __future__ import annotations
 
 import copy
 import hashlib
-import ipaddress
-import json
-import os
 import uuid
 from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 from lab.education.grader import AutoGraderEngine
 from lab.education.lab_templates import LAB_TEMPLATES, get_lab_template

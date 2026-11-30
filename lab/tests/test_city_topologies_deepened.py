@@ -3,7 +3,6 @@
 import unittest
 from lab.geo.city_topologies import (
     DISTRICT_METADATA,
-    GPON_OLT_SPEC,
     build_tashkent_metro_topology,
     get_all_district_stats,
     get_border_gateway_table,

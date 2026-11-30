@@ -5,7 +5,6 @@ from lab.drivers.base import EventBus
 from lab.drivers.demo_driver import DemoDriver
 from lab.server import create_app
 from lab.server_roles import (
-    DEFAULT_PRESETS,
     SEVERITY_NAMES,
     SERVER_ROLES,
     apply_server_role,
@@ -19,7 +18,6 @@ from lab.server_roles import (
     process_mail_send,
     process_ntp_query,
     process_tftp_transfer,
-    server_inspect_sections,
 )
 from lab.services import resolve_dhcp, validate_services
 

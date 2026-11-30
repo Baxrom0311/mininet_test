@@ -64,13 +64,19 @@ def main():
         sys.exit(1)
 
     if args.no_token or args.token == "":
+        if driver == "real" and args.host not in ("127.0.0.1", "localhost", "::1"):
+            print("XATO: --no-token real driver bilan faqat localhost'da ishlaydi "
+                  "(aks holda tarmoqdagi istalgan kishi root terminalga kiradi). "
+                  "Token ishlating yoki --host 127.0.0.1 bering.")
+            sys.exit(1)
         token = None
     else:
         token = args.token or secrets.token_urlsafe(18)
 
     import uvicorn
     from lab.server import create_app
-    app = create_app(driver, token)
+    allowed_hosts = {args.host, "localhost", "127.0.0.1", "::1"} if token is None else None
+    app = create_app(driver, token, allowed_hosts=allowed_hosts)
 
     shown_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = f"http://{shown_host}:{args.port}/" + (f"?token={token}" if token else "")

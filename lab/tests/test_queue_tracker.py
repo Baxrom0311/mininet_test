@@ -2,10 +2,8 @@ import unittest
 from fastapi.testclient import TestClient
 
 from lab.server import create_app
-from lab.telemetry.manager import TelemetryManager, telemetry_manager
+from lab.telemetry.manager import TelemetryManager
 from lab.telemetry.queue_tracker import (
-    BufferbloatAssessment,
-    QueueStats,
     QueueTracker,
     parse_rate_bps,
     parse_size_bytes,

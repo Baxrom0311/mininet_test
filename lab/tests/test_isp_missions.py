@@ -4,14 +4,8 @@ import unittest
 from fastapi.testclient import TestClient
 
 from lab.geo.scale_engine import ScaleEngine
-from lab.isp_missions import (
-    ALL_MISSIONS,
+from lab.geo.isp_missions import (
     BaseMission,
-    Mission1TrafficEngineering,
-    Mission2RedSeaDisaster,
-    Mission3RouteHijacking,
-    Mission4DDoSMitigation,
-    Mission5GPONMulticast,
     get_isp_mission,
     inject_live_attack,
     inject_ddos,

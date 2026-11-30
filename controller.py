@@ -1,10 +1,13 @@
 """SDN kontroller: os-ken/Ryu ilovasi (CONTROLLER_APP) alohida subprocess
 sifatida ishga tushiriladi va boshqariladi."""
 
+import atexit
 import collections
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -423,12 +426,20 @@ def start_controller(controller_type="ryu", ip="127.0.0.1", port=None):
         raise RuntimeError(
             f"Ryu/os-ken topilmadi!\n{get_controller_guidance('ryu')}"
         )
-    with open("/tmp/transport_monitor.py", "w") as f:
+    # Root sifatida bajariladigan fayllar faqat egasi kira oladigan (0700) vaqtinchalik
+    # katalogda yaratiladi. Ilgari ular umumiy /tmp'da qat'iy nomlar bilan yozilib,
+    # sys.path'ga /tmp qo'shilardi — boshqa lokal foydalanuvchi /tmp'ga modul qo'yib,
+    # uni root sifatida bajartirishi mumkin edi.
+    ctrl_dir = tempfile.mkdtemp(prefix="netsim-controller-")
+    atexit.register(shutil.rmtree, ctrl_dir, True)
+    with open(os.path.join(ctrl_dir, "transport_monitor.py"), "w") as f:
         f.write(_render_controller_app())
-    with open("/tmp/run_controller.py", "w") as f:
+    run_script = os.path.join(ctrl_dir, "run_controller.py")
+    with open(run_script, "w") as f:
         f.write(f'''#!/usr/bin/env python3
 import sys
-sys.path.insert(0, "/tmp")
+import tempfile
+sys.path.insert(0, {ctrl_dir!r})
 try:
     from os_ken import cfg
     from os_ken.base.app_manager import AppManager
@@ -445,7 +456,9 @@ services = app_mgr.instantiate_apps(**contexts)
 hub.joinall(services)
 ''')
     print(f"[Controller] Ryu/os-ken ishga tushirilmoqda (port={port})...")
-    proc = subprocess.Popen(["python3", "/tmp/run_controller.py"],
+    # find_ryu() os-ken/ryu import bo'ladigan interpreter'ni topgan bo'lsa o'shani ishlatamiz.
+    py = ryu_cmd[0] if len(ryu_cmd) == 3 and ryu_cmd[1] == "-m" else "python3"
+    proc = subprocess.Popen([py, run_script],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     _drain_proc(proc, port, "Ryu/os-ken", ip=ip)
     return proc

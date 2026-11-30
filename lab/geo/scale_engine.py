@@ -10,10 +10,8 @@ Features:
 
 import copy
 import ipaddress
-import math
 import re
-import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 class Flow:
@@ -716,7 +714,6 @@ class ScaleEngine:
 
             for v, lid, link_dly in self.adjacency.get(u, []):
                 # Weight = delay + congestion penalty + BGP policy weight
-                link_obj = self.links[lid]
                 weight = link_dly
 
                 # BGP policy evaluation on egress node

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import os
-import re
 import subprocess
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -126,7 +125,6 @@ class EBPFTracker:
     def collect_kernel_drops(self, node_obj: Any = None, node_name: str = "host") -> List[Dict[str, Any]]:
         """Linux /proc/net/netstat va tc orqali tushishlarni yig'adi."""
         drops: List[Dict[str, Any]] = []
-        now = time.time()
         netstat = self._read_netstat(node_obj)
         if self._last_netstat and netstat:
             diff_timeouts = netstat.get("TCPTimeouts", 0) - self._last_netstat.get("TCPTimeouts", 0)

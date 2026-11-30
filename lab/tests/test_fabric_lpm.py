@@ -16,12 +16,8 @@ Covers:
 from __future__ import annotations
 
 import unittest
-from unittest.mock import MagicMock
 
 from lab.fabric import (
-    MINIMUM_UNDERLAY_MTU,
-    RECOMMENDED_UNDERLAY_MTU,
-    VXLAN_ENCAP_OVERHEAD,
     build_spine_leaf_fabric_spec,
     generate_leaf_frr_config,
     generate_leaf_linux_dataplane,
@@ -32,8 +28,6 @@ from lab.fabric import (
     validate_spine_leaf_fabric,
 )
 from lab.routing_lpm import (
-    PROTOCOL_AD,
-    PROTOCOL_CODES,
     get_device_routes,
     parse_frr_json_route,
     parse_frr_text_routes,

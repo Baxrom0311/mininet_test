@@ -13,11 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 import hashlib
-import ipaddress
 import socket
 import struct
-import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set
 
 
 # Standard VXLAN UDP destination port per RFC 7348
@@ -225,10 +223,9 @@ class VXLANPacket:
     ) -> bytes:
         """Ichki L2 Ethernet freymini VXLAN/UDP/IP/Ethernet bilan enkapsulyatsiya qilish."""
         if isinstance(inner_frame, bytes):
-            inner_eth = EthernetFrame.decode(inner_frame)
+            EthernetFrame.decode(inner_frame)
             inner_raw = inner_frame
         else:
-            inner_eth = inner_frame
             inner_raw = inner_frame.encode()
 
         # ECMP uchun ichki frame xeshidan foydalanib UDP source port hosil qilish (RFC 7348)

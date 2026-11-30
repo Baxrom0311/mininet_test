@@ -8,7 +8,6 @@ shart. Barcha qaytish qiymatlari JSON-serializable (dict/list/son/matn).
 """
 
 import base64
-import glob
 import json
 import os
 import re
@@ -369,6 +368,9 @@ class Api:
         return {"ok": True, "path": os.path.relpath(path, self.repo_root)}
 
     def delete_topology(self, name):
+        # save_topology bilan bir xil nom qoidasi: katalogdan tashqariga chiqib bo'lmaydi
+        if not name or not all(c.isalnum() or c in "_-" for c in name):
+            return {"ok": False, "error": "Nom noto'g'ri"}
         path = os.path.join(_CUSTOM_DIR, f"{name}.json")
         if os.path.exists(path):
             os.remove(path)

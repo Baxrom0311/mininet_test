@@ -4,8 +4,6 @@ import unittest
 from fastapi.testclient import TestClient
 
 from lab.geo.blueprints import (
-    BLUEPRINTS,
-    get_blueprint,
     get_city_ftth_gpon_blueprint,
     get_global_transcontinental_blueprint,
     get_uzbekistan_backbone_blueprint,

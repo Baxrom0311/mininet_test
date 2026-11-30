@@ -5,7 +5,7 @@ from fastapi.testclient import TestClient
 
 from lab.geo.city_topologies import build_tashkent_metro_topology
 from lab.geo.continental_topologies import build_continental_topology
-from lab.scale_engine import Flow, LinkState, ScaleEngine, VirtualCLISession, scale_engine
+from lab.geo.scale_engine import Flow, ScaleEngine, VirtualCLISession
 from lab.model import validate_project
 from lab.server import create_app
 
@@ -287,7 +287,7 @@ class TestScaleEngineRestApi(unittest.TestCase):
 
             # Missing node error
             r_err1 = client.post("/api/geo/scale/cli", json={"command": "show ip route"})
-            self.assertEqual(r_err1.status_code, 400)
+            self.assertEqual(r_err1.status_code, 422)  # pydantic: majburiy maydon yo'q
 
             # Nonexistent node error
             r_err2 = client.post("/api/geo/scale/cli", json={"node": "nonexistent_node", "command": "show ip route"})

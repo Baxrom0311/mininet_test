@@ -24,8 +24,7 @@ jobs:
       - name: Install lightweight deps
         run: pip install --quiet pandas numpy networkx
 
-      # Root modules only (the same set the Dockerfile COPYs); legacy/ is not lazy and
-      # is not part of the active code path.
+      # Root modules only (the same set the Dockerfile COPYs).
       - name: Syntax check (py_compile) root modules
         run: python -m py_compile *.py
 
@@ -101,16 +100,17 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install NetLab backend deps (+ ns-3 engine wheel)
-        run: pip install --quiet -r lab/requirements.txt httpx ns3 pandas
+        run: pip install --quiet -r lab/requirements.txt httpx ns3 pandas numpy networkx pytest websockets
       - name: Syntax check lab/
         run: python -m py_compile lab/*.py lab/drivers/*.py lab/engines/*.py lab/templates/sdn/*.py lab/tests/*.py
-      - name: OSPF startup policy regression
-        run: python -m unittest lab.tests.test_ospf_policy lab.tests.smoke_ospf_policy -v
+      # Every unit/regression test under lab/tests and ml/ (real_* need root + Mininet).
+      - name: All NetLab and ML unit tests
+        run: python -m pytest lab/tests ml -q --ignore-glob='lab/tests/real_*'
+      - name: NetLab unittest-style smoke regressions
+        run: python -m unittest lab.tests.smoke_ospf_policy lab.tests.smoke_scenario_inputs lab.tests.smoke_ipv6 lab.tests.smoke_isis lab.tests.smoke_ospf lab.tests.smoke_experiments lab.tests.smoke_experiment_comparison lab.tests.smoke_campaigns lab.tests.smoke_studies lab.tests.smoke_project_inputs lab.tests.smoke_generated_imports lab.tests.smoke_preflight -v
       # Real driver must import without Mininet present (all mininet imports are lazy).
       - name: Import real driver without Mininet
         run: python -c "import lab.drivers.mininet_driver"
-      - name: Calibration collector regression (no root required)
-        run: python -m unittest lab.tests.test_calibration_collector -v
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -137,47 +137,6 @@ jobs:
           python -m lab.tests.smoke_perf
           python -m lab.tests.smoke_report
           python -m lab.tests.smoke_survivability_n2
-      - name: Scenario and application admission regression
-        run: python -m unittest lab.tests.test_scenario_validation lab.tests.test_application_validation lab.tests.test_failure_validation lab.tests.smoke_scenario_inputs -v
-      - name: IPv6 model and ns-3 packet regression
-        run: python -m unittest lab.tests.smoke_ipv6 lab.tests.smoke_isis lab.tests.smoke_ospf lab.tests.smoke_experiments lab.tests.smoke_experiment_comparison lab.tests.smoke_campaigns lab.tests.smoke_studies -v
-      - name: Adaptive CPU and RAM dispatch regression
-        run: python -m unittest lab.tests.test_adaptive_workers -v
-      - name: ns-3 subprocess lifecycle regression (no ns-3 installation required)
-        run: python -m unittest lab.tests.test_ns3_process lab.tests.test_ns3_process_backlog lab.tests.test_ns3_lifecycle_integration -v
-      - name: Runtime safety and dataset labeling regression
-        run: python -m unittest lab.tests.test_runtime_safety ml.test_labeling lab.tests.test_calibration lab.tests.test_ospf_convergence lab.tests.test_traffic lab.tests.test_run_queue lab.tests.test_experiments lab.tests.test_result_index lab.tests.test_analysis_windows lab.tests.test_experiment_comparison lab.tests.test_campaigns lab.tests.test_campaign_analysis -v
-
-      - name: Analytical TCP allocation and transfer conservation regression
-        run: python -m unittest lab.tests.test_tcp_fluid lab.tests.test_analytic_tcp lab.tests.test_analytic_tcp_benchmark -v
-      - name: Real emulation worker lifecycle regression (no root required)
-        run: python -m unittest lab.tests.test_emulation_workers -v
-      - name: Project validation and live update regression
-        run: python -m unittest lab.tests.test_project_validation lab.tests.test_project_values lab.tests.test_project_preparation lab.tests.test_live_project_guards lab.tests.smoke_project_inputs -v
-      - name: Topology planning and traffic import regression
-        run: python -m unittest lab.tests.test_topogen lab.tests.test_traffic_validation lab.tests.test_generation_api lab.tests.smoke_generated_imports -v
-      - name: Simulation preflight regression
-        run: python -m unittest lab.tests.test_simulation_preflight lab.tests.smoke_preflight -v
-      - name: Result JSON integrity regression
-        run: python -m unittest lab.tests.test_result_integrity lab.tests.test_invalid_result_index lab.tests.test_experiment_input_integrity -v
-      - name: Real network lock regression (no root or Mininet required)
-        run: python -m unittest lab.tests.test_real_lock -v
-      - name: Scale benchmark evidence regression (no root or Mininet required)
-        run: python -m unittest lab.tests.test_scale_benchmark -v
-      - name: Analytical sampling and fractional metric regression
-        run: python -m unittest lab.tests.test_analytic_sampling lab.tests.test_sampling_compatibility lab.tests.test_fractional_postprocess -v
-      - name: Calibration evidence and CLI regression
-        run: python -m unittest lab.tests.test_calibration_evidence -v
-      - name: Durable parameter study admission and report regression
-        run: python -m unittest lab.tests.test_study_preparation lab.tests.test_study_queue lab.tests.test_study_reports lab.tests.test_study_notifications lab.tests.test_dispatch_groups -v
-      - name: Cancellation terminal state regression
-        run: python -m unittest lab.tests.test_cancellation_terminal_race -v
-      - name: Result report export regression
-        run: python -m unittest lab.tests.test_report_export_integrity -v
-      - name: Incremental ZIP export regression
-        run: python -m unittest lab.tests.test_stream_exports -v
-      - name: Bounded report chart regression
-        run: python -m unittest lab.tests.test_report_sampling -v
 
   docker-build:
     runs-on: ubuntu-latest

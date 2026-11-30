@@ -23,7 +23,7 @@ from lab.converters.utils import (
     sanitize_device_name,
     wildcard_to_cidr,
 )
-from lab.model import PROJECT_VERSION, empty_project
+from lab.model import empty_project
 
 
 def _find_text(el: ET.Element, tags: List[str], default: Optional[str] = None) -> Optional[str]:
@@ -108,7 +108,7 @@ def parse_cisco_pkt(content: str | bytes | dict) -> Dict[str, Any]:
         xml_slice = text[xml_start : xml_end + 1]
         try:
             return _parse_pkt_xml(xml_slice)
-        except Exception as e:
+        except Exception:
             # If substring failed, try parsing entire text
             return _parse_pkt_xml(text)
 
@@ -382,6 +382,9 @@ def _parse_pkt_json(data: Dict[str, Any] | List[Any]) -> Dict[str, Any]:
         dev_id_counter += 1
 
         # Interfaces
+        ios_config_text = dev_raw.get("config") or dev_raw.get("startup_config") or dev_raw.get("running_config") or ""
+        parsed_ios = parse_cisco_ios_config(ios_config_text) if isinstance(ios_config_text, str) else {}
+
         interfaces = dev_raw.get("interfaces") or dev_raw.get("ports") or []
         if isinstance(interfaces, dict):
             interfaces = [{"name": k, **v} for k, v in interfaces.items()]
@@ -422,6 +425,24 @@ def _parse_pkt_json(data: Dict[str, Any] | List[Any]) -> Dict[str, Any]:
                             "vlan": int(vlan) if vlan else 1,
                         }
 
+        # Embedded IOS interfaces
+        for cisco_ifn, cisco_conf in parsed_ios.get("interfaces", {}).items():
+            port_num = get_or_allocate_port(dev_port_map[clean_name], cisco_ifn)
+            netlab_ifn = f"{clean_name}-eth{port_num}"
+            dev_dict["config"]["interfaces"].setdefault(netlab_ifn, {})
+            if cisco_conf.get("ip"):
+                dev_dict["config"]["interfaces"][netlab_ifn]["ip"] = cisco_conf["ip"]
+            if dev_type == "switch" and cisco_conf.get("mode") in ("access", "trunk"):
+                ports_cfg = dev_dict["config"].setdefault("ports", {})
+                if cisco_conf["mode"] == "access":
+                    ports_cfg[str(port_num)] = {"mode": "access", "vlan": cisco_conf.get("vlan") or 1}
+                else:
+                    ports_cfg[str(port_num)] = {
+                        "mode": "trunk",
+                        "allowed": cisco_conf.get("allowed"),
+                        "native": cisco_conf.get("native") or 1,
+                    }
+
         # OSPF
         ospf_cfg = dev_raw.get("ospf")
         if ospf_cfg and isinstance(ospf_cfg, dict):
@@ -443,11 +464,23 @@ def _parse_pkt_json(data: Dict[str, Any] | List[Any]) -> Dict[str, Any]:
                 startup_lines.append(f" network {full_pfx} area {area}")
             dev_dict["config"]["startup"] = "\n".join(startup_lines) + "\n"
             dev_dict["config"]["ospf"] = {"router_id": rid, "networks": nets}
+        elif parsed_ios.get("ospf"):
+            ios_ospf = parsed_ios["ospf"]
+            rid = ios_ospf.get("router_id") or f"1.1.1.{dev_dict['id']}"
+            dev_dict["config"]["daemons"] = ["ospfd"]
+            startup_lines = ["router ospf", f" ospf router-id {rid}"]
+            for net in ios_ospf.get("networks", []):
+                startup_lines.append(f" network {net['network']} area {net.get('area', 0)}")
+            dev_dict["config"]["startup"] = "\n".join(startup_lines) + "\n"
+            dev_dict["config"]["ospf"] = {"router_id": rid, "networks": ios_ospf.get("networks", [])}
 
         # Gateway
-        gw = dev_raw.get("gateway") or dev_raw.get("default_gateway")
-        if gw and dev_type in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
+        gw = dev_raw.get("gateway") or dev_raw.get("default_gateway") or parsed_ios.get("gateway")
+        if gw and dev_type in ("host", "server", "laptop", "workstation", "tablet", "ipphone", "smartphone", "iot"):
             dev_dict["config"]["gateway"] = gw
+
+        if parsed_ios.get("routes"):
+            dev_dict["config"]["routes"] = parsed_ios["routes"]
 
         project["devices"][clean_name] = dev_dict
 
@@ -472,18 +505,27 @@ def _parse_pkt_json(data: Dict[str, Any] | List[Any]) -> Dict[str, Any]:
             port_a = get_or_allocate_port(dev_port_map.setdefault(dev_a, {}), str(from_port_raw))
             port_b = get_or_allocate_port(dev_port_map.setdefault(dev_b, {}), str(to_port_raw))
 
+            while (dev_a, port_a) in used_endpoints:
+                port_a += 1
+                dev_port_map[dev_a][f"eth{port_a}"] = port_a
+            while (dev_b, port_b) in used_endpoints:
+                port_b += 1
+                dev_port_map[dev_b][f"eth{port_b}"] = port_b
+
+            project["devices"][dev_a]["config"]["interfaces"].setdefault(f"{dev_a}-eth{port_a}", {})
+            project["devices"][dev_b]["config"]["interfaces"].setdefault(f"{dev_b}-eth{port_b}", {})
+
             ep_a = (dev_a, port_a)
             ep_b = (dev_b, port_b)
-            if ep_a not in used_endpoints and ep_b not in used_endpoints:
-                used_endpoints.add(ep_a)
-                used_endpoints.add(ep_b)
+            used_endpoints.add(ep_a)
+            used_endpoints.add(ep_b)
 
-                project["links"][f"link_{link_counter}"] = {
-                    "a": {"dev": dev_a, "port": port_a},
-                    "b": {"dev": dev_b, "port": port_b},
-                    "params": {"bw": 100, "delay": "1ms", "loss": 0, "medium": "wire"},
-                }
-                link_counter += 1
+            project["links"][f"link_{link_counter}"] = {
+                "a": {"dev": dev_a, "port": port_a},
+                "b": {"dev": dev_b, "port": port_b},
+                "params": {"bw": 100, "delay": "1ms", "loss": 0, "medium": "wire"},
+            }
+            link_counter += 1
 
     return project
 
@@ -502,8 +544,10 @@ def export_cisco_pkt(project: Dict[str, Any]) -> str:
         "host": "PC-PT",
         "laptop": "Laptop-PT",
         "workstation": "PC-PT",
+        "tablet": "Tablet-PT",
         "ipphone": "IP Phone",
         "smartphone": "Smartphone",
+        "iot": "IoT-Device",
         "server": "Server-PT",
         "wifiap": "AccessPoint-PT",
         "p4switch": "BMv2-P4",

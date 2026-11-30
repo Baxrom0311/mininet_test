@@ -43,6 +43,7 @@ import {
   emptyProject,
   loadProject,
   mutate,
+  openWin,
   redo,
   running,
   saveProject,
@@ -55,10 +56,8 @@ import {
 } from '@/lib/store'
 import type { Project } from '@/lib/types'
 import { canvasApi } from './Canvas'
-import { paletteState } from './CommandPalette'
-import { converterModalState } from './TopologyConverterModal'
+import { converterModalState, paletteState } from '@/lib/modals'
 import { cn } from '@/lib/utils'
-import { GEO_BLUEPRINTS } from '@/lib/geo'
 
 export function Topbar() {
   const project = useStore((s) => s.project)
@@ -258,6 +257,7 @@ export function Topbar() {
     if (running()) return toast("Avval tarmoqni to'xtating", 'warn')
     if (!confirmDirty()) return
 
+    const { GEO_BLUEPRINTS } = await import('@/lib/geo')
     const bp = GEO_BLUEPRINTS[bpKey]
     if (!bp) return
 
@@ -811,12 +811,26 @@ export function Topbar() {
           </Button>
         </Tip>
 
+        {/* Natijalar va solishtirish tugmasi */}
+        <Tip content="Natijalar va solishtirish">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 text-muted-foreground hover:text-foreground shrink-0"
+            aria-label="Natijalar va solishtirish"
+            onClick={() => openWin('results', 'main', { w: 1060, h: 700 })}
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+          </Button>
+        </Tip>
+
         {/* Mavzu (Kun / Tun) */}
         <Tip content={dark ? 'Kunduzgi mavzu' : 'Tungi mavzu'}>
           <Button
             variant="ghost"
             size="icon"
             className="h-7 w-7 text-muted-foreground hover:text-foreground shrink-0"
+            title="Kun / tun"
             onClick={toggleTheme}
           >
             {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}

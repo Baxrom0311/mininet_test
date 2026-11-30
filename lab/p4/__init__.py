@@ -10,8 +10,7 @@ Ushbu paket quyidagi funksiyalarni taqdim etadi:
 from __future__ import annotations
 
 import os
-from pathlib import Path
-from typing import List, Optional
+from typing import List
 
 from lab.telemetry.int_collector import (
     INTHeader,

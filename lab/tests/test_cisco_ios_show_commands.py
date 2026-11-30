@@ -5,7 +5,7 @@ incomplete command handling, and invalid command error markers.
 """
 
 import unittest
-from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode
+from lab.cli.cisco_ios import CiscoIOSEmulator
 
 
 def get_configured_router():
@@ -82,8 +82,9 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
             res = r.execute(cmd)
             out = res["output"]
             assert "Codes: L - local, C - connected, S - static" in out
-            assert "192.168.1.1/24 is directly connected" in out
-            assert "172.16.0.0/255.255.0.0 [1/0] via 192.168.1.254" in out
+            assert "192.168.1.0/24 is directly connected" in out
+            assert "L        192.168.1.1/32 is directly connected" in out
+            assert "172.16.0.0/16 [1/0] via 192.168.1.254" in out
             assert "10.200.1.0/24" in out
             assert "192.168.100.0/24" in out
 
@@ -93,9 +94,9 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         for cmd in ("sh ip route ospf", "sh ip ro ospf", "show ip route ospf", "sh ip ro o"):
             res = r.execute(cmd)
             out = res["output"]
-            assert "O    10.200.1.0/24" in out
-            assert "S    172.16.0.0" not in out
-            assert "B    192.168.100.0" not in out
+            assert "O        10.200.1.0/24" in out
+            assert "S        172.16.0.0" not in out
+            assert "B        192.168.100.0" not in out
 
 
     def test_show_ip_route_bgp_filter(self):
@@ -103,9 +104,9 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         for cmd in ("sh ip route bgp", "sh ip ro bgp", "show ip route bgp", "sh ip ro b"):
             res = r.execute(cmd)
             out = res["output"]
-            assert "B    192.168.100.0/24" in out
-            assert "O    10.200.1.0" not in out
-            assert "S    172.16.0.0" not in out
+            assert "B        192.168.100.0/24" in out
+            assert "O        10.200.1.0" not in out
+            assert "S        172.16.0.0" not in out
 
 
     def test_show_ip_route_connected_filter(self):
@@ -113,9 +114,10 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         for cmd in ("sh ip route connected", "sh ip ro connected", "sh ip ro conn", "sh ip ro c"):
             res = r.execute(cmd)
             out = res["output"]
-            assert "C    192.168.1.1/24 is directly connected" in out
-            assert "O    10.200.1.0" not in out
-            assert "B    192.168.100.0" not in out
+            assert "C        192.168.1.0/24 is directly connected" in out
+            assert "C        1.1.1.1/32 is directly connected, Loopback0" in out
+            assert "O        10.200.1.0" not in out
+            assert "B        192.168.100.0" not in out
 
 
     def test_show_ip_route_static_filter(self):
@@ -123,9 +125,9 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         for cmd in ("sh ip route static", "sh ip ro static", "sh ip ro s"):
             res = r.execute(cmd)
             out = res["output"]
-            assert "S    172.16.0.0/255.255.0.0" in out
-            assert "O    10.200.1.0" not in out
-            assert "B    192.168.100.0" not in out
+            assert "S        172.16.0.0/16" in out
+            assert "O        10.200.1.0" not in out
+            assert "B        192.168.100.0" not in out
 
 
     # ==============================================================================
@@ -307,8 +309,20 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
             out = res["output"]
             assert "GigabitEthernet0/0 is up, line protocol is up" in out
             assert "Description: Uplink-ISP" in out
-            assert "Internet address is 192.168.1.1/255.255.255.0" in out
+            assert "Internet address is 192.168.1.1/24" in out
             assert "GigabitEthernet0/1 is" not in out
+
+        # Loopback interface uses Loopback hardware/encapsulation, not GigabitEthernet
+        res_lo = r.execute("show interfaces Loopback0")
+        lo_out = res_lo["output"]
+        assert "Hardware is Loopback" in lo_out
+        assert "Encapsulation LOOPBACK" in lo_out
+        assert "Internet address is 1.1.1.1/32" in lo_out
+        assert "media type is RJ45" not in lo_out
+
+        # Shutdown interface reports 0 input/output rate
+        res_g2 = r.execute("show interfaces GigabitEthernet0/2")
+        assert "5 minute input rate 0 bits/sec, 0 packets/sec" in res_g2["output"]
 
         # Non-existent interface returns invalid marker error
         res_err = r.execute("sh int NonExistent123")
@@ -378,6 +392,81 @@ class TestCiscoIOSShowCommands(unittest.TestCase):
         for cmd in invalid_commands:
             res = r.execute(cmd)
             assert res["output"] == "% Invalid input detected at '^' marker.", f"Expected invalid input marker for '{cmd}', got: '{res['output']}'"
+
+    # ==============================================================================
+    # 15. Real IOS Fidelity & Additional Common Show Commands
+    # ==============================================================================
+
+    def test_show_ip_route_default_and_lookup(self):
+        r = get_configured_router()
+        r.execute("conf t")
+        r.execute("ip route 0.0.0.0 0.0.0.0 192.168.1.254")
+        r.execute("end")
+
+        out = r.execute("show ip route")["output"]
+        assert "Gateway of last resort is 192.168.1.254 to network 0.0.0.0" in out
+        assert "S*       0.0.0.0/0 [1/0] via 192.168.1.254" in out
+
+        lookup = r.execute("show ip route 172.16.5.10")["output"]
+        assert "Routing entry for 172.16.0.0/16" in lookup
+        assert "192.168.1.254" in lookup
+
+    def test_show_running_config_format_and_pipe_filters(self):
+        r = get_configured_router()
+        out = r.execute("show running-config")["output"]
+        lines = out.splitlines()
+        assert lines[0] == "Building configuration..."
+        assert lines[1] == ""
+        assert lines[2].startswith("Current configuration : ")
+
+        inc = r.execute("show running-config | include hostname")["output"]
+        assert inc.strip() == "hostname Edge-R1"
+
+        exc = r.execute("show ip interface brief | exclude unassigned")["output"]
+        assert "192.168.1.1" in exc
+        assert "GigabitEthernet0/2" not in exc
+
+        sec = r.execute("show running-config | section router ospf")["output"]
+        assert "router ospf 1" in sec
+        assert "network 10.10.1.0 0.0.0.255 area 0" in sec
+        assert "router bgp" not in sec
+
+        beg = r.execute("show running-config | begin router bgp")["output"]
+        assert beg.startswith("router bgp 65001")
+
+    def test_additional_common_show_commands(self):
+        r = get_configured_router()
+        r.execute("conf t")
+        r.execute("vlan 20")
+        r.execute("name USERS")
+        r.execute("exit")
+        r.execute("interface g0/2")
+        r.execute("switchport mode trunk")
+        r.execute("switchport trunk native vlan 99")
+        r.execute("switchport trunk allowed vlan 10,20")
+        r.execute("no shutdown")
+        r.execute("exit")
+        r.execute("access-list 10 permit 10.10.1.0 0.0.0.255")
+        r.execute("end")
+
+        assert "Internet address is 192.168.1.1/24" in r.execute("show ip interface g0/0")["output"]
+        assert "connected" in r.execute("sh int status")["output"]
+        assert "Uplink-ISP" in r.execute("sh int desc")["output"]
+        trunk_out = r.execute("sh int trunk")["output"]
+        assert "802.1q" in trunk_out
+        assert "99" in trunk_out
+        assert "10,20" in trunk_out
+        sw_out = r.execute("sh int switchport")["output"]
+        assert "Operational Mode: trunk" in sw_out
+        assert "20" in r.execute("show vlan id 20")["output"]
+        assert "USERS" in r.execute("show vlan name USERS")["output"]
+        assert "Standard IP access list 10" in r.execute("show access-lists")["output"]
+        assert "Spanning tree enabled protocol ieee" in r.execute("show spanning-tree")["output"]
+        assert "0 con 0" in r.execute("show users")["output"]
+        assert "2026" in r.execute("show clock")["output"]
+        assert "show clock" in r.execute("show history")["output"]
+        assert "Routing Process \"ospf 1\"" in r.execute("show ip ospf")["output"]
+        assert "BGP neighbor is 192.168.1.2" in r.execute("show ip bgp neighbors")["output"]
 
 if __name__ == "__main__":
     unittest.main()
