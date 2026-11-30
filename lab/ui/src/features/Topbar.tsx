@@ -43,6 +43,7 @@ import {
   emptyProject,
   loadProject,
   mutate,
+  openWin,
   redo,
   running,
   saveProject,
@@ -810,12 +811,26 @@ export function Topbar() {
           </Button>
         </Tip>
 
+        {/* Natijalar va solishtirish tugmasi */}
+        <Tip content="Natijalar va solishtirish">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 text-muted-foreground hover:text-foreground shrink-0"
+            aria-label="Natijalar va solishtirish"
+            onClick={() => openWin('results', 'main', { w: 1060, h: 700 })}
+          >
+            <BarChart3 className="h-3.5 w-3.5" />
+          </Button>
+        </Tip>
+
         {/* Mavzu (Kun / Tun) */}
         <Tip content={dark ? 'Kunduzgi mavzu' : 'Tungi mavzu'}>
           <Button
             variant="ghost"
             size="icon"
             className="h-7 w-7 text-muted-foreground hover:text-foreground shrink-0"
+            title="Kun / tun"
             onClick={toggleTheme}
           >
             {dark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}

@@ -37,16 +37,16 @@ class TelemetryComparator:
     ) -> Dict[str, Any]:
         """Ikkita faol L4 oqimining haqiqiy telemetriya ko'rsatkichlarini solishtirish."""
         # 1. Throughput
-        rate_a = float(stream_a.get("delivery_rate_bps") or 0.0)
-        rate_b = float(stream_b.get("delivery_rate_bps") or 0.0)
+        rate_a = max(0.0, float(stream_a.get("delivery_rate_bps") or 0.0))
+        rate_b = max(0.0, float(stream_b.get("delivery_rate_bps") or 0.0))
 
         # 2. RTT
-        rtt_a = float(stream_a.get("rtt_ms") or 1.0)
-        rtt_b = float(stream_b.get("rtt_ms") or 1.0)
+        rtt_a = max(0.0, float(stream_a["rtt_ms"]) if stream_a.get("rtt_ms") is not None else 1.0)
+        rtt_b = max(0.0, float(stream_b["rtt_ms"]) if stream_b.get("rtt_ms") is not None else 1.0)
 
         # 3. Jitter / RTTVAR
-        jit_a = float(stream_a.get("rttvar_ms") or 0.5)
-        jit_b = float(stream_b.get("rttvar_ms") or 0.5)
+        jit_a = max(0.0, float(stream_a["rttvar_ms"]) if stream_a.get("rttvar_ms") is not None else 0.5)
+        jit_b = max(0.0, float(stream_b["rttvar_ms"]) if stream_b.get("rttvar_ms") is not None else 0.5)
 
         # 4. Retransmissions
         ret_a = max(0, int(stream_a.get("total_retrans", stream_a.get("retrans", 0))))
@@ -146,10 +146,22 @@ class TelemetryComparator:
     ) -> Dict[str, Any]:
         """Turli xil TCP tiqilinch nazorati algoritmlari (CUBIC, BBR, Reno) uchun analitik metrikalar."""
         algo = (algo or "cubic").lower().strip()
-        eff_bottleneck = max(1000.0, float(bottleneck_bps or 20_000_000.0))
-        eff_rtt_ms = max(0.1, float(base_rtt_ms or 30.0))
+        eff_rtt_ms = max(0.1, float(base_rtt_ms if base_rtt_ms is not None else 30.0))
         eff_loss = max(0.0, min(100.0, float(loss_pct if loss_pct is not None else 1.0)))
         eff_buffer = max(1, int(buffer_size_pkts or 200))
+        if bottleneck_bps is not None and float(bottleneck_bps) <= 0.0:
+            return {
+                "stream_id": f"sim_{algo}",
+                "congestion_algo": algo,
+                "delivery_rate_bps": 0.0,
+                "rtt_ms": round(eff_rtt_ms, 2),
+                "rttvar_ms": 0.0,
+                "total_retrans": 0,
+                "cwnd": 1,
+                "bytes_acked": 0,
+                "ca_state": "loss",
+            }
+        eff_bottleneck = max(1000.0, float(bottleneck_bps if bottleneck_bps is not None else 20_000_000.0))
         p = max(0.0001, eff_loss / 100.0)
 
         # BDP (Bandwidth-Delay Product)

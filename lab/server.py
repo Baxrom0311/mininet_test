@@ -16,11 +16,12 @@ import os
 import re
 import secrets
 import time
-from typing import Any, Dict, Optional
+from typing import Annotated, Any, Dict, List, Optional, Union
 
 from fastapi import Body, FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from lab.drivers.base import DriverError, EventBus, p4_compile_standalone, p4_pipeline_from_json
 from lab.engines.run_queue import QueuedRunManager as RunManager
@@ -51,6 +52,537 @@ TEMPLATES_DIR = os.path.join(LAB_DIR, "templates")
 PROJ_NAME_RE = re.compile(r"^[A-Za-z0-9_\-]{1,40}$")
 COOKIE = "netlab_token"
 
+# ───────────── Pydantic request validation models ─────────────
+_VALID_HTTP_METHODS = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"}
+_VALID_SYSLOG_SEVERITIES = set(range(8))  # 0..7
+_VALID_TFTP_ACTIONS = {"GET", "PUT"}
+_VALID_FW_ACTIONS = {"evaluate", "validate", "add", "generate"}
+_VALID_FW_SYNTAX = {"both", "iptables", "nftables"}
+_VALID_FW_POLICIES = {"drop", "accept", "reject"}
+_VALID_SDWAN_STATUSES = {"up", "degraded", "down"}
+_VALID_DUPLEX_MODES = {"full", "half", "auto"}
+
+
+def _check_enum(value: str, allowed: set[str], field_name: str) -> str:
+    norm = value.strip().lower()
+    if norm not in allowed:
+        raise ValueError(f"{field_name} must be one of {sorted(allowed)}")
+    return norm
+
+
+class NetPingBody(BaseModel):
+    src: str = Field(..., min_length=1, max_length=64, description="Source device name")
+    dst: str = Field(..., min_length=1, max_length=64, description="Destination device name")
+    count: int = Field(3, ge=1, le=100, description="Packet count (1–100)")
+    timeout: float = Field(2.0, ge=0.1, le=30.0, allow_inf_nan=False, description="Timeout in seconds (0.1–30)")
+
+
+class NetTracerouteBody(BaseModel):
+    src: str = Field(..., min_length=1, max_length=64)
+    dst: str = Field(..., min_length=1, max_length=64)
+
+
+class SyslogBody(BaseModel):
+    source: str = Field("client", min_length=1, max_length=128)
+    severity: int = Field(6, ge=0, le=7, description="Syslog severity 0=EMERG .. 7=DEBUG")
+    facility: str = Field("SYS", min_length=1, max_length=32)
+    message: str = Field("", max_length=4096)
+
+
+class HttpRequestBody(BaseModel):
+    url: str = Field("/", min_length=1, max_length=2048)
+    method: str = Field("GET", min_length=1, max_length=16)
+    body: Optional[Any] = Field(None)
+    headers: Optional[Dict[str, Any]] = Field(None)
+    client_ip: str = Field("127.0.0.1", min_length=1, max_length=64)
+
+    def model_post_init(self, __context):
+        if self.method.upper() not in _VALID_HTTP_METHODS:
+            raise ValueError(f"method must be one of {sorted(_VALID_HTTP_METHODS)}")
+
+
+class DnsQueryBody(BaseModel):
+    domain: str = Field("", max_length=253)
+    qtype: str = Field("A", min_length=1, max_length=16)
+    client_ip: str = Field("127.0.0.1", min_length=1, max_length=64)
+
+
+class TftpTransferBody(BaseModel):
+    action: str = Field("GET", min_length=1, max_length=8)
+    filename: str = Field("", max_length=256)
+    data: Optional[Any] = Field(None)
+    client_ip: str = Field("127.0.0.1", min_length=1, max_length=64)
+
+    def model_post_init(self, __context):
+        if self.action.upper() not in _VALID_TFTP_ACTIONS:
+            raise ValueError(f"action must be one of {sorted(_VALID_TFTP_ACTIONS)}")
+
+
+class AAAAuthBody(BaseModel):
+    username: str = Field("", max_length=128)
+    password: str = Field("", max_length=256)
+    client_ip: str = Field("127.0.0.1", min_length=1, max_length=64)
+    secret: Optional[str] = Field(None, max_length=256)
+
+
+class PortToggleBody(BaseModel):
+    up: Optional[bool] = None
+
+
+class PortConfigBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    bw: Optional[Union[int, float, str]] = None
+    delay: Optional[Union[int, float, str]] = None
+    loss: Optional[Union[int, float, str]] = None
+    jitter: Optional[Union[int, float, str]] = None
+    queue: Optional[Union[int, str]] = None
+    medium: Optional[str] = Field(None, min_length=1, max_length=32)
+    qdisc: Optional[str] = Field(None, min_length=1, max_length=32)
+
+    @field_validator("bw")
+    @classmethod
+    def _validate_bw(cls, v):
+        if isinstance(v, (int, float)) and not (0 < float(v) <= 1_000_000):
+            raise ValueError("bw must be > 0 and <= 1_000_000")
+        if isinstance(v, str) and len(v) > 32:
+            raise ValueError("bw string too long")
+        return v
+
+    @field_validator("loss")
+    @classmethod
+    def _validate_loss(cls, v):
+        if isinstance(v, (int, float)) and not (0.0 <= float(v) <= 100.0):
+            raise ValueError("loss must be between 0 and 100")
+        if isinstance(v, str) and len(v) > 32:
+            raise ValueError("loss string too long")
+        return v
+
+    @field_validator("queue")
+    @classmethod
+    def _validate_queue(cls, v):
+        if isinstance(v, int) and not (1 <= v <= 1_000_000):
+            raise ValueError("queue must be between 1 and 1_000_000")
+        if isinstance(v, str) and len(v) > 32:
+            raise ValueError("queue string too long")
+        return v
+
+
+class PortHardwareBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    mtu: Optional[int] = Field(None, ge=68, le=65535)
+    mac: Optional[str] = Field(None, min_length=1, max_length=32)
+    duplex: Optional[str] = Field(None, min_length=1, max_length=16)
+    speed: Optional[Union[int, float, str]] = None
+    transceiver: Optional[str] = Field(None, max_length=64)
+    cable_type: Optional[str] = Field(None, max_length=64)
+    cable_length_m: Optional[float] = Field(None, ge=0.0, le=100_000.0, allow_inf_nan=False)
+    eee: Optional[bool] = None
+    mdix: Optional[str] = Field(None, max_length=16)
+    loopback: Optional[str] = Field(None, max_length=32)
+    ber: Optional[Union[str, float]] = None
+    cable_fault: Optional[str] = Field(None, max_length=64)
+
+    @field_validator("duplex")
+    @classmethod
+    def _validate_duplex(cls, v: Optional[str]) -> Optional[str]:
+        if v is not None and v.strip().lower() not in _VALID_DUPLEX_MODES:
+            raise ValueError(f"duplex must be one of {sorted(_VALID_DUPLEX_MODES)}")
+        return v
+
+    @field_validator("speed")
+    @classmethod
+    def _validate_speed(cls, v):
+        if isinstance(v, (int, float)) and not (0 < float(v) <= 10_000_000):
+            raise ValueError("speed must be > 0 and <= 10_000_000")
+        return v
+
+
+class DeviceServicesBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    services: Optional[Dict[str, Any]] = None
+    role: Optional[str] = Field(None, min_length=1, max_length=64)
+
+
+class DeviceServicesPresetBody(BaseModel):
+    role: Optional[str] = Field(None, min_length=1, max_length=64)
+    preset: Optional[str] = Field(None, min_length=1, max_length=64)
+
+
+class NetCaptureBody(BaseModel):
+    on: bool = True
+
+
+class ClusterExecBody(BaseModel):
+    devices: Optional[Union[str, List[Annotated[str, Field(min_length=1, max_length=64)]]]] = None
+    command: str = Field("", max_length=1024)
+    timeout: float = Field(5.0, ge=0.1, le=120.0, allow_inf_nan=False)
+    group: Optional[str] = Field(None, min_length=1, max_length=64)
+
+
+class LayoutRequestBody(BaseModel):
+    project: Optional[Dict[str, Any]] = None
+    layout_type: Optional[str] = Field(None, min_length=1, max_length=32)
+    type: Optional[str] = Field(None, min_length=1, max_length=32)
+    coords: Optional[Dict[str, Any]] = None
+    new_coords: Optional[Dict[str, Any]] = None
+    options: Optional[Dict[str, Any]] = None
+    direction: Optional[str] = Field(None, min_length=1, max_length=8)
+    iterations: Optional[int] = Field(None, ge=1, le=5000)
+    width: Optional[int] = Field(None, ge=50, le=20_000)
+    height: Optional[int] = Field(None, ge=50, le=20_000)
+    radius: Optional[int] = Field(None, ge=10, le=10_000)
+
+    @field_validator("options")
+    @classmethod
+    def _validate_options(cls, opts: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+        if not opts:
+            return opts
+        bounds = {"iterations": (1, 5000), "width": (50, 20_000), "height": (50, 20_000), "radius": (10, 10_000)}
+        for k, (lo, hi) in bounds.items():
+            if k in opts and opts[k] is not None:
+                val = int(opts[k])
+                if not (lo <= val <= hi):
+                    raise ValueError(f"options.{k} must be between {lo} and {hi}")
+        return opts
+
+
+class P4CompileBody(BaseModel):
+    source: str = Field("", max_length=200_000)
+
+
+class P4RuntimeBody(BaseModel):
+    commands: Union[str, List[str]] = Field("")
+
+
+class SDNProbeBody(BaseModel):
+    ip: str = Field("127.0.0.1", min_length=1, max_length=253)
+    port: int = Field(6653, ge=1, le=65535)
+    timeout: float = Field(2.0, ge=0.05, le=30.0, allow_inf_nan=False)
+
+
+class SDNValidateBody(BaseModel):
+    code: str = Field("", max_length=200_000)
+
+
+class RoutingLpmBody(BaseModel):
+    target_ip: str = Field(..., min_length=1, max_length=64)
+    routes: Optional[List[Dict[str, Any]]] = Field(None, max_length=10_000)
+    device: Optional[str] = Field(None, min_length=1, max_length=64)
+
+
+class FabricEcmpHashBody(BaseModel):
+    src_ip: str = Field("10.0.0.1", min_length=1, max_length=64)
+    dst_ip: str = Field("10.0.0.2", min_length=1, max_length=64)
+    proto: Union[str, int] = Field("tcp")
+    src_port: int = Field(0, ge=0, le=65535)
+    dst_port: int = Field(0, ge=0, le=65535)
+    num_paths: int = Field(1, ge=1, le=1024)
+    seed: int = Field(0, ge=0, le=4294967295)
+    symmetric: bool = False
+
+    @field_validator("proto")
+    @classmethod
+    def _validate_proto(cls, v: Union[str, int]) -> Union[str, int]:
+        if isinstance(v, bool):
+            raise ValueError("proto must be a protocol name or IP protocol number")
+        if isinstance(v, int) and not (0 <= v <= 255):
+            raise ValueError("proto number must be 0..255")
+        if isinstance(v, str) and not (1 <= len(v) <= 16):
+            raise ValueError("proto name length must be 1..16")
+        return v
+
+
+class FabricValidateBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    spec: Optional[Dict[str, Any]] = None
+
+
+class IpamVlsmCalculateBody(BaseModel):
+    root_cidr: str = Field(..., min_length=1, max_length=64)
+    subnets: Optional[List[Dict[str, Any]]] = Field(None, max_length=4096)
+    subnets_spec: Optional[List[Dict[str, Any]]] = Field(None, max_length=4096)
+
+
+class IpamPlanBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    allocations: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None
+    plan: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None
+    subnets: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None
+    project: Optional[Dict[str, Any]] = None
+
+
+class AnalyzeSlaBody(BaseModel):
+    run: Optional[Dict[str, Any]] = None
+    project: Optional[str] = Field(None, min_length=1, max_length=64)
+    run_id: Optional[str] = Field(None, min_length=1, max_length=128)
+    sla: Optional[Dict[str, Any]] = None
+    sla_spec: Optional[Dict[str, Any]] = None
+    spec: Optional[Dict[str, Any]] = None
+    rules: Optional[Dict[str, Any]] = None
+    min_throughput_bps: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    min_throughput: Optional[float] = Field(None, ge=0.0, allow_inf_nan=False)
+    max_delay_ms: Optional[float] = Field(None, ge=0.0, le=600_000.0, allow_inf_nan=False)
+    max_delay: Optional[float] = Field(None, ge=0.0, le=600_000.0, allow_inf_nan=False)
+    max_jitter_ms: Optional[float] = Field(None, ge=0.0, le=600_000.0, allow_inf_nan=False)
+    max_jitter: Optional[float] = Field(None, ge=0.0, le=600_000.0, allow_inf_nan=False)
+    max_loss_pct: Optional[float] = Field(None, ge=0.0, le=100.0, allow_inf_nan=False)
+    max_loss: Optional[float] = Field(None, ge=0.0, le=100.0, allow_inf_nan=False)
+    min_mos: Optional[float] = Field(None, ge=0.0, le=5.0, allow_inf_nan=False)
+    target_compliance_pct: Optional[float] = Field(None, ge=0.0, le=100.0, allow_inf_nan=False)
+
+
+class TelemetryDissectBody(BaseModel):
+    hex: Optional[str] = Field(None, max_length=200_000)
+    base64: Optional[str] = Field(None, max_length=200_000)
+
+
+class PduInspectBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    packet: Optional[Dict[str, Any]] = None
+    device: str = Field("Router", min_length=1, max_length=64)
+    device_type: str = Field("router", min_length=1, max_length=64)
+
+
+class TelemetryCompareStreamsBody(BaseModel):
+    stream_a: str = Field("", max_length=128)
+    stream_b: str = Field("", max_length=128)
+    label_a: str = Field("Oqim A", min_length=1, max_length=128)
+    label_b: str = Field("Oqim B", min_length=1, max_length=128)
+
+
+class TelemetrySimulateBody(BaseModel):
+    src_ip: str = Field("10.0.1.10", min_length=1, max_length=64)
+    src_port: int = Field(45678, ge=1, le=65535)
+    dst_ip: str = Field("10.0.2.20", min_length=1, max_length=64)
+    dst_port: int = Field(80, ge=1, le=65535)
+    steps: int = Field(10)
+    has_loss: bool = False
+    algo: str = Field("cubic", min_length=1, max_length=32)
+
+
+class PcapExportBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    packets: List[Dict[str, Any]] = Field(default_factory=list, max_length=10_000)
+    packet: Optional[Dict[str, Any]] = None
+    filename: str = Field("netlab_export.pcap", min_length=1, max_length=128)
+
+
+class SecurityAttackSimulateBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    attack_type: str = Field(..., min_length=1, max_length=64)
+    target_port: Optional[int] = Field(None, ge=1, le=65535)
+    port: Optional[int] = Field(None, ge=1, le=65535)
+    pps: Optional[int] = Field(None, ge=1, le=10_000_000)
+    request_pps: Optional[int] = Field(None, ge=1, le=10_000_000)
+    duration_s: Optional[float] = Field(None, gt=0.0, le=86400.0, allow_inf_nan=False)
+    backlog_size: Optional[int] = Field(None, ge=1, le=1_000_000)
+    pipe_capacity_mbps: Optional[float] = Field(None, gt=0.0, le=1_000_000.0, allow_inf_nan=False)
+    connections: Optional[int] = Field(None, ge=1, le=1_000_000)
+    header_interval_s: Optional[float] = Field(None, gt=0.0, le=3600.0, allow_inf_nan=False)
+    server_max_connections: Optional[int] = Field(None, ge=1, le=1_000_000)
+
+
+class FirewallRulesBody(BaseModel):
+    action: str = Field("evaluate", min_length=1, max_length=32)
+    packet: Optional[Dict[str, Any]] = None
+    rules: List[Any] = Field(default_factory=list, max_length=1000)
+    default_policy: str = Field("drop", min_length=1, max_length=16)
+    syntax: str = Field("both", min_length=1, max_length=16)
+    default_input: str = Field("drop", min_length=1, max_length=16)
+    default_forward: str = Field("drop", min_length=1, max_length=16)
+    default_output: str = Field("accept", min_length=1, max_length=16)
+    port_forwards: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+    nat_rules: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+
+    @field_validator("action")
+    @classmethod
+    def _val_action(cls, v: str) -> str:
+        return _check_enum(v, _VALID_FW_ACTIONS, "action")
+
+    @field_validator("syntax")
+    @classmethod
+    def _val_syntax(cls, v: str) -> str:
+        return _check_enum(v, _VALID_FW_SYNTAX, "syntax")
+
+    @field_validator("default_policy", "default_input", "default_forward", "default_output")
+    @classmethod
+    def _val_policy(cls, v: str) -> str:
+        return _check_enum(v, _VALID_FW_POLICIES, "policy")
+
+
+class FirewallGenerateBody(BaseModel):
+    dmz_preset: Optional[bool] = None
+    lan_subnet: str = Field("10.0.1.0/24", min_length=1, max_length=64)
+    dmz_subnet: str = Field("10.0.2.0/24", min_length=1, max_length=64)
+    wan_if: str = Field("eth0", min_length=1, max_length=32)
+    wan_ip: str = Field("203.0.113.1", min_length=1, max_length=64)
+    published_services: Optional[List[Any]] = Field(None, max_length=256)
+    syntax: str = Field("both", min_length=1, max_length=16)
+    default_input: str = Field("drop", min_length=1, max_length=16)
+    default_forward: str = Field("drop", min_length=1, max_length=16)
+    default_output: str = Field("accept", min_length=1, max_length=16)
+    rules: List[Any] = Field(default_factory=list, max_length=1000)
+    port_forwards: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+    nat_rules: List[Dict[str, Any]] = Field(default_factory=list, max_length=500)
+
+    @field_validator("syntax")
+    @classmethod
+    def _val_syntax(cls, v: str) -> str:
+        return _check_enum(v, _VALID_FW_SYNTAX, "syntax")
+
+    @field_validator("default_input", "default_forward", "default_output")
+    @classmethod
+    def _val_policy(cls, v: str) -> str:
+        return _check_enum(v, _VALID_FW_POLICIES, "policy")
+
+
+class IdsMatchBody(BaseModel):
+    packet: Dict[str, Any]
+    payload: Optional[str] = Field(None, max_length=65536)
+
+
+class P4IntSimulateBody(BaseModel):
+    path: List[Annotated[str, Field(min_length=1, max_length=64)]] = Field(
+        default_factory=lambda: ["s1", "s2", "s3"], min_length=1, max_length=64
+    )
+    flow_id: str = Field("flow-p4-tcp", min_length=1, max_length=128)
+    base_hop_latency_us: float = Field(12.0, ge=0.0, le=1_000_000.0, allow_inf_nan=False)
+    burst_switch: Optional[str] = Field(None, min_length=1, max_length=64)
+    burst_size_pkts: int = Field(0, ge=0, le=1_000_000)
+    traffic_load_pct: float = Field(30.0, ge=0.0, le=100.0, allow_inf_nan=False)
+
+
+class P4IntDecodeBody(BaseModel):
+    hex: str = Field(..., min_length=1, max_length=200_000)
+
+
+class SdwanSteerBody(BaseModel):
+    app_class: str = Field("voip", min_length=1, max_length=32)
+
+
+class SdwanImpairBody(BaseModel):
+    tunnel_id: str = Field(..., min_length=1, max_length=64)
+    add_latency_ms: float = Field(0.0, ge=0.0, le=60_000.0, allow_inf_nan=False)
+    add_loss_pct: float = Field(0.0, ge=0.0, le=100.0, allow_inf_nan=False)
+    set_status: Optional[str] = Field(None, min_length=1, max_length=32)
+
+    @field_validator("set_status")
+    @classmethod
+    def _val_status(cls, v: Optional[str]) -> Optional[str]:
+        return _check_enum(v, _VALID_SDWAN_STATUSES, "set_status") if v is not None else None
+
+
+class SdwanEvaluateBody(BaseModel):
+    simulate_impairment: Optional[SdwanImpairBody] = None
+    traffic_class: Optional[str] = Field(None, min_length=1, max_length=32)
+
+
+class VxlanEncapBody(BaseModel):
+    vni: int = Field(10010, ge=1, le=16_777_215)
+    src_mac: str = Field("00:aa:bb:11:22:33", min_length=1, max_length=32)
+    dst_mac: str = Field("00:aa:bb:44:55:66", min_length=1, max_length=32)
+    src_vtep_ip: str = Field("198.51.100.1", min_length=1, max_length=64)
+
+
+class VxlanConfigureBody(BaseModel):
+    vni: int = Field(100, ge=1, le=16_777_215)
+    src_vtep: str = Field("10.0.0.1", min_length=1, max_length=64)
+    dst_vtep: str = Field("10.0.0.2", min_length=1, max_length=64)
+    udp_port: int = Field(4789, ge=1, le=65535)
+
+
+class WireguardHandshakeBody(BaseModel):
+    public_key: Optional[str] = Field(None, min_length=1, max_length=128)
+
+
+class WireguardPeerBody(BaseModel):
+    public_key: str = Field(..., min_length=1, max_length=128)
+    endpoint: str = Field("198.51.100.10:51820", min_length=1, max_length=128)
+    allowed_ips: Union[str, List[Annotated[str, Field(min_length=1, max_length=64)]]] = Field(
+        default_factory=lambda: ["10.50.2.0/24"]
+    )
+    persistent_keepalive_s: Optional[int] = Field(None, ge=0, le=65535)
+    persistent_keepalive: Optional[int] = Field(None, ge=0, le=65535)
+
+
+class TwinWhatIfBody(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    topology: Optional[Dict[str, Any]] = None
+
+
+class TwinSurgeBody(BaseModel):
+    multiplier: float = Field(2.0, gt=0.0, le=1000.0, allow_inf_nan=False)
+
+
+class TwinLinkDownBody(BaseModel):
+    link_id: str = Field(..., min_length=1, max_length=128)
+
+
+class EducationGradeBody(BaseModel):
+    lab_id: str = Field(..., min_length=1, max_length=128)
+    submission: Optional[Dict[str, Any]] = None
+    topology: Optional[Dict[str, Any]] = None
+
+
+class EducationGuidedStepBody(BaseModel):
+    lab_id: str = Field(..., min_length=1, max_length=128)
+    step_id: str = Field(..., min_length=1, max_length=128)
+    project: Optional[Dict[str, Any]] = None
+    submission: Optional[Dict[str, Any]] = None
+    topology: Optional[Dict[str, Any]] = None
+
+
+class EducationCertificateBody(BaseModel):
+    student_name: str = Field("Talaba", min_length=1, max_length=128)
+    lab_id: str = Field(..., min_length=1, max_length=128)
+    score: float = Field(100.0, ge=0.0, le=10_000.0, allow_inf_nan=False)
+    max_score: float = Field(100.0, gt=0.0, le=10_000.0, allow_inf_nan=False)
+
+
+class ChaosStartBody(BaseModel):
+    preset: Optional[str] = Field(None, min_length=1, max_length=64)
+    scenario: Optional[str] = Field(None, min_length=1, max_length=64)
+    type: Optional[str] = Field(None, min_length=1, max_length=64)
+    params: Dict[str, Any] = Field(default_factory=dict)
+
+
+class ChaosStopBody(BaseModel):
+    job_id: Optional[str] = Field(None, min_length=1, max_length=128)
+
+
+class InternetDnsTraceBody(BaseModel):
+    domain: Optional[str] = Field(None, min_length=1, max_length=253)
+    qtype: Optional[str] = Field(None, min_length=1, max_length=16)
+
+
+class InternetBgpPathBody(BaseModel):
+    source_as: Optional[int] = Field(None, ge=1, le=4294967295)
+    dest_as: Optional[int] = Field(None, ge=1, le=4294967295)
+    prefix: Optional[str] = Field(None, min_length=1, max_length=50)
+
+
+class InternetSubseaCalcBody(BaseModel):
+    city_a: Optional[str] = Field(None, min_length=1, max_length=128)
+    city_b: Optional[str] = Field(None, min_length=1, max_length=128)
+
+
+class InternetPacketJourneyBody(BaseModel):
+    url: Optional[str] = Field(None, min_length=1, max_length=2048)
+    client_geo: Optional[str] = Field(None, min_length=1, max_length=128)
+
+
+class InternetMiniInternetBody(BaseModel):
+    start: bool = False
+
 
 def _topology_options(body):
     # Preserve form clients' omitted-value convention for known options. Unknown
@@ -70,7 +602,9 @@ def _read_templates():
     return out
 
 
-def create_app(driver_name="demo", token=None):
+def create_app(driver_name="demo", token=None, allowed_hosts=None):
+    """allowed_hosts: ruxsat etilgan Host sarlavhalari to'plami (DNS rebinding himoyasi).
+    Token yo'q rejimda (--no-token) avtomatik qo'yiladi; token bo'lsa kerak emas."""
     bus = EventBus()
     if driver_name == "real":
         from lab.drivers.mininet_driver import MininetDriver
@@ -104,6 +638,7 @@ def create_app(driver_name="demo", token=None):
     app.state.token = token
     app.state.runs = runs
     app.state.chaos_manager = chaos_manager
+    app.state.allowed_hosts = frozenset(allowed_hosts) if allowed_hosts else None
     app.include_router(cli_router)
 
     # ───────────── token himoyasi ─────────────
@@ -117,6 +652,11 @@ def create_app(driver_name="demo", token=None):
     async def _auth(request: Request, call_next):
         if request.method not in ("GET", "HEAD", "OPTIONS") and not same_origin(request.headers.get("origin"), request.url):
             return JSONResponse({"error": "Origin denied"}, status_code=403)
+        # DNS rebinding himoyasi: token yo'q rejimda Host sarlavhasi tekshiriladi
+        if not app.state.token and app.state.allowed_hosts:
+            host_header = (request.headers.get("host") or "").split(":")[0].lower()
+            if host_header not in app.state.allowed_hosts:
+                return JSONResponse({"error": "Invalid Host header"}, status_code=400)
         if not app.state.token:
             return await call_next(request)
         q = request.query_params
@@ -261,9 +801,9 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/port/{port}/toggle")
     @app.post("/api/net/device/{name}/port/{port}/toggle")
-    def device_port_toggle(name: str, port: str, body: dict = Body(default={})):
+    def device_port_toggle(name: str, port: str, body: PortToggleBody = Body(default_factory=PortToggleBody)):
         if hasattr(driver, "port_toggle"):
-            return driver.port_toggle(name, port, up=body.get("up"))
+            return driver.port_toggle(name, port, up=body.up)
         if not driver.project:
             raise HTTPException(400, "Tarmoq ishga tushirilmagan")
         p_num = int(str(port).lower().replace("eth", ""))
@@ -273,7 +813,7 @@ def create_app(driver_name="demo", token=None):
         lid, peer, pp = ports[p_num]
         l = driver.project["links"].get(lid)
         current_up = l.get("up") is not False if l else True
-        new_up = body["up"] if "up" in body else not current_up
+        new_up = body.up if body.up is not None else not current_up
         driver.update_link(lid, up=new_up)
         return {"ok": True, "device": name, "port": p_num, "link_id": lid, "up": new_up, "peer": peer, "peer_port": pp}
 
@@ -331,9 +871,10 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/port/{port}/config")
     @app.post("/api/net/device/{name}/port/{port}/config")
-    def device_port_config(name: str, port: str, body: dict = Body(...)):
+    def device_port_config(name: str, port: str, body: PortConfigBody):
+        payload = body.model_dump(exclude_unset=True)
         if hasattr(driver, "port_config"):
-            return driver.port_config(name, port, body)
+            return driver.port_config(name, port, payload)
         if not driver.project:
             raise HTTPException(400, "Tarmoq ishga tushirilmagan")
         p_num = int(str(port).lower().replace("eth", ""))
@@ -346,8 +887,8 @@ def create_app(driver_name="demo", token=None):
             raise HTTPException(404, f"Kabel topilmadi: {lid}")
         current_params = dict(l.get("params") or {})
         for k in ("bw", "delay", "loss", "jitter", "queue", "medium", "qdisc"):
-            if k in body:
-                current_params[k] = body[k]
+            if k in payload and payload[k] is not None:
+                current_params[k] = payload[k]
         driver.update_link(lid, params=current_params)
         return {
             "ok": True,
@@ -361,9 +902,10 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/port/{port}/hardware")
     @app.post("/api/net/device/{name}/port/{port}/hardware")
-    def device_port_hardware_post(name: str, port: str, body: dict = Body(default={})):
+    def device_port_hardware_post(name: str, port: str, body: PortHardwareBody = Body(default_factory=PortHardwareBody)):
+        payload = body.model_dump(exclude_unset=True)
         if hasattr(driver, "port_hardware_config"):
-            return driver.port_hardware_config(name, port, body)
+            return driver.port_hardware_config(name, port, payload)
         if not driver.project:
             raise HTTPException(400, "Tarmoq ishga tushirilmagan")
         if name not in driver.project.get("devices", {}):
@@ -374,7 +916,7 @@ def create_app(driver_name="demo", token=None):
             raise HTTPException(404, f"Port {port} {name} qurilmasida topilmadi")
         dev = driver.project["devices"][name]
         hw = dev.setdefault("config", {}).setdefault("hardware", {}).setdefault(str(p_num), {})
-        hw.update(body)
+        hw.update(payload)
         lid, peer, pp = ports[p_num]
         return {
             "ok": True,
@@ -434,9 +976,10 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/device/{name}/services")
     @app.post("/api/net/device/{name}/services")
-    def update_device_services(name: str, body: dict = Body(...)):
+    def update_device_services(name: str, body: DeviceServicesBody):
         _dev, cfg = _get_device_services_cfg(name)
-        services_data = body.get("services") if "services" in body and isinstance(body.get("services"), dict) else body
+        raw_body = body.model_dump(exclude_unset=True)
+        services_data = body.services if body.services is not None else raw_body
         cfg["services"] = services_data
         if "role" in services_data:
             cfg["server_role"] = services_data["role"]
@@ -447,50 +990,38 @@ def create_app(driver_name="demo", token=None):
     @app.post("/api/net/device/{name}/services/preset")
     @app.post("/api/device/{name}/preset")
     @app.post("/api/net/device/{name}/preset")
-    def set_device_services_preset(name: str, body: dict = Body(...)):
+    def set_device_services_preset(name: str, body: DeviceServicesPresetBody):
         _dev, cfg = _get_device_services_cfg(name)
-        role = body.get("role") or body.get("preset")
-        if not role or str(role).lower() not in SERVER_ROLES:
+        role = body.role or body.preset
+        if not role or role.lower() not in SERVER_ROLES:
             raise HTTPException(400, f"Noto'g'ri server roli: {role}. Ruxsat etilgan: {list(SERVER_ROLES.keys())}")
-        apply_server_role(cfg, str(role).lower())
+        apply_server_role(cfg, role.lower())
         driver.apply_device_config(driver.project, name)
-        return {"ok": True, "device": name, "role": str(role).lower(), "services": get_server_services(cfg)}
+        return {"ok": True, "device": name, "role": role.lower(), "services": get_server_services(cfg)}
 
     @app.post("/api/device/{name}/services/http/request")
     @app.post("/api/net/device/{name}/services/http/request")
     @app.post("/api/device/{name}/http/request")
     @app.post("/api/net/device/{name}/http/request")
-    def device_http_request(name: str, body: dict = Body(...)):
+    def device_http_request(name: str, body: HttpRequestBody):
         _dev, cfg = _get_device_services_cfg(name)
-        url = body.get("url", "/")
-        method = body.get("method", "GET")
-        req_body = body.get("body")
-        headers = body.get("headers")
-        client_ip = body.get("client_ip", "127.0.0.1")
-        return process_http_request(cfg, url=url, method=method, body=req_body, headers=headers, client_ip=client_ip)
+        return process_http_request(cfg, url=body.url, method=body.method, body=body.body, headers=body.headers, client_ip=body.client_ip)
 
     @app.post("/api/device/{name}/services/dns/query")
     @app.post("/api/net/device/{name}/services/dns/query")
     @app.post("/api/device/{name}/dns/query")
     @app.post("/api/net/device/{name}/dns/query")
-    def device_dns_query(name: str, body: dict = Body(...)):
+    def device_dns_query(name: str, body: DnsQueryBody):
         _dev, cfg = _get_device_services_cfg(name)
-        domain = body.get("domain", "")
-        qtype = body.get("qtype", "A")
-        client_ip = body.get("client_ip", "127.0.0.1")
-        return process_dns_query(cfg, domain=domain, qtype=qtype, client_ip=client_ip)
+        return process_dns_query(cfg, domain=body.domain, qtype=body.qtype, client_ip=body.client_ip)
 
     @app.post("/api/device/{name}/services/syslog/send")
     @app.post("/api/net/device/{name}/services/syslog/send")
     @app.post("/api/device/{name}/syslog/send")
     @app.post("/api/net/device/{name}/syslog/send")
-    def device_syslog_send(name: str, body: dict = Body(...)):
+    def device_syslog_send(name: str, body: SyslogBody):
         _dev, cfg = _get_device_services_cfg(name)
-        source = body.get("source", "client")
-        severity = body.get("severity", 6)
-        facility = body.get("facility", "SYS")
-        message = body.get("message", "")
-        entry = log_syslog_message(cfg, source=source, severity=severity, facility=facility, message=message)
+        entry = log_syslog_message(cfg, source=body.source, severity=body.severity, facility=body.facility, message=body.message)
         return {"ok": True, "entry": entry}
 
     @app.get("/api/device/{name}/services/syslog/logs")
@@ -511,65 +1042,50 @@ def create_app(driver_name="demo", token=None):
     @app.post("/api/net/device/{name}/services/tftp/transfer")
     @app.post("/api/device/{name}/tftp/transfer")
     @app.post("/api/net/device/{name}/tftp/transfer")
-    def device_tftp_transfer(name: str, body: dict = Body(...)):
+    def device_tftp_transfer(name: str, body: TftpTransferBody):
         _dev, cfg = _get_device_services_cfg(name)
-        action = body.get("action", "GET")
-        filename = body.get("filename", "")
-        data = body.get("data")
-        client_ip = body.get("client_ip", "127.0.0.1")
-        return process_tftp_transfer(cfg, action=action, filename=filename, data=data, client_ip=client_ip)
+        return process_tftp_transfer(cfg, action=body.action, filename=body.filename, data=body.data, client_ip=body.client_ip)
 
     @app.post("/api/device/{name}/services/aaa/auth")
     @app.post("/api/net/device/{name}/services/aaa/auth")
     @app.post("/api/device/{name}/aaa/auth")
     @app.post("/api/net/device/{name}/aaa/auth")
-    def device_aaa_auth(name: str, body: dict = Body(...)):
+    def device_aaa_auth(name: str, body: AAAAuthBody):
         _dev, cfg = _get_device_services_cfg(name)
-        username = body.get("username", "")
-        password = body.get("password", "")
-        client_ip = body.get("client_ip", "127.0.0.1")
-        secret = body.get("secret")
-        return process_aaa_auth(cfg, username=username, password=password, client_ip=client_ip, secret=secret)
+        return process_aaa_auth(cfg, username=body.username, password=body.password, client_ip=body.client_ip, secret=body.secret)
 
     @app.post("/api/net/capture")
-    def net_capture(body: dict = Body(...)):
-        driver.set_capture(body.get("on", True))
+    def net_capture(body: NetCaptureBody):
+        driver.set_capture(body.on)
         return driver.status()
 
     @app.post("/api/net/ping")
-    def net_ping(body: dict = Body(...)):
-        src = body.get("src")
-        dst = body.get("dst")
-        count = int(body.get("count", 3))
-        timeout = float(body.get("timeout", 2.0))
-        if not src or not dst:
-            raise HTTPException(400, "src va dst ko'rsatilishi shart")
+    def net_ping(body: NetPingBody):
+        src = body.src
+        dst = body.dst
+        count = body.count
+        timeout = body.timeout
         if not hasattr(driver, "ping"):
             raise HTTPException(400, "Joriy drayver ping funksiyasini qo'llab-quvvatlamaydi")
         return driver.ping(src, dst, count=count, timeout=timeout)
 
     @app.post("/api/net/traceroute")
-    def net_traceroute(body: dict = Body(...)):
-        src = body.get("src")
-        dst = body.get("dst")
-        if not src or not dst:
-            raise HTTPException(400, "src va dst ko'rsatilishi shart")
+    def net_traceroute(body: NetTracerouteBody):
+        src = body.src
+        dst = body.dst
         if not hasattr(driver, "traceroute"):
             raise HTTPException(400, "Joriy drayver traceroute funksiyasini qo'llab-quvvatlamaydi")
         return driver.traceroute(src, dst)
 
     # Multi-Device Cluster CLI & Broadcast Runner
     @app.post("/api/net/cluster/exec")
-    def net_cluster_exec(body: dict = Body(...)):
+    def net_cluster_exec(body: ClusterExecBody):
         from lab.cluster_cli import exec_cluster_command, get_device_groups
-        devices = body.get("devices")
-        command = body.get("command", "")
-        timeout = float(body.get("timeout", 5.0))
-        group = body.get("group")
-        if not devices and group:
+        devices = body.devices
+        if not devices and body.group:
             groups = get_device_groups(driver)
-            devices = groups.get(group, [])
-        return exec_cluster_command(driver, devices=devices, command=command, timeout=timeout)
+            devices = groups.get(body.group, [])
+        return exec_cluster_command(driver, devices=devices, command=body.command, timeout=body.timeout)
 
     @app.get("/api/net/cluster/presets")
     def net_cluster_presets():
@@ -583,30 +1099,28 @@ def create_app(driver_name="demo", token=None):
 
     # Topology Auto-Layout & Force-Directed Physics Engine
     @app.post("/api/net/layout/apply")
-    def net_layout_apply(body: dict = Body(...)):
+    def net_layout_apply(body: LayoutRequestBody):
         from lab.layout import apply_layout, hierarchical_layout, force_directed_layout, circular_layout
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        project = body.get("project")
-        if not project or not isinstance(project, dict):
+        project = body.project
+        if not project:
             raise HTTPException(400, "'project' obyekti ko'rsatilishi shart")
 
-        layout_type = body.get("layout_type") or body.get("type")
-        coords = body.get("coords") or body.get("new_coords")
-        opts = body.get("options") or {}
+        layout_type = body.layout_type or body.type
+        coords = body.coords or body.new_coords
+        opts = body.options or {}
 
         if not coords and layout_type:
-            lt = str(layout_type).lower().strip()
+            lt = layout_type.lower().strip()
             if lt in ("hierarchical", "layered", "hierarchy", "layer"):
-                direction = opts.get("direction") or body.get("direction") or "TB"
+                direction = str(opts.get("direction") or body.direction or "TB")
                 coords = hierarchical_layout(project, direction=direction)
             elif lt in ("force", "force_directed", "force-directed", "physics", "fr"):
-                iterations = int(opts.get("iterations") or body.get("iterations") or 120)
-                width = int(opts.get("width") or body.get("width") or 1200)
-                height = int(opts.get("height") or body.get("height") or 800)
+                iterations = int(opts.get("iterations") or body.iterations or 120)
+                width = int(opts.get("width") or body.width or 1200)
+                height = int(opts.get("height") or body.height or 800)
                 coords = force_directed_layout(project, iterations=iterations, width=width, height=height)
             elif lt in ("circular", "circle", "ring", "halqa"):
-                radius = int(opts.get("radius") or body.get("radius") or 320)
+                radius = int(opts.get("radius") or body.radius or 320)
                 coords = circular_layout(project, radius=radius)
             else:
                 raise HTTPException(400, f"Noma'lum layout turi: {layout_type}")
@@ -623,27 +1137,25 @@ def create_app(driver_name="demo", token=None):
         }
 
     @app.post("/api/net/layout/calculate")
-    def net_layout_calculate(body: dict = Body(...)):
+    def net_layout_calculate(body: LayoutRequestBody):
         from lab.layout import hierarchical_layout, force_directed_layout, circular_layout
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        project = body.get("project")
-        if not project or not isinstance(project, dict):
+        project = body.project
+        if not project:
             raise HTTPException(400, "'project' obyekti ko'rsatilishi shart")
 
-        layout_type = str(body.get("layout_type") or body.get("type") or "hierarchical").lower().strip()
-        opts = body.get("options") or {}
+        layout_type = (body.layout_type or body.type or "hierarchical").lower().strip()
+        opts = body.options or {}
 
         if layout_type in ("hierarchical", "layered", "hierarchy", "layer"):
-            direction = opts.get("direction") or body.get("direction") or "TB"
+            direction = str(opts.get("direction") or body.direction or "TB")
             coords = hierarchical_layout(project, direction=direction)
         elif layout_type in ("force", "force_directed", "force-directed", "physics", "fr"):
-            iterations = int(opts.get("iterations") or body.get("iterations") or 120)
-            width = int(opts.get("width") or body.get("width") or 1200)
-            height = int(opts.get("height") or body.get("height") or 800)
+            iterations = int(opts.get("iterations") or body.iterations or 120)
+            width = int(opts.get("width") or body.width or 1200)
+            height = int(opts.get("height") or body.height or 800)
             coords = force_directed_layout(project, iterations=iterations, width=width, height=height)
         elif layout_type in ("circular", "circle", "ring", "halqa"):
-            radius = int(opts.get("radius") or body.get("radius") or 320)
+            radius = int(opts.get("radius") or body.radius or 320)
             coords = circular_layout(project, radius=radius)
         else:
             raise HTTPException(400, f"Noma'lum layout turi: {layout_type}")
@@ -657,9 +1169,9 @@ def create_app(driver_name="demo", token=None):
 
     # P4
     @app.post("/api/p4/compile")
-    def p4_compile(body: dict = Body(...)):
+    def p4_compile(body: P4CompileBody):
         """Tarmoqsiz kompilyatsiya + pipeline ko'rinishi (p4c bo'lmasa — manba tahlili)."""
-        src = body.get("source", "")
+        src = body.source
         res = p4_compile_standalone(src, os.path.join("/tmp", "netlab-compile"))
         if res["ok"]:
             res["pipeline"] = p4_pipeline_from_json(res["json_path"])
@@ -679,8 +1191,8 @@ def create_app(driver_name="demo", token=None):
         return res
 
     @app.post("/api/net/p4/{name}/runtime")
-    def p4_runtime(name: str, body: dict = Body(...)):
-        return driver.p4_runtime(name, body.get("commands", ""))
+    def p4_runtime(name: str, body: P4RuntimeBody):
+        return driver.p4_runtime(name, body.commands)
 
     # SDN
     @app.post("/api/net/sdn/{cname}/restart")
@@ -692,13 +1204,13 @@ def create_app(driver_name="demo", token=None):
         return {"log": driver.controller_log(cname)}
 
     @app.post("/api/net/sdn/probe")
-    def sdn_probe(body: dict = Body(...)):
+    def sdn_probe(body: SDNProbeBody):
         """Test TCP connection to an OpenFlow controller (IP:Port) with latency measurement."""
         import socket
         import time
-        ip = str(body.get("ip") or "127.0.0.1").strip()
-        port = int(body.get("port") or 6653)
-        timeout = float(body.get("timeout") or 2.0)
+        ip = body.ip.strip()
+        port = body.port
+        timeout = body.timeout
         t0 = time.perf_counter()
         reachable = False
         err = None
@@ -718,12 +1230,11 @@ def create_app(driver_name="demo", token=None):
         }
 
     @app.post("/api/net/sdn/validate")
-    def sdn_validate_code(body: dict = Body(...)):
+    def sdn_validate_code(body: SDNValidateBody):
         """Validate Python syntax for Ryu/POX controller scripts."""
         import ast
-        code = str(body.get("code") or "")
         try:
-            ast.parse(code)
+            ast.parse(body.code)
             return {"ok": True, "valid": True}
         except SyntaxError as e:
             return {
@@ -748,60 +1259,53 @@ def create_app(driver_name="demo", token=None):
         return {"device": name, "routes": routes, "count": len(routes)}
 
     @app.post("/api/routing/lpm")
-    def routing_solve_lpm(body: dict = Body(...)):
+    def routing_solve_lpm(body: RoutingLpmBody):
         from lab.routing_lpm import get_device_routes, solve_lpm
-        target_ip = body.get("target_ip")
-        if not target_ip:
-            raise HTTPException(400, "target_ip kiritilishi shart")
-        routes = body.get("routes")
-        dev = body.get("device")
-        if routes is None and dev:
+        routes = body.routes
+        if routes is None and body.device:
             proj = getattr(driver, "project", None)
-            routes = get_device_routes(proj, driver, dev)
+            routes = get_device_routes(proj, driver, body.device)
         elif routes is None:
             routes = []
-        return solve_lpm(routes, target_ip)
+        return solve_lpm(routes, body.target_ip)
 
     @app.post("/api/fabric/ecmp/hash")
-    def fabric_ecmp_hash(body: dict = Body(...)):
+    def fabric_ecmp_hash(body: FabricEcmpHashBody):
         from lab.fabric import hash_5tuple
         return hash_5tuple(
-            src_ip=body.get("src_ip", "10.0.0.1"),
-            dst_ip=body.get("dst_ip", "10.0.0.2"),
-            proto=body.get("proto", "tcp"),
-            src_port=int(body.get("src_port", 0)),
-            dst_port=int(body.get("dst_port", 0)),
-            num_paths=int(body.get("num_paths", 1)),
-            seed=int(body.get("seed", 0)),
-            symmetric=bool(body.get("symmetric", False)),
+            src_ip=body.src_ip,
+            dst_ip=body.dst_ip,
+            proto=body.proto,
+            src_port=body.src_port,
+            dst_port=body.dst_port,
+            num_paths=body.num_paths,
+            seed=body.seed,
+            symmetric=body.symmetric,
         )
 
     @app.post("/api/fabric/validate")
-    def fabric_validate(body: dict = Body(...)):
+    def fabric_validate(body: FabricValidateBody):
         from lab.fabric import validate_spine_leaf_fabric
-        spec = body.get("spec") or body
+        spec = body.spec if body.spec is not None else body.model_dump(exclude_unset=True)
         return validate_spine_leaf_fabric(spec)
 
     # ───────────── Subnet & VLSM Addressing Studio (IPAM) ─────────────
     @app.post("/api/ipam/vlsm/calculate")
-    def ipam_vlsm_calculate(body: dict = Body(...)):
+    def ipam_vlsm_calculate(body: IpamVlsmCalculateBody):
         from lab.ipam import calculate_vlsm
-        root_cidr = body.get("root_cidr")
-        if not root_cidr:
-            raise HTTPException(400, "root_cidr ko'rsatilishi shart (masalan '10.0.0.0/16')")
-        subnets_spec = body.get("subnets") or body.get("subnets_spec") or []
+        subnets_spec = body.subnets or body.subnets_spec or []
         try:
-            return calculate_vlsm(root_cidr, subnets_spec)
+            return calculate_vlsm(body.root_cidr, subnets_spec)
         except ValueError as exc:
             raise HTTPException(400, str(exc))
 
     @app.post("/api/ipam/vlsm/apply")
-    def ipam_vlsm_apply(body: dict = Body(...)):
+    def ipam_vlsm_apply(body: IpamPlanBody):
         from lab.ipam import apply_ip_plan
-        allocations = body.get("allocations") or body.get("plan") or body.get("subnets")
+        allocations = body.allocations or body.plan or body.subnets
         if not allocations:
             raise HTTPException(400, "allocations yoki plan kiritilishi shart")
-        project = body.get("project")
+        project = body.project
         if project is None:
             project = getattr(driver, "project", None)
         if not project:
@@ -809,15 +1313,15 @@ def create_app(driver_name="demo", token=None):
         return apply_ip_plan(project, allocations)
 
     @app.post("/api/ipam/export/cisco")
-    def ipam_export_cisco(body: dict = Body(...)):
+    def ipam_export_cisco(body: IpamPlanBody):
         from lab.ipam import export_cisco_ios
-        allocations = body.get("allocations") or body.get("plan") or body.get("subnets") or body
+        allocations = body.allocations or body.plan or body.subnets or body.model_dump(exclude_none=True)
         return {"config": export_cisco_ios(allocations)}
 
     @app.post("/api/ipam/export/csv")
-    def ipam_export_csv(body: dict = Body(...)):
+    def ipam_export_csv(body: IpamPlanBody):
         from lab.ipam import export_csv
-        allocations = body.get("allocations") or body.get("plan") or body.get("subnets") or body
+        allocations = body.allocations or body.plan or body.subnets or body.model_dump(exclude_none=True)
         return Response(content=export_csv(allocations), media_type="text/csv")
 
     @app.get("/api/ipam/suggest")
@@ -1043,33 +1547,26 @@ def create_app(driver_name="demo", token=None):
         return _html(survivability_report(survivability(body)), "survivability.html")
 
     @app.post("/api/analysis/sla")
-    def analyze_sla(body: dict = Body(...)):
+    def analyze_sla(body: AnalyzeSlaBody):
         """SLA (Service Level Agreement) muvofiqlik tahlili."""
         from lab.apps import evaluate_sla
 
-        run_obj = body.get("run")
+        run_obj = body.run
         if run_obj is None:
-            project = body.get("project")
-            run_id = body.get("run_id")
-            if not project or not run_id:
+            if not body.project or not body.run_id:
                 raise HTTPException(400, "project va run_id yoki run obyekti berilishi kerak")
             try:
-                run_obj = runs.get(project, run_id)
+                run_obj = runs.get(body.project, body.run_id)
             except FileNotFoundError:
                 raise HTTPException(404, "natija topilmadi")
 
-        if not isinstance(run_obj, dict):
-            raise HTTPException(400, "run obyekti noto'g'ri formatda")
-
-        sla_spec = body.get("sla") or body.get("sla_spec") or body.get("spec") or body.get("rules")
+        sla_spec = body.sla or body.sla_spec or body.spec or body.rules
         if sla_spec is None:
+            raw = body.model_dump(exclude_none=True)
             candidate_keys = {"min_throughput_bps", "min_throughput", "max_delay_ms", "max_delay",
                               "max_jitter_ms", "max_jitter", "max_loss_pct", "max_loss", "min_mos",
                               "target_compliance_pct"}
-            if any(k in body for k in candidate_keys):
-                sla_spec = {k: body[k] for k in candidate_keys if k in body}
-            else:
-                sla_spec = {}
+            sla_spec = {k: raw[k] for k in candidate_keys if k in raw}
 
         return evaluate_sla(run_obj, sla_spec)
 
@@ -1303,14 +1800,12 @@ def create_app(driver_name="demo", token=None):
 
     @app.post("/api/telemetry/dissect")
     @app.post("/api/telemetry/l4/dissect")
-    def telemetry_dissect(body: dict):
+    def telemetry_dissect(body: TelemetryDissectBody):
         from lab.telemetry import telemetry_manager
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON body lug'at (dict) bo'lishi kerak")
-        raw_hex = body.get("hex")
-        raw_b64 = body.get("base64")
+        raw_hex = body.hex
+        raw_b64 = body.base64
         if raw_hex is not None:
-            clean_hex = str(raw_hex).strip()
+            clean_hex = raw_hex.strip()
             if clean_hex.lower().startswith("0x"):
                 clean_hex = clean_hex[2:]
             clean_hex = re.sub(r"\s+", "", clean_hex)
@@ -1321,7 +1816,7 @@ def create_app(driver_name="demo", token=None):
             except ValueError as e:
                 raise HTTPException(400, f"Noto'g'ri hex format: {e}")
         elif raw_b64 is not None:
-            clean_b64 = str(raw_b64).strip()
+            clean_b64 = raw_b64.strip()
             if not clean_b64:
                 raise HTTPException(400, "Bo'sh base64 ma'lumot")
             import base64
@@ -1334,14 +1829,10 @@ def create_app(driver_name="demo", token=None):
         return telemetry_manager.dissect_raw(raw_bytes)
 
     @app.post("/api/pdu/inspect")
-    def pdu_inspect(body: dict):
+    def pdu_inspect(body: PduInspectBody):
         from lab.telemetry import telemetry_manager
-        if not isinstance(body, dict):
-            body = {}
-        pkt = body.get("packet") if isinstance(body.get("packet"), dict) else body
-        device = str(body.get("device") or "Router")
-        dev_type = str(body.get("device_type") or "router")
-        return telemetry_manager.inspect_pdu(pkt, device_name=device, device_type=dev_type)
+        pkt = body.packet if body.packet is not None else body.model_dump(exclude={"device", "device_type", "packet"})
+        return telemetry_manager.inspect_pdu(pkt, device_name=body.device, device_type=body.device_type)
 
     # ───────────── OPNET Workloads & SLA & LaTeX Hisobot ─────────────
     @app.get("/api/telemetry/l4/workloads/voip")
@@ -1406,40 +1897,19 @@ def create_app(driver_name="demo", token=None):
         )
 
     @app.post("/api/telemetry/l4/compare/streams")
-    def telemetry_compare_streams(body: dict = Body(...)):
+    def telemetry_compare_streams(body: TelemetryCompareStreamsBody):
         from lab.telemetry import telemetry_manager
-        stream_a = str(body.get("stream_a") or "")
-        stream_b = str(body.get("stream_b") or "")
-        label_a = str(body.get("label_a") or "Oqim A")
-        label_b = str(body.get("label_b") or "Oqim B")
-        return telemetry_manager.compare_streams(stream_a, stream_b, label_a=label_a, label_b=label_b)
+        return telemetry_manager.compare_streams(body.stream_a, body.stream_b, label_a=body.label_a, label_b=body.label_b)
 
     @app.post("/api/telemetry/simulate")
-    def telemetry_simulate(body: dict):
+    def telemetry_simulate(body: TelemetrySimulateBody):
         from lab.telemetry import telemetry_manager, TCPInfoCollector
-        if not isinstance(body, dict):
-            body = {}
-        src_ip = str(body.get("src_ip") or "10.0.1.10")
-        try:
-            src_port = int(body.get("src_port") or 45678)
-        except (ValueError, TypeError):
-            src_port = 45678
-        dst_ip = str(body.get("dst_ip") or "10.0.2.20")
-        try:
-            dst_port = int(body.get("dst_port") or 80)
-        except (ValueError, TypeError):
-            dst_port = 80
-        try:
-            steps = max(1, min(int(body.get("steps") or 10), 200))
-        except (ValueError, TypeError):
-            steps = 10
-        has_loss = bool(body.get("has_loss", False))
-        algo = str(body.get("algo") or "cubic")
+        steps = max(1, min(body.steps, 200))
 
         for step in range(steps):
-            is_loss = has_loss and (step == steps // 2 or (steps > 7 and step == 7))
+            is_loss = body.has_loss and (step == steps // 2 or (steps > 7 and step == 7))
             sample = TCPInfoCollector.simulate_sample(
-                src_ip, src_port, dst_ip, dst_port, step, has_loss=is_loss, algo=algo
+                body.src_ip, body.src_port, body.dst_ip, body.dst_port, step, has_loss=is_loss, algo=body.algo
             )
             telemetry_manager.ingest_tcp_sample(sample)
             if getattr(telemetry_manager, "queue_tracker", None):
@@ -1447,7 +1917,7 @@ def create_app(driver_name="demo", token=None):
                     telemetry_manager.queue_tracker.simulate_step(float(step))
                 except Exception:
                     pass
-        return {"ok": True, "stream_id": f"{src_ip}:{src_port}->{dst_ip}:{dst_port}", "steps": steps}
+        return {"ok": True, "stream_id": f"{body.src_ip}:{body.src_port}->{body.dst_ip}:{body.dst_port}", "steps": steps}
 
     @app.get("/api/telemetry/pcap/download")
     def telemetry_pcap_download(stream_id: Optional[str] = None, limit: int = 500):
@@ -1508,23 +1978,21 @@ def create_app(driver_name="demo", token=None):
         )
 
     @app.post("/api/telemetry/pcap/export")
-    def telemetry_pcap_export(body: dict = Body(...)):
+    def telemetry_pcap_export(body: PcapExportBody):
         from lab.telemetry.pcap_exporter import export_packets_to_pcap
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON body required")
-        packets = body.get("packets", [])
-        if not packets and "packet" in body:
-            packets = [body["packet"]]
+        packets = body.packets
+        if not packets and body.packet is not None:
+            packets = [body.packet]
         if not packets:
-            packets = [body]
+            packets = [body.model_dump(exclude={"packets", "packet", "filename"})]
         pcap_data = export_packets_to_pcap(packets)
-        filename = str(body.get("filename") or "netlab_export.pcap")
-        if not filename.endswith(".pcap"):
-            filename += ".pcap"
+        safe_name = os.path.basename(body.filename).replace('"', "").replace("\r", "").replace("\n", "") or "netlab_export.pcap"
+        if not safe_name.endswith(".pcap"):
+            safe_name += ".pcap"
         return Response(
             content=pcap_data,
             media_type="application/vnd.tcpdump.pcap",
-            headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+            headers={"Content-Disposition": f'attachment; filename="{safe_name}"'},
         )
 
     @app.get("/metrics")
@@ -1639,15 +2107,13 @@ def create_app(driver_name="demo", token=None):
         }
 
     @app.post("/api/security/attack/simulate")
-    def security_attack_simulate(body: dict = Body(...)):
+    def security_attack_simulate(body: SecurityAttackSimulateBody):
         from lab.security import attack_simulator
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        attack_type = str(body.get("attack_type") or "").strip()
+        attack_type = body.attack_type.strip()
         if not attack_type:
             raise HTTPException(400, "'attack_type' ko'rsatilishi shart (syn_flood, udp_reflection, slowloris, arp_spoof)")
         try:
-            result = attack_simulator.simulate(attack_type, body)
+            result = attack_simulator.simulate(attack_type, body.model_dump(exclude_none=True))
             return {"ok": True, "result": result}
         except ValueError as e:
             raise HTTPException(400, str(e))
@@ -1668,33 +2134,54 @@ def create_app(driver_name="demo", token=None):
             "stats": alert_manager.get_summary_stats(),
         }
 
+    def _build_firewall_output(body) -> dict:
+        from lab.security.firewall_generator import FirewallGenerator
+        if getattr(body, "dmz_preset", None):
+            generator = FirewallGenerator.create_dmz_preset(
+                lan_subnet=body.lan_subnet,
+                dmz_subnet=body.dmz_subnet,
+                wan_if=body.wan_if,
+                wan_ip=body.wan_ip,
+                published_services=body.published_services,
+            )
+        else:
+            generator = FirewallGenerator(
+                default_input=body.default_input,
+                default_forward=body.default_forward,
+                default_output=body.default_output,
+            )
+            try:
+                for r in body.rules:
+                    generator.add_rule(r)
+                for pf in body.port_forwards:
+                    generator.add_port_forward(**pf)
+                for nr in body.nat_rules:
+                    generator.add_nat(**nr)
+            except (TypeError, ValueError, KeyError) as exc:
+                raise HTTPException(400, f"Firewall qoidasi noto'g'ri: {exc}") from exc
+        return {
+            "ok": True,
+            "iptables": generator.generate_iptables() if body.syntax in ("both", "iptables") else None,
+            "nftables": generator.generate_nftables() if body.syntax in ("both", "nftables") else None,
+        }
+
     @app.post("/api/security/firewall/rules")
-    def security_firewall_rules(body: dict = Body(...)):
+    def security_firewall_rules(body: FirewallRulesBody):
         from lab.security import conntrack_engine
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        action = str(body.get("action", "evaluate")).lower()
+        action = body.action
 
         if action == "evaluate":
-            packet = body.get("packet")
-            if not packet or not isinstance(packet, dict):
+            if not body.packet:
                 raise HTTPException(400, "'packet' obyekti berilishi shart")
-            rules = body.get("rules") or []
-            if not isinstance(rules, list):
-                raise HTTPException(400, "'rules' massiv bo'lishi kerak")
-            default_policy = str(body.get("default_policy", "drop"))
             eval_result = conntrack_engine.evaluate_stateful_firewall(
-                packet, rules, default_policy=default_policy
+                body.packet, body.rules, default_policy=body.default_policy
             )
             return {"ok": True, "evaluation": eval_result}
 
         elif action in ("validate", "add"):
-            rules = body.get("rules") or []
-            if not isinstance(rules, list):
-                raise HTTPException(400, "'rules' ro'yxat bo'lishi kerak")
             valid_rules = []
             errors = []
-            for idx, r in enumerate(rules):
+            for idx, r in enumerate(body.rules):
                 if not isinstance(r, dict):
                     errors.append(f"Qoida #{idx+1} lug'at bo'lishi kerak")
                     continue
@@ -1702,62 +2189,11 @@ def create_app(driver_name="demo", token=None):
             return {"ok": len(errors) == 0, "rules_count": len(valid_rules), "errors": errors, "rules": valid_rules}
 
         elif action == "generate":
-            from lab.security.firewall_generator import FirewallGenerator
-            syntax = str(body.get("syntax", "both")).lower()
-            generator = FirewallGenerator(
-                default_input=body.get("default_input", "drop"),
-                default_forward=body.get("default_forward", "drop"),
-                default_output=body.get("default_output", "accept"),
-            )
-            for r in body.get("rules") or []:
-                generator.add_rule(r)
-            for pf in body.get("port_forwards") or []:
-                generator.add_port_forward(**pf)
-            for nr in body.get("nat_rules") or []:
-                generator.add_nat(**nr)
-            return {
-                "ok": True,
-                "iptables": generator.generate_iptables() if syntax in ("both", "iptables") else None,
-                "nftables": generator.generate_nftables() if syntax in ("both", "nftables") else None,
-            }
-
-        else:
-            raise HTTPException(400, f"Noma'lum amal '{action}'. Ruxsat etilgan: 'evaluate', 'validate', 'add', 'generate'")
+            return _build_firewall_output(body)
 
     @app.post("/api/security/firewall/generate")
-    def security_firewall_generate(body: dict = Body(...)):
-        from lab.security.firewall_generator import FirewallGenerator
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        dmz_preset = body.get("dmz_preset")
-        if dmz_preset:
-            lan = str(body.get("lan_subnet", "10.0.1.0/24"))
-            dmz = str(body.get("dmz_subnet", "10.0.2.0/24"))
-            wan_if = str(body.get("wan_if", "eth0"))
-            wan_ip = body.get("wan_ip", "203.0.113.1")
-            generator = FirewallGenerator.create_dmz_preset(
-                lan_subnet=lan, dmz_subnet=dmz, wan_if=wan_if, wan_ip=wan_ip,
-                published_services=body.get("published_services"),
-            )
-        else:
-            generator = FirewallGenerator(
-                default_input=body.get("default_input", "drop"),
-                default_forward=body.get("default_forward", "drop"),
-                default_output=body.get("default_output", "accept"),
-            )
-            for r in body.get("rules") or []:
-                generator.add_rule(r)
-            for pf in body.get("port_forwards") or []:
-                generator.add_port_forward(**pf)
-            for nr in body.get("nat_rules") or []:
-                generator.add_nat(**nr)
-
-        syntax = str(body.get("syntax", "both")).lower()
-        return {
-            "ok": True,
-            "iptables": generator.generate_iptables() if syntax in ("both", "iptables") else None,
-            "nftables": generator.generate_nftables() if syntax in ("both", "nftables") else None,
-        }
+    def security_firewall_generate(body: FirewallGenerateBody):
+        return _build_firewall_output(body)
 
     @app.get("/api/security/ids/rules")
     def security_ids_rules():
@@ -1769,15 +2205,11 @@ def create_app(driver_name="demo", token=None):
         }
 
     @app.post("/api/security/ids/match")
-    def security_ids_match(body: dict = Body(...)):
+    def security_ids_match(body: IdsMatchBody):
         from lab.security import ids_engine
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        pkt = body.get("packet")
-        if not pkt or not isinstance(pkt, dict):
+        if not body.packet:
             raise HTTPException(400, "'packet' lug'ati talab qilinadi")
-        payload = body.get("payload")
-        alerts = ids_engine.match_packet(pkt, payload=payload)
+        alerts = ids_engine.match_packet(body.packet, payload=body.payload)
         return {
             "ok": True,
             "matched": len(alerts) > 0,
@@ -1794,26 +2226,15 @@ def create_app(driver_name="demo", token=None):
         }
 
     @app.post("/api/telemetry/p4/int/simulate")
-    def p4_int_simulate(body: dict = Body(...)):
+    def p4_int_simulate(body: P4IntSimulateBody):
         from lab.telemetry.int_collector import int_simulator
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        path = body.get("path") or ["s1", "s2", "s3"]
-        if not isinstance(path, list) or len(path) == 0:
-            raise HTTPException(400, "'path' massiv bo'lishi va kamida 1 ta switchni o'z ichiga olishi shart")
-        flow_id = str(body.get("flow_id", "flow-p4-tcp"))
-        base_lat = float(body.get("base_hop_latency_us", 12.0))
-        burst_sw = body.get("burst_switch")
-        burst_pkts = int(body.get("burst_size_pkts", 0))
-        load_pct = float(body.get("traffic_load_pct", 30.0))
-
         header, report = int_simulator.simulate_path(
-            path=path,
-            flow_id=flow_id,
-            base_hop_latency_us=base_lat,
-            burst_switch=burst_sw,
-            burst_size_pkts=burst_pkts,
-            traffic_load_pct=load_pct,
+            path=body.path,
+            flow_id=body.flow_id,
+            base_hop_latency_us=body.base_hop_latency_us,
+            burst_switch=body.burst_switch,
+            burst_size_pkts=body.burst_size_pkts,
+            traffic_load_pct=body.traffic_load_pct,
         )
         return {
             "ok": True,
@@ -1827,15 +2248,10 @@ def create_app(driver_name="demo", token=None):
         return int_telemetry_collector.get_bottleneck_analysis()
 
     @app.post("/api/telemetry/p4/int/decode")
-    def p4_int_decode(body: dict = Body(...)):
+    def p4_int_decode(body: P4IntDecodeBody):
         from lab.telemetry.int_collector import INTHeader
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        hex_data = body.get("hex")
-        if not hex_data:
-            raise HTTPException(400, "'hex' qatori berilishi kerak")
         try:
-            raw = bytes.fromhex(hex_data.replace(" ", "").replace("0x", ""))
+            raw = bytes.fromhex(body.hex.replace(" ", "").replace("0x", ""))
             hdr = INTHeader.decode(raw)
             return {"ok": True, "header": hdr.to_dict()}
         except Exception as e:
@@ -1848,11 +2264,9 @@ def create_app(driver_name="demo", token=None):
         return sdwan_router.get_status()
 
     @app.post("/api/overlay/sdwan/steer")
-    def overlay_sdwan_steer(body: dict = Body(...)):
+    def overlay_sdwan_steer(body: SdwanSteerBody):
         from lab.overlay import TrafficClass, sdwan_router
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        app_class_str = str(body.get("app_class", "voip")).lower()
+        app_class_str = body.app_class.lower()
         try:
             app_class = TrafficClass(app_class_str)
         except ValueError:
@@ -1860,22 +2274,14 @@ def create_app(driver_name="demo", token=None):
         return sdwan_router.select_path(app_class)
 
     @app.post("/api/overlay/sdwan/impair")
-    def overlay_sdwan_impair(body: dict = Body(...)):
+    def overlay_sdwan_impair(body: SdwanImpairBody):
         from lab.overlay import sdwan_router
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        tunnel_id = body.get("tunnel_id")
-        if not tunnel_id:
-            raise HTTPException(400, "'tunnel_id' ko'rsatilishi shart")
-        add_lat = float(body.get("add_latency_ms", 0.0))
-        add_loss = float(body.get("add_loss_pct", 0.0))
-        set_status = body.get("set_status")
         try:
             return sdwan_router.inject_tunnel_impairment(
-                tunnel_id=tunnel_id,
-                add_latency_ms=add_lat,
-                add_loss_pct=add_loss,
-                set_status=set_status,
+                tunnel_id=body.tunnel_id,
+                add_latency_ms=body.add_latency_ms,
+                add_loss_pct=body.add_loss_pct,
+                set_status=body.set_status,
             )
         except ValueError as e:
             raise HTTPException(404, str(e))
@@ -1886,19 +2292,13 @@ def create_app(driver_name="demo", token=None):
         return vxlan_engine.get_summary()
 
     @app.post("/api/overlay/vxlan/encap")
-    def overlay_vxlan_encap(body: dict = Body(...)):
+    def overlay_vxlan_encap(body: VxlanEncapBody):
         from lab.overlay import vxlan_engine
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        vni = int(body.get("vni", 10010))
-        src_mac = str(body.get("src_mac", "00:aa:bb:11:22:33"))
-        dst_mac = str(body.get("dst_mac", "00:aa:bb:44:55:66"))
-        src_vtep = str(body.get("src_vtep_ip", "198.51.100.1"))
         return vxlan_engine.encapsulate_packet(
-            vni=vni,
-            src_mac=src_mac,
-            dst_mac=dst_mac,
-            src_vtep_ip=src_vtep,
+            vni=body.vni,
+            src_mac=body.src_mac,
+            dst_mac=body.dst_mac,
+            src_vtep_ip=body.src_vtep_ip,
             payload_bytes=b"VXLAN_INNER_PAYLOAD",
         )
 
@@ -1908,11 +2308,9 @@ def create_app(driver_name="demo", token=None):
         return wireguard_engine.get_status()
 
     @app.post("/api/overlay/wireguard/handshake")
-    def overlay_wireguard_handshake(body: dict = Body(...)):
+    def overlay_wireguard_handshake(body: WireguardHandshakeBody = Body(default_factory=WireguardHandshakeBody)):
         from lab.overlay import wireguard_engine
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        public_key = body.get("public_key")
+        public_key = body.public_key
         if not public_key:
             # Agar peer mavjud bo'lmasa namuna qo'shamiz
             if not wireguard_engine.peers:
@@ -1945,23 +2343,17 @@ def create_app(driver_name="demo", token=None):
         }
 
     @app.post("/api/overlay/vxlan/configure")
-    def overlay_vxlan_configure(body: dict = Body(...)):
-        from lab.overlay import vxlan_engine, VXLAN_UDP_PORT
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        vni = int(body.get("vni", 100))
-        src_vtep = str(body.get("src_vtep", "10.0.0.1"))
-        dst_vtep = str(body.get("dst_vtep", "10.0.0.2"))
-        udp_port = int(body.get("udp_port", VXLAN_UDP_PORT))
+    def overlay_vxlan_configure(body: VxlanConfigureBody):
+        from lab.overlay import vxlan_engine
         tunnel = vxlan_engine.configure_tunnel(
-            vni=vni,
-            src_vtep=src_vtep,
-            dst_vtep=dst_vtep,
-            udp_port=udp_port,
+            vni=body.vni,
+            src_vtep=body.src_vtep,
+            dst_vtep=body.dst_vtep,
+            udp_port=body.udp_port,
         )
         return {
             "ok": True,
-            "message": f"VXLAN VNI {vni} tuneli muvaffaqiyatli sozlandi",
+            "message": f"VXLAN VNI {body.vni} tuneli muvaffaqiyatli sozlandi",
             "tunnel": tunnel,
         }
 
@@ -1981,24 +2373,18 @@ def create_app(driver_name="demo", token=None):
         }
 
     @app.post("/api/overlay/wireguard/peer")
-    def overlay_wireguard_add_peer(body: dict = Body(...)):
+    def overlay_wireguard_add_peer(body: WireguardPeerBody):
         from lab.overlay import wireguard_engine
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        pubkey = body.get("public_key")
-        if not pubkey:
-            raise HTTPException(400, "'public_key' ko'rsatilishi shart")
         from lab.overlay.wireguard_vpn import Curve25519Key
-        if not isinstance(pubkey, str) or not Curve25519Key.validate_key(pubkey):
+        if not Curve25519Key.validate_key(body.public_key):
             raise HTTPException(400, "'public_key' 32 baytli base64 Curve25519 kaliti bo'lishi kerak")
-        endpoint = str(body.get("endpoint", "198.51.100.10:51820"))
-        allowed_ips = body.get("allowed_ips", ["10.50.2.0/24"])
-        if isinstance(allowed_ips, str):
-            allowed_ips = [allowed_ips]
-        keepalive = int(body.get("persistent_keepalive_s", body.get("persistent_keepalive", 25)))
+        allowed_ips = [body.allowed_ips] if isinstance(body.allowed_ips, str) else body.allowed_ips
+        keepalive = body.persistent_keepalive_s if body.persistent_keepalive_s is not None else (
+            body.persistent_keepalive if body.persistent_keepalive is not None else 25
+        )
         peer = wireguard_engine.add_peer(
-            public_key=str(pubkey),
-            endpoint=endpoint,
+            public_key=body.public_key,
+            endpoint=body.endpoint,
             allowed_ips=allowed_ips,
             persistent_keepalive_s=keepalive,
         )
@@ -2020,27 +2406,21 @@ def create_app(driver_name="demo", token=None):
         }
 
     @app.post("/api/overlay/sdwan/evaluate")
-    def overlay_sdwan_evaluate(body: dict = Body(default={})):
+    def overlay_sdwan_evaluate(body: SdwanEvaluateBody = Body(default_factory=SdwanEvaluateBody)):
         from lab.overlay import sdwan_manager
-        body = body or {}
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        impair = body.get("simulate_impairment")
-        if isinstance(impair, dict):
-            tid = impair.get("tunnel_id")
-            if tid:
-                sdwan_manager.inject_tunnel_impairment(
-                    tunnel_id=tid,
-                    add_latency_ms=float(impair.get("add_latency_ms", 0.0)),
-                    add_loss_pct=float(impair.get("add_loss_pct", 0.0)),
-                    set_status=impair.get("set_status"),
-                )
-        traffic_class = body.get("traffic_class")
-        if traffic_class:
-            decision = sdwan_manager.select_path(traffic_class)
+        impair = body.simulate_impairment
+        if impair is not None:
+            sdwan_manager.inject_tunnel_impairment(
+                tunnel_id=impair.tunnel_id,
+                add_latency_ms=impair.add_latency_ms,
+                add_loss_pct=impair.add_loss_pct,
+                set_status=impair.set_status,
+            )
+        if body.traffic_class:
+            decision = sdwan_manager.select_path(body.traffic_class)
             return {
                 "ok": True,
-                "traffic_class": traffic_class,
+                "traffic_class": body.traffic_class,
                 "decision": decision,
                 "all_paths": sdwan_manager.get_status()["tunnels"],
             }
@@ -2061,36 +2441,26 @@ def create_app(driver_name="demo", token=None):
         return {"scenarios": PREDEFINED_SCENARIOS}
 
     @app.post("/api/twin/what_if")
-    def twin_what_if(body: dict = Body(...)):
+    def twin_what_if(body: TwinWhatIfBody):
         from lab.twin import WhatIfAnalyzer, what_if_analyzer
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        topology_data = body.get("topology")
-        if topology_data and isinstance(topology_data, dict):
-            analyzer = WhatIfAnalyzer.from_project_dict(topology_data)
-            report = analyzer.evaluate(body)
+        payload = body.model_dump(exclude_none=True)
+        if body.topology:
+            analyzer = WhatIfAnalyzer.from_project_dict(body.topology)
+            report = analyzer.evaluate(payload)
         else:
-            report = what_if_analyzer.evaluate(body)
+            report = what_if_analyzer.evaluate(payload)
         return report.to_dict()
 
     @app.post("/api/twin/what-if/surge")
-    def twin_what_if_surge(body: dict = Body(...)):
+    def twin_what_if_surge(body: TwinSurgeBody):
         from lab.twin import what_if_analyzer
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        multiplier = float(body.get("multiplier", 2.0))
-        return what_if_analyzer.simulate_traffic_multiplier(multiplier=multiplier)
+        return what_if_analyzer.simulate_traffic_multiplier(multiplier=body.multiplier)
 
     @app.post("/api/twin/what-if/link-down")
-    def twin_what_if_link_down(body: dict = Body(...)):
+    def twin_what_if_link_down(body: TwinLinkDownBody):
         from lab.twin import what_if_analyzer
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        link_id = body.get("link_id")
-        if not link_id:
-            raise HTTPException(400, "'link_id' ko'rsatilishi shart")
         try:
-            return what_if_analyzer.simulate_link_failure(link_id=link_id)
+            return what_if_analyzer.simulate_link_failure(link_id=body.link_id)
         except ValueError as e:
             raise HTTPException(404, str(e))
 
@@ -2125,15 +2495,10 @@ def create_app(driver_name="demo", token=None):
         return rubric
 
     @app.post("/api/education/grade")
-    def education_grade(body: dict = Body(...)):
+    def education_grade(body: EducationGradeBody):
         from lab.education import auto_grader
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        lab_id = body.get("lab_id")
-        if not lab_id:
-            raise HTTPException(400, "'lab_id' ko'rsatilishi shart")
-        submission = body.get("submission") or body.get("topology")
-        report = auto_grader.grade(lab_id=lab_id, topology=submission)
+        submission = body.submission if body.submission is not None else body.topology
+        report = auto_grader.grade(lab_id=body.lab_id, topology=submission)
         res = report.to_dict()
         res["ok"] = True
         res["report"] = report.to_dict()
@@ -2149,57 +2514,32 @@ def create_app(driver_name="demo", token=None):
         }
 
     @app.post("/api/education/guided/check")
-    def education_guided_check(body: dict = Body(...)):
+    def education_guided_check(body: EducationGuidedStepBody):
         from lab.education.interactive_runner import check_lab_step
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        lab_id = body.get("lab_id")
-        step_id = body.get("step_id")
-        if not lab_id or not step_id:
-            raise HTTPException(400, "'lab_id' va 'step_id' ko'rsatilishi shart")
-
-        submission = body.get("project") or body.get("submission") or body.get("topology")
+        submission = body.project or body.submission or body.topology
         if not submission and hasattr(driver, "project") and isinstance(driver.project, dict):
             submission = driver.project
 
-        result = check_lab_step(project=submission, driver=driver, lab_id=lab_id, step_id=step_id)
-        return result
+        return check_lab_step(project=submission, driver=driver, lab_id=body.lab_id, step_id=body.step_id)
 
     @app.post("/api/education/guided/autofix")
-    def education_guided_autofix(body: dict = Body(...)):
+    def education_guided_autofix(body: EducationGuidedStepBody):
         from lab.education.interactive_runner import apply_step_autofix, check_lab_step
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        lab_id = body.get("lab_id")
-        step_id = body.get("step_id")
-        if not lab_id or not step_id:
-            raise HTTPException(400, "'lab_id' va 'step_id' ko'rsatilishi shart")
-
-        submission = body.get("project") or body.get("submission") or body.get("topology")
+        submission = body.project or body.submission or body.topology
         if submission is None and hasattr(driver, "project") and isinstance(driver.project, dict):
             submission = driver.project
 
-        fix_res = apply_step_autofix(project=submission, lab_id=lab_id, step_id=step_id)
-
-        # Re-check step after auto-fix
-        step_res = check_lab_step(project=fix_res.get("project"), driver=driver, lab_id=lab_id, step_id=step_id)
+        fix_res = apply_step_autofix(project=submission, lab_id=body.lab_id, step_id=body.step_id)
+        step_res = check_lab_step(project=fix_res.get("project"), driver=driver, lab_id=body.lab_id, step_id=body.step_id)
         fix_res["step_result"] = step_res
-
         return fix_res
 
     @app.post("/api/education/guided/certificate")
-    def education_guided_certificate(body: dict = Body(...)):
+    def education_guided_certificate(body: EducationCertificateBody):
         from lab.education.interactive_runner import generate_certificate
-        if not isinstance(body, dict):
-            raise HTTPException(400, "JSON tana kerak")
-        student_name = body.get("student_name", "Talaba")
-        lab_id = body.get("lab_id")
-        if not lab_id:
-            raise HTTPException(400, "'lab_id' ko'rsatilishi shart")
-        score = float(body.get("score", 100.0))
-        max_score = float(body.get("max_score", 100.0))
-
-        cert = generate_certificate(student_name=student_name, lab_id=lab_id, score=score, max_score=max_score)
+        cert = generate_certificate(
+            student_name=body.student_name, lab_id=body.lab_id, score=body.score, max_score=body.max_score
+        )
         return {
             "ok": True,
             "certificate": cert,
@@ -2215,22 +2555,20 @@ def create_app(driver_name="demo", token=None):
         return chaos_manager.status()
 
     @app.post("/api/chaos/start")
-    def start_chaos_preset(body: Dict[str, Any] = Body(...)):
-        preset = body.get("preset") or body.get("scenario") or body.get("type")
+    def start_chaos_preset(body: ChaosStartBody):
+        preset = body.preset or body.scenario or body.type
         if not preset:
             raise HTTPException(400, "Xaos ssenariysi (preset) ko'rsatilmadi")
-        params = body.get("params") or {}
         try:
-            return chaos_manager.start_preset(preset, params)
+            return chaos_manager.start_preset(preset, body.params)
         except ValueError as e:
             raise HTTPException(400, str(e))
         except Exception as e:
             raise HTTPException(500, f"Xaosni ishga tushirishda xatolik: {e}")
 
     @app.post("/api/chaos/stop")
-    def stop_chaos(body: Optional[Dict[str, Any]] = Body(None)):
-        body = body or {}
-        job_id = body.get("job_id")
+    def stop_chaos(body: Optional[ChaosStopBody] = Body(None)):
+        job_id = body.job_id if body else None
         if job_id and job_id != "all":
             return chaos_manager.stop_job(job_id)
         return chaos_manager.emergency_stop_all()
@@ -2395,37 +2733,32 @@ def create_app(driver_name="demo", token=None):
         return get_observatory_info()
 
     @app.post("/api/internet/dns-trace")
-    def api_internet_dns_trace(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
-        body = body or {}
-        domain = body.get("domain") or request.query_params.get("domain") or "uztelecom.uz"
-        qtype = body.get("qtype") or request.query_params.get("qtype") or "A"
+    def api_internet_dns_trace(request: Request, body: Optional[InternetDnsTraceBody] = Body(None)):
+        domain = (body.domain if body else None) or request.query_params.get("domain") or "uztelecom.uz"
+        qtype = (body.qtype if body else None) or request.query_params.get("qtype") or "A"
         return trace_dns(domain, qtype)
 
     @app.post("/api/internet/bgp-path")
-    def api_internet_bgp_path(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
-        body = body or {}
-        src = body.get("source_as") or request.query_params.get("source_as") or 2852
-        dst = body.get("dest_as") or request.query_params.get("dest_as") or 15169
-        prefix = body.get("prefix") or request.query_params.get("prefix")
+    def api_internet_bgp_path(request: Request, body: Optional[InternetBgpPathBody] = Body(None)):
+        src = (body.source_as if body else None) or request.query_params.get("source_as") or 2852
+        dst = (body.dest_as if body else None) or request.query_params.get("dest_as") or 15169
+        prefix = (body.prefix if body else None) or request.query_params.get("prefix")
         return calculate_bgp_path(int(src), int(dst), prefix)
 
     @app.post("/api/internet/subsea-calc")
-    def api_internet_subsea_calc(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
-        body = body or {}
-        city_a = body.get("city_a") or request.query_params.get("city_a") or "Tashkent"
-        city_b = body.get("city_b") or request.query_params.get("city_b") or "Frankfurt"
+    def api_internet_subsea_calc(request: Request, body: Optional[InternetSubseaCalcBody] = Body(None)):
+        city_a = (body.city_a if body else None) or request.query_params.get("city_a") or "Tashkent"
+        city_b = (body.city_b if body else None) or request.query_params.get("city_b") or "Frankfurt"
         return calculate_subsea_latency(city_a, city_b)
 
     @app.post("/api/internet/packet-journey")
-    def api_internet_packet_journey(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
-        body = body or {}
-        url = body.get("url") or request.query_params.get("url") or "https://www.google.com"
-        client_geo = body.get("client_geo") or request.query_params.get("client_geo") or "Tashkent"
+    def api_internet_packet_journey(request: Request, body: Optional[InternetPacketJourneyBody] = Body(None)):
+        url = (body.url if body else None) or request.query_params.get("url") or "https://www.google.com"
+        client_geo = (body.client_geo if body else None) or request.query_params.get("client_geo") or "Tashkent"
         return trace_packet_journey(url, client_geo)
 
     @app.post("/api/internet/mini-internet")
-    def api_internet_mini_internet(request: Request, body: Optional[Dict[str, Any]] = Body(None)):
-        body = body or {}
+    def api_internet_mini_internet(request: Request, body: Optional[InternetMiniInternetBody] = Body(None)):
         proj = generate_mini_internet_project()
 
         # Save to projects directory
@@ -2437,7 +2770,7 @@ def create_app(driver_name="demo", token=None):
         except Exception:
             pass
 
-        start = body.get("start", False)
+        start = body.start if body else False
         if start:
             driver = getattr(request.app.state, "driver", None)
             if driver:

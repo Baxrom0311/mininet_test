@@ -152,14 +152,14 @@ class PingTracerouteApiTests(unittest.TestCase):
         self.project = create_sample_topo()
 
     def test_ping_api_validation(self):
-        """Parametrlarsiz so'rov 400 xatosi qaytarishi kerak."""
+        """Parametrlarsiz so'rov 400 yoki 422 xatosi qaytarishi kerak."""
         resp = self.client.post("/api/net/ping", json={})
-        self.assertEqual(resp.status_code, 400)
+        self.assertIn(resp.status_code, (400, 422))
 
     def test_traceroute_api_validation(self):
-        """Parametrlarsiz so'rov 400 xatosi qaytarishi kerak."""
+        """Parametrlarsiz so'rov 400 yoki 422 xatosi qaytarishi kerak."""
         resp = self.client.post("/api/net/traceroute", json={})
-        self.assertEqual(resp.status_code, 400)
+        self.assertIn(resp.status_code, (400, 422))
 
     def test_ping_api_live_execution(self):
         """Tarmoq ishga tushgach API orqali ping muvaffaqiyatli o'tishi kerak."""

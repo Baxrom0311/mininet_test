@@ -214,15 +214,39 @@ def merge_routes(base, bgp_rows):
 
 def frr_config(b):
     """config.bgp -> FRR konfiguratsiyasi (vtysh -f). eBGP uchun FRR >= 7.4 policy talabini o'chiradi."""
-    lines = [f"router bgp {int(b['asn'])}"]
+    try:
+        asn = int(b["asn"])
+        if not 1 <= asn <= 4294967295:
+            raise ValueError(f"BGP ASN 1..4294967295 oralig'ida bo'lishi kerak: {asn}")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"BGP asn noto'g'ri: {exc}") from exc
+    lines = [f"router bgp {asn}"]
     if b.get("router_id"):
+        try:
+            ipaddress.IPv4Address(str(b["router_id"]))
+        except ValueError:
+            raise ValueError(f"BGP router_id noto'g'ri IPv4: {b['router_id']!r}")
         lines.append(f" bgp router-id {b['router_id']}")
     lines += [" no bgp ebgp-requires-policy", " no bgp default ipv4-unicast"]
     for nb in b.get("neighbors") or []:
-        lines.append(f" neighbor {nb['ip']} remote-as {int(nb['remote_as'])}")
+        try:
+            ipaddress.ip_address(str(nb["ip"]))
+        except (KeyError, ValueError):
+            raise ValueError(f"BGP neighbor IP noto'g'ri: {nb.get('ip')!r}")
+        try:
+            nb_asn = int(nb["remote_as"])
+            if not 1 <= nb_asn <= 4294967295:
+                raise ValueError(f"remote_as 1..4294967295: {nb_asn}")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"BGP neighbor remote_as noto'g'ri: {exc}") from exc
+        lines.append(f" neighbor {nb['ip']} remote-as {nb_asn}")
         lines.append(f" neighbor {nb['ip']} timers connect 5")
     lines.append(" address-family ipv4 unicast")
     for n in b.get("networks") or []:
+        try:
+            ipaddress.ip_network(str(n), strict=False)
+        except ValueError:
+            raise ValueError(f"BGP network noto'g'ri prefiks: {n!r}")
         lines.append(f"  network {n}")
     for r in b.get("redistribute") or []:
         lines.append(f"  redistribute {r}")

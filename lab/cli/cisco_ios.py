@@ -1345,13 +1345,17 @@ class CiscoIOSEmulator:
             "       D - EIGRP, EX - EIGRP external, O - OSPF, IA - OSPF inter area",
             "       N1 - OSPF NSSA external type 1, N2 - OSPF NSSA external type 2",
             "       E1 - OSPF external type 1, E2 - OSPF external type 2",
-            "       * - candidate default, U - per-user static route",
+            "       i - IS-IS, su - IS-IS summary, L1 - IS-IS level-1, L2 - IS-IS level-2",
+            "       ia - IS-IS inter area, * - candidate default, U - per-user static route",
+            "       o - ODR, P - periodic downloaded static route, H - NHRP, l - LISP",
+            "       a - application route",
+            "       + - replicated route, % - next hop override, p - overrides from PfR",
             gw_line,
             "",
         ]
         routes: List[str] = []
 
-        # Connected & Local routes
+        # Connected & Local routes — real IOS uses 8-space indent after code letter
         for name, intf in self.interfaces.items():
             if intf.ip_address != "unassigned" and intf.is_up:
                 mask = intf.subnet_mask or "255.255.255.0"
@@ -1364,28 +1368,41 @@ class CiscoIOSEmulator:
                     plen = 24
 
                 if not filter_proto or filter_proto in ("connected", "conn", "c"):
-                    routes.append(f"C    {net_cidr} is directly connected, {name}")
+                    routes.append(f"C        {net_cidr} is directly connected, {name}")
                 if (not filter_proto or filter_proto in ("local", "l")) and plen < 32:
-                    routes.append(f"L    {intf.ip_address}/32 is directly connected, {name}")
+                    routes.append(f"L        {intf.ip_address}/32 is directly connected, {name}")
 
         # Static routes
         if not filter_proto or filter_proto in ("static", "s"):
             for s in self.static_routes:
                 plen = self._mask_to_prefixlen(s["mask"], 0 if s["prefix"] == "0.0.0.0" else 24)
                 if s["prefix"] == "0.0.0.0" and plen == 0:
-                    routes.append(f"S*   0.0.0.0/0 [1/0] via {s['next_hop']}")
+                    routes.append(f"S*       0.0.0.0/0 [1/0] via {s['next_hop']}")
                 else:
-                    routes.append(f"S    {s['prefix']}/{plen} [1/0] via {s['next_hop']}")
+                    routes.append(f"S        {s['prefix']}/{plen} [1/0] via {s['next_hop']}")
 
-        # OSPF routes simulation
+        # OSPF routes simulation — dynamic via first up interface
         if not filter_proto or filter_proto in ("ospf", "o"):
             if self.ospf_networks:
-                routes.append("O    10.200.1.0/24 [110/2] via 192.168.1.2, 00:04:12, GigabitEthernet0/0")
+                ospf_via_intf = "GigabitEthernet0/0"
+                ospf_via_ip = "192.168.1.2"
+                for n, i in self.interfaces.items():
+                    if i.is_up and i.ip_address != "unassigned" and not n.lower().startswith("lo"):
+                        ospf_via_intf = n
+                        try:
+                            iobj = ipaddress.IPv4Interface(f"{i.ip_address}/{i.subnet_mask or '255.255.255.0'}")
+                            other = next((str(h) for h in iobj.network.hosts() if str(h) != i.ip_address), "192.168.1.2")
+                            ospf_via_ip = other
+                        except Exception:
+                            pass
+                        break
+                routes.append(f"O        10.200.1.0/24 [110/2] via {ospf_via_ip}, 00:04:12, {ospf_via_intf}")
 
         # BGP routes simulation
         if not filter_proto or filter_proto in ("bgp", "b"):
             if self.bgp_neighbors:
-                routes.append(f"B    192.168.100.0/24 [20/0] via {self.bgp_neighbors[0]['peer_ip']}, 00:02:15")
+                bgp_peer = self.bgp_neighbors[0]["peer_ip"]
+                routes.append(f"B        192.168.100.0/24 [20/0] via {bgp_peer}, 00:02:15")
 
         if filter_proto and not routes:
             return "\n".join(codes + [f"% No matching routes found for protocol '{filter_proto}'"])

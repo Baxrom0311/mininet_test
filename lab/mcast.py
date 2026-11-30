@@ -186,12 +186,17 @@ def demo_section(net, name):
 
 
 def frr_config_lines(name, cfg, iface_names):
-    """config.pim -> vtysh buyruqlari (FRR 8.x)."""
+    """config.pim -> vtysh buyruqlari (FRR 10.x: RP 'router pim' kontekstida)."""
+    import ipaddress
     pim = cfg.get("pim") or {}
     ifs = pim.get("interfaces") or iface_names
     lines = ["conf t"]
     if pim.get("rp"):
-        lines.append(f"ip pim rp {pim['rp']} 224.0.0.0/4")
+        try:
+            ipaddress.ip_address(pim["rp"])
+        except ValueError:
+            raise ValueError(f"PIM rp noto'g'ri IP: {pim['rp']!r}")
+        lines += ["router pim", f" rp {pim['rp']} 224.0.0.0/4", "exit"]
     for ifn in ifs:
         lines += [f"interface {ifn}", "ip pim", "ip igmp", "exit"]
     return lines

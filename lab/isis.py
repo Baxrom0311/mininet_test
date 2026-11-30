@@ -131,10 +131,13 @@ def frr_config(project, name):
              # hello kabi 1 s.
              f" lsp-gen-interval {c.get('lsp_gen_interval', 1)}", f" spf-interval {c.get('spf_interval', 1)}",
              "exit"]
-    for ifn, ic in sorted((dev["config"].get("interfaces") or {}).items()):
-        if not ic.get("ip"):
+    for ifn, ic in sorted((dev.get("config") or {}).get("interfaces", {}).items()):
+        if not (ic or {}).get("ip"):
             continue
-        version = ipaddress.ip_interface(ic["ip"]).version
+        try:
+            version = ipaddress.ip_interface((ic or {})["ip"]).version
+        except (KeyError, ValueError):
+            continue
         opts = c["interfaces"].get(ifn, {})
         lines += [f"interface {ifn}", f" {'ipv6' if version == 6 else 'ip'} router isis {c['tag']}",
                   f" isis metric {opts.get('metric', c['metric'])}",

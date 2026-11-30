@@ -61,8 +61,9 @@ def calculate_rfc3550_jitter(prev_jitter: float, prev_transit: float, curr_trans
     d = |curr_transit - prev_transit|
     J(i) = J(i-1) + (d - J(i-1)) / 16.0
     """
-    d = abs(curr_transit - prev_transit)
-    return prev_jitter + (d - prev_jitter) / 16.0
+    prev_j = max(0.0, float(prev_jitter))
+    d = abs(float(curr_transit) - float(prev_transit))
+    return max(0.0, prev_j + (d - prev_j) / 16.0)
 
 
 def mac_bytes_to_str(b: bytes) -> str:
