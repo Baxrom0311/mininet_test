@@ -22,7 +22,7 @@ import {
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { useStore, type Win } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { WindowFrame } from './WindowFrame'
@@ -112,8 +112,8 @@ export function GuidedLabRunner({ win, embedded = false, onClose }: GuidedLabRun
       if (list.length > 0 && !selectedLabId) {
         setSelectedLabId(list[0].lab_id)
       }
-    } catch (e: any) {
-      toast("Guided laboratoriyalarni yuklab bo'lmadi: " + e.message, 'error')
+    } catch (e: unknown) {
+      toast("Guided laboratoriyalarni yuklab bo'lmadi: " + formatApiError(e), 'error')
     } finally {
       setLoadingLabs(false)
     }
@@ -187,16 +187,17 @@ export function GuidedLabRunner({ win, embedded = false, onClose }: GuidedLabRun
       } else {
         toast(`Qadam talablari to'liq emas: ${res.feedback}`, 'error')
       }
-    } catch (e: any) {
+    } catch (e: unknown) {
+      const msg = formatApiError(e)
       setStepsStatus((prev) => ({
         ...prev,
         [stepId]: {
           ...(prev[stepId] || { passed: false, points_awarded: 0, max_points: 20, feedback: '' }),
           checking: false,
-          feedback: 'Tekshirishda xatolik: ' + e.message,
+          feedback: 'Tekshirishda xatolik: ' + msg,
         },
       }))
-      toast('Tekshirishda xatolik: ' + e.message, 'error')
+      toast('Tekshirishda xatolik: ' + msg, 'error')
     }
   }
 
@@ -242,8 +243,8 @@ export function GuidedLabRunner({ win, embedded = false, onClose }: GuidedLabRun
       } else {
         toast(`Tekshiruv yakunlandi: ${pct}% (${earned}/${total}). Barcha talablarni to'liq bajaring.`, 'error')
       }
-    } catch (e: any) {
-      toast('Barchasini tekshirishda xatolik: ' + e.message, 'error')
+    } catch (e: unknown) {
+      toast('Barchasini tekshirishda xatolik: ' + formatApiError(e), 'error')
     } finally {
       setCheckingAll(false)
     }
@@ -292,12 +293,12 @@ export function GuidedLabRunner({ win, embedded = false, onClose }: GuidedLabRun
       }
 
       toast(res.message || "Avto-tuzatish muvaffaqiyatli qo'llandi!", 'ok')
-    } catch (e: any) {
+    } catch (e: unknown) {
       setStepsStatus((prev) => ({
         ...prev,
         [stepId]: { ...prev[stepId], fixing: false },
       }))
-      toast('Avto-tuzatishda xatolik: ' + e.message, 'error')
+      toast('Avto-tuzatishda xatolik: ' + formatApiError(e), 'error')
     }
   }
 
@@ -326,8 +327,8 @@ export function GuidedLabRunner({ win, embedded = false, onClose }: GuidedLabRun
       )
       setCertificate(res.certificate)
       toast("Rasmiy SHA-256 sertifikat muvaffaqiyatli generatsiya qilindi!", 'ok')
-    } catch (e: any) {
-      toast("Sertifikat yaratishda xatolik: " + e.message, 'error')
+    } catch (e: unknown) {
+      toast("Sertifikat yaratishda xatolik: " + formatApiError(e), 'error')
     } finally {
       setGeneratingCert(false)
     }

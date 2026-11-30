@@ -6,7 +6,7 @@ import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/checkbox'
 import { Badge } from '@/components/ui/badge'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { mutate, portsOf, updateLink, useStore } from '@/lib/store'
 import {
   BER_OPTIONS,
@@ -215,8 +215,8 @@ export function HardwareConfigDialog({
       )
       onSaved?.()
       onOpenChange(false)
-    } catch (err: any) {
-      toast(err.message || 'Saqlashda xatolik yuz berdi', 'error')
+    } catch (err: unknown) {
+      toast(formatApiError(err, 'Saqlashda xatolik yuz berdi'), 'error')
     } finally {
       setSaving(false)
     }

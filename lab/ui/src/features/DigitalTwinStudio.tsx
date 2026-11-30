@@ -22,7 +22,7 @@ import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Segmented } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { type Win, useStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { SDWANStudio } from './SDWANStudio'
@@ -70,8 +70,8 @@ export function DigitalTwinStudio({ win }: { win?: Win }) {
       const res = await api.post<any>('/api/twin/what-if/surge', { multiplier: m })
       setSurgeReport(res)
       toast(`Trafik ${m}x tahlil qilindi: ${res.overall_health || res.risk_level}`, 'ok')
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -84,8 +84,8 @@ export function DigitalTwinStudio({ win }: { win?: Win }) {
       const res = await api.post<any>('/api/twin/what-if/link-down', { link_id: selectedLink })
       setLinkDownReport(res)
       toast(`'${selectedLink}' uzilishi simulyatsiya qilindi`, 'ok')
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -97,8 +97,8 @@ export function DigitalTwinStudio({ win }: { win?: Win }) {
       const res = await api.get<any>('/api/twin/what-if/worst-case')
       setWorstCaseList(res.rankings || [])
       toast("N-1 kritik liniyalar tahlili yakunlandi", 'ok')
-    } catch (e: any) {
-      toast(`Xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -221,8 +221,8 @@ export function DigitalTwinStudio({ win }: { win?: Win }) {
       })
       setGradeReport(res.report || res)
       toast(`Laboratoriya baholandi: ${res.total_score || res.percentage}/100 ball (${res.grade_letter || 'Baho'})`, 'ok')
-    } catch (e: any) {
-      toast(`Baholashda xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Baholashda xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setGradingLoading(false)
     }

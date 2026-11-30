@@ -16,7 +16,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { cn } from '@/lib/utils'
 
 export function RoutingStudio() {
@@ -101,8 +101,8 @@ function SegmentRoutingView() {
           setDstNode(keys[keys.length - 1])
         }
       }
-    } catch (e: any) {
-      toast(`Xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Xato: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -123,8 +123,8 @@ function SegmentRoutingView() {
         setTilfaResult(res)
         toast('TI-LFA sub-50ms zaxira yo\'li muvaffaqiyatli hisoblandi', 'ok')
       }
-    } catch (e: any) {
-      toast(`TI-LFA xatosi: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`TI-LFA xatosi: ${formatApiError(e)}`, 'error')
     }
   }
 
@@ -139,8 +139,8 @@ function SegmentRoutingView() {
         setSimTrace(res.trace)
         toast(`${simMode.toUpperCase()} simulyatsiyasi muvaffaqiyatli o'tkazildi`, 'ok')
       }
-    } catch (e: any) {
-      toast(`Simulyatsiya xatosi: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Simulyatsiya xatosi: ${formatApiError(e)}`, 'error')
     }
   }
 
@@ -455,8 +455,8 @@ function BGPLookingGlassView() {
       if (leaksRes && leaksRes.ok) {
         setLeaks(leaksRes)
       }
-    } catch (e: any) {
-      toast(`BGP yuklashda xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`BGP yuklashda xato: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -470,8 +470,8 @@ function BGPLookingGlassView() {
         setRouteDetail(res)
         setCliOutput(res.cli_output)
       }
-    } catch (e: any) {
-      toast(`Marshrut topilmadi: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Marshrut topilmadi: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }
@@ -485,8 +485,8 @@ function BGPLookingGlassView() {
         setCliOutput(res.cli_output)
         setRouteDetail(null)
       }
-    } catch (e: any) {
-      toast(`Jadval yuklashda xato: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Jadval yuklashda xato: ${formatApiError(e)}`, 'error')
     } finally {
       setLoading(false)
     }

@@ -7,7 +7,7 @@ import { Field, Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { DataTable, Section } from '@/components/ui/table'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { clock, fmtBps } from '@/lib/format'
 import { addLink, devLabel, devMac, ifname, openWin, portsOf, renameDevice, running, saveDeviceConfig, serverRoleLabel, startNet, updateLink, updateWin, useStore, type Win } from '@/lib/store'
@@ -146,7 +146,7 @@ function ConfigPane({ name }: { name: string }) {
           </Field>
           <div className="flex items-center gap-2">
             <Button size="sm" variant="outline" onClick={async () => {
-              try { const r = await api.get(`/api/net/frr/${name}/running-config`); upd({ startup: r.config }); toast("running-config olindi — saqlashni unutmang", 'ok') } catch (e: any) { toast(e.message, 'error') }
+              try { const r = await api.get(`/api/net/frr/${name}/running-config`); upd({ startup: r.config }); toast("running-config olindi — saqlashni unutmang", 'ok') } catch (e: unknown) { toast(formatApiError(e), 'error') }
             }}>Joriy running-config'ni olish</Button>
             <span className="text-[11px] text-muted-foreground">Jonli o'zgartirish: CLI bo'limida vtysh (configure terminal ...), keyin "olish" → "Saqlash".</span>
           </div>
@@ -196,10 +196,10 @@ function ConfigPane({ name }: { name: string }) {
               await saveDeviceConfig(name, cfg)
               if (!running()) return toast('Avval tarmoqni ishga tushiring (yoki P4 muharririda "Tekshirish")', 'warn')
               setP4log({ text: 'kompilyatsiya...', err: false })
-              try { const r = await api.post(`/api/net/p4/${name}/load`, { project: useStore.getState().project }); setP4log({ text: r.log, err: !r.ok }) } catch (e: any) { setP4log({ text: e.message, err: true }) }
+              try { const r = await api.post(`/api/net/p4/${name}/load`, { project: useStore.getState().project }); setP4log({ text: r.log, err: !r.ok }) } catch (e: unknown) { setP4log({ text: formatApiError(e), err: true }) }
             }}>Kompilyatsiya + yuklash</Button>
             <Button size="sm" variant="outline" onClick={async () => {
-              try { const r = await api.post(`/api/net/p4/${name}/runtime`, { commands: cfg.runtime || '' }); setP4log({ text: r.output, err: false }) } catch (e: any) { setP4log({ text: e.message, err: true }) }
+              try { const r = await api.post(`/api/net/p4/${name}/runtime`, { commands: cfg.runtime || '' }); setP4log({ text: r.output, err: false }) } catch (e: unknown) { setP4log({ text: formatApiError(e), err: true }) }
             }}>Faqat runtime yuborish</Button>
           </div>
           {p4log && <LogBox text={p4log.text} err={p4log.err} />}
@@ -2279,8 +2279,8 @@ function InspectPane({ name, which, active }: { name: string; which: 'tables' | 
       const hwRe = /hardware|pipeline|navbat|qdisc|port|trace|stp|radio|interfeys|interface|tdr|phy|kabel|shaper/i
       setSecs(r.sections.filter((s) => which === 'hw' ? s.kind === 'pipeline' || hwRe.test(s.title) : s.kind !== 'pipeline' && !/hardware|trace|tdr|phy|shaper/i.test(s.title)))
       setStatus((r.demo ? 'demo · ' : '') + clock())
-    } catch (e: any) {
-      setStatus(e.message)
+    } catch (e: unknown) {
+      setStatus(formatApiError(e))
     } finally {
       setLoading(false)
     }
@@ -2290,8 +2290,8 @@ function InspectPane({ name, which, active }: { name: string; which: 'tables' | 
     setIsStarting(true)
     try {
       await startNet()
-    } catch (e: any) {
-      toast(e.message, 'error')
+    } catch (e: unknown) {
+      toast(formatApiError(e), 'error')
     } finally {
       setIsStarting(false)
     }

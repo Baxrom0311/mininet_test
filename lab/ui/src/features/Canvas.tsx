@@ -5,7 +5,7 @@ import { BoxSelect, ChevronDown, Layers, Maximize2, Minus, Pause, Play, Plus, Ra
 import { ICON_PATHS, getServerIconHtml } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { PROTO_COLORS, fmtBps } from '@/lib/format'
 import { CanvasZones, type ZoneMode } from './CanvasZones'
@@ -355,10 +355,10 @@ export function Canvas() {
               if (res.ok) {
                 toast(`✓ Ping muvaffaqiyatli: ${src} → ${name} (RTT: ${res.rtt_avg_ms} ms, 0% loss)`, 'ok')
               } else {
-                toast(`✕ Ping yetib bormadi: ${src} → ${name} (${res.summary || res.error || '100% loss'})`, 'error')
+                toast(`✕ Ping yetib bormadi: ${src} → ${name} (${res.summary || formatApiError(res.error, '100% loss')})`, 'error')
               }
-            } catch (e: any) {
-              toast(`Ping xatosi: ${e.message}`, 'error')
+            } catch (e: unknown) {
+              toast(`Ping xatosi: ${formatApiError(e)}`, 'error')
             }
           })()
         }

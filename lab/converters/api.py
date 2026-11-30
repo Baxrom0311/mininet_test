@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import json
-from fastapi import APIRouter, HTTPException, Request, Response
+import os
+import re
+from typing import Any, Dict, Optional
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 import yaml
 
 from lab.converters.cisco_pkt import export_cisco_pkt, parse_cisco_pkt
@@ -12,12 +16,76 @@ from lab.converters.containerlab import export_containerlab, import_containerlab
 from lab.converters.dot import export_graphviz_dot, import_graphviz_dot
 from lab.converters.gns3_cml import export_cml_yaml, parse_cml_yaml
 from lab.converters.graphml import export_graphml, import_graphml
+from lab.web_security import require_mutation_auth
 
 converters_router = APIRouter(tags=["converters"])
+MAX_CONVERTER_BODY_BYTES = 10 * 1024 * 1024
+
+
+class ConverterExportRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    project: Optional[Dict[str, Any]] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=128)
+    devices: Optional[Dict[str, Any]] = None
+    links: Optional[Dict[str, Any]] = None
+    preview: Optional[bool] = None
+
+
+def _safe_filename(raw: Any, default: str = "netlab_topology") -> str:
+    name = os.path.basename(str(raw or "").strip())
+    name = re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("._-")
+    return name[:100] or default
+
+
+async def _read_bounded_body(request: Request, max_bytes: Optional[int] = None) -> bytes:
+    limit = MAX_CONVERTER_BODY_BYTES if max_bytes is None else max_bytes
+    raw_cl = request.headers.get("content-length")
+    if raw_cl is not None:
+        try:
+            cl = int(raw_cl)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+        if cl < 0 or cl > limit:
+            raise HTTPException(status_code=413, detail="Request body too large")
+    chunks = []
+    total = 0
+    async for chunk in request.stream():
+        total += len(chunk)
+        if total > limit:
+            raise HTTPException(status_code=413, detail="Request body too large")
+        chunks.append(chunk)
+    data = b"".join(chunks)
+    request._body = data
+    return data
+
+
+async def _read_bounded_json(request: Request, max_bytes: Optional[int] = None) -> Dict[str, Any]:
+    raw = await _read_bounded_body(request, max_bytes=max_bytes)
+    try:
+        body = json.loads(raw.decode("utf-8"))
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON body.") from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail="Expected JSON object body.")
+    try:
+        ConverterExportRequest.model_validate(body)
+    except ValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return body
 
 
 async def _extract_request_payload(request: Request) -> bytes | str | dict:
     """Extract payload from request whether sent as raw body, JSON wrapper, or multipart/form-data."""
+    raw_cl = request.headers.get("content-length")
+    if raw_cl is not None:
+        try:
+            cl = int(raw_cl)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length") from exc
+        if cl < 0 or cl > MAX_CONVERTER_BODY_BYTES:
+            raise HTTPException(status_code=413, detail="Request body too large")
+
     content_type = request.headers.get("content-type", "").lower()
     if "multipart/form-data" in content_type:
         try:
@@ -26,13 +94,20 @@ async def _extract_request_payload(request: Request) -> bytes | str | dict:
                 if field_name in form:
                     upload = form[field_name]
                     if hasattr(upload, "read"):
-                        return await upload.read()
+                        data = await upload.read(MAX_CONVERTER_BODY_BYTES + 1)
+                        if len(data) > MAX_CONVERTER_BODY_BYTES:
+                            raise HTTPException(status_code=413, detail="Uploaded file too large")
+                        return data
                     elif isinstance(upload, str):
+                        if len(upload.encode("utf-8", errors="replace")) > MAX_CONVERTER_BODY_BYTES:
+                            raise HTTPException(status_code=413, detail="Uploaded content too large")
                         return upload
+        except HTTPException:
+            raise
         except Exception:
             pass
 
-    body = await request.body()
+    body = await _read_bounded_body(request, MAX_CONVERTER_BODY_BYTES)
     if not body:
         return ""
 
@@ -77,20 +152,17 @@ def _payload_to_str(payload: bytes | str | dict) -> str:
 # Generic Format Endpoints: /api/convert/export/{format} and /api/convert/import/{format}
 # ─────────────────────────────────────────────────────────────────────────────
 
-@converters_router.post("/api/convert/export/{format}")
+@converters_router.post("/api/convert/export/{format}", dependencies=[Depends(require_mutation_auth)])
 async def export_topology_endpoint(format: str, request: Request) -> Response:
     """Export NetLab project dictionary into Containerlab (.clab.yml), GraphML, Graphviz DOT, CML, or Cisco PKT."""
-    try:
-        body = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="Invalid JSON body.") from exc
+    body = await _read_bounded_json(request)
 
     project = body.get("project") if isinstance(body, dict) and "project" in body else body
     if not isinstance(project, dict) or "devices" not in project:
         raise HTTPException(status_code=400, detail="Expected a valid NetLab project object with 'devices'.")
 
     fmt = format.lower().strip()
-    name = project.get("name") or "netlab_topology"
+    name = _safe_filename(project.get("name") or "netlab_topology", "netlab_topology")
     preview_mode = request.query_params.get("preview", "").lower() in ("true", "1") or (
         isinstance(body, dict) and bool(body.get("preview"))
     )
@@ -141,7 +213,7 @@ async def export_topology_endpoint(format: str, request: Request) -> Response:
         raise HTTPException(status_code=400, detail=f"Failed to export topology to '{format}': {exc}") from exc
 
 
-@converters_router.post("/api/convert/import/{format}")
+@converters_router.post("/api/convert/import/{format}", dependencies=[Depends(require_mutation_auth)])
 async def import_topology_endpoint(format: str, request: Request) -> JSONResponse:
     """Import network topology from Containerlab (.clab.yml), GraphML, Graphviz DOT, CML, or Cisco PKT."""
     payload = await _extract_request_payload(request)
@@ -181,7 +253,7 @@ async def import_topology_endpoint(format: str, request: Request) -> JSONRespons
 # Existing direct endpoints kept for backward compatibility
 # ─────────────────────────────────────────────────────────────────────────────
 
-@converters_router.post("/api/convert/import/cisco")
+@converters_router.post("/api/convert/import/cisco", dependencies=[Depends(require_mutation_auth)])
 async def import_cisco_endpoint(request: Request) -> JSONResponse:
     """Import Cisco Packet Tracer (.pkt/.pka XML or JSON) topology and convert to NetLab project."""
     raw_content = await _extract_request_payload(request)
@@ -195,7 +267,7 @@ async def import_cisco_endpoint(request: Request) -> JSONResponse:
         raise HTTPException(status_code=400, detail=f"Failed to import Cisco Packet Tracer topology: {exc}") from exc
 
 
-@converters_router.post("/api/convert/import/cml")
+@converters_router.post("/api/convert/import/cml", dependencies=[Depends(require_mutation_auth)])
 async def import_cml_endpoint(request: Request) -> JSONResponse:
     """Import Cisco Modeling Labs (CML) / GNS3 YAML topology and convert to NetLab project."""
     payload = await _extract_request_payload(request)
@@ -213,13 +285,10 @@ async def import_cml_endpoint(request: Request) -> JSONResponse:
         raise HTTPException(status_code=400, detail=f"Failed to import CML/GNS3 YAML topology: {exc}") from exc
 
 
-@converters_router.post("/api/convert/export/cml")
+@converters_router.post("/api/convert/export/cml", dependencies=[Depends(require_mutation_auth)])
 async def export_cml_endpoint(request: Request) -> Response:
     """Export NetLab project dictionary into CML/GNS3 YAML file."""
-    try:
-        body = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="Invalid JSON body.") from exc
+    body = await _read_bounded_json(request)
 
     project = body.get("project") if isinstance(body, dict) and "project" in body else body
     if not isinstance(project, dict) or "devices" not in project:
@@ -227,7 +296,7 @@ async def export_cml_endpoint(request: Request) -> Response:
 
     try:
         yaml_out = export_cml_yaml(project)
-        name = project.get("name") or "cml_topology"
+        name = _safe_filename(project.get("name") or "cml_topology", "cml_topology")
         filename = f"{name}.yaml"
         return Response(
             content=yaml_out,
@@ -238,13 +307,10 @@ async def export_cml_endpoint(request: Request) -> Response:
         raise HTTPException(status_code=400, detail=f"Failed to export to CML YAML: {exc}") from exc
 
 
-@converters_router.post("/api/convert/export/cisco")
+@converters_router.post("/api/convert/export/cisco", dependencies=[Depends(require_mutation_auth)])
 async def export_cisco_endpoint(request: Request) -> Response:
     """Export NetLab project dictionary into Cisco Packet Tracer XML file."""
-    try:
-        body = await request.json()
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail="Invalid JSON body.") from exc
+    body = await _read_bounded_json(request)
 
     project = body.get("project") if isinstance(body, dict) and "project" in body else body
     if not isinstance(project, dict) or "devices" not in project:
@@ -252,7 +318,7 @@ async def export_cisco_endpoint(request: Request) -> Response:
 
     try:
         xml_out = export_cisco_pkt(project)
-        name = project.get("name") or "packet_tracer_topology"
+        name = _safe_filename(project.get("name") or "packet_tracer_topology", "packet_tracer_topology")
         filename = f"{name}.pkt"
         return Response(
             content=xml_out,

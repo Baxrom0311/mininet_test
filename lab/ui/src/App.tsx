@@ -3,7 +3,7 @@ import { SlidersHorizontal } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Toaster, toast } from '@/components/ui/toast'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { connectEvents } from '@/lib/bus'
 import { storage } from '@/lib/format'
 import { converterModalState, paletteState } from '@/lib/modals'
@@ -158,7 +158,7 @@ function useKeys() {
       if (t.closest?.('input,textarea,select,[role=combobox],.xterm,[data-win],[role=dialog]')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault()
-        saveProject().catch((er) => toast(er.message, 'error'))
+        saveProject().catch((er) => toast(formatApiError(er, 'Saqlashda xatolik'), 'error'))
         return
       }
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === 'y' || (e.key.toLowerCase() === 'z' && e.shiftKey))) {
@@ -237,8 +237,8 @@ export default function App() {
           logLocal('info', 'Boshlash: "Loyiha" → Ochish yoki namunani tanlang.')
         }
         void templatesPromise
-      } catch (e: any) {
-        setReady("Backend bilan aloqa yo'q: " + e.message)
+      } catch (e: unknown) {
+        setReady("Backend bilan aloqa yo'q: " + formatApiError(e, 'Ulanish xatosi'))
       }
     })()
   }, [])

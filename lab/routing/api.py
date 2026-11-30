@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from typing import Annotated, Any, Dict, List, Optional, Union
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
+from lab.web_security import require_mutation_auth
 
 from lab.routing.segment_routing import (
     SegmentRoutingEngine,
@@ -112,7 +113,7 @@ def get_sr_topology(request: Request) -> Dict[str, Any]:
     return sr_engine.to_dict()
 
 
-@routing_router.post("/sr/tilfa")
+@routing_router.post("/sr/tilfa", dependencies=[Depends(require_mutation_auth)])
 def calculate_tilfa(body: SRTilfaRequest) -> Dict[str, Any]:
     """Computes Topology-Independent Loop-Free Alternate (TI-LFA) sub-50ms backup path.
 
@@ -134,7 +135,7 @@ def calculate_tilfa(body: SRTilfaRequest) -> Dict[str, Any]:
     return data
 
 
-@routing_router.post("/sr/simulate")
+@routing_router.post("/sr/simulate", dependencies=[Depends(require_mutation_auth)])
 def simulate_sr_trace(body: SRSimulateRequest) -> Dict[str, Any]:
     """Simulates SR-MPLS label stack operations or SRv6 SRH packet hop processing."""
     f_link = (body.failed_link[0], body.failed_link[1]) if body.failed_link else None
@@ -227,7 +228,7 @@ def get_bgp_leaks() -> Dict[str, Any]:
     }
 
 
-@routing_router.post("/bgp/traceroute")
+@routing_router.post("/bgp/traceroute", dependencies=[Depends(require_mutation_auth)])
 def bgp_traceroute(body: BGPTracerouteRequest) -> Dict[str, Any]:
     """Runs simulated AS-Path traceroute towards a target IP/prefix."""
     target_ip = body.target_ip or body.dst or "8.8.8.8"
@@ -241,7 +242,7 @@ def bgp_traceroute(body: BGPTracerouteRequest) -> Dict[str, Any]:
     }
 
 
-@routing_router.post("/bgp/inject")
+@routing_router.post("/bgp/inject", dependencies=[Depends(require_mutation_auth)])
 def inject_bgp_route(body: BGPInjectRequest) -> Dict[str, Any]:
     """Injects or announces a new BGP route into the looking glass engine for testing."""
     peer_ip = body.peer_ip if body.peer_ip is not None else body.next_hop

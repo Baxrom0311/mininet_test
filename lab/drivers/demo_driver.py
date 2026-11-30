@@ -38,6 +38,26 @@ def _ms(v):
     return {"us": x / 1000, "s": x * 1000}.get(m.group(2) or "ms", x)
 
 
+def _rate_bps(v):
+    """Tezlik satrini (masalan '5Mbps', '64kbps', '100K') bit/sekundga o'tkazadi."""
+    if v is None:
+        return 0.0
+    if isinstance(v, (int, float)):
+        return max(0.0, float(v))
+    m = re.match(r"^\s*([\d.]+)\s*([a-zA-Z/]+)?\s*$", str(v))
+    if not m:
+        return 0.0
+    val = float(m.group(1))
+    unit = (m.group(2) or "bps").lower()
+    mult = {
+        "bps": 1.0, "b": 1.0,
+        "k": 1e3, "kb": 1e3, "kbps": 1e3, "kbit": 1e3,
+        "m": 1e6, "mb": 1e6, "mbps": 1e6, "mbit": 1e6,
+        "g": 1e9, "gb": 1e9, "gbps": 1e9, "gbit": 1e9,
+    }.get(unit, 1.0)
+    return max(0.0, val * mult)
+
+
 def _link_delay_ms(link):
     """Linkning bir tomonlama kechikishini (ms) qaytaradi; masofa berilgan bo'lsa
     tarqalish kechikishi (masofa / 200000 km/s) dan kam bo'lmasligini kafolatlaydi."""
@@ -1371,7 +1391,13 @@ class DemoDriver(BaseDriver):
         l = (proj.get("links") or {}).get(lid)
         if not l:
             return
-        is_dropped = bool(kwargs.get("dropped")) or (l.get("up") is False)
+        if "dropped" in kwargs:
+            is_dropped = bool(kwargs.get("dropped")) or (l.get("up") is False)
+        else:
+            lp_loss = max(0.0, min(100.0, float(((l.get("params") or {}).get("loss", 0) or 0))))
+            is_dropped = (l.get("up") is False) or (lp_loss >= 100.0) or (
+                lp_loss > 0.0 and self._rand().random() * 100.0 < lp_loss
+            )
         if self.capture_on:
             pkt_ev = {
                 "type": "packet",
@@ -1845,6 +1871,125 @@ class DemoDriver(BaseDriver):
                 self._pkt(drop_link, d_dir, "UDP", drop_sum, size=218, dropped=True,
                           src_ip=s_ip, dst_ip=target_ip, src_port=5060, dst_port=5060)
 
+        if scenario_apps:
+            self.simulate_scenario_flows(proj=proj, n=n, apps=scenario_apps)
+
+    def simulate_scenario_flows(self, proj=None, n=None, apps=None):
+        """Ssenariy oqimlari (TCP/UDP) uchun real o'lchovlarga kalibrlangan
+        1 soniyalik o'tkazish qobiliyati va yo'qotish hisobini yuritadi.
+        TCP real goodput ~90% bottleneck (real_scale: 85.5-90.9%); UDP rate bo'yicha."""
+        if proj is None:
+            proj = self.project
+        if not proj:
+            return {}
+        if n is None:
+            n = Net(copy.deepcopy(proj))
+        if apps is None:
+            apps = []
+            for sc in (proj.get("scenarios") or {}).values():
+                if isinstance(sc, dict) and sc.get("apps"):
+                    apps.extend(sc.get("apps") or [])
+        if not apps:
+            return {}
+
+        devs = n.devs
+        resolved = []
+        tcp_link_shares = {}
+        for app in apps:
+            src = app.get("src")
+            dst = app.get("dst")
+            if not src or not dst or src not in devs:
+                continue
+            dst_ip = None
+            try:
+                dst_ip = ipaddress.ip_address(str(dst))
+            except ValueError:
+                ipi = n.ip_of(dst)
+                if ipi:
+                    dst_ip = ipi.ip
+            if not dst_ip:
+                continue
+            ok, _why, _hops, links, _delay = n.forward(src, dst_ip)
+            if not ok or not links:
+                continue
+            bw_list = []
+            surv = 1.0
+            for lid, _d in links:
+                l = (proj.get("links") or {}).get(lid) or {}
+                if l.get("up") is False:
+                    bw_list.append(0.0)
+                    continue
+                lp = l.get("params") or {}
+                bw_m = float(lp.get("bw", 100) or 0)
+                if lp.get("medium") == "wifi":
+                    est = wifi_link_estimate(proj, lid)
+                    bw_m = min(bw_m, float(est["thr_mbps"])) if (est and est.get("ok")) else 0.0
+                bw_list.append(max(0.0, bw_m * 1e6))
+                l_pct = max(0.0, min(100.0, float(lp.get("loss", 0) or 0)))
+                surv *= (1.0 - l_pct / 100.0)
+            bn_bps = min(bw_list) if bw_list else 0.0
+            if bn_bps <= 0.0:
+                continue
+            atype = str(app.get("type") or "tcp").lower()
+            req_bps = _rate_bps(app.get("rate"))
+            is_unbounded_tcp = (atype != "udp") and req_bps <= 0.0
+            if is_unbounded_tcp:
+                for lid, _d in links:
+                    tcp_link_shares[lid] = tcp_link_shares.get(lid, 0) + 1
+            resolved.append((app, atype, req_bps, is_unbounded_tcp, links, bn_bps, surv))
+
+        flow_results = {}
+        for app, atype, req_bps, is_unbounded_tcp, links, bn_bps, surv in resolved:
+            if atype == "udp":
+                eff_req = req_bps if req_bps > 0.0 else min(5_000_000.0, bn_bps)
+                delivered_bps = min(eff_req, bn_bps) * surv
+                dropped_bps = max(0.0, eff_req - delivered_bps)
+            else:
+                shares = max((tcp_link_shares.get(lid, 1) for lid, _d in links), default=1)
+                tcp_goodput = (0.90 * bn_bps / shares)
+                if req_bps > 0.0:
+                    tcp_goodput = min(req_bps, tcp_goodput)
+                delivered_bps = tcp_goodput * surv
+                dropped_bps = max(0.0, tcp_goodput - delivered_bps)
+
+            pkt_size = int(app.get("size") or (1000 if atype == "udp" else 1460))
+            pkt_size = max(64, pkt_size)
+            deliv_bytes = int(delivered_bps / 8.0)
+            deliv_pkts = max(1, deliv_bytes // pkt_size) if deliv_bytes > 0 else 0
+            drop_pkts = int((dropped_bps / 8.0) // pkt_size) if dropped_bps > 0 else 0
+
+            for lid, direction in links:
+                l = (proj.get("links") or {}).get(lid)
+                if not l:
+                    continue
+                dev_tx = l["a"]["dev"] if direction == "ab" else l["b"]["dev"]
+                port_tx = l["a"]["port"] if direction == "ab" else l["b"]["port"]
+                dev_rx = l["b"]["dev"] if direction == "ab" else l["a"]["dev"]
+                port_rx = l["b"]["port"] if direction == "ab" else l["a"]["port"]
+                with self._stats_lock:
+                    c_tx = self._port_counters.setdefault((dev_tx, port_tx), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
+                    c_rx = self._port_counters.setdefault((dev_rx, port_rx), {"tx_pkts": 0, "rx_pkts": 0, "tx_bytes": 0, "rx_bytes": 0, "drops": 0})
+                    c_tx["tx_pkts"] += deliv_pkts + drop_pkts
+                    c_tx["tx_bytes"] += deliv_bytes + drop_pkts * pkt_size
+                    if drop_pkts:
+                        c_tx["drops"] += drop_pkts
+                        self._link_drops[lid] = self._link_drops.get(lid, 0) + drop_pkts
+                    if deliv_bytes > 0:
+                        tr = self._traffic.setdefault(lid, [0, 0])
+                        tr[0 if direction == "ab" else 1] += deliv_bytes
+                        tp = self._traffic_pkts.setdefault(lid, [0, 0])
+                        tp[0 if direction == "ab" else 1] += deliv_pkts
+                        c_rx["rx_pkts"] += deliv_pkts
+                        c_rx["rx_bytes"] += deliv_bytes
+
+            fid = app.get("id") or f"{app.get('src')}->{app.get('dst')}"
+            flow_results[fid] = {
+                "type": atype,
+                "throughput_bps": round(delivered_bps, 2),
+                "loss_pct": round((1.0 - surv) * 100.0, 2),
+            }
+        return flow_results
+
     def _bg_loop(self):
         tick = 0
         while not self._stop.wait(1.0):
@@ -2086,8 +2231,12 @@ class DemoDriver(BaseDriver):
                     max(0.0, _ms((self.project.get("links", {}).get(lid, {}).get("params") or {}).get("jitter", "0ms")))
                     for lid, _dir in links + back_links
                 )
+                proc_overhead = min(0.10, 0.02 * prop_rtt) + 0.02
                 samples = [
-                    max(prop_rtt, prop_rtt + 0.05 + rng.uniform(0.0, 0.50 + path_jitter))
+                    max(
+                        prop_rtt,
+                        prop_rtt + proc_overhead + (rng.uniform(-0.5 * path_jitter, 0.5 * path_jitter) if path_jitter > 0 else rng.uniform(0.0, min(0.06, 0.02 * prop_rtt + 0.02))),
+                    )
                     for _ in range(received)
                 ]
                 rtt_min = max(prop_rtt, round(min(samples), 2))
@@ -2171,7 +2320,8 @@ class DemoDriver(BaseDriver):
             hop_delays = self._hop_one_way_delays(n, hops, links, delay)
             prev_rtt = 0.0
             for idx, ((h_dev, h_ip), one_way) in enumerate(zip(hops, hop_delays), 1):
-                rtt_ms = round(max(prev_rtt + 0.2, 2.0 * one_way + 0.4), 2)
+                hop_overhead = min(0.15, 0.02 * (2.0 * one_way)) + 0.02
+                rtt_ms = round(max(prev_rtt + 0.02, 2.0 * one_way + hop_overhead), 2)
                 prev_rtt = rtt_ms
                 hop_results.append({
                     "hop": idx,
