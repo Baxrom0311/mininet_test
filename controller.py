@@ -461,33 +461,13 @@ def start_controller(controller_type="ryu", ip="127.0.0.1", port=None):
     # uni root sifatida bajartirishi mumkin edi.
     ctrl_dir = tempfile.mkdtemp(prefix="netsim-controller-")
     atexit.register(shutil.rmtree, ctrl_dir, True)
-    with open(os.path.join(ctrl_dir, "transport_monitor.py"), "w") as f:
+    monitor = os.path.join(ctrl_dir, "transport_monitor.py")
+    with open(monitor, "w") as f:
         f.write(_render_controller_app())
-    run_script = os.path.join(ctrl_dir, "run_controller.py")
-    with open(run_script, "w") as f:
-        f.write(f'''#!/usr/bin/env python3
-import sys
-import tempfile
-sys.path.insert(0, {ctrl_dir!r})
-try:
-    from os_ken import cfg
-    from os_ken.base.app_manager import AppManager
-    from os_ken.lib import hub
-except ImportError:
-    from ryu import cfg
-    from ryu.base.app_manager import AppManager
-    from ryu.lib import hub
-cfg.CONF(["--ofp-listen-host", "{ip}", "--ofp-tcp-listen-port", "{port}"])
-app_mgr = AppManager.get_instance()
-app_mgr.load_apps(["transport_monitor"])
-contexts = app_mgr.create_contexts()
-services = app_mgr.instantiate_apps(**contexts)
-hub.joinall(services)
-''')
     print(f"[Controller] Ryu/os-ken ishga tushirilmoqda (port={port})...")
-    # find_ryu() os-ken/ryu import bo'ladigan interpreter'ni topgan bo'lsa o'shani ishlatamiz.
-    py = ryu_cmd[0] if len(ryu_cmd) == 3 and ryu_cmd[1] == "-m" else "python3"
-    proc = subprocess.Popen([py, run_script],
+    # find_ryu() tekshirgan manager/interpreter'ning o'zi ishlatiladi
+    # (ryu-manager binari yoki `python -m os_ken.cmd.manager`).
+    proc = subprocess.Popen([*ryu_cmd, "--ofp-listen-host", ip, "--ofp-tcp-listen-port", str(port), monitor],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     _drain_proc(proc, port, "Ryu/os-ken", ip=ip)
     return proc

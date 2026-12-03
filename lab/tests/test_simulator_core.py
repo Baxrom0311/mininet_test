@@ -154,24 +154,26 @@ class ImpairmentTests(unittest.TestCase):
 
 
 class ControllerTests(unittest.TestCase):
-    def test_controller_scripts_live_in_private_directory(self):
+    def test_controller_app_lives_in_private_directory(self):
         import controller
         captured = {}
 
         def fake_popen(argv, **_kw):
             captured["argv"] = argv
             return types.SimpleNamespace()
-        with patch("controller.find_ryu", return_value=["/usr/bin/python3", "-m", "os_ken.cmd.manager"]), \
+        manager = ["/usr/bin/python3", "-m", "os_ken.cmd.manager"]
+        with patch("controller.find_ryu", return_value=manager), \
                 patch("controller.subprocess.Popen", side_effect=fake_popen), \
                 patch("controller._drain_proc"):
             controller.start_controller("ryu", port=6633)
-        interpreter, script = captured["argv"]
-        self.assertEqual(interpreter, "/usr/bin/python3")
-        self.assertNotEqual(script, "/tmp/run_controller.py")
-        ctrl_dir = os.path.dirname(script)
+        argv = captured["argv"]
+        self.assertEqual(argv[:3], manager)
+        monitor = argv[-1]
+        self.assertNotEqual(monitor, "/tmp/transport_monitor.py")
+        self.assertEqual(os.path.basename(monitor), "transport_monitor.py")
+        ctrl_dir = os.path.dirname(monitor)
         self.assertEqual(stat.S_IMODE(os.stat(ctrl_dir).st_mode), 0o700)
-        self.assertIn(repr(ctrl_dir), Path(script).read_text())
-        self.assertTrue(Path(ctrl_dir, "transport_monitor.py").exists())
+        self.assertTrue(Path(monitor).exists())
 
 
 if __name__ == "__main__":

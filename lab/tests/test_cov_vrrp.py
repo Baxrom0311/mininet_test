@@ -8,7 +8,6 @@ Note: parse_ifname("r1-eth1") → ("r1", port=1, vlan=None).  Link records
       must use integer ``port`` values so that eligible() / elect() match.
 """
 
-import pytest
 import lab.vrrp as vrrp
 
 

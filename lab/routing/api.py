@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from typing import Annotated, Any, Dict, List, Optional, Union
-from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from lab.web_security import require_mutation_auth
 

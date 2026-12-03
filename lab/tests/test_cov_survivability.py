@@ -5,8 +5,6 @@ Covers: steady_scenario, _demand, _is_access, _targets, _down_links, _fail,
 (Full _evaluate/analyze require the analytic engine and are tested via smoke_survivability.)
 """
 
-import copy
-import pytest
 from lab import survivability as sv
 
 

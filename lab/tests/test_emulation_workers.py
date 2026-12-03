@@ -6,6 +6,7 @@ import select
 import signal
 import sys
 import threading
+import time
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -201,8 +202,8 @@ class EngineTests(unittest.TestCase):
                 "links": {"l1": {"a": {"dev": "h1", "port": 1}, "b": {"dev": "h2", "port": 1}, "params": {}}}},
             update_link=Mock())
 
-    def execute(self, driver, events=None):
-        sc = {"duration": 1, "apps": [], "events": events if events is not None else [{"t": 0, "action": "link_down", "link": "l1"}]}
+    def execute(self, driver, events=None, apps=None):
+        sc = {"duration": 1, "apps": apps or [], "events": events if events is not None else [{"t": 0, "action": "link_down", "link": "l1"}]}
 
         class FastWorkers(EmulationWorkers):
             def __init__(self):
@@ -211,10 +212,20 @@ class EngineTests(unittest.TestCase):
 
                 def fast_wait(timeout=None):
                     if timeout and timeout > 0:
-                        with self._lock:
-                            threads = [t for _, t in self._threads if t is not threading.current_thread()]
-                        for t in threads:
-                            t.join(timeout=2)
+                        # Workers spawn further workers (launch -> reader), so keep
+                        # joining until no new thread appears; a single snapshot
+                        # races with late readers and hides their exit status.
+                        joined = set()
+                        deadline = time.monotonic() + 5
+                        while time.monotonic() < deadline:
+                            with self._lock:
+                                threads = [t for _, t in self._threads
+                                           if t is not threading.current_thread() and t not in joined]
+                            if not threads:
+                                break
+                            for t in threads:
+                                t.join(timeout=2)
+                                joined.add(t)
                         return orig_wait(0)
                     return orig_wait(timeout)
 

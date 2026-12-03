@@ -12,12 +12,15 @@ from __future__ import annotations
 import json
 import re
 import secrets
-from typing import Any, Dict, List, Optional, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Body, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from lab.web_security import same_origin
+
+if TYPE_CHECKING:
+    from lab.cli.cisco_ios import CiscoIOSEmulator
 
 
 def __getattr__(name: str) -> Any:

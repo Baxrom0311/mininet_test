@@ -353,7 +353,7 @@ class SymlinkAndPathContainmentTests(unittest.TestCase):
                     TestClient(create_app("demo")) as client:
                 r1 = client.post("/api/geo/blueprints/global_transcontinental/load?start=false")
                 self.assertEqual(r1.status_code, 400)
-                r2 = client.post("/api/geo/scale/load?start=false", json={"topology": "tashkent_metro_64"})
+                client.post("/api/geo/scale/load?start=false", json={"topology": "tashkent_metro_64"})
                 # scale/load catches driver/save error into driver_note OR fails cleanly; outside file must NOT be overwritten
                 self.assertEqual(outside.read_text(encoding="utf-8"), "KEEP")
 
