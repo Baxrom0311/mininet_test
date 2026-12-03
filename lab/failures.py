@@ -36,7 +36,7 @@ def _targets(project, group, spec):
         return sorted(project.get("links") or {}) if t == "all" else list(t or [])
     if t == "all":
         return sorted(n for n, d in (project.get("devices") or {}).items()
-                      if isinstance(d, dict) and d.get("type") not in ("host", "server"))
+                      if isinstance(d, dict) and d.get("type") not in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"))
     return list(t or [])
 
 

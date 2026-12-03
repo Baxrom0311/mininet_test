@@ -82,7 +82,7 @@ class ProbeTests(unittest.TestCase):
 import time
 for seq in (1, 2):
     print(f'[{time.time():.6f}] 64 bytes from 192.0.2.1: icmp_seq={seq} ttl=64 time=1 ms', flush=True)
-    time.sleep(.1)
+    time.sleep(.02)
 while True: time.sleep(1)
 """
         p = self.new_probe(script)
@@ -123,7 +123,7 @@ while True: time.sleep(1)
             driver = SimpleNamespace(net=SimpleNamespace(get=lambda host: SimpleNamespace(pid=123)))
             with patch.object(probes.subprocess, "Popen", return_value=process):
                 p = Pinger(driver, "fixture", "192.0.2.1")
-            p.stop(timeout=.5)
+            p.stop(timeout=.05)
             self.assertEqual(process.returncode, -signal.SIGKILL)
             self.assertFalse(p.reader.is_alive())
             self.assertTrue(process.stdout.closed)

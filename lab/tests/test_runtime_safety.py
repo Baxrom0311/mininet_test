@@ -2,7 +2,6 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
-import copy
 import io
 import json
 from pathlib import Path

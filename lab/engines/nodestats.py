@@ -14,7 +14,7 @@ import ipaddress
 import socket
 import struct
 
-L3_NS = ("host", "server", "router")
+L3_NS = ("host", "server", "router", "laptop", "workstation", "ipphone", "smartphone")
 
 
 def route_key(net, via, ifname):

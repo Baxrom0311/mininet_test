@@ -238,10 +238,19 @@ def frr_config(dev):
     """FRR vtysh konfiguratsiyasi (VRRPv3)."""
     lines = []
     for e in (dev.get("config") or {}).get("vrrp") or []:
-        v = int(e["vrid"])
+        try:
+            v = int(e["vrid"])
+            if not 1 <= v <= 255:
+                raise ValueError(f"vrid 1..255: {v}")
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"VRRP vrid noto'g'ri: {exc}") from exc
+        try:
+            vip_ip = ipaddress.ip_interface(e["vip"]).ip
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError(f"VRRP vip noto'g'ri: {exc}") from exc
         lines += [f"interface {e['iface']}", f" vrrp {v} version 3", f" vrrp {v} priority {_prio(e)}",
                   f" vrrp {v} advertisement-interval {int(e.get('advert_ms', 1000))}",
-                  f" vrrp {v} ip {ipaddress.ip_interface(e['vip']).ip}"]
+                  f" vrrp {v} ip {vip_ip}"]
         lines.append(f" {'no ' if e.get('preempt', True) is False else ''}vrrp {v} preempt")
         lines.append("exit")
     return "\n".join(lines) + "\n"
@@ -250,6 +259,8 @@ def frr_config(dev):
 def macvlan_name(e):
     """Router namespace ichidagi macvlan nomi (FRR vrrpd uni VRRP MAC bo'yicha topadi)."""
     _d, port, _v = parse_ifname(e["iface"])
+    if _v:
+        return f"vrrp4-{port}_{_v}-{int(e['vrid'])}"[:15]
     return f"vrrp4-{port}-{int(e['vrid'])}"
 
 

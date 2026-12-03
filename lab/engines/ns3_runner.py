@@ -31,7 +31,7 @@ import os
 import sys
 import time
 
-L3 = {"host", "server", "router", "sdnrouter"}
+L3 = {"host", "server", "router", "sdnrouter", "laptop", "workstation", "ipphone", "smartphone"}
 L2 = {"switch", "p4switch", "wifiap"}
 WIFI_STD = {"80211g": "WIFI_STANDARD_80211g", "80211n": "WIFI_STANDARD_80211n",
             "80211ac": "WIFI_STANDARD_80211ac", "80211ax": "WIFI_STANDARD_80211ax"}
@@ -531,7 +531,7 @@ def main(inp_path, out_path):
     # IpForward=false bo'lgan hostda segfault beradi (ns-3.44). Bitta interfeysli host
     # baribir tranzit bo'la olmaydi — faqat ko'p interfeyslilarda o'chiramiz.
     for name, d in devs.items():
-        if version == 4 and d["type"] in ("host", "server") and sum(1 for (dn, _p) in iface if dn == name) > 1:
+        if version == 4 and d["type"] in ("host", "server", "laptop", "workstation", "ipphone", "smartphone") and sum(1 for (dn, _p) in iface if dn == name) > 1:
             nodes[name].GetObject[ns.Ipv4]().SetAttribute("IpForward", ns.BooleanValue(False))
 
     # statik marshrutlar + gateway (Ipv4StaticRouting ustuvorligi global'dan yuqori)
