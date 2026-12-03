@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit -p . && vite build",
     "typecheck": "tsc --noEmit -p .",
-    "test": "tsc --target ES2020 --module ESNext --moduleResolution bundler --skipLibCheck --outDir .test-build src/lib/results.ts src/lib/chartSampling.ts src/lib/format.ts src/lib/scenario.ts src/lib/convexHull.ts src/lib/marquee.ts src/lib/packetFilter.ts src/lib/routingLpm.ts src/lib/ipam.ts src/lib/clusterCli.ts src/lib/layout.ts src/lib/topologyConverters.ts src/lib/hardwareConfig.ts src/lib/geo.ts src/lib/internetObservatory.ts && node --test tests/*.test.mjs",
+    "test": "tsc --target ES2020 --module ESNext --moduleResolution bundler --skipLibCheck --outDir .test-build src/lib/api.ts src/lib/results.ts src/lib/chartSampling.ts src/lib/format.ts src/lib/scenario.ts src/lib/convexHull.ts src/lib/marquee.ts src/lib/packetFilter.ts src/lib/routingLpm.ts src/lib/ipam.ts src/lib/clusterCli.ts src/lib/layout.ts src/lib/topologyConverters.ts src/lib/hardwareConfig.ts src/lib/geo.ts src/lib/internetObservatory.ts && node --test tests/*.test.mjs",
     "test:browser": "node tests/results.browser.mjs",
     "test:scenario": "node tests/scenario.browser.mjs"
   },
@@ -34,6 +34,7 @@
     "@types/react-dom": "18.3.1",
     "@vitejs/plugin-react": "4.3.3",
     "autoprefixer": "10.4.20",
+    "playwright": "^1.65.1",
     "postcss": "8.4.47",
     "tailwindcss": "3.4.14",
     "tailwindcss-animate": "1.0.7",

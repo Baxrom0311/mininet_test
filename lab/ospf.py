@@ -157,6 +157,24 @@ def routes(net, source, known):
     return out
 
 
+_OSPF_REDIST = frozenset({
+    "kernel", "connected", "static", "rip", "isis", "bgp",
+    "eigrp", "nhrp", "table", "vnc", "babel", "sharp", "openfabric",
+})
+_OSPF_NET_TYPES = frozenset({
+    "broadcast", "non-broadcast", "point-to-multipoint", "point-to-point",
+})
+
+
+def _int_range(val, name, lo, hi):
+    if isinstance(val, bool) or not isinstance(val, (int, str)) or (isinstance(val, str) and not val.strip().lstrip("+-").isdigit()):
+        raise ValueError(f"ospf {name} butun son bo'lishi kerak: {val!r}")
+    iv = int(val)
+    if not lo <= iv <= hi:
+        raise ValueError(f"ospf {name} {lo}..{hi} oralig'ida bo'lishi kerak: {iv}")
+    return iv
+
+
 def frr_config(project_or_dev, name=None):
     """Router konfiguratsiyasidan FRR vtysh sintaksisidagi OSPF konfiguratsiyasi matnini yaratadi."""
     if name is not None and isinstance(project_or_dev, dict) and "devices" in project_or_dev:
@@ -173,45 +191,108 @@ def frr_config(project_or_dev, name=None):
 
     rid = ospf_cfg.get("router_id")
     if not rid:
-        did_int = int(did) if isinstance(did, (int, str)) and str(did).isdigit() else 1
-        rid = f"1.1.{did_int // 256}.{did_int % 256}"
+        did_int = int(did) if isinstance(did, (int, str)) and not isinstance(did, bool) and str(did).isdigit() else 1
+        did_int = max(1, did_int)
+        rid = f"1.1.{(did_int // 256) % 256}.{did_int % 256}"
+    else:
+        try:
+            rid_ip = ipaddress.IPv4Address(str(rid))
+            if rid_ip == ipaddress.IPv4Address("0.0.0.0"):
+                raise ValueError("0.0.0.0 mumkin emas")
+            rid = str(rid_ip)
+        except ValueError as exc:
+            raise ValueError(f"ospf router_id noto'g'ri IPv4: {rid!r} ({exc})") from exc
 
     lines = ["router ospf", f" ospf router-id {rid}"]
 
+    seen_redist = set()
     for r in ospf_cfg.get("redistribute") or []:
-        lines.append(f" redistribute {r}")
+        if not isinstance(r, str) or not r.strip():
+            raise ValueError(f"ospf redistribute bo'sh yoki noto'g'ri: {r!r}")
+        r_clean = " ".join(r.split())
+        proto = r_clean.split()[0]
+        if proto not in _OSPF_REDIST:
+            raise ValueError(f"ospf redistribute noma'lum protokol: {proto!r}")
+        if r_clean not in seen_redist:
+            seen_redist.add(r_clean)
+            lines.append(f" redistribute {r_clean}")
 
+    seen_passive = set()
     if ospf_cfg.get("passive_default"):
         lines.append(" passive-interface default")
+        seen_passive.add("default")
     for pif in ospf_cfg.get("passive_interfaces") or []:
-        lines.append(f" passive-interface {pif}")
+        if not isinstance(pif, str) or not pif.strip():
+            raise ValueError(f"ospf passive_interface bo'sh yoki noto'g'ri: {pif!r}")
+        pif_clean = pif.strip()
+        if pif_clean not in seen_passive:
+            seen_passive.add(pif_clean)
+            lines.append(f" passive-interface {pif_clean}")
 
     configured_nets = ospf_cfg.get("networks")
+    seen_nets = set()
     if configured_nets:
         for net_entry in configured_nets:
             if isinstance(net_entry, dict):
-                pfx = net_entry.get("network") or net_entry.get("prefix")
-                area = net_entry.get("area", 0)
-                lines.append(f" network {pfx} area {area}")
+                raw_pfx = net_entry.get("network") or net_entry.get("prefix")
+                if not raw_pfx:
+                    raise ValueError(f"ospf network yozuvi 'network' yoki 'prefix' talab qiladi: {net_entry!r}")
+                try:
+                    pfx = str(ipaddress.IPv4Network(str(raw_pfx), strict=False))
+                except ValueError:
+                    raise ValueError(f"ospf network noto'g'ri prefiks: {raw_pfx!r}")
+                raw_area = net_entry.get("area", 0)
+                area_int = _area(raw_area)
+                area_out = raw_area if isinstance(raw_area, str) and "." in raw_area else area_int
             elif isinstance(net_entry, (list, tuple)) and len(net_entry) >= 2:
-                lines.append(f" network {net_entry[0]} area {net_entry[1]}")
+                try:
+                    pfx = str(ipaddress.IPv4Network(str(net_entry[0]), strict=False))
+                except ValueError:
+                    raise ValueError(f"ospf network noto'g'ri prefiks: {net_entry[0]!r}")
+                raw_area = net_entry[1]
+                area_int = _area(raw_area)
+                area_out = raw_area if isinstance(raw_area, str) and "." in raw_area else area_int
             elif isinstance(net_entry, str):
-                if "area" in net_entry:
-                    lines.append(f" network {net_entry}")
+                parts = net_entry.split()
+                if "area" in parts:
+                    if len(parts) != 3 or parts[1] != "area":
+                        raise ValueError(f"ospf network sintaksisi '<prefix> area <area>' bo'lsin: {net_entry!r}")
+                    try:
+                        pfx = str(ipaddress.IPv4Network(parts[0], strict=False))
+                    except ValueError:
+                        raise ValueError(f"ospf network noto'g'ri prefiks: {net_entry!r}")
+                    area_int = _area(parts[2])
+                    area_out = parts[2] if "." in parts[2] else area_int
                 else:
-                    lines.append(f" network {net_entry} area 0")
+                    try:
+                        pfx = str(ipaddress.IPv4Network(net_entry.strip(), strict=False))
+                    except ValueError:
+                        raise ValueError(f"ospf network noto'g'ri prefiks: {net_entry!r}")
+                    area_int = 0
+                    area_out = 0
+            else:
+                raise ValueError(f"ospf network yozuvi dict, list yoki str bo'lsin: {net_entry!r}")
+
+            key = (pfx, area_int)
+            if key not in seen_nets:
+                seen_nets.add(key)
+                lines.append(f" network {pfx} area {area_out}")
     else:
         policy = parse(dev)
         for ifn, ic in sorted(ifs.items()):
             ip_str = (ic or {}).get("ip")
-            if not ip_str or ip_str.lower() == "dhcp":
+            if not ip_str or str(ip_str).lower() == "dhcp":
                 continue
             try:
                 iface_obj = ipaddress.ip_interface(ip_str)
                 if iface_obj.version == 4:
                     area = policy.area(ifn, iface_obj)
                     if area is not None:
-                        lines.append(f" network {iface_obj.network} area {area}")
+                        pfx = str(iface_obj.network)
+                        key = (pfx, area)
+                        if key not in seen_nets:
+                            seen_nets.add(key)
+                            lines.append(f" network {pfx} area {area}")
             except ValueError:
                 pass
 
@@ -219,7 +300,7 @@ def frr_config(project_or_dev, name=None):
 
     for ifn, ic in sorted(ifs.items()):
         ip_str = (ic or {}).get("ip")
-        if not ip_str or ip_str.lower() == "dhcp":
+        if not ip_str or str(ip_str).lower() == "dhcp":
             continue
         try:
             iface_obj = ipaddress.ip_interface(ip_str)
@@ -233,21 +314,25 @@ def frr_config(project_or_dev, name=None):
 
         is_p2p = if_ospf.get("point_to_point") or iface_obj.network.prefixlen in (30, 31)
         if if_ospf.get("network"):
-            if_lines.append(f" ip ospf network {if_ospf['network']}")
+            net_type = str(if_ospf["network"]).strip()
+            if net_type not in _OSPF_NET_TYPES:
+                raise ValueError(f"ospf network turi noto'g'ri ({ifn}): {net_type!r}")
+            if_lines.append(f" ip ospf network {net_type}")
         elif is_p2p:
             if_lines.append(" ip ospf network point-to-point")
 
         hello = if_ospf.get("hello_interval") or (1 if is_p2p else None)
         dead = if_ospf.get("dead_interval") or (4 if is_p2p else None)
-        if hello:
-            if_lines.append(f" ip ospf hello-interval {hello}")
-        if dead:
-            if_lines.append(f" ip ospf dead-interval {dead}")
-        if if_ospf.get("cost"):
-            if_lines.append(f" ip ospf cost {if_ospf['cost']}")
+        if hello is not None:
+            if_lines.append(f" ip ospf hello-interval {_int_range(hello, 'hello_interval', 1, 65535)}")
+        if dead is not None:
+            if_lines.append(f" ip ospf dead-interval {_int_range(dead, 'dead_interval', 1, 65535)}")
+        if if_ospf.get("cost") is not None:
+            if_lines.append(f" ip ospf cost {_int_range(if_ospf['cost'], 'cost', 1, 65535)}")
         if if_ospf.get("priority") is not None:
-            if_lines.append(f" ip ospf priority {if_ospf['priority']}")
+            if_lines.append(f" ip ospf priority {_int_range(if_ospf['priority'], 'priority', 0, 255)}")
         if if_ospf.get("area") is not None:
+            _area(if_ospf["area"])
             if_lines.append(f" ip ospf area {if_ospf['area']}")
 
         if len(if_lines) > 1:

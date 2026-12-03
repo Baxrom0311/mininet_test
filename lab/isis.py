@@ -117,28 +117,62 @@ def neighbors(net, name):
     return out
 
 
+def _isis_int(val, field, lo, hi):
+    if isinstance(val, bool) or not isinstance(val, (int, str)) or (isinstance(val, str) and not val.strip().isdigit()):
+        raise ValueError(f"IS-IS {field} butun son bo'lishi kerak: {val!r}")
+    iv = int(val)
+    if not lo <= iv <= hi:
+        raise ValueError(f"IS-IS {field} {lo}..{hi} oralig'ida bo'lishi kerak: {iv}")
+    return iv
+
+
 def frr_config(project, name):
-    dev = project["devices"][name]
+    dev = ((project or {}).get("devices") or {}).get(name)
+    if not dev:
+        return ""
     c = config(dev)
     if not c:
         return ""
+    tag = str(c.get("tag", ""))
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,15}", tag):
+        raise ValueError(f"IS-IS tag noto'g'ri: {tag!r}")
+    raw_net = str(c.get("net", "")).replace(".", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{16,40}", raw_net) or len(raw_net) % 2 or not raw_net.endswith("00"):
+        raise ValueError(f"IS-IS NET noto'g'ri (8..20 oktet, oxiri 00): {c.get('net')!r}")
+    level = c.get("level")
+    if not isinstance(level, str) or level not in LEVELS:
+        raise ValueError(f"IS-IS level noto'g'ri: {level!r}")
+    metric_style = c.get("metric_style", "wide")
+    if metric_style not in ("narrow", "transition", "wide"):
+        raise ValueError(f"IS-IS metric_style noto'g'ri: {metric_style!r}")
+    lsp_gen = _isis_int(c.get("lsp_gen_interval", 1), "lsp_gen_interval", 1, 120)
+    spf_int = _isis_int(c.get("spf_interval", 1), "spf_interval", 1, 120)
+    def_metric = _isis_int(c.get("metric", 10), "metric", 1, 16777215)
+    hello_int = _isis_int(c.get("hello_interval", 1), "hello_interval", 1, 600)
+    hello_mult = _isis_int(c.get("hello_multiplier", 3), "hello_multiplier", 2, 100)
+
     # `vtysh -f` faylni konfiguratsiya rejimida o'qiydi: "configure terminal"/"end" bu yerda
     # noma'lum buyruq (real FRR 8.4'da tekshirildi) — BGP generatori kabi yozilmaydi.
-    lines = [f"router isis {c['tag']}", f" net {c['net']}",
-             f" is-type {c['level']}", " metric-style wide",
+    lines = [f"router isis {tag}", f" net {c['net']}",
+             f" is-type {level}", f" metric-style {metric_style}",
              # FRR standarti lsp-gen-interval/spf-interval ~30 s: kabel uzilishidan keyin muqobil
              # yo'l shu vaqtgacha kechikadi (real o'lchov: 29 s). Laboratoriya uchun OSPF'dagi tez
              # hello kabi 1 s.
-             f" lsp-gen-interval {c.get('lsp_gen_interval', 1)}", f" spf-interval {c.get('spf_interval', 1)}",
+             f" lsp-gen-interval {lsp_gen}", f" spf-interval {spf_int}",
              "exit"]
-    for ifn, ic in sorted((dev["config"].get("interfaces") or {}).items()):
-        if not ic.get("ip"):
+    isis_if_opts = c.get("interfaces") or {}
+    for ifn, ic in sorted(((dev.get("config") or {}).get("interfaces") or {}).items()):
+        if not (ic or {}).get("ip"):
             continue
-        version = ipaddress.ip_interface(ic["ip"]).version
-        opts = c["interfaces"].get(ifn, {})
-        lines += [f"interface {ifn}", f" {'ipv6' if version == 6 else 'ip'} router isis {c['tag']}",
-                  f" isis metric {opts.get('metric', c['metric'])}",
-                  f" isis hello-interval {c['hello_interval']}", f" isis hello-multiplier {c['hello_multiplier']}"]
+        try:
+            version = ipaddress.ip_interface((ic or {})["ip"]).version
+        except (KeyError, ValueError):
+            continue
+        opts = isis_if_opts.get(ifn) or {}
+        if_metric = _isis_int(opts.get("metric", def_metric), f"interfaces[{ifn}].metric", 1, 16777215)
+        lines += [f"interface {ifn}", f" {'ipv6' if version == 6 else 'ip'} router isis {tag}",
+                  f" isis metric {if_metric}",
+                  f" isis hello-interval {hello_int}", f" isis hello-multiplier {hello_mult}"]
         if opts.get("passive"):
             lines.append(" isis passive")
         else:

@@ -17,8 +17,14 @@ from typing import Any, Dict, List, Optional, Union
 from fastapi import APIRouter, Body, HTTPException, Request, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
-from lab.cli.cisco_ios import CiscoIOSEmulator, PromptMode
 from lab.web_security import same_origin
+
+
+def __getattr__(name: str) -> Any:
+    if name in ("CiscoIOSEmulator", "PromptMode"):
+        from lab.cli import cisco_ios
+        return getattr(cisco_ios, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 COOKIE = "netlab_token"
 
@@ -40,6 +46,8 @@ class CLIManager:
     def get_or_create(self, dev_id: str, app: Optional[Any] = None) -> CiscoIOSEmulator:
         if dev_id in self.sessions:
             return self.sessions[dev_id]
+
+        from lab.cli.cisco_ios import CiscoIOSEmulator
 
         # Check if NetLab driver has active project device data
         if app and hasattr(app, "state") and hasattr(app.state, "driver"):
@@ -146,6 +154,9 @@ async def cli_exec(dev_id: str, request: Request, body: CLIExecRequest = Body(..
 @cli_router.get("/api/device/{dev_id}/cli/prompt")
 async def cli_get_prompt(dev_id: str, request: Request):
     """Returns current CLI prompt and mode."""
+    token = getattr(request.app.state, "token", None) if hasattr(request.app, "state") else None
+    if not _is_authorized(request, token):
+        raise HTTPException(status_code=401, detail="Unauthorized")
     emu = cli_manager.get_or_create(dev_id, request.app)
     return {
         "device": dev_id,
@@ -157,6 +168,9 @@ async def cli_get_prompt(dev_id: str, request: Request):
 @cli_router.get("/api/device/{dev_id}/cli/state")
 async def cli_get_state(dev_id: str, request: Request):
     """Returns device state, running config, and synchronized NetLab device dict."""
+    token = getattr(request.app.state, "token", None) if hasattr(request.app, "state") else None
+    if not _is_authorized(request, token):
+        raise HTTPException(status_code=401, detail="Unauthorized")
     emu = cli_manager.get_or_create(dev_id, request.app)
     device_dict = cli_manager.sync_device(dev_id, request.app)
     return {
@@ -169,8 +183,11 @@ async def cli_get_state(dev_id: str, request: Request):
 
 
 @cli_router.post("/api/device/{dev_id}/cli/reset")
-async def cli_reset_session(dev_id: str):
+async def cli_reset_session(dev_id: str, request: Request):
     """Resets the emulator session for this device."""
+    token = getattr(request.app.state, "token", None) if hasattr(request.app, "state") else None
+    if not _is_authorized(request, token):
+        raise HTTPException(status_code=401, detail="Unauthorized")
     cli_manager.reset(dev_id)
     return {"status": "ok", "device": dev_id}
 
@@ -190,11 +207,13 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
     and tab auto-completion. Supports both raw terminal streams and JSON protocols.
     """
     token = getattr(ws.app.state, "token", None) if hasattr(ws.app, "state") else None
-    if ws.headers.get("origin") and not same_origin(ws.headers.get("origin"), ws.url):
-        await ws.close(code=1008, reason="Origin denied")
-        return
     if not _is_authorized(ws, token):
         await ws.close(code=4401)
+        return
+    # Brauzer har doim Origin yuboradi; bo'sh Origin bilan cross-site himoyani aylanib o'tib bo'lmaydi
+    origin = ws.headers.get("origin")
+    if not origin or not same_origin(origin, ws.url):
+        await ws.close(code=1008, reason="Origin denied")
         return
 
     await ws.accept()
@@ -326,6 +345,7 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
                     continue
 
                 if msg_type in ("ctrl_z", "end") or msg_dict.get("key") == "\x1a":
+                    from lab.cli.cisco_ios import PromptMode
                     emu.mode = PromptMode.PRIV_EXEC
                     emu.current_intf = None
                     line_buffer = ""
@@ -457,6 +477,7 @@ async def ws_device_cli(ws: WebSocket, dev_id: str):
 
                 # Ctrl+Z (return to PRIV_EXEC mode)
                 elif char == "\x1a":
+                    from lab.cli.cisco_ios import PromptMode
                     emu.mode = PromptMode.PRIV_EXEC
                     emu.current_intf = None
                     line_buffer = ""

@@ -14,16 +14,14 @@ from __future__ import annotations
 import io
 import ipaddress
 from typing import Any, Dict, List, Optional
-import zipfile
-
-try:
-    import yaml
-except ImportError:
-    yaml = None
 
 
 def _dump_yaml(data: Any, indent: int = 0) -> str:
     """Serializes data to YAML format, using PyYAML if available or fallback."""
+    try:
+        import yaml
+    except ImportError:
+        yaml = None
     if yaml is not None:
         return yaml.dump(data, sort_keys=False)
     lines: List[str] = []
@@ -55,6 +53,8 @@ def _safe_str(val: Any) -> str:
 
 def generate_ansible_bundle(project: Optional[Dict[str, Any]] = None) -> bytes:
     """Generates a complete Ansible configuration ZIP bundle from a NetLab project."""
+    import zipfile
+
     proj = project or {}
     proj_name = proj.get("name", "netlab_topology")
     devices = proj.get("devices") or {}

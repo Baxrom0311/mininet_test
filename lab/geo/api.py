@@ -12,8 +12,11 @@
 
 import json
 import os
-from typing import Any, Dict, Optional
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+import re
+from typing import Any, Dict, List, Literal, Optional
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, field_validator
+from lab.web_security import require_mutation_auth
 
 from lab.geo.coordinates import (
     list_cities,
@@ -55,6 +58,68 @@ from lab.geo.isp_missions import (
 geo_router = APIRouter(prefix="/api/geo", tags=["geo"])
 
 
+_VALID_GEO_MEDIUMS = {
+    "fiber", "terrestrial", "subsea", "submarine", "cable_subsea", "sea",
+    "air", "wireless", "microwave", "freespace", "satellite", "leo", "geo",
+}
+
+
+# ─── Pydantic request models with validation constraints ───
+class GeoDistanceRequest(BaseModel):
+    medium: str = Field("fiber", min_length=1, max_length=32)
+    use_calibrated: bool = Field(True)
+    city_a: Optional[str] = Field(None, min_length=1, max_length=128)
+    city_b: Optional[str] = Field(None, min_length=1, max_length=128)
+    lat1: Optional[float] = Field(None, ge=-90.0, le=90.0, allow_inf_nan=False)
+    lon1: Optional[float] = Field(None, ge=-180.0, le=180.0, allow_inf_nan=False)
+    lat2: Optional[float] = Field(None, ge=-90.0, le=90.0, allow_inf_nan=False)
+    lon2: Optional[float] = Field(None, ge=-180.0, le=180.0, allow_inf_nan=False)
+
+    @field_validator("medium")
+    @classmethod
+    def _validate_medium(cls, v: str) -> str:
+        norm = v.strip().lower()
+        if norm not in _VALID_GEO_MEDIUMS:
+            raise ValueError(f"medium must be one of {sorted(_VALID_GEO_MEDIUMS)}")
+        return norm
+
+
+class GeoAttackRequest(BaseModel):
+    type: Optional[str] = Field(None, min_length=1, max_length=64)
+    attack_type: Optional[str] = Field(None, min_length=1, max_length=64)
+    target: str = Field("195.158.5.50", min_length=1, max_length=64)
+    rate_gbps: float = Field(100.0, ge=0.0, le=100_000.0, allow_inf_nan=False)
+
+
+class GeoCableCutRequest(BaseModel):
+    link_id: Optional[str] = Field(None, min_length=1, max_length=128)
+    cable: Optional[str] = Field(None, min_length=1, max_length=128)
+    cut: Optional[bool] = None
+
+
+class GeoAnycastQueryRequest(BaseModel):
+    client: Optional[str] = Field(None, min_length=1, max_length=128)
+    src: Optional[str] = Field(None, min_length=1, max_length=128)
+    service: str = Field("1.1.1.1", min_length=1, max_length=64)
+
+
+class GeoAnycastFailoverRequest(BaseModel):
+    service: str = Field("1.1.1.1", min_length=1, max_length=64)
+    failed_node: str = Field("tashkent", min_length=1, max_length=128)
+    client: str = Field("tashkent", min_length=1, max_length=128)
+
+
+class GeoScaleLoadRequest(BaseModel):
+    topology: Optional[str] = Field(None, min_length=1, max_length=64)
+    name: Optional[str] = Field(None, min_length=1, max_length=64)
+
+
+class GeoScaleCliRequest(BaseModel):
+    node: str = Field(..., min_length=1, max_length=64)
+    command: Optional[str] = Field(None, min_length=1, max_length=512)
+    cmd: Optional[str] = Field(None, min_length=1, max_length=512)
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 1. CITIES & COORDINATES
 # ─────────────────────────────────────────────────────────────────────────────
@@ -80,34 +145,41 @@ def api_get_cities(
     }
 
 
+def _safe_project_path(projects_dir: str, name: str) -> str:
+    """Resolve {name}.json under projects_dir and reject traversal or symlinks."""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", name):
+        raise HTTPException(400, f"Invalid project name: {name}")
+    base_resolved = os.path.realpath(projects_dir)
+    raw_target = os.path.join(base_resolved, f"{name}.json")
+    if os.path.islink(raw_target):
+        raise HTTPException(400, f"Symlink project path denied: {name}")
+    resolved = os.path.realpath(raw_target)
+    try:
+        inside = os.path.commonpath([base_resolved, resolved]) == base_resolved and resolved != base_resolved
+    except ValueError:
+        inside = False
+    if not inside:
+        raise HTTPException(400, f"Project path escapes root directory: {name}")
+    return resolved
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 2. DISTANCE & FIBER LATENCY PHYSICS
 # ─────────────────────────────────────────────────────────────────────────────
-@geo_router.post("/distance")
-def api_calculate_distance(body: Dict[str, Any] = Body(...)):
+@geo_router.post("/distance", dependencies=[Depends(require_mutation_auth)])
+def api_calculate_distance(body: GeoDistanceRequest):
     """Calculates geodesic distance (km), optical cable distance, propagation delay,
 
     and RTT between two cities or GPS coordinates.
     """
-    medium = body.get("medium", "fiber")
-    use_calibrated = body.get("use_calibrated", True)
-
-    city_a = body.get("city_a")
-    city_b = body.get("city_b")
-
-    lat1 = body.get("lat1")
-    lon1 = body.get("lon1")
-    lat2 = body.get("lat2")
-    lon2 = body.get("lon2")
-
-    loc_a = (float(lat1), float(lon1)) if lat1 is not None and lon1 is not None else city_a
-    loc_b = (float(lat2), float(lon2)) if lat2 is not None and lon2 is not None else city_b
+    loc_a = (body.lat1, body.lon1) if body.lat1 is not None and body.lon1 is not None else body.city_a
+    loc_b = (body.lat2, body.lon2) if body.lat2 is not None and body.lon2 is not None else body.city_b
 
     if not loc_a or not loc_b:
         raise HTTPException(400, "Provide either (city_a, city_b) or (lat1, lon1, lat2, lon2)")
 
     try:
-        res = calculate_fiber_distance_and_delay(loc_a, loc_b, medium=medium, use_calibrated=use_calibrated)
+        res = calculate_fiber_distance_and_delay(loc_a, loc_b, medium=body.medium, use_calibrated=body.use_calibrated)
         return {"ok": True, **res}
     except ValueError as e:
         raise HTTPException(400, str(e))
@@ -125,7 +197,7 @@ def api_list_blueprints():
     }
 
 
-@geo_router.post("/blueprints/{name}/load")
+@geo_router.post("/blueprints/{name}/load", dependencies=[Depends(require_mutation_auth)])
 def api_load_blueprint(
     name: str,
     request: Request,
@@ -144,7 +216,7 @@ def api_load_blueprint(
     # Save to user's projects directory
     from lab.server import PROJECTS_DIR
     os.makedirs(PROJECTS_DIR, exist_ok=True)
-    proj_path = os.path.join(PROJECTS_DIR, f"{name}.json")
+    proj_path = _safe_project_path(PROJECTS_DIR, name)
     with open(proj_path, "w", encoding="utf-8") as f:
         json.dump(bp, f, indent=2, ensure_ascii=False)
 
@@ -169,10 +241,10 @@ def api_load_blueprint(
 # ─────────────────────────────────────────────────────────────────────────────
 # 4. CABLE CUT & BGP FAILOVER
 # ─────────────────────────────────────────────────────────────────────────────
-@geo_router.post("/cable-cut")
+@geo_router.post("/cable-cut", dependencies=[Depends(require_mutation_auth)])
 def api_cable_cut(
     request: Request,
-    body: Dict[str, Any] = Body(default={}),
+    body: GeoCableCutRequest = Body(default_factory=GeoCableCutRequest),
 ):
     """Toggles or sets a subsea or transcontinental cable cut, triggers BGP failover,
 
@@ -182,9 +254,9 @@ def api_cable_cut(
     if not driver:
         raise HTTPException(500, "Driver not initialized on server state")
 
-    link_id = body.get("link_id")
-    cable_name = body.get("cable")
-    cut = body.get("cut")  # None = toggle, True = cut/down, False = restore/up
+    link_id = body.link_id
+    cable_name = body.cable
+    cut = body.cut  # None = toggle, True = cut/down, False = restore/up
 
     # Ensure project exists
     if not driver.project or "links" not in driver.project:
@@ -205,6 +277,8 @@ def api_cable_cut(
                 break
 
     if not link_id:
+        if not links:
+            raise HTTPException(400, "No links available in active project")
         # Default to primary subsea cable l_tat14
         link_id = "l_tat14" if "l_tat14" in links else list(links.keys())[0]
 
@@ -298,11 +372,11 @@ def api_anycast_status():
     return anycast_manager.get_status()
 
 
-@geo_router.post("/anycast/query")
-def api_anycast_query(body: Dict[str, Any] = Body(...)):
+@geo_router.post("/anycast/query", dependencies=[Depends(require_mutation_auth)])
+def api_anycast_query(body: GeoAnycastQueryRequest):
     """Simulates Anycast DNS/CDN resolution from a given client location."""
-    client = body.get("client") or body.get("src") or "tashkent"
-    service = body.get("service") or "1.1.1.1"
+    client = body.client or body.src or "tashkent"
+    service = body.service or "1.1.1.1"
     try:
         res = anycast_manager.resolve(client, service_ip=service)
         return res
@@ -310,14 +384,13 @@ def api_anycast_query(body: Dict[str, Any] = Body(...)):
         raise HTTPException(400, str(e))
 
 
-@geo_router.post("/anycast/failover")
-def api_anycast_failover(body: Dict[str, Any] = Body(...)):
+@geo_router.post("/anycast/failover", dependencies=[Depends(require_mutation_auth)])
+def api_anycast_failover(body: GeoAnycastFailoverRequest):
     """Simulates POP failover when an Anycast node or primary transit link goes down."""
-    service = body.get("service", "1.1.1.1")
-    failed_node = body.get("failed_node", "tashkent")
-    client = body.get("client", "tashkent")
     try:
-        return anycast_manager.simulate_failover(service_ip=service, failed_node=failed_node, client_city=client)
+        return anycast_manager.simulate_failover(
+            service_ip=body.service, failed_node=body.failed_node, client_city=body.client
+        )
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -429,14 +502,14 @@ def api_get_scale_topologies():
     }
 
 
-@geo_router.post("/scale/load")
+@geo_router.post("/scale/load", dependencies=[Depends(require_mutation_auth)])
 def api_load_scale_topology(
     request: Request,
-    body: Dict[str, Any] = Body(default={}),
+    body: GeoScaleLoadRequest = Body(default_factory=GeoScaleLoadRequest),
     start: bool = Query(True, description="Whether to start active network driver"),
 ):
     """Loads massive city or continental topology into scale simulation engine and server state."""
-    name = (body.get("topology") or body.get("name") or "tashkent_metro_64").lower().strip()
+    name = (body.topology or body.name or "tashkent_metro_64").lower().strip()
     if name in ("tashkent_metro_64", "tashkent", "city", "metro"):
         bp = build_tashkent_metro_topology()
     elif name in ("eurasia_global_128", "eurasia", "continental", "global", "tier1"):
@@ -453,7 +526,7 @@ def api_load_scale_topology(
     try:
         from lab.server import PROJECTS_DIR
         os.makedirs(PROJECTS_DIR, exist_ok=True)
-        proj_path = os.path.join(PROJECTS_DIR, f"{bp['name']}.json")
+        proj_path = _safe_project_path(PROJECTS_DIR, bp["name"])
         with open(proj_path, "w", encoding="utf-8") as f:
             json.dump(bp, f, indent=2, ensure_ascii=False)
 
@@ -486,14 +559,11 @@ def api_get_scale_telemetry():
     }
 
 
-@geo_router.post("/scale/cli")
-def api_scale_cli(body: Dict[str, Any] = Body(...)):
+@geo_router.post("/scale/cli", dependencies=[Depends(require_mutation_auth)])
+def api_scale_cli(body: GeoScaleCliRequest):
     """Selective Deep Inspection CLI: executes vtysh/Cisco commands on ANY router without spawning heavy OS processes."""
-    node = body.get("node")
-    cmd = body.get("command") or body.get("cmd") or "show ip bgp summary"
-
-    if not node:
-        raise HTTPException(400, "Provide 'node' router name")
+    node = body.node
+    cmd = body.command or body.cmd or "show ip bgp summary"
 
     if node not in scale_engine.nodes:
         raise HTTPException(404, f"Node '{node}' not found in active scale topology")
@@ -521,7 +591,7 @@ def api_get_missions():
     }
 
 
-@geo_router.post("/missions/{id}/start")
+@geo_router.post("/missions/{id}/start", dependencies=[Depends(require_mutation_auth)])
 def api_start_mission(id: str):
     """Activates the ISP training mission scenario in the scale engine."""
     try:
@@ -530,7 +600,7 @@ def api_start_mission(id: str):
         raise HTTPException(404, str(e))
 
 
-@geo_router.post("/missions/{id}/verify")
+@geo_router.post("/missions/{id}/verify", dependencies=[Depends(require_mutation_auth)])
 def api_verify_mission(id: str):
     """Automated verification and grading of student's configuration & score."""
     try:
@@ -539,12 +609,12 @@ def api_verify_mission(id: str):
         raise HTTPException(404, str(e))
 
 
-@geo_router.post("/attack/inject")
-def api_inject_attack(body: Dict[str, Any] = Body(...)):
+@geo_router.post("/attack/inject", dependencies=[Depends(require_mutation_auth)])
+def api_inject_attack(body: GeoAttackRequest):
     """Injects live volumetric DDoS or BGP Route Hijacking into the active topology."""
-    attack_type = body.get("type") or body.get("attack_type") or "ddos"
-    target = body.get("target") or "195.158.5.50"
-    rate_gbps = float(body.get("rate_gbps", 100.0))
+    attack_type = body.type or body.attack_type or "ddos"
+    target = body.target
+    rate_gbps = body.rate_gbps
 
     try:
         return inject_live_attack(attack_type, target=target, rate_gbps=rate_gbps, engine=scale_engine)
@@ -552,7 +622,7 @@ def api_inject_attack(body: Dict[str, Any] = Body(...)):
         raise HTTPException(400, str(e))
 
 
-@geo_router.post("/attack/reset")
+@geo_router.post("/attack/reset", dependencies=[Depends(require_mutation_auth)])
 def api_reset_attacks():
     """Resets all injected attacks, clears rogue routes, and restores topology links."""
     return reset_attacks(scale_engine)

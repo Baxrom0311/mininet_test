@@ -194,18 +194,43 @@ class TelemetryManager:
         return d
 
     def start_polling(self, loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
+        """Polling'ni boshlaydi; berilgan yoki yopilgan loop o'rniga hozirgi ishlayotgan loop'ga bog'lanadi."""
         self._running = True
         self._sim_start_time = time.time()
         if loop is not None:
             self._loop = loop
-        if self._loop and not self._poll_task:
+        elif self._loop is None or self._loop.is_closed():
+            try:
+                self._loop = asyncio.get_running_loop()
+            except RuntimeError:
+                self._loop = None
+        if self._loop and (self._poll_task is None or self._poll_task.done()):
             self._poll_task = self._loop.create_task(self._poll_loop())
 
     def stop_polling(self) -> None:
         self._running = False
-        if self._poll_task:
-            self._poll_task.cancel()
-            self._poll_task = None
+        task = self._poll_task
+        self._poll_task = None
+        if task and not task.done():
+            loop = self._loop
+            try:
+                running_loop = asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop = None
+            if loop is not None and loop.is_running() and running_loop is not loop:
+                loop.call_soon_threadsafe(task.cancel)
+            else:
+                task.cancel()
+
+    async def astop_polling(self) -> None:
+        """Async shutdown helper for FastAPI lifespan: cancels polling and awaits exit."""
+        task = self._poll_task
+        self.stop_polling()
+        if task and not task.done():
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
     def reset(self) -> None:
         with self._lock:
@@ -218,12 +243,21 @@ class TelemetryManager:
                 pass
 
     async def _poll_loop(self) -> None:
-        while self._running:
-            try:
-                self.poll_once()
-            except Exception:
-                pass
-            await asyncio.sleep(0.5)
+        try:
+            while self._running:
+                try:
+                    self.poll_once()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+                await asyncio.sleep(0.5)
+        except asyncio.CancelledError:
+            pass
+        finally:
+            self._running = False
+            if self._poll_task is asyncio.current_task():
+                self._poll_task = None
 
     def poll_once(self) -> List[Dict[str, Any]]:
         discovered: List[Dict[str, Any]] = []
@@ -234,22 +268,32 @@ class TelemetryManager:
         )
 
         if is_real_mininet:
-            net = self.driver.net
-            for node_name in getattr(net, "hosts", []):
-                name = getattr(node_name, "name", str(node_name))
-                node_obj = net.get(name) if hasattr(net, "get") else None
-                s_list = self.tcp_collector.collect_live_node(name, node_obj)
-                for s in s_list:
-                    self.ingest_tcp_sample(s)
-                    discovered.append(s)
-                self.ebpf_tracker.collect_kernel_drops(node_obj, name)
-            if self.queue_tracker:
-                try:
-                    q_samples = self.queue_tracker.collect_live_net(net)
-                    for qs in q_samples:
-                        discovered.append({"type": "queue", **qs.to_dict()})
-                except Exception:
-                    pass
+            drv_lock = getattr(self.driver, "lock", None)
+            acquired = False
+            if drv_lock is not None:
+                acquired = drv_lock.acquire(blocking=False)
+                if not acquired:
+                    return discovered
+            try:
+                net = self.driver.net
+                for node_name in getattr(net, "hosts", []):
+                    name = getattr(node_name, "name", str(node_name))
+                    node_obj = net.get(name) if hasattr(net, "get") else None
+                    s_list = self.tcp_collector.collect_live_node(name, node_obj)
+                    for s in s_list:
+                        self.ingest_tcp_sample(s)
+                        discovered.append(s)
+                    self.ebpf_tracker.collect_kernel_drops(node_obj, name)
+                if self.queue_tracker:
+                    try:
+                        q_samples = self.queue_tracker.collect_live_net(net)
+                        for qs in q_samples:
+                            discovered.append({"type": "queue", **qs.to_dict()})
+                    except Exception:
+                        pass
+            finally:
+                if acquired:
+                    drv_lock.release()
         else:
             now = time.time()
             elapsed = now - self._sim_start_time

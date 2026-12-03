@@ -14,6 +14,8 @@ from collections import deque
 from dataclasses import dataclass, field
 import math
 import re
+import shlex
+import shutil
 import subprocess
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -241,6 +243,12 @@ class QueueTracker:
         Qaytaradi:
             (occupancy_pct, estimated_queue_delay_ms, bufferbloat_detected, severity, bloat_score, recommendation)
         """
+        backlog_bytes = max(0, int(backlog_bytes))
+        backlog_packets = max(0, int(backlog_packets))
+        dropped = max(0, int(dropped))
+        early_drops = max(0, int(early_drops))
+        ecn_marks = max(0, int(ecn_marks))
+
         # 1. Occupancy hisoblash
         if limit and limit > 0:
             if limit_unit == "b":
@@ -253,10 +261,10 @@ class QueueTracker:
 
         # 2. Queue delay (sojourn time) hisoblash
         if ldelay_ms is not None:
-            delay_ms = ldelay_ms
+            delay_ms = max(0.0, float(ldelay_ms))
         else:
             eff_rate = rate_bps if (rate_bps and rate_bps > 0) else QueueTracker.DEFAULT_ASSUMED_BW_BPS
-            delay_ms = (backlog_bytes * 8.0 / eff_rate) * 1000.0
+            delay_ms = max(0.0, (backlog_bytes * 8.0 / eff_rate) * 1000.0)
 
         # 3. Bloat score (0 - 100)
         # Latency (0..80ms -> 0..65 ball)
@@ -802,15 +810,24 @@ class QueueTracker:
         """Bitta interfeys uchun `tc -s qdisc` va `tc -s class` buyruqlarini bajarib, natijalarni yig'adi."""
         results: List[QueueStats] = []
         try:
-            cmd_qdisc = f"tc -s qdisc show dev {dev}"
-            cmd_class = f"tc -s class show dev {dev}"
-            if node_obj is not None and hasattr(node_obj, "cmd"):
-                out_qdisc = node_obj.cmd(cmd_qdisc)
-                out_class = node_obj.cmd(cmd_class)
-            else:
-                r1 = subprocess.run(cmd_qdisc.split(), capture_output=True, text=True, timeout=2.0)
+            if not dev or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,30}", str(dev)):
+                return results
+            cmd_qdisc = ["tc", "-s", "qdisc", "show", "dev", dev]
+            cmd_class = ["tc", "-s", "class", "show", "dev", dev]
+            mnexec_path = shutil.which("mnexec")
+            pid = getattr(node_obj, "pid", None) if node_obj is not None else None
+            if node_obj is not None and mnexec_path and pid and not isinstance(pid, bool):
+                r1 = subprocess.run([mnexec_path, "-a", str(pid), *cmd_qdisc], capture_output=True, text=True, timeout=2.0)
                 out_qdisc = r1.stdout
-                r2 = subprocess.run(cmd_class.split(), capture_output=True, text=True, timeout=2.0)
+                r2 = subprocess.run([mnexec_path, "-a", str(pid), *cmd_class], capture_output=True, text=True, timeout=2.0)
+                out_class = r2.stdout
+            elif node_obj is not None and hasattr(node_obj, "cmd"):
+                out_qdisc = node_obj.cmd(shlex.join(cmd_qdisc))
+                out_class = node_obj.cmd(shlex.join(cmd_class))
+            else:
+                r1 = subprocess.run(cmd_qdisc, capture_output=True, text=True, timeout=2.0)
+                out_qdisc = r1.stdout
+                r2 = subprocess.run(cmd_class, capture_output=True, text=True, timeout=2.0)
                 out_class = r2.stdout
 
             q_stats = self.parse_tc_qdisc_output(out_qdisc, dev=dev, node=node_name)
@@ -901,6 +918,45 @@ class QueueTracker:
     ) -> QueueStats:
         """Kuzatuv paneli va testlar uchun sintetik qdisc namunasini yaratadi."""
         now = timestamp if timestamp is not None else time.time()
+        backlog_packets = max(0, int(backlog_packets))
+        backlog_bytes = max(0, int(backlog_bytes))
+        dropped = max(0, int(dropped))
+        overlimits = max(0, int(overlimits))
+        ecn_marks = max(0, int(ecn_marks))
+        early_drops = max(0, int(early_drops))
+        if ldelay_ms is not None:
+            ldelay_ms = max(0.0, float(ldelay_ms))
+
+        # Enforce queue limit: backlog cannot exceed configured queue capacity; excess is dropped.
+        if limit is not None:
+            if limit <= 0:
+                excess_pkts = backlog_packets if limit_unit != "b" else (backlog_bytes + 1459) // 1460
+                dropped += max(0, excess_pkts)
+                backlog_bytes = 0
+                backlog_packets = 0
+            elif limit_unit == "b" and backlog_bytes > limit:
+                excess_pkts = max(1, (backlog_bytes - limit + 1459) // 1460)
+                dropped += excess_pkts
+                backlog_bytes = limit
+                backlog_packets = min(backlog_packets, max(0, limit // 1460))
+            elif limit_unit != "b" and backlog_packets > limit:
+                excess_pkts = backlog_packets - limit
+                dropped += excess_pkts
+                backlog_packets = limit
+                backlog_bytes = min(backlog_bytes, limit * 1460)
+
+        qid = f"{node}:{dev}:{handle}"
+        prev = self._latest.get(qid)
+        bytes_sent = 102400 + backlog_bytes * 5
+        packets_sent = 800 + backlog_packets * 5
+        if prev is not None:
+            bytes_sent = max(bytes_sent, prev.bytes_sent + max(1500, backlog_bytes))
+            packets_sent = max(packets_sent, prev.packets_sent + max(1, backlog_packets))
+            dropped = max(dropped, prev.dropped)
+            overlimits = max(overlimits, prev.overlimits)
+            ecn_marks = max(ecn_marks, prev.ecn_marks)
+            early_drops = max(early_drops, prev.early_drops)
+
         occ_pct, est_delay, bloat_det, severity, score, rec = self._evaluate_bufferbloat(
             dev=dev,
             kind=kind,
@@ -921,8 +977,8 @@ class QueueTracker:
             kind=kind,
             handle=handle,
             parent="root",
-            bytes_sent=102400 + backlog_bytes * 5,
-            packets_sent=800 + backlog_packets * 5,
+            bytes_sent=bytes_sent,
+            packets_sent=packets_sent,
             dropped=dropped,
             overlimits=overlimits,
             requeues=0,
@@ -990,12 +1046,19 @@ class QueueTracker:
     def simulate_step(self, elapsed: float = 0.0) -> List[QueueStats]:
         """Demo rejimida turli xil qdisc turlarining (FIFO, fq_codel, RED, TBF) dinamikasini yaratadi."""
         now = time.time()
-        phase = math.sin(elapsed * 0.4)  # To'lqin shaklidagi yuklama
+        eff_elapsed = max(0.0, float(elapsed))
+        phase = math.sin(eff_elapsed * 0.4)  # To'lqin shaklidagi yuklama
+
+        def _cum(qid: str, attr: str, delta: int) -> int:
+            prev = self._latest.get(qid)
+            base = getattr(prev, attr, 0) if prev is not None else 0
+            return base + max(0, int(delta))
 
         # 1. FIFO: Yuklama oshganda navbat to'lib, katta bufferbloat hosil qiladi
-        fifo_backlog_p = int(max(0, 15 + phase * 65))
+        fifo_backlog_p = int(max(0, min(100, 15 + phase * 65)))
         fifo_backlog_b = fifo_backlog_p * 1460
-        fifo_drops = int(max(0, (phase - 0.5) * 40))
+        fifo_drop_delta = int(max(0, (phase - 0.5) * 40))
+        fifo_drops = _cum("h1:h1-eth0:1:", "dropped", fifo_drop_delta)
         s_fifo = self.simulate_sample(
             dev="h1-eth0",
             node="h1",
@@ -1013,7 +1076,8 @@ class QueueTracker:
         # 2. fq_codel: Xuddi shu yuklamada ham navbat kechikishini 5ms atrofida saqlaydi
         codel_delay = max(1.2, 4.2 + phase * 1.5)
         codel_dropping = codel_delay > 5.0
-        codel_marks = 8 if codel_dropping else 2
+        codel_marks = _cum("r1:r1-eth1:8001:", "ecn_marks", 4 if codel_dropping else 1)
+        codel_drops = _cum("r1:r1-eth1:8001:", "dropped", 2 if codel_dropping else 0)
         s_fq = self.simulate_sample(
             dev="r1-eth1",
             node="r1",
@@ -1023,7 +1087,7 @@ class QueueTracker:
             backlog_bytes=max(1500, int((3 + phase * 3) * 1460)),
             limit=10240,
             limit_unit="p",
-            dropped=2 if codel_dropping else 0,
+            dropped=codel_drops,
             ldelay_ms=codel_delay,
             ecn=True,
             ecn_marks=codel_marks,
@@ -1033,8 +1097,10 @@ class QueueTracker:
         )
 
         # 3. RED: O'rtacha navbat hajmi bo'yicha ehtimolli erta tashlashlar (early drops)
-        red_backlog_b = int(max(5000, 25000 + phase * 20000))
-        red_early = int(max(0, (phase - 0.2) * 25))
+        red_backlog_b = int(min(60000, max(5000, 25000 + phase * 20000)))
+        red_early_delta = int(max(0, (phase - 0.2) * 25))
+        red_early = _cum("r1:r1-eth2:10:", "early_drops", red_early_delta)
+        red_ecn = _cum("r1:r1-eth2:10:", "ecn_marks", red_early_delta // 2)
         s_red = self.simulate_sample(
             dev="r1-eth2",
             node="r1",
@@ -1047,21 +1113,25 @@ class QueueTracker:
             dropped=red_early,
             early_drops=red_early,
             ecn=True,
-            ecn_marks=red_early // 2,
+            ecn_marks=red_ecn,
             rate_bps=10_000_000.0,
             timestamp=now,
         )
 
         # 4. TBF: Token Bucket Filter bilan o'tkazuvchanlikni chegaralash
-        tbf_overlimits = int(max(0, 100 + phase * 200))
+        tbf_limit_b = 30000
+        tbf_backlog_p = max(0, int(5 + phase * 10))
+        tbf_backlog_b = min(tbf_limit_b, max(0, tbf_backlog_p * 1460))
+        tbf_backlog_p = min(tbf_backlog_p, tbf_limit_b // 1460)
+        tbf_overlimits = _cum("s1:s1-eth1:1:", "overlimits", int(max(0, 20 + phase * 40)))
         s_tbf = self.simulate_sample(
             dev="s1-eth1",
             node="s1",
             kind="tbf",
             handle="1:",
-            backlog_packets=max(0, int(5 + phase * 10)),
-            backlog_bytes=max(0, int((5 + phase * 10) * 1460)),
-            limit=10000,
+            backlog_packets=tbf_backlog_p,
+            backlog_bytes=tbf_backlog_b,
+            limit=tbf_limit_b,
             limit_unit="b",
             overlimits=tbf_overlimits,
             rate_bps=5_000_000.0,

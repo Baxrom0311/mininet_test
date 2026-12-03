@@ -6,11 +6,11 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select, type Option } from '@/components/ui/select'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { mutate, running, useStore, type Win } from '@/lib/store'
 import type { Controller, ControllerType, Pipeline } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { LogBox, PipelineView } from './DeviceWindow'
+import { LogBox, PipelineView } from './PipelineLogView'
 import { WindowFrame } from './WindowFrame'
 
 function CodeArea({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -41,7 +41,7 @@ export function P4Window({ win }: { win: Win }) {
           <Button size="sm" variant="secondary" onClick={async () => {
             save(); setLog({ text: 'kompilyatsiya...', err: false })
             try { const r = await api.post('/api/p4/compile', { source: code }); setLog({ text: (r.outline_only ? "[p4c yo'q — faqat tuzilma tahlili]\n" : '') + r.log, err: !r.ok && !r.outline_only }); setPipe(r.pipeline) }
-            catch (e: any) { setLog({ text: e.message, err: true }) }
+            catch (e: unknown) { setLog({ text: formatApiError(e), err: true }) }
           }}>Tekshirish (p4c)</Button>
           <Button size="sm" variant="outline" onClick={async () => {
             save()
@@ -49,7 +49,7 @@ export function P4Window({ win }: { win: Win }) {
             if (!users.length) return toast('Bu dasturni hech bir switch ishlatmayapti', 'warn')
             for (const n of users) {
               try { const r = await api.post(`/api/net/p4/${n}/load`, { project: useStore.getState().project }); setLog({ text: `[${n}]\n` + r.log, err: !r.ok }) }
-              catch (e: any) { setLog({ text: `[${n}] ${e.message}`, err: true }) }
+              catch (e: unknown) { setLog({ text: `[${n}] ${formatApiError(e)}`, err: true }) }
             }
           }}>Ishlatayotgan switchlarga yuklash</Button>
           <span className="text-[11px] text-muted-foreground">Ishlatadi: {users.join(', ') || '—'}</span>
@@ -149,10 +149,10 @@ function ControllerProbeButton({ ip, port }: { ip: string; port: string | number
       if (res.reachable) {
         toast(`Kontrollerga ulandi: ${ip || '127.0.0.1'}:${port} (${res.rtt_ms}ms)`, 'ok')
       } else {
-        toast(`Kontrollerga ulanib bo'lmadi: ${res.error || 'Port yopiq'}`, 'warn')
+        toast(`Kontrollerga ulanib bo'lmadi: ${formatApiError(res.error, 'Port yopiq')}`, 'warn')
       }
-    } catch (e: any) {
-      toast(`Tekshiruv xatosi: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Tekshiruv xatosi: ${formatApiError(e)}`, 'error')
     } finally {
       setProbing(false)
     }
@@ -407,11 +407,12 @@ export function SdnWindow({ win }: { win: Win }) {
       if (res.valid) {
         toast("Python kodi sintaksisi to'g'ri (OK)", 'ok')
       } else {
-        toast(`Sintaksis xatosi: ${res.error}`, 'error')
-        setLog({ text: `[Sintaksis xatosi]\n${res.error}\nIltimos, xatoni to'g'rilab qayta saqlang.`, err: true })
+        const errMsg = formatApiError(res.error, 'Sintaksis xatosi')
+        toast(`Sintaksis xatosi: ${errMsg}`, 'error')
+        setLog({ text: `[Sintaksis xatosi]\n${errMsg}\nIltimos, xatoni to'g'rilab qayta saqlang.`, err: true })
       }
-    } catch (e: any) {
-      toast(`Tekshiruv xatosi: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`Tekshiruv xatosi: ${formatApiError(e)}`, 'error')
     } finally {
       setValidating(false)
     }
@@ -453,8 +454,8 @@ export function SdnWindow({ win }: { win: Win }) {
     try {
       const r = await api.post(`/api/net/sdn/${cname}/restart`, { project: useStore.getState().project })
       setLog({ text: r.log || 'OK', err: false })
-    } catch (e: any) {
-      setLog({ text: e.message, err: true })
+    } catch (e: unknown) {
+      setLog({ text: formatApiError(e), err: true })
     }
   }
 
@@ -462,8 +463,8 @@ export function SdnWindow({ win }: { win: Win }) {
     try {
       const r = await api.get(`/api/net/sdn/${cname}/log`)
       setLog({ text: r.log.slice(-6000) || "(bo'sh)", err: false })
-    } catch (e: any) {
-      setLog({ text: e.message, err: true })
+    } catch (e: unknown) {
+      setLog({ text: formatApiError(e), err: true })
     }
   }
 

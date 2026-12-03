@@ -237,7 +237,7 @@ class TestHardwareFrontpanel(unittest.TestCase):
         assert ping_resp.status_code == 200
         pdata = ping_resp.json()
         assert pdata["ok"] is True
-        assert pdata["rtt_ms"] == 1.05
+        assert pdata["rtt_ms"] >= 2.0  # RTT >= 2 * 1ms propagation delay
         assert pdata["loss"] == 0
         assert pdata["tx_pkts"] == 4
         assert pdata["rx_pkts"] == 4

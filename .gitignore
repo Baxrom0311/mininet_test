@@ -35,3 +35,7 @@ lab/ui/.test-build/
 
 # Claude Code agent worktree nusxalari (vaqtinchalik)
 .claude/worktrees/
+
+# macOS AppleDouble / coverage artifacts
+._*
+.coverage

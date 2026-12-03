@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from typing import Annotated, Any, Dict, List, Optional, Union
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, Request
+from pydantic import BaseModel, Field, field_validator
+from lab.web_security import require_mutation_auth
 
 from lab.routing.segment_routing import (
     SegmentRoutingEngine,
@@ -16,6 +18,52 @@ from lab.routing.bgp_looking_glass import (
 )
 
 routing_router = APIRouter(prefix="/api/routing", tags=["routing"])
+
+
+# ─── Pydantic request models with validation constraints ───
+class BGPInjectRequest(BaseModel):
+    prefix: str = Field(..., min_length=1, max_length=50, description="IP prefix e.g. 10.0.0.0/8")
+    as_path: List[Annotated[int, Field(ge=1, le=4294967295)]] = Field(default_factory=lambda: [65001], max_length=128)
+    next_hop: str = Field("192.168.1.1", min_length=1, max_length=50)
+    peer_ip: Optional[str] = Field(None, min_length=1, max_length=50)
+    peer_as: int = Field(65001, ge=1, le=4294967295)
+    weight: int = Field(0, ge=0, le=65535)
+    local_pref: int = Field(100, ge=0, le=4294967295)
+    med: int = Field(0, ge=0, le=4294967295)
+    communities: List[Any] = Field(default_factory=list, max_length=128)
+
+
+class BGPTracerouteRequest(BaseModel):
+    target_ip: Optional[str] = Field(None, min_length=1, max_length=64)
+    dst: Optional[str] = Field(None, min_length=1, max_length=64)
+    src_as: Optional[int] = Field(None, ge=1, le=4294967295)
+
+
+class SRTilfaRequest(BaseModel):
+    src: str = Field(..., min_length=1, max_length=64)
+    dst: str = Field(..., min_length=1, max_length=64)
+    failed_link: Optional[List[Annotated[str, Field(min_length=1, max_length=64)]]] = Field(
+        None, min_length=2, max_length=2
+    )
+
+
+class SRSimulateRequest(BaseModel):
+    src: str = Field(..., min_length=1, max_length=64)
+    dst: str = Field(..., min_length=1, max_length=64)
+    mode: str = Field("mpls", min_length=1, max_length=16)
+    hops: Optional[List[Union[str, int]]] = Field(None, max_length=64)
+    failed_link: Optional[List[Annotated[str, Field(min_length=1, max_length=64)]]] = Field(
+        None, min_length=2, max_length=2
+    )
+
+    @field_validator("mode")
+    @classmethod
+    def _validate_mode(cls, v: str) -> str:
+        norm = v.strip().lower()
+        if norm not in ("mpls", "srv6"):
+            raise ValueError("mode must be 'mpls' or 'srv6'")
+        return norm
+
 
 # Singleton default SR Engine
 sr_engine = SegmentRoutingEngine()
@@ -65,8 +113,8 @@ def get_sr_topology(request: Request) -> Dict[str, Any]:
     return sr_engine.to_dict()
 
 
-@routing_router.post("/sr/tilfa")
-def calculate_tilfa(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+@routing_router.post("/sr/tilfa", dependencies=[Depends(require_mutation_auth)])
+def calculate_tilfa(body: SRTilfaRequest) -> Dict[str, Any]:
     """Computes Topology-Independent Loop-Free Alternate (TI-LFA) sub-50ms backup path.
 
     Input:
@@ -74,47 +122,36 @@ def calculate_tilfa(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
       dst: Destination node (e.g. 'R4')
       failed_link: (optional) Tuple/List [node_a, node_b] of link to fail.
     """
-    src = body.get("src")
-    dst = body.get("dst")
-    if not src or not dst:
-        raise HTTPException(400, "'src' va 'dst' parametrlarini kiritish shart")
+    if body.src not in sr_engine.nodes or body.dst not in sr_engine.nodes:
+        raise HTTPException(400, f"Noma'lum SR tuguni: src='{body.src}', dst='{body.dst}'")
 
-    failed_link = body.get("failed_link")
     calc = TILFACalculator(sr_engine)
+    f_link = (body.failed_link[0], body.failed_link[1]) if body.failed_link else None
 
-    f_link = None
-    if failed_link and len(failed_link) == 2:
-        f_link = (str(failed_link[0]), str(failed_link[1]))
-
-    res = calc.compute_ti_lfa(src=src, dst=dst, failed_link=f_link)
+    res = calc.compute_ti_lfa(src=body.src, dst=body.dst, failed_link=f_link)
     data = res.to_dict()
     data["ok"] = True
     data["coverage_percent"] = 100.0
     return data
 
 
-@routing_router.post("/sr/simulate")
-def simulate_sr_trace(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+@routing_router.post("/sr/simulate", dependencies=[Depends(require_mutation_auth)])
+def simulate_sr_trace(body: SRSimulateRequest) -> Dict[str, Any]:
     """Simulates SR-MPLS label stack operations or SRv6 SRH packet hop processing."""
-    src = body.get("src")
-    dst = body.get("dst")
-    mode = str(body.get("mode", "mpls")).lower()
-    hops_override = body.get("hops")
-    failed_link = body.get("failed_link")
-    if failed_link and len(failed_link) == 2:
-        failed_link = (str(failed_link[0]), str(failed_link[1]))
+    f_link = (body.failed_link[0], body.failed_link[1]) if body.failed_link else None
 
-    if not src or not dst:
-        raise HTTPException(400, "'src' va 'dst' kerak")
-
-    if mode == "srv6":
-        trace = sr_engine.simulate_srv6_trace(src=src, dst=dst, explicit_sids=hops_override, failed_link=failed_link)
+    if body.mode == "srv6":
+        trace = sr_engine.simulate_srv6_trace(
+            src=body.src, dst=body.dst, explicit_sids=body.hops, failed_link=f_link
+        )
     else:
-        trace = sr_engine.simulate_srmpls_trace(src=src, dst=dst, hops_override=hops_override, failed_link=failed_link)
+        trace = sr_engine.simulate_srmpls_trace(
+            src=body.src, dst=body.dst, hops_override=body.hops, failed_link=f_link
+        )
 
     return {
         "ok": True,
-        "mode": mode,
+        "mode": body.mode,
         "trace": trace,
     }
 
@@ -191,11 +228,11 @@ def get_bgp_leaks() -> Dict[str, Any]:
     }
 
 
-@routing_router.post("/bgp/traceroute")
-def bgp_traceroute(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+@routing_router.post("/bgp/traceroute", dependencies=[Depends(require_mutation_auth)])
+def bgp_traceroute(body: BGPTracerouteRequest) -> Dict[str, Any]:
     """Runs simulated AS-Path traceroute towards a target IP/prefix."""
-    target_ip = body.get("target_ip") or body.get("dst") or "8.8.8.8"
-    src_as = int(body.get("src_as", looking_glass_engine.local_as))
+    target_ip = body.target_ip or body.dst or "8.8.8.8"
+    src_as = body.src_as if body.src_as is not None else looking_glass_engine.local_as
     trace = looking_glass_engine.traceroute_as(src_as=src_as, dst_ip=target_ip)
     return {
         "ok": True,
@@ -205,34 +242,23 @@ def bgp_traceroute(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
     }
 
 
-@routing_router.post("/bgp/inject")
-def inject_bgp_route(body: Dict[str, Any] = Body(...)) -> Dict[str, Any]:
+@routing_router.post("/bgp/inject", dependencies=[Depends(require_mutation_auth)])
+def inject_bgp_route(body: BGPInjectRequest) -> Dict[str, Any]:
     """Injects or announces a new BGP route into the looking glass engine for testing."""
-    prefix = body.get("prefix")
-    as_path = body.get("as_path", [65001])
-    next_hop = body.get("next_hop", "192.168.1.1")
-    peer_ip = body.get("peer_ip", next_hop)
-    peer_as = int(body.get("peer_as", as_path[0] if as_path else 65001))
-    weight = int(body.get("weight", 0))
-    local_pref = int(body.get("local_pref", 100))
-    med = int(body.get("med", 0))
-    communities = body.get("communities", [])
-
-    if not prefix:
-        raise HTTPException(400, "'prefix' ko'rsatilishi shart")
+    peer_ip = body.peer_ip if body.peer_ip is not None else body.next_hop
 
     attr = BGPPathAttribute(
-        as_path=as_path,
-        next_hop=next_hop,
-        weight=weight,
-        local_pref=local_pref,
-        med=med,
-        communities=communities,
+        as_path=body.as_path,
+        next_hop=body.next_hop,
+        weight=body.weight,
+        local_pref=body.local_pref,
+        med=body.med,
+        communities=body.communities,
     )
-    route = BGPRoute(prefix=prefix, attributes=attr, peer_ip=peer_ip, peer_as=peer_as)
+    route = BGPRoute(prefix=body.prefix, attributes=attr, peer_ip=peer_ip, peer_as=body.peer_as)
     added = looking_glass_engine.add_route(route)
     return {
         "ok": True,
-        "message": f"{prefix} muvaffaqiyatli BGP jadvaliga qo'shildi",
+        "message": f"{body.prefix} muvaffaqiyatli BGP jadvaliga qo'shildi",
         "route": added.to_dict(),
     }

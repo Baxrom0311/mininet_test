@@ -75,7 +75,8 @@ def main():
 
     import uvicorn
     from lab.server import create_app
-    app = create_app(driver, token)
+    allowed_hosts = {args.host, "localhost", "127.0.0.1", "::1"} if token is None else None
+    app = create_app(driver, token, allowed_hosts=allowed_hosts)
 
     shown_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = f"http://{shown_host}:{args.port}/" + (f"?token={token}" if token else "")

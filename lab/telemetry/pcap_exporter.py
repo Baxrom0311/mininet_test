@@ -218,7 +218,7 @@ class PCAPWriter:
 
     def write_packet(self, packet_bytes: bytes, timestamp: Optional[float] = None) -> None:
         """Appends a single packet record."""
-        ts = timestamp if timestamp is not None else time.time()
+        ts = max(0.0, float(timestamp if timestamp is not None else time.time()))
         ts_sec = int(ts)
         ts_usec = int((ts - ts_sec) * 1_000_000)
 
