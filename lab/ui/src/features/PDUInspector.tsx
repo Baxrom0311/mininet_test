@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   Clock,
   Copy,
+  Download,
   Flame,
   Layers,
   Network,
@@ -20,7 +21,7 @@ import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Segmented } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError, readApiError } from '@/lib/api'
 import { PROTO_COLORS, clock } from '@/lib/format'
 import { type Win } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -102,8 +103,8 @@ export function PDUInspectorWindow({ win }: { win: Win }) {
         setIntReport(res.report)
         toast(burst ? "P4 INT mikro-portlash simulyatsiya qilindi" : "P4 INT oqimi o'lchandi", 'ok')
       }
-    } catch (e: any) {
-      toast(`P4 INT xatolik: ${e.message}`, 'error')
+    } catch (e: unknown) {
+      toast(`P4 INT xatolik: ${formatApiError(e)}`, 'error')
     } finally {
       setIntLoading(false)
     }
@@ -319,6 +320,37 @@ export function PDUInspectorWindow({ win }: { win: Win }) {
     setTimeout(() => setCopied(false), 2000)
   }
 
+  const downloadPcap = async () => {
+    try {
+      const res = await fetch('/api/telemetry/pcap/export', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          packet: {
+            ...pkt,
+            proto,
+            l2: inLayers?.l2,
+            l3: inLayers?.l3,
+            l4: inLayers?.l4,
+            summary: pkt.summary,
+            raw_hex: currentHex,
+          },
+          filename: `pdu_${proto.toLowerCase()}_${Date.now()}.pcap`,
+        }),
+      })
+      if (!res.ok) throw new Error(await readApiError(res, 'PCAP yaratishda xatolik'))
+      const blob = await res.blob()
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `pdu_${proto.toLowerCase()}_${Date.now()}.pcap`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000)
+      toast('Wireshark PCAP yuklab olindi', 'ok')
+    } catch (e: unknown) {
+      toast(`Xatolik: ${formatApiError(e, 'PCAP yaratishda xatolik')}`, 'error')
+    }
+  }
+
   return (
     <WindowFrame
       win={win}
@@ -341,6 +373,16 @@ export function PDUInspectorWindow({ win }: { win: Win }) {
           />
 
           <div className="flex items-center gap-2">
+            <Button
+              size="xs"
+              variant="outline"
+              onClick={downloadPcap}
+              className="gap-1 h-6 text-xs border-primary/40 text-primary hover:bg-primary/10 shadow-xs"
+              title="Ushbu paketni Wireshark (.pcap) formatida yuklab olish"
+            >
+              <Download className="h-3 w-3" />
+              <span>.pcap</span>
+            </Button>
             {isDropped ? (
               <Badge variant="destructive" className="font-mono text-xs animate-pulse">
                 <AlertTriangle className="mr-1 h-3 w-3" /> DROPPED

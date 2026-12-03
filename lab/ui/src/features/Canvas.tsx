@@ -1,19 +1,29 @@
 /** Topologiya kanvasi (SVG): joylash, ko'chirish, kabel ulash, pan/zoom, paket animatsiyasi,
  *  kabel yuklamasi, Wi-Fi qamrovi va radio yorliqlari, ssenariy harakatlari, masshtab. */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Maximize2, Minus, Pause, Play, Plus, SkipForward } from 'lucide-react'
-import { ICON_PATHS } from '@/components/DeviceIcon'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { BoxSelect, ChevronDown, Layers, Maximize2, Minus, Pause, Play, Plus, Radio, SkipForward, Sparkles, Trash2, X } from 'lucide-react'
+import { ICON_PATHS, getServerIconHtml } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/toast'
+import { api, formatApiError } from '@/lib/api'
 import { on } from '@/lib/bus'
 import { PROTO_COLORS, fmtBps } from '@/lib/format'
-import { addDevice, addLink, devLabel, moveDevice, openWin, pushHistory, removeDevice, removeLink, select, setMode, useStore } from '@/lib/store'
-import type { DeviceType, Project } from '@/lib/types'
+import { CanvasZones, type ZoneMode } from './CanvasZones'
+import { alignDevices, computeMarqueeRect, distributeDevices, findDevicesInMarquee, type AlignmentType, type MarqueeRect } from '@/lib/marquee'
+import { animateLayoutTransition, computeLayout, type LayoutType } from '@/lib/layout'
+import { addDevice, addLink, devLabel, moveDevice, moveDevices, openWin, pushHistory, removeDevice, removeDevices, removeLink, select, serverRoleLabel, setMode, useStore } from '@/lib/store'
+import type { DeviceType, Project, ServerRole } from '@/lib/types'
 import { apConfig, linkEstimate, mpp as mppOf, range, rangeForSnr } from '@/lib/wifi'
 import { cn } from '@/lib/utils'
 
+const GeoMapCanvas = lazy(() => import('./GeoMapCanvas').then((m) => ({ default: m.GeoMapCanvas })))
+
 const R = 26
 
-export interface CanvasApi { fit: () => void }
+export interface CanvasApi {
+  fit: () => void
+  setGeoMode?: (geo: boolean) => void
+}
 export const canvasApi: CanvasApi = { fit: () => {} }
 export let hiddenProtos = new Set<string>()
 export const setHiddenProtos = (s: Set<string>) => { hiddenProtos = s }
@@ -34,7 +44,9 @@ export function Canvas() {
   const selection = useStore((s) => s.selection)
   const mode = useStore((s) => s.mode)
   const placeType = useStore((s) => s.placeType)
+  const placeRole = useStore((s) => s.placeRole)
   const linkSrc = useStore((s) => s.linkSrc)
+  const pingSrc = useStore((s) => s.pingSrc)
   const stats = useStore((s) => s.stats)
   const running = useStore((s) => s.status.running)
   const overlay = useStore((s) => s.overlay)
@@ -44,13 +56,90 @@ export function Canvas() {
   const [view, setView] = useState({ tx: 0, ty: 0, k: 1 })
   const viewRef = useRef(view); viewRef.current = view
   const [ghost, setGhost] = useState<{ x: number; y: number } | null>(null)
-  const drag = useRef<{ name?: string; dx?: number; dy?: number; pan?: { x: number; y: number; tx: number; ty: number }; moved?: boolean; before?: Project } | null>(null)
+  const drag = useRef<{
+    name?: string
+    dx?: number
+    dy?: number
+    multi?: { name: string; offsets: Record<string, { dx: number; dy: number }> }
+    marquee?: { startWorld: { x: number; y: number } }
+    pan?: { x: number; y: number; tx: number; ty: number }
+    moved?: boolean
+    before?: Project
+  } | null>(null)
   const lastClick = useRef({ name: '', t: 0 })
+  const [zoneMode, setZoneMode] = useState<ZoneMode>('subnet')
+  const [marqueeBox, setMarqueeBox] = useState<MarqueeRect | null>(null)
+  const [marqueeHighlighted, setMarqueeHighlighted] = useState<string[]>([])
+  const [boxSelectTool, setBoxSelectTool] = useState(false)
+  const [layoutMenuOpen, setLayoutMenuOpen] = useState(false)
   const [simPaused, setSimPaused] = useState(false)
   const [simSpeed, setSimSpeed] = useState<number>(1)
   const simPausedRef = useRef(simPaused); simPausedRef.current = simPaused
   const simSpeedRef = useRef(simSpeed); simSpeedRef.current = simSpeed
   const activePktsRef = useRef<ActivePacket[]>([])
+  const [canvasViewMode, setCanvasViewMode] = useState<'schematic' | 'geo'>('schematic')
+
+  useEffect(() => {
+    canvasApi.setGeoMode = (geo: boolean) => setCanvasViewMode(geo ? 'geo' : 'schematic')
+  }, [])
+
+  const selectedDevNames = useMemo(() => {
+    if (!selection) return []
+    if (selection.kind === 'device') return [selection.id]
+    if (selection.kind === 'multi') return selection.ids
+    return []
+  }, [selection])
+
+  const handleAlign = (type: AlignmentType) => {
+    if (selection?.kind !== 'multi' || selection.ids.length <= 1) return
+    const before = useStore.getState().project
+    const aligned = alignDevices(before.devices, selection.ids, type)
+    if (Object.keys(aligned).length > 0) {
+      pushHistory(before)
+      moveDevices(aligned, true)
+      toast(`Qurilmalar tekislandi: ${type}`, 'ok')
+    }
+  }
+
+  const handleDistribute = (direction: 'horizontal' | 'vertical') => {
+    if (selection?.kind !== 'multi' || selection.ids.length <= 2) return
+    const before = useStore.getState().project
+    const distributed = distributeDevices(before.devices, selection.ids, direction)
+    if (Object.keys(distributed).length > 0) {
+      pushHistory(before)
+      moveDevices(distributed, true)
+      toast(`Qurilmalar bir tekis taqsimlandi (${direction === 'horizontal' ? 'gorizontal' : 'vertikal'})`, 'ok')
+    }
+  }
+
+  const handleAutoLayout = (type: LayoutType) => {
+    const before = useStore.getState().project
+    if (!Object.keys(before.devices || {}).length) {
+      toast("Kanvasda tekislash uchun qurilmalar mavjud emas", 'error')
+      return
+    }
+    pushHistory(before)
+    const newCoords = computeLayout(type, before, { direction: 'TB', iterations: 120, radius: 320 })
+    const startPositions: Record<string, { x: number; y: number }> = {}
+    for (const [name, target] of Object.entries(newCoords)) {
+      startPositions[name] = before.devices[name] ? { x: before.devices[name].x, y: before.devices[name].y } : { ...target }
+    }
+    const titles: Record<LayoutType, string> = {
+      hierarchical: "📐 Qatlamli tekislash (Hierarchical)",
+      force: "🌐 Kuchli tekislash (Force-Directed)",
+      circular: "⭕ Halqa tekislash (Circular)",
+    }
+    animateLayoutTransition(
+      startPositions,
+      newCoords,
+      (deltas) => moveDevices(deltas, false),
+      () => {
+        moveDevices(newCoords, true)
+        toast(`${titles[type]} muvaffaqiyatli qo'llandi`, 'ok')
+      }
+    )
+    api.post('/api/net/layout/apply', { project: before, coords: newCoords }).catch(() => {})
+  }
 
   // ---- kabel geometriyasi (parallel kabellar ajratiladi) ----
   const geom = useMemo(() => {
@@ -240,7 +329,7 @@ export function Canvas() {
     const w = toWorld(ev.clientX, ev.clientY)
     const st = useStore.getState()
     if (st.mode === 'pick') { const cb = st.pickCb; setMode('select'); cb?.(w.x, w.y); return }
-    if (st.mode === 'place' && !devEl && st.placeType) { addDevice(st.placeType, w.x, w.y); if (!ev.shiftKey) setMode('select'); return }
+    if (st.mode === 'place' && !devEl && st.placeType) { addDevice(st.placeType, w.x, w.y, st.placeRole || undefined); if (!ev.shiftKey) setMode('select'); return }
     if (devEl) {
       const name = devEl.getAttribute('data-dev')!
       if (st.mode === 'delete') { removeDevice(name); return }
@@ -249,9 +338,68 @@ export function Canvas() {
         else if (st.linkSrc !== name) { const a = st.linkSrc; useStore.setState({ linkSrc: null }); setGhost(null); addLink(a, name) }
         return
       }
+      if (st.mode === 'ping') {
+        if (!st.pingSrc) {
+          useStore.setState({ pingSrc: name })
+          toast(`Ping manbasi: ${name}. Endi qabul qiluvchi qurilmani tanlang.`, 'ok')
+        } else if (st.pingSrc === name) {
+          useStore.setState({ pingSrc: null })
+          toast("Ping sinovi bekor qilindi.", 'ok')
+        } else {
+          const src = st.pingSrc
+          useStore.setState({ pingSrc: null })
+          ;(async () => {
+            try {
+              toast(`Ping jo'natilmoqda: ${src} → ${name}...`, 'ok')
+              const res = await api.post<any>('/api/net/ping', { src, dst: name, count: 3 })
+              if (res.ok) {
+                toast(`✓ Ping muvaffaqiyatli: ${src} → ${name} (RTT: ${res.rtt_avg_ms} ms, 0% loss)`, 'ok')
+              } else {
+                toast(`✕ Ping yetib bormadi: ${src} → ${name} (${res.summary || formatApiError(res.error, '100% loss')})`, 'error')
+              }
+            } catch (e: unknown) {
+              toast(`Ping xatosi: ${formatApiError(e)}`, 'error')
+            }
+          })()
+        }
+        return
+      }
       const now = performance.now()
       if (lastClick.current.name === name && now - lastClick.current.t < 380) { lastClick.current = { name: '', t: 0 }; openWin('device', name); return }
       lastClick.current = { name, t: now }
+
+      if (ev.shiftKey) {
+        if (st.selection?.kind === 'multi') {
+          const next = st.selection.ids.includes(name)
+            ? st.selection.ids.filter((id) => id !== name)
+            : [...st.selection.ids, name]
+          if (next.length === 0) select(null)
+          else if (next.length === 1) select({ kind: 'device', id: next[0] })
+          else select({ kind: 'multi', ids: next })
+        } else if (st.selection?.kind === 'device') {
+          if (st.selection.id === name) select(null)
+          else select({ kind: 'multi', ids: [st.selection.id, name] })
+        } else {
+          select({ kind: 'device', id: name })
+        }
+        return
+      }
+
+      if (st.selection?.kind === 'multi' && st.selection.ids.includes(name)) {
+        const offsets: Record<string, { dx: number; dy: number }> = {}
+        for (const id of st.selection.ids) {
+          const cd = st.project.devices[id]
+          if (cd) offsets[id] = { dx: w.x - cd.x, dy: w.y - cd.y }
+        }
+        drag.current = {
+          multi: { name, offsets },
+          moved: false,
+          before: st.project,
+        }
+        svgRef.current!.setPointerCapture(ev.pointerId)
+        return
+      }
+
       select({ kind: 'device', id: name })
       const d = st.project.devices[name]
       drag.current = { name, dx: w.x - d.x, dy: w.y - d.y, moved: false, before: st.project }
@@ -263,11 +411,42 @@ export function Canvas() {
       if (st.mode === 'delete') { removeLink(lid); return }
       select({ kind: 'link', id: lid }); return
     }
+
+    if (ev.shiftKey || boxSelectTool) {
+      drag.current = { marquee: { startWorld: w }, moved: false }
+      setMarqueeBox({ x: w.x, y: w.y, width: 0, height: 0 })
+      setMarqueeHighlighted([])
+      svgRef.current!.setPointerCapture(ev.pointerId)
+      return
+    }
+
     drag.current = { pan: { x: ev.clientX, y: ev.clientY, tx: viewRef.current.tx, ty: viewRef.current.ty }, moved: false }
     svgRef.current!.setPointerCapture(ev.pointerId)
   }
   const onPointerMove = (ev: React.PointerEvent) => {
     const dr = drag.current
+    if (dr?.marquee) {
+      const w = toWorld(ev.clientX, ev.clientY)
+      dr.moved = true
+      const rect = computeMarqueeRect(dr.marquee.startWorld, w)
+      setMarqueeBox(rect)
+      const matched = findDevicesInMarquee(useStore.getState().project.devices, rect, { mode: 'intersects', deviceRadius: R })
+      setMarqueeHighlighted(matched)
+      return
+    }
+    if (dr?.multi) {
+      const w = toWorld(ev.clientX, ev.clientY)
+      dr.moved = true
+      const deltas: Record<string, { x: number; y: number }> = {}
+      for (const [id, off] of Object.entries(dr.multi.offsets)) {
+        let nx = w.x - off.dx
+        let ny = w.y - off.dy
+        if (!ev.altKey) { nx = Math.round(nx / 8) * 8; ny = Math.round(ny / 8) * 8 }
+        deltas[id] = { x: nx, y: ny }
+      }
+      moveDevices(deltas)
+      return
+    }
     if (dr?.name) {
       const w = toWorld(ev.clientX, ev.clientY)
       let nx = w.x - dr.dx!, ny = w.y - dr.dy!
@@ -283,6 +462,35 @@ export function Canvas() {
   }
   const onPointerUp = () => {
     const dr = drag.current
+    if (dr?.marquee) {
+      const rect = marqueeBox
+      setMarqueeBox(null)
+      setMarqueeHighlighted([])
+      if (dr.moved && rect && (rect.width > 4 || rect.height > 4)) {
+        const matched = findDevicesInMarquee(useStore.getState().project.devices, rect, { mode: 'intersects', deviceRadius: R })
+        if (matched.length === 1) {
+          select({ kind: 'device', id: matched[0] })
+          toast(`1 ta qurilma tanlandi: ${matched[0]}`, 'ok')
+        } else if (matched.length > 1) {
+          select({ kind: 'multi', ids: matched })
+          toast(`${matched.length} ta qurilma tanlandi`, 'ok')
+        } else {
+          select(null)
+        }
+      } else if (!dr.moved && useStore.getState().selection) {
+        select(null)
+      }
+      drag.current = null
+      return
+    }
+    if (dr?.multi) {
+      if (dr.moved) {
+        pushHistory(dr.before!, false)
+        moveDevices({}, true)
+      }
+      drag.current = null
+      return
+    }
     if (dr?.name && dr.moved) { const d = useStore.getState().project.devices[dr.name]; pushHistory(dr.before!, false); moveDevice(dr.name, d.x, d.y, true) }
     if (dr?.pan && !dr.moved && useStore.getState().selection) select(null)
     drag.current = null
@@ -290,7 +498,8 @@ export function Canvas() {
 
   // ---- render ----
   const hint = mode === 'link' ? (linkSrc ? `Kabel: ${linkSrc} → ikkinchi qurilmani bosing` : 'Kabel: birinchi qurilmani bosing (Esc — bekor)')
-    : mode === 'delete' ? "O'chirish: qurilma yoki kabelni bosing" : mode === 'place' && placeType ? `Joylash: ${devLabel(placeType)} — kanvasga bosing (Shift — bir nechta)`
+    : mode === 'ping' ? (pingSrc ? `Ping: ${pingSrc} → qabul qiluvchi qurilmani bosing (Esc — bekor)` : "Ping (Simple PDU): jo'natuvchi qurilmani bosing (Esc — bekor)")
+    : mode === 'delete' ? "O'chirish: qurilma yoki kabelni bosing" : mode === 'place' && placeType ? (placeType === 'server' && placeRole ? `Joylash: ${serverRoleLabel(placeRole)} — kanvasga bosing (Shift — bir nechta)` : `Joylash: ${devLabel(placeType)} — kanvasga bosing (Shift — bir nechta)`)
       : mode === 'pick' ? 'Harakat manzili: kanvasdagi nuqtani bosing (Esc — bekor)' : ''
   const m = mppOf(project)
   const scale = (() => {
@@ -300,21 +509,87 @@ export function Canvas() {
   })()
   const prevPos: Record<string, [number, number]> = {}
 
+  if (canvasViewMode === 'geo') {
+    return (
+      <div className="relative h-full w-full overflow-hidden">
+        {/* Kanvas ko'rinishini almashtirish: Sxematik doska / Geografik Xarita */}
+        <div className="absolute top-3 left-3 z-30 flex items-center gap-1 rounded-lg border bg-card/90 p-0.5 shadow-md backdrop-blur select-none">
+          <button
+            type="button"
+            onClick={() => setCanvasViewMode('geo')}
+            className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold bg-cyan-600 text-white shadow-sm transition-all"
+            title="Geografik xarita, suvosti tolalari va BGP Anycast monitoringi"
+          >
+            <span>🗺️ Geografik Xarita (Geo-Map)</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setCanvasViewMode('schematic')}
+            className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-all"
+            title="Sxematik tarmoq topologiyasi doskasi"
+          >
+            <span>📐 Sxematik doska (Schematic)</span>
+          </button>
+        </div>
+
+        <Suspense fallback={<div className="grid h-full w-full place-items-center text-xs text-muted-foreground">Geografik xarita yuklanmoqda…</div>}>
+          <GeoMapCanvas onSwitchToSchematic={() => setCanvasViewMode('schematic')} />
+        </Suspense>
+      </div>
+    )
+  }
+
   return (
-    <div className={cn('relative h-full w-full overflow-hidden', (mode === 'link' || mode === 'place' || mode === 'pick') && 'cursor-crosshair', mode === 'delete' && 'cursor-not-allowed')}>
+    <div className={cn('relative h-full w-full overflow-hidden', (mode === 'link' || mode === 'place' || mode === 'pick' || mode === 'ping') && 'cursor-crosshair', mode === 'delete' && 'cursor-not-allowed')}>
+      {/* Kanvas ko'rinishini almashtirish: Sxematik doska / Geografik Xarita */}
+      <div className="absolute top-3 left-3 z-20 flex items-center gap-1 rounded-lg border bg-card/90 p-0.5 shadow-md backdrop-blur select-none">
+        <button
+          type="button"
+          onClick={() => setCanvasViewMode('schematic')}
+          className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-semibold bg-primary text-primary-foreground shadow-sm transition-all"
+          title="Sxematik tarmoq topologiyasi doskasi"
+        >
+          <span>📐 Sxematik doska (Schematic)</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setCanvasViewMode('geo')}
+          className="flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground transition-all"
+          title="Geografik xarita, suvosti tolalari va BGP Anycast monitoringi"
+        >
+          <span>🗺️ Geografik Xarita (Geo-Map)</span>
+        </button>
+      </div>
       <svg ref={svgRef} className="block h-full w-full touch-none select-none"
         onPointerDown={onPointerDown} onPointerMove={onPointerMove} onPointerUp={onPointerUp} onPointerCancel={onPointerUp}
         onDragOver={(e) => e.preventDefault()}
-        onDrop={(e) => { e.preventDefault(); const t = e.dataTransfer.getData('text/netlab-type') as DeviceType; if (t) { const w = toWorld(e.clientX, e.clientY); addDevice(t, w.x, w.y); setMode('select') } }}>
+        onDrop={(e) => { e.preventDefault(); const t = e.dataTransfer.getData('text/netlab-type') as DeviceType; const role = (e.dataTransfer.getData('text/netlab-role') as ServerRole) || undefined; if (t) { const w = toWorld(e.clientX, e.clientY); addDevice(t, w.x, w.y, role); setMode('select') } }}>
         <defs>
           <pattern id="gridp" width="32" height="32" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1.1" fill="hsl(var(--grid))" /></pattern>
           <marker id="mvarrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="hsl(var(--foreground))" /></marker>
         </defs>
         <g transform={`translate(${view.tx},${view.ty}) scale(${view.k})`}>
           <rect x={-20000} y={-20000} width={40000} height={40000} fill="url(#gridp)" />
+
+          {/* Subnet & VLAN Visual Boundaries (Zonalar) */}
+          <CanvasZones
+            project={project}
+            mode={zoneMode}
+            selectedDeviceIds={selectedDevNames}
+            onSelectZone={(devs) => {
+              if (devs.length === 1) {
+                select({ kind: 'device', id: devs[0] })
+              } else if (devs.length > 1) {
+                select({ kind: 'multi', ids: devs })
+              }
+            }}
+          />
+
           {/* Wi-Fi qamrovi */}
           {wifi && Object.entries(project.devices).filter(([, d]) => d.type === 'wifiap').map(([n, d]) => {
-            const c = apConfig(wifi, d), sel = selection?.id === n
+            const c = apConfig(wifi, d)
+            const isMultiSel = selection?.kind === 'multi' && selection.ids.includes(n)
+            const sel = (selection?.kind === 'device' && selection.id === n) || isMultiSel
             const rMax = range(wifi, c) / m, rHi = rangeForSnr(wifi, c, 25) / m
             return (
               <g key={'cov' + n} className="pointer-events-none">
@@ -348,8 +623,32 @@ export function Canvas() {
             const sel = selection?.kind === 'link' && selection.id === lid
             const st = stats[lid]
             const util = running && st && !down ? st.util || 0 : 0
-            const stroke = down ? 'hsl(var(--destructive))' : util > 0.001 ? `hsl(${Math.round(150 - Math.min(util, 1) * 150)} 80% 50%)` : sel ? 'hsl(var(--foreground))' : 'hsl(var(--muted-foreground) / 0.8)'
-            const sw = sel ? 3 : 2 + Math.min(util, 1) * 4
+            
+            // OPNET Industrial Link Heatmap Gradient
+            let stroke = sel ? 'hsl(var(--foreground))' : 'hsl(var(--muted-foreground) / 0.65)'
+            let sw = sel ? 3.5 : 2.2
+            let pulseHeat = false
+
+            if (down) {
+              stroke = '#ef4444' // OPNET Failure
+              sw = 2.4
+            } else if (running && util > 0.001) {
+              if (util < 0.50) {
+                stroke = '#10b981' // Normal (<50%): Emerald
+                sw = 2.4
+              } else if (util < 0.80) {
+                stroke = '#f59e0b' // Moderate (50-80%): Amber
+                sw = 3.2
+              } else if (util < 0.95) {
+                stroke = '#f97316' // Heavy (80-95%): Orange
+                sw = 4.2
+              } else {
+                stroke = '#ef4444' // Saturated (>95%): Crimson Pulsing
+                sw = 5.2
+                pulseHeat = true
+              }
+            }
+
             const d0 = R + 20
             const peak = st ? Math.max(st.ab_bps || 0, st.ba_bps || 0) : 0
             const lbl = { paintOrder: 'stroke' as const, stroke: 'hsl(var(--background))', strokeWidth: 3 }
@@ -359,13 +658,24 @@ export function Canvas() {
               l.params.bw && l.params.bw !== 1000 && l.params.bw !== 100 ? `${l.params.bw}M` : '',
             ].filter(Boolean).join(' · ') : ''
             return (
-              <g key={lid} data-link={lid} className="cursor-pointer">
+              <g key={lid} data-link={lid} className="cursor-pointer group">
                 <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke={stroke} strokeWidth={sw} strokeLinecap="round"
-                  strokeDasharray={est ? '2 5' : down ? '6 5' : undefined} className="pointer-events-none" />
-                <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke="transparent" strokeWidth={14} />
-                <text x={g.x1 + g.ux * d0 + g.nx * 9} y={g.y1 + g.uy * d0 + g.ny * 9 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9.5px]" style={lbl}>eth{l.a.port}</text>
-                <text x={g.x2 - g.ux * d0 + g.nx * 9} y={g.y2 - g.uy * d0 + g.ny * 9 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9.5px]" style={lbl}>eth{l.b.port}</text>
-                {running && peak > 0 && !down && <text x={(g.x1 + g.x2) / 2 - g.nx * 10} y={(g.y1 + g.y2) / 2 - g.ny * 10 + 3} textAnchor="middle" className="pointer-events-none fill-foreground font-mono text-[9.5px]" style={lbl}>{fmtBps(peak)}</text>}
+                  strokeDasharray={est ? '2 5' : down ? '6 5' : undefined}
+                  className={cn('pointer-events-none transition-all duration-300', pulseHeat && 'animate-pulse')} />
+                <line x1={g.x1} y1={g.y1} x2={g.x2} y2={g.y2} stroke="transparent" strokeWidth={16} />
+                <text x={g.x1 + g.ux * d0 + g.nx * 9} y={g.y1 + g.uy * d0 + g.ny * 9 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9px]" style={lbl}>eth{l.a.port}</text>
+                <text x={g.x2 - g.ux * d0 + g.nx * 9} y={g.y2 - g.uy * d0 + g.ny * 9 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9px]" style={lbl}>eth{l.b.port}</text>
+                {running && peak > 0 && !down && (
+                  <text x={(g.x1 + g.x2) / 2 - g.nx * 10} y={(g.y1 + g.y2) / 2 - g.ny * 10 + 3} textAnchor="middle" className="pointer-events-none fill-foreground font-mono text-[9.5px] font-bold" style={lbl}>
+                    {fmtBps(peak)} {util >= 0.05 && `(${Math.round(util * 100)}%)`}
+                  </text>
+                )}
+                {down && (
+                  <g transform={`translate(${(g.x1 + g.x2) / 2}, ${(g.y1 + g.y2) / 2})`} className="pointer-events-none">
+                    <rect x="-26" y="-8" width="52" height="16" rx="4" fill="#7f1d1d" stroke="#ef4444" strokeWidth="1" />
+                    <text textAnchor="middle" dy="3.5" fontSize="9" fill="#fca5a5" fontFamily="monospace" fontWeight="bold">✂ UZILGAN</text>
+                  </g>
+                )}
                 {pLabels && <text x={(g.x1 + g.x2) / 2 - g.nx * 10} y={(g.y1 + g.y2) / 2 - g.ny * 10 + 3} textAnchor="middle" className="pointer-events-none fill-muted-foreground font-mono text-[9px]" style={lbl}>{pLabels}</text>}
                 {est && <text x={(g.x1 + g.x2) / 2 + g.nx * 12} y={(g.y1 + g.y2) / 2 + g.ny * 12 + 3} textAnchor="middle"
                   className={cn('pointer-events-none font-mono text-[9.5px]', est.ok ? 'fill-muted-foreground' : 'fill-destructive')} style={lbl}>
@@ -376,27 +686,150 @@ export function Canvas() {
           <g ref={pktRef} className="pointer-events-none" />
           {/* qurilmalar */}
           {Object.entries(project.devices).map(([name, d]) => {
-            const sel = selection?.kind === 'device' && selection.id === name
+            const isDirectSel = selection?.kind === 'device' && selection.id === name
+            const isMultiSel = selection?.kind === 'multi' && selection.ids.includes(name)
+            const isMarqueeSel = marqueeHighlighted.includes(name)
+            const sel = isDirectSel || isMultiSel || isMarqueeSel
+            const isPingSrc = pingSrc === name
             const ips = Object.values((d.config?.interfaces || {}) as Record<string, { ip?: string }>).map((i) => i.ip).filter(Boolean) as string[]
+            const isPhone = d.type === 'ipphone' || d.type === 'smartphone'
+            const phoneExt = d.config?.extension || (isPhone ? String(100 + d.id) : null)
+            const isWifiCapable = d.type === 'laptop' || d.type === 'smartphone' || d.type === 'tablet'
+            const wifiLinks = Object.values(project.links).filter(
+              (l) => (l.a.dev === name || l.b.dev === name) && l.params?.medium === 'wifi' && l.up !== false
+            )
+            const isWifiConnected = isWifiCapable && (wifiLinks.length > 0 || !!d.config?.wifi_associated_ap)
             const lbl = { paintOrder: 'stroke' as const, stroke: 'hsl(var(--background))', strokeWidth: 3 }
             return (
               <g key={name} data-dev={name} transform={`translate(${d.x},${d.y})`} className="group cursor-pointer">
-                <circle r={R + 7} fill="none" stroke={linkSrc === name ? 'hsl(var(--success))' : sel ? 'hsl(var(--foreground))' : 'none'} strokeWidth={sel || linkSrc === name ? 1.8 : 0} strokeDasharray={sel ? '4 3' : undefined} />
-                <circle r={R} fill="hsl(var(--card))" stroke="hsl(var(--border))" strokeWidth={1.5} className="transition-[stroke] group-hover:stroke-[hsl(var(--foreground)/0.6)]" />
+                <title>{`${name} (${devLabel(d.type)})${isPhone && phoneExt ? ` · Ext: ${phoneExt}` : ''}${isWifiConnected ? ' · Wi-Fi faol' : ''}`}</title>
+                {isPingSrc && (
+                  <circle r={R + 10} fill="none" stroke="#10b981" strokeWidth={2.5} strokeDasharray="5 3" className="animate-pulse" />
+                )}
+                <circle
+                  r={R + 7}
+                  fill="none"
+                  stroke={linkSrc === name ? 'hsl(var(--success))' : isPingSrc ? '#10b981' : isMultiSel || isMarqueeSel ? '#38bdf8' : sel ? 'hsl(var(--foreground))' : 'none'}
+                  strokeWidth={sel || linkSrc === name || isPingSrc ? 1.8 : 0}
+                  strokeDasharray={sel ? '4 3' : undefined}
+                />
+                <circle
+                  r={R}
+                  fill="hsl(var(--card))"
+                  stroke={isPingSrc ? '#10b981' : isMultiSel || isMarqueeSel ? '#38bdf8' : 'hsl(var(--border))'}
+                  strokeWidth={isMultiSel || isMarqueeSel ? 2 : 1.5}
+                  className="transition-[stroke] group-hover:stroke-[hsl(var(--foreground)/0.6)]"
+                />
                 <g transform="translate(-17,-17) scale(0.708)" fill="none" stroke="hsl(var(--foreground))" strokeWidth={2.4} strokeLinecap="round" strokeLinejoin="round"
-                  style={{ color: 'hsl(var(--foreground))' }} dangerouslySetInnerHTML={{ __html: ICON_PATHS[d.type] }} />
+                  style={{ color: 'hsl(var(--foreground))' }} dangerouslySetInnerHTML={{ __html: d.type === 'server' && d.config?.role ? getServerIconHtml(d.config.role) : (ICON_PATHS[d.type] || ICON_PATHS.host) }} />
                 {running && <circle cx={R * 0.72} cy={-R * 0.72} r={4.5} fill="hsl(var(--success))" stroke="hsl(var(--background))" strokeWidth={1.5} />}
+                {isPhone && <circle cx={-R * 0.72} cy={-R * 0.72} r={4} fill="#38bdf8" stroke="hsl(var(--background))" strokeWidth={1.5} />}
+                {isWifiConnected && (
+                  <circle
+                    cx={isPhone ? -R * 0.72 : -R * 0.72}
+                    cy={isPhone ? R * 0.72 : -R * 0.72}
+                    r={4}
+                    fill="#0ea5e9"
+                    stroke="hsl(var(--background))"
+                    strokeWidth={1.5}
+                  />
+                )}
                 <text y={R + 17} textAnchor="middle" className="fill-foreground text-[12.5px] font-semibold" style={lbl}>{name}</text>
-                {ips.length > 0 && <text y={R + 30} textAnchor="middle" className="fill-muted-foreground font-mono text-[10.5px]" style={lbl}>{ips[0]}{ips.length > 1 ? ` +${ips.length - 1}` : ''}</text>}
+                {ips.length > 0 ? (
+                  <text y={R + 30} textAnchor="middle" className="fill-muted-foreground font-mono text-[10.5px]" style={lbl}>{ips[0]}{ips.length > 1 ? ` +${ips.length - 1}` : ''}</text>
+                ) : isPhone && phoneExt ? (
+                  <text y={R + 30} textAnchor="middle" className="fill-sky-400 font-mono text-[10.5px]" style={lbl}>ext: {phoneExt}</text>
+                ) : isWifiConnected ? (
+                  <text y={R + 30} textAnchor="middle" className="fill-sky-400 font-mono text-[10px]" style={lbl}>📶 Wi-Fi</text>
+                ) : null}
               </g>
             )
           })}
           {ghost && linkSrc && project.devices[linkSrc] && (
             <line x1={project.devices[linkSrc].x} y1={project.devices[linkSrc].y} x2={ghost.x} y2={ghost.y} stroke="hsl(var(--success))" strokeWidth={2} strokeDasharray="5 4" className="pointer-events-none" />
           )}
+
+          {/* Marquee Ramkasi (Box Selection overlay) */}
+          {marqueeBox && (
+            <rect
+              x={marqueeBox.x}
+              y={marqueeBox.y}
+              width={marqueeBox.width}
+              height={marqueeBox.height}
+              fill="rgba(56, 189, 248, 0.12)"
+              stroke="#38bdf8"
+              strokeWidth={1.5}
+              strokeDasharray="4 3"
+              rx={2}
+              className="pointer-events-none"
+            />
+          )}
         </g>
       </svg>
-      {hint && <div className="glass pointer-events-none absolute left-3 top-3 rounded-md px-3 py-1.5 text-xs text-muted-foreground">{hint}</div>}
+      {/* Guruhlab tanlanganda suzuvchi asboblar paneli (Floating Alignment & Action Toolbar) */}
+      {selection?.kind === 'multi' && selection.ids.length > 1 && (
+        <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 rounded-lg border bg-card/95 px-3 py-1.5 shadow-2xl backdrop-blur animate-in fade-in slide-in-from-top-2 duration-150 select-none">
+          <div className="flex items-center gap-1.5 mr-1.5 pr-2 border-r border-border/70 text-xs font-medium text-foreground">
+            <Layers className="h-3.5 w-3.5 text-primary" />
+            <span>{selection.ids.length} ta tanlandi</span>
+          </div>
+
+          <div className="flex items-center gap-0.5">
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('left')} title="Chapga tekislash (⇤)">
+              ⇤
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('center')} title="Gorizontal markazga tekislash (⇥⇤)">
+              ⇥⇤
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('right')} title="O'ngga tekislash (⇥)">
+              ⇥
+            </Button>
+            <div className="mx-0.5 h-3.5 w-px bg-border/60" />
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('top')} title="Yuqoriga tekislash (⇡)">
+              ⇡
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('middle')} title="Vertikal o'rtaga tekislash (⇣⇡)">
+              ⇣⇡
+            </Button>
+            <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleAlign('bottom')} title="Pastga tekislash (⇣)">
+              ⇣
+            </Button>
+          </div>
+
+          {selection.ids.length >= 3 && (
+            <>
+              <div className="mx-0.5 h-3.5 w-px bg-border/60" />
+              <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleDistribute('horizontal')} title="Gorizontal bir tekis taqsimlash (↔)">
+                ↔
+              </Button>
+              <Button variant="ghost" size="icon" className="h-7 w-7 text-xs font-mono" onClick={() => handleDistribute('vertical')} title="Vertikal bir tekis taqsimlash (↕)">
+                ↕
+              </Button>
+            </>
+          )}
+
+          <div className="mx-1 h-3.5 w-px bg-border/70" />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 text-destructive hover:bg-destructive/10"
+            onClick={() => removeDevices(selection.ids)}
+            title="Tanlangan barcha qurilmalarni o'chirish (Delete)"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-7 w-7 text-muted-foreground hover:bg-muted"
+            onClick={() => select(null)}
+            title="Tanlashni bekor qilish (Esc)"
+          >
+            <X className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      )}
+      {hint && <div className="glass pointer-events-none absolute left-3 top-12 rounded-md px-3 py-1.5 text-xs text-muted-foreground">{hint}</div>}
       {!Object.keys(project.devices).length && (
         <div className="pointer-events-none absolute inset-0 grid place-items-center text-center text-sm leading-7 text-muted-foreground">
           <div>Chapdagi paneldan qurilma tanlang va shu yerga bosing.<br />Kabel: <span className="kbd">C</span> — ikki qurilmani ketma-ket bosing. Qurilmaga kirish: ikki marta bosing.</div>
@@ -456,6 +889,134 @@ export function Canvas() {
             {sp}x
           </button>
         ))}
+
+        <div className="mx-1 h-4 w-px bg-border" />
+        <Button
+          variant={mode === 'ping' ? 'secondary' : 'ghost'}
+          size="sm"
+          className={cn(
+            "h-7 px-2 text-[11px] font-medium gap-1.5 transition-colors",
+            mode === 'ping' && "bg-emerald-500/20 text-emerald-400 border border-emerald-500/40"
+          )}
+          onClick={() => setMode(mode === 'ping' ? 'select' : 'ping')}
+          title="Tezkor Ping (Simple PDU sinovi, P tugmasi)"
+        >
+          <Radio className="h-3.5 w-3.5 text-emerald-400" />
+          <span>Ping (PDU)</span>
+        </Button>
+
+        <div className="mx-1 h-4 w-px bg-border" />
+        {/* Zonalar: O'chiq | Subnet | VLAN | Barchasi */}
+        <Button
+          variant={zoneMode !== 'none' ? 'secondary' : 'ghost'}
+          size="sm"
+          className={cn(
+            "h-7 px-2 text-[11px] font-medium gap-1.5 transition-colors",
+            zoneMode !== 'none' && "bg-primary/15 text-primary border border-primary/30"
+          )}
+          onClick={() => {
+            const nextMode: ZoneMode = zoneMode === 'none' ? 'subnet' : zoneMode === 'subnet' ? 'vlan' : zoneMode === 'vlan' ? 'all' : 'none'
+            setZoneMode(nextMode)
+            const labels: Record<ZoneMode, string> = { none: "Zonalar o'chirildi", subnet: "Subnet zonalari yoqildi", vlan: "VLAN zonalari yoqildi", all: "Barcha zonalar yoqildi" }
+            toast(labels[nextMode], 'ok')
+          }}
+          title="Zonalar qatlamini almashtirish (Subnet / VLAN / Barchasi / O'chiq)"
+        >
+          <Layers className="h-3.5 w-3.5 text-primary" />
+          <span>Zonalar: {zoneMode === 'none' ? "O'chiq" : zoneMode === 'subnet' ? 'Subnet' : zoneMode === 'vlan' ? 'VLAN' : 'Barchasi'}</span>
+        </Button>
+
+        {/* Marquee Box Selection Tool */}
+        <Button
+          variant={boxSelectTool ? 'secondary' : 'ghost'}
+          size="sm"
+          className={cn(
+            "h-7 px-2 text-[11px] font-medium gap-1.5 transition-colors",
+            boxSelectTool && "bg-sky-500/20 text-sky-400 border border-sky-500/40"
+          )}
+          onClick={() => {
+            setBoxSelectTool(!boxSelectTool)
+            toast(!boxSelectTool ? "Ramka orqali tanlash rejimi yoqildi (yoki Shift+Drag)" : "Oddiy ko'chirish rejimi", 'ok')
+          }}
+          title="To'rtburchak ramka (Marquee box) orqali guruhlab tanlash (yoki Shift tugmasini bosib torting)"
+        >
+          <BoxSelect className="h-3.5 w-3.5 text-sky-400" />
+          <span className="hidden sm:inline">Ramka</span>
+        </Button>
+
+        <div className="mx-1 h-4 w-px bg-border" />
+
+        {/* Avto-tekislash (Auto-Layout) menyusi */}
+        <div className="relative">
+          <Button
+            variant={layoutMenuOpen ? 'secondary' : 'ghost'}
+            size="sm"
+            className={cn(
+              "h-7 px-2 text-[11px] font-medium gap-1.5 transition-colors",
+              layoutMenuOpen && "bg-indigo-500/20 text-indigo-400 border border-indigo-500/40"
+            )}
+            onClick={() => setLayoutMenuOpen(!layoutMenuOpen)}
+            title="Topologiyani avto-tekislash (Auto-Layout) menyusi"
+          >
+            <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
+            <span>Avto-tekislash</span>
+            <ChevronDown className={cn("h-3 w-3 transition-transform text-muted-foreground", layoutMenuOpen && "rotate-180")} />
+          </Button>
+
+          {layoutMenuOpen && (
+            <div
+              className="absolute bottom-full mb-2 right-0 sm:left-1/2 sm:-translate-x-1/2 min-w-[280px] rounded-lg border bg-popover/95 p-1.5 shadow-2xl backdrop-blur animate-in fade-in slide-in-from-bottom-2 z-50 flex flex-col gap-1"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="px-2 py-1 text-[10.5px] font-semibold text-muted-foreground border-b border-border/50 flex items-center justify-between">
+                <span>Avto-tekislash (Auto-Layout)</span>
+                <span className="text-[9.5px] text-indigo-400 font-mono">60fps silliq</span>
+              </div>
+              <button
+                type="button"
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-accent-foreground transition-colors group cursor-pointer"
+                onClick={() => {
+                  setLayoutMenuOpen(false)
+                  handleAutoLayout('hierarchical')
+                }}
+              >
+                <span className="text-sm">📐</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Qatlamli (Hierarchical)</span>
+                  <span className="text-[10px] text-muted-foreground">Spine/Core ➔ Leaf/Dist ➔ Host/Access</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-accent-foreground transition-colors group cursor-pointer"
+                onClick={() => {
+                  setLayoutMenuOpen(false)
+                  handleAutoLayout('force')
+                }}
+              >
+                <span className="text-sm">🌐</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Kuchli (Force-Directed)</span>
+                  <span className="text-[10px] text-muted-foreground">Fruchterman-Reingold fizika simulyatsiyasi</span>
+                </div>
+              </button>
+              <button
+                type="button"
+                className="flex items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs text-left hover:bg-accent hover:text-accent-foreground transition-colors group cursor-pointer"
+                onClick={() => {
+                  setLayoutMenuOpen(false)
+                  handleAutoLayout('circular')
+                }}
+              >
+                <span className="text-sm">⭕</span>
+                <div className="flex flex-col">
+                  <span className="font-medium text-foreground">Halqa (Circular)</span>
+                  <span className="text-[10px] text-muted-foreground">Ring va doiraviy topologiyalar uchun</span>
+                </div>
+              </button>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="absolute bottom-3 right-3 flex gap-1.5">

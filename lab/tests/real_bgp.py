@@ -20,7 +20,6 @@ def t_bgp(drv, caps):
         return
     proj = load("bgp_lab")
     drv.start(proj)
-    t0 = time.time()
     dt = wait_ping(drv, "pc1", "10.2.0.10", 90)
     check(dt is not None, f"pc1 -> srv1 (AS65001 -> AS65002) ({dt and round(dt, 1)} s)")
     summ = drv.net.get("r2").cmd("vtysh -N r2 -c 'show bgp summary'")

@@ -1,6 +1,5 @@
 """Bounded execution and cooperative cancellation on top of existing engines."""
 
-from concurrent.futures import CancelledError, ThreadPoolExecutor
 import os
 from pathlib import Path
 import threading

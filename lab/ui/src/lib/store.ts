@@ -1,20 +1,34 @@
 /** NetLab holati (zustand). Frontend loyiha modelining asosiy manbai; tarmoq ishlayotganda
  *  har bir o'zgarish backendga ham yuboriladi (qurilma/kabel qo'shish, sozlama, ...). */
 import { create } from 'zustand'
-import { api } from './api'
+import { api, formatApiError } from './api'
 import { on } from './bus'
 import { storage } from './format'
 import { renameScenarioDevice } from './scenario'
 import { toast } from '@/components/ui/toast'
-import type { Device, DeviceType, Info, Link, LinkParams, LinkStats, Project, ScenarioEvent, Selection, Status } from './types'
+import type { Device, DeviceType, Info, Link, LinkParams, LinkStats, Project, ScenarioEvent, Selection, Status, ServerRole, ServerServicesConfig } from './types'
 
-export type Mode = 'select' | 'link' | 'delete' | 'place' | 'pick'
-export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security'
-export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'results'
+export type Mode = 'select' | 'link' | 'delete' | 'place' | 'pick' | 'ping'
+export type WinKind = 'device' | 'p4' | 'sdn' | 'scenario' | 'results' | 'telemetry' | 'pdu' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'routing' | 'ipam' | 'guided_lab' | 'cluster_cli' | 'chaos' | 'isp' | 'internet'
+export type ActiveTab = 'canvas' | 'telemetry' | 'security' | 'sdwan' | 'twin' | 'grader' | 'education' | 'results' | 'ipam' | 'chaos' | 'routing' | 'isp' | 'internet'
 export interface Win { id: string; kind: WinKind; ref: string; tab?: string; z: number; x: number; y: number; w: number; h: number; arg?: any }
 
-const TYPE_PREFIX: Record<DeviceType, string> = { host: 'pc', server: 'srv', switch: 's', p4switch: 'p', router: 'r', sdnrouter: 'sr', wifiap: 'ap' }
-const L3 = ['host', 'server', 'router']
+const TYPE_PREFIX: Record<DeviceType, string> = {
+  host: 'pc',
+  laptop: 'lap',
+  workstation: 'ws',
+  tablet: 'tab',
+  server: 'srv',
+  iot: 'iot',
+  ipphone: 'phone',
+  smartphone: 'sp',
+  switch: 's',
+  p4switch: 'p',
+  router: 'r',
+  sdnrouter: 'sr',
+  wifiap: 'ap',
+}
+export const L3: DeviceType[] = ['host', 'laptop', 'workstation', 'tablet', 'server', 'iot', 'ipphone', 'smartphone', 'router']
 
 export const emptyProject = (name = 'untitled'): Project => ({
   version: 1, name, devices: {}, links: {}, p4_programs: {}, controllers: {}, scenarios: {}, notes: '', meters_per_px: 0.25,
@@ -31,7 +45,9 @@ interface State {
   history: Record<string, { t: number; ab: number; ba: number }[]>
   mode: Mode
   placeType: DeviceType | null
+  placeRole: ServerRole | null
   linkSrc: string | null
+  pingSrc: string | null
   overlay: ScenarioEvent[]
   pickCb: ((x: number, y: number) => void) | null
   busy: string | null
@@ -48,7 +64,7 @@ interface State {
 
 export const useStore = create<State>(() => ({
   info: null, templates: { p4: {}, sdn: {} }, status: { running: false }, project: emptyProject(), selection: null, dirty: false,
-  stats: {}, history: {}, mode: 'select', placeType: null, linkSrc: null, overlay: [], pickCb: null, busy: null, wsOk: false, wins: [], zTop: 10,
+  stats: {}, history: {}, mode: 'select', placeType: null, placeRole: null, linkSrc: null, pingSrc: null, overlay: [], pickCb: null, busy: null, wsOk: false, wins: [], zTop: 10,
   theme: document.documentElement.classList.contains('dark') ? 'dark' : 'light',
   canUndo: false, canRedo: false,
   activeTab: 'canvas',
@@ -82,8 +98,12 @@ export function pushHistory(prev: Project, coalesce = true) {
 function restore(p: Project) {
   set((s) => ({
     project: p, dirty: true,
-    selection: s.selection && (s.selection.kind === 'device' ? p.devices[s.selection.id] : p.links[s.selection.id]) ? s.selection : null,
-    wins: s.wins.filter((w) => w.kind === 'results' || w.kind === 'telemetry' || w.kind === 'pdu' || w.kind === 'security' || (w.kind === 'device' ? p.devices[w.ref] : w.kind === 'p4' ? p.p4_programs[w.ref] != null
+    selection: s.selection && (
+      s.selection.kind === 'device' ? p.devices[s.selection.id] :
+      s.selection.kind === 'link' ? p.links[s.selection.id] :
+      s.selection.kind === 'multi' ? s.selection.ids.some((id) => p.devices[id]) : false
+    ) ? s.selection : null,
+    wins: s.wins.filter((w) => w.kind === 'results' || w.kind === 'telemetry' || w.kind === 'pdu' || w.kind === 'security' || w.kind === 'routing' || w.kind === 'sdwan' || w.kind === 'twin' || w.kind === 'education' || w.kind === 'grader' || w.kind === 'ipam' || (w.kind === 'device' ? p.devices[w.ref] : w.kind === 'p4' ? p.p4_programs[w.ref] != null
       : w.kind === 'sdn' ? p.controllers[w.ref] : p.scenarios?.[w.ref])),
   }))
   storage.set('netlab.draft', p)
@@ -118,8 +138,8 @@ export const running = () => !!S().status.running
 
 async function live(fn: () => Promise<unknown>, okMsg?: string, before?: Project) {
   if (!running()) return true
-  try { await fn(); if (okMsg) toast(okMsg, 'ok'); return true } catch (e: any) {
-    toast(e.message, 'error')
+  try { await fn(); if (okMsg) toast(okMsg, 'ok'); return true } catch (e: unknown) {
+    toast(formatApiError(e, 'Amal bajarilmadi'), 'error')
     try {
       const state = await api.get<{ project: Project | null; running: boolean }>('/api/net/project')
       if (state.project && state.running) {
@@ -151,9 +171,236 @@ const freePort = (p: Project, dev: string) => { const u = portsOf(p, dev); let i
 export const ifname = (dev: string, port: number) => `${dev}-eth${port}`
 export const devMac = (id: number, port: number) => '00:00:00:' + [(id >> 8) & 255, id & 255, port & 255].map((x) => x.toString(16).padStart(2, '0')).join(':')
 
-function defaultConfig(p: Project, type: DeviceType): Record<string, any> {
+export const SERVER_ROLE_PRESETS: { key: ServerRole; label: string; desc: string; icon: string; port: string }[] = [
+  { key: 'multi', label: 'Universal Server', desc: "Ko'p xizmatli universal server (HTTP, DNS, DHCP, Syslog, TFTP, AAA)", icon: '🖥️', port: '80, 53, 67, 514' },
+  { key: 'web', label: 'Web Server (srv-web)', desc: 'HTTP / HTTPS veb-server (port 80, 443) va HTML veb-saytlar ombori', icon: '🌐', port: '80, 443' },
+  { key: 'dns', label: 'DNS Server (srv-dns)', desc: 'Domen nomlari tizimi (port 53) va A / CNAME yozuvlar boshqaruvi', icon: '🔍', port: '53' },
+  { key: 'dhcp', label: 'DHCP Server (srv-dhcp)', desc: 'Dinamik IP taqsimlash xizmati (hovuzlar, gateway va DNS opsiyalari)', icon: '📡', port: '67' },
+  { key: 'syslog', label: 'Syslog & NTP Server (srv-log)', desc: 'Markazlashtirilgan hodisalar jurnali (514) va vaqt sinxronizatsiyasi (123)', icon: '📋', port: '514, 123' },
+  { key: 'tftp', label: 'TFTP Storage Server (srv-tftp)', desc: 'Cisco IOS obrazlari va router/switch konfiguratsiyalari ombori (69)', icon: '📁', port: '69' },
+  { key: 'aaa', label: 'AAA / RADIUS Server (srv-aaa)', desc: 'Foydalanuvchilar autentifikatsiyasi va ruxsatlar (RADIUS 1812)', icon: '🔐', port: '1812' },
+  { key: 'mail', label: 'Email Server (srv-mail)', desc: 'Korporativ elektron pochta xizmati (SMTP 25, POP3 110)', icon: '✉️', port: '25, 110' },
+]
+
+export function serverRoleLabel(role?: string): string {
+  const p = SERVER_ROLE_PRESETS.find((x) => x.key === role)
+  return p ? p.label : 'Server'
+}
+
+export function createDefaultServerServices(role: ServerRole = 'multi'): ServerServicesConfig {
+  const isAll = role === 'multi'
+
+  const http = {
+    enabled: isAll || role === 'web',
+    port: 80,
+    https_port: 443,
+    files: {
+      'index.html': `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>NetLab Enterprise Web Server</title>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; margin: 0; padding: 2rem; }
+    .container { max-width: 720px; margin: 0 auto; background: #1e293b; border: 1px solid #334155; border-radius: 12px; padding: 2rem; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.3); }
+    h1 { color: #38bdf8; margin-top: 0; font-size: 1.75rem; display: flex; align-items: center; gap: 0.5rem; }
+    p { color: #94a3b8; line-height: 1.6; }
+    .badge { display: inline-flex; align-items: center; background: #065f46; color: #34d399; font-size: 12px; font-weight: 600; padding: 4px 10px; border-radius: 9999px; }
+    .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1rem; margin-top: 1.5rem; }
+    .box { background: #0f172a; border: 1px solid #334155; padding: 1rem; border-radius: 8px; }
+    .box h4 { margin: 0 0 0.5rem 0; color: #f1f5f9; }
+    .box p { margin: 0; font-size: 13px; font-family: monospace; color: #38bdf8; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🌐 NetLab Enterprise Server</h1>
+    <p>Welcome to NetLab Enterprise Virtual Cloud Platform. This web server is fully operational and serving HTTP/HTTPS requests.</p>
+    <div style="margin: 1rem 0;">
+      Status: <span class="badge">● Online & Ready</span>
+    </div>
+    <div class="grid">
+      <div class="box">
+        <h4>HTTP Service</h4>
+        <p>Port: 80 (TCP)</p>
+      </div>
+      <div class="box">
+        <h4>HTTPS Secure</h4>
+        <p>Port: 443 (TLS/SSL)</p>
+      </div>
+      <div class="box">
+        <h4>Document Root</h4>
+        <p>/var/www/html/</p>
+      </div>
+      <div class="box">
+        <h4>Access Logging</h4>
+        <p>Active (Live)</p>
+      </div>
+    </div>
+  </div>
+</body>
+</html>`,
+      'style.css': `body { background: #0f172a; color: #f8fafc; font-family: system-ui; }\nh1 { color: #38bdf8; }\n.btn { background: #0284c7; color: white; padding: 8px 16px; border-radius: 6px; }`,
+      'about.html': `<!DOCTYPE html><html><body style="background:#0f172a;color:#fff;padding:2rem;"><h1>About NetLab Enterprise</h1><p>High fidelity network emulation with Cisco IOS CLI, P4 programmable dataplanes, and SDN controllers.</p></body></html>`
+    },
+    logs: [
+      { timestamp: '12:00:01', method: 'GET', url: '/', status: 200, client_ip: '10.0.1.20' },
+      { timestamp: '12:00:02', method: 'GET', url: '/style.css', status: 200, client_ip: '10.0.1.20' }
+    ]
+  }
+
+  const dns = {
+    enabled: isAll || role === 'dns',
+    port: 53,
+    records: [
+      { name: 'web.lab', type: 'A' as const, value: '10.0.1.10' },
+      { name: 'dns.lab', type: 'A' as const, value: '10.0.1.10' },
+      { name: 'router.lab', type: 'A' as const, value: '10.0.1.1' },
+      { name: 'gw.lab', type: 'A' as const, value: '10.0.1.1' },
+      { name: 'mail.lab', type: 'A' as const, value: '10.0.1.10' },
+      { name: 'log.lab', type: 'A' as const, value: '10.0.1.10' },
+      { name: 'tftp.lab', type: 'A' as const, value: '10.0.1.10' },
+      { name: 'www.lab', type: 'CNAME' as const, value: 'web.lab' }
+    ],
+    logs: [
+      { timestamp: '12:01:10', domain: 'web.lab', type: 'A', answer: '10.0.1.10', client_ip: '10.0.1.20' },
+      { timestamp: '12:02:15', domain: 'router.lab', type: 'A', answer: '10.0.1.1', client_ip: '10.0.1.25' }
+    ]
+  }
+
+  const dhcp = {
+    enabled: isAll || role === 'dhcp',
+    pools: [
+      {
+        iface: '',
+        gateway: '10.0.1.1',
+        dns: '10.0.1.10',
+        start: '10.0.1.100',
+        end: '10.0.1.200',
+        mask: '255.255.255.0',
+        lease: 3600
+      }
+    ],
+    leases: [
+      { mac: '00:00:00:01:00:01', ip: '10.0.1.101', hostname: 'pc1', expires: '59 min' },
+      { mac: '00:00:00:02:00:01', ip: '10.0.1.102', hostname: 'pc2', expires: '58 min' }
+    ]
+  }
+
+  const syslog = {
+    enabled: isAll || role === 'syslog',
+    port: 514,
+    events: [
+      { timestamp: '12:10:00', severity: 5, facility: 16, source: 'r1', message: '%SYS-5-CONFIG_I: Configured from console by admin on vty0' },
+      { timestamp: '12:10:04', severity: 3, facility: 17, source: 'sw1', message: '%LINK-3-UPDOWN: Interface GigabitEthernet0/1, changed state to up' },
+      { timestamp: '12:10:15', severity: 5, facility: 16, source: 'r1', message: '%OSPF-5-ADJCHG: Process 1, Nbr 10.0.1.2 on eth1 from LOADING to FULL' },
+      { timestamp: '12:11:30', severity: 6, facility: 1, source: 'srv1', message: 'systemd[1]: Started Network Time Synchronization service' },
+      { timestamp: '12:12:00', severity: 4, facility: 16, source: 'r1', message: '%SEC-4-LOGIN_FAILED: Login failed for user root from 10.0.1.55' },
+      { timestamp: '12:13:20', severity: 6, facility: 16, source: 'sw1', message: '%LINEPROTO-5-UPDOWN: Line protocol on Interface eth1, changed state to up' }
+    ]
+  }
+
+  const ntp = {
+    enabled: isAll || role === 'syslog' || role === 'ntp',
+    port: 123,
+    stratum: 1,
+    clients: ['10.0.1.1 (r1)', '10.0.1.2 (sw1)', '10.0.1.20 (pc1)']
+  }
+
+  const tftp = {
+    enabled: isAll || role === 'tftp',
+    port: 69,
+    files: [
+      { name: 'c2900-universalk9-mz.SPA.151-4.M4.bin', size: '33.5 MB', type: 'Cisco IOS Image', content: '[Binary Cisco IOS Firmware Image v15.1(4)M4]' },
+      { name: 'c3750-ipservicesk9-mz.122-55.SE10.bin', size: '12.2 MB', type: 'Cisco IOS Image', content: '[Binary Cisco Catalyst 3750 Image]' },
+      { name: 'router-running-config.cfg', size: '2.4 KB', type: 'Router Config', content: '!\nversion 15.1\nservice timestamps log datetime\nhostname Router1\n!\ninterface GigabitEthernet0/0\n ip address 10.0.1.1 255.255.255.0\n no shutdown\n!\nrouter ospf 1\n network 10.0.1.0 0.0.0.255 area 0\n!\nend\n' },
+      { name: 'switch-vlan-database.dat', size: '1.1 KB', type: 'Router Config', content: 'VLAN 1: default\nVLAN 10: Management\nVLAN 20: Engineering\nVLAN 30: Guest\n' },
+      { name: 'enterprise-banner-motd.txt', size: '240 B', type: 'Text File', content: '*************************************************\n* WARNING: UNAUTHORIZED ACCESS IS PROHIBITED!   *\n* All activities are monitored and logged.      *\n*************************************************\n' }
+    ]
+  }
+
+  const aaa = {
+    enabled: isAll || role === 'aaa',
+    port: 1812,
+    secret: 'cisco123',
+    nas_clients: [
+      { ip: '10.0.1.1', secret: 'cisco123' },
+      { ip: '10.0.1.2', secret: 'cisco123' }
+    ],
+    users: [
+      { username: 'admin', password: 'Cisco123!', privilege: 15 },
+      { username: 'operator', password: 'Operator123!', privilege: 7 },
+      { username: 'guest', password: 'Guest123!', privilege: 1 }
+    ]
+  }
+
+  const mail = {
+    enabled: isAll || role === 'mail',
+    domain: 'lab.net',
+    users: ['admin@lab.net', 'alice@lab.net', 'bob@lab.net', 'student@lab.net'],
+    inbox: [
+      { id: 'm1', from: 'admin@lab.net', to: 'alice@lab.net', subject: 'Xush kelibsiz — NetLab korporativ pochtasi', body: 'Salom Alice! NetLab serverida sizning pochtangiz muvaffaqiyatli faollashtirildi.', date: '10:05' },
+      { id: 'm2', from: 'noc@lab.net', to: 'admin@lab.net', subject: 'Router R1 link UP hodisasi', body: "eth1 interfeysi faollashdi va OSPF qo'shnichilik to'liq o'rnatildi.", date: '10:12' }
+    ]
+  }
+
+  return { role, http, dns, dhcp, syslog, ntp, tftp, aaa, mail }
+}
+
+export function applyServerRolePreset(config: Record<string, any>, role: ServerRole): Record<string, any> {
+  const newServices = createDefaultServerServices(role)
+  if (config.services?.http?.files) newServices.http!.files = { ...config.services.http.files }
+  if (config.services?.dns?.records) newServices.dns!.records = [...config.services.dns.records]
+  if (config.services?.tftp?.files) newServices.tftp!.files = [...config.services.tftp.files]
+  if (config.services?.aaa?.users) newServices.aaa!.users = [...config.services.aaa.users]
+  config.role = role
+  config.services = newServices
+  if (newServices.dhcp?.pools?.length) {
+    config.dhcp_server = { pools: newServices.dhcp.pools }
+  }
+  return config
+}
+
+export async function setServerPreset(name: string, role: ServerRole) {
+  const before = S().project
+  const p = mutate((p) => {
+    const d = p.devices[name]
+    if (d) {
+      d.config = applyServerRolePreset(d.config || {}, role)
+    }
+  })
+  toast(`${name}: ${serverRoleLabel(role)} roli qo'llandi`, 'ok')
+  return live(async () => {
+    try {
+      await api.post(`/api/device/${name}/services/preset`, { preset: role, role })
+    } catch {
+      await api.put(`/api/net/device/${name}/config`, { project: p })
+    }
+  }, undefined, before)
+}
+
+function defaultConfig(p: Project, type: DeviceType, rolePreset?: ServerRole): Record<string, any> {
   switch (type) {
-    case 'host': case 'server': return { interfaces: {}, gateway: '', routes: [] }
+    case 'server': {
+      const role = rolePreset || 'multi'
+      const services = createDefaultServerServices(role)
+      return {
+        interfaces: {},
+        gateway: '',
+        routes: [],
+        role,
+        services,
+        dhcp_server: services.dhcp ? { pools: services.dhcp.pools } : undefined,
+      }
+    }
+    case 'host':
+    case 'laptop':
+    case 'workstation':
+    case 'tablet':
+    case 'iot':
+    case 'ipphone':
+    case 'smartphone':
+      return { interfaces: {}, gateway: '', routes: [] }
     case 'switch': return { mode: 'standalone', stp: false, controller: '' }
     case 'p4switch': return { program: Object.keys(p.p4_programs)[0] || '', runtime: '' }
     case 'router': return { interfaces: {}, daemons: ['ospfd'], startup: '', routes: [] }
@@ -163,17 +410,18 @@ function defaultConfig(p: Project, type: DeviceType): Record<string, any> {
 }
 
 // ---------------- qurilmalar ----------------
-export async function addDevice(type: DeviceType, x: number, y: number) {
+export async function addDevice(type: DeviceType, x: number, y: number, rolePreset?: ServerRole) {
   const before = S().project
   let name = ''
   const p = mutate((p) => {
     if (type === 'p4switch' && !Object.keys(p.p4_programs).length && S().templates.p4.l2_switch) p.p4_programs.l2_switch = S().templates.p4.l2_switch
     if (type === 'sdnrouter' && !Object.keys(p.controllers).length && S().templates.sdn.l3_router) p.controllers.c1 = { code: S().templates.sdn.l3_router, port: 6653 }
+    const role = type === 'server' ? (rolePreset || S().placeRole || 'multi') : undefined
     const pre = TYPE_PREFIX[type]
     let i = 1; while (p.devices[pre + i]) i++
     name = pre + i
     const id = Object.values(p.devices).reduce((m, d) => Math.max(m, d.id || 0), 0) + 1
-    p.devices[name] = { id, type, x: Math.round(x), y: Math.round(y), config: defaultConfig(p, type) }
+    p.devices[name] = { id, type, x: Math.round(x), y: Math.round(y), config: defaultConfig(p, type, role) }
   })
   set({ selection: { kind: 'device', id: name } })
   if (!await live(() => api.post('/api/net/device/' + name, { project: p }), undefined, before)) return null
@@ -186,8 +434,38 @@ export async function removeDevice(name: string) {
     for (const x of Object.values(portsOf(p, name))) delete p.links[x.lid]
     delete p.devices[name]
   })
-  set((s) => ({ selection: s.selection?.id === name ? null : s.selection, wins: s.wins.filter((w) => !(w.kind === 'device' && w.ref === name)) }))
+  set((s) => {
+    let nextSel = s.selection
+    if (s.selection?.kind === 'device' && s.selection.id === name) {
+      nextSel = null
+    } else if (s.selection?.kind === 'multi') {
+      const remaining = s.selection.ids.filter((id) => id !== name)
+      nextSel = remaining.length > 1 ? { kind: 'multi', ids: remaining } : remaining.length === 1 ? { kind: 'device', id: remaining[0] } : null
+    }
+    return {
+      selection: nextSel,
+      wins: s.wins.filter((w) => !(w.kind === 'device' && w.ref === name)),
+    }
+  })
   await live(() => api.del('/api/net/device/' + name), undefined, before)
+}
+
+export async function removeDevices(names: string[]) {
+  const before = S().project
+  const nameSet = new Set(names)
+  mutate((p) => {
+    for (const name of names) {
+      for (const x of Object.values(portsOf(p, name))) delete p.links[x.lid]
+      delete p.devices[name]
+    }
+  })
+  set((s) => ({
+    selection: null,
+    wins: s.wins.filter((w) => !(w.kind === 'device' && nameSet.has(w.ref))),
+  }))
+  for (const name of names) {
+    await live(() => api.del('/api/net/device/' + name), undefined, before)
+  }
 }
 
 export function renameDevice(oldName: string, newName: string) {
@@ -215,6 +493,23 @@ export function moveDevice(name: string, x: number, y: number, persist = false) 
   const p = S().project
   const d = p.devices[name]; if (!d) return
   const np = { ...p, devices: { ...p.devices, [name]: { ...d, x, y } } }
+  set({ project: np, dirty: persist ? true : S().dirty })
+  if (persist) storage.set('netlab.draft', np)
+}
+
+export function moveDevices(deltas: Record<string, { x: number; y: number }>, persist = false) {
+  const p = S().project
+  const nextDevices = { ...p.devices }
+  let changed = false
+  for (const [name, pos] of Object.entries(deltas)) {
+    const d = p.devices[name]
+    if (d && (d.x !== pos.x || d.y !== pos.y)) {
+      nextDevices[name] = { ...d, x: pos.x, y: pos.y }
+      changed = true
+    }
+  }
+  if (!changed) return
+  const np = { ...p, devices: nextDevices }
   set({ project: np, dirty: persist ? true : S().dirty })
   if (persist) storage.set('netlab.draft', np)
 }
@@ -255,7 +550,7 @@ export async function removeLink(lid: string) {
     }
     delete p.links[lid]
   })
-  set((s) => ({ selection: s.selection?.id === lid ? null : s.selection }))
+  set((s) => ({ selection: s.selection?.kind === 'link' && s.selection.id === lid ? null : s.selection }))
   await live(() => api.del('/api/net/link/' + lid), undefined, before)
 }
 
@@ -271,15 +566,17 @@ export async function updateLink(lid: string, params?: Partial<LinkParams> | nul
 
 // ---------------- tarmoq / saqlash ----------------
 export async function startNet() {
-  const v = await api.post<{ errors: string[] }>('/api/validate', S().project)
+  let v: { errors: string[] }
+  try { v = await api.post<{ errors: string[] }>('/api/validate', S().project) }
+  catch (e: unknown) { toast(formatApiError(e, 'Tekshiruvda xatolik'), 'error'); return }
   if (v.errors.length) { toast('Loyiha xatolari:\n• ' + v.errors.slice(0, 6).join('\n• '), 'error'); return }
   set({ busy: 'Tarmoq ishga tushirilmoqda...' })
   try { set({ status: await api.post('/api/net/start', { project: S().project }) }); toast('Tarmoq ishga tushdi', 'ok') }
-  catch (e: any) { toast(e.message, 'error') } finally { set({ busy: null }) }
+  catch (e: unknown) { toast(formatApiError(e, 'Tarmoq ishga tushmadi'), 'error') } finally { set({ busy: null }) }
 }
 export async function stopNet() {
   set({ busy: "To'xtatilmoqda..." })
-  try { set({ status: await api.post('/api/net/stop') }) } catch (e: any) { toast(e.message, 'error') } finally { set({ busy: null, stats: {} }) }
+  try { set({ status: await api.post('/api/net/stop') }) } catch (e: unknown) { toast(formatApiError(e, "To'xtatishda xatolik"), 'error') } finally { set({ busy: null, stats: {} }) }
 }
 export async function saveProject(name?: string) {
   const n = name || S().project.name
@@ -290,7 +587,8 @@ export async function saveProject(name?: string) {
 }
 
 // ---------------- kanvas rejimi / oynalar ----------------
-export const setMode = (mode: Mode, placeType: DeviceType | null = null) => set({ mode, placeType, linkSrc: null, ...(mode !== 'pick' ? { pickCb: null } : {}) })
+export const setMode = (mode: Mode, placeType: DeviceType | null = null, placeRole: ServerRole | null = null) => set({ mode, placeType, placeRole: mode === 'place' ? placeRole : null, linkSrc: null, pingSrc: null, ...(mode !== 'pick' ? { pickCb: null } : {}) })
+export const setPingSrc = (pingSrc: string | null) => set({ pingSrc })
 export const pickPoint = (cb: (x: number, y: number) => void) => set({ mode: 'pick', pickCb: cb })
 export const setActiveTab = (activeTab: ActiveTab) => set({ activeTab })
 export const toggleSidebar = () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed }))
@@ -342,5 +640,11 @@ export function toggleTheme() {
   set({ theme: dark ? 'dark' : 'light' })      // grafiklar CSS ranglarini qayta o'qiydi
 }
 
-export const devLabel = (t: string) => S().info?.device_types[t]?.label || t
+export const devLabel = (t: string) => {
+  const lbl = S().info?.device_types[t]?.label
+  if (lbl) return lbl
+  if (t === 'tablet') return 'Planshet'
+  if (t === 'iot') return 'IoT Qurilma / Kamera'
+  return t
+}
 export type { Device }

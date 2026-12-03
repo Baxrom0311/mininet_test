@@ -1,6 +1,5 @@
 """IS-IS weighted SPF/area validation and optional ns-3 packet checks."""
 
-import copy
 import importlib.util
 import json
 import os

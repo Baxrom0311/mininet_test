@@ -21,7 +21,7 @@ import time
 import uuid
 
 from lab.real_lock import serial_real_test
-from lab.benchmarks.scale_resources import Sampler, process_usage  # public compatibility imports
+from lab.benchmarks.scale_resources import Sampler, process_usage  # noqa: F401 -- public compatibility imports
 from lab.topogen import generate
 
 

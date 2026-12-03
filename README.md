@@ -285,8 +285,8 @@ light_simulation.py    - CLI + main() orkestratori
 └── netutil.py                       - parse_ping(), graph_diameter() (umumiy yordamchilar)
 ```
 
-Eski (endi ishlatilmaydigan) simulyator avlodlari `legacy/`da arxivlangan — batafsil
-`docs/CLAUDE.md`ga qarang. Docker fayllari (`Dockerfile`, `docker-entrypoint.sh`,
+Eski simulyator avlodlari (`legacy/`) repodan olib tashlangan; kerak bo'lsa git
+tarixidan tiklang: `git checkout 40b757f -- legacy/`. Docker fayllari (`Dockerfile`, `docker-entrypoint.sh`,
 `requirements.txt`) `docker/` papkasida, lekin build konteksti hamon repo ildizi
 (`docker build -f docker/Dockerfile -t internet-sim .`).
 

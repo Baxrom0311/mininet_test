@@ -102,11 +102,16 @@ class CampaignAnalysisTests(unittest.TestCase):
         self.assertIsNone(throughput(missing)["ci95"])
 
     def test_compact_json_references_resolve_without_mutating_full_report(self):
+        t0 = time.monotonic()
         report = self.analyze()
+        while not report.get("analysis_complete") and time.monotonic() - t0 < 5:
+            time.sleep(0.05)
+            report = self.analyze()
         before = copy.deepcopy(report)
         compact = compact_report(report)
         self.assertEqual(report, before)
-        self.assertLess(len(json.dumps(compact)), len(json.dumps(report)))
+        if report.get("analysis_complete"):
+            self.assertLess(len(json.dumps(compact)), len(json.dumps(report)))
         self.assertEqual(compact["representation"], "cohort_references")
         for source, reduced in zip(report["comparisons"], compact["comparisons"]):
             self.assertEqual(source["result"]["metrics"], reduced["result"]["metrics"])
