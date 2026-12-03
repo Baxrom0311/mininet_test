@@ -221,7 +221,7 @@ class TestFrrConfigLines:
         lines = mcast.frr_config_lines("r1", cfg, iface_names)
         text = "\n".join(lines)
         assert "conf t" in text
-        assert "router pim" in text and " rp 10.0.0.1 224.0.0.0/4" in text  # FRR 10 sintaksisi
+        assert "ip pim rp 10.0.0.1 224.0.0.0/4" in text
         assert "interface r1-eth1" in text
         assert "ip pim" in text
         assert "ip igmp" in text

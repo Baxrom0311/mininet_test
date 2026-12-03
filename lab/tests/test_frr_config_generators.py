@@ -6,7 +6,7 @@ Qamrab olingan muammolar:
   * Bo'sh/noto'g'ri kirish (router_id, ASN, prefix, vrid, vip, rp)
   * Ikki marta qo'shiladigan buyruqlar (network, redistribute)
   * Area/ASN/prefix validatsiyasi
-  * FRR 10.x PIM sintaksisi: 'router pim' / 'rp ...' (eski 'ip pim rp' emas)
+  * PIM RP: global 'ip pim rp ...' (FRR 8.x va 10.x ikkalasida ishlaydi)
   * IS-IS: dev["config"] yo'q bo'lsa crash emas; ic=None bo'lsa crash emas
   * VRRP: vrid/vip yo'q bo'lsa ValueError
 """
@@ -514,26 +514,14 @@ def _pim_cfg(rp=None, interfaces=None):
 
 
 class TestPimFrrConfigLines:
-    # ── FRR 10.x syntax ─────────────────────────────
+    # ── RP: FRR 8.x (Ubuntu 24.04 CI) va 10.x ikkalasida ishlaydigan global buyruq ──
 
-    def test_rp_uses_router_pim_context(self):
-        """FRR 10.x: 'ip pim rp' o'rniga 'router pim' / 'rp ...' ishlatiladi."""
+    def test_rp_uses_global_ip_pim_rp(self):
         lines = frr_config_lines("r1", _pim_cfg(rp="10.0.0.1"), [])
-        combined = " ".join(lines)
-        assert "router pim" in combined, "FRR 10.x: 'router pim' konteksti bo'lishi kerak"
-        assert "ip pim rp" not in combined, "FRR 10.x: 'ip pim rp' global buyruq ishlatilmasin"
+        assert "ip pim rp 10.0.0.1 224.0.0.0/4" in lines
+        assert "router pim" not in lines, "'router pim' FRR 8.x da yo'q — ishlatilmasin"
 
-    def test_rp_command_format(self):
-        lines = frr_config_lines("r1", _pim_cfg(rp="10.0.0.1"), [])
-        # Expect: router pim, then 'rp 10.0.0.1 224.0.0.0/4', then exit
-        rp_idx = next((i for i, l in enumerate(lines) if l == "router pim"), None)
-        assert rp_idx is not None, "'router pim' topilmadi"
-        assert any("rp 10.0.0.1 224.0.0.0/4" in l for l in lines[rp_idx:]), \
-            "RP yozuvi to'g'ri emas"
-        exit_after = lines[rp_idx + 2] if rp_idx + 2 < len(lines) else ""
-        assert exit_after == "exit", "router pim bloki 'exit' bilan yopilishi kerak"
-
-    def test_no_rp_no_router_pim(self):
+    def test_no_rp_no_rp_command(self):
         lines = frr_config_lines("r1", _pim_cfg(), ["r1-eth0"])
         assert "router pim" not in lines
         assert "ip pim rp" not in lines
