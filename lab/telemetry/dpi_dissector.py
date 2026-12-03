@@ -13,7 +13,7 @@ import re
 import socket
 import struct
 import time
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional
 
 
 ICMP4_TYPES = {
@@ -61,8 +61,9 @@ def calculate_rfc3550_jitter(prev_jitter: float, prev_transit: float, curr_trans
     d = |curr_transit - prev_transit|
     J(i) = J(i-1) + (d - J(i-1)) / 16.0
     """
-    d = abs(curr_transit - prev_transit)
-    return prev_jitter + (d - prev_jitter) / 16.0
+    prev_j = max(0.0, float(prev_jitter))
+    d = abs(float(curr_transit) - float(prev_transit))
+    return max(0.0, prev_j + (d - prev_j) / 16.0)
 
 
 def mac_bytes_to_str(b: bytes) -> str:
@@ -147,13 +148,13 @@ class UDPJitterTracker:
                 "total_pkts": 1,
             }
 
-        delta_ms = (arrival_time - st["last_arrival"]) * 1000.0
+        delta_ms = max(0.0, (arrival_time - st["last_arrival"]) * 1000.0)
         curr_transit = transit_ms if transit_ms is not None else delta_ms
         prev_transit = st["last_transit"]
         new_jitter = calculate_rfc3550_jitter(st["jitter_ms"], prev_transit, curr_transit)
         st["jitter_ms"] = new_jitter
         st["last_transit"] = curr_transit
-        st["last_arrival"] = arrival_time
+        st["last_arrival"] = max(st["last_arrival"], arrival_time)
         st["total_pkts"] += 1
 
         if seq is not None and st["last_seq"] is not None:
@@ -162,7 +163,7 @@ class UDPJitterTracker:
                 st["lost_pkts"] += (diff - 1)
             elif diff < 0:
                 st["out_of_order"] += 1
-            st["last_seq"] = seq
+            st["last_seq"] = max(st["last_seq"], seq)
 
         return {
             "jitter_ms": round(new_jitter, 3),
@@ -425,6 +426,40 @@ class DPIDissector:
     def _detect_app(sport: int, dport: int, payload: bytes) -> Optional[str]:
         """Port va xom yuklama asosida L7 protokolini aniqlaydi."""
         ports = {sport, dport}
+
+        # VXLAN Overlay (UDP 4789)
+        if 4789 in ports:
+            if len(payload) >= 8 and (payload[0] & 0x08):
+                vni = (payload[4] << 16) | (payload[5] << 8) | payload[6]
+                return f"VXLAN (VNI {vni})"
+            return "VXLAN Encapsulation"
+
+        # WireGuard VPN (UDP 51820)
+        if 51820 in ports:
+            if len(payload) >= 4:
+                msg_type = payload[0]
+                type_names = {1: "Handshake Initiation", 2: "Handshake Response", 3: "Cookie Reply", 4: "Transport Data"}
+                return f"WireGuard ({type_names.get(msg_type, 'Packet')})"
+            return "WireGuard VPN"
+
+        # QUIC / HTTP/3 (UDP 443 / 8443)
+        if (443 in ports or 8443 in ports) and len(payload) >= 5:
+            first_byte = payload[0]
+            if first_byte & 0x80:  # Long Header
+                quic_type = (first_byte & 0x30) >> 4
+                types_map = {0: "Initial", 1: "0-RTT", 2: "Handshake", 3: "Retry"}
+                return f"HTTP/3 QUIC ({types_map.get(quic_type, 'Long Header')})"
+            elif first_byte & 0x40:  # Short Header 1-RTT
+                return "HTTP/3 QUIC (1-RTT Data)"
+
+        # BGP Routing (TCP 179)
+        if 179 in ports:
+            if len(payload) >= 19 and payload[:16] == b"\xff" * 16:
+                bgp_type = payload[18]
+                bgp_names = {1: "OPEN", 2: "UPDATE", 3: "NOTIFICATION", 4: "KEEPALIVE", 5: "ROUTE-REFRESH"}
+                return f"BGP ({bgp_names.get(bgp_type, f'Type {bgp_type}')})"
+            return "BGP Routing"
+
         if 80 in ports or 8080 in ports:
             return "HTTP"
         if 443 in ports or 8443 in ports:
@@ -444,6 +479,10 @@ class DPIDissector:
         if 5004 in ports or 5005 in ports:
             return "RTP"
         if 6633 in ports or 6653 in ports:
+            if len(payload) >= 4:
+                of_ver = payload[0]
+                of_type = payload[1]
+                return f"OpenFlow v{of_ver}.0 (Type {of_type})"
             return "OpenFlow"
 
         # Bayt tekshiruvi (masalan HTTP metodlari)

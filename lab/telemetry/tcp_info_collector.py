@@ -513,12 +513,12 @@ class TCPInfoCollector:
 
     def collect_live_node(self, node_name: str, node_obj: Any = None) -> List[Dict[str, Any]]:
         """Mininet tugunidan (namespace ichida) jonli `ss` natijalarini oladi."""
-        cmd = "ss -tiemOn state connected"
+        cmd_argv = ["ss", "-tiemOn", "state", "connected"]
         try:
             if node_obj is not None and hasattr(node_obj, "cmd"):
-                out = node_obj.cmd(cmd)
+                out = node_obj.cmd("ss -tiemOn state connected")
             else:
-                r = subprocess.run(cmd.split(), capture_output=True, text=True, timeout=2.0)
+                r = subprocess.run(cmd_argv, capture_output=True, text=True, timeout=2.0)
                 out = r.stdout
             return self.collect_from_output(out, node=node_name)
         except Exception:
@@ -535,30 +535,38 @@ class TCPInfoCollector:
         base_rtt: float = 10.0,
         algo: str = "cubic",
         node: str = "localhost",
+        bottleneck_bps: Optional[float] = None,
     ) -> TCPInfoSample:
         """Kuzatuv paneli va testlar uchun realistik TCP dinamikasini generatsiya qiladi."""
-        now = time.time() + float(step)
+        eff_step = max(0, int(step))
+        eff_base_rtt = max(0.1, float(base_rtt))
+        now = time.time() + float(eff_step)
         if has_loss:
             cwnd = 10
             ssthresh = 16
             ca_state = "recovery"
             retrans = 1
             total_retrans = 1
-        elif step < 4:
-            cwnd = int(min(64, 4 * math.pow(2.0, step)))
+        elif eff_step < 4:
+            cwnd = int(min(64, 4 * math.pow(2.0, eff_step)))
             ssthresh = 32
             ca_state = "open"
             retrans = 0
             total_retrans = 0
         else:
-            cwnd = min(64, 16 + (step - 4) * 2)
+            cwnd = min(64, 16 + (eff_step - 4) * 2)
             ssthresh = 32
             ca_state = "open"
             retrans = 0
             total_retrans = 0
 
-        rtt = base_rtt + (cwnd / 20.0)
+        rtt = eff_base_rtt + (cwnd / 20.0)
         delivery_rate = (cwnd * 1460 * 8) / (max(0.001, rtt / 1000.0))
+        if bottleneck_bps is not None:
+            if float(bottleneck_bps) <= 0.0:
+                delivery_rate = 0.0
+            else:
+                delivery_rate = min(delivery_rate, float(bottleneck_bps))
 
         return TCPInfoSample(
             src_ip=src_ip,
@@ -572,9 +580,9 @@ class TCPInfoCollector:
             rttvar_ms=round(rtt * 0.1, 2),
             retrans=retrans,
             total_retrans=total_retrans,
-            bytes_acked=step * 14600,
-            bytes_received=step * 29200,
-            bytes_sent=step * 14600 + 4000,
+            bytes_acked=eff_step * 14600,
+            bytes_received=eff_step * 29200,
+            bytes_sent=eff_step * 14600 + 4000,
             delivery_rate_bps=round(delivery_rate, 1),
             pacing_rate_bps=round(delivery_rate * 1.2, 1),
             send_rate_bps=round(delivery_rate, 1),
@@ -595,30 +603,46 @@ class TCPInfoCollector:
         node: str = "h1",
         algo: str = "cubic",
         base_rtt_ms: float = 12.0,
+        bottleneck_bps: Optional[float] = None,
+        seed: Optional[int] = None,
     ) -> Dict[str, Any]:
         """Demo rejim va testlar uchun realistik TCP transport oqimi simulyatsiyasi."""
-        cycle_t = t % 25.0
+        eff_t = max(0.0, float(t))
+        eff_base_rtt = max(0.5, float(base_rtt_ms))
+        cycle_idx = int(eff_t // 25.0)
+        cycle_t = eff_t % 25.0
         if cycle_t < 6.0:
             cwnd = int(min(64, 4 * math.pow(1.5, cycle_t)))
             ca_state = "open"
             retrans = 0
+            total_retrans = cycle_idx * 3
         elif cycle_t < 20.0:
             phase_t = cycle_t - 6.0
             cwnd = int(min(128, 25 + phase_t * 3.5))
             ca_state = "open"
             retrans = 0
+            total_retrans = cycle_idx * 3
         elif cycle_t < 22.0:
             cwnd = max(10, int(70 * 0.5))
             ca_state = "recovery"
-            retrans = random.randint(1, 3)
+            # Monotonic cumulative retransmissions across the recovery window
+            retrans = 1 if cycle_t < 20.7 else (2 if cycle_t < 21.4 else 3)
+            total_retrans = cycle_idx * 3 + retrans
         else:
             cwnd = 35 + int((cycle_t - 22.0) * 2)
             ca_state = "open"
             retrans = 0
+            total_retrans = (cycle_idx + 1) * 3
 
-        rtt_jitter = random.gauss(0, base_rtt_ms * 0.08)
-        current_rtt = max(1.0, base_rtt_ms + (cwnd / 40.0) + rtt_jitter)
+        rng = random.Random(seed) if seed is not None else random
+        rtt_jitter = abs(rng.gauss(0, eff_base_rtt * 0.08))
+        current_rtt = max(eff_base_rtt, eff_base_rtt + (cwnd / 40.0) + rtt_jitter)
         delivery_rate = (cwnd * 1460 * 8) / (max(0.001, current_rtt / 1000.0))
+        if bottleneck_bps is not None:
+            if float(bottleneck_bps) <= 0.0:
+                delivery_rate = 0.0
+            else:
+                delivery_rate = min(delivery_rate, float(bottleneck_bps))
 
         sample = TCPInfoSample(
             src_ip=src_ip,
@@ -629,19 +653,19 @@ class TCPInfoCollector:
             snd_cwnd=cwnd,
             snd_ssthresh=64 if cycle_t >= 6.0 else None,
             rtt_ms=round(current_rtt, 3),
-            rttvar_ms=round(abs(rtt_jitter) * 1.5, 3),
+            rttvar_ms=round(rtt_jitter * 1.5, 3),
             retrans=retrans,
-            total_retrans=int(t // 25) * 3 + retrans,
-            bytes_acked=int(t * 125000),
-            bytes_received=int(t * 850000),
-            bytes_sent=int(t * 125000) + 2000,
+            total_retrans=total_retrans,
+            bytes_acked=int(eff_t * 125000),
+            bytes_received=int(eff_t * 850000),
+            bytes_sent=int(eff_t * 125000) + 2000,
             delivery_rate_bps=round(delivery_rate, 1),
             pacing_rate_bps=round(delivery_rate * 1.2, 1),
             send_rate_bps=round(delivery_rate, 1),
             ca_state=ca_state,
             congestion_algo=algo,
             node=node,
-            timestamp=t,
+            timestamp=eff_t,
         )
         data = sample.to_dict()
         data["stream_id"] = stream_id

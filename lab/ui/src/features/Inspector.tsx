@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Cable, Folder, Radio, X } from 'lucide-react'
+import { Cable, Folder, Layers, Radio, Scissors, Trash2, X } from 'lucide-react'
 import { DeviceIcon } from '@/components/DeviceIcon'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -7,7 +7,9 @@ import { Field, Input, Textarea } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { toast } from '@/components/ui/toast'
 import { fmtBps } from '@/lib/format'
-import { devLabel, mutate, openWin, portsOf, removeDevice, removeLink, running, select, setInspectorOpen, updateLink, useStore } from '@/lib/store'
+import { alignDevices, distributeDevices, type AlignmentType } from '@/lib/marquee'
+import { devLabel, moveDevices, mutate, openWin, portsOf, pushHistory, removeDevice, removeDevices, removeLink, running, select, setInspectorOpen, updateLink, useStore } from '@/lib/store'
+import type { DeviceType } from '@/lib/types'
 import { apConfig, linkEstimate } from '@/lib/wifi'
 
 function Head({
@@ -70,6 +72,8 @@ export function Inspector({ onClose }: { onClose?: () => void }) {
         <DeviceInsp name={sel.id} onClose={handleClose} />
       ) : sel?.kind === 'link' && project.links[sel.id] ? (
         <LinkInsp key={sel.id} lid={sel.id} onClose={handleClose} />
+      ) : sel?.kind === 'multi' ? (
+        <MultiInsp ids={sel.ids} onClose={handleClose} />
       ) : (
         <ProjectInsp onClose={handleClose} />
       )}
@@ -135,25 +139,97 @@ function ProjectInsp({ onClose }: { onClose?: () => void }) {
   )
 }
 
+export const DEVICE_TYPE_LABELS: Record<DeviceType, string> = {
+  router: 'Cisco L3 Marshrutizator (Router)',
+  switch: 'L2 Kommutator (Switch)',
+  p4switch: 'BMv2 Dasturlanuvchi P4 Switch',
+  sdnrouter: 'SDN OpenFlow L3 Router',
+  wifiap: '802.11 ax/ac Simsiz Kirish Nuqtasi (AP)',
+  host: 'Desktop PC (Shaxsiy kompyuter)',
+  laptop: 'Noutbuk (Laptop Wi-Fi / Ethernet)',
+  workstation: 'Ish stansiyasi (High-End Workstation)',
+  server: 'Server (Tarmoq xizmatlari)',
+  ipphone: 'IP Telefon (VoIP / SIP Phone)',
+  smartphone: 'Smartfon (Mobil Wi-Fi Terminal)',
+  tablet: 'Planshet (Mobil Simsiz Terminal)',
+  iot: 'IoT Qurilma / Sensor',
+}
+
 function DeviceInsp({ name, onClose }: { name: string; onClose?: () => void }) {
   const p = useStore((s) => s.project)
+  const isRunning = useStore((s) => s.status.running)
+  const wifi = useStore((s) => s.info?.wifi)
   const d = p.devices[name]
   if (!d) return null
   const cfg = d.config || {}
   const ports = portsOf(p, name)
   const rows: [string, React.ReactNode][] = [
-    ['Tur', devLabel(d.type)],
+    ['Tur', DEVICE_TYPE_LABELS[d.type] || devLabel(d.type)],
     ['ID / dpid', `${d.id} / ${d.id.toString(16).padStart(16, '0')}`],
   ]
+  if (cfg.role) rows.push(['Server vazifasi', cfg.role])
   if (cfg.mode) rows.push(['Rejim', cfg.mode + (cfg.stp ? ' + STP' : '')])
   if (cfg.controller) rows.push(['Kontroller', cfg.controller])
   if (cfg.program) rows.push(['P4 dastur', cfg.program])
   if (cfg.daemons) rows.push(['FRR', ['zebra', 'staticd', ...cfg.daemons].join(', ')])
   if (cfg.gateway) rows.push(['Gateway', cfg.gateway])
-  if (d.type === 'wifiap') {
-    const c = apConfig(useStore.getState().info?.wifi, d)
-    rows.push(['Radio', `${c.standard.replace('80211', '802.11')} · ${c.band} GHz · kanal ${c.channel} · ${c.tx_power} dBm`])
+
+  // VoIP Holati va sozlamalari
+  const isPhone = d.type === 'ipphone' || !!cfg.extension
+  if (isPhone) {
+    const ext = cfg.extension || String(100 + d.id)
+    const pbx = cfg.sip_server || '10.0.1.254'
+    const codec = cfg.codec || 'g711'
+    rows.push([
+      'VoIP Holati',
+      <span key="voip-st" className="inline-flex items-center gap-1 font-semibold text-emerald-400">
+        <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_4px_#34d399]" />
+        {isRunning ? 'Registered (200 OK)' : 'Standby'}
+      </span>,
+    ])
+    rows.push(['Ichki raqam', ext])
+    rows.push(['SIP PBX Server', pbx])
+    rows.push(['VoIP Kodek', codec === 'g729' ? 'G.729 (8 kbps)' : 'G.711u (64 kbps)'])
   }
+
+  // Wi-Fi Holati va stansiya ma'lumotlari
+  if (d.type === 'wifiap') {
+    const c = apConfig(wifi, d)
+    rows.push(['Radio', `${c.standard.replace('80211', '802.11')} · ${c.band} GHz · kanal ${c.channel} · ${c.tx_power} dBm`])
+  } else {
+    const wifiLinks = Object.entries(p.links).filter(
+      ([_, l]) => (l.a.dev === name || l.b.dev === name) && l.params?.medium === 'wifi'
+    )
+    const activeWifi = wifiLinks.find(([_, l]) => l.up !== false)
+    const wifiApName = activeWifi
+      ? (activeWifi[1].a.dev === name ? activeWifi[1].b.dev : activeWifi[1].a.dev)
+      : cfg.wifi_associated_ap || null
+
+    if (wifiApName || d.type === 'laptop' || d.type === 'smartphone') {
+      const apDev = wifiApName ? p.devices[wifiApName] : null
+      const ssid = apDev?.config?.ssid || (wifiApName ? 'netlab-' + wifiApName : cfg.wifi_ssid || null)
+      const est = activeWifi && wifi ? linkEstimate(wifi, p, activeWifi[0]) : null
+
+      if (ssid) {
+        rows.push([
+          'Wi-Fi Holati',
+          <span key="wifi-st" className="inline-flex items-center gap-1 font-semibold text-sky-400">
+            <span className="h-1.5 w-1.5 rounded-full bg-sky-400 shadow-[0_0_4px_#38bdf8]" />
+            {activeWifi ? 'Ulangan (Connected)' : 'Standby'}
+          </span>,
+        ])
+        rows.push(['Wi-Fi SSID', ssid])
+        if (wifiApName) rows.push(['Kirish nuqtasi', wifiApName])
+        if (est) {
+          rows.push(['Wi-Fi Signal', `${est.rssi_dbm.toFixed(1)} dBm (SNR ${est.snr_db.toFixed(1)} dB)`])
+          rows.push(['Wi-Fi Tezlik', `~${est.thr_mbps.toFixed(1)} Mbit/s (MCS${est.mcs})`])
+        }
+      } else {
+        rows.push(['Wi-Fi', <span key="wifi-none" className="text-muted-foreground">Ulanmagan (AP qidirilmoqda)</span>])
+      }
+    }
+  }
+
   Object.keys(ports)
     .map(Number)
     .sort((a, b) => a - b)
@@ -170,6 +246,16 @@ function DeviceInsp({ name, onClose }: { name: string; onClose?: () => void }) {
         <KV rows={rows} />
         <div className="grid grid-cols-2 gap-1.5 pt-1">
           <Button size="sm" className="col-span-2" onClick={() => open()}>Qurilmaga kirish (Terminal)</Button>
+          {isPhone && (
+            <Button size="sm" variant="secondary" className="col-span-2 bg-sky-600 hover:bg-sky-500 text-white" onClick={() => open('voip')}>
+              VoIP / SIP Teruvchi
+            </Button>
+          )}
+          {(d.type === 'laptop' || d.type === 'smartphone') && (
+            <Button size="sm" variant="secondary" className="col-span-2 bg-sky-600 hover:bg-sky-500 text-white" onClick={() => open('wifi')}>
+              Wi-Fi Sozlamalari
+            </Button>
+          )}
           <Button size="sm" variant="outline" onClick={() => open('cli')}>CLI</Button>
           <Button size="sm" variant="outline" onClick={() => open('tbl')}>Jadvallar</Button>
           <Button size="sm" variant="outline" onClick={() => open('hw')}>Hardware</Button>
@@ -193,7 +279,7 @@ function LinkInsp({ lid, onClose }: { lid: string; onClose?: () => void }) {
   if (!l) return null
   const prm = l.params
   const [f, setF] = useState({ bw: String(prm.bw), delay: prm.delay, jitter: prm.jitter, loss: String(prm.loss), queue: String(prm.queue) })
-  const ta = p.devices[l.a.dev]?.type, tb = p.devices[l.b.dev]?.type, L3 = ['host', 'server', 'router']
+  const ta = p.devices[l.a.dev]?.type, tb = p.devices[l.b.dev]?.type, L3 = ['host', 'laptop', 'workstation', 'tablet', 'server', 'iot', 'ipphone', 'smartphone', 'router']
   const canWifi = (ta === 'wifiap' && L3.includes(tb)) || (tb === 'wifiap' && L3.includes(ta))
   const est = wifi ? linkEstimate(wifi, p, lid) : null
 
@@ -300,6 +386,25 @@ function LinkInsp({ lid, onClose }: { lid: string; onClose?: () => void }) {
             Kabelni o'chirish
           </Button>
         </div>
+        <div className="pt-1 border-t">
+          <Button
+            size="sm"
+            variant={l.up === false ? "default" : "destructive"}
+            className="w-full gap-1.5 font-bold"
+            onClick={async () => {
+              const nextUp = l.up === false ? true : false
+              await updateLink(lid, null, nextUp)
+              if (!nextUp) {
+                toast(`✂️ Liniya '${lid}' uzildi! OPNET zaxira yo'lga qayta qurilish tahlili boshlandi.`, 'warn')
+              } else {
+                toast(`✅ Liniya '${lid}' tiklandi!`, 'ok')
+              }
+            }}
+          >
+            <Scissors className="h-3.5 w-3.5" />
+            <span>{l.up === false ? "Kabelni Tiklash (Restore)" : "OPNET: Liniyani Uzish (Cut Link)"}</span>
+          </Button>
+        </div>
         {isRunning && (
           <div className="flex flex-col gap-1.5 rounded-lg border p-2.5 text-xs">
             <div className="font-semibold text-[11px]">Jonli trafik</div>
@@ -323,6 +428,90 @@ function LinkInsp({ lid, onClose }: { lid: string; onClose?: () => void }) {
             </svg>
           </div>
         )}
+      </div>
+    </>
+  )
+}
+
+function MultiInsp({ ids, onClose }: { ids: string[]; onClose?: () => void }) {
+  const p = useStore((s) => s.project)
+  const isRunning = useStore((s) => s.status.running)
+  const validDevices = ids.map((id) => ({ id, dev: p.devices[id] })).filter((x) => !!x.dev)
+
+  const handleAlign = (type: AlignmentType) => {
+    const before = useStore.getState().project
+    const aligned = alignDevices(before.devices, ids, type)
+    if (Object.keys(aligned).length > 0) {
+      pushHistory(before)
+      moveDevices(aligned, true)
+      toast(`Qurilmalar tekislandi: ${type}`, 'ok')
+    }
+  }
+
+  const handleDistribute = (dir: 'horizontal' | 'vertical') => {
+    const before = useStore.getState().project
+    const distributed = distributeDevices(before.devices, ids, dir)
+    if (Object.keys(distributed).length > 0) {
+      pushHistory(before)
+      moveDevices(distributed, true)
+      toast(`Qurilmalar bir tekis taqsimlandi`, 'ok')
+    }
+  }
+
+  return (
+    <>
+      <Head
+        icon={<Layers className="h-4 w-4 text-primary" />}
+        title="Guruhlab tanlangan"
+        sub={`${validDevices.length} ta qurilma`}
+        onClose={onClose}
+      />
+      <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div className="rounded-lg border border-border/50 bg-card/30 p-2.5 space-y-2">
+          <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Tekislash (Alignment)</div>
+          <div className="grid grid-cols-3 gap-1">
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('left')}>⇤ Chap</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('center')}>⇥⇤ Markaz</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('right')}>⇥ O'ng</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('top')}>⇡ Yuqori</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('middle')}>⇣⇡ O'rta</Button>
+            <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleAlign('bottom')}>⇣ Past</Button>
+          </div>
+          {validDevices.length >= 3 && (
+            <div className="grid grid-cols-2 gap-1 pt-1 border-t border-border/40">
+              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleDistribute('horizontal')}>↔ Gorizontal</Button>
+              <Button variant="outline" size="sm" className="h-7 text-xs" onClick={() => handleDistribute('vertical')}>↕ Vertikal</Button>
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">Qurilmalar ro'yxati</div>
+          <div className="max-h-48 overflow-y-auto space-y-1 rounded-md border border-border/40 bg-card/20 p-1.5">
+            {validDevices.map(({ id, dev }) => (
+              <div key={id} className="flex items-center justify-between px-2 py-1 rounded bg-card/40 hover:bg-card/70 text-xs">
+                <span className="font-mono font-medium">{id}</span>
+                <span className="text-[10.5px] text-muted-foreground font-mono">{dev.type} ({dev.x}, {dev.y})</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="pt-2">
+          <Button
+            variant="destructive"
+            size="sm"
+            className="w-full gap-2"
+            disabled={isRunning}
+            onClick={() => {
+              removeDevices(ids)
+              onClose?.()
+            }}
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+            <span>Tanlanganlarni o'chirish ({validDevices.length})</span>
+          </Button>
+        </div>
       </div>
     </>
   )

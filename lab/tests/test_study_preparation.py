@@ -3,7 +3,7 @@
 import copy
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 from lab.drivers.base import EventBus
 from lab.drivers.demo_driver import DemoDriver

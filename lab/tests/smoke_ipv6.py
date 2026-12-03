@@ -6,7 +6,6 @@ NETLAB_SKIP_NS3=1 skips only packet simulations, never the model tests.
 
 import copy
 import importlib.util
-import ipaddress
 import json
 import os
 from pathlib import Path

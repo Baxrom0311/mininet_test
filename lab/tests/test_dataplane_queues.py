@@ -11,34 +11,25 @@ from __future__ import annotations
 
 import json
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 from fastapi.testclient import TestClient
 
 from lab.ospf import frr_config as ospf_frr_config
 from lab.server import create_app
-from lab.telemetry.manager import TelemetryManager
 from lab.telemetry.queue_tracker import (
-    BufferbloatAssessment,
-    QueueStats,
     QueueTracker,
     parse_rate_bps,
     parse_size_bytes,
     parse_time_ms,
 )
 from network_build import (
-    FRRRouter,
-    build_topology,
     generate_frr_conf,
     get_frr_neighbors,
     get_linux_fib_routes,
     measure_routing_convergence,
-    start_frr_router,
-    stop_frr_router,
-    topo_has_frr,
     verify_all_fib_routes,
     verify_fib_route,
-    wait_for_fib_route,
     wait_for_frr_convergence,
 )
 

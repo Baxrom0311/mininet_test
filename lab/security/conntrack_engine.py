@@ -10,15 +10,13 @@ Ushbu modul Netfilter / Linux conntrack xatti-harakatlarini modellashtiradi:
 
 from __future__ import annotations
 
-import copy
 import ipaddress
-import os
 import random
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 
 # TCP conntrack holatlari

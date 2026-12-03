@@ -12,7 +12,6 @@ import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
 
 import routing
-import topologies
 
 # Node nomlari uchun ruxsat etilgan format. '-' va bo'sh joy taqiqlangan --
 # link'lar "s1-s2" ko'rinishida saqlanib, qayta o'qishda split('-',1) qilinadi,

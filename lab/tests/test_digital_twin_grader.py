@@ -30,21 +30,12 @@ from lab.server import create_app
 from lab.twin.what_if_analyzer import (
     FailureType,
     RiskLevel,
-    TopologyGraph,
-    TopologyLink,
-    TopologyNode,
-    TrafficFlow,
     WhatIfAnalyzer,
-    WhatIfReport,
     what_if_analyzer,
 )
 from lab.education import (
-    AutoGraderEngine,
-    GradeReport,
     LAB_RUBRICS,
     NetAcadGrader,
-    auto_grader,
-    get_lab_template,
     list_available_labs,
 )
 

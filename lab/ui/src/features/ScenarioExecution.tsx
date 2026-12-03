@@ -6,14 +6,14 @@ import { Field, Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Section } from '@/components/ui/table'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { storage } from '@/lib/format'
 import { validInputs } from '@/lib/forms'
 import { statusLabel } from '@/lib/results'
 import { FIELD_LABEL, PARAM_DEFAULTS, paramOptions, parseStudyValues, toParam } from '@/lib/scenario'
 import { openWin } from '@/lib/store'
 import type { Project, Scenario } from '@/lib/types'
-import { LogBox } from './DeviceWindow'
+import { LogBox } from './PipelineLogView'
 import { type ScenarioJob, useScenarioJob } from './useScenarioJob'
 import { useScenarioPreflight } from './useScenarioPreflight'
 
@@ -36,7 +36,7 @@ function JobDetails({project,job,jobState}:{project:string;job:ScenarioJob|null;
   const cancel=async()=>{
     setCancelling(true);setError('')
     try{await api.post(`/api/${job.kind==='run'?'runs':'studies'}/${encodeURIComponent(project)}/${encodeURIComponent(job.id)}/cancel`);jobState.refresh()}
-    catch(failure){if(currentJob.current===job.id) setError(failure instanceof Error?failure.message:'Bekor qilinmadi')}
+    catch(failure){if(currentJob.current===job.id) setError(formatApiError(failure,'Bekor qilinmadi'))}
     finally{if(currentJob.current===job.id) setCancelling(false)}
   }
   const state=jobState.state,status=state?.status || 'queued'
@@ -65,7 +65,7 @@ export function ScenarioExecution({project,name,sc,validControls}:{project:Proje
     api.get<{engines:Engine[]}>('/api/engines',controller.signal).then(result=>{
       if(controller.signal.aborted) return
       setEngines(result.engines);setEngine(value=>result.engines.some(item=>item.id===value && item.available)?value:result.engines.find(item=>item.available)?.id || 'analytic')
-    }).catch(failure=>{if(!controller.signal.aborted) setEngineError(failure.message)})
+    }).catch(failure=>{if(!controller.signal.aborted) setEngineError(formatApiError(failure,'Dvigatellar olinmadi'))})
     return()=>controller.abort()
   },[engineRevision])
   const selected=engines.find(item=>item.id===engine)
@@ -74,7 +74,7 @@ export function ScenarioExecution({project,name,sc,validControls}:{project:Proje
     if(guard.current) return
     guard.current=true;setSubmitting(true);setError('')
     try{if(await check()) {const result=await api.post<{run_id:string}>('/api/runs',{project,scenario:name,engine});if(mounted.current) setJob({id:result.run_id,kind:'run'})}}
-    catch(failure){if(mounted.current) setError(failure instanceof Error?failure.message:'Ishga tushirilmadi')}
+    catch(failure){if(mounted.current) setError(formatApiError(failure,'Ishga tushirilmadi'))}
     finally{guard.current=false;if(mounted.current) setSubmitting(false)}
   }
   return <>
@@ -119,7 +119,7 @@ function ScenarioStudy({project,name,sc,engine,ready,check}:{project:Project;nam
     try{if(await check()) {
       const result=await api.post<{study_id:string}>('/api/studies',{project,scenario:name,engine,param:toParam(p1),values:parseStudyValues(v1),...(p2?{param2:toParam(p2),values2:parseStudyValues(v2)}:{})})
       if(mounted.current) setJob({id:result.study_id,kind:'study'})
-    }}catch(failure){if(mounted.current) setError(failure instanceof Error?failure.message:'Tadqiqot boshlanmadi')}
+    }}catch(failure){if(mounted.current) setError(formatApiError(failure,'Tadqiqot boshlanmadi'))}
     finally{guard.current=false;if(mounted.current) setSubmitting(false)}
   }
   return <Section title="Parametrik tadqiqot"><div className="space-y-3 p-3">

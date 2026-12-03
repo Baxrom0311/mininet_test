@@ -6,6 +6,12 @@ export const fmtBps = (b?: number | null) => {
   if (b >= 1e3) return (b / 1e3).toFixed(1) + ' kb/s'
   return Math.round(b) + ' b/s'
 }
+export const fmtPps = (p?: number | null) => {
+  if (p == null || !Number.isFinite(p)) return '—'
+  if (p >= 1e6) return (p / 1e6).toFixed(2) + ' Mpps'
+  if (p >= 1e3) return (p / 1e3).toFixed(1) + ' kpps'
+  return Math.round(p) + ' pps'
+}
 export const fmtMs = (v?: number | null) => v == null || !Number.isFinite(v) ? '—' : v >= 1000 ? (v / 1000).toFixed(2) + ' s' : v.toFixed(v < 10 ? 2 : 1) + ' ms'
 export const fmtPct = (v?: number | null) => v == null || !Number.isFinite(v) ? '—' : v.toFixed(v < 1 ? 2 : 1) + '%'
 export const clock = (ts?: number) => (ts ? new Date(ts * 1000) : new Date()).toTimeString().slice(0, 8)

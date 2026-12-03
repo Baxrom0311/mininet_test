@@ -22,7 +22,7 @@ import tempfile
 import zipfile
 
 from lab.report_inputs import report_runs, validate_run
-from lab.report_export import _csv, csv_bundle, write_csv, write_csv_bundle, write_json, write_results
+from lab.report_export import _csv, csv_bundle, write_csv, write_csv_bundle, write_json, write_results  # noqa: F401 -- re-exported
 from lab.analysis_windows import finite
 from lab.report_sampling import sample_series
 from lab.report_latex import generate_run_latex, generate_comparison_latex
