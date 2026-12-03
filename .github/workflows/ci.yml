@@ -24,8 +24,7 @@ jobs:
       - name: Install lightweight deps
         run: pip install --quiet pandas numpy networkx
 
-      # Root modules only (the same set the Dockerfile COPYs); legacy/ is not lazy and
-      # is not part of the active code path.
+      # Root modules only (the same set the Dockerfile COPYs).
       - name: Syntax check (py_compile) root modules
         run: python -m py_compile *.py
 
@@ -101,18 +100,17 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install NetLab backend deps (+ ns-3 engine wheel)
-        run: pip install --quiet -r lab/requirements.txt httpx ns3 pandas
+        run: pip install --quiet -r lab/requirements.txt httpx ns3 pandas numpy networkx pytest websockets
       - name: Syntax check lab/
         run: python -m py_compile lab/*.py lab/drivers/*.py lab/engines/*.py lab/templates/sdn/*.py lab/tests/*.py
-      - name: Kernel counter sampling and telemetry regression
-        run: python -m unittest lab.tests.test_kernel_drop_counters lab.tests.test_telemetry lab.tests.test_telemetry_l4_audit lab.tests.test_queue_tracker -v
-      - name: OSPF startup policy regression
-        run: python -m unittest lab.tests.test_ospf_policy lab.tests.smoke_ospf_policy -v
+      # Every unit/regression test under lab/tests and ml/ (real_* need root + Mininet).
+      - name: All NetLab and ML unit tests
+        run: python -m pytest lab/tests ml -q --ignore-glob='lab/tests/real_*'
+      - name: NetLab unittest-style smoke regressions
+        run: python -m unittest lab.tests.smoke_ospf_policy lab.tests.smoke_scenario_inputs lab.tests.smoke_ipv6 lab.tests.smoke_isis lab.tests.smoke_ospf lab.tests.smoke_experiments lab.tests.smoke_experiment_comparison lab.tests.smoke_campaigns lab.tests.smoke_studies lab.tests.smoke_project_inputs lab.tests.smoke_generated_imports lab.tests.smoke_preflight -v
       # Real driver must import without Mininet present (all mininet imports are lazy).
       - name: Import real driver without Mininet
         run: python -c "import lab.drivers.mininet_driver"
-      - name: Calibration collector regression (no root required)
-        run: python -m unittest lab.tests.test_calibration_collector -v
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
@@ -155,7 +153,7 @@ jobs:
       - name: Real emulation worker lifecycle regression (no root required)
         run: python -m unittest lab.tests.test_emulation_workers -v
       - name: Project validation and live update regression
-        run: python -m unittest lab.tests.test_project_validation lab.tests.test_project_values lab.tests.test_project_preparation lab.tests.test_live_project_guards lab.tests.smoke_project_inputs -v
+        run: python -m unittest lab.tests.test_project_validation lab.tests.test_project_save lab.tests.test_project_values lab.tests.test_project_preparation lab.tests.test_live_project_guards lab.tests.smoke_project_inputs -v
       - name: Topology planning and traffic import regression
         run: python -m unittest lab.tests.test_topogen lab.tests.test_traffic_validation lab.tests.test_generation_api lab.tests.smoke_generated_imports -v
       - name: Simulation preflight regression

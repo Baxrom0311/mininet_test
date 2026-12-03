@@ -2,7 +2,7 @@
 installation, and routing convergence verification helpers."""
 
 import json
-import os
+import importlib.util
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +22,9 @@ from network_build import (
     wait_for_fib_route,
     wait_for_frr_convergence,
 )
+
+
+HAS_MININET = importlib.util.find_spec("mininet") is not None
 
 
 class TestFRRConfGeneration(unittest.TestCase):
@@ -312,6 +315,7 @@ class TestRoutingNeighborsAndConvergence(unittest.TestCase):
 
 
 class TestRouterLifecycle(unittest.TestCase):
+    @unittest.skipUnless(HAS_MININET, "Mininet o'rnatilmagan")
     @patch("mininet.node.Host.__init__", return_value=None)
     def test_frr_router_forwarding_config(self, mock_init):
         router = FRRRouter("r1")
@@ -362,6 +366,7 @@ class TestRouterLifecycle(unittest.TestCase):
         self.assertIn(1234, res["stopped_pids"])
         mock_node.cmd.assert_called_with("killall -q zebra ospfd bgpd isisd staticd mgmtd 2>/dev/null")
 
+    @unittest.skipUnless(HAS_MININET, "Mininet o'rnatilmagan")
     @patch("network_build.warn_external_controller_telemetry")
     @patch("mininet.net.Mininet")
     def test_topology_with_routers(self, mock_mn, mock_warn):
@@ -381,7 +386,7 @@ class TestRouterLifecycle(unittest.TestCase):
         self.assertTrue(topo_has_frr(topo))
         net_instance = MagicMock()
         mock_mn.return_value = net_instance
-        net = build_topology(topo)
+        build_topology(topo)
         hosts_added = [call[0][0] for call in net_instance.addHost.call_args_list]
         self.assertIn("h1", hosts_added)
         self.assertIn("r1", hosts_added)

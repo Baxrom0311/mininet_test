@@ -27,7 +27,7 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Segmented } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError, readApiError } from '@/lib/api'
 import { fmtBps, fmtMs } from '@/lib/format'
 import { type Win } from '@/lib/store'
 import { cn } from '@/lib/utils'
@@ -133,8 +133,8 @@ export function TransportObservatory({ win }: { win?: Win }) {
       if (list.length > 0 && !selectedStreamId) {
         setSelectedStreamId(list[0].stream_id)
       }
-    } catch (e: any) {
-      if (!quiet) toast("Telemetriyani yuklab bo'lmadi: " + e.message, 'error')
+    } catch (e: unknown) {
+      if (!quiet) toast("Telemetriyani yuklab bo'lmadi: " + formatApiError(e), 'error')
     } finally {
       if (!quiet) setLoading(false)
     }
@@ -189,7 +189,7 @@ export function TransportObservatory({ win }: { win?: Win }) {
   const downloadLatexReport = async () => {
     try {
       const res = await fetch('/api/telemetry/l4/report/latex')
-      if (!res.ok) throw new Error("Hisobotni yuklab bo'lmadi")
+      if (!res.ok) throw new Error(await readApiError(res, "Hisobotni yuklab bo'lmadi"))
       const tex = await res.text()
       const blob = new Blob([tex], { type: 'text/plain;charset=utf-8' })
       const url = URL.createObjectURL(blob)
@@ -199,8 +199,8 @@ export function TransportObservatory({ win }: { win?: Win }) {
       a.click()
       URL.revokeObjectURL(url)
       toast('IEEE LaTeX hisoboti muvaffaqiyatli yuklab olindi', 'ok')
-    } catch (e: any) {
-      toast('Yuklash xatosi: ' + e.message, 'error')
+    } catch (e: unknown) {
+      toast('Yuklash xatosi: ' + formatApiError(e, "Hisobotni yuklab bo'lmadi"), 'error')
     }
   }
 
@@ -335,8 +335,8 @@ export function TransportObservatory({ win }: { win?: Win }) {
         setSelectedStreamId(res.stream_id)
         await fetchDetail(res.stream_id)
       }
-    } catch (e: any) {
-      toast('Simulyatsiya xatosi: ' + e.message, 'error')
+    } catch (e: unknown) {
+      toast('Simulyatsiya xatosi: ' + formatApiError(e), 'error')
     } finally {
       setLoading(false)
     }

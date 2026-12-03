@@ -10,9 +10,7 @@ from __future__ import annotations
 import datetime
 import math
 import os
-import re
-import sys
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, List, Optional, Union
 
 # LaTeX special character escaping map
 _LATEX_ESCAPES = {
@@ -1020,7 +1018,6 @@ def _build_ab_comparison_section(runs: List[dict]) -> str:
     delta_rows = []
 
     baseline_run = runs[0]
-    base_meta = _extract_run_metadata(baseline_run)
     base_l4 = _extract_l4_telemetry(baseline_run)
     base_sla = _extract_sla(baseline_run)
 

@@ -2,8 +2,6 @@ import unittest
 from lab.engines.ab_comparison import (
     ExperimentComparator,
     ComparisonReportExporter,
-    MetricComparison,
-    ABComparisonSummary,
 )
 
 

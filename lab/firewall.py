@@ -17,6 +17,7 @@ paketlari established sifatida tekshiriladi (stateful).
 """
 
 import ipaddress
+import re
 
 CHAINS = ("input", "forward", "output")
 ACTIONS = ("accept", "drop", "reject")
@@ -24,6 +25,27 @@ PROTOS = ("any", "tcp", "udp", "icmp")
 STATES = (None, "", "new", "established")
 IPT_CHAIN = {"input": "NETLAB-IN", "forward": "NETLAB-FWD", "output": "NETLAB-OUT"}
 IPT_PARENT = {"input": "INPUT", "forward": "FORWARD", "output": "OUTPUT"}
+
+# Interfeys nomlari: harf/raqam, '-', '.', '_' (masalan r1-eth0, r1-eth0.9)
+_IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,30}$")
+# Shell metabelgilari — iptables argulari uchun ruxsat berilmaydi
+_SHELL_META = re.compile(r"[;&|`$(){}\[\]<>!~#\"\'\\\n\r\t]")
+
+
+def _safe_field(value, field_name):
+    """Qiymatni shell/iptables argumenti sifatida xavfsiz ekanini tekshiradi.
+    Ruxsat berilmaydi: shell metabelgilari, bo'shliq, '-' bilan boshlanish (argument injection).
+    """
+    s = str(value)
+    if not s:
+        raise ValueError(f"firewall {field_name}: bo'sh qiymat")
+    if _SHELL_META.search(s):
+        raise ValueError(f"firewall {field_name}: taqiqlangan belgi(lar): {s!r}")
+    if " " in s or "\t" in s:
+        raise ValueError(f"firewall {field_name}: bo'shliq ruxsat berilmaydi: {s!r}")
+    if s.startswith("-"):
+        raise ValueError(f"firewall {field_name}: '-' bilan boshlash (argument injection) ruxsat berilmaydi: {s!r}")
+    return s
 
 
 def _fw(dev):
@@ -48,7 +70,7 @@ def validate_firewall(project):
         if not fw:
             continue
         w = f"{name}: firewall"
-        if d.get("type") not in ("router", "host", "server"):
+        if d.get("type") not in ("router", "host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             errors.append(f"{w} faqat router/host/server'da")
             continue
         if fw.get("default", "accept") not in ("accept", "drop"):
@@ -203,6 +225,41 @@ def _why(v, where, chain, ri, pkt):
 
 
 # ───────────────────────── iptables (real driver) ─────────────────────────
+def _validate_rule_for_iptables(r):
+    """Qoida maydonlarini iptables ga o'tishidan oldin qat'iy tekshiradi."""
+    ch = r.get("chain") or "forward"
+    if ch not in CHAINS:
+        raise ValueError(f"firewall: noto'g'ri chain: {ch!r}")
+    act = r.get("action")
+    if act not in ACTIONS:
+        raise ValueError(f"firewall: noto'g'ri action: {act!r}")
+    proto = r.get("proto") or "any"
+    if proto not in PROTOS:
+        raise ValueError(f"firewall: noto'g'ri proto: {proto!r}")
+    if r.get("state") not in STATES:
+        raise ValueError(f"firewall: noto'g'ri state: {r.get('state')!r}")
+    for k in ("src", "dst"):
+        if r.get(k):
+            _safe_field(r[k], k)
+            try:
+                ipaddress.ip_network(r[k], strict=False)
+            except ValueError:
+                raise ValueError(f"firewall: {k} noto'g'ri tarmoq: {r[k]!r}")
+    for k in ("in", "out"):
+        if r.get(k):
+            val = _safe_field(r[k], k)
+            if not _IFACE_RE.match(val):
+                raise ValueError(f"firewall: noto'g'ri interfeys nomi: {val!r}")
+    for k in ("dport", "sport"):
+        if r.get(k) not in (None, ""):
+            try:
+                p = int(r[k])
+                if not 1 <= p <= 65535:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise ValueError(f"firewall: {k} 1..65535: {r[k]!r}")
+
+
 def iptables_cmds(dev, conntrack=True):
     """Qurilma namespace'i uchun buyruqlar: o'z zanjirlari (NETLAB-IN/FWD/OUT) — nat jadvali
     va boshqa qoidalarga tegilmaydi. Har chaqiruv zanjirlarni tozalab qaytadan yozadi."""
@@ -215,6 +272,7 @@ def iptables_cmds(dev, conntrack=True):
     if not fw:
         return cmds
     for r in fw.get("rules") or []:
+        _validate_rule_for_iptables(r)
         ch = r.get("chain") or "forward"
         a = [f"iptables -A {IPT_CHAIN[ch]}"]
         proto = r.get("proto") or "any"
@@ -244,6 +302,55 @@ def iptables_cmds(dev, conntrack=True):
         if chain_policy(dev, ch) == "drop":
             cmds.append(f"iptables -A {IPT_CHAIN[ch]} -j DROP")
     return cmds
+
+
+def iptables_argv(dev, conntrack=True):
+    """iptables_cmds bilan bir xil semantika, lekin har buyruq argv ro'yxati.
+    subprocess.run(argv, ...) bilan shell=False chaqirish uchun mo'ljallangan."""
+    argv_list = []
+    for ch in CHAINS:
+        c, par = IPT_CHAIN[ch], IPT_PARENT[ch]
+        # Zanjir yaratish (xatoni e'tiborsiz qoldirish) — shell kerak, shuning uchun alohida
+        argv_list.append(["iptables", "-N", c])
+        argv_list.append(["iptables", "-F", c])
+        argv_list.append(["iptables", "-C", par, "-j", c])
+        argv_list.append(["iptables", "-I", par, "1", "-j", c])
+    fw = _fw(dev)
+    if not fw:
+        return argv_list
+    for r in fw.get("rules") or []:
+        _validate_rule_for_iptables(r)
+        ch = r.get("chain") or "forward"
+        a = ["iptables", "-A", IPT_CHAIN[ch]]
+        proto = r.get("proto") or "any"
+        if proto != "any":
+            a += ["-p", proto]
+        if r.get("src"):
+            a += ["-s", r["src"]]
+        if r.get("dst"):
+            a += ["-d", r["dst"]]
+        if r.get("in"):
+            a += ["-i", r["in"]]
+        if r.get("out"):
+            a += ["-o", r["out"]]
+        if r.get("sport") not in (None, ""):
+            a += ["--sport", str(int(r["sport"]))]
+        if r.get("dport") not in (None, ""):
+            a += ["--dport", str(int(r["dport"]))]
+        if r.get("state") and conntrack:
+            a += ["-m", "conntrack", "--ctstate",
+                  "NEW" if r["state"] == "new" else "ESTABLISHED,RELATED"]
+        act = r["action"]
+        if act == "reject":
+            a += ["-j", "REJECT", "--reject-with",
+                  "tcp-reset" if proto == "tcp" else "icmp-host-prohibited"]
+        else:
+            a += ["-j", act.upper()]
+        argv_list.append(a)
+    for ch in CHAINS:
+        if chain_policy(dev, ch) == "drop":
+            argv_list.append(["iptables", "-A", IPT_CHAIN[ch], "-j", "DROP"])
+    return argv_list
 
 
 def parse_counters(text):

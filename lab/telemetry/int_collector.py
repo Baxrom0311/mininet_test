@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-import math
 import struct
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -84,7 +83,7 @@ class INTHeader:
             except Exception:
                 sid_num = 0
 
-            lat_us_int = int(h.hop_latency_us * 10)  # 0.1 us birligida
+            lat_us_int = int(max(0.0, h.hop_latency_us) * 10)  # 0.1 us birligida
             q_flags = 1 if h.drop_flag else 0
             hop_bytes = struct.pack(
                 "!HBB I H I H",
@@ -296,6 +295,11 @@ class INTSimulator:
         if not path:
             path = ["s1", "s2"]
 
+        eff_load = max(0.0, min(100.0, float(traffic_load_pct)))
+        eff_base_lat = max(0.1, float(base_hop_latency_us))
+        eff_burst = max(0, int(burst_size_pkts))
+        max_queue_pkts = 150
+
         int_header = INTHeader(max_hop_count=len(path) + 4)
         hops: List[INTHopMetadata] = []
         total_lat = 0.0
@@ -310,31 +314,36 @@ class INTSimulator:
             out_port = 2 if i < len(path) - 1 else 1
 
             # Oddiy fon navbati (traffic load bo'yicha)
-            base_q = int(traffic_load_pct * 0.2)
+            base_q = int(eff_load * 0.2)
             # Mikro-portlash bormi?
-            is_burst = (sw == burst_switch) and (burst_size_pkts > 0)
+            is_burst = (sw == burst_switch) and (eff_burst > 0)
             if is_burst:
-                q_occupancy = base_q + burst_size_pkts
+                raw_q = base_q + eff_burst
                 has_microburst = True
                 int_header.q_flag = True
             else:
-                q_occupancy = max(1, base_q)
+                raw_q = max(1 if eff_load > 0 else 0, base_q)
+
+            dropped = raw_q > max_queue_pkts
+            if dropped:
+                int_header.d_flag = True
+            q_occupancy = min(raw_q, max_queue_pkts)
 
             # Navbat kechikishi: har 10 ta paket navbatda ~15 us kechikish beradi
-            queuing_delay_us = (q_occupancy * 1.5)
+            queuing_delay_us = q_occupancy * 1.5
             # Switch P4 parsing & match-action quvur kechikishi (~8-15 us)
-            pipeline_lat_us = base_hop_latency_us + (i * 0.5)
+            pipeline_lat_us = eff_base_lat + (i * 0.5)
             hop_lat_us = pipeline_lat_us + queuing_delay_us
 
             if q_occupancy > max_q:
                 max_q = q_occupancy
                 bottleneck = sw
 
-            total_lat += hop_lat_us
             ingress_t = now_ns + int(total_lat * 1000)
             egress_t = ingress_t + int(hop_lat_us * 1000)
+            total_lat += hop_lat_us
 
-            tx_util = min(100.0, traffic_load_pct + (40.0 if is_burst else 0.0))
+            tx_util = max(0.0, min(100.0, eff_load + (40.0 if is_burst else 0.0)))
 
             hop_meta = INTHopMetadata(
                 switch_id=sw,
@@ -347,7 +356,7 @@ class INTSimulator:
                 ingress_tstamp_ns=ingress_t,
                 egress_tstamp_ns=egress_t,
                 tx_utilization_pct=tx_util,
-                drop_flag=(q_occupancy > 150),
+                drop_flag=dropped,
             )
             hops.append(hop_meta)
 

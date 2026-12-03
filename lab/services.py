@@ -28,18 +28,49 @@ import ipaddress
 from lab.model import device_mac, parse_ifname
 
 
+def _extract_dhcp_pools(cfg):
+    """Extract DHCP pools from either cfg['dhcp_server'] or cfg['services']['dhcp']."""
+    pools = []
+    seen = set()
+
+    # 1. Classical dhcp_server
+    ds = cfg.get("dhcp_server")
+    if isinstance(ds, dict):
+        for p in ds.get("pools") or []:
+            if isinstance(p, dict):
+                k = (p.get("iface"), p.get("start"), p.get("end"))
+                if k not in seen:
+                    seen.add(k)
+                    pools.append(p)
+
+    # 2. Modern services.dhcp
+    srvs = cfg.get("services")
+    if isinstance(srvs, dict) and isinstance(srvs.get("dhcp"), dict):
+        dhcp_svc = srvs["dhcp"]
+        if dhcp_svc.get("enabled", True):
+            for p in dhcp_svc.get("pools") or []:
+                if isinstance(p, dict):
+                    k = (p.get("iface"), p.get("start"), p.get("end"))
+                    if k not in seen:
+                        seen.add(k)
+                        pools.append(p)
+
+    return pools
+
+
 def dhcp_pools(project):
     """[(server, iface, IPv4Interface, pool dict)] — server interfeysi statik IP'li bo'lishi shart."""
     out = []
-    for name, d in sorted(project["devices"].items(), key=lambda kv: kv[1].get("id", 0)):
+    for name, d in sorted((project.get("devices") or {}).items(), key=lambda kv: kv[1].get("id", 0)):
         cfg = d.get("config") or {}
-        for pool in (cfg.get("dhcp_server") or {}).get("pools") or []:
-            ip = ((cfg.get("interfaces") or {}).get(pool.get("iface")) or {}).get("ip")
+        for pool in _extract_dhcp_pools(cfg):
+            ifn = pool.get("iface")
+            ip = ((cfg.get("interfaces") or {}).get(ifn) or {}).get("ip")
             try:
                 ipi = ipaddress.ip_interface(ip)
             except (ValueError, TypeError):
                 continue
-            out.append((name, pool["iface"], ipi, pool))
+            out.append((name, ifn, ipi, pool))
     return out
 
 
@@ -49,10 +80,15 @@ def validate_services(project):
     for name, d in devs.items():
         cfg = d.get("config") or {}
         srv = cfg.get("dhcp_server")
-        if srv:
+        services = cfg.get("services")
+        dhcp_svc = services.get("dhcp") if isinstance(services, dict) else None
+        has_dhcp = bool(srv or dhcp_svc)
+
+        if has_dhcp:
             if d.get("type") not in ("router", "server"):
                 errors.append(f"{name}: DHCP server faqat router/server'da")
-            for pool in srv.get("pools") or []:
+            pools = _extract_dhcp_pools(cfg)
+            for pool in pools:
                 ifn = pool.get("iface")
                 ip = ((cfg.get("interfaces") or {}).get(ifn) or {}).get("ip")
                 try:
@@ -62,6 +98,10 @@ def validate_services(project):
                         raise ValueError
                     if pool.get("gateway"):
                         ipaddress.ip_address(pool["gateway"])
+                    if pool.get("dns"):
+                        ipaddress.ip_address(pool["dns"])
+                    if pool.get("dns_server"):
+                        ipaddress.ip_address(pool["dns_server"])
                 except (ValueError, TypeError):
                     errors.append(f"{name}: DHCP pool {ifn}: interfeysda statik IP bo'lsin, start..end shu subnetda")
         nat = cfg.get("nat")
@@ -78,13 +118,13 @@ def validate_services(project):
 
 def has_dhcp_clients(project):
     return any((ic or {}).get("ip", "").lower() == "dhcp"
-               for d in project["devices"].values()
+               for d in (project.get("devices") or {}).values()
                for ic in ((d.get("config") or {}).get("interfaces") or {}).values())
 
 
 def resolve_dhcp(project):
     """-> (loyiha nusxasi "dhcp" o'rniga manzillar bilan, lizinglar ro'yxati).
-    lizing: {client, iface, ip, mac, server, server_iface, gateway, lease}."""
+    lizing: {client, iface, ip, mac, server, server_iface, gateway, lease, dns}."""
     from lab.drivers.demo_driver import Net
     if not has_dhcp_clients(project):
         return project, []
@@ -133,10 +173,32 @@ def resolve_dhcp(project):
         used.add(addr)
         ic["ip"] = f"{addr}/{sip.network.prefixlen}"
         gw = pool.get("gateway") or str(sip.ip)
+        dns_opt = pool.get("dns") or pool.get("dns_server")
         cfg = p["devices"][name]["config"]
-        if p["devices"][name]["type"] in ("host", "server") and not cfg.get("gateway"):
+        if p["devices"][name]["type"] in ("host", "server", "laptop", "workstation", "ipphone", "smartphone") and not cfg.get("gateway"):
             cfg["gateway"] = gw
-        leases.append({"client": name, "iface": ifn, "ip": str(addr), "prefix": sip.network.prefixlen,
-                       "mac": device_mac(p["devices"][name]["id"], port), "server": srv, "server_iface": sifn,
-                       "gateway": gw, "lease": int(pool.get("lease", 3600))})
+        if dns_opt and p["devices"][name]["type"] in ("host", "server", "laptop", "workstation", "ipphone", "smartphone") and not cfg.get("dns"):
+            cfg["dns"] = str(dns_opt)
+
+        lease_entry = {
+            "client": name,
+            "iface": ifn,
+            "ip": str(addr),
+            "prefix": sip.network.prefixlen,
+            "mac": device_mac(p["devices"][name]["id"], port),
+            "server": srv,
+            "server_iface": sifn,
+            "gateway": gw,
+            "lease": int(pool.get("lease", 3600)),
+        }
+        if dns_opt:
+            lease_entry["dns"] = str(dns_opt)
+        leases.append(lease_entry)
+
+    # Sync leases to server config if services.dhcp is defined
+    for srv_name, srv_dev in p["devices"].items():
+        srv_cfg = srv_dev.get("config") or {}
+        if isinstance(srv_cfg.get("services"), dict) and isinstance(srv_cfg["services"].get("dhcp"), dict):
+            srv_cfg["services"]["dhcp"]["leases"] = [l for l in leases if l["server"] == srv_name]
+
     return p, leases

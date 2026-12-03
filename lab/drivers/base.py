@@ -151,6 +151,8 @@ class BaseDriver:
     def controller_restart(self, project, cname): raise NotImplementedError
     def controller_log(self, cname): raise NotImplementedError
     def frr_running_config(self, name): raise NotImplementedError
+    def ping(self, src: str, dst: str, count: int = 3, timeout: float = 2.0): raise NotImplementedError
+    def traceroute(self, src: str, dst: str): raise NotImplementedError
 
     def set_capture(self, on):
         self.capture_on = bool(on)

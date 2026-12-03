@@ -18,6 +18,24 @@ _REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO not in sys.path:
     sys.path.insert(0, _REPO)
 
+# Agar uvicorn/fastapi joriy python talqinida bo'lmasa, lab/.venv dan avtomatik foydalanish
+try:
+    import uvicorn  # noqa: F401
+    import fastapi  # noqa: F401
+except ImportError:
+    _this_file = os.path.realpath(__file__)
+    _lab_dir = os.path.dirname(_this_file)
+    _candidates = [
+        os.path.join(_lab_dir, ".venv", "bin", "python3"),
+        os.path.join(_REPO, "lab", ".venv", "bin", "python3"),
+        os.path.join(os.path.expanduser("~"), "mininet_test", "lab", ".venv", "bin", "python3"),
+    ]
+    for _venv_py in _candidates:
+        if os.path.exists(_venv_py) and sys.executable != _venv_py:
+            os.execv(_venv_py, [_venv_py, _this_file] + sys.argv[1:])
+    raise
+
+
 
 def main():
     ap = argparse.ArgumentParser(description="NetLab — vizual tarmoq laboratoriyasi")
@@ -46,13 +64,19 @@ def main():
         sys.exit(1)
 
     if args.no_token or args.token == "":
+        if driver == "real" and args.host not in ("127.0.0.1", "localhost", "::1"):
+            print("XATO: --no-token real driver bilan faqat localhost'da ishlaydi "
+                  "(aks holda tarmoqdagi istalgan kishi root terminalga kiradi). "
+                  "Token ishlating yoki --host 127.0.0.1 bering.")
+            sys.exit(1)
         token = None
     else:
         token = args.token or secrets.token_urlsafe(18)
 
     import uvicorn
     from lab.server import create_app
-    app = create_app(driver, token)
+    allowed_hosts = {args.host, "localhost", "127.0.0.1", "::1"} if token is None else None
+    app = create_app(driver, token, allowed_hosts=allowed_hosts)
 
     shown_host = "127.0.0.1" if args.host in ("0.0.0.0", "::") else args.host
     url = f"http://{shown_host}:{args.port}/" + (f"?token={token}" if token else "")
