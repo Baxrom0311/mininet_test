@@ -9,7 +9,7 @@ tushirilsa token majburiy (cookie orqali tekshiriladi).
 """
 
 import asyncio
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 import glob
 import json
 import os

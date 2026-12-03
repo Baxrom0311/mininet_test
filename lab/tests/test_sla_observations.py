@@ -74,12 +74,13 @@ class SLAObservationTests(unittest.TestCase):
         self.assertEqual(summary["recent_violations"][0]["source"], "model")
 
     def test_invalid_or_missing_values_are_skipped_and_summary_stays_json_safe(self):
-        for value in (None, True, False, -1, float("nan"), float("inf"), "nan", "bad", 10**1000):
+        invalid = (None, True, False, -1, float("nan"), float("inf"), "nan", "bad", 10**1000)
+        for value in invalid:
             with self.subTest(value=value):
                 self.assertEqual(self.monitor.evaluate_stream("unknown", rtt_ms=value), [])
         summary = self.monitor.get_summary()
         self.assertEqual(summary["total_evaluations"], 0)
-        self.assertEqual(summary["skipped_evaluations"], 10)
+        self.assertEqual(summary["skipped_evaluations"], len(invalid))
         json.dumps(summary, allow_nan=False)
 
     def test_out_of_domain_loss_and_mos_are_not_counted_as_measurements(self):
