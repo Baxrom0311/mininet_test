@@ -219,17 +219,22 @@ class TelemetryManager:
 
             # SLA va Workload baholash
             if self.sla_monitor and isinstance(d, dict):
-                rtt = float(d.get("rtt_ms", 0.0) or 0.0)
-                retrans = float(d.get("retrans_total", d.get("retrans", 0.0)) or 0.0)
-                rate = float(d.get("delivery_rate_bps", 0.0) or 0.0)
+                present = d.get("observed_metrics")
+                if present is not None and not isinstance(present, (list, tuple, set)):
+                    present = ()
+                def observed(name):
+                    return d.get(name) if present is None or name in present else None
                 self.sla_monitor.evaluate_stream(
-                    sid,
-                    rtt_ms=rtt,
-                    jitter_ms=round(rtt * 0.12, 2),
-                    loss_pct=min(100.0, retrans * 2.5),
-                    throughput_bps=rate,
+                    sid, rtt_ms=observed("rtt_ms"), jitter_ms=observed("jitter_ms"),
+                    loss_pct=observed("loss_pct"), throughput_bps=observed("delivery_rate_bps"),
+                    mos=observed("mos"), source=d.get("source", "unspecified"),
                 )
-                if self.video_session and rate > 0:
+                # Video modeling consumes bandwidth when it is actually present.
+                try:
+                    rate = float(d.get("delivery_rate_bps"))
+                except (TypeError, ValueError, OverflowError):
+                    rate = 0.0
+                if self.video_session and math.isfinite(rate) and rate > 0 and not isinstance(d.get("delivery_rate_bps"), bool):
                     self.video_session.update(rate)
 
         self._publish_ws({"type": "tcp_sample", "stream_id": sid, "sample": d})
@@ -510,7 +515,8 @@ class TelemetryManager:
         if self.sla_monitor:
             return self.sla_monitor.get_summary()
         return {
-            "compliance_pct": 100.0,
+            "compliance_pct": None,
+            "coverage_status": "no_data",
             "total_evaluations": 0,
             "total_violations": 0,
             "recent_violations": [],

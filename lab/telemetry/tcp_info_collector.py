@@ -127,6 +127,7 @@ class TCPInfoSample:
     min_rtt_ms: Optional[float] = None
     node: str = "localhost"
     timestamp: float = field(default_factory=time.time)
+    observed_metrics: Optional[List[str]] = None
 
     @property
     def stream_key(self) -> str:
@@ -171,6 +172,7 @@ class TCPInfoSample:
             "rcv_wnd": self.rcv_wnd,
             "min_rtt_ms": self.min_rtt_ms,
             "timestamp": self.timestamp,
+            **({"observed_metrics": list(self.observed_metrics)} if self.observed_metrics is not None else {}),
         }
 
 
@@ -291,6 +293,7 @@ class TCPInfoCollector:
             state=state,
             node=node,
             timestamp=timestamp,
+            observed_metrics=[],
         )
 
         if not blob:
@@ -314,6 +317,7 @@ class TCPInfoCollector:
         # RTT / RTTVAR
         m_rtt = re.search(r"\brtt:([\d.]+)(?:/([\d.]+))?\b", blob)
         if m_rtt:
+            sample.observed_metrics.append("rtt_ms")
             sample.rtt_ms = float(m_rtt.group(1))
             if m_rtt.group(2):
                 sample.rttvar_ms = float(m_rtt.group(2))
@@ -335,11 +339,13 @@ class TCPInfoCollector:
         # Delivery rate (Goodput)
         m_rate = re.search(r"\bdelivery_rate(?:\s+|:)([\d.]+\s*[a-zA-Z/]*)\b", blob)
         if m_rate:
+            sample.observed_metrics.append("delivery_rate_bps")
             sample.delivery_rate_bps = parse_rate_string(m_rate.group(1))
         else:
             # BBR bw parameter (masalan bbr:(bw:10Mbps,mrtt:12.5))
             m_bw = re.search(r"\bbw:([\d.]+\s*[a-zA-Z/]*)\b", blob)
             if m_bw:
+                sample.observed_metrics.append("delivery_rate_bps")
                 sample.delivery_rate_bps = parse_rate_string(m_bw.group(1))
 
         # Pacing rate
