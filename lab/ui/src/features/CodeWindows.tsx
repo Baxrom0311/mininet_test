@@ -1,15 +1,16 @@
 import { useState } from 'react'
-import { Check, Copy, Cpu, ExternalLink, Network, Terminal } from 'lucide-react'
+import { Activity, Check, Code2, Copy, Cpu, ExternalLink, Loader2, Network, Terminal } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select, type Option } from '@/components/ui/select'
 import { toast } from '@/components/ui/toast'
-import { api } from '@/lib/api'
+import { api, formatApiError } from '@/lib/api'
 import { mutate, running, useStore, type Win } from '@/lib/store'
 import type { Controller, ControllerType, Pipeline } from '@/lib/types'
 import { cn } from '@/lib/utils'
-import { LogBox, PipelineView } from './DeviceWindow'
+import { LogBox, PipelineView } from './PipelineLogView'
 import { WindowFrame } from './WindowFrame'
 
 function CodeArea({ value, onChange }: { value: string; onChange: (v: string) => void }) {
@@ -40,7 +41,7 @@ export function P4Window({ win }: { win: Win }) {
           <Button size="sm" variant="secondary" onClick={async () => {
             save(); setLog({ text: 'kompilyatsiya...', err: false })
             try { const r = await api.post('/api/p4/compile', { source: code }); setLog({ text: (r.outline_only ? "[p4c yo'q — faqat tuzilma tahlili]\n" : '') + r.log, err: !r.ok && !r.outline_only }); setPipe(r.pipeline) }
-            catch (e: any) { setLog({ text: e.message, err: true }) }
+            catch (e: unknown) { setLog({ text: formatApiError(e), err: true }) }
           }}>Tekshirish (p4c)</Button>
           <Button size="sm" variant="outline" onClick={async () => {
             save()
@@ -48,7 +49,7 @@ export function P4Window({ win }: { win: Win }) {
             if (!users.length) return toast('Bu dasturni hech bir switch ishlatmayapti', 'warn')
             for (const n of users) {
               try { const r = await api.post(`/api/net/p4/${n}/load`, { project: useStore.getState().project }); setLog({ text: `[${n}]\n` + r.log, err: !r.ok }) }
-              catch (e: any) { setLog({ text: `[${n}] ${e.message}`, err: true }) }
+              catch (e: unknown) { setLog({ text: `[${n}] ${formatApiError(e)}`, err: true }) }
             }
           }}>Ishlatayotgan switchlarga yuklash</Button>
           <span className="text-[11px] text-muted-foreground">Ishlatadi: {users.join(', ') || '—'}</span>
@@ -133,6 +134,45 @@ def launch():
     log.info("POX L2 learning switch faollashtirildi")
 `
 
+function ControllerProbeButton({ ip, port }: { ip: string; port: string | number }) {
+  const [probing, setProbing] = useState(false)
+  const [result, setResult] = useState<{ reachable: boolean; rtt_ms: number; error?: string } | null>(null)
+
+  const handleProbe = async () => {
+    try {
+      setProbing(true)
+      const res = await api.post<{ ok: boolean; reachable: boolean; rtt_ms: number; error?: string }>('/api/net/sdn/probe', {
+        ip: (ip || '127.0.0.1').trim(),
+        port: parseInt(String(port), 10) || 6653,
+      })
+      setResult(res)
+      if (res.reachable) {
+        toast(`Kontrollerga ulandi: ${ip || '127.0.0.1'}:${port} (${res.rtt_ms}ms)`, 'ok')
+      } else {
+        toast(`Kontrollerga ulanib bo'lmadi: ${formatApiError(res.error, 'Port yopiq')}`, 'warn')
+      }
+    } catch (e: unknown) {
+      toast(`Tekshiruv xatosi: ${formatApiError(e)}`, 'error')
+    } finally {
+      setProbing(false)
+    }
+  }
+
+  return (
+    <div className="flex items-center gap-2">
+      <Button size="sm" variant="outline" className="h-7 text-xs gap-1.5" onClick={handleProbe} disabled={probing}>
+        {probing ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Activity className="h-3.5 w-3.5 text-sky-400" />}
+        <span>Ulanishni tekshirish</span>
+      </Button>
+      {result && (
+        <Badge variant={result.reachable ? 'success' : 'destructive'} className="text-[10px]">
+          {result.reachable ? `Online (${result.rtt_ms}ms)` : 'Offline (Port yopiq)'}
+        </Badge>
+      )}
+    </div>
+  )
+}
+
 function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: string; port: string }) {
   const [copied, setCopied] = useState<string | null>(null)
   const copyCmd = (cmd: string, id: string) => {
@@ -148,10 +188,13 @@ function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: st
     return (
       <Card className="flex-1 overflow-auto border-blue-500/30 bg-blue-500/5">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-sm text-blue-400">
-            <Terminal className="h-4 w-4" />
-            ONOS SDN Kontrolleri — Docker orqali tezkor ishga tushirish
-          </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-sm text-blue-400">
+              <Terminal className="h-4 w-4" />
+              ONOS SDN Kontrolleri — Docker orqali tezkor ishga tushirish
+            </CardTitle>
+            <ControllerProbeButton ip={ip} port={port} />
+          </div>
         </CardHeader>
         <CardContent className="space-y-3 text-xs leading-relaxed">
           <div>
@@ -197,10 +240,13 @@ function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: st
     return (
       <Card className="flex-1 overflow-auto border-amber-500/30 bg-amber-500/5">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-sm text-amber-400">
-            <Terminal className="h-4 w-4" />
-            OpenDaylight (ODL) Kontrolleri — Docker orqali tezkor ishga tushirish
-          </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-sm text-amber-400">
+              <Terminal className="h-4 w-4" />
+              OpenDaylight (ODL) Kontrolleri — Docker orqali tezkor ishga tushirish
+            </CardTitle>
+            <ControllerProbeButton ip={ip} port={port} />
+          </div>
         </CardHeader>
         <CardContent className="space-y-3 text-xs leading-relaxed">
           <div>
@@ -244,10 +290,13 @@ function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: st
     return (
       <Card className="flex-1 overflow-auto border-emerald-500/30 bg-emerald-500/5">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2 text-sm text-emerald-400">
-            <Terminal className="h-4 w-4" />
-            Floodlight Kontrolleri — Docker orqali tezkor ishga tushirish
-          </CardTitle>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <CardTitle className="flex items-center gap-2 text-sm text-emerald-400">
+              <Terminal className="h-4 w-4" />
+              Floodlight Kontrolleri — Docker orqali tezkor ishga tushirish
+            </CardTitle>
+            <ControllerProbeButton ip={ip} port={port} />
+          </div>
         </CardHeader>
         <CardContent className="space-y-3 text-xs leading-relaxed">
           <div>
@@ -284,10 +333,13 @@ function DockerQuickstartCard({ type, ip, port }: { type: ControllerType; ip: st
   return (
     <Card className="flex-1 overflow-auto border-purple-500/30 bg-purple-500/5">
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-sm text-purple-400">
-          <Terminal className="h-4 w-4" />
-          Masofaviy SDN Kontroller (Remote) — Quickstart Docker tavsiyalari
-        </CardTitle>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <CardTitle className="flex items-center gap-2 text-sm text-purple-400">
+            <Terminal className="h-4 w-4" />
+            Masofaviy SDN Kontroller (Remote) — Quickstart Docker tavsiyalari
+          </CardTitle>
+          <ControllerProbeButton ip={ip} port={port} />
+        </div>
       </CardHeader>
       <CardContent className="space-y-3 text-xs leading-relaxed">
         <p className="text-muted-foreground">
@@ -335,6 +387,7 @@ export function SdnWindow({ win }: { win: Win }) {
   const cname = win.ref
   const c = useStore((s) => s.project.controllers[cname])
   const devices = useStore((s) => s.project.devices)
+  const templates = useStore((s) => s.templates)
 
   const [type, setType] = useState<ControllerType>((c?.type as ControllerType) || 'ryu')
   const [ip, setIp] = useState(c?.ip ?? '127.0.0.1')
@@ -345,6 +398,25 @@ export function SdnWindow({ win }: { win: Win }) {
     return c?.type === 'pox' && c?.code && c.code.trim().length > 0 ? 'code' : 'modules'
   })
   const [log, setLog] = useState<{ text: string; err: boolean } | null>(null)
+  const [validating, setValidating] = useState(false)
+
+  const handleValidateCode = async () => {
+    try {
+      setValidating(true)
+      const res = await api.post<{ ok: boolean; valid: boolean; line?: number; error?: string }>('/api/net/sdn/validate', { code })
+      if (res.valid) {
+        toast("Python kodi sintaksisi to'g'ri (OK)", 'ok')
+      } else {
+        const errMsg = formatApiError(res.error, 'Sintaksis xatosi')
+        toast(`Sintaksis xatosi: ${errMsg}`, 'error')
+        setLog({ text: `[Sintaksis xatosi]\n${errMsg}\nIltimos, xatoni to'g'rilab qayta saqlang.`, err: true })
+      }
+    } catch (e: unknown) {
+      toast(`Tekshiruv xatosi: ${formatApiError(e)}`, 'error')
+    } finally {
+      setValidating(false)
+    }
+  }
 
   if (!c) return null
   const users = Object.entries(devices).filter(([, d]) => d.config?.controller === cname).map(([n]) => n)
@@ -382,8 +454,8 @@ export function SdnWindow({ win }: { win: Win }) {
     try {
       const r = await api.post(`/api/net/sdn/${cname}/restart`, { project: useStore.getState().project })
       setLog({ text: r.log || 'OK', err: false })
-    } catch (e: any) {
-      setLog({ text: e.message, err: true })
+    } catch (e: unknown) {
+      setLog({ text: formatApiError(e), err: true })
     }
   }
 
@@ -391,8 +463,8 @@ export function SdnWindow({ win }: { win: Win }) {
     try {
       const r = await api.get(`/api/net/sdn/${cname}/log`)
       setLog({ text: r.log.slice(-6000) || "(bo'sh)", err: false })
-    } catch (e: any) {
-      setLog({ text: e.message, err: true })
+    } catch (e: unknown) {
+      setLog({ text: formatApiError(e), err: true })
     }
   }
 
@@ -481,12 +553,64 @@ export function SdnWindow({ win }: { win: Win }) {
 
         {/* Asosiy ish maydoni */}
         {type === 'ryu' && (
-          <CodeArea value={code} onChange={setCode} />
+          <div className="flex flex-1 flex-col gap-2 min-h-0">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/60 p-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <Badge variant="outline" className="border-emerald-500/40 text-emerald-400 font-mono text-[10.5px]">
+                  OpenFlow 1.3
+                </Badge>
+                <span className="text-muted-foreground">Shablon yuklash:</span>
+                <Select
+                  className="h-7 w-48 text-xs font-mono"
+                  value=""
+                  onChange={(tpl) => {
+                    if (!tpl) return
+                    const src = templates.sdn?.[tpl]
+                    if (src) {
+                      if (code.trim() && !confirm("Joriy kod shablon bilan almashtirilsinmi?")) return
+                      setCode(src)
+                      toast(`'${tpl}' shabloni yuklandi`, 'ok')
+                    }
+                  }}
+                  options={[
+                    { value: '', label: '— Shablon tanlang —' },
+                    ...Object.keys(templates.sdn || {}).map((t) => ({ value: t, label: t })),
+                  ]}
+                />
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-7 text-xs gap-1.5"
+                onClick={handleValidateCode}
+                disabled={validating}
+              >
+                {validating ? <Loader2 className="h-3 w-3 animate-spin" /> : <Code2 className="h-3 w-3 text-sky-400" />}
+                <span>Kodni tekshirish</span>
+              </Button>
+            </div>
+            <CodeArea value={code} onChange={setCode} />
+          </div>
         )}
 
         {type === 'pox' && (
           poxMode === 'code' ? (
             <div className="flex flex-1 flex-col gap-2 min-h-0">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card/60 p-2 text-xs">
+                <Badge variant="outline" className="border-orange-500/40 text-orange-400 font-mono text-[10.5px]">
+                  OpenFlow 1.0 (POX Custom app.py)
+                </Badge>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-7 text-xs gap-1.5"
+                  onClick={handleValidateCode}
+                  disabled={validating}
+                >
+                  {validating ? <Loader2 className="h-3 w-3 animate-spin" /> : <Code2 className="h-3 w-3 text-sky-400" />}
+                  <span>Kodni tekshirish</span>
+                </Button>
+              </div>
               <CodeArea value={code} onChange={setCode} />
               <div className="flex items-center justify-between text-xs text-muted-foreground">
                 <span>POX Python kodi <code>app.py</code> sifatida yuklanadi va <code>launch()</code> orqali chaqiriladi.</span>
@@ -544,7 +668,13 @@ export function SdnWindow({ win }: { win: Win }) {
         )}
 
         {isRemoteLike && (
-          <DockerQuickstartCard type={type} ip={ip} port={port} />
+          <>
+            <DockerQuickstartCard type={type} ip={ip} port={port} />
+            <div className="flex items-center justify-between p-2 rounded-lg bg-card border border-border/60">
+              <span className="text-xs text-muted-foreground">Kontroller ulanishini tekshirish:</span>
+              <ControllerProbeButton ip={ip} port={port} />
+            </div>
+          </>
         )}
 
         {/* Pastki harakatlar paneli */}

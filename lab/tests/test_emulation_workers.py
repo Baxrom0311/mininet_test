@@ -4,11 +4,9 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import select
 import signal
-import subprocess
 import sys
 import threading
 import tempfile
-import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -150,7 +148,7 @@ class WorkerTests(unittest.TestCase):
         process = self.workers.spawn([sys.executable, "-u", "-c", script])
         self.assertTrue(select.select([process.stdout], [], [], 3)[0])
         self.assertEqual(process.stdout.readline().strip(), "ready")
-        self.workers.close(timeout=.5)
+        self.workers.close(timeout=.05)
         self.assertEqual(process.returncode, -signal.SIGKILL)
         self.assertTrue(process.stdout.closed)
 
@@ -203,9 +201,27 @@ class EngineTests(unittest.TestCase):
                 "links": {"l1": {"a": {"dev": "h1", "port": 1}, "b": {"dev": "h2", "port": 1}, "params": {}}}},
             update_link=Mock())
 
-    def execute(self, driver, events=None, apps=None):
-        sc = {"duration": 1, "apps": apps or [], "events": events if events is not None else [{"t": 0, "action": "link_down", "link": "l1"}]}
-        with patch.object(emulation, "_SERVER_STARTUP_S", 0), patch.object(emulation, "_OUTPUT_DRAIN_S", 0), \
+    def execute(self, driver, events=None):
+        sc = {"duration": 1, "apps": [], "events": events if events is not None else [{"t": 0, "action": "link_down", "link": "l1"}]}
+
+        class FastWorkers(EmulationWorkers):
+            def __init__(self):
+                super().__init__()
+                orig_wait = self.stop.wait
+
+                def fast_wait(timeout=None):
+                    if timeout and timeout > 0:
+                        with self._lock:
+                            threads = [t for _, t in self._threads if t is not threading.current_thread()]
+                        for t in threads:
+                            t.join(timeout=2)
+                        return orig_wait(0)
+                    return orig_wait(timeout)
+
+                self.stop.wait = fast_wait
+
+        with patch.object(emulation, "EmulationWorkers", FastWorkers), \
+                patch.object(emulation, "_SERVER_STARTUP_S", 0), patch.object(emulation, "_OUTPUT_DRAIN_S", 0), \
                 patch("lab.drivers.mininet_driver._read_net_dev", return_value={}), \
                 patch("lab.engines.nodestats.read_proc_routes", return_value=set()), \
                 patch("lab.engines.nodestats.read_proc_snmp", return_value={}):

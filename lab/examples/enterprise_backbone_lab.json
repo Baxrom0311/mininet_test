@@ -1,0 +1,953 @@
+{
+  "version": 1,
+  "name": "enterprise_backbone_lab",
+  "notes": "Enterprise multi-tier backbone network featuring OSPF routing across Core (r1) and Distribution (r2), Border Edge (rinet), Data Center with HTTP (srv1) and DNS (srv2), Redundant Campus Office (sw1, sw2 with RSTP) with hosts, laptop, VoIP phone, workstation, and OpenFlow SDN Segment (sr1, sdn1) controlled by Ryu c1.",
+  "devices": {
+    "rinet": {
+      "id": 1,
+      "type": "router",
+      "x": 600,
+      "y": 80,
+      "config": {
+        "interfaces": {
+          "rinet-eth1": {
+            "ip": "10.10.0.1/30"
+          },
+          "rinet-eth2": {
+            "ip": "198.51.100.1/24"
+          }
+        },
+        "routes": [
+          {
+            "prefix": "10.10.0.0/16",
+            "via": "10.10.0.2"
+          }
+        ]
+      }
+    },
+    "r1": {
+      "id": 2,
+      "type": "router",
+      "x": 600,
+      "y": 220,
+      "config": {
+        "daemons": [
+          "ospfd"
+        ],
+        "interfaces": {
+          "r1-eth1": {
+            "ip": "10.10.0.2/30"
+          },
+          "r1-eth2": {
+            "ip": "10.10.12.1/30"
+          },
+          "r1-eth3": {
+            "ip": "10.10.1.1/24"
+          },
+          "r1-eth4": {
+            "ip": "10.10.30.1/30"
+          }
+        },
+        "routes": [
+          {
+            "prefix": "0.0.0.0/0",
+            "via": "10.10.0.1"
+          }
+        ],
+        "startup": "hostname r1\n!\ninterface r1-eth2\n ip ospf network point-to-point\n ip ospf hello-interval 1\n ip ospf dead-interval 4\n!\ninterface r1-eth3\n ip ospf hello-interval 1\n ip ospf dead-interval 4\n!\ninterface r1-eth4\n ip ospf hello-interval 1\n ip ospf dead-interval 4\n!\nrouter ospf\n ospf router-id 1.1.1.1\n network 10.10.0.0/30 area 0\n network 10.10.12.0/30 area 0\n network 10.10.1.0/24 area 0\n network 10.10.30.0/30 area 0\n!"
+      }
+    },
+    "r2": {
+      "id": 3,
+      "type": "router",
+      "x": 360,
+      "y": 380,
+      "config": {
+        "daemons": [
+          "ospfd"
+        ],
+        "interfaces": {
+          "r2-eth1": {
+            "ip": "10.10.12.2/30"
+          },
+          "r2-eth2": {
+            "ip": "10.10.20.1/24"
+          },
+          "r2-eth3": {
+            "ip": "10.10.32.2/24"
+          }
+        },
+        "routes": [
+          {
+            "prefix": "0.0.0.0/0",
+            "via": "10.10.12.1"
+          }
+        ],
+        "startup": "hostname r2\n!\ninterface r2-eth1\n ip ospf network point-to-point\n ip ospf hello-interval 1\n ip ospf dead-interval 4\n!\ninterface r2-eth2\n ip ospf hello-interval 1\n ip ospf dead-interval 4\n!\ninterface r2-eth3\n ip ospf hello-interval 1\n ip ospf dead-interval 4\n!\nrouter ospf\n ospf router-id 2.2.2.2\n network 10.10.12.0/30 area 0\n network 10.10.20.0/24 area 0\n network 10.10.32.0/24 area 0\n!"
+      }
+    },
+    "dc1": {
+      "id": 4,
+      "type": "switch",
+      "x": 900,
+      "y": 220,
+      "config": {
+        "mode": "standalone",
+        "stp": false
+      }
+    },
+    "srv1": {
+      "id": 5,
+      "type": "server",
+      "x": 1080,
+      "y": 160,
+      "config": {
+        "interfaces": {
+          "srv1-eth1": {
+            "ip": "10.10.1.10/24"
+          }
+        },
+        "gateway": "10.10.1.1",
+        "role": "http",
+        "server_role": "web",
+        "services": {
+          "role": "web",
+          "web": {
+            "enabled": true,
+            "port": 80,
+            "https_port": 443,
+            "files": {
+              "/index.html": "<html><body><h1>NetLab Web Server</h1><p>Welcome to enterprise network!</p></body></html>",
+              "/": "<html><body><h1>NetLab Web Server</h1><p>Welcome to enterprise network!</p></body></html>",
+              "/style.css": "body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #f8fafc; margin: 40px; }\nh1 { color: #38bdf8; }\np { color: #94a3b8; }",
+              "/about.html": "<html><body><h1>About NetLab Server</h1><p>Emulated high-performance node.</p></body></html>"
+            },
+            "logs": []
+          },
+          "dns": {
+            "enabled": false,
+            "port": 53,
+            "records": [
+              {
+                "domain": "web.lab",
+                "type": "A",
+                "target": "10.0.1.10",
+                "ttl": 3600
+              },
+              {
+                "domain": "dns.lab",
+                "type": "A",
+                "target": "10.0.1.10",
+                "ttl": 3600
+              },
+              {
+                "domain": "router.lab",
+                "type": "A",
+                "target": "10.0.1.1",
+                "ttl": 3600
+              },
+              {
+                "domain": "server.lab",
+                "type": "A",
+                "target": "10.0.1.10",
+                "ttl": 3600
+              },
+              {
+                "domain": "gateway.lab",
+                "type": "A",
+                "target": "10.0.1.1",
+                "ttl": 3600
+              }
+            ],
+            "logs": []
+          },
+          "dhcp": {
+            "enabled": false,
+            "port": 67,
+            "pools": [
+              {
+                "iface": "srv1-eth1",
+                "start": "10.0.1.100",
+                "end": "10.0.1.200",
+                "gateway": "10.0.1.1",
+                "dns": "10.0.1.10",
+                "lease": 86400
+              }
+            ],
+            "leases": []
+          },
+          "syslog": {
+            "enabled": false,
+            "port": 514,
+            "proto": "UDP",
+            "buffer": []
+          },
+          "ntp": {
+            "enabled": false,
+            "port": 123,
+            "stratum": 1,
+            "reference": "GPS",
+            "precision": -20
+          },
+          "tftp": {
+            "enabled": false,
+            "port": 69,
+            "files": {
+              "c2900-universalk9-mz.SPA.151-4.M4.bin": {
+                "size": 33591452,
+                "type": "ios_image",
+                "content": "CISCO-IOS-C2900-IMAGE-DATA-v151-4.M4"
+              },
+              "c3750-ipservicesk9-mz.122-55.SE10.bin": {
+                "size": 12845056,
+                "type": "ios_image",
+                "content": "CISCO-IOS-C3750-IMAGE-DATA-v122-55.SE10"
+              },
+              "router-running-config.cfg": {
+                "size": 2048,
+                "type": "config",
+                "content": "hostname router\n!\ninterface GigabitEthernet0/0\n ip address 10.0.1.1 255.255.255.0\n no shutdown\n!\nend\n"
+              }
+            },
+            "transfers": []
+          },
+          "aaa": {
+            "enabled": false,
+            "port": 1812,
+            "secret": "cisco123",
+            "users": [
+              {
+                "username": "admin",
+                "password": "Cisco123!",
+                "privilege": 15,
+                "role": "admin"
+              },
+              {
+                "username": "operator",
+                "password": "Operator123!",
+                "privilege": 1,
+                "role": "operator"
+              }
+            ],
+            "auth_logs": []
+          },
+          "mail": {
+            "enabled": false,
+            "smtp_port": 25,
+            "pop3_port": 110,
+            "domain": "corp.lab",
+            "mailboxes": {
+              "admin@corp.lab": [
+                {
+                  "from": "netlab@corp.lab",
+                  "subject": "Welcome to NetLab Mail",
+                  "body": "Enterprise mail server operational.",
+                  "date": "2026-11-13 00:00:00"
+                }
+              ],
+              "operator@corp.lab": []
+            },
+            "logs": []
+          }
+        }
+      }
+    },
+    "srv2": {
+      "id": 6,
+      "type": "server",
+      "x": 1080,
+      "y": 280,
+      "config": {
+        "interfaces": {
+          "srv2-eth1": {
+            "ip": "10.10.1.2/24"
+          }
+        },
+        "gateway": "10.10.1.1",
+        "role": "dns",
+        "server_role": "dns",
+        "services": {
+          "role": "dns",
+          "web": {
+            "enabled": false,
+            "port": 80,
+            "https_port": 443,
+            "files": {
+              "/index.html": "<html><body><h1>NetLab Web Server</h1><p>Welcome to enterprise network!</p></body></html>",
+              "/": "<html><body><h1>NetLab Web Server</h1><p>Welcome to enterprise network!</p></body></html>",
+              "/style.css": "body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #0f172a; color: #f8fafc; margin: 40px; }\nh1 { color: #38bdf8; }\np { color: #94a3b8; }",
+              "/about.html": "<html><body><h1>About NetLab Server</h1><p>Emulated high-performance node.</p></body></html>"
+            },
+            "logs": []
+          },
+          "dns": {
+            "enabled": true,
+            "port": 53,
+            "records": [
+              {
+                "domain": "web.enterprise.lab",
+                "type": "A",
+                "target": "10.10.1.10",
+                "ttl": 3600
+              },
+              {
+                "domain": "dns.enterprise.lab",
+                "type": "A",
+                "target": "10.10.1.2",
+                "ttl": 3600
+              },
+              {
+                "domain": "core.enterprise.lab",
+                "type": "A",
+                "target": "10.10.1.1",
+                "ttl": 3600
+              },
+              {
+                "domain": "border.enterprise.lab",
+                "type": "A",
+                "target": "10.10.0.1",
+                "ttl": 3600
+              },
+              {
+                "domain": "srv1.enterprise.lab",
+                "type": "A",
+                "target": "10.10.1.10",
+                "ttl": 3600
+              },
+              {
+                "domain": "srv2.enterprise.lab",
+                "type": "A",
+                "target": "10.10.1.2",
+                "ttl": 3600
+              }
+            ],
+            "logs": []
+          },
+          "dhcp": {
+            "enabled": false,
+            "port": 67,
+            "pools": [
+              {
+                "iface": "srv1-eth1",
+                "start": "10.0.1.100",
+                "end": "10.0.1.200",
+                "gateway": "10.0.1.1",
+                "dns": "10.0.1.10",
+                "lease": 86400
+              }
+            ],
+            "leases": []
+          },
+          "syslog": {
+            "enabled": false,
+            "port": 514,
+            "proto": "UDP",
+            "buffer": []
+          },
+          "ntp": {
+            "enabled": false,
+            "port": 123,
+            "stratum": 1,
+            "reference": "GPS",
+            "precision": -20
+          },
+          "tftp": {
+            "enabled": false,
+            "port": 69,
+            "files": {
+              "c2900-universalk9-mz.SPA.151-4.M4.bin": {
+                "size": 33591452,
+                "type": "ios_image",
+                "content": "CISCO-IOS-C2900-IMAGE-DATA-v151-4.M4"
+              },
+              "c3750-ipservicesk9-mz.122-55.SE10.bin": {
+                "size": 12845056,
+                "type": "ios_image",
+                "content": "CISCO-IOS-C3750-IMAGE-DATA-v122-55.SE10"
+              },
+              "router-running-config.cfg": {
+                "size": 2048,
+                "type": "config",
+                "content": "hostname router\n!\ninterface GigabitEthernet0/0\n ip address 10.0.1.1 255.255.255.0\n no shutdown\n!\nend\n"
+              }
+            },
+            "transfers": []
+          },
+          "aaa": {
+            "enabled": false,
+            "port": 1812,
+            "secret": "cisco123",
+            "users": [
+              {
+                "username": "admin",
+                "password": "Cisco123!",
+                "privilege": 15,
+                "role": "admin"
+              },
+              {
+                "username": "operator",
+                "password": "Operator123!",
+                "privilege": 1,
+                "role": "operator"
+              }
+            ],
+            "auth_logs": []
+          },
+          "mail": {
+            "enabled": false,
+            "smtp_port": 25,
+            "pop3_port": 110,
+            "domain": "corp.lab",
+            "mailboxes": {
+              "admin@corp.lab": [
+                {
+                  "from": "netlab@corp.lab",
+                  "subject": "Welcome to NetLab Mail",
+                  "body": "Enterprise mail server operational.",
+                  "date": "2026-11-13 00:00:00"
+                }
+              ],
+              "operator@corp.lab": []
+            },
+            "logs": []
+          }
+        }
+      }
+    },
+    "sw1": {
+      "id": 7,
+      "type": "switch",
+      "x": 240,
+      "y": 520,
+      "config": {
+        "mode": "standalone",
+        "stp": true,
+        "stp_mode": "rstp",
+        "stp_priority": 4096
+      }
+    },
+    "sw2": {
+      "id": 8,
+      "type": "switch",
+      "x": 480,
+      "y": 520,
+      "config": {
+        "mode": "standalone",
+        "stp": true,
+        "stp_mode": "rstp",
+        "stp_priority": 32768
+      }
+    },
+    "pc1": {
+      "id": 9,
+      "type": "host",
+      "x": 120,
+      "y": 660,
+      "config": {
+        "interfaces": {
+          "pc1-eth1": {
+            "ip": "10.10.20.11/24"
+          }
+        },
+        "gateway": "10.10.20.1"
+      }
+    },
+    "phone1": {
+      "id": 10,
+      "type": "ipphone",
+      "x": 240,
+      "y": 660,
+      "config": {
+        "interfaces": {
+          "phone1-eth1": {
+            "ip": "10.10.20.14/24"
+          }
+        },
+        "gateway": "10.10.20.1"
+      }
+    },
+    "pc2": {
+      "id": 11,
+      "type": "host",
+      "x": 360,
+      "y": 660,
+      "config": {
+        "interfaces": {
+          "pc2-eth1": {
+            "ip": "10.10.20.12/24"
+          }
+        },
+        "gateway": "10.10.20.1"
+      }
+    },
+    "lap1": {
+      "id": 12,
+      "type": "laptop",
+      "x": 480,
+      "y": 660,
+      "config": {
+        "interfaces": {
+          "lap1-eth1": {
+            "ip": "10.10.20.13/24"
+          }
+        },
+        "gateway": "10.10.20.1"
+      }
+    },
+    "ws1": {
+      "id": 13,
+      "type": "workstation",
+      "x": 600,
+      "y": 660,
+      "config": {
+        "interfaces": {
+          "ws1-eth1": {
+            "ip": "10.10.20.15/24"
+          }
+        },
+        "gateway": "10.10.20.1"
+      }
+    },
+    "sr1": {
+      "id": 14,
+      "type": "sdnrouter",
+      "x": 800,
+      "y": 380,
+      "config": {
+        "controller": "c1",
+        "interfaces": {
+          "sr1-eth1": {
+            "ip": "10.10.30.2/30"
+          },
+          "sr1-eth2": {
+            "ip": "10.10.32.1/24"
+          }
+        },
+        "routes": [
+          {
+            "prefix": "10.10.1.0/24",
+            "via": "10.10.30.1"
+          },
+          {
+            "prefix": "10.10.20.0/24",
+            "via": "10.10.32.2"
+          },
+          {
+            "prefix": "0.0.0.0/0",
+            "via": "10.10.30.1"
+          }
+        ]
+      }
+    },
+    "sdn1": {
+      "id": 15,
+      "type": "switch",
+      "x": 580,
+      "y": 380,
+      "config": {
+        "mode": "sdn",
+        "controller": "c1",
+        "stp": false
+      }
+    }
+  },
+  "links": {
+    "l1": {
+      "a": {
+        "dev": "rinet",
+        "port": 1
+      },
+      "b": {
+        "dev": "r1",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l2": {
+      "a": {
+        "dev": "r1",
+        "port": 2
+      },
+      "b": {
+        "dev": "r2",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l3": {
+      "a": {
+        "dev": "r1",
+        "port": 3
+      },
+      "b": {
+        "dev": "dc1",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l4": {
+      "a": {
+        "dev": "dc1",
+        "port": 2
+      },
+      "b": {
+        "dev": "srv1",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l5": {
+      "a": {
+        "dev": "dc1",
+        "port": 3
+      },
+      "b": {
+        "dev": "srv2",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l6": {
+      "a": {
+        "dev": "r2",
+        "port": 2
+      },
+      "b": {
+        "dev": "sw1",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l7": {
+      "a": {
+        "dev": "sw1",
+        "port": 2
+      },
+      "b": {
+        "dev": "sw2",
+        "port": 1
+      },
+      "params": {
+        "bw": 100,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l8": {
+      "a": {
+        "dev": "sw1",
+        "port": 3
+      },
+      "b": {
+        "dev": "sw2",
+        "port": 2
+      },
+      "params": {
+        "bw": 100,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l9": {
+      "a": {
+        "dev": "sw1",
+        "port": 4
+      },
+      "b": {
+        "dev": "pc1",
+        "port": 1
+      },
+      "params": {
+        "bw": 100,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l10": {
+      "a": {
+        "dev": "sw1",
+        "port": 5
+      },
+      "b": {
+        "dev": "phone1",
+        "port": 1
+      },
+      "params": {
+        "bw": 100,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l11": {
+      "a": {
+        "dev": "sw2",
+        "port": 3
+      },
+      "b": {
+        "dev": "pc2",
+        "port": 1
+      },
+      "params": {
+        "bw": 100,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l12": {
+      "a": {
+        "dev": "sw2",
+        "port": 4
+      },
+      "b": {
+        "dev": "lap1",
+        "port": 1
+      },
+      "params": {
+        "bw": 100,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l13": {
+      "a": {
+        "dev": "sw2",
+        "port": 5
+      },
+      "b": {
+        "dev": "ws1",
+        "port": 1
+      },
+      "params": {
+        "bw": 100,
+        "delay": "2ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l14": {
+      "a": {
+        "dev": "r1",
+        "port": 4
+      },
+      "b": {
+        "dev": "sr1",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l15": {
+      "a": {
+        "dev": "sr1",
+        "port": 2
+      },
+      "b": {
+        "dev": "sdn1",
+        "port": 1
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    },
+    "l16": {
+      "a": {
+        "dev": "sdn1",
+        "port": 2
+      },
+      "b": {
+        "dev": "r2",
+        "port": 3
+      },
+      "params": {
+        "bw": 1000,
+        "delay": "1ms",
+        "jitter": "0ms",
+        "loss": 0,
+        "queue": 1000
+      },
+      "up": true
+    }
+  },
+  "controllers": {
+    "c1": {
+      "port": 6653,
+      "type": "ryu",
+      "code": "\"\"\"NetLab SDN ilova: SDN router + L2 switch (OpenFlow 1.3, os-ken/Ryu).\n\nNetLab har bir kontrollerga NETLAB_CONFIG (JSON) beradi:\n    {\"devices\": {\"<dpid>\": {\"name\", \"type\": \"sdnrouter\"|\"switch\",\n                            \"ports\": {\"<port>\": {\"ifname\", \"ip\": \"10.0.1.1/24\", \"peer\"}},\n                            \"routes\": [{\"prefix\": \"10.9.0.0/16\", \"via\": \"10.0.2.2\"}]}}}\nUI'da IP yoki marshrut o'zgarsa, fayl yangilanadi \u2014 ilova uni avtomatik qayta o'qiydi.\n\n\"sdnrouter\" qurilmalar uchun bu ilova routerning butun \"miyasi\":\n  * o'z interfeys IP'lariga ARP javob beradi, o'z IP'siga ping'ga javob beradi\n  * LPM (eng uzun prefiks) bo'yicha ulangan subnet / statik marshrut tanlaydi\n  * keyingi hop MAC'ini ARP orqali aniqlaydi (javob kelguncha paket navbatda turadi)\n  * flow o'rnatadi: eth_src/eth_dst almashtirish + TTL--, chiqish porti\n  * TTL tugasa ICMP Time Exceeded qaytaradi (traceroute ishlaydi)\n\"switch\" (SDN rejimidagi OVS) qurilmalar uchun oddiy L2 learning.\n\"\"\"\nimport ipaddress\nimport json\nimport os\n\ntry:\n    from os_ken.base import app_manager\n    from os_ken.controller import ofp_event\n    from os_ken.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls\n    from os_ken.lib.packet import arp, ethernet, icmp, ipv4, packet\n    from os_ken.ofproto import ofproto_v1_3\n    BaseApp = getattr(app_manager, \"OSKenApp\", None) or app_manager.RyuApp\nexcept ImportError:  # Ryu\n    from ryu.base import app_manager\n    from ryu.controller import ofp_event\n    from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls\n    from ryu.lib.packet import arp, ethernet, icmp, ipv4, packet\n    from ryu.ofproto import ofproto_v1_3\n    BaseApp = app_manager.RyuApp\n\nETH_ARP, ETH_IP = 0x0806, 0x0800\n\n\nclass SDNRouter(BaseApp):\n    OFP_VERSIONS = [ofproto_v1_3.OFP_VERSION]\n\n    def __init__(self, *a, **kw):\n        super().__init__(*a, **kw)\n        self.cfg_path = os.environ.get(\"NETLAB_CONFIG\", \"config.json\")\n        self.cfg_mtime = 0\n        self.devices = {}\n        self.port_mac = {}      # dpid -> {port: mac}\n        self.arp_table = {}     # dpid -> {ip: (mac, port)}\n        self.pending = {}       # dpid -> {next_hop_ip: [(msg_data, out_port)]}\n        self.mac_to_port = {}   # L2 switchlar uchun\n        self.reload()\n\n    # ---------- konfiguratsiya ----------\n    def reload(self):\n        try:\n            m = os.path.getmtime(self.cfg_path)\n        except OSError:\n            return\n        if m == self.cfg_mtime:\n            return\n        with open(self.cfg_path) as f:\n            self.devices = json.load(f).get(\"devices\", {})\n        self.cfg_mtime = m\n        self.logger.info(\"config yuklandi: %s qurilma\", len(self.devices))\n\n    def dev(self, dpid):\n        self.reload()\n        return self.devices.get(str(dpid))\n\n    def ifaces(self, dpid):\n        \"\"\"[(port, IPv4Interface)]\"\"\"\n        d = self.dev(dpid) or {}\n        out = []\n        for port, info in d.get(\"ports\", {}).items():\n            if info.get(\"ip\"):\n                try:\n                    out.append((int(port), ipaddress.ip_interface(info[\"ip\"])))\n                except ValueError:\n                    pass\n        return out\n\n    def lookup(self, dpid, dst):\n        \"\"\"LPM: (out_port, next_hop_ip) yoki None.\"\"\"\n        best = None\n        for port, ifc in self.ifaces(dpid):\n            if dst in ifc.network and (best is None or ifc.network.prefixlen > best[0]):\n                best = (ifc.network.prefixlen, port, dst)\n        for r in (self.dev(dpid) or {}).get(\"routes\", []):\n            try:\n                net = ipaddress.ip_network(r[\"prefix\"], strict=False)\n                via = ipaddress.ip_address(r[\"via\"])\n            except (KeyError, ValueError):\n                continue\n            if dst in net and (best is None or net.prefixlen > best[0]):\n                for port, ifc in self.ifaces(dpid):\n                    if via in ifc.network:\n                        best = (net.prefixlen, port, via)\n        return (best[1], best[2]) if best else None\n\n    # ---------- OpenFlow yordamchilari ----------\n    def add_flow(self, dp, priority, match, actions, idle=0):\n        p = dp.ofproto_parser\n        inst = [p.OFPInstructionActions(dp.ofproto.OFPIT_APPLY_ACTIONS, actions)]\n        dp.send_msg(p.OFPFlowMod(datapath=dp, priority=priority, match=match,\n                                 instructions=inst, idle_timeout=idle))\n\n    def send(self, dp, port, data, in_port=None):\n        p, ofp = dp.ofproto_parser, dp.ofproto\n        dp.send_msg(p.OFPPacketOut(datapath=dp, buffer_id=ofp.OFP_NO_BUFFER,\n                                   in_port=in_port if in_port is not None else ofp.OFPP_CONTROLLER,\n                                   actions=[p.OFPActionOutput(port)], data=data))\n\n    @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)\n    def on_features(self, ev):\n        dp = ev.msg.datapath\n        p, ofp = dp.ofproto_parser, dp.ofproto\n        self.add_flow(dp, 0, p.OFPMatch(), [p.OFPActionOutput(ofp.OFPP_CONTROLLER, ofp.OFPCML_NO_BUFFER)])\n        dp.send_msg(p.OFPPortDescStatsRequest(dp, 0))\n        d = self.dev(dp.id)\n        self.logger.info(\"ulandi dpid=%s (%s)\", dp.id, d[\"name\"] if d else \"noma'lum\")\n\n    @set_ev_cls(ofp_event.EventOFPPortDescStatsReply, MAIN_DISPATCHER)\n    def on_port_desc(self, ev):\n        dp = ev.msg.datapath\n        self.port_mac[dp.id] = {pd.port_no: pd.hw_addr for pd in ev.msg.body}\n\n    # ---------- paket ishlov berish ----------\n    @set_ev_cls(ofp_event.EventOFPPacketIn, MAIN_DISPATCHER)\n    def on_packet_in(self, ev):\n        msg = ev.msg\n        dp = msg.datapath\n        in_port = msg.match[\"in_port\"]\n        pkt = packet.Packet(msg.data)\n        eth = pkt.get_protocol(ethernet.ethernet)\n        if eth is None or eth.ethertype == 0x88CC:\n            return\n        d = self.dev(dp.id)\n        if d and d.get(\"type\") == \"sdnrouter\":\n            if eth.ethertype == ETH_ARP:\n                self.handle_arp(dp, in_port, pkt.get_protocol(arp.arp))\n            elif eth.ethertype == ETH_IP:\n                self.handle_ip(dp, in_port, msg.data, pkt)\n        else:\n            self.l2(dp, in_port, msg, eth)\n\n    def l2(self, dp, in_port, msg, eth):\n        p, ofp = dp.ofproto_parser, dp.ofproto\n        table = self.mac_to_port.setdefault(dp.id, {})\n        table[eth.src] = in_port\n        out = table.get(eth.dst, ofp.OFPP_FLOOD)\n        actions = [p.OFPActionOutput(out)]\n        if out != ofp.OFPP_FLOOD:\n            self.add_flow(dp, 10, p.OFPMatch(in_port=in_port, eth_dst=eth.dst), actions, idle=60)\n        data = msg.data if msg.buffer_id == ofp.OFP_NO_BUFFER else None\n        dp.send_msg(p.OFPPacketOut(datapath=dp, buffer_id=msg.buffer_id, in_port=in_port,\n                                   actions=actions, data=data))\n\n    def my_ip_on(self, dpid, port):\n        for pt, ifc in self.ifaces(dpid):\n            if pt == port:\n                return ifc\n        return None\n\n    def handle_arp(self, dp, in_port, a):\n        if a is None:\n            return\n        src_ip = ipaddress.ip_address(a.src_ip)\n        self.arp_table.setdefault(dp.id, {})[src_ip] = (a.src_mac, in_port)\n        self.flush_pending(dp, src_ip)\n        ifc = self.my_ip_on(dp.id, in_port)\n        if a.opcode == arp.ARP_REQUEST and ifc and str(ifc.ip) == a.dst_ip:\n            mac = self.port_mac.get(dp.id, {}).get(in_port)\n            if not mac:\n                return\n            r = packet.Packet()\n            r.add_protocol(ethernet.ethernet(dst=a.src_mac, src=mac, ethertype=ETH_ARP))\n            r.add_protocol(arp.arp(opcode=arp.ARP_REPLY, src_mac=mac, src_ip=a.dst_ip,\n                                   dst_mac=a.src_mac, dst_ip=a.src_ip))\n            r.serialize()\n            self.send(dp, in_port, r.data)\n\n    def handle_ip(self, dp, in_port, data, pkt):\n        ip = pkt.get_protocol(ipv4.ipv4)\n        dst = ipaddress.ip_address(ip.dst)\n        # 1) routerning o'ziga\n        for port, ifc in self.ifaces(dp.id):\n            if ifc.ip == dst:\n                ic = pkt.get_protocol(icmp.icmp)\n                if ic and ic.type == icmp.ICMP_ECHO_REQUEST:\n                    self.icmp_reply(dp, in_port, pkt, ip, icmp.ICMP_ECHO_REPLY, 0, ic.data, src_ip=ip.dst)\n                return\n        # 2) TTL\n        if ip.ttl <= 1:\n            ifc = self.my_ip_on(dp.id, in_port)\n            if ifc:\n                raw = data[14:14 + ip.header_length * 4 + 8]\n                self.icmp_reply(dp, in_port, pkt, ip, icmp.ICMP_TIME_EXCEEDED, 0,\n                                icmp.TimeExceeded(data_len=len(raw), data=raw), src_ip=str(ifc.ip))\n            return\n        # 3) marshrut\n        r = self.lookup(dp.id, dst)\n        if not r:\n            self.logger.info(\"%s: %s uchun marshrut yo'q\", dp.id, dst)\n            return\n        out_port, nh = r\n        known = self.arp_table.get(dp.id, {}).get(nh)\n        if known:\n            self.forward(dp, data, dst, out_port, known[0])\n        else:\n            self.pending.setdefault(dp.id, {}).setdefault(nh, []).append((data, out_port, dst))\n            self.arp_request(dp, out_port, nh)\n\n    def forward(self, dp, data, dst, out_port, nh_mac):\n        p = dp.ofproto_parser\n        src_mac = self.port_mac.get(dp.id, {}).get(out_port)\n        if not src_mac:\n            return\n        actions = [p.OFPActionSetField(eth_src=src_mac), p.OFPActionSetField(eth_dst=nh_mac),\n                   p.OFPActionDecNwTtl(), p.OFPActionOutput(out_port)]\n        self.add_flow(dp, 100, p.OFPMatch(eth_type=ETH_IP, ipv4_dst=str(dst)), actions, idle=120)\n        ofp = dp.ofproto\n        dp.send_msg(p.OFPPacketOut(datapath=dp, buffer_id=ofp.OFP_NO_BUFFER,\n                                   in_port=ofp.OFPP_CONTROLLER, actions=actions, data=data))\n\n    def flush_pending(self, dp, ip_addr):\n        q = self.pending.get(dp.id, {}).pop(ip_addr, [])\n        mac = self.arp_table[dp.id][ip_addr][0]\n        for data, out_port, dst in q:\n            self.forward(dp, data, dst, out_port, mac)\n\n    def arp_request(self, dp, port, target):\n        ifc = self.my_ip_on(dp.id, port)\n        mac = self.port_mac.get(dp.id, {}).get(port)\n        if not ifc or not mac:\n            return\n        r = packet.Packet()\n        r.add_protocol(ethernet.ethernet(dst=\"ff:ff:ff:ff:ff:ff\", src=mac, ethertype=ETH_ARP))\n        r.add_protocol(arp.arp(opcode=arp.ARP_REQUEST, src_mac=mac, src_ip=str(ifc.ip),\n                               dst_mac=\"00:00:00:00:00:00\", dst_ip=str(target)))\n        r.serialize()\n        self.send(dp, port, r.data)\n\n    def icmp_reply(self, dp, port, pkt, ip, typ, code, body, src_ip):\n        eth = pkt.get_protocol(ethernet.ethernet)\n        mac = self.port_mac.get(dp.id, {}).get(port)\n        if not mac:\n            return\n        r = packet.Packet()\n        r.add_protocol(ethernet.ethernet(dst=eth.src, src=mac, ethertype=ETH_IP))\n        r.add_protocol(ipv4.ipv4(dst=ip.src, src=src_ip, proto=ip.proto if typ == icmp.ICMP_ECHO_REPLY else 1, ttl=64))\n        r.add_protocol(icmp.icmp(type_=typ, code=code, csum=0, data=body))\n        r.serialize()\n        self.send(dp, port, r.data)\n"
+    }
+  },
+  "p4_programs": {},
+  "scenarios": {
+    "enterprise_live": {
+      "duration": 300,
+      "apps": [
+        {
+          "id": "http_web",
+          "type": "tcp",
+          "src": "pc1",
+          "dst": "srv1",
+          "dport": 80,
+          "start": 1,
+          "stop": 295,
+          "label": "HTTP Web Service (pc1 -> srv1:80)"
+        },
+        {
+          "id": "http_ws",
+          "type": "tcp",
+          "src": "ws1",
+          "dst": "srv1",
+          "dport": 80,
+          "start": 5,
+          "stop": 290,
+          "label": "HTTP Intranet Portal (ws1 -> srv1:80)"
+        },
+        {
+          "id": "http_lap",
+          "type": "tcp",
+          "src": "lap1",
+          "dst": "srv1",
+          "dport": 80,
+          "start": 10,
+          "stop": 285,
+          "label": "HTTP Portal Browsing (lap1 -> srv1:80)"
+        },
+        {
+          "id": "dns_query",
+          "type": "udp",
+          "src": "pc1",
+          "dst": "srv2",
+          "dport": 53,
+          "rate": "64kbps",
+          "start": 1,
+          "stop": 295,
+          "label": "DNS Query Resolution (pc1 -> srv2:53)"
+        },
+        {
+          "id": "dns_pc2",
+          "type": "udp",
+          "src": "pc2",
+          "dst": "srv2",
+          "dport": 53,
+          "rate": "64kbps",
+          "start": 2,
+          "stop": 295,
+          "label": "DNS Reverse Lookup (pc2 -> srv2:53)"
+        },
+        {
+          "id": "voip_call",
+          "type": "udp",
+          "src": "phone1",
+          "dst": "srv1",
+          "dport": 5060,
+          "rate": "128kbps",
+          "start": 2,
+          "stop": 290,
+          "label": "VoIP SIP Session (phone1 -> srv1:5060)"
+        },
+        {
+          "id": "ping_srv1",
+          "type": "ping",
+          "src": "ws1",
+          "dst": "srv1",
+          "interval": 1.0,
+          "start": 1,
+          "stop": 295,
+          "label": "ICMP Health Check (ws1 -> srv1)"
+        },
+        {
+          "id": "ping_srv2",
+          "type": "ping",
+          "src": "lap1",
+          "dst": "srv2",
+          "interval": 1.0,
+          "start": 2,
+          "stop": 295,
+          "label": "ICMP Server Monitor (lap1 -> srv2)"
+        },
+        {
+          "id": "ping_inet",
+          "type": "ping",
+          "src": "pc1",
+          "dst": "rinet",
+          "interval": 2.0,
+          "start": 5,
+          "stop": 290,
+          "label": "ICMP Border Gateway Ping (pc1 -> rinet)"
+        }
+      ],
+      "events": []
+    }
+  }
+}

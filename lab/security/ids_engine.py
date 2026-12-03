@@ -16,10 +16,10 @@ import collections
 import ipaddress
 import re
 import time
-from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
+from dataclasses import dataclass
+from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
-from lab.security.attack_simulator import SecurityAlert, SecurityAlertManager
+from lab.security.attack_simulator import SecurityAlertManager
 
 
 @dataclass

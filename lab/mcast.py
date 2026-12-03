@@ -67,7 +67,7 @@ def validate_app(project, a):
     for r in rc:
         if r not in devs:
             errs.append(f"qabul qiluvchi '{r}' yo'q")
-        elif not isinstance(devs[r], dict) or devs[r].get("type") not in ("host", "server"):
+        elif not isinstance(devs[r], dict) or devs[r].get("type") not in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             errs.append(f"qabul qiluvchi '{r}' host/server bo'lsin")
     if a.get("src") in rc:
         errs.append("manba qabul qiluvchilar ichida bo'lmasin")
@@ -186,11 +186,16 @@ def demo_section(net, name):
 
 
 def frr_config_lines(name, cfg, iface_names):
-    """config.pim -> vtysh buyruqlari (FRR 8.x)."""
+    """config.pim -> vtysh buyruqlari (FRR 8.x va 10.x: global 'ip pim rp' ikkalasida ishlaydi)."""
+    import ipaddress
     pim = cfg.get("pim") or {}
     ifs = pim.get("interfaces") or iface_names
     lines = ["conf t"]
     if pim.get("rp"):
+        try:
+            ipaddress.ip_address(pim["rp"])
+        except ValueError:
+            raise ValueError(f"PIM rp noto'g'ri IP: {pim['rp']!r}")
         lines.append(f"ip pim rp {pim['rp']} 224.0.0.0/4")
     for ifn in ifs:
         lines += [f"interface {ifn}", "ip pim", "ip igmp", "exit"]

@@ -114,7 +114,7 @@ def _prepared_project(project):
 def _gravity_apps(project, duration, total_mbps, weights):
     devices = project["devices"]
     if weights is None:
-        endpoints = [name for name, device in devices.items() if device["type"] in ("host", "server")]
+        endpoints = [name for name, device in devices.items() if device["type"] in ("host", "server", "laptop", "workstation", "ipphone", "smartphone")]
         if not 2 <= len(endpoints) <= 100:
             raise ValueError("gravity weights: select 2..100 host/server endpoints")
         weights = {name: 1 for name in endpoints}
@@ -122,7 +122,7 @@ def _gravity_apps(project, duration, total_mbps, weights):
         raise ValueError("gravity weights: select 2..100 host/server endpoints")
     for name in weights:
         device = devices.get(name) if isinstance(name, str) else None
-        if device is None or device["type"] not in ("host", "server"):
+        if device is None or device["type"] not in ("host", "server", "laptop", "workstation", "ipphone", "smartphone"):
             raise ValueError("gravity weights: select 2..100 host/server endpoints")
     weights = {name: number(value, f"weight {name}", 1e-9, 1e9) for name, value in weights.items()}
     total = number(total_mbps, "total_mbps", 1e-9, 10000) * 1e6

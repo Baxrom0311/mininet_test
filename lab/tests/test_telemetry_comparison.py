@@ -3,7 +3,6 @@ from fastapi.testclient import TestClient
 
 from lab.server import create_app
 from lab.telemetry.comparison import TelemetryComparator
-from lab.telemetry.manager import TelemetryManager
 
 
 class TestTelemetryComparison(unittest.TestCase):

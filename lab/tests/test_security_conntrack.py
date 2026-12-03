@@ -13,14 +13,11 @@ Ushbu test to'plami quyidagilarni to'liq tekshiradi:
 - FastAPI serverining 4 ta REST API endpointi (/api/security/*)
 """
 
-import time
 import unittest
 from fastapi.testclient import TestClient
 
 from lab.security.conntrack_engine import (
     ConntrackEngine,
-    ConnectionTuple,
-    NATMapping,
     FW_STATE_NEW,
     FW_STATE_ESTABLISHED,
     FW_STATE_RELATED,
@@ -29,15 +26,12 @@ from lab.security.conntrack_engine import (
     TCP_STATE_SYN_RECV,
     TCP_STATE_ESTABLISHED,
     TCP_STATE_FIN_WAIT,
-    TCP_STATE_CLOSE_WAIT,
-    TCP_STATE_LAST_ACK,
     TCP_STATE_TIME_WAIT,
     TCP_STATE_CLOSE,
 )
 from lab.security.attack_simulator import (
     AttackSimulator,
     SecurityAlertManager,
-    SecurityAlert,
 )
 from lab.server import create_app
 
