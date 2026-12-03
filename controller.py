@@ -383,19 +383,30 @@ def _drain_proc(proc, port, name="Controller", ip="127.0.0.1"):
     drain_thread = threading.Thread(target=_drain_stdout, daemon=True)
     drain_thread.start()
 
-    deadline = time.time() + 30
-    while time.time() < deadline:
-        if check_controller_health(ip, port, timeout=1.0):
-            print(f"[{name}] Tayyor ({ip}:{port})!")
-            return proc
-        time.sleep(1)
-        if proc.poll() is not None:
-            out = b"".join(tail).decode(errors="replace")
-            print(f"XATO: {name} o'chdi!\n{out[-500:]}")
-            sys.exit(1)
-    print(f"XATO: {name} 30s ichida tayyor bo'lmadi")
-    proc.terminate()
-    sys.exit(1)
+    deadline = time.monotonic() + 30
+    try:
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                drain_thread.join(timeout=1)
+                out = b"".join(tail).decode(errors="replace")
+                raise RuntimeError(f"{name} o'chdi (exit={proc.returncode})!\n{out[-500:]}")
+            if check_controller_health(ip, port, timeout=1.0) and proc.poll() is None:
+                print(f"[{name}] Tayyor ({ip}:{port})!")
+                return proc
+            time.sleep(1)
+        raise RuntimeError(f"{name} 30s ichida tayyor bo'lmadi")
+    except BaseException:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait(timeout=5)
+        drain_thread.join(timeout=1)
+        if not drain_thread.is_alive():
+            proc.stdout.close()
+        raise
 
 
 def start_controller(controller_type="ryu", ip="127.0.0.1", port=None):
