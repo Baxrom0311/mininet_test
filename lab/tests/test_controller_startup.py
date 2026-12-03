@@ -54,10 +54,11 @@ class ControllerStartupTests(unittest.TestCase):
         for manager in (["/custom/bin/python", "-m", "os_ken.cmd.manager"], ["/custom/ryu-manager"]):
             with self.subTest(manager=manager), patch.object(controller, "find_ryu", return_value=manager), \
                     patch("builtins.open", mock_open()), patch.object(controller, "_drain_proc") as wait, \
+                    patch.object(controller.tempfile, "mkdtemp", return_value="/private/ctrl"), \
                     patch.object(controller.subprocess, "Popen") as popen:
                 result = controller.start_controller("ryu", ip="127.0.0.2", port=16653)
                 self.assertEqual(popen.call_args.args[0], [*manager, "--ofp-listen-host", "127.0.0.2",
-                    "--ofp-tcp-listen-port", "16653", "/tmp/transport_monitor.py"])
+                    "--ofp-tcp-listen-port", "16653", "/private/ctrl/transport_monitor.py"])
                 self.assertIs(result, popen.return_value)
                 wait.assert_called_once_with(result, 16653, "Ryu/os-ken", ip="127.0.0.2")
 

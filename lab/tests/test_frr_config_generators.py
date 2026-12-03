@@ -293,7 +293,7 @@ class TestBgpFrrConfig:
 
 
 # ─────────────────────── IS-IS ──────────────────────
-from lab.isis import frr_config as isis_frr_config, config as isis_config
+from lab.isis import frr_config as isis_frr_config
 
 
 def _isis_dev(isis=None, interfaces=None, did=1):

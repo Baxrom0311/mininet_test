@@ -8,7 +8,6 @@ Verifies across demo_driver, traffic_gen, impairments, and lab/telemetry/* (excl
 - Queue occupancy never exceeds configured queue limit and INT timestamps are causal
 """
 
-import json
 import tempfile
 import types
 import unittest
