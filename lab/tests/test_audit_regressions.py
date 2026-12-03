@@ -267,10 +267,6 @@ class QueueTrackerArgvTests(unittest.TestCase):
                          "tcp_info_collector.py da subprocess.run(x.split()) topildi — argv ro'yxat ishlating")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 # ───────────────── Path traversal, symlinks, DoS, Origin/Token audit tests ─────────────────
 class SymlinkAndPathContainmentTests(unittest.TestCase):
     """Loyiha, blueprint, automation va export endpointlarda symlink/traversal himoyasi."""
@@ -497,4 +493,297 @@ class MutationAuthAndWebSocketSecurityTests(unittest.TestCase):
                 # Foreign origin -> 403
                 r_bad_orig = getattr(client, method)(url, json=payload, headers={"origin": "http://evil.example"})
                 self.assertEqual(r_bad_orig.status_code, 403, url)
+
+
+# ───────────────── FirewallGenerator, netlab --no-token, argv execution audit tests ─────────────────
+class FirewallGeneratorSecurityTests(unittest.TestCase):
+    """FirewallGenerator va lab/firewall.py qoida maydonlarida qat'iy validatsiya va argv."""
+
+    def test_firewall_generator_rejects_injection_in_rule_fields(self):
+        from lab.security.firewall_generator import FirewallGenerator, FirewallRule
+
+        bad_cases = [
+            {"src": "10.0.0.0/24; rm -rf /"},
+            {"src": "--help"},
+            {"dst": "10.0.0.1 $(id)"},
+            {"in": "eth0; id"},
+            {"in": "-eth0"},
+            {"out": "eth1`whoami`"},
+            {"out": "eth1 eth2"},
+            {"proto": "tcp; ls"},
+            {"state": "new|id"},
+            {"dport": "80; id"},
+            {"dport": True},
+            {"dport": " 80 "},
+            {"sport": "-80"},
+            {"port": "443;reboot"},
+            {"comment": 'bad"quote'},
+            {"comment": "bad$(cmd)"},
+            {"reject_with": "tcp-reset; id"},
+        ]
+        for bad in bad_cases:
+            fw = FirewallGenerator()
+            rule = {"chain": "forward", "action": "accept", **bad}
+            with self.assertRaises(ValueError, msg=f"FirewallGenerator.add_rule rad etishi kerak: {bad!r}"):
+                fw.add_rule(rule)
+
+        # Direct FirewallRule mutation also blocked at generate_* time
+        fw2 = FirewallGenerator()
+        fw2.rules.append(FirewallRule(chain="forward", action="accept", src="10.0.0.1; id"))
+        for fn in (fw2.generate_iptables, fw2.generate_iptables_argv, fw2.generate_nftables):
+            with self.assertRaises(ValueError):
+                fn()
+
+    def test_firewall_generator_rejects_injection_in_nat_and_port_forward(self):
+        from lab.security.firewall_generator import FirewallGenerator
+
+        fw = FirewallGenerator()
+        with self.assertRaises(ValueError):
+            fw.add_port_forward(ext_port=80, int_ip="10.0.0.1; id", int_port=80)
+        with self.assertRaises(ValueError):
+            fw.add_port_forward(ext_port=80, int_ip="10.0.0.1", int_port=80, in_if="-eth0")
+        with self.assertRaises(ValueError):
+            fw.add_nat(out_if="eth0; id")
+        with self.assertRaises(ValueError):
+            fw.add_nat(out_if="eth0", src_net="10.0.0.0/24 -j ACCEPT")
+        with self.assertRaises(ValueError):
+            fw.add_nat(out_if="eth0", snat_ip="1.2.3.4$(id)")
+
+    def test_firewall_generator_argv_and_api_400_on_injection(self):
+        from lab.security.firewall_generator import FirewallGenerator
+
+        fw = FirewallGenerator()
+        fw.add_rule({"chain": "forward", "action": "accept", "proto": "tcp", "src": "10.0.1.0/24",
+                     "dst": "10.0.2.10/32", "in": "eth1", "out": "eth2", "dport": 443, "state": "new"})
+        argvs = fw.generate_iptables_argv()
+        self.assertTrue(len(argvs) > 0)
+        self.assertTrue(all(isinstance(a, list) and all(isinstance(x, str) for x in a) for a in argvs))
+        self.assertTrue(any(a[:3] == ["iptables", "-A", "FORWARD"] and "--dport" in a and "443" in a for a in argvs))
+
+        with TestClient(create_app("demo")) as client:
+            r1 = client.post("/api/security/firewall/generate", json={
+                "rules": [{"chain": "forward", "action": "accept", "src": "10.0.0.1; reboot"}],
+            })
+            self.assertEqual(r1.status_code, 400)
+            r2 = client.post("/api/security/firewall/generate", json={
+                "dmz_preset": True,
+                "wan_if": "eth0; id",
+            })
+            self.assertEqual(r2.status_code, 400)
+
+    def test_lab_firewall_rejects_bool_spaced_port_and_null_byte(self):
+        dev_bool = {"type": "router", "config": {"firewall": {"rules": [
+            {"chain": "forward", "action": "accept", "proto": "tcp", "dport": True}
+        ]}}}
+        dev_space = {"type": "router", "config": {"firewall": {"rules": [
+            {"chain": "forward", "action": "accept", "proto": "tcp", "dport": " 80 "}
+        ]}}}
+        dev_nul = {"type": "router", "config": {"firewall": {"rules": [
+            {"chain": "forward", "action": "accept", "src": "10.0.0.1\x00"}
+        ]}}}
+        for dev in (dev_bool, dev_space, dev_nul):
+            with self.assertRaises(ValueError):
+                iptables_cmds(dev)
+            with self.assertRaises(ValueError):
+                iptables_argv(dev)
+
+
+class NetlabNoTokenHostHeaderTests(unittest.TestCase):
+    """lab/netlab.py --no-token rejimida Host sarlavhasi himoyasini TestClient bilan tekshiradi."""
+
+    def _run_netlab_and_get_app(self, argv):
+        import sys
+        from unittest.mock import patch
+        import lab.netlab as netlab_mod
+
+        captured = {}
+
+        def fake_uvicorn_run(app, **kwargs):
+            captured["app"] = app
+            captured["kwargs"] = kwargs
+
+        with patch.object(sys, "argv", argv), \
+                patch("uvicorn.run", side_effect=fake_uvicorn_run):
+            netlab_mod.main()
+        return captured["app"]
+
+    def test_netlab_no_token_blocks_dns_rebinding_hosts(self):
+        app = self._run_netlab_and_get_app(["netlab", "--driver", "demo", "--no-token"])
+        with TestClient(app) as client:
+            for bad_host in (
+                "evil.attacker.com",
+                "evil.attacker.com:8080",
+                "evil.com@localhost:8080",
+                "localhost/evil",
+                "localhost:badport",
+            ):
+                r = client.get("/api/info", headers={"host": bad_host})
+                self.assertEqual(r.status_code, 400, f"Host={bad_host!r} bloklanishi kerak")
+
+            for ok_host in ("localhost", "localhost:8080", "127.0.0.1:8080", "[::1]:8080"):
+                r = client.get("/api/info", headers={"host": ok_host})
+                self.assertEqual(r.status_code, 200, f"Host={ok_host!r} ruxsat etilishi kerak")
+
+    def test_netlab_with_token_allows_arbitrary_host_when_authorized(self):
+        app = self._run_netlab_and_get_app(["netlab", "--driver", "demo", "--token", "cli-tok-123"])
+        self.assertIsNone(app.state.allowed_hosts)
+        with TestClient(app) as client:
+            r_unauth = client.get("/api/info", headers={"host": "evil.attacker.com"})
+            self.assertEqual(r_unauth.status_code, 401)
+        with TestClient(app, cookies={"netlab_token": "cli-tok-123"}) as auth_client:
+            r_auth = auth_client.get("/api/info", headers={"host": "evil.attacker.com"})
+            self.assertEqual(r_auth.status_code, 200)
+
+
+class ArgvExecutionRegressionTests(unittest.TestCase):
+    """MininetDriver, cluster_cli, queue_tracker, routing_lpm shell emas argv ro'yxati ishlatadi."""
+
+    def test_mininet_driver_apply_firewall_uses_iptables_argv(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        from lab.drivers.mininet_driver import MininetDriver
+
+        drv = MininetDriver.__new__(MininetDriver)
+        drv.bus = MagicMock()
+        node = MagicMock()
+        node.pid = 4242
+        drv.net = {"r1": node}
+        dev = {"type": "router", "config": {"firewall": {"default": "drop", "rules": [
+            {"chain": "forward", "action": "accept", "proto": "tcp", "dport": 80}
+        ]}}}
+
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append((argv, kwargs))
+            # Simulate -C returning 0 (jump rule already exists) so -I is skipped
+            rc = 0 if len(argv) >= 5 and argv[3] == "iptables" and argv[4] == "-C" else 0
+            return SimpleNamespace(returncode=rc, stdout="", stderr="")
+
+        with patch("lab.drivers.mininet_driver._which", return_value="/usr/bin/mnexec"), \
+                patch("lab.drivers.mininet_driver.subprocess.run", side_effect=fake_run):
+            drv._apply_firewall("r1", dev)
+
+        node.cmd.assert_not_called()
+        self.assertTrue(len(calls) > 0)
+        for argv, kwargs in calls:
+            self.assertIsInstance(argv, list)
+            self.assertEqual(argv[:3], ["/usr/bin/mnexec", "-a", "4242"])
+            self.assertEqual(argv[3], "iptables")
+            self.assertNotIn("shell", kwargs)
+        self.assertFalse(any(a[4] == "-I" for a, _ in calls))
+
+    def test_mininet_driver_nat_cmds_rejects_injection(self):
+        from lab.drivers.mininet_driver import MininetDriver
+
+        for bad in ("eth0; rm -rf /", "--help", "eth0 $(id)"):
+            with self.assertRaises(ValueError, msg=bad):
+                MininetDriver._nat_cmds({"nat": {"outside": bad}})
+
+    def test_mininet_driver_ping_and_traceroute_use_argv(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        from lab.drivers.mininet_driver import MininetDriver
+
+        drv = MininetDriver.__new__(MininetDriver)
+        drv.lock = __import__("threading").RLock()
+        drv.project = {"devices": {"h1": {"config": {}}, "h2": {"config": {}}}}
+        h1 = MagicMock()
+        h1.pid = 1001
+        h2 = MagicMock()
+        h2.IP.return_value = "10.0.0.2"
+        drv.net = {"h1": h1, "h2": h2}
+
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("lab.drivers.mininet_driver._which", return_value="/usr/bin/mnexec"), \
+                patch("lab.drivers.mininet_driver.subprocess.run", side_effect=fake_run):
+            drv.ping("h1", "h2", count=2, timeout=1.0)
+            drv.traceroute("h1", "h2")
+
+        h1.cmd.assert_not_called()
+        self.assertEqual(calls[0], ["/usr/bin/mnexec", "-a", "1001", "ping", "-c", "2", "-W", "1", "10.0.0.2"])
+        self.assertEqual(calls[1], ["/usr/bin/mnexec", "-a", "1001", "traceroute", "-n", "-w", "1", "-q", "1", "10.0.0.2"])
+
+    def test_cluster_cli_no_bash_c_and_uses_argv(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        from lab.cluster_cli import exec_single_device
+
+        src = open("lab/cluster_cli.py", encoding="utf-8").read()
+        self.assertNotIn('"bash", "-c"', src)
+
+        node = MagicMock()
+        node.pid = 4321
+        driver = SimpleNamespace(
+            running=True,
+            name="real",
+            project={"devices": {"r1": {"type": "router"}, "s1": {"type": "switch"}}},
+            net={"r1": node, "s1": node},
+        )
+
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout="ok\n", stderr="")
+
+        with patch("lab.cluster_cli.shutil.which", return_value="/usr/bin/mnexec"), \
+                patch("lab.cluster_cli.subprocess.run", side_effect=fake_run):
+            res1 = exec_single_device(driver, "r1", "show ip route $(whoami); id")
+            res2 = exec_single_device(driver, "s1", "flows")
+            res3 = exec_single_device(driver, "r1", 'echo "unclosed')
+
+        self.assertTrue(res1["ok"])
+        self.assertTrue(res2["ok"])
+        self.assertFalse(res3["ok"])
+        self.assertEqual(calls[0], ["/usr/bin/mnexec", "-a", "4321", "vtysh", "-N", "r1", "-c", "show ip route $(whoami); id"])
+        self.assertEqual(calls[1], ["/usr/bin/mnexec", "-a", "4321", "ovs-ofctl", "-O", "OpenFlow13", "dump-flows", "s1"])
+
+    def test_queue_tracker_and_routing_lpm_use_argv_with_mnexec(self):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock, patch
+        from lab.routing_lpm import get_device_routes
+        from lab.telemetry.queue_tracker import QueueTracker
+
+        qt = QueueTracker()
+        node = MagicMock()
+        node.pid = 777
+        # Unsafe dev name must be ignored without invoking subprocess/cmd
+        self.assertEqual(qt.collect_interface_queues("eth0; id", node_obj=node), [])
+        node.cmd.assert_not_called()
+
+        qt_calls = []
+
+        def fake_qt_run(argv, **kwargs):
+            qt_calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with patch("lab.telemetry.queue_tracker.shutil.which", return_value="/usr/bin/mnexec"), \
+                patch("lab.telemetry.queue_tracker.subprocess.run", side_effect=fake_qt_run):
+            qt.collect_interface_queues("r1-eth0", node_obj=node)
+
+        self.assertEqual(qt_calls[0], ["/usr/bin/mnexec", "-a", "777", "tc", "-s", "qdisc", "show", "dev", "r1-eth0"])
+        self.assertEqual(qt_calls[1], ["/usr/bin/mnexec", "-a", "777", "tc", "-s", "class", "show", "dev", "r1-eth0"])
+
+        lpm_calls = []
+
+        def fake_lpm_run(argv, **kwargs):
+            lpm_calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout="[]", stderr="")
+
+        drv = SimpleNamespace(net={"r1": node})
+        with patch("lab.routing_lpm.shutil.which", return_value="/usr/bin/mnexec"), \
+                patch("lab.routing_lpm.subprocess.run", side_effect=fake_lpm_run):
+            get_device_routes(None, drv, "r1")
+
+        self.assertEqual(lpm_calls[0], ["/usr/bin/mnexec", "-a", "777", "vtysh", "-N", "r1", "-c", "show ip route json"])
+
+
+if __name__ == "__main__":
+    unittest.main()
 

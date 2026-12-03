@@ -1178,3 +1178,74 @@ token majburiy. Token URL'ini begonalarga bermang.
 - Mininet dvigateli (`engines/emulation.py`) faqat statik tekshirilgan — birinchi real ishga tushirishda xato chiqishi mumkin.
 - Wi-Fi: qo'shni (ustma-ust tushmaydigan) kanallarning qisman xalaqiti va roaming'da kanallararo skanerlash modellashtirilmaydi.
 - Rejada: LTE/5G, harakatlanuvchi stansiyalar, bir nechta parametrli tadqiqot (2D), ns-3'da kabel yuklamasi statistikasi, VLAN/trunk, pcap yuklab olish.
+
+## TCP telemetriya tarixining saqlanish chegarasi
+
+L4 Observatory oxirgi ko‘rilgan **512 ta TCP oqim** uchun har biriga ko‘pi bilan
+**200 ta namuna** saqlaydi. Oxirgi namuna qabul qilinganidan **300 soniya**
+o‘tgach keyingi poll, o‘qish yoki namuna qabulida oqim tarixi chiqariladi. Chegara to‘lsa eng uzoq yangilanmagan oqim
+chiqariladi; yangi namuna faol oqimning navbatini yangilaydi. Tarixni UI’dan
+ko‘rish uning saqlanish muddatini uzaytirmaydi. Bu siyosat TCP history uchun;
+DPI va boshqa kollektorlarning alohida xotirasini to‘liq chegaralamaydi.
+
+`GET /api/telemetry/l4/stats` javobidagi `retention` obyekti `max_streams`,
+`idle_timeout_seconds`, `retained_streams`, `expired_streams`, `evicted_streams`
+qiymatlarini beradi. Oxirgi ikkita hisoblagich `reset()`da nolga tushadi.
+Oqim statistikasi saqlanayotgan oynani ifodalaydi, butun tajribaning jami
+trafik hisoblagichi emas. Oldingi `active_streams_count` maydoni nomi saqlangan:
+u yaqinda kuzatilgan saqlangan oqimlar soni, barchasi ESTABLISHED degani emas.
+
+Ishlab chiquvchi `TelemetryManager(history_len=200, max_streams=512,
+stream_idle_timeout=300)` orqali chegaralarni o‘zgartirishi mumkin. Oqimning
+o‘z timestamp’i eskirgan yoki kelajakda bo‘lsa ham chiqarish muddati
+serverdagi monotonic qabul vaqti bo‘yicha hisoblanadi.
+
+## Kernel TCP hisoblagichlari manbasi
+
+`/proc/net/netstat` fallback’i `TCPTimeouts` va `TCPFastRetrans` o‘sishini har
+bir Mininet hosti uchun alohida solishtiradi. Birinchi kuzatuv baseline bo‘ladi;
+boshqa hostning qiymati bilan ayirma olinmaydi. Node obyekti yoki PID o‘zgarsa,
+hisob qaytadan boshlanadi. O‘qish xatosi yoki yetishmagan maydon nol deb olinmaydi.
+
+Qaytgan kernel yozuvida `node`, `source="proc_netstat"`, `counter`, `count`
+maydonlari bor. `count` — shu hostning ikki kuzatuvi orasidagi hisoblagich
+o‘sishi. `TCPTimeouts` — `tcp_timeout`, `TCPFastRetrans` — `tcp_retransmit`
+sifatida chiqariladi. Bu namespace bo‘yicha yig‘ma hisob, aniq bir oqimga
+yoki alohida yo‘qolgan paketga tegishli eBPF trace emas. Endpointlar noma’lum
+bo‘lgani uchun eski kontraktdagi `0.0.0.0:0` qiymatlari saqlangan.
+
+`get_recent_drops()` eski nomini saqlaydi va oxirgi 500 hodisa yozuvini beradi;
+ro‘yxat uzunligi paket yo‘qotishlarining jami emas. Qo‘lda yozilgan drop/retransmit
+hodisalari `source="manual"`, `count=1` bilan qoladi. `reset()` baseline va
+hodisalarni tozalaydi, callbacklar saqlanadi. Standart baseline keshi 1024 ta
+node bilan cheklangan (`EBPFTracker(max_nodes=...)`); keshdan chiqarilgan
+node qaytsa uning birinchi snapshot’i qayta baseline bo‘ladi.
+
+## Telemetriya: server va loyiha hayot sikli
+
+Har bir `create_app()` o‘z `app.state.telemetry` kollektoriga ega. REST,
+WebSocket va `/metrics` shu serverning driveri va telemetriyasidan foydalanadi;
+parallel server nusxalarining oqimlari bir-biriga aralashmaydi. Eski Python
+skriptlari uchun modul singleton’i hamda `generate_metrics()`ning standalone
+fallback’i saqlangan; HTTP server ular orqali umumiy holat o‘qimaydi.
+
+Lifespan polling’ni boshlaydi. Blocking kernel/namespace o‘qishlari event loop’dan
+tashqarida, driver lock’i ostida bajariladi. Yopilishda kollektor tugashi
+kutiladi, keyin driver to‘xtatiladi. `stop_polling()` to‘xtashni so‘raydi;
+`await manager.aclose()` ishlab turgan polling tugashini ham kutadi.
+
+Project nomi yoki `started_at` avlodi o‘zgarsa TCP tarixi, drop hisoblari,
+navbatlar, SLA, video va DPI holati yangidan boshlanadi. Bu tekshiruv o‘qishlarda
+ham bajariladi, navbatdagi polling’ni kutish shart emas. Bir xil ishlayotgan
+loyihadagi oddiy live edit butun tarixni o‘chirmaydi.
+
+To‘xtagan driver yoki hali Mininet tarmog‘i yo‘q real driver avtomatik demo
+namunalarini yaratmaydi. Demo polling va `/api/telemetry/simulate` namunalari
+`source="model"`, real `ss` kollektoridan kelganlari `source="kernel"` bilan
+belgilanadi. Bu tag o‘lchovning kalibrlangani yoki barcha maydonlar kernelda
+mavjudligini o‘z-o‘zidan tasdiqlamaydi.
+
+Telemetry PCAP — namunalardan qayta tiklangan kadrlar. Namuna yo‘q bo‘lsa
+capture faqat global sarlavha (24 bayt) bilan qaytadi; yo‘q oqimga 404 qaytadi.
+`limit` 1..1000 oralig‘ida bo‘lib, bulk eksportdagi umumiy yozuvlarga ham
+qo‘llanadi. Haqiqiy captured packet sifatida sintetik HTTP kadr qo‘shilmaydi.

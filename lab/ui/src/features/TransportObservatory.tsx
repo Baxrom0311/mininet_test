@@ -29,6 +29,7 @@ import { Segmented } from '@/components/ui/tabs'
 import { toast } from '@/components/ui/toast'
 import { api, formatApiError, readApiError } from '@/lib/api'
 import { fmtBps, fmtMs } from '@/lib/format'
+import { slaComplianceLabel, slaCoverageLabel, slaMetricLabel } from '@/lib/sla'
 import { type Win } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { WindowFrame } from './WindowFrame'
@@ -174,7 +175,7 @@ export function TransportObservatory({ win }: { win?: Win }) {
     try {
       const res = await api.get('/api/telemetry/l4/sla')
       setSlaData(res)
-    } catch {}
+    } catch { setSlaData(null) }
   }
 
   const fetchCompare = async () => {
@@ -1223,45 +1224,50 @@ export function TransportObservatory({ win }: { win?: Win }) {
                       <div>
                         <div className="text-xs font-bold font-sans">SLA Xizmat Sifati Muvofiqligi</div>
                         <div className="text-[11px] text-muted-foreground">
-                          Korporativ tarmoq talablari: Max RTT ≤ 50ms, Jitter ≤ 10ms, Loss ≤ 0.5%, Min MOS ≥ 4.0
+                          Faqat mavjud o‘lchovlar tekshiriladi; MOS — mavjud bo‘lganda.
                         </div>
                       </div>
                     </div>
 
                     <div className="text-right">
                       <div className="text-2xl font-extrabold text-emerald-400 font-mono">
-                        {slaData?.compliance_pct?.toFixed(1) || '99.8'}%
+                        {slaComplianceLabel(slaData)}
                       </div>
-                      <div className="text-[10px] text-muted-foreground">Maqsad: 99.9% Uptime/QoS</div>
+                      <div className="text-[10px] text-muted-foreground">To‘liq mezonli kuzatuvlar bo‘yicha</div>
                     </div>
+                  </div>
+
+                  <div className="text-xs text-muted-foreground" data-testid="sla-coverage">
+                    {slaCoverageLabel(slaData)}
+                    <span className="ml-2">Kernel: {slaData?.source_evaluations?.kernel || 0} · Model: {slaData?.source_evaluations?.model || 0}</span>
                   </div>
 
                   {/* Qoidalar va mezonlar kartasi */}
                   <div className="grid grid-cols-2 gap-2 sm:grid-cols-5 text-xs font-mono">
                     <div className="rounded border bg-card/40 p-2">
                       <div className="text-[10px] text-muted-foreground font-sans">Max RTT</div>
-                      <div className="font-bold text-foreground">≤ 50.0 ms</div>
-                      <span className="text-[9.5px] text-emerald-400">Normada</span>
+                      <div className="font-bold text-foreground">≤ {slaData?.thresholds?.max_rtt_ms ?? 50} ms</div>
+                      <span className="text-[9.5px] text-muted-foreground">{slaMetricLabel(slaData, 'rtt_ms')}</span>
                     </div>
                     <div className="rounded border bg-card/40 p-2">
                       <div className="text-[10px] text-muted-foreground font-sans">Max Jitter</div>
-                      <div className="font-bold text-foreground">≤ 10.0 ms</div>
-                      <span className="text-[9.5px] text-emerald-400">Normada</span>
+                      <div className="font-bold text-foreground">≤ {slaData?.thresholds?.max_jitter_ms ?? 10} ms</div>
+                      <span className="text-[9.5px] text-muted-foreground">{slaMetricLabel(slaData, 'jitter_ms')}</span>
                     </div>
                     <div className="rounded border bg-card/40 p-2">
                       <div className="text-[10px] text-muted-foreground font-sans">Max Loss</div>
-                      <div className="font-bold text-foreground">≤ 0.50 %</div>
-                      <span className="text-[9.5px] text-emerald-400">Normada</span>
+                      <div className="font-bold text-foreground">≤ {slaData?.thresholds?.max_loss_pct ?? 0.5} %</div>
+                      <span className="text-[9.5px] text-muted-foreground">{slaMetricLabel(slaData, 'loss_pct')}</span>
                     </div>
                     <div className="rounded border bg-card/40 p-2">
                       <div className="text-[10px] text-muted-foreground font-sans">Min Throughput</div>
-                      <div className="font-bold text-foreground">≥ 1.0 Mb/s</div>
-                      <span className="text-[9.5px] text-emerald-400">Normada</span>
+                      <div className="font-bold text-foreground">≥ {fmtBps(slaData?.thresholds?.min_throughput_bps ?? 1e6)}</div>
+                      <span className="text-[9.5px] text-muted-foreground">{slaMetricLabel(slaData, 'throughput_bps')}</span>
                     </div>
                     <div className="rounded border bg-card/40 p-2">
                       <div className="text-[10px] text-muted-foreground font-sans">Min MOS (VoIP)</div>
-                      <div className="font-bold text-foreground">≥ 4.00</div>
-                      <span className="text-[9.5px] text-emerald-400">Normada</span>
+                      <div className="font-bold text-foreground">≥ {slaData?.thresholds?.min_mos ?? 4}</div>
+                      <span className="text-[9.5px] text-muted-foreground">{slaMetricLabel(slaData, 'mos')}</span>
                     </div>
                   </div>
 
@@ -1278,7 +1284,7 @@ export function TransportObservatory({ win }: { win?: Win }) {
 
                     {(!slaData?.recent_violations || slaData.recent_violations.length === 0) ? (
                       <div className="p-4 text-center text-xs text-muted-foreground">
-                        Hech qanday SLA buzilishi qayd etilmadi. Barcha oqimlar talablarga to'liq javob bermoqda.
+                        Kuzatilgan o‘lchovlarda buzilish qayd etilmadi. O‘lchanmagan mezonlar uchun xulosa chiqarilmaydi.
                       </div>
                     ) : (
                       <div className="space-y-1.5 font-mono text-[11px]">
@@ -1296,6 +1302,7 @@ export function TransportObservatory({ win }: { win?: Win }) {
                               </Badge>
                               <span className="text-foreground font-semibold">{v.metric}</span>
                               <span className="text-muted-foreground">oqim: {v.stream_id}</span>
+                              <Badge variant="outline">{v.source === 'kernel' ? 'Kernel' : v.source === 'model' ? 'Model' : 'Manba ko‘rsatilmagan'}</Badge>
                             </div>
                             <div>
                               Qiymat: <b className="text-rose-400">{v.measured_value}</b> / Chegara: {v.threshold_value}

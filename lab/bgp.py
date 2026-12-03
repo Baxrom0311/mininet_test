@@ -212,47 +212,119 @@ def merge_routes(base, bgp_rows):
     return [best[k] for k in order]
 
 
+_BGP_REDIST = frozenset({
+    "kernel", "connected", "static", "rip", "ospf", "isis",
+    "eigrp", "nhrp", "table", "vnc", "babel", "sharp", "openfabric",
+})
+
+
+def _parse_asn(raw, field="ASN"):
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)) or (isinstance(raw, str) and not raw.strip().isdigit()):
+        raise ValueError(f"BGP {field} butun son bo'lishi kerak: {raw!r}")
+    asn = int(raw)
+    if not 1 <= asn <= 4294967295:
+        raise ValueError(f"BGP {field} 1..4294967295 oralig'ida bo'lishi kerak: {asn}")
+    return asn
+
+
 def frr_config(b):
     """config.bgp -> FRR konfiguratsiyasi (vtysh -f). eBGP uchun FRR >= 7.4 policy talabini o'chiradi."""
-    try:
-        asn = int(b["asn"])
-        if not 1 <= asn <= 4294967295:
-            raise ValueError(f"BGP ASN 1..4294967295 oralig'ida bo'lishi kerak: {asn}")
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError(f"BGP asn noto'g'ri: {exc}") from exc
+    if not isinstance(b, dict):
+        raise ValueError(f"BGP config dict bo'lishi kerak: {b!r}")
+    if "asn" not in b or b["asn"] in (None, ""):
+        raise ValueError("BGP ASN talab qilinadi")
+    asn = _parse_asn(b["asn"], "ASN")
     lines = [f"router bgp {asn}"]
     if b.get("router_id"):
         try:
-            ipaddress.IPv4Address(str(b["router_id"]))
-        except ValueError:
-            raise ValueError(f"BGP router_id noto'g'ri IPv4: {b['router_id']!r}")
-        lines.append(f" bgp router-id {b['router_id']}")
+            rid_ip = ipaddress.IPv4Address(str(b["router_id"]))
+            if rid_ip == ipaddress.IPv4Address("0.0.0.0"):
+                raise ValueError("0.0.0.0 mumkin emas")
+        except ValueError as exc:
+            raise ValueError(f"BGP router_id noto'g'ri IPv4: {b['router_id']!r} ({exc})") from exc
+        lines.append(f" bgp router-id {rid_ip}")
     lines += [" no bgp ebgp-requires-policy", " no bgp default ipv4-unicast"]
+
+    neighbors = []
+    seen_nb = {}
     for nb in b.get("neighbors") or []:
-        try:
-            ipaddress.ip_address(str(nb["ip"]))
-        except (KeyError, ValueError):
+        if not isinstance(nb, dict):
+            raise ValueError(f"BGP neighbor yozuvi dict bo'lishi kerak: {nb!r}")
+        if "ip" not in nb or nb["ip"] in (None, ""):
             raise ValueError(f"BGP neighbor IP noto'g'ri: {nb.get('ip')!r}")
         try:
-            nb_asn = int(nb["remote_as"])
-            if not 1 <= nb_asn <= 4294967295:
-                raise ValueError(f"remote_as 1..4294967295: {nb_asn}")
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError(f"BGP neighbor remote_as noto'g'ri: {exc}") from exc
-        lines.append(f" neighbor {nb['ip']} remote-as {nb_asn}")
-        lines.append(f" neighbor {nb['ip']} timers connect 5")
-    lines.append(" address-family ipv4 unicast")
+            nb_ip_obj = ipaddress.ip_address(str(nb["ip"]))
+            if nb_ip_obj.is_unspecified:
+                raise ValueError("unspecified IP mumkin emas")
+        except ValueError as exc:
+            raise ValueError(f"BGP neighbor IP noto'g'ri: {nb.get('ip')!r} ({exc})") from exc
+        if "remote_as" not in nb or nb["remote_as"] in (None, ""):
+            raise ValueError(f"BGP neighbor remote_as noto'g'ri: {nb.get('remote_as')!r}")
+        nb_asn = _parse_asn(nb["remote_as"], "remote_as")
+        nb_ip = str(nb_ip_obj)
+        nhs = bool(nb.get("next_hop_self"))
+        if nb_ip in seen_nb:
+            idx = seen_nb[nb_ip]
+            if neighbors[idx][1] != nb_asn:
+                raise ValueError(f"BGP neighbor {nb_ip} takrorlangan (har xil remote_as)")
+            neighbors[idx] = (nb_ip, nb_asn, neighbors[idx][2] or nhs, nb_ip_obj.version)
+        else:
+            seen_nb[nb_ip] = len(neighbors)
+            neighbors.append((nb_ip, nb_asn, nhs, nb_ip_obj.version))
+            lines.append(f" neighbor {nb_ip} remote-as {nb_asn}")
+            lines.append(f" neighbor {nb_ip} timers connect 5")
+
+    v4_nets, v6_nets = [], []
+    seen_nets = set()
     for n in b.get("networks") or []:
+        if not isinstance(n, str) or not n.strip():
+            raise ValueError(f"BGP network bo'sh yoki noto'g'ri prefiks: {n!r}")
         try:
-            ipaddress.ip_network(str(n), strict=False)
+            net_obj = ipaddress.ip_network(str(n).strip(), strict=False)
         except ValueError:
             raise ValueError(f"BGP network noto'g'ri prefiks: {n!r}")
-        lines.append(f"  network {n}")
+        net_str = str(net_obj)
+        if net_str not in seen_nets:
+            seen_nets.add(net_str)
+            (v6_nets if net_obj.version == 6 else v4_nets).append(net_str)
+
+    redist = []
+    seen_redist = set()
     for r in b.get("redistribute") or []:
-        lines.append(f"  redistribute {r}")
-    for nb in b.get("neighbors") or []:
-        lines.append(f"  neighbor {nb['ip']} activate")
-        if nb.get("next_hop_self"):
-            lines.append(f"  neighbor {nb['ip']} next-hop-self")
-    lines += [" exit-address-family", "exit", ""]
+        if not isinstance(r, str) or not r.strip():
+            raise ValueError(f"BGP redistribute bo'sh yoki noto'g'ri: {r!r}")
+        r_clean = " ".join(r.split())
+        proto = r_clean.split()[0]
+        if proto not in _BGP_REDIST:
+            raise ValueError(f"BGP redistribute noma'lum protokol: {proto!r}")
+        if r_clean not in seen_redist:
+            seen_redist.add(r_clean)
+            redist.append(r_clean)
+
+    lines.append(" address-family ipv4 unicast")
+    for net_str in v4_nets:
+        lines.append(f"  network {net_str}")
+    for r_clean in redist:
+        lines.append(f"  redistribute {r_clean}")
+    for nb_ip, _asn, nhs, ver in neighbors:
+        if ver == 4:
+            lines.append(f"  neighbor {nb_ip} activate")
+            if nhs:
+                lines.append(f"  neighbor {nb_ip} next-hop-self")
+    lines.append(" exit-address-family")
+
+    if v6_nets or any(ver == 6 for _ip, _asn, _nhs, ver in neighbors):
+        lines.append(" address-family ipv6 unicast")
+        for net_str in v6_nets:
+            lines.append(f"  network {net_str}")
+        for r_clean in redist:
+            lines.append(f"  redistribute {r_clean}")
+        for nb_ip, _asn, nhs, ver in neighbors:
+            if ver == 6:
+                lines.append(f"  neighbor {nb_ip} activate")
+                if nhs:
+                    lines.append(f"  neighbor {nb_ip} next-hop-self")
+        lines.append(" exit-address-family")
+
+    lines += ["exit", ""]
     return "\n".join(lines)

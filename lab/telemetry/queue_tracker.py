@@ -14,6 +14,8 @@ from collections import deque
 from dataclasses import dataclass, field
 import math
 import re
+import shlex
+import shutil
 import subprocess
 import time
 from typing import Any, Deque, Dict, List, Optional, Tuple
@@ -808,11 +810,20 @@ class QueueTracker:
         """Bitta interfeys uchun `tc -s qdisc` va `tc -s class` buyruqlarini bajarib, natijalarni yig'adi."""
         results: List[QueueStats] = []
         try:
+            if not dev or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,30}", str(dev)):
+                return results
             cmd_qdisc = ["tc", "-s", "qdisc", "show", "dev", dev]
             cmd_class = ["tc", "-s", "class", "show", "dev", dev]
-            if node_obj is not None and hasattr(node_obj, "cmd"):
-                out_qdisc = node_obj.cmd(f"tc -s qdisc show dev {dev}")
-                out_class = node_obj.cmd(f"tc -s class show dev {dev}")
+            mnexec_path = shutil.which("mnexec")
+            pid = getattr(node_obj, "pid", None) if node_obj is not None else None
+            if node_obj is not None and mnexec_path and pid and not isinstance(pid, bool):
+                r1 = subprocess.run([mnexec_path, "-a", str(pid), *cmd_qdisc], capture_output=True, text=True, timeout=2.0)
+                out_qdisc = r1.stdout
+                r2 = subprocess.run([mnexec_path, "-a", str(pid), *cmd_class], capture_output=True, text=True, timeout=2.0)
+                out_class = r2.stdout
+            elif node_obj is not None and hasattr(node_obj, "cmd"):
+                out_qdisc = node_obj.cmd(shlex.join(cmd_qdisc))
+                out_class = node_obj.cmd(shlex.join(cmd_class))
             else:
                 r1 = subprocess.run(cmd_qdisc, capture_output=True, text=True, timeout=2.0)
                 out_qdisc = r1.stdout

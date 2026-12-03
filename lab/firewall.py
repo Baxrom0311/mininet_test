@@ -29,7 +29,7 @@ IPT_PARENT = {"input": "INPUT", "forward": "FORWARD", "output": "OUTPUT"}
 # Interfeys nomlari: harf/raqam, '-', '.', '_' (masalan r1-eth0, r1-eth0.9)
 _IFACE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,30}$")
 # Shell metabelgilari — iptables argulari uchun ruxsat berilmaydi
-_SHELL_META = re.compile(r"[;&|`$(){}\[\]<>!~#\"\'\\\n\r\t]")
+_SHELL_META = re.compile(r"[;&|`$(){}\[\]<>!~#\"\'\\\n\r\t\x00-\x1f\x7f]")
 
 
 def _safe_field(value, field_name):
@@ -41,7 +41,7 @@ def _safe_field(value, field_name):
         raise ValueError(f"firewall {field_name}: bo'sh qiymat")
     if _SHELL_META.search(s):
         raise ValueError(f"firewall {field_name}: taqiqlangan belgi(lar): {s!r}")
-    if " " in s or "\t" in s:
+    if any(ch.isspace() for ch in s):
         raise ValueError(f"firewall {field_name}: bo'shliq ruxsat berilmaydi: {s!r}")
     if s.startswith("-"):
         raise ValueError(f"firewall {field_name}: '-' bilan boshlash (argument injection) ruxsat berilmaydi: {s!r}")
@@ -250,14 +250,19 @@ def _validate_rule_for_iptables(r):
             val = _safe_field(r[k], k)
             if not _IFACE_RE.match(val):
                 raise ValueError(f"firewall: noto'g'ri interfeys nomi: {val!r}")
-    for k in ("dport", "sport"):
+    for k in ("dport", "sport", "port"):
         if r.get(k) not in (None, ""):
+            raw_p = r[k]
+            if isinstance(raw_p, bool):
+                raise ValueError(f"firewall: {k} 1..65535: {raw_p!r}")
+            if isinstance(raw_p, str):
+                _safe_field(raw_p, k)
             try:
-                p = int(r[k])
+                p = int(raw_p)
                 if not 1 <= p <= 65535:
                     raise ValueError
             except (TypeError, ValueError):
-                raise ValueError(f"firewall: {k} 1..65535: {r[k]!r}")
+                raise ValueError(f"firewall: {k} 1..65535: {raw_p!r}")
 
 
 def iptables_cmds(dev, conntrack=True):

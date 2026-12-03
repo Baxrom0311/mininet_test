@@ -43,10 +43,15 @@ def same_origin(origin, url):
 def extract_host(headers) -> str:
     """Extract normalized lowercase hostname (supporting IPv6 literals) from Host header."""
     raw_host = (headers.get("host") or "").strip()
-    if not raw_host:
+    if not raw_host or any(c in raw_host for c in ("@", "/", "\\", "?", "#")) or any(c.isspace() for c in raw_host):
         return ""
     try:
         parsed = urlsplit(f"//{raw_host}")
+        if parsed.username is not None or parsed.password is not None:
+            return ""
+        if parsed.path or parsed.query or parsed.fragment:
+            return ""
+        _ = parsed.port  # validate port number if present (raises ValueError on invalid port)
         return (parsed.hostname or "").lower()
     except ValueError:
         return ""

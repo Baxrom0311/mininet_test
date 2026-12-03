@@ -4,8 +4,10 @@ Covers: _safe_field, chain_policy, validate_firewall, _match, eval_chain,
         iptables_cmds, iptables_argv, parse_counters.
 """
 
+import ipaddress
 import pytest
 import lab.firewall as fw
+from lab.drivers.demo_driver import Net
 
 
 # ─── _safe_field ─────────────────────────────────────────────────────────────
@@ -419,3 +421,116 @@ num   pkts bytes target     prot opt in     out     source               destina
         # Lines where first token is not a digit should be skipped
         rows = fw.parse_counters("Chain NETLAB-IN\nnum pkts bytes\n1 10 200 ACCEPT all -- eth0 * 0.0.0.0/0 0.0.0.0/0\n")
         assert len(rows) == 1
+
+
+# ─── check_path / check_roundtrip / _why ─────────────────────────────────────
+
+def _fw_net_proj(r1_fw=None, h2_fw=None, h1_fw=None, nat_out=None):
+    r1_cfg = {
+        "interfaces": {"r1-eth1": {"ip": "10.0.1.1/24"}, "r1-eth2": {"ip": "10.0.2.1/24"}},
+    }
+    if r1_fw is not None:
+        r1_cfg["firewall"] = r1_fw
+    if nat_out is not None:
+        r1_cfg["nat"] = {"outside": nat_out}
+    h1_cfg = {
+        "interfaces": {"h1-eth1": {"ip": "10.0.1.10/24"}},
+        "routes": [{"prefix": "0.0.0.0/0", "via": "10.0.1.1"}],
+    }
+    if h1_fw is not None:
+        h1_cfg["firewall"] = h1_fw
+    h2_cfg = {
+        "interfaces": {"h2-eth1": {"ip": "10.0.2.10/24"}},
+        "routes": [{"prefix": "0.0.0.0/0", "via": "10.0.2.1"}],
+    }
+    if h2_fw is not None:
+        h2_cfg["firewall"] = h2_fw
+    return {
+        "devices": {
+            "h1": {"id": 1, "type": "host", "config": h1_cfg},
+            "r1": {"id": 2, "type": "router", "config": r1_cfg},
+            "h2": {"id": 3, "type": "host", "config": h2_cfg},
+        },
+        "links": {
+            "l1": {"a": {"dev": "h1", "port": 1}, "b": {"dev": "r1", "port": 1}, "up": True},
+            "l2": {"a": {"dev": "r1", "port": 2}, "b": {"dev": "h2", "port": 1}, "up": True},
+        },
+    }
+
+
+class TestCheckPathAndRoundtrip:
+    def test_roundtrip_accept_through_nat_and_stateful_fw(self):
+        r1_fw = {
+            "default": "drop",
+            "rules": [
+                {"chain": "forward", "action": "accept", "state": "established"},
+                {"chain": "forward", "action": "accept", "in": "r1-eth1", "proto": "tcp", "dport": 80, "state": "new"},
+            ],
+        }
+        h2_fw = {
+            "default": "drop",
+            "rules": [{"chain": "input", "action": "accept", "src": "10.0.2.1/32", "proto": "tcp", "dport": 80}],
+        }
+        net = Net(_fw_net_proj(r1_fw=r1_fw, h2_fw=h2_fw, nat_out="r1-eth2"))
+        dst_ip = ipaddress.ip_address("10.0.2.10")
+        ok, _w, hops, _l, _d = net.forward("h1", dst_ip)
+        assert ok
+        pkt = {"proto": "tcp", "src": "10.0.1.10", "dst": "10.0.2.10", "sport": 12345, "dport": 80}
+        rok, reason, verdict = fw.check_roundtrip(net, "h1", "10.0.1.10", "h2", "10.0.2.10", hops, pkt)
+        assert rok is True
+        assert reason is None
+        assert verdict == "accept"
+
+    def test_check_path_blocks_at_source_output(self):
+        h1_fw = {"rules": [{"chain": "output", "action": "drop", "proto": "udp"}]}
+        net = Net(_fw_net_proj(h1_fw=h1_fw))
+        dst_ip = ipaddress.ip_address("10.0.2.10")
+        _ok, _w, hops, _l, _d = net.forward("h1", dst_ip)
+        pkt = {"proto": "udp", "src": "10.0.1.10", "dst": "10.0.2.10", "dport": 53}
+        rok, reason, verdict = fw.check_roundtrip(net, "h1", "10.0.1.10", "h2", "10.0.2.10", hops, pkt)
+        assert rok is False
+        assert verdict == "drop"
+        assert "h1" in reason and "output" in reason
+
+    def test_check_roundtrip_reject_tcp_reset_message(self):
+        h2_fw = {"rules": [{"chain": "input", "action": "reject", "proto": "tcp", "dport": 22}]}
+        net = Net(_fw_net_proj(h2_fw=h2_fw))
+        dst_ip = ipaddress.ip_address("10.0.2.10")
+        _ok, _w, hops, _l, _d = net.forward("h1", dst_ip)
+        pkt = {"proto": "tcp", "src": "10.0.1.10", "dst": "10.0.2.10", "sport": 50000, "dport": 22}
+        rok, reason, verdict = fw.check_roundtrip(net, "h1", "10.0.1.10", "h2", "10.0.2.10", hops, pkt)
+        assert rok is False
+        assert verdict == "reject"
+        assert "tcp reset" in reason
+
+    def test_check_roundtrip_blocks_on_forward_policy(self):
+        r1_fw = {"default": "drop", "rules": []}
+        net = Net(_fw_net_proj(r1_fw=r1_fw))
+        dst_ip = ipaddress.ip_address("10.0.2.10")
+        _ok, _w, hops, _l, _d = net.forward("h1", dst_ip)
+        pkt = {"proto": "icmp", "src": "10.0.1.10", "dst": "10.0.2.10"}
+        rok, reason, verdict = fw.check_roundtrip(net, "h1", "10.0.1.10", "h2", "10.0.2.10", hops, pkt)
+        assert rok is False
+        assert verdict == "drop"
+        assert "r1" in reason and "siyosat" in reason
+
+
+# ─── _validate_rule_for_iptables errors ──────────────────────────────────────
+
+class TestIptablesRuleValidation:
+    @pytest.mark.parametrize("rule,match", [
+        ({"chain": "bogus", "action": "accept"}, "chain"),
+        ({"chain": "input", "action": "allow"}, "action"),
+        ({"chain": "input", "action": "accept", "proto": "gre"}, "proto"),
+        ({"chain": "input", "action": "accept", "state": "invalid"}, "state"),
+        ({"chain": "input", "action": "accept", "src": "bad_cidr"}, "src"),
+        ({"chain": "input", "action": "accept", "in": "eth0;rm"}, "taqiqlangan"),
+        ({"chain": "input", "action": "accept", "in": "_badiface"}, "interfeys"),
+        ({"chain": "input", "action": "accept", "proto": "tcp", "dport": True}, "1..65535"),
+        ({"chain": "input", "action": "accept", "proto": "tcp", "dport": 70000}, "1..65535"),
+        ({"chain": "input", "action": "accept", "proto": "tcp", "dport": "abc"}, "1..65535"),
+    ])
+    def test_invalid_rule_rejected(self, rule, match):
+        dev = {"type": "host", "config": {"firewall": {"rules": [rule]}}}
+        with pytest.raises(ValueError, match=match):
+            fw.iptables_cmds(dev)

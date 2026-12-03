@@ -1,14 +1,14 @@
-"""Unit tests for FRR 10.5 config generators (OSPF, BGP, IS-IS, VRRP, PIM/mcast).
+"""Unit tests for FRR 10.5 config generators (OSPF, BGP, IS-IS, RIP, VRRP, PIM/mcast, static).
 
 Faqat matn generatsiyasi tekshiriladi — sudo, real tarmoq yoki Mininet kerak emas.
 
 Qamrab olingan muammolar:
-  * Bo'sh/noto'g'ri kirish (router_id, ASN, prefix, vrid, vip, rp)
-  * Ikki marta qo'shiladigan buyruqlar (network, redistribute)
-  * Area/ASN/prefix validatsiyasi
-  * PIM RP: global 'ip pim rp ...' (FRR 8.x va 10.x ikkalasida ishlaydi)
-  * IS-IS: dev["config"] yo'q bo'lsa crash emas; ic=None bo'lsa crash emas
-  * VRRP: vrid/vip yo'q bo'lsa ValueError
+  * Bo'sh/noto'g'ri kirish (router_id, ASN, prefix, area, timers, vrid, vip, rp, routes)
+  * Ikki marta qo'shiladigan buyruqlar (network, redistribute, passive-interface, neighbors, daemons, routes)
+  * Area/ASN/prefix/NET/interval validatsiyasi
+  * FRR 10.5 sintaksisi: RIP'da 'no validate-source' yo'q, VRRP IPv6 'ipv6', static 'ipv6 route', PIM 'ip pim rp'
+  * IS-IS: dev["config"] yo'q yoki interfaces=None bo'lsa crash emas
+  * VRRP: iface/vrid/vip/priority/advert_ms validatsiyasi va takrorlanish nazorati
 """
 
 import ipaddress
@@ -618,3 +618,366 @@ class TestOspfParsePolicy:
         dev = {"config": {}}
         policy = ospf_parse(dev)
         assert policy.explicit is False
+
+
+# ─────────────────────── OSPF extra edge cases ──────
+
+class TestOspfExtraValidationAndDedup:
+    def test_zero_router_id_raises(self):
+        with pytest.raises(ValueError, match="router_id"):
+            ospf_frr_config(_ospf_dev(ospf={"router_id": "0.0.0.0"}))
+
+    def test_invalid_area_in_dict_raises(self):
+        dev = _ospf_dev(ospf={"networks": [{"network": "10.0.0.0/24", "area": -1}]})
+        with pytest.raises(ValueError, match="area"):
+            ospf_frr_config(dev)
+
+    def test_invalid_area_in_list_raises(self):
+        dev = _ospf_dev(ospf={"networks": [["10.0.0.0/24", 4294967296]]})
+        with pytest.raises(ValueError, match="area"):
+            ospf_frr_config(dev)
+
+    def test_invalid_network_string_with_area_raises(self):
+        for bad in ("bad/24 area 0", "10.0.0.0/24 area bogus", "10.0.0.0/24 area 0 extra"):
+            with pytest.raises(ValueError):
+                ospf_frr_config(_ospf_dev(ospf={"networks": [bad]}))
+
+    def test_ipv6_network_in_ospfv2_raises(self):
+        with pytest.raises(ValueError, match="prefiks"):
+            ospf_frr_config(_ospf_dev(ospf={"networks": ["2001:db8::/64"]}))
+
+    def test_dedup_across_string_dict_list_and_dotted_area(self):
+        dev = _ospf_dev(ospf={"networks": [
+            "10.0.0.0/24",
+            "10.0.0.0/24 area 0",
+            {"network": "10.0.0.0/24", "area": "0.0.0.0"},
+            ["10.0.0.5/24", 0],
+        ]})
+        out = ospf_frr_config(dev)
+        assert out.count(" network 10.0.0.0/24 area ") == 1
+
+    def test_dedup_redistribute_and_passive(self):
+        dev = _ospf_dev(ospf={
+            "redistribute": ["connected", "connected"],
+            "passive_default": True,
+            "passive_interfaces": ["default", "r1-eth1", "r1-eth1"],
+        })
+        out = ospf_frr_config(dev)
+        assert out.count(" redistribute connected") == 1
+        assert out.count(" passive-interface default") == 1
+        assert out.count(" passive-interface r1-eth1") == 1
+
+    def test_invalid_redistribute_and_passive_raise(self):
+        with pytest.raises(ValueError):
+            ospf_frr_config(_ospf_dev(ospf={"redistribute": [""]}))
+        with pytest.raises(ValueError):
+            ospf_frr_config(_ospf_dev(ospf={"redistribute": ["not_a_proto"]}))
+        with pytest.raises(ValueError):
+            ospf_frr_config(_ospf_dev(ospf={"passive_interfaces": [""]}))
+
+    def test_invalid_interface_ospf_params_raise(self):
+        with pytest.raises(ValueError):
+            ospf_frr_config(_ospf_dev(
+                interfaces={"r1-eth0": {"ip": "10.0.0.1/24"}},
+                ospf={"interfaces": {"r1-eth0": {"area": -5}}},
+            ))
+        with pytest.raises(ValueError):
+            ospf_frr_config(_ospf_dev(
+                interfaces={"r1-eth0": {"ip": "10.0.0.1/24"}},
+                ospf={"interfaces": {"r1-eth0": {"cost": 70000}}},
+            ))
+        with pytest.raises(ValueError):
+            ospf_frr_config(_ospf_dev(
+                interfaces={"r1-eth0": {"ip": "10.0.0.1/24"}},
+                ospf={"interfaces": {"r1-eth0": {"network": "invalid-type"}}},
+            ))
+
+
+# ─────────────────────── BGP extra edge cases ───────
+
+class TestBgpExtraValidationAndDedup:
+    def test_bool_asn_raises(self):
+        with pytest.raises(ValueError, match="ASN"):
+            bgp_frr_config({"asn": True})
+
+    def test_zero_router_id_raises(self):
+        with pytest.raises(ValueError, match="router_id"):
+            bgp_frr_config(_bgp_cfg(router_id="0.0.0.0"))
+
+    def test_non_dict_raises(self):
+        with pytest.raises(ValueError):
+            bgp_frr_config(None)
+
+    def test_duplicate_identical_neighbor_deduplicated(self):
+        cfg = _bgp_cfg(neighbors=[
+            {"ip": "10.0.0.2", "remote_as": 65002},
+            {"ip": "10.0.0.2", "remote_as": 65002, "next_hop_self": True},
+        ])
+        out = bgp_frr_config(cfg)
+        assert out.count(" neighbor 10.0.0.2 remote-as 65002") == 1
+        assert out.count("  neighbor 10.0.0.2 activate") == 1
+        assert out.count("  neighbor 10.0.0.2 next-hop-self") == 1
+
+    def test_duplicate_neighbor_conflicting_asn_raises(self):
+        cfg = _bgp_cfg(neighbors=[
+            {"ip": "10.0.0.2", "remote_as": 65002},
+            {"ip": "10.0.0.2", "remote_as": 65003},
+        ])
+        with pytest.raises(ValueError, match="takrorlangan"):
+            bgp_frr_config(cfg)
+
+    def test_duplicate_networks_and_redistribute_deduplicated(self):
+        cfg = _bgp_cfg(
+            networks=["10.1.0.5/24", "10.1.0.0/24"],
+            redistribute=["connected", "connected"],
+        )
+        out = bgp_frr_config(cfg)
+        assert out.count("  network 10.1.0.0/24") == 1
+        assert out.count("  redistribute connected") == 1
+
+    def test_invalid_redistribute_raises(self):
+        with pytest.raises(ValueError):
+            bgp_frr_config(_bgp_cfg(redistribute=[""]))
+        with pytest.raises(ValueError):
+            bgp_frr_config(_bgp_cfg(redistribute=["bogus"]))
+
+    def test_ipv6_neighbor_uses_ipv6_unicast_af(self):
+        cfg = _bgp_cfg(
+            neighbors=[{"ip": "2001:db8::2", "remote_as": 65002}],
+            networks=["2001:db8:1::/48"],
+        )
+        out = bgp_frr_config(cfg)
+        assert "address-family ipv6 unicast" in out
+        assert "  network 2001:db8:1::/48" in out
+        assert "  neighbor 2001:db8::2 activate" in out
+
+
+# ─────────────────────── IS-IS extra edge cases ─────
+
+class TestIsisExtraValidation:
+    def test_missing_device_returns_empty(self):
+        assert isis_frr_config({"devices": {}}, "r99") == ""
+
+    def test_interfaces_none_no_crash(self):
+        dev = {"type": "router", "id": 1, "config": {
+            "daemons": ["zebra", "isisd"],
+            "interfaces": None,
+            "isis": {"interfaces": None},
+        }}
+        out = isis_frr_config({"devices": {"r1": dev}}, "r1")
+        assert "router isis CORE" in out
+
+    def test_invalid_net_tag_level_intervals_raise(self):
+        for bad_isis in (
+            {"net": "49.0001"},
+            {"net": "49.0001.0000.0000.0001.01"},
+            {"tag": ""},
+            {"tag": "1bad"},
+            {"level": "level-3"},
+            {"lsp_gen_interval": 0},
+            {"spf_interval": 121},
+            {"metric": 0},
+        ):
+            project = {"devices": {"r1": _isis_dev(isis=bad_isis)}}
+            with pytest.raises(ValueError):
+                isis_frr_config(project, "r1")
+
+
+# ─────────────────────── VRRP extra edge cases ──────
+
+class TestVrrpExtraValidation:
+    def test_missing_or_empty_iface_raises(self):
+        for bad in ({"vrid": 1, "vip": "10.0.1.254/24"}, {"iface": "", "vrid": 1, "vip": "10.0.1.254/24"}):
+            with pytest.raises(ValueError):
+                vrrp_frr_config(_vrrp_dev([bad]))
+
+    def test_bool_vrid_raises(self):
+        with pytest.raises(ValueError):
+            vrrp_frr_config(_vrrp_dev([{"iface": "r1-eth0", "vrid": True, "vip": "10.0.1.254/24"}]))
+
+    def test_duplicate_vrid_same_iface_raises(self):
+        dev = _vrrp_dev([
+            {"iface": "r1-eth0", "vrid": 1, "vip": "10.0.1.254/24"},
+            {"iface": "r1-eth0", "vrid": 1, "vip": "10.0.1.253/24"},
+        ])
+        with pytest.raises(ValueError, match="takrorlangan"):
+            vrrp_frr_config(dev)
+
+    def test_priority_and_advert_range_raises(self):
+        for extra in ({"priority": 0}, {"priority": 255}, {"advert_ms": 9}, {"advert_ms": 40951}):
+            with pytest.raises(ValueError):
+                vrrp_frr_config(_vrrp_dev([{"iface": "r1-eth0", "vrid": 1, "vip": "10.0.1.254/24", **extra}]))
+
+    def test_ipv6_vip_uses_vrrp_ipv6_syntax(self):
+        dev = _vrrp_dev([{"iface": "r1-eth0", "vrid": 1, "vip": "2001:db8::fe/64"}])
+        out = vrrp_frr_config(dev)
+        assert " vrrp 1 ipv6 2001:db8::fe" in out
+
+    def test_unspecified_vip_raises(self):
+        with pytest.raises(ValueError):
+            vrrp_frr_config(_vrrp_dev([{"iface": "r1-eth0", "vrid": 1, "vip": "0.0.0.0/24"}]))
+
+
+# ─────────────────────── PIM extra edge cases ───────
+
+class TestPimExtraValidationAndDedup:
+    def test_duplicate_interfaces_deduplicated(self):
+        lines = frr_config_lines("r1", _pim_cfg(), ["r1-eth0", "r1-eth0", "r1-eth1"])
+        assert lines.count("interface r1-eth0") == 1
+        assert lines.count("interface r1-eth1") == 1
+
+    def test_empty_iface_raises(self):
+        with pytest.raises(ValueError):
+            frr_config_lines("r1", _pim_cfg(), [""])
+
+    def test_ipv6_or_zero_rp_raises(self):
+        with pytest.raises(ValueError, match="rp"):
+            frr_config_lines("r1", _pim_cfg(rp="2001:db8::1"), [])
+        with pytest.raises(ValueError, match="rp"):
+            frr_config_lines("r1", _pim_cfg(rp="0.0.0.0"), [])
+
+    def test_none_cfg_safe(self):
+        assert frr_config_lines("r1", None, []) == ["conf t"]
+
+
+# ─────────────────────── RIP (mininet_driver) ───────
+from lab.drivers.mininet_driver import frr_daemons, rip_frr_config, static_frr_config
+from network_build import generate_frr_conf
+
+
+class TestRipFrrConfig:
+    def test_empty_without_rip_returns_empty(self):
+        assert rip_frr_config(None) == ""
+        assert rip_frr_config({}) == ""
+        assert rip_frr_config({"config": {"daemons": ["ospfd"]}}) == ""
+
+    def test_basic_auto_networks_skips_dhcp_and_ipv6(self):
+        dev = {"config": {
+            "daemons": ["ripd"],
+            "interfaces": {
+                "r1-eth0": {"ip": "10.0.1.1/24"},
+                "r1-eth1": {"ip": "dhcp"},
+                "r1-eth2": {"ip": "2001:db8::1/64"},
+            },
+        }}
+        out = rip_frr_config(dev)
+        assert "router rip" in out
+        assert " version 2" in out
+        assert "no validate-source" not in out
+        assert " network 10.0.1.0/24" in out
+        assert "2001:db8" not in out
+        assert "dhcp" not in out.lower()
+        assert out.strip().endswith("exit")
+
+    def test_explicit_rip_networks_timers_passive_redistribute_dedup(self):
+        dev = {"config": {
+            "daemons": ["ripd"],
+            "rip_timers": {"update": 10, "timeout": 60, "garbage": 40},
+            "rip": {
+                "networks": ["10.1.0.5/24", "10.1.0.0/24"],
+                "redistribute": ["connected", "connected", "ospf"],
+                "passive_default": True,
+                "passive_interfaces": ["default", "r1-eth2", "r1-eth2"],
+            },
+        }}
+        out = rip_frr_config(dev)
+        assert " timers basic 10 60 40" in out
+        assert out.count(" network 10.1.0.0/24") == 1
+        assert out.count(" redistribute connected") == 1
+        assert " redistribute ospf" in out
+        assert out.count(" passive-interface default") == 1
+        assert out.count(" passive-interface r1-eth2") == 1
+
+    def test_invalid_rip_inputs_raise(self):
+        with pytest.raises(ValueError):
+            rip_frr_config({"config": {"rip": "bad"}})
+        with pytest.raises(ValueError):
+            rip_frr_config({"config": {"rip": {"networks": ["bad_prefix"]}}})
+        with pytest.raises(ValueError):
+            rip_frr_config({"config": {"rip": {"networks": ["2001:db8::/48"]}}})
+        with pytest.raises(ValueError):
+            rip_frr_config({"config": {"daemons": ["ripd"], "rip_timers": {"update": 0}}})
+        with pytest.raises(ValueError):
+            rip_frr_config({"config": {"daemons": ["ripd"], "rip_timers": {"timeout": 32768}}})
+        with pytest.raises(ValueError):
+            rip_frr_config({"config": {"daemons": ["ripd"], "rip_timers": {"update": True}}})
+        with pytest.raises(ValueError):
+            rip_frr_config({"config": {"rip": {"redistribute": ["not_a_proto"]}}})
+        with pytest.raises(ValueError):
+            rip_frr_config({"config": {"rip": {"passive_interfaces": [""]}}})
+
+
+# ─────────────────────── Static routes (mininet_driver) ──
+
+class TestStaticFrrConfig:
+    def test_empty_returns_empty(self):
+        assert static_frr_config(None) == ""
+        assert static_frr_config({"config": {}}) == ""
+        assert static_frr_config({"config": {"routes": []}}) == ""
+
+    def test_ipv4_and_ipv6_routes_normalized_and_deduped(self):
+        dev = {"config": {"routes": [
+            {"prefix": "192.168.10.5/24", "via": "10.0.0.2"},
+            {"prefix": "192.168.10.0/24", "via": "10.0.0.2"},
+            {"prefix": "2001:db8:2::1/48", "via": "2001:db8::2"},
+        ]}}
+        out = static_frr_config(dev)
+        assert out.count("ip route 192.168.10.0/24 10.0.0.2") == 1
+        assert "ipv6 route 2001:db8:2::/48 2001:db8::2" in out
+
+    def test_invalid_static_routes_raise(self):
+        for bad in (
+            ["not-a-dict"],
+            [{"prefix": "", "via": "10.0.0.2"}],
+            [{"prefix": "10.0.0.0/24", "via": ""}],
+            [{"prefix": "bad", "via": "10.0.0.2"}],
+            [{"prefix": "10.0.0.0/24", "via": "0.0.0.0"}],
+            [{"prefix": "10.0.0.0/24", "via": "2001:db8::1"}],
+            [{"prefix": "2001:db8::/48", "via": "10.0.0.1"}],
+        ):
+            with pytest.raises(ValueError):
+                static_frr_config({"config": {"routes": bad}})
+
+
+# ─────────────────────── Daemons & generate_frr_conf ─
+
+class TestFrrDaemonsAndGenerateFrrConf:
+    def test_frr_daemons_dedup_and_vrrp_and_mgmtd(self, tmp_path):
+        (tmp_path / "mgmtd").write_text("")
+        dms = frr_daemons({
+            "daemons": ["zebra", "ospfd", "ospfd", "staticd", "unknown_dm"],
+            "vrrp": [{"iface": "r1-eth0", "vrid": 1, "vip": "10.0.0.254/24"}],
+        }, frr_bin=str(tmp_path))
+        assert dms[0] == "mgmtd"
+        assert dms.count("zebra") == 1
+        assert dms.count("staticd") == 1
+        assert dms.count("ospfd") == 1
+        assert dms.count("vrrpd") == 1
+        assert "unknown_dm" not in dms
+
+    def test_generate_frr_conf_rip_no_validate_source_and_ipv6_static(self):
+        conf = generate_frr_conf("r1", {
+            "daemons": ["zebra", "ripd"],
+            "rip_timers": {"update": 5, "timeout": 30, "garbage": 20},
+            "interfaces": {
+                "r1-eth0": {"ip": "10.0.1.1/24"},
+                "r1-eth1": None,
+                "r1-eth2": {"ip": "2001:db8::1/64"},
+            },
+            "routes": [{"prefix": "2001:db8:9::/48", "via": "2001:db8::2"}],
+        })
+        assert "no validate-source" not in conf
+        assert "router rip" in conf
+        assert " timers basic 5 30 20" in conf
+        assert " ipv6 address 2001:db8::1/64" in conf
+        assert "ipv6 route 2001:db8:9::/48 2001:db8::2" in conf
+
+    def test_generate_frr_conf_no_duplicate_startup_blocks(self):
+        conf = generate_frr_conf("r1", {
+            "daemons": ["zebra", "ospfd", "bgpd", "isisd", "ripd"],
+            "startup": "router ospf\n network 10.0.0.0/8 area 0\n!\nrouter bgp 65001\n!\nrouter isis CORE\n!\nrouter rip\n!",
+        })
+        assert conf.count("router ospf") == 1
+        assert conf.count("router bgp") == 1
+        assert conf.count("router isis") == 1
+        assert conf.count("router rip") == 1
