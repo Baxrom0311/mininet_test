@@ -21,6 +21,7 @@ import json
 import os
 import pty
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -479,6 +480,162 @@ class PtyTerminal(Terminal):
             pass
 
 
+_RIP_REDIST = frozenset({
+    "kernel", "connected", "static", "ospf", "isis", "bgp",
+    "eigrp", "nhrp", "table", "vnc", "babel", "sharp", "openfabric",
+})
+
+
+def frr_daemons(cfg, frr_bin=FRR_BIN):
+    """FRR demonlar ro'yxatini tartib bilan va takrorsiz qaytaradi (FRR 10+ da mgmtd birinchi)."""
+    cfg = cfg or {}
+    raw_daemons = cfg.get("daemons") or []
+    if not isinstance(raw_daemons, (list, tuple, set)):
+        raise ValueError(f"FRR daemons ro'yxat bo'lishi kerak: {raw_daemons!r}")
+    daemons = []
+    if os.path.exists(os.path.join(frr_bin, "mgmtd")):
+        # FRR 10+: ripd/staticd/... sozlamalari mgmtd orqali o'tadi — usiz vtysh
+        # konfiguratsiyasi jimgina qabul qilinmaydi. mgmtd birinchi ishga tushishi kerak.
+        daemons.append("mgmtd")
+    for dm in ["zebra", "staticd"] + [x for x in raw_daemons if x in FRR_DAEMONS]:
+        if dm not in daemons:
+            daemons.append(dm)
+    if cfg.get("vrrp") and "vrrpd" not in daemons:
+        daemons.append("vrrpd")     # VRRP sozlangan — vrrpd avtomatik
+    return daemons
+
+
+def _rip_timer_int(raw, field):
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)) or (isinstance(raw, str) and not raw.strip().lstrip("+-").isdigit()):
+        raise ValueError(f"RIP {field} butun son bo'lishi kerak: {raw!r}")
+    iv = int(raw)
+    if not 1 <= iv <= 32767:
+        raise ValueError(f"RIP {field} 1..32767 oralig'ida bo'lishi kerak (FRR 10.5): {iv}")
+    return iv
+
+
+def rip_frr_config(dev):
+    """Router konfiguratsiyasidan FRR 10.5 sintaksisi bo'yicha RIPv2 konfiguratsiyasi yaratadi."""
+    if not dev:
+        return ""
+    cfg = dev.get("config") or {}
+    rip_cfg = cfg.get("rip")
+    if rip_cfg is not None and not isinstance(rip_cfg, dict):
+        raise ValueError(f"RIP config dict bo'lishi kerak: {rip_cfg!r}")
+    daemons = cfg.get("daemons") or []
+    if not rip_cfg and not cfg.get("rip_timers") and "ripd" not in daemons:
+        return ""
+    rip_dict = rip_cfg or {}
+
+    lines = ["router rip", " version 2"]
+    if cfg.get("rip_timers"):
+        raw_tm = cfg.get("rip_timers")
+        if not isinstance(raw_tm, dict):
+            raise ValueError(f"rip_timers dict bo'lishi kerak: {raw_tm!r}")
+        for k, v in raw_tm.items():
+            if k in ("update", "timeout", "garbage") and v not in (None, ""):
+                _rip_timer_int(v, k)
+        tm = rip_timers(dev)
+        u = _rip_timer_int(tm["update"], "update")
+        t = _rip_timer_int(tm["timeout"], "timeout")
+        g = _rip_timer_int(tm["garbage"], "garbage")
+        lines.append(f" timers basic {u} {t} {g}")
+
+    seen_passive = set()
+    if rip_dict.get("passive_default"):
+        lines.append(" passive-interface default")
+        seen_passive.add("default")
+    for pif in rip_dict.get("passive_interfaces") or []:
+        if not isinstance(pif, str) or not pif.strip():
+            raise ValueError(f"RIP passive_interface bo'sh yoki noto'g'ri: {pif!r}")
+        pif_clean = pif.strip()
+        if pif_clean not in seen_passive:
+            seen_passive.add(pif_clean)
+            lines.append(f" passive-interface {pif_clean}")
+
+    seen_nets = set()
+    nets = rip_dict.get("networks")
+    if nets:
+        for n in nets:
+            if not isinstance(n, str) or not n.strip():
+                raise ValueError(f"RIP network bo'sh yoki noto'g'ri prefiks: {n!r}")
+            try:
+                net_obj = ipaddress.IPv4Network(n.strip(), strict=False)
+            except ValueError as exc:
+                raise ValueError(f"RIP network noto'g'ri IPv4 prefiks: {n!r} ({exc})") from exc
+            net_str = str(net_obj)
+            if net_str not in seen_nets:
+                seen_nets.add(net_str)
+                lines.append(f" network {net_str}")
+    else:
+        for _ifn, ic in sorted((cfg.get("interfaces") or {}).items()):
+            ip_val = (ic or {}).get("ip")
+            if ip_val and str(ip_val).lower() != "dhcp":
+                try:
+                    net_obj = ipaddress.ip_interface(ip_val).network
+                    if net_obj.version == 4:
+                        net_str = str(net_obj)
+                        if net_str not in seen_nets:
+                            seen_nets.add(net_str)
+                            lines.append(f" network {net_str}")
+                except ValueError:
+                    pass
+
+    seen_redist = set()
+    for r in rip_dict.get("redistribute") or []:
+        if not isinstance(r, str) or not r.strip():
+            raise ValueError(f"RIP redistribute bo'sh yoki noto'g'ri: {r!r}")
+        r_clean = " ".join(r.split())
+        proto = r_clean.split()[0]
+        if proto not in _RIP_REDIST:
+            raise ValueError(f"RIP redistribute noma'lum protokol: {proto!r}")
+        if r_clean not in seen_redist:
+            seen_redist.add(r_clean)
+            lines.append(f" redistribute {r_clean}")
+
+    lines.append("exit")
+    return "\n".join(lines) + "\n"
+
+
+def static_frr_config(dev):
+    """Router konfiguratsiyasidan FRR 10.5 staticd (ip/ipv6 route) konfiguratsiyasi yaratadi."""
+    if not dev:
+        return ""
+    cfg = dev.get("config") or {}
+    routes = cfg.get("routes") or []
+    if not routes:
+        return ""
+    lines = []
+    seen = set()
+    for r in routes:
+        if not isinstance(r, dict):
+            raise ValueError(f"Static route yozuvi dict bo'lishi kerak: {r!r}")
+        raw_pfx = r.get("prefix")
+        raw_via = r.get("via")
+        if not raw_pfx or isinstance(raw_pfx, bool):
+            raise ValueError(f"Static route prefix bo'sh yoki noto'g'ri: {raw_pfx!r}")
+        if not raw_via or isinstance(raw_via, bool):
+            raise ValueError(f"Static route via bo'sh yoki noto'g'ri: {raw_via!r}")
+        try:
+            net_obj = ipaddress.ip_network(str(raw_pfx).strip(), strict=False)
+        except ValueError as exc:
+            raise ValueError(f"Static route noto'g'ri prefiks: {raw_pfx!r} ({exc})") from exc
+        try:
+            via_ip = ipaddress.ip_address(str(raw_via).strip())
+            if via_ip.is_unspecified:
+                raise ValueError("unspecified IP mumkin emas")
+        except ValueError as exc:
+            raise ValueError(f"Static route noto'g'ri next-hop IP: {raw_via!r} ({exc})") from exc
+        if net_obj.version != via_ip.version:
+            raise ValueError(f"Static route prefix (IPv{net_obj.version}) va via (IPv{via_ip.version}) mos emas")
+        key = (str(net_obj), str(via_ip))
+        if key not in seen:
+            seen.add(key)
+            cmd = "ipv6 route" if net_obj.version == 6 else "ip route"
+            lines.append(f"{cmd} {net_obj} {via_ip}")
+    return "\n".join(lines) + "\n" if lines else ""
+
+
 class MininetDriver(BaseDriver):
     name = "real"
 
@@ -925,12 +1082,45 @@ exit 0
             pass
         return rows
 
+    def _exec_node_argv(self, node, argv, timeout=10):
+        """Buyruqni Mininet namespace'da shell=False argv ro'yxati bilan bajaradi."""
+        mnexec_path = _which("mnexec")
+        pid = getattr(node, "pid", None)
+        if mnexec_path and pid and not isinstance(pid, bool):
+            r = subprocess.run(
+                [mnexec_path, "-a", str(pid), *argv],
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            return r.returncode, (r.stdout or "") + (r.stderr or "")
+        out = node.cmd(shlex.join(argv) + " 2>&1")
+        return 0, out or ""
+
     def _apply_firewall(self, name, d):
         """config.firewall -> iptables (o'z zanjirlari NETLAB-IN/FWD/OUT; nat jadvali alohida)."""
-        from lab.firewall import iptables_cmds
+        from lab.firewall import iptables_argv
         node = self.net.get(name)
         fw = (d.get("config") or {}).get("firewall")
-        out = node.cmd(" ; ".join(c + " 2>&1" for c in iptables_cmds(d)))
+        argvs = iptables_argv(d)
+        outputs = []
+        skip_next_insert = False
+        for argv in argvs:
+            if skip_next_insert:
+                skip_next_insert = False
+                if argv[:2] == ["iptables", "-I"]:
+                    continue
+            rc, res_out = self._exec_node_argv(node, argv)
+            if argv[:2] == ["iptables", "-N"]:
+                continue
+            if argv[:2] == ["iptables", "-C"]:
+                if rc == 0:
+                    skip_next_insert = True
+                continue
+            if rc != 0 or res_out.strip():
+                if res_out.strip():
+                    outputs.append(res_out.strip())
+        out = "\n".join(outputs)
         if fw and out.strip():
             msg = out.strip()[-400:]
             if "conntrack" in msg.lower() or "match" in msg.lower():
@@ -946,7 +1136,8 @@ exit 0
         node = self.net.get(name)
         rows = []
         for ch in CHAINS:
-            for r in parse_counters(node.cmd(f"iptables -L {IPT_CHAIN[ch]} -n -v -x --line-numbers 2>/dev/null")):
+            _rc, out = self._exec_node_argv(node, ["iptables", "-L", IPT_CHAIN[ch], "-n", "-v", "-x", "--line-numbers"])
+            for r in parse_counters(out):
                 rows.append([ch] + r)
         return rows
 
@@ -954,10 +1145,14 @@ exit 0
     def _nat_cmds(cfg):
         """NAT (masquerade): config.nat = {"outside": "r1-eth2"} — ichki tarmoqlar shu
         interfeys IP'si ostida chiqadi (iptables, router namespace'ida)."""
+        from lab.firewall import _IFACE_RE, _safe_field
         cmds = ["iptables -t nat -F POSTROUTING >/dev/null 2>&1 || true"]
         out = (cfg.get("nat") or {}).get("outside")
         if out:
-            cmds.append(f"iptables -t nat -A POSTROUTING -o {out} -j MASQUERADE")
+            safe_out = _safe_field(out, "nat.outside")
+            if not _IFACE_RE.match(safe_out):
+                raise ValueError(f"nat.outside: noto'g'ri interfeys nomi: {safe_out!r}")
+            cmds.append(f"iptables -t nat -A POSTROUTING -o {safe_out} -j MASQUERADE")
         return cmds
 
     def _vrrp_macvlan_cmds(self, node, cfg):
@@ -1409,13 +1604,7 @@ exit 0
         # Linux kernel IP forwarding ni yoqish
         node.cmd("sysctl -qw net.ipv4.ip_forward=1 net.ipv6.conf.all.forwarding=1 "
                  "net.ipv4.conf.all.rp_filter=0 net.ipv4.conf.default.rp_filter=0 2>/dev/null")
-        daemons = ["zebra", "staticd"] + [x for x in cfg.get("daemons", []) if x in FRR_DAEMONS]
-        if os.path.exists(os.path.join(FRR_BIN, "mgmtd")):
-            # FRR 10+: ripd/staticd/... sozlamalari mgmtd orqali o'tadi — usiz vtysh
-            # konfiguratsiyasi jimgina qabul qilinmaydi. mgmtd birinchi ishga tushishi kerak.
-            daemons.insert(0, "mgmtd")
-        if cfg.get("vrrp") and "vrrpd" not in daemons:
-            daemons.append("vrrpd")     # VRRP sozlangan — vrrpd avtomatik
+        daemons = frr_daemons(cfg)
         for dm in daemons:
             with open(os.path.join(etc, f"{dm}.conf"), "w") as f:
                 f.write(f"hostname {name}\n")
@@ -1454,6 +1643,14 @@ exit 0
             out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
             if "error" in out.lower() or "unknown command" in out.lower():
                 self.bus.log("warn", f"startup-config: {out.strip()[-500:]}", name)
+        static_conf = static_frr_config(d)
+        if static_conf:
+            path = os.path.join(etc, "static-netlab.conf")
+            with open(path, "w") as f:
+                f.write(static_conf)
+            out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
+            if "error" in out.lower() or "unknown command" in out.lower():
+                self.bus.log("warn", f"static config: {out.strip()[-300:]}", name)
         if "ospfd" in daemons:
             from lab.ospf import frr_config as ospf_frr_config
             ospf_conf = ospf_frr_config(self.project, name)
@@ -1465,21 +1662,37 @@ exit 0
                 out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
                 if "error" in out.lower() or "unknown command" in out.lower():
                     self.bus.log("warn", f"ospf config: {out.strip()[-400:]}", name)
-        if "ripd" in daemons and cfg.get("rip_timers"):
-            tm = rip_timers(d)
-            time.sleep(0.3)
-            out = node.cmd(f"vtysh -N {name} -c 'conf t' -c 'router rip' "
-                           f"-c 'timers basic {tm['update']} {tm['timeout']} {tm['garbage']}' 2>&1")
-            if out.strip():
-                self.bus.log("warn", f"rip timers: {out.strip()[-300:]}", name)
+        if "ripd" in daemons and (cfg.get("rip") or cfg.get("rip_timers")):
+            if "router rip" not in startup or cfg.get("rip"):
+                rip_conf = rip_frr_config(d)
+                if rip_conf:
+                    path = os.path.join(etc, "rip-netlab.conf")
+                    with open(path, "w") as f:
+                        f.write(rip_conf)
+                    time.sleep(0.3)
+                    out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
+                    if "error" in out.lower() or "unknown command" in out.lower():
+                        self.bus.log("warn", f"rip config: {out.strip()[-300:]}", name)
+            else:
+                tm = rip_timers(d)
+                u = _rip_timer_int(tm["update"], "update")
+                t = _rip_timer_int(tm["timeout"], "timeout")
+                g = _rip_timer_int(tm["garbage"], "garbage")
+                time.sleep(0.3)
+                out = node.cmd(f"vtysh -N {name} -c 'conf t' -c 'router rip' "
+                               f"-c 'timers basic {u} {t} {g}' 2>&1")
+                if out.strip():
+                    self.bus.log("warn", f"rip timers: {out.strip()[-300:]}", name)
         if "isisd" in daemons:
             from lab.isis import frr_config
-            path = os.path.join(etc, "isis-netlab.conf")
-            with open(path, "w") as f:
-                f.write(frr_config(self.project, name))
-            out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
-            if "error" in out.lower() or "unknown command" in out.lower():
-                raise DriverError(f"IS-IS config {name}: {out.strip()[-400:]}")
+            isis_conf = frr_config(self.project, name)
+            if isis_conf:
+                path = os.path.join(etc, "isis-netlab.conf")
+                with open(path, "w") as f:
+                    f.write(isis_conf)
+                out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
+                if "error" in out.lower() or "unknown command" in out.lower():
+                    raise DriverError(f"IS-IS config {name}: {out.strip()[-400:]}")
         if "bgpd" in daemons and cfg.get("bgp"):
             from lab.bgp import frr_config
             path = os.path.join(etc, "bgp-netlab.conf")
@@ -1492,10 +1705,12 @@ exit 0
         if "pimd" in daemons:
             from lab.mcast import frr_config_lines
             ifs = [k for k, v in (cfg.get("interfaces") or {}).items() if (v or {}).get("ip")]
-            time.sleep(0.3)
-            out = node.cmd(f"vtysh -N {name} " + " ".join(f"-c '{ln}'" for ln in frr_config_lines(name, cfg, ifs)) + " 2>&1")
-            if "error" in out.lower() or "unknown" in out.lower():
-                self.bus.log("warn", f"pim config: {out.strip()[-300:]}", name)
+            pim_lines = frr_config_lines(name, cfg, ifs)
+            if len(pim_lines) > 1:
+                time.sleep(0.3)
+                out = node.cmd(f"vtysh -N {name} " + " ".join(f"-c {shlex.quote(ln)}" for ln in pim_lines) + " 2>&1")
+                if "error" in out.lower() or "unknown" in out.lower():
+                    self.bus.log("warn", f"pim config: {out.strip()[-300:]}", name)
         if cfg.get("vrrp"):
             self._vrrp_apply(name, d)
 
@@ -1513,10 +1728,13 @@ exit 0
     def _vrrp_apply(self, name, d):
         """VRRPv3 konfiguratsiyasi (vtysh). Macvlan (VRRP MAC + VIP) _config_ns_node'da yaratiladi."""
         from lab.vrrp import frr_config
+        vrrp_conf = frr_config(d)
+        if not vrrp_conf.strip():
+            return
         etc, _run = self._frr_dirs(name)
         path = os.path.join(etc, "vrrp-netlab.conf")
         with open(path, "w") as f:
-            f.write(frr_config(d))
+            f.write(vrrp_conf)
         time.sleep(0.3)
         out = self.net.get(name).cmd(f"vtysh -N {name} -f {path} 2>&1")
         if "error" in out.lower() or "unknown command" in out.lower() or "%" in out:
@@ -2562,8 +2780,11 @@ exit 0
             if not dst_ip:
                 raise DriverError(f"{dst} da IP manzil topilmadi")
 
-            cmd = f"ping -c {count} -W {int(max(1, timeout))} {dst_ip}"
-            out = src_node.cmd(cmd)
+            safe_count = max(1, int(count))
+            safe_wait = int(max(1, float(timeout)))
+            safe_ip = str(ipaddress.ip_address(dst_ip))
+            ping_argv = ["ping", "-c", str(safe_count), "-W", str(safe_wait), safe_ip]
+            _rc, out = self._exec_node_argv(src_node, ping_argv, timeout=max(5.0, safe_count * safe_wait + 3.0))
 
             import re
             transmitted = count
@@ -2627,7 +2848,8 @@ exit 0
             if not dst_ip:
                 raise DriverError(f"{dst} da IP manzil topilmadi")
 
-            out = src_node.cmd(f"traceroute -n -w 1 -q 1 {dst_ip}")
+            safe_ip = str(ipaddress.ip_address(dst_ip))
+            _rc, out = self._exec_node_argv(src_node, ["traceroute", "-n", "-w", "1", "-q", "1", safe_ip], timeout=15.0)
             hops = []
             import re
             for line in out.splitlines():

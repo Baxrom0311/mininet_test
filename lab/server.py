@@ -2344,29 +2344,29 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
 
     def _build_firewall_output(body) -> dict:
         from lab.security.firewall_generator import FirewallGenerator
-        if getattr(body, "dmz_preset", None):
-            generator = FirewallGenerator.create_dmz_preset(
-                lan_subnet=body.lan_subnet,
-                dmz_subnet=body.dmz_subnet,
-                wan_if=body.wan_if,
-                wan_ip=body.wan_ip,
-                published_services=body.published_services,
-            )
-        else:
-            generator = FirewallGenerator(
-                default_input=body.default_input,
-                default_forward=body.default_forward,
-                default_output=body.default_output,
-            )
-            try:
-                for r in body.rules:
-                    generator.add_rule(r)
-                for pf in body.port_forwards:
-                    generator.add_port_forward(**pf)
-                for nr in body.nat_rules:
-                    generator.add_nat(**nr)
-            except (TypeError, ValueError, KeyError) as exc:
-                raise HTTPException(400, f"Firewall qoidasi noto'g'ri: {exc}") from exc
+        try:
+            if getattr(body, "dmz_preset", None):
+                generator = FirewallGenerator.create_dmz_preset(
+                    lan_subnet=body.lan_subnet,
+                    dmz_subnet=body.dmz_subnet,
+                    wan_if=body.wan_if,
+                    wan_ip=body.wan_ip,
+                    published_services=body.published_services,
+                )
+            else:
+                generator = FirewallGenerator(
+                    default_input=body.default_input,
+                    default_forward=body.default_forward,
+                    default_output=body.default_output,
+                )
+            for r in body.rules:
+                generator.add_rule(r)
+            for pf in body.port_forwards:
+                generator.add_port_forward(**pf)
+            for nr in body.nat_rules:
+                generator.add_nat(**nr)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise HTTPException(400, f"Firewall qoidasi noto'g'ri: {exc}") from exc
         return {
             "ok": True,
             "iptables": generator.generate_iptables() if body.syntax in ("both", "iptables") else None,

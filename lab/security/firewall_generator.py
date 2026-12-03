@@ -10,8 +10,74 @@ Ushbu modul quyidagilarni taqdim etadi:
 
 from __future__ import annotations
 
+import ipaddress
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Union
+
+from lab.firewall import ACTIONS, CHAINS, PROTOS, _IFACE_RE, _safe_field
+
+_POLICIES = ("accept", "drop")
+_FG_STATES = (None, "", "new", "established", "related", "invalid", "established,related")
+_REJECT_WITH = (
+    None,
+    "",
+    "tcp-reset",
+    "icmp-host-prohibited",
+    "icmp-port-unreachable",
+    "icmp-net-unreachable",
+    "icmp-admin-prohibited",
+)
+_PF_PROTOS = ("tcp", "udp")
+_COMMENT_BAD = re.compile(r"[\"\'\\`$;|&<>\n\r\x00-\x1f\x7f]")
+
+
+def _validate_port(value: Any, field_name: str) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"firewall {field_name}: noto'g'ri port: {value!r}")
+    if isinstance(value, str):
+        _safe_field(value, field_name)
+    try:
+        port = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"firewall {field_name}: port 1..65535 bo'lishi kerak: {value!r}") from exc
+    if not 1 <= port <= 65535:
+        raise ValueError(f"firewall {field_name}: port 1..65535 bo'lishi kerak: {value!r}")
+    return port
+
+
+def _validate_net(value: Any, field_name: str) -> str:
+    s = _safe_field(value, field_name)
+    try:
+        ipaddress.ip_network(s, strict=False)
+    except ValueError as exc:
+        raise ValueError(f"firewall {field_name}: noto'g'ri IP/CIDR: {s!r}") from exc
+    return s
+
+
+def _validate_ip(value: Any, field_name: str) -> str:
+    s = _safe_field(value, field_name)
+    try:
+        ipaddress.ip_address(s)
+    except ValueError as exc:
+        raise ValueError(f"firewall {field_name}: noto'g'ri IP manzil: {s!r}") from exc
+    return s
+
+
+def _validate_iface(value: Any, field_name: str) -> str:
+    s = _safe_field(value, field_name)
+    if not _IFACE_RE.match(s):
+        raise ValueError(f"firewall {field_name}: noto'g'ri interfeys nomi: {s!r}")
+    return s
+
+
+def _validate_comment(value: Optional[str], field_name: str = "comment") -> Optional[str]:
+    if value is None:
+        return None
+    s = str(value)
+    if _COMMENT_BAD.search(s):
+        raise ValueError(f"firewall {field_name}: taqiqlangan belgi(lar): {s!r}")
+    return s
 
 
 @dataclass
@@ -101,18 +167,93 @@ class FirewallGenerator:
         drop_invalid: bool = True,
     ):
         self.default_policies = {
-            "input": default_input.lower(),
-            "forward": default_forward.lower(),
-            "output": default_output.lower(),
+            "input": str(default_input).lower(),
+            "forward": str(default_forward).lower(),
+            "output": str(default_output).lower(),
         }
+        for ch, pol in self.default_policies.items():
+            if pol not in _POLICIES:
+                raise ValueError(f"firewall default_{ch}: noto'g'ri siyosat: {pol!r}")
         self.allow_established_related = allow_established_related
         self.drop_invalid = drop_invalid
         self.rules: List[FirewallRule] = []
         self.port_forwards: List[PortForwardRule] = []
         self.nat_rules: List[NATRule] = []
 
+    @staticmethod
+    def _validate_rule(r: FirewallRule) -> None:
+        chain = str(r.chain or "forward").lower()
+        if chain not in CHAINS:
+            raise ValueError(f"firewall chain: noto'g'ri qiymat: {r.chain!r}")
+        action = str(r.action or "").lower()
+        if action not in ACTIONS:
+            raise ValueError(f"firewall action: noto'g'ri qiymat: {r.action!r}")
+        proto = str(r.proto or "any").lower()
+        if proto not in PROTOS:
+            raise ValueError(f"firewall proto: noto'g'ri qiymat: {r.proto!r}")
+        state = str(r.state).lower() if r.state not in (None, "") else None
+        if state not in _FG_STATES:
+            raise ValueError(f"firewall state: noto'g'ri qiymat: {r.state!r}")
+        if r.src not in (None, ""):
+            _validate_net(r.src, "src")
+        if r.dst not in (None, ""):
+            _validate_net(r.dst, "dst")
+        if r.in_if not in (None, ""):
+            _validate_iface(r.in_if, "in")
+        if r.out_if not in (None, ""):
+            _validate_iface(r.out_if, "out")
+        if r.sport not in (None, ""):
+            _validate_port(r.sport, "sport")
+        if r.dport not in (None, ""):
+            _validate_port(r.dport, "dport")
+        if r.reject_with not in _REJECT_WITH:
+            raise ValueError(f"firewall reject_with: noto'g'ri qiymat: {r.reject_with!r}")
+        if r.comment is not None:
+            _validate_comment(r.comment, "comment")
+
+    @staticmethod
+    def _validate_port_forward(pf: PortForwardRule) -> None:
+        _validate_port(pf.ext_port, "ext_port")
+        _validate_ip(pf.int_ip, "int_ip")
+        _validate_port(pf.int_port, "int_port")
+        proto = str(pf.proto or "").lower()
+        if proto not in _PF_PROTOS:
+            raise ValueError(f"firewall proto: noto'g'ri qiymat: {pf.proto!r}")
+        if pf.ext_ip not in (None, ""):
+            _validate_net(pf.ext_ip, "ext_ip")
+        if pf.in_if not in (None, ""):
+            _validate_iface(pf.in_if, "in_if")
+        if pf.comment is not None:
+            _validate_comment(pf.comment, "comment")
+
+    @staticmethod
+    def _validate_nat(nr: NATRule) -> None:
+        _validate_iface(nr.out_if, "out_if")
+        if nr.src_net not in (None, ""):
+            _validate_net(nr.src_net, "src_net")
+        if nr.snat_ip not in (None, ""):
+            _validate_ip(nr.snat_ip, "snat_ip")
+        if nr.comment is not None:
+            _validate_comment(nr.comment, "comment")
+
+    def _validate_all(self) -> None:
+        for ch, pol in self.default_policies.items():
+            if pol not in _POLICIES:
+                raise ValueError(f"firewall default_{ch}: noto'g'ri siyosat: {pol!r}")
+        for r in self.rules:
+            self._validate_rule(r)
+        for pf in self.port_forwards:
+            self._validate_port_forward(pf)
+        for nr in self.nat_rules:
+            self._validate_nat(nr)
+
     def add_rule(self, rule: Union[FirewallRule, Dict[str, Any]]) -> FirewallRule:
         if isinstance(rule, dict):
+            dport = rule.get("dport")
+            if dport in (None, "") and rule.get("port") not in (None, ""):
+                dport = rule.get("port")
+            elif rule.get("port") not in (None, ""):
+                _validate_port(rule.get("port"), "port")
             rule_obj = FirewallRule(
                 chain=str(rule.get("chain", "forward")).lower(),
                 action=str(rule.get("action", "accept")).lower(),
@@ -120,7 +261,7 @@ class FirewallGenerator:
                 src=rule.get("src"),
                 dst=rule.get("dst"),
                 sport=rule.get("sport"),
-                dport=rule.get("dport"),
+                dport=dport,
                 state=str(rule.get("state")).lower() if rule.get("state") else None,
                 in_if=rule.get("in") or rule.get("in_if"),
                 out_if=rule.get("out") or rule.get("out_if"),
@@ -130,6 +271,7 @@ class FirewallGenerator:
             )
         else:
             rule_obj = rule
+        self._validate_rule(rule_obj)
         self.rules.append(rule_obj)
         return rule_obj
 
@@ -144,14 +286,15 @@ class FirewallGenerator:
         comment: Optional[str] = None,
     ) -> PortForwardRule:
         pf = PortForwardRule(
-            ext_port=int(ext_port),
-            int_ip=str(int_ip),
-            int_port=int(int_port),
+            ext_port=_validate_port(ext_port, "ext_port"),
+            int_ip=_validate_ip(int_ip, "int_ip"),
+            int_port=_validate_port(int_port, "int_port"),
             proto=str(proto).lower(),
             ext_ip=ext_ip,
             in_if=in_if,
             comment=comment,
         )
+        self._validate_port_forward(pf)
         self.port_forwards.append(pf)
         return pf
 
@@ -168,6 +311,7 @@ class FirewallGenerator:
             snat_ip=snat_ip,
             comment=comment,
         )
+        self._validate_nat(nr)
         self.nat_rules.append(nr)
         return nr
 
@@ -179,6 +323,7 @@ class FirewallGenerator:
     # ──────────────────────── iptables generator ────────────────────────
     def generate_iptables(self) -> List[str]:
         """Bash formatidagi iptables buyruqlar ketma-ketligini qaytaradi."""
+        self._validate_all()
         cmds: List[str] = [
             "# ==========================================",
             "# NetLab Generated iptables Stateful Ruleset",
@@ -306,9 +451,99 @@ class FirewallGenerator:
 
         return cmds
 
+    def generate_iptables_argv(self) -> List[List[str]]:
+        """Har bir iptables buyrug'ini shell=False uchun argv ro'yxati sifatida qaytaradi."""
+        self._validate_all()
+        argv_list: List[List[str]] = [
+            ["iptables", "-F"],
+            ["iptables", "-X"],
+            ["iptables", "-t", "nat", "-F"],
+            ["iptables", "-t", "nat", "-X"],
+            ["iptables", "-P", "INPUT", self.default_policies["input"].upper()],
+            ["iptables", "-P", "FORWARD", self.default_policies["forward"].upper()],
+            ["iptables", "-P", "OUTPUT", self.default_policies["output"].upper()],
+            ["iptables", "-A", "INPUT", "-i", "lo", "-j", "ACCEPT"],
+            ["iptables", "-A", "OUTPUT", "-o", "lo", "-j", "ACCEPT"],
+        ]
+
+        if self.allow_established_related:
+            for ch in ("INPUT", "FORWARD", "OUTPUT"):
+                argv_list.append(["iptables", "-A", ch, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"])
+
+        if self.drop_invalid:
+            for ch in ("INPUT", "FORWARD"):
+                argv_list.append(["iptables", "-A", ch, "-m", "conntrack", "--ctstate", "INVALID", "-j", "DROP"])
+
+        for pf in self.port_forwards:
+            args = ["iptables", "-t", "nat", "-A", "PREROUTING"]
+            if pf.in_if:
+                args += ["-i", pf.in_if]
+            if pf.ext_ip:
+                args += ["-d", pf.ext_ip]
+            args += ["-p", pf.proto, "--dport", str(int(pf.ext_port)), "-j", "DNAT", "--to-destination", f"{pf.int_ip}:{int(pf.int_port)}"]
+            if pf.comment:
+                args += ["-m", "comment", "--comment", pf.comment]
+            argv_list.append(args)
+
+            fwd_args = [
+                "iptables", "-A", "FORWARD", "-d", pf.int_ip, "-p", pf.proto,
+                "--dport", str(int(pf.int_port)), "-m", "conntrack", "--ctstate", "NEW", "-j", "ACCEPT",
+            ]
+            if pf.comment:
+                fwd_args += ["-m", "comment", "--comment", f"Allow DNAT {pf.comment}"]
+            argv_list.append(fwd_args)
+
+        for nr in self.nat_rules:
+            args = ["iptables", "-t", "nat", "-A", "POSTROUTING", "-o", nr.out_if]
+            if nr.src_net:
+                args += ["-s", nr.src_net]
+            if nr.snat_ip:
+                args += ["-j", "SNAT", "--to-source", nr.snat_ip]
+            else:
+                args += ["-j", "MASQUERADE"]
+            if nr.comment:
+                args += ["-m", "comment", "--comment", nr.comment]
+            argv_list.append(args)
+
+        for r in self.rules:
+            chain = r.chain.upper()
+            args = ["iptables", "-A", chain]
+            if r.proto and r.proto != "any":
+                args += ["-p", r.proto]
+            if r.src:
+                args += ["-s", r.src]
+            if r.dst:
+                args += ["-d", r.dst]
+            if r.in_if:
+                args += ["-i", r.in_if]
+            if r.out_if:
+                args += ["-o", r.out_if]
+            if r.sport not in (None, ""):
+                args += ["--sport", str(int(r.sport))]
+            if r.dport not in (None, ""):
+                args += ["--dport", str(int(r.dport))]
+            if r.state:
+                st_val = r.state.upper()
+                if st_val == "ESTABLISHED":
+                    st_val = "ESTABLISHED,RELATED"
+                args += ["-m", "conntrack", "--ctstate", st_val]
+            if r.log:
+                argv_list.append([*args, "-j", "LOG", "--log-prefix", f"[NETLAB-FW-{chain}] "])
+            if r.action == "reject":
+                rej_target = r.reject_with or ("tcp-reset" if r.proto == "tcp" else "icmp-host-prohibited")
+                args += ["-j", "REJECT", "--reject-with", rej_target]
+            else:
+                args += ["-j", r.action.upper()]
+            if r.comment:
+                args += ["-m", "comment", "--comment", r.comment]
+            argv_list.append(args)
+
+        return argv_list
+
     # ──────────────────────── nftables generator ────────────────────────
     def generate_nftables(self) -> str:
         """Standart /etc/nftables.conf ko'rinishidagi nftables qoidalarini qaytaradi."""
+        self._validate_all()
         lines: List[str] = [
             "#!/usr/sbin/nft -f",
             "",

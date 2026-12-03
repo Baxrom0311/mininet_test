@@ -351,3 +351,85 @@ class TestModelRows:
         assert rows[0][0] == 1          # vrid
         assert rows[0][1] == "r1-eth1"  # iface
         assert rows[0][3] == 120        # priority
+
+
+# ─── timeline & extra validate ───────────────────────────────────────────────
+
+def _proj_via_switch(r1_prio=120, r2_prio=100, preempt=True):
+    return {
+        "devices": {
+            "r1": {"id": 1, "type": "router",
+                   "config": {"interfaces": {"r1-eth1": {"ip": "10.0.1.1/24"}},
+                               "vrrp": [{"iface": "r1-eth1", "vrid": 1, "vip": "10.0.1.254/24",
+                                          "priority": r1_prio, "preempt": preempt, "advert_ms": 1000}]}},
+            "r2": {"id": 2, "type": "router",
+                   "config": {"interfaces": {"r2-eth1": {"ip": "10.0.1.2/24"}},
+                               "vrrp": [{"iface": "r2-eth1", "vrid": 1, "vip": "10.0.1.254/24",
+                                          "priority": r2_prio, "preempt": preempt, "advert_ms": 1000}]}},
+            "sw1": {"id": 3, "type": "switch"},
+        },
+        "links": {
+            "l1": {"a": {"dev": "r1", "port": 1}, "b": {"dev": "sw1", "port": 1}, "up": True},
+            "l2": {"a": {"dev": "r2", "port": 1}, "b": {"dev": "sw1", "port": 2}, "up": True},
+        },
+    }
+
+
+class TestTimeline:
+    _KEY = "1/10.0.1.254"
+
+    def test_no_vrrp_returns_empty(self):
+        assert vrrp.timeline(_no_vrrp_proj(), {"duration": 10}) == []
+
+    def test_failover_and_preempt_recovery(self):
+        p = _proj_via_switch(r1_prio=120, r2_prio=100, preempt=True)
+        sc = {
+            "duration": 30,
+            "vrrp_convergence_s": 3.0,
+            "vrrp_preempt_s": 0.5,
+            "events": [
+                {"t": 5, "action": "link_down", "link": "l1"},
+                {"t": 15, "action": "link_up", "link": "l1"},
+            ],
+        }
+        tl = vrrp.timeline(p, sc)
+        assert vrrp.masters_at(tl, 0.0)[self._KEY] == "r1"
+        assert vrrp.masters_at(tl, 6.0)[self._KEY] is None
+        assert vrrp.masters_at(tl, 9.0)[self._KEY] == "r2"
+        assert vrrp.masters_at(tl, 16.0)[self._KEY] == "r1"
+
+    def test_no_preempt_keeps_backup_as_master(self):
+        p = _proj_via_switch(r1_prio=120, r2_prio=100, preempt=False)
+        sc = {
+            "duration": 30,
+            "vrrp_convergence_s": 2.0,
+            "events": [
+                {"t": 5, "action": "link_down", "link": "l1"},
+                {"t": 15, "action": "link_up", "link": "l1"},
+            ],
+        }
+        tl = vrrp.timeline(p, sc)
+        assert vrrp.masters_at(tl, 8.0)[self._KEY] == "r2"
+        assert vrrp.masters_at(tl, 25.0)[self._KEY] == "r2"
+
+    def test_all_links_down_leaves_no_master(self):
+        p = _proj_via_switch()
+        sc = {
+            "duration": 20,
+            "events": [
+                {"t": 2, "action": "link_down", "link": "l1"},
+                {"t": 3, "action": "link_down", "link": "l2"},
+                {"t": 4, "action": "link_down", "link": "missing_link"},
+            ],
+        }
+        tl = vrrp.timeline(p, sc)
+        assert vrrp.masters_at(tl, 15.0)[self._KEY] is None
+
+    def test_validate_missing_iface_ip_and_invalid_primary_ip(self):
+        p2 = _proj()
+        del p2["devices"]["r1"]["config"]["interfaces"]["r1-eth1"]["ip"]
+        assert any("statik IP" in e for e in vrrp.validate(p2))
+
+        p3 = _proj()
+        p3["devices"]["r1"]["config"]["interfaces"]["r1-eth1"]["ip"] = "not-an-ip"
+        assert vrrp._primary_ip(p3, "r1", "r1-eth1") == 0

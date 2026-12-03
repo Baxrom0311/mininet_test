@@ -5,6 +5,8 @@ Covers: steady_scenario, _demand, _is_access, _targets, _down_links, _fail,
 (Full _evaluate/analyze require the analytic engine and are tested via smoke_survivability.)
 """
 
+import json
+import pytest
 from lab import survivability as sv
 
 
@@ -316,3 +318,123 @@ class TestSrlg:
         p = {"links": {"l1": {}}, "devices": {}}
         errs = sv.validate_srlg(p, srlg={"grp": ["l_missing"]})
         assert any("l_missing" in e for e in errs)
+
+
+# ─── analyze / format_table / main ───────────────────────────────────────────
+
+def _diamond_ospf_project():
+    """h1 -- r1 == (r2, r3) == r4 -- h2 with OSPF so N-1 survives and N-2 core breaks."""
+    return {
+        "devices": {
+            "h1": {"id": 1, "type": "host", "config": {
+                "interfaces": {"h1-eth1": {"ip": "10.0.1.10/24"}},
+                "routes": [{"prefix": "0.0.0.0/0", "via": "10.0.1.1"}],
+            }},
+            "r1": {"id": 2, "type": "router", "config": {
+                "daemons": ["ospfd"],
+                "interfaces": {
+                    "r1-eth1": {"ip": "10.0.1.1/24"},
+                    "r1-eth2": {"ip": "10.0.12.1/30"},
+                    "r1-eth3": {"ip": "10.0.13.1/30"},
+                },
+            }},
+            "r2": {"id": 3, "type": "router", "config": {
+                "daemons": ["ospfd"],
+                "interfaces": {
+                    "r2-eth1": {"ip": "10.0.12.2/30"},
+                    "r2-eth2": {"ip": "10.0.24.1/30"},
+                },
+            }},
+            "r3": {"id": 4, "type": "router", "config": {
+                "daemons": ["ospfd"],
+                "interfaces": {
+                    "r3-eth1": {"ip": "10.0.13.2/30"},
+                    "r3-eth2": {"ip": "10.0.34.1/30"},
+                },
+            }},
+            "r4": {"id": 5, "type": "router", "config": {
+                "daemons": ["ospfd"],
+                "interfaces": {
+                    "r4-eth1": {"ip": "10.0.24.2/30"},
+                    "r4-eth2": {"ip": "10.0.34.2/30"},
+                    "r4-eth3": {"ip": "10.0.2.1/24"},
+                },
+            }},
+            "h2": {"id": 6, "type": "host", "config": {
+                "interfaces": {"h2-eth1": {"ip": "10.0.2.10/24"}},
+                "routes": [{"prefix": "0.0.0.0/0", "via": "10.0.2.1"}],
+            }},
+        },
+        "links": {
+            "l_acc1": {"a": {"dev": "h1", "port": 1}, "b": {"dev": "r1", "port": 1}, "up": True, "params": {"bw": 100}},
+            "l_12": {"a": {"dev": "r1", "port": 2}, "b": {"dev": "r2", "port": 1}, "up": True, "params": {"bw": 10}},
+            "l_13": {"a": {"dev": "r1", "port": 3}, "b": {"dev": "r3", "port": 1}, "up": True, "params": {"bw": 10}},
+            "l_24": {"a": {"dev": "r2", "port": 2}, "b": {"dev": "r4", "port": 1}, "up": True, "params": {"bw": 10}},
+            "l_34": {"a": {"dev": "r3", "port": 2}, "b": {"dev": "r4", "port": 2}, "up": True, "params": {"bw": 10}},
+            "l_acc2": {"a": {"dev": "r4", "port": 3}, "b": {"dev": "h2", "port": 1}, "up": True, "params": {"bw": 100}},
+        },
+        "scenarios": {
+            "base": {
+                "duration": 20,
+                "apps": [
+                    {"id": "flow1", "type": "udp", "src": "h1", "dst": "h2", "rate": "8Mbps", "size": 1000, "start": 0, "stop": 20},
+                    {"id": "web1", "type": "tcp", "src": "h1", "dst": "h2", "start": 0, "stop": 20},
+                    {"id": "p1", "type": "ping", "src": "h1", "dst": "h2", "start": 0, "stop": 20},
+                ],
+            }
+        },
+    }
+
+
+class TestAnalyzeAndFormat:
+    def test_analyze_n1_and_n2_with_srlg_and_exclude_access(self):
+        p = _diamond_ospf_project()
+        progress_vals = []
+        rep = sv.analyze(
+            p,
+            "base",
+            targets="links",
+            order=2,
+            exclude_access=True,
+            srlg={"dual_core": ["l_12", "l_13"]},
+            progress=progress_vals.append,
+        )
+        assert rep["scenario"] == "base"
+        assert rep["exclude_access"] is True
+        assert [x for x in rep["spof"] if x["kind"] == "link"] == []
+        assert rep["min_cut"] == {"flow1": 2, "web1": 2, "p1": 2}
+        assert "dual_core" in rep["srlg_broken"]["flow1"]
+        assert any(v["target"] in ("l:l_12 + l:l_13", "l:l_12 + l:l_34")
+                   for v in rep["n2"]["vulnerabilities"])
+        assert progress_vals and progress_vals[-1] == pytest.approx(1.0)
+
+        rep_both = sv.analyze(p, "base", targets="both", order=2, exclude_access=True)
+        assert rep_both["n2"]["pruned"] > 0
+        assert rep_both["min_cut"]["flow1"] == 1
+
+        table = sv.format_table(rep)
+        assert "Survivability: base" in table
+        assert "N-2:" in table
+        assert "minimal kesim:" in table
+
+    def test_analyze_validation_errors(self):
+        p = _diamond_ospf_project()
+        with pytest.raises(ValueError, match="yo'q"):
+            sv.analyze(p, "nonexistent")
+        with pytest.raises(ValueError, match="order"):
+            sv.analyze(p, "base", order=3)
+        with pytest.raises(ValueError, match="srlg"):
+            sv.analyze(p, "base", srlg={"bad": ["no_such_link"]})
+
+    def test_main_json_and_table_modes(self, tmp_path, capsys):
+        p = _diamond_ospf_project()
+        proj_file = tmp_path / "proj.json"
+        proj_file.write_text(json.dumps(p))
+
+        sv.main([str(proj_file), "base", "links", "--exclude-access", "--json"])
+        out_json = json.loads(capsys.readouterr().out)
+        assert out_json["scenario"] == "base"
+
+        sv.main([str(proj_file), "base", "links", "--n2", "--srlg", '{"g":["l_12","l_13"]}'])
+        out_table = capsys.readouterr().out
+        assert "Survivability: base" in out_table

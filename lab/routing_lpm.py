@@ -20,6 +20,9 @@ from __future__ import annotations
 import ipaddress
 import json
 import re
+import shlex
+import shutil
+import subprocess
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 
@@ -249,8 +252,17 @@ def get_device_routes(
         try:
             node = driver.net.get(dev_name)
             if node:
+                def _run_node(argv):
+                    mnexec_path = shutil.which("mnexec")
+                    pid = getattr(node, "pid", None)
+                    if mnexec_path and pid and not isinstance(pid, bool):
+                        r = subprocess.run([mnexec_path, "-a", str(pid), *argv],
+                                           capture_output=True, text=True, timeout=5.0)
+                        return r.stdout or ""
+                    return node.cmd(shlex.join(argv) + " 2>/dev/null")
+
                 # First attempt: FRR vtysh JSON
-                vtysh_out = node.cmd(f"vtysh -N {dev_name} -c 'show ip route json' 2>/dev/null")
+                vtysh_out = _run_node(["vtysh", "-N", dev_name, "-c", "show ip route json"])
                 if vtysh_out and vtysh_out.strip().startswith("{"):
                     try:
                         parsed = json.loads(vtysh_out)
@@ -260,13 +272,13 @@ def get_device_routes(
 
                 # If no FRR routes found, check if text FRR output exists
                 if not raw_routes:
-                    vtysh_txt = node.cmd(f"vtysh -N {dev_name} -c 'show ip route' 2>/dev/null")
+                    vtysh_txt = _run_node(["vtysh", "-N", dev_name, "-c", "show ip route"])
                     if vtysh_txt and ("via" in vtysh_txt or "connected" in vtysh_txt):
                         raw_routes.extend(parse_frr_text_routes(vtysh_txt))
 
                 # If still no routes, node might be a plain Linux Host: parse 'ip -j route show'
                 if not raw_routes:
-                    ip_out = node.cmd("ip -j route show 2>/dev/null")
+                    ip_out = _run_node(["ip", "-j", "route", "show"])
                     if ip_out and ip_out.strip().startswith("["):
                         try:
                             ip_json = json.loads(ip_out)

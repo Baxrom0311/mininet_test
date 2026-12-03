@@ -4,8 +4,10 @@ Covers: receivers_of, validate_app, validate_project, pim_ifaces,
         frr_config_lines, branch (via demo_section helpers), demo_section.
 """
 
+import ipaddress
 import pytest
 import lab.mcast as mcast
+from lab.drivers.demo_driver import Net
 
 
 # ─── helpers ─────────────────────────────────────────────────────────────────
@@ -247,3 +249,127 @@ class TestFrrConfigLines:
         text = "\n".join(lines)
         for ifn in ifaces:
             assert f"interface {ifn}" in text
+
+    def test_invalid_rp_raises(self):
+        cfg = {"pim": {"rp": "invalid-ip"}, "daemons": ["pimd"]}
+        with pytest.raises(ValueError, match="rp"):
+            mcast.frr_config_lines("r1", cfg, ["r1-eth1"])
+
+
+# ─── branch / flood_keys / demo_section ──────────────────────────────────────
+
+def _mcast_net_proj(r1_pimd=True, r1_pim_ifaces=None, igmp_snooping=False):
+    r1_daemons = ["pimd"] if r1_pimd else []
+    r1_pim = {"rp": "10.0.12.1"}
+    if r1_pim_ifaces is not None:
+        r1_pim["interfaces"] = r1_pim_ifaces
+    return {
+        "devices": {
+            "srv1": {"id": 1, "type": "server", "config": {
+                "interfaces": {"srv1-eth1": {"ip": "10.0.1.10/24"}},
+                "routes": [{"prefix": "0.0.0.0/0", "via": "10.0.1.1"}],
+            }},
+            "r1": {"id": 2, "type": "router", "config": {
+                "daemons": r1_daemons,
+                "pim": r1_pim,
+                "interfaces": {
+                    "r1-eth1": {"ip": "10.0.1.1/24"},
+                    "r1-eth2": {"ip": "10.0.12.1/24"},
+                },
+                "routes": [{"prefix": "10.0.2.0/24", "via": "10.0.12.2"}],
+            }},
+            "r2": {"id": 3, "type": "router", "config": {
+                "daemons": ["pimd"],
+                "pim": {"rp": "10.0.12.1"},
+                "interfaces": {
+                    "r2-eth1": {"ip": "10.0.12.2/24"},
+                    "r2-eth2": {"ip": "10.0.2.1/24"},
+                },
+                "routes": [{"prefix": "10.0.1.0/24", "via": "10.0.12.1"}],
+            }},
+            "sw1": {"id": 4, "type": "switch", "config": {"igmp_snooping": igmp_snooping}},
+            "h1": {"id": 5, "type": "host", "config": {
+                "interfaces": {"h1-eth1": {"ip": "10.0.2.10/24"}},
+                "routes": [{"prefix": "0.0.0.0/0", "via": "10.0.2.1"}],
+            }},
+            "h2": {"id": 6, "type": "host", "config": {
+                "interfaces": {"h2-eth1": {"ip": "10.0.2.20/24"}},
+                "routes": [{"prefix": "0.0.0.0/0", "via": "10.0.2.1"}],
+            }},
+        },
+        "links": {
+            "l1": {"a": {"dev": "srv1", "port": 1}, "b": {"dev": "r1", "port": 1}, "up": True},
+            "l2": {"a": {"dev": "r1", "port": 2}, "b": {"dev": "r2", "port": 1}, "up": True},
+            "l3": {"a": {"dev": "r2", "port": 2}, "b": {"dev": "sw1", "port": 1}, "up": True},
+            "l4": {"a": {"dev": "sw1", "port": 2}, "b": {"dev": "h1", "port": 1}, "up": True},
+            "l5": {"a": {"dev": "sw1", "port": 3}, "b": {"dev": "h2", "port": 1}, "up": True},
+        },
+    }
+
+
+class TestBranchAndFlood:
+    def test_branch_succeeds_with_pimd_on_all_routers(self):
+        net = Net(_mcast_net_proj())
+        dst_ip = ipaddress.ip_address("10.0.2.10")
+        ok, _w, hops, _l, _d = net.forward("srv1", dst_ip)
+        assert ok
+        bok, reason, tx = mcast.branch(net, "srv1", dst_ip, hops)
+        assert bok is True
+        assert reason == "ok"
+        assert ("srv1", "srv1-eth1") in tx
+        assert ("r1", "r1-eth2") in tx
+        assert ("r2", "r2-eth2") in tx
+
+    def test_branch_fails_without_pimd(self):
+        net = Net(_mcast_net_proj(r1_pimd=False))
+        dst_ip = ipaddress.ip_address("10.0.2.10")
+        ok, _w, hops, _l, _d = net.forward("srv1", dst_ip)
+        assert ok
+        bok, reason, _tx = mcast.branch(net, "srv1", dst_ip, hops)
+        assert bok is False
+        assert "pimd" in reason
+
+    def test_branch_fails_when_pim_disabled_on_egress(self):
+        net = Net(_mcast_net_proj(r1_pim_ifaces=["r1-eth1"]))
+        dst_ip = ipaddress.ip_address("10.0.2.10")
+        ok, _w, hops, _l, _d = net.forward("srv1", dst_ip)
+        assert ok
+        bok, reason, _tx = mcast.branch(net, "srv1", dst_ip, hops)
+        assert bok is False
+        assert "r1-eth2" in reason
+
+    def test_branch_fails_when_no_route(self):
+        net = Net(_mcast_net_proj())
+        dst_ip = ipaddress.ip_address("192.168.99.1")
+        bok, reason, tx = mcast.branch(net, "r1", dst_ip, [("r2", "10.0.12.2")])
+        assert bok is False
+        assert "marshrut" in reason
+        assert tx == []
+
+    def test_flood_keys_without_snooping_includes_non_tree_host_link(self):
+        net = Net(_mcast_net_proj(igmp_snooping=False))
+        dst_ip = ipaddress.ip_address("10.0.2.10")
+        _ok, _w, hops, links, _d = net.forward("srv1", dst_ip)
+        _bok, _r, tx = mcast.branch(net, "srv1", dst_ip, hops)
+        tree_keys = set(tuple(x) for x in links)
+        extra = mcast.flood_keys(net, tx, tree_keys)
+        assert ("l5", "ab") in extra
+
+    def test_flood_keys_with_snooping_enabled_is_empty(self):
+        net = Net(_mcast_net_proj(igmp_snooping=True))
+        dst_ip = ipaddress.ip_address("10.0.2.10")
+        _ok, _w, hops, links, _d = net.forward("srv1", dst_ip)
+        _bok, _r, tx = mcast.branch(net, "srv1", dst_ip, hops)
+        tree_keys = set(tuple(x) for x in links)
+        extra = mcast.flood_keys(net, tx, tree_keys)
+        assert extra == set()
+
+    def test_demo_section_lists_pim_ifaces_and_neighbors(self):
+        net = Net(_mcast_net_proj())
+        sec = mcast.demo_section(net, "r1")
+        assert sec["kind"] == "table"
+        assert len(sec["rows"]) == 2
+        r1_eth2_row = next(row for row in sec["rows"] if row[0] == "r1-eth2")
+        assert r1_eth2_row[1] == "10.0.12.1"
+        assert "r2" in r1_eth2_row[2]
+        assert r1_eth2_row[4] == "10.0.12.1"
