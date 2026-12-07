@@ -243,4 +243,6 @@ def validate_scenario(project, sc):
     if not errors:
         from lab.failures import validate as validate_failures
         errors.extend(validate_failures(project, sc))
+        from lab.opnet.framework.probes import validate_probes
+        errors.extend(validate_probes(sc))
     return errors

@@ -2996,6 +2996,9 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
             "message": "Mini-Internet topologiyasi muvaffaqiyatli yuklandi",
         }
 
+    from lab.opnet.framework.api import register as register_opnet_framework
+    register_opnet_framework(app)     # statistics registry, diff, lint, matrix, effective-config, trace diff
+
     # ───────────── statik UI ─────────────
     if os.path.isdir(SHARED_CSS):
         app.mount("/shared", StaticFiles(directory=SHARED_CSS), name="shared")
