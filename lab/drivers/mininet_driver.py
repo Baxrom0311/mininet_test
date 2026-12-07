@@ -1730,6 +1730,8 @@ exit 0
             out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
             if "error" in out.lower() or "unknown command" in out.lower():
                 self.bus.log("warn", f"bgp config: {out.strip()[-400:]}", name)
+        if cfg.get("mpls"):
+            self._opnet_mpls_apply(name, d, daemons, etc)
         if "pimd" in daemons:
             from lab.mcast import frr_config_lines
             ifs = [k for k, v in (cfg.get("interfaces") or {}).items() if (v or {}).get("ip")]
@@ -1752,6 +1754,45 @@ exit 0
             pass
 
         self.bus.log("ok", f"FRR ishga tushdi: {', '.join(daemons)}", name)
+
+    def _opnet_mpls_apply(self, name, d, daemons, etc):
+        """OPNET MPLS slice: kernel MPLS sysctls, static LSPs, VRFs, ldpd and L3VPN (lab/opnet/bgp_mpls_mcast/mpls.py)."""
+        from lab.opnet.bgp_mpls_mcast import mpls as opnet_mpls
+        node = self.net.get(name)
+        ifs = [k for k, v in ((d.get("config") or {}).get("interfaces") or {}).items() if (v or {}).get("ip")]
+        plan = opnet_mpls.render_all(name, d, ifs)
+        for c in plan["shell"]:
+            out = node.cmd(c + " 2>&1")
+            if out.strip() and "File exists" not in out:
+                self.bus.log("warn", f"mpls: {c}: {out.strip()[-200:]}", name)
+        for key, fname in (("vtysh", "mpls-ldp-netlab.conf"), ("vtysh_vpn", "mpls-l3vpn-netlab.conf")):
+            lines = plan[key]
+            if not lines or (key == "vtysh" and "ldpd" not in daemons) or (key == "vtysh_vpn" and "bgpd" not in daemons):
+                continue
+            path = os.path.join(etc, fname)
+            with open(path, "w") as f:
+                f.write("\n".join(lines) + "\n")
+            time.sleep(0.3)
+            out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
+            if "error" in out.lower() or "unknown command" in out.lower():
+                self.bus.log("warn", f"{key} config: {out.strip()[-400:]}", name)
+
+    def opnet_stats(self, name, tcpdump_seconds=0):
+        """OPNET-named statistics (BGP.*, MPLS*, IGMP/PIM-SM) read from real FRR/Linux counters of one router."""
+        from lab.opnet.bgp_mpls_mcast import stats as opnet_stats
+        with self.lock:
+            self._require_running()
+            d = self.project["devices"].get(name)
+            if not d or d["type"] != "router":
+                raise DriverError(f"{name} FRR router emas")
+            node = self.net.get(name)
+            cfg = d.get("config") or {}
+            local = [str(v["ip"]).split("/")[0] for v in (cfg.get("interfaces") or {}).values() if (v or {}).get("ip")]
+            vrfs = [v["name"] for v in ((cfg.get("mpls") or {}).get("l3vpn") or {}).get("vrfs") or []]
+            daemons = list(cfg.get("daemons") or []) + (["mpls"] if cfg.get("mpls") else [])
+            vty = lambda c: node.cmd(f"vtysh -N {name} -c {shlex.quote(c)} 2>&1")  # noqa: E731
+            sh = lambda c: node.cmd(c)  # noqa: E731
+            return opnet_stats.collect_all(vty, sh, name, daemons, vrfs, local, int(tcpdump_seconds))
 
     def _vrrp_apply(self, name, d):
         """VRRPv3 konfiguratsiyasi (vtysh). Macvlan (VRRP MAC + VIP) _config_ns_node'da yaratiladi."""

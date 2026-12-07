@@ -70,6 +70,8 @@ def validate_bgp(project):
                 errors.append(f"{name}: BGP redistribute '{r}' (connected|ospf|rip|static|isis)")
         if "bgpd" not in ((d.get("config") or {}).get("daemons") or []):
             errors.append(f"{name}: BGP sozlangan, lekin daemons ichida 'bgpd' yo'q")
+        from lab.opnet.bgp_mpls_mcast.bgp_policy import validate as _ext_validate
+        errors += [f"{name}: {e}" for e in _ext_validate(b)]
     return errors
 
 
@@ -327,4 +329,6 @@ def frr_config(b):
         lines.append(" exit-address-family")
 
     lines += ["exit", ""]
-    return "\n".join(lines)
+    # OPNET BGP policy/RR/confederation/timers extension (no-op unless extension keys are present)
+    from lab.opnet.bgp_mpls_mcast.bgp_policy import wrap
+    return wrap(b, "\n".join(lines))

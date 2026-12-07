@@ -2929,6 +2929,87 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     from lab.routing.api import routing_router
     app.include_router(routing_router)
 
-    # ───────────── OPNET transport/application/traffic models ─────────────
-    from lab.opnet.transport_apps.api import transport_apps_router
-    app.include_router(transport_apps_router)
+    # ───────────── OPNET slice: BGP policy / MPLS / multicast ─────────────
+    from lab.opnet.bgp_mpls_mcast.api import build_router as opnet_bmm_router
+    app.include_router(opnet_bmm_router(lambda: app.state.driver))
+
+    # ───────────── Geo Physics, Global Fiber & BGP Anycast ─────────────
+    from lab.geo.api import geo_router
+    app.include_router(geo_router)
+
+    # ───────────── Global Internet Observatory & Architecture Engine ─────────────
+    from lab.engines.internet_observatory import (
+        get_observatory_info,
+        trace_dns,
+        calculate_bgp_path,
+        calculate_subsea_latency,
+        trace_packet_journey,
+        generate_mini_internet_project,
+    )
+
+    @app.get("/api/internet/info")
+    def api_internet_info():
+        return get_observatory_info()
+
+    @app.post("/api/internet/dns-trace")
+    def api_internet_dns_trace(request: Request, body: Optional[InternetDnsTraceBody] = Body(None)):
+        domain = (body.domain if body else None) or request.query_params.get("domain") or "uztelecom.uz"
+        qtype = (body.qtype if body else None) or request.query_params.get("qtype") or "A"
+        return trace_dns(domain, qtype)
+
+    @app.post("/api/internet/bgp-path")
+    def api_internet_bgp_path(request: Request, body: Optional[InternetBgpPathBody] = Body(None)):
+        src = (body.source_as if body else None) or request.query_params.get("source_as") or 2852
+        dst = (body.dest_as if body else None) or request.query_params.get("dest_as") or 15169
+        prefix = (body.prefix if body else None) or request.query_params.get("prefix")
+        return calculate_bgp_path(int(src), int(dst), prefix)
+
+    @app.post("/api/internet/subsea-calc")
+    def api_internet_subsea_calc(request: Request, body: Optional[InternetSubseaCalcBody] = Body(None)):
+        city_a = (body.city_a if body else None) or request.query_params.get("city_a") or "Tashkent"
+        city_b = (body.city_b if body else None) or request.query_params.get("city_b") or "Frankfurt"
+        return calculate_subsea_latency(city_a, city_b)
+
+    @app.post("/api/internet/packet-journey")
+    def api_internet_packet_journey(request: Request, body: Optional[InternetPacketJourneyBody] = Body(None)):
+        url = (body.url if body else None) or request.query_params.get("url") or "https://www.google.com"
+        client_geo = (body.client_geo if body else None) or request.query_params.get("client_geo") or "Tashkent"
+        return trace_packet_journey(url, client_geo)
+
+    @app.post("/api/internet/mini-internet")
+    def api_internet_mini_internet(request: Request, body: Optional[InternetMiniInternetBody] = Body(None)):
+        proj = generate_mini_internet_project()
+
+        # Save to projects directory
+        os.makedirs(PROJECTS_DIR, exist_ok=True)
+        proj_path = _safe_resolve_under(PROJECTS_DIR, "mini_internet.json")
+        try:
+            with open(proj_path, "w", encoding="utf-8") as f:
+                json.dump(proj, f, indent=2, ensure_ascii=False)
+        except Exception:
+            pass
+
+        start = body.start if body else False
+        if start:
+            driver = getattr(request.app.state, "driver", None)
+            if driver:
+                try:
+                    if getattr(driver, "running", False):
+                        driver.stop()
+                    driver.start(proj)
+                except Exception:
+                    pass
+
+        return {
+            "ok": True,
+            "project": proj,
+            "message": "Mini-Internet topologiyasi muvaffaqiyatli yuklandi",
+        }
+
+    # ───────────── statik UI ─────────────
+    if os.path.isdir(SHARED_CSS):
+        app.mount("/shared", StaticFiles(directory=SHARED_CSS), name="shared")
+    app.mount("/classic", StaticFiles(directory=WEB_DIR, html=True), name="classic")
+    root_dir = WEB_REACT_DIR if os.path.exists(os.path.join(WEB_REACT_DIR, "index.html")) else WEB_DIR
+    app.mount("/", StaticFiles(directory=root_dir, html=True), name="web")
+    return app

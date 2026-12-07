@@ -373,6 +373,8 @@ def _validate_project(p):
     errors += validate_stp(p)
     from lab.mcast import validate_project as validate_mcast
     errors += validate_mcast(p)
+    from lab.opnet.bgp_mpls_mcast.mpls import validate_project as validate_mpls
+    errors += validate_mpls(p)
     from lab.vrrp import validate as validate_vrrp
     errors += validate_vrrp(p)
     from lab.lag import validate as validate_lag
