@@ -2929,6 +2929,12 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     from lab.routing.api import routing_router
     app.include_router(routing_router)
 
+    # ───────────── OPNET port: L2 / WAN / wireless link catalog & analytic models ─────────────
+    from lab.opnet.l2_wan_wireless.api import l2wan_router
+    app.include_router(l2wan_router)
+    # ───────────── OPNET transport/application/traffic models ─────────────
+    from lab.opnet.transport_apps.api import transport_apps_router
+    app.include_router(transport_apps_router)
     # ───────────── OPNET slice: BGP policy / MPLS / multicast ─────────────
     from lab.opnet.bgp_mpls_mcast.api import build_router as opnet_bmm_router
     app.include_router(opnet_bmm_router(lambda: app.state.driver))
