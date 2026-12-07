@@ -7,6 +7,7 @@ import json
 import zipfile
 
 from lab.report_inputs import report_runs
+from lab.opnet.framework import export as _fw_export
 from lab.reproducibility import comparison_key, digest, verify
 
 
@@ -48,7 +49,12 @@ HEADERS = {
     "nodes.csv": ["run_id", "device", "t", "routes", "fwd_pps", "rx_pps", "tx_pps", "noroute", "discards"],
     "apps.csv": ["run_id", "app", "type", "summary_json"],
     "availability.csv": ["run_id", "flow", "availability_pct", "downtime_s", "outages"],
-    "convergence.csv": ["run_id", "t", "action", "target", "converged_s", "devices"],
+    "convergence.csv": ["run_id", "t", "action", "target", "converged_s", "devices",
+                        "first_change_s", "first_burst_s", "settled", "activity", "route_changes", "late_changes", "quiet_s",
+                        "source"],
+    "convergence_routers.csv": _fw_export.ROUTER_CONVERGENCE_HEADER,
+    "summary.csv": _fw_export.SUMMARY_HEADER,
+    "vectors.csv": _fw_export.VECTOR_HEADER,
     "route_events.csv": ["run_id", "t", "device", "added", "removed"],
     "events.csv": ["run_id", "t", "action", "target", "source"],
 }
@@ -107,7 +113,15 @@ def _rows(runs, name):
                 yield [rid, fid, item.get("availability_pct"), item.get("downtime_s"), len(item.get("outages") or [])]
         elif name == "convergence.csv":
             for item in run.get("convergence") or []:
-                yield [rid, item.get("t"), item.get("action"), item.get("link"), item.get("converged_s"), " ".join(item.get("devices") or [])]
+                yield [rid, item.get("t"), item.get("action"), item.get("link"), item.get("converged_s"), " ".join(item.get("devices") or []),
+                       item.get("first_change_s"), item.get("first_burst_s"), item.get("settled"), item.get("activity"),
+                       item.get("route_changes"), item.get("late_changes"), item.get("quiet_s"), item.get("source")]
+        elif name == "convergence_routers.csv":
+            yield from _fw_export.router_convergence_rows([run])
+        elif name == "summary.csv":
+            yield from _fw_export.summary_rows([run])
+        elif name == "vectors.csv":
+            yield from _fw_export.vector_rows([run])
         elif name == "route_events.csv":
             for item in run.get("route_events") or []:
                 yield [rid, item.get("t"), item.get("dev"), " | ".join(item.get("added") or []), " | ".join(item.get("removed") or [])]

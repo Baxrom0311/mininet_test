@@ -1,4 +1,11 @@
-"""Routing Convergence & Queue Dynamics Engine:
+"""DEPRECATED (not used by any engine): heuristic estimates, NOT measurements.
+
+RoutingConvergenceTracker below is a closed-form guess with random.uniform terms and must not be
+presented as convergence data. Measured/analytic-labelled convergence comes from
+lab.engines.nodestats.convergence() (route-table changes during a run). Kept only because
+tests/test_convergence_engine.py exercises it; nothing in lab/ imports it (verified by grep).
+
+Routing Convergence & Queue Dynamics Engine:
 1. RoutingConvergenceTracker: OSPF/BGP/ISIS konvergentsiya vaqti (failover latency),
    SPF hisoblash vaqti va FIB yangilanishini o'lchovchi dvigatel.
 2. QueueDynamicsSimulator: Apparat navbatlari (FIFO/Tail-Drop, RED, CoDel) va
@@ -10,6 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import math
 import random
+import warnings
 from typing import Any, Dict, List
 
 
@@ -44,6 +52,7 @@ class ConvergenceReport:
             "transient_lost_packets": self.transient_lost_packets,
             "new_path": self.new_path,
             "alternate_mode": self.alternate_mode,
+            "source": "heuristic-estimate (deprecated model, not measured)",
         }
 
 
@@ -52,6 +61,9 @@ class RoutingConvergenceTracker:
     FIB push) millisoniyalarda o'lchovchi sinf."""
 
     def __init__(self, carrier_detect: bool = True, bfd_enabled: bool = False):
+        warnings.warn("RoutingConvergenceTracker is a heuristic estimate with random terms; use "
+                      "lab.engines.nodestats.convergence() for measured/analytic route-change data",
+                      DeprecationWarning, stacklevel=2)
         self.carrier_detect = carrier_detect  # Linux netlink carrier detect (1-5 ms)
         self.bfd_enabled = bfd_enabled  # Bidirectional Forwarding Detection (30-50 ms)
 

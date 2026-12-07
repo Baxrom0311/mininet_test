@@ -56,7 +56,8 @@ class StreamExportTests(unittest.TestCase):
                 self.assertEqual(fingerprints(target.getvalue()), expected)
         self.assertEqual(run, before)
         self.assertEqual(set(expected), {'flows.csv', 'flow_summary.csv', 'links.csv', 'nodes.csv', 'apps.csv',
-                                        'availability.csv', 'convergence.csv', 'route_events.csv', 'events.csv', 'results.json'})
+                                        'availability.csv', 'convergence.csv', 'route_events.csv', 'events.csv', 'results.json',
+                                        'summary.csv', 'vectors.csv'})
 
     def test_csv_rows_are_consumed_once_with_exact_unicode_and_integer_values(self):
         consumed = []

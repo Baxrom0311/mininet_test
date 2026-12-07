@@ -355,6 +355,8 @@ class RunManager:
             res.update(status="done")
             res = appmodels.postprocess(res, sc_user)     # MOS, sahifa/fayl vaqti
             res = failmodel.postprocess(res, sc_user, sc_fail, project)   # mavjudlik (availability)
+            from lab.opnet.framework.run_hooks import finalize_run
+            res = finalize_run(res, sc_user)               # probes + result schema (OPNET framework)
         except Exception as e:  # noqa: BLE001
             res = {"engine": engine, "status": "error", "error": f"{type(e).__name__}: {e}", "flows": {}}
             if getattr(e, "__notes__", None):

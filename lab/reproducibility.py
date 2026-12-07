@@ -88,6 +88,8 @@ def _runtime_base():
         "tracked_diff_sha256": hashlib.sha256(diff).hexdigest() if diff is not None else None,
         "tracked_dirty": bool(diff) if diff is not None else None,
     }
+    from lab.opnet.framework.environment import cached_environment   # optional: mininet/OVS/FRR/kernel
+    base["environment"] = dict(cached_environment())
     with _RUNTIME_CACHE_LOCK:
         _RUNTIME_CACHE[key] = (time.monotonic(), base)
     return base

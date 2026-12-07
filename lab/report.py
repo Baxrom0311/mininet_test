@@ -367,9 +367,11 @@ def _run_body(run, charts=True):
     conv = run.get("convergence") or []
     if conv:
         out.append("<h2>Konvergensiya</h2>")
-        out.append(table(["t, s", "Hodisa", "Nishon", "Konvergensiya, s", "Qurilmalar"],
+        out.append(table(["t, s", "Hodisa", "Nishon", "Konvergensiya, s", "Qurilmalar", "Birinchi o'zgarish, s",
+                          "Faollik"],
                          [[c.get("t"), c.get("action") or "", c.get("link") or "",
-                           c.get("converged_s"), ", ".join(c.get("devices") or [])] for c in conv], num=(0, 3)))
+                           c.get("converged_s"), ", ".join(c.get("devices") or []),
+                           c.get("first_change_s"), c.get("activity")] for c in conv], num=(0, 3, 5, 6)))
     rev = run.get("route_events") or []
     if rev:
         out.append(f"<h3>Marshrut o'zgarishlari ({len(rev)})</h3>")

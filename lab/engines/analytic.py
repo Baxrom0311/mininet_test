@@ -27,7 +27,7 @@ from lab.wifi import ap_config, channels_overlap, ess_key, max_range_m, meters_p
 from lab.wifi import estimate as wifi_estimate
 from lab.wifi import link_estimate as wifi_link_estimate
 from lab.mcast import branch as mc_branch, flood_keys as mc_flood_keys
-from lab.engines.nodestats import L3_NS, RouteTracker, convergence, route_key
+from lab.engines.nodestats import L3_NS, RouteTracker, convergence, quiet_from_scenario, route_key
 from lab.engines.ospf_convergence import OspfConvergence
 from lab.engines.tcp_fluid import advance as tcp_advance
 from lab.firewall import _why as fw_why
@@ -568,7 +568,7 @@ def run(project, sc, progress=lambda f: None, log=lambda m: None):
             "ip_version": sc.get("ip_version", 4), "duration": duration, "sample_s": sample,
             "flows": flows_out, "links": link_series, "events": applied,
             "nodes": node_series, "route_events": rtrack.events,
-            "convergence": convergence(applied, rtrack.events, duration), "wall_s": round(time.time() - t_wall, 3),
+            "convergence": convergence(applied, rtrack.events, duration, quiet_from_scenario(sc), source="analytic"), "wall_s": round(time.time() - t_wall, 3),
             "notes": ["oqim darajasidagi taxmin: UDP qat'iy, TCP max-min adolat + Mathis, navbat M/M/1",
                       f"sample={sample:g} s; kabel hodisalari va ilova chegaralari namuna chegaralariga kvantlanadi; harakat/VRRP holati oraliq o'rtasida baholanadi",
                       "dinamik routing: demo modeli; IPv4 OSPF startup network/passive interfeys siyosatiga amal qiladi",

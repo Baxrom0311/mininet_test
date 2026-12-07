@@ -47,10 +47,22 @@ def _positive(value, name):
     return value
 
 
+def _resolved(project, sc):
+    """Expand named failure schedules (lab.opnet.framework.schedules); identity if none used."""
+    if isinstance(sc, dict) and isinstance(project, dict):
+        from lab.opnet.framework.schedules import resolve
+        return resolve(project, sc)
+    return sc
+
+
 def _input_errors(project, sc):
     """Check shapes/numbers before any potentially large schedule is generated."""
     if not isinstance(sc, dict):
         return ["scenario: obyekt bo'lsin"]
+    try:
+        sc = _resolved(project, sc)
+    except (ValueError, TypeError) as e:
+        return [str(e)]
     f = sc.get("failures")
     if f is None or f == {}:
         return []
@@ -164,6 +176,7 @@ def _union(ivs):
 
 def link_down_map(project, sc):
     """{link_id: [(boshlanish, tugash, [sabablar])]} — generatsiya qilingan uzilishlar."""
+    sc = _resolved(project, sc)
     errs = _input_errors(project, sc)
     if errs:
         raise ValueError("; ".join(errs))
@@ -215,6 +228,7 @@ def link_down_map(project, sc):
 
 def expand(project, sc):
     """failures -> oddiy link_down/link_up hodisalari (vaqt bo'yicha saralangan)."""
+    sc = _resolved(project, sc)
     errs = _input_errors(project, sc)
     if errs:
         raise ValueError("; ".join(errs))
@@ -303,7 +317,8 @@ def flow_availability(fl):
 
 def postprocess(res, sc_user, sc_exp=None, project=None):
     """res["availability"] — faqat ssenariyda `failures` bo'lsa."""
-    if not sc_user.get("failures") or not res or not res.get("flows"):
+    from lab.opnet.framework.schedules import uses_schedule
+    if not (sc_user.get("failures") or uses_schedule(sc_user)) or not res or not res.get("flows"):
         return res
     sc_exp = sc_exp or sc_user
     dur = float(sc_user.get("duration", res.get("duration", 30)))
