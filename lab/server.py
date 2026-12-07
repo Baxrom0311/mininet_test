@@ -2923,6 +2923,10 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     from lab.routing.api import routing_router
     app.include_router(routing_router)
 
+    # ───────────── OPNET transport/application/traffic models ─────────────
+    from lab.opnet.transport_apps.api import transport_apps_router
+    app.include_router(transport_apps_router)
+
     # ───────────── Geo Physics, Global Fiber & BGP Anycast ─────────────
     from lab.geo.api import geo_router
     app.include_router(geo_router)

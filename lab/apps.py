@@ -35,7 +35,10 @@ CODECS = {
 RTP_HDR = 12
 PPS = 50
 MAX_PAGES = 60
-MODEL_TYPES = ("voip", "http", "ftp", "mcast", "video", "http3")
+from lab.opnet.transport_apps.app_models import OPNET_TYPES  # noqa: E402  (OPNET Application/Profile/Demand models)
+
+CORE_MODEL_TYPES = ("voip", "http", "ftp", "mcast", "video", "http3")
+MODEL_TYPES = CORE_MODEL_TYPES + OPNET_TYPES
 
 # OPNET-Grade Video (HLS/DASH) ABR Pog'onalari
 VIDEO_LADDER = (
@@ -123,6 +126,9 @@ def validate_app(a, dur):
         return ["ilova obyekt bo'lsin"]
     errs = []
     t = a.get("type")
+    if t in OPNET_TYPES:
+        from lab.opnet.transport_apps.app_models import validate_spec
+        return validate_spec(a, dur)
     if t == "voip":
         codec = a.get("codec")
         if codec is None or codec == "":
@@ -301,8 +307,15 @@ def expand(sc):
                     **({"dport": int(a["dport"])} if a.get("dport") not in (None, "") else {}),
                     "label": f"{a.get('label') or aid} [QUIC s{s_idx}]"
                 })
+        elif t in OPNET_TYPES:
+            from lab.opnet.transport_apps.app_models import expand_app
+            apps.extend(expand_app(a, aid, dur))
         else:
             apps.append(a)
+        if a.get("tcp") and t in MODEL_TYPES:      # per-flow TCP variant/window settings follow the model's transfers
+            for x in apps:
+                if x.get("group") == aid and x.get("type") == "tcp":
+                    x.setdefault("tcp", copy.deepcopy(a["tcp"]))
     out["apps"] = apps
     return out
 
@@ -384,7 +397,7 @@ def postprocess(res, sc):
     summary = {}
     for i, a in enumerate(sc.get("apps") or []):
         aid, t = a.get("id") or f"a{i + 1}", a.get("type")
-        if t not in MODEL_TYPES:
+        if t not in CORE_MODEL_TYPES:
             continue
         parts = {k: f for k, f in flows.items() if f.get("group") == aid or k.startswith(aid + ".")}
         dst = a.get("dst") if a.get("dst") is not None else a.get("receivers")
@@ -637,6 +650,9 @@ def postprocess(res, sc):
         if f.get("group"):
             f["hidden"] = True       # UI: yoyilgan qismlar (ixtiyoriy ko'rsatish)
     res["apps"] = summary
+    if any(a.get("type") in OPNET_TYPES for a in sc.get("apps") or []):
+        from lab.opnet.transport_apps.app_models import postprocess as opnet_postprocess
+        res = opnet_postprocess(res, sc)
     return res
 
 

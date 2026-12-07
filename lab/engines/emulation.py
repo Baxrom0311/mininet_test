@@ -111,6 +111,9 @@ def _run(driver, sc, progress, log, workers):
     def at(t_rel, fn, label=None):
         return workers.schedule(max(T0 + t_rel - time.time(), 0), fn, label or f"launch t={t_rel:g}")
 
+    from lab.opnet.transport_apps.probe import TcpProbe     # real per-connection TCP stats + per-app TCP config
+    tcp_probe = TcpProbe(sc.get("apps") or [], pid, log)
+    tcp_probe.apply()
     apps = []
     port_users, shared_ports, port_count = {}, {}, {}
     mc_groups = {}          # multicast ilova id -> UDP port
@@ -197,6 +200,9 @@ def _run(driver, sc, progress, log, workers):
             ["-n", str(nbytes)] if nbytes else ["-t", str(dur)])
         if nbytes:
             rec["bytes"] = nbytes
+        if a["type"] == "tcp" and a.get("tcp"):
+            from lab.opnet.transport_apps import tcp_config
+            cli += tcp_config.iperf_args(a["tcp"])      # -C variant, -w window, -M mss, -N no-delay
         if a["type"] == "udp":
             cli += ["-u", "-b", str(a.get("rate", "1M")).replace("bps", ""), "-l", str(int(a.get("size", 1000)))]
 
@@ -303,6 +309,8 @@ def _run(driver, sc, progress, log, workers):
             rts = read_proc_routes(pid[n])
             rtrack.update(time.time() - T0, n, rts)
             node_series[n].append(snmp_s.point(k, n, read_proc_snmp(pid[n]), rts))
+        if tcp_probe.active:
+            tcp_probe.sample(float(k))
         progress(k / duration)
 
     stop_ev.wait(_OUTPUT_DRAIN_S)    # oxirgi iperf3 intervallari
@@ -339,7 +347,9 @@ def _run(driver, sc, progress, log, workers):
         flows[a["id"]] = {**a, "series": series, "summary": summ}
         if a.get("bytes"):
             flows[a["id"]]["done_t"] = rec.get("done_t")
+    tcp_report = tcp_probe.report() if tcp_probe.active else None
     return {"engine": "mininet", "engine_label": "Mininet (real emulyatsiya)", "duration": duration,
+            **({"tcp": tcp_report} if tcp_report else {}),
             "flows": flows, "links": link_series, "events": applied,
             "nodes": node_series, "route_events": rtrack.events,
             "convergence": convergence(applied, rtrack.events, duration), "wall_s": round(time.time() - t_wall, 2),
