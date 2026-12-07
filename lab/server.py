@@ -2923,6 +2923,10 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     from lab.routing.api import routing_router
     app.include_router(routing_router)
 
+    # ───────────── OPNET slice: BGP policy / MPLS / multicast ─────────────
+    from lab.opnet.bgp_mpls_mcast.api import build_router as opnet_bmm_router
+    app.include_router(opnet_bmm_router(lambda: app.state.driver))
+
     # ───────────── Geo Physics, Global Fiber & BGP Anycast ─────────────
     from lab.geo.api import geo_router
     app.include_router(geo_router)
