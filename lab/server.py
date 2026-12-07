@@ -2923,6 +2923,10 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     from lab.routing.api import routing_router
     app.include_router(routing_router)
 
+    # ───────────── OPNET port: L2 / WAN / wireless link catalog & analytic models ─────────────
+    from lab.opnet.l2_wan_wireless.api import l2wan_router
+    app.include_router(l2wan_router)
+
     # ───────────── Geo Physics, Global Fiber & BGP Anycast ─────────────
     from lab.geo.api import geo_router
     app.include_router(geo_router)
