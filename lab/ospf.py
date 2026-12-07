@@ -339,5 +339,6 @@ def frr_config(project_or_dev, name=None):
             if_lines.append("!")
             lines += if_lines
 
-    return "\n".join(lines) + "\n"
+    from lab.opnet.igp.ospf_cfg import extra_config  # OPNET extended attributes (areas, timers, ...)
+    return "\n".join(lines) + "\n" + extra_config(dev)
 

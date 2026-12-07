@@ -38,7 +38,7 @@ DEVICE_TYPES = {
     "wifiap":      {"label": "Wi-Fi AP",                   "ns": False, "l3": False, "prefix": "ap"},
 }
 
-FRR_DAEMONS = ["ospfd", "bgpd", "ripd", "isisd", "ospf6d", "eigrpd", "pimd", "ldpd", "bfdd", "vrrpd"]
+FRR_DAEMONS = ["ospfd", "bgpd", "ripd", "isisd", "ospf6d", "eigrpd", "ripngd", "pimd", "ldpd", "bfdd", "vrrpd"]
 
 DEFAULT_LINK = {"bw": 100, "delay": "1ms", "jitter": "0ms", "loss": 0, "queue": 1000, "medium": "wire",
                 "qdisc": "fifo"}
@@ -367,6 +367,8 @@ def _validate_project(p):
     errors += validate_ospf(p)
     from lab.isis import validate as validate_isis
     errors += validate_isis(p)
+    from lab.opnet.igp.validate import validate_project as validate_igp
+    errors += validate_igp(p)
     from lab.stp import validate as validate_stp
     errors += validate_stp(p)
     from lab.mcast import validate_project as validate_mcast
