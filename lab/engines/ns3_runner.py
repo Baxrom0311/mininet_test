@@ -307,7 +307,7 @@ def main(inp_path, out_path):
     import cppyy
     cppyy.cppdef(_NODESTATS_CPP)
     nl = cppyy.gbl.netlab
-    from lab.engines.nodestats import L3_NS, RouteTracker, convergence
+    from lab.engines.nodestats import L3_NS, RouteTracker, convergence, quiet_from_scenario
     stat_nodes = [n for n, d in devs.items() if d["type"] in L3_NS]
     nl.Reserve(max((nd.GetId() for nd in nodes.values()), default=0))
     for n in stat_nodes:
@@ -1155,7 +1155,7 @@ def main(inp_path, out_path):
     out = {"engine": "ns3", "engine_label": "ns-3 (diskret-hodisali simulyatsiya)",
            "ip_version": version, "duration": duration, "flows": flows, "links": link_series, "events": applied,
            "nodes": node_series, "route_events": rtrack.events,
-           "convergence": convergence(applied, rtrack.events, duration),
+           "convergence": convergence(applied, rtrack.events, duration, quiet_from_scenario(sc), source="simulated"),
            "wall_s": round(time.time() - t_wall, 2),
            "notes": ["dinamik routing: ripd → ns-3 RIPv2 (haqiqiy konvergensiya); qolganlari — analitik bilan bir xil SPF modeli statik marshrut sifatida",
                      ospf.note(),

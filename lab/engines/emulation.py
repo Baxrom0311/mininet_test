@@ -258,13 +258,18 @@ def _run(driver, sc, progress, log, workers):
     from lab.mobility import has_moves, positions_at
     movers = has_moves(sc)
     k = 0
-    from lab.engines.nodestats import L3_NS, RouteTracker, SnmpSampler, convergence, read_proc_routes, read_proc_snmp
+    from lab.engines.nodestats import L3_NS, RouteTracker, SnmpSampler, convergence, quiet_from_scenario, read_proc_routes, read_proc_snmp
     l3 = [n for n, d in project["devices"].items() if d["type"] in L3_NS]
     node_series = {n: [] for n in l3}
     rtrack, snmp_s = RouteTracker(), SnmpSampler()
+    from lab.opnet.framework.routemon import RouteMonitor     # sub-second route timestamps (ip monitor)
+    rmon = RouteMonitor(rtrack, lambda p: read_proc_routes(p), clock=lambda: time.time() - T0)
     for n in l3:            # boshlang'ich holat (t=0) — keyingi o'zgarishlar route_events'ga
-        rtrack.update(0, n, read_proc_routes(pid[n]))
+        rmon.baseline(n, pid[n])
         snmp_s.point(0, n, read_proc_snmp(pid[n]), set())
+    for n in l3:            # ip monitor route: har marshrut o'zgarishida darhol qayta o'qish
+        rmon.attach(n, pid[n], lambda argv, n=n: workers.spawn(argv, label=f"{n} ip-monitor",
+                                                               success_codes=tuple(range(-64, 256))), reader)
     while k < int(duration):
         k += 1
         if stop_ev.wait(max(T0 + k - time.time(), 0)):
@@ -301,7 +306,7 @@ def _run(driver, sc, progress, log, workers):
             _fix_userspace_drops(project, link_series, sw_pk, sw_prev)
         for n in l3:
             rts = read_proc_routes(pid[n])
-            rtrack.update(time.time() - T0, n, rts)
+            rmon.poll(n, pid[n])
             node_series[n].append(snmp_s.point(k, n, read_proc_snmp(pid[n]), rts))
         progress(k / duration)
 
@@ -341,7 +346,7 @@ def _run(driver, sc, progress, log, workers):
             flows[a["id"]]["done_t"] = rec.get("done_t")
     return {"engine": "mininet", "engine_label": "Mininet (real emulyatsiya)", "duration": duration,
             "flows": flows, "links": link_series, "events": applied,
-            "nodes": node_series, "route_events": rtrack.events,
-            "convergence": convergence(applied, rtrack.events, duration), "wall_s": round(time.time() - t_wall, 2),
+            "nodes": node_series, "route_events": rtrack.events, "route_monitor": rmon.summary(),
+            "convergence": convergence(applied, rtrack.events, duration, quiet_from_scenario(sc), source="measured"), "wall_s": round(time.time() - t_wall, 2),
             "notes": ["real vaqt, haqiqiy Linux TCP/UDP/FRR/OVS — natijalar host CPU yuklamasiga bog'liq",
                       "delay_ms = parallel ping RTT/2 (bir tomonlama kechikish taxmini)"]}
