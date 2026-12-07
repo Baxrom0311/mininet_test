@@ -30,6 +30,7 @@ import {
   Undo2,
   Upload,
   Zap,
+  Workflow,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -299,6 +300,7 @@ export function Topbar() {
     { id: 'chaos' as const, label: 'Chaos Studio', icon: Flame, color: 'text-rose-500' },
     { id: 'education' as const, label: 'NetAcad Grader', icon: GraduationCap, color: 'text-amber-400' },
     { id: 'results' as const, label: 'Tahlil & Natijalar', icon: BarChart3, color: 'text-amber-400' },
+    { id: 'opnet' as const, label: 'OPNET Workbench', icon: Workflow, color: 'text-violet-400' },
   ]
 
   const isAuxActive = auxTabs.some((t) => t.id === activeTab || (t.id === 'education' && activeTab === 'grader'))
