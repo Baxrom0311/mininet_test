@@ -2919,6 +2919,10 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     from lab.qos.api import qos_router
     app.include_router(qos_router)
 
+    # ───────────── OPNET IP-layer / services port (queueing, NAT, route policy, IP stats) ─────────────
+    from lab.opnet.ip_services.api import opnet_ip_router
+    app.include_router(opnet_ip_router)
+
     # ───────────── Segment Routing (SRv6/SR-MPLS) & BGP Looking Glass ─────────────
     from lab.routing.api import routing_router
     app.include_router(routing_router)

@@ -1130,6 +1130,20 @@ exit 0
             n_r = len(fw.get("rules") or [])
             self.bus.log("ok", f"firewall: {n_r} qoida, default {fw.get('default', 'accept')}", name)
 
+    def apply_argvs(self, name, argvs, timeout=10):
+        """OPNET ip-services: validated argv lists (tc/iptables/ip) run in the device namespace."""
+        with self.lock:
+            node = self.net.get(name)
+            if node is None:
+                raise DriverError(f"no such device: {name}")
+            res = []
+            for argv in argvs:
+                if argv[0] not in ("tc", "iptables", "ip"):
+                    raise DriverError(f"command not allowed: {argv[0]}")
+                rc, out = self._exec_node_argv(node, argv, timeout=timeout)
+                res.append({"argv": argv, "rc": rc, "out": out.strip()[-300:]})
+            return res
+
     def firewall_counters(self, name):
         """[[zanjir, #, paketlar, baytlar, target, proto, in, out, manba, manzil, qo'shimcha]]"""
         from lab.firewall import CHAINS, IPT_CHAIN, parse_counters
