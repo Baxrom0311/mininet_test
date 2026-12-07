@@ -70,6 +70,9 @@ def _app(project, devs, a, i, dur, version, ids, errors):
         errors.append(f"{w}: tur {APP_TYPES + MODEL_TYPES} dan biri")
     elif kind in MODEL_TYPES:
         errors.extend(f"{w}: {e}" for e in validate_app(a, dur))
+    if a.get("tcp") is not None and kind not in MODEL_TYPES:
+        from lab.opnet.transport_apps.tcp_config import validate as validate_tcp
+        errors.extend(f"{w}: {e}" for e in validate_tcp(a.get("tcp")))
     if a.get("dst_ip") is not None and a.get("dst_ip") != "":
         try:
             if not isinstance(a["dst_ip"], str):
