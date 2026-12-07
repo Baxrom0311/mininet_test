@@ -391,6 +391,14 @@ def normalize_link_params(params, *, horizon=3600):
     for k, v in params.items():
         if k in out and v not in (None, ""):
             out[k] = v
+    if params.get("link_type"):
+        # OPNET link-model catalog (PPP_DS1, 10BaseT, ...): fills bw/delay/loss unless given explicitly.
+        from lab.opnet.l2_wan_wireless.emulation import apply_to_params
+        lt = apply_to_params(params)
+        for k in ("bw", "delay", "loss"):
+            if params.get(k) in (None, ""):
+                out[k] = lt[k]
+        out["link_type"], out["technology"], out["label"] = lt["link_type"], lt["technology"], lt["label"]
     if out["medium"] not in ("wire", "wifi"):
         raise ValueError("medium: wire | wifi")
     if out["qdisc"] not in QDISCS:
