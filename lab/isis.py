@@ -178,4 +178,5 @@ def frr_config(project, name):
         else:
             lines.append(" isis network point-to-point")
         lines.append("exit")
-    return "\n".join(lines + [""])
+    from lab.opnet.igp.isis_cfg import extra_config  # OPNET extended attributes
+    return "\n".join(lines + [""]) + extra_config(dev)

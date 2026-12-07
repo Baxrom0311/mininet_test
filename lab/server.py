@@ -816,6 +816,8 @@ def create_app(driver_name="demo", token=None, allowed_hosts=None, max_body_byte
     app.state.max_body_bytes = max_body_bytes
     app.state.telemetry = telemetry_manager
     app.include_router(cli_router)
+    from lab.opnet.igp.api import router as opnet_igp_router
+    app.include_router(opnet_igp_router)
 
     # ───────────── token himoyasi ─────────────
     def _authorized(cookies, query):

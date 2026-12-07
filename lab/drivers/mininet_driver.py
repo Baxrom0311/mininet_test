@@ -594,7 +594,8 @@ def rip_frr_config(dev):
             lines.append(f" redistribute {r_clean}")
 
     lines.append("exit")
-    return "\n".join(lines) + "\n"
+    from lab.opnet.igp.rip_cfg import rip_extra_config  # OPNET extended attributes
+    return "\n".join(lines) + "\n" + rip_extra_config(dev)
 
 
 def static_frr_config(dev):
@@ -1612,7 +1613,7 @@ exit 0
             f.write("service integrated-vtysh-config\n! NetLab\n")
         try:
             with open(os.path.join(etc, "daemons"), "w") as f:
-                for dm_name in ("zebra", "bgpd", "ospfd", "ospf6d", "ripd", "ripngd", "isisd", "pimd", "ldpd", "bfdd", "staticd"):
+                for dm_name in ("zebra", "bgpd", "ospfd", "ospf6d", "ripd", "ripngd", "isisd", "eigrpd", "pimd", "ldpd", "bfdd", "staticd"):
                     f.write(f"{dm_name}={'yes' if dm_name in daemons else 'no'}\n")
         except OSError:
             pass
@@ -1693,6 +1694,19 @@ exit 0
                 out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
                 if "error" in out.lower() or "unknown command" in out.lower():
                     raise DriverError(f"IS-IS config {name}: {out.strip()[-400:]}")
+        for dm_name, mod_fn, label in (("eigrpd", "eigrp_cfg.frr_config", "EIGRP"),
+                                       ("ripngd", "rip_cfg.ripng_config", "RIPng")):
+            if dm_name in daemons:
+                import importlib
+                mod, fn = mod_fn.split(".")
+                conf = getattr(importlib.import_module(f"lab.opnet.igp.{mod}"), fn)(d)
+                if conf:
+                    path = os.path.join(etc, f"{dm_name}-netlab.conf")
+                    with open(path, "w") as f:
+                        f.write(conf)
+                    out = node.cmd(f"vtysh -N {name} -f {path} 2>&1")
+                    if "error" in out.lower() or "unknown command" in out.lower():
+                        self.bus.log("warn", f"{label} config: {out.strip()[-300:]}", name)
         if "bgpd" in daemons and cfg.get("bgp"):
             from lab.bgp import frr_config
             path = os.path.join(etc, "bgp-netlab.conf")
