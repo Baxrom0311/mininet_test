@@ -1,19 +1,39 @@
 #include "netlab/kernel/simulation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdlib>
+#include <deque>
+#include <functional>
 #include <optional>
 #include <utility>
 
+#include "trace_file.hpp"
 #include "worker_pool.hpp"
 
 namespace netlab::kernel {
 
 namespace {
+constexpr std::int64_t kInf = INT64_MAX;  // "no event" / unreachable (== SimTime::max().ps())
+// Partition counts up to this use exact all-pairs lookahead distances (Floyd-Warshall, P^3 once per
+// link change); above it the global minimum lookahead is used for every pair (always a valid bound).
+constexpr std::uint32_t kExactDistanceLimit = 512;
+
 SimTime sat_add(SimTime a, SimTime b) {
     if (b.ps() > SimTime::max().ps() - a.ps()) return SimTime::max();
     return a + b;
+}
+std::int64_t sat_add_ps(std::int64_t a, std::int64_t b) {
+    if (a == kInf || b == kInf || b > kInf - a) return kInf;
+    return a + b;
+}
+std::uint64_t mix64(std::uint64_t h, std::uint64_t v) {
+    for (int i = 0; i < 8; ++i) {
+        h ^= (v >> (8 * i)) & 0xFF;
+        h *= 0x100000001B3ull;
+    }
+    return h;
 }
 }  // namespace
 
@@ -25,14 +45,53 @@ struct Link {
 struct ModuleRec {
     Handler handler;
     PartitionId part = 0;
-    std::vector<Link> links;  // outgoing, sorted by insertion
+    std::vector<Link> links;  // outgoing, sorted by `to`
     std::uint64_t seq = 0;    // per-source sequence counter; only touched by the owning partition
 };
 
+// One cross-partition event waiting in a sender's outbox buffer.
 struct Outgoing {
     EventKey key;
     ModuleId to;
     Message msg;
+    bool dead = false;  // cancelled before it was handed over
+};
+// Cancellation of an event handed over in an earlier window: (batch, position) at the destination.
+struct AntiMessage {
+    std::uint64_t batch;
+    std::uint32_t index;
+};
+struct OutBuf {
+    std::vector<Outgoing> events;
+    std::vector<AntiMessage> cancels;
+    SimTime min_time = SimTime::max();  // over `events`; read by the caller thread between windows
+    void clear() {
+        events.clear();
+        cancels.clear();
+        min_time = SimTime::max();
+    }
+};
+
+// Sender-side record behind a remote EventHandle.
+struct RemoteRec {
+    PartitionId dp = 0;
+    SimTime deadline{};        // event time - link lookahead; cancellable while now <= deadline
+    std::uint64_t batch = 0;   // per-destination batch the event was handed over in
+    std::uint32_t index = 0;   // position inside that batch
+    std::uint32_t gen = 1;
+    bool live = false;
+};
+struct RemoteExpiry {
+    SimTime deadline;
+    std::uint32_t slot;
+    std::uint32_t gen;
+};
+// Destination-side table of handed-over remote events of one sender: batches with dense ids, so
+// an AntiMessage resolves in O(1) to a queue handle.
+struct Batch {
+    std::uint64_t id = 0;
+    SimTime max_time{};
+    std::vector<EventHandle> handles;  // invalid for entries that were dead on arrival
 };
 
 struct Simulation::Impl {
@@ -43,20 +102,168 @@ struct Simulation::Impl {
     std::uint64_t ext_seq = 0;
     std::atomic<bool> running{false};
 
+    // Per-partition lookahead distances dist[q*P+p] (ps, kInf = unreachable), rebuilt lazily.
+    bool dist_dirty = true;
+    bool any_cross = false;
+    std::vector<std::int64_t> dist;
+
+    // Event trace.
+    bool trace_on = false, trace_file_on = false;
+    TraceConfig trace_cfg;
+    TraceFile trace_file;
+    std::vector<std::uint64_t> mod_hash;  // per destination module; written only by its partition
+    std::vector<TraceRecord> trace_merge;
+
+    // Window bookkeeping (caller thread).
+    std::uint32_t parity = 0;  // outbox buffer being filled in the current window
+    std::vector<std::int64_t> t_eff, bound;
+
     SimTime min_cross() const;
+    void rebuild_dist();
+    std::int64_t dist_at(PartitionId q, PartitionId p) const { return dist[q * parts.size() + p]; }
+    void flush_trace();
 };
 
 struct Partition {
     Simulation::Impl& impl;
     PartitionId id;
     Scheduler sched;
-    std::vector<std::vector<Outgoing>> outbox;  // indexed by destination partition
+    std::vector<std::array<OutBuf, 2>> out;  // [destination partition][parity]
+    std::vector<std::uint64_t> batch_no;     // sender side: id of the batch currently open per destination
+    std::vector<RemoteRec> rrecs;            // sender side: remote-handle records
+    std::vector<std::uint32_t> rfree;
+    std::vector<RemoteExpiry> rexp;          // min-heap by deadline
+    std::vector<std::deque<Batch>> batches;  // destination side: [sender]
+    std::vector<std::uint64_t> batch_in;     // destination side: next batch id expected per sender
+    std::vector<TraceRecord> tbuf;
+    std::uint64_t traced = 0;
+    std::uint64_t remote_cancels = 0;
+    std::uint64_t anti_failures = 0;
 
-    Partition(Simulation::Impl& i, PartitionId pid, std::size_t nparts) : impl(i), id(pid), outbox(nparts) {}
+    Partition(Simulation::Impl& i, PartitionId pid, std::size_t nparts)
+        : impl(i), id(pid), out(nparts), batch_no(nparts, 0), batches(nparts), batch_in(nparts, 0) {}
 
     void deliver(ModuleId to, const Message& msg) {
+        if (impl.trace_on) trace(to);
         Context ctx(*this, to);
         impl.modules[to].handler(ctx, msg);
+    }
+
+    void trace(ModuleId to) {
+        const EventKey& k = sched.current_key();
+        if (k.time < impl.trace_cfg.start || k.time >= impl.trace_cfg.end) return;
+        const TraceRecord r{k.time, k.priority, k.source, k.seq, to, 0};
+        impl.mod_hash[to] = trace_hash_mix(impl.mod_hash[to], r);
+        ++traced;
+        if (impl.trace_file_on) tbuf.push_back(r);
+    }
+
+    // ---- sender side: remote handles -------------------------------------------------------
+    EventHandle add_remote(PartitionId dp, SimTime deadline, std::uint32_t index) {
+        std::uint32_t s;
+        if (!rfree.empty()) {
+            s = rfree.back();
+            rfree.pop_back();
+        } else {
+            s = static_cast<std::uint32_t>(rrecs.size());
+            rrecs.emplace_back();
+        }
+        RemoteRec& r = rrecs[s];
+        r.dp = dp;
+        r.deadline = deadline;
+        r.batch = batch_no[dp];
+        r.index = index;
+        r.live = true;
+        rexp.push_back(RemoteExpiry{deadline, s, r.gen});
+        std::push_heap(rexp.begin(), rexp.end(), [](const RemoteExpiry& a, const RemoteExpiry& b) { return a.deadline > b.deadline; });
+        return EventHandle{s, r.gen, id | kRemoteHandleBit};
+    }
+    void release_remote(std::uint32_t s) {
+        RemoteRec& r = rrecs[s];
+        r.live = false;
+        if (++r.gen == 0) r.gen = 1;
+        rfree.push_back(s);
+    }
+    const RemoteRec* find_remote(EventHandle h) const {
+        if (!h.valid() || !h.remote() || h.owner_partition() != id || h.slot >= rrecs.size()) return nullptr;
+        const RemoteRec& r = rrecs[h.slot];
+        return (r.live && r.gen == h.gen) ? &r : nullptr;
+    }
+    bool remote_pending(EventHandle h, SimTime now) const {
+        const RemoteRec* r = find_remote(h);
+        return r && now <= r->deadline;
+    }
+    // in_run: called from a handler (outboxes active); otherwise between runs (outboxes drained).
+    bool cancel_remote(EventHandle h, SimTime now, bool in_run) {
+        const RemoteRec* r = find_remote(h);
+        if (!r || now > r->deadline) return false;  // too late: a cancellation cannot overtake the event
+        if (in_run && r->batch == batch_no[r->dp]) {
+            out[r->dp][impl.parity].events[r->index].dead = true;  // still in our open outbox
+        } else if (in_run) {
+            out[r->dp][impl.parity].cancels.push_back(AntiMessage{r->batch, r->index});
+        } else if (!impl.parts[r->dp]->cancel_merged(id, r->batch, r->index)) {
+            release_remote(h.slot);
+            return false;
+        }
+        release_remote(h.slot);
+        ++remote_cancels;
+        return true;
+    }
+    // Records whose deadline lies before any time at which this partition could still cancel.
+    void expire_remote(std::int64_t threshold_ps) {
+        auto later = [](const RemoteExpiry& a, const RemoteExpiry& b) { return a.deadline > b.deadline; };
+        while (!rexp.empty() && rexp.front().deadline.ps() < threshold_ps) {
+            const RemoteExpiry e = rexp.front();
+            std::pop_heap(rexp.begin(), rexp.end(), later);
+            rexp.pop_back();
+            if (e.slot < rrecs.size() && rrecs[e.slot].live && rrecs[e.slot].gen == e.gen) release_remote(e.slot);
+        }
+    }
+
+    // ---- destination side --------------------------------------------------------------------
+    bool cancel_merged(PartitionId s, std::uint64_t batch, std::uint32_t index) {
+        auto& dq = batches[s];
+        if (dq.empty() || batch < dq.front().id || batch > dq.back().id) return false;
+        const Batch& b = dq[static_cast<std::size_t>(batch - dq.front().id)];
+        return index < b.handles.size() && sched.cancel(b.handles[index]);
+    }
+
+    // ---- window tasks (run on a pool thread, one task per partition per window) ----------------
+    // Buffers of parity `cur` were handed over one window ago and are free again; buffers of the
+    // other parity were filled in the last window and are being merged by their destinations now
+    // (we only read their size here), so the batch they form gets its id.
+    void prologue(std::uint32_t cur) {
+        const std::uint32_t prev = cur ^ 1u;
+        for (std::size_t dp = 0; dp < out.size(); ++dp) {
+            if (!out[dp][prev].events.empty()) ++batch_no[dp];
+            out[dp][cur].clear();
+        }
+    }
+    void merge_inbound(std::uint32_t prev) {
+        const SimTime now = sched.now();
+        for (std::size_t s = 0; s < impl.parts.size(); ++s) {
+            OutBuf& buf = impl.parts[s]->out[id][prev];
+            auto& dq = batches[s];
+            while (!dq.empty() && dq.front().max_time < now) dq.pop_front();  // all executed: stale
+            if (!buf.events.empty()) {
+                Batch b;
+                b.id = batch_in[s]++;
+                b.handles.reserve(buf.events.size());
+                for (Outgoing& o : buf.events) {
+                    if (o.dead) {
+                        b.handles.push_back(EventHandle{});
+                        continue;
+                    }
+                    auto r = sched.insert(o.key, [pp = this, to = o.to, m = std::move(o.msg)] { pp->deliver(to, m); });
+                    if (!r) std::abort();  // lookahead invariant broken: kernel bug
+                    b.handles.push_back(*r);
+                    if (o.key.time > b.max_time) b.max_time = o.key.time;
+                }
+                dq.push_back(std::move(b));
+            }
+            for (const AntiMessage& a : buf.cancels)
+                if (!cancel_merged(static_cast<PartitionId>(s), a.batch, a.index)) ++anti_failures;
+        }
     }
 };
 
@@ -68,11 +275,64 @@ SimTime Simulation::Impl::min_cross() const {
     return m;
 }
 
+void Simulation::Impl::rebuild_dist() {
+    const std::size_t P = parts.size();
+    dist.assign(P * P, kInf);
+    any_cross = false;
+    std::int64_t lmin = kInf;
+    for (const auto& mod : modules)
+        for (const auto& l : mod.links) {
+            const PartitionId dp = modules[l.to].part;
+            if (dp == mod.part) continue;
+            any_cross = true;
+            auto& d = dist[mod.part * P + dp];
+            d = std::min(d, l.lookahead.ps());
+            lmin = std::min(lmin, l.lookahead.ps());
+        }
+    if (any_cross) {
+        if (P <= kExactDistanceLimit) {
+            // Shortest non-empty walks (diagonal starts at infinity, so dist[p][p] = shortest cycle).
+            for (std::size_t k = 0; k < P; ++k)
+                for (std::size_t i = 0; i < P; ++i) {
+                    const std::int64_t ik = dist[i * P + k];
+                    if (ik == kInf) continue;
+                    for (std::size_t j = 0; j < P; ++j) {
+                        const std::int64_t nd = sat_add_ps(ik, dist[k * P + j]);
+                        if (nd < dist[i * P + j]) dist[i * P + j] = nd;
+                    }
+                }
+        } else {
+            std::fill(dist.begin(), dist.end(), lmin);
+        }
+    }
+    dist_dirty = false;
+}
+
+void Simulation::Impl::flush_trace() {
+    if (!trace_file_on) return;
+    trace_merge.clear();
+    for (auto& p : parts) {
+        trace_merge.insert(trace_merge.end(), p->tbuf.begin(), p->tbuf.end());
+        p->tbuf.clear();
+    }
+    if (trace_merge.empty()) return;
+    std::sort(trace_merge.begin(), trace_merge.end(),
+              [](const TraceRecord& a, const TraceRecord& b) { return a.key() < b.key(); });
+    trace_file.write(trace_merge);
+}
+
 // ---- Context --------------------------------------------------------------------------
 
 PartitionId Context::partition() const { return part_->id; }
 SimTime Context::now() const { return part_->sched.now(); }
-bool Context::cancel(EventHandle h) { return part_->sched.cancel(h); }
+bool Context::cancel(EventHandle h) {
+    if (h.remote()) return part_->cancel_remote(h, part_->sched.now(), true);
+    return part_->sched.cancel(h);
+}
+bool Context::pending(EventHandle h) const {
+    if (h.remote()) return part_->remote_pending(h, part_->sched.now());
+    return part_->sched.pending(h);
+}
 
 std::expected<EventHandle, Error> Context::schedule_self(SimTime delay, Message msg, Priority prio) {
     return send(self_, delay, std::move(msg), prio);
@@ -86,16 +346,18 @@ std::expected<EventHandle, Error> Context::send(ModuleId to, SimTime delay, Mess
     msg.from = self_;
     const SimTime at = sat_add(p.sched.now(), delay);
     const PartitionId dp = impl.modules[to].part;
+    ModuleRec& me = impl.modules[self_];
     if (dp == p.id) {
-        return p.sched.insert(EventKey{at, prio, self_, impl.modules[self_].seq++}, [pp = &p, to, m = std::move(msg)] { pp->deliver(to, m); });
+        return p.sched.insert(EventKey{at, prio, self_, me.seq++}, [pp = &p, to, m = std::move(msg)] { pp->deliver(to, m); });
     }
-    const Link* link = nullptr;
-    for (const auto& l : impl.modules[self_].links)
-        if (l.to == to) link = &l;
-    if (!link) return std::unexpected(Error::NoLink);
-    if (delay < link->lookahead) return std::unexpected(Error::LookaheadViolation);
-    p.outbox[dp].push_back(Outgoing{EventKey{at, prio, self_, impl.modules[self_].seq++}, to, std::move(msg)});
-    return EventHandle{};
+    const auto it = std::lower_bound(me.links.begin(), me.links.end(), to, [](const Link& l, ModuleId t) { return l.to < t; });
+    if (it == me.links.end() || it->to != to) return std::unexpected(Error::NoLink);
+    if (delay < it->lookahead) return std::unexpected(Error::LookaheadViolation);
+    OutBuf& buf = p.out[dp][impl.parity];
+    const auto index = static_cast<std::uint32_t>(buf.events.size());
+    buf.events.push_back(Outgoing{EventKey{at, prio, self_, me.seq++}, to, std::move(msg), false});
+    if (at < buf.min_time) buf.min_time = at;
+    return p.add_remote(dp, at - it->lookahead, index);
 }
 
 // ---- Simulation -----------------------------------------------------------------------
@@ -103,9 +365,9 @@ std::expected<EventHandle, Error> Context::send(ModuleId to, SimTime delay, Mess
 Simulation::Simulation(Config cfg) : impl_(std::make_unique<Impl>()) {
     if (cfg.partitions == 0) cfg.partitions = 1;
     if (cfg.threads == 0) cfg.threads = 1;
+    cfg.partitions = std::min(cfg.partitions, kRemoteHandleBit - 1);
     impl_->cfg = cfg;
-    for (PartitionId i = 0; i < cfg.partitions; ++i)
-        {
+    for (PartitionId i = 0; i < cfg.partitions; ++i) {
         impl_->parts.push_back(std::make_unique<Partition>(*impl_, i, cfg.partitions));
         impl_->parts.back()->sched.set_owner(i);
     }
@@ -120,9 +382,28 @@ std::size_t Simulation::module_count() const { return impl_->modules.size(); }
 PartitionId Simulation::partition_of(ModuleId m) const { return impl_->modules.at(m).part; }
 SimTime Simulation::min_cross_lookahead() const { return impl_->min_cross(); }
 
+SimTime Simulation::partition_distance(PartitionId from, PartitionId to) const {
+    if (from >= impl_->parts.size() || to >= impl_->parts.size()) return SimTime::max();
+    if (impl_->dist_dirty) impl_->rebuild_dist();
+    if (!impl_->any_cross) return SimTime::max();
+    return SimTime::from_ps(impl_->dist_at(from, to));
+}
+
 std::uint64_t Simulation::events_executed() const {
     std::uint64_t n = 0;
     for (const auto& p : impl_->parts) n += p->sched.executed();
+    return n;
+}
+
+std::uint64_t Simulation::remote_cancels() const {
+    std::uint64_t n = 0;
+    for (const auto& p : impl_->parts) n += p->remote_cancels;
+    return n;
+}
+
+std::uint64_t Simulation::remote_cancel_failures() const {
+    std::uint64_t n = 0;
+    for (const auto& p : impl_->parts) n += p->anti_failures;
     return n;
 }
 
@@ -130,6 +411,7 @@ std::expected<ModuleId, Error> Simulation::add_module(PartitionId partition, Han
     if (impl_->running) return std::unexpected(Error::Running);
     if (partition >= impl_->cfg.partitions) return std::unexpected(Error::InvalidPartition);
     impl_->modules.push_back(ModuleRec{std::move(handler), partition, {}, 0});
+    impl_->dist_dirty = true;
     return static_cast<ModuleId>(impl_->modules.size() - 1);
 }
 
@@ -148,6 +430,7 @@ std::expected<void, Error> Simulation::reassign(ModuleId m, PartitionId partitio
                 mods[m].part = old;  // roll back: a zero-lookahead link would cross partitions
                 return std::unexpected(Error::ZeroLookahead);
             }
+    impl_->dist_dirty = true;
     return {};
 }
 
@@ -157,12 +440,11 @@ std::expected<void, Error> Simulation::connect(ModuleId from, ModuleId to, SimTi
     if (from >= mods.size() || to >= mods.size()) return std::unexpected(Error::InvalidModule);
     if (lookahead < SimTime{}) return std::unexpected(Error::NegativeLookahead);
     if (mods[from].part != mods[to].part && lookahead == SimTime{}) return std::unexpected(Error::ZeroLookahead);
-    for (auto& l : mods[from].links)
-        if (l.to == to) {
-            l.lookahead = lookahead;
-            return {};
-        }
-    mods[from].links.push_back(Link{to, lookahead});
+    auto& links = mods[from].links;
+    const auto it = std::lower_bound(links.begin(), links.end(), to, [](const Link& l, ModuleId t) { return l.to < t; });
+    if (it != links.end() && it->to == to) it->lookahead = lookahead;
+    else links.insert(it, Link{to, lookahead});
+    impl_->dist_dirty = true;
     return {};
 }
 
@@ -177,47 +459,132 @@ std::expected<EventHandle, Error> Simulation::post(ModuleId to, SimTime at, Mess
 }
 
 bool Simulation::cancel(EventHandle h) {
-    if (impl_->running || h.owner >= impl_->parts.size()) return false;
-    return impl_->parts[h.owner]->sched.cancel(h);
+    if (impl_->running || !h.valid()) return false;
+    const std::uint32_t owner = h.owner_partition();
+    if (owner >= impl_->parts.size()) return false;
+    if (h.remote()) return impl_->parts[owner]->cancel_remote(h, now_, false);
+    return impl_->parts[owner]->sched.cancel(h);
 }
 
-std::expected<void, Error> Simulation::run_until(SimTime t) {
+std::expected<void, Error> Simulation::set_trace(TraceConfig cfg) {
+    Impl& I = *impl_;
+    if (I.running) return std::unexpected(Error::Running);
+    (void)I.trace_file.close();
+    I.trace_on = false;
+    I.trace_file_on = false;
+    I.trace_cfg = std::move(cfg);
+    I.mod_hash.assign(I.modules.size(), kTraceHashSeed);
+    trace_events_ = 0;
+    for (auto& p : I.parts) {
+        p->traced = 0;
+        p->tbuf.clear();
+    }
+    if (!I.trace_cfg.file.empty()) {
+        if (auto r = I.trace_file.open(I.trace_cfg.file); !r) return r;
+        I.trace_file_on = true;
+    }
+    I.trace_on = true;
+    return {};
+}
+
+std::expected<void, Error> Simulation::close_trace() {
+    if (impl_->running) return std::unexpected(Error::Running);
+    impl_->trace_file_on = false;
+    return impl_->trace_file.close();
+}
+
+bool Simulation::trace_enabled() const { return impl_->trace_on; }
+
+std::uint64_t Simulation::trace_hash() const {
+    const Impl& I = *impl_;
+    if (!I.trace_on) return 0;
+    std::uint64_t h = kTraceHashSeed;
+    for (std::size_t m = 0; m < I.mod_hash.size(); ++m) {
+        h = mix64(h, m);
+        h = mix64(h, I.mod_hash[m]);
+    }
+    return h;
+}
+
+std::expected<void, Error> Simulation::run_until(SimTime t) { return run_loop(t, false); }
+
+std::expected<SimTime, Error> Simulation::run_to_completion() {
+    if (auto r = run_loop(SimTime::max(), true); !r) return std::unexpected(r.error());
+    return now_;
+}
+
+std::expected<void, Error> Simulation::run_loop(SimTime t, bool to_completion) {
     Impl& I = *impl_;
     if (I.running) return std::unexpected(Error::Running);
     if (t < now_) return std::unexpected(Error::PastTime);
     I.running = true;
+    if (I.dist_dirty) I.rebuild_dist();
+    if (I.trace_on) I.mod_hash.resize(I.modules.size(), kTraceHashSeed);
 
-    const SimTime lookahead = I.min_cross();
-    const bool cross = lookahead != SimTime::max();
     const std::size_t P = I.parts.size();
-    const SimTime bound = (t == SimTime::max()) ? t : t + SimTime::from_ps(1);  // exclusive
-
-    const std::function<void(std::size_t)> merge = [&](std::size_t dp) {
-        Partition& dst = *I.parts[dp];
-        for (std::size_t s = 0; s < P; ++s) {
-            auto& box = I.parts[s]->outbox[dp];
-            for (auto& o : box) {
-                auto r = dst.sched.insert(o.key, [pp = &dst, to = o.to, m = std::move(o.msg)] { pp->deliver(to, m); });
-                if (!r) std::abort();  // lookahead invariant broken: kernel bug
-            }
-            box.clear();
-        }
-    };
+    const std::int64_t bound_ps = (t == SimTime::max()) ? kInf : t.ps() + 1;  // exclusive
+    const std::int64_t t_ps = t.ps();
+    auto& te = I.t_eff;
+    auto& bd = I.bound;
+    te.assign(P, kInf);
+    bd.assign(P, kInf);
+    I.parity = 0;  // outboxes are empty between runs
 
     for (;;) {
-        std::optional<SimTime> tmin;
-        for (auto& p : I.parts) {
-            auto nt = p->sched.next_time();
-            if (nt && (!tmin || *nt < *tmin)) tmin = nt;
+        const std::uint32_t cur = I.parity, prev = cur ^ 1u;
+        I.flush_trace();
+        // T(p): earliest event p will execute = own queue + messages handed over last window.
+        std::int64_t tmin = kInf;
+        for (std::size_t p = 0; p < P; ++p) {
+            const auto nt = I.parts[p]->sched.next_time();
+            std::int64_t v = nt ? nt->ps() : kInf;
+            for (std::size_t s = 0; s < P; ++s) v = std::min(v, I.parts[s]->out[p][prev].min_time.ps());
+            te[p] = v;
+            tmin = std::min(tmin, v);
         }
-        if (!tmin || *tmin >= bound) break;
-        const SimTime limit = std::min(sat_add(*tmin, lookahead), bound);
-        I.pool->run(P, [&](std::size_t i) { I.parts[i]->sched.run_before(limit); });
+        if (tmin >= bound_ps) break;
+        // B(p) = min_q T(q) + D(q,p): nothing can reach p before that.
+        for (std::size_t p = 0; p < P; ++p) {
+            std::int64_t b = bound_ps;
+            if (I.any_cross)
+                for (std::size_t q = 0; q < P; ++q)
+                    if (te[q] != kInf) b = std::min(b, sat_add_ps(te[q], I.dist[q * P + p]));
+            bd[p] = b;
+        }
+        I.pool->run(P, [&, cur, prev](std::size_t i) {
+            Partition& p = *I.parts[i];
+            p.prologue(cur);
+            p.merge_inbound(prev);
+            p.expire_remote(std::min({te[i], bd[i], t_ps}));
+            p.sched.run_before(SimTime::from_ps(bd[i]));
+        });
+        I.parity ^= 1u;
         ++windows_;
-        if (cross) I.pool->run(P, merge);
     }
-    for (auto& p : I.parts) p->sched.advance_to(t);
-    now_ = t;
+    {  // hand over what the last window produced, then reset the buffers for the next run
+        const std::uint32_t cur = I.parity, prev = cur ^ 1u;
+        I.pool->run(P, [&, cur, prev](std::size_t i) {
+            I.parts[i]->prologue(cur);
+            I.parts[i]->merge_inbound(prev);
+        });
+        for (auto& p : I.parts)
+            for (auto& bufs : p->out)
+                for (auto& b : bufs) b.clear();
+        I.parity = 0;
+    }
+    I.flush_trace();
+    if (I.trace_on) {
+        trace_events_ = 0;
+        for (auto& p : I.parts) trace_events_ += p->traced;
+    }
+    if (to_completion) {
+        SimTime last = now_;
+        for (auto& p : I.parts) last = std::max(last, p->sched.now());
+        now_ = last;
+    } else {
+        now_ = t;
+    }
+    for (auto& p : I.parts) p->sched.advance_to(now_);
     I.running = false;
     return {};
 }

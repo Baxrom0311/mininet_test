@@ -30,6 +30,8 @@ public:
     bool pending(EventHandle h) const;
 
     SimTime now() const { return now_; }
+    // Key of the event currently executing (valid inside a callable run by run_until/run_before).
+    const EventKey& current_key() const { return cur_; }
     std::optional<SimTime> next_time();         // earliest live event (drops cancelled ones on top)
     std::size_t size() const { return live_; }  // live (non-cancelled) pending events
     std::size_t heap_entries() const { return heap_.size(); }  // live + not-yet-purged cancelled
@@ -61,6 +63,7 @@ private:
     std::vector<std::uint64_t> seq_;                // dense sources
     std::map<SourceId, std::uint64_t> seq_sparse_;  // huge ids (e.g. kExternalSource)
     std::uint32_t owner_ = 0;
+    EventKey cur_{};
     SimTime now_{};
     std::size_t live_ = 0;
     std::uint64_t executed_ = 0;

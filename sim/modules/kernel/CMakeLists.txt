@@ -1,4 +1,4 @@
-add_library(netlab_kernel src/scheduler.cpp src/simulation.cpp src/worker_pool.cpp)
+add_library(netlab_kernel src/scheduler.cpp src/simulation.cpp src/trace.cpp src/worker_pool.cpp)
 target_include_directories(netlab_kernel PUBLIC include PRIVATE src)
 target_link_libraries(netlab_kernel PUBLIC netlab_core netlab_warnings)
 find_package(Threads REQUIRED)

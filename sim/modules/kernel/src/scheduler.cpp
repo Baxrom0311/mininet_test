@@ -16,6 +16,8 @@ std::string_view to_string(Error e) {
         case Error::NoLink: return "no link declared between partitions";
         case Error::LookaheadViolation: return "delay below link lookahead";
         case Error::Running: return "operation not allowed while running";
+        case Error::TraceIo: return "event trace file i/o error";
+        case Error::TraceFormat: return "event trace file is malformed";
     }
     return "unknown";
 }
@@ -112,6 +114,7 @@ std::size_t Scheduler::run_before(SimTime limit) {
         std::pop_heap(heap_.begin(), heap_.end(), later);
         heap_.pop_back();
         now_ = e.key.time;
+        cur_ = e.key;
         Callable fn = std::move(slots_[e.slot].fn);
         --live_;
         release(e.slot);  // handle is stale while (and after) the event runs

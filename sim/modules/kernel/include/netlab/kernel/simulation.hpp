@@ -5,13 +5,17 @@
 // Each partition owns a Scheduler. Messages between partitions travel over declared links
 // with a lookahead L(link) > 0; a send from time t must be delivered at >= t + L(link).
 //
-// Execution is YAWNS-style, null-message free: with Lmin the smallest cross-partition
-// lookahead and Tmin the earliest pending event anywhere, every partition can safely run
-// all events in [Tmin, Tmin + Lmin) independently, because anything another partition sends
-// during that window lands at >= Tmin + Lmin. At the window barrier outboxes are merged into
-// destination queues; queue order is the total EventKey (time, priority, source, seq), where
-// seq is a per-source counter owned by the source's partition, so the merged order, and hence
-// every result, is independent of thread count and OS scheduling.
+// Execution is conservative and null-message free, one barrier per window. Let T(q) be the
+// earliest event partition q will execute (its queue plus not-yet-merged messages addressed
+// to it) and D(q,p) the smallest total lookahead of any non-empty chain of cross-partition
+// links q -> ... -> p (D(p,p) is the shortest cycle through p). Then nothing can reach p before
+//   B(p) = min over q of  T(q) + D(q,p)
+// so every partition runs all its events in [T(p), B(p)) in parallel; at the barrier the
+// caller recomputes T and B and starts the next window. The old single global bound
+// Tmin + Lmin is a special case (D >= Lmin, T >= Tmin), so windows only got larger. Queue order
+// is the total EventKey (time, priority, source, seq), where seq is a per-source counter owned
+// by the source's partition, so the merged order, and hence every result, is independent of
+// thread count, OS scheduling and (if the model does not look at it) the partitioning.
 //
 // Threading contract for handlers: a handler runs on an arbitrary pool thread but never
 // concurrently with another handler of the same partition; state shared between modules of
@@ -19,12 +23,12 @@
 // not throw.
 #include <cstddef>
 #include <expected>
-#include <functional>
 #include <memory>
 #include <vector>
 
 #include "netlab/kernel/event.hpp"
 #include "netlab/kernel/scheduler.hpp"
+#include "netlab/kernel/trace.hpp"
 
 namespace netlab::kernel {
 
@@ -32,7 +36,8 @@ class Simulation;
 class Context;
 struct Partition;
 
-using Handler = std::function<void(Context&, const Message&)>;
+// Move-only (see function.hpp); lambdas and std::function convert implicitly.
+using Handler = Function<void(Context&, const Message&)>;
 
 // Passed to a handler; valid only for the duration of the call.
 class Context {
@@ -44,10 +49,13 @@ public:
     // Deliver `msg` to this module after `delay` (>= 0). Cancellable.
     std::expected<EventHandle, Error> schedule_self(SimTime delay, Message msg, Priority prio = 0);
     // Deliver to module `to` after `delay`. Same partition: any delay >= 0, cancellable.
-    // Other partition: needs a declared link self->to and delay >= its lookahead; the
-    // returned handle is then invalid (cross-partition events cannot be cancelled).
+    // Other partition: needs a declared link self->to and delay >= its lookahead L. The returned
+    // handle is a *remote* handle (EventHandle::remote()) owned by this partition. It can be
+    // cancelled from this partition while now + L <= event time, i.e. a cancellation is itself
+    // subject to the link lookahead; later cancel() returns false, deterministically.
     std::expected<EventHandle, Error> send(ModuleId to, SimTime delay, Message msg, Priority prio = 0);
-    bool cancel(EventHandle h);  // only events of this partition
+    bool cancel(EventHandle h);         // only events (or remote handles) of this partition
+    bool pending(EventHandle h) const;  // true iff cancel(h) would succeed now
 
 private:
     friend struct Partition;
@@ -76,13 +84,30 @@ public:
     std::expected<void, Error> reassign(ModuleId m, PartitionId partition);
     // Declare a directed link. Across partitions lookahead must be > 0 (a zero-lookahead
     // connection forces both ends into one partition). Within a partition any value >= 0.
+    // Links of a module are kept sorted by destination (O(log n) lookup in send()).
     std::expected<void, Error> connect(ModuleId from, ModuleId to, SimTime lookahead);
     // Inject an event from outside (before/between runs). Any partition, any time >= now().
     std::expected<EventHandle, Error> post(ModuleId to, SimTime at, Message msg, Priority prio = 0);
-    // Cancel an event returned by post() (between runs). True iff it was still pending.
+    // Cancel an event returned by post() or a handle kept from a handler (between runs).
+    // True iff it was still pending (remote handles: and now + L <= event time).
     bool cancel(EventHandle h);
 
-    std::expected<void, Error> run_until(SimTime t);  // runs every event with time <= t
+    // Runs every event with time <= t, then now() == t. t == SimTime::max() runs every event
+    // with time < max (an event at exactly SimTime::max() means "never" and is unreachable).
+    std::expected<void, Error> run_until(SimTime t);
+    // Runs until no (reachable) event is left anywhere. now() ends at the time of the last
+    // executed event (unchanged if nothing ran) and is returned. A model that keeps rearming
+    // timers never completes; use run_until for such models.
+    std::expected<SimTime, Error> run_to_completion();
+
+    // Event trace (trace.hpp). Enable between runs; hashing is always on once enabled, the file
+    // is written when cfg.file is non-empty. close_trace() finishes the file (also done by the
+    // destructor) and returns its i/o status. The hash is 0 while no trace is enabled.
+    std::expected<void, Error> set_trace(TraceConfig cfg);
+    std::expected<void, Error> close_trace();
+    std::uint64_t trace_hash() const;
+    std::uint64_t trace_events() const { return trace_events_; }  // traced (executed, in window) events
+    bool trace_enabled() const;
 
     SimTime now() const { return now_; }
     std::uint64_t events_executed() const;
@@ -91,7 +116,12 @@ public:
     std::size_t module_count() const;
     PartitionId partition_of(ModuleId m) const;
     SimTime min_cross_lookahead() const;  // SimTime::max() if there are no cross-partition links
+    // Smallest total lookahead of a non-empty chain of cross-partition links from `from` to `to`
+    // (for from == to: the shortest cycle). SimTime::max() if unreachable.
+    SimTime partition_distance(PartitionId from, PartitionId to) const;
     std::uint64_t windows_executed() const { return windows_; }
+    std::uint64_t remote_cancels() const;          // cross-partition cancellations performed
+    std::uint64_t remote_cancel_failures() const;  // anti-messages that found no pending event (kernel bug if > 0)
 
 private:
     friend class Context;
@@ -100,6 +130,8 @@ private:
     std::unique_ptr<Impl> impl_;
     SimTime now_{};
     std::uint64_t windows_ = 0;
+    std::uint64_t trace_events_ = 0;
+    std::expected<void, Error> run_loop(SimTime bound, bool to_completion);
 };
 
 }  // namespace netlab::kernel
