@@ -1,0 +1,91 @@
+#include "netlab/process/types.hpp"
+
+namespace netlab::process {
+
+std::string_view to_string(ObjType t) {
+    switch (t) {
+        case ObjType::Invalid: return "invalid";
+        case ObjType::Network: return "network";
+        case ObjType::Node: return "node";
+        case ObjType::Processor: return "processor";
+        case ObjType::Queue: return "queue";
+        case ObjType::Stream: return "stream";
+        case ObjType::Statwire: return "statwire";
+        case ObjType::Subqueue: return "subqueue";
+        case ObjType::Generic: return "generic";
+    }
+    return "?";
+}
+
+std::string_view to_string(IntrptType t) {
+    switch (t) {
+        case IntrptType::Invalid: return "invalid";
+        case IntrptType::BeginSim: return "begsim";
+        case IntrptType::EndSim: return "endsim";
+        case IntrptType::Stream: return "stream";
+        case IntrptType::Self: return "self";
+        case IntrptType::Remote: return "remote";
+        case IntrptType::Process: return "process";
+        case IntrptType::Stat: return "stat";
+        case IntrptType::Access: return "access";
+        case IntrptType::Fail: return "fail";
+        case IntrptType::Recover: return "recover";
+        case IntrptType::Regular: return "regular";
+        case IntrptType::Procedure: return "procedure";
+        case IntrptType::Mcast: return "mcast";
+    }
+    return "?";
+}
+
+std::string_view to_string(KpError e) {
+    switch (e) {
+        case KpError::Unimplemented: return "unimplemented";
+        case KpError::NoContext: return "no process context";
+        case KpError::InvalidArgument: return "invalid argument";
+        case KpError::InvalidObject: return "invalid object";
+        case KpError::InvalidStream: return "invalid stream";
+        case KpError::EmptyStream: return "empty stream";
+        case KpError::InvalidSubqueue: return "invalid subqueue";
+        case KpError::QueueFull: return "queue full";
+        case KpError::InvalidHandle: return "invalid handle";
+        case KpError::InvalidProcess: return "invalid process";
+        case KpError::InvalidStat: return "invalid statistic";
+        case KpError::InvalidFormat: return "invalid format";
+        case KpError::NotFound: return "not found";
+        case KpError::TypeMismatch: return "type mismatch";
+        case KpError::Kernel: return "kernel refused";
+        case KpError::CrossPartition: return "cross-partition delivery";
+        case KpError::WrongInterrupt: return "wrong interrupt type";
+        case KpError::SimEnded: return "simulation ended";
+        case KpError::FsmError: return "fsm error";
+        case KpError::Running: return "simulation running";
+        case KpError::Duplicate: return "duplicate";
+        case KpError::Disabled: return "module disabled";
+    }
+    return "?";
+}
+
+std::string_view to_string(QStat s) {
+    switch (s) {
+        case QStat::PkSize: return "pksize";
+        case QStat::BitSize: return "bitsize";
+        case QStat::PkSizeMax: return "pksize_max";
+        case QStat::BitSizeMax: return "bitsize_max";
+        case QStat::PkSizeAvg: return "pksize_avg";
+        case QStat::BitSizeAvg: return "bitsize_avg";
+        case QStat::Overflows: return "overflows";
+        case QStat::Underflows: return "underflows";
+        case QStat::Delay: return "delay";
+        case QStat::DelayMax: return "delay_max";
+        case QStat::FreePkSize: return "free_pksize";
+        case QStat::FreeBitSize: return "free_bitsize";
+        case QStat::Util: return "util";
+        case QStat::PkInserted: return "pk_inserted";
+        case QStat::PkRemoved: return "pk_removed";
+        case QStat::BitsInserted: return "bits_inserted";
+        case QStat::BitsRemoved: return "bits_removed";
+    }
+    return "?";
+}
+
+}  // namespace netlab::process

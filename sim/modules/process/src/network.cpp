@@ -1,0 +1,459 @@
+#include <algorithm>
+#include <limits>
+#include <set>
+#include <utility>
+
+#include "envelope.hpp"
+#include "netlab/process/json.hpp"
+#include "netlab/process/module.hpp"
+
+namespace netlab::process {
+
+Network::Network(NetworkConfig cfg) : cfg_(cfg) {
+    if (cfg_.partitions == 0) cfg_.partitions = 1;
+    if (cfg_.threads == 0) cfg_.threads = 1;
+    sim_ = std::make_unique<kernel::Simulation>(kernel::Config{cfg_.partitions, cfg_.threads});
+    attrs_ = std::make_shared<MapAttrStore>();
+    objects_.push_back(Object{ObjType::Network, "top", kInvalidObjId, {}});
+    for (std::uint32_t p = 0; p < cfg_.partitions; ++p) pk_ids_.emplace_back(static_cast<std::uint16_t>(p + 1));
+}
+
+Network::~Network() = default;
+
+ObjId Network::new_object(ObjType t, std::string name, ObjId parent) {
+    const auto id = static_cast<ObjId>(objects_.size());
+    objects_.push_back(Object{t, std::move(name), parent, {}});
+    if (parent != kInvalidObjId && parent < id) objects_[parent].children.push_back(id);
+    return id;
+}
+
+// ---- topology ---------------------------------------------------------------------------------
+
+KpResult<ObjId> Network::add_node(std::string name, kernel::PartitionId partition) {
+    if (started_) return kp_fail(KpError::Running);
+    if (partition >= cfg_.partitions) return kp_fail(KpError::InvalidArgument);
+    if (name.empty() || find_child(0, ObjType::Node, name)) return kp_fail(KpError::Duplicate);
+    const ObjId id = new_object(ObjType::Node, std::move(name), 0);
+    node_part_[id] = partition;
+    return id;
+}
+
+KpResult<ObjId> Network::add_module(ObjId node, std::string name, ModuleKind kind, ModuleAttrs attrs) {
+    if (started_) return kp_fail(KpError::Running);
+    if (!valid(node) || objects_[node].type != ObjType::Node) return kp_fail(KpError::InvalidObject);
+    if (name.empty()) return kp_fail(KpError::InvalidArgument);
+    if (find_child(node, ObjType::Processor, name) || find_child(node, ObjType::Queue, name))
+        return kp_fail(KpError::Duplicate);
+    const ProcessFactory* f = models_.find(attrs.process_model);
+    if (!f) return kp_fail(KpError::NotFound);
+    InterruptSettings intr;
+    if (attrs.intrpts) {
+        intr = *attrs.intrpts;
+    } else {
+        std::unique_ptr<Process> probe = (*f)();
+        if (!probe) return kp_fail(KpError::InvalidArgument);
+        intr = probe->fsm().intrpts;
+    }
+    const kernel::PartitionId part = partition_of_node(node);
+    const ObjId id = new_object(kind == ModuleKind::Queue ? ObjType::Queue : ObjType::Processor, std::move(name), node);
+    auto mod = std::make_unique<ProcessorModule>(*this, id, node, kind, attrs, intr);
+    ProcessorModule* raw = mod.get();
+    auto kid = sim_->add_module(part, [raw](kernel::Context& c, const kernel::Message& m) { raw->handle(c, m); });
+    if (!kid) return kp_fail(KpError::Kernel);
+    mod->kid_ = *kid;
+    mod->part_ = part;
+    mod->hname_ = hname(id);
+    if (kind == ModuleKind::Queue) {
+        for (std::uint32_t i = 0; i < attrs.subqueues; ++i) {
+            new_object(ObjType::Subqueue, "subq_" + std::to_string(i), id);
+            mod->subq_.emplace_back(attrs.pk_capacity, attrs.bit_capacity, SimTime{});
+        }
+    }
+    attrs_->set(id, "process model", AttrValue{attrs.process_model});
+    mod_index_[id] = mods_.size();
+    mods_.push_back(std::move(mod));
+    if (auto r = raw->init_root(); !r) return kp_fail(r.error());
+    return id;
+}
+
+KpStatus Network::connect_kernel(ProcessorModule& a, ProcessorModule& b, SimTime delay) {
+    const auto key = std::pair<kernel::ModuleId, kernel::ModuleId>{a.kid_, b.kid_};
+    SimTime la = delay;
+    if (auto it = lookahead_.find(key); it != lookahead_.end()) la = std::min(it->second, delay);
+    if (a.part_ != b.part_ && la <= SimTime{}) return kp_fail(KpError::CrossPartition);
+    auto r = sim_->connect(a.kid_, b.kid_, la);
+    if (!r) return kp_fail(KpError::Kernel);
+    lookahead_[key] = la;
+    return {};
+}
+
+KpResult<ObjId> Network::add_stream(ObjId from, ObjId to, StreamAttrs attrs) {
+    if (started_) return kp_fail(KpError::Running);
+    ProcessorModule* a = module(from);
+    ProcessorModule* b = module(to);
+    if (!a || !b) return kp_fail(KpError::InvalidObject);
+    if (attrs.delay < SimTime{} || attrs.src_index < 0 || attrs.dest_index < 0) return kp_fail(KpError::InvalidArgument);
+    const bool cross = a->part_ != b->part_;
+    if (cross && (attrs.delay <= SimTime{} || attrs.method == IntrptMethod::Forced)) return kp_fail(KpError::CrossPartition);
+    if (static_cast<std::size_t>(attrs.src_index) < a->out_.size() &&
+        a->out_[static_cast<std::size_t>(attrs.src_index)].stream != kInvalidObjId)
+        return kp_fail(KpError::Duplicate);
+    if (static_cast<std::size_t>(attrs.dest_index) < b->in_.size() &&
+        b->in_[static_cast<std::size_t>(attrs.dest_index)].stream != kInvalidObjId)
+        return kp_fail(KpError::Duplicate);
+    const ObjId parent = a->node_ == b->node_ ? a->node_ : ObjId{0};
+    const ObjId id = new_object(ObjType::Stream, "strm_" + std::to_string(objects_.size()), parent);
+    if (auto r = a->add_out_stream(attrs.src_index, id, to, attrs.dest_index, attrs.delay, attrs.method); !r)
+        return kp_fail(r.error());
+    if (auto r = b->add_in_stream(attrs.dest_index, id, from, attrs.src_index); !r) return kp_fail(r.error());
+    streams_[id] = StreamRec{from, to, attrs};
+    if (auto r = connect_kernel(*a, *b, attrs.delay); !r) return kp_fail(r.error());
+    return id;
+}
+
+KpResult<ObjId> Network::add_statwire(ObjId from, ObjId to, StatwireAttrs attrs) {
+    if (started_) return kp_fail(KpError::Running);
+    ProcessorModule* a = module(from);
+    ProcessorModule* b = module(to);
+    if (!a || !b) return kp_fail(KpError::InvalidObject);
+    if (attrs.delay < SimTime{} || attrs.dest_index < 0 || attrs.src_stat.empty()) return kp_fail(KpError::InvalidArgument);
+    const bool cross = a->part_ != b->part_;
+    if (cross && (attrs.delay <= SimTime{} || attrs.method == IntrptMethod::Forced)) return kp_fail(KpError::CrossPartition);
+    if (static_cast<std::size_t>(attrs.dest_index) < b->instat_.size() &&
+        b->instat_[static_cast<std::size_t>(attrs.dest_index)].wire != kInvalidObjId)
+        return kp_fail(KpError::Duplicate);
+    const ObjId parent = a->node_ == b->node_ ? a->node_ : ObjId{0};
+    const ObjId id = new_object(ObjType::Statwire, "stat_" + std::to_string(objects_.size()), parent);
+    if (auto r = a->add_out_statwire(id, attrs.src_stat, to, attrs.dest_index, attrs.delay, attrs.method, attrs.triggers); !r)
+        return kp_fail(r.error());
+    if (auto r = b->add_in_statwire(attrs.dest_index, id, from); !r) return kp_fail(r.error());
+    wires_[id] = WireRec{from, to, attrs};
+    if (auto r = connect_kernel(*a, *b, attrs.delay); !r) return kp_fail(r.error());
+    return id;
+}
+
+KpResult<ObjId> Network::add_compound(ObjId owner, std::string name) {
+    if (started_) return kp_fail(KpError::Running);
+    if (!valid(owner) || name.empty()) return kp_fail(KpError::InvalidObject);
+    const ObjId id = new_object(ObjType::Generic, name, owner);
+    attrs_->set(owner, name, AttrValue{id});
+    return id;
+}
+
+KpResult<ObjId> Network::add_row(ObjId compound) {
+    if (started_) return kp_fail(KpError::Running);
+    if (!valid(compound) || objects_[compound].type != ObjType::Generic) return kp_fail(KpError::InvalidObject);
+    const auto n = objects_[compound].children.size();
+    return new_object(ObjType::Generic, "row_" + std::to_string(n), compound);
+}
+
+// ---- attributes ------------------------------------------------------------------------------
+
+void Network::set_attr(ObjId obj, std::string_view name, AttrValue v) { attrs_->set(obj, name, std::move(v)); }
+std::optional<AttrValue> Network::attr(ObjId obj, std::string_view name) const { return attrs_->get(obj, name); }
+bool Network::attr_exists(ObjId obj, std::string_view name) const { return attrs_->exists(obj, name); }
+void Network::set_sim_attr(std::string_view name, AttrValue v) { sim_attrs_[std::string(name)] = std::move(v); }
+std::optional<AttrValue> Network::sim_attr(std::string_view name) const {
+    auto it = sim_attrs_.find(name);
+    if (it == sim_attrs_.end()) return std::nullopt;
+    return it->second;
+}
+
+// ---- external posts ---------------------------------------------------------------------------
+
+KpStatus Network::post_type(ProcessorModule& m, SimTime at, IntrptType t, int code, ObjId source, kernel::Priority prio) {
+    auto env = std::make_shared<ProcessorModule::Envelope>();
+    env->type = t;
+    env->code = code;
+    env->source = source;
+    kernel::Message msg;
+    msg.kind = static_cast<std::uint32_t>(t);
+    msg.a = static_cast<std::uint64_t>(static_cast<std::uint32_t>(code));
+    msg.payload = std::move(env);
+    auto r = sim_->post(m.kid_, at, std::move(msg), prio);
+    if (!r) return kp_fail(KpError::Kernel);
+    return {};
+}
+
+KpStatus Network::fail(ObjId obj, SimTime at) {
+    if (!valid(obj)) return kp_fail(KpError::InvalidObject);
+    const Object& o = objects_[obj];
+    bool any = false;
+    for (auto& m : mods_) {
+        const bool hit = (o.type == ObjType::Node && m->node_ == obj) || m->self_ == obj;
+        if (!hit || !m->intrpts_.failure) continue;
+        if (auto r = post_type(*m, at, IntrptType::Fail, 0, m->node_, 0); !r) return r;
+        any = true;
+    }
+    if (o.type != ObjType::Node && o.type != ObjType::Processor && o.type != ObjType::Queue) return kp_fail(KpError::InvalidObject);
+    (void)any;
+    return {};
+}
+
+KpStatus Network::recover(ObjId obj, SimTime at) {
+    if (!valid(obj)) return kp_fail(KpError::InvalidObject);
+    const Object& o = objects_[obj];
+    for (auto& m : mods_) {
+        const bool hit = (o.type == ObjType::Node && m->node_ == obj) || m->self_ == obj;
+        if (!hit || !m->intrpts_.recovery) continue;
+        if (auto r = post_type(*m, at, IntrptType::Recover, 0, m->node_, 0); !r) return r;
+    }
+    if (o.type != ObjType::Node && o.type != ObjType::Processor && o.type != ObjType::Queue) return kp_fail(KpError::InvalidObject);
+    return {};
+}
+
+KpStatus Network::post_remote(ObjId module_id, SimTime at, int code) {
+    ProcessorModule* m = module(module_id);
+    if (!m) return kp_fail(KpError::InvalidObject);
+    return post_type(*m, at, IntrptType::Remote, code, kInvalidObjId, 0);
+}
+
+// ---- run -------------------------------------------------------------------------------------
+
+KpStatus Network::run_until(SimTime end, bool final) {
+    if (finished_) return kp_fail(KpError::SimEnded);
+    if (end < sim_->now()) return kp_fail(KpError::InvalidArgument);
+    if (!started_) {
+        started_ = true;
+        const SimTime t0 = sim_->now();
+        for (auto& m : mods_) {
+            if (m->disabled_) continue;
+            if (m->intrpts_.begsim) {
+                if (auto r = post_type(*m, t0, IntrptType::BeginSim, 0, kInvalidObjId, std::numeric_limits<kernel::Priority>::min()); !r)
+                    return r;
+            } else if (m->intrpts_.interval > SimTime{}) {
+                if (auto r = post_type(*m, t0 + m->intrpts_.interval, IntrptType::Regular, 0, kInvalidObjId, 0); !r) return r;
+            }
+        }
+    }
+    auto r = sim_->run_until(end);
+    if (!r) {
+        report(RunError{RunError::Kind::Kernel, kInvalidObjId, std::string("kernel: ") + std::string(kernel::to_string(r.error()))});
+        return kp_fail(KpError::Kernel);
+    }
+    if (final || ended_.load()) {
+        const SimTime t = sim_->now();
+        for (auto& m : mods_) {
+            if (m->disabled_ || !m->intrpts_.endsim) continue;
+            if (auto p = post_type(*m, t, IntrptType::EndSim, 0, kInvalidObjId, std::numeric_limits<kernel::Priority>::max()); !p)
+                return p;
+        }
+        auto r2 = sim_->run_until(t);
+        finished_ = true;
+        if (!r2) return kp_fail(KpError::Kernel);
+    }
+    return {};
+}
+
+// ---- errors / messages ------------------------------------------------------------------------
+
+std::vector<RunError> Network::errors() const {
+    std::lock_guard lk(mu_);
+    return errors_;
+}
+std::string Network::end_message() const {
+    std::lock_guard lk(mu_);
+    return end_message_;
+}
+void Network::end_simulation(ObjId module_id, std::string message) {
+    std::lock_guard lk(mu_);
+    if (!ended_.load()) {
+        end_message_ = std::move(message);
+        log_.push_back((module_id != kInvalidObjId ? hname(module_id) : std::string("(external)")) +
+                       ": simulation ended: " + end_message_);
+        ended_.store(true);
+    }
+}
+void Network::report(RunError e) {
+    std::lock_guard lk(mu_);
+    errors_.push_back(std::move(e));
+}
+void Network::log(std::string line) {
+    std::lock_guard lk(mu_);
+    log_.push_back(std::move(line));
+}
+std::vector<std::string> Network::logs() const {
+    std::lock_guard lk(mu_);
+    return log_;
+}
+
+// ---- objects ---------------------------------------------------------------------------------
+
+std::string Network::hname(ObjId id) const {
+    if (!valid(id)) return {};
+    std::vector<std::string_view> parts;
+    for (ObjId cur = id; cur != kInvalidObjId && cur != 0 && valid(cur); cur = objects_[cur].parent)
+        parts.push_back(objects_[cur].name);
+    std::string out;
+    for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+        if (!out.empty()) out.push_back('.');
+        out += *it;
+    }
+    return out;
+}
+
+std::optional<ObjId> Network::find_child(ObjId parent, ObjType type, std::string_view name) const {
+    if (!valid(parent)) return std::nullopt;
+    for (ObjId c : objects_[parent].children)
+        if (objects_[c].type == type && objects_[c].name == name) return c;
+    return std::nullopt;
+}
+
+std::vector<ObjId> Network::objects_of(ObjType type) const {
+    std::vector<ObjId> out;
+    for (ObjId i = 0; i < objects_.size(); ++i)
+        if (objects_[i].type == type) out.push_back(i);
+    return out;
+}
+
+ProcessorModule* Network::module(ObjId id) {
+    auto it = mod_index_.find(id);
+    return it == mod_index_.end() ? nullptr : mods_[it->second].get();
+}
+const ProcessorModule* Network::module(ObjId id) const {
+    auto it = mod_index_.find(id);
+    return it == mod_index_.end() ? nullptr : mods_[it->second].get();
+}
+
+kernel::PartitionId Network::partition_of_node(ObjId node) const {
+    auto it = node_part_.find(node);
+    return it == node_part_.end() ? 0 : it->second;
+}
+
+const Network::StreamRec* Network::stream(ObjId id) const {
+    auto it = streams_.find(id);
+    return it == streams_.end() ? nullptr : &it->second;
+}
+const Network::WireRec* Network::statwire(ObjId id) const {
+    auto it = wires_.find(id);
+    return it == wires_.end() ? nullptr : &it->second;
+}
+
+std::vector<ObjId> Network::associations(ObjId module_id, TopoAssoc assoc, ObjType type) const {
+    std::vector<ObjId> out;
+    const bool want_in = assoc == TopoAssoc::In || assoc == TopoAssoc::Through;
+    const bool want_out = assoc == TopoAssoc::Out || assoc == TopoAssoc::Through;
+    if (type == ObjType::Stream) {
+        for (const auto& [id, rec] : streams_)
+            if ((want_in && rec.to == module_id) || (want_out && rec.from == module_id)) out.push_back(id);
+    } else if (type == ObjType::Statwire) {
+        for (const auto& [id, rec] : wires_)
+            if ((want_in && rec.to == module_id) || (want_out && rec.from == module_id)) out.push_back(id);
+    }
+    return out;  // map order == objid order
+}
+
+// ---- statistics -------------------------------------------------------------------------------
+
+const std::vector<Sample>* Network::local_stat(ObjId module_id, std::string_view name, int index) const {
+    const ProcessorModule* m = module(module_id);
+    if (!m) return nullptr;
+    const auto* rec = m->find_stat(name, index, StatScope::Local);
+    return rec ? &rec->samples : nullptr;
+}
+
+std::vector<Sample> Network::global_stat(std::string_view name) const {
+    struct Row {
+        SimTime t;
+        ObjId module;
+        std::size_t seq;
+        double v;
+    };
+    std::vector<Row> rows;
+    for (const auto& m : mods_)
+        for (const auto& rec : m->stats_) {
+            if (rec.scope != StatScope::Global || rec.name != name) continue;
+            for (std::size_t i = 0; i < rec.samples.size(); ++i)
+                rows.push_back(Row{rec.samples[i].time, m->self_, i, rec.samples[i].value});
+        }
+    std::stable_sort(rows.begin(), rows.end(), [](const Row& a, const Row& b) {
+        if (a.t != b.t) return a.t < b.t;
+        if (a.module != b.module) return a.module < b.module;
+        return a.seq < b.seq;
+    });
+    std::vector<Sample> out;
+    out.reserve(rows.size());
+    for (const auto& r : rows) out.push_back(Sample{r.t, r.v});
+    return out;
+}
+
+std::vector<std::string> Network::global_stat_names() const {
+    std::set<std::string> names;
+    for (const auto& m : mods_)
+        for (const auto& rec : m->stats_)
+            if (rec.scope == StatScope::Global) names.insert(rec.name);
+    return {names.begin(), names.end()};
+}
+
+std::vector<ScalarRecord> Network::scalars() const {
+    std::vector<ScalarRecord> out;
+    for (const auto& m : mods_) out.insert(out.end(), m->scalars_.begin(), m->scalars_.end());
+    return out;
+}
+
+results::Result<void> Network::write_results(results::RunWriter& w) const {
+    for (const auto& m : mods_) {
+        for (const auto& rec : m->stats_) {
+            if (rec.scope != StatScope::Local || !rec.written) continue;
+            std::string name = rec.name;
+            if (rec.dim_index != kStatIndexNone) name += " [" + std::to_string(rec.dim_index) + "]";
+            auto v = w.open_vector(m->hname_, name);
+            if (!v) return std::unexpected(v.error());
+            for (const auto& s : rec.samples) (*v)->record(s.time, s.value);
+        }
+    }
+    for (const auto& name : global_stat_names()) {
+        auto v = w.open_vector(std::string(kGlobalOwner), name);
+        if (!v) return std::unexpected(v.error());
+        for (const auto& s : global_stat(name)) (*v)->record(s.time, s.value);
+    }
+    for (const auto& s : scalars())
+        if (auto r = w.write_scalar(s.owner, s.name, s.value); !r) return r;
+    return w.flush();
+}
+
+KpResult<std::string> Network::model_json(std::string_view model) const {
+    const ProcessFactory* f = models_.find(model);
+    if (!f) return kp_fail(KpError::NotFound);
+    std::unique_ptr<Process> p = (*f)();
+    if (!p) return kp_fail(KpError::InvalidArgument);
+    return fsm_to_json(p->fsm());
+}
+
+// ---- packet attribute table -------------------------------------------------------------------
+
+void PacketAttrTable::set_priority(packet::PacketId id, double p) {
+    std::lock_guard lk(mu_);
+    m_[id].priority = p;
+}
+double PacketAttrTable::priority(packet::PacketId id) const {
+    std::lock_guard lk(mu_);
+    auto it = m_.find(id);
+    return it == m_.end() ? 0.0 : it->second.priority;
+}
+void PacketAttrTable::stamp(packet::PacketId id, SimTime t, ObjId module_id) {
+    std::lock_guard lk(mu_);
+    auto& a = m_[id];
+    a.stamp_time = t;
+    a.stamp_module = module_id;
+}
+void PacketAttrTable::set_creator(packet::PacketId id, ObjId module_id) {
+    std::lock_guard lk(mu_);
+    m_[id].creator = module_id;
+}
+std::optional<PacketAttrTable::Attrs> PacketAttrTable::get(packet::PacketId id) const {
+    std::lock_guard lk(mu_);
+    auto it = m_.find(id);
+    if (it == m_.end()) return std::nullopt;
+    return it->second;
+}
+void PacketAttrTable::erase(packet::PacketId id) {
+    std::lock_guard lk(mu_);
+    m_.erase(id);
+}
+std::size_t PacketAttrTable::size() const {
+    std::lock_guard lk(mu_);
+    return m_.size();
+}
+
+}  // namespace netlab::process

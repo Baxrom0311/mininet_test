@@ -1,0 +1,454 @@
+// KP layer: context rules, distributions, utilities, attributes, topology, packet fields, ICIs,
+// subqueue KPs, results output.
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#include "netlab/results/reader.hpp"
+#include "testnet.hpp"
+
+using namespace netlab;
+using namespace netlab::process;
+using namespace netlab::process::kp;
+using namespace netlab::process::testing;
+using Catch::Approx;
+
+TEST_CASE("KPs outside an invocation report NoContext; unimplemented ones say so") {
+    CHECK(!op_kp_in_context());
+    CHECK(op_kp_module() == nullptr);
+    CHECK(op_sim_time().error() == KpError::NoContext);
+    CHECK(op_id_self().error() == KpError::NoContext);
+    CHECK(op_pk_create(8).error() == KpError::NoContext);
+    CHECK(op_intrpt_type().error() == KpError::NoContext);
+    CHECK(op_stat_reg("A.B", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).error() == KpError::NoContext);
+    CHECK(op_pro_self().error() == KpError::NoContext);
+    CHECK(op_sar_buf_create().error() == KpError::Unimplemented);
+    CHECK(op_stat_obj_reg().error() == KpError::Unimplemented);
+    CHECK(op_prg_pmo_alloc().error() == KpError::Unimplemented);
+    CHECK(op_ima_obj_pos_get().error() == KpError::Unimplemented);
+    CHECK(op_dist_qwait_est().error() == KpError::Unimplemented);
+    CHECK(!op_sim_debug());
+}
+
+TEST_CASE("op_dist_load maps OPNET names and argument order onto rng distributions") {
+    auto n = *op_dist_load("normal", 3.0, 4.0);  // variance 4 -> stddev 2
+    CHECK(n.spec().name == "normal");
+    CHECK(n.spec().params == std::vector<double>{3.0, 2.0});
+    CHECK(n.mean() == Approx(3.0));
+    CHECK(n.variance() == Approx(4.0));
+    auto e = *op_dist_load("erlang", 0.5, 3.0);  // scale 0.5, shape 3 -> mean 1.5
+    CHECK(e.mean() == Approx(1.5));
+    auto g = *op_dist_load("gamma", 2.0, 5.0);  // scale 2, shape 5 -> mean 10
+    CHECK(g.mean() == Approx(10.0));
+    auto p = *op_dist_load("pareto", 1.0, 3.0);  // location 1, shape 3 -> mean 1.5
+    CHECK(p.mean() == Approx(1.5));
+    auto t = *op_dist_load("triangular", 0.0, 6.0);  // symmetric -> mean 3
+    CHECK(t.mean() == Approx(3.0));
+    auto u = *op_dist_load_from_string("uniform (10, 100)");
+    CHECK(u.mean() == Approx(55.0));
+    auto c = *op_dist_load_from_string("constant (1024)");
+    CHECK(c.mean() == Approx(1024.0));
+    auto x = *op_dist_load_from_string("  Exponential(0.25)  ");
+    CHECK(x.mean() == Approx(0.25));
+    CHECK(!op_dist_load("chi_square", 1, 0));
+    CHECK(!op_dist_load_from_string("NONE"));
+    CHECK(!op_dist_load_from_string("exponential (abc)"));
+    CHECK(!op_dist_load("normal", 0, -1));
+    CHECK(!op_dist_load("uniform", 5, 1));
+}
+
+TEST_CASE("op_prg lists, memory and string utilities") {
+    auto l = op_prg_list_create();
+    int a = 1, b = 2, c = 3, d = 4;
+    REQUIRE(op_prg_list_insert(*l, &a, OPC_LISTPOS_TAIL));
+    REQUIRE(op_prg_list_insert(*l, &b, OPC_LISTPOS_HEAD));
+    REQUIRE(op_prg_list_insert(*l, &c, 1));
+    CHECK(op_prg_list_size(*l) == 3);
+    CHECK(*op_prg_list_access(*l, OPC_LISTPOS_HEAD) == &b);
+    CHECK(*op_prg_list_access(*l, 1) == &c);
+    CHECK(*op_prg_list_access(*l, OPC_LISTPOS_TAIL) == &a);
+    CHECK(!op_prg_list_access(*l, 3));
+    CHECK(!op_prg_list_insert(*l, &d, 9));
+    CHECK(*op_prg_list_elem_find(*l, &c) == 1);
+    CHECK(op_prg_list_elem_find(*l, &d).error() == KpError::NotFound);
+    CHECK(*op_prg_list_remove(*l, 1) == &c);
+    CHECK(op_prg_list_size(*l) == 2);
+    auto cmp = [](const void* x, const void* y) {
+        return *static_cast<const int*>(x) - *static_cast<const int*>(y);
+    };
+    REQUIRE(op_prg_list_insert_sorted(*l, &d, cmp));  // b(2) a(1) -> insert 4 before nothing: tail
+    REQUIRE(op_prg_list_insert_sorted(*l, &c, cmp));  // 3 goes before 4
+    REQUIRE(op_prg_list_sort(*l, cmp));
+    std::vector<int> vals;
+    for (int i = 0; i < op_prg_list_size(*l); ++i) vals.push_back(*static_cast<int*>(*op_prg_list_access(*l, i)));
+    CHECK(vals == std::vector<int>{1, 2, 3, 4});
+    auto l2 = op_prg_list_create();
+    REQUIRE(op_prg_list_elems_copy(*l, *l2));
+    CHECK(op_prg_list_size(*l2) == 4);
+    op_prg_list_free(*l);
+    CHECK(op_prg_list_size(*l) == 0);
+    CHECK(a == 1);  // elements untouched
+
+    void* m = op_prg_mem_alloc(16);
+    REQUIRE(m != nullptr);
+    CHECK(static_cast<unsigned char*>(m)[15] == 0);
+    const char src[16] = "hello";
+    op_prg_mem_copy(m, src, 16);
+    void* copy = op_prg_mem_copy_create(m, 16);
+    CHECK(std::string(static_cast<char*>(copy)) == "hello");
+    op_prg_mem_free(copy);
+    op_prg_mem_free(m);
+    CHECK(op_prg_str_decomp("  a bb\tccc\n") == std::vector<std::string>{"a", "bb", "ccc"});
+    CHECK(op_prg_str_decomp("1,2,,3", ",") == std::vector<std::string>{"1", "2", "3"});
+    auto r = *op_prg_random_gen_create(5);
+    for (int i = 0; i < 100; ++i) {
+        const auto v = op_prg_random_integer_gen(r, 10);
+        CHECK((v >= 0 && v < 10));
+    }
+    CHECK(op_prg_random_integer_gen(r, 0) == 0);
+}
+
+TEST_CASE("attribute value conversions") {
+    CHECK(*attr_as_double(AttrValue{std::string("9,600")}) == 9600.0);
+    CHECK(*attr_as_int(AttrValue{std::string(" 42 ")}) == 42);
+    CHECK(*attr_as_double(AttrValue{std::string("Infinity")}) == std::numeric_limits<double>::infinity());
+    CHECK(!attr_as_double(AttrValue{std::string("abc")}));
+    CHECK(*attr_as_int(AttrValue{2.9}) == 2);
+    CHECK(*attr_as_objid(AttrValue{std::int64_t{7}}) == 7u);
+    CHECK(!attr_as_objid(AttrValue{std::int64_t{-1}}));
+    CHECK(!attr_as_objid(AttrValue{1.5}));
+    CHECK(attr_to_string(AttrValue{std::int64_t{3}}) == "3");
+    CHECK(attr_to_string(AttrValue{ObjId{4}}) == "objid:4");
+    MapAttrStore s;
+    s.set(1, "x", AttrValue{1.5});
+    CHECK(s.exists(1, "x"));
+    CHECK(!s.exists(2, "x"));
+    CHECK(std::get<double>(*s.get(1, "x")) == 1.5);
+}
+
+TEST_CASE("attributes, topology and ids seen from inside a process") {
+    Network net({.seed = 1});
+    auto a = add_scripted(net, "a");
+    add_scripted(net, "b");
+    const ObjId node = *net.add_node("router");
+    ModuleAttrs ma;
+    ma.process_model = "a";
+    const ObjId am = *net.add_module(node, "ip", ModuleKind::Processor, ma);
+    ModuleAttrs mb;
+    mb.process_model = "b";
+    mb.subqueues = 3;
+    const ObjId bm = *net.add_module(node, "q", ModuleKind::Queue, mb);
+    const ObjId cm = *net.add_module(node, "x", ModuleKind::Processor, mb);
+    const ObjId s1 = *net.add_stream(am, bm, StreamAttrs{.src_index = 0, .dest_index = 0});
+    const ObjId s2 = *net.add_stream(bm, am, StreamAttrs{.src_index = 0, .dest_index = 0});
+    const ObjId s3 = *net.add_stream(cm, am, StreamAttrs{.src_index = 0, .dest_index = 1});
+    const ObjId w1 = *net.add_statwire(bm, am, StatwireAttrs{.src_stat = "Q.Len", .dest_index = 0});
+    const ObjId comp = *net.add_compound(am, "Timers");
+    const ObjId row0 = *net.add_row(comp);
+    const ObjId row1 = *net.add_row(comp);
+    net.set_attr(am, "Hello Interval", AttrValue{10.0});
+    net.set_attr(am, "Mode", AttrValue{std::string("enabled")});
+    net.set_attr(am, "Count", AttrValue{std::string("9,600")});
+    net.set_attr(row1, "Dead", AttrValue{std::int64_t{40}});
+    net.set_sim_attr("duration", AttrValue{100.0});
+    struct Seen {
+        ObjId self = kInvalidObjId, parent = kInvalidObjId, timers = kInvalidObjId, row1 = kInvalidObjId;
+        int rows = -1, out_streams = -1, in_streams = -1, through = -1, in_wires = -1;
+        ObjId out0 = kInvalidObjId, far = kInvalidObjId, by_name = kInvalidObjId, q_obj = kInvalidObjId;
+        int subq_children = -1, nodes = -1, dead = -1;
+        double hello = 0, count = 0, duration = 0;
+        bool mode = false, exists = false, missing = false, hname_ok = false, type_ok = false, set_ok = false;
+        bool bad_obj = false, dim_int = false;
+    } seen;
+    a->on_init = [&](Process&) {
+        seen.self = *op_id_self();
+        seen.parent = *op_topo_parent(seen.self);
+        seen.timers = *op_ima_obj_attr_get_objid(seen.self, "Timers");
+        seen.rows = *op_topo_child_count(seen.timers, OPC_OBJTYPE_GENERIC);
+        seen.row1 = *op_topo_child(seen.timers, OPC_OBJTYPE_GENERIC, 1);
+        REQUIRE(op_ima_obj_attr_get(seen.row1, "Dead", seen.dead));
+        REQUIRE(op_ima_obj_attr_get(seen.self, "Hello Interval", seen.hello));
+        REQUIRE(op_ima_obj_attr_get(seen.self, "Mode", seen.mode));
+        REQUIRE(op_ima_obj_attr_get(seen.self, "Count", seen.count));
+        REQUIRE(op_ima_sim_attr_get("duration", seen.duration));
+        seen.exists = *op_ima_obj_attr_exists(seen.self, "Mode");
+        seen.missing = op_ima_obj_attr_get_dbl(seen.self, "nope").error() == KpError::NotFound;
+        seen.set_ok = op_ima_obj_attr_set_dbl(seen.self, "Hello Interval", 11.0).has_value() &&
+                      *op_ima_obj_attr_get_dbl(seen.self, "Hello Interval") == 11.0;
+        seen.out_streams = *op_topo_assoc_count(seen.self, OPC_TOPO_ASSOC_OUT, OPC_OBJTYPE_STRM);
+        seen.in_streams = *op_topo_assoc_count(seen.self, OPC_TOPO_ASSOC_IN, OPC_OBJTYPE_STRM);
+        seen.through = *op_topo_assoc_count(seen.self, OPC_TOPO_ASSOC_THROUGH, OPC_OBJTYPE_STRM);
+        seen.in_wires = *op_topo_assoc_count(seen.self, OPC_TOPO_ASSOC_IN, OPC_OBJTYPE_STATWIRE);
+        seen.out0 = *op_topo_assoc(seen.self, OPC_TOPO_ASSOC_OUT, OPC_OBJTYPE_STRM, 0);
+        seen.far = *op_topo_connect(seen.out0, seen.self);
+        seen.by_name = *op_id_from_name(seen.parent, OPC_OBJTYPE_QUEUE, "q");
+        seen.q_obj = *op_topo_object(OPC_OBJTYPE_QUEUE, 0);
+        seen.subq_children = *op_topo_child_count(seen.by_name, OPC_OBJTYPE_SUBQ);
+        seen.nodes = *op_topo_object_count(OPC_OBJTYPE_NODE_FIX);
+        seen.hname_ok = *op_ima_obj_hname_get(seen.self) == "router.ip";
+        seen.type_ok = *op_id_to_type(seen.self) == ObjType::Processor && *op_id_to_type(seen.by_name) == ObjType::Queue;
+        seen.bad_obj = op_id_to_type(9999).error() == KpError::InvalidObject && !*op_id_check(9999) && *op_id_check(seen.self);
+        seen.dim_int = op_ima_obj_attr_get_int32(seen.self, "Mode").error() == KpError::TypeMismatch;
+    };
+    REQUIRE(net.run_until(sec(1)));
+    CHECK(net.errors().empty());
+    CHECK(seen.self == am);
+    CHECK(seen.parent == node);
+    CHECK(seen.timers == comp);
+    CHECK(seen.rows == 2);
+    CHECK(seen.row1 == row1);
+    CHECK(seen.dead == 40);
+    CHECK(seen.hello == 10.0);
+    CHECK(seen.mode);
+    CHECK(seen.count == 9600.0);
+    CHECK(seen.duration == 100.0);
+    CHECK(seen.exists);
+    CHECK(seen.missing);
+    CHECK(seen.set_ok);
+    CHECK(seen.out_streams == 1);
+    CHECK(seen.in_streams == 2);
+    CHECK(seen.through == 3);
+    CHECK(seen.in_wires == 1);
+    CHECK(seen.out0 == s1);
+    CHECK(seen.far == bm);
+    CHECK(seen.by_name == bm);
+    CHECK(seen.q_obj == bm);
+    CHECK(seen.subq_children == 3);
+    CHECK(seen.nodes == 1);
+    CHECK(seen.hname_ok);
+    CHECK(seen.type_ok);
+    CHECK(seen.bad_obj);
+    CHECK(seen.dim_int);
+    CHECK(net.hname(row0) == "router.ip.Timers.row_0");
+    CHECK(net.stream(s2)->from == bm);
+    CHECK(net.stream(s3)->attrs.dest_index == 1);
+    CHECK(net.statwire(w1)->attrs.src_stat == "Q.Len");
+    CHECK(net.model_json("a").has_value());
+    CHECK(net.model_json("zz").error() == KpError::NotFound);
+}
+
+TEST_CASE("packet field KPs, encapsulation, priority and stamps") {
+    Network net({.seed = 1});
+    REQUIRE(net.formats().add(packet::FormatDef{
+        "hdr", {packet::FieldDef::uint_("src", 16), packet::FieldDef::int_("ttl", 8), packet::FieldDef::real("w"),
+                packet::FieldDef::string("name"), packet::FieldDef::packet("data")}}));
+    auto a = add_scripted(net, "a");
+    const ObjId am = add_proc(net, "n", "a", "a");
+    std::vector<int> failed;
+    auto check = [&](bool c, int line) {
+        if (!c) failed.push_back(line);
+    };
+#define check(c) check((c), __LINE__)
+    a->on_init = [&](Process&) {
+        auto pk = *op_pk_create_fmt("hdr");
+        check(*op_pk_format(pk) == "hdr");
+        check(*op_pk_total_size_get(pk) == 16 + 8 + 64);
+        check(op_pk_nfd_set_int32(pk, "src", 500).has_value());
+        check(op_pk_nfd_set_int32(pk, "ttl", -3).has_value());
+        check(op_pk_nfd_set_dbl(pk, "w", 1.25).has_value());
+        check(op_pk_nfd_set(pk, "name", packet::Value{std::in_place_index<3>, std::string("ab")}).has_value());
+        check(!op_pk_nfd_set_int32(pk, "src", -1).has_value());        // unsigned field
+        check(!op_pk_nfd_set_dbl(pk, "src", 1.0).has_value());         // type mismatch
+        check(op_pk_nfd_set_int32(pk, "zzz", 1).error() == KpError::NotFound);
+        check(*op_pk_nfd_get_int32(pk, "src") == 500);
+        check(*op_pk_nfd_get_int64(pk, "ttl") == -3);
+        check(*op_pk_nfd_get_dbl(pk, "w") == 1.25);
+        check(*op_pk_nfd_get_dbl(pk, "src") == 500.0);
+        check(*op_pk_nfd_is_set(pk, "name") && !*op_pk_nfd_is_set(pk, "data"));
+        check(*op_pk_nfd_exists(pk, "ttl") && !*op_pk_nfd_exists(pk, "nope"));
+        check(*op_pk_nfd_size(pk, "name") == 16 && *op_pk_nfd_size(pk, "src") == 16);
+        check(*op_pk_nfd_type(pk, "w") == packet::FieldKind::Double);
+        check(*op_pk_nfd_name_to_index(pk, "ttl") == 1);
+        check(*op_pk_fd_max_index(pk) == 4);
+        check(*op_pk_fd_size(pk, 2) == 64);
+        auto inner = *op_pk_create(100);
+        const auto inner_id = inner.id();
+        check(op_pk_nfd_set_pkt(pk, "data", inner).has_value());
+        check(*op_pk_nfd_size(pk, "data") == 100);
+        check((*op_pk_nfd_access_pkt(pk, "data")).id() == inner_id);
+        auto taken = *op_pk_nfd_get_pkt(pk, "data");
+        check(taken.id() == inner_id && !*op_pk_nfd_is_set(pk, "data"));
+        check(op_pk_nfd_strip(pk, "name").has_value() && !*op_pk_nfd_is_set(pk, "name"));
+        // payload encapsulation
+        auto outer = *op_pk_create(40);
+        check(op_pk_encap(outer, std::move(taken)).has_value());
+        check(*op_pk_total_size_get(outer) == 140);
+        check((*op_pk_encap_pk_access(outer))->id() == inner_id);
+        check(op_pk_total_size_set(outer, 150).has_value() && *op_pk_bulk_size_get(outer) == 50);
+        check(!op_pk_total_size_set(outer, 10).has_value());
+        auto back = *op_pk_decap(outer);
+        check(back.id() == inner_id && *op_pk_total_size_get(outer) == 50 && !op_pk_decap(outer).has_value());
+        // copies, ids, priority, stamp
+        check(op_pk_priority_set(outer, 7.5).has_value() && *op_pk_priority_get(outer) == 7.5);
+        check(op_pk_stamp(outer).has_value() && *op_pk_stamp_mod_get(outer) == am && *op_pk_stamp_time_get(outer) == SimTime{});
+        check(*op_pk_creation_mod_get(outer) == am);
+        auto cp = *op_pk_copy(outer);
+        check(cp.id() != outer.id() && *op_pk_priority_get(cp) == 7.5 && *op_pk_tree_id(cp) == outer.id());
+        check(!op_pk_stamp_time_get(back).has_value());
+        // ICI on a packet
+        auto ici = packet::Ici{};
+        check(op_pk_ici_set(outer, ici).has_value() && *op_pk_ici_get(outer) != nullptr && *op_pk_ici_get(back) == nullptr);
+        check(op_pk_print(outer).has_value());
+        check(op_pk_destroy(outer).has_value() && !outer.valid() && !op_pk_destroy(outer).has_value());
+        check(op_pk_create_fmt("missing").error() == KpError::InvalidFormat);
+        (void)op_pk_destroy(pk);
+        (void)op_pk_destroy(cp);
+        (void)op_pk_destroy(back);
+    };
+#undef check
+    REQUIRE(net.run_until(sec(1)));
+    INFO("failed check lines: " << [&] { std::string t; for (int l : failed) t += std::to_string(l) + " "; return t; }());
+    CHECK(failed.empty());
+    CHECK(net.errors().empty());
+}
+
+TEST_CASE("ICI attribute KPs") {
+    Network net({.seed = 1});
+    REQUIRE(net.formats().add(packet::FormatDef{"ic", {packet::FieldDef::int_("n", 32), packet::FieldDef::real("v"),
+                                                        packet::FieldDef::string("s"), packet::FieldDef::uint_("p", 64)}}));
+    auto a = add_scripted(net, "a");
+    add_proc(net, "n", "a", "a");
+    std::vector<int> failed;
+    auto check = [&](bool c, int line) {
+        if (!c) failed.push_back(line);
+    };
+#define check(c) check((c), __LINE__)
+    int target = 0;
+    a->on_init = [&](Process&) {
+        auto ici = *op_ici_create("ic");
+        check(*op_ici_format(ici) == "ic");
+        check(op_ici_attr_set_int32(ici, "n", -9).has_value() && *op_ici_attr_get_int32(ici, "n") == -9);
+        check(op_ici_attr_set_int64(ici, "n", 12).has_value() && *op_ici_attr_get_int64(ici, "n") == 12);
+        check(op_ici_attr_set_dbl(ici, "v", 0.5).has_value() && *op_ici_attr_get_dbl(ici, "v") == 0.5);
+        check(op_ici_attr_set_str(ici, "s", "hi").has_value() && *op_ici_attr_get_str(ici, "s") == "hi");
+        check(op_ici_attr_set_ptr(ici, "p", &target).has_value() && *op_ici_attr_get_ptr(ici, "p") == &target);
+        check(*op_ici_attr_exists(ici, "v") && !*op_ici_attr_exists(ici, "q"));
+        check(op_ici_attr_get_str(ici, "n").error() == KpError::TypeMismatch);
+        check(op_ici_attr_get_dbl(ici, "q").error() == KpError::NotFound);
+        check(op_ici_create("nope").error() == KpError::InvalidFormat);
+        check(op_ici_print(ici).has_value());
+        packet::Ici bare;
+        check(op_ici_attr_set_dbl(bare, "v", 1.0).error() == KpError::InvalidFormat);
+        check(!*op_ici_attr_exists(bare, "v"));
+        check(op_ici_destroy(ici).has_value());
+    };
+#undef check
+    REQUIRE(net.run_until(sec(1)));
+    INFO("failed check lines: " << [&] { std::string t; for (int l : failed) t += std::to_string(l) + " "; return t; }());
+    CHECK(failed.empty());
+}
+
+TEST_CASE("subqueue KPs on a queue module, priority insertion by packet priority, op_q_*") {
+    Network net({.seed = 1});
+    auto a = add_scripted(net, "a");
+    ModuleAttrs ma;
+    ma.process_model = "a";
+    ma.subqueues = 2;
+    ma.pk_capacity = 3;
+    const ObjId n = *net.add_node("n");
+    const ObjId qm = *net.add_module(n, "q", ModuleKind::Queue, ma);
+    std::vector<int> failed;
+    auto check = [&](bool c, int line) {
+        if (!c) failed.push_back(line);
+    };
+#define check(c) check((c), __LINE__)
+    a->on_init = [&](Process&) {
+        auto p1 = *op_pk_create(10), p2 = *op_pk_create(20), p3 = *op_pk_create(30), p4 = *op_pk_create(40);
+        const auto i1 = p1.id(), i2 = p2.id(), i3 = p3.id();
+        (void)op_pk_priority_set(p1, 1);
+        (void)op_pk_priority_set(p2, 5);
+        (void)op_pk_priority_set(p3, 5);
+        check(*op_subq_pk_insert(0, std::move(p1), OPC_QPOS_PRIO) == OPC_QINS_OK);
+        check(*op_subq_pk_insert(0, std::move(p2), OPC_QPOS_PRIO) == OPC_QINS_OK);
+        check(*op_subq_pk_insert(0, std::move(p3), OPC_QPOS_PRIO) == OPC_QINS_OK);  // p2 p3 p1
+        check(*op_subq_pk_insert(0, std::move(p4), OPC_QPOS_TAIL) == OPC_QINS_FAIL);  // capacity 3
+        check(*op_subq_stat(0, OPC_QSTAT_OVERFLOWS) == 1.0);
+        check((*op_subq_pk_access(0, OPC_QPOS_HEAD))->id() == i2);
+        check((*op_subq_pk_access(0, 1))->id() == i3);
+        check((*op_subq_pk_access(0, OPC_QPOS_TAIL))->id() == i1);
+        check(*op_subq_stat(0, OPC_QSTAT_PKSIZE) == 3.0 && *op_subq_stat(0, OPC_QSTAT_BITSIZE) == 60.0);
+        check(!*op_subq_empty(0) && *op_subq_empty(1) && !*op_q_empty());
+        check(op_subq_empty(2).error() == KpError::InvalidSubqueue);
+        check(op_subq_pk_remove(1, OPC_QPOS_HEAD).error() == KpError::EmptyStream);
+        check(*op_subq_stat(1, OPC_QSTAT_UNDERFLOWS) == 1.0);
+        check(*op_q_stat(OPC_QSTAT_PKSIZE) == 3.0 && *op_q_stat(OPC_QSTAT_UNDERFLOWS) == 1.0);
+        check(*op_q_stat(OPC_QSTAT_PKSIZE_MAX) == 3.0);
+        auto r = *op_subq_pk_remove(0, OPC_QPOS_HEAD);
+        check(r.id() == i2);
+        (void)op_pk_destroy(r);
+        check(op_subq_flush(0).has_value() && *op_subq_empty(0) && *op_q_empty());
+        check(op_q_flush().has_value());
+        check(*op_q_stat(OPC_QSTAT_PKSIZE) == 0.0);
+        check(op_subq_priority_set().error() == KpError::Unimplemented);
+    };
+#undef check
+    REQUIRE(net.run_until(sec(1)));
+    INFO("failed check lines: " << [&] { std::string t; for (int l : failed) t += std::to_string(l) + " "; return t; }());
+    CHECK(failed.empty());
+    CHECK(net.module(qm)->subqueues().size() == 2);
+    CHECK(net.object_count() > qm + 2);  // two subqueue objects were created
+}
+
+TEST_CASE("statistics: local/global merge, scalars, annotation, results written to a run directory") {
+    Network net({.seed = 1});
+    std::vector<Event> log;
+    auto a = add_scripted(net, "a");
+    const ObjId m1 = add_proc(net, "n1", "a", "a");
+    const ObjId m2 = add_proc(net, "n2", "a", "a");
+    a->on_init = [&](Process& p) {
+        auto l = *op_stat_reg("G.Local", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL);
+        auto g = *op_stat_reg("G.Shared", OPC_STAT_INDEX_NONE, OPC_STAT_GLOBAL);
+        auto d = *op_stat_reg("G.Dim", 3, OPC_STAT_LOCAL);
+        REQUIRE(*op_stat_reg("G.Local", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL) == l);  // idempotent
+        REQUIRE(op_stat_valid(l));
+        REQUIRE(op_stat_annotate(l, "note"));
+        const double who = p.module().objid() == m1 ? 1.0 : 2.0;
+        REQUIRE(op_stat_write(l, who));
+        REQUIRE(op_stat_write_t(g, who, sec(0.5)));
+        REQUIRE(op_stat_write(g, who * 10));
+        REQUIRE(op_stat_write(d, 3.0));
+        REQUIRE(op_stat_scalar_write("Final", who));
+        REQUIRE(!op_stat_write(Stathandle{}, 1.0));
+        REQUIRE(!op_stat_reg("", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL));
+    };
+    REQUIRE(net.run_until(sec(1)));
+    REQUIRE(net.errors().empty());
+    REQUIRE(net.local_stat(m1, "G.Local"));
+    CHECK(*net.local_stat(m1, "G.Local") == std::vector<Sample>{{SimTime{}, 1.0}});
+    CHECK(*net.local_stat(m2, "G.Local") == std::vector<Sample>{{SimTime{}, 2.0}});
+    CHECK(net.local_stat(m2, "G.Dim", 3)->size() == 1);
+    CHECK(net.local_stat(m2, "G.Dim") == nullptr);
+    CHECK(net.module(m1)->find_stat("G.Local")->annotation == "note");
+    // merged by (time, module objid, order): t=0 writes first (m1 then m2), then the t=0.5 ones
+    CHECK(net.global_stat("G.Shared") ==
+          std::vector<Sample>{{SimTime{}, 10.0}, {SimTime{}, 20.0}, {sec(0.5), 1.0}, {sec(0.5), 2.0}});
+    CHECK(net.global_stat_names() == std::vector<std::string>{"G.Shared"});
+    REQUIRE(net.scalars().size() == 2);
+    CHECK(net.scalars()[0].owner == "n1.a");
+    CHECK(net.scalars()[1].value == 2.0);
+
+    const auto dir = std::filesystem::temp_directory_path() / ("netlab_process_kp_" + std::to_string(::getpid()));
+    std::filesystem::remove_all(dir);
+    auto w = results::RunWriter::create(dir, results::RunMeta{.run_id = 1, .seed = 1});
+    REQUIRE(w);
+    REQUIRE(net.write_results(*w));
+    REQUIRE(w->close());
+    auto run = results::RunReader::open(dir);
+    REQUIRE(run);
+    auto v = run->open_vector("n1.a", "G.Local");
+    REQUIRE(v);
+    CHECK(v->size() == 1);
+    CHECK(v->at(0) == std::pair<std::int64_t, double>{0, 1.0});
+    auto gv = run->open_vector(std::string(Network::kGlobalOwner), "G.Shared");
+    REQUIRE(gv);
+    CHECK(gv->size() == 4);
+    auto dv = run->open_vector("n2.a", "G.Dim [3]");
+    REQUIRE(dv);
+    CHECK(dv->size() == 1);
+    CHECK(run->scalars().records().size() == 2);
+    CHECK(run->scalars().find("n2.a", "Final")->value == 2.0);
+    std::filesystem::remove_all(dir);
+}
