@@ -1487,7 +1487,11 @@ KpResult<QIns> op_subq_pk_insert(int subq, packet::Packet pk, std::int32_t pos) 
     if (!q) return kp_fail(q.error());
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
     const double prio = pos == OPC_QPOS_PRIO ? m->network().packet_attrs().priority(pk.id()) : 0.0;
-    return (*q)->insert(std::move(pk), pos, prio, m->now());
+    const packet::PacketId id = pk.id();
+    const QIns r = (*q)->insert(std::move(pk), pos, prio, m->now());
+    // the packet is passed by value: on failure it is gone, so its attributes go too
+    if (r == QIns::Fail) m->network().packet_attrs().erase(id);
+    return r;
 }
 KpResult<packet::Packet> op_subq_pk_remove(int subq, std::int32_t pos) {
     NETLAB_KP_CTX(m);
