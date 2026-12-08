@@ -11,6 +11,15 @@ re-derived and is implemented independently. Items marked **[verified]** were re
 install; **[inferred]** means reconstructed from documentation knowledge or partial evidence
 and may deviate from OPNET in detail.
 
+Study sources used for this document (read only, nothing copied): the standard model library
+extracted on the server (node models `wlan_station_adv`, `ethernet_wkstn_adv`, the pipeline
+support header and the distance-based link-delay helper in `links/`), and the default bus
+pipeline-stage sources read from the Windows installation (txdel, closure, propdel, coll,
+error, ecc). The point-to-point stages use the same algorithms without the closure and
+collision steps. The Windows VM was not reachable during the final implementation session, so
+the radio stage *behaviour* remains **[inferred]** while the radio attribute and stage *order*
+is **[verified]** from the node models.
+
 ## 1. What a transceiver pipeline is
 
 In OPNET a packet does not simply "take `size/rate + delay`" to cross a link. Every transmission
@@ -160,11 +169,28 @@ signal, time weighted), `Sample` (mean/min/max/std of the samples).
 | radio rx | `radio receiver.received power (W)`, `radio receiver.signal/noise ratio (dB)` | Sample | per accepted/evaluated packet |
 | radio tx | `radio transmitter.# of receiver channels passing closure stage`, `% of receiver channels passing closure stage`, `# of receiver channels marked "valid" by channel match stage`, `% ... "valid" ...`, `# ... "noise" ...`, `% ... "noise" ...`, `# ... "ignore" ...`, `% ... "ignore" ...` | Sample | per transmission |
 
-Only the statistics requested through `StatRegistry::enable_vectors()` keep their sample
-series; all keep summaries. Results are written after the run (`Network::write_results`)
-through `results::RunWriter` (scalars: mean/sum-per-time/time-average; vectors: all samples).
-Statistics are written by exactly one node each (the node that owns the channel; link
-statistics for direction a->b belong to b's receiver), so partitions never share a statistic.
+Only the statistics requested through `StatRegistry::enable_vectors()` /
+`Network::request_vectors()` keep their sample series; all keep summaries. Results are written
+after the run (`Network::write_results`) through `results::RunWriter` (Sample statistics as a
+summary record, sum-per-time and time-average statistics as one scalar; vectors: all samples).
+A statistic with no sample is not written. Time-average statistics start at 0 at run start
+(`Statistic::start`), so a link that is idle for the first second has utilization 0 over it.
+
+Who records what (each `Statistic` object is written by exactly one node, so partitions
+never share one):
+* Transmitter side (the node owning the tx channel), for the tx channel **and** the link
+  direction: `busy`/`utilization` go to 1/100 at `start_tx` and back to 0 at `end_tx`
+  (if nothing is queued), `queuing delay` is sampled at `start_tx` (`start_tx - enqueue time`),
+  `throughput` counts the packet and its bits at `end_tx`, queue sizes change on enqueue /
+  dequeue.
+* Receiver side (the node owning the rx channel), for the rx channel **and** the link
+  direction: `low-level ... bit error rate`, `bit errors per packet`, `packet loss ratio`,
+  `collision status` are sampled at `end_rx` for every reception that completes (radio: every
+  *valid* reception; noise receptions are not counted), rx `throughput` counts completed
+  receptions, rx `busy`/`utilization` are 1/100 while at least one reception is in progress,
+  radio `received power (W)` is sampled at `start_rx` and `signal/noise ratio (dB)` once per
+  segment.
+* Bus link statistics are written by all taps, which the partitioner keeps in one partition.
 
 ## 4. Nodes, modules, streams, statwires
 
@@ -176,9 +202,16 @@ statistics for direction a->b belong to b's receiver), so partitions never share
   Each channel serialises transmissions (FIFO queue, one packet on the medium at a time);
   channels of one transmitter are independent.
 * Statwires: a module writes a named local statistic (`ModuleContext::stat_write`); every
-  statwire from that statistic delivers the value to the destination module (`on_statwire`) as
-  an event at the same time. Transceivers publish `busy` (tx and rx) and, for bus / radio
-  receivers, `collision status`, so a MAC can be wired like OPNET's Ethernet models.
+  statwire from that statistic delivers the value to the destination processor
+  (`on_statwire(wire, value)`) as an event at the same time. `wire` is `StatWireSpec::dst_index`
+  (OPNET's `instat [k]`), or, when left at `kAutoWireIndex`, the number of wires already
+  entering that processor. Transceivers publish per channel, named like OPNET's wire sources
+  (`channel [<i>] <stat>`): `channel [i] <kind> transmitter.busy` (1 at `start_tx`, 0 at
+  `end_tx`), `channel [i] <kind> receiver.busy`, `channel [i] bus receiver.collision status`
+  (1 when a collision is detected, 0 when the channel falls idle) and
+  `channel [i] radio receiver.received power (W)`, so a MAC can be wired like OPNET's Ethernet
+  models. A processor's own `stat_write` also feeds the `Statistic` of that name registered in
+  `setup()`.
 * Each node is one kernel module. Intra-node events use `schedule_self`; link deliveries use
   `Context::send(rx node, prop_delay)`. The kernel link lookahead is the smallest propagation
   delay of the link, so cross-partition delivery is always legal.
@@ -193,21 +226,48 @@ groups equals the requested partition count (ties broken by node index), so the 
 cross-partition lookahead is as large as possible. Groups are numbered in order of their lowest
 node index. The result depends only on the model, never on thread count.
 
-### 5.2 Model conventions
-* Module kinds `Transmitter`/`Receiver` carry module attrs: `transceiver` enum
-  `ptp`/`bus`/`radio` (default: kind of the link attached, else `ptp`), `channel count`, and per
-  channel `data rate`, `packet formats` (list of strings or comma string), `bandwidth`,
-  `min frequency`, `spreading code`, `power`, `modulation`, `processing gain`, `noise figure`,
-  `ecc threshold` (scalar = all channels, or list = per channel).
-* Promotion: a node-model attribute named `<module>.<attr>` overrides the module attr; node
-  instance attrs and scenario overrides apply on top (only promoted attributes, enforced by the
-  model validator). Node attributes `altitude` (Double) and `trajectory` (List of Compound
-  `time`, `x`, `y`, `altitude`) are read when present.
-* Link attributes as in 2.1; `delay` may be a Double (seconds) or the enum/string
-  `Distance Based`.
-* Process models are created by name through a `ProcessFactory` supplied by the caller
-  (the process-model module is separate); modules whose process model has no factory get an
-  inert behaviour when `InstantiateOptions::allow_missing_processes` is set.
+### 5.2 Model conventions (`instantiate()`)
+* Nodes are created in model order; `x`/`y` are metres, `altitude` (Double, metres) and
+  `trajectory` (List of Compound `time` s, `x`, `y`, `altitude`) are read as node attributes
+  when the node model declares them.
+* Attribute lookup: node `scenario override > node instance value > node-model default`;
+  link `override > link instance value > link-model default`; module attribute `a` of module
+  `m`: the node-level attribute named `m.a` (promotion: its effective node value, **including the
+  node-model default**, wins) else the module's own attribute. The model validator only lets
+  promoted attributes be overridden, so promotion is explicit in the node model.
+* Transmitter / receiver modules: `transceiver` (`ptp`/`point-to-point`, `bus`, `radio`) else
+  the kind of the link naming the module in `a_module`/`b_module`, else the common kind of all
+  links touching the node, else ptp; `channel count` (Int, default 1); per channel
+  `data rate` (bit/s), `packet formats` (list of strings or comma-separated string),
+  `bandwidth` (Hz), `min frequency` (Hz), `spreading code` (Int; anything else = none),
+  `power` (W), `modulation` (curve name), `processing gain` (dB), `noise figure`,
+  `ecc threshold`. A scalar applies to every channel; a list of numbers gives one value per
+  channel (the last repeats).
+* Process modules (`Processor`, `Queue`, `Generator`, `Sink`, `Other`) are created through the
+  `ProcessRegistry`: key = process model name, or the module kind name (`"Generator"`, `"Sink"`,
+  `"Queue"`, `"Processor"`, `"Other"`) when the module has no process model. The factory gets a
+  `ProcessSpec` with the effective module attributes (module attrs plus the process model's
+  declared attributes). Missing factory: error, or an inert behaviour when
+  `InstantiateOptions::allow_missing_processes` is set.
+* Connections: `Stream` -> `add_stream` (indices as given); `StatWire` -> `add_statwire` with an
+  automatic wire index (the `.nlm` validator fixes statwire indices to 0).
+* Links: `data rate` (else link model `rate_bps`; 0 = channels decide), `delay` (Double seconds,
+  or the string/enum `Distance Based`; for a bus the value is seconds per metre; else link model
+  `delay`), `distance based` (Bool), `ber` (else link model error rate when its error kind is
+  BitErrorRate), `propagation speed` / `propagation_speed` (m/s), `packet formats`, `simplex`
+  (Bool). Endpoint modules: the module named in `a_module`/`b_module` plus, when needed, the
+  first unconnected transceiver of the other type and the same kind on that node; unnamed
+  endpoints take the first unconnected transmitter/receiver of the link kind.
+* Bus links: every model link whose link model is `Bus` adds its two endpoints as taps of the
+  bus named by the link attribute `bus` (default: the link name); several model links with
+  the same `bus` form one bus (the first link's attributes win). Radio links need no link
+  object: the transceivers are simply radio.
+* Scenario statistics: every enabled `StatSelection` whose mode is not `Disabled` requests the
+  sample series of `(scope, name)`, where `scope` is `*`, a link name, a node name (matches all
+  its modules/channels) or a full owner string.
+* `Instance` carries the network, the effective seed (`InstantiateOptions::seed` > scenario
+  seed > 0), the scenario duration and name. The `Model` must outlive the instance when
+  `ProcessSpec::definition` pointers are kept.
 
 ## 6. Determinism
 * Per-node `PacketIdGenerator` stream = node index, per-node `Rng(seed, node_index)` and per
@@ -216,13 +276,45 @@ node index. The result depends only on the model, never on thread count.
 * Delay arithmetic: `tx_delay` in ps uses exact 128-bit integer `size * 1e12 / rate` with
   round-half-up when the rate is an integer number of bits per second; otherwise
   `llround(size / rate * 1e12)`. Distance-based delays go through `SimTime::from_seconds`.
+* Partition constraints (`Network::partition_constraints`): a point-to-point link contributes
+  its fixed `delay`, or `distance / propagation speed` when distance based and both ends are
+  static; it contributes 0 (ends must share a partition) when an end has a trajectory or the
+  link has a custom pipeline (whose propdel may return anything). Bus taps and all radio nodes
+  are chained with 0. `attach()` refuses an assignment that splits a 0 constraint and declares
+  the kernel links with exactly the constraint delay, which the default propdel stage
+  reproduces bit for bit, so a cross-partition `Context::send(prop_delay)` is always legal.
+* Radio segments: the bits of a reception that have arrived by `now` are
+  `size * (now - start_rx) / (end_rx - start_rx)` in 128-bit integer arithmetic; the error stage
+  runs over the difference to the previous segment boundary.
 
 ## 7. Tests (`netlab_netmodel_tests`)
-ptp transfer time equals txdel + propdel in ps; BER error stage error count within
-4 standard deviations of `n*p` plus exact edge cases; bus collision on a two-station bus;
-radio two-node link budget equal to Friis; channel occupancy serialisation; identical traces
-for a 16-node chain with 1 vs 4 partitions / threads; `.nlm` instantiation round trip;
-registered statistic names match the table above.
+* `transmission_delay` exactness (1/3 s = 333 333 333 333 ps, T1 frame times), bit-error
+  sampling edge cases and means, modulation curves (BPSK at 10 dB = 3.87e-6, clamping,
+  log-linear interpolation), band overlap, Friis and noise helpers, trajectories, default
+  stage behaviour (ptp, bus coll/ecc, radio chanmatch/power).
+* Partitioner: zero-delay groups, Kruskal order, numbering, order independence.
+* ptp: arrival time = txdel + propdel exactly in ps (T1 rate, odd packet sizes), queueing /
+  occupancy of a channel (3 packets, utilization 24 %), BER statistics (200 x 10 000 bits at
+  1e-3: error count within 4 sigma of 2000 -- a false failure has probability ~6e-5 and the
+  seed is fixed), ecc threshold 0 vs 1, independent channels, format rejection, statwires
+  (busy 1/0 with explicit and automatic wire indices), topology validation errors.
+* Bus: simultaneous transmissions collide at every tap (including the sender's own receiver),
+  a later lone transmission is accepted at exactly `1 ms + 200 m * 5 ns/m`, back-to-back
+  packets do not collide, collision statwire, co-location constraint.
+* Radio: two-node received power equals Friis to 1e-12 relative, SNR equals
+  `10 log10(P / (1e-26 * B))`, arrival at `start + 8 ms + d/c`, closure/chanmatch counters;
+  low-SNR BER through the BPSK curve (errors within 5 sigma of `n * BER(4 dB)`); interference
+  lowers the segment SNR by > 30 dB; closure range, band mismatch (`Ignore`) and a moving node
+  leaving the range.
+* Determinism: a 16-node duplex chain with random packet sizes and BER 1e-5 produces the same
+  merged trace (time, node, text, packet id), the same event count and bit-identical
+  statistics for 1, 4, 8 and 16 partitions on 1 to 8 threads.
+* Instantiation: `.nlm` write/load, attribute lookup and promotion rules, scenario overrides,
+  trajectory and altitude, channel attributes, vector selection, run with 2 partitions;
+  options and errors; bus and radio kinds from link model / `transceiver` attribute.
+* Statistic names registered for a ptp duplex link, a 2-channel bus tap and a radio
+  transceiver equal the table in §3 exactly; statistic kinds, vectors and results writing
+  through `results::RunWriter` / `RunReader`.
 
 ## 8. Known limitations / deviations
 * Radio `closure` default is planar range based; OPNET's default uses Earth-curvature
@@ -230,3 +322,9 @@ registered statistic names match the table above.
 * Background-utilisation ("bgutil") stage variants and link failure/recovery are not modelled.
 * OPNET samples bit errors by inverting the binomial CMF with one uniform draw; we use the
   rng module's binomial sampler (same distribution, different draw sequence).
+* Node failure / recovery (`node_failed`) is carried in `TransmissionData` but never set.
+* Packet ids use a 16-bit stream number = node index mod 65536; networks with more nodes may
+  issue duplicate packet ids (the packet module's limit).
+* Bus link `throughput` counts every transmission once (at the transmitter), not once per tap.
+* Radio receptions whose channel match is `Noise` are kept only as interference; they are not
+  counted in receiver throughput or loss statistics.
