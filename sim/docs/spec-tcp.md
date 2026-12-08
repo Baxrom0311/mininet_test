@@ -32,6 +32,15 @@ timer formula and preset value quoted below was re-checked against the files nam
 length-prefixed tokenizer over the binary `.pr.m`; the doubles in the preset tables were decoded from their IEEE-754 big-endian
 words. Corrections made in that pass are marked `(corrected)`.
 
+Independent fact-check (2026-12-08, third author): FSM state lists and counts (9 / 12 / 19 states; 11+7 / 35 / 76 transition
+conditions), every arc target and arc action of `tcp_conn_v3`, all `TCPC_*`/`TPALC_*`/`UDPC_*` codes, the timer and RTO formulas,
+the ISS clock, cwnd/ssthresh update sites, SACK block limits, statistic registrations, ICI field lists and defaults, packet field widths,
+the 17 node-model statistics, the application-name table, the TCB lookup helpers and the full attribute/preset binary were re-derived
+from the installed files with an independent tokenizer. Two factual errors and one unsound inference were found and fixed; they are
+marked `(fact-check)`: the TIME_WAIT timer is *restarted* (not cancelled) by events in TIME_WAIT (§5.6, §13.3), the Solaris 2.6/2.8/2.9
+presets store `Maximum ACK Delay` = 0.1 s (not 0.05), and the `As Specified` label of the `Full-Featured` preset cannot be resolved from
+the stored integer (§7.2, §15).
+
 Table of contents
 
 1. Module and process inventory, node wiring
@@ -465,7 +474,7 @@ Deviation from RFC 6298: no `rto = srtt + max(G, 4·rttvar)` form, no first-samp
 | max-retransmission (`max_retrans`) | instead of the next retransmission timer when the next attempt would exceed `Maximum Connect/Data Attempts` (attempt+1 > max) or, in interval mode, when the next timeout time minus the first-transmission time would exceed `Maximum Connect/Data Interval` (then scheduled exactly at start + interval) | log, `TCP.Connection Aborts (RST Sent)` +1, send RST (seq = SND.MAX), abort (application `ABORTED`, process destroyed) |
 | delayed ACK (`ack`) | 5.4 | send a pure ACK at SND.NXT (SYN re-sent if still unacknowledged) |
 | persist | when SND.UNA = SND.MAX and SND.WND = 0 (on ACK processing and on persist expiry) | if unsent data exists: send one byte of new data (URG if applicable), copy it to the unacknowledged buffer, advance SND.MAX, start a retransmission timer; else if no FIN sent and still zero window: re-arm the persist timer. The persist interval is the constant `Persistence Timeout` (no exponential backoff) quantised to the slow timer |
-| TIME_WAIT | entering TIME_WAIT | event TIMEOUT → CLOSED. Any other event in TIME_WAIT cancels the timer (so a retransmitted FIN that is ACKed leaves the connection in TIME_WAIT forever — see §13) |
+| TIME_WAIT | entering TIME_WAIT, and re-entering it through the default self-loop | event TIMEOUT → CLOSED. Any other FSM event in TIME_WAIT (a segment, a RECEIVE, …) cancels the pending timer in the exit executive and the enter executive of the self-loop schedules a fresh one at `now + 10 s`, so the 2MSL wait is **restarted** by every event, as RFC 793 §3.9 prescribes for a retransmitted FIN. The timer is therefore never left unarmed; only the ABORT* events skip the re-arm because they destroy the process `(fact-check)` |
 | all | cancelled in the termination block and on abort | |
 
 Slow-timer quantisation (`Timer Granularity` G ≠ Not Used): a timeout of length `T` requested at `now` fires at `ceil((ceil(now/G)·G + T)/G) · G`. With G = Not Used it fires at `now + T`. All timers except the delayed ACK use this; the delayed ACK uses the fast-timer grid of §5.4. `[timer.c]`
@@ -508,7 +517,7 @@ Negotiation: active side with `ECN Capability = Enabled` sets ECE+CWR on its SYN
 
 - CLOSE in ESTAB/CLOSE_WAIT → FIN scheduled (SEND_FIN); in SYN_RCVD → FIN scheduled and SYN-ACK resent (RSND_SYN_FIN); in LISTEN/SYN_SENT → CLOSED directly (application still receives `CLOSED` from the termination block). The FIN is sent when both buffers drain; it consumes one sequence number; `Send FIN with Data` (piggyback) allows the FIN flag on the last data segment, otherwise it is always a separate segment. A FIN resent after a timeout reuses the retransmission path.
 - ACK of our FIN: `fin_acked`; FINWAIT1 → FINWAIT2 (retransmission timer cancelled on entry).
-- TIME_WAIT lasts 10 s; a retransmitted peer FIN in TIME_WAIT is ACKed.
+- TIME_WAIT lasts 10 s measured from the last event processed in TIME_WAIT; a retransmitted peer FIN in TIME_WAIT is ACKed and restarts the 10 s wait `(fact-check)`.
 - Passive reset: a RST received in SYN_RCVD on a passive connection does not destroy the process: `TCP.Active Connection Count` −1, remote address/port restored to the originally specified (usually wildcard) values, dispatch key re-inserted, all buffers and the out-of-order list recreated, timers cancelled, flavour and variables re-initialised, `state_name = "LISTEN"`, `strm_index = −1` (uninitialised until the application re-opens), `cwnd`, `ssthresh`, RTT variables reset; the application gets `ABORTED` (so TPAL destroys its session and the application re-opens, which re-binds this TCB — §3.3). A RST in SYN_RCVD on an active connection, or in any synchronised state, aborts (ABORT_NO_RST).
 - Application ABORT: RST sent in SYN_RCVD/ESTAB/FINWAIT1/FINWAIT2/CLOSE_WAIT (seq = SND.NXT); no RST in LISTEN/SYN_SENT/CLOSING/LAST_ACK/TIME_WAIT.
 - Abort/termination: application notified once (`ABORTED` or `CLOSED`); manager notified with `tcp_status_ind` by remote interrupt code 10 (so it removes the TCB); dispatch slot freed; buffers, out-of-order records, SACK memory freed; all timers cancelled; LAN session record freed.
@@ -538,7 +547,7 @@ All attributes live under the compound `TCP Parameters` (one row). Types: int, d
 | Receive Buffer Adjustment | enum | None (0) | None=0, Windows Based=1, Solaris Based=2 | round the buffer to an even multiple / a multiple of the negotiated MSS |
 | Receive Buffer Usage Threshold | double, fraction of RCV BUFF | 0.0 | 0.0, 0.25, 0.5, 0.75, 1.0 | 0 → constant advertised window; else receiver SWS avoidance threshold (§5.4) |
 | Delayed ACK Mechanism | enum | Segment/Clock Based (1) | Clock Based=0, Segment/Clock Based=1 | §5.4 |
-| Maximum ACK Delay | double, s | 0.200 | 0.001, 0.050, 0.200 | fast-timer period for delayed ACKs; 0 → immediate ACKs (logged) |
+| Maximum ACK Delay | double, s | 0.200 | 0.001, 0.050, 0.200 (the Solaris 2.6/2.8/2.9 presets additionally store the raw value 0.1, §7.2) | fast-timer period for delayed ACKs; 0 → immediate ACKs (logged) |
 | Maximum ACK Segments | int | 2 | 1..5 | segments per ACK in Segment/Clock mode |
 | Slow-Start Initial Count | int, MSS | 2 | 1, 2, 4, As defined in RFC-2414=−1 | initial window in segments; −1 → min(4·MSS, max(2·MSS, 4380)) |
 | Fast Retransmit | toggle | Disabled (0) | Enabled=1, Disabled=0 | §4.5 |
@@ -583,14 +592,16 @@ Each preset is the base table of §7.1 with exactly the listed overrides (correc
 | Windows 98 [9] | Version/Flavor, Windows Based, Slow-Start Initial Count 1, Fast Retransmit Enabled, Fast Recovery Reno, Window Scaling Enabled, SACK Enabled, Initial RTO 3.0, Minimum RTO 0.5 |
 | Windows 2000 [11] | Version/Flavor, Receive Buffer 16384, Windows Based, Slow-Start Initial Count 2, Fast Retransmit Enabled, Duplicate ACK Threshold 2, Fast Recovery Reno, SACK Enabled, Timestamp Disabled, Retransmission Thresholds = `Windows 2000` (2 connect / 5 data attempts), Minimum RTO 0.5 |
 | Windows XP [8] | Version/Flavor, Receive Buffer 16384, Windows Based, Slow-Start Initial Count 1, Fast Retransmit Enabled, Duplicate ACK Threshold 2, Fast Recovery Reno, SACK Enabled (no Timestamp/threshold/RTO overrides) |
-| Solaris 2.6 [12] | Version/Flavor, Receive Buffer 8192, Solaris Based, Maximum ACK Delay 0.05, Fast Retransmit Enabled, Fast Recovery Reno, Window Scaling Passive, Timestamp Passive, Retransmission Thresholds = {Time Based, attempts N/A, Connect Interval 240 (Data Interval keeps 480)}, Initial RTO 0.5, Minimum RTO 0.2, Maximum RTO 240 |
-| Solaris 2.7 [13] | as Solaris 2.6 plus Selective ACK (SACK) Passive |
-| Solaris 2.8 [13] | Version/Flavor, Receive Buffer 24576, Solaris Based, Maximum ACK Delay 0.05, Slow-Start Initial Count 4, Fast Retransmit Enabled, Fast Recovery Reno, Window Scaling Passive, SACK Enabled, Timestamp Passive, Retransmission Thresholds = {Time Based, attempts N/A, Connect Interval 240}, Minimum RTO 0.4, Maximum RTO 60 (Initial RTO keeps 3.0) |
-| Solaris 2.9 [14] | as Solaris 2.8 with Receive Buffer 49152, ECN Capability Passive, Connect Interval 480 |
+| Solaris 2.6 [12] | Version/Flavor, Receive Buffer 8192, Solaris Based, Maximum ACK Delay **0.1** (a raw double `0x3FB999999999999A`, outside the attribute's symbol map) `(fact-check)`, Fast Retransmit Enabled, Fast Recovery Reno, Window Scaling Passive, Timestamp Passive, Retransmission Thresholds = {Time Based, attempts N/A, Connect Interval 240 (Data Interval keeps 480)}, Initial RTO 0.5, Minimum RTO 0.2, Maximum RTO 240 |
+| Solaris 2.7 [13] | as Solaris 2.6 plus Selective ACK (SACK) Passive, but with Maximum ACK Delay **0.05** (stored as the symbol `0.050`) `(fact-check)` |
+| Solaris 2.8 [13] | Version/Flavor, Receive Buffer 24576, Solaris Based, Maximum ACK Delay **0.1** (raw double, as in Solaris 2.6) `(fact-check)`, Slow-Start Initial Count 4, Fast Retransmit Enabled, Fast Recovery Reno, Window Scaling Passive, SACK Enabled, Timestamp Passive, Retransmission Thresholds = {Time Based, attempts N/A, Connect Interval 240}, Minimum RTO 0.4, Maximum RTO 60 (Initial RTO keeps 3.0) |
+| Solaris 2.9 [14] | as Solaris 2.8 (including Maximum ACK Delay 0.1) with Receive Buffer 49152, ECN Capability Passive, Connect Interval 480 |
 | HP-UX 10.x/11.x [12] | Version/Flavor, Receive Buffer 32768, Maximum ACK Delay 0.05, Slow-Start Initial Count As defined in RFC-2414, Fast Retransmit Enabled, Fast Recovery Reno, SACK Passive, Timestamp Passive, Retransmission Thresholds = `HP-UX 10.x/11.x` (Time Based 75/600), Initial RTO 0.5, Minimum RTO 0.5, Maximum RTO 60 |
-| Full-Featured [12] | Receive Buffer Adjustment "As Specified" (a label outside the enum map; the code reads the integer, which is 0 = None), Slow-Start As defined in RFC-2414, Fast Retransmit Enabled, Fast Recovery Reno, Window Scaling Enabled, SACK Enabled, ECN Capability Enabled, Nagle Algorithm Enabled, Timestamp Enabled, Retransmission Thresholds = `Attempts Based`, Initial RTO 1.0, Minimum RTO 0.5 |
+| Full-Featured [12] | Receive Buffer Adjustment "As Specified" (a label outside the enum map {None, Windows Based, Solaris Based}; see §15 — the integer stored next to *any* symbolic value in a preset row is 0, also next to `Solaris Based`, so it carries no information about the resolved value) `(fact-check)`, Slow-Start As defined in RFC-2414, Fast Retransmit Enabled, Fast Recovery Reno, Window Scaling Enabled, SACK Enabled, ECN Capability Enabled, Nagle Algorithm Enabled, Timestamp Enabled, Retransmission Thresholds = `Attempts Based`, Initial RTO 1.0, Minimum RTO 0.5 |
 
 Anything not listed in a row keeps the §7.1 base default (for example every Windows preset keeps Receive Buffer Usage Threshold 0.0 and Maximum ACK Delay 0.2, every Solaris preset keeps Maximum Data Interval 480).
+
+Encoding note for the attribute loader `[mgr.m]` `(fact-check)`: a preset cell holds *either* a symbol string (resolved through the attribute's symbol map at load time; the integer stored before the string is always 0 and must be ignored) *or* a raw value (an int followed by −1, or an IEEE-754 double followed by −1). Raw values need not appear in the symbol map: the Solaris 2.6/2.8/2.9 `Maximum ACK Delay` of 0.1 s is such a case (the map lists only 0.001, 0.050, 0.200), and the per-attribute base default is itself stored as a symbol string (e.g. `180` for `Maximum Connect Interval`, `8760` for `Receive Buffer`), so a symbol map that maps a numeric label to its number is required even for plain numeric attributes.
 
 ---
 
@@ -833,7 +844,7 @@ States: `init` (initial, two steps), `idle` (steady), forced `CREATE`, `SEND`, `
 
 1. **No checksum, no header-length nibble; `data_len` is the sequence-space length.** `[pk] [conn.c]`
 2. **Header size = 20 bytes + the options actually set** (§8.1, `[doc.pk]`). Option sizes are the padded on-wire sizes (window scale 4 instead of 3, SACK-permitted 4 instead of 2, timestamps 12 instead of 10); there is no header-length field, so the receiver never parses a header, it reads fields.
-3. **TIME_WAIT = 10 s**, not 2·MSL = 240 s; and any event in TIME_WAIT other than the timeout cancels the timer without re-arming it (a late peer FIN leaves a zombie connection until the end of the run). `[conn.c]`
+3. **TIME_WAIT = 10 s**, not 2·MSL = 240 s. Any event in TIME_WAIT other than the timeout restarts the 10 s timer (the exit executive cancels it, the enter executive of the self-loop re-arms it), which is the RFC 793 behaviour for a retransmitted FIN; only the duration deviates. `[conn.c]` `(fact-check; an earlier draft wrongly claimed the timer was cancelled without re-arming)`
 4. **In-window SYN in a synchronised state aborts without sending a RST** (RFC 793 says RST; RFC 5961 says challenge ACK). `[conn.c]`
 5. **ACK of unsent data** is answered with an ACK and otherwise ignored (RFC 793 behaviour) — matches. **Old duplicate ACK with data** is accepted for its data. `[conn.c]`
 6. **Slow start increments by one MSS per ACK and is clamped to ssthresh**; no ABC (RFC 3465). Congestion avoidance adds `MSS²/cwnd` (at least 1 byte). `[conn.c]`
@@ -911,7 +922,7 @@ T-25 **Passive reset**: a listener that received a SYN and then a RST returns to
 
 T-26 **Active Connection Threshold = 1**: the second active OPEN on a node returns `conn_id = −1`, `Blocked Connection Count` = 1; a second incoming SYN while one connection is active is answered with RST+ACK.
 
-T-27 **Graceful close sequence**: client CLOSE after data: FIN (separate segment unless `Send FIN with Data`), FINWAIT1 → FINWAIT2 on its ACK, → TIME_WAIT on the peer FIN (ACKed), → CLOSED exactly 10 s later; the server goes CLOSE_WAIT (`FIN_RECEIVED` to the application once its buffer is drained), LAST_ACK on its CLOSE, CLOSED on the final ACK; both applications get `CLOSED`; `Active Connection Count` returns to 0 on both nodes; simultaneous close yields CLOSING → TIME_WAIT.
+T-27 **Graceful close sequence**: client CLOSE after data: FIN (separate segment unless `Send FIN with Data`), FINWAIT1 → FINWAIT2 on its ACK, → TIME_WAIT on the peer FIN (ACKed), → CLOSED exactly 10 s after the last event processed in TIME_WAIT (10 s after entry when nothing else arrives); the server goes CLOSE_WAIT (`FIN_RECEIVED` to the application once its buffer is drained), LAST_ACK on its CLOSE, CLOSED on the final ACK; both applications get `CLOSED`; `Active Connection Count` returns to 0 on both nodes; simultaneous close yields CLOSING → TIME_WAIT.
 
 T-28 **FIN in SYN_RCVD** (server CLOSE before the handshake completes): SYN-ACK is resent together with the FIN marking (RSND_SYN_FIN), ssthresh/cwnd reduced but no attempt counted; the connection ends in FINWAIT1 → … normally.
 
@@ -935,15 +946,19 @@ T-37 **Determinism**: all of the above produce bit-identical statistics for 1, 2
 
 T-38 **OPNET comparison** (multi-seed, aggregate): (a) single bulk FTP transfer client→server over a 1 Mbit/s, 50 ms link with the `Default` preset — compare download time, retransmission count, cwnd trajectory shape; (b) same with a 1 % random loss (deterministic drop list extracted from OPNET's trace) — compare retransmission count and throughput within 5 %; (c) HTTP with Nagle Enabled — page response time within 5 %; (d) `SACK` preset vs. `Reno` preset under 2 % loss — ordering of throughputs must agree.
 
+T-39 **TIME_WAIT restart** (analytic, §5.6; added by the fact-check): client enters TIME_WAIT at t1; drop the client's final ACK so the server retransmits its FIN, arriving at t1 + 3 s: the client answers with a pure ACK (`ack = RCV.NXT`), stays in TIME_WAIT, and the `tcp_conn_v3` process is destroyed at t1 + 13 s, not t1 + 10 s; a second retransmitted FIN at t1 + 9 s moves the destruction to t1 + 19 s. The `tcp_status_ind` with `CLOSED` reaches the application once, on entry to TIME_WAIT, and `Active Connection Count` drops to 0 only when the process is destroyed. The server, in LAST_ACK, goes CLOSED on the first ACK that covers its FIN.
+
+T-40 **Preset decoding** (analytic, §7.2; added by the fact-check): a node with `TCP Parameters = Solaris 2.6` ACKs a lone data segment received at t = 0.73 s at t = 0.8 s (grid 0.1 s), one with `Solaris 2.7` at t = 0.75 s (grid 0.05 s), and one with `Windows XP` at t = 0.8 s (base default 0.2 s); the loader must therefore accept a raw double that is absent from the `Maximum ACK Delay` symbol map. A node with `Solaris 2.9` advertises 49152 in the SYN and uses `Maximum Connect Interval 480` (SYN retransmissions stop with a RST at first-SYN time + 480 s); `HP-UX 10.x/11.x` exposes `Version/Flavor = "HP-UX 10.x.11.x"` (with the dot) in its attribute dump. Every preset row count in the §7.2 table equals the number of overrides the loader reports.
+
 ---
 
 ## 15. Open points
 
-Resolved in the verification pass (kept for traceability): packet-size semantics of unset fields (§8.1, from `[doc.pk]`: only set fields count); the integer overrides inside the Windows/Solaris/NT presets (§7.2, decoded from the binary); the `Maximum Connect Interval` base default (180 s, a stored double); the content of the `Time Based` preset row (it only switches the mode and blanks the attempt counts — intervals stay 180/480).
+Resolved in the verification pass (kept for traceability): packet-size semantics of unset fields (§8.1, from `[doc.pk]`: only set fields count); the integer overrides inside the Windows/Solaris/NT presets (§7.2, decoded from the binary); the `Maximum Connect Interval` base default (180 s; stored as the symbol `180`, whose map entry is the double 180.0 `(fact-check)`); the content of the `Time Based` preset row (it only switches the mode and blanks the attempt counts — intervals stay 180/480).
 
 Still open:
 
 1. `tcp_traffic_analyzer` (a separate node/process model in the `tcp` directory) is out of scope here.
 2. Behaviour of `op_pk_send` vs `op_pk_send_forced` ordering between TCP's data stream and the installed ICI is kernel-level (see `sim/docs/kernel.md`); the TCP model relies on forced sends whenever an ICI is reused.
-3. The `Full-Featured` preset stores the label `As Specified` for `Receive Buffer Adjustment`; the stored integer is 0 (None). Our attribute loader must accept a symbol that is absent from the enum map and fall back to the stored integer, as OPNET evidently does.
+3. The `Full-Featured` preset stores the label `As Specified` for `Receive Buffer Adjustment`. The integer stored beside a symbolic preset value is always 0 (it is 0 beside `Solaris Based` too), so it does **not** tell us what OPNET resolves this label to `(fact-check)`. Candidates: OPNET's attribute loader rejects the unknown symbol and keeps the base default `None` (the most likely reading of "as specified", i.e. "use the buffer size as configured"), or it logs a warning and leaves the integer 0 (= `None`); both give `None`, but this must be confirmed by a VM run of the `Full-Featured` preset with `Receive Buffer 10000` and MSS 1460 (`None` → advertised 10000; `Windows Based` → 11680; `Solaris Based` → 10220, see T-32). Our loader must at least accept a symbol absent from the enum map without aborting and must log it.
 4. The multi-seed comparison runs of T-38 have not been executed yet; they need the validation harness (HANDOFF step 2).
