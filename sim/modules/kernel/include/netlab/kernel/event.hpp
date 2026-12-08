@@ -2,11 +2,11 @@
 // Basic kernel vocabulary: ids, the total event-ordering key, handles, errors, messages.
 #include <compare>
 #include <cstdint>
-#include <functional>
 #include <memory>
 #include <string_view>
 
 #include "netlab/core/time.hpp"
+#include "netlab/kernel/function.hpp"
 
 namespace netlab::kernel {
 
@@ -28,11 +28,18 @@ struct EventKey {
 };
 
 // Handle to a scheduled event. Value-type; becomes stale once the event ran or was cancelled.
+// `owner` is the partition (queue) that owns the event. For a cross-partition event obtained
+// from Context::send_cancellable the handle refers to the *sender's* record of the event and
+// `owner` carries kRemoteHandleFlag; such a handle is only meaningful to the sending partition.
+inline constexpr std::uint32_t kRemoteHandleFlag = 0x80000000u;
+
 struct EventHandle {
     std::uint32_t slot = 0;
-    std::uint32_t gen = 0;  // 0 == invalid
+    std::uint32_t gen = 0;    // 0 == invalid
     std::uint32_t owner = 0;  // partition (queue) that owns the event; foreign handles are ignored
     constexpr bool valid() const { return gen != 0; }
+    constexpr bool remote() const { return (owner & kRemoteHandleFlag) != 0; }
+    constexpr std::uint32_t owner_partition() const { return owner & ~kRemoteHandleFlag; }
     constexpr bool operator==(const EventHandle&) const = default;
 };
 
@@ -46,11 +53,13 @@ enum class Error {
     NoLink,              // cross-partition send without a declared link
     LookaheadViolation,  // cross-partition delay smaller than the link lookahead
     Running,             // structural change attempted while running
+    IoError,             // trace file could not be written or read
 };
 
 std::string_view to_string(Error e);
 
-using Callable = std::function<void()>;
+// Callables may own move-only state (e.g. unique_ptr payloads).
+using Callable = MoveOnlyFunction<void()>;
 
 // Payload of a delivered event. `from` is filled in by the kernel.
 struct Message {
