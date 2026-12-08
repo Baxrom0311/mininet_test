@@ -68,7 +68,7 @@ target_link_libraries(nlmpack PRIVATE netlab_model_json)
 # --- tests ---------------------------------------------------------------------------------
 add_executable(netlab_model_tests
   tests/test_helpers.cpp tests/test_roundtrip.cpp tests/test_validate.cpp
-  tests/test_hostile.cpp tests/test_scale.cpp tests/test_json.cpp)
+  tests/test_hostile.cpp tests/test_scale.cpp tests/test_json.cpp tests/test_adversarial.cpp)
 target_include_directories(netlab_model_tests PRIVATE tests)
 target_compile_definitions(netlab_model_tests PRIVATE NLM_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data")
 target_include_directories(netlab_model_tests SYSTEM PRIVATE ${NLM_GEN_DIR} ${NLM_FB_INCLUDE})  # hostile tests craft buffers

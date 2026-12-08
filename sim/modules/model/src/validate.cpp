@@ -188,6 +188,19 @@ Res check_named_values(const Path& base, const char* field, const std::vector<Na
 
 bool kind_ok(ValueKind k) { return static_cast<std::uint8_t>(k) <= static_cast<std::uint8_t>(ValueKind::Compound); }
 
+// Exact comparison of an int64 against a double bound (no int64 -> double rounding).
+constexpr double kTwo63 = 9223372036854775808.0;
+bool int_below(std::int64_t v, double lo) {
+    if (lo >= kTwo63) return true;
+    if (lo < -kTwo63) return false;
+    return v < static_cast<std::int64_t>(std::ceil(lo));
+}
+bool int_above(std::int64_t v, double hi) {
+    if (hi >= kTwo63) return false;
+    if (hi < -kTwo63) return true;
+    return v > static_cast<std::int64_t>(std::floor(hi));
+}
+
 // Conformance of `v` to a (kind, def) pair; def supplies enum values / fields / range.
 Res conform(const Path& path, const Value& v, ValueKind kind, const AttrDef& def, int depth) {
     if (depth > kMaxValueDepth) return fail(path, "value nesting deeper than 32", ErrorCode::LimitExceeded);
@@ -197,7 +210,7 @@ Res conform(const Path& path, const Value& v, ValueKind kind, const AttrDef& def
         case ValueKind::Bool:
         case ValueKind::String: return std::nullopt;
         case ValueKind::Int:
-            if (def.has_range && (static_cast<double>(v.i) < def.min || static_cast<double>(v.i) > def.max))
+            if (def.has_range && (int_below(v.i, def.min) || int_above(v.i, def.max)))
                 return fail(path, "value " + std::to_string(v.i) + " outside range");
             return std::nullopt;
         case ValueKind::Double:
@@ -213,11 +226,22 @@ Res conform(const Path& path, const Value& v, ValueKind kind, const AttrDef& def
             return std::nullopt;
         case ValueKind::Compound: {
             std::unordered_set<std::string_view> present;
+            // Hostile schemas can be very wide: index lookups (never iterated, so order-free).
+            std::unordered_map<std::string_view, const AttrDef*> by_name;
+            const bool wide = def.fields.size() > 16;
+            if (wide) {
+                by_name.reserve(def.fields.size() * 2);
+                for (const auto& d : def.fields) by_name.emplace(std::string_view(d.name), &d);
+            }
             for (std::size_t i = 0; i < v.fields.size(); ++i) {
                 const auto p = at(path, "fields", i);
                 const AttrDef* fd = nullptr;
-                for (const auto& d : def.fields)
-                    if (d.name == v.fields[i].name) { fd = &d; break; }
+                if (wide) {
+                    if (auto f = by_name.find(std::string_view(v.fields[i].name)); f != by_name.end()) fd = f->second;
+                } else {
+                    for (const auto& d : def.fields)
+                        if (d.name == v.fields[i].name) { fd = &d; break; }
+                }
                 if (!fd) return fail(dot(p, "name"), "unknown compound field '" + v.fields[i].name + "'");
                 present.insert(std::string_view(v.fields[i].name));
                 if (auto e = conform(dot(p, "value"), v.fields[i].value, fd->kind, *fd, depth + 1)) return e;
@@ -503,11 +527,24 @@ std::expected<void, Error> validate(const Model& m) {
             if (!s.parent.empty()) {
                 if (auto e = check_name(dot(p, "parent"), s.parent)) return e;
                 if (!sn_idx.count(std::string_view(s.parent))) return fail(dot(p, "parent"), "unknown subnet '" + s.parent + "'");
-                std::size_t cur = i, steps = 0;
-                while (!m.subnets[cur].parent.empty()) {
+            }
+        }
+        {
+            // Parent-chain cycles, linear time: 0 unvisited, 1 on the current walk, 2 known acyclic.
+            std::vector<std::uint8_t> state(m.subnets.size(), 0);
+            std::vector<std::size_t> walk;
+            for (std::size_t i = 0; i < m.subnets.size(); ++i) {
+                walk.clear();
+                std::size_t cur = i;
+                while (state[cur] == 0) {
+                    state[cur] = 1;
+                    walk.push_back(cur);
+                    if (m.subnets[cur].parent.empty()) break;
                     cur = sn_idx.at(std::string_view(m.subnets[cur].parent));
-                    if (++steps > m.subnets.size()) return fail(dot(p, "parent"), "subnet parent chain is cyclic");
                 }
+                if (state[cur] == 1 && !m.subnets[walk.back()].parent.empty())
+                    return fail(dot(at(kRoot, "subnets", i), "parent"), "subnet parent chain is cyclic");
+                for (auto w : walk) state[w] = 2;
             }
         }
 
