@@ -30,6 +30,16 @@ the IP sources), the fragmentation arithmetic, the TTL/hop-count rules, the rout
 backup-promotion path, the RED/WFQ/CAR code and the default QoS profile numbers were re-read against
 the source files; the only correction needed was the CAR debt initialisation (14.7, 20.17).
 
+Third pass (independent fact-check, ~45 facts re-derived from the install): four errors were found
+and corrected — (a) the reassembly buffer **does** have a 120 s timed flush (10.5, 18, 20.4, test 15;
+the earlier text claimed the constant was unused); (b) the failure/recovery transition of
+`ip_dispatch` is keyed on the observer codes -9001..-9004, not on the unused constant -99 (6.1, 12.4,
+13.9, 18); (c) the distributed CPU's service-completion event is a process interrupt from the CPU
+resource manager, not a self interrupt (12.2); (d) the built-in "Default" ping pattern that is
+registered when no "IP Attribute Config" node exists is stored under a database key the ICMP process
+never reads, so in OPNET it is unreachable (15.2, 20.20, test 36). Minor gaps filled: route-table
+threshold initialisation (13.1), protocol numbers 59/60 (7.1), the recursion bound wording (13.3).
+
 Scope of this spec: IPv4 unicast/broadcast forwarding, interface table, common route table (FIB),
 static/default routes, fragmentation/reassembly, TTL, ICMP echo ("ping"), processing-delay models
 (central/slot/cloud), output queuing (FIFO/PQ/CQ/WFQ/WRR/MWRR/DWRR/MDRR, RED/WRED, LLQ, CAR,
@@ -305,13 +315,16 @@ time so that all IP modules in the network complete each phase before any starts
 | 7 | `wait_2` | no | schedule self-interrupt now | record type | SELF -> `cmn_rte_tbl` / phase-2 init (6.3) |
 | 2 | `cmn_rte_tbl` | no | schedule self-interrupt now | record type | SELF and node has >=1 interface -> `init_too` / distribute routing info (6.4); node has 0 interfaces -> `inactive` |
 | 3 | `init_too` | no | schedule self-interrupt now | cleanup of auto-addressing, discover `ip_encap` streams, create QoS/output children and the routing child, load balancer init, HAIPE exports | SELF -> `idle` |
-| 4 | `idle` | no | – | capture interrupt type/code, determine invoker (direct interrupt vs. invoked by a child) | CHILD_INVOCATION (indirect invocation) -> `idle` / forward packet (11); STRM_INTRPT (stream interrupt reaching the parent) -> `idle` / destroy + log unknown input stream; MCAST_RSVP_VPN (remote interrupt from an application/RSVP/VPN) -> `idle`; FAIL_REC (remote interrupt code -99 from ip_observer) -> `idle` / failure-recovery handling (13.9); DYN_ASSIGNMENT (remote interrupt, DHCP address assignment) -> `idle`; MANET_GRP -> `idle` |
+| 4 | `idle` | no | – | capture interrupt type/code, determine invoker (direct interrupt vs. invoked by a child) | CHILD_INVOCATION (indirect invocation) -> `idle` / forward packet (11); STRM_INTRPT (stream interrupt reaching the parent) -> `idle` / destroy + log unknown input stream; MCAST_RSVP_VPN (remote interrupt from an application/RSVP/VPN) -> `idle`; FAIL_REC (direct invocation whose interrupt code is one of the observer codes -9001..-9004, delivered by `ip_observer` as a forced remote interrupt) -> `idle` / failure-recovery handling (13.9); DYN_ASSIGNMENT (remote interrupt, DHCP address assignment) -> `idle`; MANET_GRP -> `idle` |
 | 5 | `inactive` | no | print trace "no active interfaces" | destroy any packet that arrives | default -> `inactive` |
 
 Transition macros [ip_dispatch.pr.c]: SELF_NOTIFICATION = self interrupt; INACTIVE = total interface
 count is 0; CHILD_INVOCATION = invoked indirectly by a child process; STRM_INTRPT = stream interrupt
 delivered to the parent (only happens for streams that were not registered to a child, i.e. an
-interface missing from the table); FAIL_REC = direct invocation with remote-interrupt code -99.
+interface missing from the table); FAIL_REC = direct invocation with an interrupt code strictly
+between -9010 and -9000 (the window reserved for the observer codes of 12.4). A constant -99
+("IP fail/rec code") is defined in the process but never used; MANET_GRP covers remote codes in
+[-9000, 0), MCAST_RSVP_VPN remote codes >= 0, DYN_ASSIGNMENT the remote code -10000.
 
 ### 6.2 Phase-1 initialisation (`init` enter) [ip_dispatch.pr.c]
 
@@ -415,7 +428,8 @@ install hook). `ip_encap` detects a router by the presence of `gateway node` [ip
 
 Protocol numbers are obtained by name through the higher-layer protocol registry
 [ip_higher_layer_proto_reg_sup.h]: ICMP 1, IGMP 2, IP-in-IP 4, TCP 6, IGRP 9, UDP 17, IPv6 41,
-Routing ext hdr 43, RSVP 46, GRE 47, ESP 50, ICMPv6 58, OSPF 89, EIGRP 88, PIM 103, L2TP 115,
+Routing ext hdr 43, RSVP 46, GRE 47, ESP 50, ICMPv6 58, "Mobile IPv6 no next header" 59,
+Destination ext hdr 60, OSPF 89, EIGRP 88, PIM 103, L2TP 115,
 IS-IS 124, mobility ext hdr 135, DSR 200, AODV 201, GRP 202, GTP 253, TORA 254, Mobile IP 300,
 background tracer -2, unspecified -1. Custom higher-layer protocols get ids from 500 upward.
 
@@ -710,11 +724,18 @@ the segment's parent packet, so `ident` uniqueness per node is what makes this c
 payload is now complete, it is placed back into the *last arriving fragment's* datagram, whose
 header gets `frag_len = orig_len`, `offset = 0`, `frag = 0`, bulk size = reassembled payload size,
 and that datagram (with the last fragment's routing ICI) is delivered. Otherwise the fragment and its
-ICI are destroyed and nothing is delivered. A constant reassembly timeout of 120 s is declared in
-the header (`ip_frag_sup_v3.h`) but no timeout logic exists in the support code (verified: the whole
-174-line `ip_frag_sup_v3.ex.c` contains only insert/print/error helpers and no interrupt scheduling,
-and the constant has no user anywhere in `ip/*.c`): incomplete datagrams stay in the buffer forever. There is no limit
-on concurrent reassemblies and no overlap handling; fragment order does not matter.
+ICI are destroyed and nothing is delivered. **Reassembly timeout: 120 s**, enforced by the kernel,
+not by the model code: right after creating the three SAR buffers in phase-1 initialisation,
+`ip_dispatch` sets the reassembly buffer's "timed flush" option to the constant
+`IPC_REASSEMBLY_TIMEOUT` = 120 (seconds) [ip_dispatch.pr.c, ip_frag_sup_v3.h]. The support file
+`ip_frag_sup_v3.ex.c` itself contains only insert/print helpers; the flushing is done inside the
+kernel segmentation/reassembly package, which discards a partially reassembled payload (and the
+segments already inserted for it) once the timeout has elapsed without completion. The reference
+point of the timer (first segment of that payload inserted) is the documented behaviour of the
+kernel option and is **inferred**, not readable in the model sources; no statistic and no log entry
+are written by IP when a flush happens, and the datagram shells of the discarded fragments were
+already destroyed at insertion time. There is no limit on concurrent reassemblies and no overlap
+handling; fragment order does not matter.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -797,7 +818,7 @@ FIFO shared by all interfaces; only one packet is in service at a time.
 | # | State | Forced? | Purpose | Transitions |
 |---|---|---|---|---|
 | 0 | `init` | yes (initial) | – | default -> `ip_distrib_cpu_wait` / inits (below) |
-| 1 | `ip_distrib_cpu_wait` | no | wait | PROCESSING_DONE (self interrupt = central service finished) -> `check_next` / send-or-forward the head packet; default (indirect invocation by the parent with a packet, or process interrupt from a slot carrying an `ip_rte_slot` ICI) -> `check` / take the new packet |
+| 1 | `ip_distrib_cpu_wait` | no | wait | PROCESSING_DONE (direct invocation by a **process interrupt** = the CPU resource manager reports the central service finished; same mechanism as 12.1, verified in the transition macro) -> `check_next` / send-or-forward the head packet; default (indirect invocation by the parent with a packet, or process interrupt from a slot carrying an `ip_rte_slot` ICI) -> `check` / take the new packet |
 | 2 | `check` | yes | – | CPU idle **and** buffer non-empty -> `dequeue`; default -> `ip_distrib_cpu_wait` |
 | 3 | `dequeue` | yes | – | default -> `ip_distrib_cpu_wait` / start processing the head packet |
 | 4 | `check_next` | yes | – | buffer non-empty -> `dequeue`; default -> `ip_distrib_cpu_wait` |
@@ -855,9 +876,14 @@ trans_delay`; write `IP.Packet Latency (sec)` = latency; for smart interfaces cr
 | 1 | `init` | yes (initial) | take the shared module memory, own module id and node id | default -> `obsrv` |
 | 0 | `obsrv` | no | on every interrupt: if its type is FAIL or RECOVER call the fail/recovery handler (13.9); other interrupt types are ignored | default -> `obsrv` |
 
-The handler translates the kernel FAIL/RECOVER interrupt (which names the failed object) into a
-callback to the IP root with codes -9001 (link fail), -9002 (link recover), -9003 (node fail),
--9004 (node recover) and notifies every registered client process (routing protocols, MPLS) [13.9].
+The handler translates the kernel FAIL/RECOVER interrupt (which names the failed object) into
+codes -9001 (link fail), -9002 (link recover), -9003 (node fail), -9004 (node recover)
+[ip_observer.h: limit -9000, lower limit -9010] and delivers that code as a **forced remote
+interrupt** (`op_intrpt_force_remote`, i.e. executed immediately, not scheduled) to every client
+module registered for the matching key (this node's name, "Any", "Any_Node"/"Any_Link"): the IP
+root itself (whose FAIL_REC transition in 6.1 matches exactly this code window) and the routing
+protocols/MPLS that registered as clients [ip_observer.pr.c, 13.9]. A link event that is not
+attached to a local interface is ignored.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -873,7 +899,9 @@ pointer to the originating protocol's own route object, **administrative distanc
 list**, **backup list**}. A next hop = {address, insertion time, metric, port info (interface table
 index + minor port, or MPLS info), keys of the destination-hash cache}. A backup = {protocol id,
 admin distance, source object}. Table-wide: `usage_threshold` (Multipath Routes Threshold; -1 =
-unlimited), `load_type` (0 packet-based, 1 destination-based), entry count, six update statistic
+unlimited; the table is created with threshold **1** so that passive-RIP hosts, which never read
+the router attribute, use a single next hop, and routers then overwrite it from the attribute
+[ip_cmn_rte_table.ex.c]), `load_type` (0 packet-based, 1 destination-based), entry count, six update statistic
 handles (17.4), last update time, convergence handle, `gateway_of_last_resort`,
 `best_default_route`, lists of resolved and unresolved default routes, destination-source hash
 cache for destination-based load balancing.
@@ -935,7 +963,8 @@ over the sum of reciprocals) — so equal metrics give uniform per-packet (or pe
 destination-based) spreading. Return next hop (routes over tunnels with invalid next hop return the
 destination itself), port info and source protocol. **Recursive lookup**: repeat the lookup on the
 next hop until the port info is a real interface (directly connected); a loop (next hop seen before)
-or more than 15 iterations -> log "invalid routing table" and fail. When the route entry itself is
+or a lookup index above 14 (i.e. the 16th resolution step; at most 15 steps are allowed) -> log
+"invalid routing table" and fail. When the route entry itself is
 requested (tracers), a multi-next-hop entry is returned only if all hops are directly connected.
 
 ### 13.4 Static routes [ip_rte_table_v4.ex.c, ip_cmn_rte_table.ex.c]
@@ -1187,9 +1216,16 @@ Count` (-1 unlimited), `Inter-repetition Time` (distribution)}. A pattern (`IP P
 rows, `Details`) = {`Interval` s, `Packet Size` bytes (default 64; symbols 64/128/1024), `Count`
 (default 5; "Unlimited" = -1), `Timeout` s (default 20), `Record Route` (default disabled),
 `IP Version` (default IPv4)}; built-in rows: "Default", "Record Route", "Default (IPv6)",
-"Record Route (IPv6)". When no config node exists the code registers "Default" = {interval 1 s,
-64 bytes, count 5, timeout 20 s, no record route}. Specifications whose IP version is not active on
-the node are ignored. At most 32 specifications per node get statistics.
+"Record Route (IPv6)". When no "IP Attribute Config" node is present in the network (no process
+registered with `protocol` = "ip_attribute_object"), the IP support code registers a fallback
+pattern "Default" = {interval 1 s, 64 bytes, count 5, timeout 20 s, no record route}
+[ip_attr_def_support.ex.c] — **but under the database category "IP Ping Information", whereas the
+ICMP process looks patterns up under the category "IP Ping Parameters"** (the name of the config
+node's attribute, which is the key the attribute definer uses) [ip_icmp.pr.c,
+ip_attribute_definer.pr.m]. The two keys never meet, so in OPNET 14.5 a ping demand in a network
+without an "IP Attribute Config" node is always ignored with the "unknown pattern" log; ping only
+works when the config node exists. See 20.20 for our decision. Specifications whose IP version is
+not active on the node are ignored. At most 32 specifications per node get statistics.
 
 Scheduling: first request at `start_time` (session 1, request 1). After each request: if count is
 unlimited or `sent < count`, schedule the next request at `now + interval`; else if repetitions
@@ -1417,7 +1453,7 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
 | Broadcast TTL | locally generated: 1; remote directed broadcast: min(TTL, 2) before decrement | ip_rte_support.ex.c |
 | Datagram identification | per-node counter starting at 0, assigned to packets entering from the higher layer with `ident == 0` | ip_rte_support.ex.c |
 | Fragment count | `ceil(payload_bytes / (MTU - header_bytes))`; each but last exactly MTU bytes | ip_rte_support.ex.c |
-| Reassembly | at destination only; no timeout (constant 120 declared, unused) | ip_frag_sup_v3.ex.c |
+| Reassembly | at destination only; kernel timed flush of incomplete payloads after 120 s (`IPC_REASSEMBLY_TIMEOUT`, set on the buffer by `ip_dispatch`) | ip_dispatch.pr.c, ip_frag_sup_v3.h |
 | CPU service time | pps: `1/rate`; bps: `bits/rate`; labeled: `1/switching_rate`; + extra delays | ip_rte_central_cpu.pr.c |
 | CPU buffer | `Memory Size` bytes (default 16 MiB), FIFO, byte accounting `bits/8` | ip_rte_central_cpu.pr.c, oms_buffer_pk.ex.c |
 | Efficiency Mode | forwarding rate -1: no buffer, zero delay | ip_rte_central_cpu.pr.c |
@@ -1431,13 +1467,13 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
 | RED | `w = 2^-n`; `avg = (1-w) avg + w q`; empty: `avg *= (1-w)^(idle/0.001)`; `p = (avg-min)/(max-min)/D`; WRED min shift `(max-min) * prec/7` | oms_qm.ex.c |
 | LLQ bucket | `tokens += rate_bytes_per_s * dt`, cap burst, permit if tokens > bytes; congestion when buffer bytes > 0.8 x capacity | ip_qos_support.ex.c |
 | CAR | token bucket with normal/excess burst and debt (14.7) | ip_qos_support.ex.c |
-| Ping defaults | interval 1 s, 64 bytes (+8 header), count 5, timeout 20 s | ip_attr_def_support.ex.c, ip_attribute_definer.pr.m |
+| Ping defaults | interval 1 s, 64 bytes (+8 header), count 5, timeout 20 s (config node "Default" row; the no-config-node fallback is registered under an unread key, 15.2) | ip_attr_def_support.ex.c, ip_attribute_definer.pr.m |
 | Ping stats dimension | 32 specifications max | ip_icmp.pr.c |
 | Multicast start | max(sample, 5 s) | ip_dispatch.pr.c |
 | Recursive lookup limit | 15 iterations / loop detection | ip_cmn_rte_table.ex.c |
 | Next-hop choice | weight `1/metric` per hop, among first `min(threshold, n)` | ip_cmn_rte_table.ex.c |
 | Admin distance | directly connected 0, local 0, static = configured weight; lower wins; equal distance + same protocol = multipath | ip_cmn_rte_table.ex.c, ip_dispatch.pr.c |
-| Interrupt codes | routing protocol wake-up: remote code 0 (operate) / 1 (import); redistribution: process code -100; fail/rec to IP root: remote code -99; observer codes -9001..-9004 | ip_dispatch.pr.c, ip_cmn_rte_table.h, ip_observer.h |
+| Interrupt codes | routing protocol wake-up: remote code 0 (operate) / 1 (import); redistribution: process code -100; fail/rec from observer to its clients (IP root included): forced remote code -9001..-9004 (window -9010 < code < -9000; the constant -99 in `ip_dispatch` is unused); DHCP dynamic assignment: remote code -10000; CPU service completion: process interrupt (resource manager); slot service completion: self interrupt code 0 (incoming) / 1 (outgoing) | ip_dispatch.pr.c, ip_cmn_rte_table.h, ip_observer.h, ip_dynamic_assignments.h, ip_rte_slot.pr.c |
 
 ---------------------------------------------------------------------------------------------------
 
@@ -1486,8 +1522,11 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
 4. **Fragment offset is in bytes**, not 8-byte units; fragment payloads are not forced to multiples
    of 8 bytes; "more fragments" is implied by `frag_len != orig_len`. Reassembly keys on the kernel
    segment-buffer parent, i.e. effectively (node-unique `ident`, source) rather than the RFC 791
-   tuple; no reassembly timeout (RFC 791 requires one, 15 s min), no overlap handling, unlimited
-   reassembly state; reassembly happens only at the final destination (and tunnel endpoints).
+   tuple; the reassembly timeout is a fixed 120 s kernel flush (RFC 791 recommends an initial
+   timer of 15 s and tying it to the TTL; RFC 1122 §3.3.2 requires a value between 60 and 120 s, so
+   120 s sits at the permitted maximum) with no ICMP Time Exceeded (code 1) on expiry, no overlap
+   handling, unlimited reassembly state; reassembly happens only at the final destination (and
+   tunnel endpoints).
 5. **DF** is honoured by dropping; MTU is per interface, no path-MTU discovery.
 6. **Hosts never forward** and accept only packets to their own addresses or the subnet broadcast
    (RFC 1122 conform), but a host with no default route simply drops off-link traffic; a multi-homed
@@ -1523,6 +1562,15 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
     per node are measured.
 19. **Reassembly keeps the last fragment's header** (receiving interface, ToS, TTL of the last
     arriving fragment), not the first fragment's, as RFC 791 would suggest.
+20. **Ping without an "IP Attribute Config" node is dead in OPNET** because the fallback pattern is
+    registered under a key the ICMP process never reads (15.2). Like the CAR debt (17), we implement
+    the evident intent: the fallback "Default" pattern is registered under the key the ICMP process
+    reads, so a ping demand referencing "Default" works without a config node. Flagged as a
+    deviation; a strict-compatibility switch may re-enable the OPNET behaviour (demand ignored +
+    log).
+21. **Failure/recovery signalling is immediate**: the observer's forced remote interrupts run the
+    clients' handlers synchronously inside the FAIL/RECOVER event, so connected/local routes vanish
+    (or reappear) at the exact failure time, before any packet event scheduled at the same time.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -1577,9 +1625,15 @@ QoS; host = `gateway` disabled.
     fragmentation).
 14. Same with `DF=1`: one drop "Packet with DF Bit Set Required Fragmentation", nothing sent.
 15. Fragments of two different datagrams interleaved and arriving out of order are reassembled
-    correctly at the destination; an incomplete datagram never produces a delivery and holds its
-    fragments indefinitely; the delivered datagram has `frag_len = orig_len`, `offset 0`, `frag 0` and
-    carries the last fragment's receiving-interface information.
+    correctly at the destination; an incomplete datagram never produces a delivery; the delivered
+    datagram has `frag_len = orig_len`, `offset 0`, `frag 0` and carries the last fragment's
+    receiving-interface information.
+15b. Reassembly timeout: two of three fragments of datagram D arrive at t = 0 and t = 1 s; the third
+    arrives at t = 125 s. Nothing is delivered at 125 s (the partial payload was flushed at t = 120 s,
+    measured from the first insertion) and the late fragment starts a new, incomplete reassembly;
+    no `IP.Traffic Dropped` sample and no log entry are produced by the flush. If instead the third
+    fragment arrives at t = 119 s the datagram is delivered. A datagram whose fragments all arrive
+    within 120 s but spaced 50 s apart is also delivered (the timer is not reset per fragment).
 16. Transit routers never reassemble (fragments are forwarded individually; a 1500-byte fragment
     crossing a 576-byte MTU link is re-fragmented: ceil(1480/556) = 3 fragments).
 
@@ -1663,6 +1717,25 @@ QoS; host = `gateway` disabled.
     compression ratios) draw from the module's seeded RNG stream; identical seeds give identical
     traces with 1/2/4/8 threads.
 
+**Failure/recovery, processing model, ping fallback**
+36. Ping demand with pattern "Default" and no "IP Attribute Config" node: in strict-compatibility
+    mode the demand is ignored with one log entry and no request is ever sent (OPNET behaviour,
+    15.2); in default mode the fallback pattern {1 s, 64 B, 5, 20 s} is used and test 30's results
+    are reproduced. A pattern name that exists in neither place is always ignored with a log.
+37. Link failure at t = 10 s on router R's interface X: R's handler runs with code -9001 inside the
+    failure event (not one event later); the first packet routed through X that is processed after
+    the failure event is dropped "No route to destination" (or takes the backup route if one exists).
+    Recovery at t = 20 s (code -9002) re-inserts the connected and local routes at exactly 20 s. Node
+    failure/recovery deliver -9003/-9004 and recovery flushes queued input packets. A failure of a
+    link not attached to R produces no callback on R.
+38. Slot-based processing: the central CPU's completion is a scheduled process-interrupt event at
+    `now + service time` (indistinguishable in trace from 12.1); the slot CPUs' completions are self
+    interrupts with code 0 (incoming) or 1 (outgoing); event ordering with equal timestamps follows
+    the kernel's FIFO rule for simultaneous events.
+39. Recursive route lookup through a chain of 15 static routes each pointing at the next route's
+    prefix resolves; a chain of 16 fails with the "invalid routing table" log and the packet is
+    dropped "No route to destination"; a two-route loop fails after detection, not after 15 steps.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 22. Verification index
@@ -1689,7 +1762,12 @@ QoS; host = `gateway` disabled.
 - Attributes: `ip_dispatch.pr.m` string/binary blocks (interface info columns, MTU symbol map
   decoded as 16-bit values, processing information, load balancing, simulation attributes),
   `ethernet4_slip8_gtwy_adv.nd.m` (node defaults: forwarding rate 50,000 decoded as IEEE double).
-- Process `ip_observer`: `ip_observer.pr.c` (two-state FSM), `ip_observer.h` (callback codes).
+- Process `ip_observer`: `ip_observer.pr.c` (two-state FSM; client invocation by forced remote
+  interrupt), `ip_observer.h` (codes -9001..-9004, window -9010/-9000), `ip_dispatch.pr.c` (FAIL_REC
+  macro; unused -99 constant; `op_sar_buf_options_set` timed flush of the reassembly buffer).
+- Ping fallback key mismatch: `ip_attr_def_support.ex.c` (insert under "IP Ping Information"),
+  `ip_icmp.pr.c` (lookup under "IP Ping Parameters"), `ip_attribute_definer.pr.m` (parse of
+  "IP Ping Parameters").
 - CAR: `ip_qos_support.ex.c` (policy limit function, read in full), `ip_dispatch.pr.c` (CAR state
   allocation: only bucket and timestamp initialised), `oms_qm.h` (CAR state record fields).
 - Packet/ICI formats: `ip_dgram_v4.pk.m`, `ip_icmp.pk.m`, `ip_icmp_echo.pk.m`, `ip_gre.pk.m`,
