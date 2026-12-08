@@ -13,7 +13,8 @@ Verification legend used on every fact:
 - `[inferred]` not stated literally anywhere; deduced from several files or from use sites.
 - `[UNVERIFIED]` could not be confirmed with the available tooling; implement as stated but flag in tests.
   (Second pass 2026-12-08: every item previously marked `[UNVERIFIED]` or `[inferred]` was re-checked
-  against the install and resolved; none remain.)
+  against the install and resolved; none remain. Third pass 2026-12-08, independent fact-check: ~70
+  concrete facts re-verified against the install; corrections are marked `[corrected]`.)
 
 All paths below are relative to `~/opnet_std/std/`.
 
@@ -302,8 +303,9 @@ NIL, `multicast_minor_port` 0, `TTL` 32, `ECN` 0, `out_intf_index` -50, `version
 
 `UDPC_COMMAND_CREATE_PORT 1`, `SEND 2`, `RECEIVE 3`; `UDPC_IND_NONE 0`, `SUCCESS 1`, `EADDRINUSE 2`;
 `UDPC_STRM_INDEX_UNSPEC 0`, `NET/NODE/PORT_UNSPEC -1`; max payload 524216 bits; header 8 bytes.
-Ports special-cased: 520 (RIP), 521 (RIPng), 1985 (HSRP), 698 (multicast routing helper), 546 (DHCPv6
-client). `[F: include/udp_api.h; rip_udp_v3.pr.c]`
+Ports special-cased: 520 (RIP), 521 (RIPng), 1985 (HSRP), 698 (OLSR; `OLSRC_UDP_PORT` in
+`manet/olsr_rte.pr.m`, RFC 3626 section 3), 546 (DHCPv6 client, RFC 3315/8415). `[F: include/udp_api.h;
+rip_udp_v3.pr.c; manet/olsr_rte.pr.m]` `[corrected]`
 
 ## 5. TPAL
 
@@ -312,8 +314,9 @@ client). `[F: include/udp_api.h; rip_udp_v3.pr.c]`
 Attribute: `Address` on the `tpal` module, promoted at the node as `Server Address` (servers) or
 `Client Address` (workstations), default `Auto Assigned` (= use the node name). `[F: ethernet_wkstn_adv.nd.m / ethernet_server_adv.nd.m strings]`
 
-States `[F: tpal/tpal_v3.pr.c]`: `pre_init`, `pre_init_0..3` (unforced waits used by other
-transports), `init` (unforced), `wait` (unforced), `reg`, `open`, `error_trap`, `req` (forced).
+States `[F: tpal/tpal_v3.pr.c]`: `pre_init` (unforced, the initial state), `pre_init_0..3` (unforced
+waits used by other transports), `init` (unforced), `wait` (unforced), `reg`, `open`, `error_trap`, `req`
+(forced).
 
 | From | To | Condition |
 |---|---|---|
@@ -342,8 +345,10 @@ appends it to the global service list if the protocol is attached, otherwise log
 
 `open` state: reads Protocol, Remote Address, Service, Remote Port, flags. Empty Remote Address ->
 "random host" with a log. Random host specs are resolved with a popularity-weighted server selection
-(`tpal_serv_select`: a U(0, total popularity) draw walked over the matching registered services, i.e. weights = `Popularity` `[F: tpal_v3.pr.c tpal_serv_select]`; nodes that
-are not connected resolve to themselves). For an active open with a service name and a unicast host,
+(`tpal_serv_select`: a U(0, total popularity) draw walked over the matching registered services, i.e.
+weights = the `Popularity` each server registered, which is the server's `Selection Weight` sub-attribute
+of `Supported Services`, default 10 (7.3) `[F: tpal_v3.pr.c tpal_serv_select; gna_clsvr_mgr.pr.c conf_read]`;
+nodes that are not connected resolve to themselves). For an active open with a service name and a unicast host,
 the global service list must contain an entry with the same host, protocol and service name (port is
 taken from the registered service if the request's port differs or is unspecified); otherwise a
 "host not found" log is written and the transport is NOT invoked (the application then sees Session ID
@@ -632,8 +637,14 @@ Node attribute `Application: Supported Services` (module attribute `Services`): 
 `Description`}. Name `"All Services"` enables every application defined in any Application Config
 object (list from the `"Application Names"` registry) using the parameters of that row. Per row the
 `Description` compound (symbol `Supported`) holds `Service Status` (Enabled/Disabled), `Processing
-Speed` (bytes/sec, default 1,000,000; menu 10,000 / 100,000 / 1,000,000) and `Overhead` (unit
-`sec/request`, default `1E-06` = 1e-6 s; menu 1E-06 / 1E-03) `[F: gna_clsvr_mgr.pr.m attribute table]`.
+Speed` (bytes/sec, default 1,000,000; menu 10,000 / 100,000 / 1,000,000), `Overhead` (unit
+`sec/request`, default `1E-06` = 1e-6 s; menu 1E-06 / 1E-03), `Selection Weight` (double, default 10;
+read by `conf_read` as the service's popularity and registered with TPAL as `Popularity`, so it is the
+weight used by `tpal_serv_select` when a client opens to a "random host") and `Type of Service`
+(default symbol `As Requested by Client`: responses reuse the ToS/DSCP of the client's packets;
+otherwise a fixed ToS/DSCP from the same menu as the application ToS, 12.1) `[F: gna_clsvr_mgr.pr.m
+attribute table (hex-decoded); gna_clsvr_mgr.pr.c conf_read]` `[corrected: Selection Weight and Type of
+Service were missing]`.
 Node attribute `Application: Transport Protocol Specification` (module `Transport Protocol`, row 0)
 holds the transport per application type. Field defaults (the `Default` symbol) `[F: gna_clsvr_mgr.pr.m
 attribute table]`: `Custom Application Transport` = `TCP + UDP` (string `"tcp+udp"`: the server
@@ -644,8 +655,8 @@ registers two services, one `tcp` and one `udp`, for that application `[F: gna_c
 node families). The symbols `AAL5`, `Frame Relay`, `NCP`, `TCP`, `UDP`, `X25`, `None` set every
 field to that one transport; menu strings map to protocol names tcp, udp, aal5, x25, fr, ncp, aal2,
 `TCP + FC` -> `"tcp+fc_trans"` (also registered twice). Disabled services are
-skipped; each enabled service gets a service record {name, protocol, port by type, popularity, ToS,
-RSVP params} and server statistics are initialised (7.6). `[F: gna_clsvr_mgr.pr.c conf_read; ethernet_server_adv.nd.m strings; gna_app_support.ex.c]`
+skipped; each enabled service gets a service record {name, protocol, port by type, popularity (=
+`Selection Weight`), ToS, RSVP params} and server statistics are initialised (7.6). `[F: gna_clsvr_mgr.pr.c conf_read; ethernet_server_adv.nd.m strings; gna_app_support.ex.c]`
 
 Service registration: `tpal_serv_reg` ICI with `Protocol`, `Service Name` (application name), `Port`,
 `Popularity`, `Server Type`, forced remote interrupt `TPALC_CMD_SERV_REG` to the `tpal` module. Then
@@ -736,10 +747,12 @@ Arrival: segments are reassembled; a complete packet yields `command`, size, `ty
   complete: if an application close was received and this was the last job (or the job carried the
   CLOSE command) send CLOSE_CONFIRM; write `Server Performance.Task Processing Time (sec)` = now - job
   arrival time, and the per-application `Task Processing Time (sec)`; remove the job.
-- `open` state: `no_of_act_sess++` and `Server Performance.Load (tasks/sec)` = count (a running count
-  of sessions ever opened, despite the name); per-application `Load (sessions/sec)` = count; for a
-  passive session another passive session for the same service is opened immediately (not for voice,
-  video, ACE).
+- `open` state: `no_of_act_sess++` and `Server Performance.Load (tasks/sec)` = count; per-application
+  `Load (sessions/sec)` = count; for a passive session another passive session for the same service is
+  opened immediately (not for voice, video, ACE). The `close` state does `no_of_act_sess--` and writes
+  both statistics again, so despite its name the statistic is a gauge of the server sessions currently
+  open (not a cumulative count and not a rate) `[F: gna_clsvr_mgr.pr.c open and close states]`
+  `[corrected]`.
 
 Per-application server statistics (dimensioned, annotation = application name, local): group
 `"Server <T>"` where T is `Remote Login`, `Email`, `Ftp`, `DB`, `Http`, `Print`: `Traffic Received
@@ -846,8 +859,11 @@ Common client behaviour (all `gna_*_cli` and single-process managers) `[F: gna_f
   interrupt `TPALC_CMD_CLOSE` to the `tpal` module; the session is finished when TPAL indicates
   `TPALC_EV_IND_CLOSE`; FTP/Email write their response time only on `IND_CLOSE` (not on abort).
 - Statistics are dimensioned by "profile name / application name" annotation and registered only while
-  the per-type statistic index is below the type's dimension limit (FTP 100, Email 32, Print 32, DB 32,
-  Remote Login 32, HTTP 32, Voice 32, Video 32); global statistics are always written.
+  the per-type statistic index is below the type's dimension limit (`GNAC_<T>_STAT_DIM`: FTP 100,
+  Email 32, Print 32, Database 32, Remote Login 32, calling Voice 32, calling Video 32); HTTP has no
+  such limit (no `GNAC_HTTP_STAT_DIM` exists and `gna_http_mgr` registers its dimensioned statistics
+  unconditionally) `[F: gna_*_cli.pr.c / gna_*_mgr.pr.c defines; gna_http_mgr.pr.c]` `[corrected]`;
+  global statistics are always written.
 
 ### 9.1 FTP
 
@@ -1027,7 +1043,9 @@ close on application end; wait -> close on END_SESSION (abort/close request), ->
   `HTTP.Traffic Sent/Received (bytes/sec|packets/sec)`, `HTTP.Object Response Time (seconds)`,
   `HTTP.Page Response Time (seconds)`.
 
-Constants: `Http_Get_Size` 350 (default request size), commands GET 0, RTRV 1, WAIT 2, GET_WAIT 3,
+Constants: `Http_Get_Size` 350 is defined in `gna_mgr.h` but referenced nowhere in the application
+code; the request size always comes from the `Request Size` attribute (default `constant (350)`)
+`[corrected]`. Commands GET 0, RTRV 1, WAIT 2, GET_WAIT 3,
 CLOSE 4, GET_CLOSE 5, RTRV_CLOSE 6; signal modes NO_SIGNAL 0, SIGNAL 1, SIGNAL_CACHE 2; connection
 NEW 0 / REUSE 1; versions HTTP10 0 / HTTP11 1. `[F: include/gna_mgr.h]`
 
@@ -1119,9 +1137,13 @@ Calling party `gna_video_calling_mgr` (`open` U initial, `connect` U, `idle` U, 
 - open: TPAL active session, service `"Video Conferencing"`, port 100, protocol `Video Conferencing
   Transport`, server by weight; outgoing frame interarrival distribution scaled (string `constant (No
   Stream)` is replaced by a constant equal to the application end -> no frames); on ESTAB send a SETUP
-  packet (64 bytes, `command` 201, response count 0) carrying `video attributes` (incoming frame
-  interarrival string, incoming frame size distribution, caller duration, ToS, names, scaling).
-- connect: on the CONNECT reply (64 bytes, `command` 202) start sending immediately.
+  packet carrying `video attributes` (incoming frame interarrival string, incoming frame size
+  distribution, caller duration, ToS, names, scaling). The SETUP packet is built directly (not through
+  `app_pkt_create`): `op_pk_create_fmt ("gna")`, total size set to **64 bits** (8 bytes, no byte-to-bit
+  conversion), `response count` 0, `response size` 64, `command` 201 `[F: tpal_app_support.ex.c
+  app_video_setup_send]` `[corrected: was "64 bytes"]`.
+- connect: on the CONNECT reply (built with `app_pkt_create (…, 64, 0, GNAC_CONNECT, …)`, i.e. 64 bytes
+  = 512 bits, `command` 202, response count 0 `[F: gna_app_support.ex.c]`) start sending immediately.
 - send: `interarrival = positive outcome(Outgoing Stream Interarrival Time)`; `size = ceil(nonnegative
   outcome(Outgoing Stream Frame Size))` bytes; packet with response count 0 through TPAL (segmented);
   next at `now + interarrival` (background mix adjustment); `>= end` -> CLOSE at end (1-byte CLOSE
@@ -1537,7 +1559,7 @@ means written as value followed by 0.0 for sum/time capture.
 | UDP.Session Send Rate (packets), (bytes), (packets/sec), (bytes/sec) | L (tpal) | per application packet sent |
 | UDP.Session Receive Rate (packets), (bytes), (packets/sec), (bytes/sec) | L (tpal) | per packet delivered |
 | UDP.Session Delay (sec) | L (tpal) | per packet delivered: TPAL-to-TPAL latency |
-| Server Performance.Load (tasks/sec), Load (requests/sec), Task Processing Time (sec) | L | session open / request / job completion |
+| Server Performance.Load (tasks/sec), Load (requests/sec), Task Processing Time (sec) | L | `Load (tasks/sec)`: gauge of open server sessions, written on every session open (+1) and close (-1); `Load (requests/sec)`: per request; `Task Processing Time`: per job completion |
 | Server <T>.Traffic Received/Sent (bytes/sec, packets/sec), Load (sessions/sec), Load (requests/sec), Task Processing Time (sec) | L D | server side per application |
 | <G>.Traffic Sent/Received (bytes/sec, packets/sec) for Remote Login, Email, Ftp, HTTP, Print (recv only), DB Entry, DB Query | G | server side |
 | Cache.Hit Rate | L, G | web cache |
@@ -1575,7 +1597,8 @@ for status. `[F: simple_source.pr.m, bursty_source.pr.m, ethernet_station_adv.nd
 | MOS advantage factors | 0 / 5 / 10 / 20 | application_config.pr.m |
 | CLOSE_CONFIRM packet | 64 bits, command 5 | gna_clsvr_mgr.pr.c |
 | explicit CLOSE packet | 8 bits, command 2, count 0 | gna_*_mgr.pr.c |
-| SETUP / CONNECT (voice/video) | 64 bytes, commands 201 / 202 | tpal_app_support.ex.c, gna_app_support.ex.c |
+| video SETUP | 64 **bits** (size set directly), command 201, response count 0, response size field 64 | tpal_app_support.ex.c app_video_setup_send |
+| CONNECT (voice and video called party) | 64 bytes = 512 bits (via app_pkt_create), command 202, response count 0 | gna_app_support.ex.c |
 | FTP get request / put response | 512 bytes | gna_ftp_cli.pr.c |
 | Email request / last response | 16 bytes | gna_email_cli.pr.c |
 | DB query request / entry response | 512 bytes | gna_database_mgr.pr.c |
@@ -1616,7 +1639,8 @@ close on a CLOSE_CONFIRM application packet or explicit request, not on any UDP 
 
 Application layer: HTTP/FTP/Email/etc. are size/timing models, not protocol implementations: no
 headers (0-bit fields), no HTTP status lines, no FTP control connection (one TCP connection per file,
-GET request of 512 bytes), no SMTP/POP dialogues (16-byte requests), no telnet option negotiation
+GET request of 512 bytes, opened to port 20, which RFC 959 assigns to the FTP *data* connection; the
+control port 21 is never used), no SMTP/POP dialogues (16-byte requests), no telnet option negotiation
 (echo = same size as the command). Response times include transport connection set-up and tear-down
 for FTP and Email (measured from the open request until TPAL's close indication), but are measured per
 response packet for DB/Remote Login/HTTP objects (request stamp to response arrival). HTTP 1.1
@@ -1641,8 +1665,9 @@ UDP
    local_port/Type of Service/interface received/incoming_intf_index set; datagram to an unbound port is
    destroyed and counted only in Traffic Received.
 5. ICI multicast rule: remote port 520 + multicast destination sets multicast_major_port = strm_index
-   and multicast_minor_port = local_minor_port; remote port 546 sets out_intf_index = strm_index; any
-   other port sets neither.
+   and multicast_minor_port = local_minor_port; the same holds for 521, 1985 and 698 (OLSR); 520 to a
+   unicast destination sets neither; remote port 546 sets out_intf_index = strm_index regardless of the
+   destination; any other port sets neither.
 6. Determinism: two runs with the same seed produce identical port assignments and statistic streams.
 
 TPAL
@@ -1699,6 +1724,14 @@ FTP / Email / Print / DB / Rlogin
 21b. Default transport row: a server with `Supported Services` = one Custom application and the
     `Default` transport row registers two TPAL services (`tcp` and `udp`, same name, port 450 default)
     and one passive session per protocol; Voice and Video register `udp`, every other type `tcp`.
+21c. Server popularity: two servers support the same FTP application with `Selection Weight` 30 and
+    10 (default 10 if the sub-attribute is left alone); a client with no `Destination Preferences`
+    row for that application opens to a "random host" and TPAL's `tpal_serv_select` picks server A
+    with probability 0.75 (U(0, 40) draw walked over the registered services in registration order);
+    with equal default weights the split is 0.5 / 0.5.
+21d. `Server Performance.Load (tasks/sec)` is a gauge: after two client sessions open it reads 2; when
+    one of them closes (CLOSE_CONFIRM path or TPAL close indication) the next sample is 1, not 2 and
+    not a rate; the per-application `Server Ftp.Load (sessions/sec)` follows the same sequence.
 
 HTTP
 22. Light Browsing page (row 0 constant (500), row 1 Small Image x constant (1)), HTTP 1.1: a page is one
@@ -1726,8 +1759,16 @@ Voice / Video
     `Packet Delay Variation` = running population variance of e2e. VCR Quality (253440 bytes = 2027520
     bits) gives 32 packets per frame (31 x 64000 + 43520).
 29b. MOS environment rows: `Cell phone in SUV or sedan` uses advantage 10, `Cell phone in building` 5,
-    `Land phone - Quiet room` 0; with identical delay/loss the MOS values differ exactly by the
-    advantage term through the R -> MOS mapping.
+    `Land phone - Quiet room` 0, `Hard-to-reach locations` 20; with identical delay/loss the MOS values
+    differ exactly by the advantage term through the R -> MOS mapping.
+29c. Video signalling sizes: the SETUP packet the calling party sends on ESTAB is 64 bits (8 bytes)
+    with `command` 201 and `response count` 0; the called party's CONNECT reply is 512 bits (64 bytes)
+    with `command` 202; on a 10 Mbps link the two transmissions therefore take 6.4 us and 51.2 us
+    before TCP/UDP/IP/MAC overhead.
+29d. Voice environment defaults: a Voice row with `Compression Delay` and `Decompression Delay` left at
+    their defaults adds exactly 0.02 + 0.02 s to every end-to-end sample; `Voice Frames per Packet` 2
+    with G.729 A gives 20-byte packets every 20 ms and a first packet 25 ms after connect
+    (dsp 10 + lookahead 5 + frame 10).
 
 Generators
 30. simple_source with defaults sends packets of 1024 bits at t = 10, 11, 12, ... (first at the start
@@ -1744,6 +1785,10 @@ Statistics
 33. Every rate statistic listed in section 16 is written as (value, 0.0) pairs; names match the table
     byte for byte, including case (`UDP.Traffic Sent (Packets/Sec)` has capitals, `UDP.Session Send
     Rate (packets/sec)` does not).
+34. Dimension limits: a node running 101 distinct (profile, FTP application) pairs registers `Client
+    Ftp.*` dimensioned statistics for the first 100 only (the 101st still writes the global `Ftp.*`
+    statistics); the 33rd Email pair is likewise dropped from `Client Email.*`; HTTP pairs are never
+    dropped (no limit).
 
 ## 20. Files inspected
 
@@ -1772,5 +1817,5 @@ Statistics
 `include/mos_support.h`, `include/app_const.h`,
 `ethernet/ethernet_wkstn_adv.nd.m`, `ethernet/ethernet_server_adv.nd.m`, `ethernet/ethernet_station_adv.nd.m`,
 `ethernet/ethernet_mac_interface.pr.m`, `ethernet/eth_sink_v2.pr.m`,
-`traf_gen/simple_source.pr.m`, `traf_gen/bursty_source.pr.m`,
+`traf_gen/simple_source.pr.m`, `traf_gen/bursty_source.pr.m`, `manet/olsr_rte.pr.m` (port 698),
 and the study notes `docs/opnet-study/01..05*.md`, `AGENT-BRIEF.md`.
