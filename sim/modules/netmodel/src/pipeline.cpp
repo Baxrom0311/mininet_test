@@ -208,7 +208,7 @@ ModulationTable make_curve(const std::string& name, double (*f)(double)) {
     ModulationTable t;
     t.name = name;
     t.ebno_min_db = -10.0;
-    t.spacing_db = 0.5;
+    t.spacing_db = 0.38;  // the reference tables sample -10 dB .. 27.62 dB in 0.38 dB steps
     t.ber.resize(100);
     for (std::size_t i = 0; i < t.ber.size(); ++i) {
         const double ebno = std::pow(10.0, (t.ebno_min_db + t.spacing_db * static_cast<double>(i)) / 10.0);

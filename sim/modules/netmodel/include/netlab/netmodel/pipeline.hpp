@@ -106,14 +106,15 @@ enum class MatchStatus : std::uint8_t { Valid = 0, Noise = 1, Ignore = 2 };
 struct ModulationTable {
     std::string name;
     double ebno_min_db = -10.0;
-    double spacing_db = 0.5;
+    double spacing_db = 0.38;
     std::vector<double> ber;
     // Clamps to the table range, then interpolates linearly. Empty table -> 0.
     double lookup(double ebno_db) const noexcept;
 };
 
 // Built-in curves generated from AWGN closed forms: bpsk, qpsk, dpsk, fsk2, fsk2_ncoh, msk, psk8,
-// qam16, qam64 (-10 dB, 0.5 dB spacing, 100 points). Iteration order is name order (deterministic).
+// qam16, qam64 (-10 dB, 0.38 dB spacing, 100 points: the reference grid). Iteration order is name
+// order (deterministic).
 class ModulationRegistry {
 public:
     static ModulationRegistry builtin();
