@@ -225,7 +225,10 @@ and complete; tx `throughput`, `queuing delay`, `utilization`, `queue size` at t
 `throughput`, `utilization` at reception complete; `collision status` at collision begin/end; radio
 `received power` at reception start/complete, `signal/noise ratio` and `bit error rate` also at segment
 boundaries. Samples are buffered per partition and merged after every `run_until` in
-`(time, partition, sequence)` order, so written vectors do not depend on thread count.
+`(time, partition, sequence)` order, so written vectors do not depend on thread count. Process
+statistics (`ProcessContext::stat_write`) are registered on first use, also during a parallel run: the
+registry keeps entries in a deque under a shared mutex (unique on registration, shared on the record
+path).
 `Network::write_results(RunWriter&)` writes one vector per enabled statistic and the final value of every
 statistic as a scalar.
 

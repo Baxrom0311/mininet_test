@@ -369,6 +369,52 @@ TEST_CASE("registered statistic names match the specification tables") {
     CHECK(receiver_channel_statistics(Medium::Radio).size() == 10);
 }
 
+TEST_CASE("process statistics registered during a parallel run are merged deterministically") {
+    auto run = [](std::uint32_t parts, std::uint32_t threads) {
+        Network net;
+        std::vector<ModuleIndex> txs, rxs;
+        for (int i = 0; i < 8; ++i) {
+            auto n = net.add_node("n" + std::to_string(i));
+            net.add_processor(n, "p", [i](ProcessContext& c, const ProcessEvent& ev) {
+                if (ev.kind == ProcessEvent::Kind::Begin) {
+                    c.stat_write("ticks", 0.0);
+                    for (int k = 1; k <= 20; ++k) c.schedule_self(us(k * 10 + i), static_cast<std::uint64_t>(k));
+                } else if (ev.kind == ProcessEvent::Kind::Self) {
+                    c.stat_write("ticks", static_cast<double>(ev.code));
+                    if (ev.code == 7) c.stat_write("late stat", static_cast<double>(i));  // first seen mid-run
+                }
+            });
+            txs.push_back(net.add_transmitter(n, "tx", {}));
+            rxs.push_back(net.add_receiver(n, "rx", {}));
+        }
+        for (int i = 0; i + 1 < 8; ++i) {
+            PtpLinkConfig link;
+            link.name = "l" + std::to_string(i);
+            link.delay = us(1);
+            link.a = LinkEnd{static_cast<NodeId>(i), txs[static_cast<std::size_t>(i)], rxs[static_cast<std::size_t>(i)]};
+            link.b = LinkEnd{static_cast<NodeId>(i + 1), txs[static_cast<std::size_t>(i + 1)], rxs[static_cast<std::size_t>(i + 1)]};
+            REQUIRE(net.add_ptp_link(link));
+        }
+        REQUIRE(net.start(run_opts(parts, threads)));
+        REQUIRE(net.run_until(us(100)));  // enable only after the first run: both stats must exist by now
+        net.stats().enable_all();
+        REQUIRE(net.run_until(ms(1)));
+        std::vector<std::vector<StatSample>> out;
+        for (int i = 0; i < 8; ++i) {
+            const std::string owner = "n" + std::to_string(i) + ".p";
+            out.push_back(net.stats().samples(owner, "ticks"));
+            REQUIRE(net.stats().current(owner, "late stat") == static_cast<double>(i));
+        }
+        return out;
+    };
+    auto a = run(1, 1);
+    auto b = run(4, 4);
+    CHECK(a == b);
+    REQUIRE(a.size() == 8);
+    CHECK(a[0].size() == 10);  // ticks 11..20: tick 10 ran inside the first run_until (time <= 100 us)
+    CHECK(a[0].front().value == 11.0);
+}
+
 TEST_CASE("results are written as vectors and scalars") {
     TwoNodes t;
     PtpLinkConfig link;

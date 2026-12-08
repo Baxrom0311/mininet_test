@@ -3,8 +3,10 @@
 // Samples are buffered per partition during a run and merged in (time, partition, sequence) order
 // after every run_until, so results never depend on thread count. See sim/docs/netmodel.md section 7.
 #include <cstdint>
+#include <deque>
 #include <limits>
 #include <map>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -76,7 +78,8 @@ private:
         StatIndex index;
         double value;
     };
-    std::vector<Entry> entries_;
+    std::deque<Entry> entries_;          // stable references: add() may run concurrently with record()
+    mutable std::shared_mutex mu_;       // unique: add(); shared: record()/find()
     std::map<std::pair<std::string, std::string>, StatIndex> index_;
     std::vector<std::vector<Buffered>> buffers_;  // per partition
     std::vector<std::uint64_t> seq_;              // per partition

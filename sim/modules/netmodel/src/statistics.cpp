@@ -8,6 +8,7 @@ namespace netlab::netmodel {
 const std::vector<StatSample> Statistics::empty_{};
 
 StatIndex Statistics::add(std::string owner, std::string name) {
+    std::unique_lock<std::shared_mutex> lock(mu_);
     auto key = std::make_pair(owner, name);
     auto it = index_.find(key);
     if (it != index_.end()) return it->second;
@@ -18,6 +19,7 @@ StatIndex Statistics::add(std::string owner, std::string name) {
 }
 
 StatIndex Statistics::find(std::string_view owner, std::string_view name) const noexcept {
+    std::shared_lock<std::shared_mutex> lock(mu_);
     auto it = index_.find(std::make_pair(std::string(owner), std::string(name)));
     return it == index_.end() ? kNoStat : it->second;
 }
@@ -64,6 +66,7 @@ void Statistics::set_partitions(std::uint32_t n) {
 }
 
 void Statistics::record(std::uint32_t partition, StatIndex i, SimTime t, double v) {
+    std::shared_lock<std::shared_mutex> lock(mu_);  // guards the deque against concurrent add()
     Entry& e = entries_[i];
     e.current = v;
     if (!e.enabled) return;
