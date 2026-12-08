@@ -89,7 +89,7 @@ TEST_CASE("ordering: addresses sort numerically, prefixes by (network, length)")
     static_assert(MacAddress{0, 0, 0, 0, 0, 1} < MacAddress{0, 0, 0, 0, 1, 0});
     static_assert(Ipv4Prefix{Ipv4Address{10, 0, 0, 0}, 8} < Ipv4Prefix{Ipv4Address{10, 0, 0, 0}, 16});
     static_assert(Ipv4Prefix{Ipv4Address{10, 0, 0, 0}, 16} < Ipv4Prefix{Ipv4Address{10, 0, 1, 0}, 24});
-    static_assert(Ipv4Prefix{Ipv4Address{10, 0, 0, 0}, 16} < Ipv4Prefix{Ipv4Address{10, 1, 0, 0}, 8} == false);  // 10.1/8 normalises to 10/8
+    static_assert(!(Ipv4Prefix{Ipv4Address{10, 0, 0, 0}, 16} < Ipv4Prefix{Ipv4Address{10, 1, 0, 0}, 8}));  // 10.1/8 normalises to 10/8
     static_assert(Ipv4Prefix{Ipv4Address{10, 1, 0, 0}, 8} == Ipv4Prefix{Ipv4Address{10, 0, 0, 0}, 8});
     static_assert(Ipv4Prefix::default_route() < Ipv4Prefix{Ipv4Address{0, 0, 0, 0}, 1});
 }
