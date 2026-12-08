@@ -45,7 +45,8 @@ Status Record::set_at(std::size_t i, Value v) {
             if (fd.bits && std::get<4>(v).size() * 8 > fd.bits) return range();
             break;
         case FieldKind::Packet:
-            if (!std::get<5>(v)) return fail(Errc::invalid_argument, "null nested packet");
+            // A null nested packet is the field's unset state (its default); storing it clears
+            // the field, which get_packet then reports as unset.
             break;
         default: break;
     }

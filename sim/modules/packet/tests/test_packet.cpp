@@ -173,4 +173,9 @@ TEST_CASE("nested packet field") {
     CHECK(w.size_bits() == 104);
     CHECK(w.get_packet("inner")->id() == in.id());
     CHECK(w.to_bytes().error().code == Errc::not_serializable);
+    // storing the null (default) value clears the field again
+    REQUIRE(w.rec_mut().set_at(1, default_value(FieldKind::Packet)));
+    CHECK(w.size_bits() == 4);
+    CHECK(w.get_packet("inner").error().code == Errc::invalid_argument);
+    CHECK(in.size_bits() == 100);  // the removed packet is unaffected
 }
