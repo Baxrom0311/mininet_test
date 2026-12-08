@@ -1,0 +1,12 @@
+# netlab_netmodel: nodes, links, transceivers and the transceiver pipeline (sim/docs/netmodel.md).
+add_library(netlab_netmodel
+  src/geometry.cpp src/pipeline.cpp src/statistics.cpp src/partition.cpp)
+target_include_directories(netlab_netmodel PUBLIC include)
+target_link_libraries(netlab_netmodel
+  PUBLIC netlab_core netlab_kernel netlab_packet netlab_rng netlab_results netlab_model netlab_warnings)
+
+add_executable(netlab_netmodel_tests
+  tests/test_pipeline.cpp tests/test_partition.cpp)
+target_include_directories(netlab_netmodel_tests PRIVATE tests)
+target_link_libraries(netlab_netmodel_tests PRIVATE netlab_netmodel Catch2::Catch2WithMain)
+add_test(NAME netlab_netmodel_tests COMMAND netlab_netmodel_tests)
