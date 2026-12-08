@@ -46,10 +46,12 @@ wire codecs add what OPNET does not have: bit-exact serialisation with real chec
 | Concept | Reference model | netaddr |
 |---|---|---|
 | IPv4 address | 32-bit unsigned integer; router id is the same type | `Ipv4Address` (uint32, host order), `RouterId` |
-| IPv6 address | four 32-bit words | `Ipv6Address` (16 bytes) |
+| "Invalid" IPv4 address | the sentinel value 254.254.254.254; router id 0 = invalid/unassigned | no in-band sentinel (`std::optional`/`std::expected` instead); `RouterId{}.is_unassigned()` is 0 |
+| Classful default masks | three constants for class A/B/C (/8, /16, /24) | `Ipv4Address::classful_mask_length()` |
+| IPv6 address | four 32-bit words, held behind a pointer inside the dual-stack struct | `Ipv6Address` (16 bytes inline) |
 | Dual-stack address | family byte (v4, v6, invalid, unknown) + union | separate types; `Prefix<A>` templated |
 | Prefix length / subnet mask | one byte | `Prefix<A>::length()` (uint8 internally) |
-| Address string buffers | 32 chars general, 16 for dotted quad | `to_string()` returns `std::string` |
+| Address string buffers | 32 chars general, 16 for dotted quad, 40 for a dual-stack address, 44 with a mask | `to_string()` returns `std::string` |
 | MAC address | plain integer, 48-bit field in a 64-bit integer slot; -1 = unset | `MacAddress` (6 bytes), `zero()` = unset |
 | VLAN id | 0 = no VLAN, 1..4095 usable range as declared | `VlanId`: 0 null, 1..4094 usable, 4095 reserved (802.1Q) |
 | ARP opcode | request = 1, reply = 2 | `ArpPacket::Op::request/reply` |
@@ -103,8 +105,11 @@ field is variable so the abstract size tracks the real IHL.
 **ICMP** — ref. `ip_icmp` (a zero-size `fields` structure sized dynamically, plus an `echo_packet`
 nested packet) and `ip_icmp_echo` (type 8, code 8, checksum 16, identifier 16, sequence number 16,
 plus a zero-size source-module field). The reference type enumeration uses the ICMPv6 numbering
-(echo 128/129, router/neighbor solicit/advertise 133..136) plus destination unreachable 3. Ours:
-`icmp` = `type 8, code 8, checksum 16, rest 32` (64 bits), identical for v4 and v6, with
+(echo 128/129, router/neighbor solicit/advertise 133..136) plus destination unreachable 3; the
+echo format's own `type` field, however, is documented with the ICMPv4 numbers (8 = request,
+0 = reply), so the two numberings coexist in the reference model (enum for the message struct,
+v4 values in the echo packet). Ours: `icmp` = `type 8, code 8, checksum 16, rest 32` (64 bits),
+identical for v4 and v6, with the real per-version type constants in `icmpv4::` / `icmpv6::` and
 `IcmpHeader::identifier()/sequence()` views of `rest` for echo.
 
 **UDP** — ref. `udp_dgram_v2`: one `fields` structure of 64 bits (src_port, dest_port, length,
@@ -194,9 +199,11 @@ header decode composes with a packet decode.
   (reflected 0xEDB88320, init/xorout all ones, FCS sent LSB first; residue 0x2144DF1C).
 - **ARP**: RFC 826 for Ethernet/IPv4 only (28 bytes); other lengths are `not_serializable`.
 - **IPv4**: options 0..40 bytes padded to 4 with EOL; `ihl` and header checksum derived on encode;
-  on decode `checksum_ok` reports a bad checksum instead of failing, so corrupted datagrams can be
-  counted the way OPNET's error statistics do. Rejects version != 4, ihl < 5, truncated headers,
-  total_length < header.
+  `encode_ipv4(header, payload)` also derives `total_length` (plain `encode` writes it as given, and a
+  value below the header size yields bytes the decoder rejects). On decode `checksum_ok` reports a
+  bad checksum instead of failing, so corrupted datagrams can be counted the way OPNET's error
+  statistics do; it is verified at any bit offset, not only byte-aligned ones. Rejects version != 4,
+  ihl < 5, truncated headers, total_length < header. Datagrams > 65535 bytes are `out_of_range`.
 - **IPv6**: 40-byte base header; extension headers belong to the IPv6 wave.
 - **ICMPv4/v6**: shared 8-byte header (type, code, checksum, rest) with echo/pointer/MTU views of
   `rest`; `encode_icmpv4` checksums header + body, `encode_icmpv6` includes the IPv6 pseudo-header.
@@ -204,7 +211,8 @@ header decode composes with a packet decode.
   and v6 (zero checksum illegal).
 - **TCP**: 9 flag bits (incl. NS), options MSS, window scale, SACK-permitted, SACK (1..4 blocks),
   timestamps, NOP, and unknown kinds kept verbatim; the option area is padded to 4 bytes with EOL;
-  `data_offset` and checksum derived; `encode_tcp`/`verify_tcp` over v4 and v6 pseudo-headers.
+  `data_offset` and checksum derived; `encode_tcp`/`verify_tcp` over v4 and v6 pseudo-headers;
+  header + payload > 65535 bytes is `out_of_range` (the pseudo-header length is 16 bits).
 - **Checksums**: `InternetChecksum` is a streaming RFC 1071 ones'-complement sum that handles odd
   chunk boundaries; `Crc32` is table-driven and `constexpr`.
 
@@ -230,7 +238,7 @@ carried by the struct (0 unless received). Loading from a record of the wrong fo
 `unknown_field`; a malformed TCP option area fails with `invalid_format`; a short IPv6 address
 field fails with `type_mismatch`.
 
-## 6. Tests (`netlab_netaddr_tests`, 58 cases)
+## 6. Tests (`netlab_netaddr_tests`, 73 cases)
 
 - parsers/formatters: every accepted form, strict rejections with offsets, RFC 5952 cases, a
   hostile-input fuzz loop (random bytes, mutated valid strings, separator/digit runs) that must never
@@ -244,7 +252,20 @@ field fails with `type_mismatch`.
 - codecs: round trips and known-answer byte vectors for every header, pseudo-header checksums,
   padding and validation paths, fuzzed decoders and verifiers;
 - formats: declared bit sizes, bridges for every header, a stacked Ethernet/IP/TCP packet whose
-  abstract size equals the real datagram.
+  abstract size equals the real datagram;
+- review (`tests/test_review.cpp`, adversarial): `encode_ipv4` length derivation and the 65535
+  limits for IPv4/TCP/UDP, IPv4 checksum verification at a non-byte bit offset, short-buffer safety
+  of `ipv4_header_checksum`, tag/TCI corner cases (bijection over all 65536 TCIs, truncated tags,
+  legacy Q-in-Q, 0x88A8 not treated as a tag), TCP option-area corners (EOL mid-area, 40-byte
+  area, 4-block SACK, unknown kinds), text forms not pinned before (single-group `::` on input,
+  mapped/non-mapped mixed notation, dotted masks of all zeros/ones, signed prefix lengths), hash
+  tagging per type, prefix child/parent/aggregate inverses at every length, and LPM stress: a
+  33-deep nested chain erased in random orders with lookups checked after every step, the 2N-1 node
+  bound through 20k interleaved inserts/erases, /0 and /128 keys on all-ones addresses, and
+  history-independent iteration order.
+
+Note on the LPM API: pointers returned by `lookup`, `lookup_all` and `find` point into the node
+vector and are invalidated by the next `insert`/`erase`/`clear`, like `std::vector` iterators.
 
 ## 7. Not covered (deferred to later waves)
 
