@@ -25,3 +25,17 @@ Depend on other modules only through their public headers. `core` is shared (Sim
 - Event ordering key: (time, priority, source_id, sequence_no) — total order.
 - Every feature ships with tests (theory/analytic where possible). No feature is "done" untested.
 - Commit on your own branch with small, descriptive commits. Never push. Never touch main.
+
+## Studying the real OPNET (reference only)
+A real OPNET Modeler 14.5 installation exists for behavioural study. Access is READ-ONLY and for
+understanding, never for copying:
+- Server (flaky SSH, retry up to 5x with `sleep 4`): `sshpass -p 0 ssh -o StrictHostKeyChecking=no user@100.73.187.66`.
+  Standard model library extracted at `~/opnet_std/std/<protocol>/` (.pr.m process models, .nd.m node
+  models, .lk.m link models, .pk.m packet formats, .ps.c pipeline stages, .ex.c external code, include/*.h).
+  Use `strings`, `grep`, `xxd` to learn state names, transitions, attributes, defaults, statistic names,
+  packet field layouts and pipeline-stage ordering.
+- Windows VM with OPNET GUI/CLI: `~/bin/winrun '<cmd.exe command>' [timeout_s]` on the server, e.g.
+  `winrun 'dir "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin"'`.
+- Study notes: /Users/baxrom/ish_full/mininet_test/docs/opnet-study/*.md (local, untracked).
+Record what you learned as behaviour specs in your own words in sim/docs/<module>.md
+(state machine tables, attribute lists, formulas). Never commit OPNET text, code or files.
