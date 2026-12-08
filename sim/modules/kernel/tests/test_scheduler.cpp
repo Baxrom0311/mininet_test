@@ -57,12 +57,17 @@ TEST_CASE("sequence numbers are per source and stable") {
 TEST_CASE("events scheduled from handlers, including at the same instant") {
     Scheduler s;
     std::vector<int> out;
+    // Nested REQUIRE inside the lambda would shadow Catch2's handler under GCC -Wshadow,
+    // so the inner results are recorded and checked afterwards.
+    bool inner_ok = false;
     REQUIRE(s.schedule(us(1), 0, 1, [&] {
         out.push_back(1);
-        REQUIRE(s.schedule(s.now(), 0, 1, [&] { out.push_back(2); }));
-        REQUIRE(s.schedule(s.now() + us(1), 0, 1, [&] { out.push_back(3); }));
+        auto a = s.schedule(s.now(), 0, 1, [&] { out.push_back(2); });
+        auto b = s.schedule(s.now() + us(1), 0, 1, [&] { out.push_back(3); });
+        inner_ok = a.has_value() && b.has_value();
     }));
     s.run_until(us(10));
+    CHECK(inner_ok);
     CHECK(out == std::vector<int>{1, 2, 3});
 }
 
