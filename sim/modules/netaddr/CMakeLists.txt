@@ -8,6 +8,12 @@ add_executable(netlab_netaddr_tests
     tests/test_ipv4.cpp
     tests/test_ipv6.cpp
     tests/test_ids.cpp
-    tests/test_order_hash.cpp)
+    tests/test_order_hash.cpp
+    tests/test_lpm.cpp)
 target_link_libraries(netlab_netaddr_tests PRIVATE netlab_netaddr Catch2::Catch2WithMain)
 add_test(NAME netlab_netaddr_tests COMMAND netlab_netaddr_tests)
+
+# Manual benchmark (not a ctest): LPM lookups. Build with
+# -DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF for meaningful numbers.
+add_executable(netlab_netaddr_bench bench/bench_lpm.cpp)
+target_link_libraries(netlab_netaddr_bench PRIVATE netlab_netaddr)
