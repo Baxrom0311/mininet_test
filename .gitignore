@@ -37,3 +37,4 @@ lab/ui/.test-build/
 .claude/worktrees/
 build/
 sim/build*/
+sim/.cache/
