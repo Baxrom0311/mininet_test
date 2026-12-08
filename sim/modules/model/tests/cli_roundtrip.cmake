@@ -1,0 +1,38 @@
+# sample.json --nlmpack--> a.nlm --nlmdump--> b.json --nlmpack--> c.nlm ; a.nlm and c.nlm must be identical,
+# and b.json must equal sample.json.
+file(REMOVE_RECURSE ${WORK})
+file(MAKE_DIRECTORY ${WORK})
+
+function(run)
+  execute_process(COMMAND ${ARGN} RESULT_VARIABLE rc ERROR_VARIABLE err OUTPUT_VARIABLE out)
+  if(NOT rc EQUAL 0)
+    message(FATAL_ERROR "command failed (${rc}): ${ARGN}\n${err}")
+  endif()
+endfunction()
+
+run(${NLMPACK} ${SAMPLE} -o ${WORK}/a.nlm)
+run(${NLMDUMP} ${WORK}/a.nlm -o ${WORK}/b.json)
+run(${NLMPACK} ${WORK}/b.json -o ${WORK}/c.nlm)
+execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files ${WORK}/a.nlm ${WORK}/c.nlm RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+  message(FATAL_ERROR "a.nlm and c.nlm differ")
+endif()
+execute_process(COMMAND ${CMAKE_COMMAND} -E compare_files ${SAMPLE} ${WORK}/b.json RESULT_VARIABLE rc)
+if(NOT rc EQUAL 0)
+  message(FATAL_ERROR "dumped JSON differs from sample.json")
+endif()
+
+# Garbage must fail with a non-zero exit code and a message.
+file(WRITE ${WORK}/bad.json "{\"name\": \"x\", \"nodes\": [{\"name\": \"a\", \"node_model\": \"nope\"}]}")
+execute_process(COMMAND ${NLMPACK} ${WORK}/bad.json -o ${WORK}/bad.nlm RESULT_VARIABLE rc ERROR_VARIABLE err)
+if(rc EQUAL 0)
+  message(FATAL_ERROR "nlmpack accepted an invalid model")
+endif()
+if(NOT err MATCHES "nodes\\[0\\].node_model")
+  message(FATAL_ERROR "missing error path in: ${err}")
+endif()
+file(WRITE ${WORK}/junk.nlm "this is not a model file at all")
+execute_process(COMMAND ${NLMDUMP} ${WORK}/junk.nlm RESULT_VARIABLE rc)
+if(rc EQUAL 0)
+  message(FATAL_ERROR "nlmdump accepted junk")
+endif()
