@@ -7,6 +7,7 @@
 // are scheduled onto threads.
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <vector>
 
 #include "netlab/kernel/simulation.hpp"
@@ -40,13 +41,27 @@ struct RingConfig {
     std::uint64_t seed = 1;
     SimTime lookahead = SimTime::from_us(10);
     std::uint32_t work = 0;  // extra per-event busy work (benchmark)
+    bool hetero_lookahead = false;  // per-link lookahead = lookahead * (1 + (7i + 13j) % 5)
+    bool cancel_tokens = false;     // hold some token handles and cancel them later (remote cancellation)
+    bool trace = false;             // enable the kernel event trace (hash; file if trace_file is set)
+    std::filesystem::path trace_file;
 };
+
+inline SimTime ring_link_lookahead(const RingConfig& cfg, std::uint32_t i, std::uint32_t j) {
+    if (!cfg.hetero_lookahead) return cfg.lookahead;
+    return SimTime::from_ps(cfg.lookahead.ps() * static_cast<std::int64_t>(1 + (i * 7u + j * 13u) % 5));
+}
 
 struct RingResult {
     std::uint64_t hash = 0;
     std::uint64_t events = 0;
     std::uint64_t windows = 0;
     std::uint32_t errors = 0;  // unexpected API failures inside handlers
+    std::uint64_t trace_hash = 0;
+    std::uint64_t trace_events = 0;
+    std::uint64_t remote_cancels = 0;
+    std::uint64_t cancel_failures = 0;
+    std::uint64_t cancels = 0;  // successful token cancellations (any partition)
 };
 
 inline RingResult run_ring(const RingConfig& cfg) {
@@ -54,6 +69,10 @@ inline RingResult run_ring(const RingConfig& cfg) {
         SplitMix rng{0};
         std::uint64_t hash = 0xCBF29CE484222325ull;
         std::uint64_t count = 0;
+        std::uint64_t cancels = 0;
+        EventHandle held{};
+        SimTime held_time{}, held_la{};
+        bool holding = false;
     };
     const std::uint32_t M = cfg.modules;
     std::vector<ModState> st(M);
@@ -72,6 +91,27 @@ inline RingResult run_ring(const RingConfig& cfg) {
             s.hash = fnv_mix(s.hash, msg.b);
             ++s.count;
             for (std::uint32_t w = 0; w < cfg.work; ++w) s.hash = s.hash * 6364136223846793005ull + w;
+            if (msg.kind == 2) {  // cancellation timer: cancel the held token if the lookahead rule allows it
+                if (s.holding) {
+                    s.holding = false;
+                    if (ctx.now() + s.held_la <= s.held_time) {
+                        s.hash = fnv_mix(s.hash, ctx.pending(s.held) ? 1u : 0u);
+                        const bool c = ctx.cancel(s.held);
+                        s.hash = fnv_mix(s.hash, c ? 3u : 2u);
+                        s.hash = fnv_mix(s.hash, ctx.pending(s.held) ? 1u : 0u);
+                        if (c) {  // replacement token so the population stays constant
+                            ++s.cancels;
+                            const std::uint64_t r2 = s.rng.next();
+                            const ModuleId t2 = (i + 1 + static_cast<std::uint32_t>(r2 % 2)) % M;
+                            const SimTime la2 = ring_link_lookahead(cfg, i, t2);
+                            if (!ctx.send(t2, la2 + SimTime::from_ps(quantum.ps() * static_cast<std::int64_t>((r2 >> 8) % 4)),
+                                          Message{0, 0, msg.a, msg.b + 1, nullptr}))
+                                errors++;
+                        }
+                    }
+                }
+                return;
+            }
             if (msg.kind != 0) return;  // decoy timers just fire
             const std::uint64_t r = s.rng.next();
             ModuleId target;
@@ -81,9 +121,19 @@ inline RingResult run_ring(const RingConfig& cfg) {
                 case 2: target = (i + M / 3) % M; break;
                 default: target = i; break;
             }
-            const SimTime delay = cfg.lookahead + SimTime::from_ps(quantum.ps() * static_cast<std::int64_t>((r >> 8) % 4));
+            const SimTime la = ring_link_lookahead(cfg, i, target);
+            const SimTime delay = la + SimTime::from_ps(quantum.ps() * static_cast<std::int64_t>((r >> 8) % 4));
             const Priority prio = static_cast<Priority>((r >> 16) % 3) - 1;
-            if (!ctx.send(target, delay, Message{0, 0, msg.a, msg.b + 1, nullptr}, prio)) errors++;
+            auto sent = ctx.send(target, delay, Message{0, 0, msg.a, msg.b + 1, nullptr}, prio);
+            if (!sent) errors++;
+            else if (cfg.cancel_tokens && !s.holding && target != i && (r >> 28) % 3 == 0) {
+                s.holding = true;
+                s.held = *sent;
+                s.held_time = ctx.now() + delay;
+                s.held_la = la;
+                if (!ctx.schedule_self(SimTime::from_ps(quantum.ps() * static_cast<std::int64_t>((r >> 32) % 6)), Message{0, 2, msg.a, 0, nullptr}))
+                    errors++;
+            }
             if ((r >> 20) % 5 == 0) {  // decoy timer, cancelled half the time
                 auto h = ctx.schedule_self(SimTime::from_ps(cfg.lookahead.ps() * 3), Message{0, 1, msg.a, 0, nullptr});
                 if (!h) errors++;
@@ -93,8 +143,9 @@ inline RingResult run_ring(const RingConfig& cfg) {
         if (!id || *id != i) errors++;
     }
     for (std::uint32_t i = 0; i < M; ++i) {
-        for (std::uint32_t d : {1u, M - 1, M / 3}) {
-            if (!sim.connect(i, (i + d) % M, cfg.lookahead)) errors++;
+        for (std::uint32_t d : {1u, 2u, M - 1, M / 3}) {
+            const ModuleId j = (i + d) % M;
+            if (!sim.connect(i, j, ring_link_lookahead(cfg, i, j))) errors++;
         }
     }
     for (std::uint32_t i = 0; i < M; ++i) {
@@ -104,14 +155,23 @@ inline RingResult run_ring(const RingConfig& cfg) {
             if (!sim.post(i, at, Message{0, 0, static_cast<std::uint64_t>(i) * 1000 + t, 0, nullptr})) errors++;
         }
     }
+    if (cfg.trace && !sim.set_trace(TraceConfig{cfg.trace_file, SimTime{}, SimTime::max()})) errors++;
     if (!sim.run_until(cfg.end)) errors++;
 
     RingResult res;
+    if (cfg.trace) {
+        res.trace_hash = sim.trace_hash();
+        res.trace_events = sim.trace_events();
+        if (!sim.close_trace()) errors++;
+    }
+    res.remote_cancels = sim.remote_cancels();
+    res.cancel_failures = sim.remote_cancel_failures();
     res.hash = 0xCBF29CE484222325ull;
     for (std::uint32_t i = 0; i < M; ++i) {
         res.hash = fnv_mix(res.hash, i);
         res.hash = fnv_mix(res.hash, st[i].hash);
         res.hash = fnv_mix(res.hash, st[i].count);
+        res.cancels += st[i].cancels;
     }
     res.events = sim.events_executed();
     res.windows = sim.windows_executed();
