@@ -6,13 +6,28 @@
 //   server utilisation     rho
 //   throughput             lambda
 //
-// Statistical design: one run's time-average is a correlated estimator, so we use R
-// independent replications (distinct seeds), average them, and estimate the standard error
-// from the spread of the replication means (they ARE independent). Seeds are fixed, so the
-// outcome is deterministic; the tolerance is 4 standard errors (two-sided false-alarm
-// probability ~6e-5 for a fresh seed set) with an absolute backstop so that an unluckily
-// small empirical SE cannot make the test brittle. A warm-up period is discarded to remove
-// the initial-empty-system bias, which decays like exp(-(sqrt(mu)-sqrt(lambda))^2 t).
+// Statistical design (audited, see sim/docs/kernel.md "M/M/1 tolerances"):
+// * One run's time-average is a correlated estimator, so we use R independent replications
+//   (distinct seeds), average them, and estimate the standard error from the spread of the
+//   replication means (they ARE independent). A 200 s warm-up removes the initial-empty-system
+//   bias, which decays like exp(-(sqrt(mu)-sqrt(lambda))^2 t) (~ 2e-8 after 200 s at rho=0.5).
+// * Test 1: |mean - theory| < 4 * SE. The replication means are close to normal (CLT over
+//   >= 10^4 customers), so (mean - theory)/SE is Student-t with R-1 degrees of freedom:
+//   P(|t_19| > 4) = 7.7e-4, P(|t_15| > 4) = 1.2e-3 (not the normal 6e-5: the SE is estimated).
+//   With fixed seeds the outcome is deterministic; these are false-alarm rates for a fresh seed
+//   set, i.e. the chance that this test has to be re-examined after a legitimate kernel change.
+// * Test 2 (absolute backstop): guards against an unluckily *small* SE estimate making test 1
+//   brittle, so it must be clearly looser than the expected 4 * SE. Expected per-replication sd
+//   of the time-average number in system is sqrt(2 rho (1+rho) / ((1-rho)^4 mu T)) (asymptotic
+//   variance of the M/M/1 queue-length process), giving 4 * SE / L of 2.2% (rho=0.5, T=4e4, R=20),
+//   4.4% (rho=0.5, T=2e4, R=10: the previous two-partition setting, too close to a 5% backstop),
+//   4.3% (rho=0.8, T=6e4, R=16). Backstops are set to
+//   >= 2x these: 5% for the single-partition rho=0.5 case, 10% for rho=0.8, and the
+//   two-partition case uses R=20 so that it has the same 5% margin as the single-partition case.
+//   Utilisation and throughput are far less variable (throughput: sd = sqrt(lambda/T) ~ 3.5e-3 per
+//   replication, 4 * SE / lambda ~ 0.6%; utilisation similar): the 0.02 and 2% backstops are > 3x
+//   their 4 * SE.
+// * Little's law on the measured values is a consistency check between estimators (3% of L).
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
 #include <cstdint>
@@ -141,11 +156,11 @@ void check_mm1(double lambda, double mu, double horizon, int reps, bool two_part
 TEST_CASE("M/M/1 rho=0.5 matches theory (single partition)") { check_mm1(0.5, 1.0, 40000.0, 20, false, 1); }
 
 TEST_CASE("M/M/1 rho=0.5 matches theory when source and server are in different partitions") {
-    check_mm1(0.5, 1.0, 20000.0, 10, true, 2);
+    check_mm1(0.5, 1.0, 40000.0, 20, true, 2);
 }
 
 TEST_CASE("M/M/1 rho=0.8 matches theory (heavier load, slower mixing)") {
-    // Estimator variance grows like 1/(1-rho)^4; use a longer horizon and a looser backstop via 4*SE.
+    // Estimator variance grows like 1/(1-rho)^4; longer horizon, 10% backstop (expected 4*SE/L = 4.3%).
     const double lambda = 0.8, mu = 1.0, rho = 0.8;
     std::vector<double> vl;
     for (int i = 0; i < 16; ++i) vl.push_back(run_mm1(static_cast<std::uint64_t>(5000 + i), lambda, mu, 500.0, 60000.0, false, 1).L);
