@@ -31,7 +31,7 @@ A run directory:
 <run_dir>/scalars.bin
 <run_dir>/vectors/<escape(owner)>@<escape(name)>.bin
 ```
-`escape` percent-encodes every byte outside `[A-Za-z0-9_.-]`, so the mapping is injective. The authoritative
+`escape` percent-encodes every byte outside `[a-z0-9_.-]` (upper-case letters are escaped too, so names stay distinct on case-insensitive file systems). If the result exceeds 200 bytes it is truncated to 183 bytes followed by `~` and the 16-hex-digit FNV-1a-64 hash over owner then name, each followed by a 0xFF byte; the mapping is then injective up to hash collisions. The authoritative
 owner/name are stored inside each file; file names are only a convenience.
 All CRCs are CRC-32/IEEE (poly 0xEDB88320, init/xorout 0xFFFFFFFF; check value of "123456789" is 0xCBF43926).
 

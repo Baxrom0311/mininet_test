@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <stdexcept>
 
 #include "bytes.hpp"
 
@@ -202,6 +203,7 @@ std::span<const double> VectorReader::chunk_values(std::size_t i) const {
 }
 
 std::pair<std::int64_t, double> VectorReader::at(std::uint64_t i) const {
+    if (i >= total_) throw std::out_of_range("VectorReader::at: index out of range");
     auto it = std::upper_bound(chunks_.begin(), chunks_.end(), i, [](std::uint64_t v, const Chunk& c) { return v < c.first; });
     auto ci = static_cast<std::size_t>(it - chunks_.begin()) - 1;
     auto off = static_cast<std::size_t>(i - chunks_[ci].first);
@@ -269,7 +271,10 @@ Result<RunReader> RunReader::open(const fs::path& dir) {
         std::sort(files.begin(), files.end());
         for (const auto& f : files) {
             auto v = VectorReader::open(f);
-            if (!v) return std::unexpected(v.error());
+            if (!v) {  // unreadable header: keep the run usable, report the file as incomplete
+                r.vectors_.push_back(VectorInfo{"", f.stem().string(), f, 0, false});
+                continue;
+            }
             r.vectors_.push_back(VectorInfo{v->owner(), v->name(), f, v->size(), v->complete()});
         }
         std::sort(r.vectors_.begin(), r.vectors_.end(), [](const VectorInfo& a, const VectorInfo& b) {

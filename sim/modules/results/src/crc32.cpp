@@ -39,8 +39,8 @@ std::string escape_file_name(const std::string& owner, const std::string& name) 
         static const char* hex = "0123456789ABCDEF";
         for (char ch : s) {
             auto u = static_cast<unsigned char>(ch);
-            bool ok = (u >= 'a' && u <= 'z') || (u >= 'A' && u <= 'Z') || (u >= '0' && u <= '9') || u == '_' ||
-                      u == '-' || u == '.';
+            // Upper-case letters are escaped too so names stay distinct on case-insensitive file systems.
+            bool ok = (u >= 'a' && u <= 'z') || (u >= '0' && u <= '9') || u == '_' || u == '-' || u == '.';
             if (ok) {
                 out.push_back(ch);
             } else {
@@ -54,6 +54,22 @@ std::string escape_file_name(const std::string& owner, const std::string& name) 
     esc(owner, out);
     out.push_back('@');
     esc(name, out);
+    // Keep well below NAME_MAX (255, minus ".bin"): long names are shortened and made unique with a
+    // 64-bit FNV-1a hash of the (owner, name) pair. The real names live in the vector header.
+    constexpr std::size_t kMaxBase = 200;
+    if (out.size() > kMaxBase) {
+        std::uint64_t h = 1469598103934665603ULL;
+        auto mix = [&h](const std::string& s2) {
+            for (char ch : s2) { h ^= static_cast<unsigned char>(ch); h *= 1099511628211ULL; }
+            h ^= 0xFF; h *= 1099511628211ULL;
+        };
+        mix(owner);
+        mix(name);
+        static const char* hex = "0123456789abcdef";
+        out.resize(kMaxBase - 17);
+        out.push_back('~');
+        for (int i = 60; i >= 0; i -= 4) out.push_back(hex[(h >> i) & 0xF]);
+    }
     return out;
 }
 
