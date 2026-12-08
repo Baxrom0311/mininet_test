@@ -1,0 +1,174 @@
+// NetLab model file (.nlm) schema. Format 1.0.
+// Evolution rules (see sim/docs/model.md): fields are only ever APPENDED to a table,
+// never removed, reordered or retyped; enum values are only appended.
+file_identifier "NLM1";
+file_extension "nlm";
+
+namespace netlab.model.fb;
+
+enum ValueKind : ubyte { Bool = 0, Int, Double, String, Enum, List, Compound }
+enum ModuleKind : ubyte { Processor = 0, Queue, Transmitter, Receiver, Generator, Sink, Other }
+enum ConnKind : ubyte { Stream = 0, StatWire }
+enum LinkKind : ubyte { PointToPoint = 0, Bus, Radio }
+enum ErrorKind : ubyte { None = 0, BitErrorRate, PacketErrorRate }
+enum FieldType : ubyte { Integer = 0, Float, Bytes, Packet }
+enum TargetKind : ubyte { Node = 0, Link, Global }
+enum StatMode : ubyte { Normal = 0, Sampled, Bucketed, Disabled }
+
+table Value {
+  kind:ValueKind;
+  b:bool;
+  i:long;
+  d:double;
+  s:string;
+  items:[Value];
+  fields:[NamedValue];
+}
+
+table NamedValue {
+  name:string;
+  value:Value;
+}
+
+table AttrDef {
+  name:string;
+  kind:ValueKind;
+  element_kind:ValueKind;
+  default_value:Value;
+  enum_values:[string];
+  fields:[AttrDef];
+  promoted:bool;
+  derived:string;
+  units:string;
+  group:string;
+  description:string;
+  has_range:bool;
+  min:double;
+  max:double;
+}
+
+table Module {
+  name:string;
+  kind:ModuleKind;
+  process_model:string;
+  attrs:[NamedValue];
+}
+
+table Connection {
+  name:string;
+  kind:ConnKind;
+  src_module:string;
+  src_index:int;
+  dst_module:string;
+  dst_index:int;
+  src_stat:string;
+  dst_stat:string;
+}
+
+table NodeModel {
+  name:string;
+  description:string;
+  attributes:[AttrDef];
+  modules:[Module];
+  connections:[Connection];
+}
+
+table ProcessModel {
+  name:string;
+  description:string;
+  attributes:[AttrDef];
+  state_table:Value;
+  packet_formats:[string];
+  extensions:[NamedValue];
+}
+
+table LinkModel {
+  name:string;
+  kind:LinkKind;
+  rate_bps:double;
+  delay_ps:long;
+  error_kind:ErrorKind;
+  error_rate:double;
+  attributes:[AttrDef];
+}
+
+table PacketField {
+  name:string;
+  type:FieldType;
+  bits:uint;
+  default_value:Value;
+  format_ref:string;
+}
+
+table PacketFormat {
+  name:string;
+  description:string;
+  fields:[PacketField];
+}
+
+table Subnet {
+  name:string;
+  parent:string;
+  x:double;
+  y:double;
+}
+
+table Node {
+  name:string;
+  subnet:string;
+  node_model:string;
+  x:double;
+  y:double;
+  attrs:[NamedValue];
+}
+
+table Link {
+  name:string;
+  link_model:string;
+  a:string;
+  b:string;
+  a_module:string;
+  b_module:string;
+  attrs:[NamedValue];
+}
+
+table Override {
+  target_kind:TargetKind;
+  target:string;
+  attr:string;
+  value:Value;
+}
+
+table StatSelection {
+  scope:string;
+  name:string;
+  mode:StatMode;
+  enabled:bool = true;
+}
+
+table Scenario {
+  name:string;
+  description:string;
+  seed:ulong;
+  duration_ps:long;
+  overrides:[Override];
+  statistics:[StatSelection];
+}
+
+table Model {
+  format_major:ushort;
+  format_minor:ushort;
+  name:string;
+  description:string;
+  node_models:[NodeModel];
+  process_models:[ProcessModel];
+  link_models:[LinkModel];
+  packet_formats:[PacketFormat];
+  subnets:[Subnet];
+  nodes:[Node];
+  links:[Link];
+  scenarios:[Scenario];
+  extensions:[NamedValue];
+}
+
+root_type Model;
