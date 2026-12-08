@@ -1,0 +1,618 @@
+{
+  "format_major": 1,
+  "format_minor": 0,
+  "name": "sample",
+  "description": "sample model covering every record kind",
+  "node_models": [
+    {
+      "name": "host",
+      "description": "end host",
+      "attributes": [
+        {
+          "name": "rate",
+          "kind": "double",
+          "element_kind": "bool",
+          "default": {
+            "t": "double",
+            "v": 100.0
+          },
+          "enum_values": [],
+          "fields": [],
+          "promoted": true,
+          "derived": "",
+          "units": "",
+          "group": "",
+          "description": "",
+          "has_range": true,
+          "min": 0.0,
+          "max": 1000000.0
+        },
+        {
+          "name": "mode",
+          "kind": "enum",
+          "element_kind": "bool",
+          "default": {
+            "t": "enum",
+            "v": "fast"
+          },
+          "enum_values": [
+            "fast",
+            "slow"
+          ],
+          "fields": [],
+          "promoted": true,
+          "derived": "",
+          "units": "",
+          "group": "",
+          "description": "",
+          "has_range": false,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "name": "label",
+          "kind": "string",
+          "element_kind": "bool",
+          "default": {
+            "t": "string",
+            "v": ""
+          },
+          "enum_values": [],
+          "fields": [],
+          "promoted": true,
+          "derived": "",
+          "units": "",
+          "group": "",
+          "description": "",
+          "has_range": false,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "name": "ports",
+          "kind": "list",
+          "element_kind": "int",
+          "default": {
+            "t": "list",
+            "v": [
+              {
+                "t": "int",
+                "v": 1
+              },
+              {
+                "t": "int",
+                "v": 2
+              }
+            ]
+          },
+          "enum_values": [],
+          "fields": [],
+          "promoted": true,
+          "derived": "",
+          "units": "",
+          "group": "",
+          "description": "",
+          "has_range": false,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "name": "cfg",
+          "kind": "compound",
+          "element_kind": "bool",
+          "default": {
+            "t": "compound",
+            "v": [
+              {
+                "name": "a",
+                "value": {
+                  "t": "int",
+                  "v": 1
+                }
+              },
+              {
+                "name": "b",
+                "value": {
+                  "t": "string",
+                  "v": "x"
+                }
+              }
+            ]
+          },
+          "enum_values": [],
+          "fields": [
+            {
+              "name": "a",
+              "kind": "int",
+              "element_kind": "bool",
+              "default": {
+                "t": "int",
+                "v": 1
+              },
+              "enum_values": [],
+              "fields": [],
+              "promoted": false,
+              "derived": "",
+              "units": "",
+              "group": "",
+              "description": "",
+              "has_range": false,
+              "min": 0.0,
+              "max": 0.0
+            },
+            {
+              "name": "b",
+              "kind": "string",
+              "element_kind": "bool",
+              "default": {
+                "t": "string",
+                "v": "x"
+              },
+              "enum_values": [],
+              "fields": [],
+              "promoted": false,
+              "derived": "",
+              "units": "",
+              "group": "",
+              "description": "",
+              "has_range": false,
+              "min": 0.0,
+              "max": 0.0
+            }
+          ],
+          "promoted": true,
+          "derived": "",
+          "units": "",
+          "group": "",
+          "description": "",
+          "has_range": false,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "name": "capacity",
+          "kind": "double",
+          "element_kind": "bool",
+          "default": null,
+          "enum_values": [],
+          "fields": [],
+          "promoted": false,
+          "derived": "rate * 2",
+          "units": "",
+          "group": "",
+          "description": "",
+          "has_range": false,
+          "min": 0.0,
+          "max": 0.0
+        },
+        {
+          "name": "fixed",
+          "kind": "bool",
+          "element_kind": "bool",
+          "default": {
+            "t": "bool",
+            "v": true
+          },
+          "enum_values": [],
+          "fields": [],
+          "promoted": false,
+          "derived": "",
+          "units": "",
+          "group": "",
+          "description": "",
+          "has_range": false,
+          "min": 0.0,
+          "max": 0.0
+        }
+      ],
+      "modules": [
+        {
+          "name": "gen",
+          "kind": "processor",
+          "process_model": "gen_proc",
+          "attrs": [
+            {
+              "name": "copies",
+              "value": {
+                "t": "int",
+                "v": 3
+              }
+            }
+          ]
+        },
+        {
+          "name": "tx",
+          "kind": "transmitter",
+          "process_model": "",
+          "attrs": []
+        },
+        {
+          "name": "rx",
+          "kind": "receiver",
+          "process_model": "",
+          "attrs": []
+        },
+        {
+          "name": "sink",
+          "kind": "processor",
+          "process_model": "sink_proc",
+          "attrs": []
+        }
+      ],
+      "connections": [
+        {
+          "name": "s_gen_tx",
+          "kind": "stream",
+          "src_module": "gen",
+          "src_index": 0,
+          "dst_module": "tx",
+          "dst_index": 0,
+          "src_stat": "",
+          "dst_stat": ""
+        },
+        {
+          "name": "s_rx_sink",
+          "kind": "stream",
+          "src_module": "rx",
+          "src_index": 0,
+          "dst_module": "sink",
+          "dst_index": 0,
+          "src_stat": "",
+          "dst_stat": ""
+        },
+        {
+          "name": "w_busy",
+          "kind": "statwire",
+          "src_module": "tx",
+          "src_index": 0,
+          "dst_module": "gen",
+          "dst_index": 0,
+          "src_stat": "channel busy",
+          "dst_stat": "rate hint"
+        }
+      ]
+    }
+  ],
+  "process_models": [
+    {
+      "name": "gen_proc",
+      "description": "traffic generator",
+      "attributes": [
+        {
+          "name": "interval",
+          "kind": "double",
+          "element_kind": "bool",
+          "default": {
+            "t": "double",
+            "v": 0.5
+          },
+          "enum_values": [],
+          "fields": [],
+          "promoted": false,
+          "derived": "",
+          "units": "s",
+          "group": "",
+          "description": "",
+          "has_range": true,
+          "min": 0.0,
+          "max": 1000000.0
+        }
+      ],
+      "state_table": {
+        "t": "compound",
+        "v": [
+          {
+            "name": "begin",
+            "value": {
+              "t": "enum",
+              "v": "init"
+            }
+          },
+          {
+            "name": "states",
+            "value": {
+              "t": "list",
+              "v": [
+                {
+                  "t": "compound",
+                  "v": [
+                    {
+                      "name": "name",
+                      "value": {
+                        "t": "string",
+                        "v": "init"
+                      }
+                    },
+                    {
+                      "name": "forced",
+                      "value": {
+                        "t": "bool",
+                        "v": true
+                      }
+                    }
+                  ]
+                },
+                {
+                  "t": "compound",
+                  "v": [
+                    {
+                      "name": "name",
+                      "value": {
+                        "t": "string",
+                        "v": "send"
+                      }
+                    },
+                    {
+                      "name": "forced",
+                      "value": {
+                        "t": "bool",
+                        "v": false
+                      }
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "packet_formats": [
+        "frame"
+      ],
+      "extensions": [
+        {
+          "name": "note",
+          "value": {
+            "t": "string",
+            "v": "opaque"
+          }
+        }
+      ]
+    },
+    {
+      "name": "sink_proc",
+      "description": "",
+      "attributes": [],
+      "state_table": {
+        "t": "compound",
+        "v": []
+      },
+      "packet_formats": [],
+      "extensions": []
+    }
+  ],
+  "link_models": [
+    {
+      "name": "eth10",
+      "kind": "point_to_point",
+      "rate_bps": 10000000.0,
+      "delay_ps": 5000000,
+      "error_kind": "ber",
+      "error_rate": 1e-09,
+      "attributes": [
+        {
+          "name": "length_m",
+          "kind": "double",
+          "element_kind": "bool",
+          "default": {
+            "t": "double",
+            "v": 100.0
+          },
+          "enum_values": [],
+          "fields": [],
+          "promoted": true,
+          "derived": "",
+          "units": "",
+          "group": "",
+          "description": "",
+          "has_range": false,
+          "min": 0.0,
+          "max": 0.0
+        }
+      ]
+    }
+  ],
+  "packet_formats": [
+    {
+      "name": "ip_hdr",
+      "description": "",
+      "fields": [
+        {
+          "name": "ttl",
+          "type": "integer",
+          "bits": 8,
+          "default": {
+            "t": "int",
+            "v": 64
+          },
+          "format_ref": ""
+        },
+        {
+          "name": "src",
+          "type": "integer",
+          "bits": 32,
+          "default": null,
+          "format_ref": ""
+        }
+      ]
+    },
+    {
+      "name": "frame",
+      "description": "L2 frame",
+      "fields": [
+        {
+          "name": "hdr",
+          "type": "packet",
+          "bits": 0,
+          "default": null,
+          "format_ref": "ip_hdr"
+        },
+        {
+          "name": "data",
+          "type": "bytes",
+          "bits": 0,
+          "default": null,
+          "format_ref": ""
+        }
+      ]
+    }
+  ],
+  "subnets": [
+    {
+      "name": "campus",
+      "parent": "",
+      "x": 10.0,
+      "y": 20.0
+    },
+    {
+      "name": "lab",
+      "parent": "campus",
+      "x": 1.5,
+      "y": -2.5
+    }
+  ],
+  "nodes": [
+    {
+      "name": "h1",
+      "subnet": "campus",
+      "node_model": "host",
+      "x": 100.0,
+      "y": 200.0,
+      "attrs": [
+        {
+          "name": "cfg",
+          "value": {
+            "t": "compound",
+            "v": [
+              {
+                "name": "a",
+                "value": {
+                  "t": "int",
+                  "v": 7
+                }
+              }
+            ]
+          }
+        },
+        {
+          "name": "mode",
+          "value": {
+            "t": "enum",
+            "v": "slow"
+          }
+        },
+        {
+          "name": "rate",
+          "value": {
+            "t": "double",
+            "v": 250.0
+          }
+        }
+      ]
+    },
+    {
+      "name": "h2",
+      "subnet": "lab",
+      "node_model": "host",
+      "x": 300.0,
+      "y": 200.0,
+      "attrs": []
+    },
+    {
+      "name": "h3",
+      "subnet": "",
+      "node_model": "host",
+      "x": 0.0,
+      "y": 0.0,
+      "attrs": []
+    }
+  ],
+  "links": [
+    {
+      "name": "l1",
+      "link_model": "eth10",
+      "a": "h1",
+      "b": "h2",
+      "a_module": "tx",
+      "b_module": "rx",
+      "attrs": [
+        {
+          "name": "length_m",
+          "value": {
+            "t": "double",
+            "v": 42.0
+          }
+        }
+      ]
+    },
+    {
+      "name": "l2",
+      "link_model": "eth10",
+      "a": "h2",
+      "b": "h3",
+      "a_module": "",
+      "b_module": "",
+      "attrs": []
+    }
+  ],
+  "scenarios": [
+    {
+      "name": "base",
+      "description": "baseline",
+      "seed": 16045690984503111693,
+      "duration_ps": 10000000000000,
+      "overrides": [
+        {
+          "target_kind": "node",
+          "target": "h2",
+          "attr": "rate",
+          "value": {
+            "t": "double",
+            "v": 10.0
+          }
+        },
+        {
+          "target_kind": "link",
+          "target": "l2",
+          "attr": "length_m",
+          "value": {
+            "t": "double",
+            "v": 7.0
+          }
+        },
+        {
+          "target_kind": "global",
+          "target": "",
+          "attr": "sim.warmup",
+          "value": {
+            "t": "double",
+            "v": 1.0
+          }
+        }
+      ],
+      "statistics": [
+        {
+          "scope": "*",
+          "name": "throughput",
+          "mode": "normal",
+          "enabled": true
+        },
+        {
+          "scope": "h1",
+          "name": "delay",
+          "mode": "sampled",
+          "enabled": false
+        }
+      ]
+    }
+  ],
+  "extensions": [
+    {
+      "name": "author",
+      "value": {
+        "t": "string",
+        "v": "tests"
+      }
+    }
+  ]
+}
