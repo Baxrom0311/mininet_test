@@ -25,12 +25,14 @@ public:
     // Draw the next key for `src` without scheduling (used for cross-partition outbox events).
     EventKey make_key(SimTime at, Priority prio, SourceId src);
 
+    void set_owner(std::uint32_t o) { owner_ = o; }  // stamped into handles; cancel/pending ignore other owners
     bool cancel(EventHandle h);  // true iff the event was pending
     bool pending(EventHandle h) const;
 
     SimTime now() const { return now_; }
     std::optional<SimTime> next_time();         // earliest live event (drops cancelled ones on top)
     std::size_t size() const { return live_; }  // live (non-cancelled) pending events
+    std::size_t heap_entries() const { return heap_.size(); }  // live + not-yet-purged cancelled
     std::uint64_t executed() const { return executed_; }
 
     std::size_t run_until(SimTime t);       // runs events with time <= t, then now()==t
@@ -50,6 +52,7 @@ private:
     };
     static bool later(const Entry& a, const Entry& b) { return a.key > b.key; }
     void release(std::uint32_t slot);
+    void compact();  // drop cancelled entries when they dominate the heap
     std::uint64_t next_seq(SourceId src);
 
     std::vector<Entry> heap_;
@@ -57,6 +60,7 @@ private:
     std::vector<std::uint32_t> free_;
     std::vector<std::uint64_t> seq_;                // dense sources
     std::map<SourceId, std::uint64_t> seq_sparse_;  // huge ids (e.g. kExternalSource)
+    std::uint32_t owner_ = 0;
     SimTime now_{};
     std::size_t live_ = 0;
     std::uint64_t executed_ = 0;

@@ -70,13 +70,17 @@ public:
 
     // Register a module in `partition`. Ids are dense in registration order.
     std::expected<ModuleId, Error> add_module(PartitionId partition, Handler handler);
-    // Move a module to another partition (before running). Re-validates all its links.
+    // Move a module to another partition. Only allowed while no events are pending anywhere
+    // (Error::Running otherwise), since pending events are bound to their queue.
+    // Re-validates all its links.
     std::expected<void, Error> reassign(ModuleId m, PartitionId partition);
     // Declare a directed link. Across partitions lookahead must be > 0 (a zero-lookahead
     // connection forces both ends into one partition). Within a partition any value >= 0.
     std::expected<void, Error> connect(ModuleId from, ModuleId to, SimTime lookahead);
     // Inject an event from outside (before/between runs). Any partition, any time >= now().
     std::expected<EventHandle, Error> post(ModuleId to, SimTime at, Message msg, Priority prio = 0);
+    // Cancel an event returned by post() (between runs). True iff it was still pending.
+    bool cancel(EventHandle h);
 
     std::expected<void, Error> run_until(SimTime t);  // runs every event with time <= t
 

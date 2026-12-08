@@ -26,6 +26,7 @@ struct ModuleRec {
     Handler handler;
     PartitionId part = 0;
     std::vector<Link> links;  // outgoing, sorted by insertion
+    std::uint64_t seq = 0;    // per-source sequence counter; only touched by the owning partition
 };
 
 struct Outgoing {
@@ -86,14 +87,14 @@ std::expected<EventHandle, Error> Context::send(ModuleId to, SimTime delay, Mess
     const SimTime at = sat_add(p.sched.now(), delay);
     const PartitionId dp = impl.modules[to].part;
     if (dp == p.id) {
-        return p.sched.schedule(at, prio, self_, [pp = &p, to, m = std::move(msg)] { pp->deliver(to, m); });
+        return p.sched.insert(EventKey{at, prio, self_, impl.modules[self_].seq++}, [pp = &p, to, m = std::move(msg)] { pp->deliver(to, m); });
     }
     const Link* link = nullptr;
     for (const auto& l : impl.modules[self_].links)
         if (l.to == to) link = &l;
     if (!link) return std::unexpected(Error::NoLink);
     if (delay < link->lookahead) return std::unexpected(Error::LookaheadViolation);
-    p.outbox[dp].push_back(Outgoing{p.sched.make_key(at, prio, self_), to, std::move(msg)});
+    p.outbox[dp].push_back(Outgoing{EventKey{at, prio, self_, impl.modules[self_].seq++}, to, std::move(msg)});
     return EventHandle{};
 }
 
@@ -104,7 +105,10 @@ Simulation::Simulation(Config cfg) : impl_(std::make_unique<Impl>()) {
     if (cfg.threads == 0) cfg.threads = 1;
     impl_->cfg = cfg;
     for (PartitionId i = 0; i < cfg.partitions; ++i)
+        {
         impl_->parts.push_back(std::make_unique<Partition>(*impl_, i, cfg.partitions));
+        impl_->parts.back()->sched.set_owner(i);
+    }
     impl_->pool = std::make_unique<WorkerPool>(std::min(cfg.threads, cfg.partitions));
 }
 
@@ -125,7 +129,7 @@ std::uint64_t Simulation::events_executed() const {
 std::expected<ModuleId, Error> Simulation::add_module(PartitionId partition, Handler handler) {
     if (impl_->running) return std::unexpected(Error::Running);
     if (partition >= impl_->cfg.partitions) return std::unexpected(Error::InvalidPartition);
-    impl_->modules.push_back(ModuleRec{std::move(handler), partition, {}});
+    impl_->modules.push_back(ModuleRec{std::move(handler), partition, {}, 0});
     return static_cast<ModuleId>(impl_->modules.size() - 1);
 }
 
@@ -133,6 +137,8 @@ std::expected<void, Error> Simulation::reassign(ModuleId m, PartitionId partitio
     if (impl_->running) return std::unexpected(Error::Running);
     if (m >= impl_->modules.size()) return std::unexpected(Error::InvalidModule);
     if (partition >= impl_->cfg.partitions) return std::unexpected(Error::InvalidPartition);
+    for (const auto& p : impl_->parts)
+        if (p->sched.size() != 0) return std::unexpected(Error::Running);
     auto& mods = impl_->modules;
     const PartitionId old = mods[m].part;
     mods[m].part = partition;
@@ -168,6 +174,11 @@ std::expected<EventHandle, Error> Simulation::post(ModuleId to, SimTime at, Mess
     Partition* p = impl_->parts[impl_->modules[to].part].get();
     return p->sched.insert(EventKey{at, prio, kExternalSource, impl_->ext_seq++},
                            [p, to, m = std::move(msg)] { p->deliver(to, m); });
+}
+
+bool Simulation::cancel(EventHandle h) {
+    if (impl_->running || h.owner >= impl_->parts.size()) return false;
+    return impl_->parts[h.owner]->sched.cancel(h);
 }
 
 std::expected<void, Error> Simulation::run_until(SimTime t) {

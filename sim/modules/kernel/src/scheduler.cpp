@@ -55,7 +55,7 @@ std::expected<EventHandle, Error> Scheduler::insert(const EventKey& key, Callabl
     heap_.push_back(Entry{key, s, sl.gen});
     std::push_heap(heap_.begin(), heap_.end(), later);
     ++live_;
-    return EventHandle{s, sl.gen};
+    return EventHandle{s, sl.gen, owner_};
 }
 
 void Scheduler::release(std::uint32_t slot) {
@@ -67,7 +67,7 @@ void Scheduler::release(std::uint32_t slot) {
 }
 
 bool Scheduler::pending(EventHandle h) const {
-    return h.valid() && h.slot < slots_.size() && slots_[h.slot].gen == h.gen && slots_[h.slot].live;
+    return h.valid() && h.owner == owner_ && h.slot < slots_.size() && slots_[h.slot].gen == h.gen && slots_[h.slot].live;
 }
 
 bool Scheduler::cancel(EventHandle h) {
@@ -77,7 +77,19 @@ bool Scheduler::cancel(EventHandle h) {
     sl.fn = nullptr;
     sl.live = false;
     --live_;
+    if (heap_.size() > 64 && heap_.size() > 2 * live_) compact();
     return true;
+}
+
+void Scheduler::compact() {
+    // Keys are unique, so the rebuilt heap pops in exactly the same order.
+    std::size_t w = 0;
+    for (const Entry& e : heap_) {
+        if (slots_[e.slot].gen == e.gen && slots_[e.slot].live) heap_[w++] = e;
+        else release(e.slot);
+    }
+    heap_.resize(w);
+    std::make_heap(heap_.begin(), heap_.end(), later);
 }
 
 std::optional<SimTime> Scheduler::next_time() {

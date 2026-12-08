@@ -31,6 +31,7 @@ struct EventKey {
 struct EventHandle {
     std::uint32_t slot = 0;
     std::uint32_t gen = 0;  // 0 == invalid
+    std::uint32_t owner = 0;  // partition (queue) that owns the event; foreign handles are ignored
     constexpr bool valid() const { return gen != 0; }
     constexpr bool operator==(const EventHandle&) const = default;
 };
