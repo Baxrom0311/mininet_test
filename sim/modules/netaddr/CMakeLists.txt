@@ -15,7 +15,8 @@ add_executable(netlab_netaddr_tests
     tests/test_checksum.cpp
     tests/test_codecs.cpp
     tests/test_formats.cpp
-    tests/test_fuzz.cpp)
+    tests/test_fuzz.cpp
+    tests/test_review.cpp)
 target_link_libraries(netlab_netaddr_tests PRIVATE netlab_netaddr Catch2::Catch2WithMain)
 add_test(NAME netlab_netaddr_tests COMMAND netlab_netaddr_tests)
 

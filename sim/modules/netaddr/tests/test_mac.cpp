@@ -20,7 +20,7 @@ TEST_CASE("mac: strict rejections carry offsets") {
     CHECK(e("00:1a:2b:3c:4d") == ParseError{ParseErrc::too_short, 14});
     CHECK(e("00:1a:2b:3c:4d:5e:6f").code == ParseErrc::too_long);
     CHECK(e("00:1a-2b:3c:4d:5e") == ParseError{ParseErrc::bad_separator, 5});  // mixed separators
-    CHECK(e("0:1a:2b:3c:4d:5e").code != ParseErrc::empty);                   // group too short -> length 16
+    CHECK(e("0:1a:2b:3c:4d:5e") == ParseError{ParseErrc::invalid_character, 1});  // group too short: ':' where a hex digit must be
     CHECK(e("00:1g:2b:3c:4d:5e") == ParseError{ParseErrc::invalid_character, 4});
     CHECK(e(" 00:1a:2b:3c:4d:5e") == ParseError{ParseErrc::invalid_character, 0});
     CHECK(e("00:1a:2b:3c:4d:5e ") == ParseError{ParseErrc::too_long, 17});

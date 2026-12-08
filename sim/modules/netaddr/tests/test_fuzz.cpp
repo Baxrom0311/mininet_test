@@ -20,7 +20,10 @@ using namespace netlab::netaddr;
 
 namespace {
 
-constexpr std::string_view alphabet = "0123456789abcdefABCDEFgGxX:.-/%[] \t\n+\0\xff";
+// Explicit length: a string_view built from the literal would stop at the embedded NUL and the
+// parsers would never see NUL or 0xff bytes.
+constexpr char alphabet_chars[] = "0123456789abcdefABCDEFgGxX:.-/%[] \t\n+\0\xff";
+constexpr std::string_view alphabet{alphabet_chars, sizeof alphabet_chars - 1};
 
 std::string hostile(std::mt19937_64& g, std::size_t max_len) {
     std::string s;
