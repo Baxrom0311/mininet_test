@@ -39,3 +39,7 @@ understanding, never for copying:
 - Study notes: /Users/baxrom/ish_full/mininet_test/docs/opnet-study/*.md (local, untracked).
 Record what you learned as behaviour specs in your own words in sim/docs/<module>.md
 (state machine tables, attribute lists, formulas). Never commit OPNET text, code or files.
+
+## Building on the server (32 cores shared by many agents)
+Use Ninja and at most `-j8` per agent: `cmake -S sim -B sim/build -G Ninja && cmake --build sim/build -j8 && ctest --test-dir sim/build -j4 --output-on-failure`.
+Both GCC 15 (default) and Clang 21 (`CC=clang CXX=clang++`, separate build dir) must pass.
