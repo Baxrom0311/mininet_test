@@ -1,0 +1,72 @@
+#pragma once
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "netlab/packet/error.hpp"
+
+namespace netlab::packet {
+
+// Order matches the alternative order of Value (value.hpp).
+enum class FieldKind : unsigned { UInt = 0, Int = 1, Double = 2, String = 3, Bytes = 4, Packet = 5 };
+
+struct FieldDef {
+    std::string name;
+    FieldKind kind = FieldKind::UInt;
+    // Size in bits. UInt/Int: 1..64. Double: 64. String/Bytes: multiple of 8, 0 = variable length
+    // (size follows the stored value; such fields are not serializable). Packet: must be 0
+    // (size follows the nested packet; not serializable).
+    unsigned bits = 0;
+
+    static FieldDef uint_(std::string n, unsigned bits) { return {std::move(n), FieldKind::UInt, bits}; }
+    static FieldDef int_(std::string n, unsigned bits) { return {std::move(n), FieldKind::Int, bits}; }
+    static FieldDef real(std::string n) { return {std::move(n), FieldKind::Double, 64}; }
+    static FieldDef string(std::string n, unsigned bits = 0) { return {std::move(n), FieldKind::String, bits}; }
+    static FieldDef bytes(std::string n, unsigned bits = 0) { return {std::move(n), FieldKind::Bytes, bits}; }
+    static FieldDef packet(std::string n) { return {std::move(n), FieldKind::Packet, 0}; }
+};
+
+// Plain value type: a format definition before validation. Usable by other modules as data.
+struct FormatDef {
+    std::string name;
+    std::vector<FieldDef> fields;
+};
+
+// Validated, immutable format. Shared via shared_ptr<const Format>.
+class Format {
+public:
+    static Result<std::shared_ptr<const Format>> make(FormatDef def);
+
+    const std::string& name() const { return def_.name; }
+    const std::vector<FieldDef>& fields() const { return def_.fields; }
+    std::optional<std::size_t> index_of(std::string_view field) const;
+    // True if every field has a fixed width and a bit-packable kind.
+    bool serializable() const { return serializable_; }
+    // Total declared bits when no field is variable; nullopt otherwise.
+    std::optional<std::uint64_t> fixed_bits() const { return fixed_bits_; }
+
+private:
+    Format() = default;
+    FormatDef def_;
+    std::map<std::string, std::size_t, std::less<>> index_;
+    bool serializable_ = false;
+    std::optional<std::uint64_t> fixed_bits_;
+};
+
+// Value-type registry (not global). Iteration order = registration order (deterministic).
+class FormatRegistry {
+public:
+    Result<std::shared_ptr<const Format>> add(FormatDef def);
+    std::shared_ptr<const Format> find(std::string_view name) const;
+    const std::vector<std::shared_ptr<const Format>>& all() const { return formats_; }
+
+private:
+    std::vector<std::shared_ptr<const Format>> formats_;
+    std::map<std::string, std::size_t, std::less<>> by_name_;
+};
+
+}  // namespace netlab::packet
