@@ -62,14 +62,16 @@ TEST_CASE("heterogeneous lookaheads: results identical to one partition, determi
         std::vector<SplitMix> rng(M);
         Simulation sim({partitions, threads});
         const SimTime fast = us(1), slow = us(500);
-        std::vector<std::uint64_t> half_events(2, 0);
+        // per-module counters: modules of the fast half live in two partitions, so a shared
+        // per-half counter would be a data race between handler threads (TSAN caught this).
+        std::vector<std::uint64_t> events_of(M, 0);
         for (std::uint32_t i = 0; i < M; ++i) {
             rng[i] = SplitMix{7 + i};
             const PartitionId part = partitions == 1 ? 0 : (i < H ? i % 2 : 2);
             (void)sim.add_module(part, [&, i](Context& ctx, const Message& m) {
                 hash[i] = fnv_mix(hash[i], static_cast<std::uint64_t>(ctx.now().ps()));
                 hash[i] = fnv_mix(hash[i], m.a);
-                ++half_events[i < H ? 0 : 1];
+                ++events_of[i];
                 const std::uint64_t r = rng[i].next();
                 const bool left = i < H;
                 ModuleId t = left ? (i + 1) % H : H + (i + 1) % H;
@@ -91,7 +93,9 @@ TEST_CASE("heterogeneous lookaheads: results identical to one partition, determi
         REQUIRE(sim.run_until(SimTime::from_ms(4)));
         std::uint64_t h = 0xCBF29CE484222325ull;
         for (auto x : hash) h = fnv_mix(h, x);
-        REQUIRE(half_events[1] > 1000);  // the slow half really is busy (1us internal steps)
+        std::uint64_t slow_half = 0;
+        for (std::uint32_t i = H; i < M; ++i) slow_half += events_of[i];
+        REQUIRE(slow_half > 1000);  // the slow half really is busy (1us internal steps)
         return std::tuple{h, sim.events_executed(), sim.windows_executed()};
     };
     auto [h1, e1, w1] = build(1, 1);
