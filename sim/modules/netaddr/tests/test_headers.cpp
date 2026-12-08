@@ -93,9 +93,18 @@ TEST_CASE("ethernet: whole frame with padding and FCS") {
     CHECK(tagged->size() == 64);  // tagged frames pad the payload to 42 so the total stays 64
     CHECK(ethernet_fcs_valid(sp(*tagged)));
 
-    auto big = ethernet_frame(h, sp(Bytes(1500)));
+    Bytes payload(1500);
+    for (std::size_t i = 0; i < payload.size(); ++i) payload[i] = std::byte{static_cast<std::uint8_t>(i * 7)};
+    auto big = ethernet_frame(h, sp(payload));
     REQUIRE(big);
     CHECK(big->size() == 1518);
+    CHECK(Bytes(big->begin(), big->begin() + 14) == *h.encode());
+    CHECK(Bytes(big->begin() + 14, big->begin() + 1514) == payload);
+    CHECK(ethernet_fcs_valid(sp(*big)));
+    CHECK(Bytes(big->end() - 4, big->end()) == to_byte_vector(ethernet_fcs(sp(*big).first(1514))));
+    auto exact = ethernet_frame(h, sp(Bytes(46)));  // already at the minimum: no padding byte added
+    REQUIRE(exact);
+    CHECK(exact->size() == 64);
     CHECK(ethernet_frame(h, sp(Bytes(1501))).error().code == Errc::invalid_argument);
     CHECK(ethernet::min_frame_size == 64);
     CHECK(ethernet::preamble_sfd_bits == 64);
@@ -158,11 +167,15 @@ TEST_CASE("ipv4 header: published checksum example decodes and re-encodes") {
     CHECK(h->dst == a4("192.168.0.199"));
     CHECK(h->options.empty());
     CHECK(h->compute_checksum() == 0xb861);
-    CHECK(h->encode() == wire);
+    CHECK(h->encode() == wire);  // a valid received checksum recomputes to itself
 
     Ipv4Header mine = *h;
-    mine.header_checksum = 0;  // ask the encoder to compute it
+    mine.header_checksum = 0;  // the field is not consulted by encode
     CHECK(mine.encode() == wire);
+    CHECK(mine.encode(0xDEAD) != wire);  // explicit override is written verbatim
+    CHECK((*mine.encode(0xDEAD))[10] == std::byte{0xDE});
+    CHECK((*mine.encode(0xDEAD))[11] == std::byte{0xAD});
+    CHECK(Ipv4Header::decode(sp(*mine.encode(0xDEAD))).error().code == Errc::bad_checksum);
 
     Bytes bad = wire;
     bad[19] = std::byte{0xc8};
@@ -173,6 +186,73 @@ TEST_CASE("ipv4 header: published checksum example decodes and re-encodes") {
     CHECK(lenient->dst == a4("192.168.0.200"));
     CHECK(lenient->header_checksum == 0xb861);  // stored as received
     CHECK(lenient->compute_checksum() != 0xb861);
+    CHECK(lenient->encode(lenient->header_checksum) == bad);  // byte-exact reproduction on request
+    CHECK(Ipv4Header::decode(sp(*lenient->encode())));          // plain encode repairs it
+}
+
+TEST_CASE("ipv4 header: forwarding round trip recomputes the checksum after a field change") {
+    // The canonical IP-module operation: decode, decrement TTL, encode. The received checksum
+    // must not be re-emitted.
+    const Bytes wire = bytes_of({0x45, 0x00, 0x00, 0x73, 0x00, 0x00, 0x40, 0x00, 0x40, 0x11, 0xb8, 0x61, 0xc0, 0xa8,
+                                 0x00, 0x01, 0xc0, 0xa8, 0x00, 0xc7});
+    auto h = Ipv4Header::decode(sp(wire));
+    REQUIRE(h);
+    h->ttl -= 1;
+    auto enc = h->encode();
+    REQUIRE(enc);
+    CHECK(internet_checksum_valid(sp(*enc)));
+    auto again = Ipv4Header::decode(sp(*enc), true);
+    REQUIRE(again);
+    CHECK(again->ttl == 63);
+    CHECK(again->header_checksum == h->compute_checksum());
+    CHECK(again->header_checksum != 0xb861);
+    // Decrementing the TTL by one adds exactly 0x0100 to the ones' complement sum (RFC 1141).
+    CHECK(again->header_checksum == 0xb961);
+}
+
+TEST_CASE("ipv4 header: compute_checksum reports unencodable headers and matches the serialised sum") {
+    Ipv4Header h;
+    h.options = Bytes(44);
+    CHECK(h.compute_checksum().error().code == Errc::invalid_argument);
+    CHECK(h.encode().error().code == Errc::invalid_argument);
+    CHECK(h.compute_checksum().error() == h.encode().error());
+    h.options.clear();
+    h.dscp = 64;
+    CHECK(h.compute_checksum().error().code == Errc::invalid_argument);
+
+    // Field-wise computation must equal the checksum over the serialised header for arbitrary
+    // headers, including odd option lengths (padding) and set flags.
+    std::uint64_t state = 0x1234567;
+    auto next = [&] {
+        std::uint64_t z = (state += 0x9e3779b97f4a7c15ULL);
+        z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+        return z ^ (z >> 31);
+    };
+    for (int i = 0; i < 2000; ++i) {
+        Ipv4Header r;
+        r.dscp = static_cast<std::uint8_t>(next() % 64);
+        r.ecn = static_cast<std::uint8_t>(next() % 4);
+        r.identification = static_cast<std::uint16_t>(next());
+        r.reserved_flag = next() % 2 == 0;
+        r.dont_fragment = next() % 2 == 0;
+        r.more_fragments = next() % 2 == 0;
+        r.fragment_offset = static_cast<std::uint16_t>(next() % 0x2000);
+        r.ttl = static_cast<std::uint8_t>(next());
+        r.protocol = static_cast<std::uint8_t>(next());
+        r.src = Ipv4Address{static_cast<std::uint32_t>(next())};
+        r.dst = Ipv4Address{static_cast<std::uint32_t>(next())};
+        r.options = Bytes(next() % 41);
+        for (auto& b : r.options) b = std::byte{static_cast<std::uint8_t>(next())};
+        r.total_length = static_cast<std::uint16_t>(r.header_length() + next() % 1000);
+        auto zeroed = r.encode(0);
+        REQUIRE(zeroed);
+        REQUIRE(r.compute_checksum() == internet_checksum(sp(*zeroed)));
+        auto enc = r.encode();
+        REQUIRE(enc);
+        REQUIRE(internet_checksum_valid(sp(*enc)));
+        REQUIRE(Ipv4Header::decode(sp(*enc)));
+    }
 }
 
 TEST_CASE("ipv4 header: options, padding, field limits and malformed input") {
@@ -312,13 +392,18 @@ TEST_CASE("icmpv4: echo request with independently computed checksum") {
     CHECK_FALSE(icmpv4_checksum_valid(sp(*msg).first(7)));
     CHECK(IcmpHeader::decode(sp(*msg).first(7)).error().code == Errc::truncated);
 
-    // A caller-supplied checksum is written verbatim.
-    IcmpHeader fixed = echo;
-    fixed.checksum = 0xBEEF;
-    auto raw = encode_icmpv4(fixed, {});
+    // An explicitly supplied checksum is written verbatim; the struct field is not consulted.
+    auto raw = encode_icmpv4(echo, {}, 0xBEEF);
     REQUIRE(raw);
     CHECK((*raw)[2] == std::byte{0xBE});
     CHECK((*raw)[3] == std::byte{0xEF});
+    CHECK_FALSE(icmpv4_checksum_valid(sp(*raw)));
+    IcmpHeader stale = *hdr;  // carries the received 0x5435
+    stale.rest = 0;
+    auto re = encode_icmpv4(stale, sp(ascii("abcdefgh")));
+    REQUIRE(re);
+    CHECK(icmpv4_checksum_valid(sp(*re)));
+    CHECK((*re)[2] != std::byte{0x54});
     // Odd-length body.
     auto odd = encode_icmpv4(echo, sp(ascii("abc")));
     REQUIRE(odd);
@@ -349,6 +434,39 @@ TEST_CASE("icmpv6: checksum covers the IPv6 pseudo header") {
     auto n = encode_icmpv6(ns, sp(to_byte_vector(to_bytes(dst))), src, Ipv6Address::solicited_node(dst));
     REQUIRE(n);
     CHECK(icmpv6_checksum_valid(sp(*n), src, Ipv6Address::solicited_node(dst)));
+    auto forced = encode_icmpv6(ns, {}, src, dst, 0x1234);
+    REQUIRE(forced);
+    CHECK(Bytes(forced->begin() + 2, forced->begin() + 4) == bytes_of({0x12, 0x34}));
+    CHECK_FALSE(icmpv6_checksum_valid(sp(*forced), src, dst));
+}
+
+TEST_CASE("icmp: a decoded echo request becomes a valid reply after re-encoding") {
+    const IcmpHeader req = IcmpHeader::echo(static_cast<std::uint8_t>(Icmpv4Type::echo_request), 0x1234, 1);
+    const Bytes body = ascii("ping-data");
+    auto msg = encode_icmpv4(req, sp(body));
+    REQUIRE(msg);
+    auto h = IcmpHeader::decode(sp(*msg));
+    REQUIRE(h);
+    CHECK(h->checksum != 0);  // the received value
+    h->type = static_cast<std::uint8_t>(Icmpv4Type::echo_reply);
+    auto reply = encode_icmpv4(*h, sp(body));
+    REQUIRE(reply);
+    CHECK(icmpv4_checksum_valid(sp(*reply)));
+    CHECK((*reply)[0] == std::byte{0});
+    CHECK(IcmpHeader::decode(sp(*reply))->identifier() == 0x1234);
+    // Changing type 8 -> 0 lowers the sum by 0x0800, so the checksum rises by exactly that.
+    CHECK(IcmpHeader::decode(sp(*reply))->checksum == static_cast<std::uint16_t>(h->checksum + 0x0800));
+
+    const Ipv6Address src = a6("2001:db8::1"), dst = a6("2001:db8::2");
+    const IcmpHeader req6 = IcmpHeader::echo(static_cast<std::uint8_t>(Icmpv6Type::echo_request), 7, 9);
+    auto m6 = encode_icmpv6(req6, sp(body), src, dst);
+    REQUIRE(m6);
+    auto h6 = IcmpHeader::decode(sp(*m6));
+    REQUIRE(h6);
+    h6->type = static_cast<std::uint8_t>(Icmpv6Type::echo_reply);
+    auto r6 = encode_icmpv6(*h6, sp(body), dst, src);  // the reply travels the other way
+    REQUIRE(r6);
+    CHECK(icmpv6_checksum_valid(sp(*r6), dst, src));
 }
 
 // ------------------------------------------------------------------ UDP
@@ -356,10 +474,22 @@ TEST_CASE("udp: header, IPv4/IPv6 pseudo-header checksums and the zero rule") {
     UdpHeader h{Port{12345}, Port{53}, 14, 0};
     const Bytes payload = ascii("netlab");
     CHECK(udp_checksum(h, sp(payload), a4("192.0.2.1"), a4("192.0.2.2")) == 0x072c);
-    h.checksum = udp_checksum(h, sp(payload), a4("192.0.2.1"), a4("192.0.2.2"));
+    h.checksum = udp_checksum(h, sp(payload), a4("192.0.2.1"), a4("192.0.2.2")).value();
     CHECK(h.encode() == bytes_of({0x30, 0x39, 0x00, 0x35, 0x00, 0x0e, 0x07, 0x2c}));
     // Receiver side: header+payload with the pseudo header sums to zero.
     CHECK(transport_checksum(a4("192.0.2.1"), a4("192.0.2.2"), ipproto::udp, sp(*h.encode()), sp(payload)) == 0);
+    const Bytes dgram = cat(*h.encode(), payload);
+    CHECK(udp_checksum_valid(sp(dgram), a4("192.0.2.1"), a4("192.0.2.2")));
+    CHECK_FALSE(udp_checksum_valid(sp(dgram), a4("192.0.2.1"), a4("192.0.2.3")));
+    CHECK_FALSE(udp_checksum_valid(sp(dgram).first(7), a4("192.0.2.1"), a4("192.0.2.2")));
+    Bytes none = dgram;
+    none[6] = none[7] = std::byte{0};  // IPv4: zero means "no checksum"
+    CHECK(udp_checksum_valid(sp(none), a4("192.0.2.1"), a4("192.0.2.2")));
+    CHECK_FALSE(udp_checksum_valid(sp(none), a6("2001:db8::1"), a6("2001:db8::2")));  // IPv6: never
+    UdpHeader h6 = h;
+    h6.checksum = udp_checksum(h, sp(payload), a6("2001:db8::1"), a6("2001:db8::2")).value();
+    CHECK(udp_checksum_valid(sp(cat(*h6.encode(), payload)), a6("2001:db8::1"), a6("2001:db8::2")));
+    CHECK_FALSE(udp_checksum_valid(sp(cat(*h6.encode(), payload)), a6("2001:db8::1"), a6("2001:db8::3")));
     auto back = UdpHeader::decode(sp(*h.encode()));
     REQUIRE(back);
     CHECK(*back == h);
@@ -378,6 +508,24 @@ TEST_CASE("udp: header, IPv4/IPv6 pseudo-header checksums and the zero rule") {
     CHECK(UdpHeader::decode(sp(bytes_of({0, 1, 0, 2, 0, 7, 0, 0}))).error().code == Errc::bad_length);
     CHECK(UdpHeader::decode(sp(bytes_of({0, 1, 0, 2, 0, 7, 0, 0}))).error().pos == 4);
     CHECK(UdpHeader::decode(sp(bytes_of({0, 1, 0, 2, 0, 8, 0}))).error().code == Errc::truncated);
+}
+
+TEST_CASE("transport checksum: over-long IPv4 segments are an error, not a wrapped length") {
+    const Bytes hdr = *UdpHeader{Port{1}, Port{2}, 8, 0}.encode();
+    const Bytes big(70000);
+    auto r = transport_checksum(a4("1.1.1.1"), a4("2.2.2.2"), ipproto::udp, sp(hdr), sp(big));
+    REQUIRE_FALSE(r);
+    CHECK(r.error().code == Errc::invalid_argument);
+    CHECK(r.error().pos == 70008);
+    CHECK(udp_checksum(UdpHeader{Port{1}, Port{2}, 8, 0}, sp(big), a4("1.1.1.1"), a4("2.2.2.2")).error().code ==
+          Errc::invalid_argument);
+    CHECK(tcp_checksum(TcpHeader{}, sp(big), a4("1.1.1.1"), a4("2.2.2.2")).error().code == Errc::invalid_argument);
+    CHECK_FALSE(tcp_checksum_valid(sp(big), a4("1.1.1.1"), a4("2.2.2.2")));
+    // Exactly 65535 bytes still fits the 16-bit pseudo header length.
+    const Bytes edge(65535 - 8);
+    CHECK(transport_checksum(a4("1.1.1.1"), a4("2.2.2.2"), ipproto::udp, sp(hdr), sp(edge)));
+    // The IPv6 pseudo header carries a 32-bit length: the same payload is fine there.
+    CHECK(transport_checksum(a6("::1"), a6("::2"), ipproto::udp, sp(hdr), sp(big)));
 }
 
 // ------------------------------------------------------------------ TCP
@@ -427,8 +575,151 @@ TEST_CASE("tcp: SYN with options matches the assembled vector and checksum") {
     // IPv6 pseudo header is a different sum.
     CHECK(tcp_checksum(h, {}, a6("2001:db8::1"), a6("2001:db8::2")) != 0xf30a);
     TcpHeader f6 = h;
-    f6.checksum = tcp_checksum(h, {}, a6("2001:db8::1"), a6("2001:db8::2"));
+    f6.checksum = tcp_checksum(h, {}, a6("2001:db8::1"), a6("2001:db8::2")).value();
     CHECK(transport_checksum(a6("2001:db8::1"), a6("2001:db8::2"), ipproto::tcp, sp(*f6.encode()), {}) == 0);
+    CHECK(tcp_checksum_valid(sp(*f6.encode()), a6("2001:db8::1"), a6("2001:db8::2")));
+    CHECK(tcp_checksum_valid(sp(cat(*filled.encode(), get)), a4("192.0.2.1"), a4("192.0.2.2")));
+    CHECK_FALSE(tcp_checksum_valid(sp(cat(*filled.encode(), ascii("GET / HTTP/1.1\r\n\r\n"))), a4("192.0.2.1"),
+                                   a4("192.0.2.2")));
+    CHECK_FALSE(tcp_checksum_valid(sp(*filled.encode()).first(19), a4("192.0.2.1"), a4("192.0.2.2")));
+    // An unencodable header has no checksum.
+    TcpHeader broken = h;
+    broken.options.sack = {{1, 2}, {3, 4}, {5, 6}, {7, 8}};
+    CHECK(tcp_checksum(broken, {}, a4("192.0.2.1"), a4("192.0.2.2")).error().code == Errc::invalid_argument);
+}
+
+TEST_CASE("tcp: decode_segment reports the wire header length even when it differs from the canonical size") {
+    // doff 7 with eight NOPs: the header is 28 bytes on the wire but 20 canonically.
+    Bytes wire = bytes_of({0x9c, 0x40, 0x00, 0x50, 0x11, 0x22, 0x33, 0x44, 0x00, 0x00, 0x00, 0x00, 0x70, 0x10, 0xff,
+                           0xff, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01});
+    const Bytes payload = ascii("payload!");
+    const Bytes seg = cat(wire, payload);
+    auto s = TcpHeader::decode_segment(sp(seg));
+    REQUIRE(s);
+    CHECK(s->header_length == 28);
+    CHECK(s->header.encoded_size() == 20);
+    CHECK(s->header.options.empty());
+    CHECK(Bytes(s->payload.begin(), s->payload.end()) == payload);
+    CHECK(s->payload.data() == seg.data() + 28);  // a view into the input, not a copy
+    CHECK(TcpHeader::decode(sp(seg)) == s->header);
+
+    // Early End-of-Options followed by junk: the junk is skipped but still counts as header.
+    Bytes eol(wire.begin(), wire.begin() + 20);
+    eol[12] = std::byte{0x60};
+    eol = cat(eol, bytes_of({0x00, 0xAA, 0xBB, 0xCC}));
+    auto e = TcpHeader::decode_segment(sp(cat(eol, payload)));
+    REQUIRE(e);
+    CHECK(e->header_length == 24);
+    CHECK(e->header.encoded_size() == 20);
+    CHECK(e->payload.size() == payload.size());
+
+    // A canonical header: the two lengths agree and the payload may be empty.
+    auto c = TcpHeader::decode_segment(sp(k_syn_wire));
+    REQUIRE(c);
+    CHECK(c->header_length == 40);
+    CHECK(c->header_length == c->header.encoded_size());
+    CHECK(c->payload.empty());
+    CHECK(c->header == sample_syn());
+
+    // Errors are the same as decode's.
+    CHECK(TcpHeader::decode_segment(sp(wire).first(27)).error().code == Errc::truncated);
+    CHECK(TcpHeader::decode_segment(sp(wire).first(19)).error().code == Errc::truncated);
+}
+
+TEST_CASE("tcp: received checksums are verified over the wire bytes, not the canonical re-encoding") {
+    // Linux-ordered options (MSS, SACK-permitted, TS, NOP, WS) with the checksum the sender computed.
+    Bytes wire(k_syn_wire.begin(), k_syn_wire.begin() + 20);
+    wire = cat(wire, bytes_of({0x02, 0x04, 0x05, 0xb4, 0x04, 0x02, 0x08, 0x0a, 0x00, 0x00, 0x03, 0xe8, 0x00, 0x00,
+                               0x00, 0x00, 0x01, 0x03, 0x03, 0x07}));
+    const auto src = a4("192.0.2.1"), dst = a4("192.0.2.2");
+    const std::uint16_t real = transport_checksum(src, dst, ipproto::tcp, sp(wire), {}).value();
+    wire[16] = std::byte{static_cast<std::uint8_t>(real >> 8)};
+    wire[17] = std::byte{static_cast<std::uint8_t>(real & 0xFF)};
+    CHECK(tcp_checksum_valid(sp(wire), src, dst));
+    CHECK_FALSE(tcp_checksum_valid(sp(wire), src, a4("192.0.2.3")));
+    auto h = TcpHeader::decode(sp(wire));
+    REQUIRE(h);
+    // The struct re-encodes canonically (different byte order), so its checksum is a different
+    // number: that is the sender-side value for the canonical layout, which also verifies.
+    const std::uint16_t canonical = tcp_checksum(*h, {}, src, dst).value();
+    CHECK(canonical != real);
+    TcpHeader resend = *h;
+    resend.checksum = canonical;
+    CHECK(tcp_checksum_valid(sp(*resend.encode()), src, dst));
+    Bytes corrupt = wire;
+    corrupt[25] ^= std::byte{0x01};
+    CHECK_FALSE(tcp_checksum_valid(sp(corrupt), src, dst));
+}
+
+TEST_CASE("tcp: word-aligned option layout matches common stacks and the reference option sizes") {
+    const TcpHeader h = sample_syn();  // MSS, SACK-permitted, WS, TS
+    CHECK(h.options.raw_size(TcpOptionLayout::word_aligned) == 24);
+    CHECK(h.options.encoded_size(TcpOptionLayout::word_aligned) == 24);
+    CHECK(h.encoded_size(TcpOptionLayout::word_aligned) == 44);
+    CHECK(h.data_offset(TcpOptionLayout::word_aligned) == 11);
+    CHECK(h.options.raw_size() == 19);  // the compact layout is unchanged
+    auto area = encode_tcp_options(h.options, TcpOptionLayout::word_aligned);
+    REQUIRE(area);
+    CHECK(*area == bytes_of({0x02, 0x04, 0x05, 0xb4,                          // MSS 1460
+                             0x01, 0x01, 0x04, 0x02,                          // NOP NOP SACK-permitted
+                             0x01, 0x03, 0x03, 0x07,                          // NOP WS 7
+                             0x01, 0x01, 0x08, 0x0a, 0x00, 0x00, 0x03, 0xe8,  // NOP NOP TS 1000
+                             0x00, 0x00, 0x00, 0x00}));
+    CHECK(decode_tcp_options(sp(*area)) == h.options);  // decoding drops the NOPs again
+    auto enc = h.encode(TcpOptionLayout::word_aligned);
+    REQUIRE(enc);
+    CHECK(enc->size() == 44);
+    CHECK((*enc)[12] == std::byte{0xb0});  // data offset 11
+    CHECK(Bytes(enc->begin() + 20, enc->end()) == *area);
+    auto seg = TcpHeader::decode_segment(sp(*enc));
+    REQUIRE(seg);
+    CHECK(seg->header == h);
+    CHECK(seg->header_length == 44);
+
+    // SACK blocks get NOP NOP in front (4 + 8n), as Linux emits them; with timestamps that is
+    // 12 + 4 + 8n, so three blocks still fit (40) and four do not.
+    TcpHeader a;
+    a.options.timestamps = TcpTimestamps{1, 2};
+    a.options.sack = {{10, 20}, {30, 40}, {50, 60}};
+    CHECK(a.options.raw_size(TcpOptionLayout::word_aligned) == 40);
+    auto ae = a.encode(TcpOptionLayout::word_aligned);
+    REQUIRE(ae);
+    CHECK(ae->size() == 60);
+    CHECK(Bytes(ae->begin() + 20, ae->begin() + 24) == bytes_of({0x01, 0x01, 0x08, 0x0a}));
+    CHECK(Bytes(ae->begin() + 32, ae->begin() + 36) == bytes_of({0x01, 0x01, 0x05, 0x1a}));
+    CHECK(TcpHeader::decode(sp(*ae)) == a);
+    a.options.sack.push_back({70, 80});
+    CHECK(a.encode(TcpOptionLayout::word_aligned).error().code == Errc::invalid_argument);
+    CHECK(a.encode(TcpOptionLayout::word_aligned).error().pos == 20);
+    // Options without a NOP rule (MSS, unknown kinds) are laid out identically in both layouts.
+    TcpOptions m;
+    m.mss = 536;
+    m.other.push_back(TcpRawOption{254, bytes_of({0xAA, 0xBB})});
+    CHECK(encode_tcp_options(m, TcpOptionLayout::word_aligned) == encode_tcp_options(m));
+    CHECK(encode_tcp_options(TcpOptions{}, TcpOptionLayout::word_aligned) == Bytes{});
+}
+
+TEST_CASE("tcp: raw options may not use kinds the codec interprets") {
+    // Such entries would either fail to decode (wrong length) or decode into the typed field,
+    // breaking decode(encode(o)) == o; the encoder refuses them up front.
+    for (std::uint8_t kind : {tcp_option::end, tcp_option::nop, tcp_option::mss, tcp_option::window_scale,
+                              tcp_option::sack_permitted, tcp_option::sack, tcp_option::timestamps}) {
+        TcpOptions o;
+        o.other.push_back(TcpRawOption{kind, bytes_of({0x07})});
+        auto r = encode_tcp_options(o);
+        REQUIRE_FALSE(r);
+        CHECK(r.error().code == Errc::invalid_argument);
+        TcpHeader h;
+        h.options = o;
+        CHECK(h.encode().error().code == Errc::invalid_argument);
+        CHECK(h.encode().error().pos == 20);
+    }
+    TcpOptions ok;
+    ok.other.push_back(TcpRawOption{30, bytes_of({0x11, 0x22})});  // MPTCP, unknown to this codec
+    ok.other.push_back(TcpRawOption{253, {}});                      // experimental, empty
+    auto enc = encode_tcp_options(ok);
+    REQUIRE(enc);
+    CHECK(decode_tcp_options(sp(*enc)) == ok);
 }
 
 TEST_CASE("tcp: option decoding accepts any order and NOP padding") {

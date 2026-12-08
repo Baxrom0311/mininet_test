@@ -161,19 +161,23 @@ void feed_bytes(const Bytes& data, std::size_t& accepted) {
     }
     if (auto h = Ipv4Header::decode(v, false)) {
         ++accepted;
-        auto enc = h->encode();
-        REQUIRE(enc);
-        REQUIRE(enc->size() == h->header_length());
-        if (h->header_checksum != 0) CHECK(std::equal(enc->begin(), enc->end(), data.begin()));
-        auto again = Ipv4Header::decode(view(*enc), false);
+        // Re-emitting the received checksum reproduces the input bytes exactly.
+        auto same = h->encode(h->header_checksum);
+        REQUIRE(same);
+        REQUIRE(same->size() == h->header_length());
+        CHECK(std::equal(same->begin(), same->end(), data.begin()));
+        auto again = Ipv4Header::decode(view(*same), false);
         REQUIRE(again);
         CHECK(*again == *h);
-        // A correct checksum must be accepted by the verifying decoder and vice versa.
-        Ipv4Header fixed = *h;
-        fixed.header_checksum = 0;
-        auto good = fixed.encode();
+        // Plain encode recomputes: the verifying decoder must accept it, and its stored checksum
+        // is the field-wise computation.
+        auto good = h->encode();
         REQUIRE(good);
-        CHECK(Ipv4Header::decode(view(*good), true));
+        auto verified = Ipv4Header::decode(view(*good), true);
+        REQUIRE(verified);
+        CHECK(verified->header_checksum == h->compute_checksum());
+        // The verifying decoder accepts the input iff the received checksum is the computed one.
+        CHECK(Ipv4Header::decode(v, true).has_value() == (h->header_checksum == h->compute_checksum()));
     }
     (void)Ipv4Header::decode(v, true);
     if (auto h = Ipv6Header::decode(v)) {
@@ -206,7 +210,25 @@ void feed_bytes(const Bytes& data, std::size_t& accepted) {
         auto again = TcpHeader::decode(view(*enc));
         REQUIRE(again);
         CHECK(*again == *h);
+        // The wire header length is what the data offset says, never past the input, and the
+        // canonical size never exceeds it (NOPs and early End-of-Options only shrink it).
+        auto seg = TcpHeader::decode_segment(v);
+        REQUIRE(seg);
+        CHECK(seg->header == *h);
+        CHECK(seg->header_length == (std::to_integer<std::size_t>(data[12]) >> 4) * 4);
+        CHECK(seg->header_length <= data.size());
+        CHECK(seg->header_length + seg->payload.size() == data.size());
+        CHECK(h->encoded_size() <= seg->header_length);
+        // The word-aligned layout decodes to the same header when it fits.
+        if (h->options.raw_size(TcpOptionLayout::word_aligned) <= 40) {
+            auto wa = h->encode(TcpOptionLayout::word_aligned);
+            REQUIRE(wa);
+            CHECK(wa->size() == h->encoded_size(TcpOptionLayout::word_aligned));
+            CHECK(TcpHeader::decode(view(*wa)) == *h);
+        }
     }
+    (void)tcp_checksum_valid(v, Ipv4Address::loopback(), Ipv4Address::loopback());
+    (void)udp_checksum_valid(v, Ipv4Address::loopback(), Ipv4Address::loopback());
     if (auto o = decode_tcp_options(v)) {
         if (o->raw_size() <= 40) {
             auto enc = encode_tcp_options(*o);

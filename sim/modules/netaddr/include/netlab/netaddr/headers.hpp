@@ -66,6 +66,7 @@ struct EthernetHeader {
 };
 
 // Whole frame without preamble: header + payload (zero padded to the 46/42-byte minimum) + FCS.
+// The body is copied into a buffer reserved once (not pushed through the bit writer byte by byte).
 Result<Bytes> ethernet_frame(const EthernetHeader& h, ByteView payload, bool pad_to_minimum = true);
 
 // ---------------------------------------------------------------- ARP (Ethernet / IPv4)
@@ -111,7 +112,9 @@ struct Ipv4Header {
     std::uint16_t fragment_offset = 0;  // 13 bits, units of 8 bytes
     std::uint8_t ttl = 64;
     std::uint8_t protocol = 0;
-    // 0 on encode = compute; decode stores the received value.
+    // The checksum as received: decode() fills it, encode() never reads it. Encoding always
+    // computes the checksum from the other fields, so decode -> change TTL -> encode yields a
+    // valid header; pass an explicit value to encode()/encode_into() to emit a chosen one.
     std::uint16_t header_checksum = 0;
     Ipv4Address src{};
     Ipv4Address dst{};
@@ -121,10 +124,13 @@ struct Ipv4Header {
     std::size_t header_length() const { return ipv4::min_header_size + ((options.size() + 3) / 4) * 4; }
     std::uint8_t ihl() const { return static_cast<std::uint8_t>(header_length() / 4); }
     std::uint8_t tos() const { return static_cast<std::uint8_t>((dscp << 2) | ecn); }
-    // Checksum of the header as it would be encoded (with the checksum field zero).
-    std::uint16_t compute_checksum() const;
-    Status encode_into(packet::BitWriter& w) const;
-    Result<Bytes> encode() const;
+    // Checksum of the header as encode() would emit it, computed straight from the fields
+    // (no serialisation). Fails with the error encode() would report for an unencodable header.
+    Result<std::uint16_t> compute_checksum() const;
+    // `checksum` given: written verbatim (traces, deliberately corrupt headers); else computed.
+    Status encode_into(packet::BitWriter& w, std::optional<std::uint16_t> checksum = std::nullopt) const;
+    Result<Bytes> encode(std::optional<std::uint16_t> checksum = std::nullopt) const;
+    // Stores the received checksum in header_checksum; verifies it unless told not to.
     static Result<Ipv4Header> decode(ByteView data, bool verify_checksum = true);
     bool operator==(const Ipv4Header&) const = default;
 };
@@ -184,8 +190,11 @@ enum class Icmpv6Type : std::uint8_t {
 struct IcmpHeader {
     std::uint8_t type = 0;
     std::uint8_t code = 0;
-    std::uint16_t checksum = 0;  // 0 on encode = compute
-    std::uint32_t rest = 0;      // identifier<<16 | sequence for echo; MTU for too-big; etc.
+    // As received (decode fills it). encode_icmpv4/v6 always recompute it over header + body
+    // unless given an explicit value; encode_into() writes the 8 header bytes with this field
+    // verbatim because the checksum also covers the body it cannot see.
+    std::uint16_t checksum = 0;
+    std::uint32_t rest = 0;  // identifier<<16 | sequence for echo; MTU for too-big; etc.
 
     static constexpr std::size_t encoded_size() { return 8; }
     constexpr std::uint16_t identifier() const { return static_cast<std::uint16_t>(rest >> 16); }
@@ -198,11 +207,14 @@ struct IcmpHeader {
     bool operator==(const IcmpHeader&) const = default;
 };
 
-// Full ICMPv4 message: header + body with the checksum over both (computed when h.checksum == 0).
-Result<Bytes> encode_icmpv4(const IcmpHeader& h, ByteView body);
+// Full ICMPv4 message: header + body with the checksum over both, computed unless `checksum`
+// is given (then written verbatim). h.checksum is ignored, so a decoded request can be turned
+// into a reply and re-encoded.
+Result<Bytes> encode_icmpv4(const IcmpHeader& h, ByteView body, std::optional<std::uint16_t> checksum = std::nullopt);
 bool icmpv4_checksum_valid(ByteView message);
 // ICMPv6 includes the IPv6 pseudo header (RFC 8200 8.1) in its checksum.
-Result<Bytes> encode_icmpv6(const IcmpHeader& h, ByteView body, const Ipv6Address& src, const Ipv6Address& dst);
+Result<Bytes> encode_icmpv6(const IcmpHeader& h, ByteView body, const Ipv6Address& src, const Ipv6Address& dst,
+                            std::optional<std::uint16_t> checksum = std::nullopt);
 bool icmpv6_checksum_valid(ByteView message, const Ipv6Address& src, const Ipv6Address& dst);
 
 // ---------------------------------------------------------------- UDP
@@ -220,14 +232,22 @@ struct UdpHeader {
 };
 
 // Transport checksum over pseudo header + header + payload (RFC 768/793 for IPv4, RFC 8200 for
-// IPv6). `header` is the transport header with its checksum field zero.
-std::uint16_t transport_checksum(Ipv4Address src, Ipv4Address dst, std::uint8_t protocol, ByteView header,
-                                 ByteView payload);
-std::uint16_t transport_checksum(const Ipv6Address& src, const Ipv6Address& dst, std::uint8_t next_header,
-                                 ByteView header, ByteView payload);
+// IPv6). To compute: `header` is the transport header with its checksum field zero. To verify a
+// received segment: pass the wire bytes (header + payload, checksum included) and expect 0.
+// Fails with invalid_argument when header + payload does not fit the pseudo header's length
+// field (16 bits for IPv4, 32 for IPv6) instead of silently wrapping.
+Result<std::uint16_t> transport_checksum(Ipv4Address src, Ipv4Address dst, std::uint8_t protocol, ByteView header,
+                                         ByteView payload);
+Result<std::uint16_t> transport_checksum(const Ipv6Address& src, const Ipv6Address& dst, std::uint8_t next_header,
+                                         ByteView header, ByteView payload);
 // UDP checksum of h over payload; a computed 0 is sent as 0xFFFF (RFC 768).
-std::uint16_t udp_checksum(const UdpHeader& h, ByteView payload, Ipv4Address src, Ipv4Address dst);
-std::uint16_t udp_checksum(const UdpHeader& h, ByteView payload, const Ipv6Address& src, const Ipv6Address& dst);
+Result<std::uint16_t> udp_checksum(const UdpHeader& h, ByteView payload, Ipv4Address src, Ipv4Address dst);
+Result<std::uint16_t> udp_checksum(const UdpHeader& h, ByteView payload, const Ipv6Address& src,
+                                   const Ipv6Address& dst);
+// Receiver side, over the wire bytes of header + payload. IPv4: a zero checksum field means
+// "none" and is accepted; IPv6: a zero field is invalid (RFC 8200 8.1).
+bool udp_checksum_valid(ByteView datagram, Ipv4Address src, Ipv4Address dst);
+bool udp_checksum_valid(ByteView datagram, const Ipv6Address& src, const Ipv6Address& dst);
 
 // ---------------------------------------------------------------- TCP
 namespace tcp_flags {
@@ -252,10 +272,18 @@ struct TcpTimestamps {
     bool operator==(const TcpTimestamps&) const = default;
 };
 struct TcpRawOption {  // option kinds this codec does not interpret, kept for round trips
-    std::uint8_t kind = 0;
+    std::uint8_t kind = 0;  // never end/nop or a kind with a typed field above (encode rejects those)
     Bytes data;
     bool operator==(const TcpRawOption&) const = default;
 };
+
+// How encode lays the options out. `compact` is the canonical order with no NOPs (MSS,
+// SACK-permitted, WS, TS, SACK, others, End-of-Options padding); `word_aligned` is the layout
+// common stacks emit, each option padded with leading NOPs to end on a 32-bit boundary (NOP NOP
+// SACK-permitted, NOP WS, NOP NOP TS, NOP NOP SACK), which also gives the per-option sizes the
+// reference OPNET TCP model accounts (MSS 4, SACK-permitted 4, WS 4, TS 12 bytes; a SYN with all
+// four is 24 option bytes instead of 20). Decoding accepts either; it is a policy, not data.
+enum class TcpOptionLayout : std::uint8_t { compact, word_aligned };
 struct TcpOptions {
     std::optional<std::uint16_t> mss;
     std::optional<std::uint8_t> window_scale;
@@ -265,8 +293,10 @@ struct TcpOptions {
     std::vector<TcpRawOption> other;
 
     // Bytes needed before padding; encode pads with End-of-Options to a 4-byte multiple.
-    std::size_t raw_size() const;
-    std::size_t encoded_size() const { return ((raw_size() + 3) / 4) * 4; }
+    std::size_t raw_size(TcpOptionLayout layout = TcpOptionLayout::compact) const;
+    std::size_t encoded_size(TcpOptionLayout layout = TcpOptionLayout::compact) const {
+        return ((raw_size(layout) + 3) / 4) * 4;
+    }
     bool empty() const { return raw_size() == 0; }
     bool operator==(const TcpOptions&) const = default;
 };
@@ -285,21 +315,47 @@ struct TcpHeader {
 
     static constexpr std::size_t min_size = 20;
     static constexpr std::size_t max_size = 60;
-    std::size_t encoded_size() const { return min_size + options.encoded_size(); }
-    std::uint8_t data_offset() const { return static_cast<std::uint8_t>(encoded_size() / 4); }
+    // Size of the header as encode(layout) emits it. A decoded header re-encodes canonically,
+    // so this can differ from the received header length (NOP padding, early End-of-Options,
+    // another option order): use decode_segment() for the wire length and payload offset.
+    std::size_t encoded_size(TcpOptionLayout layout = TcpOptionLayout::compact) const {
+        return min_size + options.encoded_size(layout);
+    }
+    std::uint8_t data_offset(TcpOptionLayout layout = TcpOptionLayout::compact) const {
+        return static_cast<std::uint8_t>(encoded_size(layout) / 4);
+    }
     constexpr bool has(std::uint16_t f) const { return (flags & f) == f; }
-    Status encode_into(packet::BitWriter& w) const;
-    Result<Bytes> encode() const;
+    Status encode_into(packet::BitWriter& w, TcpOptionLayout layout = TcpOptionLayout::compact) const;
+    Result<Bytes> encode(TcpOptionLayout layout = TcpOptionLayout::compact) const;
+    // Header only; options are canonicalised (NOP/End padding dropped, typed kinds extracted).
     static Result<TcpHeader> decode(ByteView data);
+    struct Segment;
+    // Header plus where the payload starts in the input (data offset * 4 as received).
+    static Result<Segment> decode_segment(ByteView segment);
     bool operator==(const TcpHeader&) const = default;
 };
 
-std::uint16_t tcp_checksum(const TcpHeader& h, ByteView payload, Ipv4Address src, Ipv4Address dst);
-std::uint16_t tcp_checksum(const TcpHeader& h, ByteView payload, const Ipv6Address& src, const Ipv6Address& dst);
+struct TcpHeader::Segment {
+    TcpHeader header;
+    std::size_t header_length = 0;  // bytes of header on the wire; payload begins here
+    ByteView payload;               // the rest of the input (a view into it)
+};
 
-// The option area alone (canonical order, padded to a 4-byte multiple) and its inverse, which
+// Sender side: checksum of h (canonically encoded with its checksum field zero) over payload.
+// Fails when h cannot be encoded. For a received segment use tcp_checksum_valid on the wire
+// bytes: the struct re-encodes canonically, which differs from a non-canonical option layout.
+Result<std::uint16_t> tcp_checksum(const TcpHeader& h, ByteView payload, Ipv4Address src, Ipv4Address dst);
+Result<std::uint16_t> tcp_checksum(const TcpHeader& h, ByteView payload, const Ipv6Address& src,
+                                   const Ipv6Address& dst);
+// Receiver side, over the wire bytes of header + payload.
+bool tcp_checksum_valid(ByteView segment, Ipv4Address src, Ipv4Address dst);
+bool tcp_checksum_valid(ByteView segment, const Ipv6Address& src, const Ipv6Address& dst);
+
+// The option area alone (chosen layout, padded to a 4-byte multiple) and its inverse, which
 // accepts any order plus NOP/End padding. Error positions are relative to the option area.
-Result<Bytes> encode_tcp_options(const TcpOptions& o);
+// Encoding rejects `other` entries whose kind is end, nop or one of the typed kinds above
+// (they would not decode back into `other`), with invalid_argument.
+Result<Bytes> encode_tcp_options(const TcpOptions& o, TcpOptionLayout layout = TcpOptionLayout::compact);
 Result<TcpOptions> decode_tcp_options(ByteView area);
 
 }  // namespace netlab::netaddr
