@@ -1,0 +1,77 @@
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <memory_resource>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "netlab/packet/value.hpp"
+
+namespace netlab::packet {
+
+// Typed field storage for one Format: the shared core of Packet headers and ICIs.
+class Record {
+public:
+    Record() = default;
+    explicit Record(std::shared_ptr<const Format> fmt,
+                    std::pmr::memory_resource* res = std::pmr::get_default_resource());
+    Record(const Record& o) : fmt_(o.fmt_), values_(o.values_, o.values_.get_allocator()) {}
+    Record(Record&&) = default;
+    Record& operator=(const Record&) = default;
+    Record& operator=(Record&&) = default;
+
+    const std::shared_ptr<const Format>& format() const { return fmt_; }
+    std::pmr::memory_resource* resource() const { return values_.get_allocator().resource(); }
+
+    Status set_uint(std::string_view f, std::uint64_t v);
+    Status set_int(std::string_view f, std::int64_t v);
+    Status set_double(std::string_view f, double v);
+    Status set_string(std::string_view f, std::string v);
+    Status set_bytes(std::string_view f, Bytes v);
+    Status set_packet(std::string_view f, const Packet& v);
+
+    Result<std::uint64_t> get_uint(std::string_view f) const;
+    Result<std::int64_t> get_int(std::string_view f) const;
+    Result<double> get_double(std::string_view f) const;
+    Result<std::string> get_string(std::string_view f) const;
+    Result<Bytes> get_bytes(std::string_view f) const;
+    Result<Packet> get_packet(std::string_view f) const;
+
+    const Value& at(std::size_t index) const { return values_[index]; }
+    Status set_at(std::size_t index, Value v);  // validated against the field definition
+
+    // Sum of field sizes in bits (variable fields count their current value).
+    std::uint64_t size_bits() const;
+
+private:
+    Result<std::size_t> locate(std::string_view f, FieldKind want) const;
+
+    std::shared_ptr<const Format> fmt_;
+    std::pmr::vector<Value> values_;
+};
+
+// Mixin giving Packet and Ici the same typed field API. D provides rec() / rec_mut().
+template <class D>
+struct FieldAccess {
+    Status set_uint(std::string_view f, std::uint64_t v) { return self().rec_mut().set_uint(f, v); }
+    Status set_int(std::string_view f, std::int64_t v) { return self().rec_mut().set_int(f, v); }
+    Status set_double(std::string_view f, double v) { return self().rec_mut().set_double(f, v); }
+    Status set_string(std::string_view f, std::string v) { return self().rec_mut().set_string(f, std::move(v)); }
+    Status set_bytes(std::string_view f, Bytes v) { return self().rec_mut().set_bytes(f, std::move(v)); }
+    Status set_packet(std::string_view f, const Packet& v) { return self().rec_mut().set_packet(f, v); }
+    Result<std::uint64_t> get_uint(std::string_view f) const { return self().rec().get_uint(f); }
+    Result<std::int64_t> get_int(std::string_view f) const { return self().rec().get_int(f); }
+    Result<double> get_double(std::string_view f) const { return self().rec().get_double(f); }
+    Result<std::string> get_string(std::string_view f) const { return self().rec().get_string(f); }
+    Result<Bytes> get_bytes(std::string_view f) const { return self().rec().get_bytes(f); }
+    // Templated so Packet may be incomplete when the mixin is instantiated (Packet derives from it).
+    template <class P = Packet>
+    Result<P> get_packet(std::string_view f) const { return self().rec().get_packet(f); }
+
+private:
+    D& self() { return static_cast<D&>(*this); }
+    const D& self() const { return static_cast<const D&>(*this); }
+};
+
+}  // namespace netlab::packet
