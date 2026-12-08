@@ -73,6 +73,8 @@ their own), `delay` 0 s or the special value "Distance Based", `ber` 0, `propaga
 light, 299 792 458 m/s), `channel count` 1, `packet formats` "all formatted,unformatted", `condition`
 enabled, and the stage attributes `txdel model` (dpt_txdel), `propdel model` (dpt_propdel), `error
 model` (dpt_error), `ecc model` (dpt_ecc). A duplex link is two simplex links sharing attributes.
+A transmitter channel feeds exactly one link and a bus transceiver sits on exactly one tap
+(`add_ptp_link` / `add_tap` reject a second binding, as the reference editor does).
 "Distance Based" = `|pos_tx - pos_rx| / propagation speed`, computed once from the 3-D positions and
 then cached as the link delay.
 
@@ -178,13 +180,15 @@ Reference stages rotate the tx-rx vector into the antenna frame and look up a 3-
 **Deviation**: only the isotropic pattern (0 dB) is built in; patterns are custom `tagain`/`ragain` stages.
 
 ### 5.5 Modulation tables
-A table is `(ebno_min dB, ebno_spacing dB, ber[0..n-1])`, BER sampled at `ebno_min + i * spacing`
-(the reference files hold these as big-endian doubles with 100 points from -10 dB; the EMA default
-spacing is 0.5 dB). Lookup clamps the effective Eb/N0 to the table range (reference rule) and
-**interpolates linearly** between neighbouring samples (**assumption**: the reference documents the
-clamping only). Built-in curves `bpsk`, `qpsk`, `dpsk`, `fsk2`, `fsk2_ncoh`, `msk`, `psk8`, `qam16`,
-`qam64` are generated from the standard AWGN closed forms at `ebno_min = -10`, spacing 0.5, 100 points.
-Users may register arbitrary curves.
+A table is `(ebno_min dB, ebno_spacing dB, ber[0..n-1])`, BER sampled at `ebno_min + i * spacing`.
+The shipped reference tables (e.g. `bpsk`, `qpsk`) hold 100 points from -10 dB in **0.38 dB** steps
+(-10, -9.62, -9.24, ... 27.62 dB; the manual's "How to Read the Modulation Tables" example confirms
+the grid). Lookup clamps the effective Eb/N0 to the table range (reference rule) and **interpolates
+linearly** between neighbouring samples (**assumption**: the reference documents the clamping only).
+Built-in curves `bpsk`, `qpsk`, `dpsk`, `fsk2`, `fsk2_ncoh`, `msk`, `psk8`, `qam16`, `qam64` are
+generated from the standard AWGN closed forms on the same grid (`ebno_min = -10`, spacing 0.38, 100
+points). **Deviation**: the reference curve values are not reproduced (its bpsk table starts at
+0.3308 at -10 dB where the closed form gives 0.3274); users may register measured curves.
 
 ## 6. Scheduling, channel occupancy, partitions
 
@@ -194,8 +198,17 @@ Users may register arbitrary curves.
   `start + prop_delay` and `EndRx` at `start + tx_delay + prop_delay` (radio: start/end propagation
   delays). All receiver-side stages run in the receiving node's partition.
 * Cross-partition delivery uses `kernel::Context::send` over a declared link whose lookahead is the
-  propagation delay (ptp: link delay; bus: `delay * |pos_a - pos_b|` of the two taps). A zero-delay link
-  cannot cross partitions, so the partitioner keeps both nodes of a zero-delay link in one partition.
+  propagation delay (ptp: link delay; bus: `delay * |pos_a - pos_b|` of the two taps). The kernel keeps
+  one lookahead per directed node pair, so when several links join the same two nodes (parallel ptp
+  links, a ptp link next to a bus, radio) the pair is declared once with the **minimum** of their
+  delays. A zero-delay link cannot cross partitions, so the partitioner keeps both nodes of a
+  zero-delay link in one partition.
+* Every transmission carries a reception id `(tx node, per-node sequence)`; `EndRx` matches arrivals
+  by that id, not by packet id, because relays forward the same packet object (one packet id can be
+  arriving twice at one channel: once valid, once as noise).
+* Packet ids from `ProcessContext::new_packet` come from a per-node generator (16-bit stream = node
+  id, so at most 65 536 nodes), which makes ids, and hence every trace, independent of the partition
+  layout as well as of the thread count.
 * Radio: propagation delay follows the (moving) positions and can be arbitrarily small, so every node
   with a radio transceiver shares one partition unless `Network::set_radio_min_distance(m > 0)` promises
   that no tx/rx pair ever gets closer; then every radio node pair is linked with lookahead `m / c`.
@@ -280,3 +293,8 @@ SNR/BER monotone, chanmatch classification; channel occupancy serialisation (thr
 back, second channel independent); 16-node chain identical traces for 1 partition/1 thread and 4
 partitions/4 threads, zero-delay co-location; `.nlm` round trip (generated model written, loaded,
 instantiated, attributes reproduced); registered statistic names per channel kind equal section 7.
+Review tests (`test_adversarial.cpp`): parallel ptp links / ptp + bus between one node pair across
+partitions (minimum lookahead); radio relays forwarding one packet object (reception ids); double
+binding rejected; a disabled node rejects on every medium; ecc boundary and error-count cap; a
+four-station bus and a three-node radio broadcast with identical traces for 1 and 4 (3) partitions;
+modulation lookup on the 0.38 dB grid; statistic-wire trigger defaults.

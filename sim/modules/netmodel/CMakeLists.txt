@@ -7,7 +7,7 @@ target_link_libraries(netlab_netmodel
 
 add_executable(netlab_netmodel_tests
   tests/test_pipeline.cpp tests/test_ptp.cpp tests/test_bus.cpp tests/test_radio.cpp
-  tests/test_partition.cpp tests/test_instantiate.cpp)
+  tests/test_partition.cpp tests/test_instantiate.cpp tests/test_adversarial.cpp)
 target_include_directories(netlab_netmodel_tests PRIVATE tests)
 target_link_libraries(netlab_netmodel_tests PRIVATE netlab_netmodel Catch2::Catch2WithMain)
 add_test(NAME netlab_netmodel_tests COMMAND netlab_netmodel_tests)

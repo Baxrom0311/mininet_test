@@ -319,8 +319,8 @@ TEST_CASE("zero-delay links keep both nodes in one partition") {
         PtpLinkConfig link;
         link.name = "l" + std::to_string(i);
         link.delay = (i == 2) ? SimTime{} : us(1);
-        link.a = LinkEnd{static_cast<NodeId>(i), txs[static_cast<std::size_t>(i)], rxs[static_cast<std::size_t>(i)]};
-        link.b = LinkEnd{static_cast<NodeId>(i + 1), txs[static_cast<std::size_t>(i + 1)], rxs[static_cast<std::size_t>(i + 1)]};
+        link.a = LinkEnd{static_cast<NodeId>(i), txs[static_cast<std::size_t>(i)], std::nullopt};
+        link.b = LinkEnd{static_cast<NodeId>(i + 1), std::nullopt, rxs[static_cast<std::size_t>(i + 1)]};
         REQUIRE(net.add_ptp_link(link));
     }
     auto z = net.zero_lookahead_pairs();
@@ -391,8 +391,8 @@ TEST_CASE("process statistics registered during a parallel run are merged determ
             PtpLinkConfig link;
             link.name = "l" + std::to_string(i);
             link.delay = us(1);
-            link.a = LinkEnd{static_cast<NodeId>(i), txs[static_cast<std::size_t>(i)], rxs[static_cast<std::size_t>(i)]};
-            link.b = LinkEnd{static_cast<NodeId>(i + 1), txs[static_cast<std::size_t>(i + 1)], rxs[static_cast<std::size_t>(i + 1)]};
+            link.a = LinkEnd{static_cast<NodeId>(i), txs[static_cast<std::size_t>(i)], std::nullopt};
+            link.b = LinkEnd{static_cast<NodeId>(i + 1), std::nullopt, rxs[static_cast<std::size_t>(i + 1)]};
             REQUIRE(net.add_ptp_link(link));
         }
         REQUIRE(net.start(run_opts(parts, threads)));

@@ -50,12 +50,15 @@ struct PacketBox {
 struct StatBox {
     double value;
 };
+// A reception is identified by a per-transmission id (not the packet id: relays forward the same
+// packet object, so one receiver channel may hold several arrivals with one packet id).
 struct RxBox {
     mutable packet::Packet pk;
     mutable Record rec;
+    std::uint64_t rx_id;
 };
 struct EndRxBox {
-    std::uint64_t id;
+    std::uint64_t rx_id;
 };
 
 template <class T>
@@ -156,6 +159,7 @@ struct TxChannel {
 struct Arrival {
     packet::Packet pk;
     Record rec;
+    std::uint64_t rx_id;
 };
 struct RxChannel {
     RxChannelConfig cfg;
@@ -218,6 +222,7 @@ struct NodeState {
     kernel::ModuleId kid = 0;
     kernel::PartitionId part = 0;
     NodeId id = 0;
+    std::uint64_t tx_seq = 0;  // transmissions started by this node (reception ids)
     Network* net = nullptr;
 
     void handle(kernel::Context& ctx, const kernel::Message& m);
@@ -240,7 +245,7 @@ struct Network::Impl {
     Statistics stats;
     std::unique_ptr<kernel::Simulation> sim;
     std::vector<kernel::PartitionId> assignment;
-    std::vector<packet::PacketIdGenerator> ids;
+    std::vector<packet::PacketIdGenerator> ids;  // per node (stream = node id): ids do not depend on partitioning
     std::uint64_t seed = 0;
     bool started = false;
     std::mutex err_mu;
@@ -308,14 +313,14 @@ void tx_enqueue(NodeState& n, kernel::Context& ctx, ModuleIndex mi, ChannelIndex
 }
 
 void send_rx(NodeState& n, kernel::Context& ctx, NodeState& rx, ModuleIndex rx_mod, ChannelIndex ch, SimTime begin_delay,
-             SimTime end_delay, packet::Packet pk, Record rec, std::uint64_t id) {
+             SimTime end_delay, packet::Packet pk, Record rec, std::uint64_t rx_id) {
     if (end_delay < begin_delay) end_delay = begin_delay;
-    auto r1 = ctx.send(rx.kid, begin_delay, make_msg(kBeginRx, rx_mod, ch, RxBox{std::move(pk), std::move(rec)}));
+    auto r1 = ctx.send(rx.kid, begin_delay, make_msg(kBeginRx, rx_mod, ch, RxBox{std::move(pk), std::move(rec), rx_id}));
     if (!r1) {
         n.net->impl_->fail(std::string("reception scheduling: ") + std::string(kernel::to_string(r1.error())));
         return;
     }
-    auto r2 = ctx.send(rx.kid, end_delay, make_msg(kEndRx, rx_mod, ch, EndRxBox{id}));
+    auto r2 = ctx.send(rx.kid, end_delay, make_msg(kEndRx, rx_mod, ch, EndRxBox{rx_id}));
     if (!r2) n.net->impl_->fail(std::string("reception scheduling: ") + std::string(kernel::to_string(r2.error())));
 }
 
@@ -336,6 +341,8 @@ void tx_start(NodeState& n, kernel::Context& ctx, ModuleIndex mi, ChannelIndex c
     const packet::Packet& pk = q.pk;
     const std::uint64_t size = pk.size_bits();
     const std::uint64_t pid = pk.id();
+    // one reception id per transmission; every destination channel sees it at most once
+    const std::uint64_t rx_id = (static_cast<std::uint64_t>(n.id) << 32) | (n.tx_seq++ & 0xFFFF'FFFFu);
     SimTime tx_delay;
 
     if (m.medium == Medium::PointToPoint) {
@@ -366,7 +373,7 @@ void tx_start(NodeState& n, kernel::Context& ctx, ModuleIndex mi, ChannelIndex c
             if (pl->propdel) pl->propdel(rec);
             rec.start_rx = now + rec.prop_delay;
             rec.end_rx = rec.end_tx + rec.prop_delay;
-            send_rx(n, ctx, *impl.nodes[peer.rx_node], peer.rx_module, ci, rec.prop_delay, tx_delay + rec.prop_delay, pk, rec, pid);
+            send_rx(n, ctx, *impl.nodes[peer.rx_node], peer.rx_module, ci, rec.prop_delay, tx_delay + rec.prop_delay, pk, rec, rx_id);
         }
     } else if (m.medium == Medium::Bus) {
         BusRecord base;
@@ -403,7 +410,7 @@ void tx_start(NodeState& n, kernel::Context& ctx, ModuleIndex mi, ChannelIndex c
                 if (pl->propdel) pl->propdel(rec);
                 rec.start_rx = now + rec.prop_delay;
                 rec.end_rx = rec.end_tx + rec.prop_delay;
-                send_rx(n, ctx, rxn, *tap.rx, ci, rec.prop_delay, tx_delay + rec.prop_delay, pk, rec, pid);
+                send_rx(n, ctx, rxn, *tap.rx, ci, rec.prop_delay, tx_delay + rec.prop_delay, pk, rec, rx_id);
             }
         }
     } else {  // radio
@@ -448,7 +455,7 @@ void tx_start(NodeState& n, kernel::Context& ctx, ModuleIndex mi, ChannelIndex c
             rec.start_rx = now + rec.start_propdel;
             rec.end_rx = rec.end_tx + rec.end_propdel;
             if (rec.end_rx < rec.start_rx) rec.end_rx = rec.start_rx;
-            send_rx(n, ctx, rxn, t.module, t.channel, rec.start_propdel, tx_delay + rec.end_propdel, pk, rec, pid);
+            send_rx(n, ctx, rxn, t.module, t.channel, rec.start_propdel, tx_delay + rec.end_propdel, pk, rec, rx_id);
         }
     }
 
@@ -534,7 +541,7 @@ void on_begin_rx(NodeState& n, kernel::Context& ctx, ModuleIndex mi, ChannelInde
     if (ci >= m.rx.size()) return;
     RxChannel& ch = m.rx[ci];
     const SimTime now = ctx.now();
-    Arrival arr{std::move(box.pk), std::move(box.rec)};
+    Arrival arr{std::move(box.pk), std::move(box.rec), box.rx_id};
     if (auto* pr = std::get_if<PtpRecord>(&arr.rec)) {
         pr->node_failed = !n.enabled;
         ch.arriving.push_back(std::move(arr));
@@ -593,12 +600,12 @@ void on_begin_rx(NodeState& n, kernel::Context& ctx, ModuleIndex mi, ChannelInde
     rx_update_coll(n, ctx, m, ch);
 }
 
-void on_end_rx(NodeState& n, kernel::Context& ctx, ModuleIndex mi, ChannelIndex ci, std::uint64_t id) {
+void on_end_rx(NodeState& n, kernel::Context& ctx, ModuleIndex mi, ChannelIndex ci, std::uint64_t rx_id) {
     ModuleState& m = n.modules[mi];
     if (ci >= m.rx.size()) return;
     RxChannel& ch = m.rx[ci];
     const SimTime now = ctx.now();
-    auto it = std::find_if(ch.arriving.begin(), ch.arriving.end(), [&](const Arrival& a) { return a.pk.id() == id; });
+    auto it = std::find_if(ch.arriving.begin(), ch.arriving.end(), [&](const Arrival& a) { return a.rx_id == rx_id; });
     if (it == ch.arriving.end()) return;
     Arrival arr = std::move(*it);
     ch.arriving.erase(it);
@@ -729,7 +736,7 @@ void NodeState::handle(kernel::Context& ctx, const kernel::Message& msg) {
             if (mi < modules.size()) on_begin_rx(*this, ctx, mi, static_cast<ChannelIndex>(msg.b), box_of<RxBox>(msg));
             break;
         case kEndRx:
-            if (mi < modules.size()) on_end_rx(*this, ctx, mi, static_cast<ChannelIndex>(msg.b), box_of<EndRxBox>(msg).id);
+            if (mi < modules.size()) on_end_rx(*this, ctx, mi, static_cast<ChannelIndex>(msg.b), box_of<EndRxBox>(msg).rx_id);
             break;
         default:
             break;
@@ -766,7 +773,7 @@ void ProcessContext::schedule_self(SimTime delay, std::uint64_t code) {
     if (!r) net_->impl_->fail(std::string("self event: ") + std::string(kernel::to_string(r.error())));
 }
 packet::Packet ProcessContext::new_packet(std::uint64_t size_bits, std::shared_ptr<const packet::Format> fmt) {
-    auto& ids = net_->impl_->ids[node_->part];
+    auto& ids = net_->impl_->ids[node_->id];
     if (fmt) {
         auto p = packet::Packet::create(ids, ctx_->now(), std::move(fmt));
         p.set_abstract_size(size_bits);
@@ -932,6 +939,15 @@ Result<LinkId> Network::add_ptp_link(PtpLinkConfig cfg) {
     if (cfg.a.node == cfg.b.node) return std::unexpected(Error{"add_ptp_link: endpoints must differ"});
     if (cfg.delay < SimTime{}) return std::unexpected(Error{"add_ptp_link: negative delay"});
     if (!(cfg.propagation_speed > 0.0)) return std::unexpected(Error{"add_ptp_link: propagation speed must be > 0"});
+    // A transmitter channel feeds exactly one link (checked before anything is bound).
+    for (const LinkEnd* e : {&cfg.a, &cfg.b}) {
+        if (!e->tx) continue;
+        const ModuleState& tm = impl_->nodes[e->node]->modules[*e->tx];
+        for (ChannelIndex c = 0; c < cfg.channel_count && c < tm.ptp_peer.size(); ++c)
+            if (tm.ptp_peer[c].valid)
+                return std::unexpected(Error{"add_ptp_link: transmitter '" + tm.name + "' channel " + std::to_string(c) +
+                                             " is already attached to a link"});
+    }
     PtpLink link;
     link.delay = cfg.delay;
     const LinkId id = static_cast<LinkId>(impl_->links.size());
@@ -969,10 +985,17 @@ Result<void> Network::add_tap(LinkId bus, TapConfig tap) {
     if (tap.node >= impl_->nodes.size()) return std::unexpected(Error{"add_tap: unknown node"});
     NodeState& n = *impl_->nodes[tap.node];
     BusLink& b = impl_->buses[impl_->links[bus].index];
-    auto bind = [&](std::optional<ModuleIndex> m, ModuleKind k) -> std::optional<Error> {
+    auto check = [&](std::optional<ModuleIndex> m, ModuleKind k) -> std::optional<Error> {
         if (!m) return std::nullopt;
         if (*m >= n.modules.size() || n.modules[*m].kind != k || n.modules[*m].medium != Medium::Bus)
             return Error{"add_tap: module is not a bus transceiver of the right kind"};
+        if (n.modules[*m].bus) return Error{"add_tap: module '" + n.modules[*m].name + "' is already tapped onto a bus"};
+        return std::nullopt;
+    };
+    if (auto e = check(tap.tx, ModuleKind::Transmitter)) return std::unexpected(*e);
+    if (auto e = check(tap.rx, ModuleKind::Receiver)) return std::unexpected(*e);
+    auto bind = [&](std::optional<ModuleIndex> m, ModuleKind k) -> std::optional<Error> {
+        if (!m) return std::nullopt;
         n.modules[*m].bus = bus;
         n.modules[*m].tap_pos = tap.position_m;
         if (b.cfg.data_rate_bps) {
@@ -1090,8 +1113,11 @@ Result<void> Network::start(RunOptions opts) {
     im.assignment = opts.assignment;
     im.seed = opts.seed;
     im.stats.set_partitions(opts.partitions);
+    // packet ids: one generator per node (16-bit stream = node id), so ids never depend on the
+    // partition layout
+    if (n > 0xFFFFu) return std::unexpected(Error{"start: at most 65536 nodes are supported (packet id streams)"});
     im.ids.clear();
-    for (std::uint32_t p = 0; p < opts.partitions; ++p) im.ids.emplace_back(static_cast<std::uint16_t>(p + 1));
+    for (std::uint32_t i = 0; i < n; ++i) im.ids.emplace_back(static_cast<std::uint16_t>(i));
 
     // radio attribute resolution and receiver groups; rngs
     for (auto& node : im.nodes) {
@@ -1154,28 +1180,33 @@ Result<void> Network::start(RunOptions opts) {
         if (!id) return std::unexpected(Error{std::string("start: add_module: ") + std::string(kernel::to_string(id.error()))});
         node->kid = *id;
     }
-    auto connect = [&](NodeId a, NodeId b, SimTime la) -> std::optional<Error> {
-        if (a == b) return std::nullopt;
-        auto r = im.sim->connect(im.nodes[a]->kid, im.nodes[b]->kid, la);
-        if (!r) return Error{"start: link " + im.nodes[a]->name + "->" + im.nodes[b]->name + ": " + std::string(kernel::to_string(r.error()))};
-        return std::nullopt;
+    // The kernel keeps one lookahead per directed module pair (a later connect replaces it), so
+    // every link between two nodes is folded into the pair's minimum before connecting.
+    std::map<std::pair<NodeId, NodeId>, SimTime> lookahead;
+    auto declare = [&](NodeId a, NodeId b, SimTime la) {
+        if (a == b) return;
+        auto [it, fresh] = lookahead.try_emplace({a, b}, la);
+        if (!fresh && la < it->second) it->second = la;
     };
     for (const auto& l : im.ptp)
-        for (const auto& d : l.dirs)
-            if (auto e = connect(d.tx_node, d.rx_node, l.delay)) return std::unexpected(*e);
+        for (const auto& d : l.dirs) declare(d.tx_node, d.rx_node, l.delay);
     for (const auto& b : im.buses)
         for (const auto& ti : b.taps)
             for (const auto& tj : b.taps) {
                 if (ti.node == tj.node || !ti.tx || !tj.rx) continue;
-                const SimTime la = SimTime::from_seconds(b.cfg.delay_s_per_m * std::fabs(ti.position_m - tj.position_m));
-                if (auto e = connect(ti.node, tj.node, la)) return std::unexpected(*e);
+                declare(ti.node, tj.node, SimTime::from_seconds(b.cfg.delay_s_per_m * std::fabs(ti.position_m - tj.position_m)));
             }
     {
         const auto radio = im.radio_nodes();
         const SimTime la = SimTime::from_seconds(im.radio_min_distance / kRadioPropagationSpeed);
         for (auto a : radio)
-            for (auto b : radio)
-                if (auto e = connect(a, b, la)) return std::unexpected(*e);
+            for (auto b : radio) declare(a, b, la);
+    }
+    for (const auto& [pair, la] : lookahead) {
+        auto r = im.sim->connect(im.nodes[pair.first]->kid, im.nodes[pair.second]->kid, la);
+        if (!r)
+            return std::unexpected(Error{"start: link " + im.nodes[pair.first]->name + "->" + im.nodes[pair.second]->name + ": " +
+                                         std::string(kernel::to_string(r.error()))});
     }
     for (auto& node : im.nodes) {
         auto r = im.sim->post(node->kid, SimTime{}, make_msg(kBegin));
