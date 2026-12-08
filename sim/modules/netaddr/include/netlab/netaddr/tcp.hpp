@@ -103,7 +103,8 @@ CodecResult<Bytes> encode(const TcpHeader& h);
 template <>
 CodecResult<Decoded<TcpHeader>> decode<TcpHeader>(ByteSpan data, std::size_t bit_offset);
 
-// Header + payload with the checksum computed over the pseudo-header.
+// Header + payload with the checksum computed over the pseudo-header. Header + payload longer than
+// 65535 bytes -> out_of_range (the pseudo-header length is 16 bits).
 CodecResult<Bytes> encode_tcp(const TcpHeader& h, ByteSpan payload, const Ipv4Address& src, const Ipv4Address& dst);
 CodecResult<Bytes> encode_tcp(const TcpHeader& h, ByteSpan payload, const Ipv6Address& src, const Ipv6Address& dst);
 bool verify_tcp(ByteSpan segment, const Ipv4Address& src, const Ipv4Address& dst);

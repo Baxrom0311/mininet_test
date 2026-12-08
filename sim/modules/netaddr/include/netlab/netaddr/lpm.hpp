@@ -30,6 +30,9 @@ public:
     using Key = Prefix<A>;
     using Value = V;
 
+    // Pointers handed out by lookup/lookup_all/find point into the node storage and are invalidated
+    // by the next insert, erase or clear (like std::vector iterators). Copy the value if it must
+    // outlive the next mutation.
     struct Match {
         Key prefix;
         const V* value;  // never null in a returned Match

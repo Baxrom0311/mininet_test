@@ -57,14 +57,18 @@ struct Ipv4Header {
     }
 };
 
-// Options > 40 bytes -> not_serializable.
+// Options > 40 bytes -> not_serializable. `total_length` is written as given (a value below the
+// header size produces bytes that decode<Ipv4Header> rejects); use encode_ipv4 to derive it.
 CodecStatus encode(const Ipv4Header& h, packet::BitWriter& w);
 CodecResult<Bytes> encode(const Ipv4Header& h);
+// Header + payload with total_length derived (header size + payload). > 65535 bytes -> out_of_range.
+CodecResult<Bytes> encode_ipv4(Ipv4Header h, ByteSpan payload);
 // Rejects version != 4, ihl < 5, ihl*4 > available bytes, total_length < ihl*4 (invalid_format).
 // A wrong checksum is NOT an error (checksum_ok = false) so corrupted datagrams can be counted.
 template <>
 CodecResult<Decoded<Ipv4Header>> decode<Ipv4Header>(ByteSpan data, std::size_t bit_offset);
 // Checksum of an already encoded header (bytes [0, ihl*4)), with its checksum field treated as zero.
+// A buffer shorter than 12 bytes has no checksum field and is summed as is (never reads out of bounds).
 std::uint16_t ipv4_header_checksum(ByteSpan header);
 
 // RFC 8200 base header, 40 bytes. Extension headers are the next layer's business.

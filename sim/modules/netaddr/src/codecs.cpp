@@ -69,6 +69,16 @@ std::unexpected<CodecError> bad(std::string m) { return fail(CodecErrc::invalid_
 
 ByteSpan sub(ByteSpan s, std::size_t off, std::size_t n) { return s.subspan(off, n); }
 
+// Writes a 16-bit value at `off` into a byte vector.
+void store_u16(Bytes& b, std::size_t off, std::uint16_t v) {
+    b[off] = static_cast<std::byte>(v >> 8);
+    b[off + 1] = static_cast<std::byte>(v & 0xff);
+}
+Bytes concat(Bytes head, ByteSpan tail) {
+    head.insert(head.end(), tail.begin(), tail.end());
+    return head;
+}
+
 }  // namespace
 
 // ------------------------------------------------------------------ Ethernet
@@ -152,6 +162,8 @@ CodecResult<Decoded<ArpPacket>> decode<ArpPacket>(ByteSpan data, std::size_t bit
 // ------------------------------------------------------------------ IPv4
 
 std::uint16_t ipv4_header_checksum(ByteSpan header) {
+    // A buffer too short to hold the checksum field (bytes 10..11) has nothing to blank out.
+    if (header.size() < 12) return internet_checksum(header);
     InternetChecksum c;
     c.add(sub(header, 0, 10));
     c.add_u16(0);  // checksum field
@@ -189,6 +201,14 @@ CodecStatus encode(const Ipv4Header& h, BitWriter& w) {
 }
 CodecResult<Bytes> encode(const Ipv4Header& h) { return finish(h); }
 
+CodecResult<Bytes> encode_ipv4(Ipv4Header h, ByteSpan payload) {
+    if (h.size() + payload.size() > 0xffff) return fail(CodecErrc::out_of_range, "ipv4: datagram longer than 65535 bytes");
+    h.total_length = static_cast<std::uint16_t>(h.size() + payload.size());
+    auto head = encode(h);
+    if (!head) return head;
+    return concat(std::move(*head), payload);
+}
+
 template <>
 CodecResult<Decoded<Ipv4Header>> decode<Ipv4Header>(ByteSpan data, std::size_t bit_offset) {
     Reader r(data, bit_offset);
@@ -216,11 +236,10 @@ CodecResult<Decoded<Ipv4Header>> decode<Ipv4Header>(ByteSpan data, std::size_t b
     if (h.total_length < hdr_bytes) return bad("ipv4: total length shorter than header");
     h.options = r.bytes(hdr_bytes - 20);
     if (r.err) return std::unexpected(*r.err);
-    // Verify over the raw header bytes (needs byte alignment, which all our callers have).
-    if (bit_offset % 8 == 0) {
-        auto raw = data.subspan(bit_offset / 8, hdr_bytes);
-        h.checksum_ok = internet_checksum(raw) == 0;
-    }
+    // Verify over the raw header bytes as they sit in the buffer, at any bit offset.
+    Reader raw(data, bit_offset);
+    Bytes raw_header = raw.bytes(hdr_bytes);
+    h.checksum_ok = !raw.err && internet_checksum(raw_header) == 0;
     return Decoded<Ipv4Header>{std::move(h), r.pos()};
 }
 
@@ -276,18 +295,6 @@ std::uint16_t transport_checksum(const Ipv6Address& src, const Ipv6Address& dst,
     c.add(segment);
     return c.finish();
 }
-
-namespace {
-// Writes a 16-bit checksum at `off` into a byte vector.
-void store_u16(Bytes& b, std::size_t off, std::uint16_t v) {
-    b[off] = static_cast<std::byte>(v >> 8);
-    b[off + 1] = static_cast<std::byte>(v & 0xff);
-}
-Bytes concat(Bytes head, ByteSpan tail) {
-    head.insert(head.end(), tail.begin(), tail.end());
-    return head;
-}
-}  // namespace
 
 // ------------------------------------------------------------------ ICMP
 
@@ -601,6 +608,9 @@ CodecResult<std::vector<TcpOption>> decode_tcp_options(ByteSpan opts) {
 namespace {
 template <class Addr>
 CodecResult<Bytes> encode_tcp_impl(const TcpHeader& h, ByteSpan payload, const Addr& src, const Addr& dst) {
+    // The pseudo-header carries the segment length in 16 bits (IPv4); longer segments would be
+    // checksummed over a silently truncated length.
+    if (h.size() + payload.size() > 0xffff) return fail(CodecErrc::out_of_range, "tcp: segment longer than 65535 bytes");
     TcpHeader z = h;
     z.checksum = 0;
     auto head = encode(z);
