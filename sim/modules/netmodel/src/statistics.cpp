@@ -1,0 +1,111 @@
+#include "netlab/netmodel/statistics.hpp"
+
+#include <cmath>
+
+namespace netlab::netmodel {
+
+std::string_view to_string(StatKind k) {
+    switch (k) {
+        case StatKind::Sample: return "sample";
+        case StatKind::TimeAverage: return "time_average";
+        case StatKind::SumPerTime: return "sum_per_time";
+    }
+    return "?";
+}
+
+Statistic::Statistic(std::string owner, std::string name, StatKind kind)
+    : owner_(std::move(owner)), name_(std::move(name)), kind_(kind) {}
+
+void Statistic::record(SimTime t, double v) {
+    samples_.add(v);
+    if (kind_ == StatKind::TimeAverage) {
+        if (!ta_started_) {
+            ta_.start_at(t, v);
+            ta_started_ = true;
+        } else {
+            ta_.update(t, v);
+        }
+    }
+    if (vector_) series_.emplace_back(t, v);
+}
+
+void Statistic::start(SimTime t) {
+    if (kind_ == StatKind::TimeAverage && !ta_started_) {
+        ta_.start_at(t, 0.0);
+        ta_started_ = true;
+    }
+}
+
+double Statistic::scalar(SimTime start, SimTime end) const {
+    switch (kind_) {
+        case StatKind::Sample: return samples_.mean();
+        case StatKind::TimeAverage:
+            if (!ta_started_) return std::numeric_limits<double>::quiet_NaN();
+            return ta_.average(end);
+        case StatKind::SumPerTime: {
+            const double dur = static_cast<double>((end - start).ps()) * 1e-12;
+            return dur > 0.0 ? samples_.sum() / dur : std::numeric_limits<double>::quiet_NaN();
+        }
+    }
+    return std::numeric_limits<double>::quiet_NaN();
+}
+
+Statistic& StatRegistry::add(std::string owner, std::string name, StatKind kind) {
+    if (auto* s = find(owner, name)) return *s;
+    stats_.push_back(std::make_unique<Statistic>(std::move(owner), std::move(name), kind));
+    return *stats_.back();
+}
+
+Statistic* StatRegistry::find(std::string_view owner, std::string_view name) {
+    for (auto& s : stats_)
+        if (s->owner() == owner && s->name() == name) return s.get();
+    return nullptr;
+}
+
+const Statistic* StatRegistry::find(std::string_view owner, std::string_view name) const {
+    for (const auto& s : stats_)
+        if (s->owner() == owner && s->name() == name) return s.get();
+    return nullptr;
+}
+
+std::vector<std::string> StatRegistry::names() const {
+    std::vector<std::string> out;
+    out.reserve(stats_.size());
+    for (const auto& s : stats_) out.push_back(s->owner() + "|" + s->name());
+    return out;
+}
+
+std::size_t StatRegistry::enable_vectors(std::string_view owner_pattern, std::string_view name_pattern, bool on) {
+    std::size_t n = 0;
+    for (auto& s : stats_) {
+        const bool o = owner_pattern == "*" || s->owner() == owner_pattern ||
+                       (s->owner().size() > owner_pattern.size() && s->owner().starts_with(owner_pattern) &&
+                        s->owner()[owner_pattern.size()] == '.');
+        const bool m = name_pattern == "*" || s->name() == name_pattern;
+        if (o && m) {
+            s->enable_vector(on);
+            ++n;
+        }
+    }
+    return n;
+}
+
+Result<void> StatRegistry::write(results::RunWriter& w, SimTime start, SimTime end) const {
+    for (const auto& s : stats_) {
+        if (s->count() == 0) continue;
+        results::Result<void> r;
+        switch (s->kind()) {
+            case StatKind::Sample: r = w.write_stat(s->owner(), s->name(), s->samples()); break;
+            default: r = w.write_scalar(s->owner(), s->name(), s->scalar(start, end)); break;
+        }
+        if (!r) return fail(Errc::Results, "scalar '" + s->owner() + "|" + s->name() + "': " + r.error().message);
+        if (s->vector_enabled()) {
+            auto v = w.open_vector(s->owner(), s->name());
+            if (!v) return fail(Errc::Results, "vector '" + s->owner() + "|" + s->name() + "': " + v.error().message);
+            for (const auto& [t, val] : s->series()) (*v)->record(t, val);
+        }
+    }
+    return {};
+}
+
+}  // namespace netlab::netmodel
