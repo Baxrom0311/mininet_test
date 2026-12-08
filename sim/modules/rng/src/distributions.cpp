@@ -5,7 +5,11 @@
 
 namespace netlab::rng {
 
-double uniform_real(Rng& r, double lo, double hi) noexcept { return lo + (hi - lo) * r.uniform01(); }
+double uniform_real(Rng& r, double lo, double hi) noexcept {
+    const double v = lo + (hi - lo) * r.uniform01();
+    // Rounding can land exactly on hi; keep the interval half-open.
+    return v < hi ? v : std::nextafter(hi, lo);
+}
 
 double exponential(Rng& r, double mean) noexcept { return -mean * std::log(r.uniform_open()); }
 
@@ -111,9 +115,10 @@ std::int64_t binomial(Rng& r, std::int64_t n, double p) noexcept {
     std::int64_t k;
     if (nd * q_ < 30.0) {
         // Sequential inversion on pmf recurrence.
+        // log1p/expm1 keep full precision when q_ is below double epsilon (1 - q_ == 1).
         const double s = q_ / (1.0 - q_);
         const double a = (nd + 1.0) * s;
-        double pk = std::pow(1.0 - q_, nd);
+        double pk = std::exp(nd * std::log1p(-q_));
         double u = r.uniform01();
         k = 0;
         while (u > pk && k < n) {
