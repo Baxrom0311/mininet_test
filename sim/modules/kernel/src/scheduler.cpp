@@ -16,6 +16,7 @@ std::string_view to_string(Error e) {
         case Error::NoLink: return "no link declared between partitions";
         case Error::LookaheadViolation: return "delay below link lookahead";
         case Error::Running: return "operation not allowed while running";
+        case Error::IoError: return "i/o error";
     }
     return "unknown";
 }
@@ -34,12 +35,12 @@ EventKey Scheduler::make_key(SimTime at, Priority prio, SourceId src) {
     return EventKey{at, prio, src, next_seq(src)};
 }
 
-std::expected<EventHandle, Error> Scheduler::schedule(SimTime at, Priority prio, SourceId src, Callable fn) {
+std::expected<EventHandle, Error> Scheduler::schedule(SimTime at, Priority prio, SourceId src, Callable fn, std::uint32_t tag) {
     if (at < now_) return std::unexpected(Error::PastTime);
-    return insert(make_key(at, prio, src), std::move(fn));
+    return insert(make_key(at, prio, src), std::move(fn), tag);
 }
 
-std::expected<EventHandle, Error> Scheduler::insert(const EventKey& key, Callable fn) {
+std::expected<EventHandle, Error> Scheduler::insert(const EventKey& key, Callable fn, std::uint32_t tag) {
     if (key.time < now_) return std::unexpected(Error::PastTime);
     std::uint32_t s;
     if (!free_.empty()) {
@@ -51,6 +52,8 @@ std::expected<EventHandle, Error> Scheduler::insert(const EventKey& key, Callabl
     }
     Slot& sl = slots_[s];
     sl.fn = std::move(fn);
+    sl.key = key;
+    sl.tag = tag;
     sl.live = true;
     heap_.push_back(Entry{key, s, sl.gen});
     std::push_heap(heap_.begin(), heap_.end(), later);
@@ -70,6 +73,11 @@ bool Scheduler::pending(EventHandle h) const {
     return h.valid() && h.owner == owner_ && h.slot < slots_.size() && slots_[h.slot].gen == h.gen && slots_[h.slot].live;
 }
 
+std::optional<EventKey> Scheduler::key(EventHandle h) const {
+    if (!pending(h)) return std::nullopt;
+    return slots_[h.slot].key;
+}
+
 bool Scheduler::cancel(EventHandle h) {
     if (!pending(h)) return false;
     // Lazy: drop the callable now (frees captured state), keep the heap entry until it surfaces.
@@ -80,6 +88,8 @@ bool Scheduler::cancel(EventHandle h) {
     if (heap_.size() > 64 && heap_.size() > 2 * live_) compact();
     return true;
 }
+
+bool Scheduler::cancel_key(const EventKey& key) { return tomb_.insert(key).second; }
 
 void Scheduler::compact() {
     // Keys are unique, so the rebuilt heap pops in exactly the same order.
@@ -92,13 +102,28 @@ void Scheduler::compact() {
     std::make_heap(heap_.begin(), heap_.end(), later);
 }
 
+bool Scheduler::pop_top_if_dead() {
+    const Entry top = heap_.front();
+    const Slot& sl = slots_[top.slot];
+    bool dead = !(sl.gen == top.gen && sl.live);
+    if (!dead && !tomb_.empty()) {
+        auto it = tomb_.find(top.key);
+        if (it != tomb_.end()) {
+            tomb_.erase(it);
+            --live_;  // tombstoned events counted as live until now
+            dead = true;
+        }
+    }
+    if (!dead) return false;
+    std::pop_heap(heap_.begin(), heap_.end(), later);
+    heap_.pop_back();
+    release(top.slot);  // recycle the slot (bumps generation)
+    return true;
+}
+
 std::optional<SimTime> Scheduler::next_time() {
     while (!heap_.empty()) {
-        const Entry top = heap_.front();
-        if (slots_[top.slot].gen == top.gen && slots_[top.slot].live) return top.key.time;
-        std::pop_heap(heap_.begin(), heap_.end(), later);
-        heap_.pop_back();
-        release(top.slot);  // cancelled entry: recycle the slot (bumps generation)
+        if (!pop_top_if_dead()) return heap_.front().key.time;
     }
     return std::nullopt;
 }
@@ -112,9 +137,12 @@ std::size_t Scheduler::run_before(SimTime limit) {
         std::pop_heap(heap_.begin(), heap_.end(), later);
         heap_.pop_back();
         now_ = e.key.time;
-        Callable fn = std::move(slots_[e.slot].fn);
+        Slot& sl = slots_[e.slot];
+        Callable fn = std::move(sl.fn);
+        const std::uint32_t tag = sl.tag;
         --live_;
         release(e.slot);  // handle is stale while (and after) the event runs
+        if (hook_) hook_(hook_ctx_, e.key, tag);
         fn();
         ++n;
         ++executed_;
@@ -123,7 +151,8 @@ std::size_t Scheduler::run_before(SimTime limit) {
 }
 
 std::size_t Scheduler::run_until(SimTime t) {
-    // t == max() means "run everything strictly before max" (no representable exclusive bound).
+    // t == max() means "run everything strictly before max" (no representable exclusive bound);
+    // events at exactly max() ("never") stay pending.
     std::size_t n = run_before(t == SimTime::max() ? t : t + SimTime::from_ps(1));
     advance_to(t);
     return n;
