@@ -53,6 +53,7 @@ private:
         std::uint32_t gen;
     };
     static bool later(const Entry& a, const Entry& b) { return a.key > b.key; }
+    const Entry* top_live();  // live top entry, purging cancelled ones; nullptr if empty
     void release(std::uint32_t slot);
     void compact();  // drop cancelled entries when they dominate the heap
     std::uint64_t next_seq(SourceId src);

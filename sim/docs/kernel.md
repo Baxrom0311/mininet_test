@@ -1,6 +1,46 @@
 # kernel: DES kernel design note
 
-Library `netlab_kernel`, namespace `netlab::kernel`. Public headers: `event.hpp`, `scheduler.hpp`, `simulation.hpp`.
+Library `netlab_kernel`, namespace `netlab::kernel`. Public headers: `event.hpp`, `function.hpp`, `scheduler.hpp`,
+`simulation.hpp`, `trace.hpp`. Depends only on `core` (SimTime).
+
+## What the reference simulator does (behaviour study, own words)
+
+Studied on the real OPNET Modeler 14.5 install (kernel binary strings, standard model sources, runner `-help`
+output, study notes). Only behaviour was taken; nothing was copied.
+
+* **Event record.** Every event carries a time, an *execution id* (serial number in execution order), a
+  *schedule id* (serial number in insertion order), a type (one of 13 interrupt kinds: self, stream,
+  statistic, regular, failure, recovery, begin-sim, end-sim, access, remote, procedure call, multicast, ...),
+  the destination module and the source object. The debugger addresses events by execution id or `#schedule id`
+  (`evprint`, `evstop`, `evaction`), and can print pending events.
+* **Same-time ordering.** The runner preference `event_order_method` takes `strict` (recommended) or
+  `partial`. In strict mode simultaneous events are ordered deterministically. Two priority mechanisms feed
+  that order: a node attribute "priority" ("when multiple events are scheduled for the same simulation
+  time, those for a higher priority node will be executed first") and per-module interrupt priorities set
+  from code per interrupt type/code (`op_intrpt_priority_set`, `..._set_next`, `..._get`). Our key
+  `(time, priority, source, seq)` covers both: `priority` is the explicit tie-break, `source`/`seq` are the
+  strict deterministic rest.
+* **Cancellation.** Any pending event may be cancelled through its handle, no matter which module it is
+  addressed to (self, remote, process and procedure-call interrupts alike); the model library does this
+  constantly for timers (`cancel`, `cancel_if_pending`, `valid`, `pending`, and `time`/`type`/`code`/
+  `src_id`/`dst_id` queries on a handle). Error texts in the kernel show the limits: the *current* event and
+  an event *in progress* cannot be cancelled, and an "unlocated" (stale) handle fails. A stale handle is
+  therefore a normal, non-fatal condition. We mirror this: cancel returns `false` for stale, running or
+  foreign handles, and cross-partition events are cancellable too (section "Cross-partition cancellation").
+* **End of run.** Two exits: the duration expires, or the event list becomes empty ("endsim mode": the
+  kernel then delivers end-of-simulation interrupts and procedure calls scheduled "at endsim" so processes
+  write final statistics; a run with no begin-simulation events is refused). `run_until(t)` and
+  `run_to_completion()` are the two exits; the end-sim interrupt layer belongs to the process module.
+* **Execution trace.** `-etrace_dump <file>` records an execution trace; `-etrace_diff <file>` replays
+  another run against it and stops at the first divergence; `etrace_start_time`/`etrace_end_time` restrict
+  it. It requires `fully_serialized_event_execution_ids`. The optimized/parallel kernels switch those
+  serial ids off, so OPNET's parallel runs are documented as *not* bit-identical to sequential ones. Our
+  trace facility is the same idea (record, diff, first divergence, time window) with the stronger
+  guarantee that the trace is identical for any thread count.
+* **Parallel kernel.** The multithreaded kernels (`mt`) run events whose times fall into one
+  `parallel_sim.event_execution_time_window` concurrently (default 0: only simultaneous events), serialise
+  per node or per module, and need models to be declared parallel-safe. Our design is a conservative
+  partitioned scheme with lookahead instead: no time window to tune, bit-identical results.
 
 ## Ordering
 Every event has the key `(time, priority, source, seq)`; lower runs first. `source` is the module that scheduled
@@ -13,41 +53,183 @@ key like any other (it may run before other already-queued events of the same in
 `Scheduler` = array binary min-heap (`std::push_heap`) over `Entry{key, slot, gen}` plus a slot table that
 holds the callable. Chosen over a pairing heap for contiguous memory and no per-event allocation; since keys are
 unique the pop order is the key order, not an artefact of heap shape. Cancellation is lazy: the handle
-`{slot, gen}` is checked, the callable is dropped immediately, and the heap entry is discarded when it surfaces;
-generations make stale handles harmless after slot reuse. Handles go stale as soon as the event starts running.
+`{slot, gen, owner}` is checked, the callable is dropped immediately, and the heap entry is discarded when it
+surfaces (or at a compaction when cancelled entries dominate); generations make stale handles harmless after
+slot reuse. Handles go stale as soon as the event starts running. `current_key()` exposes the key of the
+running event (used by the trace).
 
-## Parallel execution (YAWNS-style, null-message free)
+## Callbacks: `Function<R(Args...)>`
+`Callable = Function<void()>` and `Handler = Function<void(Context&, const Message&)>` are a small move-only
+type-erased function (`function.hpp`): targets up to 64 bytes with nothrow moves live inline, larger ones are
+boxed; copy is deleted, so move-only captures (`unique_ptr`, moved `Message`s) work. Lambdas and
+`std::function` convert implicitly, so existing code compiles unchanged; the only incompatible pattern is
+copying a `Handler` variable (move it, or keep the lambda and copy that). It is deliberately independent of
+`std::move_only_function` so libstdc++ and libc++ behave identically.
+
+## Parallel execution (conservative, null-message free, one barrier per window)
 * `Simulation({partitions, threads})`; modules are added to a partition and registered with a `Handler`.
 * `connect(from, to, lookahead)` declares a directed link. Across partitions the lookahead must be > 0
-  (`Error::ZeroLookahead` otherwise: such modules must share a partition); `reassign` re-validates.
+  (`Error::ZeroLookahead` otherwise: such modules must share a partition); `reassign` re-validates. A
+  module's links are kept sorted by destination; `send` finds the link by binary search.
 * `Context::send` across partitions requires a declared link and `delay >= lookahead`; the event goes into the
-  sender partition's outbox for the destination partition. Cross-partition events are not cancellable.
-* Loop: `Tmin` = earliest pending event; `Lmin` = smallest cross-partition lookahead; every partition runs all
-  events in `[Tmin, min(Tmin+Lmin, t_end+1ps))` in parallel (static safety: remote sends land at `>= Tmin+Lmin`);
-  barrier; each destination merges outboxes into its heap (parallel, barrier); repeat. Idle time is skipped
-  because `Tmin` is recomputed per window. With no cross links the whole run is a single window.
+  sender partition's outbox buffer for the destination partition and the call returns a *remote handle*.
+* **Window bound.** Let `T(q)` be the earliest event partition `q` will execute (its queue plus messages
+  handed over in the previous window and not yet merged) and `D(q,p)` the smallest total lookahead of any
+  non-empty chain of cross-partition links `q -> ... -> p` (`D(p,p)` = shortest cycle through `p`; computed
+  once per link change by Floyd-Warshall over the partition graph with an infinite diagonal, falling back to
+  the global minimum lookahead for every pair above 512 partitions). Nothing can reach `p` before
+  `B(p) = min_q T(q) + D(q,p)`, so each partition runs all its events in `[T(p), B(p))` independently. The
+  partition holding the global minimum always makes progress (`B >= Tmin + Lmin > Tmin`). The former
+  rule, every partition in `[Tmin, Tmin + Lmin)`, is the special case `T = Tmin`, `D = Lmin`; the new windows
+  are never smaller, and an idle partition no longer throttles the others (tested: 4000 events behind a 1 us
+  link in <= 3 windows).
+* **One barrier per window.** Outboxes are double-buffered by window parity. Window task of partition `p`:
+  (1) bump the batch ids of the buffers it filled last window and clear the buffers it will fill now;
+  (2) merge every sender's previous-parity buffer addressed to `p` into its own queue; (3) expire stale
+  remote-handle records; (4) `run_before(B(p))`. The caller thread then recomputes `T` and `B` from the
+  queue heads and the buffers' minimum times (O(P^2), all written before the join) and starts the next
+  window. After the loop a final merge drains the last buffers so `post`/`cancel` between runs see every event.
 * `WorkerPool`: persistent threads + caller, dynamic claiming of partition indices, mutex/condvar barrier.
-  Results never depend on the task-to-thread mapping.
+  Results never depend on the task-to-thread mapping. With no cross links the whole run is a single window.
+
+## Cross-partition cancellation
+A cancellation is a message from the sender's partition to the destination's and is bound by the same
+lookahead as the event itself: a remote handle can be cancelled while `now + L <= event time` (`L` = the
+link's lookahead at send time). This is exact, not a heuristic. During a window the destination executes
+only events `< B(dest) <= T(sender) + L <= now_sender + L <= event time`, so when the anti-message is merged
+at the start of the next window the event is still pending. If the rule is violated `cancel`/`pending` return
+`false` deterministically, from any thread count; the destination is never consulted, so a *late* cancel
+cannot produce a result that depends on the window structure. Within one partition the old rule stays (any
+pending event, any time), so a model that cancels remote timers "late" sees different results only when the
+two modules are split across partitions; a model that respects the rule (cancel at least `L` ahead) is
+partition-invariant, which the ring workload with held-and-cancelled tokens verifies for 1..12 partitions.
+
+Mechanics: the sender keeps a record per outstanding remote event (`{dest, deadline = time - L, batch,
+index}`; the handle is `{record slot, generation, sender | kRemoteHandleBit}`). Each (sender, destination)
+pair numbers its non-empty outbox buffers consecutively (*batches*); the destination keeps, per sender, a
+deque of batches with the queue handles it obtained at merge time, pruned once all events of a batch lie in
+the past. Cancelling an event that is still in the open buffer marks it dead; otherwise an `AntiMessage{batch,
+index}` travels in the next buffer and resolves at the destination in O(1) to a local `Scheduler::cancel`.
+Records expire (a min-heap by deadline) once the owning partition's time has passed their deadline, so
+memory is bounded by the number of events in flight; expired or released handles fail by generation.
+`Simulation::cancel` works between runs for remote handles too (outboxes are drained, so it acts on the
+destination directly under the same rule). `remote_cancels()` counts successful ones;
+`remote_cancel_failures()` must stay 0 (an anti-message that finds nothing would be a kernel bug).
+
+## Run control
+* `run_until(t)` runs every event with `time <= t`, then `now() == t`. `t == SimTime::max()` runs everything
+  with time `< max`; an event whose time saturates to `SimTime::max()` (e.g. `schedule_self(SimTime::max())`)
+  means "never" and is unreachable by any run (it is still accepted and cancellable).
+* `run_to_completion()` runs until no reachable event is left anywhere and returns the time of the last
+  executed event (`now()` is left there, not advanced to infinity; unchanged if nothing ran). A model that
+  keeps rearming timers never completes; use `run_until`.
+* Structural calls (`add_module`, `connect`, `reassign`, `post`, `set_trace`) are refused with
+  `Error::Running` from inside handlers.
+
+## Event trace (`trace.hpp`)
+`set_trace({file, start, end})` between runs. Every executed event with `start <= time < end` is reduced to
+`TraceRecord{time, priority, source, seq, dest}` (32 bytes). Two outputs:
+* **Hash**: one FNV-1a chain per destination module (written only by the module's partition), combined in
+  module-id order by `trace_hash()`. Identical for any thread count and, since per-module order is fixed by
+  the total key, for any partitioning; 0 while disabled. `trace_events()` counts traced events.
+* **File** (`NLETRC`): 32-byte header (magic, version 1, record size, count), fixed records, 16-byte footer
+  (magic, CRC-32 of the record bytes). Records are appended once per window by the caller thread, sorted by
+  key inside the window, so the file is byte-identical for any thread count. `read_trace()` validates magic,
+  version, size and CRC; `trace_diff(a, b)` sorts both traces by key (canonical order, so different
+  partitionings compare equal when the model is partition-invariant) and reports `identical` or the index of
+  the first divergence, the kernel counterpart of the reference tool's execution-trace diff.
+Higher layers prove thread-count independence of their own models with one `trace_hash()` comparison.
 
 ## Determinism guarantees / caveats
 * Same model + same inputs => bit-identical traces for any thread count. Additionally, because the key is
   global and per-source sequence numbers do not depend on partitioning, per-module event order is also
-  independent of the partition assignment (tested 1/2/3/5/12 partitions) provided the model itself does not
-  depend on partition placement (e.g. link lookaheads are not changed by placement).
+  independent of the partition assignment (tested 1/2/3/5/12 partitions, with and without heterogeneous
+  lookaheads and remote cancellations) provided the model itself does not depend on partition placement
+  (link lookaheads not changed by placement, remote cancels at least `L` ahead).
 * Handlers run on arbitrary pool threads but never concurrently within one partition; modules of different
   partitions must interact only through messages. Handlers must not throw.
-* `Simulation::run_until(SimTime::max())` runs everything strictly before max.
+* The trace *file* order is window-major, hence partitioning-dependent; compare with `trace_diff`, not bytes,
+  across partitionings (bytes are identical across thread counts).
 
-## Tests (`netlab_kernel_tests`) and benchmark
+## Benchmark (`netlab_kernel_bench`, Release, `-DNETLAB_SANITIZE=OFF`)
+Scenarios on the ring workload, 2048 modules, 64 partitions, 16 tokens/module, 4 ms, 10 us lookahead:
+`work` (200 hash steps per event), `raw` (empty handlers), `hetero` (per-link lookahead 1x..5x, 50 steps),
+`cancel` (held remote handles cancelled and replaced, 50 steps). Measured on the shared 32-core server
+(other agents active, so single runs vary by 10-20%); "before" is commit 59b1179, "after" this branch.
+
+| scenario | threads | before: events/s | speed-up | after: events/s | speed-up | after/before |
+|---|---|---|---|---|---|---|
+| work | 1 | 3.87 M | 1.00 | 4.13 M | 1.00 | 1.07 |
+| work | 2 | 6.94 M | 1.79 | 7.71 M | 1.87 | 1.11 |
+| work | 4 | 12.37 M | 3.19 | 14.96 M | 3.62 | 1.21 |
+| work | 6 | 17.35 M | 4.48 | 21.31 M | 5.16 | 1.23 |
+| work | 8 | 22.32 M | 5.76 | 27.87 M | 6.74 | 1.25 |
+| raw | 1 | 8.35 M | 1.00 | 9.67 M | 1.00 | 1.16 |
+| raw | 2 | 13.66 M | 1.64 | 17.44 M | 1.80 | 1.28 |
+| raw | 4 | 21.95 M | 2.63 | 32.36 M | 3.35 | 1.47 |
+| raw | 6 | 29.66 M | 3.55 | 46.53 M | 4.81 | 1.57 |
+| raw | 8 | 36.46 M | 4.36 | 56.90 M | 5.88 | 1.56 |
+| hetero | 1 | n/a | | 7.56 M | 1.00 | |
+| hetero | 4 | n/a | | 24.89 M | 3.29 | |
+| hetero | 8 | n/a | | 33.06 M (7 thr: 40.44 M) | 4.37 | |
+| cancel | 1 | n/a | | 6.22 M | 1.00 | |
+| cancel | 4 | n/a | | 25.44 M | 4.09 | |
+| cancel | 8 | n/a | | 43.19 M | 6.94 | |
+
+Trace hashes are identical before/after for the two scenarios the old kernel can run (`work`
+b852c8364c769527, `raw` 24225f5c72838f87): the new window rule changes only *when* a partition runs
+an event, never the order. 400 windows in all homogeneous scenarios (4 ms / 10 us), 199 with the larger
+heterogeneous lookaheads. Gains: single barrier per window and no second parallel merge pass (most visible
+in `raw`, +16% at 1 thread, +56% at 8), streamlined heap top handling in `Scheduler::run_before`. The
+`hetero` row shows the window-imbalance limitation (below). `hetero`/`cancel` need the new workload options
+and have no "before" number.
+
+Profile (gprof, `raw`, main thread): heap sift (`Scheduler::later` comparisons, ~11 per event) plus
+`insert`/`run_before` account for about half of the kernel time, the handler lambda and `Context::send` for
+most of the rest; nothing per-event takes a lock or allocates (`Function` targets of `send`/`merge` are
+inline, 56 bytes). Hardware `perf` is not permitted on the server (`perf_event_paranoid = 4`), so the
+profile comes from a `-pg` build in a scratch directory.
+
+## Tests (`netlab_kernel_tests`)
 Ordering/tie-break, cancellation, stale handles, randomized scheduler-vs-reference, lookahead/zero-lookahead
 validation, cross-partition delivery, ring workload hash equality for 1/2/4/8 threads and 50 repeats, partition
-invariance, 512-module stress, and M/M/1 (L, W, utilisation, throughput, Little's law; independent replications,
-tolerance 4 empirical standard errors plus an absolute backstop, fixed seeds). `netlab_kernel_bench` prints
-events/sec for 1..8 threads (build with `-DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF`). Clean under
-`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`.
+invariance, 512-module stress, `Function` semantics (move-only captures, inline/boxed storage, exactly one
+destruction, `std::function` interop), remote cancellation (same window, anti-message, exactly-`L` boundary,
+between runs, foreign/stale handles, expiry, parallel ring with cancellations for 1..8 threads and 1..12
+partitions), per-partition lookahead (distance matrix incl. cycles, idle partition not throttling, asymmetric
+ping-pong, heterogeneous ring for threads and partitions, 30 repeated parallel runs), trace (hash/file
+identity, canonical diff, record contents, time window, format/i/o errors), completion and `SimTime::max()`
+edge cases, and M/M/1 (below). Wall time: ASan+UBSan ~30 s, TSAN ~40 s (GCC 15, Clang 21; all clean).
+
+### M/M/1 tolerance audit
+`test_mm1.cpp` runs an M/M/1 queue (lambda = 0.5 or 0.8, mu = 1) and compares L, W, utilisation and throughput
+with theory, R independent replications with fixed seeds, warm-up discarded, tolerance `4 * SE` where SE is the
+standard error estimated from the replication means, plus an absolute backstop.
+
+* **Why replications.** A single run's time average is autocorrelated; the spread of independent replication
+  means is an unbiased SE estimate without batch-size guesswork. With R = 20 (10, 16) the SE estimate has 19
+  (9, 15) degrees of freedom; `P(|t| > 4)` is 7.6e-4 (3.1e-3, 1.2e-3) two-sided, so even a fresh seed set
+  fails a given check with probability below 0.3%, and seeds are fixed, so the suite is deterministic.
+* **Expected SE** (asymptotic variance of the time average of the number in system, mu = 1:
+  `2 rho (1 + rho) / (1 - rho)^4` per unit time): rho = 0.5, horizon 40000 s: var = 24 / 40000, sd = 0.0245,
+  SE over 20 replications = 0.0055 (measured 0.0060) on L = 1, i.e. 4 SE = 2.4% of L; the 5% backstop is
+  ~9 SE and can only trip on a real bias. rho = 0.8, horizon 60000 s: var = 1800 / 60000, sd = 0.173, SE
+  over 16 replications = 0.043 (measured 0.045) on L = 4 (1.1%); 4 SE = 4.5%, backstop 10% ~ 9 SE.
+* **Warm-up.** The initial-transient bias decays like `exp(-(sqrt(mu) - sqrt(lambda))^2 t)`: relaxation time
+  11.7 s at rho = 0.5 and 89 s at rho = 0.8. Warm-ups of 200 s (17 relaxation times) and 500 s (5.6)
+  leave a residual bias of order `L * tau * exp(-warmup/tau) / horizon` < 1e-4 relative, far below SE.
+* **Measured deviations** (GCC, this branch): rho = 0.5 single partition: L 0.0025 vs 4SE 0.024, W 0.0049 vs
+  0.044, util 3.2e-4 vs 4.3e-3, throughput 1.8e-5 vs 2.9e-3, Little's law 3.6e-5 vs 0.03. Two partitions
+  (10 replications): L 0.0050 vs 0.036, W 0.0058 vs 0.069, util 2.4e-3 vs 4.8e-3, throughput 1.0e-3 vs 3.0e-3.
+  rho = 0.8: L 0.0074 vs 0.179. All within 1 SE except the two-partition utilisation (2 SE), consistent
+  with pure sampling noise. The 1-vs-2-thread bit-identity check guards the parallel path separately.
+* Verdict: tolerances are neither loose (a 5% systematic bias in L would be 9 SE and fail) nor brittle;
+  no change needed. Runtime ~10 s of the ASan suite.
 
 ## Known limitations
-* `Callable`/`Handler` are `std::function` (Apple libc++ here lacks `std::move_only_function`), so captured state
-  must be copyable; `Message::payload` is a `shared_ptr<const void>`.
-* Two barriers per window; very small lookahead relative to event density makes windows tiny and sync-bound.
-* A single global `Lmin` is used for all partitions (no per-pair lookahead windows).
+* Load imbalance inside a window is paid at the barrier: with heterogeneous lookaheads some partitions get
+  5x longer windows than others, so speed-up saturates earlier (see `hetero` row). An asynchronous scheme
+  (per-partition progress without a global barrier) would be the next step.
+* `Message::payload` is a `shared_ptr<const void>` (immutable, shared); large payloads should be pooled by the
+  packet layer.
+* Above 512 partitions the exact distance matrix is replaced by the global minimum lookahead.
