@@ -11,7 +11,8 @@ add_executable(netlab_packet_tests
     tests/test_format.cpp
     tests/test_packet.cpp
     tests/test_serialize.cpp
-    tests/test_pool.cpp)
+    tests/test_pool.cpp
+    tests/test_adversarial.cpp)
 target_link_libraries(netlab_packet_tests PRIVATE netlab_packet Catch2::Catch2WithMain)
 add_test(NAME netlab_packet_tests COMMAND netlab_packet_tests)
 

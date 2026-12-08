@@ -66,7 +66,9 @@ Packet Packet::clone(PacketIdGenerator& ids) const {
 
 std::uint64_t Packet::own_size_bits() const { return body_->abstract ? *body_->abstract : body_->rec.size_bits(); }
 std::uint64_t Packet::size_bits() const {
-    return own_size_bits() + (body_->payload ? body_->payload->size_bits() : 0);
+    std::uint64_t total = 0;  // iterative: nesting depth must not consume stack
+    for (const Packet* p = this; p; p = p->payload()) total += p->own_size_bits();
+    return total;
 }
 void Packet::set_abstract_size(std::optional<std::uint64_t> bits) {
     detach();
@@ -76,6 +78,11 @@ std::optional<std::uint64_t> Packet::abstract_size() const { return body_->abstr
 
 void Packet::encapsulate(Packet inner) {
     detach();
+    // An empty handle carries no packet: treat it as "no payload" rather than storing a null body.
+    if (!inner.valid()) {
+        body_->payload.reset();
+        return;
+    }
     body_->payload = std::move(inner);
 }
 const Packet* Packet::payload() const { return body_->payload ? &*body_->payload : nullptr; }
