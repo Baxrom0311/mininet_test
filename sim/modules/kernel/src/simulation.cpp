@@ -74,6 +74,12 @@ PartitionId Context::partition() const { return part_->id; }
 SimTime Context::now() const { return part_->sched.now(); }
 bool Context::cancel(EventHandle h) { return part_->sched.cancel(h); }
 
+std::optional<Context> Context::rebind(ModuleId other) const {
+    const auto& mods = part_->impl.modules;
+    if (other >= mods.size() || mods[other].part != part_->id) return std::nullopt;
+    return Context(*part_, other);
+}
+
 std::expected<EventHandle, Error> Context::schedule_self(SimTime delay, Message msg, Priority prio) {
     return send(self_, delay, std::move(msg), prio);
 }

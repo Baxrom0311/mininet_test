@@ -182,3 +182,33 @@ TEST_CASE("structural changes are rejected from inside a handler") {
     REQUIRE(sim.run_until(us(2)));
     CHECK(rejected);
 }
+
+TEST_CASE("Context::rebind acts for another module of the same partition") {
+    Simulation sim({2, 1});
+    std::vector<std::pair<ModuleId, std::uint32_t>> got;  // (from, kind) seen by the sink
+    ModuleId b_id = 0, c_id = 0, sink_id = 0;
+    auto a = *sim.add_module(0, [&](Context& ctx, const Message&) {
+        auto other = ctx.rebind(b_id);
+        REQUIRE(other);
+        CHECK(other->self() == b_id);
+        CHECK(other->partition() == ctx.partition());
+        CHECK(other->now() == ctx.now());
+        // b has a link to the sink in partition 1; a does not.
+        auto direct = ctx.send(sink_id, us(10), msg(1));
+        REQUIRE(!direct);
+        CHECK(direct.error() == Error::NoLink);
+        REQUIRE(other->send(sink_id, us(10), msg(2)));
+        REQUIRE(other->schedule_self(us(1), msg(3)));  // lands at b, not at a
+        CHECK(!ctx.rebind(c_id));  // other partition
+        CHECK(!ctx.rebind(999));   // invalid id
+    });
+    b_id = *sim.add_module(0, [&](Context&, const Message& m) { got.emplace_back(m.from, m.kind); });
+    c_id = *sim.add_module(1, [](Context&, const Message&) {});
+    sink_id = *sim.add_module(1, [&](Context&, const Message& m) { got.emplace_back(m.from, m.kind); });
+    REQUIRE(sim.connect(b_id, sink_id, us(10)));
+    REQUIRE(sim.post(a, SimTime{}, msg(0)));
+    REQUIRE(sim.run_until(us(100)));
+    REQUIRE(got.size() == 2);
+    CHECK(got[0] == std::pair<ModuleId, std::uint32_t>{b_id, 3u});
+    CHECK(got[1] == std::pair<ModuleId, std::uint32_t>{b_id, 2u});
+}

@@ -21,6 +21,7 @@
 #include <expected>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "netlab/kernel/event.hpp"
@@ -48,6 +49,11 @@ public:
     // returned handle is then invalid (cross-partition events cannot be cancelled).
     std::expected<EventHandle, Error> send(ModuleId to, SimTime delay, Message msg, Priority prio = 0);
     bool cancel(EventHandle h);  // only events of this partition
+
+    // A context acting for module `other` of the SAME partition (nested invocation of that
+    // module from inside this handler, without an event). Its sends carry `other` as source
+    // and use `other`'s links. Nullopt if `other` is invalid or lives in another partition.
+    std::optional<Context> rebind(ModuleId other) const;
 
 private:
     friend struct Partition;
