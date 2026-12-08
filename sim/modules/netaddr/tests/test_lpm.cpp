@@ -319,3 +319,176 @@ TEST_CASE("lpm: IPv6 basics") {
     CHECK_FALSE(t.lookup(a6("::1")));
     CHECK(t.lookup(a6("2001:db8:1::1"))->prefix.is_host());
 }
+
+// ------------------------------------------------------------------ pointer stability
+TEST_CASE("lpm: pointers from find/lookup stay valid across inserts and unrelated erases") {
+    Ipv4PrefixTable<int> t;
+    t.insert(p4("10.0.0.0/8"), 1);
+    t.insert(p4("0.0.0.0/0"), 0);
+    const int* ten = t.find(p4("10.0.0.0/8"));
+    REQUIRE(ten);
+    auto m = t.lookup(a4("10.1.2.3"));
+    REQUIRE(m);
+    CHECK(m->value == ten);
+    const int* dflt = t.lookup(a4("8.8.8.8"))->value;
+
+    // Enough inserts to allocate many node blocks (and to have relocated a plain vector).
+    for (std::uint32_t i = 0; i < 100000; ++i) t.insert(Ipv4Prefix{Ipv4Address{i * 256}, 24}, static_cast<int>(i));
+    CHECK(t.find(p4("10.0.0.0/8")) == ten);
+    // The /24s cover 0.0.0.0 .. 1.134.159.255 only, so 10/8 still answers for 10.x and the
+    // default for the rest.
+    CHECK(t.lookup(a4("10.1.2.3"))->value == ten);
+    CHECK(*t.lookup(a4("1.2.3.4"))->value == 0x010203);
+    CHECK(t.lookup(a4("10.255.255.1"))->value == ten);
+    CHECK(t.lookup(a4("200.0.0.1"))->value == dflt);
+    CHECK(*ten == 1);
+
+    // Erasing other entries (which releases and compacts branching nodes) leaves ours alone.
+    for (std::uint32_t i = 0; i < 100000; i += 2) REQUIRE(t.erase(Ipv4Prefix{Ipv4Address{i * 256}, 24}));
+    CHECK(t.find(p4("10.0.0.0/8")) == ten);
+    CHECK(*ten == 1);
+    // Re-inserting recycles freed nodes; still no effect on live entries.
+    for (std::uint32_t i = 0; i < 100000; i += 2) t.insert(Ipv4Prefix{Ipv4Address{i * 256}, 24}, -1);
+    CHECK(t.find(p4("10.0.0.0/8")) == ten);
+
+    // Replacing the value through insert() assigns in place: same address, new value.
+    CHECK_FALSE(t.insert(p4("10.0.0.0/8"), 42));
+    CHECK(t.find(p4("10.0.0.0/8")) == ten);
+    CHECK(*ten == 42);
+
+    // A prefix that currently is a value-less branching node gains its value in place too.
+    Ipv4PrefixTable<std::string> b;
+    b.insert(p4("10.1.0.0/16"), "a");
+    b.insert(p4("10.2.0.0/16"), "b");
+    const std::string* pa = b.find(p4("10.1.0.0/16"));
+    REQUIRE(pa);
+    CHECK(b.node_count() == 4);  // root, branching 10.0.0.0/14 (10.1 and 10.2 share 14 bits), two leaves
+    CHECK(b.find(p4("10.0.0.0/14")) == nullptr);
+    CHECK(b.insert(p4("10.0.0.0/14"), "branch"));
+    CHECK(b.node_count() == 4);  // no new node: the branching node took the value
+    CHECK(*b.find(p4("10.0.0.0/14")) == "branch");
+    CHECK(b.find(p4("10.1.0.0/16")) == pa);
+    CHECK(*pa == "a");
+    // Iteration references point at the same objects as find().
+    for (auto e : b) {
+        if (e.prefix == p4("10.1.0.0/16")) CHECK(&e.value == pa);
+    }
+    // Erasing the entry itself is the one thing that ends a pointer's life.
+    CHECK(b.erase(p4("10.1.0.0/16")));
+    CHECK(b.find(p4("10.1.0.0/16")) == nullptr);
+}
+
+TEST_CASE("lpm: IPv6 pointer stability and value-count invariants across block boundaries") {
+    Ipv6PrefixTable<std::uint64_t> t;
+    struct Pin {
+        Ipv6Prefix prefix;
+        const std::uint64_t* ptr;
+        std::uint64_t value;
+    };
+    std::vector<Pin> pinned;
+    for (std::uint64_t i = 0; i < 5000; ++i) {
+        const Ipv6Prefix p{Ipv6Address{0x20010db800000000ULL | (i * 0x9E3779B9ULL), i},
+                           48 + static_cast<unsigned>(i % 81)};
+        t.insert(p, i);
+        if (i % 97 == 0) pinned.push_back(Pin{p, t.find(p), i});
+    }
+    for (const auto& pin : pinned) {
+        REQUIRE(t.find(pin.prefix) == pin.ptr);
+        CHECK(*pin.ptr == pin.value);
+    }
+    CHECK(t.size() == 5000);
+    CHECK(t.node_count() <= 2 * t.size() + 1);
+}
+
+TEST_CASE("lpm: copies are independent and have their own nodes") {
+    Ipv4PrefixTable<std::string> t;
+    t.insert(p4("10.0.0.0/8"), "a");
+    t.insert(p4("10.1.0.0/16"), "b");
+    t.erase(p4("10.0.0.0/8"));  // leaves a recycled slot in the free list
+    const std::string* b_in_t = t.find(p4("10.1.0.0/16"));
+    Ipv4PrefixTable<std::string> c = t;
+    CHECK(c.size() == 1);
+    CHECK(c.find(p4("10.1.0.0/16")) != b_in_t);
+    CHECK(*c.find(p4("10.1.0.0/16")) == "b");
+    const std::string* b_in_c = c.find(p4("10.1.0.0/16"));
+    t.insert(p4("10.2.0.0/16"), "c");
+    for (std::uint32_t i = 0; i < 3000; ++i) c.insert(Ipv4Prefix{Ipv4Address{0xC0A80000u | (i << 5)}, 27}, "x");
+    CHECK(c.find(p4("10.1.0.0/16")) == b_in_c);  // appends to the copy never relocate its nodes
+    CHECK(t.find(p4("10.1.0.0/16")) == b_in_t);
+    CHECK(c.size() == 3001);
+    CHECK(*c.lookup(a4("10.1.2.3"))->value == "b");
+    CHECK_FALSE(c.lookup(a4("10.2.2.3")));
+    CHECK(*t.lookup(a4("10.2.2.3"))->value == "c");
+    Ipv4PrefixTable<std::string> d;
+    d.insert(p4("1.0.0.0/8"), "one");
+    d = c;
+    CHECK(d.size() == 3001);
+    CHECK_FALSE(d.contains(p4("1.0.0.0/8")));
+    const std::string* b_in_d = d.find(p4("10.1.0.0/16"));
+    for (std::uint32_t i = 0; i < 3000; ++i) d.insert(Ipv4Prefix{Ipv4Address{0xAC100000u | (i << 5)}, 27}, "y");
+    CHECK(d.find(p4("10.1.0.0/16")) == b_in_d);
+    Ipv4PrefixTable<std::string> e = std::move(d);
+    CHECK(e.find(p4("10.1.0.0/16")) == b_in_d);  // moving keeps the blocks, hence the addresses
+    CHECK(e.size() == 6001);
+}
+
+TEST_CASE("lpm: interleaved insert/erase churn keeps lookup, iteration order and the node bound") {
+    Rng rng{99};
+    Ipv4PrefixTable<std::uint32_t> t;
+    std::vector<std::pair<Ipv4Prefix, std::uint32_t>> all;
+    std::size_t bad = 0;
+    for (int step = 0; step < 20000; ++step) {
+        const unsigned len = static_cast<unsigned>(rng.next() % 33);
+        const Ipv4Prefix p{Ipv4Address{static_cast<std::uint32_t>(rng.next()) & 0x0A03FFFFu}, len};
+        auto it = std::find_if(all.begin(), all.end(), [&](const auto& e) { return e.first == p; });
+        if (rng.next() % 3 == 0) {
+            const bool erased = t.erase(p);
+            if (erased != (it != all.end())) ++bad;
+            if (it != all.end()) all.erase(it);
+        } else {
+            const auto v = static_cast<std::uint32_t>(step);
+            const bool fresh = t.insert(p, v);
+            if (fresh != (it == all.end())) ++bad;
+            if (it == all.end()) {
+                all.emplace_back(p, v);
+            } else {
+                it->second = v;
+            }
+        }
+        if (t.size() != all.size()) ++bad;
+        if (t.node_count() > 2 * all.size() + 1) ++bad;
+        if (step % 500 == 0) {
+            for (int q = 0; q < 200; ++q) {
+                const Ipv4Address a{static_cast<std::uint32_t>(rng.next()) & 0x0A03FFFFu};
+                auto got = t.lookup(a);
+                auto want = brute(all, a);
+                if (got.has_value() != want.has_value()) ++bad;
+                if (got && want && (got->prefix != want->first || *got->value != want->second)) ++bad;
+            }
+            std::vector<Ipv4Prefix> seen;
+            for (auto e : t) seen.push_back(e.prefix);
+            if (!std::is_sorted(seen.begin(), seen.end()) || seen.size() != all.size()) ++bad;
+        }
+    }
+    CHECK(bad == 0);
+}
+
+TEST_CASE("lpm: erasing everything returns the table to a single root node") {
+    Ipv6PrefixTable<int> t;
+    std::vector<Ipv6Prefix> ps;
+    for (std::uint64_t i = 0; i < 3000; ++i) {
+        ps.emplace_back(Ipv6Address{0x20010db800000000ULL | (i * 0x9E3779B9ULL), i}, static_cast<unsigned>(i % 129));
+    }
+    for (const auto& p : ps) t.insert(p, 1);
+    for (const auto& p : ps) t.erase(p);
+    CHECK(t.size() == 0);
+    CHECK(t.node_count() == 1);
+    CHECK(t.begin() == t.end());
+    CHECK_FALSE(t.lookup(a6("2001:db8::1")));
+    t.insert(Ipv6Prefix::default_route(), 7);
+    CHECK(*t.lookup(a6("::1"))->value == 7);
+    t.clear();
+    CHECK(t.node_count() == 1);
+    CHECK(t.empty());
+    CHECK_FALSE(t.lookup(a6("::1")));
+}
