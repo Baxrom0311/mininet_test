@@ -184,7 +184,7 @@ const std::vector<AttrDef>& attribute_defs() {
         d.push_back({std::string(attr::triggered_extension), AttrValue{std::int64_t{0}}, "",
                      "the interface sends only the first update and triggered updates",
                      {{"Disabled", 0.0}, {"Enabled", 1.0}}});
-        // The four log-message limits. Spec 18.12n: the reference reads them without declaring
+        // The four log-message limits. Spec 18.12m: the reference reads them without declaring
         // them, so a scenario that does not define them never sees anything but the code
         // default; we declare all four with those defaults.
         d.push_back({std::string(kSimAttrConfigLogLimit), AttrValue{static_cast<std::int64_t>(kConfigLogLimitDefault)},
