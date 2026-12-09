@@ -1,0 +1,150 @@
+# `apps` — application layer and traffic generators
+
+Library `netlab_apps`, namespace `netlab::apps`. Everything here is a **process model on
+`netlab::process`** (FSM table + bound executives + the `op_*` KP layer), as an OPNET model is;
+nothing talks to the kernel directly. The behaviour specification is
+[`spec-udp-apps.md`](spec-udp-apps.md); section 21 of that file lists the corrections this module
+made to it and the mechanisms where our kernel forced a different implementation with the same
+observable behaviour.
+
+## Process models
+
+| Model | Role |
+|---|---|
+| `application_config` | parses `Application Definitions`, `Voice Encoder Schemes`, `Voice Conversation Environments`, `MOS Advantage Factors` |
+| `profile_config` | parses `Profile Configuration` |
+| `task_config` | parses `Task Specification` (custom application tasks and phases) |
+| `tpal_v3` | the Transport Protocol Adaptation Layer: service registry, sessions, ports, the ten session statistics, pluggable transports (`ddp` built in) |
+| `gna_clsvr_mgr` | root process of the `application` module: client manager **and** generic server |
+| `gna_profile_mgr` | one per running profile instance |
+| `gna_ftp_mgr` / `gna_ftp_cli` | FTP session scheduling / one session per file |
+| `gna_email_mgr` / `gna_email_cli` | email send and receive groups |
+| `gna_print_mgr` / `gna_print_cli` | print jobs |
+| `gna_database_mgr` | one long session, entry/query transactions |
+| `gna_rlogin_mgr` | one long session, echoed commands |
+| `gna_http_mgr` / `gna_http_cli` | the HTTP page model and one transport connection |
+| `gna_voice_calling_mgr` / `gna_voice_called_mgr` | voice with the talk-spurt/silence source and the E-model MOS |
+| `gna_video_calling_mgr` / `gna_video_called_mgr` | video conferencing with SETUP/CONNECT signalling |
+| `gna_custom_app_mgr` / `gna_task_mgr` / `gna_phase_cli` | the custom application (tasks → phases → requests/responses) |
+| `simple_source` / `bursty_source` | the `traf_gen` traffic generators |
+
+`register_models(net, env)` registers all of them plus the `gna`, `gna_sup_phase_packet`,
+`gna_http_sess_info`, `tpal_req`, `tpal_ind`, `tpal_serv_reg` and `tpal_ddp_cmd` formats. One
+`AppsEnv` is shared by every model of a network (the simulation-wide registries of the real model's
+`oms_data_def` package); there is no global state.
+
+## Building a scenario
+
+```cpp
+auto env = std::make_shared<apps::AppsEnv>();
+process::Network net({.seed = 1, .partitions = 2, .threads = 4});
+apps::register_models(net, env);
+
+const ObjId appcfg = apps::add_application_config(net);      // "Application Config" node
+apps::write_application_definitions(net, appcfg, apps::default_application_definitions());
+apps::write_voice_tables(net, appcfg, apps::all_encoder_schemes(),
+                         apps::all_conversation_environments(), apps::default_advantage_factors());
+const ObjId profcfg = apps::add_profile_config(net);          // "Profile Config" node
+apps::write_profiles(net, profcfg, apps::sample_profiles());
+
+// a workstation: modules `application` (gna_clsvr_mgr) and `tpal` (tpal_v3), streams both ways
+// ... plus, per server, apps::write_supported_services(net, server_app, {{"All Services"}});
+//     per client, apps::write_supported_profiles(net, client_app, {"Engineer"});
+//     and apps::write_destination_preference(...) to map a symbolic server to a node name.
+
+apps::load_configuration(net, *env);   // MUST run before the simulation (see below)
+(void)net.run_until(SimTime::from_seconds(1000));
+```
+
+`tests/appnet.hpp` builds exactly this (plus Direct Delivery links between the `tpal` modules) and
+is the shortest reference.
+
+## Determinism
+
+Same seed ⇒ bit-identical statistics for any partition count and any thread count, checked by
+`test_determinism.cpp` with all nine applications running together over 1/2/4 partitions and
+1/2/4/8 threads, in both placements (client in partition 0 and in partition 1) and with a profile
+that starts at t = 0, i.e. inside the first parallel window. Two rules make that work and both are load-bearing:
+
+- **`load_configuration` before the run.** Two partitions may process their t = 0 events in either
+  order, so a registry that one node writes during the run and another node reads is not
+  reproducible. **Every** registry is filled up front - the application/profile/task definitions and
+  the voice tables from the configuration objects, the TPAL address map from the `tpal_v3` modules
+  and the TPAL service list from the servers' `Application: Supported Services` rows - and the
+  process models that would otherwise write them skip that step. The address map and the service
+  list used to be written during the run (`tpal_v3`'s begsim interrupt, `gna_clsvr_mgr`'s t = 0
+  SERV_REG) and read during the run, so a profile that started inside the first parallel window
+  could give two different results for the same seed; `test_determinism.cpp` now has a case whose
+  profile starts at t = 0.
+- **Ordered registries.** The TPAL service list has a deterministic total order (service, protocol,
+  port, host, node) instead of registration order; no `unordered_*` container is iterated anywhere.
+- **A failed lookup is an error, not a log line.** `op_sim_error(Warning, ...)` goes to
+  `Network::logs()`, so a run in which every application session failed to open used to look clean
+  to `errors().empty()`. A missing service or host is now a recoverable error, and the determinism
+  digest contains the message log as well.
+
+Per-process RNG streams do the rest: every distribution outcome is drawn through
+`op_dist_outcome`, i.e. from the drawing process's own substream, so the interleaving of processes
+cannot change any sequence.
+
+## Transport
+
+Applications only ever talk to TPAL (`tpal::session_open` / `session_send` / `session_close` and
+the `tpal_req` / `tpal_ind` ICIs). The transport below it is a `tpal::TpalTransport`:
+
+- `ddp` — Direct Delivery, built in: the wrapper packet goes to the destination node's `tpal`
+  module over a stream, so it bypasses every protocol layer. The stream delay is the modelled
+  network latency and, across partitions, the kernel lookahead.
+- `udp`, `tcp` — to be contributed by the `udp` and `tcp` modules as transport interface children
+  (`tpal_intf_udp_v3`, `tpal_intf_tcp_v3`) through the same interface, or by moving `tpal_v3` into
+  one of those modules. See item 12 of spec section 21: **this is the one interface that must be
+  reconciled** with the parallel wave-3 work. Until then, a node's
+  `Application: Transport Protocol Specification` is set to `ddp` in every test.
+
+## Memory and the hot path
+
+Nothing in the module grows with the simulated time:
+
+- TPAL erases a session record when the session closes and keeps the live sessions in a
+  `std::map` keyed by session id (ascending id = creation order, so the "first passive session on
+  this port" rule stays deterministic) plus a map of the local ports in use. The per-packet lookup is
+  therefore O(log *open sessions*) instead of a linear scan over every session the run ever opened.
+- A session resolves the output stream towards its peer's `tpal` module **once**, when it learns its
+  remote address. Resolving it per packet meant one lookup in the process-wide `AppsEnv` address map,
+  behind its single mutex, for every application packet in the simulation.
+- The instance blocks (`NamAppl`, `ClientMem`, `HttpConnMem`, `TaskMem`, `PhaseMem`, `ProfileMem`)
+  live in `InstanceStore`s and are freed when their last holder releases them. `NamAppl` is reference
+  counted - the application manager holds one reference and every child block it hands the pointer to
+  holds one more. `release()` really frees the block instead of recycling it, so a missed release or
+  retain is a use-after-free under ASan rather than two owners of the same block.
+- The FTP/Email/Print managers and the HTTP manager destroy their process in their end state once
+  their client processes are gone, as the real models' `end` states do.
+
+## Statistics
+
+The names are the model's (spec section 16): `Client Ftp.*`, `Client Email.*`, `Client Print.*`,
+`Client DB [Entry|Query].*`, `Client Remote Login.*`, `Client Http.*`,
+`Voice [Calling|Called] Party.*`, `Voice Application.*`, `Video [Calling|Called] Party.*`,
+`Video Conferencing.*`, the phase statistics grouped by phase name, `Custom Application.*`,
+`Server <T>.*` and `Server Performance.*` on the server, `<G>.*` globally, `DDP.Session *` on the
+`tpal` module and `Generator.*` / `Traffic Source.*` for the generators. Client statistics are
+dimensioned by the (profile, application) pair and annotated `"profile / application"`; rate
+statistics are written as the value followed by an extra `0.0` sample, as the real models do, and
+they count the **complete** application packet: a client writes one sample before segmenting and
+one for each reassembled packet it receives, the server does the same on arrival, and only the
+server's response path counts packets per segment. The segments themselves are visible one layer
+down, in the TPAL session send and receive rates.
+
+## Tests
+
+`ctest -R netlab_apps_tests` (77 test cases, 1586 assertions), including
+`tests/test_regressions.cpp`, one case per defect the wave-3 adversarial review found (section 22 of
+the spec). Acceptance tests 7, 8 and 10 to 31 of spec section
+19 are covered (items 1-6 and 9 belong to the `udp` module), plus the shipped configuration tables,
+the attribute round trip through the three configuration objects, distribution checks with fixed
+seeds against closed forms (exponential interarrivals and sizes, the duty cycle of a
+silence-suppressed call, the server service time, the segment counts, the E-model MOS value, the
+0.75/0.25 popularity split), and the determinism sweep.
+
+Green under GCC 15 + ASan/UBSan, Clang 21 + ASan/UBSan and GCC + TSAN
+(`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`).
