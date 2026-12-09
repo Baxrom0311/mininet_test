@@ -382,6 +382,20 @@ is `num_interfaces` or more, i.e. **out of range** (an oddity, not a feature —
 and a link event is delivered with the interface index already resolved, so the child never
 re-searches. **VERIFIED** `[root.c]`.
 
+`conn_link_objid` is the filter that decides whether a child sees a link event at all. It is
+initialised to the invalid objid for every interface and is assigned **only** inside the
+"EIGRP is enabled on this interface and this AS has a row for it" branch of §3.2 step 7 -- the same
+branch that creates the interface's connected destination. So an interface that carries no EIGRP
+routing-protocol bit, or whose `AS(es)` row names other ASes, can never match the failed link and
+its AS's child is never invoked. **VERIFIED** `[root.c]` (the single assignment to
+`conn_link_objid` and the `OPC_OBJTYPE_INVALID` initialisation).
+
+*Port:* our root has no link objects to match -- a link event reaches us as an IP observer code
+with the interface index already in it (§20.3) -- so the same filter is applied in the child, at
+the top of `down_link_process`, by testing `eigrp_used` for the named interface. Without it the
+missing connected destination below is reported as a fatal internal error, which ends the whole
+simulation; the recovery twin (§13.4) has always had the test.
+
 ### 3.5 `eigrp_intrpt_disable` (WAIT → SHUTDOWN)
 
 Disables only `OPC_INTRPT_FAIL` and `OPC_INTRPT_RECOVER`. Stream interrupts stay enabled **on
@@ -2264,6 +2278,10 @@ for each neighbour of this interface (removed from the HEAD until empty):
 
 dest, topo_index = binary search for (intf_info->dest_net_addr, length(intf_info->intf_mask))
 if dest == nil: fatal internal error
+#  PORT: unreachable here, because down_link_process returns at once for an interface whose
+#  eigrp_used is false -- the filter the reference applies in the root through conn_link_objid
+#  (§3.4). It is kept for the genuinely inconsistent case: an EIGRP interface with no
+#  connected destination.
 
 if more_neighbors:
     dest->status = 'A'

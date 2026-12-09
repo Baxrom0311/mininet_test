@@ -3,6 +3,8 @@
 // other by packet streams between their ip modules. This is where the process models, the
 // attribute tree and the integration with IP are exercised; `eigrpfix.hpp` is the engine-only
 // fixture beside it.
+#include <catch2/catch_test_macros.hpp>
+
 #include <algorithm>
 #include <map>
 #include <memory>
@@ -38,6 +40,13 @@ struct NetIface {
     std::string mask = "255.255.255.0";
     double speed = 10'000'000.0;
     std::uint32_t mtu = 1500;
+    // false: the IP interface carries no EIGRP routing-protocol bit and its EIGRP row says so,
+    // which is the ordinary mixed-protocol router of spec 16.2.
+    bool runs_eigrp = true;
+    // The ASes the `AS(es)` attribute lists for this interface; empty = every AS of the node.
+    std::vector<std::int32_t> ases;
+    // `Delay`, in units of 10 us; -1 = "Default", i.e. the table of spec 7.5.
+    double user_delay = -1.0;
 };
 
 class Topology {
@@ -84,7 +93,7 @@ public:
             f.speed = ifaces[k].speed;
             f.in_stream = static_cast<std::int32_t>(k) + 1;
             f.out_stream = static_cast<std::int32_t>(k) + 1;
-            f.routing_protocols = ip::rte_proto_bit::eigrp;
+            f.routing_protocols = ifaces[k].runs_eigrp ? ip::rte_proto_bit::eigrp : 0u;
             ipcfg.interfaces.push_back(f);
         }
         ipcfg.loopbacks.push_back(ip::default_loopback());
@@ -99,7 +108,9 @@ public:
             for (std::size_t k = 0; k < ifaces.size(); ++k) {
                 IfaceConfig f;
                 f.name = "IF" + std::to_string(k);
-                f.runs_eigrp = true;
+                f.runs_eigrp = ifaces[k].runs_eigrp;
+                f.ases = ifaces[k].ases;
+                f.user_delay = ifaces[k].user_delay;
                 ecfg.interfaces.push_back(f);
             }
             // The loopback row, which carries no EIGRP.
@@ -132,7 +143,21 @@ public:
         }
     }
 
-    KpStatus run(SimTime until, bool final = true) { return net_.run_until(until, final); }
+    // `run_until` reports success even when a model called `op_sim_end`, which silently drops
+    // everything after that instant, so the harness refuses to call such a run clean: a fatal
+    // internal error must never again look like a finished scenario.
+    KpStatus run(SimTime until, bool final = true) {
+        const KpStatus s = net_.run_until(until, final);
+        if (net_.sim_ended()) {
+            FAIL_CHECK("the simulation was ended at " + std::to_string(net_.end_time().seconds()) +
+                       " s: " + net_.end_message());
+        }
+        return s;
+    }
+    // The same run for a scenario that *expects* an `op_sim_end`.
+    KpStatus run_allowing_sim_end(SimTime until, bool final = true) {
+        return net_.run_until(until, final);
+    }
 
     NetNode& node(const std::string& name) { return nodes_.at(name); }
     const std::vector<std::string>& names() const { return order_; }

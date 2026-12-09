@@ -88,6 +88,14 @@ void AsEngine::link_fail_rec(EventType ev, std::int32_t intf_index) {
 
 void AsEngine::down_link_process(std::int32_t intf_index) {
     if (!ifaces_.valid(intf_index)) return;
+    // An interface this AS does not run EIGRP on has no connected destination (spec 5.4) and
+    // nothing to withdraw. The reference filters such an event in the root: it matches the failed
+    // link against `conn_link_objid`, which is only ever assigned to an interface that carries
+    // the EIGRP bit and has a row for this AS, so the child is never invoked. Our root forwards
+    // IP's link event to every child (spec 20.3), so the filter lives here; `network_recovery_
+    // process` has always had its twin. Without it the missing connected destination below was
+    // reported as a fatal internal error, which ends the whole simulation.
+    if (!ifaces_.at(intf_index).eigrp_used) return;
     if (host_->trace_active(trace::failure_recovery)) {
         host_->trace(trace::failure_recovery,
                      std::format("EIGRP AS {}: the link on interface {} has failed.", as_id(),

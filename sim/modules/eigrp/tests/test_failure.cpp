@@ -258,3 +258,50 @@ TEST_CASE("a neighbour that had already replied has its reply rewritten as infin
     CHECK(d->routes.back().successor_addr == addr("10.0.1.2"));
     CHECK(d->status == DestStatus::Active);
 }
+
+TEST_CASE("a link failure on an interface outside this AS is ignored, not fatal",
+          "[eigrp][failure]") {
+    // IF1 carries no EIGRP routing-protocol bit, so `eigrp_used` is false and there is no
+    // connected destination for its network (spec 5.4). Failing its link used to reach
+    // `down_interface_process`'s "no topology entry" internal error, which is `op_sim_end`:
+    // the run was cut short at that instant and `run_until` still reported success.
+    Topology topo;
+    NetIface plain = nif("172.16.1.1");
+    plain.runs_eigrp = false;
+    topo.add("R0", {nif("10.0.0.1"), plain}, 100, no_sim_efficiency());
+    topo.add("R1", {nif("10.0.0.2"), nif("10.2.0.1")}, 100, no_sim_efficiency());
+    topo.connect("R0", 0, "R1", 0, SimTime::from_ms(1));
+    topo.fail_iface("R0", 1, sec(31));
+    REQUIRE(topo.run(sec(60)).has_value());
+    CHECK_FALSE(topo.net().sim_ended());
+
+    AsEngine* e = topo.engine("R0");
+    REQUIRE(e != nullptr);
+    CHECK_FALSE(e->interfaces().at(1).eigrp_used);
+    CHECK(e->topology().find(Ipv4Prefix::parse("172.16.1.0/24").value(), DestType::Explicit) ==
+          std::nullopt);
+    // Everything after 31 s still ran: the adjacency on IF0 is up and R1's far network is known.
+    CHECK(e->interfaces().at(0).neighbours.size() == 1);
+    const auto far = e->topology().find(Ipv4Prefix::parse("10.2.0.0/24").value(), DestType::Explicit);
+    REQUIRE(far.has_value());
+    CHECK_FALSE(e->topology().at(*far).routes.empty());
+}
+
+TEST_CASE("an interface whose AS(es) row names another AS is ignored by a link failure",
+          "[eigrp][failure]") {
+    // The same path reached through the supported `AS(es)` attribute of spec 16.2 instead of
+    // through IP's routing-protocol bits.
+    Topology topo;
+    NetIface other = nif("172.16.1.1");
+    other.ases = {999};
+    topo.add("R0", {nif("10.0.0.1"), other}, 100, no_sim_efficiency());
+    topo.add("R1", {nif("10.0.0.2"), nif("10.2.0.1")}, 100, no_sim_efficiency());
+    topo.connect("R0", 0, "R1", 0, SimTime::from_ms(1));
+    topo.fail_iface("R0", 1, sec(31));
+    REQUIRE(topo.run(sec(60)).has_value());
+    CHECK_FALSE(topo.net().sim_ended());
+    AsEngine* e = topo.engine("R0");
+    REQUIRE(e != nullptr);
+    CHECK_FALSE(e->interfaces().at(1).eigrp_used);
+    CHECK(e->interfaces().at(0).neighbours.size() == 1);
+}
