@@ -35,8 +35,8 @@ affects.
 |---|---|---|
 | 4.1, 20 test 18 | the `JITTER` multiplier's interval was given with the open end at the wrong side | `(0.75, 1.0]`, keepalive interval `(45.0, 60.0]` |
 | 6.4 | the local-address resolution was described from the function's stale comment (walk the interfaces, prefer a loopback) | the function takes TCP's chosen local address; the interface lookup is only a validity check; there is no loopback rule |
-| 9.4 | the own-interface filter was described as covering any host route | it tests `mask length == 32`, so it never fires for an IPv6 /128; and at a PE the routing instances must match |
-| 10.4 | the advertiser-type heuristic was reported without noting that the code contradicts its own comment | recorded as a sixth comment-versus-code defect |
+| 9.4 | the own-interface filter was described as covering any host route | it tests `mask length == 32`, so it never fires for an IPv6 /128 although its comment claims it does — a sixth comment-versus-code defect; and at a PE the routing instances must match |
+| 10.4 | the advertiser-type heuristic's reachability was left as an inference | resolved: the comment and the code agree for every path the model can build, and the AS_SET misclassification is **unreachable**, with the argument spelled out |
 | 13.3 | "the function always replaces the caller's route with the copy" | true on every exit *after* the copy is made; the well-known-community rejections return before it exists |
 | 13.8, 20 test 53 | a route suppressed by NO_EXPORT / NO_ADVERTISE was said **not** to count as a policy discard | it does count: the caller writes the statistic on any `OPC_FALSE` and cannot tell the two cases apart |
 | 14.2.1 | a process selector was claimed for IS-IS and IGRP | only OSPF (`Process Tag`, a string) and EIGRP (`AS Number`) have one |
