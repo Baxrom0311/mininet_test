@@ -1,6 +1,7 @@
 #include "netlab/multicast/node.hpp"
 
 #include <algorithm>
+#include <mutex>
 #include <utility>
 
 #include "netlab/multicast/custom_mrp.hpp"
@@ -70,6 +71,14 @@ std::size_t McastLog::count_text(std::string_view needle) const {
 // ---- McastNode -------------------------------------------------------------------------------
 namespace {
 
+// The three module-level registries below are written while a run is in progress -- a node
+// registers its module data when its root process initialises -- and a parallel run initialises
+// the nodes of different partitions on different threads, so every access takes this mutex.
+// Nothing is ever iterated for a result, so the lock cannot reach one.
+std::mutex& registry_mutex() {
+    static std::mutex m;
+    return m;
+}
 std::map<ObjId, McastSetup>& setups() {
     static std::map<ObjId, McastSetup> m;
     return m;
@@ -83,51 +92,49 @@ std::optional<SharedRpConfig>& shared_rp() {
     return s;
 }
 
-// The per-interface flags live beside the interface table, which this module only reads.
-struct IfaceFlags {
-    std::vector<char> mcast;
-    std::vector<char> igmp;
-};
-std::map<ObjId, IfaceFlags>& iface_flags() {
-    static std::map<ObjId, IfaceFlags> m;
-    return m;
-}
-
 }  // namespace
 
 void set_mcast_setup(ObjId module, McastSetup setup) {
+    const std::lock_guard<std::mutex> lk(registry_mutex());
     setups()[module] = std::move(setup);
     shared_rp().reset();
 }
 
 void clear_mcast_setups() {
+    const std::lock_guard<std::mutex> lk(registry_mutex());
     setups().clear();
     nodes().clear();
-    iface_flags().clear();
     shared_rp().reset();
     PimBodyStore::instance().clear();
 }
 
 const McastSetup* mcast_setup_of(ObjId module) {
+    const std::lock_guard<std::mutex> lk(registry_mutex());
     const auto it = setups().find(module);
     return it == setups().end() ? nullptr : &it->second;
 }
 
 McastNode* mcast_node_of(ObjId module) {
+    const std::lock_guard<std::mutex> lk(registry_mutex());
     const auto it = nodes().find(module);
     return it == nodes().end() ? nullptr : it->second;
 }
 
 std::vector<ObjId> mcast_modules() {
+    const std::lock_guard<std::mutex> lk(registry_mutex());
     std::vector<ObjId> out;
     out.reserve(setups().size());
     for (const auto& [id, s] : setups()) out.push_back(id);
     return out;
 }
 
-void reset_shared_rp_config() { shared_rp().reset(); }
+void reset_shared_rp_config() {
+    const std::lock_guard<std::mutex> lk(registry_mutex());
+    shared_rp().reset();
+}
 
 const SharedRpConfig& shared_rp_config() {
+    const std::lock_guard<std::mutex> lk(registry_mutex());
     if (shared_rp()) return *shared_rp();
     SharedRpConfig cfg;
     // One pass over every configured node, in (module objid, row index) order. OPNET fills two
@@ -174,37 +181,30 @@ const SharedRpConfig& shared_rp_config() {
 }
 
 void McastNode::resize_iface_flags() {
-    IfaceFlags& f = iface_flags()[module];
-    f.mcast.assign(setup.ifaces.size(), 0);
-    f.igmp.assign(setup.ifaces.size(), 0);
+    mcast_flags.assign(setup.ifaces.size(), 0);
+    igmp_flags.assign(setup.ifaces.size(), 0);
 }
 
 bool McastNode::iface_mcast_enabled(std::int32_t i) const {
-    const auto it = iface_flags().find(module);
-    if (it == iface_flags().end()) return false;
-    if (i < 0 || static_cast<std::size_t>(i) >= it->second.mcast.size()) return false;
-    return it->second.mcast[static_cast<std::size_t>(i)] != 0;
+    if (i < 0 || static_cast<std::size_t>(i) >= mcast_flags.size()) return false;
+    return mcast_flags[static_cast<std::size_t>(i)] != 0;
 }
 
 void McastNode::set_iface_mcast_enabled(std::int32_t i, bool on) {
-    IfaceFlags& f = iface_flags()[module];
-    if (f.mcast.size() < setup.ifaces.size()) f.mcast.resize(setup.ifaces.size(), 0);
-    if (i < 0 || static_cast<std::size_t>(i) >= f.mcast.size()) return;
-    f.mcast[static_cast<std::size_t>(i)] = on ? 1 : 0;
+    if (mcast_flags.size() < setup.ifaces.size()) mcast_flags.resize(setup.ifaces.size(), 0);
+    if (i < 0 || static_cast<std::size_t>(i) >= mcast_flags.size()) return;
+    mcast_flags[static_cast<std::size_t>(i)] = on ? 1 : 0;
 }
 
 bool McastNode::iface_igmp_enabled(std::int32_t i) const {
-    const auto it = iface_flags().find(module);
-    if (it == iface_flags().end()) return false;
-    if (i < 0 || static_cast<std::size_t>(i) >= it->second.igmp.size()) return false;
-    return it->second.igmp[static_cast<std::size_t>(i)] != 0;
+    if (i < 0 || static_cast<std::size_t>(i) >= igmp_flags.size()) return false;
+    return igmp_flags[static_cast<std::size_t>(i)] != 0;
 }
 
 void McastNode::set_iface_igmp_enabled(std::int32_t i, bool on) {
-    IfaceFlags& f = iface_flags()[module];
-    if (f.igmp.size() < setup.ifaces.size()) f.igmp.resize(setup.ifaces.size(), 0);
-    if (i < 0 || static_cast<std::size_t>(i) >= f.igmp.size()) return;
-    f.igmp[static_cast<std::size_t>(i)] = on ? 1 : 0;
+    if (igmp_flags.size() < setup.ifaces.size()) igmp_flags.resize(setup.ifaces.size(), 0);
+    if (i < 0 || static_cast<std::size_t>(i) >= igmp_flags.size()) return;
+    igmp_flags[static_cast<std::size_t>(i)] = on ? 1 : 0;
 }
 
 const ip::Iface* McastNode::iface(std::int32_t i) const {
@@ -404,10 +404,10 @@ KpStatus post_fail_rec(Network& net, ObjId module, FailRecEvent ev, SimTime at) 
 
 // ---- the root process ------------------------------------------------------------------------
 McastDispatch::~McastDispatch() {
-    if (node_ != nullptr) {
-        const auto it = nodes().find(node_->module);
-        if (it != nodes().end() && it->second == node_.get()) nodes().erase(it);
-    }
+    if (node_ == nullptr) return;
+    const std::lock_guard<std::mutex> lk(registry_mutex());
+    const auto it = nodes().find(node_->module);
+    if (it != nodes().end() && it->second == node_.get()) nodes().erase(it);
 }
 
 const FsmDef& McastDispatch::table() {
@@ -440,7 +440,10 @@ void McastDispatch::init_enter() {
     node_->node = op_id_parent(module).value_or(kInvalidObjId);
     if (const McastSetup* s = mcast_setup_of(module); s != nullptr) node_->setup = *s;
     node_->root = self();
-    nodes()[module] = node_.get();
+    {
+        const std::lock_guard<std::mutex> lk(registry_mutex());
+        nodes()[module] = node_.get();
+    }
     node_->resize_iface_flags();
 
     // The start time: one draw from `Start Time`, clamped up to 5 s (spec 3).

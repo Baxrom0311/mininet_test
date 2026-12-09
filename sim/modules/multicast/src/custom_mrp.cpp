@@ -1,6 +1,7 @@
 #include "netlab/multicast/custom_mrp.hpp"
 
 #include <map>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -11,6 +12,12 @@ using namespace netlab::process::kp;
 
 namespace {
 
+// Written while a run initialises, from the thread of the owning partition; see the note on the
+// registries in node.cpp.
+std::mutex& tables_mutex() {
+    static std::mutex m;
+    return m;
+}
 std::map<ObjId, CustomMrpTable*>& tables() {
     static std::map<ObjId, CustomMrpTable*> m;
     return m;
@@ -65,12 +72,14 @@ const CustomMrpEntry* CustomMrpTable::lookup(netaddr::Ipv4Address group, McastPo
 }
 
 CustomMrpTable* custom_mrp_table_of(ObjId module) {
+    const std::lock_guard<std::mutex> lk(tables_mutex());
     const auto it = tables().find(module);
     return it == tables().end() ? nullptr : it->second;
 }
 
 CustomMrp::~CustomMrp() {
     if (module_ == kInvalidObjId) return;
+    const std::lock_guard<std::mutex> lk(tables_mutex());
     const auto it = tables().find(module_);
     if (it != tables().end() && it->second == table_.get()) tables().erase(it);
 }
@@ -110,7 +119,10 @@ void CustomMrp::init_enter() {
     }
     module_ = node_->module;
     table_ = std::make_unique<CustomMrpTable>();
-    tables()[module_] = table_.get();
+    {
+        const std::lock_guard<std::mutex> lk(tables_mutex());
+        tables()[module_] = table_.get();
+    }
     (void)op_pro_registry_register("custom_mrp");
     (void)op_pro_registry_attr_set(self(), "protocol", AttrValue{std::string("custom_mrp")});
 }

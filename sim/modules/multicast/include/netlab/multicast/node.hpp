@@ -290,6 +290,9 @@ public:
     // The node is down (spec 20.1). The reference kernel disables every module of a failed node,
     // so nothing is sent or received until it recovers; this flag is how that shows here.
     bool node_failed = false;
+    // IPC_INTF_FLAG_MCAST_ENABLED and IPC_INTF_FLAG_IGMP_ENABLED, one entry per interface.
+    std::vector<char> mcast_flags;
+    std::vector<char> igmp_flags;
 
     // diagnostics the tests read (never used for a decision)
     std::uint64_t datagrams_sent = 0;
@@ -316,7 +319,8 @@ public:
     bool is_gateway() const { return setup.gateway; }
     std::size_t iface_count() const { return setup.ifaces.size(); }
 
-    // The two independent per-interface bits of spec 2.1.
+    // The two independent per-interface bits of spec 2.1. They live in the node, so nothing
+    // about them is shared between the nodes of a parallel run.
     bool iface_mcast_enabled(std::int32_t i) const;
     void set_iface_mcast_enabled(std::int32_t i, bool on);
     bool iface_igmp_enabled(std::int32_t i) const;
