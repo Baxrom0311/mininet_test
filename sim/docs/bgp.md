@@ -124,8 +124,8 @@ resolution, the import and export pipelines and the statistics — is the real t
 
 ## Corrections this module made to `spec-bgp.md`
 
-Each one was checked against the reference model (read-only) before the spec was changed; the
-details are in the spec's own fact-check record.
+Eight of them. Each one was checked against the reference model (read-only) before the spec was
+changed; the details are in the spec's own fact-check record.
 
 1. **4.4 / 7.5.1 / 18.3 row 20** — `connect_retry_count = 0` is the *first* statement of `IDLE`'s
    enter executives, which makes the `MAX_RETRY_COUNT_REACHED` branch below it unreachable. A
@@ -147,7 +147,11 @@ details are in the spec's own fact-check record.
 6. **20.4 test 24** — a collision produces **two** NOTIFICATIONs with error code 8, one per end:
    both nodes resolve their own duplicate pair and both close the same connection, the one the
    router with the smaller BGP identifier opened.
-7. **12.4** — the periodic scan's neighbour revival carries two guards the draft did not have:
+7. **4.15** — a NOTIFICATION received in `ESTABLISHED` is freed in that state's exit executives
+   like every other message: the stream branch's destroy call is unconditional. The draft said it
+   was freed later in `IDLE`'s exit executives, which could not work because the next invocation
+   carries different argument memory.
+8. **12.4** — the periodic scan's neighbour revival carries two guards the draft did not have:
    it re-connects an Idle session **only from the initiating side**, and it revives nothing at all
    while the node is in `Node failure`. Its metric part runs first and propagates the changed
    `network` routes with the redistributed peer id (−2), because "scanning is just a selective

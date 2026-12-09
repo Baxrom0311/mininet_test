@@ -65,7 +65,7 @@ one child inside the current interrupt rather than scheduling a new one).
 ### Corrections the implementation pass made
 
 A third agent then implemented the module (`sim/modules/bgp`, see `sim/docs/bgp.md`) and corrected
-five more claims. Each one was re-derived from the same primary sources before the text was
+eight more claims. Each one was re-derived from the same primary sources before the text was
 changed, and each is marked in place in the section it affects.
 
 | § | what was wrong | now |
@@ -77,6 +77,7 @@ changed, and each is marked in place in the section it affects.
 | 20 test 19 | the four opens were spaced by the ConnectRetry period alone | plus the transport's own give-up time, and the recorded error code is `Tcp_Abort` |
 | 20 test 24 | one NOTIFICATION with error code 8 on a collision | **two**, one per end: both nodes resolve their own duplicate pair and both close the same connection |
 | 12.4 | the scan's neighbour revival was given as "state Idle and reachable" | plus two more guards -- **only from the initiating side** and **not while the node is in `Node failure`** -- and the metric part runs first and propagates with peer id -2 |
+| 4.15 | a NOTIFICATION received in `ESTABLISHED` was said to be destroyed later, in `IDLE`'s exit executives | the stream branch's `op_pk_destroy` is unconditional, so it is freed in `ESTABLISHED`'s exit executives like every other message |
 
 Everything else in this document was re-checked against the sources and found correct, including
 both FSM tables and their condition order, the four timers, all four packet formats and their
@@ -1125,10 +1126,14 @@ switch on interrupt type:
 
 Two facts worth highlighting:
 
-- A **NOTIFICATION** received in `ESTABLISHED` is not handled in the exit executives at all; it is
-  caught purely by the `ERROR` condition (`ERROR_NOTIFICATION`) and the FSM leaves for `IDLE`, where
-  the teardown is done. The packet is therefore destroyed in `IDLE`'s exit executives on the next
-  invocation, not here. **VERIFIED** `[conn.c]`.
+- A **NOTIFICATION** received in `ESTABLISHED` is not *acted on* in the exit executives: it is
+  caught purely by the `ERROR` condition (`ERROR_NOTIFICATION`) and the FSM leaves for `IDLE`,
+  where the teardown is done. **Correction (`bgp` module):** the original draft added that "the
+  packet is therefore destroyed in `IDLE`'s exit executives on the next invocation, not here",
+  which is wrong twice over — the stream branch's `op_pk_destroy` is **unconditional**, so the
+  packet is freed right here whatever its type, and `IDLE`'s exit executives could not free it
+  anyway because the next invocation carries different argument memory. **VERIFIED** `[conn.c]`
+  (the `op_pk_destroy` at the end of the stream branch, outside the type tests).
 - The Hold timer is reset by UPDATE and KEEPALIVE but **not** by a NOTIFICATION or by an OPEN.
   **VERIFIED** `[conn.c]`.
 
