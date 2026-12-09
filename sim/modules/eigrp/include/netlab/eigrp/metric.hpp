@@ -42,10 +42,12 @@ struct MetricComponents {
 // and otherwise floor(metric * 256) clamped to `kInfiniteMetric`.
 double metric_compute(const MetricComponents& c, const KValues& k, const Deviations& dev = {});
 
-// spec 7.7: the IGRP metric. IGRP and EIGRP share the whole metric algebra -- the same five
-// components, the same accumulation rules and the same formula -- and differ only in that IGRP
-// does not scale the result by 256. This is the one piece of IGRP the EIGRP port needs, and the
-// reference's own comment says EIGRP computes the IGRP metric and multiplies it.
+// spec 7.7: the IGRP metric. IGRP and EIGRP share the five components and the accumulation rules
+// but NOT the expression: IGRP's infinity is `kIgrpInfiniteMetric` (0x7FFFFFFF), it also answers
+// infinity for an inverse bandwidth at or above that, it has no "all Ks are zero => 1" case, its
+// K5 != 0 branch keeps `K3*delay` out of the K2 denominator, and it neither scales by 256 nor
+// clamps. `dev` is accepted for signature stability and ignored: none of EIGRP's deviation
+// switches describes a defect IGRP's own function has.
 double igrp_metric_compute(const MetricComponents& c, const KValues& k, const Deviations& dev = {});
 
 // spec 7.2: how a received TLV's components combine with the receiving interface's.

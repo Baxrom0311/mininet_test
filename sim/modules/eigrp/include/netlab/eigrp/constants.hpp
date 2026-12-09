@@ -21,6 +21,8 @@ inline constexpr int kIndexInvalid = -2;             // EIGRPC_INDEX_INVALID
 // ---- metric constants (spec 2, 7) -----------------------------------------------------------
 inline constexpr double kInfiniteMetric = 4294967295.0;  // EIGRPC_INFINITE_METRIC, 0xFFFFFFFF
 inline constexpr double kMetricCoefficient = 256.0;      // EIGRPC_METRIC_COEFFICIENT
+// IGRP's own infinity, which is NOT EIGRP's: IGRPC_METRIC_INFINITY = 0x7FFFFFFF (spec 7.7).
+inline constexpr double kIgrpInfiniteMetric = 2147483647.0;
 inline constexpr double kBwNormalizationKbps = 1.0e7;    // EIGRPC_BW_NORMALIZATION_FACTOR_KBPS
 inline constexpr double kLoopbackIfaceDelay = 500.0;     // EIGRPC_LOOPBACK_IFACE_DELAY, 10 us units
 inline constexpr double kLoopbackIfaceBandwidth = 8.0e6; // EIGRPC_LOOPBACK_IFACE_BANDWIDTH

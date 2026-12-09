@@ -59,13 +59,24 @@ double metric_compute(const MetricComponents& c, const KValues& k, const Deviati
 }
 
 double igrp_metric_compute(const MetricComponents& c, const KValues& k, const Deviations& dev) {
-    // spec 7.7: the same algebra without the x256 scaling. The infinite and invalid answers are
-    // the formula's own, so they are not divided back down.
-    const double m = metric_compute(c, k, dev);
-    if (m == kInvalidMetric || m == kInfiniteMetric) return m;
-    // The scaled metric is floor(raw * 256); dividing by 256 recovers the IGRP metric to within
-    // the floor the reference's integer arithmetic applies anyway.
-    return std::floor(m / kMetricCoefficient);
+    // spec 7.7: IGRP's own expression, which is NOT EIGRP's divided by 256. `igrp_metric_compute`
+    // differs from `eigrp_metric_compute` in five ways, so none of EIGRP's deviation switches
+    // applies here: IGRP's infinity is 0x7FFFFFFF, it has an extra "inverse bandwidth at or above
+    // infinity" branch, it has no "all Ks are zero => 1" case, its K5 branch is parenthesised the
+    // way the textbook states it (19.1 is an EIGRP-only defect), and it neither scales by 256 nor
+    // clamps, so it returns a raw double.
+    (void)dev;
+    if (c.delay == kInvalidMetric && c.bandwidth == kInvalidMetric && c.reliability == kInvalidMetric &&
+        c.load == kInvalidMetric) {
+        return kInvalidMetric;
+    }
+    const double bw = std::floor(c.bandwidth);
+    if (c.load >= kLoadInfinite) return kIgrpInfiniteMetric;
+    if (bw >= kIgrpInfiniteMetric) return kIgrpInfiniteMetric;
+    if (k.k5 == 0) return k.k1 * bw + (k.k2 * bw) / (256.0 - c.load) + k.k3 * c.delay;
+    if (c.reliability == 0) return kIgrpInfiniteMetric;
+    return (k.k1 * bw + (k.k2 * bw) / (256.0 - c.load) + k.k3 * c.delay) *
+           (k.k5 / (c.reliability + k.k4));
 }
 
 MetricComponents route_fields_fill(const MetricComponents& tlv, const MetricComponents& iface) {

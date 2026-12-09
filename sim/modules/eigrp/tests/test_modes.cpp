@@ -3,25 +3,63 @@
 // several-AS case of 19.12.
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
+
 #include "eigrpfix.hpp"
 #include "eigrpnet.hpp"
 
 using namespace netlab::eigrp;
 using namespace netlab::eigrp::testing;
 
-TEST_CASE("7.7 the IGRP metric is the EIGRP metric without the x256 scaling", "[eigrp][igrp]") {
+TEST_CASE("7.7 the IGRP metric is its own expression, not EIGRP's divided by 256",
+          "[eigrp][igrp]") {
     const MetricComponents c{100.0, 1000.0, kMaxReliability, 0.0, 1500.0};
+    // With the default K values the two agree up to the x256 scaling, which is the only part of
+    // the claim that was ever true.
     CHECK(metric_compute(c, KValues{}) == (1000.0 + 100.0) * 256.0);
     CHECK(igrp_metric_compute(c, KValues{}) == 1000.0 + 100.0);
-    // The same five components, the same accumulation rules: an IGRP update record carries
-    // exactly what a route TLV does, minus the scaling.
+    // The same five components and the same accumulation rules: an IGRP update record carries
+    // exactly what a route TLV does.
     const MetricComponents hop = route_fields_fill(c, MetricComponents{100.0, 2000.0, 200.0, 7.0, 1400.0});
     CHECK(igrp_metric_compute(hop, KValues{}) == 2000.0 + 200.0);
     CHECK(metric_compute(hop, KValues{}) == (2000.0 + 200.0) * 256.0);
-    // The infinite and invalid answers are not divided back down.
+
+    // 1. IGRP's infinity is IGRPC_METRIC_INFINITY = 0x7FFFFFFF, not EIGRP's 0xFFFFFFFF.
+    CHECK(kIgrpInfiniteMetric == 2147483647.0);
     MetricComponents dead = c;
     dead.load = kLoadInfinite;
-    CHECK(igrp_metric_compute(dead, KValues{}) == kInfiniteMetric);
+    CHECK(igrp_metric_compute(dead, KValues{}) == kIgrpInfiniteMetric);
+    CHECK(metric_compute(dead, KValues{}) == kInfiniteMetric);
+    // 2. An inverse bandwidth at or above that infinity answers infinity; EIGRP has no such test
+    //    and reaches its own clamp instead.
+    MetricComponents wide = c;
+    wide.bandwidth = kIgrpInfiniteMetric;
+    CHECK(igrp_metric_compute(wide, KValues{}) == kIgrpInfiniteMetric);
+    // 3. There is no "all Ks are zero => 1" case: with every K zero the metric is simply 0.
+    const KValues zero{0.0, 0.0, 0.0, 0.0, 0.0};
+    CHECK(igrp_metric_compute(c, zero) == 0.0);
+    CHECK(metric_compute(c, zero) == 1.0);
+    // 4. The K5 != 0 branch keeps K3*delay out of the K2 denominator, so IGRP has no counterpart
+    //    of deviation 19.1 and ignores its switch.
+    const KValues k5{1.0, 1.0, 1.0, 0.0, 1.0};
+    const double expected =
+        (1.0 * 1000.0 + (1.0 * 1000.0) / (256.0 - 0.0) + 1.0 * 100.0) * (1.0 / kMaxReliability);
+    CHECK(igrp_metric_compute(c, k5) == expected);
+    Deviations opnet;
+    opnet.opnet_k5_formula = true;
+    CHECK(igrp_metric_compute(c, k5, opnet) == expected);
+    CHECK(igrp_metric_compute(c, k5) != std::floor(metric_compute(c, k5) / kMetricCoefficient));
+    // 5. Neither the x256 scaling nor the floor runs, so a fractional result survives.
+    CHECK(expected != std::floor(expected));
+    MetricComponents loaded = c;
+    loaded.load = 100.0;
+    const KValues k2{1.0, 1.0, 1.0, 0.0, 0.0};
+    CHECK(igrp_metric_compute(loaded, k2) ==
+          1000.0 + 1000.0 / (256.0 - 100.0) + 100.0);
+    // Zero reliability with K5 != 0 is infinite; an all-invalid vector stays invalid.
+    MetricComponents unreliable = c;
+    unreliable.reliability = 0.0;
+    CHECK(igrp_metric_compute(unreliable, k5) == kIgrpInfiniteMetric);
     const MetricComponents invalid{kInvalidMetric, kInvalidMetric, kInvalidMetric, kInvalidMetric,
                                    kInvalidMetric};
     CHECK(igrp_metric_compute(invalid, KValues{}) == kInvalidMetric);

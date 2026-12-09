@@ -1028,15 +1028,44 @@ search stops at the **first** matching row in either; the offset is added to the
 to the delay only after dividing by 256, so that re-deriving the cost from the components reproduces
 the same number; and an offset of 0 is skipped rather than applied. **VERIFIED** `[as.c]`.
 
-### 7.7 IGRP: the shared part
+### 7.7 IGRP: the shared part, and the five ways its metric differs
 
 IGRP is a separate process model (`igrp`, one state machine, 599 lines of `.pr.m`, 6540 lines of
 generated C) with its own packet format and its own periodic-update timers. What it shares with
-EIGRP is exactly the **metric algebra**: the same five components, the same accumulation rules and
-the same formula, **without** the ×256 scaling. The EIGRP model's own comment states that EIGRP
-computes the IGRP metric and multiplies by `EIGRPC_METRIC_COEFFICIENT`. **VERIFIED** `[met.c]`
-(comment and code), `[igrp]` (`IgrpT_Rte_Update` carries `dest_net_addr`, `delay`, `bandwidth`,
-`mtu`, `reliability`, `load`, `hopcount` — the same five components plus hop count).
+EIGRP is the **five components and the accumulation rules**: `IgrpT_Rte_Update` carries
+`dest_net_addr`, `delay`, `bandwidth`, `mtu`, `reliability`, `load` and `hopcount`, and the EIGRP
+model's own comment says EIGRP computes "the IGRP metric" and multiplies by
+`EIGRPC_METRIC_COEFFICIENT`. **VERIFIED** `[met.c]` (comment and code), `[igrp]`.
+
+What it does **not** share is the expression. `igrp_metric_compute(delay, bandwidth, reliability,
+load)` is its own function and differs from `eigrp_metric_compute` in five concrete ways — so the
+earlier claim in this section that the two use "the same formula ... without the ×256 scaling", and
+any implementation that divides EIGRP's answer by 256, are both wrong:
+
+```
+if delay, bandwidth, reliability and load are all IpC_Invalid_Metric: return IpC_Invalid_Metric
+bandwidth = floor(bandwidth)
+if load == 256:                      metric = IGRPC_METRIC_INFINITY     # 0x7FFFFFFF, not 0xFFFFFFFF
+elif bandwidth >= IGRPC_METRIC_INFINITY: metric = IGRPC_METRIC_INFINITY # no EIGRP counterpart
+elif K5 == 0:                        metric = K1*bw + (K2*bw)/(256-load) + K3*delay
+elif reliability == 0:               metric = IGRPC_METRIC_INFINITY
+else:                                metric = (K1*bw + (K2*bw)/(256-load) + K3*delay)
+                                              * (K5 / (reliability + K4))
+return metric                        # no floor(metric*256), no MIN clamp
+```
+
+1. its infinity is `IGRPC_METRIC_INFINITY = 0x7FFFFFFF = 2147483647`, not
+   `EIGRPC_INFINITE_METRIC = 0xFFFFFFFF`;
+2. it has the extra "inverse bandwidth at or above infinity ⇒ infinity" branch, which EIGRP lacks;
+3. it has **no** "all Ks are zero ⇒ 1" special case, so deviation 19.2 has no IGRP counterpart;
+4. its `K5 != 0` branch is parenthesised the way "An Introduction to IGRP" §6.3 states it —
+   `K3*delay` is **not** inside the K2 denominator — so deviation 19.1 is an EIGRP-only defect and
+   none of EIGRP's deviation switches applies to this function;
+5. it applies neither `floor(metric*256)` nor the `MIN(..., infinity)` clamp, so it returns a raw
+   double and a fractional result from a non-zero K2 or K5 survives.
+
+**VERIFIED** `[igrp]` `igrp_metric_compute`, read in full, and `igrp.h` (`IGRPC_METRIC_INFINITY`).
+*Port:* `igrp_metric_compute` is its own function mirroring the above and ignores `Deviations`.
 
 IGRP's own update record and its timer ICI are given in §14.3 for completeness. Everything else
 about IGRP (periodic updates, flash updates, holddown, poison reverse, the three timers) is **out of
@@ -3068,9 +3097,12 @@ says, and what our port should do.
 the K2 term. RFC/Cisco: it is a separate additive term. Dead code under the defaults.
 *Port:* implement the correct formula and keep OPNET's expression behind a switch
 (`opnet_k5_formula`, default off), because no shipped scenario reaches it. **VERIFIED** `[met.c]`.
+IGRP's own `igrp_metric_compute` is parenthesised correctly, so this is an EIGRP-only defect and
+the switch does not reach the IGRP metric (§7.7).
 
 **19.2 The "all Ks zero ⇒ metric 1" test omits K1.** OPNET returns 1.0 whenever
 `K2 = K3 = K4 = K5 = 0`, even with `K1 = 1`. *Port:* include K1 in the test. **VERIFIED** `[met.c]`.
+IGRP has no such case at all (§7.7).
 
 **19.3 The feasibility condition is inconsistent on exact ties.** Acceptance uses `RD >= FD` ⇒
 reject; two pruning sites use `RD > FD` ⇒ keep. *Port:* use `RD >= FD` everywhere (the RFC's strict
