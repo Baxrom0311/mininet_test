@@ -2587,3 +2587,446 @@ limit of 25 per category, writing them through `op_prg_log_entry_write` into the
 In our engine `op_prg_odb_ltrace_active` is always false (there is no interactive debugger), so all
 of these are compile-time-dead; we keep the key names in a `trace` enum so the same diagnostics can
 be switched on from the CLI.
+
+---
+
+## 21. How this plugs into the existing NetLab modules; missing `op_*` KPs
+
+### 21.1 Where the module lives
+
+`sim/modules/isis`, library `netlab_isis`, namespace `netlab::isis`, three process models registered
+by `register_models(Network&)`:
+
+| model name | class | spec section |
+|---|---|---|
+| `isis` | `Isis` | §4 |
+| `isis_interface_fsm` | `IsisInterfaceFsm` | §5 |
+| `isis_neighbor_fsm` | `IsisNeighborFsm` | §6 |
+
+plus the packet format `isis_pdu` (§9.1) and the ICI format `isis_pkt_rcvd` (§10.1, registered for
+fidelity and unused). Everything that is not a process is free functions and plain data over a
+per-node `System` struct, exactly as OPNET keeps it in its `.ex.c` files and as the `ip` module keeps
+its forwarding pipeline in `netlab::ip::fwd`.
+
+### 21.2 Node layout (`sim/docs/netmodel.md`, `sim/docs/ip.md`)
+
+The node gains one processor module running `isis`, with **one** bidirectional stream pair to
+`ip_encap` — in the OPNET gateway node model those two streams are named `isis_to_ip_encap`
+(`src stream` 0 on the `isis` side, `dest stream` 2 on the `ip_encap` side) and `ip_encap_to_isis`
+(`src stream` 7 → `dest stream` 0). **VERIFIED** `ethcoax/ethcoax2_slip8_gtwy_adv.nd.m`. Our node
+builder uses the same single-pair shape; the actual indices come from the streams' own
+`src stream` / `dest stream` attributes, which is how both `ip_encap` and `isis_sv_init` discover
+them (§1.2), so no index is hard-coded.
+
+`ip_encap` finds the module through the process registry: `isis` registers
+`protocol = "isis"` and `module ID`, which is exactly the discovery contract `sim/docs/ip.md`
+describes for `ip_encap`'s neighbour scan.
+
+### 21.3 Start-up handshake (`sim/docs/ip.md`, "What the wave-4 routing protocols use")
+
+Our `ip_dispatch` already sends a remote interrupt to the process registered under the protocol's
+name — `isis` is in its list — with **code 0** meaning "operate" and **code 1** meaning "the table
+will be imported, stall". That maps one-to-one onto OPNET's `IP_NOTIFICATION` (remote, code 0) and
+`IMPORT_TABLE` (remote, code `IP_IMPORT_TABLE`), so §4's state table needs no change: our code 1 is
+the `IMPORT_TABLE` condition and our code 0 is `IP_NOTIFICATION`. `ip_dispatch` wakes IS-IS for any
+node where some interface sets the IS-IS bit of `Routing Protocol(s)`, highest bit first, which is
+the order IS-IS already sits at the top of.
+
+### 21.4 The IP interface table and route installation
+
+| OPNET | ours (`sim/modules/ip/include/netlab/ip/routing_api.hpp`) |
+|---|---|
+| `oms_pr_process_discover(node, {"protocol","ip"})` then `module data` / `ip route table` pointers | `RouteApi::attach(node)` |
+| `inet_rte_num_interfaces_get`, `inet_rte_intf_tbl_access` | `RouteApi::interfaces()` |
+| `ip_interface_routing_protocols_contains(..., IpC_Rte_Isis)`, `ip_rte_intf_status_get`, `ip_rte_intf_is_loopback`, `ip_rte_intf_is_unconnected` | the same predicates on our `Iface` |
+| `ip_rte_intf_num_secondary_addresses_get` / `..._secondary_addr_range_get` | our `Iface`'s address list (index −1 = primary, as in OPNET) |
+| `ip_rte_intf_conn_link_objid_get` | our `Iface`'s link handle |
+| `isis_route_install` registered as `IpT_Rte_Info::inet_install_proc`, plus `isis_system_route_add/_delete/_update` | `RouteApi::install(RouteSpec)`, `withdraw(prefix, proto, source_id)`, `withdraw_next_hop(...)`, `set_install_hook(proto, source_id, hook)` |
+| `Ip_Cmn_Rte_Table_Install_Routing_Proc(table, isis_unique_proc_id, self)` | implicit in `install()`'s owner identity; `source_id` is **0**, because only one IS-IS process per node exists (§19.18) |
+| `Administrative Weight` (115) | the `RouteSpec`'s administrative distance |
+| the `EXT_ROUTE` process interrupt plus `IpT_Redist_Ici_Info` | `RouteApi::set_redistribution_sink(proto, source_id, sink)`, which delivers every ADD / UPDATE / WITHDRAW the FIB makes; the sink feeds `ext_route_lptr` and then posts the LS change of code 11 |
+| `OPC_INTRPT_FAIL` / `OPC_INTRPT_RECOVER` on the node and on links | `RouteApi::subscribe_events(module)` with observer codes −9001…−9004 and `last_event()`; `set_link_state(iface, up)` from inside the node. `sim/docs/netmodel.md` §8 records that the kernel does not model link failure and never sets node failure, so the IP observer is the only source |
+| `op_ima_obj_attr_get(node, "condition")` | the node-failed flag our `ip` module maintains |
+| `ip_rte_support_per_prefix_admin_weights_parse` | **to be added** to `routing_api.hpp`: a per-prefix administrative-distance table shared by the routing protocols |
+| `ip_rte_map_callbacks_register`, `ip_rte_rpl_callbacks_register`, `ip_rte_print_proc_register`, `Ip_Rte_Policy_Info_Get` | **out of scope** for the port: route maps and route policies have no effect on the simulation for IS-IS except through the redistribution metric, so our redistribution reads the metric and ignores the policy label, with a log line when one is configured |
+| `ip_te_significant_change_notify_register`, `cspf_*`, `ip_te_support` | **out of scope**: the TE and delay graphs (`IsisC_TE_Metric`, `IsisC_Delay`) and the `SIG_CHANGE` path are not ported; the `SIG_CHANGE` transition exists and logs |
+| `ip_rte_proto_intf_attr_objid_table_build` | our config helper maps `Interface Information` rows to interface indices by name before the run, the way `sim/modules/ip/config.hpp` already does for IP's own tables |
+
+Sending a PDU is the mechanism `sim/docs/ip.md` already documents: set `out_intf_index` in the
+`ip_encap_req_v4` ICI and IP bypasses the lookup, takes the destination as the next hop and sets the
+broadcast flag because the destination **is** that interface's broadcast address. §10.2's cached-ICI
+trick is not reproduced: we build the ICI per send, which is observably identical and avoids a
+shared mutable object across partitions.
+
+On the receive side our indication ICI carries the receiving **interface index** rather than its
+address, so `isis_system_intf_ptr_from_ip_addr` becomes an index lookup. This is a deliberate
+improvement: it is O(1) instead of O(interfaces), and it behaves differently from OPNET only when
+two interfaces of one node share an IP address, which is a misconfiguration IP already rejects.
+
+### 21.5 Process engine requirements (`sim/docs/process.md`)
+
+Nothing new in the FSM engine itself; the three features IS-IS leans on are all present:
+
+* **nested synchronous invocation** of a dynamic child with an argument block
+  (`op_pro_invoke` + `op_pro_argmem_access`), including invocation from inside another child's
+  executive (root → interface → neighbour, three deep);
+* **self-destruction from inside an enter executive** (`op_pro_destroy` deferred until the
+  invocation unwinds) — §6.6;
+* **forced sends** (`op_pk_send_forced`) so that the IP layer runs nested inside the IS-IS event.
+
+Determinism notes specific to IS-IS: the neighbour list order decides nothing (the DIS election is a
+strict improvement test, §8.1) but the **LSP database order** decides the CSNP range and the merge
+walk, so the database must stay sorted by LSP id with a total order over the id bytes; the route
+table must stay sorted by prefix; and the SPF's equal-cost next-hop set must be produced in a
+deterministic order, which means the graph package must iterate vertices and edges in insertion
+order and never in pointer or hash order.
+
+### 21.6 `op_*` KPs the process module does not have yet
+
+Measured against `sim/docs/process-kp-coverage.md`, IS-IS uses 60 distinct `op_*` KPs. Three of them
+are **unimplemented** today and must be added:
+
+| KP | status today | why IS-IS needs it | what we will do |
+|---|---|---|---|
+| `op_prg_pmo_define` | unimplemented (431 model call sites) | every IS-IS object (PDU, header, each PDU variant, TLV, neighbour, interface, interface FSM, route entry, next hop, LSP entry, graph node) is allocated from a named pool | implement as a typed arena keyed by a `Pmohandle`; the handle must be stable and the allocation **zero-initialised**, because the model relies on a fresh `IsisT_Level_Control` having `next_lsp_seq_num == 0` and a fresh `IsisT_Neighbor` having a null LAN id |
+| `op_prg_pmo_alloc` | unimplemented (620 call sites) | as above | as above; `op_prg_mem_free` must accept pool-allocated blocks, which the model does rely on |
+| `op_pk_format_print_proc_set` | unimplemented (72 call sites) | `isis_pdu_support_pkg_init` installs the PDU print procedure on the `isis_pdu` format | implement as a per-format callback used only by `op_pk_print`; no effect on results |
+
+Two more are **adaptations that are not good enough** for IS-IS and need a new, explicit form:
+
+| need | today | to add |
+|---|---|---|
+| a packet field holding an opaque owned object with a copy procedure, a destroy procedure and an explicit size (`op_pk_nfd_set(pk, "PDU Fields", pdu, isis_pdu_copy, isis_pdu_destroy, pdu_len)`) | `op_pk_nfd_set_ptr` stores a bare pointer in an unsigned field, with no copy or destroy and no size | `op_pk_nfd_set_struct(pk, field, value, copy_proc, destroy_proc, size_bytes)` and the matching access, so that `op_pk_copy` deep-copies the PDU and `op_pk_destroy` destroys it — IS-IS depends on both (§4.5 relies on the packet's destruction destroying the PDU, and §12.2 on the copy being independent) |
+| a packet field declared with size 0 that never contributes to the packet size (`Type`) | the format loader has no notion of a zero-size informational field | allow a 0-bit field in a `packet` format and assert that `op_pk_total_size_get` ignores it |
+
+Everything else IS-IS touches is already implemented or adapted: `op_intrpt_*` (type, code, strm,
+ici, source, schedule_self / _process / _call, disable, enable), `op_ev_valid / _pending / _cancel`,
+`op_pk_create_fmt / _get / _destroy / _format / _bulk_size_set / _nfd_access / _ici_get /
+_send_forced`, `op_ici_create / _attr_get / _attr_set / _install / _destroy / _format`,
+`op_prg_list_*`, `op_prg_mem_alloc / _free / _copy`, `op_prg_log_handle_create / _entry_write`,
+`op_prg_odb_*`, `op_pro_create / _invoke / _invoker / _self / _destroy / _destroy_options /
+_argmem_access`, `op_ima_obj_attr_get / _get_int32 / _get_str`, `op_ima_sim_attr_exists / _get`,
+`op_topo_parent / _child / _child_count / _assoc / _assoc_count`, `op_id_self / _id_to_type`,
+`op_sim_time / _end`, `op_dist_uniform`.
+
+### 21.7 Support packages that do not exist yet
+
+These are **not** `op_*` KPs; they are model-support libraries that IS-IS depends on and that no
+NetLab module provides today. They are the real work of the port.
+
+1. **A graph and Dijkstra package** (`prg_graph_*`, `prg_djk_*`, `prg_vector_*`). Required surface,
+   from the call sites in §14: create/destroy a named graph; insert a vertex with a typed client
+   state; look a vertex up by (node kind, key); insert a **simplex** edge with a client state; set
+   edge weights; `prg_djk_graph_init`; register a "consider" callback that can veto a candidate
+   shorter path; `prg_djk_single_source_compute(root)`; `prg_djk_path_cost_get(root, v)`;
+   `prg_djk_next_hops_get(root, v)` returning **all** equal-cost first edges;
+   `prg_djk_path_get(root, v)` returning every equal-cost path (diagnostics only);
+   `prg_djk_graph_cache_disable`; a graph-level client-state slot. It must be deterministic
+   (insertion-order iteration, a total order on ties) and reusable by OSPF and EIGRP. We put it in
+   `sim/modules/core` as `netlab::core::graph` rather than inside `isis`.
+2. **A routing-convergence package** (`oms_routing_convergence`): register per (protocol, node) with
+   two local and two global statistic names, trigger with an optional time, maintain the square wave
+   and emit the duration samples. Shared by OSPF, RIP, BGP, EIGRP and IS-IS, so it belongs in
+   `results` or `core`, not in `isis`.
+3. **A distribution-from-string loader**: already present as our `op_dist_load_from_string`
+   (`process-kp-coverage.md` lists it as an addition), which covers `Start Time`'s
+   `constant (0.0)` grammar.
+4. **A process registry**: present as `op_pro_registry_register / _attr_set / _attr_get /
+   _discover`, our names for OPNET's `oms_pr_*`.
+5. **OT ("Operational Transforms") report export** (`isis_ot_support.ex.c`, `oms_ot_support`,
+   `ip_ot_support`): the `IS-IS Routing Table` report. Out of scope; `isis_rte_table_to_ot_export`
+   becomes a no-op and the report is produced by our own `results` module instead.
+
+### 21.8 Documentation to update when the module lands
+
+`sim/docs/isis.md` (the module's own notes, deviations and open items, the way `sim/docs/ip.md` and
+`tcp.md` do it), `sim/docs/process-kp-coverage.md` (the three KPs above move to *implemented*, the
+model-use counts gain the IS-IS call sites), and `sim/docs/ip.md`'s "What the wave-4 routing
+protocols use" list gains the per-prefix administrative-distance entry point.
+
+---
+
+## 22. Acceptance tests
+
+Unless a test says otherwise: all attributes at their defaults (§16), every link with **zero**
+propagation delay and infinite bandwidth, every node started at the same time, one IS-IS process per
+node, IPv4 only, NET `49.0001.<sysid>.00` with a 6-byte system id, and `Metric Style` left at its
+default (**Wide**). "Cost" means the value in the IS-IS route table; the IP table shows the same
+prefix with administrative distance **115**.
+
+**T-1 Start time.** `Start Time` default: IS-IS becomes active at exactly **t = 10.000 s** on every
+node (the configured `constant (0.0)` is floored by `ISISC_DEFAULT_START_TIME`). With
+`Start Time = constant (7.5)` it is still **10.000**; with `constant (25.0)` it is **25.000**.
+
+**T-2 Point-to-point bring-up.** Two routers A–B over one point-to-point link, level-1, same area.
+Event times: first ISH from each at **10.000**; the neighbour object exists and the first P2P IIH
+goes out at **10.000**; both adjacencies reach `Up` at **10.000**; the first CSNP and the first PSNP
+tick at **10.000**; each router's own LSP (sequence number **0**) is generated at **10.100**; the
+peer's LSP is installed at **10.100**; the first SPF runs at **10.500**. Exactly **1** neighbour
+process exists per router (level-1 only).
+
+**T-3 Level-1-2 point-to-point doubling.** The same pair with `System Type = Level-1-2` and
+`Circuit Type = Level-1-2`: each router runs **2** interface FSM processes and **2** neighbour
+processes on that one link, and each ISH is processed twice (`IsisC_Level_1_2`, §4.5). Both routers
+generate **2** LSPs (one per level) at **10.100**.
+
+**T-4 Broadcast bring-up and DIS election.** Three routers A (`1111.1111.1111`), B
+(`2222.2222.2222`), C (`3333.3333.3333`) on one LAN, level-1, same area, default priority 64.
+Event times: first (one-way) IIH from each at **10.000**, so each router has **2** neighbours in
+`Initializing` at 10.000; the second IIH at **20.000** carries both neighbours and every adjacency
+reaches `Up` at **20.000**; the CSNP and PSNP timers start at **20.000**; the wait timer fires at
+**25.000**; after the election **C** is `DIS` and A and B are `DIS-Other`; C's pseudonode LSP is
+generated at **25.000**; all three self LSPs at **25.100**; the first SPF at **25.500**.
+
+**T-5 DIS tiebreak and pre-emption.** Same LAN. (a) With all priorities 64 the DIS is the router
+with the greatest system id (C). (b) Set A's `Priority.Level-1 = 100`: A becomes DIS. (c) Start A
+30 s later than B and C: C is DIS from 25.000; when A's adjacencies come up, the next election
+makes **A** the DIS — there is no stickiness and no priority boost (§8.1), so the DIS changes.
+
+**T-6 DIS hello and hold times.** On the LAN of T-4: C (the DIS) sends IIHs at **25.000, 28.3333…,
+31.6667…** (interval 10/3 s) and advertises Holding Time **10**; A and B send IIHs every **10 s**
+and advertise Holding Time **30**. Kill C's interface at t = 40.000 without any notification: A and
+B declare C dead when C's hold timer expires, i.e. **10 s** after C's last IIH. Kill A's interface
+instead: C declares A dead **30 s** after A's last IIH.
+
+**T-7 Wait interval.** On the LAN of T-4 set `Hello Interval.Level-1 = 4.0`: the wait timer fires at
+10.000 + 4.0 × 1.5 = **16.000**, and the DIS hello interval becomes 4/3 = **1.3333… s**.
+
+**T-8 One-way IIH drops the adjacency back.** On the LAN of T-4, after convergence make B stop
+listing C in its IS-Neighbours TLV. C's neighbour object for B goes from `Up` to **`Initializing`**
+(not `Down`), C's `num_up_neighbors` drops by 1, and a DIS re-election runs at that instant. When it
+reaches 0, C's CSNP and PSNP timers are cancelled.
+
+**T-9 Point-to-point ISH replacement.** On the link of T-2, make B's ISHs carry a different system
+id from t = 30.000. A destroys its old neighbour and creates a new one at the first such ISH; the
+old neighbour's process is destroyed; `num_up_neighbors` ends at 1 again after the new adjacency
+comes up. Put a **second** router's ISH on the same point-to-point interface: it is ignored and one
+minor diagnostic is written.
+
+**T-10 Area mismatch forces level 2.** Two level-1-2 routers with **different** area ids on one
+point-to-point link. Their level-1 adjacency never forms; the level-2 adjacency does. With
+`Circuit Type = Level-1-only` on either side, no adjacency forms at all and no packet-discard log
+entry is written (the rejection is traced only, §7.3). A **Level-2 LAN IIH** between two different
+areas is accepted without any area check.
+
+**T-11 Header check.** Send a PDU whose `id_length` is 4 to a router with `System ID Length = 6`:
+it is dropped and exactly **1** `Packet_Discards` log entry is written. `id_length = 0` is read as 6
+and is accepted. `max_area_addrs = 0` is read as 3 and is accepted. A **level-2** LSP with
+`max_area_addrs = 7` is accepted (level-2 PDUs skip that check); a level-1 LSP with the same value
+is dropped.
+
+**T-12 Neighbour-change notification split.** On a broadcast circuit, a neighbour state change posts
+exactly one `ISISC_NEIGHBOR_CHANGE_CODE` (23) to the interface FSM and **no** LS-change code to the
+root. On a point-to-point circuit it posts exactly one `ISISC_LS_L1_NBR_CHANGE_CODE` (8) — or 9 at
+level 2 — to the root and **no** code 23. Count both over the bring-up of T-2 and T-4: in T-2 each
+router posts code 8 twice (entering `Initializing`, entering `Up`); in T-4 each router posts code 23
+**four** times (two neighbours × two state changes) before the wait timer fires.
+
+**T-13 Pseudonode metric (resolves an open point).** Two routers A and B on one LAN, B also owning a
+stub LAN `10.2.0.0/24`, all metrics 10. A's cost to `10.2.0.0/24` is **20** if the pseudonode LSP
+advertises its members with metric 0, and **30** if it uses the interface metric. The reference run
+decides; our implementation uses **0** and this test is the regression guard.
+
+**T-14 No pseudonode purge.** On the LAN of T-4, after C has been DIS, raise A's priority so A wins
+the next election. C's old pseudonode LSP stays in every database: the level-1 database size does
+**not** go down, every subsequent CSNP still lists it, and no LSP with a zero sequence number or a
+zero lifetime is ever sent. Routes are nevertheless computed through A's pseudonode only.
+
+**T-15 Everyone sends CSNPs.** On the LAN of T-4, count CSNPs in the window [20.000, 60.000]:
+**4 per router**, i.e. **12** in total (at 20, 30, 40, 50 — the one at 60.000 falls on the boundary;
+use [20.000, 59.999] to avoid the edge). A DIS-only implementation would produce 4.
+
+**T-16 PSNP tick and retransmission.** On the link of T-2, drop every PSNP. A's LSP is generated at
+10.100 with SRM set on the point-to-point interface; the PSNP ticks at 10.000 (count 1), 11.000 (2),
+12.000 (3), 13.000 (4) and 14.000 (5) and the **first retransmission of that LSP happens at exactly
+t = 14.000**, the next at **19.000** and **24.000**. Allow the PSNPs through: B's PSNP at **11.000**
+clears A's SRM flag and **no** retransmission ever occurs. On a **broadcast** circuit the SRM flag
+is cleared by the flood itself, so no LSP is ever retransmitted there, with or without PSNPs.
+
+**T-17 PDU sizes.** With a 6-byte system id and the 3-byte area id `490001`:
+
+| PDU | expected total packet size |
+|---|---|
+| P2P ISH | **64 bits** (8 bytes) — `pdu_len` 8, bulk size 0 |
+| P2P IIH (IPv4-only interface) | **288 bits** (36 bytes) = header 20 + MT 4 + Area 6 + IP-Interface-Addresses 6 |
+| L1 LAN IIH, no neighbours | **424 bits** (53 bytes) = header 27 + MT 4 + Area 6 + IS-Neighbours 5 + IS-IPv6-Neighbours 5 + IP-Interface-Addresses 6 |
+| L1 LAN IIH, 2 IPv4 neighbours | **616 bits** (77 bytes) — the IS-Neighbours TLV grows to 1 + 2×(7+5) + 2 = 27 |
+| L1 CSNP listing 2 LSPs | **536 bits** (67 bytes) = header 33 + LSP-Entries (2 × (8+8)) + 2 |
+| L1 PSNP listing 1 LSP | **360 bits** (45 bytes) — header **27**, not 17, because of the constant defect of §9.2 |
+| L1 LSP of a router with one point-to-point neighbour, prefixes `10.0.0.0/30` and `10.1.0.0/24`, two interface addresses | **704 bits** (88 bytes) = header 27 + MT 4 + Area 6 + IS-Neighbours 17 + IP-Internal-Reachability 18 + IP-Interface-Addresses 10 + TE-Router-ID 6 |
+
+The LSP row assumes the reachability entry costs `4 + ⌊prefix bits / 8⌋` bytes (7 for both a /24 and
+a /30); the formula is verified and the arithmetic follows, but the exact meaning of the model's mask
+helper is not (§23), so this row is the one to check against a capture first.
+
+**T-18 Sequence numbers.** In T-2, OPNET's first LSP from each router carries sequence number **0**
+and the second carries **1**. Our implementation starts at **1** to keep sequence 0 reserved for the
+database placeholder (§11.3): the test asserts our numbering and records OPNET's in a comment, and a
+reference capture must show the one-off difference and nothing else.
+
+**T-19 No ageing.** Run T-2 for 3600 s with no topology change after 10.5 s. Each router generates
+exactly **1** LSP per level for the whole run (no refresh), every LSP's Remaining Lifetime field is
+**0** in every PDU, and the database size never changes. Then fail B's node at t = 1000: A's
+database still holds B's LSP at t = 3600, but A has **0** routes through B from the first SPF after
+its own LSP stops listing B.
+
+**T-20 LSP generation damping.** Flap a point-to-point link at 0.05 s intervals for 1 s: the number
+of LSPs A generates equals the number of 0.1 s windows in which at least one flap happened — at most
+**10** — not 1 (which `Min Generation Interval = 5 s` would give if it were applied, §13.6). Flap
+once every 0.2 s for 2 s: **10** LSPs.
+
+**T-21 Default route into a level-1 area.** Three routers: L1 (level-1 only) — L12 (level-1-2) — L2
+(level-2 only), two point-to-point links, L1 and L12 sharing area `490001`, L12 and L2 using area
+`490002` on their link. L1 installs `0.0.0.0/0` with cost **10** (the distance to L12) and type
+`IsisC_Rte_L1_Internal`. L12 installs **no** default route (the test is `system_type == Level_1`
+exactly). Add a second level-1-2 router L12b at the same distance: L1's default route has **2**
+equal-cost next hops. Disconnect L12's level-2 side entirely: L1 **still** installs the default
+route towards L12, because the attached indication is unconditional (§15.2).
+
+**T-22 No route leaking.** In the topology of T-21, give L2 a stub `10.9.0.0/24`. L12 learns it as a
+level-2 internal route; L1 does **not** learn the prefix at all (only the default route). Setting
+`Routes Propagation.Propagate From = Level 2 to 1` changes nothing.
+
+**T-23 Level-1 prefixes into level 2.** In T-21, give L1 a stub `10.1.0.0/24` with metric 10. After
+convergence L12's **level-2** LSP carries an IP Internal Reachability entry for `10.1.0.0/24` with
+metric **20** (L12's level-1 cost to it: 10 across the link + 10 for the stub interface), and L2's
+cost to `10.1.0.0/24` is **30** (10 to L12 + 20). L12's level-2 LSP does **not** carry the
+L1/L12 link's own subnet, because that circuit is level-1-2 and the test of §13.3 excludes it.
+
+**T-24 Narrow metrics.** A chain of 17 routers, all level-1 in one area, `Metric Style` = **Narrow**
+at both levels, every interface metric **63**, every router owning one stub /24 with metric 63.
+R1's cost to R16's stub is **1008** (15 × 63 + 63) and the route is installed; R1's cost to R17's
+stub would be **1071**, which exceeds `ISISC_MAX_PATH_METRIC_NARROW` = 1023, so **no** route to
+R17's stub exists. With `Metric Style = Wide` both routes exist, with costs 1008 and 1071. With
+`Metric Style = Both` the behaviour is identical to **Narrow** (§14.3).
+
+**T-25 Metric clamping and its log.** Configure `Metrics.Level-1 = 100` with `Metric Style` =
+Narrow: the metric used is **63**, and exactly **1** configuration-warning log entry is written.
+With `Metric Style` = Wide, 100 is used and **no** entry is written. Configure
+`Metrics.Level-1 = 20000000` with Wide: the metric used is **16 777 215** and one entry is written.
+
+**T-26 Route preference.** Build a topology in which the same prefix is reachable as a level-1
+internal route with cost 100 and as a level-2 internal route with cost 10. The IS-IS table holds the
+**level-1** entry with cost 100 (type 1 beats type 2 regardless of cost, §14.4). Make it reachable as
+a level-2 internal route with cost 10 and as an external route with cost 1: the **level-2** entry
+wins. Make two level-2 internal paths of cost 10 each: one entry with **2** next hops.
+
+**T-27 External routes.** Redistribute 5 static routes into IS-IS on a level-2 router with
+`Default Metric = 20`: its level-2 LSP carries an IP External Reachability TLV with **5** entries,
+each metric **20**, and the TLV's modelled length is `5 × 7 + 2 = 37` bytes. A peer 10 away installs
+all 5 with cost **30** and type `IsisC_Rte_External`. Withdraw one static route: the next LSP carries
+**4** entries and the peer's route count drops to 4. With `Redistribution = Disabled` the TLV is
+absent entirely (it is only created when the route count is greater than 0).
+
+**T-28 Attributes with no effect.** For each of `Overload Bit = Enabled`,
+`Authentication.Area Password = "secret"`, `Hello Padding = Disabled`, `Sticky DR = Enabled`,
+`Max Lifetime = 60`, `Refresh Interval = 30`, `Max Size = 512`, `Mesh Group = Blocked`,
+`LSP Interval = 1`, `Multipath Routes Threshold = 1` and `Target Level = Level-1-2`: the run must
+produce a **byte-identical** PDU trace and an identical route table to the default run. The LSP bit
+field is **1** for a level-1-only router, **10** for level-2-only and **11** for level-1-2, in every
+case.
+
+**T-29 Statistics.** Over T-4, `ISIS.Traffic Sent (bits/sec)` and `ISIS.Traffic Received (bits/sec)`
+(both the `ISIS` and the `ISIS Process` variants) have **0** samples, matching OPNET; with
+`write isis traffic stats` enabled, the sent-bit total per router over [10, 60] equals the sum of the
+total sizes of the PDUs counted in T-15/T-17. `ISIS.Router Convergence Activity` is a square wave
+that is 1 from the first LSP install and returns to 0 after the last route calculation;
+`ISIS.Router Convergence Duration` has at least **1** sample per router.
+
+**T-30 Node and link failure.** In T-4, fail router C's node at t = 100: every interface FSM of C
+goes to `Down`, every neighbour of C is killed, and all IS-IS routes are deleted from C's IP table in
+the same event. A and B detect it after **10 s** (C was the DIS, T-6), re-elect at that instant, and
+their next SPF removes every route whose path used C. Recover C at t = 200: the adjacencies come up
+within one hello interval and the route tables return to their pre-failure contents exactly.
+
+**T-31 Interface down while DIS.** In T-4, shut C's LAN interface. C's FSM runs
+`isis_interface_fsm_down`: the LAN IIH, wait, CSNP and PSNP timers are all cancelled, both neighbour
+processes are destroyed, and `num_up_neighbors` is 0. Bring it back up: C re-enters `Waiting`, not
+`DIS`, and the wait timer runs again — the first DIS election after recovery is **15 s** after the
+interface comes up.
+
+**T-32 Loopback.** Give A a loopback interface running IS-IS. A's LSP advertises the loopback's
+address with metric **10** regardless of any configured metric, no interface FSM is created for it,
+and no IIH is ever sent on it.
+
+**T-33 Simulation efficiency.** With `Isis_Sim_Efficiency` enabled and `Isis_Stop_Time = 100`: the
+last LAN IIH is sent at **90.000** (the next would be at 100.000, which is not `< 100`), the last
+CSNP likewise, and the PSNP tick keeps running to the end because it has no efficiency guard.
+
+**T-34 Determinism.** Every test above produces bit-identical statistics, route tables and PDU
+traces for 1, 2, 4 and 8 threads and for 1, 2 and 4 partitions with the same seed. IS-IS draws no
+randomness at all except through `Start Time` when it is a non-constant distribution, which must come
+from the node's own RNG stream.
+
+**T-35 OPNET comparison (multi-seed, aggregate).** Against the reference simulator, 20 seeds each:
+(a) the T-4 LAN — compare the DIS identity, the four event times (20.000 / 25.000 / 25.100 / 25.500),
+the per-router PDU counts and the LSP sizes exactly, since nothing here is random; (b) a 20-node
+random topology with a link failure at t = 300 — compare the convergence-duration distribution and
+the final route tables; the route tables must be identical and the convergence durations must agree
+within 5 %; (c) T-24's chain at both metric styles — the set of reachable prefixes must be identical.
+
+---
+
+## 23. What I could not verify, and why
+
+Resolved during the write-up, kept for traceability: who posts `ISISC_NEIGHBOR_CHANGE_CODE` (it is
+`isis_neighbor_fsm_state_change`, §6.8); what applies the LSP hold time (nothing — the wrapper is
+dead code, §13.6); how a level-1-2 router gets its level-1 routes into its level-2 LSP (a direct
+synchronous call at the end of `rte_table_calc_new`, §13.7).
+
+Still open:
+
+1. **The pseudonode LSP's contents.** I read `isis_ls_psn_lsp_generate` for structure and its single
+   call site in full, but not its body line by line. Open: the metric on its IS-Neighbours entries
+   (ISO 10589 and the SPF arithmetic both want 0), whether the DIS lists itself, and whether it
+   carries anything besides the IS-Neighbours and MT TLVs. **T-13** discriminates the metric from a
+   capture; the rest only affects PDU size.
+2. **`isis_interface_fsm_message_received`.** Read every call site and both ends of its effect, not
+   its body. Open: what it does when the PDU's source matches no neighbour (silently drop, or drop
+   with a log entry), and whether it uses a prefix or a full-length id comparison.
+3. **`isis_system_nh_psn_resolve`.** Read the signature and both call sites. Open: what it does when
+   a pseudonode has several routers behind it on the shortest path, i.e. whether a LAN with two
+   equal-cost exits yields one next hop or two.
+4. **`isis_system_old_routes_update`** and the three primitives under it. Scanned, not read. Open:
+   the exact add/change/delete decisions, and whether a cost-only change is pushed as an update or
+   as a delete plus an add (which is observable in the IP table's `Route Table` statistic).
+5. **`isis_system_graph_edge_weights_set`** for the `IsisC_TE_Metric` and `IsisC_Delay` graph types.
+   Not read. Irrelevant for the port, because those two graphs are only used by the CSPF/TE path we
+   are not porting.
+6. **`isis_start_processing`'s internal ordering.** Read its guards and head. Open: whether the
+   parked interrupts are replayed before or after the interfaces are brought up, which matters only
+   if a packet arrived between the IP notification and the start time.
+7. **The failure/recovery posting site.** Verified the classification, the interface walk, the route
+   deletion and the transition condition; did not read the line that posts
+   `ISISC_LS_L*_FAIL_RECOVER_CODE` to the root. Open: whether a node failure posts one code per
+   affected level or one per affected interface.
+8. **`ip_smask_length_count`'s unit.** The IP-internal-reachability TLV length is
+   `4 + ip_smask_length_count(mask)/8` per entry. I read the arithmetic, not the helper. If it
+   returns the prefix length in **bits** (the natural reading), a /24 and a /30 both cost 7 bytes;
+   if it returns bytes, they cost 4 + 3 and 4 + 0. **T-17**'s LSP row settles it against a capture.
+9. **The OMS convergence package's internal timing.** Read its header and both trigger sites; the
+   rule that decides when a convergence cycle is closed is inside the package. Our implementation
+   must match whatever OSPF already does in our tree, so the number is shared rather than guessed.
+10. **The real ISO/RFC TLV code numbers.** Not in the model at all (§9.4); the table's "standard
+    code" column is standards knowledge, not something I read. It matters only if we ever want to
+    interoperate with a real implementation.
+11. **Attribute values that are stored only as binary and whose symbol map I did not decode in
+    full**: `TE Metrics.Level-N`'s `IGP Metric` symbol (I read the label and the companion value 10
+    but not which one the loader resolves), and `Nonstop Forwarding.Interface Expires`'s
+    `3 resends` symbol. Neither affects the simulation.
+12. **Whether any router node model promotes IS-IS statistics under names other than the four of
+    §18.1.** I checked one gateway node model in full. The library has 384 node models and router
+    models live outside the extracted tree (`[vm]` shows them under `models/vendor_models`), so a
+    vendor model could promote more.
+13. **Multiple IS-IS processes.** The attribute tree supports them and the code reads row 0 only
+    (§16). Open: what the GUI/`op_runsim` does with rows 1…n — most likely nothing, but I did not
+    run a two-process configuration in the VM.
+14. **`last_rt_calc_time` being stamped on a deferred calculation** (§4.3). Verified in the code;
+    open whether it produces an observable difference from the obvious implementation over a long
+    run of frequent changes. **T-20**'s sibling for route calculation would measure it; we keep
+    OPNET's behaviour.
+15. **No reference capture exists yet.** Every expected number in §22 that is not a direct
+    consequence of a verified constant (the four event times, the PDU sizes, the retransmission
+    times) is a prediction from this reading, not an observation. The validation harness
+    (`sim/docs/validation.md`, and step 1 of `sim/HANDOFF.md`) has to produce the first `opnet.ref`
+    before §22 can be called passed against OPNET rather than against itself.
