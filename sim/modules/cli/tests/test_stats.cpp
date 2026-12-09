@@ -305,3 +305,65 @@ TEST_CASE("the statistics of a real run can be listed and aggregated") {
     // Three runs contributed to every row.
     CHECK(r.out.find(" 3 ") != std::string::npos);
 }
+
+// --aggregate promises an output that is bit-identical however the runs were spelled on the
+// command line. Sorting the path strings did not deliver that: `./r1` and `r1` are one run and
+// sort differently, and the Welford accumulation in netlab_results is order-dependent, so the
+// mean, stddev and interval differed in their last bits. The key is the resolved path now.
+TEST_CASE("--aggregate does not depend on how the run directories are spelled") {
+    TempDir tmp("stats_agg_spelling");
+    for (int i = 1; i <= 5; ++i) write_synthetic_run(tmp / ("r" + std::to_string(i)),
+                                                     static_cast<std::uint64_t>(i), 1.0 + 0.1 * i);
+    const auto plain = run_cli({"stats", "--aggregate", "--format", "csv", (tmp / "r1").string(),
+                                (tmp / "r2").string(), (tmp / "r3").string(), (tmp / "r4").string(),
+                                (tmp / "r5").string()});
+    REQUIRE(plain.code == cli::ExitCode::Ok);
+    // The same five runs, in another order and with "." and ".." in some of the paths.
+    const auto mixed = run_cli({"stats", "--aggregate", "--format", "csv",
+                                (tmp / "." / "r4").string(),
+                                (tmp / "r5" / ".." / "r5").string(),
+                                (tmp / "r1").string(),
+                                (tmp / "." / "r3").string(),
+                                (tmp / "r2").string()});
+    CAPTURE(mixed.err);
+    REQUIRE(mixed.code == cli::ExitCode::Ok);
+    CHECK(mixed.out == plain.out);
+}
+
+// The same run given twice is not two observations: it used to be accepted silently and reported
+// as runs=3 with stddev 0 and a zero-width confidence interval, which is the one number a reader
+// of an aggregate actually trusts.
+TEST_CASE("--aggregate refuses the same run directory twice") {
+    TempDir tmp("stats_agg_dup");
+    write_synthetic_run(tmp / "r1", 1, 1.0);
+    write_synthetic_run(tmp / "r2", 2, 2.0);
+    const auto same = run_cli({"stats", "--aggregate", "--format", "csv", (tmp / "r1").string(),
+                               (tmp / "r1").string()});
+    CAPTURE(same.err);
+    CHECK(same.code == cli::ExitCode::Usage);
+    CHECK(same.out.empty());
+    CHECK(same.err.find("more than once") != std::string::npos);
+    // Also when the two spellings differ.
+    const auto spelled = run_cli({"stats", "--aggregate", "--format", "csv", (tmp / "r1").string(),
+                                  (tmp / "." / "r1").string()});
+    CHECK(spelled.code == cli::ExitCode::Usage);
+    // Distinct runs are of course still fine.
+    CHECK(run_cli({"stats", "--aggregate", "--format", "csv", (tmp / "r1").string(), (tmp / "r2").string()}).code ==
+          cli::ExitCode::Ok);
+}
+
+// `stats ""` used to read the working directory, because "" / "scalars.bin" is a relative path.
+TEST_CASE("an empty run directory argument is a usage error, not the working directory") {
+    TempDir tmp("stats_empty_arg");
+    write_synthetic_run(tmp / "r1", 1, 1.0);
+    for (const auto& args : std::vector<std::vector<std::string>>{
+             {"stats", ""},
+             {"stats", "", "--format", "csv"},
+             {"stats", "--meta", ""},
+             {"stats", "--aggregate", (tmp / "r1").string(), ""}}) {
+        const auto r = run_cli(args);
+        CAPTURE(r.err);
+        CHECK(r.code == cli::ExitCode::Usage);
+        CHECK(r.out.empty());
+    }
+}

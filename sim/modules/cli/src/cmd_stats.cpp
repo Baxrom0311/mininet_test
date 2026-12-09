@@ -270,14 +270,34 @@ Result<void> print_samples(std::span<const std::string> dirs, std::string_view s
 
 Result<void> print_aggregate(std::span<const std::string> dirs, const Selection& sel, double level,
                              bool allow_incomplete, OutputFormat format, Streams& io) {
-    // Sorted, not in command-line order: the aggregation sums the per-run values, so the order
-    // of the inputs would otherwise show up in the last bits of the mean. Sorting makes the
-    // output of one set of runs independent of how they were spelled on the command line.
-    std::vector<std::string> sorted(dirs.begin(), dirs.end());
-    std::sort(sorted.begin(), sorted.end());
+    // Sorted, not in command-line order: the aggregation sums the per-run values into a running
+    // mean, so the order of the inputs shows up in the last bits of every number it prints.
+    // Sorting the *spellings* was not enough - `out/seed-4` and `./out/seed-4` are the same run
+    // and sort differently - so the key is the resolved path, and two spellings of one run
+    // directory are refused rather than counted as two independent observations (which would
+    // report a confidence interval of width zero from a single run).
+    struct Input {
+        std::string canonical;
+        std::string given;
+    };
+    std::vector<Input> inputs;
+    inputs.reserve(dirs.size());
+    for (const auto& d : dirs) {
+        std::error_code ec;
+        const auto resolved = std::filesystem::weakly_canonical(std::filesystem::path(d), ec);
+        inputs.push_back({ec ? d : resolved.string(), d});
+    }
+    std::sort(inputs.begin(), inputs.end(), [](const Input& a, const Input& b) {
+        return a.canonical != b.canonical ? a.canonical < b.canonical : a.given < b.given;
+    });
+    for (std::size_t i = 1; i < inputs.size(); ++i)
+        if (inputs[i].canonical == inputs[i - 1].canonical)
+            return fail(ExitCode::Usage, "--aggregate: run directory '" + inputs[i].given +
+                                             "' was given more than once (as '" + inputs[i - 1].given +
+                                             "'); each run may contribute only one observation");
     std::vector<std::filesystem::path> paths;
-    paths.reserve(sorted.size());
-    for (const auto& d : sorted) paths.emplace_back(d);
+    paths.reserve(inputs.size());
+    for (const auto& in : inputs) paths.emplace_back(in.given);
     results::AggregateOptions ao;
     ao.level = level;
     ao.allow_incomplete = allow_incomplete;
@@ -315,6 +335,14 @@ ExitCode cmd_stats(std::span<const std::string_view> argv, const Registry&, Stre
         io.err << "netlab stats: expected at least one run directory\nTry 'netlab stats --help'.\n";
         return ExitCode::Usage;
     }
+    // An empty argument would resolve against the working directory ("" / "scalars.bin" is the
+    // relative path "scalars.bin"), i.e. it would read a run directory nobody named. The tool
+    // takes no implicit input, and such a row could not be attributed in the `run` column either.
+    for (const auto& d : args->positionals())
+        if (d.empty()) {
+            io.err << "netlab stats: empty run directory argument\nTry 'netlab stats --help'.\n";
+            return ExitCode::Usage;
+        }
     OutputFormat format = OutputFormat::Text;
     if (auto v = args->value("format"); v && !parse_output_format(*v, format)) {
         io.err << "netlab stats: --format must be text, csv or json\n";

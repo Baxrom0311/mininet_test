@@ -169,13 +169,20 @@ summary record `value` is the mean; for a histogram it is `nan` and `count/min/m
 histogram's total and edges. With several run directories a leading `run` column names the
 directory, in command-line order.
 
-`--aggregate` sorts the given run directories by name before summing (the sum order would
-otherwise show in the last bits of the mean), so the aggregation of one set of runs is
-bit-identical however they were spelled on the command line. It takes the per-run value of each scalar (the last write wins within a run, a summary
-contributes its mean, histograms are skipped), then reports the mean, the unbiased sample standard
-deviation and the Student-t confidence interval `mean ± t_{(1+L)/2, n-1} · s/√n`. A run whose
-`scalars.bin` has a damaged tail makes the aggregation fail unless `--allow-incomplete`, so a
-partial run can never silently bias a comparison.
+`--aggregate` sorts the given run directories by their *resolved* path before summing (the sum
+order would otherwise show in the last bits of the mean), so the aggregation of one set of runs is
+bit-identical however they were spelled on the command line — `out/seed-4`, `./out/seed-4` and an
+absolute spelling are one and the same run. For the same reason two spellings of one run
+directory are a usage error (exit 2): one run is one observation, and counting it twice would
+report a confidence interval of width zero. It takes the per-run value of each scalar (the last
+write wins within a run, a summary contributes its mean, histograms are skipped), then reports
+the mean, the unbiased sample standard deviation and the Student-t confidence interval
+`mean ± t_{(1+L)/2, n-1} · s/√n`. A run whose `scalars.bin` has a damaged tail makes the
+aggregation fail unless `--allow-incomplete`, so a partial run can never silently bias a
+comparison.
+
+An empty run-directory argument is a usage error too: `""` would resolve against the working
+directory, and the tool takes no implicit input (design rule 1).
 
 In `json` output numeric columns are JSON numbers and text columns are strings; an empty numeric
 cell is `null`, and `nan`/`inf` become strings because JSON cannot express them.
@@ -397,7 +404,9 @@ what we deliberately did differently:
   filters; `--meta`; `--vectors` and `--samples` with exact values; several run directories;
   aggregation of three runs against the hand computation (`1, 2, 6` ⇒ mean 3, s = √7,
   `t_{0.975,2} = 4.302652729911275`); the same aggregation with the run directories in reverse
-  order (identical output); a single run (no interval); a damaged scalar tail with and without
+  order (identical output); the same five runs spelled with `.`/`..` segments and in another
+  order (byte-identical output); one run directory given twice, and an empty run-directory
+  argument (both exit 2); a single run (no interval); a damaged scalar tail with and without
   `--allow-incomplete`; the statistics of a real sweep.
 * **Model commands:** `dump` → `pack` → byte-identical `.nlm` and the same JSON again;
   `--out`/`--indent`; a write that cannot be done (exit 1, not a model error); verify on a good
