@@ -213,6 +213,11 @@ struct ModuleData {
     // Default route of a host: address plus interface, kept in module data, not in the FIB
     // (spec 13.5).
     std::optional<NextHop> host_default_route;
+    // Link-local multicast groups a routing protocol has joined, per interface-table index. An
+    // ordered map of insertion-ordered vectors, so neither the delivery decision nor any
+    // iteration can depend on a hash. Empty means "this node joins no group", which is the
+    // behaviour every earlier wave had.
+    std::map<std::int32_t, std::vector<netaddr::Ipv4Address>> mcast_groups;
 
     // forwarding state
     Fib fib;

@@ -274,8 +274,17 @@ void datagram_dest_get(ModuleData& md, const Dgram& d, RteInfo& rec) {
     rec.dest = d.dest;
     if (d.dest.is_multicast()) {
         rec.dest_type = PktDestType::Multicast;
-        // Multicast is out of scope (spec 0): a multicast datagram from above is refused, one
-        // from below is delivered up when the node is the group's host, which we do not model.
+        // Multicast routing is out of scope (spec 0). What IS modelled is link-local group
+        // membership: a datagram from below whose group the receiving interface has joined is
+        // delivered upward, so that a link-state routing protocol can receive its own protocol
+        // packets. Everything else is still refused.
+        const auto it = md.mcast_groups.find(rec.iface_index);
+        if (!rec.from_higher_layer && it != md.mcast_groups.end() &&
+            std::find(it->second.begin(), it->second.end(), d.dest) != it->second.end()) {
+            rec.higher_layer = true;
+            rec.next_hop = d.dest;
+            return;
+        }
         rec.destroy_pkt = true;
         rec.drop = DropReason::RoutingBlackhole;
         return;
@@ -422,6 +431,10 @@ ArrivalResult packet_arrival(ModuleData& md, packet::Packet& pk, std::int32_t in
             if (d.dest.is_limited_broadcast() || (range != nullptr && range->is_subnet_broadcast(d.dest))) {
                 rec.broadcast = true;
                 rec.dest_type = PktDestType::Broadcast;
+            } else if (d.dest.is_multicast()) {
+                // A link-local multicast datagram a routing protocol asked to leave by one named
+                // interface: the lookup is bypassed, but the kind is still multicast.
+                rec.dest_type = PktDestType::Multicast;
             }
         }
     } else {
