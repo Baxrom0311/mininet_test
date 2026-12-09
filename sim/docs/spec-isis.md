@@ -1420,10 +1420,22 @@ truncated to `int`. **VERIFIED** `[intf.ex]`, `[intf.c]`, `[pdu.ex]`.
 |---|---|---|
 | Source ID | `L` bytes | the local system id |
 | Circuit Type | (within the 14 fixed bytes) | the interface's circuit type |
-| Holding Time | " | `(int)(lan_iih_send_interval × hello_multiplier)` — note: the *LAN* interval variable is used even for a point-to-point IIH |
+| Holding Time | " | `(int)(lan_iih_send_interval × hello_multiplier)` — note the *LAN* interval variable, even for a point-to-point IIH, and note that it is a different variable from the one the point-to-point send chain uses |
 | Circuit ID | 1 byte | `interface index + 1` |
 
-**P2P ISH** (`IsisT_P2P_ISH_PDU`): Source ID only.
+**P2P ISH** (`IsisT_P2P_ISH_PDU`): Source ID only, and `max_area_addrs` is passed to
+`isis_pdu_create` as **0**, not as the system's value — which the header check then reads back as 3
+(§9.2), and which does not matter because an ISH skips that check anyway. **VERIFIED** `[intf.ex]`.
+
+On a point-to-point circuit the advertised Holding Time and the actual IIH period are computed from
+**two different variables** and can disagree. The period is `IsisT_Interface::p2p_iih_send_interval`,
+which on a level-1-2 circuit is `min(L1 Hello Interval, L2 Hello Interval)`; the advertised Holding
+Time is that level FSM's `lan_iih_send_interval × hello_multiplier`, and `lan_iih_send_interval` is
+set per level from that level's own `Hello Interval` and is never divided on a point-to-point circuit
+(the ÷ multiplier only happens on entering `DIS`, §5.6). Configure the two levels' hello intervals
+differently on one point-to-point circuit and the IIHs go out at the shorter interval while
+advertising a holding time derived from whichever level's neighbour process owns the chain.
+**VERIFIED** `[root.c]`, `[defs.h]`, `[intf.ex]`.
 
 **LSP** (`IsisT_LS_PDU`):
 
@@ -3013,7 +3025,12 @@ process exists per router (level-1 only).
 **T-3 Level-1-2 point-to-point doubling.** The same pair with `System Type = Level-1-2` and
 `Circuit Type = Level-1-2`: each router runs **2** interface FSM processes and **2** neighbour
 processes on that one link, and each ISH is processed twice (`IsisC_Level_1_2`, §4.5). Both routers
-generate **2** LSPs (one per level) at **10.100**.
+generate **2** LSPs (one per level) at **10.100**. But the **PDU** counts do not double: because the
+ISH and point-to-point IIH event handles live on the shared `IsisT_Interface` (§6.2), there is
+exactly **1** ISH every 10 s and **1** IIH every 10 s on the wire, not two of each — count them over
+[10, 60] and expect **5 ISHs and 5 IIHs per router**, the same as T-2. The CSNP and PSNP timers,
+which are per (interface, level), **do** double: **2** CSNPs every 10 s and **2** PSNP ticks every
+second per router.
 
 **T-4 Broadcast bring-up and DIS election.** Three routers A (`1111.1111.1111`), B
 (`2222.2222.2222`), C (`3333.3333.3333`) on one LAN, level-1, same area, default priority 64.
