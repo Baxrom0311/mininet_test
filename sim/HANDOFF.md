@@ -175,6 +175,21 @@ The general lesson for every case after this one: four numbers agreeing over a w
 same claim as four signals agreeing. A statistic's shape has to be checked on the series, which the
 probe route now makes possible.
 
+### The second finding: two of the four numbers are exact by 0.17 picoseconds
+
+Our case design, not either model. `s0`'s frame at the window start is printed by the reference's
+converter as `9.999999999999831` - 0.17 ps below the window start of 10 s, because its times carry
+the drift of adding 0.01 s in double precision (+14.2 ps by t = 99.99). At face value that row is
+outside the half-open window and `sum-per-time` would read 99988.9 against our 100000, which is
+1.1e-4 against a 1e-7 band: a failure. It reads 100000 because `Sample::time` is int64
+picoseconds, so the parser rounds the instant onto the window start and both sides count the same
+9000 writes. The agreement is real; the *reported* agreement survived by a rounding direction.
+
+Rule for every case after this one: **when a case's numbers are sums or counts over a window, the
+warm-up must not be an exact multiple of the source interval.** 10.005 s instead of 10 s puts every
+write half an interval from the edge. Not changed here - that would invalidate the ten captured
+runs - and written next to `warmup_s` in the case so it is not rediscovered.
+
 ### What unblocked it: the scenario is a PROGRAM
 
 The blocker was never the VM and in the end it was not the GUI either. The installation ships
