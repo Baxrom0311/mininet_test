@@ -173,8 +173,8 @@ std::string fsm_to_json(const FsmDef& def) {
     w.key("interrupts").begin_object();
     w.kv("begsim", def.intrpts.begsim);
     w.kv("endsim", def.intrpts.endsim);
-    w.kv("failure", def.intrpts.failure);
-    w.kv("recovery", def.intrpts.recovery);
+    w.kv("failure", std::string(to_string(def.intrpts.failure)));
+    w.kv("recovery", std::string(to_string(def.intrpts.recovery)));
     w.kv("interval_ps", def.intrpts.interval.ps());
     w.kv("priority", static_cast<std::int64_t>(def.intrpts.priority));
     w.kv("super_priority", def.intrpts.super_priority);

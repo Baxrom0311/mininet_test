@@ -88,11 +88,17 @@ inline constexpr SimErrorKind OPC_SIM_ERROR_DIAGNOSTIC = SimErrorKind::Diagnosti
 inline constexpr Compcode OPC_COMPCODE_SUCCESS = Compcode::Success;
 inline constexpr Compcode OPC_COMPCODE_FAILURE = Compcode::Failure;
 inline constexpr ObjId OPC_OBJID_INVALID = kInvalidObjId;
-inline constexpr double OPC_DBL_INVALID = -std::numeric_limits<double>::max();
+// Doubles: OPNET's sentinels are the exact values +-1e100 (see types.hpp). OPC_DBL_INFINITY is
+// the spelling the standard library uses (235 call sites); OPC_INFINITY occurs once, in a
+// comment, and is kept only as an alias.
+inline constexpr double OPC_DBL_INFINITY = kInfiniteDouble;
+inline constexpr double OPC_DBL_NEG_INFINITY = -kInfiniteDouble;
+inline constexpr double OPC_DBL_INVALID = kDisabledDouble;
+inline constexpr double OPC_DBL_UNDEF = kDisabledDouble;  // UNVERIFIED: value not confirmed
+inline constexpr double OPC_INFINITY = OPC_DBL_INFINITY;  // deprecated spelling
 inline constexpr int OPC_LISTPOS_HEAD = -1;
 inline constexpr int OPC_LISTPOS_TAIL = -2;
 inline constexpr std::nullptr_t OPC_NIL = nullptr;
-inline constexpr double OPC_INFINITY = std::numeric_limits<double>::infinity();
 
 // ---- context (our additions) -----------------------------------------------------------------
 bool op_kp_in_context();                     // true inside a process invocation on this thread

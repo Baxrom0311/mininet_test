@@ -34,9 +34,10 @@ struct Hooks {
     std::function<void(Process&, const Interrupt&)> on_intrpt;     // exit executive of `wait`
     std::vector<Event>* log = nullptr;
     bool take_packets = true;  // stream interrupts: op_pk_get + destroy, recording id and size
+    bool begsim = true;  // most tests need the init state to run at t=0
     bool endsim = false;
-    bool failure = false;
-    bool recovery = false;
+    FailMode failure = FailMode::Disabled;
+    FailMode recovery = FailMode::Disabled;
     SimTime interval{};
     std::int32_t priority = 0;
 };
@@ -49,7 +50,7 @@ public:
         def_.initial = "init";
         def_.states = {{"init", true, "init", "", ""}, {"wait", false, "", "wake", ""}};
         def_.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "", "", "tr_1"}};
-        def_.intrpts.begsim = true;
+        def_.intrpts.begsim = hooks_->begsim;
         def_.intrpts.endsim = hooks_->endsim;
         def_.intrpts.failure = hooks_->failure;
         def_.intrpts.recovery = hooks_->recovery;

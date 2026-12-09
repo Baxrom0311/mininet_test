@@ -400,6 +400,7 @@ private:
     ObjId new_object(ObjType t, std::string name, ObjId parent);
     KpStatus connect_kernel(ProcessorModule& a, ProcessorModule& b, SimTime delay);
     KpStatus post_type(ProcessorModule& m, SimTime at, IntrptType t, int code, ObjId source, kernel::Priority prio);
+    KpStatus post_failure(ObjId obj, SimTime at, bool recover);
 
     NetworkConfig cfg_;
     std::unique_ptr<kernel::Simulation> sim_;

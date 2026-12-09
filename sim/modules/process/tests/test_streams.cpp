@@ -119,11 +119,16 @@ TEST_CASE("access interrupts pull packets out of a passive FIFO (pc_fifo) in ord
     };
     REQUIRE(net.run_until(sec(2)));
     CHECK(net.errors().empty());
-    CHECK(got == sizes);
+    // pc_fifo has no begsim interrupt (the real model leaves it at its disabled default), so its
+    // first invocation is spent entering the unforced initial state BRANCH: that arrival is not
+    // processed and its packet waits in the input stream, which is OPNET's behaviour too.
+    CHECK(got == std::vector<std::uint64_t>{10, 20});
     CHECK(get_failed);
     CHECK(empty_after);
     CHECK(net.module(qm)->subqueues()[0].empty());
-    CHECK(net.module(qm)->subqueues()[0].stat(QStat::PkRemoved, {}) == 3.0);
+    CHECK_FALSE(net.module(qm)->strm_empty(0).value_or(true));  // the third packet never got in
+    CHECK(sizes.size() == 3);
+    CHECK(net.module(qm)->subqueues()[0].stat(QStat::PkRemoved, {}) == 2.0);
 }
 
 namespace {
@@ -330,8 +335,8 @@ TEST_CASE("begsim, regular, endsim, fail and recover interrupts") {
     std::vector<Event> log;
     auto a = add_scripted(net, "a", &log);
     a->endsim = true;
-    a->failure = true;
-    a->recovery = true;
+    a->failure = FailMode::NetworkWide;
+    a->recovery = FailMode::NetworkWide;
     a->interval = sec(1);
     const ObjId am = add_proc(net, "n", "a", "a");
     const ObjId node = net.object(am).parent;
@@ -372,6 +377,7 @@ TEST_CASE("module priority orders simultaneous interrupts; super priority wins")
     ModuleAttrs sa;
     sa.process_model = "sup";
     InterruptSettings is;
+    is.begsim = true;
     is.priority = -100;
     is.super_priority = true;
     sa.intrpts = is;
@@ -474,6 +480,7 @@ TEST_CASE("an FSM error inside a module is reported and the process stops") {
                 x.model = "deadend";
                 x.states = {{"init", true, "init", "", ""}, {"wait", false, "", "", ""}};
                 x.transitions = {{"init", "wait", "default", "", ""}};
+                x.intrpts.begsim = true;
                 return x;
             }();
             return d;
@@ -548,4 +555,90 @@ TEST_CASE("partitions: cross-partition streams need a delay, forced delivery is 
     CHECK(log[1].type == IntrptType::Remote);
     CHECK(log[1].code == 11);
     CHECK(log[1].time == sec(0.5));
+}
+
+TEST_CASE("acb_fifo without a begsim interrupt serves the first arrival (tr_1)") {
+    auto run = [](bool begsim) {
+        Network net({.seed = 5});
+        models::register_std_models(net.models());
+        std::vector<Event> log;
+        auto src = add_scripted(net, "src");
+        auto con = add_scripted(net, "con", &log);
+        const ObjId sm = add_proc(net, "n", "src", "src");
+        ModuleAttrs qa;
+        qa.process_model = "acb_fifo";
+        InterruptSettings qi;  // defaults: no begsim, no endsim, no failure interrupts
+        qi.begsim = begsim;
+        qa.intrpts = qi;
+        const ObjId qm = *net.add_module(*net.find_child(0, ObjType::Node, "n"), "q", ModuleKind::Queue, qa);
+        const ObjId cm = add_proc(net, "n", "con", "con");
+        net.set_attr(qm, "service_rate", AttrValue{9600.0});
+        REQUIRE(net.add_stream(sm, qm, StreamAttrs{.src_index = 0, .dest_index = 0}));
+        REQUIRE(net.add_stream(qm, cm, StreamAttrs{.src_index = 0, .dest_index = 0}));
+        src->on_init = [](Process&) {
+            for (int i = 0; i < 3; ++i) (void)op_pk_send_delayed(*op_pk_create(960), 0, SimTime::from_ms(200 * i));
+        };
+        REQUIRE(net.run_until(sec(3)));
+        std::vector<std::uint64_t> got;
+        for (const Event& e : log) got.push_back(e.pk_bits);
+        return got;
+    };
+    // with begsim the queue is idle when the first packet arrives; without it the forced init
+    // state falls through tr_1 into `arrival`, so the first packet is served just the same
+    CHECK(run(true) == std::vector<std::uint64_t>{960, 960, 960});
+    CHECK(run(false) == std::vector<std::uint64_t>{960, 960, 960});
+}
+
+TEST_CASE("failure interrupts: disabled, local only and network wide") {
+    auto run = [](FailMode mode) {
+        Network net({.seed = 1});
+        std::vector<Event> log;
+        auto a = add_scripted(net, "a", &log);
+        a->failure = mode;
+        a->recovery = mode;
+        add_scripted(net, "b");  // the other node's module hears nothing (failure interrupts off)
+        const ObjId am = add_proc(net, "na", "a", "a");
+        add_proc(net, "nb", "b", "b");
+        const ObjId nb = *net.find_child(0, ObjType::Node, "nb");
+        const ObjId na = net.object(am).parent;
+        // a's attribute is visible to models through the ordinary attribute layer
+        CHECK(*net.attr(am, "failure intrpts") == AttrValue{std::string(to_string(mode))});
+        REQUIRE(net.fail(na, sec(1)));      // a's own node
+        REQUIRE(net.fail(nb, sec(2)));      // the other node
+        REQUIRE(net.recover(nb, sec(3)));
+        REQUIRE(net.run_until(sec(4)));
+        std::vector<std::pair<std::string, double>> got;
+        for (const Event& e : log)
+            if (e.type == IntrptType::Fail || e.type == IntrptType::Recover)
+                got.emplace_back(e.module + "<-" + net.hname(e.source), e.time.seconds());
+        return got;
+    };
+    CHECK(run(FailMode::Disabled).empty());
+    CHECK(run(FailMode::LocalOnly) == std::vector<std::pair<std::string, double>>{{"na.a<-na", 1.0}});
+    CHECK(run(FailMode::NetworkWide) == std::vector<std::pair<std::string, double>>{
+                                            {"na.a<-na", 1.0}, {"na.a<-nb", 2.0}, {"na.a<-nb", 3.0}});
+}
+
+TEST_CASE("module interrupt settings are readable as attributes") {
+    Network net({.seed = 1});
+    auto a = add_scripted(net, "a");
+    a->endsim = true;
+    a->interval = sec(2);
+    a->failure = FailMode::LocalOnly;
+    a->priority = 3;
+    const ObjId am = add_proc(net, "n", "a", "a");
+    CHECK(*net.attr(am, "begsim intrpt") == AttrValue{std::int64_t{1}});
+    CHECK(*net.attr(am, "endsim intrpt") == AttrValue{std::int64_t{1}});
+    CHECK(*net.attr(am, "failure intrpts") == AttrValue{std::string("local only")});
+    CHECK(*net.attr(am, "recovery intrpts") == AttrValue{std::string("disabled")});
+    CHECK(*net.attr(am, "intrpt interval") == AttrValue{2.0});
+    CHECK(*net.attr(am, "priority") == AttrValue{std::int64_t{3}});
+    CHECK(*net.attr(am, "super priority") == AttrValue{std::int64_t{0}});
+    // a module without a regular interrupt stores the "disabled" sentinel, not zero
+    auto b = add_scripted(net, "b");
+    b->begsim = false;
+    const ObjId bm = add_proc(net, "n", "b", "b");
+    CHECK(*net.attr(bm, "intrpt interval") == AttrValue{kDisabledDouble});
+    CHECK(*net.attr(bm, "begsim intrpt") == AttrValue{std::int64_t{0}});
+    (void)b;
 }

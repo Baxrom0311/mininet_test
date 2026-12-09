@@ -108,7 +108,7 @@ TEST_CASE("time-average occupancy, delays and counters") {
     CHECK(q.stat(QStat::BitSize, s(8)) == 0.0);
     CHECK(q.stat(QStat::PkSizeMax, s(8)) == 2.0);
     CHECK(q.stat(QStat::BitSizeMax, s(8)) == 400.0);
-    CHECK(q.stat(QStat::FreePkSize, s(8)) == std::numeric_limits<double>::infinity());
+    CHECK(q.stat(QStat::FreePkSize, s(8)) == kInfiniteDouble);  // OPNET spells "unlimited" 1e100
     // insert_time and flush
     REQUIRE(q.insert(mk(1), TAIL, 0, s(9)) == QIns::Ok);
     CHECK(*q.insert_time(HEAD) == s(9));

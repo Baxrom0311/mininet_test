@@ -111,7 +111,9 @@ TEST_CASE("fsm_to_json exports the whole table and parses") {
     CHECK(j.find(R"("model":"acb_fifo")") != std::string::npos);
     CHECK(j.find(R"("initial":"init")") != std::string::npos);
     CHECK(j.find(R"({"name":"idle","forced":false,"enter":"","exit":"","doc":)") != std::string::npos);
-    CHECK(j.find(R"({"from":"idle","to":"arrival","condition":"ARRIVAL","executive":"","name":"tr_1"})") != std::string::npos);
+    CHECK(j.find(R"({"from":"init","to":"arrival","condition":"ARRIVAL","executive":"","name":"tr_1"})") != std::string::npos);
+    CHECK(j.find(R"({"from":"idle","to":"arrival","condition":"ARRIVAL","executive":"","name":"tr_5"})") != std::string::npos);
+    CHECK(j.find(R"("failure":"disabled","recovery":"disabled")") != std::string::npos);
     CHECK(j.find(R"({"name":"service_rate","default":9600,"units":"bits/sec")") != std::string::npos);
     CHECK(j.find(R"("subqueue_count":1)") != std::string::npos);
     CHECK(j.find(R"("interrupts":{"begsim":true,"endsim":false)") != std::string::npos);

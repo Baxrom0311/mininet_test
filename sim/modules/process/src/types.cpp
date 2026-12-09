@@ -1,5 +1,7 @@
 #include "netlab/process/types.hpp"
 
+#include <limits>
+
 namespace netlab::process {
 
 std::string_view to_string(ObjType t) {
@@ -64,6 +66,28 @@ std::string_view to_string(KpError e) {
         case KpError::Disabled: return "module disabled";
     }
     return "?";
+}
+
+std::uint64_t capacity_from_attr(double v) {
+    if (!(v >= 0) || v >= kInfiniteDouble) return std::numeric_limits<std::uint64_t>::max();  // unlimited
+    if (v >= 1.8446744073709552e19) return std::numeric_limits<std::uint64_t>::max();
+    return static_cast<std::uint64_t>(v);
+}
+
+std::string_view to_string(FailMode m) {
+    switch (m) {
+        case FailMode::Disabled: return "disabled";
+        case FailMode::LocalOnly: return "local only";
+        case FailMode::NetworkWide: return "network wide";
+    }
+    return "disabled";
+}
+
+std::optional<FailMode> fail_mode_from(std::string_view s) {
+    if (s == "disabled") return FailMode::Disabled;
+    if (s == "local only") return FailMode::LocalOnly;
+    if (s == "network wide") return FailMode::NetworkWide;
+    return std::nullopt;
 }
 
 std::string_view to_string(QStat s) {

@@ -130,11 +130,15 @@ const FsmDef& AcbFifo::table() {
             {"svc_start", true, "svc_start", "", "schedule the completion of the head packet"},
             {"svc_compl", true, "svc_compl", "", "forward the head packet on stream 0"},
         };
+        // Nine transitions in the studied order and with the studied labels. tr_1 matters when
+        // the module has no begsim interrupt: the first invocation is then the first arrival,
+        // and the forced init state falls straight through into `arrival` instead of idling.
         d.transitions = {
-            {"idle", "arrival", "ARRIVAL", "", "tr_1"},
+            {"init", "arrival", "ARRIVAL", "", "tr_1"},
             {"init", "idle", "default", "", "tr_2"},
             {"arrival", "svc_start", "CAN_START", "", "tr_3"},
             {"arrival", "idle", "default", "", "tr_4"},
+            {"idle", "arrival", "ARRIVAL", "", "tr_5"},
             {"idle", "svc_compl", "SVC_COMPLETION", "", "tr_6"},
             {"svc_start", "idle", "", "", "tr_7"},
             {"svc_compl", "svc_start", "QUEUE_NOT_EMPTY", "", "tr_8"},
@@ -288,7 +292,8 @@ const FsmDef& PcFifo::table() {
             {"BRANCH", "SEND_HEAD", "SERVICE", "", ""},
             {"BRANCH", "INS_TAIL", "ARRIVAL", "", ""},
         };
-        d.intrpts.begsim = true;
+        // the real model leaves `begsim intrpt` at its (disabled) default: the first interrupt
+        // is spent entering the unforced initial state, the packet stays in the input stream
         d.subqueue_count = 1;
         d.doc = "Pull-driven FIFO: a packet stays enqueued until a downstream module asks for one with an access interrupt.";
         return d;

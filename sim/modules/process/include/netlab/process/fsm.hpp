@@ -39,11 +39,14 @@ struct TransitionDef {
 };
 
 // Module-level interrupt settings carried by every process model (node editor attributes).
+// The defaults are the inherited defaults of the real `.pr.m` attributes: `begsim intrpt` and
+// `endsim intrpt` disabled, `failure/recovery intrpts` "disabled", `intrpt interval` disabled,
+// priority 0, super priority off (sim/docs/process.md section 1).
 struct InterruptSettings {
-    bool begsim = true;
+    bool begsim = false;
     bool endsim = false;
-    bool failure = false;
-    bool recovery = false;
+    FailMode failure = FailMode::Disabled;
+    FailMode recovery = FailMode::Disabled;
     SimTime interval{};         // 0 = no regular interrupts
     std::int32_t priority = 0;  // higher runs first among simultaneous interrupts
     bool super_priority = false;

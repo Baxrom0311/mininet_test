@@ -3,6 +3,7 @@
 #include <compare>
 #include <cstdint>
 #include <expected>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <variant>
@@ -142,11 +143,28 @@ enum class QStat : std::uint8_t {
 };
 std::string_view to_string(QStat s);
 
+// `failure intrpts` / `recovery intrpts` module attribute: the inherited default is disabled;
+// the standard library also uses "local only" (own node/module only) and "network wide"
+// (every failing object of the network).
+enum class FailMode : std::uint8_t { Disabled, LocalOnly, NetworkWide };
+std::string_view to_string(FailMode m);             // "disabled" / "local only" / "network wide"
+std::optional<FailMode> fail_mode_from(std::string_view s);
+
 enum class Compcode : std::uint8_t { Success, Failure };
 enum class TopoAssoc : std::uint8_t { In, Out, Through };
 enum class IntrptMethod : std::uint8_t { Scheduled, Forced };
 enum class ModuleKind : std::uint8_t { Processor, Queue };
 enum class SimErrorKind : std::uint8_t { Abort, Warning, Recover, Diagnostic };
+
+// OPNET's double sentinels. Verified in the shipped files: the `intrpt interval` attribute's
+// "disabled" default is the double -1e100 in 352 of 353 process models, a subqueue's "unlimited"
+// `pk capacity` / `bit capacity` default is +1e100, and routing models define their own
+// infinity as the literal 1E100. Attribute and statistic values use them instead of the IEEE
+// infinities.
+inline constexpr double kInfiniteDouble = 1e100;
+inline constexpr double kDisabledDouble = -1e100;  // also "no value" / invalid
+// An attribute double that means "unlimited" maps onto Subqueue::kInfinite.
+std::uint64_t capacity_from_attr(double v);
 
 // Attribute value. ObjId values point at compound attribute objects.
 using AttrValue = std::variant<std::int64_t, double, std::string, ObjId>;

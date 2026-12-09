@@ -70,6 +70,14 @@ KpResult<ObjId> Network::add_module(ObjId node, std::string name, ModuleKind kin
         }
     }
     attrs_->set(id, "process model", AttrValue{attrs.process_model});
+    attrs_->set(id, "begsim intrpt", AttrValue{static_cast<std::int64_t>(intr.begsim ? 1 : 0)});
+    attrs_->set(id, "endsim intrpt", AttrValue{static_cast<std::int64_t>(intr.endsim ? 1 : 0)});
+    attrs_->set(id, "failure intrpts", AttrValue{std::string(to_string(intr.failure))});
+    attrs_->set(id, "recovery intrpts", AttrValue{std::string(to_string(intr.recovery))});
+    attrs_->set(id, "intrpt interval",
+                AttrValue{intr.interval > SimTime{} ? intr.interval.seconds() : kDisabledDouble});
+    attrs_->set(id, "priority", AttrValue{static_cast<std::int64_t>(intr.priority)});
+    attrs_->set(id, "super priority", AttrValue{static_cast<std::int64_t>(intr.super_priority ? 1 : 0)});
     mod_index_[id] = mods_.size();
     mods_.push_back(std::move(mod));
     if (auto r = raw->init_root(); !r) return kp_fail(r.error());
@@ -175,32 +183,27 @@ KpStatus Network::post_type(ProcessorModule& m, SimTime at, IntrptType t, int co
     return {};
 }
 
-KpStatus Network::fail(ObjId obj, SimTime at) {
+// `local only` modules hear about their own node/module, `network wide` modules about every
+// failing object; op_intrpt_source() is the node of the failing object.
+KpStatus Network::post_failure(ObjId obj, SimTime at, bool recover) {
     if (!valid(obj)) return kp_fail(KpError::InvalidObject);
     const Object& o = objects_[obj];
-    bool any = false;
+    if (o.type != ObjType::Node && o.type != ObjType::Processor && o.type != ObjType::Queue)
+        return kp_fail(KpError::InvalidObject);
+    const ObjId src_node = o.type == ObjType::Node ? obj : o.parent;
     for (auto& m : mods_) {
-        const bool hit = (o.type == ObjType::Node && m->node_ == obj) || m->self_ == obj;
-        if (!hit || !m->intrpts_.failure) continue;
-        if (auto r = post_type(*m, at, IntrptType::Fail, 0, m->node_, 0); !r) return r;
-        any = true;
+        const FailMode mode = recover ? m->intrpts_.recovery : m->intrpts_.failure;
+        if (mode == FailMode::Disabled) continue;
+        const bool local = (o.type == ObjType::Node && m->node_ == obj) || m->self_ == obj;
+        if (mode == FailMode::LocalOnly && !local) continue;
+        const IntrptType t = recover ? IntrptType::Recover : IntrptType::Fail;
+        if (auto r = post_type(*m, at, t, 0, src_node, 0); !r) return r;
     }
-    if (o.type != ObjType::Node && o.type != ObjType::Processor && o.type != ObjType::Queue) return kp_fail(KpError::InvalidObject);
-    (void)any;
     return {};
 }
 
-KpStatus Network::recover(ObjId obj, SimTime at) {
-    if (!valid(obj)) return kp_fail(KpError::InvalidObject);
-    const Object& o = objects_[obj];
-    for (auto& m : mods_) {
-        const bool hit = (o.type == ObjType::Node && m->node_ == obj) || m->self_ == obj;
-        if (!hit || !m->intrpts_.recovery) continue;
-        if (auto r = post_type(*m, at, IntrptType::Recover, 0, m->node_, 0); !r) return r;
-    }
-    if (o.type != ObjType::Node && o.type != ObjType::Processor && o.type != ObjType::Queue) return kp_fail(KpError::InvalidObject);
-    return {};
-}
+KpStatus Network::fail(ObjId obj, SimTime at) { return post_failure(obj, at, false); }
+KpStatus Network::recover(ObjId obj, SimTime at) { return post_failure(obj, at, true); }
 
 KpStatus Network::post_remote(ObjId module_id, SimTime at, int code) {
     ProcessorModule* m = module(module_id);

@@ -124,10 +124,10 @@ double Subqueue::stat(QStat s, SimTime now) const {
         case QStat::Delay: return delay_n_ ? delay_sum_ / static_cast<double>(delay_n_) : 0.0;
         case QStat::DelayMax: return delay_max_;
         case QStat::FreePkSize:
-            return pk_cap_ == kInfinite ? std::numeric_limits<double>::infinity()
+            return pk_cap_ == kInfinite ? kInfiniteDouble
                                         : static_cast<double>(pk_cap_ - std::min<std::uint64_t>(pk_cap_, q_.size()));
         case QStat::FreeBitSize:
-            return bit_cap_ == kInfinite ? std::numeric_limits<double>::infinity()
+            return bit_cap_ == kInfinite ? kInfiniteDouble
                                          : static_cast<double>(bit_cap_ - std::min(bit_cap_, bits_));
         case QStat::Util: {
             if (bit_cap_ == kInfinite || bit_cap_ == 0) return 0.0;
