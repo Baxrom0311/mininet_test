@@ -3,6 +3,8 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <cstring>
+#include <map>
 #include <ios>
 #include <string>
 #include <vector>
@@ -41,6 +43,14 @@ int usage() {
         "  --text <file>            also write the text report to a file\n"
         "  --json <file>            write the JSON report\n"
         "  --ci <file>              write the machine-readable CI summary\n"
+        "  --require-pass <n>       exit 1 unless at least n comparisons pass (CI gate: catches a\n"
+        "                           reference tree that has gone missing, which on its own only\n"
+        "                           turns every comparison into 'no-reference')\n"
+        "  --no-reference-is-failure  exit 1 when a ready case has a comparison without a reference\n"
+        "\n"
+        "options for determinism: --work-dir <dir>, --reference-root <dir>\n"
+        "options for capture-reference: --reference-root <dir>\n"
+        "Every option also takes the --name=value form; an unknown option is a usage error.\n"
         "\n"
         "exit status: 0 all compared statistics pass, 1 a failure or an error, 2 only inconclusive,\n"
         "            3 the reference VM is unavailable, 64 a usage error\n",
@@ -66,6 +76,61 @@ bool write_file(const fs::path& p, const std::string& text) {
     out.write(text.data(), static_cast<std::streamsize>(text.size()));
     return static_cast<bool>(out);
 }
+
+// One option scanner for every subcommand. `--name value` and `--name=value`, flags without a
+// value, everything else that starts with "--" is a usage error - silently ignoring a misspelled
+// --reference-root once made `capture-reference` overwrite the checked-in reference tree while
+// reporting success.
+class Options {
+public:
+    void value(const char* name, std::string* dst) { values_[name] = dst; }
+    void flag(const char* name, bool* dst) { flags_[name] = dst; }
+    const std::vector<std::string>& positional() const { return positional_; }
+
+    bool parse(const std::vector<std::string>& args) {
+        for (std::size_t i = 0; i < args.size(); ++i) {
+            const std::string& a = args[i];
+            if (!a.starts_with("--")) {
+                positional_.push_back(a);
+                continue;
+            }
+            std::string name = a, inline_value;
+            bool has_inline = false;
+            if (const std::size_t eq = a.find('='); eq != std::string::npos) {
+                name = a.substr(0, eq);
+                inline_value = a.substr(eq + 1);
+                has_inline = true;
+            }
+            if (const auto it = values_.find(name); it != values_.end()) {
+                if (has_inline) {
+                    *it->second = inline_value;
+                } else if (i + 1 >= args.size()) {
+                    std::fprintf(stderr, "netlab-validate: %s needs a value\n", name.c_str());
+                    return false;
+                } else {
+                    *it->second = args[++i];
+                }
+                continue;
+            }
+            if (const auto it = flags_.find(name); it != flags_.end()) {
+                if (has_inline) {
+                    std::fprintf(stderr, "netlab-validate: %s takes no value\n", name.c_str());
+                    return false;
+                }
+                *it->second = true;
+                continue;
+            }
+            std::fprintf(stderr, "netlab-validate: unknown option '%s'\n", name.c_str());
+            return false;
+        }
+        return true;
+    }
+
+private:
+    std::map<std::string, std::string*> values_;
+    std::map<std::string, bool*> flags_;
+    std::vector<std::string> positional_;
+};
 
 int cmd_list(const CaseCatalogue& cat) {
     const fs::path root = default_reference_root();
@@ -122,36 +187,31 @@ int cmd_show(const CaseCatalogue& cat, const std::string& id) {
 int cmd_run(const CaseCatalogue& cat, const std::vector<std::string>& args) {
     RunOptions opt;
     opt.reference_root = default_reference_root();
-    std::vector<std::string> ids;
-    fs::path text_out, json_out, ci_out;
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        const std::string& a = args[i];
-        const auto value = [&](const char* what) -> std::string {
-            if (i + 1 >= args.size()) {
-                std::fprintf(stderr, "netlab-validate: %s needs a value\n", what);
-                std::exit(64);
-            }
-            return args[++i];
-        };
-        if (a == "--reference-root") {
-            opt.reference_root = value("--reference-root");
-        } else if (a == "--work-dir") {
-            opt.work_dir = value("--work-dir");
-        } else if (a == "--keep-runs") {
-            opt.keep_runs = true;
-        } else if (a == "--text") {
-            text_out = value("--text");
-        } else if (a == "--json") {
-            json_out = value("--json");
-        } else if (a == "--ci") {
-            ci_out = value("--ci");
-        } else if (a.starts_with("--")) {
-            std::fprintf(stderr, "netlab-validate: unknown option '%s'\n", a.c_str());
+    SuiteGate gate;
+    std::string reference_root, work, text_out, json_out, ci_out, require_pass;
+    Options o;
+    o.value("--reference-root", &reference_root);
+    o.value("--work-dir", &work);
+    o.value("--text", &text_out);
+    o.value("--json", &json_out);
+    o.value("--ci", &ci_out);
+    o.value("--require-pass", &require_pass);
+    o.flag("--keep-runs", &opt.keep_runs);
+    o.flag("--no-reference-is-failure", &gate.no_reference_is_failure);
+    if (!o.parse(args)) return 64;
+    if (!reference_root.empty()) opt.reference_root = reference_root;
+    if (!work.empty()) opt.work_dir = work;
+    if (!require_pass.empty()) {
+        char* end = nullptr;
+        const long n = std::strtol(require_pass.c_str(), &end, 10);
+        if (end == nullptr || *end != '\0' || n < 0) {
+            std::fprintf(stderr, "netlab-validate: --require-pass needs a non-negative number, got '%s'\n",
+                         require_pass.c_str());
             return 64;
-        } else {
-            ids.push_back(a);
         }
+        gate.require_pass = static_cast<std::size_t>(n);
     }
+    const std::vector<std::string>& ids = o.positional();
     std::vector<const ValidationCase*> selected;
     if (ids.empty()) {
         for (const auto& c : cat.all()) selected.push_back(&c);
@@ -175,30 +235,40 @@ int cmd_run(const CaseCatalogue& cat, const std::vector<std::string>& args) {
     const SuiteResult suite = summarize_suite(std::move(results));
     const std::string text = render_text(suite);
     std::fwrite(text.data(), 1, text.size(), stdout);
-    for (const auto& [p, body] : {std::pair<fs::path, std::string>{text_out, text},
-                                   std::pair<fs::path, std::string>{json_out, render_json(suite)},
-                                   std::pair<fs::path, std::string>{ci_out, render_ci(suite)}}) {
+    for (const auto& [p, body] : {std::pair<fs::path, std::string>{fs::path(text_out), text},
+                                   std::pair<fs::path, std::string>{fs::path(json_out), render_json(suite)},
+                                   std::pair<fs::path, std::string>{fs::path(ci_out), render_ci(suite)}}) {
         if (p.empty()) continue;
         if (!write_file(p, body)) {
             std::fprintf(stderr, "netlab-validate: cannot write %s\n", p.string().c_str());
             return 1;
         }
     }
-    return suite_exit_code(suite);
+    if (const std::string why = gate_failure(suite, gate); !why.empty())
+        std::fprintf(stderr, "netlab-validate: the run did not meet its gate: %s\n", why.c_str());
+    return suite_exit_code(suite, gate);
 }
 
 int cmd_determinism(const CaseCatalogue& cat, const std::vector<std::string>& args) {
-    if (args.empty()) return usage();
-    const ValidationCase* c = cat.find(args[0]);
-    if (!c) {
-        std::fprintf(stderr, "netlab-validate: no case '%s'\n", args[0].c_str());
-        return 64;
-    }
     RunOptions opt;
     opt.reference_root = default_reference_root();
-    for (std::size_t i = 1; i < args.size(); ++i) {
-        if (args[i] == "--work-dir" && i + 1 < args.size()) opt.work_dir = args[++i];
+    std::string work, reference_root;
+    Options o;
+    o.value("--work-dir", &work);
+    o.value("--reference-root", &reference_root);
+    if (!o.parse(args)) return 64;
+    if (o.positional().size() != 1) {
+        if (o.positional().empty()) return usage();
+        std::fprintf(stderr, "netlab-validate: determinism takes exactly one case, not %zu\n", o.positional().size());
+        return 64;
     }
+    const ValidationCase* c = cat.find(o.positional()[0]);
+    if (!c) {
+        std::fprintf(stderr, "netlab-validate: no case '%s'\n", o.positional()[0].c_str());
+        return 64;
+    }
+    if (!work.empty()) opt.work_dir = work;
+    if (!reference_root.empty()) opt.reference_root = reference_root;
     const std::vector<DeterminismConfig> configs{{1, 1}, {1, 2}, {2, 1}, {2, 2}, {2, 4}, {4, 4}, {4, 8}};
     if (auto r = check_determinism(*c, builtin_runners(), opt, configs); !r) {
         std::fprintf(stderr, "netlab-validate: %s is NOT deterministic: %s\n", c->id.c_str(), r.error().message.c_str());
@@ -221,15 +291,23 @@ int cmd_probe() {
 }
 
 int cmd_capture(const CaseCatalogue& cat, const std::vector<std::string>& args) {
-    if (args.empty()) return usage();
-    const ValidationCase* c = cat.find(args[0]);
-    if (!c) {
-        std::fprintf(stderr, "netlab-validate: no case '%s'\n", args[0].c_str());
+    fs::path root = default_reference_root();
+    std::string reference_root;
+    Options o;
+    o.value("--reference-root", &reference_root);
+    if (!o.parse(args)) return 64;
+    if (o.positional().size() != 1) {
+        if (o.positional().empty()) return usage();
+        std::fprintf(stderr, "netlab-validate: capture-reference takes exactly one case, not %zu\n",
+                     o.positional().size());
         return 64;
     }
-    fs::path root = default_reference_root();
-    for (std::size_t i = 1; i < args.size(); ++i)
-        if (args[i] == "--reference-root" && i + 1 < args.size()) root = args[++i];
+    const ValidationCase* c = cat.find(o.positional()[0]);
+    if (!c) {
+        std::fprintf(stderr, "netlab-validate: no case '%s'\n", o.positional()[0].c_str());
+        return 64;
+    }
+    if (!reference_root.empty()) root = reference_root;
     auto f = capture_reference(*c, root);
     if (!f) return die(f.error());
     std::printf("wrote %s\n", f->string().c_str());
@@ -237,21 +315,15 @@ int cmd_capture(const CaseCatalogue& cat, const std::vector<std::string>& args) 
 }
 
 int cmd_parse_export(const std::vector<std::string>& args) {
-    std::string case_id;
-    fs::path out;
+    std::string case_id, out_arg;
     std::vector<fs::path> files;
     const CaseCatalogue cat = builtin_cases();
-    for (std::size_t i = 0; i < args.size(); ++i) {
-        if (args[i] == "--case" && i + 1 < args.size())
-            case_id = args[++i];
-        else if (args[i] == "--out" && i + 1 < args.size())
-            out = args[++i];
-        else if (args[i].starts_with("--")) {
-            std::fprintf(stderr, "netlab-validate: unknown option '%s'\n", args[i].c_str());
-            return 64;
-        } else
-            files.emplace_back(args[i]);
-    }
+    Options o;
+    o.value("--case", &case_id);
+    o.value("--out", &out_arg);
+    if (!o.parse(args)) return 64;
+    fs::path out = out_arg;
+    for (const auto& f : o.positional()) files.emplace_back(f);
     if (case_id.empty() || files.empty()) return usage();
     const ValidationCase* c = cat.find(case_id);
     if (!c) {

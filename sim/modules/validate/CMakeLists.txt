@@ -47,12 +47,21 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # The validation suite itself, as a test: every ready case over its full seed list against the
 # checked-in reference numbers. This is the one that would notice a protocol regression, so it runs
 # in ctest and not only by hand. Exit status 0 = every compared statistic passed.
+#
+# --require-pass pins how much evidence the run must produce. Without it the test could not fail
+# when its own reference data goes missing: a renamed or deleted file under
+# sim/validation/reference/, or a stale NETLAB_VALIDATE_REFERENCE in the environment, turns every
+# comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
+# compared nothing at all. The number is the total of the ready cases' statistics:
+#   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 = 8.
+# Adding a ready case (or a statistic to one) means raising it, which is the point.
 add_test(NAME netlab_validate_suite
   COMMAND netlab-validate run
           --reference-root "${NETLAB_VALIDATE_REFERENCE_DIR}"
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
-          --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci")
+          --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
+          --require-pass 8)
 # The server is shared by many agents, so the wall-clock budget is generous: the suite itself runs
 # in about 90 s on an idle machine.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)

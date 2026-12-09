@@ -207,3 +207,46 @@ TEST_CASE("rendering is a pure function of the result", "[validate][report]") {
     CHECK(render_json(sample_suite()) == render_json(sample_suite()));
     CHECK(render_ci(sample_suite()) == render_ci(sample_suite()));
 }
+
+TEST_CASE("the CI gate fails when a run produces no evidence", "[validate][report]") {
+    // A suite whose reference numbers have all gone missing compares nothing: every comparison is
+    // 'no-reference', which on its own is not a failure. Without a gate the ctest target that is
+    // supposed to notice a protocol regression would exit 0 having checked nothing.
+    CaseResult ready;
+    ready.case_id = "demo";
+    ready.title = "A ready case with no reference numbers";
+    ready.state = CaseState::Ready;
+    ready.seeds = {1, 2};
+    ready.level = 0.95;
+    for (const char* key : {"o|a|mean", "o|b|mean"}) {
+        Comparison cmp;
+        cmp.stat = key;
+        cmp.verdict = Verdict::NoReference;
+        cmp.note = "no reference number for this statistic yet";
+        ready.comparisons.push_back(cmp);
+    }
+    ready.verdict = Verdict::NoReference;
+    const SuiteResult empty = summarize_suite({ready});
+    CHECK(empty.no_reference == 2);
+    CHECK(suite_exit_code(empty) == 0);  // the ungated status: nothing failed
+    CHECK(suite_exit_code(empty, SuiteGate{.require_pass = 2}) == 1);
+    CHECK(suite_exit_code(empty, SuiteGate{.no_reference_is_failure = true}) == 1);
+    INFO(gate_failure(empty, SuiteGate{.require_pass = 2}));
+    CHECK(gate_failure(empty, SuiteGate{.require_pass = 2}).find("at least 2 passing") != std::string::npos);
+
+    // A pending case is expected to have no reference, so it must not trip the second gate.
+    CaseResult pending = ready;
+    pending.case_id = "later";
+    pending.state = CaseState::Pending;
+    pending.blocked_by = "a module that does not exist yet";
+    const SuiteResult with_pending = summarize_suite({pending});
+    CHECK(suite_exit_code(with_pending, SuiteGate{.no_reference_is_failure = true}) == 0);
+    CHECK(gate_failure(with_pending, SuiteGate{.no_reference_is_failure = true}).empty());
+
+    // And the gate is met once the comparisons really pass.
+    const SuiteResult good = sample_suite();
+    REQUIRE(good.passed > 0);
+    CHECK(gate_failure(good, SuiteGate{.require_pass = good.passed}).empty());
+    CHECK(gate_failure(good, SuiteGate{.require_pass = good.passed + 1})
+              .find("got " + std::to_string(good.passed)) != std::string::npos);
+}

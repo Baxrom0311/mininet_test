@@ -254,8 +254,36 @@ std::string render_ci(const SuiteResult& s) {
     return out;
 }
 
-int suite_exit_code(const SuiteResult& s) {
+namespace {
+
+std::size_t ready_no_reference(const SuiteResult& s) {
+    std::size_t n = 0;
+    for (const auto& c : s.cases) {
+        if (c.state != CaseState::Ready) continue;
+        for (const auto& cmp : c.comparisons)
+            if (cmp.verdict == Verdict::NoReference) ++n;
+    }
+    return n;
+}
+
+}  // namespace
+
+std::string gate_failure(const SuiteResult& s, const SuiteGate& gate) {
+    if (gate.require_pass > 0 && s.passed < gate.require_pass)
+        return "expected at least " + std::to_string(gate.require_pass) + " passing comparisons, got " +
+               std::to_string(s.passed) +
+               " (a reference file that was renamed, deleted or not found turns every comparison into "
+               "'no-reference', which on its own is not a failure)";
+    if (gate.no_reference_is_failure) {
+        if (const std::size_t n = ready_no_reference(s); n > 0)
+            return std::to_string(n) + " comparison(s) of ready cases have no reference number";
+    }
+    return {};
+}
+
+int suite_exit_code(const SuiteResult& s, const SuiteGate& gate) {
     if (s.failed > 0 || s.errored > 0) return 1;
+    if (!gate_failure(s, gate).empty()) return 1;
     if (s.inconclusive > 0) return 2;
     return 0;
 }
