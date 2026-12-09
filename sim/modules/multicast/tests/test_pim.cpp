@@ -713,3 +713,61 @@ TEST_CASE("a routing-convergence sample is written per group for every table cha
     REQUIRE(m3 != nullptr);
     CHECK(m3->find_stat(stat_name::pim_router_convg_activity, 0) != nullptr);
 }
+
+TEST_CASE("acceptance 22: a DR timeout fires at the DR's last hello plus its holdtime") {
+    TopologyB t;
+    t.net.run_to(99.0);
+    const PimSm* p1 = t.net.pim("R1");
+    const PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p1 != nullptr);
+    REQUIRE(p2 != nullptr);
+    // R2 is the DR on the 10.0.2.0/24 link (10.0.2.2 > 10.0.2.1) and its last hello there went
+    // out at t = 95 s (the 30 s schedule from t = 5).
+    REQUIRE(p1->drs().at(1) != nullptr);
+    CHECK_FALSE(p1->drs().at(1)->i_am_dr_flag);
+    REQUIRE(p1->drs().at(1)->timeout.valid());
+    CHECK(p1->drs().at(1)->timeout.time == SimTime::from_seconds(200.0));
+
+    // R2's interface towards R1 goes silent.
+    REQUIRE(post_fail_rec(*t.net.net, t.net.nodes["R2"].mcast, FailRecEvent{FailRecKind::LinkFail, 0},
+                          SimTime::from_seconds(100.0))
+                .has_value());
+    t.net.run_to(199.0);
+    // Still the DR just before the timeout, however long the silence has lasted: the expiry is
+    // measured from the last hello, not from the failure (spec 16.2).
+    CHECK_FALSE(p1->drs().at(1)->i_am_dr_flag);
+    CHECK(p1->neighbours().size() == 1);
+    t.net.run_to(201.0);
+    CHECK(p1->drs().at(1)->i_am_dr_flag);
+    CHECK(p1->drs().at(1)->dr_ip_addr == a4("10.0.2.1"));
+    // The timed-out neighbour is removed by the election's own expiry sweep.
+    CHECK(p1->neighbours().size() == 0);
+    t.net.run(220.0);
+}
+
+TEST_CASE("acceptance 31: the first-hop router registers every datagram until it is muted") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 60.0);
+    t.net.run(70.0);
+    const PimSm* p1 = t.net.pim("R1");
+    const PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p1 != nullptr);
+    REQUIRE(p2 != nullptr);
+    // Eleven datagrams went out between t = 50 and t = 60. R1 registers each one until the
+    // register-stop arrives, which needs the RP's own SPT switchover first (one data-rate tick,
+    // then one datagram on the new incoming interface), so between two and six registers go out.
+    const AppRecord* src = t.net.app_record("S");
+    REQUIRE(src != nullptr);
+    CHECK(src->sent == 11);
+    CHECK(p1->registers_sent() >= 2);
+    CHECK(p1->registers_sent() <= 6);
+    CHECK(p2->register_stops_sent() >= 1);
+    // Once muted, R1 stops: its (S,G) entry carries the suppression timer and the flag is clear.
+    REQUIRE(p1->routes().size() == 1);
+    CHECK_FALSE(p1->routes().at(0).send_register_msgs);
+    CHECK(p1->routes().at(0).send_reg.valid());
+    // R1 forwards nothing of its own while its (S,G) oif list is empty, so the count cannot be
+    // expressed in terms of its forwards.
+    CHECK(p1->routes().at(0).oifs.size() <= 1);
+}
