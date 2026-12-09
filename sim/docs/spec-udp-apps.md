@@ -1919,8 +1919,17 @@ observable behaviour, and items marked **[reconcile]** must be agreed with anoth
     table, so the model inventory of section 2 is unchanged.
 16. **[open]** Not implemented: ACE (the `gna_ace_*` models and the ACE tier configuration), the web
     cache (`Cache Hit Rate`, the `rtrv_complete` / `client_closed` states of `gna_clsvr_mgr`), SIP
-    and H.323 signalling for voice, RSVP parameters, LAN nodes (`LAN Supported Profiles`, the `llm`
-    registration), the detailed server modelling method (`Advanced Server Configuration`), the
-    phase timeout actions, `Start Phase After` lists other than "Application Starts"/"Previous
-    Phase", the custom application's transport connection policies, application demand/traffic
-    engine and `apptrack`. The attribute tables for most of these are parsed and carried.
+    and H.323 signalling for voice and the `Control Plane Only` traffic-modelling mode, RSVP
+    parameters, LAN nodes (`LAN Supported Profiles`, the `llm` registration), the detailed server
+    modelling method (`Advanced Server Configuration`) and `CPU Resource Parameters` other than
+    "Contention Already Modeled", the phase timeout actions, `Start Phase After` lists other than
+    "Application Starts" / "Previous Phase", the custom application's transport connection
+    policies, back-end custom applications (parsed and carried, not executed), application
+    demand / traffic engine and `apptrack`, and `bursty_source`'s `Segmentation Size`. The
+    attribute tables for most of these are parsed and carried.
+17. **[open]** Partly implemented: the adaptive playout mode of the MOS model uses the fixed-mode
+    buffer size (the sliding-mean update and the bisection of section 10.3 are not there yet), a
+    server's `Type of Service` = "As Requested by Client" is carried but responses do not copy the
+    client's ToS (there is no ToS below TPAL on the Direct Delivery transport), and HTTP 1.1 keeps
+    one connection per server as section 9.6 describes - it does not open a second one up to
+    `Max Connections` while the first is busy (that limit is applied to HTTP 1.0 only).
