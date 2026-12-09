@@ -484,3 +484,79 @@ it.
 * A case is one scenario at one operating point. Curves (throughput against offered load, delay
   against utilisation) would need a sweep dimension in the case definition; today a curve is several
   cases.
+
+---
+
+## 6. First real capture from the reference simulator (2026-12-09)
+
+Until this date nothing in this project had ever run the reference simulator: its VM had no C
+compiler, so every `op_runsim` ended in `sim_load_repos_load` ("Error encountered rebuilding
+repository"). With Visual C++ 2005 (VC8) and the Windows SDK headers/libraries installed in the
+VM, the simulator builds its object repository and runs. The facts below were MEASURED, not
+guessed, and replace the corresponding guesses in section 5. The raw exports are kept outside
+this repository (`~/netlab-oracles/opnet/first-capture/`); only numbers and layout facts belong
+here.
+
+### What was run
+`op_runsim -net_name <project>-<scenario> -record_gstats TRUE -duration 300 -seed 1001
+-ov_file <base> -log_file <base> -noprompt` on one of the simulator's own example scenarios
+(a shared coaxial Ethernet LAN). 319,787 events, 300 s simulated, 0.09 s wall clock.
+
+### Facts that change our tooling
+1. **A batch run collects nothing by default.** Without `-record_gstats TRUE` the run produces an
+   output-vector container with no vectors at all (our first run: 700 events, an empty export
+   whose only line was the column header). `-record_gstats TRUE` records every global statistic
+   regardless of probes and is the setting to use for a capture.
+2. **`-probe <name>` crashed the run** ("program abort -- Invalid Memory Access", package Vos)
+   on the scenario's own shipped probe file. Unresolved; do not pass `-probe` until it is. Global
+   statistics are enough for the cases we compare.
+3. **`op_cvov -vector_data` crashes the same way when it is asked for every vector** and only
+   works when `-vector_patterns "<statistic>"` narrows the selection. `fetch_reference.sh` must
+   therefore always pass a pattern, and a case definition may not fall back to `*`.
+4. `op_cvov -vector_header -vector_header_format HOSF#tT-vsmM` does work for all vectors at once.
+
+### The layouts, as observed
+Both exports are tab-separated with CRLF line endings; simulation times are seconds printed with
+12 digits after the point.
+
+`-vector_header` writes one header row naming the columns, then one row per statistic. The format
+letters map to the columns in this order:
+
+| letter | column |
+|---|---|
+| `H` | Hierarchical Name |
+| `O` | Annotation |
+| `S` | Statistic |
+| `F` | File |
+| `#` | # elements |
+| `t` | Min Time |
+| `T` | Max Time |
+| `-` | Sample Mean |
+| `v` | Variance |
+| `s` | Standard Deviation |
+| `m` | Min Val |
+| `M` | Max Val |
+
+So `-` is the mean and `m` is the minimum value, which confirms the quirk section 5 recorded from
+the tool's own help. A statistic that was never written still gets a row, with `# elements` equal
+to the number of objects that registered it and every other column 0.
+
+`-vector_data -vector_data_format HOS#` writes, per statistic: one EMPTY line, then the preamble
+lines `Hierarchical name`, `Object`, `Statistic`, `Number of values` (tab, then the value), then
+the column header line `Sim time<TAB>Value`, then one `time<TAB>value` row per sample. Without a
+format string the preamble additionally carries `Report`, `File`, `Start date`, `Start time` and
+`Annotation` (the date and time print as `unspecified`). The parser must skip the leading empty
+line and must not assume a fixed preamble length.
+
+### The first reference numbers we hold
+From the header export of that run (one row, abbreviated):
+
+    Ethcoax.Delay (sec)   # elements 1674   Min Time 105.479653860246   Max Time 288.600057677434
+                          Sample Mean 0.002580822527   Variance 0.000005171458
+                          Standard Deviation 0.002274083911
+                          Min Val 0.000057636802   Max Val 0.009331457613
+
+and the matching data export carries all 1674 (time, value) pairs. This is the shape every
+`opnet.ref` will be built from: `netlab-validate parse-export` turns staging files like these
+into reference numbers, and the window convention of section 5 (half-open at the top on our side,
+closed on theirs) applies to the Min/Max Time columns above.
