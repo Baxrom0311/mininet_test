@@ -2960,6 +2960,14 @@ enabled setting, and test 0 pins the default itself.
     existing 10.0.0.0/8 entry instead of creating a new one, and the table size is **unchanged**
     in every sub-case. With router `Version` 2 the lookup is exact, finds nothing and the table
     grows by **1**.
+    **Correction (implementation, 2026-12-10).** The 10.0.0.0/8 entry cannot have been learned as
+    a *RIPv1* update on the interface G is reached over, because `rip_smask_select` would have
+    stored it under that interface's own mask whenever the two are in the same major network
+    (§8.8). For the stored mask and the computed mask to differ at all, the entry has to come from
+    a RIPv2-sourced update (whose mask travels on the wire), from another interface in a different
+    major network, or from a redistribution. The test is run with G announcing 10.0.0.0 as a
+    version-2 entry while the router itself runs `Version` 1, which is the smallest configuration
+    that reaches both sub-cases.
     - advertised metric 1 (computed 2, equal to the stored metric): nothing changes except that
       the route-invalid timer is rescheduled to `now + 180`; **0** convergence events, **0**
       triggered updates.
@@ -3052,6 +3060,12 @@ enabled setting, and test 0 pins the default itself.
     each of its 2 Active interfaces = **40** messages, so `RIP.Traffic Sent (packets/sec)` holds
     40 unit samples and 40 zero samples, and `RIP.Traffic Received (packets/sec)` on R1 holds
     **20** unit samples (only R2's updates reach it).
+    **Correction (implementation, 2026-12-10).** "No topology change" does not mean "no triggered
+    update": learning the neighbour's subnet at the start time *is* a route change, so each router
+    also sends one triggered update per Active address range once (two messages), and the totals
+    are 40 **regular** messages plus those. The test asserts the regular count exactly and the
+    sample pairs against the actual message count, which is the only reading that holds for both
+    tie-breaks of the two routers' first broadcasts.
 61. `RIP.Traffic Sent (bits/sec)` sums to the sum of the 40 packet sizes in bits; the **global**
     statistic has the same total and there is **no** global packets/sec statistic.
 62. `UDP.Traffic Sent (Bytes/Sec)` for each of those messages is the `length` field, i.e.
@@ -3222,3 +3236,92 @@ Everything in this section is a gap in the evidence, not a design choice.
     §13.4 walks them starting at index −1 for the primary. Both are read from the loops. Whether
     IP returns them in configuration order is IP's business and is not verified here, but the
     advertised message order depends on it.
+
+---
+
+## 22. Corrections and notes from the implementation (2026-12-10)
+
+`sim/modules/rip` implements this document. Everything below is something the implementation
+found that the specification had wrong, left open, or could not have known; the two inline
+corrections above (acceptance 44 and 60) belong to the same list.
+
+**22.1 The per-entry version needs a carrier of its own.** §6.1 and §6.2 are right that the
+version is not on the wire — the 24-bit `header` field is never written and the receiver reads
+entry 0's `update_version` out of the C structure. An implementation whose packets have no hidden
+C structure therefore has nowhere to put it. Our `rip_message2` has a fourth field,
+`update version`, declared with a width of **0 bits**: it carries the resolved version, adds
+nothing to the packet's size, and leaves the sizes of §6.1 exactly as they are (32 + 160n bits).
+The entry blob itself is the byte-exact RFC 2453 layout §6.2 derives (AFI 2, route tag, address,
+mask, next hop, metric), so a message is also decodable, which the reference's is not.
+
+**22.2 A redistributed entry's route tag is 0 on a RIPv1 router.** §12.2 shows `ExtRoute` passing
+`RIPC_VAL_TAG` to `rip_rte_new_entry_add`, and §8.6 says that argument is **ignored** and the tag
+is derived from `update_version`. Since `ExtRoute` passes `VERSION` as the update version, a
+redistributed route on a router whose `Version` is 1 is stored with tag 0, not 1. §8.6 wins; the
+`RIPC_VAL_TAG` in §12.2's pseudocode is dead.
+
+**22.3 Acceptance 8 is only reachable if IP wakes the process.** A node that is neither a gateway
+nor a passive-RIP host never gets the "operate" notification from `sim/modules/ip` at all
+(`ip.md`: the wake-up loop returns early), so `rip_v3` stays in `init` and never reaches the
+`idle` state the test is about. The test injects the notification itself, which is what the
+reference's IP evidently does. Whether the real `ip_dispatch` wakes RIP on such a node is the one
+thing that would have to be observed in the reference to close §21.5.
+
+**22.4 Acceptance 32 and 33 cannot be driven through our IP.** Both need a secondary address
+range, and `ip::IfaceConfig` has no column for one. The per-range loop and the
+"skip a secondary range in the same major network" rule of §10.1 are implemented, and the primary
+range exercises the loop, but the skip condition has no test that could fail. Recorded as a gap
+in `sim/docs/rip.md`.
+
+**22.5 RIPv2 cannot be delivered yet.** §19.6 expects `Ip_Address_Multicast_Register` and records
+multicast as a known gap of `ip.md`. It is worse than "the group is not registered": our IP
+*refuses* a multicast datagram from above, so a `Version 2` update is dropped inside the sending
+node. The send side (destination 224.0.0.9, the outgoing interface index in the command ICI, the
+version-2 entries) is reproduced and tested; delivery waits for IP's multicast wave. A RIPv2
+scenario that has to converge must use `Version1&2` with `Send Style` `Broadcast`, which §10.2
+shows carries version-2 entries to the subnet broadcast address.
+
+**22.6 The transport and IP disagreed about the request ICI.** §19.4 says RIP needs the
+`udp_command_v3` ICI and the multicast branch of §5.4 from the udp module, and §7.3 lists the
+fields `rip_udp_v3` fills in the *inet* form of the encapsulation request. Our `rip_udp_v3` does
+fill that form, whose addresses are canonical text — and `ip_encap_v4` read `dest_addr` and
+`src_addr` as int32 only, so every RIP datagram reached IP with the destination 0.0.0.0 and was
+dropped as "No route to destination". Fixed in `sim/modules/ip` (`ip_encap` now accepts either
+form); without it no RIP message can leave a node.
+
+**22.7 `update_stop_time` cannot be shared.** §2.9 notes that the reference keeps it in a
+file-scope static shared by every RIP process of the simulation, and asks for it to live on the
+`Network` instead. Sharing it is not only a container question: the value is *mutated* at
+initialisation by any node whose `Update Interval` is at or above the stop time (§4.7), so a
+shared value makes one node's update times depend on another node's attributes and on the order
+the nodes initialised in — a cross-partition write and a result that depends on the partitioning.
+Our port keeps it per node and records the divergence. The small-flush-timer log entry of §16.2,
+which really is once per simulation, lives in a per-network record whose contents are
+order-independent (the offending modules are kept sorted and the entry's text names no node).
+
+**22.8 `op_ev_state` is not needed after all.** §19.6 lists it as blocking, because
+`rip_event_delete` frees a cancelled event's heap state through it. An implementation that owns
+the event-state records itself — a slab addressed by index, with the index kept beside the timer
+handle in the route entry — releases the record on the cancel path directly and never asks the
+engine for it. That is also the deterministic choice: the record names the route by prefix rather
+than by pointer. §19.6's "blocking" entry can be withdrawn.
+
+**22.9 A process whose `init` state is unforced swallows its first scheduled interrupt.** Not a
+statement about RIP — `rip_v3`'s `init` is unforced by design, and the interrupt it waits for is
+IP's notification, which is exactly what the transition out of `init` consumes. It matters for
+anything written *beside* RIP: a model that schedules its own first event from an unforced `init`
+never sees it, because the FSM leaves `init` on that very interrupt. Both test stubs
+(`rip_test_peer`, `rip_test_injector`) therefore have forced `init` states.
+
+**22.10 Module creation order is part of the node model.** A module's events at one simulation
+instant are ordered by its objid (`sim/docs/kernel.md`: the key is (time, priority, source, seq)),
+so a node whose `ip` module is created before its `udp` module runs IP's wake-up phases — and
+therefore RIP's CREATE_PORT command — before UDP's own initialisation. The port binding then
+fails. In the reference the same ordering question is answered by the node model's own object
+ids; our node builders create `rip`, `udp`, `ip_encap`, `ip` in that order.
+
+**22.11 The convergence package is still missing.** §19.6 asks for a shared convergence helper
+(OSPF registers the same four statistic names). This module registers the four names itself,
+counts activity events at the four sites of §15.3, and writes the duration once, at the end of the
+simulation, over the window its own activity spanned. When the shared helper arrives, the writes
+move into it; the four sites do not change.
