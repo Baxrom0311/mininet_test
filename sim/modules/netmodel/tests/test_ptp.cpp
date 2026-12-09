@@ -288,3 +288,188 @@ TEST_CASE("topology validation errors", "[ptp]") {
     REQUIRE(net.find_module(na, "tx") == tx);
     REQUIRE_FALSE(net.find_module(na, "zz").has_value());
 }
+
+TEST_CASE("parallel links between one node pair declare the smallest delay as lookahead", "[ptp][partition]") {
+    // Two simplex links A -> B: 'fast' (1 ms, added first) and 'slow' (5 ms). Split A and B into two
+    // partitions: the kernel must get the 1 ms lookahead, otherwise sends over 'fast' violate it.
+    Network net(77);
+    const auto na = *net.add_node("A");
+    const auto nb = *net.add_node("B");
+    auto s_fast = *net.add_processor(na, "s_fast", std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(10), 800, 3));
+    auto s_slow = *net.add_processor(na, "s_slow", std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(10), 800, 3));
+    TxChannelAttrs ta;
+    ta.data_rate_bps = 1e6;
+    auto tx_fast = *net.add_transmitter(na, "tx_fast", LinkKind::PointToPoint, {ta});
+    auto tx_slow = *net.add_transmitter(na, "tx_slow", LinkKind::PointToPoint, {ta});
+    REQUIRE(net.add_stream(na, StreamSpec{s_fast, 0, tx_fast, 0}));
+    REQUIRE(net.add_stream(na, StreamSpec{s_slow, 0, tx_slow, 0}));
+    auto rx_fast = *net.add_receiver(nb, "rx_fast", LinkKind::PointToPoint, {RxChannelAttrs{}});
+    auto rx_slow = *net.add_receiver(nb, "rx_slow", LinkKind::PointToPoint, {RxChannelAttrs{}});
+    auto rec_fast = std::make_unique<Recorder>();
+    auto rec_slow = std::make_unique<Recorder>();
+    auto* rf = rec_fast.get();
+    auto* rs = rec_slow.get();
+    auto k_fast = *net.add_processor(nb, "k_fast", std::move(rec_fast));
+    auto k_slow = *net.add_processor(nb, "k_slow", std::move(rec_slow));
+    REQUIRE(net.add_stream(nb, StreamSpec{rx_fast, 0, k_fast, 0}));
+    REQUIRE(net.add_stream(nb, StreamSpec{rx_slow, 0, k_slow, 0}));
+    LinkAttrs fast, slow;
+    fast.delay = SimTime::from_ms(1);
+    slow.delay = SimTime::from_ms(5);
+    REQUIRE(net.add_ptp_link("fast", Endpoint{na, tx_fast, kNone}, Endpoint{nb, kNone, rx_fast}, fast, false));
+    REQUIRE(net.add_ptp_link("slow", Endpoint{na, tx_slow, kNone}, Endpoint{nb, kNone, rx_slow}, slow, false));
+
+    auto part = partition_network(net, 2);
+    REQUIRE(part[na] != part[nb]);
+    kernel::Simulation sim(kernel::Config{2, 2});
+    REQUIRE(net.attach(sim, part));
+    REQUIRE(sim.min_cross_lookahead() == SimTime::from_ms(1));  // the smaller of the two, whatever the insertion order
+    REQUIRE(net.run(sim, SimTime::from_ms(100)));
+    REQUIRE(rf->arrivals.size() == 3);
+    REQUIRE(rs->arrivals.size() == 3);
+    REQUIRE(rf->arrivals[0] == SimTime::from_ms(1) + SimTime::from_us(800) + SimTime::from_ms(1));
+    REQUIRE(rs->arrivals[0] == SimTime::from_ms(1) + SimTime::from_us(800) + SimTime::from_ms(5));
+}
+
+TEST_CASE("duplicate or empty node names are rejected", "[ptp]") {
+    Network net(1);
+    REQUIRE(net.add_node("A"));
+    auto dup = net.add_node("A");
+    REQUIRE_FALSE(dup);
+    REQUIRE(dup.error().code == Errc::Duplicate);
+    REQUIRE(net.add_node("B"));
+    REQUIRE(net.node_count() == 2);
+    REQUIRE_FALSE(net.add_node(""));
+    auto part = partition_network(net, 1);
+    kernel::Simulation sim(kernel::Config{1, 1});
+    REQUIRE(net.attach(sim, part));
+    REQUIRE_FALSE(net.add_node("C"));  // attached
+}
+
+TEST_CASE("statistic owner collisions from dotted names are refused at attach", "[ptp][statistics]") {
+    // "N" + module "a.b" and "N.a" + module "b" render to the same owner string "N.a.b".
+    {
+        Network net(1);
+        auto n1 = *net.add_node("N");
+        auto n2 = *net.add_node("N.a");
+        TxChannelAttrs ta;
+        REQUIRE(net.add_transmitter(n1, "a.b", LinkKind::PointToPoint, {ta}));
+        REQUIRE(net.add_transmitter(n2, "b", LinkKind::PointToPoint, {ta}));
+        auto part = partition_network(net, 1);
+        kernel::Simulation sim(kernel::Config{1, 1});
+        auto r = net.attach(sim, part);
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().code == Errc::Duplicate);
+    }
+    {
+        Network net(1);
+        auto n1 = *net.add_node("N");
+        auto n2 = *net.add_node("N.a");
+        REQUIRE(net.add_processor(n1, "a.b", std::make_unique<Sink>()));  // both Sinks register the same statistic names
+        REQUIRE(net.add_processor(n2, "b", std::make_unique<Sink>()));
+        auto part = partition_network(net, 1);
+        kernel::Simulation sim(kernel::Config{1, 1});
+        auto r = net.attach(sim, part);
+        REQUIRE_FALSE(r);
+        REQUIRE(r.error().code == Errc::Duplicate);
+    }
+}
+
+TEST_CASE("pipeline setters refuse empty stages, wrong links and changes after attach", "[ptp][pipeline]") {
+    Network net(3);
+    auto a = add_ptp_host(net, "A", std::make_unique<PeriodicSource>(SimTime{}, SimTime::from_ms(1), 800, 2), std::make_unique<Sink>());
+    auto b = add_ptp_host(net, "B", std::make_unique<Sink>(), std::make_unique<Sink>());
+    LinkAttrs la;
+    la.delay = SimTime::from_us(10);
+    auto l = *net.add_ptp_link("l", Endpoint{a.node, a.tx, a.rx}, Endpoint{b.node, b.tx, b.rx}, la);
+    auto bus = *net.add_bus("bus", LinkAttrs{});
+    auto r = *net.add_node("R");
+    TxChannelAttrs rt;
+    rt.data_rate_bps = 1e6;
+    auto rtx = *net.add_transmitter(r, "rtx", LinkKind::Radio, {rt});
+    auto rp = *net.add_processor(r, "p", std::make_unique<Sink>());
+
+    PtpPipeline no_error = default_ptp_pipeline();
+    no_error.error = {};
+    auto e = net.set_ptp_pipeline(l, no_error);
+    REQUIRE_FALSE(e);
+    REQUIRE(e.error().code == Errc::InvalidArgument);
+    REQUIRE(net.set_ptp_pipeline(999, default_ptp_pipeline()).error().code == Errc::UnknownName);
+    REQUIRE(net.set_bus_pipeline(l, default_bus_pipeline()).error().code == Errc::Topology);  // ptp link
+    REQUIRE(net.set_ptp_pipeline(bus, default_ptp_pipeline()).error().code == Errc::Topology);  // bus
+    BusPipeline no_coll = default_bus_pipeline();
+    no_coll.coll = {};
+    REQUIRE(net.set_bus_pipeline(bus, no_coll).error().code == Errc::InvalidArgument);
+    RadioPipeline no_snr = default_radio_pipeline();
+    no_snr.snr = {};
+    REQUIRE(net.set_radio_pipeline(no_snr).error().code == Errc::InvalidArgument);
+    REQUIRE(net.set_module_radio_pipeline(r, rtx, no_snr).error().code == Errc::InvalidArgument);
+    REQUIRE(net.set_module_radio_pipeline(r, rp, default_radio_pipeline()).error().code == Errc::Topology);  // processor
+    RadioPipeline no_group = default_radio_pipeline();
+    no_group.rxgroup = {};  // optional stage
+    REQUIRE(net.set_radio_pipeline(no_group));
+    REQUIRE(net.set_ptp_pipeline(l, default_ptp_pipeline()));
+    REQUIRE(net.set_bus_pipeline(bus, default_bus_pipeline()));
+    REQUIRE(net.set_module_radio_pipeline(r, rtx, default_radio_pipeline()));
+
+    auto part = partition_network(net, 1);
+    kernel::Simulation sim(kernel::Config{1, 1});
+    REQUIRE(net.attach(sim, part));
+    REQUIRE(net.set_ptp_pipeline(l, default_ptp_pipeline()).error().code == Errc::InvalidArgument);
+    REQUIRE(net.set_bus_pipeline(bus, default_bus_pipeline()).error().code == Errc::InvalidArgument);
+    REQUIRE(net.set_radio_pipeline(default_radio_pipeline()).error().code == Errc::InvalidArgument);
+    REQUIRE(net.set_module_radio_pipeline(r, rtx, default_radio_pipeline()).error().code == Errc::InvalidArgument);
+    REQUIRE(net.run(sim, SimTime::from_ms(10)));
+    REQUIRE(net.rx_channel(b.node, b.rx, 0).packets_accepted == 2);
+}
+
+TEST_CASE("packets handed to an unconnected transmitter are counted and traced as drops", "[ptp]") {
+    Network net(4);
+    const auto na = *net.add_node("A");
+    auto src = *net.add_processor(na, "src", std::make_unique<PeriodicSource>(SimTime{}, SimTime::from_ms(1), 800, 4));
+    TxChannelAttrs ta;
+    ta.data_rate_bps = 1e6;
+    auto tx = *net.add_transmitter(na, "tx", LinkKind::PointToPoint, {ta});
+    REQUIRE(net.add_stream(na, StreamSpec{src, 0, tx, 0}));
+    auto bsrc = *net.add_processor(na, "bsrc", std::make_unique<PeriodicSource>(SimTime{}, SimTime::from_ms(1), 800, 2));
+    auto btx = *net.add_transmitter(na, "btx", LinkKind::Bus, {ta});
+    REQUIRE(net.add_stream(na, StreamSpec{bsrc, 0, btx, 0}));
+    net.enable_trace(true);
+    REQUIRE(run_network(net, SimTime::from_ms(100)));
+    REQUIRE(net.tx_channel(na, tx, 0).packets_sent == 0);
+    REQUIRE(net.tx_channel(na, tx, 0).packets_dropped == 4);
+    REQUIRE(net.tx_channel(na, btx, 0).packets_dropped == 2);
+    std::size_t drops = 0;
+    for (const auto& t : net.trace(na))
+        if (t.what.starts_with("tx drop (unconnected)")) ++drops;
+    REQUIRE(drops == 6);
+}
+
+TEST_CASE("run() is one-shot and name lookups use an index", "[ptp]") {
+    Network net(5);
+    auto a = add_ptp_host(net, "A", std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(1), 800, 2), std::make_unique<Sink>());
+    auto b = add_ptp_host(net, "B", std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(1), 800, 2), std::make_unique<Sink>());
+    LinkAttrs la;
+    la.data_rate_bps = 1e6;
+    la.delay = SimTime::from_us(10);
+    la.ber = 1e-3;
+    REQUIRE(net.add_ptp_link("l", Endpoint{a.node, a.tx, a.rx}, Endpoint{b.node, b.tx, b.rx}, la));
+    REQUIRE_FALSE(net.add_ptp_link("l", Endpoint{a.node, a.tx, a.rx}, Endpoint{b.node, b.tx, b.rx}, la));  // duplicate name
+    REQUIRE(net.find_node("A") == a.node);
+    REQUIRE(net.find_node("B") == b.node);
+    REQUIRE_FALSE(net.find_node("C").has_value());
+    REQUIRE(net.find_link("l") == 0u);
+    REQUIRE_FALSE(net.find_link("nope").has_value());
+    auto part = partition_network(net, 1);
+    kernel::Simulation sim(kernel::Config{1, 1});
+    REQUIRE(net.attach(sim, part));
+    REQUIRE(net.run(sim, SimTime::from_ms(50)));
+    const auto* loss = net.stats().find("l", "low-level point-to-point.packet loss ratio");
+    REQUIRE(loss != nullptr);
+    REQUIRE(loss->count() == 4);
+    // A second run would fold the per-direction shadows into the published statistic again.
+    auto again = net.run(sim, SimTime::from_ms(100));
+    REQUIRE_FALSE(again);
+    REQUIRE(again.error().code == Errc::InvalidArgument);
+    REQUIRE(loss->count() == 4);
+}

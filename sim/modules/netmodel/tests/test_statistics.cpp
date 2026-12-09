@@ -3,6 +3,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 
 #include "netlab/results/reader.hpp"
@@ -164,4 +165,64 @@ TEST_CASE("statistics kinds, vectors and results writing", "[statistics]") {
     REQUIRE(vec->size() == 5);
     REQUIRE(vec->at(0).first == SimTime::from_ms(9).ps());
     std::filesystem::remove_all(dir);
+}
+
+TEST_CASE("duplex low-level link statistics merge both directions deterministically", "[statistics]") {
+    auto build_and_run = [](std::uint32_t partitions, std::uint32_t threads) {
+        Network net(3);
+        auto a = add_ptp_host(net, "A", std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(10), 8000, 5), std::make_unique<Sink>());
+        auto b = add_ptp_host(net, "B", std::make_unique<PeriodicSource>(SimTime::from_ms(2), SimTime::from_ms(10), 8000, 3), std::make_unique<Sink>());
+        LinkAttrs la;
+        la.data_rate_bps = 1e6;
+        la.delay = SimTime::from_ms(1);
+        la.ber = 1e-3;
+        REQUIRE(net.add_ptp_link("l", Endpoint{a.node, a.tx, a.rx}, Endpoint{b.node, b.tx, b.rx}, la));
+        net.request_vectors("l", "low-level point-to-point.packet loss ratio");
+        REQUIRE(run_network(net, SimTime::from_ms(200), partitions, threads));
+        const auto* ber = net.stats().find("l", "low-level point-to-point.bit error rate");
+        const auto* epp = net.stats().find("l", "low-level point-to-point.bit errors per packet");
+        const auto* loss = net.stats().find("l", "low-level point-to-point.packet loss ratio");
+        REQUIRE((ber && epp && loss));
+        REQUIRE(net.stats().find("l", "low-level point-to-point.bit error rate -->") == nullptr);
+        REQUIRE(ber->count() == 8);  // 5 A->B + 3 B->A receptions
+        REQUIRE(epp->count() == 8);
+        REQUIRE(loss->count() == 8);
+        REQUIRE(loss->vector_enabled());
+        REQUIRE(loss->series().size() == 8);
+        for (std::size_t i = 1; i < loss->series().size(); ++i) REQUIRE(loss->series()[i - 1].first <= loss->series()[i].first);
+        // the per-channel statistics stay per direction
+        REQUIRE(net.stats().find("B.rx.channel [0]", "point-to-point receiver.bit errors per packet")->count() == 5);
+        REQUIRE(net.stats().find("A.rx.channel [0]", "point-to-point receiver.bit errors per packet")->count() == 3);
+        REQUIRE_THAT(epp->sum(), WithinRel(static_cast<double>(net.rx_channel(a.node, a.rx, 0).bit_errors + net.rx_channel(b.node, b.rx, 0).bit_errors), 1e-12));
+        return std::tuple{ber->samples().mean(), epp->samples().stddev(), loss->samples().mean(), loss->series()};
+    };
+    auto seq = build_and_run(1, 1);
+    auto par = build_and_run(2, 2);
+    REQUIRE(seq == par);  // bit-identical whatever the partitioning (fixed merge order)
+}
+
+TEST_CASE("statistic registration scales to thousands of nodes", "[statistics][performance]") {
+    // 2000 hosts in a duplex chain: ~90k statistics. Registration must be O(n log n); the former
+    // linear find per add took tens of seconds here.
+    Network net(1);
+    const std::size_t n = 2000;
+    std::vector<PtpHost> hosts;
+    hosts.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) hosts.push_back(add_ptp_host(net, "h" + std::to_string(i), std::make_unique<Sink>(), std::make_unique<Sink>()));
+    for (std::size_t i = 0; i + 1 < n; ++i) {
+        // a second receiver/transmitter pair per hop keeps every host usable as a chain member
+        auto tx2 = *net.add_transmitter(hosts[i].node, "tx2", LinkKind::PointToPoint, {TxChannelAttrs{}});
+        auto rx2 = *net.add_receiver(hosts[i].node, "rx2", LinkKind::PointToPoint, {RxChannelAttrs{}});
+        LinkAttrs la;
+        la.delay = SimTime::from_us(1);
+        REQUIRE(net.add_ptp_link("l" + std::to_string(i), Endpoint{hosts[i].node, tx2, rx2}, Endpoint{hosts[i + 1].node, hosts[i + 1].tx, hosts[i + 1].rx}, la));
+    }
+    auto part = partition_network(net, 1);
+    kernel::Simulation sim(kernel::Config{1, 1});
+    const auto t0 = std::chrono::steady_clock::now();
+    REQUIRE(net.attach(sim, part));
+    const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    REQUIRE(net.stats().size() > 80000);
+    REQUIRE(net.stats().find("h1999.sink", "Traffic Sink.End-to-End Delay (sec)") != nullptr);
+    REQUIRE(secs < 20.0);  // generous for sanitizer builds on a loaded machine; quadratic registration takes minutes
 }

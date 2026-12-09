@@ -204,3 +204,32 @@ TEST_CASE("radio chanmatch classifies by band, rate, code and modulation", "[pip
     p.power(td, sc);
     REQUIRE_THAT(td.rcvd_power_w, WithinRel(0.5, 1e-12));
 }
+
+TEST_CASE("standard modulation curves match committed reference values", "[pipeline]") {
+    // The seven textbook curves are generated from libm (erfc/exp/pow) at start-up, so their
+    // sampled points are not guaranteed bit-identical across libm implementations (documented in
+    // sim/docs/netmodel.md §8). These reference values, computed with glibc and committed here,
+    // pin the formulas: a changed formula or a grossly different libm fails this test instead of
+    // silently shifting every radio BER.
+    auto t = ModulationTable::standard();
+    struct Ref {
+        const char* name;
+        double snr_db;
+        double ber;
+    };
+    // 0.5 erfc(sqrt(g)) for bpsk/qpsk/msk, 0.5 exp(-g) for dpsk, 0.5 exp(-g/2) for fsk,
+    // 0.75 Q(sqrt(4g/5)) for qam16, (7/12) Q(sqrt(6g/21)) for qam64; g = 10^(snr_db/10).
+    constexpr Ref refs[] = {
+        {"bpsk", 0.0, 0.078649603525142567},      {"bpsk", 4.0, 0.012500818040737554},
+        {"bpsk", 10.0, 3.872108215522037e-06},    {"qpsk", 10.0, 3.872108215522037e-06},
+        {"msk", 6.0, 0.0023882907809328071},      {"dpsk", 10.0, 2.2699964881242427e-05},
+        {"fsk", 10.0, 0.0033689734995427335},     {"qam16", 10.0, 0.0017541506178927247},
+        {"qam64", 10.0, 0.026532609826146018},
+    };
+    for (const auto& r : refs) {
+        const auto* c = t.find(r.name);
+        REQUIRE(c != nullptr);
+        // The grid holds every 0.5 dB, so the reference SNRs are exact grid points.
+        REQUIRE_THAT(c->ber(r.snr_db), WithinRel(r.ber, 1e-12));
+    }
+}

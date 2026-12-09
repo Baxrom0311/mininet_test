@@ -227,3 +227,84 @@ TEST_CASE("instantiate: options and errors", "[instantiate]") {
     REQUIRE(nr.rx_channel(r1, *nr.find_module(r1, "rx"), 0).packets_received > 0);
     REQUIRE(nr.rx_channel(r1, *nr.find_module(r1, "rx"), 0).packets_accepted > 0);
 }
+
+namespace {
+void set_module_attr(Model& m, std::size_t module, const std::string& name, Value v) {
+    for (auto& a : m.node_models[0].modules[module].attrs)
+        if (a.name == name) {
+            a.value = std::move(v);
+            return;
+        }
+    m.node_models[0].modules[module].attrs.push_back({name, std::move(v)});
+}
+}  // namespace
+
+TEST_CASE("instantiate: channel count must be a positive integer (no UB on huge doubles)", "[instantiate]") {
+    for (Value v : {Value::real(1e300), Value::real(0.0), Value::integer(0), Value::integer(-3), Value::real(1.5), Value::string("two")}) {
+        Model m = make_model();
+        set_module_attr(m, 1, "channel count", v);
+        auto inst = instantiate(m, make_registry());
+        REQUIRE_FALSE(inst.has_value());
+        REQUIRE(inst.error().code == Errc::Model);
+    }
+    Model m = make_model();
+    set_module_attr(m, 1, "channel count", Value::real(2.0));  // integral double is fine
+    set_module_attr(m, 2, "channel count", Value::integer(2));
+    auto inst = instantiate(m, make_registry());
+    REQUIRE(inst.has_value());
+    auto h1 = *inst->network->find_node("h1");
+    REQUIRE(inst->network->channel_count(h1, *inst->network->find_module(h1, "tx")) == 2);
+}
+
+TEST_CASE("instantiate: numeric 'Distance Based' sentinel, delay range and OPNET attribute spelling", "[instantiate]") {
+    Model m = make_model();
+    m.scenarios[0].overrides.erase(m.scenarios[0].overrides.begin());  // drop the delay override
+    std::erase_if(m.nodes[1].attrs, [](const NamedValue& a) { return a.name == "trajectory" || a.name == "altitude"; });  // static h2 at (3000, 4000)
+    m.links[0].attrs.push_back({"delay", Value::real(1e15)});           // OPNET's numeric "Distance Based"
+    m.links[0].attrs.push_back({"Propagation Speed", Value::real(2e8)});
+    auto inst = instantiate(m, make_registry());
+    REQUIRE(inst.has_value());
+    const auto& la = inst->network->link_attrs(0);
+    REQUIRE(la.distance_based);
+    REQUIRE(la.propagation_speed_mps == 2e8);
+    auto cons = inst->network->partition_constraints();
+    REQUIRE(cons.size() == 1);
+    REQUIRE(cons[0].min_delay == SimTime::from_us(25));  // 5000 m / 2e8 m/s
+    REQUIRE(run_network(*inst->network, SimTime::from_ms(50)));
+
+    Model big = make_model();
+    big.scenarios[0].overrides.erase(big.scenarios[0].overrides.begin());
+    big.links[0].attrs.push_back({"delay", Value::real(1e8)});  // 3 years: does not fit int64 picoseconds
+    auto bad = instantiate(big, make_registry());
+    REQUIRE_FALSE(bad.has_value());
+    REQUIRE(bad.error().code == Errc::Model);
+}
+
+TEST_CASE("instantiate: receiver-module attributes are scalars; radio modulation defaults to bpsk", "[instantiate]") {
+    Model m = make_model();
+    set_module_attr(m, 2, "ecc threshold", Value::list({Value::real(0.0), Value::real(1.0)}));
+    auto bad = instantiate(m, make_registry());
+    REQUIRE_FALSE(bad.has_value());
+    REQUIRE(bad.error().code == Errc::Model);
+    Model m2 = make_model();
+    set_module_attr(m2, 2, "noise figure", Value::list({Value::real(2.0)}));
+    REQUIRE_FALSE(instantiate(m2, make_registry()).has_value());
+    Model m3 = make_model();
+    set_module_attr(m3, 2, "channel count", Value::integer(2));
+    set_module_attr(m3, 1, "channel count", Value::integer(2));
+    set_module_attr(m3, 2, "noise figure", Value::real(3.0));
+    set_module_attr(m3, 2, "transceiver", Value::enumerated("radio"));
+    set_module_attr(m3, 1, "transceiver", Value::enumerated("radio"));
+    m3.links.clear();
+    auto inst = instantiate(m3, make_registry());
+    REQUIRE(inst.has_value());
+    auto h1 = *inst->network->find_node("h1");
+    auto rx = *inst->network->find_module(h1, "rx");
+    auto tx = *inst->network->find_module(h1, "tx");
+    for (std::uint32_t ch = 0; ch < 2; ++ch) {
+        REQUIRE(inst->network->rx_channel(h1, rx, ch).attrs.noise_figure == 3.0);
+        REQUIRE(inst->network->rx_channel(h1, rx, ch).attrs.ecc_threshold == 1.0);
+        REQUIRE(inst->network->rx_channel(h1, rx, ch).attrs.modulation == "bpsk");
+        REQUIRE(inst->network->tx_channel(h1, tx, ch).attrs.modulation == "bpsk");
+    }
+}

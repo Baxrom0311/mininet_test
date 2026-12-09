@@ -180,7 +180,105 @@ TEST_CASE("radio: closure range, chanmatch ignore and mobility-aware propagation
     REQUIRE(cl != nullptr);
     REQUIRE(cl->samples().max() == 2.0);  // C and D at t = 1 ms
     REQUIRE(cl->samples().min() == 1.0);  // only C later
+    // Percentages: closure relative to the receiver group (3 candidates), channel match relative to
+    // the channels that passed closure (first packet: 2 passed, 1 valid + 1 ignore -> 50 % each;
+    // later packets: 1 passed, ignore -> 100 % ignore, 0 % valid).
+    auto* clp = net.stats().find("A.tx.channel [0]", "radio transmitter.% of receiver channels passing closure stage");
+    auto* vlp = net.stats().find("A.tx.channel [0]", "radio transmitter.% of receiver channels marked \"valid\" by channel match stage");
+    auto* igp = net.stats().find("A.tx.channel [0]", "radio transmitter.% of receiver channels marked \"ignore\" by channel match stage");
+    REQUIRE((clp && vlp && igp));
+    REQUIRE_THAT(clp->samples().max(), WithinRel(200.0 / 3.0, 1e-12));
+    REQUIRE_THAT(clp->samples().min(), WithinRel(100.0 / 3.0, 1e-12));
+    REQUIRE(vlp->samples().max() == 50.0);
+    REQUIRE(vlp->samples().min() == 0.0);
+    REQUIRE(igp->samples().min() == 50.0);
+    REQUIRE(igp->samples().max() == 100.0);
+    REQUIRE(igp->count() == 3);
     // mobility: D's position at 100 ms
     REQUIRE_THAT(net.position(d.node, SimTime::from_ms(100)).x, WithinRel(100 + 9900 * 0.5, 1e-12));
+    (void)a;
+}
+
+TEST_CASE("radio receivers default to bpsk and must name a known modulation curve", "[radio]") {
+    REQUIRE(RxChannelAttrs{}.modulation == "bpsk");
+    REQUIRE(TxChannelAttrs{}.modulation == "bpsk");
+    Network net(35);
+    auto a = add_radio(net, "A", {0, 0, 0}, std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(10), 8000, 2), tx_attrs(0.1, 1e6, 2.4e9, 20e6, "mymod"),
+                       rx_attrs(1e6, 2.4e9, 20e6, "mymod"));
+    auto b = add_radio(net, "B", {1000, 0, 0}, std::make_unique<Sink>(), tx_attrs(0.1, 1e6, 2.4e9, 20e6, "mymod"), rx_attrs(1e6, 2.4e9, 20e6, "mymod"));
+    {
+        auto part = partition_network(net, 1);
+        kernel::Simulation sim(kernel::Config{1, 1});
+        auto r = net.attach(sim, part);
+        REQUIRE_FALSE(r);  // 'mymod' is not in the table: would otherwise be silently error free
+        REQUIRE(r.error().code == Errc::InvalidArgument);
+    }
+    net.modulations().add("mymod", *ModulationCurve::from_points({{-10.0, 0.5}, {60.0, 0.5}}));  // always half the bits wrong
+    REQUIRE(run_network(net, SimTime::from_seconds(1)));
+    REQUIRE(net.rx_channel(b.node, b.rx, 0).packets_received == 2);
+    REQUIRE(net.rx_channel(b.node, b.rx, 0).packets_rejected == 2);
+    REQUIRE(net.rx_channel(b.node, b.rx, 0).bit_errors > 7000);
+    (void)a;
+}
+
+TEST_CASE("radio receiver throughput counts accepted packets only", "[radio]") {
+    Network net(36);
+    auto a = add_radio(net, "A", {0, 0, 0}, std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(10), 8000, 4), tx_attrs(0.1, 1e6, 2.4e9, 20e6, "half"),
+                       rx_attrs(1e6, 2.4e9, 20e6, "half"));
+    auto b = add_radio(net, "B", {1000, 0, 0}, std::make_unique<Sink>(), tx_attrs(0.1, 1e6, 2.4e9, 20e6, "half"), rx_attrs(1e6, 2.4e9, 20e6, "half"));
+    net.modulations().add("half", *ModulationCurve::from_points({{-10.0, 0.5}, {60.0, 0.5}}));
+    RadioDefaults rd;
+    rd.include_same_node = false;
+    REQUIRE(net.set_radio_pipeline(default_radio_pipeline(rd)));
+    REQUIRE(run_network(net, SimTime::from_seconds(1)));
+    const auto& rx = net.rx_channel(b.node, b.rx, 0);
+    REQUIRE(rx.packets_received == 4);
+    REQUIRE(rx.packets_accepted == 0);
+    auto* thr = net.stats().find("B.rx.channel [0]", "radio receiver.throughput (packets/sec)");
+    REQUIRE(thr != nullptr);
+    REQUIRE(thr->count() == 0);  // nothing successfully received
+    auto* loss = net.stats().find("B.rx.channel [0]", "radio receiver.packet loss ratio");
+    REQUIRE(loss->count() == 4);
+    REQUIRE(loss->samples().mean() == 1.0);
+    (void)a;
+}
+
+TEST_CASE("radio receiver statwires carry received power and busy transitions", "[radio][statwire]") {
+    // The statwire fan-out of the transceiver-published statistics is resolved once in attach();
+    // this covers the two radio receiver wires (busy and received power) besides the ptp/bus ones.
+    Network net(37);
+    const double pt = 0.1, d = 1000.0;
+    auto a = add_radio(net, "A", {0, 0, 0}, std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(10), 8000, 2), tx_attrs(pt),
+                       rx_attrs());
+    auto b = add_radio(net, "B", {d, 0, 0}, std::make_unique<Sink>(), tx_attrs(pt), rx_attrs());
+    auto rec = std::make_unique<Recorder>();
+    auto* mac = rec.get();
+    auto mac_mod = *net.add_processor(b.node, "mac", std::move(rec));
+    StatWireSpec pw;
+    pw.src = b.rx;
+    pw.src_stat = "channel [0] radio receiver.received power (W)";
+    pw.dst = mac_mod;
+    pw.dst_stat = "rx power";
+    REQUIRE(net.add_statwire(b.node, pw));
+    StatWireSpec bw = pw;
+    bw.src_stat = "channel [0] radio receiver.busy";
+    bw.dst_stat = "rx busy";
+    REQUIRE(net.add_statwire(b.node, bw));
+    RadioDefaults rd;
+    rd.include_same_node = false;
+    REQUIRE(net.set_radio_pipeline(default_radio_pipeline(rd)));
+    REQUIRE(run_network(net, SimTime::from_seconds(1)));
+
+    const double centre = 2.4e9 + 10e6;
+    const double expect = pt * std::pow(kSpeedOfLight / centre / (4 * std::numbers::pi * d), 2);
+    std::vector<Recorder::Sample> power, busy;
+    for (const auto& s : mac->wires) (s.wire == 0 ? power : busy).push_back(s);
+    REQUIRE(power.size() == 2);  // one per valid reception start
+    REQUIRE(busy.size() == 4);   // 1 at every rx start, 0 when the channel falls idle
+    for (const auto& s : power) REQUIRE_THAT(s.value, WithinRel(expect, 1e-12));
+    REQUIRE(busy[0].value == 1.0);
+    REQUIRE(busy[1].value == 0.0);
+    REQUIRE(busy[0].time == power[0].time);
+    REQUIRE(busy[1].time == busy[0].time + SimTime::from_ms(8));  // 8000 bits at 1 Mbit/s
     (void)a;
 }
