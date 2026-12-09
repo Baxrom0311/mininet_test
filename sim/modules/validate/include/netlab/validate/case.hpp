@@ -79,6 +79,13 @@ struct ValidationCase {
 
     // The reference simulator's side of the case.
     std::string opnet_scenario;  // `net_name` for the batch runner, empty when there is none
+    // How the reference run is told to record the statistics at all. Its batch runner collects
+    // vectors only for the probes of a probe file, or - if asked - for every global statistic;
+    // with neither, a full-length run produces an empty result container and there is nothing to
+    // export. So a case with a scenario needs one of the two: the path of its probe file (.pb.m)
+    // as the VM sees it, or `opnet_record_gstats = true`.
+    std::string opnet_probe;
+    bool opnet_record_gstats = false;
     std::string opnet_note;
 
     Window window() const;

@@ -50,9 +50,11 @@ nl_vm() {
 # The simulator's executables, quoted for cmd.exe.
 nl_exe() { printf '"%s\\%s.exe"' "$NETLAB_OPNET_BIN" "$1"; }
 
-# nl_stage_header <tool> <mode> <format> <net_name> <seed> <command>
+# nl_stage_header <tool> <mode> <format> <net_name> <seed> <command> <selection> [window]
 # Writes the provenance block that every staging file starts with; the parser in
-# sim/modules/validate/src/opnet_export.cpp reads it to learn the column layout.
+# sim/modules/validate/src/opnet_export.cpp reads it to learn the column layout, how the run was
+# told to record statistics at all, and - for a summary export - which simulated interval the
+# numbers cover.
 nl_stage_header() {
   printf '#!netlab-opnet-export 1\n'
   printf '#@tool     %s\n' "$1"
@@ -61,6 +63,8 @@ nl_stage_header() {
   printf '#@net_name %s\n' "$4"
   printf '#@seed     %s\n' "$5"
   printf '#@date     %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  [ -n "${7:-}" ] && printf '#@selection %s\n' "$7"
+  [ -n "${8:-}" ] && printf '#@window   %s\n' "$8"
   printf '#@command  %s\n' "$6"
   printf '# Everything below this line is the converter'"'"'s own output, unmodified.\n'
 }

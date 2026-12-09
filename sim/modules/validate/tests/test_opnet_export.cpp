@@ -265,3 +265,87 @@ TEST_CASE("a reference sample must know which seed produced it", "[validate][exp
     INFO(r.error().message);
     CHECK(r.error().message.find("seed") != std::string::npos);
 }
+
+TEST_CASE("a summary export is a window reference only once it is clipped", "[validate][export]") {
+    auto doc = load_export(data("export_vector_header.txt"));
+    REQUIRE(doc.has_value());
+    REQUIRE(doc->header.has_window);
+    CHECK(doc->header.window_start == 200.0);
+    CHECK(doc->header.window_end == 2000.0);
+    CHECK(doc->header.selection.find("probe=") == 0);
+    const StatKey delay{"srv.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean};
+    const std::vector<StatMapping> m{{"...sink.Traffic Sink.End-to-End Delay (seconds)", delay}};
+
+    const auto two = [](ExportDocument d) {
+        std::vector<ExportDocument> v{d, d};
+        v[1].header.seed = d.header.seed + 1;
+        return v;
+    };
+
+    SECTION("an unclipped summary export cannot answer a windowed question") {
+        // op_cvov's header columns summarise the whole file. For a case that discards a 200 s
+        // warm-up of a 2000 s run, a whole-run sample mean still contains the transient the case
+        // deliberately throws away, and count/sum are off by the warm-up's share - about 10%.
+        ExportDocument whole = *doc;
+        whole.header.has_window = false;
+        auto r = build_reference("mm1-queue", two(whole), m, win(200, 2000));
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("warm-up") != std::string::npos);
+        // Without a warm-up the whole file *is* the window, so it is accepted.
+        CHECK(build_reference("mm1-queue", two(whole), m, win(0, 2000)).has_value());
+    }
+    SECTION("a clipped export must be clipped to this case's window") {
+        auto r = build_reference("mm1-queue", two(*doc), m, win(300, 2000));
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("declares the window") != std::string::npos);
+    }
+    SECTION("the window the export declares reaches the reference file") {
+        auto r = build_reference("mm1-queue", two(*doc), m, win(200, 2000));
+        REQUIRE(r.has_value());
+        CHECK(r->meta_value("export-window") == "200..2000 s");
+        CHECK(r->meta_value("selection").find("probe=") == 0);
+    }
+    SECTION("a series export clipped to less than the window is refused") {
+        auto series = load_export(data("export_vector_data_seed1001.txt"));
+        REQUIRE(series.has_value());
+        series->header.has_window = true;
+        series->header.window_start = 400;
+        series->header.window_end = 2000;
+        auto r = build_reference("mm1-queue", two(*series), m, win(200, 2000));
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("does not cover") != std::string::npos);
+    }
+}
+
+TEST_CASE("the two column-format strings do not share a vocabulary", "[validate][export]") {
+    // op_cvov's `vector_data_format` documents nine letters - the per-statistic preamble lines.
+    // Everything numeric belongs to `vector_header_format` alone, and the help says the file-name
+    // column is "required to display the following elements". Accepting the union would let us
+    // parse a staging file the converter could never have produced and silently ignore the columns
+    // it would not have printed.
+    const auto header = [](const char* fmt, const char* mode) {
+        return std::string("#!netlab-opnet-export 1\n#@tool op_cvov\n#@mode ") + mode + "\n#@format " + fmt +
+               "\n#@net_name demo\n#@seed 1\n";
+    };
+    CHECK(parse_export_header(header("HOS#", "vector_data")).has_value());
+    CHECK(parse_export_header(header("HOSF#tT-vsmM", "vector_header")).has_value());
+
+    auto numeric_in_data = parse_export_header(header("HOS#t-", "vector_data"));
+    REQUIRE_FALSE(numeric_in_data.has_value());
+    INFO(numeric_in_data.error().message);
+    CHECK(numeric_in_data.error().message.find("does not belong to a vector_data export") != std::string::npos);
+
+    auto filler_in_data = parse_export_header(header("HOS #", "vector_data"));
+    CHECK_FALSE(filler_in_data.has_value());
+
+    auto no_file_column = parse_export_header(header("HOS#t-", "vector_header"));
+    REQUIRE_FALSE(no_file_column.has_value());
+    INFO(no_file_column.error().message);
+    CHECK(no_file_column.error().message.find("'F'") != std::string::npos);
+
+    // A header format without numeric columns needs no F.
+    CHECK(parse_export_header(header("HOS#", "vector_header")).has_value());
+}

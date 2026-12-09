@@ -202,6 +202,17 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
     if (req.seeds.empty()) return fail(Errc::InvalidArgument, "no seeds to run");
     if (req.patterns.empty()) return fail(Errc::InvalidArgument, "no statistic patterns to export");
     if (req.staging_dir.empty()) return fail(Errc::InvalidArgument, "no staging directory");
+    if (req.probe_file.empty() && !req.record_gstats)
+        return fail(Errc::InvalidArgument,
+                    "no statistic selection: the reference run has to be given a probe file or asked to record every "
+                    "global statistic, otherwise it records no vectors and there is nothing to export");
+    if (!req.probe_file.empty() && req.record_gstats)
+        return fail(Errc::InvalidArgument, "a probe file and record-every-global-statistic are mutually exclusive");
+    for (const auto& p : req.patterns)
+        if (p.find(',') != std::string::npos)
+            return fail(Errc::InvalidArgument,
+                        "statistic pattern '" + p + "' contains a comma, which separates the items of the converter's "
+                        "pattern list");
 
     const VmStatus st = probe_vm(opt);
     if (!st.available) return fail(Errc::Unavailable, st.detail + " - " + st.remedy);
@@ -215,6 +226,9 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
         if (!patterns.empty()) patterns += ';';
         patterns += p;
     }
+    const std::string selection = req.probe_file.empty() ? std::string("gstats") : ("probe=" + req.probe_file);
+    char window[80];
+    std::snprintf(window, sizeof window, "%.17g:%.17g", req.warmup_s, req.duration_s);
     std::vector<fs::path> out;
     for (std::uint64_t seed : req.seeds) {
         const fs::path file = req.staging_dir / ("seed-" + std::to_string(seed) + ".txt");
@@ -225,7 +239,9 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
                                             std::string(to_string(req.mode)),
                                             patterns,
                                             file.string(),
-                                            std::to_string(opt.run_timeout_s)};
+                                            std::to_string(opt.run_timeout_s),
+                                            selection,
+                                            window};
         auto r = run_command(argv, opt.run_timeout_s + 60);
         if (!r) return std::unexpected(r.error());
         if (r->timed_out)
@@ -240,6 +256,14 @@ Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const
     }
     return out;
 }
+
+namespace {
+
+std::string selection_of(const ValidationCase& c) {
+    return c.opnet_probe.empty() ? std::string("record_gstats TRUE") : ("probe " + c.opnet_probe);
+}
+
+}  // namespace
 
 Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& reference_root, const VmOptions& opt) {
     if (auto r = c.validate(); !r) return std::unexpected(r.error());
@@ -260,10 +284,19 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
     if (mappings.empty())
         return fail(Errc::InvalidArgument,
                     "case '" + c.id + "': every statistic is harness-derived, there is nothing to capture");
+    if (c.opnet_probe.empty() && !c.opnet_record_gstats)
+        return fail(Errc::InvalidArgument,
+                    "case '" + c.id + "': the reference scenario names no probe file (opnet_probe) and does not ask "
+                    "for every global statistic (opnet_record_gstats). Its batch runner records vectors only for the "
+                    "probes of a probe file or for all global statistics, so the run would produce an empty result "
+                    "container - see sim/docs/validation.md section 5");
     FetchRequest req;
     req.scenario = c.opnet_scenario;
     req.seeds = c.seeds;
     req.duration_s = c.duration_s;
+    req.warmup_s = c.warmup_s;
+    req.probe_file = c.opnet_probe;
+    req.record_gstats = c.opnet_record_gstats;
     req.mode = ExportMode::VectorData;
     req.staging_dir = reference_root / c.id / "staging";
     for (const auto& m : mappings) req.patterns.push_back(m.opnet_pattern);
@@ -279,6 +312,7 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
     auto ref = build_reference(c.id, docs, mappings, c.window());
     if (!ref) return std::unexpected(ref.error());
     ref->meta.emplace_back("captured-by", "netlab-validate capture-reference");
+    ref->meta.emplace_back("statistic-selection", selection_of(c));
     ref->meta.emplace_back("case-duration", std::to_string(c.duration_s) + " s");
     const fs::path file = reference_file(reference_root, c.id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, file); !r) return std::unexpected(r.error());

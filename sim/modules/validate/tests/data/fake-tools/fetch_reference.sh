@@ -3,7 +3,8 @@
 # staging file in the same format, with synthetic numbers that depend on the seed, so the capture
 # path (fetch -> parse -> map -> reference file) can be exercised end to end without the VM.
 #
-# usage: fetch_reference.sh <net_name> <seed> <duration_s> <mode> <patterns> <out_file> [timeout_s]
+# usage: fetch_reference.sh <net_name> <seed> <duration_s> <mode> <patterns> <out_file> \
+#                           [timeout_s] [selection] [window]
 set -u
 net_name="$1"
 seed="$2"
@@ -11,6 +12,14 @@ duration="$3"
 mode="$4"
 patterns="$5"
 out_file="$6"
+selection="${8:-}"
+
+# The real script refuses a run without a statistic selection, because the batch runner would
+# record no vectors at all; the double has to refuse it too, or the test would not notice.
+case "$selection" in
+  probe=?*|gstats) ;;
+  *) echo "fake fetch: no statistic selection ('$selection')" >&2; exit 64 ;;
+esac
 
 [ "$mode" = "vector_data" ] || { echo "fake fetch: only vector_data is implemented" >&2; exit 64; }
 case "$patterns" in
@@ -33,6 +42,7 @@ mkdir -p "$(dirname -- "$out_file")" || exit 1
   printf '#@net_name %s\n' "$net_name"
   printf '#@seed     %s\n' "$seed"
   printf '#@date     2026-12-09T00:00:00Z\n'
+  printf '#@selection %s\n' "$selection"
   printf '#@command  fake fetch_reference.sh (test double, no simulator involved)\n'
   printf 'top.srv.sink.Traffic Sink.End-to-End Delay (seconds)\nsink\nTraffic Sink.End-to-End Delay (seconds)\n2\n'
   printf '300\t%s\n1900\t%s\n' "$delay" "$delay"

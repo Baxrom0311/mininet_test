@@ -15,14 +15,24 @@
 //   #@net_name <project>-<scenario>-DES-1
 //   #@seed     128
 //   #@date     2026-12-09T12:34:56Z
+//   #@selection probe=C:\\...\\mm1.pb.m        (or: gstats)
+//   #@window   200 2000
 //   #@command  <the converter command line, verbatim>
 //   <tab-separated rows exactly as the converter printed them>
 //
+// `#@selection` records how the run was told to record vectors at all (a probe file, or "record
+// every global statistic"); `#@window` records the simulated interval the export was clipped to,
+// in seconds, and is what lets a summary export stand for a measurement window.
+//
 // Column letters are the converter's own vocabulary (read off its built-in preference help on the
-// real installation, see sim/docs/validation.md): H hierarchical name, O object name, S statistic
-// name, R report, F file name, d date, h time of day, a annotation, # element count, t min time,
-// T max time, m min value, M max value, [ first value, ] last value, e expected value, - sample
-// mean, v variance, s standard deviation, and a space meaning "one filler column".
+// real installation, see sim/docs/validation.md). The two format strings do *not* share a
+// vocabulary, and the parser checks each against its own set:
+//   * the data format accepts H hierarchical name, O object name, S statistic name, R report,
+//     F file name, d date, h time of day, a annotation, # element count - one preamble line each;
+//   * the header format accepts those plus the numeric columns t min time, T max time, m (also
+//     printed as n) min value, M max value, [ first value, ] last value, e expected value,
+//     - sample mean, v variance, s standard deviation, and a space meaning "one filler column".
+//     The tool's help says F is required before any of the numeric columns is printed.
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -57,6 +67,15 @@ struct ExportHeader {
     std::string date;
     std::uint64_t seed = 0;
     bool has_seed = false;
+    // How the run was told to record the statistics ("probe=<file>" or "gstats"): a batch run
+    // records no vectors at all unless one of the two was asked for, so a staging file that does
+    // not say which was used cannot be audited.
+    std::string selection;
+    // The simulated interval the export was clipped to, in seconds. A summary export (one row per
+    // statistic) carries whole-*file* numbers, so it can only stand for a measurement window if
+    // the export itself was clipped to that window; this is where that is recorded.
+    double window_start = 0, window_end = 0;
+    bool has_window = false;
     std::vector<std::pair<std::string, std::string>> extra;
 };
 

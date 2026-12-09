@@ -223,6 +223,7 @@ TEST_CASE("fetching reference numbers fails gracefully when the VM is unavailabl
     req.scenario = "demo-mm1";
     req.seeds = {1, 2};
     req.duration_s = 100;
+    req.record_gstats = true;
     req.patterns = {"...Traffic Sink.End-to-End Delay (seconds)"};
     req.staging_dir = sandbox / "staging";
     auto r = fetch_opnet_exports(req, fake_options(sandbox));
@@ -239,6 +240,7 @@ TEST_CASE("a fetch request is checked before anything is started", "[validate][v
     ok.scenario = "demo";
     ok.seeds = {1};
     ok.patterns = {"..."};
+    ok.record_gstats = true;
     ok.staging_dir = sandbox / "s";
 
     FetchRequest no_scenario = ok;
@@ -254,6 +256,12 @@ TEST_CASE("a fetch request is checked before anything is started", "[validate][v
     FetchRequest no_patterns = ok;
     no_patterns.patterns.clear();
     CHECK_FALSE(fetch_opnet_exports(no_patterns, o).has_value());
+
+    FetchRequest no_selection = ok;
+    no_selection.record_gstats = false;
+    auto r2 = fetch_opnet_exports(no_selection, o);
+    REQUIRE_FALSE(r2.has_value());
+    CHECK(r2.error().message.find("statistic selection") != std::string::npos);
 }
 
 TEST_CASE("the whole capture path works against a test double of the scripts", "[validate][vm]") {
@@ -268,6 +276,7 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
     REQUIRE(base != nullptr);
     ValidationCase c = *base;
     c.opnet_scenario = "demo-mm1";
+    c.opnet_record_gstats = true;  // how the run is told to record anything at all
     c.seeds = {1001, 1002, 1003, 1004, 1005, 1006};
 
     auto file = capture_reference(c, reference_root, o);
@@ -283,6 +292,8 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
     CHECK(ref->meta_value("net_name") == "demo-mm1");
     CHECK_FALSE(ref->meta_value("command").empty());  // provenance: exactly what was run
     CHECK_FALSE(ref->meta_value("captured-by").empty());
+    CHECK(ref->meta_value("statistic-selection") == "record_gstats TRUE");
+    CHECK(ref->meta_value("selection") == "gstats");  // as the staging files declared it
     // Harness-derived numbers are skipped: they have no single counterpart to export and keep
     // their analytic reference.
     std::size_t capturable = 0;
@@ -319,6 +330,39 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
         INFO(r.error().message);
         CHECK(r.error().message.find("reference scenario") != std::string::npos);
     }
+    SECTION("a case that selects no statistic in the reference run is refused, not run") {
+        // The batch runner records vectors only for the probes of a probe file or - if asked - for
+        // every global statistic. With neither, a full-length run per seed would produce an empty
+        // result container and the conversion step would fail at the very end.
+        ValidationCase no_selection = c;
+        no_selection.opnet_record_gstats = false;
+        no_selection.opnet_probe.clear();
+        auto r = capture_reference(no_selection, reference_root, o);
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("opnet_probe") != std::string::npos);
+        CHECK(r.error().message.find("record") != std::string::npos);
+    }
+    SECTION("a probe file and record-every-global-statistic are mutually exclusive") {
+        ValidationCase both = c;
+        both.opnet_probe = "\\\\vm\\share\\demo.pb.m";
+        auto r = capture_reference(both, reference_root, o);
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("mutually exclusive") != std::string::npos);
+    }
+    SECTION("a pattern that cannot survive the converter's list syntax is refused") {
+        FetchRequest req;
+        req.scenario = "demo-mm1";
+        req.seeds = {1, 2};
+        req.record_gstats = true;
+        req.patterns = {"...Traffic Sink.Something, with a comma"};
+        req.staging_dir = sandbox / "staging-comma";
+        auto r = fetch_opnet_exports(req, o);
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("comma") != std::string::npos);
+    }
     SECTION("a case with nothing but derived statistics has nothing to capture") {
         ValidationCase all_derived = c;
         for (auto& t : all_derived.stats) t.derived = true;
@@ -352,8 +396,11 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     INFO(probe->output);
     CHECK(probe->output.find("op_runsim.exe") != std::string::npos);
 
-    auto fetch = run_command({(tools / "fetch_reference.sh").string(), "proj-mm1", "1001", "2000", "vector_data",
-                              "...sink.Traffic Sink.End-to-End Delay (seconds)", "/dev/null"},
+    const std::string fetch_sh = (tools / "fetch_reference.sh").string();
+    auto fetch = run_command({fetch_sh, "proj-mm1", "1001", "2000", "vector_data",
+                              "...sink.Traffic Sink.End-to-End Delay (seconds);...sink.Traffic Sink.Traffic Received "
+                              "(bits/sec)",
+                              "/dev/null", "900", "gstats", "200:2000"},
                              30);
     REQUIRE(fetch.has_value());
     INFO(fetch->output);
@@ -368,21 +415,53 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     // because that is the only thing the parser trusts.
     CHECK(fetch->output.find("#@format   HOS#") != std::string::npos);
     CHECK(fetch->output.find("#@seed     1001") != std::string::npos);
-    CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.End-to-End Delay (seconds)\"") !=
+    // The run has to be told to record something: without a probe file or record_gstats the batch
+    // runner collects no vectors at all and the export would be empty.
+    CHECK(fetch->output.find("-record_gstats TRUE") != std::string::npos);
+    CHECK(fetch->output.find("#@selection gstats") != std::string::npos);
+    // The converter's `m` preference is a base name, not a file name - no extension.
+    CHECK(fetch->output.find("-m \"\\\\172.30.0.1\\Data\\validate\\proj-mm1-s1001\"") != std::string::npos);
+    CHECK(fetch->output.find("-m \"\\\\172.30.0.1\\Data\\validate\\proj-mm1-s1001.ov\"") == std::string::npos);
+    // ... while -ov_file, which really is a file name, keeps the extension.
+    CHECK(fetch->output.find("-ov_file \"\\\\172.30.0.1\\Data\\validate\\proj-mm1-s1001.ov\"") !=
           std::string::npos);
+    // A string-list preference takes one comma-separated value; repeating the flag would be a
+    // second assignment and only the last pattern would survive.
+    CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.End-to-End Delay (seconds),...sink.Traffic "
+                             "Sink.Traffic Received (bits/sec)\"") != std::string::npos);
+    CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.End-to-End Delay (seconds)\" ") ==
+          std::string::npos);
+    // The series export is not clipped: the harness reduces it over the window itself and needs
+    // the sample before the window start for a time average.
+    CHECK(fetch->output.find("-vector_min_time") == std::string::npos);
 
-    auto header_mode = run_command({(tools / "fetch_reference.sh").string(), "proj-mm1", "7", "10", "vector_header",
-                                    "...", "/dev/null"},
+    auto probe_mode = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", "...", "/dev/null", "900",
+                                   "probe=\\\\vm\\share\\proj-mm1.pb.m", "0:10"},
+                                  30);
+    REQUIRE(probe_mode.has_value());
+    CHECK(probe_mode->exit_code == 0);
+    INFO(probe_mode->output);
+    CHECK(probe_mode->output.find("-probe \"\\\\vm\\share\\proj-mm1.pb.m\"") != std::string::npos);
+    CHECK(probe_mode->output.find("-record_gstats") == std::string::npos);
+    CHECK(probe_mode->output.find("#@selection probe=\\\\vm\\share\\proj-mm1.pb.m") != std::string::npos);
+
+    auto header_mode = run_command({fetch_sh, "proj-mm1", "7", "2000", "vector_header", "...", "/dev/null", "900",
+                                    "gstats", "200:2000"},
                                    30);
     REQUIRE(header_mode.has_value());
     CHECK(header_mode->exit_code == 0);
+    INFO(header_mode->output);
     CHECK(header_mode->output.find("-vector_header_format HOSF#tT-vsmM") != std::string::npos);
     CHECK(header_mode->output.find("#@format   HOSF#tT-vsmM") != std::string::npos);
+    // A summary export describes the whole file, so it must be clipped to the measurement window
+    // and must say so, or it would answer a windowed question with whole-run numbers.
+    CHECK(header_mode->output.find("-vector_min_time 200 -vector_max_time 2000") != std::string::npos);
+    CHECK(header_mode->output.find("#@window   200 2000") != std::string::npos);
 
     // Scalars live in the output-vector container, so the batch route to them is op_cvov -scalar;
     // op_cvos reads a separate .os file that a batch run never writes (see sim/docs/validation.md).
-    auto scalar_mode = run_command({(tools / "fetch_reference.sh").string(), "proj-mm1", "7", "10", "scalar_text",
-                                    "...", "/dev/null"},
+    auto scalar_mode = run_command({fetch_sh, "proj-mm1", "7", "10", "scalar_text", "...", "/dev/null", "900",
+                                    "gstats", "0:10"},
                                    30);
     REQUIRE(scalar_mode.has_value());
     CHECK(scalar_mode->exit_code == 0);
@@ -392,13 +471,25 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     CHECK(scalar_mode->output.find("op_cvos") == std::string::npos);
     CHECK(scalar_mode->output.find("#@tool     op_cvov") != std::string::npos);
 
-    auto bad_mode = run_command({(tools / "fetch_reference.sh").string(), "p", "1", "10", "nonsense", "...",
-                                 "/dev/null"},
-                                30);
+    auto bad_mode = run_command({fetch_sh, "p", "1", "10", "nonsense", "...", "/dev/null", "900", "gstats"}, 30);
     REQUIRE(bad_mode.has_value());
     CHECK(bad_mode->exit_code == 64);
 
-    auto no_args = run_command({(tools / "fetch_reference.sh").string()}, 30);
+    // No statistic selection: refused before anything is run, because a run without one records
+    // nothing.
+    auto no_selection = run_command({fetch_sh, "p", "1", "10", "vector_data", "...", "/dev/null"}, 30);
+    REQUIRE(no_selection.has_value());
+    CHECK(no_selection->exit_code == 64);
+    INFO(no_selection->output);
+    CHECK(no_selection->output.find("selection") != std::string::npos);
+
+    auto bad_window = run_command({fetch_sh, "p", "1", "10", "vector_header", "...", "/dev/null", "900", "gstats",
+                                   "nonsense"},
+                                  30);
+    REQUIRE(bad_window.has_value());
+    CHECK(bad_window->exit_code == 64);
+
+    auto no_args = run_command({fetch_sh}, 30);
     REQUIRE(no_args.has_value());
     CHECK(no_args->exit_code == 64);
 }

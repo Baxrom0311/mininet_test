@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <optional>
 #include <ios>
 #include <set>
 #include <span>
@@ -61,9 +62,25 @@ std::unexpected<Error> perr(std::size_t line, std::string what) {
     return fail(Errc::Parse, "line " + std::to_string(line) + ": " + std::move(what));
 }
 
-bool is_known_format_letter(char c) {
-    constexpr std::string_view letters = "HOSRFdha#tTmnM[]e-vs ";
+// The two format strings have different vocabularies and the converter rejects a letter that does
+// not belong to the one it is reading. `vector_data_format` names the per-statistic preamble lines
+// and accepts nine letters; everything numeric (and the space filler) belongs to
+// `vector_header_format` alone. Accepting the union would let us parse a staging file the
+// converter could never have produced, and silently ignore the letters it would not have printed.
+constexpr std::string_view kDataFormatLetters = "HOSRFdha#";
+constexpr std::string_view kHeaderFormatLetters = "HOSRFdha#tTmnM[]e-vs ";
+
+bool is_known_format_letter(char c, ExportMode mode) {
+    const std::string_view letters = mode == ExportMode::VectorData ? kDataFormatLetters : kHeaderFormatLetters;
     return letters.find(c) != std::string_view::npos;
+}
+
+// The help text qualifies F as "file name, required to display the following elements", so a
+// header format that asks for numeric columns without F is one the converter would not honour.
+bool header_format_has_numbers_without_file(std::string_view format) {
+    constexpr std::string_view numeric = "tTmnM[]e-vs";
+    return format.find('F') == std::string_view::npos &&
+           format.find_first_of(numeric) != std::string_view::npos;
 }
 
 // Items of a dot-separated hierarchical name.
@@ -137,6 +154,7 @@ Result<ExportHeader> parse_export_header(std::string_view text) {
     ExportHeader h;
     const auto lines = split_lines(text);
     bool magic = false, have_tool = false, have_mode = false;
+    std::size_t format_line = 0;
     for (std::size_t i = 0; i < lines.size(); ++i) {
         std::string_view line = trim(lines[i]);
         if (line.empty()) continue;
@@ -171,9 +189,19 @@ Result<ExportHeader> parse_export_header(std::string_view text) {
             h.mode = *m;
             have_mode = true;
         } else if (key == "format") {
-            for (char c : val)
-                if (!is_known_format_letter(c)) return perr(i + 1, std::string("unknown column-format letter '") + c + "'");
             h.format = val;
+            format_line = i + 1;
+        } else if (key == "selection") {
+            h.selection = val;
+        } else if (key == "window") {
+            const std::size_t sp2 = val.find_first_of(" \t");
+            const auto a = to_double(val.substr(0, sp2));
+            const auto b = sp2 == std::string::npos ? std::nullopt : to_double(trim(std::string_view(val).substr(sp2)));
+            if (!a || !b) return perr(i + 1, "window needs two numbers (start and end, in seconds), got '" + val + "'");
+            if (!(*b > *a)) return perr(i + 1, "window ends before it starts: '" + val + "'");
+            h.window_start = *a;
+            h.window_end = *b;
+            h.has_window = true;
         } else if (key == "net_name") {
             h.net_name = val;
         } else if (key == "command") {
@@ -195,6 +223,15 @@ Result<ExportHeader> parse_export_header(std::string_view text) {
     if (!have_mode) return fail(Errc::Parse, "export staging file has no '#@mode' line");
     if (h.mode != ExportMode::ScalarText && h.format.empty())
         return fail(Errc::Parse, "export staging file has no '#@format' line (the column layout must be declared)");
+    // The format can only be checked once the mode is known, so it happens here and not where the
+    // line was read.
+    for (char c : h.format)
+        if (!is_known_format_letter(c, h.mode))
+            return perr(format_line, std::string("column-format letter '") + c + "' does not belong to a " +
+                                         std::string(to_string(h.mode)) + " export");
+    if (h.mode == ExportMode::VectorHeader && header_format_has_numbers_without_file(h.format))
+        return perr(format_line, "a header format that asks for numeric columns must also ask for 'F': the converter "
+                                 "prints the numbers only after the file name");
     return h;
 }
 
@@ -404,6 +441,46 @@ Result<ExportDocument> load_export(const std::filesystem::path& file) {
 
 namespace {
 
+std::string seconds(double v) {
+    char buf[40];
+    std::snprintf(buf, sizeof buf, "%.9g", v);
+    return buf;
+}
+
+// A summary export (one row per statistic) and a scalar export carry numbers that describe the
+// whole file, not a measurement window. They can therefore stand for a window only if the export
+// itself was clipped to it - which the converter can do (-vector_min_time/-vector_max_time) and
+// which the staging header records as `#@window`. Without that line a case with a warm-up would
+// quietly compare its windowed numbers against whole-run numbers that still contain the transient
+// the case deliberately discards (for the M/M/1 case, 10% of the run).
+Result<void> check_export_window(const ExportHeader& h, const Window& w) {
+    constexpr double kTol = 1e-9;
+    const double ws = w.start.seconds(), we = w.end.seconds();
+    if (h.mode == ExportMode::VectorData) {
+        // The series is reduced over the window here, so an unclipped export is fine; an export
+        // clipped to *less* than the window is not.
+        if (h.has_window && (h.window_start > ws + kTol || h.window_end < we - kTol))
+            return fail(Errc::InvalidArgument, "the export was clipped to [" + seconds(h.window_start) + ", " +
+                                                   seconds(h.window_end) + "] s, which does not cover the measurement "
+                                                   "window [" + seconds(ws) + ", " + seconds(we) + ") s");
+        return {};
+    }
+    if (!h.has_window) {
+        if (ws > 0)
+            return fail(Errc::InvalidArgument,
+                        "a " + std::string(to_string(h.mode)) + " export summarises the whole file, but this case "
+                        "discards a warm-up of " + seconds(ws) + " s: re-export it clipped to the measurement window "
+                        "(-vector_min_time/-vector_max_time, recorded as '#@window') or export the sample series "
+                        "instead (mode vector_data)");
+        return {};
+    }
+    if (std::fabs(h.window_start - ws) > kTol || std::fabs(h.window_end - we) > kTol)
+        return fail(Errc::InvalidArgument, "the export declares the window [" + seconds(h.window_start) + ", " +
+                                               seconds(h.window_end) + "] s, the case measures [" + seconds(ws) +
+                                               ", " + seconds(we) + ") s");
+    return {};
+}
+
 Result<double> header_value(const VectorHeaderRow& row, Reduction r, const std::string& pattern) {
     const auto need = [&](const std::optional<double>& v, const char* column) -> Result<double> {
         if (!v) return fail(Errc::Parse, "statistic '" + pattern + "': the export has no " + column + " column");
@@ -465,10 +542,17 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
     out.meta.emplace_back("net_name", docs.front().header.net_name);
     out.meta.emplace_back("window", std::to_string(w.start.seconds()) + ".." + std::to_string(w.end.seconds()) + " s");
     out.meta.emplace_back("runs", std::to_string(docs.size()));
+    if (!docs.front().header.selection.empty())
+        out.meta.emplace_back("selection", docs.front().header.selection);
+    if (docs.front().header.has_window)
+        out.meta.emplace_back("export-window", seconds(docs.front().header.window_start) + ".." +
+                                                   seconds(docs.front().header.window_end) + " s");
     if (!docs.front().header.date.empty()) out.meta.emplace_back("exported", docs.front().header.date);
     if (!docs.front().header.command.empty()) out.meta.emplace_back("command", docs.front().header.command);
 
     for (const auto& doc : docs) {
+        if (auto r = check_export_window(doc.header, w); !r)
+            return fail(r.error().code, "seed " + std::to_string(doc.header.seed) + ": " + r.error().message);
         for (const auto& m : mappings) {
             const std::string key = m.key.to_string();
             std::size_t matches = 0;

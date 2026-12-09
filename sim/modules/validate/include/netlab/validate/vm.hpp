@@ -53,8 +53,14 @@ struct FetchRequest {
     std::string scenario;  // the reference simulator's `net_name`
     std::vector<std::uint64_t> seeds;
     double duration_s = 0;
+    double warmup_s = 0;                // start of the measurement window; a summary or scalar
+                                        // export is clipped to [warmup_s, duration_s]
     std::vector<std::string> patterns;  // hierarchical statistic patterns to export
     ExportMode mode = ExportMode::VectorData;
+    // Exactly one of the two: the probe file (.pb.m) the run should collect, as the VM sees it, or
+    // "record every global statistic". Without one the run records no vectors at all.
+    std::string probe_file;
+    bool record_gstats = false;
     std::filesystem::path staging_dir;  // where the staging files are written
 };
 

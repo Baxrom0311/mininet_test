@@ -5,7 +5,9 @@
 #@net_name demo-mm1
 #@seed     1001
 #@date     2026-12-09T00:00:00Z
-#@command  op_cvov -m demo-mm1-s1001.ov -vector_header -vector_header_format HOSF#tT-vsmM -output_file_path demo.txt
+#@selection probe=\\172.30.0.1\Data\validate\demo-mm1.pb.m
+#@window   200 2000
+#@command  op_cvov -m demo-mm1-s1001 -vector_header -vector_header_format HOSF#tT-vsmM -vector_min_time 200 -vector_max_time 2000 -output_file_path demo.txt
 # Synthetic sample written by hand for the parser tests (sim/modules/validate/tests).
 # It is NOT output of the reference simulator: no file of that simulator may enter this
 # repository. It follows the layout the pinned column-format string describes, which is what the

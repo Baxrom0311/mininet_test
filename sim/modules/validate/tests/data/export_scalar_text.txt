@@ -1,11 +1,17 @@
 #!netlab-opnet-export 1
-#@tool     op_cvos
+#@tool     op_cvov
 #@mode     scalar_text
 #@net_name demo-mm1
 #@seed     1001
 #@date     2026-12-09T00:00:00Z
-#@command  op_cvos -m demo-mm1-s1001.os -to_text
+#@selection gstats
+#@command  op_cvov -m demo-mm1-s1001 -scalar -output_file_path demo.txt -data_precision 17
 # Synthetic sample written by hand for the parser tests; see the note in the vector samples.
+# The route is op_cvov -scalar, which is the only one a batch run can take: no batch tool has an
+# os_file/scalar_file preference and op_runsim records scalars in the .ov container, so the .os
+# file that op_cvos reads is a product of the GUI's scalar collection (sim/docs/validation.md
+# sections 5 and 11). The body layout is deliberately loose - it is the least trustworthy parser
+# in the module and is unverified against real converter output.
 top.srv.sink.Traffic Sink.End-to-End Delay (seconds)	0.4305
 top.srv.sink.Traffic Sink.Traffic Received (bits/sec)	7201.5
 a section heading that carries no number
