@@ -119,9 +119,18 @@ std::size_t unfeasible_routes_process(LocalSystemInfo& local, std::vector<MpPref
 // list, stamps each entry's administrative distance and runs the decision process on each.
 std::size_t absorb_new_routes(LocalSystemInfo& local, ConnInfo& conn);
 
-// 9.7 / 9.12: `bgp_new_routes_propagate`. Walks every connection except the one the routes came
-// from, runs the export pipeline and fills that connection's Adj-RIB-Out hand-off list and
-// withdrawal list. Returns how many connections now have something to send.
+// 9.11: `bgp_support_unreachable_routes_list_prune`. Keeps a withdrawn prefix in this
+// connection's list only when its Adj-RIB-Out holds an entry for that prefix AND that entry came
+// from the withdrawing peer; everything else is dropped. A prefix that survives also has its
+// MRAI deadline for this peer reset to now + MRAI + jitter.
+std::size_t unreachable_routes_list_prune(ConnInfo& conn, std::vector<MpPrefix>& withdrawn,
+                                          int withdrawing_peer_id);
+
+// 9.7 / 9.12: `bgp_new_routes_propagate`. Walks EVERY established connection, runs the export
+// pipeline on each new route except the ones that connection's own peer advertised -- the skip is
+// per ROUTE, not per connection -- and fills that connection's Adj-RIB-Out hand-off list and
+// withdrawal list. Returns how many connections now have something to send; the caller invokes
+// each one's child.
 std::size_t new_routes_propagate(LocalSystemInfo& local, const std::vector<MpPrefix>* withdrawn, std::size_t n,
                                  int source_peer_id);
 

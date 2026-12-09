@@ -124,7 +124,7 @@ resolution, the import and export pipelines and the statistics — is the real t
 
 ## Corrections this module made to `spec-bgp.md`
 
-Eight of them. Each one was checked against the reference model (read-only) before the spec was
+Nine of them. Each one was checked against the reference model (read-only) before the spec was
 changed; the details are in the spec's own fact-check record.
 
 1. **4.4 / 7.5.1 / 18.3 row 20** — `connect_retry_count = 0` is the *first* statement of `IDLE`'s
@@ -156,6 +156,14 @@ changed; the details are in the spec's own fact-check record.
    while the node is in `Node failure`. Its metric part runs first and propagates the changed
    `network` routes with the redistributed peer id (−2), because "scanning is just a selective
    form of redistribution".
+9. **9.11 / 9.12** — `bgp_new_routes_propagate` was one sentence in the draft ("walks every other
+   connection") and `bgp_support_unreachable_routes_list_prune` was absent. Both are now in the
+   spec in full. Two things follow that the one-liner hid: the source-peer skip is **per route**,
+   so a replacement route another peer advertised *is* sent back to the peer whose own route went
+   away; and each peer's withdrawal list is pruned to the prefixes its own Adj-RIB-Out holds
+   **from the withdrawing peer**, with each survivor's MRAI deadline pushed out a full interval.
+   A per-connection skip, or an unpruned list, both produce wire traffic the reference never
+   sends.
 
 ### A model limitation this exposed
 

@@ -65,7 +65,7 @@ one child inside the current interrupt rather than scheduling a new one).
 ### Corrections the implementation pass made
 
 A third agent then implemented the module (`sim/modules/bgp`, see `sim/docs/bgp.md`) and corrected
-eight more claims. Each one was re-derived from the same primary sources before the text was
+nine more claims. Each one was re-derived from the same primary sources before the text was
 changed, and each is marked in place in the section it affects.
 
 | § | what was wrong | now |
@@ -78,6 +78,7 @@ changed, and each is marked in place in the section it affects.
 | 20 test 24 | one NOTIFICATION with error code 8 on a collision | **two**, one per end: both nodes resolve their own duplicate pair and both close the same connection |
 | 12.4 | the scan's neighbour revival was given as "state Idle and reachable" | plus two more guards -- **only from the initiating side** and **not while the node is in `Node failure`** -- and the metric part runs first and propagates with peer id -2 |
 | 4.15 | a NOTIFICATION received in `ESTABLISHED` was said to be destroyed later, in `IDLE`'s exit executives | the stream branch's `op_pk_destroy` is unconditional, so it is freed in `ESTABLISHED`'s exit executives like every other message |
+| 9.11, 9.12 | `bgp_new_routes_propagate` was described in one line as walking "every other connection", and `bgp_support_unreachable_routes_list_prune` was missing entirely | §9.12 now carries the function in full: every established connection is visited and the source-peer skip is **per route**, which is what lets a replacement route reach the peer whose own route went away; and each peer's withdrawal list is pruned to the prefixes its own Adj-RIB-Out holds **from the withdrawing peer**, with each survivor's MRAI deadline reset (§9.11) |
 
 Everything else in this document was re-checked against the sources and found correct, including
 both FSM tables and their condition order, the four timers, all four packet formats and their
@@ -2152,6 +2153,16 @@ table. **VERIFIED** `[defs.h] [sup.c]` line 1436.
 the best alternative to a route that has just been withdrawn from the Loc-RIB, by running the
 decision process pairwise over the candidates. **VERIFIED** `[bgp.c]` line 2792.
 
+`bgp_support_unreachable_routes_list_prune(conn, withdrawing_peer_id)` narrows ONE connection's
+withdrawal list to the prefixes that peer actually has to be told about: a prefix survives only
+when that connection's **Adj-RIB-Out** holds an entry for it *and* that entry's
+`local_adv_receive_peer_id` is the withdrawing peer. Everything else -- a prefix the peer was never
+sent, or one it was sent from a different peer -- is dropped from the list. A prefix that survives
+also has its MRAI entry's `earliest_mrai_compliant_time` reset to `now + MRAI + U(0, 0.001)`, so
+the next advertisement of that prefix to that peer is held for a full interval. **VERIFIED**
+`[sup.c]` line 1476, read in full. *(Correction: this function was missing from the earlier draft
+of this specification.)*
+
 `bgp_unfeasible_routes_process(withdrawn_list, withdrawing_peer_id)` prunes the Loc-RIB and, for
 each prefix that really was the best route, pulls in a replacement if one exists; afterwards the
 list contains only the prefixes that were actually in the Loc-RIB, which is what gets advertised
@@ -2203,10 +2214,52 @@ Three facts a reimplementation must reproduce, all **VERIFIED** `[conn.c]`:
    attribute block are passed as NIL, so `bgp_support_create_path_attrs_for_update` returns NIL and
    the size formula charges nothing for attributes (§7.4.2, test 11).
 
-The routes in `new_routes_lptr` arrived there from the parent's `bgp_new_routes_propagate`, which is
-what walks every other connection after the speaker's decision process has run (§9.7); the
-per-connection export pipeline of §11.2 is applied on the way in, which is where MRAI can hold a
-route back.
+The routes in `new_routes_lptr` arrived there from the parent's `bgp_new_routes_propagate`, which
+runs after the speaker's decision process (§9.7); the per-connection export pipeline of §11.2 is
+applied on the way in, which is where MRAI can hold a route back.
+
+`bgp_new_routes_propagate(unfeasible_list, num_new_routes, receive_peer_id)` -- **VERIFIED**
+`[bgp.c]` line 2844, read in full:
+
+```
+for each conn in connection-list order:
+    if conn.state != Established: continue
+    if num_new_routes > 0:
+        conn.adj_rib_out.new_routes_lptr = a fresh list
+        for j in 0 .. num_new_routes-1:
+            rte = new_rte_list[j]
+            if conn.peer_id == rte.local_adv_receive_peer_id: continue   # PER ROUTE
+            out = route_send_preprocess(conn, rte)                       # §11.2
+            if out != none:
+                conn.adj_rib_out.num_new_routes++;  append out
+        if conn.adj_rib_out.num_new_routes == 0: free the list
+    conn.unreachable_rte_list = a copy of unfeasible_list
+    if unfeasible_list != none and conn.peer_id != receive_peer_id:
+        (at a PE with a VRF peer, convert the prefixes VPNv4 -> IPv4 first)
+        mrai_delayed_rtes_purge(conn, unfeasible_list)       # the WHOLE list, §5.5
+        unreachable_routes_list_prune(conn, receive_peer_id) # §9.11
+        if conn.unreachable_rte_list is non-empty:
+            unreachable_routes_withdraw(conn.adj_rib_out, conn.unreachable_rte_list)
+            conn.unreachable_rte_exists = true
+        else:
+            conn.unreachable_rte_list = none
+    if conn.unreachable_rte_exists or conn.adj_rib_out.num_new_routes > 0:
+        op_pro_invoke(conn.child, NIL)                       # DIRECT, in this same event
+        destroy conn.unreachable_rte_list
+```
+
+Two things a reimplementation must get right here, both **VERIFIED** `[bgp.c]`:
+
+1. **The source-peer skip is per ROUTE, not per connection.** Every established connection is
+   visited, the one the UPDATE arrived on included; only the individual routes that peer itself
+   advertised are skipped. That is what lets a *replacement* route (§9.11) found in another peer's
+   Adj-RIB-In be advertised back to the peer whose own route just went away -- a per-connection
+   skip would swallow it. *(Correction: the earlier draft of §9.12 said the parent "walks every
+   other connection", which is wrong.)*
+2. **The child is invoked directly**, inside the interrupt that caused the propagation, not poked
+   with a scheduled interrupt. The child therefore sees whatever the ambient interrupt is with no
+   argument memory, which §4.15's exit executives route to
+   `bgp_conn_new_route_indication_handle`, and the UPDATEs leave in the same event.
 
 ---
 

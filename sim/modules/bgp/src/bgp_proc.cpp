@@ -278,6 +278,27 @@ void Bgp::arm_periodic_scan() {
     rearm_scan(period);
 }
 
+// 5.5: the MRAI send event. The reference schedules a PROCEDURE call, whose callback does the
+// delayed work and then invokes the child -- which therefore sees a procedure interrupt with no
+// argument memory and routes it to the new-route-indication handler (5.5, 4.15). A scheduled
+// process interrupt would not do: in `IDLE` a process interrupt carrying the scan code would read
+// as RECOVERY and wake a session that nothing had revived.
+void Bgp::install_mrai_hook(const ConnInfoPtr& conn) {
+    std::weak_ptr<ConnInfo> weak = conn;
+    auto alive = alive_;
+    conn->ensure_mrai_event = [weak, alive](SimTime at) {
+        (void)op_intrpt_schedule_call(
+            at, 0,
+            [weak, alive](void*) {
+                if (!*alive) return;
+                const ConnInfoPtr c = weak.lock();
+                if (!c || !c->bgp_connection_prohandle.valid()) return;
+                (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+            },
+            nullptr);
+    };
+}
+
 void Bgp::create_children() {
     if (rt_ == nullptr) return;
     LocalSystemInfo& local = rt_->local;
@@ -351,16 +372,8 @@ void Bgp::create_children() {
             if (local.router.client_to_client_reflection) af->flags |= BGPC_CONN_AF_FLAG_CLI_TO_CLI_REFL;
             conn->af_info_array[static_cast<std::size_t>(AddrFamily::Ipv4)] = std::move(af);
         }
-        ConnInfo* raw = conn.get();
-        raw->ensure_mrai_event = [raw](SimTime at) {
-            if (!raw->bgp_connection_prohandle.valid()) return;
-            (void)op_intrpt_schedule_process(raw->bgp_connection_prohandle, at, BGPC_SCAN_NEIGHBOR_DOWN);
-        };
-        if (local.is_route_reflector() && !std::any_of(nbr.families.begin(), nbr.families.end(),
-                                                       [](const NeighborAfConfig& a) { return a.rr_client; })) {
-            // One warning per reflector with no client is enough; the log is bounded anyway.
-        }
-        auto h = op_pro_create(BgpConn::kModelName, raw);
+        install_mrai_hook(conn);
+        auto h = op_pro_create(BgpConn::kModelName, conn.get());
         if (h) {
             conn->bgp_connection_prohandle = *h;
             local.conn_list.push_back(conn);
@@ -406,8 +419,12 @@ void Bgp::run_scan(double period) {
             if (c->bgp_connection_state != ConnState::Established) continue;
             if (c->adj_rib_out.num_new_routes == 0) continue;
             if (!c->bgp_connection_prohandle.valid()) continue;
-            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
-                                             c->peer_id);
+            // Invoked DIRECTLY, inside the interrupt that caused the propagation: the child's
+            // ESTABLISHED exit executives see no argument memory and route that to the
+            // new-route-indication handler, so the UPDATEs go out in this same event (9.12).
+            (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+            c->unreachable_rte_list.reset();
+            c->unreachable_rte_exists = false;
         }
         local.new_rte_list.erase(local.new_rte_list.begin(),
                                  local.new_rte_list.begin() + static_cast<std::ptrdiff_t>(n));
@@ -461,13 +478,18 @@ void Bgp::child_report(int calling_peer_id) {
     if (n == 0 && withdrawn.empty()) return;
     if (!local.external_as_node) {
         (void)new_routes_propagate(local, &withdrawn, n, calling_peer_id);
+        // EVERY established connection with something pending is invoked, the calling one
+        // included: it may have been given a replacement route another peer advertised (9.7).
         for (const ConnInfoPtr& c : local.conn_list) {
-            if (c->peer_id == calling_peer_id) continue;
             if (c->bgp_connection_state != ConnState::Established) continue;
             if (c->adj_rib_out.num_new_routes == 0 && !c->unreachable_rte_exists) continue;
             if (!c->bgp_connection_prohandle.valid()) continue;
-            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
-                                             c->peer_id);
+            // Invoked DIRECTLY, inside the interrupt that caused the propagation: the child's
+            // ESTABLISHED exit executives see no argument memory and route that to the
+            // new-route-indication handler, so the UPDATEs go out in this same event (9.12).
+            (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+            c->unreachable_rte_list.reset();
+            c->unreachable_rte_exists = false;
         }
     }
     local.new_rte_list.erase(local.new_rte_list.begin(),
@@ -625,13 +647,18 @@ void Bgp::propagate_after_child(ConnInfo& conn, std::vector<MpPrefix>* withdrawn
     // 14.3: an external-AS stub never propagates received routes onward.
     if (!local.external_as_node) {
         (void)new_routes_propagate(local, withdrawn, n, conn.peer_id);
+        // EVERY established connection with something pending is invoked, the source one
+        // included: it may have been given a replacement route another peer advertised (9.7).
         for (const ConnInfoPtr& c : local.conn_list) {
-            if (c->peer_id == conn.peer_id) continue;
             if (c->bgp_connection_state != ConnState::Established) continue;
             if (c->adj_rib_out.num_new_routes == 0 && !c->unreachable_rte_exists) continue;
             if (!c->bgp_connection_prohandle.valid()) continue;
-            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
-                                             c->peer_id);
+            // Invoked DIRECTLY, inside the interrupt that caused the propagation: the child's
+            // ESTABLISHED exit executives see no argument memory and route that to the
+            // new-route-indication handler, so the UPDATEs go out in this same event (9.12).
+            (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+            c->unreachable_rte_list.reset();
+            c->unreachable_rte_exists = false;
         }
     }
     // The entries stay referenced by the route tables, so only the list is drained.
@@ -722,12 +749,8 @@ void Bgp::open_indication_enter() {
     // open indication itself only names the connection id (6.2).
     conn->tcp_local_key = rt_->passive.local_key;
     conn->locally_initiated = false;
-    ConnInfo* raw = conn.get();
-    raw->ensure_mrai_event = [raw](SimTime at) {
-        if (!raw->bgp_connection_prohandle.valid()) return;
-        (void)op_intrpt_schedule_process(raw->bgp_connection_prohandle, at, BGPC_SCAN_NEIGHBOR_DOWN);
-    };
-    auto h = op_pro_create(BgpConn::kModelName, raw);
+    install_mrai_hook(conn);
+    auto h = op_pro_create(BgpConn::kModelName, conn.get());
     if (!h) {
         (void)ici->rec_shared_mut().set_int(kIciAcceptStatus, tcp::TCPC_IND_CONNXN_REJECT);
         return;
@@ -867,8 +890,9 @@ void Bgp::ext_rte_ind_active() {
                 if (c->bgp_connection_state != ConnState::Established) continue;
                 if (c->adj_rib_out.num_new_routes == 0) continue;
                 if (!c->bgp_connection_prohandle.valid()) continue;
-                (void)op_intrpt_schedule_process(c->bgp_connection_prohandle,
-                                                 op_sim_time().value_or(SimTime{}), c->peer_id);
+                (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+                c->unreachable_rte_list.reset();
+                c->unreachable_rte_exists = false;
             }
             rt_->local.new_rte_list.erase(rt_->local.new_rte_list.begin(),
                                           rt_->local.new_rte_list.begin() + static_cast<std::ptrdiff_t>(n));

@@ -34,17 +34,6 @@ Addr next_hop_for(const LocalSystemInfo& local, const ConnInfo& conn, AddrFamily
     return local.mpls_enabled ? Addr::v4_mapped(src.v4) : Addr::v4_compatible(src.v4);
 }
 
-bool same_route(const RteEntry& a, const RteEntry& b) {
-    if (!(a.dest_prefix == b.dest_prefix)) return false;
-    if (a.weight != b.weight || a.degree_of_preference != b.degree_of_preference) return false;
-    if (a.local_adv_receive_peer_id != b.local_adv_receive_peer_id) return false;
-    if (!(a.advertising_rtr_bgp_id == b.advertising_rtr_bgp_id)) return false;
-    if (a.advertising_rtr_as_number != b.advertising_rtr_as_number) return false;
-    if (a.advertising_neighbor_type != b.advertising_neighbor_type) return false;
-    if ((a.path_attrs == nullptr) != (b.path_attrs == nullptr)) return false;
-    return a.path_attrs == nullptr || *a.path_attrs == *b.path_attrs;
-}
-
 }  // namespace
 
 SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& conn, const RteEntryPtr& rte) {
@@ -83,8 +72,12 @@ SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& con
     }
     out.reflected = reflected_route;
 
-    // Step 3: copy the route entry, so nothing below mutates the Loc-RIB.
+    // Step 3: copy the route entry, so nothing below mutates the Loc-RIB. `edited` is tracked
+    // exactly as the reference tracks it -- a flag set at each site, not a comparison of the
+    // result -- because step 13 keys off it and two of the sites set it even when the edit they
+    // performed changed nothing.
     RteEntryPtr copy = rte_entry_copy(*rte);
+    bool edited = false;
 
     // Step 4 is the VPNv4 -> IPv4 conversion at a CE, which this port does not model (21.5); the
     // family therefore does not change here.
@@ -98,17 +91,24 @@ SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& con
 
     // Step 6: MED reset on eBGP, for a route that came from a real peer. Done BEFORE the
     // policies, so an outbound route map can set a MED.
-    if (conn.bgp_connection_type == ConnType::Ebgp && copy->local_adv_receive_peer_id >= 0) {
+    if (conn.bgp_connection_type == ConnType::Ebgp &&
+        copy->local_adv_receive_peer_id >= BGPC_INITIAL_PEER_ID) {
         copy->attrs().multi_exit_disc = BGPC_MULTI_EXIT_DISC_UNSET;
+        edited = true;
     }
 
     // Step 7: the route-reflector attributes, only for a reflected route.
     if (reflected_route) {
-        if (copy->attrs().originator_id.is_unspecified()) {
+        if (!conn.is_rr_client(family)) {
+            if (copy->attrs().originator_id.is_unspecified()) {
+                copy->attrs().originator_id = local.my_bgp_identifier;
+            }
+            // `reflected_route` implies this node is a reflector, so the cluster id exists.
+            if (local.cluster_id) local_cluster_id_add(copy->attrs(), *local.cluster_id);
+            edited = true;
+        } else if (copy->attrs().originator_id.is_unspecified()) {
             copy->attrs().originator_id = local.my_bgp_identifier;
-        }
-        if (!conn.is_rr_client(family) && local.cluster_id) {
-            local_cluster_id_add(copy->attrs(), *local.cluster_id);
+            edited = true;
         }
     }
 
@@ -118,27 +118,33 @@ SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& con
         copy->local_adv_receive_peer_id == BGPC_REDIST_ROUTE_PEER_ID ||
         conn.bgp_connection_type == ConnType::Ebgp) {
         copy->attrs().next_hop = next_hop_for(local, conn, family);
+        edited = true;
     }
 
     // Step 9: the outbound policy.
-    bool edited = false;
-    if (!rte_filter_policy_apply(copy, FilterSpec::outbound(af->filters), /*rte_received=*/false, &edited,
-                                 conn.bgp_connection_type, local.policy_context())) {
+    bool policy_edited = false;
+    if (!rte_filter_policy_apply(copy, FilterSpec::outbound(af->filters), /*rte_received=*/false,
+                                 &policy_edited, conn.bgp_connection_type, local.policy_context())) {
         if (local.stats != nullptr) local.stats->policy_discard();
         out.suppressed = true;
         out.suppressed_by_policy = true;
         return out;
     }
+    edited = edited || policy_edited;
 
     // Step 10: community stripping, skipped entirely for a reflected route.
     if (!reflected_route) {
         const CommunityFlags cf = community_flags_of(*af, conn.bgp_connection_type);
         if (!cf.send_std && !cf.send_ext) {
-            (void)communities_remove(*copy->path_attrs);
-        } else if (cf.send_ext && !cf.send_std) {
+            // Only this branch reports whether anything actually changed; the other two set the
+            // flag unconditionally.
+            edited = communities_remove(*copy->path_attrs) || edited;
+        } else if (!cf.send_std) {
             (void)specific_communities_remove(copy->attrs().community_set, /*ext=*/false);
-        } else if (cf.send_std && !cf.send_ext) {
+            edited = true;
+        } else if (!cf.send_ext) {
             (void)specific_communities_remove(copy->attrs().community_set, /*ext=*/true);
+            edited = true;
         }
     }
 
@@ -155,11 +161,13 @@ SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& con
                 (void)confed_path_segments_remove(*copy->path_attrs);
                 local_as_add(*copy->path_attrs, local.confed_id, PathSegType::AsSequence);
             }
+            edited = true;
             break;
         }
         case ConnType::ConfedEbgp:
             // The local MEMBER AS as a confederation sequence; LOCAL_PREF and MED untouched.
             local_as_add(*copy->path_attrs, local.as_number, PathSegType::AsConfedSequence);
+            edited = true;
             break;
         case ConnType::Ibgp:
         case ConnType::None:
@@ -168,11 +176,14 @@ SendPreprocessResult route_send_preprocess(LocalSystemInfo& local, ConnInfo& con
 
     // Step 12: AS override.
     if (conn.as_override()) {
-        (void)rte_entry_as_override(copy->attrs().as_path_list, conn.neighbor_as_number, local.as_number);
+        edited = rte_entry_as_override(copy->attrs().as_path_list, conn.neighbor_as_number,
+                                       local.as_number) ||
+                 edited;
     }
 
-    // Step 13: if nothing actually changed, throw the copy away and reuse the original entry.
-    RteEntryPtr result = same_route(*copy, *rte) ? rte : copy;
+    // Step 13: if nothing in steps 4-12 edited the route, throw the copy away and reuse the
+    // original entry.
+    RteEntryPtr result = edited ? copy : rte;
 
     // Step 14: the MRAI check. Not compliant means "return NIL deliberately", so the caller does
     // not count a new Adj-RIB-Out route; the route reaches the Adj-RIB-Out when the event fires.

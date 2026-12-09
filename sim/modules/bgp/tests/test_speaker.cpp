@@ -501,3 +501,81 @@ TEST_CASE("11.1 the connection type, and that it is recomputed when the peer AS 
     CHECK(connection_type_set(f.local, 65003) == ConnType::Ebgp);
     CHECK(connection_type_set(f.local, 65001) == ConnType::Ibgp);
 }
+
+TEST_CASE("9.7 the per-route skip: a replacement from another peer goes back to the withdrawing one") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& a = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& b = f.add_peer({.remote_as = 65003, .address = "10.0.0.3"});
+    // A route that came from peer B is offered to every established peer EXCEPT B -- peer A
+    // included, which is what lets a replacement reach the peer whose own route went away. The
+    // skip is per route, not per connection.
+    auto from_b = from_peer("192.168.0.0/16", b.peer_id, 65003, "10.0.0.3", "3.3.3.3");
+    f.local.new_rte_list.push_back(from_b);
+    CHECK(new_routes_propagate(f.local, nullptr, 1, a.peer_id) == 1);
+    CHECK(a.adj_rib_out.num_new_routes == 1);
+    CHECK(b.adj_rib_out.num_new_routes == 0);
+}
+
+TEST_CASE("9.11 a withdrawal only reaches a peer whose Adj-RIB-Out held that prefix from that peer") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& source = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& told = f.add_peer({.remote_as = 65003, .address = "10.0.0.3"});
+    ConnInfo& untold = f.add_peer({.remote_as = 65004, .address = "10.0.0.4"});
+
+    // `told` is given the prefix, so its Adj-RIB-Out holds an entry from the source peer;
+    // `untold`'s is then emptied, as if it had never heard it.
+    auto rte = from_peer("192.168.0.0/16", source.peer_id, 65002, "10.0.0.2", "2.2.2.2");
+    f.local.new_rte_list.push_back(rte);
+    CHECK(new_routes_propagate(f.local, nullptr, 1, source.peer_id) >= 1);
+    REQUIRE(told.adj_rib_out.find(mp("192.168.0.0/16")) != nullptr);
+    (void)untold.adj_rib_out.unreachable_routes_withdraw(std::vector<MpPrefix>{mp("192.168.0.0/16")});
+    told.adj_rib_out.new_routes().clear();
+    told.adj_rib_out.num_new_routes = 0;
+    untold.adj_rib_out.new_routes().clear();
+    untold.adj_rib_out.num_new_routes = 0;
+    f.local.new_rte_list.clear();
+
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
+    (void)new_routes_propagate(f.local, &withdrawn, 0, source.peer_id);
+    CHECK(told.unreachable_rte_exists);
+    REQUIRE(told.unreachable_rte_list.has_value());
+    CHECK(told.unreachable_rte_list->size() == 1);
+    // And it is gone from that peer's Adj-RIB-Out again.
+    CHECK(told.adj_rib_out.find(mp("192.168.0.0/16")) == nullptr);
+    // The peer that never had it is told nothing, and neither is the withdrawing peer.
+    CHECK_FALSE(untold.unreachable_rte_exists);
+    CHECK_FALSE(untold.unreachable_rte_list.has_value());
+    CHECK_FALSE(source.unreachable_rte_exists);
+}
+
+TEST_CASE("9.11 the prune keeps only this peer's prefixes and resets their MRAI deadline") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& peer = f.add_peer({.remote_as = 65003, .address = "10.0.0.3", .mrai = 30.0});
+    // Two entries in the Adj-RIB-Out, one from peer 0 and one from peer 7.
+    auto from_0 = from_peer("192.168.0.0/16", 0, 65002, "10.0.0.2", "2.2.2.2");
+    auto from_7 = from_peer("172.16.0.0/16", 7, 65002, "10.0.0.2", "2.2.2.2");
+    peer.adj_rib_out.rte_entry_insert(from_0);
+    peer.adj_rib_out.rte_entry_insert(from_7);
+    // Give the first prefix an MRAI entry, then move the clock well past its deadline.
+    MraiStore::Env env;
+    env.now = f.clock;
+    env.mrai_seconds = 30.0;
+    CHECK(peer.af(AddrFamily::Ipv4)->mrai.check(mp("192.168.0.0/16"), env, from_0));
+    f.advance(100.0);
+
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16"), mp("172.16.0.0/16"), mp("10.5.0.0/16")};
+    CHECK(unreachable_routes_list_prune(peer, withdrawn, /*withdrawing_peer_id=*/0) == 1);
+    REQUIRE(withdrawn.size() == 1);
+    CHECK(withdrawn.front() == mp("192.168.0.0/16"));
+    // The surviving prefix's deadline was pushed out by a full MRAI interval.
+    const auto& elems = peer.af(AddrFamily::Ipv4)->mrai.elems();
+    const auto it = elems.find(mp("192.168.0.0/16"));
+    REQUIRE(it != elems.end());
+    CHECK(it->second.earliest_mrai_compliant_time == f.clock + sec(30.0));
+}

@@ -154,41 +154,65 @@ std::size_t absorb_new_routes(LocalSystemInfo& local, ConnInfo& conn) {
     return accepted;
 }
 
+std::size_t unreachable_routes_list_prune(ConnInfo& conn, std::vector<MpPrefix>& withdrawn,
+                                          int withdrawing_peer_id) {
+    std::vector<MpPrefix> kept;
+    const SimTime now = conn.local_info != nullptr ? conn.local_info->now() : SimTime{};
+    for (const MpPrefix& prefix : withdrawn) {
+        const RteEntryPtr out = conn.adj_rib_out.find(prefix);
+        if (out == nullptr || out->local_adv_receive_peer_id != withdrawing_peer_id) continue;
+        kept.push_back(prefix);
+        // A prefix that really is being withdrawn from this peer has its MRAI deadline reset, so
+        // the next advertisement of it is held for a full interval.
+        ConnAddrFamilyInfo* af = conn.af(prefix.family);
+        if (af == nullptr) continue;
+        double jitter = 0;
+        if (conn.local_info != nullptr && conn.local_info->uniform) {
+            jitter = conn.local_info->uniform(BGPC_MRAI_TIMER_JITTER);
+        }
+        af->mrai.reset_deadline(prefix, now + SimTime::from_seconds(af->mrai_timer_value + jitter));
+    }
+    withdrawn = std::move(kept);
+    return withdrawn.size();
+}
+
 std::size_t new_routes_propagate(LocalSystemInfo& local, const std::vector<MpPrefix>* withdrawn, std::size_t n,
                                  int source_peer_id) {
     std::size_t touched = 0;
-    // Connection-list order (19.6).
+    // Connection-list order (19.6). EVERY established connection is visited, the source one
+    // included: the skip below is per route, not per connection.
     for (const ConnInfoPtr& conn : local.conn_list) {
-        if (conn->peer_id == source_peer_id) continue;
         if (conn->bgp_connection_state != ConnState::Established) continue;
-        bool something = false;
-        if (withdrawn != nullptr && !withdrawn->empty()) {
-            // The parent removes them from this peer's Adj-RIB-Out itself, and a withdrawal is
-            // never queued behind a delayed advertisement of the same prefix (5.5).
-            const std::size_t gone = conn->adj_rib_out.unreachable_routes_withdraw(*withdrawn);
-            for (std::size_t f = 0; f < BgpC_Addr_Family_Count; ++f) {
-                if (conn->af_info_array[f]) (void)conn->af_info_array[f]->mrai.purge(*withdrawn);
-            }
-            if (gone > 0) {
-                if (!conn->unreachable_rte_list) conn->unreachable_rte_list.emplace();
-                for (const MpPrefix& p : *withdrawn) {
-                    if (std::find(conn->unreachable_rte_list->begin(), conn->unreachable_rte_list->end(), p) ==
-                        conn->unreachable_rte_list->end()) {
-                        conn->unreachable_rte_list->push_back(p);
-                    }
-                }
-                conn->unreachable_rte_exists = true;
-                something = true;
-            }
-        }
         for (std::size_t i = 0; i < n && i < local.new_rte_list.size(); ++i) {
-            const SendPreprocessResult r = route_send_preprocess(local, *conn, local.new_rte_list[i]);
+            const RteEntryPtr& rte = local.new_rte_list[i];
+            // A route is not sent back to the peer that advertised it -- but another peer's
+            // route in the same batch is, which is how a replacement reaches the peer whose own
+            // route went away.
+            if (conn->peer_id == rte->local_adv_receive_peer_id) continue;
+            const SendPreprocessResult r = route_send_preprocess(local, *conn, rte);
             if (!r.route) continue;
             conn->adj_rib_out.new_routes().push_back(r.route);
             ++conn->adj_rib_out.num_new_routes;
-            something = true;
         }
-        if (something) ++touched;
+        if (withdrawn != nullptr && conn->peer_id != source_peer_id) {
+            // The MRAI store is purged with the WHOLE list first, so a withdrawal is never
+            // queued behind a delayed advertisement of the same prefix (5.5)...
+            for (std::size_t f = 0; f < BgpC_Addr_Family_Count; ++f) {
+                if (conn->af_info_array[f]) (void)conn->af_info_array[f]->mrai.purge(*withdrawn);
+            }
+            // ... and the list this peer actually gets is pruned to the prefixes its own
+            // Adj-RIB-Out holds from the withdrawing peer (9.11).
+            std::vector<MpPrefix> list = *withdrawn;
+            (void)unreachable_routes_list_prune(*conn, list, source_peer_id);
+            if (!list.empty()) {
+                (void)conn->adj_rib_out.unreachable_routes_withdraw(list);
+                conn->unreachable_rte_list = std::move(list);
+                conn->unreachable_rte_exists = true;
+            } else {
+                conn->unreachable_rte_list.reset();
+            }
+        }
+        if (conn->unreachable_rte_exists || conn->adj_rib_out.num_new_routes > 0) ++touched;
     }
     return touched;
 }

@@ -102,6 +102,13 @@ std::vector<RteEntryPtr> MraiStore::take_due(SimTime now) {
     return out;
 }
 
+bool MraiStore::reset_deadline(const MpPrefix& prefix, SimTime at) {
+    const auto it = elems_.find(prefix);
+    if (it == elems_.end()) return false;
+    it->second.earliest_mrai_compliant_time = at;
+    return true;
+}
+
 std::optional<SimTime> MraiStore::next_deadline() const {
     std::optional<SimTime> best;
     for (const auto& [prefix, e] : elems_) {

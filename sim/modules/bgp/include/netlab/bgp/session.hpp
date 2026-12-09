@@ -63,6 +63,10 @@ public:
     std::vector<RteEntryPtr> take_due(SimTime now);
     // The earliest pending deadline, if any.
     std::optional<SimTime> next_deadline() const;
+    // 9.11: a withdrawal of a prefix this peer really held resets that prefix's deadline, so the
+    // next advertisement of it is held for a full interval. Does nothing when the prefix has no
+    // entry in the store.
+    bool reset_deadline(const MpPrefix& prefix, SimTime at);
 
     const std::map<MpPrefix, Elem>& elems() const { return elems_; }
     std::size_t size() const { return elems_.size(); }

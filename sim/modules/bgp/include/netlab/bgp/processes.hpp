@@ -159,6 +159,8 @@ private:
     void neighbor_connection_close(ConnInfo& conn);
     void neighbor_connection_delete(int tcp_conn_id);
     void create_children();
+    // 5.5: installs the connection's MRAI send event, as a procedure call that invokes the child.
+    void install_mrai_hook(const ConnInfoPtr& conn);
     void passive_transport_conn_open();
     void arm_periodic_scan();
     // 12.4: the scan reschedules itself every period, unconditionally.
