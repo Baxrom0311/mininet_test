@@ -9,6 +9,8 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
 #include "netlab/kernel/simulation.hpp"
 #include "netlab/kernel/trace.hpp"
 #include "workload.hpp"
@@ -19,7 +21,12 @@ using namespace netlab::kernel::testing;
 
 namespace {
 std::filesystem::path tmp(const std::string& name) {
-    auto dir = std::filesystem::temp_directory_path() / "netlab_kernel_trace_tests";
+    // One directory per process: the file names are fixed, so two test binaries (for instance
+    // the GCC and the Clang build of this suite) would otherwise overwrite each other's traces
+    // and the comparisons would read a half-written file. The netmodel and process suites
+    // already key their temporary directories on the pid the same way.
+    static const std::string suffix = std::to_string(static_cast<long>(::getpid()));
+    auto dir = std::filesystem::temp_directory_path() / ("netlab_kernel_trace_tests_" + suffix);
     std::filesystem::create_directories(dir);
     return dir / name;
 }
