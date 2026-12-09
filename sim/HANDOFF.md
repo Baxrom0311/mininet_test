@@ -78,6 +78,26 @@ into the VM through the QEMU monitor (`docker exec opnet_win`, `/run/shm/monitor
 the console has to be driven without a VNC client. `sim/tools/opnet/probe_vm.sh` answers
 "vm ok, simulator found in C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin".
 
+## The reference simulator in practice (2026-12-09)
+- The VM answers again and `sim/tools/opnet/probe_vm.sh` passes. The in-VM poller is hardened
+  (each job runs in its own `cmd /c`, so a job that aborts can no longer kill the loop) and is
+  installed in the Startup folder; `~/bin/winkeys '<text>' --run --enter` drives the console
+  through the QEMU monitor when the poller itself has to be restarted. The Windows firewall is
+  off in the VM, because its "allow access" dialog is modal and silently blocks the poller.
+- **There is no C compiler in the VM** (`C:\Visual8\VC\BIN` is empty), so OPNET's development
+  kernel cannot rebuild the model repository: `op_runsim` without `-kernel_type optimized`
+  aborts in `sim_load_repos_load`. Use the precompiled optimized kernel; nothing that needs
+  compiling model code (custom process models, EMA programs) can run in this VM.
+- `%USERPROFILE%\op_admin\env_db14.5` holds the preferences; `mod_dirs` is
+  `C:\Users\Docker\op_models`, so a scenario has to be copied there to be runnable.
+- **OPNET ships ready-made example scenarios** in
+  `C:\Program Files\OPNET\14.5.A\models\std\example_networks\` as `<project>-<scenario>.nt.m`
+  (plus `.pb.m` probe files), which is exactly the `-net_name` form: RIP, OSPF, BGP, EIGRP,
+  ISIS, MPLS, IP_Multicast, IP_QoS, IP, LANs, Routing, ATM, Frame_Relay and ~40 more. These are
+  the natural validation cases for waves 4 and 5: run the scenario in the VM, build the same
+  topology in netlab, compare aggregates. Their topology must be read out of the VM (the local
+  read-only extract `~/opnet_std/std/example_networks` holds only two files).
+
 ## Next steps
 1. First real reference capture. The validate module is complete but has no `opnet.ref` yet:
    a scenario of ours must exist inside the reference simulator before a case can be captured,
