@@ -343,9 +343,11 @@ bool BridgeProtocolEntity::should_become_designated(const StpPort& p) const {
 void BridgeProtocolEntity::designated_port_selection() {
     for (StpPort& p : ports_) {
         if (!should_become_designated(p)) continue;
-        if (rstp()) {
-            // 802.1w "update information": the port's priority vector changed, so the agreement
-            // handshake starts over and the new vector has to be announced.
+        // 802.1w "update information": only a port whose priority vector actually changes starts
+        // the agreement handshake over and has to announce the new vector.
+        const bool changed = p.designated_root != designated_root_ || p.designated_cost != root_path_cost_ ||
+                             p.designated_bridge != bridge_id_ || p.designated_port != p.port_id;
+        if (rstp() && changed) {
             p.synced = false;
             p.proposing = false;
             p.proposed = false;
