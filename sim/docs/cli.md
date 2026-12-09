@@ -45,11 +45,12 @@ These are the properties the module is built and tested against; they are not me
    command line, sweeps in seed order, registry listings sorted by name. The only wall-clock
    output in the whole tool is printed by `--wall-time`, on request, and never into a run
    directory.
-4. **Byte-identical runs by construction.** Two runs of one model with the same seed, duration
-   and statistic selection write byte-identical run directories, for any `--partitions` and any
-   `--threads`. Nothing is excluded from the comparison by filtering: the run directory simply
-   contains nothing that is not a result or an explicit part of the configuration (see
-   *RUN DIRECTORY*).
+4. **Byte-identical runs by construction.** The same command twice writes byte-identical run
+   directories. Changing only `--partitions` or `--threads` leaves every file identical except
+   `manifest.json`, which records those two numbers on purpose — results, including `meta.bin`
+   with its configuration hash, do not depend on them. Nothing is excluded from the comparison
+   by filtering: the run directory simply contains nothing that is not a result or an explicit
+   part of the configuration (see *RUN DIRECTORY*).
 5. **Models come from a registry, not from the CLI.** The driver knows no protocol. It lists and
    instantiates whatever the modules in the build registered (see *PLUGINS*).
 
@@ -242,8 +243,8 @@ it failed), in sweep order. It is identical for any `--jobs`.
 | 0 | success |
 | 1 | failure while doing the work (writing a file failed, a stream went bad) |
 | 2 | usage error: unknown option, missing or invalid value, wrong number of arguments |
-| 3 | the model file is missing, unreadable, malformed or semantically invalid |
-| 4 | the simulation itself reported an error (topology, kernel, a process error) |
+| 3 | the model file is missing, unreadable, malformed, semantically invalid, or names something this build cannot instantiate (an unregistered process model, a link with no free transceiver) |
+| 4 | the network or the run itself failed: `attach` refused it (a statistic owner collision, a partitioning the kernel rejects) or a handler reported an error during the run |
 | 5 | results could not be written or read (output directory, corrupt run directory) |
 
 A batch returns 0 only when every run succeeded, else the code of the first failure.
