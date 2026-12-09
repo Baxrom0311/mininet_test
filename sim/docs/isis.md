@@ -23,6 +23,7 @@ and what is still open.
 | `ls.hpp` / `ls.cpp` | flooding with SRM/SSN, the LSP receive path, the CSNP/PSNP merge, retransmission, LSP and pseudonode-LSP generation |
 | `spf.hpp` / `spf.cpp` | the area graph, the SPF, the default route, the external routes, the route-calculation callback |
 | `processes.hpp`, `root.cpp`, `intf_fsm.cpp`, `nbr_fsm.cpp` | the three process models: `isis`, `isis_interface_fsm`, `isis_neighbor_fsm` |
+| `register.cpp` | `register_models()`: the three process models and the two formats into the registries, the way every other module registers its own |
 | `tests/isisnet.hpp` | the test harness: router nodes with the node layout of §21.2, a LAN hub, a PDU injector and a static-route injector |
 
 The three process models are written as process models on `netlab::process`: a state table of
