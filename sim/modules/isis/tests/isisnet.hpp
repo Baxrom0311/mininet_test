@@ -112,13 +112,30 @@ struct InjectSpec {
     Pdu pdu;
 };
 
+// A route a test installs into (or withdraws from) IP's own table while the run is going, so
+// that the FIB announces it to IS-IS as a redistribution candidate. Installing it before the run
+// would be invisible: the FIB only announces changes, and IS-IS registers as a redistribution
+// target when IP wakes it.
+struct RouteSpec {
+    double at = 0;
+    ObjId node = kInvalidObjId;
+    netaddr::Ipv4Prefix prefix{};
+    netaddr::Ipv4Address next_hop{};
+    std::int32_t iface = 0;
+    bool withdraw = false;
+};
+
 struct InjectHooks {
     std::vector<InjectSpec> items;
+    std::vector<RouteSpec> routes;
     std::size_t sent = 0;
+    std::size_t routes_done = 0;
 };
 
 class Injector final : public Process {
 public:
+    static constexpr int kRouteCodeBase = 1'000'000;
+
     explicit Injector(std::shared_ptr<InjectHooks> h) : hooks_(std::move(h)) {
         def_.model = "isis_test_injector";
         def_.initial = "init";
@@ -138,11 +155,37 @@ private:
         for (std::size_t k = 0; k < hooks_->items.size(); ++k) {
             (void)op_intrpt_schedule_self(SimTime::from_seconds(hooks_->items[k].at), static_cast<int>(k));
         }
+        for (std::size_t k = 0; k < hooks_->routes.size(); ++k) {
+            (void)op_intrpt_schedule_self(SimTime::from_seconds(hooks_->routes[k].at),
+                                          kRouteCodeBase + static_cast<int>(k));
+        }
     }
     void idle_exit() {
         using namespace kp;
         if (op_intrpt_type().value_or(IntrptType::Invalid) != IntrptType::Self) return;
-        const auto k = static_cast<std::size_t>(op_intrpt_code().value_or(-1));
+        const int code = op_intrpt_code().value_or(-1);
+        if (code >= kRouteCodeBase) {
+            const auto r = static_cast<std::size_t>(code - kRouteCodeBase);
+            if (r >= hooks_->routes.size()) return;
+            const RouteSpec& spec = hooks_->routes[r];
+            ip::RouteApi api = ip::RouteApi::attach(spec.node);
+            if (!api.attached()) return;
+            if (spec.withdraw) {
+                (void)api.withdraw(spec.prefix, ip::RouteProto::Static, 0);
+            } else {
+                ip::RouteSpec route;
+                route.prefix = spec.prefix;
+                route.next_hop = spec.next_hop;
+                route.out_iface = spec.iface;
+                route.proto = ip::RouteProto::Static;
+                route.admin_distance = 1;
+                route.indirect_next_hop = true;
+                (void)api.install(route);
+            }
+            ++hooks_->routes_done;
+            return;
+        }
+        const auto k = static_cast<std::size_t>(code);
         if (k >= hooks_->items.size()) return;
         const InjectSpec& spec = hooks_->items[k];
         auto pk = pdu_to_packet(spec.pdu);
@@ -419,6 +462,27 @@ public:
         inject_hooks_.at(name)->items.push_back(std::move(spec));
     }
     std::size_t injected(const std::string& name) const { return inject_hooks_.at(name)->sent; }
+
+    // Installs a static route into `name`'s IP table at `at`, which is what makes it a
+    // redistribution candidate IS-IS hears about (spec 15.4).
+    void install_route(const std::string& name, double at, std::string_view prefix, std::string_view next_hop,
+                       std::int32_t iface = 0) {
+        RouteSpec r;
+        r.at = at;
+        r.node = routers_.at(name).node;
+        r.prefix = p4(prefix);
+        r.next_hop = a4(next_hop);
+        r.iface = iface;
+        inject_hooks_.at(name)->routes.push_back(r);
+    }
+    void withdraw_route(const std::string& name, double at, std::string_view prefix) {
+        RouteSpec r;
+        r.at = at;
+        r.node = routers_.at(name).node;
+        r.prefix = p4(prefix);
+        r.withdraw = true;
+        inject_hooks_.at(name)->routes.push_back(r);
+    }
 
     KpStatus run(SimTime until, bool final = false) { return net_.run_until(until, final); }
 

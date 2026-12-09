@@ -1,4 +1,4 @@
-// Temporary diagnostic driver (not part of the test suite): prints what happens on a LAN.
+// Temporary diagnostic driver (not part of the test suite).
 #include <cstdio>
 
 #include "isisnet.hpp"
@@ -14,28 +14,51 @@ void dump(IsisNet& t, const std::vector<const char*>& names, double until) {
     for (const char* name : names) {
         System* sys = t.system(name);
         if (sys == nullptr) continue;
-        std::printf("%s: lsps(L1)=%zu psn_seq_next=%u lsp_seq_next=%u\n", name,
-                    t.lsp_count(name, Level::L1), sys->control(Level::L1).next_psn_seq_num,
-                    sys->control(Level::L1).next_lsp_seq_num);
+        std::printf("%s: type=%s areas=%zu spf=%llu gen=%llu\n", name,
+                    std::string(to_string(sys->system_type)).c_str(), sys->areas.size(),
+                    static_cast<unsigned long long>(sys->counters.spf_runs),
+                    static_cast<unsigned long long>(sys->counters.lsp_generated));
         for (std::size_t k = 0; k < sys->intf_table.size(); ++k) {
             Interface* intf = sys->interface(static_cast<std::int32_t>(k));
             if (intf == nullptr) continue;
-            IntfFsm* f = intf->fsm_of(Level::L1);
-            if (f == nullptr) continue;
-            std::printf("  if%zu: state=%s nbrs=%zu up=%zu lan_id=%s interval=%.4f\n", k,
-                        std::string(to_string(f->state)).c_str(), f->neighbors.size(), f->num_up_neighbors,
-                        f->lan_id.dotted().c_str(), f->lan_iih_send_interval);
+            for (const Level l : {Level::L1, Level::L2}) {
+                IntfFsm* f = intf->fsm_of(l);
+                if (f == nullptr) continue;
+                std::printf("  if%zu/%s: state=%s nbrs=%zu up=%zu metric=%u\n", k,
+                            std::string(to_string(l)).c_str(), std::string(to_string(f->state)).c_str(),
+                            f->neighbors.size(), f->num_up_neighbors, f->metric);
+            }
         }
-        const AreaLspDb* db = lsp_dbase_find(*sys, Level::L1);
-        if (db == nullptr) continue;
-        for (const auto& lsp : db->lsps) {
-            std::printf("    lsp %s seq=%u bits=%#x tlvs=%zu len=%zu\n", lsp->lsp_id.dotted().c_str(),
-                        lsp->sequence_num, lsp->lsp_bit_fields, lsp->tlvs.size(), lsp->pdu_len);
+        for (const Level l : {Level::L1, Level::L2}) {
+            const AreaLspDb* db = lsp_dbase_find(*sys, l);
+            if (db == nullptr) continue;
+            std::printf("  db %s: %zu lsps last_update=%.3f\n", std::string(to_string(l)).c_str(),
+                        db->lsps.size(), secs(db->last_update[0]));
+            for (const auto& lsp : db->lsps) {
+                std::printf("    lsp %s seq=%u support=%u tlvs=%zu\n", lsp->lsp_id.dotted().c_str(),
+                            lsp->sequence_num, static_cast<unsigned>(raw(lsp->ip_support)), lsp->tlvs.size());
+                if (const Tlv* n = lsp->find(TlvType::IsNeighbors); n != nullptr && n->neighbors() != nullptr) {
+                    for (const SystemNeighbor& e : *n->neighbors()) {
+                        std::printf("      nbr %s metric=%u\n", e.nbr_id.dotted().c_str(), e.metric);
+                    }
+                }
+                if (const Tlv* r = lsp->find(TlvType::IpIntReachability); r != nullptr && r->reach() != nullptr) {
+                    for (const IpReach& e : *r->reach()) {
+                        std::printf("      reach %s metric=%u\n", e.prefix.to_string().c_str(), e.metric);
+                    }
+                }
+            }
         }
+        std::printf("  intf_table size=%zu\n", sys->intf_table.size());
+        for (std::size_t k = 0; k < sys->intf_table.size(); ++k) {
+            std::printf("    slot %zu: %s\n", k,
+                        sys->intf_table[k] == nullptr ? "(absent)" : sys->intf_table[k]->name.c_str());
+        }
+        for (const LogEntry& e : sys->log.entries()) std::printf("  log: %s\n", e.text.c_str());
         for (const auto& e : sys->rte_table.entries) {
-            std::printf("    route %s cost=%llu type=%d hops=%zu\n", e->dest.to_string().c_str(),
+            std::printf("    route %s cost=%llu type=%d hops=%zu touched=%.3f\n", e->dest.to_string().c_str(),
                         static_cast<unsigned long long>(e->cost), static_cast<int>(e->rte_type),
-                        e->next_hops.size());
+                        e->next_hops.size(), secs(e->last_update_time));
         }
     }
 }
@@ -44,11 +67,20 @@ void dump(IsisNet& t, const std::vector<const char*>& names, double until) {
 
 int main() {
     IsisNet t;
-    t.add("A", router("1111.1111.1111", {bcast("10.0.0.1")}));
-    t.add("B", router("2222.2222.2222", {bcast("10.0.0.2"), bcast("10.2.0.1")}));
-    t.lan({{"A", 0}, {"B", 0}});
-    for (const double until : {10.0, 20.0, 25.0, 25.1, 25.6, 30.0, 40.0}) dump(t, {"A", "B"}, until);
-    for (const std::string& line : t.net().logs()) std::printf("log: %s\n", line.c_str());
+    t.add("L1", router("1111.1111.1111", {p2p("10.0.0.1", "255.255.255.252", Level::L1L2)}, Level::L1,
+                       "49.0001"));
+    RouterSpec l12 = router("2222.2222.2222",
+                            {p2p("10.0.0.2", "255.255.255.252", Level::L1L2),
+                             p2p("10.0.1.1", "255.255.255.252", Level::L1L2)},
+                            Level::L1L2, "49.0001");
+    l12.extra_nets.push_back("49.0002.2222.2222.2222.00");
+    t.add("L12", l12);
+    t.add("L2", router("3333.3333.3333",
+                       {p2p("10.0.1.2", "255.255.255.252", Level::L1L2), bcast("10.9.0.1")},
+                       Level::L2, "49.0002"));
+    t.connect("L1", 0, "L12", 0);
+    t.connect("L12", 1, "L2", 0);
+    for (const double until : {10.2, 11.0, 25.0}) dump(t, {"L12", "L2"}, until);
     for (const std::string& e : t.errors()) std::printf("ERR: %s\n", e.c_str());
     return 0;
 }
