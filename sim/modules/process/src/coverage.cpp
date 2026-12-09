@@ -32,6 +32,8 @@ const std::vector<KpCoverageRow> kRows = {
     {"intrpt", "op_intrpt_stat_value", A, false, 0, "our addition: value carried by the stat interrupt"},
     {"intrpt", "op_intrpt_source", I, true, 92, "module objid; node objid for fail/recover"},
     {"intrpt", "op_intrpt_ici", I, true, 467, "nullptr when none installed"},
+    {"intrpt", "op_intrpt_ici_mut", A, false, 0,
+     "our addition: the installer's live ICI during a synchronous delivery, for the force_remote status idiom"},
     {"intrpt", "op_intrpt_state_ptr_get", I, true, 36, ""},
     {"intrpt", "op_intrpt_schedule_self", I, true, 1278, "delivered to the scheduling process (child or root)"},
     {"intrpt", "op_intrpt_schedule_remote", I, true, 201, "cross-partition needs a stream/statwire link and delay >= lookahead"},

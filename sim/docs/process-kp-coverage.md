@@ -7,10 +7,10 @@ Status: **implemented** = same name and observable semantics; **adapted** = C++-
 | status | count |
 |---|---|
 | implemented | 206 |
-| adapted | 39 |
+| adapted | 40 |
 | partial | 4 |
 | unimplemented | 77 |
-| total | 326 |
+| total | 327 |
 
 Provenance (so that name fidelity is not taken on trust): `kernel name` is yes when the simulation kernel of the studied installation exports that name (704 of them); `model uses` counts the call sites in the shipped model library. A procedure that is not a kernel name is ours, and its note says so.
 
@@ -27,6 +27,7 @@ Provenance (so that name fidelity is not taken on trust): `kernel name` is yes w
 | intrpt | `op_intrpt_stat_value` | adapted | no | 0 | our addition: value carried by the stat interrupt |
 | intrpt | `op_intrpt_source` | implemented | yes | 92 | module objid; node objid for fail/recover |
 | intrpt | `op_intrpt_ici` | implemented | yes | 467 | nullptr when none installed |
+| intrpt | `op_intrpt_ici_mut` | adapted | no | 0 | our addition: the installer's live ICI during a synchronous delivery, for the force_remote status idiom |
 | intrpt | `op_intrpt_state_ptr_get` | implemented | yes | 36 |  |
 | intrpt | `op_intrpt_schedule_self` | implemented | yes | 1278 | delivered to the scheduling process (child or root) |
 | intrpt | `op_intrpt_schedule_remote` | implemented | yes | 201 | cross-partition needs a stream/statwire link and delay >= lookahead |

@@ -1,12 +1,14 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "netlab/packet/format.hpp"
+#include "netlab/packet/record.hpp"
 
 using namespace netlab::packet;
 
 TEST_CASE("format validation") {
     CHECK_FALSE(Format::make({"", {}}));
-    CHECK(Format::make({"x", {FieldDef::uint_("a", 0)}}).error().code == Errc::invalid_format);
+    // Width 0 is legal: it declares a pseudo field (see the test at the end of this file).
+    CHECK(Format::make({"x", {FieldDef::uint_("a", 0)}}).has_value());
     CHECK(Format::make({"x", {FieldDef::uint_("a", 65)}}).error().code == Errc::invalid_format);
     CHECK(Format::make({"x", {FieldDef::uint_("a", 3), FieldDef::int_("a", 3)}}).error().code == Errc::invalid_format);
     CHECK(Format::make({"x", {FieldDef::string("s", 12)}}).error().code == Errc::invalid_format);
@@ -34,9 +36,38 @@ TEST_CASE("registry is ordered and rejects duplicates") {
     REQUIRE(reg.add({"b", {FieldDef::uint_("a", 1)}}));
     REQUIRE(reg.add({"a", {FieldDef::uint_("a", 1)}}));
     CHECK(reg.add({"a", {}}).error().code == Errc::duplicate_format);
-    CHECK_FALSE(reg.add({"bad", {FieldDef::uint_("a", 0)}}));
+    CHECK_FALSE(reg.add({"bad", {FieldDef::uint_("a", 65)}}));
     REQUIRE(reg.all().size() == 2);
     CHECK(reg.all()[0]->name() == "b");  // registration order, not alphabetical
     CHECK(reg.find("a") == reg.all()[1]);
     CHECK(reg.find("zzz") == nullptr);
+}
+
+TEST_CASE("zero-width integer fields are pseudo fields") {
+    // Declared width 0: the field holds a value of unrestricted range, contributes nothing to
+    // the size, and makes the format unserializable. A format of only such fields has a fixed
+    // size of 0, which is what the application-layer formats of the reference library look like.
+    auto f = Format::make(
+        {"pseudo", {FieldDef::int_("command", 0), FieldDef::uint_("count", 0), FieldDef::uint_("flags", 4)}});
+    REQUIRE(f);
+    CHECK_FALSE((*f)->serializable());
+    REQUIRE((*f)->fixed_bits());
+    CHECK(*(*f)->fixed_bits() == 4);
+
+    Record r(*f);
+    CHECK(r.size_bits() == 4);  // only `flags` has a width
+    REQUIRE(r.set_int("command", -1000000));
+    REQUIRE(r.set_uint("count", ~std::uint64_t{0}));
+    CHECK(*r.get_int("command") == -1000000);
+    CHECK(*r.get_uint("count") == ~std::uint64_t{0});
+    CHECK(r.size_bits() == 4);
+    // Width-limited fields keep their range check.
+    CHECK_FALSE(r.set_uint("flags", 16));
+    REQUIRE(r.set_uint("flags", 15));
+    CHECK(r.size_bits() == 4);
+
+    auto all_pseudo = Format::make({"gna_like", {FieldDef::int_("command", 0), FieldDef::int_("count", 0)}});
+    REQUIRE(all_pseudo);
+    CHECK(*(*all_pseudo)->fixed_bits() == 0);
+    CHECK_FALSE((*all_pseudo)->serializable());
 }

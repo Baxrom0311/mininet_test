@@ -27,12 +27,14 @@ Status Record::set_at(std::size_t i, Value v) {
         return fail(Errc::type_mismatch, "value kind does not match field '" + fd.name + "'");
     auto range = [&] { return fail(Errc::out_of_range, "value does not fit field '" + fd.name + "'"); };
     switch (fd.kind) {
+        // A zero-width integer is a pseudo field: it holds modelling data, not wire bits, so no
+        // range applies to it.
         case FieldKind::UInt:
-            if (fd.bits < 64 && (std::get<0>(v) >> fd.bits) != 0) return range();
+            if (fd.bits != 0 && fd.bits < 64 && (std::get<0>(v) >> fd.bits) != 0) return range();
             break;
         case FieldKind::Int: {
             auto x = std::get<1>(v);
-            if (fd.bits < 64) {
+            if (fd.bits != 0 && fd.bits < 64) {
                 auto lim = std::int64_t{1} << (fd.bits - 1);
                 if (x < -lim || x >= lim) return range();
             }

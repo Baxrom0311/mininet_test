@@ -17,7 +17,10 @@ enum class FieldKind : unsigned { UInt = 0, Int = 1, Double = 2, String = 3, Byt
 struct FieldDef {
     std::string name;
     FieldKind kind = FieldKind::UInt;
-    // Size in bits. UInt/Int: 1..64. Double: 64. String/Bytes: multiple of 8, 0 = variable length
+    // Size in bits. UInt/Int: 1..64, or 0 for a pseudo field that holds a value of unrestricted
+    // range but adds nothing to the packet's size (such a format is not serializable), which is
+    // how the application-layer packet formats of the reference library declare their fields.
+    // Double: 64. String/Bytes: multiple of 8, 0 = variable length
     // (size follows the stored value; such fields are not serializable). Packet: must be 0
     // (size follows the nested packet; not serializable).
     unsigned bits = 0;
