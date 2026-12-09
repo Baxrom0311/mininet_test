@@ -7,6 +7,110 @@
 using namespace netlab::eigrp;
 using namespace netlab::eigrp::testing;
 
+TEST_CASE("the constants of section 2 are the reference's", "[eigrp][message]") {
+    // The whole table, so that a reviewer checking the spec against the code can run it.
+    CHECK(kStart == -98);
+    CHECK(kShutdown == -99);
+    CHECK(kStartTimeJitter == 1.0e-5);
+    CHECK(kPassiveIface == -1.0);
+    CHECK(kConnectionClass1 == 1);
+    CHECK(kInfiniteMetric == 4294967295.0);
+    CHECK(kMetricCoefficient == 256.0);
+    CHECK(kBwNormalizationKbps == 1.0e7);
+    CHECK(kLoopbackIfaceDelay == 500.0);
+    CHECK(kLoopbackIfaceBandwidth == 8'000'000.0);
+    CHECK(kBwNormalizationKbps / kLoopbackIfaceBandwidth == 1.25);
+    CHECK_FALSE(kConnectedNetworkMetricUpdate);
+    CHECK(kMaxDelay == 16'700'000.0);
+    CHECK(kMaxLoad == 255.0);
+    CHECK(kMaxReliability == 255.0);
+    CHECK(kMaxMtu == 8192.0);
+    CHECK(kLoadInfinite == 256.0);
+    CHECK(kPacketHeaderSize == 160);
+    CHECK(kParametersTlvSize == 96);
+    CHECK(kInternalRouteTlvSize == 224);
+    CHECK(kMaxIpHeaderSize == 32);
+    CHECK(kTypeParameters == 0x0001);
+    CHECK(kTypeIpInternalRoute == 0x0102);
+    CHECK(static_cast<int>(Opcode::Invalid) == -1);
+    CHECK(static_cast<int>(Opcode::Update) == 1);
+    CHECK(static_cast<int>(Opcode::Query) == 3);
+    CHECK(static_cast<int>(Opcode::Reply) == 4);
+    CHECK(static_cast<int>(Opcode::Hello) == 5);
+    CHECK(static_cast<int>(Opcode::IpxSap) == 6);
+    CHECK(kInStrm == 0);
+    CHECK(kOutStrm == 0);
+    CHECK(kSummaryAdminWeight == 5);
+    CHECK(kDefaultAdminInternal == 90);
+    CHECK(kDefaultAdminExternal == 170);
+    CHECK(Ipv4Address{kAllEigrpRoutersValue} == Ipv4Address{224, 0, 0, 10});
+    CHECK(kIpProtocolNumber == 88);
+    CHECK(kInvalidIntfIndex == -1);
+    CHECK(kInvalidAs == -1);
+    CHECK(kAsIdSameAsProcessId == -1);
+    CHECK(kIndexInvalid == -2);
+    // The enumerations' numeric values matter, because the child switches on them.
+    CHECK(static_cast<int>(EventType::MsgRcvd) == 0);
+    CHECK(static_cast<int>(EventType::NodeFail) == 1);
+    CHECK(static_cast<int>(EventType::NodeRec) == 2);
+    CHECK(static_cast<int>(EventType::LinkFail) == 3);
+    CHECK(static_cast<int>(EventType::LinkRec) == 4);
+    CHECK(static_cast<int>(EventType::Redistr) == 5);
+    CHECK(static_cast<int>(SummaryRole::None) == 0);
+    CHECK(static_cast<int>(SummaryRole::ManualAddr) == 1);
+    CHECK(static_cast<int>(SummaryRole::AutoAddr) == 2);
+    CHECK(static_cast<int>(SummaryRole::SummarizedAddr) == 3);
+    CHECK(static_cast<int>(DestType::Explicit) == 0);
+    CHECK(static_cast<int>(DestType::Summary) == 1);
+    CHECK(static_cast<int>(DestType::Any) == 2);
+    CHECK(static_cast<int>(TrafficShare::Minimum) == 0);
+    CHECK(static_cast<int>(TrafficShare::Balanced) == 1);
+    CHECK(static_cast<int>(MetricOffsetDir::In) == 0);
+    CHECK(static_cast<int>(MetricOffsetDir::Out) == 1);
+    CHECK(static_cast<int>(SimEffMode::Disabled) == 0);
+    CHECK(static_cast<int>(SimEffMode::Enabled) == 1);
+    CHECK(static_cast<int>(ExtProtocolId::Igrp) == 1);
+    CHECK(static_cast<int>(ExtProtocolId::Eigrp) == 2);
+    CHECK(static_cast<int>(ExtProtocolId::StaticRoute) == 3);
+    CHECK(static_cast<int>(ExtProtocolId::Rip) == 4);
+    CHECK(static_cast<int>(ExtProtocolId::Hello) == 5);
+    CHECK(static_cast<int>(ExtProtocolId::Ospf) == 6);
+    CHECK(static_cast<int>(ExtProtocolId::IsIs) == 7);
+    CHECK(static_cast<int>(ExtProtocolId::Egp) == 8);
+    CHECK(static_cast<int>(ExtProtocolId::Bgp) == 9);
+    CHECK(static_cast<int>(ExtProtocolId::ConnLink) == 11);  // 10 is skipped
+    CHECK(static_cast<char>(DestStatus::Passive) == 'P');
+    CHECK(static_cast<char>(DestStatus::Active) == 'A');
+    // The derived predicates the reference keeps as macros.
+    CHECK(dest_is_explicit(SummaryRole::None));
+    CHECK(dest_is_explicit(SummaryRole::SummarizedAddr));
+    CHECK_FALSE(dest_is_explicit(SummaryRole::ManualAddr));
+    CHECK(summary_rank(SummaryRole::AutoAddr) < summary_rank(SummaryRole::ManualAddr));
+    CHECK(summary_rank(SummaryRole::ManualAddr) < summary_rank(SummaryRole::None));
+    // The defaults of section 16.
+    CHECK(kDefaultHelloInterval == 5.0);
+    CHECK(kDefaultHoldTime == 15.0);
+    CHECK(kDefaultHoldTimeFactor == 3.0);
+    CHECK(kHoldTimeThreeHelloTimes == -1.0);
+    CHECK(kDefaultStartTime == 5.0);
+    CHECK(kDefaultProcessId == 1);
+    CHECK(kDefaultVariance == 1);
+    CHECK(kDefaultStopTime == 365.0);
+    CHECK(kStopTimeMinMargin == 125.0);
+    CHECK(kDefaultConfLogLimit == 64);
+    CHECK(kDefaultProtocolLogLimit == 128);
+    CHECK(kDefaultResultsLogLimit == 128);
+    CHECK(kDefaultLowLevelLogLimit == 32);
+    // The RFC 7868 additions the optional modes use, which the reference does not have.
+    CHECK(kTypeSequence == 0x0003);
+    CHECK(kTypeSwVersion == 0x0004);
+    CHECK(kTypeStub == 0x0005);
+    CHECK(kTypeIpExternalRoute == 0x0103);
+    CHECK(kSequenceTlvSize == 64);
+    CHECK(kStubTlvSize == 48);
+    CHECK(kExternalRouteTlvSize == 352);
+}
+
 TEST_CASE("the declared field sizes are the reference's", "[eigrp][message]") {
     const netlab::packet::FormatDef d = message_format_def();
     REQUIRE(d.name == "eigrp_message");
