@@ -2403,31 +2403,739 @@ whose code happens to equal `IPC_INTRPT_TYPE_LINK_FAIL` will tear the session do
 
 ## 13. Policy
 
-(section unwritten)
+Policy is applied in exactly one place on each side: the single function
+`bgp_support_rte_filter_policy_apply(&rte, route_maps, pre_filter, as_path_filter, rte_received,
+&edited, conn_type, local_info)`, called from the import path (§9.6) and from export step 9 (§11.2).
+All **VERIFIED** `[sup.c]` line 2150, read in full.
+
+### 13.1 Well-known communities come first
+
+Before any configured policy, and **only on export** (the import call passes `conn_type = None`):
+
+```
+if conn_type != None and rte.path_attrs.community_set != none:
+    if community set contains NO_ADVERTISE  (0xFFFFFF02): reject
+    if community set contains NO_EXPORT     (0xFFFFFF01) and conn_type == Ebgp: reject
+    if community set contains NO_EXPORT_SUBCONFED (0xFFFFFF03) and conn_type != Ibgp: reject
+```
+
+Note the third rule's condition: it rejects towards **any non-iBGP peer**, which includes
+`Confed_Ebgp`. RFC 3065 says NO_EXPORT_SUBCONFED must not be advertised outside the local **member
+AS**, and because `Confed_Ebgp` means "another member AS", rejecting there is correct.
+`BGPC_COMMUNITY_INTERNET` (0) is never tested. **VERIFIED** `[sup.c]`.
+
+### 13.2 Only one filter kind is applied, and the order depends on direction
+
+This is the single most surprising fact about OPNET's BGP policy engine. The three filter kinds are
+chained with **`else if`**, so **exactly one** of them runs:
+
+| direction | precedence (first non-NIL wins) |
+|---|---|
+| inbound (`rte_received = true`) | 1. route map / route policy  2. AS-path filter  3. prefix / distribute list |
+| outbound (`rte_received = false`) | 1. prefix / distribute list  2. AS-path filter  3. route map / route policy |
+
+If none of the three is configured, the route is accepted. **VERIFIED** `[sup.c]` (the two
+`if / else if / else if / else` chains, and the comment stating the order and that it is reversed
+outbound).
+
+So configuring both a route map and a prefix list on an inbound session means the prefix list is
+**never consulted**. A reimplementation must copy this, or the OPNET comparison runs will disagree
+wherever two filter kinds are configured together.
+
+### 13.3 Match is evaluated on the original, set is applied to a copy
+
+```
+ip_prefix = the route's prefix as a plain IP prefix
+copy      = deep copy of rte
+... run the chosen filter, passing `rte` as the match target and `copy` as the edit target ...
+destroy rte
+*rte_pptr = copy
+```
+
+The original route is the match target so that a route map's `match` clauses see the unmodified
+attributes while its `set` clauses write into the copy. The function **always** replaces the caller's
+route with the copy, even when nothing was edited and even when the route was rejected.
+**VERIFIED** `[sup.c]`.
+
+### 13.4 Prefix / distribute lists
+
+Applied with `Inet_Acl_Apply_Route(list, address, mask, &override)`. The ACL layer can return an
+explicit override which outranks the accept/deny the list itself computed:
+
+```
+accepted = Inet_Acl_Apply_Route(...)
+if override == IpC_Acl_Pre_Override_Permit: accepted = true
+elif override == IpC_Acl_Pre_Override_Deny: accepted = false
+```
+
+**VERIFIED** `[sup.c]`. The configured attributes are `Receive Prefix/Distribute List` /
+`Send Prefix/Distribute List` (and the older names `Receive Distribute List` /
+`Send Distribute List`), stored in `BgpT_Acl_Filter_Info.pre_filter_in` / `.pre_filter_out`.
+**VERIFIED** `[bgp.h]` (`BgpT_Acl_Filter_Info`), `[bgp.c]` (attribute names).
+
+### 13.5 AS-path filters
+
+Applied with `Ip_Acl_List_As_Apply_Path(list, as_path_as_a_list)`, where the AS path is first
+flattened by `bgp_support_rte_entry_access(rte, IpC_Rte_Map_Match_Property_AsPath)` into a plain
+list that the ACL layer understands. The list is freed immediately afterwards. Configured as
+`Receive Path List` / `Send Path List`, held in `path_filter_in` / `path_filter_out`.
+**VERIFIED** `[sup.c] [bgp.h] [bgp.c]`.
+
+OPNET's own AS-path structures for configured filters are `BgpT_Path_List` (a name plus an array of
+`BgpT_Path_Term`) and `BgpT_Path_Lists`; a term is `{action (permit/deny), match_condition, path}`
+where `match_condition` is `BgpT_Path_Match_Condition` ∈ {Contains=1, StartsWith=2, EndsWith=3} and
+`path` is a single AS number. **So an AS-path filter term matches one AS number with one of three
+positional conditions — there is no regular-expression support.** **VERIFIED** `[bgp.h]`.
+
+### 13.6 Route maps / route policies
+
+Applied with `Ip_Rte_Policy_List_Apply(ip_module_data, policy_list, match_target, edit_target,
+false, IPC_DYN_RTE_BGP, IPC_DYN_RTE_BGP, &edited, local_info)`. The IP module owns the policy
+engine; BGP supplies two callbacks. **VERIFIED** `[sup.c]`.
+
+#### 13.6.1 Match callback — `bgp_support_rte_entry_match`
+
+**VERIFIED** `[sup.c]` line 4360, read in full. Supported match properties:
+
+| property | how BGP evaluates it |
+|---|---|
+| `None` | always matches |
+| `IpAddress` | the destination prefix against the configured address/mask, via `inet_rte_map_ip_address_match`; may set an override |
+| `AsPath` with `Contains` | scan **the head segment only** for the configured AS number |
+| `AsPath` with `StartsWith` | the head segment's first AS equals the configured number |
+| `AsPath` with `EndsWith` | the head segment's last AS equals the configured number |
+| `AsPath` with `Path_List` | match the flattened AS path against an **array** of AS-path lists; any one matching is a match |
+| `Community` | match the route's community list against an **array** of community lists via `Ip_Acl_List_Comm_Apply_List(list, values, exact)`; `exact` is true only when the condition is `Equals`; any one matching is a match. A route with no community set never matches |
+| `Redist_Protocol` | true if `IPC_DYN_RTE_BGP` falls inside one of the configured number ranges |
+| `Next_Hop` | the NEXT_HOP address against the configured address, with the mask passed as `INETC_SMASK_INVALID` |
+| `Metric` | the configured integer compared for **equality** against `multi_exit_disc` |
+| anything else | writes the IP layer's "invalid route-map match" log and does not match |
+
+Important: the `AsPath` positional conditions look only at the **head** segment of the AS-path list,
+and only ever at that one segment — the same restriction as §12.1. The four ACL-table arguments
+(`as_path_table`, `comm_table`, `acl_table`, `prefix_table`) are declared **unused**; the lists come
+in through `match_info` instead. **VERIFIED** `[sup.c]` (the `PRG_ARG_UNUSED` wrappers).
+
+"Metric" means MED, and it is an **equality** test only — there is no greater/less comparison.
+**VERIFIED** `[sup.c]`.
+
+#### 13.6.2 Set callback — `bgp_support_rte_entry_alter`
+
+**VERIFIED** `[sup.c]` line 3334, read in full. Supported set attributes, each with the three
+operations `SetAs`, `AddTo`, `SubtractFrom` unless noted:
+
+| set attribute | target field | operations |
+|---|---|---|
+| `LocalPref` | `path_attrs.local_pref` | set / add / subtract |
+| `Med` and `Metric` (both map to the same case) | `path_attrs.multi_exit_disc` | set / add / subtract |
+| `Weight` | `rte.weight` | set / add / subtract |
+| `Community` | the community set, via `bgp_support_community_list_array_set` | the operation is passed through |
+| `Next_Hop` | `path_attrs.next_hop` | **set only** (the operation is ignored) |
+| `AsPath` | prepends via `bgp_support_as_path_prepend` | **prepend only** |
+| `Origin` | `path_attrs.origin` | **set only** |
+| anything else | writes the IP layer's "invalid route-map set" log and returns failure | |
+
+A NIL route pointer or a NIL value pointer returns failure without touching anything. An
+unrecognised operation on LocalPref / Med / Weight returns failure. **VERIFIED** `[sup.c]`.
+
+Note `BgpT_Rtmap_Set_Attr` in the BGP header lists only `LocalPref`, `Med`, `DegreeOfPref` and
+`Community`, but the function implements the richer `IpC_Rte_Map_Set_Attr_*` set and does **not**
+implement `DegreeOfPref` at all. The BGP-local enum is therefore stale; the IP enum is authoritative.
+**VERIFIED** `[bgp.h]` (the enum), `[sup.c]` (the switch, which has no degree-of-preference case).
+
+### 13.7 Community lists
+
+Configured community lists are numbered: `BgpT_Community_List` is `{community_list_number,
+num_groups, group_array}` and a `BgpT_Community_Group` is `{permit, num_communities,
+communities_array}`. All lists of a node live in one `BgpT_Community_Lists` on
+`BgpT_Local_System_Info.community_lists_ptr`. **VERIFIED** `[bgp.h]`.
+
+`bgp_support_community_match(set, condition, list, any_comm)` is the BGP-local matcher;
+`bgp_invalid_community_list_number_log_write` and
+`bgp_invalid_community_number_string_log_write` are the configuration diagnostics.
+**VERIFIED** `[defs.h] [log.h]`.
+
+### 13.8 Policy discard statistic
+
+Both rejection sites — inbound in `bgp_conn_reachability_info_process` and outbound in
+`bgp_support_route_send_preprocess` — write **1.0 then 0.0** to the local statistic
+`BGP.Policy Discards`. The well-known-community rejections of §13.1 return before that write, so
+**a route dropped because of NO_EXPORT or NO_ADVERTISE is not counted as a policy discard.**
+**VERIFIED** `[conn.c] [sup.c]` (the two `op_stat_write` pairs and the early `FRET`s in §13.1).
+
+### 13.9 Route-map configuration diagnostics
+
+`BgpT_Route_Map` is `{map_label, match_list, set_list, action, next_label, next_rte_map_ptr}` — so a
+chain of maps linked by label. The configuration checks that produce log messages are
+`bgp_invalid_route_map_label_for_neighbor_log_write`,
+`bgp_route_map_label_unspecified_log_write`, `bgp_invalid_route_map_entry_log_write`,
+`bgp_invalid_next_label_log_write`, `bgp_invalid_match_property_condition_combo_log_write` and
+`bgp_invalid_set_attribute_operation_combo_log_write`. The last two carry both the offending
+combination and the condition/operation the model substituted instead, so an invalid combination is
+**corrected, not rejected**. **VERIFIED** `[bgp.h]` (the structure), `[log.h]` (the signatures,
+whose parameters include `new_condition` / `new_oper`).
+
+`bgp_routing_policies_enforced_warning_log_write` is written once per simulation (a static flag
+guards it) to warn that policies are in force. **VERIFIED** `[log.c]` line 123 (the static
+`policy_warning_printed` flag).
 
 ---
 
 ## 14. Redistribution and network statements
 
-(section unwritten)
+There are **three** ways a route enters BGP other than from a peer, and they are distinguished by
+the route entry's `local_adv_receive_peer_id`:
+
+| source | peer id | admin distance given at creation |
+|---|---|---|
+| `Network Reachability Information` (the `network` statement) | `BGPC_NETWORK_REACHABILITY_PEER_ID` = −1 | 0 |
+| redistribution from another protocol | `BGPC_REDIST_ROUTE_PEER_ID` = −2 | `ibgp_admin_distance` |
+| a peer's route file (external-AS stub node) | a real peer id | n/a |
+
+**VERIFIED** `[bgp.h]` (the constants), `[bgp.c]` (`bgp_nlri_for_addr_family_read` passes −1 with
+admin 0; the redistribution handler passes `BGPC_REDIST_ROUTE_PEER_ID` with `ibgp_admin_distance`).
+
+### 14.1 `network` statements
+
+`bgp_external_networks_read()` reads `Network Reachability Information` from the IPv4 address-family
+attributes and then from the IPv6 ones; VRF NLRI is a documented TODO in the model.
+**VERIFIED** `[bgp.c]` line 1273.
+
+Per configured row, `bgp_nlri_for_addr_family_read` does — **VERIFIED** `[bgp.c]`:
+
+```
+addr = the configured network address
+mask = the configured mask, or derived from the configured prefix length;
+       the symbolic value "Auto Assigned" (BGPC_SUBNET_MASK_AUTO_ASSIGN_STR) means derive it
+prefix = addr masked with mask
+if the IP common route table already has an entry for exactly this prefix:
+    attrs = a copy of the shared IGP default path attributes
+    attrs.multi_exit_disc = that entry's least cost        # the IGP metric becomes the MED
+    rte = route entry (prefix, attrs, peer_id = -1, admin = 0)
+else:
+    rte = route entry (prefix, the shared IGP default path attributes, peer_id = -1, admin = 0)
+insert rte into the Loc-RIB            # overwriting any redistributed route for the same prefix
+insert a copy of the prefix into the speaker's nlri_routes list, avoiding duplicates
+```
+
+Three facts to carry over:
+
+- **The MED of a `network` route is the IGP metric of the matching IP route**, when one exists, and
+  the default MED (0) otherwise. The periodic scan exists partly to notice when that metric changes
+  (§12.4).
+- The route is inserted **unconditionally**, so a `network` statement always wins over a
+  redistributed route for the same prefix. The model's comment says this is safe "since we do not
+  support route maps" for these routes — i.e. `network` statements are not policy-filtered.
+- `network` routes are inserted into the Loc-RIB only; they are **not** pushed into the IP common
+  route table, because they exist purely to be advertised. **VERIFIED** `[bgp.c]`
+  (`Create_Connection`'s comment on the unported-route list, and the absence of a
+  `bgp_update_ip_tables` call on this path).
+
+Validation logs on this path: `bgp_invaid_network_address_log_write` and
+`bgp_invaid_subnet_mask_log_write` (both with that spelling). **VERIFIED** `[log.h]`.
+
+### 14.2 Redistribution
+
+#### 14.2.1 Configuration
+
+`bgp_redist_init(addr_family_objid, ip_rte_table, addr_family)` reads
+`Redistribution` → child 0 → `Default Metric`, then `Routing Protocols` → child 0, and loops over
+**every** value of `IPC_DYN_RTE_*` calling `bgp_redist_set` for each. **VERIFIED** `[bgp.c]` line
+3087.
+
+Source protocols, and the attribute label each is read under — **VERIFIED** `[bgp.c]`
+`bgp_redist_set`:
+
+| `IPC_DYN_RTE_*` | label in the attribute tree |
+|---|---|
+| `DIRECTLY_CONNECTED` | `Directly Connected` |
+| `STATIC` | `Static` |
+| `OSPF` | `OSPF` |
+| `EIGRP` | `EIGRP` |
+| `IGRP` | `IGRP` |
+| `ISIS` | `IS-IS` |
+| `RIP` | `RIP` |
+| `RIPNG` | `RIPng` |
+| `CUSTOM` | accepted with the default metric |
+| `BGP` | **skipped**, because multiple BGP processes are not supported, so BGP cannot redistribute BGP |
+
+Address-family exclusions, applied before anything else: RIPng is ignored for IPv4; RIP, EIGRP, IGRP
+and CUSTOM are ignored for IPv6. **VERIFIED** `[bgp.c]`.
+
+A per-protocol process selector exists for the multi-process IGPs: `Process Tag` for IS-IS (default
+`All`, meaning every IS-IS process on the node) and for OSPF (default `1`), and `AS Number` for
+EIGRP and IGRP (default `1`). The IGRP one is annotated in the model as not affecting discrete-event
+behaviour. **VERIFIED** `[attr]` (decoded defaults), `[bgp.c]` (the attribute reads).
+
+#### 14.2.2 Metric
+
+`Default Metric` under the redistribution compound sets the MED applied to redistributed routes that
+arrive without one. Its symbolic values are `Not Configured` (= −1, i.e.
+`BGPC_REDIST_METRIC_NOT_CONFIGURED`), `Use IGP Metric` (= `BGPC_REDIST_METRIC_USE_IGP_METRIC` = −2)
+and plain numbers, with `0` offered in the symbol map; `BGPC_REDIST_METRIC_USE_DEFAULT_METRIC` = −1
+is the per-protocol "use the compound's default" sentinel. **VERIFIED** `[bgp.c]` (the three
+constants and the comment that −1 covers both "Not Configured" and "Use Default Metric"),
+`[attr]` (the decoded symbol map: `Not Configured`, `Use IGP Metric`, `0`).
+
+#### 14.2.3 Runtime: the external-route indication
+
+A redistributable route change arrives as an interrupt from IP's common-route-table package carrying
+an ICI of format `ip_ext_route`, whose attribute `redist info` is an `IpT_Redist_Ici_Info` holding
+the route table, the route-table entry and the redistribution type. The speaker handles it in
+`bgp_ext_rte_ind_handle(state)`, reached from the `IP_RTE_IND` transition in either `Init_too` or
+`Active` (§3.2). **VERIFIED** `[bgp.c]` line 3702.
+
+```
+ici  = the interrupt's ICI;  info = ici."redist info";  destroy the ICI
+prefix = copy of info.rte_table_entry.dest_prefix
+if the route table is a VRF:
+    build a VPNv4 prefix from the VRF's route distinguisher and the IPv4 prefix
+    ORIGIN = Igp;  LOCAL_PREF = 100;  MED = 0;  ORIGINATOR_ID = 0.0.0.0
+else:
+    attrs = default path attributes with ORIGIN = Incomplete
+rte = route entry (prefix, attrs, peer_id = -2, admin = ibgp_admin_distance)
+... apply the configured redistribution filters / route maps ...
+... compare against the existing Loc-RIB entry; install, replace or withdraw ...
+```
+
+**The ORIGIN of a redistributed route is `Incomplete` (2) in the ordinary case and `Igp` (0) in the
+VRF case.** That matters for decision-process step 5. **VERIFIED** `[bgp.c]` (the two assignments
+in `bgp_ext_rte_ind_handle`).
+
+A redistributed route gets the **iBGP** administrative distance, not the eBGP one.
+**VERIFIED** `[bgp.c]`.
+
+#### 14.2.4 Route-entry creation defaults
+
+`bgp_support_rte_entry_create(prefix, attrs, peer_id, admin)` — **VERIFIED** `[sup.c]` line 310:
+
+| field | initial value |
+|---|---|
+| `num_references` | 0 |
+| `degree_of_preference` | `BGPC_DEFAULT_DEGREE_OF_PREF` = 100 |
+| `weight` | `BGPC_DEFAULT_LOCAL_RTE_WEIGHT` = **32768** |
+| `local_adv_receive_peer_id` | the `peer_id` argument |
+| `admin` | the `admin` argument |
+| `advertising_rtr_as_number` | 0, overwritten by the receive path |
+
+So **every** route starts with weight 32768 and the import path then overwrites it with the peer's
+configured weight (§9.6). Locally originated routes keep 32768, which makes them beat any peer route
+at decision step 0 unless a peer is configured with a weight of 32768 or more.
+**VERIFIED** `[sup.c] [conn.c]`.
+
+Because `degree_of_preference` is initialised to 100 everywhere and nothing in the sources ever
+assigns it another value, **decision-process step 1 is effectively inert** in the stock model.
+**VERIFIED** `[sup.c]` (grep for `degree_of_preference` finds the initialisation, the comparison in
+`best_rte_find`, the print routine and the stale `BgpC_Rtmap_Set_Attr_DegreeOfPref` enum value that
+`bgp_support_rte_entry_alter` does not implement — §13.6.2).
+
+### 14.3 External-AS stub nodes and route files
+
+A neighbour row may carry a `Route File` attribute; its default value is the string `NOT_USED`. If it
+is anything else, the node is marked as an **external-AS node**
+(`is_external_as_node`, and `BgpT_Local_System_Info.external_as_node`) and the file name is stored on
+the connection. **VERIFIED** `[bgp.c]` (the comparison against `NOT_USED`), `[attr]` (the default).
+
+Such a node, on reaching `ESTABLISHED`, advertises the routes in that file instead of its Loc-RIB
+(§4.14), and the speaker **never propagates** received routes onward (the `is_external_as_node` guard
+in `Update Message`, §9.7). It is a traffic-source stand-in for an AS whose real configuration is not
+available.
+
+`bgp_conn_route_file_parse(name)` reads the file with `op_prg_gdf_read` and parses one route per
+line into `BgpT_Rte_File_Entry` records (`{dest_prefix_ptr, path_attrs_ptr}`), using
+`bgp_support_as_path_parse` for the AS-path column. **VERIFIED** `[conn.c]` line 1823, `[bgp.h]`.
+
+`bgp_support_as_path_parse(str, attrs)` — **VERIFIED** `[sup.c]` line 650:
+
+```
+if the string contains a '.':
+    truncate the string there, discarding the AS_SET part   # aggregation is unsupported
+attrs.as_path_list = one empty As_Sequence segment
+attrs.as_path_length = 0
+if the string is now empty: return
+n = (count of ',' in the string) + 1
+... parse n comma-separated AS numbers into the segment ...
+```
+
+So a route file's AS path is a comma-separated list of AS numbers, optionally followed by a
+'.'-introduced set part which is **thrown away**.
+
+Route-file diagnostics: `bgp_route_file_not_specified_log_write`,
+`bgp_route_file_does_not_exist_log_write`, `bgp_invalid_line_in_route_file_log_write`.
+**VERIFIED** `[log.h]`.
+
+`bgp_conn_route_list_advertise` also makes sure the node's **first loopback interface** address is
+advertised, because an AS-aggregated traffic flow needs that loopback to be reachable from the peer.
+**VERIFIED** `[conn.c]` (the `loopback_addr_advertised` flag and the comment).
+
+### 14.4 Default-information-originate
+
+`BGPC_CONN_AF_FLAG_DIO` per connection per family, tested with
+`bgp_conn_default_originate_is_enabled`. When it is set, `bgp_conn_local_tbl_advertise` calls
+`bgp_conn_default_route_advertise()` after the table dump. The model notes that it is implemented for
+IPv4 only. A `default_originate_policy_str` is read alongside the flag, so a route map can be
+attached to the generated default. **VERIFIED** `[defs.h] [conn.c]` (the call and the IPv6 TODO),
+`[bgp.c]` (`default_originate` and `default_originate_policy_str`).
+
+### 14.5 Route installation into IP
+
+`bgp_update_ip_tables(old, new, ip_module_data, delete, update, add, ibgp_proc_id, bgp_proc_id,
+ibgp_admin_distance, top_nhlfe, fec, loc_rib)` is the single entry point into the IP module.
+**VERIFIED** `[defs.h]` (signature), `[sup.c]` line 5071, `[bgp.c]`
+(`bgp_reachable_rte_process` is the only caller on the add path).
+
+The two route-process identities BGP registers with IP are built in `Init`'s exit executives:
+`bgp_unique_proc_id` from `IPC_DYN_RTE_BGP` and `ibgp_unique_proc_id` from `IPC_DYN_RTE_IBGP`, both
+with `IPC_NO_MULTIPLE_PROC` — i.e. **one BGP process per node, and eBGP and iBGP routes are
+distinct route sources in IP's table.** Both are stored on the Loc-RIB as `routeproc_id` and
+`ibgp_routeproc_id`. **VERIFIED** `[bgp.c]`.
+
+`bgp_support_route_install(table, cmn_rte_table, dest_prefix)` installs **all** of BGP's routes for
+one prefix (for multipath), and is exposed for IP to call back into. **VERIFIED** `[defs.h]`,
+`[sup.c]` line 2514.
 
 ---
 
 ## 15. Attributes: exact names and defaults
 
-(section unwritten)
+The attribute tree is rooted at the module attribute `bgp parameters` (lower case, and that is the
+name the model passes to `op_ima_obj_attr_get`). Defaults below were decoded from `bgp.pr.m` by
+locating each attribute-name record (a big-endian length prefix immediately followed by the name and
+a NUL) and reading the slots that follow it: units string, default value (as a symbolic string or an
+IEEE-754 big-endian double), minimum, maximum, then the symbol map as (label, double) pairs. I
+verified the slot layout by hand against `xxd` for `Hold Timer`, `Keep Alive Timer` and
+`Connect Retry Timer`. Everything in this section is **VERIFIED** `[attr]` for the default and
+`[bgp.c]` for the name and the use, except where marked.
+
+### 15.1 Router-wide (`bgp parameters`)
+
+| attribute | type | default | notes |
+|---|---|---|---|
+| `Status` | symbolic | **Disabled** | symbol map: Enabled / Disabled. BGP also forces itself disabled when the node has no router ID or no interfaces (§3.2) |
+| `Start Time` | distribution | **constant (70)** — i.e. 70 s | a distribution attribute, so it can be randomised |
+| `AS Number` | integer | from the IP module (`ip_module_data.as_number`), not from a BGP attribute | `BGPC_AS_NUM_AUTO_ASSGN` = −1 means auto-assign |
+| `Scan Time` | symbolic/integer | **60** s | symbol map also offers `Not Configured`; `BGPC_TIMER_SCAN_NOT_USED` = −1 |
+| `Timers` → `Hold Timer` | double, seconds | **180** | min 3, max 4294967295; symbol map 30 / 60 / 90 / 180 |
+| `Timers` → `Keep Alive Timer` | double, seconds | **60** | min 0, max 4294967295; symbol map 15 / 30 / 60. The attribute's own description notes the keepalive is normally one third of the hold time |
+| `Timers` → `Connect Retry Timer` | double, seconds | **120** | min 1; symbol map 120 / 200 |
+| `Timers` → `Min Route Advertisement Interval` | double, seconds | **30** | symbol map 30 / 60 / 90 |
+| `Confederation Configuration` → `Confederation ID` | symbolic/integer | **Unassigned** | `BGPC_INVALID_CONFED_ID` = −1 |
+| `Confederation Configuration` → `Confederation Peers` | table of AS numbers | empty | becomes `BgpT_Confed_Peer_List` |
+| `Cluster ID` | symbolic/address | **Not Configured** | setting it makes the node a route reflector |
+| `Client-to-Client Reflection` | symbolic | **Enabled** | symbol map Enabled / Disabled |
+| `Send-Community` (router level) | symbolic | **None** | symbol map None / Both / Standard / Extended |
+| `Next Hop Self` (router level) | symbolic | **Disabled** | symbol map Disabled / Enabled / Disable Inherited |
+| `Default Metric` (router level) | symbolic/integer | **Not Configured** | |
+| `Failure Detection Mode` | symbolic | — **UNVERIFIED** (I read the name but did not decode its default) | relates to fast external fallover, `BGPC_FAST_EXTERNAL_FALLOVER` = 0 |
+
+### 15.2 Per address family (`Address Family Parameters` row → `Address Family Properties`)
+
+| attribute | type | default | notes |
+|---|---|---|---|
+| `Address Family` | symbolic | — | the integer codes are `BGPC_ADDR_FAMILY_ATTR_IPV4` = 0, `..._VPNV4` = 1, `..._IPV6` = 4. Any other value writes the "unsupported address family" log and the row is skipped |
+| `VRF Name` | string | `None` | a non-`None` value on an IPv4 family at a PE node marks the peer as a VRF site |
+| `Administrative Weight (EBGP)` | integer | **20** | symbol map 20 / 90 / 100 / 110 / 115 / 120 / 170 |
+| `Administrative Weight (IBGP)` | integer | **200** | same symbol map |
+| `Network Reachability Information` | table | empty | the `network` statements (§14.1); the mask column accepts `Auto Assigned` |
+| `Redistribution` → `Default Metric` | symbolic/integer | **Not Configured** | symbol map `Not Configured` / `Use IGP Metric` / `0` |
+| `Redistribution` → `Routing Protocols` | compound | per §14.2.1 | |
+| `Routing Policies` | compound | — | the route maps |
+
+The two administrative-weight defaults are the familiar Cisco values and they become
+`admin_distance` and `ibgp_admin_distance` on the speaker, and `BgpT_Rte_Table.ibgp_admin` on the
+Loc-RIB. **VERIFIED** `[bgp.c]` (the two reads and the assignments).
+
+An address family may be declared only **once** per neighbour; a duplicate row is skipped. A VPNv4
+family requires an IPv4 neighbour address. **VERIFIED** `[bgp.c]`
+`bgp_nbr_addr_family_params_read`.
+
+### 15.3 Per neighbour (`Neighbors` row → `Neighbor Properties`)
+
+| attribute | type | default | notes |
+|---|---|---|---|
+| `IP Address` | address | — | the peer |
+| `Remote AS` | symbolic/integer | **Not Configured** | also offers `None`; unset means learn it from the OPEN. `BGPC_AS_NUM_UNASSIGNED` = −2, `BGPC_DEFAULT_AS_NUMBER` = 0 |
+| `Description` | string | — | used only in log messages |
+| `Timers` → `Hold Timer` | double, seconds | **Not Configured** (= −1) | min −1, max 4294967295; symbol map `Not Configured` / 30 / 60 / 90. A value ≤ 0 falls back to the router-wide setting |
+| `Timers` → `Keep Alive Timer` | double, seconds | **Not Configured** (= −1) | symbol map `Not Configured` / 15 / 30 / 60; same fallback |
+| `Update Source` | string | **Default** | may be an interface name or a literal address; `Default` and `Not Used` both mean "resolve it from the interfaces" (§6.4) |
+| `EBGP Multihop` | symbolic/integer | **Not Configured** | symbol map `Not Configured` / `No EBGP Multihop` (= `BGPC_NO_EBGP_MULTIHOP` = −1) / `EBGP Multihop with Default TTL` (= `BGPC_DEFAULT_EBGP_MULTIHOP` = −2) / a TTL number |
+| `Allow Own AS Number` | symbolic/integer | **Not Configured** | a value > 0 sets `BGPC_CONN_FLAG_ALLOW_AS_IN`. The attribute is described as a *count* of permitted occurrences, but the code treats any positive value as a boolean (§9.5) |
+| `AS Override` | symbolic | **Not Configured** | a value > 0 sets `BGPC_CONN_FLAG_AS_OVERRIDE` |
+| `Route File` | string | **NOT_USED** | anything else makes this an external-AS stub node (§14.3) |
+| `Use Neighbor Group` / `Use Neighbor Template` | string | — | attribute inheritance for IOS-XR-style nodes only |
+| `Address Family Parameters` | table | — | per-family neighbour settings, below |
+| `Routing Instance / VRF Name` | string | — | |
+
+### 15.4 Per neighbour per address family
+
+| attribute | type | default | notes |
+|---|---|---|---|
+| `Next Hop Self` | symbolic | **Not Configured** (neighbour level) / **Disabled** (group level) | symbol map `Disabled` / `Enabled` / `Disable Inherited`; sets `BGPC_CONN_AF_FLAG_NHS` |
+| `Send-Community` | symbolic | **Not Configured** (neighbour level) / **None** (group level) | symbol map `None` / `Both` / `Standard` / `Extended`; sets the four `SEND_COMM*` / `SEND_EXTCOMM*` flags (ibgp and ebgp separately on non-XR nodes; XR nodes get eBGP control only and iBGP always on) |
+| `Min Route Advertisement Interval` | double, seconds | **Not Configured** (= −1) | max 600; symbol map `Not Configured` / `External Peers (30 secs)` = 30 / `Internal Peers (5 secs)` = 5. A value ≤ 0 falls back to the router-wide value, then to 30 (eBGP) or 5 (iBGP) |
+| `Route Filters` → `Receive Prefix/Distribute List` | ACL name | — | → `pre_filter_in` |
+| `Route Filters` → `Send Prefix/Distribute List` | ACL name | — | → `pre_filter_out` |
+| `Route Filters` → `Receive Path List` | AS-path list name | — | → `path_filter_in` |
+| `Route Filters` → `Send Path List` | AS-path list name | — | → `path_filter_out` |
+| `Routing Policies` → `Route Map / Route Policy` + `Applicable Direction` | names | — | → `incoming_update_pib` / `outgoing_update_pib` |
+| route-reflector client flag | symbolic | off | sets `BGPC_CONN_AF_FLAG_RR_CLIENT`; the per-peer client-to-client toggle sets `BGPC_CONN_AF_FLAG_CLI_TO_CLI_REFL` |
+| default-information-originate | symbolic + policy string | off | sets `BGPC_CONN_AF_FLAG_DIO` |
+| peer weight | integer | — | copied to `BgpT_Conn_Addr_Family_Info.weight` and stamped on every received route |
+
+The older attribute names `Receive Distribute List` and `Send Distribute List` are also read, so both
+spellings exist in the tree. **VERIFIED** `[bgp.c]` (both names appear in the attribute-read set).
+
+### 15.5 Groups and templates
+
+`Address Family Groups`, `Neighbor Groups`, `Neighbor Templates`, `Session Groups`,
+`Session Templates`, `Groups` and `Templates` are all read, and `bgp_nbr_session_attribute_get(objid,
+"<sub-compound or NIL>", "<attribute>", &value, type)` is the resolver that walks them. The four
+`BGPC_ATTR_TYPE_*` codes it takes are `INT` = 0, `DBL` = 1, `STR` = 2, `TOGGLE` = 3, and the three
+`BGPC_ATTR_GROUP_TYPE_*` codes are `AF` = 0, `NBR` = 1, `SESSION` = 2, `NONE` = 3. Inheritance
+applies to IOS-XR-style nodes; the model states plainly that non-XR devices have no group
+inheritance for the per-family settings. **VERIFIED** `[bgp.c]` (the constants, the resolver's
+signature and call sites, and the comment).
+
+### 15.6 Simulation-level attributes
+
+| attribute | default | effect |
+|---|---|---|
+| `BGP Configuration Log Message Limit` | 25 | cap on configuration-category log entries |
+| `BGP Protocol Log Message Limit` | 25 | cap on protocol-category log entries |
+| `BGP Results Log Message Limit` | 25 | cap on results-category log entries |
+| `BGP Low-Level Log Message Limit` | — | **defined but never read** |
+| `IP Routing Table Export/Import` | — | the global `routing_table_import_export_flag`; the value `IP_RTE_TABLE_IMPORT` sends BGP to the `Import_rte_table` state |
+| BGP simulation-efficiency mode | off | `bgp_sim_efficiency_enabled`; suppresses Hold and KeepAlive timers and the periodic scan (§5.3, §12.4) |
+
+**VERIFIED** `[log.h]` (the four limit macro names), `[log.c]` (the three reads and the default
+value 25 for each, and the absence of any read of the low-level limit), `[bgp.c]`
+(`routing_table_import_export_flag`, `bgp_sim_efficiency_enabled`).
+
+**A defect to be aware of:** the read of the results limit passes the *configuration*-limit
+attribute name. So setting `BGP Results Log Message Limit` has no effect, and setting
+`BGP Configuration Log Message Limit` changes both. **VERIFIED** `[log.c]`
+`bgp_notif_log_handles_init` (the third `op_ima_sim_attr_get` call uses `BGPC_CONF_LOG_LIMIT`).
+
+### 15.7 Routing-table export to reports
+
+`Status` / `Export Time(s) Specification` / `Once at End of Simulation` /
+`Export at End of Simulation` configure whether and when the BGP routing table is exported as a
+simulation report; the default is **Disabled**. `bgp_rte_table_to_ot_export` schedules the export
+calls and `bgp_ot_rte_table_export(local_info, table, node_name, code)` writes them.
+**VERIFIED** `[attr]` (the decoded symbol maps and default), `[bgp.c]` line 4591, `[ot.h]`.
 
 ---
 
 ## 16. Statistics
 
-(section unwritten)
+All registrations are in `bgp_stats_register()`. **VERIFIED** `[bgp.c]` lines 890–946, read in full.
+
+### 16.1 Local (per-node) statistics
+
+| registered name | index | displayed name after rename | units | written when |
+|---|---|---|---|---|
+| `BGP.Traffic Sent (bits/sec)` | none | unchanged | bits/s | every message sent |
+| `BGP.Traffic Received (bits/sec)` | none | unchanged | bits/s | every message received |
+| `BGP.Traffic Sent (packets/sec)` | `BGPC_TRAF_STAT_INDEX_TOTAL` = 0 | `Traffic Sent (packets/sec)` | packets/s | every message sent |
+| `BGP.Traffic Received (packets/sec)` | 0 | `Traffic Received (packets/sec)` | packets/s | every message received |
+| `BGP.Traffic Sent (packets/sec)` | `BGPC_TRAF_STAT_INDEX_UPDATES` = 1 | `Updates Sent (packets/sec)` | packets/s | an UPDATE is sent |
+| `BGP.Traffic Received (packets/sec)` | 1 | `Updates Received (packets/sec)` | packets/s | an UPDATE is received |
+| `BGP.Traffic Sent (packets/sec)` | `BGPC_TRAF_STAT_INDEX_NOTIFS` = 2 | `Notification Messages Sent (packets/sec)` | packets/s | a NOTIFICATION is sent |
+| `BGP.Traffic Received (packets/sec)` | 2 | `Notification Messages Received (packets/sec)` | packets/s | a NOTIFICATION is received |
+| `BGP.Traffic Sent (packets/sec)` | `BGPC_TRAF_STAT_INDEX_KEEPALIVES` = 3 | `Keepalive Messages Sent (packets/sec)` | packets/s | a KEEPALIVE is sent |
+| `BGP.Traffic Received (packets/sec)` | 3 | `Keepalive Messages Received (packets/sec)` | packets/s | a KEEPALIVE is received |
+| `BGP.Policy Discards` | none | unchanged | routes (count, as a 1-then-0 pulse) | a route is rejected by an inbound or outbound policy (§13.8) |
+
+Two statistic names (`BGP.Traffic Sent (packets/sec)` and `BGP.Traffic Received (packets/sec)`) are
+each registered **four times** with different indices, and the per-message-type indices are then
+renamed. So the on-disk statistic family is a four-element vector per direction, with element 0 the
+total and 1/2/3 the per-type counts. Our results module must support the same pattern: one
+registered statistic name, several indices, per-index display names. **VERIFIED** `[bgp.c]` (the
+ten `op_stat_reg` calls and the eight `op_stat_rename` calls).
+
+**There is no per-type sent/received statistic for OPEN messages.** `BgpC_Packet_Type_Open` is
+counted only in the totals. **VERIFIED** `[conn.c]`
+`bgp_conn_traffic_sent_stats_update` (the per-type branch covers KeepAlive, Update and Notification
+only).
+
+### 16.2 Global statistics
+
+| name | units | registered as |
+|---|---|---|
+| `BGP.Traffic Sent (bits/sec)` | bits/s | `OPC_STAT_GLOBAL`, no index |
+| `BGP.Traffic Received (bits/sec)` | bits/s | `OPC_STAT_GLOBAL`, no index |
+
+Held in the file-scope handles `bgp_global_traffic_sent_stat_hndl` and
+`bgp_global_traffic_rcvd_stat_hndl`. The header also declares
+`bgp_global_updates_sent_stat_hndl` and `bgp_global_updates_rcvd_stat_hndl`, which are **never
+registered and never written** — dead declarations. **VERIFIED** `[bgp.c]` (the two
+`op_stat_reg(..., OPC_STAT_GLOBAL)` calls and the four global declarations), `[conn.c]` (the
+`extern` declarations).
+
+### 16.3 Convergence statistics
+
+Registered by the `oms_routing_convergence` package, not by BGP, using the two name sets BGP hands
+it. **VERIFIED** `[bgp.c]` lines 164–175:
+
+| set | names |
+|---|---|
+| per-router | `BGP.Router Convergence Duration`, `BGP.Router Convergence Activity` |
+| network-wide (the parent set) | `BGP.Network Convergence Duration (sec)`, `BGP.Network Convergence Activity` |
+
+They are driven by `oms_routing_convergence_event_trigger(OmsC_Protocol_BGP, handle, now, nil)`,
+fired on every Loc-RIB insert, positional insert and delete (§9.8). "Activity" is a 0/1 indicator of
+whether the Loc-RIB is still changing; "Duration" is the measured convergence interval in seconds.
+**VERIFIED** `[sup.c]` (the three trigger sites); the precise shape of the two output series is
+**UNVERIFIED** because it is computed inside the `oms_routing_convergence` package, which I did not
+read.
+
+### 16.4 The dead route-count statistic
+
+`BgpT_Stat_Handle.num_rte_entries_local_stat_hndl` is declared in the handle structure but is
+**never registered and never written**. A grep of all five BGP source files finds no other
+reference. So **OPNET 14.5 publishes no "number of BGP routing-table entries" statistic**, despite
+the field name suggesting one. **VERIFIED** `[bgp.h]` (the field), and the grep.
+
+### 16.5 The 1-then-0 pulse convention
+
+Every count-style statistic is written as a value followed immediately by `0.0` at the same
+simulated time: `op_stat_write(h, 1.0); op_stat_write(h, 0.0);`. Traffic in bits does the same with
+the bit count. This is how OPNET turns a point event into a rate series that the collection layer can
+time-average, and it doubles the sample count. Our results module must reproduce the pulse exactly,
+or every per-second rate will be computed from half as many samples and the averages will differ.
+**VERIFIED** `[conn.c]` `bgp_conn_traffic_sent_stats_update` (every write is paired), `[sup.c]` and
+`[conn.c]` (the policy-discard writes).
 
 ---
 
 ## 17. Log messages
 
-(section unwritten)
+### 17.1 Log handles
+
+Five handles, created once per simulation behind a static guard. **VERIFIED** `[log.c]`
+`bgp_notif_log_handles_init`:
+
+| handle | category | model name | subcategory | severity | limit |
+|---|---|---|---|---|---|
+| `bgp_prot_error_loghndl` | `OpC_Log_Category_Protocol` | `BGP` | `Protocol_Error` | default | protocol limit (25) |
+| `bgp_prot_warning_loghndl` | `OpC_Log_Category_Protocol` | `BGP` | `Protocol_Warning` | default | protocol limit (25) |
+| `bgp_config_error_loghndl` | `OpC_Log_Category_Configuration` | `BGP` | `Model_Configuration_Error` | explicitly set to `PrgC_Log_Severity_Error` | configuration limit (25) |
+| `bgp_config_warning_loghndl` | `OpC_Log_Category_Configuration` | `BGP` | `Model_Configuration_Warning` | default | configuration limit (25) |
+| `bgp_results_warn_loghndl` | `OpC_Log_Category_Results` | `BGP` | `Unexpected_Results` | default | results limit (25) |
+
+`bgp_kp_error_loghndl` is declared but never created. **VERIFIED** `[log.c]` (the declaration at
+line 42 and the absence of a creation call).
+
+At least one log entry is written with the option mask
+`OPC_LOG_ENTRY_OPTION_NO_EVENT | OPC_LOG_ENTRY_OPTION_NO_TIME | OPC_LOG_ENTRY_OPTION_NO_NODE`, i.e.
+a simulation-wide summary entry with no event, time or node attribution. **VERIFIED** `[log.c]`
+line 1473.
+
+### 17.2 The complete set of log writers
+
+Every public function in `bgp_notif_log_support.h`, with what it reports (my words) and the
+parameters it carries. **VERIFIED** `[log.h]` for the full list and every signature.
+
+**Transport and session**
+
+| function | reports | carries |
+|---|---|---|
+| `bgp_transport_open_unsuccessful_log_write` | the TCP open to a peer failed and will be retried | peer address, ConnectRetry value |
+| `bgp_max_connect_retry_count_reached_log_write` | the retry cap (3) was hit, so this session will not be reattempted | peer address |
+| `bgp_hold_timer_value_changed_log_write` | the negotiated hold time differs from the configured one | old value, new value, peer address |
+| `bgp_attempt_to_create_duplicate_connection_log_write` | a second connection to the same peer was requested | peer address, row index |
+| `bgp_attempt_to_create_bad_connection_log_write` | a neighbour row cannot produce a usable session | node objid, local AS, remote address, row index, remote AS, a description |
+| `bgp_connection_attempt_from_unallowed_addess_log_write` | an inbound open came from an address that is not configured (note the spelling of "addess") | remote address |
+| `bgp_unmatched_connection_request_received_warn` | the same situation, as the warning actually used in `Open Indication` (§3.6) | node objid, remote address |
+| `bgp_conn_no_local_interface_log_write` | no local interface matches the peer address, so no source address could be chosen | peer address |
+| `bgp_as_number_mismatch_error_log_write` | the peer's OPEN carried an AS number other than the configured one | peer address, expected AS, received AS |
+| `bgp_invalid_remote_as_number_for_neighbor_log_write` | the configured remote AS is not usable | peer address, AS number |
+| `bgp_unassigned_remote_as_number_log_write` | a neighbour has no remote AS configured | — |
+| `bgp_invalid_update_source_log_write` | the configured update source resolves to nothing valid | the string, the row index, an address string, a description |
+| `bgp_non_directly_connected_ebgp_neighbor_log_write` | an eBGP peer is not on a directly connected subnet and multihop is not configured | two strings, an int |
+| `bgp_notif_no_rtr_id_log_write` / `bgp_no_rtr_id_log_write` | BGP cannot start because the node has no router ID (this is the `rtr_id_log` action on the `Init → Disabled` transition, §3.2) | — |
+| `bgp_pkt_being_ignored_log_write` | a received packet is being discarded | — |
+
+**Policy and configuration**
+
+| function | reports |
+|---|---|
+| `bgp_routing_policies_enforced_warning_log_write` | policies are in force (written at most once per simulation) |
+| `bgp_invalid_route_map_label_for_neighbor_log_write` | a neighbour references a route-map label that does not exist |
+| `bgp_route_map_label_unspecified_log_write` | a route-map row has no label |
+| `bgp_invalid_route_map_entry_log_write` | a route-map row is malformed |
+| `bgp_invalid_next_label_log_write` | a route map's continuation label does not resolve |
+| `bgp_invalid_match_property_condition_combo_log_write` | a match property and condition cannot be combined; reports the substitute condition used instead |
+| `bgp_invalid_set_attribute_operation_combo_log_write` | a set attribute and operation cannot be combined; reports the substitute operation used instead |
+| `bgp_invalid_ip_addr_value_log_write` | a route map's address value does not parse |
+| `bgp_invalid_community_list_number_log_write` | a route map references an undefined community list |
+| `bgp_invalid_community_number_string_log_write` | a configured community string does not parse |
+| `bgp_invalid_set_community_value_log_write` | a route map's set-community value does not parse |
+| `bgp_invaid_network_address_log_write` | a `network` statement's address does not parse (note the spelling) |
+| `bgp_invaid_subnet_mask_log_write` | a `network` statement's mask does not parse (note the spelling) |
+| `bgp_client_list_empty_log_write` | this node is a route reflector with no clients configured |
+| `bgp_no_ipv4_addr_family_log_write` | no IPv4 address family is configured where one is required |
+| `bgp_unsupported_addr_family_log_write` | an address-family row names a family this model does not implement |
+
+**Route files and VPN**
+
+| function | reports |
+|---|---|
+| `bgp_route_file_not_specified_log_write` | an external-AS node has no route file named |
+| `bgp_route_file_does_not_exist_log_write` | the named route file could not be opened |
+| `bgp_invalid_line_in_route_file_log_write` | one line of a route file could not be parsed; carries the neighbour, the file name and the line |
+| `bgp_no_valid_lsp_between_nodes` | no label-switched path exists to a destination that needs one |
+| `bgp_no_conn_to_msfc_alt_nbr_log_write` | a multilayer-switch alternate-neighbour session is missing |
+
+`BgpT_Nbr_Log_Info` (`{char ip_address[16]; int row_index;}`) is the record the log package uses to
+defer a per-neighbour message until it can be aggregated; note the 16-byte address buffer, which is
+IPv4-dotted-quad sized. **VERIFIED** `[log.h]`.
+
+### 17.3 Deferred, aggregated logging
+
+At least one writer schedules the actual log emission as a procedure call rather than writing it
+inline: `bgp_unmatched_connection_request_received_warn` records the instance and
+`bgp_unmatched_connection_request_received_log` (a file-static callback) emits one combined entry
+later. Our logging layer needs the same deferral so that N identical misconfigurations produce one
+entry listing N instances rather than N entries. **VERIFIED** `[log.c]` (the static prototype at
+line 46 and the `op_intrpt_schedule_call` that drives it).
+
+### 17.4 ODB trace tags
+
+The model exposes named traces that gate all its diagnostic printing, checked with
+`op_prg_odb_ltrace_active`. **VERIFIED** `[conn.c] [sup.c]`:
+
+| trace name | what it enables |
+|---|---|
+| `bgp` | the general per-event narration in every FSM state |
+| `bgp_send` | the sending side (OPEN/KEEPALIVE/NOTIFICATION/UPDATE emission, teardown reasons) |
+| `bgp_receive` | the receiving side (reachability received, packets ignored) |
+| `bgp_mrai` | MRAI delays only — which prefix is held and until when |
+| `per_prefix_distance` | the per-prefix administrative-distance parsing in `Create_Connection` |
+| `<prefix string>` | with `BGPD_PREFIX_TRACE` compiled in, a trace named after a prefix string enables tracing for that one prefix (`bgp_support_prefix_trace_active`); in a normal build the function is a macro that always returns false |
+
+Each child process also sets a process tag, visible in the debugger, of the shape
+`"<STATE> [ <CONNTYPE> (<peer id>) -> <peer address> AS <peer AS> ]"`, built by
+`bgp_conn_tag_set()` and refreshed on entry to every state when `op_sim_debug()` is true. The
+route-reflector client label in that tag is **commented out**, so the trailing field is always
+empty. **VERIFIED** `[conn.c]` `bgp_conn_tag_set`.
+
+### 17.5 Fatal errors
+
+`bgp_support_fatal_error(const char*)` / `bgp_fatal_error(...)` end the simulation. The places that
+call it are, from the FSM blocks: missing argument memory in `IDLE`, `OPEN_SENT`, `OPEN_CONFIRM` or
+`ESTABLISHED` exit executives; an unexpected interrupt type in `OPEN_SENT`, `OPEN_CONFIRM` or
+`ESTABLISHED`; a missing transport ICI in `Data Arrival`; a missing remote address in
+`Open Indication`; and scheduling a timer that is already live (§5.1). An unsupported address family
+in the prefix-size calculation calls `op_sim_end` directly. **VERIFIED** `[conn.c] [bgp.c] [sup.c]`
+(every call site named).
+
+Our port should turn each of these into a hard assertion, because each marks an internal invariant
+rather than a configuration problem — with one exception, the missing-connection case in
+`Data Arrival` and `Update Message`, which OPNET deliberately **downgraded** from fatal to a silent
+drop (§6.5); the superseded `bgp_fatal_error` calls are still in the source, commented out.
+**VERIFIED** `[bgp.c]` (the two commented-out calls).
 
 ---
 
