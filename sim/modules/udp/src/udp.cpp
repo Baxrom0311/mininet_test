@@ -23,6 +23,8 @@ std::string ici_str(const packet::Ici& ici, std::string_view f) {
     auto v = op_ici_attr_get_str(ici, f);
     return v ? *v : std::string{};
 }
+// Log sites of this process (see netlab/udp/log_limit.hpp).
+enum : int { kLogPortInUse = 1, kLogNoAppStream, kLogOversize, kLogUnknownPort };
 }  // namespace
 
 // ---- FSM table ---------------------------------------------------------------------------------
@@ -85,6 +87,10 @@ const Tcb* UdpProcess::tcb_from_port(int port) const {
 }
 
 // ---- init --------------------------------------------------------------------------------------
+
+void UdpProcess::log_write(int site, std::string text) {
+    if (auto line = log_lim_.wrap(site, std::move(text))) (void)op_prg_log_entry_write(log_, *line);
+}
 
 void UdpProcess::init_enter() {
     own_mod_ = op_id_self().value_or(process::kInvalidObjId);
@@ -170,8 +176,7 @@ void UdpProcess::create_enter() {
 
     if (tcb_from_port(local_port) != nullptr) {
         // A port with that id is already bound: report the error and create nothing.
-        (void)op_prg_log_entry_write(
-            log_, "UDP port assignment already exists for local port " + std::to_string(local_port));
+        log_write(kLogPortInUse, "UDP port assignment already exists for local port " + std::to_string(local_port));
         answer("status", UDPC_IND_EADDRINUSE);
         return;
     }
@@ -189,11 +194,10 @@ void UdpProcess::create_enter() {
         const ObjId src = op_intrpt_source().value_or(process::kInvalidObjId);
         tcb_strm = detail::out_stream_to(own_mod_, src);
         if (tcb_strm < 0) {
-            (void)op_prg_log_entry_write(log_,
-                                         "illegal UDP CREATE_PORT command: no stream connection "
-                                         "exists from the UDP process to the application");
-            (void)op_sim_end("Illegal UDP CREATE_PORT command",
-                             "No stream connection exists from UDP process to application.");
+            log_write(kLogNoAppStream,
+                      "CREATE_PORT refused: this UDP module has no stream back to the requesting module");
+            (void)op_sim_end("UDP cannot bind a port:",
+                             "the requesting module is not connected to this UDP module by a stream.");
             return;
         }
         answer("strm_index", tcb_strm);
@@ -218,8 +222,8 @@ void UdpProcess::send_enter() {
     if (pk_size > UDPC_MAX_PAYLOAD) {
         // Above (65535 - 8) bytes the datagram cannot carry the payload: drop it and log.
         ++dropped_oversize_;
-        (void)op_prg_log_entry_write(log_, "UDP payload too large (" + std::to_string(pk_size) +
-                                               " bits); datagram not sent, packet destroyed");
+        log_write(kLogOversize, "UDP payload too large (" + std::to_string(pk_size) +
+                                    " bits); datagram not sent, packet destroyed");
         (void)op_pk_destroy(*payload);
         return;
     }
@@ -271,19 +275,14 @@ void UdpProcess::send_enter() {
     // One ICI object is created at init and reused for every send, so a field that this send
     // does not write keeps the value the previous send left in it.
     if (!net_ici_) {
-        auto created = op_ici_create(formats::inet_encap_req_name);
+        // Created with every default the format declares (TTL 32, ECN 0, out_intf_index -50,
+        // version 6, multicast_minor_port 0, src_mac_addr -1, vrf_index -1, src_addr NIL).
+        auto created = formats::create_ici(formats::inet_encap_req_name);
         if (!created) {
             (void)op_pk_destroy(*dgram);
             return;
         }
         net_ici_ = std::move(*created);
-        // The format's declared defaults.
-        (void)op_ici_attr_set_int64(*net_ici_, "TTL", 32);
-        (void)op_ici_attr_set_int64(*net_ici_, "ECN", 0);
-        (void)op_ici_attr_set_int64(*net_ici_, "out_intf_index", -50);
-        (void)op_ici_attr_set_int64(*net_ici_, "version", 6);
-        (void)op_ici_attr_set_int64(*net_ici_, "multicast_minor_port", 0);
-        (void)op_ici_attr_set_int64(*net_ici_, "vrf_index", -1);
     }
     (void)op_ici_attr_set_str(*net_ici_, "dest_addr", rem_addr.to_string());
     (void)op_ici_attr_set_str(*net_ici_, "src_addr", src_addr.to_string());
@@ -343,8 +342,8 @@ void UdpProcess::arrive_enter() {
         // Nothing is bound to the port. The datagram is dropped silently: no ICMP port
         // unreachable is generated (a deliberate simplification of the reference model).
         ++dropped_unknown_port_;
-        (void)op_prg_log_entry_write(
-            log_, "UDP datagram discarded: no application bound to local port " + std::to_string(local_port));
+        log_write(kLogUnknownPort,
+                  "UDP datagram discarded: no application bound to local port " + std::to_string(local_port));
         (void)op_pk_destroy(*dgram);
         return;
     }
@@ -352,7 +351,11 @@ void UdpProcess::arrive_enter() {
     const bool inet = tcb->inet_address_supported;
     auto& slot = inet ? app_ici_inet_ : app_ici_v3_;
     if (!slot) {
-        auto created = op_ici_create(inet ? formats::udp_command_inet_name : formats::udp_command_v3_name);
+        // Both application ICIs are created with their declared defaults, the same way the
+        // request ICI towards IP is: a field the ARRIVE state never writes (`src_addr`,
+        // `src_mac_addr`, `routing instance`, `status`, `connection_class`, `strm_index`,
+        // `local_minor_port`) must read as the reference's default, not as 0.
+        auto created = formats::create_ici(inet ? formats::udp_command_inet_name : formats::udp_command_v3_name);
         if (!created) {
             (void)op_pk_destroy(*dgram);
             return;

@@ -12,6 +12,7 @@
 #include "netlab/process/process.hpp"
 #include "netlab/udp/constants.hpp"
 #include "netlab/udp/inet_address.hpp"
+#include "netlab/udp/log_limit.hpp"
 
 namespace netlab::udp {
 
@@ -55,6 +56,7 @@ private:
     bool cond_create() const;
     bool cond_send() const;
     bool cond_dgram_arrival() const;
+    void log_write(int site, std::string text);
 
     std::vector<Tcb> tcbs_;
     int port_id_new_ = kUdpFirstPortCounter;
@@ -78,6 +80,7 @@ private:
 
     Stathandle sent_pk_sec_, sent_byte_sec_, recv_pk_sec_, recv_byte_sec_;
     process::ProcessorModule::LogHandle log_{};
+    LogLimiter log_lim_;
     std::uint64_t dropped_oversize_ = 0;
     std::uint64_t dropped_unknown_port_ = 0;
 };

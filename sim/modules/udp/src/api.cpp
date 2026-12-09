@@ -24,7 +24,7 @@ std::string ici_str(const packet::Ici& ici, std::string_view f) {
 
 // Builds the tpal_req ICI of one request, with every field the layer below reads.
 KpResult<packet::Ici> make_req_ici(const OpenRequest& r) {
-    auto ici = op_ici_create(formats::tpal_req_name);
+    auto ici = formats::create_ici(formats::tpal_req_name);
     if (!ici) return ici;
     (void)op_ici_attr_set_int64(*ici, "Transport ID", 0);
     (void)op_ici_attr_set_int64(*ici, "Session ID", 0);
@@ -40,6 +40,7 @@ KpResult<packet::Ici> make_req_ici(const OpenRequest& r) {
     (void)op_ici_attr_set_int64(*ici, "AAL Type", 5);
     (void)op_ici_attr_set_int64(*ici, "RSVP Parameters", 0);
     (void)op_ici_attr_set_int64(*ici, "Application Type", r.application_type);
+    (void)op_ici_attr_set_int64(*ici, "Want Indication", r.want_indication ? 1 : 0);
     return ici;
 }
 
@@ -68,7 +69,7 @@ KpResult<ObjId> tpal_module_of(ObjId module) {
 }
 
 KpStatus tpal_register_service(ObjId tpal_module, const ServiceRegistration& reg) {
-    auto ici = op_ici_create(formats::tpal_serv_reg_name);
+    auto ici = formats::create_ici(formats::tpal_serv_reg_name);
     if (!ici) return process::kp_fail(ici.error());
     (void)op_ici_attr_set_str(*ici, "Protocol", reg.protocol);
     (void)op_ici_attr_set_str(*ici, "Service Name", reg.service_name);

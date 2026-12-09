@@ -15,6 +15,8 @@
 
 #include "netlab/packet/error.hpp"
 #include "netlab/packet/format.hpp"
+#include "netlab/packet/ici.hpp"
+#include "netlab/process/kp.hpp"
 
 namespace netlab::udp::formats {
 
@@ -62,6 +64,17 @@ packet::FormatDef tpal_serv_reg();     // server -> tpal
 // transport, so that the session delay is measured from TPAL to TPAL. One `payload` field and
 // no own size, which is what a zero-size packet with the application packet in field 0 is.
 packet::FormatDef tpal_wrapper();
+
+// Creates an ICI of `name` and fills every field the reference model file gives a default
+// with that default. `packet::FieldDef` carries no default value and a fresh record
+// zero-initialises every field, so an ICI created with a bare `op_ici_create` and only partly
+// filled would reach the layer below with 0 where the reference has -1 (`src_mac_addr`,
+// `routing instance`, `rem_port`, `local_port`), -50 (`incoming_intf_index`, `out_intf_index`),
+// -16843010 (`src_addr` of a v4 ICI), 32 (`TTL`), 6 or 4 (`version`), 1 (`inet_support` of the
+// inet form) or 5 (`AAL Type`). Every module that creates one of these ICIs - udp, tpal, ip and
+// the application layer - must create it this way; the defaults are listed in section 4.7 of
+// sim/docs/spec-udp-apps.md. An unknown format name is created without defaults.
+process::KpResult<packet::Ici> create_ici(std::string_view name);
 
 // All of the above, in a fixed order.
 std::vector<packet::FormatDef> all();

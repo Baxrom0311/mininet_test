@@ -1,6 +1,8 @@
 #include "netlab/udp/formats.hpp"
 
+#include <string>
 #include <utility>
+#include <vector>
 
 #include "netlab/udp/constants.hpp"
 
@@ -167,6 +169,11 @@ FormatDef tpal_req() {
                 num("AAL Type"),
                 handle("RSVP Parameters"),
                 num("Application Type"),
+                // Our own field, not one of the reference's fourteen: it carries
+                // OpenRequest::want_indication down to the transport interface, which the
+                // reference passes as a C argument of its open_process function instead.
+                // 1 (the default) = schedule TPALC_EV_CONF_OPEN when the session is open.
+                num("Want Indication"),
             }};
 }
 
@@ -197,6 +204,112 @@ FormatDef tpal_serv_reg() {
 
 FormatDef tpal_wrapper() {
     return {std::string(tpal_wrapper_name), {FieldDef::packet("payload")}};
+}
+
+// ---- declared field defaults -------------------------------------------------------------------
+//
+// One row per field that the reference ICI file gives a default; everything not listed keeps the
+// record's own zero / empty value, which is what an undefaulted reference field reads as.
+namespace {
+struct IntDefault {
+    std::string_view field;
+    std::int64_t value;
+};
+struct StrDefault {
+    std::string_view field;
+    std::string_view value;
+};
+struct DefaultSet {
+    std::string_view format;
+    std::vector<IntDefault> ints;
+    std::vector<StrDefault> strs;
+};
+
+const std::vector<DefaultSet>& default_table() {
+    static const std::vector<DefaultSet> t = {
+        {udp_command_v3_name,
+         {{"strm_index", 0},
+          {"rem_port", -1},
+          {"local_port", -1},
+          {"status", 0},
+          {"connection_class", 0},
+          {"Type of Service", 0},
+          {"src_addr", kIpv4AddrInvalid},
+          {"inet_support", 0},
+          {"src_mac_addr", -1},
+          {"routing instance", -1}},
+         {}},
+        {udp_command_inet_name,
+         {{"strm_index", 0},
+          {"rem_port", -1},
+          {"local_port", -1},
+          {"status", 0},
+          {"connection_class", 0},
+          {"Type of Service", 0},
+          {"inet_support", 1},
+          {"src_mac_addr", -1},
+          {"incoming_intf_index", -50},
+          {"routing instance", -1}},
+         {{"src_addr", ""}, {"rem_addr", ""}, {"interface received", ""}}},
+        {inet_encap_req_name,
+         {{"connection_class", 0},
+          {"Type of Service", 0},
+          {"multicast_minor_port", 0},
+          {"TTL", 32},
+          {"ECN", 0},
+          {"out_intf_index", -50},
+          {"version", 6},
+          {"src_mac_addr", -1},
+          {"vrf_index", -1}},
+         {{"src_addr", ""}, {"dest_addr", ""}}},
+        {ip_encap_req_v4_name,
+         {{"connection_class", 0},
+          {"Type of Service", 0},
+          {"src_addr", kIpv4AddrInvalid},
+          {"multicast_minor_port", 0},
+          {"TTL", 32},
+          {"ECN", 0},
+          {"out_intf_index", -50},
+          {"version", 4},
+          {"src_mac_addr", -1},
+          {"vrf_index", -1}},
+         {}},
+        {inet_encap_ind_name,
+         {{"Type of Service", 0}, {"congestion_experienced", 0}, {"incoming_intf_index", -50}, {"vrf_index", -1}},
+         {}},
+        {ip_encap_ind_v4_name,
+         {{"Type of Service", 0}, {"congestion_experienced", 0}, {"incoming_intf_index", -50}, {"vrf_index", -1}},
+         {}},
+        {tpal_req_name,
+         {{"Type of Service", 0},
+          {"Sess Type", 0},
+          {"AAL Type", 5},
+          {"Application Type", -2},
+          {"Want Indication", 1}},
+         {}},
+        // `interface received` has no declared default in the reference file; ours is the
+        // invalid IPv4 address, so that an indication for a session that has not received a
+        // datagram yet reads as "no interface" instead of as 0.0.0.0.
+        {tpal_ind_name,
+         {{"flags", 0}, {"Sess Type", 0}, {"Application Type", -1}, {"interface received", kIpv4AddrInvalid}},
+         {}},
+        {tpal_serv_reg_name, {{"Port", 0}, {"Server Type", 0}}, {}},
+    };
+    return t;
+}
+}  // namespace
+
+process::KpResult<packet::Ici> create_ici(std::string_view name) {
+    auto ici = process::kp::op_ici_create(name);
+    if (!ici) return ici;
+    for (const DefaultSet& d : default_table()) {
+        if (d.format != name) continue;
+        for (const IntDefault& f : d.ints) (void)process::kp::op_ici_attr_set_int64(*ici, f.field, f.value);
+        for (const StrDefault& f : d.strs) (void)process::kp::op_ici_attr_set_str(*ici, f.field, std::string(f.value));
+        break;
+    }
+    if (name == tpal_serv_reg_name) (void)process::kp::op_ici_attr_set_dbl(*ici, "Popularity", 0.0);
+    return ici;
 }
 
 std::vector<FormatDef> all() {
