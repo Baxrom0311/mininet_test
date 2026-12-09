@@ -96,6 +96,7 @@ private:
 
     // ---- segment classification (section 5.1)
     bool seq_check(SegFields& f);
+    void write_segment_delay(const packet::Packet& pk);
     bool rst_check(const SegFields& f);
     bool syn_check(SegFields& f);
     bool ack_check(SegFields& f);
@@ -110,7 +111,8 @@ private:
     void process_send_buffers();
     std::uint32_t next_seg_size() const;
     std::uint32_t option_bytes_data() const;
-    std::uint32_t send_data(Seq start, std::uint32_t len, bool new_data, bool retransmission);
+    std::uint32_t send_data(Seq start, std::uint32_t len, bool new_data, bool retransmission,
+                            bool with_fin = false);
     void send_fin_segment();
     void send_pure_ack();
     void send_syn(bool with_ack);
@@ -248,6 +250,8 @@ private:
     // timers
     process::Evhandle retrans_evh_{}, max_retrans_evh_{}, ack_evh_{}, persist_evh_{}, time_wait_evh_{};
     bool ack_needed_ = false;
+    // The segment being processed, for the statistics the classification tests write.
+    const packet::Packet* seq_pk_ = nullptr;
     bool unsent_shrank_ = false;
 };
 

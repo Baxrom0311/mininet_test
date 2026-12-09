@@ -463,6 +463,7 @@ void TcpConn::state_exit() {
     }
     fast_retrans_this_event_ = false;
     unsent_shrank_ = false;
+    seq_pk_ = nullptr;
     if (!tcb_ || !shared_) return;
     if (ev_.congestion_experienced && (tcb_->ecn_status & ecn::supported)) tcb_->ecn_status |= ecn::send_ece;
 
@@ -517,13 +518,11 @@ void TcpConn::state_exit() {
     ev_.pk.reset();
     SegFields f = read_segment(pk);
     ack_needed_ = false;
+    seq_pk_ = &pk;
 
-    if (shared_) {
-        const double delay = (now() - pk.attrs().stamp_time).seconds();
-        stat_write(shared_->stats.seg_delay, delay);
-        stat_write(shared_->stats.g_seg_delay, delay);
-        if (cs()) stat_write(cs()->seg_delay, delay);
-    }
+    // The segment delay is written for a SYN and for every segment that passes the sequence test
+    // (the latter inside seq_check).
+    if (shared_ && (state == "LISTEN" || state == "SYN_SENT")) write_segment_delay(pk);
 
     if (state == "LISTEN") {
         if (f.has(flag::rst)) {
@@ -748,6 +747,14 @@ void TcpConn::state_exit() {
 
 // ---- segment classification --------------------------------------------------------------------
 
+void TcpConn::write_segment_delay(const packet::Packet& pk) {
+    if (!shared_) return;
+    const double delay = (now() - pk.attrs().stamp_time).seconds();
+    stat_write(shared_->stats.seg_delay, delay);
+    stat_write(shared_->stats.g_seg_delay, delay);
+    if (cs()) stat_write(cs()->seg_delay, delay);
+}
+
 bool TcpConn::seq_check(SegFields& f) {
     Seq seq = f.seq;
     std::uint32_t len = f.data_len;
@@ -763,6 +770,7 @@ bool TcpConn::seq_check(SegFields& f) {
     const bool fin_pending_b = snd_fin_valid_ && rcv_nxt_ == seq + 1;
     if (in_window || zero_window_probe || tail_in_window || one_byte_probe || fin_pending_a || fin_pending_b) {
         if (cs()) stat_write(cs()->rcv_seq, static_cast<double>(seq));
+        if (seq_pk_) write_segment_delay(*seq_pk_);
         return true;
     }
     ack_needed_ = true;
@@ -1278,12 +1286,20 @@ void TcpConn::send_segment(SegFields& f, std::vector<DataPiece> data, bool is_re
     }
 }
 
-std::uint32_t TcpConn::send_data(Seq start, std::uint32_t len, bool new_data, bool is_retransmission) {
+std::uint32_t TcpConn::send_data(Seq start, std::uint32_t len, bool new_data, bool is_retransmission,
+                                bool with_fin) {
     SegFields f;
     f.seq = start;
     f.flags = flag::ack;
     f.data_len = len;
     if (new_data && unsent_bytes() == len) f.flags |= flag::psh;
+    if (with_fin) {
+        // `Send FIN with Data`: the FIN rides on the last data segment instead of going out
+        // separately.
+        f.flags |= flag::fin;
+        ++f.data_len;
+        fin_sent_ = true;
+    }
     if (seq_gt(snd_up_, start)) {
         f.flags |= flag::urg;
         f.urgent_pointer = seq_len(seq_min(snd_up_, start + len), start);
@@ -1299,8 +1315,9 @@ std::uint32_t TcpConn::send_data(Seq start, std::uint32_t len, bool new_data, bo
             cwnd_ = initial_window_;
             write_cwnd();
         }
-        snd_max_ = seq_max(snd_max_, start + len);
-        snd_nxt_ = start + len;
+        const std::uint32_t consumed = len + (with_fin ? 1u : 0u);
+        snd_max_ = seq_max(snd_max_, start + consumed);
+        snd_nxt_ = start + consumed;
         if (sack_active_ && in_sack_recovery()) pipe_ += len;
     } else if (!is_retransmission) {
         snd_nxt_ = seq_max(snd_nxt_, start + len);
@@ -1452,8 +1469,11 @@ void TcpConn::process_send_buffers() {
     if (!fin_sent_ && seq_geq(snd_nxt_, snd_max_)) {
         std::uint32_t size = 0;
         while ((size = next_seg_size()) > 0) {
-            send_data(snd_max_, size, true, false);
+            const bool piggyback_fin = p_.send_fin_with_data && snd_fin_valid_ && !fin_sent_ &&
+                                       snd_max_ + size == snd_fin_seq_;
+            send_data(snd_max_, size, true, false, piggyback_fin);
             sent = true;
+            if (piggyback_fin) break;
         }
         if (snd_fin_valid_ && !fin_sent_ && snd_nxt_ == snd_fin_seq_ && unsent_bytes() == 0) {
             send_fin_segment();

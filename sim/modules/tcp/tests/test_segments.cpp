@@ -422,3 +422,42 @@ TEST_CASE("a segment larger than the receiver's MSS is split at the negotiated M
     CHECK(s->rx_bytes.load() == 3000);
     CHECK(s->rx_packets.load() == 1);  // one application packet, reassembled from six segments
 }
+
+TEST_CASE("Send FIN with Data lets the FIN ride on the last data segment") {
+    // Nagle holds the second and third small send until the first is acknowledged, so the CLOSE
+    // arrives while data is still waiting: with the piggyback enabled the held data and the FIN
+    // leave in one segment, otherwise the FIN is a segment of its own.
+    const auto run = [](bool piggyback) {
+        ScenarioOpts o;
+        o.delay = ms(50);
+        o.client_actions = {{ms(10), AppAction::Kind::open},
+                            {ms(300), AppAction::Kind::send, 100, 0, 3},
+                            {ms(310), AppAction::Kind::close}};
+        o.server_actions = {{ms(1), AppAction::Kind::listen}};
+        o.client_attrs = {{"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}},
+                          {"TCP Parameters.Nagle Algorithm", AttrValue{std::string("Enabled")}}};
+        if (piggyback)
+            o.client_attrs.push_back(
+                {"TCP Parameters.Acceleration.Send FIN with Data", AttrValue{std::string("Enabled")}});
+        o.server_attrs = {{"TCP Parameters.Maximum ACK Delay", AttrValue{0.0}}};
+        auto s = make_scenario(o);
+        REQUIRE(s->b->run(sec(30)));
+        CHECK(s->b->net().errors().empty());
+        return s;
+    };
+    auto with_piggyback = run(true);
+    auto without = run(false);
+
+    auto piggy_segs = segs_from(*with_piggyback, true);
+    auto fin_with_data = filter(piggy_segs, [](const SegRecord& r) { return has_flags(r, flag::fin) && r.data_len > 1; });
+    REQUIRE(fin_with_data.size() == 1);
+    CHECK(fin_with_data[0].data_len == 201);  // 200 bytes of data plus the FIN
+    CHECK(fin_with_data[0].time == ms(400));
+    CHECK(with_piggyback->rx_bytes.load() == 300);
+
+    auto plain_segs = segs_from(*without, true);
+    auto plain_fins = filter(plain_segs, [](const SegRecord& r) { return has_flags(r, flag::fin); });
+    REQUIRE(!plain_fins.empty());
+    CHECK(plain_fins[0].data_len == 1);  // the FIN alone
+    CHECK(without->rx_bytes.load() == 300);
+}
