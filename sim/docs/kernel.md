@@ -158,6 +158,16 @@ pending event, any time), so a model that cancels remote timers "late" sees diff
 two modules are split across partitions; a model that respects the rule (cancel at least `L` ahead) is
 partition-invariant, which the ring workload with held-and-cancelled tokens verifies for 1..12 partitions.
 
+`Config::strict_link_cancel` removes that last partition dependence by construction. With it, a send between
+two *different* modules obeys the declared link even when both ends share a partition: the link is required
+(`Error::NoLink`), `delay >= lookahead` is enforced (`Error::LookaheadViolation`), and the handle is
+cancellable only while `now + L <= event time` - `L`, not `D`, so the answer does not depend on which other
+links exist either. Sends to oneself (`schedule_self`) are never restricted. The cost is one record per link
+send, so it is opt-in; `late_cancels()` is the cheap alternative (assert it stays 0). Tested: the same model
+cancels at 1 partition and is refused at 2 without the flag (and `late_cancels()` reports it), answers
+identically with it, and the ring workload with cancellations produces one single trace hash for 1, 2, 6 and
+12 partitions in strict mode - the same hash as the unpartitioned non-strict reference.
+
 Mechanics: the sender keeps a record per outstanding remote event (`{dest, event time, batch, index}`; the handle is `{record slot, generation, sender | kRemoteHandleBit}`). Each (sender, destination)
 pair numbers its non-empty outbox buffers consecutively (*batches*); the destination keeps, per sender, the
 live batches with the queue handles it obtained at merge time, in a map keyed by batch id plus a min-heap by

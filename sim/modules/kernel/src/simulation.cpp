@@ -81,11 +81,15 @@ struct OutBuf {
     }
 };
 
-// Sender-side record behind a remote EventHandle.
+// Sender-side record behind a remote EventHandle. In strict-link-cancel mode the same record also
+// guards events that stay inside one partition but travel over a declared link: `qh` is then the
+// queue handle and `dp` is the own partition.
 struct RemoteRec {
     PartitionId dp = 0;
     SimTime time{};            // event time; cancellable while now + D(sender, dp) <= time
     std::uint64_t batch = 0;   // per-destination batch the event was handed over in
+    ModuleId from = 0, to = 0; // the link the event travelled over (for the strict rule)
+    EventHandle qh{};          // set iff this is a guarded intra-partition event
     std::uint32_t index = 0;   // position inside that batch
     std::uint32_t gen = 1;
     bool live = false;
@@ -168,6 +172,13 @@ struct Simulation::Impl {
             rebuild_dist();
         }
     }
+    // Current lookahead of the declared link from -> to, 0 if there is none (strict mode only).
+    std::int64_t link_lookahead(ModuleId from, ModuleId to) const {
+        if (from >= modules.size()) return 0;
+        const auto& ls = modules[from].links;
+        const auto it = std::lower_bound(ls.begin(), ls.end(), to, [](const Link& l, ModuleId t) { return l.to < t; });
+        return (it != ls.end() && it->to == to) ? it->lookahead.ps() : 0;
+    }
     std::int64_t dist_at(PartitionId q, PartitionId p) const {
         if (!any_cross) return kInf;
         if (dist_uniform) return lmin;
@@ -228,7 +239,8 @@ struct Partition {
     }
 
     // ---- sender side: remote handles -------------------------------------------------------
-    EventHandle add_remote(PartitionId dp, std::uint64_t batch, SimTime at, std::uint32_t index) {
+    EventHandle add_remote(PartitionId dp, std::uint64_t batch, SimTime at, std::uint32_t index, ModuleId from, ModuleId to,
+                           EventHandle qh = EventHandle{}) {
         std::uint32_t s;
         if (!rfree.empty()) {
             s = rfree.back();
@@ -241,6 +253,9 @@ struct Partition {
         r.dp = dp;
         r.time = at;
         r.batch = batch;
+        r.from = from;
+        r.to = to;
+        r.qh = qh;
         r.index = index;
         r.live = true;
         rexp.push_back(RemoteExpiry{at, s, r.gen});
@@ -265,11 +280,16 @@ struct Partition {
     // distance (connect() may have changed a lookahead between runs), which is the same quantity
     // the window bound uses - a value frozen at send time would not be safe.
     bool cancellable(const RemoteRec& r, SimTime now) const {
-        return sat_add_ps(now.ps(), impl.dist_at(id, r.dp)) <= r.time.ps();
+        // A guarded intra-partition event needs no margin for the window structure (we cancel it
+        // in our own queue); a handed-over one needs the distance the window bound is built from.
+        std::int64_t need = r.qh.valid() ? 0 : impl.dist_at(id, r.dp);
+        if (impl.cfg.strict_link_cancel) need = std::max(need, impl.link_lookahead(r.from, r.to));
+        return sat_add_ps(now.ps(), need) <= r.time.ps();
     }
     bool remote_pending(EventHandle h, SimTime now) const {
         const RemoteRec* r = find_remote(h);
-        return r && cancellable(*r, now);
+        if (!r || !cancellable(*r, now)) return false;
+        return r->qh.valid() ? sched.pending(r->qh) : true;
     }
     // in_run: called from a handler (outboxes active); otherwise between runs (outboxes drained).
     bool cancel_remote(EventHandle h, SimTime now, bool in_run) {
@@ -278,6 +298,13 @@ struct Partition {
         if (!cancellable(*r, now)) {  // too late: a cancellation cannot overtake the event
             ++late_cancels;
             return false;
+        }
+        if (r->qh.valid()) {  // guarded intra-partition event: cancel it in our own queue
+            const EventHandle qh = r->qh;
+            release_remote(h.slot);
+            if (!sched.cancel(qh)) return false;
+            ++remote_cancels;
+            return true;
         }
         // The slot is looked up (not cached in the record): a record can outlive a topology
         // change, and a stale index would send the anti-message to the wrong destination.
@@ -485,7 +512,17 @@ std::expected<EventHandle, Error> Context::send(ModuleId to, SimTime delay, Mess
     const PartitionId dp = impl.modules[to].part;
     ModuleRec& me = impl.modules[self_];
     if (dp == p.id) {
-        return p.sched.insert(EventKey{at, prio, self_, me.seq++}, [pp = &p, to, m = std::move(msg)] { pp->deliver(to, m); });
+        if (!impl.cfg.strict_link_cancel || to == self_) {
+            return p.sched.insert(EventKey{at, prio, self_, me.seq++}, [pp = &p, to, m = std::move(msg)] { pp->deliver(to, m); });
+        }
+        // Strict mode: a send between two different modules obeys the declared link even when both
+        // ends happen to share a partition, so the model behaves the same under any partitioning.
+        const auto lit = std::lower_bound(me.links.begin(), me.links.end(), to, [](const Link& l, ModuleId t) { return l.to < t; });
+        if (lit == me.links.end() || lit->to != to) return std::unexpected(Error::NoLink);
+        if (delay < lit->lookahead) return std::unexpected(Error::LookaheadViolation);
+        auto r = p.sched.insert(EventKey{at, prio, self_, me.seq++}, [pp = &p, to, m = std::move(msg)] { pp->deliver(to, m); });
+        if (!r) return r;
+        return p.add_remote(dp, 0, at, 0, self_, to, *r);
     }
     const auto it = std::lower_bound(me.links.begin(), me.links.end(), to, [](const Link& l, ModuleId t) { return l.to < t; });
     if (it == me.links.end() || it->to != to || it->out_slot < 0) return std::unexpected(Error::NoLink);
@@ -494,7 +531,7 @@ std::expected<EventHandle, Error> Context::send(ModuleId to, SimTime delay, Mess
     const auto index = static_cast<std::uint32_t>(buf.events.size());
     buf.events.push_back(Outgoing{EventKey{at, prio, self_, me.seq++}, to, std::move(msg), false});
     if (at < buf.min_time) buf.min_time = at;
-    return p.add_remote(dp, buf.batch_id, at, index);
+    return p.add_remote(dp, buf.batch_id, at, index, self_, to);
 }
 
 // ---- Simulation -----------------------------------------------------------------------

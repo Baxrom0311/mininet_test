@@ -78,6 +78,15 @@ struct Config {
     // least one event, so progress is guaranteed. Default: generous enough that a window still
     // amortises the barrier by orders of magnitude.
     std::uint64_t max_events_per_window = 8192;
+    // Apply the cross-partition cancellation rule to *every* send over a declared link, including
+    // sends whose two modules happen to share a partition: such a send then also requires the link
+    // (Error::NoLink otherwise) and delay >= its lookahead, and its handle can only be cancelled
+    // while now + lookahead <= event time. Off, a model that cancels a remote timer later than
+    // that gets a deterministic `false` across partitions but a successful cancel inside one
+    // partition, so its results depend on the partitioning (see late_cancels()). On, the whole
+    // model is partition-invariant by construction, at the cost of one record per link send.
+    // Sends to oneself (schedule_self) are never restricted.
+    bool strict_link_cancel = false;
 };
 
 class Simulation {

@@ -157,9 +157,19 @@ TEST_CASE("many uncancelled remote events: records expire, handles go stale, not
     b = *sim.add_module(1, [&](Context&, const Message&) { ++got; });
     REQUIRE(sim.connect(a, b, us(10)));
     REQUIRE(sim.post(a, us(0), msg()));
+    // sampled in slices: neither table may grow with the length of the run, only with the events
+    // in flight (20us of sends at one per us, plus whatever the current window holds)
+    for (int slice = 1; slice <= 20; ++slice) {
+        REQUIRE(sim.run_until(us(100 * slice)));
+        CHECK(sim.remote_records_live() <= 64);
+        CHECK(sim.remote_batches_live() <= 64);
+    }
     REQUIRE(sim.run_until(us(3000)));
     CHECK(got == 2000);
     CHECK(handles.size() == 2000);
+    CHECK(sim.remote_records_live() == 0);  // every record expired, nothing retained
+    CHECK(sim.remote_batches_live() <= 1);  // the last merged batch is released at the next merge
+    CHECK(sim.max_outbox_events() <= 128);  // one slice of sends (100us at one per us)
     for (const auto& h : handles) CHECK_FALSE(sim.cancel(h));
     CHECK(sim.remote_cancels() == 0);
     CHECK(sim.remote_cancel_failures() == 0);
@@ -309,5 +319,113 @@ TEST_CASE("a far-future remote event does not pin the destination's batch table"
         // at most the batches of events still in flight (plus the one pinned by the never-event)
         CHECK(sim.remote_batches_live() <= 8);
         CHECK(sim.remote_records_live() <= 8);
+    }
+}
+
+TEST_CASE("strict link cancel: the lookahead rule also applies inside a partition") {
+    // Without it, the same model cancels successfully at 1 partition and is refused at 2, i.e. its
+    // results depend on the partitioning. With it, both answer the same, by construction.
+    auto run = [](std::uint32_t partitions, bool strict, SimTime cancel_at) {
+        Simulation sim({partitions, partitions, 8192, strict});
+        struct R {
+            bool pending = false, cancelled = false;
+            int got = 0;
+            std::uint64_t late = 0;
+        } r;
+        EventHandle h;
+        ModuleId b = 0;
+        auto a = *sim.add_module(0, [&](Context& ctx, const Message& m) {
+            if (m.kind == 0) {
+                h = *ctx.send(b, us(100), msg(1));
+                (void)ctx.schedule_self(cancel_at, msg(2));
+            } else if (m.kind == 2) {
+                r.pending = ctx.pending(h);
+                r.cancelled = ctx.cancel(h);
+            }
+        });
+        b = *sim.add_module(partitions - 1, [&](Context&, const Message&) { ++r.got; });
+        REQUIRE(sim.connect(a, b, us(10)));
+        REQUIRE(sim.post(a, SimTime{}, msg()));
+        REQUIRE(sim.run_until(us(300)));
+        REQUIRE(sim.remote_cancel_failures() == 0);
+        r.late = sim.late_cancels();
+        return r;
+    };
+    SECTION("in time: cancelled everywhere, with and without the strict rule") {
+        for (bool strict : {false, true})
+            for (std::uint32_t p : {1u, 2u}) {
+                const auto r = run(p, strict, us(90));  // event at 100us, L = 10us
+                CHECK(r.pending);
+                CHECK(r.cancelled);
+                CHECK(r.got == 0);
+                CHECK(r.late == 0);
+            }
+    }
+    SECTION("too late: without the strict rule the answer depends on the partitioning") {
+        const auto one = run(1, false, us(95));
+        const auto two = run(2, false, us(95));
+        CHECK(one.cancelled);       // same partition: any pending event, any time
+        CHECK(one.got == 0);
+        CHECK_FALSE(two.cancelled);  // across partitions: a cancellation cannot overtake the event
+        CHECK(two.got == 1);
+        CHECK(two.late == 1);        // ... and the counter says so
+    }
+    SECTION("too late with the strict rule: refused in both, and counted") {
+        for (std::uint32_t p : {1u, 2u}) {
+            const auto r = run(p, true, us(95));
+            CHECK_FALSE(r.pending);
+            CHECK_FALSE(r.cancelled);
+            CHECK(r.got == 1);
+            CHECK(r.late == 1);
+        }
+    }
+}
+
+TEST_CASE("strict link cancel: an intra-partition send needs the link and the lookahead too") {
+    Simulation sim({1, 1, 8192, true});
+    Error no_link = Error::Running, violation = Error::Running;
+    bool self_ok = false, link_ok = false;
+    ModuleId b = 0, c = 0;
+    auto a = *sim.add_module(0, [&](Context& ctx, const Message& m) {
+        if (m.kind != 0) return;
+        auto r1 = ctx.send(c, us(100), msg(1));  // no link declared
+        if (!r1) no_link = r1.error();
+        auto r2 = ctx.send(b, us(1), msg(1));  // below the link lookahead
+        if (!r2) violation = r2.error();
+        self_ok = ctx.schedule_self(SimTime{}, msg(9)).has_value();  // never restricted
+        link_ok = ctx.send(b, us(10), msg(1)).has_value();
+    });
+    b = *sim.add_module(0, [&](Context&, const Message&) {});
+    c = *sim.add_module(0, [&](Context&, const Message&) {});
+    REQUIRE(sim.connect(a, b, us(10)));
+    REQUIRE(sim.post(a, SimTime{}, msg()));
+    REQUIRE(sim.run_until(us(200)));
+    CHECK(no_link == Error::NoLink);
+    CHECK(violation == Error::LookaheadViolation);
+    CHECK(self_ok);
+    CHECK(link_ok);
+}
+
+TEST_CASE("strict link cancel: the ring workload keeps one trace for every partitioning") {
+    RingConfig cfg;
+    cfg.modules = 60;
+    cfg.partitions = 1;
+    cfg.tokens_per_module = 3;
+    cfg.end = SimTime::from_ms(2);
+    cfg.cancel_tokens = true;
+    cfg.threads = 1;
+    const RingResult ref = run_ring(cfg);  // reference: one partition, no strict rule
+    REQUIRE(ref.errors == 0);
+    REQUIRE(ref.cancels > 50);
+    cfg.strict_link_cancel = true;
+    for (std::uint32_t p : {1u, 2u, 6u, 12u}) {
+        cfg.partitions = p;
+        cfg.threads = p;
+        const RingResult r = run_ring(cfg);
+        CHECK(r.errors == 0);  // every send in the workload goes over a declared link
+        CHECK(r.hash == ref.hash);
+        CHECK(r.events == ref.events);
+        CHECK(r.cancels == ref.cancels);
+        CHECK(r.cancel_failures == 0);
     }
 }
