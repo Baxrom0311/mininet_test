@@ -117,7 +117,8 @@ Result<void> check_replaceable(const std::filesystem::path& dir, const std::stri
     for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
         const std::string name = it->path().filename().string();
         if (kind == DirKind::Sweep ? !is_sweep_entry(name) : !is_run_entry(name))
-            return refuse_replace(dir, "it holds '" + name + "', which netlab did not write");
+            return refuse_replace(dir, "it holds '" + name + "', which does not belong to a " +
+                                           (kind == DirKind::Sweep ? "sweep" : "run") + " directory");
         // One entry must identify the directory as a results directory rather than a directory
         // that happens to contain a file with one of those names.
         if (kind == DirKind::Sweep) {
