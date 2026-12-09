@@ -8,6 +8,7 @@ meta tool op_cvov
 meta mode vector_data
 meta net_name NETLAB-ethcoax4
 meta window 10.000000..100.000000 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
 meta runs 10
 meta selection probe=NETLAB-ethcoax4
 meta exported 2026-12-09T20:28:49Z

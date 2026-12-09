@@ -6,7 +6,9 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
+#include <optional>
 #include <set>
 #include <span>
 #include <system_error>
@@ -640,6 +642,71 @@ fs::path case_work_dir(const RunOptions& opt, const std::string& case_id) {
     return root / case_id;
 }
 
+// What `capture_reference` records about the reduction every captured number went through, and
+// whether it still matches the case. The two numbers compared here, unlike a seed list, are not
+// independently valid under a change: our side is reduced over the case's CURRENT window and the
+// reference's over the window it was captured with, so a `warmup_s` or `duration_s` edit silently
+// compares two different measurements. That edit is not hypothetical for this project - the coax
+// case's own notes plan to move its warm-up - so a mismatch is an error, not a warning.
+struct ReferenceScope {
+    std::string error;    // the captured reference is not comparable with the case as it stands
+    std::string warning;  // the reference does not say, so this could not be checked
+};
+
+std::optional<double> leading_number(const char* s) {
+    char* end = nullptr;
+    const double v = std::strtod(s, &end);
+    if (end == s) return std::nullopt;
+    return v;
+}
+
+// Six decimals: that is what `meta window` and `meta case-duration` are written with, so a
+// difference below half of the last digit is not expressible in the file and cannot be checked.
+constexpr double kScopeTol = 5e-7;
+
+std::string seconds6(double s) { return std::to_string(s); }
+
+ReferenceScope reference_scope(const ReferenceSet& ref, const ValidationCase& c) {
+    ReferenceScope out;
+    const std::string win = ref.meta_value("window");
+    if (win.empty()) {
+        out.warning = "the captured reference carries no 'meta window' line, so it cannot be checked that it was "
+                      "reduced over the window this case measures ([" +
+                      seconds6(c.window().start.seconds()) + ", " + seconds6(c.window().end.seconds()) + ") s)";
+    } else {
+        const auto dots = win.find("..");
+        std::optional<double> a, b;
+        if (dots != std::string::npos) {
+            a = leading_number(win.c_str());
+            b = leading_number(win.c_str() + dots + 2);
+        }
+        if (!a || !b) {
+            out.warning = "the captured reference's 'meta window' line is not readable ('" + win + "')";
+        } else if (std::fabs(*a - c.window().start.seconds()) > kScopeTol ||
+                   std::fabs(*b - c.window().end.seconds()) > kScopeTol) {
+            out.error = "the captured reference was reduced over the window [" + seconds6(*a) + ", " +
+                        seconds6(*b) + ") s, the case now measures [" + seconds6(c.window().start.seconds()) + ", " +
+                        seconds6(c.window().end.seconds()) + ") s - the two numbers are not comparable, re-capture it";
+        }
+    }
+    const std::string dur = ref.meta_value("case-duration");
+    if (dur.empty()) {
+        if (out.warning.empty())
+            out.warning = "the captured reference carries no 'meta case-duration' line, so it cannot be checked that "
+                          "it came from runs of the same length as the case's (" +
+                          seconds6(c.duration_s) + " s)";
+    } else if (auto d = leading_number(dur.c_str()); !d) {
+        if (out.warning.empty())
+            out.warning = "the captured reference's 'meta case-duration' line is not readable ('" + dur + "')";
+    } else if (std::fabs(*d - c.duration_s) > kScopeTol) {
+        const std::string msg = "the captured reference came from runs of " + seconds6(*d) +
+                                " s, the case now runs " + seconds6(c.duration_s) +
+                                " s - the two numbers are not comparable, re-capture it";
+        out.error = out.error.empty() ? msg : out.error + "; " + msg;
+    }
+    return out;
+}
+
 Verdict worst(Verdict a, Verdict b) {
     const auto rank = [](Verdict v) {
         switch (v) {
@@ -696,6 +763,14 @@ Result<CaseResult> run_case(const ValidationCase& c, const RunnerRegistry& runne
 
     auto bundle = load_reference_bundle(opt.reference_root, c.id);
     if (!bundle) return std::unexpected(bundle.error());
+    // Checked once per case, before any run: a captured reference reduced over a different window
+    // or produced by runs of a different length is refused for every statistic it covers.
+    ReferenceScope scope;
+    if (bundle->opnet) {
+        scope = reference_scope(*bundle->opnet, c);
+        if (!scope.error.empty()) res.warnings.push_back("captured reference: " + scope.error);
+        if (!scope.warning.empty()) res.warnings.push_back("captured reference: " + scope.warning);
+    }
 
     const fs::path work = case_work_dir(opt, c.id);
     std::map<std::string, std::vector<double>> measured;
@@ -764,6 +839,16 @@ Result<CaseResult> run_case(const ValidationCase& c, const RunnerRegistry& runne
             continue;
         }
         const ReferenceEntry* e = ref->find(key);
+        if (ref->kind == ReferenceKind::Opnet && !scope.error.empty()) {
+            // Not a Fail: nothing is known about whether the two models disagree, only that these
+            // two numbers do not measure the same thing.
+            cmp.ours = *ours;
+            cmp.kind = ref->kind;
+            cmp.verdict = Verdict::Error;
+            cmp.note = scope.error;
+            res.comparisons.push_back(std::move(cmp));
+            continue;
+        }
         if (!e->samples.empty() && ref->kind == ReferenceKind::Opnet) {
             // A reference captured for a different seed list still compares (the two samples are
             // independent either way), but it is almost always a stale file, so it is visible.

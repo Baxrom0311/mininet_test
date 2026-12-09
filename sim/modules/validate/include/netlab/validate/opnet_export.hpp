@@ -136,10 +136,21 @@ bool hierarchical_match(std::string_view pattern, std::string_view name);
 // declaring one is refused by ValidationCase::validate() and by the capture script.
 bool pattern_selects_everything(std::string_view pattern);
 
+// How far from a window edge a REFERENCE sample instant may be printed and still be reduced as if
+// it sat exactly on that edge. The reference's sample times reach us as decimal renderings of its
+// own double-precision clock: measured over a 100 s run, the printed instants of a periodic 10 ms
+// source run from 4.2 ps early to 14.2 ps late, and 25.6 % of them are more than half a
+// picosecond early - so rounding to our picosecond grid does NOT put them back, and a window edge
+// placed on a write instant would keep or drop a whole sample on the sign of that drift. 1 ns is
+// 70x that measured envelope and seven orders of magnitude below any sample spacing a case uses.
+// Applied to reference series only; our own sample instants are exact and are taken literally.
+// See sim/docs/validation.md section 6, "The window edge".
+inline constexpr SimTime kReferenceEdgeTolerance = SimTime::from_ns(1);
+
 // Folds a set of staging documents (one per seed) into a reference set.
 //
-// VectorData documents are reduced with our own reduce() over `w`, so the reference number and our
-// number are produced by identical arithmetic. VectorHeader documents can only serve the
+// VectorData documents are reduced with our own reduce() over `w` (plus kReferenceEdgeTolerance),
+// so the reference number and our number are produced by identical arithmetic. VectorHeader documents can only serve the
 // reductions that the converter's summary columns express directly (Mean, Count, Min, Max, Last
 // and Sum = mean * count); anything else is refused with a message naming the statistic, because
 // the summary columns cover the whole file and not the measurement window.

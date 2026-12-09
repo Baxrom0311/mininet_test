@@ -284,6 +284,89 @@ TEST_CASE("the harness refuses to invent numbers", "[validate][e2e]") {
     }
 }
 
+TEST_CASE("a captured reference is refused when it was reduced over another window or duration",
+          "[validate][e2e][opnet]") {
+    // `capture_reference` records the measurement window and the run length behind every captured
+    // number (`meta window`, `meta case-duration`) and nothing used to read them back. A seed-list
+    // change was warned about; a window change was not, although it is the one that makes the two
+    // numbers incomparable - ours reduced over the new window, the reference's over the old one.
+    const CaseCatalogue cat = builtin_cases();
+    const ValidationCase base = shrink(shipped(cat, "ptp-link-throughput-delay"), 2, 10.0, 30.0, 1e-9);
+    const std::string real_window = std::to_string(base.window().start.seconds()) + ".." +
+                                    std::to_string(base.window().end.seconds()) + " s";
+    const std::string real_duration = std::to_string(base.duration_s) + " s";
+
+    // A captured-style reference built from the case's own closed forms, so the comparison itself
+    // is sound and the only thing under test is the provenance check. Both numbers of this case
+    // are window-independent, which is why it can be shortened for speed.
+    auto analytic = load_reference(reference_file(shipped_reference_root(), base.id, ReferenceKind::Analytic));
+    REQUIRE(analytic.has_value());
+    const auto captured_root = [&](const char* dir, const std::string& window, const std::string& duration) {
+        const auto root = work_dir(dir);
+        ReferenceSet r;
+        r.case_id = base.id;
+        r.kind = ReferenceKind::Opnet;
+        r.meta.emplace_back("tool", "op_cvov");
+        if (!window.empty()) r.meta.emplace_back("window", window);
+        if (!duration.empty()) r.meta.emplace_back("case-duration", duration);
+        for (const auto& t : base.stats) {
+            const std::string key = t.key.to_string();
+            const ReferenceEntry* e = analytic->find(key);
+            REQUIRE(e != nullptr);
+            REQUIRE(e->value.has_value());
+            r.set_value(key, *e->value);
+            for (std::uint64_t seed : base.seeds) r.add_sample(key, seed, *e->value);
+        }
+        REQUIRE(save_reference(r, reference_file(root, base.id, ReferenceKind::Opnet)).has_value());
+        return root;
+    };
+
+    SECTION("a reference reduced over a different window is an error, not a quiet comparison") {
+        const auto root = captured_root("e2e-scope-window", "0.000000..30.000000 s", real_duration);
+        auto r = run_case(base, builtin_runners(), options("e2e-scope-window-run", root));
+        REQUIRE(r.has_value());
+        INFO(render_text(summarize_suite({*r})));
+        CHECK(r->verdict == Verdict::Error);
+        REQUIRE_FALSE(r->comparisons.empty());
+        for (const auto& cmp : r->comparisons) {
+            INFO(cmp.stat << ": " << cmp.note);
+            CHECK(cmp.verdict == Verdict::Error);
+            CHECK(cmp.note.find("not comparable") != std::string::npos);
+            CHECK(cmp.note.find("0.000000") != std::string::npos);
+        }
+    }
+    SECTION("a reference from runs of a different length is an error too") {
+        const auto root = captured_root("e2e-scope-duration", real_window, "100.000000 s");
+        auto r = run_case(base, builtin_runners(), options("e2e-scope-duration-run", root));
+        REQUIRE(r.has_value());
+        CHECK(r->verdict == Verdict::Error);
+        for (const auto& cmp : r->comparisons) {
+            INFO(cmp.stat << ": " << cmp.note);
+            CHECK(cmp.verdict == Verdict::Error);
+            CHECK(cmp.note.find("100.000000 s") != std::string::npos);
+        }
+    }
+    SECTION("the same window and duration compare normally") {
+        const auto root = captured_root("e2e-scope-ok", real_window, real_duration);
+        auto r = run_case(base, builtin_runners(), options("e2e-scope-ok-run", root));
+        REQUIRE(r.has_value());
+        expect_pass(*r);
+        for (const auto& cmp : r->comparisons) CHECK(cmp.kind == ReferenceKind::Opnet);
+    }
+    SECTION("a reference that does not say is compared, but says so") {
+        // A hand-written or pre-2026-12 captured file carries neither line. That cannot be checked,
+        // so it is a warning rather than a refusal - the numbers may well be right.
+        const auto root = captured_root("e2e-scope-silent", "", "");
+        auto r = run_case(base, builtin_runners(), options("e2e-scope-silent-run", root));
+        REQUIRE(r.has_value());
+        expect_pass(*r);
+        bool warned = false;
+        for (const auto& w : r->warnings)
+            if (w.find("no 'meta window'") != std::string::npos) warned = true;
+        CHECK(warned);
+    }
+}
+
 TEST_CASE("one unmeasurable statistic costs its own comparison, not the report", "[validate][e2e]") {
     // A statistic that cannot be measured used to abort the whole run: run_case returned an error,
     // the CLI printed nothing and the results of every case that had already finished were thrown
