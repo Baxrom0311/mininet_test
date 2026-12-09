@@ -162,6 +162,16 @@ void BusMedium::init_enter() {
         if (static_cast<std::size_t>(s.index) >= taps_.size()) taps_.resize(static_cast<std::size_t>(s.index) + 1);
         taps_[static_cast<std::size_t>(s.index)] = t;
     }
+    for (const Tap& t : taps_) {
+        if (t.tx == process::kInvalidObjId) continue;
+        auto m = op_kp_module_of(t.tx);
+        if (m && (*m)->partition() != module().partition()) {
+            // The medium and its taps exchange zero-delay events, so they must share a partition.
+            (void)op_sim_end("Ethernet bus: a tap is in another partition "
+                             "(a bus and its stations must share one partition)");
+            return;
+        }
+    }
     carrier_.resize(taps_.size());
     collision_.resize(taps_.size());
     for (std::size_t i = 0; i < taps_.size(); ++i) {

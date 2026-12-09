@@ -64,6 +64,9 @@ StationNode EthBuilder::add_station(const std::string& name, const StationOption
 
     st.port = add_transceivers(st.node, "hub", 0);
     st.port.mac = st.mac;
+    // The address pool is filled before the run, so the allocation cannot depend on how far
+    // each partition has got through its time-0 interrupts (see shared.hpp).
+    shared_->addresses().register_mac(st.mac, opt.address, false, false);
 
     // MAC stream 0 <-> transceivers.
     (void)net_->add_stream(st.mac, st.port.tx, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
@@ -152,6 +155,8 @@ SwitchNode EthBuilder::add_switch(const std::string& name, int ports, kernel::Pa
         (void)net_->add_statwire(p.rx, mac,
                                  process::StatwireAttrs{std::string(stat_name::kRxBusy), kReceivingInstat, SimTime{},
                                                         process::IntrptMethod::Scheduled, {}});
+        // A bridge port is never a valid destination for a random traffic source.
+        shared_->addresses().register_mac(mac, kAutoAssignAddr, false, true);
         sw.macs.push_back(mac);
         sw.ports.push_back(p);
     }
@@ -208,6 +213,9 @@ CoaxStation EthBuilder::add_coax_station(const std::string& name, const BusNode&
     net_->set_attr(st.mac, "MAC Parameters.Operational Mode", process::AttrValue{std::int64_t{0}});
     net_->set_attr(st.mac, "MAC Parameters.Promiscuous Mode",
                    process::AttrValue{static_cast<std::int64_t>(opt.promiscuous ? 1 : 0)});
+
+    // A tap is always connected to its segment.
+    shared_->addresses().register_mac(st.mac, opt.address, true, false);
 
     process::ModuleAttrs tx_attrs;
     tx_attrs.process_model = "eth_bus_tx";
@@ -288,6 +296,14 @@ void EthBuilder::connect(const Port& a, const Port& b, const LinkSpec& spec) {
     }
     net_->set_attr(a.tx, "peer rx", process::AttrValue{static_cast<std::int64_t>(b.rx)});
     net_->set_attr(b.tx, "peer rx", process::AttrValue{static_cast<std::int64_t>(a.rx)});
+    // Both ends are connected now, so their MACs take part in the address allocation.
+    for (const Port& p : {a, b}) {
+        if (p.mac == process::kInvalidObjId) continue;
+        std::int64_t configured = kAutoAssignAddr;
+        if (auto v = net_->attr(p.mac, "MAC Parameters.Address"))
+            if (auto i = process::attr_as_int(*v)) configured = *i;
+        shared_->addresses().register_mac(p.mac, configured, true, false);
+    }
 }
 
 }  // namespace netlab::ethernet

@@ -355,23 +355,15 @@ void BridgeDispatch::choose_bridge_address() {
     }
     if (address == kUninitAddr) {
         // The first connected port's MAC address with the 16 "unknown OUI" bits set, so that an
-        // auto-addressed bridge loses a root election against a configured one.
+        // auto-addressed bridge loses a root election against a configured one. The port MAC
+        // addresses are unique, so this needs no "try the next one" fallback - which would make
+        // the identifier depend on the order in which the bridges of a partitioned run
+        // initialise.
         for (int n = 1; n <= shared_->num_ports; ++n) {
             const PortInfo* p = shared_->port_by_number(n);
             if (p == nullptr || p->mac_address < 0) continue;
-            const std::int64_t candidate = p->mac_address + kBridgeAddrPrefix;
-            if (eth == nullptr || !eth->bridge_address_taken(candidate)) {
-                address = candidate;
-                break;
-            }
-        }
-    }
-    if (address == kUninitAddr) {
-        for (std::int64_t a = (std::int64_t{1} << 48) - 1; a > 0; --a) {
-            if (eth == nullptr || !eth->bridge_address_taken(a)) {
-                address = a;
-                break;
-            }
+            address = p->mac_address + kBridgeAddrPrefix;
+            break;
         }
     }
     if (eth != nullptr && !eth->claim_bridge_address(address))

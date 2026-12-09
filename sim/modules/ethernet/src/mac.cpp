@@ -248,6 +248,11 @@ void EthernetMac::init_exit() {
     drain_stream();
     if (mode_ == OpMode::NotConnected) return;
     auto& pool = shared_->addresses();
+    if (pool.late_registration()) {
+        (void)op_sim_end("Ethernet MAC: a MAC registered after the address pool was resolved "
+                         "(register every MAC before the run)");
+        return;
+    }
     if (pool.duplicate_static()) {
         (void)op_sim_end("Ethernet MAC: multiply assigned explicit MAC address");
         return;

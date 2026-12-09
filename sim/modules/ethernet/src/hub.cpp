@@ -174,8 +174,15 @@ void EthernetHub::init_exit() {
             c.svars->hub_busy = 0;
             c.svars->time_def_chng = SimTime{};
             auto cm = op_kp_module_of(c.mac);
-            if (cm && (*cm)->partition() != module().partition())
-                log("hub client MAC is in another partition: the shared deference cells require one partition");
+            if (cm && (*cm)->partition() != module().partition()) {
+                // The hub writes the deference cells of its clients directly (as the studied
+                // model writes their state variables), so a client in another partition would
+                // read them while the hub writes them: the result would depend on the partition
+                // count. A hub and its stations therefore belong to one partition.
+                (void)op_sim_end("Ethernet hub: a client MAC is in another partition "
+                                 "(a hub and its stations must share one partition)");
+                return;
+            }
         }
         clients_.push_back(c);
     }

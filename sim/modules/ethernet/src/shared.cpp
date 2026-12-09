@@ -5,10 +5,25 @@
 
 namespace netlab::ethernet {
 
-void AutoAddrPool::register_mac(ObjId module, std::int64_t configured, bool connected) {
+void AutoAddrPool::register_mac(ObjId module, std::int64_t configured, bool connected,
+                                bool invalid_destination) {
     std::lock_guard lk(mu_);
+    for (Reg& r : regs_) {
+        if (r.module != module) continue;
+        r.configured = configured;
+        r.connected = r.connected || connected;
+        r.invalid_destination = r.invalid_destination || invalid_destination;
+        finalized_ = false;
+        return;
+    }
+    if (finalized_) late_ = true;
     finalized_ = false;
-    regs_.push_back(Reg{module, configured, connected});
+    regs_.push_back(Reg{module, configured, connected, invalid_destination});
+}
+
+bool AutoAddrPool::late_registration() const {
+    std::lock_guard lk(mu_);
+    return late_;
 }
 
 void AutoAddrPool::finalize() {
@@ -76,8 +91,11 @@ void AutoAddrPool::finalize_locked() {
     for (const Record& r : slots)
         if (r.module != process::kInvalidObjId) records_.push_back(r);
     for (const Record& r : big) records_.push_back(r);
-    for (Record& r : records_)
+    for (Record& r : records_) {
         if (std::find(invalid_.begin(), invalid_.end(), r.address) != invalid_.end()) r.valid_destination = false;
+        for (const Reg& g : regs_)
+            if (g.module == r.module && g.invalid_destination) r.valid_destination = false;
+    }
 }
 
 std::optional<std::int64_t> AutoAddrPool::address_of(ObjId module) {

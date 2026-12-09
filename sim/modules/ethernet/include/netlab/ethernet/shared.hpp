@@ -8,12 +8,14 @@
 // hub checks at initialisation (sim/docs/spec-ethernet-arp.md, acceptance test 37).
 //
 // Address allocation deviates from the studied model in *where* the decision is made, not in
-// what comes out: every MAC registers its configured value during its begsim interrupt (all
-// begsim interrupts run before any time-0 self interrupt) and the pool then resolves the whole
-// pool in one deterministic pass over the registrations in module order, which is the module
-// traversal order the real allocation walks. Readers therefore never depend on the order of the
-// time-0 self interrupts, which our kernel orders by (time, priority, source module, sequence)
-// rather than by generation.
+// what comes out: the registrations are collected before the run (the builder registers every
+// MAC it creates; a MAC also registers itself when it initialises, which is a no-op if it is
+// already there) and the pool resolves all of them in one deterministic pass over the
+// registrations in module order, which is the module traversal order the real allocation walks.
+// Resolving the pool up front matters for partitioned runs: the time-0 interrupts of different
+// partitions execute concurrently, so an allocation that depended on how far each partition had
+// got would depend on the partition count. A registration that arrives after the pool was
+// resolved is therefore a model error, which `late_registration()` reports.
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -49,9 +51,13 @@ public:
         bool dynamic = false;
     };
 
-    // One call per MAC during its begsim interrupt. `configured` is kAutoAssignAddr for
-    // "Auto Assigned"; an unconnected MAC registers but receives no address.
-    void register_mac(ObjId module, std::int64_t configured, bool connected);
+    // One call per MAC, before the run. `configured` is kAutoAssignAddr for "Auto Assigned"; an
+    // unconnected MAC registers but receives no address. Repeated calls for the same module
+    // keep the strongest values (connected / invalid destination), so a MAC may register itself
+    // again when it initialises.
+    void register_mac(ObjId module, std::int64_t configured, bool connected, bool invalid_destination = false);
+    // True when a MAC registered after the pool had already been resolved.
+    bool late_registration() const;
 
     // Resolves every registration (idempotent). Call after all MACs have registered.
     void finalize();
@@ -72,12 +78,14 @@ private:
         ObjId module = process::kInvalidObjId;
         std::int64_t configured = kAutoAssignAddr;
         bool connected = true;
+        bool invalid_destination = false;
     };
     std::vector<Reg> regs_;
     std::vector<Record> records_;  // resolved, in index order
     std::vector<std::int64_t> invalid_;
     bool finalized_ = false;
     bool duplicate_ = false;
+    bool late_ = false;
 };
 
 // Everything the Ethernet models share inside one process::Network.
