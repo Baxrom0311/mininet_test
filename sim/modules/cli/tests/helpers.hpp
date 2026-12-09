@@ -42,8 +42,12 @@ CliResult run_cli(std::vector<std::string> args, const Registry& reg);
 // `interarrival_s` and `size_bits` configure the source; the scenario is "base". A positive
 // `ber` makes the link lose packets, which is the only source of randomness in these models and
 // therefore what makes a seed sweep interesting.
+// `packet_count` 0 (the default) means "until the end of the run"; a small positive count makes
+// a model whose event sequence ends long before the scenario does, which is what a test of a
+// very long duration needs.
 model::Model chain_model(double interarrival_s = 0.01, std::int64_t size_bits = 1024,
-                         std::uint64_t seed = 7, double duration_s = 1.0, double ber = 0.0);
+                         std::uint64_t seed = 7, double duration_s = 1.0, double ber = 0.0,
+                         std::int64_t packet_count = 0);
 // A line of `nodes` stations: source, forwarders, sink. Useful for partitioning/thread tests.
 model::Model line_model(std::size_t nodes, double interarrival_s = 0.01, std::uint64_t seed = 7,
                         double duration_s = 1.0);

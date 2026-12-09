@@ -99,8 +99,10 @@ every option of the tool.
 Progress lines look like `netlab: t=0.4s 40.0% events=1234` and are emitted after every
 one-hundredth of the duration. They are produced by stepping the kernel at those simulation
 times, which changes how the run is cut into parallel windows but not the order of a single
-event, so a run with and without `--progress` writes the same run directory (the test asserts
-it).
+event, so a run with and without `--progress` writes the same run directory (the test asserts it,
+for a short duration and for one at the end of the picosecond clock). Each line is composed in
+full and written with one `write(2)`, so the lines of the parallel sweep's children cannot cut
+each other in half.
 
 ## netlab batch
 
@@ -374,7 +376,8 @@ what we deliberately did differently:
   netmodel cannot build (exit 3), a statistic owner collision caught in `attach` (exit 4), and
   an unusable `--out` reported in under two seconds for a ten-second run (the output directory is
   prepared before the simulation, not after it).
-* **Determinism:** the same command twice ⇒ byte-identical directories (and the fixed file set is
+* **Determinism:** `--progress` with a duration of 9.2·10¹⁸ ps writes a run directory identical
+  to the run without it (the step clock must not overflow); the same command twice ⇒ byte-identical directories (and the fixed file set is
   exactly `manifest.json`, `meta.bin`, `scalars.bin`, `trace.txt`); different seeds ⇒ different
   results and different hashes; a line of eight stations run with **1/2/4/8 partitions × 1/2/4/8
   threads** ⇒ every file except `manifest.json` bit-identical to the sequential reference;

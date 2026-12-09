@@ -31,7 +31,8 @@ model::NodeModel station(std::string name, std::string process_model, std::vecto
     return nm;
 }
 
-model::ProcessModel source_process(double interarrival_s, std::int64_t size_bits) {
+model::ProcessModel source_process(double interarrival_s, std::int64_t size_bits,
+                                   std::int64_t packet_count = 0) {
     model::ProcessModel pm;
     pm.name = "builtin.source";
     pm.description = "periodic source";
@@ -41,7 +42,8 @@ model::ProcessModel source_process(double interarrival_s, std::int64_t size_bits
     gap.promoted = true;
     auto size = model::AttrDef::make("packet size", model::ValueKind::Int, model::Value::integer(size_bits));
     size.promoted = true;
-    auto count = model::AttrDef::make("packet count", model::ValueKind::Int, model::Value::integer(0));
+    auto count = model::AttrDef::make("packet count", model::ValueKind::Int,
+                                      model::Value::integer(packet_count));
     count.promoted = true;
     pm.attributes = {std::move(start), std::move(gap), std::move(size), std::move(count)};
     return pm;
@@ -109,10 +111,10 @@ CliResult run_cli(std::vector<std::string> args, const Registry& reg) {
 }
 
 model::Model chain_model(double interarrival_s, std::int64_t size_bits, std::uint64_t seed, double duration_s,
-                         double ber) {
+                         double ber, std::int64_t packet_count) {
     model::ModelBuilder b("chain");
     b.description("two stations, one point-to-point link");
-    b.process_model(source_process(interarrival_s, size_bits));
+    b.process_model(source_process(interarrival_s, size_bits, packet_count));
     b.process_model(simple_process("builtin.sink"));
     b.node_model(station("source_station", "builtin.source", {}, {}));
     b.node_model(station("sink_station", "builtin.sink", {}, {}));

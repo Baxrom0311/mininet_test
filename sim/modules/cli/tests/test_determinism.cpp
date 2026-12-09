@@ -138,3 +138,25 @@ TEST_CASE("a json model and the equivalent nlm model give identical results") {
     REQUIRE(mb.has_value());
     CHECK(ma->config_hash == mb->config_hash);
 }
+
+// --progress must change nothing but stderr. Stepping the kernel every hundredth of the duration
+// used to overflow the int64 picosecond clock for a duration near its end (the step clock was a
+// plain signed addition, and duration/100 is floored, so the loop stepped past `until`): the
+// wrapped negative time was refused by the kernel, so `--progress` turned an exit-0 run into
+// exit 4 and wrote no run directory at all.
+TEST_CASE("--progress changes nothing, even at the end of the picosecond clock") {
+    TempDir tmp("det_progress_clock");
+    // Five packets, so the run is over long before the scenario is.
+    const auto model_path = write_model(chain_model(1.0, 1024, 7, 1.0, 0.0, 5), tmp / "tiny.nlm");
+    const char* duration = "9199999999999998976ps";  // 9.2e18 ps, not a multiple of 100
+    const auto a = run_cli({"run", model_path, "--duration", duration, "--out", (tmp / "a").string()});
+    const auto b =
+        run_cli({"run", model_path, "--duration", duration, "--out", (tmp / "b").string(), "--progress"});
+    CAPTURE(a.err, b.err.substr(0, 400));
+    REQUIRE(a.code == cli::ExitCode::Ok);
+    REQUIRE(b.code == cli::ExitCode::Ok);
+    std::string diff;
+    CHECK(dirs_identical(tmp / "a", tmp / "b", diff));
+    CAPTURE(diff);
+    CHECK(b.err.find("netlab: t=") != std::string::npos);
+}

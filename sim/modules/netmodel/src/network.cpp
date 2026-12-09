@@ -1383,7 +1383,17 @@ Result<void> Network::run(kernel::Simulation& sim, SimTime until, SimTime progre
     // Stepping only cuts the run into more windows; the executed event order is the total
     // EventKey order either way, so results are identical with and without progress reporting.
     if (progress_interval.ps() > 0 && on_progress && until > I.run_start) {
-        for (SimTime t = I.run_start + progress_interval; t < until; t = t + progress_interval) {
+        // Saturating, not `t = t + interval`: the caller derives the interval from the duration
+        // (the CLI uses duration/100, floored), so the last step can sit past `until`, and for a
+        // duration near the end of the int64 picosecond clock the plain addition overflows -
+        // signed overflow is undefined, and in practice wrapped to a negative time that the
+        // kernel then refused ("event time is in the past"). The final run_until(until) below
+        // covers the remainder either way.
+        const std::int64_t step = progress_interval.ps();
+        for (std::int64_t ps = I.run_start.ps(); ps <= until.ps() - step;) {
+            ps += step;  // cannot overflow: the condition guarantees ps + step <= until.ps()
+            const SimTime t = SimTime::from_ps(ps);
+            if (t >= until) break;
             if (auto r = sim.run_until(t); !r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
             on_progress(t);
         }
