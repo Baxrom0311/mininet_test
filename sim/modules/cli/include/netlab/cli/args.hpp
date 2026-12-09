@@ -63,7 +63,11 @@ std::expected<double, ArgError> parse_double(std::string_view text);
 // "<number>[ps|ns|us|ms|s|sec|secs|min|h]"; no unit means seconds. Must be finite and >= 0 and
 // fit the picosecond clock.
 std::expected<SimTime, ArgError> parse_duration(std::string_view text);
-// Comma-separated list of unsigned 64-bit seeds; duplicates are rejected, order is kept.
+// Most seeds a sweep may be given, the same bound for --seeds and for --seed-count: one seed is
+// one run directory, so the layout must not be drivable without a limit.
+inline constexpr std::size_t kMaxSweepSeeds = 100000;
+// Comma-separated list of unsigned 64-bit seeds; duplicates are rejected, order is kept, at most
+// kMaxSweepSeeds of them. Linear in the length of the list.
 std::expected<std::vector<std::uint64_t>, ArgError> parse_seed_list(std::string_view text);
 
 // Shell-style glob over the whole string, supporting '*' (any run, including empty) and '?'

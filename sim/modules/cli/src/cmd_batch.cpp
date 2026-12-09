@@ -434,8 +434,8 @@ ExitCode cmd_batch(std::span<const std::string_view> argv, const Registry& reg, 
             io.err << "netlab batch: --seed-count: " << count.error().message << '\n';
             return ExitCode::Usage;
         }
-        if (*count == 0 || *count > 100000) {
-            io.err << "netlab batch: --seed-count must be between 1 and 100000\n";
+        if (*count == 0 || *count > kMaxSweepSeeds) {
+            io.err << "netlab batch: --seed-count must be between 1 and " << kMaxSweepSeeds << '\n';
             return ExitCode::Usage;
         }
         std::uint64_t base = 1;

@@ -120,7 +120,7 @@ sequential and a parallel sweep of the same seeds produce byte-identical output.
 
 | Option | Meaning |
 |---|---|
-| `--seeds A,B,C` | explicit seed list, kept in this order (duplicates are refused) |
+| `--seeds A,B,C` | explicit seed list, kept in this order (duplicates are refused, at most 100000) |
 | `--seed-count N` | `N` consecutive seeds starting at `--seed-base` (1..100000) |
 | `--seed-base B` | first seed for `--seed-count` (default 1) |
 | `--jobs N` | run `N` seeds at a time in child processes, 1..256 (default 1) |
@@ -410,7 +410,8 @@ what we deliberately did differently:
 
 * **Arguments:** both option forms, flags, `--`, `-h`, repeated options, unknown options, missing
   values, short options; strict `u64`/`u32`/`double`/duration/seed-list parsing (overflow,
-  trailing junk, `inf`/`nan`, `0x10`, empty); globs including a pathological all-wildcard
+  trailing junk, `inf`/`nan`, `0x10`, empty, a 20 000-seed list that must parse in linear time
+  and a list over the 100000 bound); globs including a pathological all-wildcard
   pattern; statistic patterns; aligned help rendering.
 * **Formatting:** shortest round-trip doubles (including a `strtod` round trip and a locale with
   a comma decimal separator), fixed-point, RFC 4180 CSV quoting, text tables without trailing

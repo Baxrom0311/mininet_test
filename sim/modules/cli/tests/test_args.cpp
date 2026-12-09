@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <chrono>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -191,4 +192,34 @@ TEST_CASE("the option table renders aligned help") {
     // No trailing spaces and one line per option.
     CHECK(help.find(" \n") == std::string::npos);
     CHECK(std::count(help.begin(), help.end(), '\n') == 4);
+}
+
+// The duplicate check used to be a linear scan of the seeds accepted so far, so parsing was
+// quadratic: a 20 000-seed --seeds list spent seconds in argument parsing alone. It is a tree
+// lookup now, and the list has the same upper bound as --seed-count.
+TEST_CASE("a large seed list parses in linear time and is bounded") {
+    const auto list_of = [](std::size_t n) {
+        std::string text;
+        for (std::size_t i = 1; i <= n; ++i) {
+            if (i > 1) text += ',';
+            text += std::to_string(i);
+        }
+        return text;
+    };
+    const auto t0 = std::chrono::steady_clock::now();
+    auto many = cli::parse_seed_list(list_of(20000));
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    REQUIRE(many.has_value());
+    CHECK(many->size() == 20000);
+    CHECK(many->front() == 1);
+    CHECK(many->back() == 20000);  // the order of the list is kept
+    // Generous even for an instrumented build; the quadratic version needed seconds.
+    CHECK(ms < 2000.0);
+    // A duplicate anywhere in a long list is still found.
+    auto dup = cli::parse_seed_list(list_of(5000) + ",17");
+    REQUIRE_FALSE(dup.has_value());
+    CHECK(dup.error().message.find("duplicate seed 17") != std::string::npos);
+    CHECK(dup.error().message.size() < 200);  // the whole list is never echoed back
+    // And the list cannot drive the sweep layout without a bound.
+    CHECK_FALSE(cli::parse_seed_list(list_of(cli::kMaxSweepSeeds + 1)).has_value());
 }

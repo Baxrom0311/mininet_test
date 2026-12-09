@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
+#include <set>
 #include <string>
 #include <system_error>
 
@@ -164,15 +165,25 @@ std::expected<SimTime, ArgError> parse_duration(std::string_view text) {
 
 std::expected<std::vector<std::uint64_t>, ArgError> parse_seed_list(std::string_view text) {
     std::vector<std::uint64_t> seeds;
+    // Membership in a tree, not a linear scan of everything accepted so far: the scan made the
+    // parse quadratic (a 20 000-seed list spent ~5 s in argument parsing alone). The set is only
+    // ever asked whether it contains a seed, never iterated, so the order of the result - which
+    // fixes the sweep's layout and its run ids - still comes from the vector alone.
+    std::set<std::uint64_t> seen;
     std::size_t pos = 0;
     while (pos <= text.size()) {
         const auto comma = text.find(',', pos);
         const auto item = text.substr(pos, comma == std::string_view::npos ? std::string_view::npos : comma - pos);
         auto v = parse_u64(item);
         if (!v) return arg_fail("bad seed list " + quoted(text) + ": " + v.error().message);
-        if (std::find(seeds.begin(), seeds.end(), *v) != seeds.end())
+        if (!seen.insert(*v).second)
             return arg_fail("duplicate seed " + std::to_string(*v) + " in " + quoted(text));
         seeds.push_back(*v);
+        // The same bound as --seed-count: a sweep layout is one directory per seed, so the list
+        // must not be able to drive it unbounded.
+        if (seeds.size() > kMaxSweepSeeds)
+            return arg_fail("too many seeds in " + quoted(text) + ": at most " +
+                            std::to_string(kMaxSweepSeeds));
         if (comma == std::string_view::npos) break;
         pos = comma + 1;
     }
