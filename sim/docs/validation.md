@@ -1077,6 +1077,13 @@ builds, for the arguments `NETLAB-ethcoax4 5e-9 50 4 0.01 125 0.1`:
   four node probes (`Load (bits/sec)`, `Traffic Received (bits/sec)`, `Transmission Attempts`,
   `Delay (sec)`) on module `mac`, all with `capture mode "normal"`.
 
+The capture itself is reproducible offline, which is the point of keeping parsing separate from
+fetching: `netlab-validate parse-export --case eth-coax-bus-csmacd --out <file> <the ten staging
+files>` reproduces every `value` and `sample` line of the checked-in `opnet.ref` exactly (the only
+difference is which seed's converter command the provenance block happens to quote). So the
+reference numbers can be re-derived from the captured text without touching the VM again, and a
+parser fix is re-applied to old captures for free.
+
 That the geometry came out exactly as intended is not an assumption: the frame delay the reference
 simulator reports is `1.2105e-4` s to every digit it prints, and `1.2105e-4 = (1000 + 208)/1e7 +
 2.5e-7`. A tap spacing other than 250 ns, or a payload other than 1000 bits, could not produce
