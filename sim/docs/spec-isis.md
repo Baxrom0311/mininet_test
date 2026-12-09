@@ -893,9 +893,27 @@ state_change(Initializing)
 
 The `ISIS_MESSAGE_RCVD` branch — which would discard a non-hello PDU and write a packet-discard log
 entry — is **dead** (§5.7, consequence 1): LSPs and SNPs never reach a neighbour process. The live
-branch is the one-way LAN IIH, which is dropped **silently**. The one-way IIH is nevertheless what
-keeps the adjacency alive in `Initializing`: the information it carried was already absorbed by the
-interface-level code before the neighbour FSM was invoked (§7.2).
+branch is the one-way LAN IIH, which is dropped **silently** and has **no other effect at all**.
+
+That last point is worth stating plainly, because it is the opposite of what the state name
+suggests: **the hold timer is armed only in `Up`.** `isis_neighbor_hold_timer_reset` has exactly one
+call site in the whole library, `isis_neighbor_fsm_up_iih_received` (§6.5). **VERIFIED** `[nbrf.c]`,
+`[nbr.ex]`, directory-wide grep (three hits: the prototype, the definition and that one call). Two
+consequences a port must reproduce:
+
+* A neighbour that **never reaches `Up`** has no hold timer and therefore **never times out**. It
+  stays in `Initializing` for the rest of the run unless the interface goes down, the point-to-point
+  peer's system id changes (§7.1), or an MT mismatch kills it (§7.4). It is invisible to the DIS
+  election (§8.1) and to LSP generation (§13.3), but it *is* listed in every outgoing IIH (§7.2) and
+  in the pseudonode LSP (§8.2), so it is observable in PDU sizes.
+* A neighbour that falls back from `Up` to `Initializing` on a one-way IIH **keeps the hold timer
+  that was armed while it was `Up`** — nothing cancels it on the way out (only `Down` enter does
+  that, §6.6). So it dies when that timer expires unless it gets back to `Up` first, and the time it
+  has left is measured from the last IIH that listed us, not from the fallback.
+
+The information a one-way IIH carries is absorbed by the interface-level code only when the
+neighbour is **created** by it (§7.2); a one-way IIH to an existing neighbour updates nothing — not
+the MT support, not the address, not the priority, not the LAN id.
 
 Note the asymmetry a port must keep: on a **point-to-point** circuit the periodic IIH send timer
 lives in the *neighbour* process; on a **broadcast** circuit in the *interface* process. The
@@ -969,8 +987,10 @@ it is on the invocation stack and defer teardown until the invocation unwinds;
 
 ### 6.7 The hold timer — **VERIFIED** `[nbr.ex]`
 
-`isis_neighbor_hold_timer_reset(nbr, holding_time)`: cancel the old handle if valid, then — subject
-to the same simulation-efficiency test as the hello timers —
+`isis_neighbor_hold_timer_reset(nbr, holding_time)` — one call site in the whole library, the `Up`
+enter executive's `isis_neighbor_fsm_up_iih_received` (§6.2, §6.5): cancel the old handle if valid,
+then — subject to the same simulation-efficiency test as the hello timers, spelled out inline here
+rather than through `isis_ls_sim_efficiency_check` —
 `op_intrpt_schedule_call(now + holding_time, 0, isis_neighbor_hold_timer_expired, nbr)`.
 `holding_time` comes straight from the received IIH and is an **integer number of seconds**.
 
@@ -1014,6 +1034,14 @@ notification also fires when the neighbour dies — including from inside `Down`
 process destroys itself. The posted interrupt is delivered later, to a process that may already be
 gone in the broadcast case (the interface FSM is still alive, so that is safe) or to the root in the
 point-to-point case.
+
+One exception, and it changes the event counts: the **first** entry into `Initializing` notifies
+**nobody**. `isis_neighbor_create` already sets `nbr_state = IsisC_Neighbor_State_Initializing`
+before it creates the process (§6.7), so when the `Init → Initializing` transition runs
+`state_change(Initializing)` the before and after values are equal and the `if` does not fire.
+**VERIFIED** `[nbr.ex]` (the initialiser), `[nbrf.c]` (the test). A brand-new neighbour therefore
+produces no DIS re-election and no LSP regeneration; the first notification for any neighbour is the
+one from entering `Up` (or from a `KILL_NBR` that arrives while it is still `Initializing`).
 
 One real consequence on a LAN: a new adjacency that does **not** change the DIS causes the DIS to
 re-enter `DIS` from `Calc DIS`, which regenerates the **pseudonode** LSP and schedules a route
@@ -2486,7 +2514,7 @@ default 25 when it is not. **VERIFIED** `[log.ex]`.
 | ISH | interface FSM (p2p) | 10.0 s | `schedule_call` | send an ISH |
 | P2P IIH | neighbour FSM | 10.0 s | `schedule_call` | send a point-to-point IIH |
 | wait | interface FSM | 15.0 s, single shot | self interrupt, code 22 | leave `Waiting` for `Calc DIS` |
-| hold | neighbour FSM | the received IIH's Holding Time (30 s, or 10 s from a DIS) | `schedule_call` | destroy the neighbour |
+| hold | neighbour FSM | the received IIH's Holding Time (30 s, or 10 s from a DIS); **armed only in `Up`**, so a neighbour that never reaches `Up` has no hold timer at all (§6.2) | `schedule_call` | destroy the neighbour |
 | CSNP | interface FSM | 10.0 s | `schedule_call` | send a CSNP listing the whole level database |
 | PSNP tick | interface FSM | **1.0 s, fixed** | `schedule_call` | send a PSNP if one is pending; every ⌈5⌉ ticks also retransmit every SRM-flagged LSP |
 | LSP generation | root | 0.1 s after a link-state change, one pending at a time per level | `schedule_call` | build, install and flood this level's LSP |
@@ -2949,8 +2977,11 @@ is dropped.
 exactly one `ISISC_NEIGHBOR_CHANGE_CODE` (23) to the interface FSM and **no** LS-change code to the
 root. On a point-to-point circuit it posts exactly one `ISISC_LS_L1_NBR_CHANGE_CODE` (8) — or 9 at
 level 2 — to the root and **no** code 23. Count both over the bring-up of T-2 and T-4: in T-2 each
-router posts code 8 twice (entering `Initializing`, entering `Up`); in T-4 each router posts code 23
-**four** times (two neighbours × two state changes) before the wait timer fires.
+router posts code 8 **once**, on entering `Up`; in T-4 each router posts code 23 **twice** (two
+neighbours, one state change each) before the wait timer fires. Creation itself posts nothing,
+because `isis_neighbor_create` pre-sets the state the first `state_change` then installs (§6.8) —
+the naive counts of two and four are exactly what a port that initialises the state differently will
+produce, which is why this test counts them.
 
 **T-12b LSPs without an adjacency.** On the LAN of T-4, inject a syntactically valid level-1 LSP
 from a system `4444.4444.4444` with which no router has ever exchanged a hello, at t = 30.000. All
