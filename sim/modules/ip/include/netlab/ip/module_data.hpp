@@ -4,6 +4,7 @@
 // attributes. `ip_dispatch` owns it and installs it with op_pro_modmem_install; the children
 // reach it through op_pro_modmem_access.
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <optional>
 #include <string>
@@ -79,7 +80,9 @@ private:
         std::uint32_t gen = 1;
         bool used = false;
     };
-    std::vector<Slot> slots_;
+    // A deque, not a vector: a record's address must stay stable while other records are
+    // created, because the pipeline holds one while it copies it into a fragment's record.
+    std::deque<Slot> slots_;
     std::vector<std::uint32_t> free_;
     std::size_t live_ = 0;
 };

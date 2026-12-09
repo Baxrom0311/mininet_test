@@ -67,9 +67,9 @@ void detach_record(ModuleData& md, packet::Packet& pk, bool keep_record) {
 
 std::int64_t copy_record(ModuleData& md, const packet::Packet& from, packet::Packet& to) {
     const RteInfo* src = record_of(md, from);
+    const RteInfo snapshot = src != nullptr ? *src : RteInfo{};
     const std::int64_t h = attach_record(md, to);
-    RteInfo* dst = md.records.get(h);
-    if (src != nullptr && dst != nullptr) *dst = *src;
+    if (RteInfo* dst = md.records.get(h); dst != nullptr) *dst = snapshot;
     return h;
 }
 
@@ -556,19 +556,8 @@ void packet_send(ModuleData& md, packet::Packet pk) {
                 }
             }
         }
-        // Hand the packet up through the parent (spec 11).
-        if (md.root.valid()) {
-            packet::Packet up = std::move(pk);
-            ChildArg arg{&up, kPortNumInvalid};
-            (void)op_pro_invoke(md.root, &arg);
-            if (up.valid()) {
-                const std::int64_t h = record_handle(up);
-                md.records.destroy(h);
-                (void)op_pk_destroy(up);
-            }
-        } else {
-            (void)op_pk_destroy(pk);
-        }
+        // Hand the packet up (spec 11; see the note on deliver_to_higher_layer).
+        deliver_to_higher_layer(md, std::move(pk));
         return;
     }
     if (rec->broadcast) {
@@ -753,7 +742,7 @@ void reassembly_timer_arm(ModuleData& md) {
     }
     if (earliest == SimTime::max()) return;
     const SimTime at = earliest + SimTime::from_seconds(kReassemblyTimeoutSec);
-    if (auto h = op_intrpt_schedule_self(at, kCodeReassemblyFlush)) md.reassembly_timer = *h;
+    if (auto h = op_intrpt_schedule_process(md.root, at, kCodeReassemblyFlush)) md.reassembly_timer = *h;
 }
 
 std::size_t reassembly_flush(ModuleData& md) {
@@ -822,6 +811,121 @@ std::optional<packet::Packet> reassemble(ModuleData& md, packet::Packet pk) {
     reassembly_timer_arm(md);
     return pk;
 }
+
+// ---- delivery to the higher layer (spec 11) ------------------------------------------------
+
+void deliver_to_higher_layer(ModuleData& md, packet::Packet pk) {
+    auto maybe = dgram_get(pk);
+    if (!maybe) {
+        (void)op_pk_destroy(pk);
+        return;
+    }
+    Dgram d = *maybe;
+    // A packet the node sent to itself has no source yet (spec 11 step 2).
+    if (d.src.is_unspecified()) {
+        d.src = d.dest;
+        (void)dgram_set(pk, d);
+    }
+    // Number of Hops for data packets (spec 11 step 3). OPNET also writes the *source* node's
+    // `IP.Number of Hops -->` from here, through a statistic handle carried in the header. That
+    // is a write into another module's statistic, which a partitioned run either refuses or
+    // races on, so the sample set would depend on the partition count -- forbidden by
+    // CONTRACT.md. We therefore write only the destination-local and the global series and
+    // leave the source-side one empty (recorded as deviation 20.26 in the spec).
+    if (d.src_hops_module != kInvalidObjId && !proto::is_routing_protocol(d.protocol)) {
+        const double hops = static_cast<double>(kHopStatBase - d.ttl);
+        (void)op_stat_write(md.stats.hops_dest, hops);
+        (void)op_stat_write(md.stats.hops_global, hops);
+    }
+    auto whole = reassemble(md, std::move(pk));
+    if (!whole) return;  // incomplete
+    packet::Packet full = std::move(*whole);
+    maybe = dgram_get(full);
+    if (!maybe) {
+        (void)op_pk_destroy(full);
+        return;
+    }
+    d = *maybe;
+    const RteInfo* rec = record_of(md, full);
+    ++md.delivered_packets;
+
+    // ICMP demux (spec 11.1).
+    if (d.protocol == proto::icmp || d.protocol == proto::icmpv6) {
+        if (md.icmp_child.valid()) {
+            packet::Packet handed = std::move(full);
+            ChildArg arg{&handed, kPortNumInvalid};
+            (void)op_pro_invoke(md.icmp_child, &arg);
+            if (handed.valid()) {
+                detach_record(md, handed, false);
+                (void)op_pk_destroy(handed);
+            }
+            return;
+        }
+        detach_record(md, full, false);
+        (void)op_pk_destroy(full);
+        return;
+    }
+
+    // End-to-end delay and jitter, per flow, for unicast deliveries only (spec 17.1).
+    const bool measurable = rec != nullptr && rec->dest_type == PktDestType::Unicast && !rec->broadcast;
+    if (measurable) {
+        const double delay = (op_sim_time().value_or(SimTime{}) - full.creation_time()).seconds();
+        std::int32_t index = md.flows.index_of(d.src, d.dest);
+        if (index < 0) {
+            FlowStats::Flow flow;
+            flow.src = d.src;
+            flow.dest = d.dest;
+            index = static_cast<std::int32_t>(md.flows.flows.size()) + 1;  // dimension 0 is the probe
+            flow.delay = op_stat_reg(stat_name::ete_delay, index, OPC_STAT_LOCAL).value_or(Stathandle{});
+            flow.variation = op_stat_reg(stat_name::ete_variation, index, OPC_STAT_LOCAL).value_or(Stathandle{});
+            (void)op_stat_annotate(flow.delay,
+                                   std::format("{} --> {}", d.src.to_string(), d.dest.to_string()));
+            md.flows.flows.push_back(flow);
+            index = static_cast<std::int32_t>(md.flows.flows.size()) - 1;
+        }
+        FlowStats::Flow& flow = md.flows.flows[static_cast<std::size_t>(index)];
+        (void)op_stat_write(flow.delay, delay);
+        const double deviation = flow.count == 0 ? 0.0 : std::abs(delay - flow.mean);
+        (void)op_stat_write(flow.variation, deviation);
+        ++flow.count;
+        flow.mean += (delay - flow.mean) / static_cast<double>(flow.count);
+    }
+
+    // Build the indication ICI and send the datagram up to ip_encap.
+    //
+    // OPNET leaves the `ip_rte_ind_v4` ICI on the packet and lets `ip_encap` read the routing
+    // record through the pointer it carries. A record lives in this module's memory, so a
+    // neighbouring module may not follow that pointer in a partitioned run; we therefore copy
+    // the indication values into the ICI itself (deviation 20.27).
+    if (md.outstrm_to_ip_encap == kPortNumInvalid) {
+        detach_record(md, full, false);
+        (void)op_pk_destroy(full);
+        return;
+    }
+    if (auto ici = op_ici_create(fmt_name::encap_ind_v4)) {
+        (void)op_ici_attr_set_int64(*ici, "src_addr", static_cast<std::int64_t>(d.src.value()));
+        (void)op_ici_attr_set_int64(*ici, "dest_addr", static_cast<std::int64_t>(d.dest.value()));
+        (void)op_ici_attr_set_int32(*ici, "Type of Service", static_cast<std::int32_t>(d.tos));
+        (void)op_ici_attr_set_int32(*ici, "congestion_experienced", d.ce ? 1 : 0);
+        if (rec != nullptr) {
+            (void)op_ici_attr_set_int64(*ici, "interface_received",
+                                        static_cast<std::int64_t>(rec->iface_received.value()));
+            (void)op_ici_attr_set_int32(*ici, "major_port_received", rec->major_port);
+            (void)op_ici_attr_set_int32(*ici, "minor_port_received", rec->minor_port_received);
+            (void)op_ici_attr_set_int32(*ici, "incoming_intf_index", rec->iface_index);
+            (void)op_ici_attr_set_int32(*ici, "iface_mtu", static_cast<std::int32_t>(rec->in_mtu));
+            (void)op_ici_attr_set_dbl(*ici, "iface_load", rec->in_load);
+            (void)op_ici_attr_set_dbl(*ici, "iface_speed", rec->in_speed);
+            (void)op_ici_attr_set_dbl(*ici, "iface_reliability", rec->in_reliability);
+        }
+        detach_record(md, full, false);
+        (void)op_pk_ici_set(full, std::move(*ici));
+    } else {
+        detach_record(md, full, false);
+    }
+    (void)op_pk_send(std::move(full), md.outstrm_to_ip_encap);
+}
+
 
 // ---- ICMP errors (our RFC mode) ----------------------------------------------------------------
 

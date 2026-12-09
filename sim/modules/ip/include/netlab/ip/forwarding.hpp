@@ -47,6 +47,17 @@ void datagram_dest_get(ModuleData& md, const Dgram& d, RteInfo& rec);
 // Spec 9.5.
 netaddr::Ipv4Address src_address_determine(const ModuleData& md, const RteInfo& rec);
 
+// Spec 11: hop statistics, reassembly, the ICMP demux, the end-to-end delay statistics and the
+// send up to `ip_encap`.
+//
+// OPNET's routing child invokes the root process with the packet and the root does this work. Our
+// process engine refuses a nested invocation of a process that is already running, and the root
+// *is* running: the stream interrupt that brought the packet in was delivered to it. The work is
+// therefore a free function the routing child calls directly, which is observably the same (it
+// runs in the same event, in the same module, with the same statistics) and keeps the event count
+// unchanged. Recorded as deviation 20.28.
+void deliver_to_higher_layer(ModuleData& md, packet::Packet pk);
+
 // ---- reassembly (spec 10.5) -------------------------------------------------------------------
 // Returns the complete datagram when `pk` finished a payload, nullopt when more fragments are
 // needed (in which case `pk` was consumed), or `pk` itself when it was never a fragment.

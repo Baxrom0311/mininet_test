@@ -63,7 +63,7 @@ private:
     bool child_invocation() const;
     bool stream_interrupt() const;
     bool fail_rec() const;
-    bool reassembly_timer() const;
+    bool reassembly_flush_due() const;
     // work
     void discover_streams();
     void build_interface_table(const NodeIpConfig& cfg);

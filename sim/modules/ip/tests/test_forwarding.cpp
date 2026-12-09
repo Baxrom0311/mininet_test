@@ -1,1 +1,470 @@
+// End-to-end forwarding tests on real process-model networks: encapsulation, static routing
+// across several hops with the delay checked in picoseconds, TTL expiry, host rules, broadcast,
+// shutdown interfaces and the statistics semantics.
+// Spec acceptance tests 1, 4, 5, 6, 7, 9, 10, 11, 12, 17, 33, 34.
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+
+#include "ipnet.hpp"
+#include "netlab/ip/stats.hpp"
+
+using namespace netlab::ip;
+using namespace netlab::ip::testing;
+using Catch::Approx;
+
+namespace {
+
+// H1 --- R1 --- R2 --- H2, /24 subnets, static routes in both directions.
+//   H1 10.0.1.2   R1 10.0.1.1 / 10.0.2.1   R2 10.0.2.2 / 10.0.3.1   H2 10.0.3.2
+struct Chain {
+    Topology topo;
+    SimTime delay1, delay2, delay3;
+
+    explicit Chain(double forwarding_rate = -1, netlab::process::NetworkConfig cfg = {},
+                   std::uint32_t mtu = 1500)
+        : topo(cfg),
+          delay1(SimTime::from_ms(1)),
+          delay2(SimTime::from_ms(2)),
+          delay3(SimTime::from_ms(4)) {
+        NodeIpConfig h1 = host({iface("10.0.1.2", "255.255.255.0", mtu)}, "10.0.1.1");
+        NodeIpConfig h2 = host({iface("10.0.3.2", "255.255.255.0", mtu)}, "10.0.3.1");
+        NodeIpConfig r1 = router({iface("10.0.1.1", "255.255.255.0", mtu),
+                                  iface("10.0.2.1", "255.255.255.0", mtu)},
+                                 forwarding_rate);
+        r1.static_routes = {StaticRouteConfig{"10.0.3.0", "255.255.255.0", "10.0.2.2", 1}};
+        NodeIpConfig r2 = router({iface("10.0.2.2", "255.255.255.0", mtu),
+                                  iface("10.0.3.1", "255.255.255.0", mtu)},
+                                 forwarding_rate);
+        r2.static_routes = {StaticRouteConfig{"10.0.1.0", "255.255.255.0", "10.0.2.1", 1}};
+        topo.add("H1", h1);
+        topo.add("R1", r1);
+        topo.add("R2", r2);
+        topo.add("H2", h2);
+        topo.connect("H1", 0, "R1", 0, delay1);
+        topo.connect("R1", 1, "R2", 0, delay2);
+        topo.connect("R2", 1, "H2", 0, delay3);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("encapsulation builds the datagram the specification describes") {
+    // Acceptance test 1: a 1000-byte PDU becomes 160 + 8000 bits with ttl 32 and protocol 17.
+    Chain c;
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.3.2";
+    s.payload_bits = 8000;
+    s.tos = 96;
+    c.topo.node("H1").hooks->sends = {s, s};
+    c.topo.node("H1").hooks->sends[1].at = 2.0;
+    REQUIRE(c.topo.run(sec(5)).has_value());
+
+    const AppHooks& rx = *c.topo.node("H2").hooks;
+    REQUIRE(rx.rx.size() == 2);
+    CHECK(rx.rx[0].bits == 8000);  // the payload arrives, the header was stripped
+    CHECK(rx.rx[0].src == netaddr::Ipv4Address::parse("10.0.1.2").value());
+    CHECK(rx.rx[0].dest == netaddr::Ipv4Address::parse("10.0.3.2").value());
+    CHECK(rx.rx[0].tos == 96);
+
+    // `ident` counts the locally originated datagrams of the source node, starting at 1 for the
+    // first (OPNET's counter starts at 0 and is pre-incremented, so the first datagram carries 1).
+    const ModuleData* md = c.topo.data("H1");
+    REQUIRE(md != nullptr);
+    CHECK(md->dgram_id == 2);
+}
+
+TEST_CASE("a packet crosses the chain with the right TTL, hop count and delay") {
+    // Acceptance test 5: TTL 30 at H2, hop count 3; and the end-to-end delay is the sum of the
+    // link delays plus the per-node forwarding service, exact to the picosecond.
+    const double rate = 50000;  // packets/second => 20 us per node
+    Chain c(rate);
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.3.2";
+    s.payload_bits = 8000;
+    c.topo.node("H1").hooks->sends = {s};
+    REQUIRE(c.topo.run(sec(3)).has_value());
+
+    const AppHooks& rx = *c.topo.node("H2").hooks;
+    REQUIRE(rx.rx.size() == 1);
+    // H1 serves it (Efficiency Mode is off on the hosts too? hosts use -1), R1 and R2 each add
+    // 1/50000 s = 20 us. H1 and H2 are hosts configured with Efficiency Mode, so they add none.
+    const SimTime expected = sec(1.0) + c.delay1 + SimTime::from_us(20) + c.delay2 + SimTime::from_us(20) +
+                             c.delay3;
+    CHECK(rx.rx[0].time == expected);
+
+    const auto hops = c.topo.stat("H2", stat_name::hops_dest);
+    REQUIRE(hops.size() == 1);
+    CHECK(hops[0].value == 3.0);  // 33 - 30
+    const auto global = c.topo.net().global_stat(stat_name::hops_global);
+    REQUIRE(global.size() == 1);
+    CHECK(global[0].value == 3.0);
+
+    SECTION("the processing delay of each router is its own service time") {
+        const auto pd = c.topo.stat("R1", stat_name::processing_delay);
+        REQUIRE(pd.size() == 1);
+        CHECK(pd[0].value == Approx(20e-6));
+    }
+    SECTION("traffic sent and received are counted once per node") {
+        CHECK(c.topo.stat_count("H1", stat_name::traffic_sent) == 1);
+        CHECK(c.topo.stat_count("R1", stat_name::traffic_received) == 1);
+        CHECK(c.topo.stat_count("R1", stat_name::traffic_sent) == 1);
+        CHECK(c.topo.stat_count("H2", stat_name::traffic_received) == 1);
+        // A locally originated packet is never counted as received (spec 8 step 19).
+        CHECK(c.topo.stat_count("H1", stat_name::traffic_received) == 0);
+    }
+    SECTION("the end-to-end delay statistic is the packet's age at delivery") {
+        const auto ete = c.topo.stat("H2", stat_name::ete_delay, 1);
+        REQUIRE(ete.size() == 1);
+        CHECK(ete[0].value == Approx((expected - sec(1.0)).seconds()));
+    }
+}
+
+TEST_CASE("two back-to-back arrivals queue in the forwarding CPU") {
+    // Acceptance test 17: FIFO service, processing delays 20 us and 40 us.
+    Chain c(50000);
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.3.2";
+    s.count = 2;
+    s.interval = 0;  // both at the same instant
+    c.topo.node("H1").hooks->sends = {s};
+    REQUIRE(c.topo.run(sec(3)).has_value());
+    const auto pd = c.topo.stat("R1", stat_name::processing_delay);
+    REQUIRE(pd.size() == 2);
+    CHECK(pd[0].value == Approx(20e-6));
+    CHECK(pd[1].value == Approx(40e-6));
+}
+
+TEST_CASE("a TTL that reaches zero is dropped with no ICMP in the default mode") {
+    // Acceptance test 6.
+    Chain c;
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.3.2";
+    s.ttl = 1;  // R1 decrements it to 0
+    c.topo.node("H1").hooks->sends = {s};
+    REQUIRE(c.topo.run(sec(3)).has_value());
+    CHECK(c.topo.node("H2").hooks->rx.empty());
+    const ModuleData* r1 = c.topo.data("R1");
+    REQUIRE(r1 != nullptr);
+    CHECK(r1->drops_by_reason.at(DropReason::RoutingLoop) == 1);
+    CHECK(r1->icmp_errors_sent == 0);
+    CHECK(c.topo.stat_count("R1", stat_name::traffic_dropped) == 1);
+    const auto global = c.topo.net().global_stat(stat_name::traffic_dropped);
+    CHECK(std::count_if(global.begin(), global.end(), [](const netlab::process::Sample& x) {
+              return x.value != 0.0;
+          }) == 1);
+
+    SECTION("a packet addressed to the router itself with TTL 1 is still accepted") {
+        Chain d;
+        SendSpec t;
+        t.at = 1.0;
+        t.dest = "10.0.1.1";  // R1's own address
+        t.ttl = 1;
+        d.topo.node("H1").hooks->sends = {t};
+        REQUIRE(d.topo.run(sec(3)).has_value());
+        CHECK(d.topo.node("R1").hooks->rx.size() == 1);
+    }
+}
+
+TEST_CASE("the RFC mode generates the ICMP errors OPNET never sends") {
+    // Spec 20.1: TTL expiry and "no route" are silent in OPNET; our opt-in mode answers them.
+    Chain c;
+    c.topo.net().set_attr(c.topo.node("R1").ip, "rfc icmp errors", netlab::process::AttrValue{std::int64_t{1}});
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.3.2";
+    s.ttl = 1;
+    c.topo.node("H1").hooks->sends = {s};
+    REQUIRE(c.topo.run(sec(3)).has_value());
+    const ModuleData* r1 = c.topo.data("R1");
+    REQUIRE(r1 != nullptr);
+    CHECK(r1->icmp_errors_sent == 1);
+    CHECK(r1->drops_by_reason.at(DropReason::RoutingLoop) == 1);
+}
+
+TEST_CASE("longest prefix match picks the right interface and no route drops the packet") {
+    // Acceptance test 7 through the live forwarding path.
+    Topology topo;
+    NodeIpConfig r = router({iface("192.168.0.1", "255.255.255.0"), iface("192.168.1.1", "255.255.255.0"),
+                             iface("192.168.2.1", "255.255.255.0")});
+    r.static_routes = {StaticRouteConfig{"10.0.0.0", "255.0.0.0", "192.168.1.2", 1},
+                       StaticRouteConfig{"10.1.0.0", "255.255.0.0", "192.168.2.2", 1}};
+    NodeIpConfig h = host({iface("192.168.0.2", "255.255.255.0")}, "192.168.0.1");
+    NodeIpConfig a = host({iface("192.168.1.2", "255.255.255.0")}, "192.168.1.1");
+    NodeIpConfig b = host({iface("192.168.2.2", "255.255.255.0")}, "192.168.2.1");
+    topo.add("H", h);
+    topo.add("R", r);
+    topo.add("A", a);
+    topo.add("B", b);
+    topo.connect("H", 0, "R", 0, SimTime::from_ms(1));
+    topo.connect("A", 0, "R", 1, SimTime::from_ms(1));
+    topo.connect("B", 0, "R", 2, SimTime::from_ms(1));
+
+    // 10.1.2.3 -> B (the /16), 10.2.0.1 -> A (the /8), 11.0.0.1 -> dropped.
+    SendSpec s1;
+    s1.at = 1.0;
+    s1.dest = "10.1.2.3";
+    SendSpec s2 = s1;
+    s2.at = 2.0;
+    s2.dest = "10.2.0.1";
+    SendSpec s3 = s1;
+    s3.at = 3.0;
+    s3.dest = "11.0.0.1";
+    topo.node("H").hooks->sends = {s1, s2, s3};
+    REQUIRE(topo.run(sec(5)).has_value());
+
+    const ModuleData* rd = topo.data("R");
+    REQUIRE(rd != nullptr);
+    CHECK(rd->forwarded_packets == 2);
+    CHECK(rd->drops_by_reason.count(DropReason::NoRouteToDestination) == 1);
+    CHECK(rd->drops_by_reason.at(DropReason::NoRouteToDestination) == 1);
+}
+
+TEST_CASE("a packet to the router's own address is delivered up through the local route") {
+    // Acceptance test 8: a covering prefix installed by another protocol does not shadow the /32.
+    Topology topo;
+    NodeIpConfig r = router({iface("192.168.0.1", "255.255.255.0"), iface("10.0.0.1", "255.255.255.0")});
+    // A static route for the whole 192.168.0.0/16 pointing elsewhere.
+    r.static_routes = {StaticRouteConfig{"192.168.0.0", "255.255.0.0", "10.0.0.2", 1}};
+    NodeIpConfig h = host({iface("192.168.0.2", "255.255.255.0")}, "192.168.0.1");
+    NodeIpConfig x = host({iface("10.0.0.2", "255.255.255.0")}, "10.0.0.1");
+    topo.add("H", h);
+    topo.add("R", r);
+    topo.add("X", x);
+    topo.connect("H", 0, "R", 0, SimTime::from_ms(1));
+    topo.connect("X", 0, "R", 1, SimTime::from_ms(1));
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "192.168.0.1";
+    topo.node("H").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+    CHECK(topo.node("R").hooks->rx.size() == 1);
+    CHECK(topo.node("X").hooks->rx.empty());
+}
+
+TEST_CASE("host rules: on-link, default route, no route and a transit packet at a host") {
+    // Acceptance test 9.
+    Topology topo;
+    NodeIpConfig h = host({iface("192.168.1.2", "255.255.255.0")}, "192.168.1.1");
+    NodeIpConfig peer = host({iface("192.168.1.9", "255.255.255.0")}, "192.168.1.1");
+    NodeIpConfig r = router({iface("192.168.1.1", "255.255.255.0"), iface("10.0.0.1", "255.255.255.0")});
+    NodeIpConfig far = host({iface("10.0.0.2", "255.255.255.0")}, "10.0.0.1");
+    topo.add("H", h);
+    topo.add("P", peer);
+    topo.add("R", r);
+    topo.add("F", far);
+    // H and P share the 192.168.1.0/24 "LAN" through R, which is enough for this test: H's
+    // on-link packet to P is sent with next hop = destination out of H's only interface.
+    topo.connect("H", 0, "R", 0, SimTime::from_ms(1));
+    topo.connect("F", 0, "R", 1, SimTime::from_ms(1));
+
+    SendSpec on_link;
+    on_link.at = 1.0;
+    on_link.dest = "192.168.1.9";
+    SendSpec off_link;
+    off_link.at = 2.0;
+    off_link.dest = "10.0.0.2";
+    topo.node("H").hooks->sends = {on_link, off_link};
+    REQUIRE(topo.run(sec(4)).has_value());
+
+    // The off-link packet reached F through the default route.
+    CHECK(topo.node("F").hooks->rx.size() == 1);
+    // The on-link packet went to R, which is not 192.168.1.9: a router forwards it, but there is
+    // no route to that host, so it is dropped there with "No route to destination".
+    const ModuleData* rd = topo.data("R");
+    REQUIRE(rd != nullptr);
+    // 192.168.1.9 is inside R's directly connected 192.168.1.0/24, so R tries to deliver it
+    // on-link; the next hop is the destination and it leaves on IF0 again.
+    CHECK(rd->forwarded_packets >= 1);
+
+    SECTION("a host with no default route drops off-link traffic") {
+        Topology t2;
+        NodeIpConfig lone = host({iface("192.168.1.2", "255.255.255.0")});  // Auto Assigned
+        NodeIpConfig rr = router({iface("192.168.1.1", "255.255.255.0")});
+        t2.add("H", lone);
+        t2.add("R", rr);
+        t2.connect("H", 0, "R", 0, SimTime::from_ms(1));
+        SendSpec s;
+        s.at = 1.0;
+        s.dest = "8.8.8.8";
+        t2.node("H").hooks->sends = {s};
+        REQUIRE(t2.run(sec(3)).has_value());
+        const ModuleData* hd = t2.data("H");
+        REQUIRE(hd != nullptr);
+        CHECK(hd->drops_by_reason.at(DropReason::NoRouteToDestinationHost) == 1);
+    }
+
+    SECTION("a packet that is not for a host and not its subnet broadcast is dropped there") {
+        Topology t3;
+        NodeIpConfig lone = host({iface("192.168.1.2", "255.255.255.0")}, "192.168.1.1");
+        NodeIpConfig rr = router({iface("192.168.1.1", "255.255.255.0"), iface("10.0.0.1", "255.255.255.0")});
+        // R has a (wrong) static route that sends 192.168.1.9 to the host H.
+        rr.static_routes = {StaticRouteConfig{"192.168.1.9", "255.255.255.255", "192.168.1.2", 1}};
+        NodeIpConfig src = host({iface("10.0.0.2", "255.255.255.0")}, "10.0.0.1");
+        t3.add("H", lone);
+        t3.add("R", rr);
+        t3.add("S", src);
+        t3.connect("H", 0, "R", 0, SimTime::from_ms(1));
+        t3.connect("S", 0, "R", 1, SimTime::from_ms(1));
+        SendSpec s;
+        s.at = 1.0;
+        s.dest = "192.168.1.9";
+        t3.node("S").hooks->sends = {s};
+        REQUIRE(t3.run(sec(3)).has_value());
+        const ModuleData* hd = t3.data("H");
+        REQUIRE(hd != nullptr);
+        CHECK(hd->drops_by_reason.at(DropReason::DroppedOnNonRoutingNode) == 1);
+    }
+}
+
+TEST_CASE("the source address of a locally originated packet is the output interface's") {
+    // Acceptance test 11.
+    Chain c;
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.3.2";  // src left unspecified
+    c.topo.node("H1").hooks->sends = {s};
+    REQUIRE(c.topo.run(sec(3)).has_value());
+    const AppHooks& rx = *c.topo.node("H2").hooks;
+    REQUIRE(rx.rx.size() == 1);
+    CHECK(rx.rx[0].src == netaddr::Ipv4Address::parse("10.0.1.2").value());
+
+    SECTION("a packet a host sends to itself comes up with source = destination") {
+        Chain d;
+        SendSpec t;
+        t.at = 1.0;
+        t.dest = "10.0.1.2";  // H1's own address
+        d.topo.node("H1").hooks->sends = {t};
+        REQUIRE(d.topo.run(sec(3)).has_value());
+        const AppHooks& own = *d.topo.node("H1").hooks;
+        REQUIRE(own.rx.size() == 1);
+        CHECK(own.rx[0].src == own.rx[0].dest);
+    }
+}
+
+TEST_CASE("255.255.255.255 goes out of every active interface with TTL 1") {
+    // Acceptance test 10.
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    NodeIpConfig b = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
+    topo.add("R", r);
+    topo.add("A", a);
+    topo.add("B", b);
+    topo.connect("R", 0, "A", 0, SimTime::from_ms(1));
+    topo.connect("R", 1, "B", 0, SimTime::from_ms(1));
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "255.255.255.255";
+    topo.node("R").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+    // One copy per active, connected, non-loopback interface.
+    CHECK(topo.stat_count("R", stat_name::traffic_sent) == 2);
+    CHECK(topo.stat_count("R", stat_name::bcast_sent) == 2);
+    CHECK(topo.node("A").hooks->rx.size() == 1);
+    CHECK(topo.node("B").hooks->rx.size() == 1);
+    // Each copy carries the source address of the interface it left on.
+    CHECK(topo.node("A").hooks->rx[0].src == netaddr::Ipv4Address::parse("10.0.1.1").value());
+    CHECK(topo.node("B").hooks->rx[0].src == netaddr::Ipv4Address::parse("10.0.2.1").value());
+    // The receivers deliver it up and do not forward it.
+    const ModuleData* ad = topo.data("A");
+    REQUIRE(ad != nullptr);
+    CHECK(ad->delivered_packets == 1);
+    CHECK(ad->forwarded_packets == 0);
+}
+
+TEST_CASE("shutdown and unconnected interfaces drop what they are given") {
+    // Acceptance test 12.
+    SECTION("a packet routed to a shutdown interface is rejected and contributes no route") {
+        Topology topo;
+        NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+        r.interfaces[1].status = "Shutdown";
+        NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+        NodeIpConfig b = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
+        topo.add("R", r);
+        topo.add("A", a);
+        topo.add("B", b);
+        topo.connect("R", 0, "A", 0, SimTime::from_ms(1));
+        topo.connect("R", 1, "B", 0, SimTime::from_ms(1));
+        SendSpec s;
+        s.at = 1.0;
+        s.dest = "10.0.2.2";
+        topo.node("A").hooks->sends = {s};
+        REQUIRE(topo.run(sec(3)).has_value());
+        const ModuleData* rd = topo.data("R");
+        REQUIRE(rd != nullptr);
+        // The shutdown interface contributed no connected route, so there is no route at all.
+        CHECK(rd->drops_by_reason.count(DropReason::NoRouteToDestination) == 1);
+        CHECK(rd->fib.find(netaddr::Ipv4Prefix::parse("10.0.2.0/24").value()) == nullptr);
+    }
+    SECTION("an interface with no stream is Unconnected and its traffic is dropped") {
+        Topology topo;
+        NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+        NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+        r.static_routes = {StaticRouteConfig{"10.9.0.0", "255.255.0.0", "10.0.2.9", 1}};
+        topo.add("R", r);
+        topo.add("A", a);
+        topo.connect("R", 0, "A", 0, SimTime::from_ms(1));  // IF1 of R stays unconnected
+        SendSpec s;
+        s.at = 1.0;
+        s.dest = "10.9.1.1";
+        topo.node("A").hooks->sends = {s};
+        REQUIRE(topo.run(sec(3)).has_value());
+        const ModuleData* rd = topo.data("R");
+        REQUIRE(rd != nullptr);
+        CHECK(rd->ifaces.at(1).status == IfaceStatus::Unconnected);
+        CHECK(rd->drops_by_reason.count(DropReason::OutputInterfaceUnconnected) == 1);
+    }
+}
+
+TEST_CASE("the interface table and the FIB are built from the attribute tree") {
+    Chain c;
+    REQUIRE(c.topo.run(sec(1)).has_value());
+    const ModuleData* r1 = c.topo.data("R1");
+    REQUIRE(r1 != nullptr);
+    // Two physical interfaces plus one loopback, loopback last (spec 3.1).
+    REQUIRE(r1->ifaces.size() == 3);
+    CHECK(r1->ifaces.at(0).name == "IF0");
+    CHECK(r1->ifaces.at(2).is_loopback());
+    CHECK(r1->ifaces.first_loopback() == 2);
+    CHECK(r1->ifaces.at(0).primary.addr == netaddr::Ipv4Address::parse("10.0.1.1").value());
+    CHECK(r1->ifaces.at(0).primary.prefix == netaddr::Ipv4Prefix::parse("10.0.1.0/24").value());
+    // Connected, local and the static route are all in the table; local /32 routes are hidden
+    // from the count.
+    CHECK(r1->fib.find(netaddr::Ipv4Prefix::parse("10.0.1.0/24").value()) != nullptr);
+    CHECK(r1->fib.find(netaddr::Ipv4Prefix::parse("10.0.1.1/32").value()) != nullptr);
+    CHECK(r1->fib.find(netaddr::Ipv4Prefix::parse("10.0.1.1/32").value())->hidden);
+    CHECK(r1->fib.find(netaddr::Ipv4Prefix::parse("10.0.3.0/24").value()) != nullptr);
+    CHECK(r1->fib.find(netaddr::Ipv4Prefix::parse("10.0.3.0/24").value())->proto == RouteProto::Static);
+    // A host keeps its default route in module data, not in the FIB (spec 13.5).
+    const ModuleData* h1 = c.topo.data("H1");
+    REQUIRE(h1 != nullptr);
+    REQUIRE(h1->host_default_route.has_value());
+    CHECK(h1->host_default_route->addr == netaddr::Ipv4Address::parse("10.0.1.1").value());
+    CHECK(h1->fib.size() == 0);
+}
+
+TEST_CASE("ip_encap drops a routing-protocol datagram arriving at a host") {
+    // Acceptance test 4.
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0")});
+    NodeIpConfig h = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    topo.add("R", r, 0, "ospf");
+    topo.add("H", h, 0, "ospf");
+    topo.connect("R", 0, "H", 0, SimTime::from_ms(1));
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.1.2";
+    topo.node("R").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+    // IP delivered it, but ip_encap refused to pass OSPF up on a non-gateway node.
+    const ModuleData* hd = topo.data("H");
+    REQUIRE(hd != nullptr);
+    CHECK(hd->delivered_packets == 1);
+    CHECK(topo.node("H").hooks->rx.empty());
+}

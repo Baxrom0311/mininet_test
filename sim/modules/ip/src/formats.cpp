@@ -71,7 +71,7 @@ void register_formats(packet::FormatRegistry& reg) {
     // ICI formats (spec 5). Defaults are applied by the creating code, not by the registry.
     add(ici(fmt_name::encap_req_v4,
             {FieldDef::int_("connection_class", 32), FieldDef::int_("dest_addr", 64),
-             FieldDef::int_("multicast_major_port", 32), FieldDef::uint_("Type of Service", 32),
+             FieldDef::int_("multicast_major_port", 32), FieldDef::int_("Type of Service", 32),
              FieldDef::int_("src_addr", 64), FieldDef::int_("multicast_minor_port", 32), FieldDef::int_("TTL", 32),
              FieldDef::int_("ECN", 32), FieldDef::int_("out_intf_index", 32), FieldDef::int_("version", 32),
              FieldDef::int_("src_mac_addr", 64), FieldDef::int_("vrf_index", 32)}));
@@ -79,7 +79,7 @@ void register_formats(packet::FormatRegistry& reg) {
             {FieldDef::int_("src_addr", 64), FieldDef::int_("dest_addr", 64),
              FieldDef::int_("interface_received", 64), FieldDef::int_("iface_mtu", 32),
              FieldDef::real("iface_reliability"), FieldDef::real("iface_load"), FieldDef::real("iface_speed"),
-             FieldDef::uint_("Type of Service", 32), FieldDef::int_("major_port_received", 32),
+             FieldDef::int_("Type of Service", 32), FieldDef::int_("major_port_received", 32),
              FieldDef::int_("minor_port_received", 32), FieldDef::int_("congestion_experienced", 32),
              FieldDef::int_("incoming_intf_index", 32), FieldDef::int_("vrf_index", 32)}));
     add(ici(fmt_name::rte_req_v4,

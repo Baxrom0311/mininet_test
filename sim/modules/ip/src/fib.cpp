@@ -389,7 +389,8 @@ LookupResult Fib::lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ign
             r.proto = RouteProto::Default;
         } else {
             choose_hop(*e, u, hop);
-            if (hop.addr.is_unspecified() && !hop.port.is_real()) {
+            // A Null0 route is a terminal decision, not an unresolved next hop.
+            if (hop.addr.is_unspecified() && !hop.port.is_real() && hop.port.iface != kIfaceNull0) {
                 r.found = false;
                 r.steps = step + 1;
                 return r;
