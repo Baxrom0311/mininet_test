@@ -161,6 +161,54 @@ TEST_CASE("link failure removes the connected routes inside the failure event an
     }
 }
 
+TEST_CASE("IP publishes `routing information` so that a backup's owner can be found") {
+    // spec-ip-routing-core.md 3.1 and 11.4: the record naming the static table and its install
+    // procedure is published on IP's own registry record, under the name the route table's
+    // backup-promotion path looks it up by.
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0")});
+    StaticRouteConfig row;
+    row.destination = "192.0.2.0";
+    row.subnet_mask = "255.255.255.0";
+    row.next_hop = "10.0.1.2";
+    row.admin_weight = 1;
+    r.static_routes.push_back(row);
+    topo.add("R", r);
+    REQUIRE(topo.run(sec(1), false).has_value());
+    const auto handles = topo.net().registry().discover(topo.node("R").node, "ip",
+                                                        {{"protocol", AttrValue{std::string("ip")}}});
+    REQUIRE(handles.size() == 1);
+    const auto entry = topo.net().registry().entry(handles.front());
+    REQUIRE(entry.has_value());
+    CHECK(entry->attrs.contains("routing information"));
+    CHECK(entry->attrs.contains("ip route table"));
+    CHECK(entry->attrs.contains("gateway node"));
+    // The record it names is the FIB's install hook for `Static`, which re-installs the
+    // configured row at metric 1 when the prefix's owner vanishes.
+    const netlab::process::ProcessorModule* m = topo.net().module(topo.node("R").ip);
+    REQUIRE(m != nullptr);
+    auto* md = static_cast<ModuleData*>(const_cast<netlab::process::ProcessorModule*>(m)->modmem());
+    REQUIRE(md != nullptr);
+    const auto prefix = netaddr::Ipv4Prefix::parse("192.0.2.0/24").value();
+    const RouteEntry* installed = md->fib.find(prefix);
+    REQUIRE(installed != nullptr);
+    CHECK(installed->proto == RouteProto::Static);
+    CHECK(installed->hops.front().metric == 0);
+    // A better protocol takes the prefix, the static route becomes the backup, and withdrawing
+    // the better route promotes it back at metric 1.
+    // The static row's administrative weight is 1, so only a directly connected route beats it.
+    NextHop hop;
+    hop.addr = netaddr::Ipv4Address::parse("10.0.1.2").value();
+    hop.metric = 0;
+    CHECK(md->fib.add(prefix, hop, RouteProto::DirectlyConnected, 0, 0).outcome == AddOutcome::Replaced);
+    CHECK(md->fib.find(prefix)->backups.size() == 1);
+    CHECK(md->fib.route_delete(prefix, RouteProto::DirectlyConnected, 0));
+    const RouteEntry* promoted = md->fib.find(prefix);
+    REQUIRE(promoted != nullptr);
+    CHECK(promoted->proto == RouteProto::Static);
+    CHECK(promoted->hops.front().metric == 1);
+}
+
 TEST_CASE("the routing interface installs, withdraws and learns link events") {
     // The contract the wave-4 protocols rely on, exercised from a process of the same node.
     Topology topo;
@@ -220,31 +268,87 @@ TEST_CASE("the routing interface installs, withdraws and learns link events") {
     api.unsubscribe_events(topo.node("A").ip);
     CHECK(md->fail_rec_clients.empty());
 
-    // Redistribution announcements reach every registered sink: two protocols in one node both
-    // see the whole ADD/WITHDRAW sequence (spec 13.7).
-    std::vector<std::pair<RedistAction, std::string>> seen;
-    std::vector<std::pair<RedistAction, std::string>> seen_rip;
-    api.set_redistribution_sink(RouteProto::Ospf, 1, [&seen](RedistAction action, const RouteEntry& entry) {
-        seen.emplace_back(action, entry.prefix.to_string());
+    // Redistribution is delivered to every registered routing process as its own interrupt
+    // carrying an `ip_ext_route` ICI (spec-ip-routing-core.md 13.6). The numbering is the
+    // model's: 0 ADD, 1 WITHDRAW, 2 UPDATE, 4 UPDATE_DIRECT, with 3 unused.
+    CHECK(static_cast<int>(RedistAction::Add) == 0);
+    CHECK(static_cast<int>(RedistAction::Withdraw) == 1);
+    CHECK(static_cast<int>(RedistAction::Update) == 2);
+    CHECK(static_cast<int>(RedistAction::UpdateDirect) == 4);
+    struct Seen {
+        RouteProto proto;
+        std::int64_t source_id;
+        RedistAction action;
+        std::string prefix;
+    };
+    std::vector<Seen> seen;
+    // A unit test installs a recorder in place of the interrupt delivery; the IP root installs
+    // the one that schedules the process interrupt.
+    api.fib().set_redist_delivery([&seen](const RoutingProcess& target, std::unique_ptr<RedistInfo> info) {
+        seen.push_back(Seen{target.proto, target.source_id, info->redist_type,
+                            info->rte_table_entry.prefix.to_string()});
+        Fib::redist_info_destroy(info.release());
     });
-    api.set_redistribution_sink(RouteProto::Rip, 0, [&seen_rip](RedistAction action, const RouteEntry& entry) {
-        seen_rip.emplace_back(action, entry.prefix.to_string());
-    });
+    // Registered out of order: the walk is in ascending (protocol, source_id) order. Each one
+    // names the source protocols it redistributes FROM; a process that names none is never
+    // interrupted at all.
+    const std::vector<RouteProto> both = {RouteProto::Ospf, RouteProto::Rip, RouteProto::DirectlyConnected};
+    api.fib().register_routing_process(RouteProto::Rip, 0, netlab::process::ProHandle{0, 0, 1}, both);
+    api.fib().register_routing_process(RouteProto::Ospf, 1, netlab::process::ProHandle{0, 1, 1}, both);
+    REQUIRE(api.fib().routing_processes().size() == 2);
+    CHECK(api.fib().routing_processes()[0].proto == RouteProto::Ospf);
+    CHECK(api.fib().routing_processes()[1].proto == RouteProto::Rip);
     RouteSpec more = spec;
     more.prefix = netaddr::Ipv4Prefix::parse("192.0.2.0/24").value();
     (void)api.install(more);
-    REQUIRE(seen.size() == 1);
-    CHECK(seen[0].first == RedistAction::Add);
-    CHECK(seen[0].second == "192.0.2.0/24");
+    REQUIRE(seen.size() == 2);
+    CHECK(seen[0].proto == RouteProto::Ospf);
+    CHECK(seen[0].action == RedistAction::Add);
+    CHECK(seen[0].prefix == "192.0.2.0/24");
+    CHECK(seen[1].proto == RouteProto::Rip);
+    CHECK(seen[1].action == RedistAction::Add);
+    seen.clear();
     CHECK(api.withdraw(more.prefix, RouteProto::Ospf, 1));
     REQUIRE(seen.size() == 2);
-    CHECK(seen[1].first == RedistAction::Withdraw);
-    CHECK(seen_rip == seen);
-    // Clearing one subscription leaves the other one alone.
-    api.clear_redistribution_sink(RouteProto::Rip, 0);
+    CHECK(seen[0].action == RedistAction::Withdraw);
+    CHECK(seen[1].action == RedistAction::Withdraw);
+    // A connected prefix is announced as UPDATE_DIRECT, which is what tells the target that the
+    // offers sit in the entry's backup list.
+    seen.clear();
+    RouteSpec over_connected = spec;
+    over_connected.prefix = netaddr::Ipv4Prefix::parse("10.0.1.0/24").value();
+    over_connected.proto = RouteProto::Rip;
+    over_connected.source_id = 0;
+    over_connected.admin_distance = 120;
+    CHECK(api.install(over_connected).outcome == AddOutcome::Backed);
+    REQUIRE(seen.size() == 2);
+    CHECK(seen[0].action == RedistAction::UpdateDirect);
+    CHECK(seen[1].action == RedistAction::UpdateDirect);
+    // Unregistering one process leaves the other one alone.
+    seen.clear();
+    api.fib().unregister_routing_process(RouteProto::Rip, 0);
     (void)api.install(more);
-    CHECK(seen.size() == 3);
-    CHECK(seen_rip.size() == 2);
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0].proto == RouteProto::Ospf);
+    // A process registered without any redistribution source receives nothing: no payload is
+    // built, so no ICI is created and no interrupt is scheduled for it.
+    seen.clear();
+    api.fib().register_routing_process(RouteProto::Isis, 0, netlab::process::ProHandle{0, 2, 1});
+    CHECK(api.fib().routing_processes().size() == 2);
+    RouteSpec third = spec;
+    third.prefix = netaddr::Ipv4Prefix::parse("198.51.100.0/24").value();
+    (void)api.install(third);
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0].proto == RouteProto::Ospf);
+    // And a process that redistributes only from Static is not told about an OSPF route.
+    seen.clear();
+    api.fib().register_routing_process(RouteProto::Isis, 0, netlab::process::ProHandle{0, 2, 1},
+                                       {RouteProto::Static});
+    RouteSpec fourth = spec;
+    fourth.prefix = netaddr::Ipv4Prefix::parse("203.0.113.0/24").value();
+    (void)api.install(fourth);
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0].proto == RouteProto::Ospf);
 }
 
 TEST_CASE("Traffic Received counts only packets that passed every pre-routing check") {

@@ -5,10 +5,12 @@
 //
 // This is also the interface the wave-4 routing protocols use. See `RouteApi` in routing_api.hpp
 // for the documented facade; everything a protocol needs is here.
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -16,6 +18,7 @@
 #include "netlab/core/time.hpp"
 #include "netlab/netaddr/ipv4.hpp"
 #include "netlab/netaddr/lpm.hpp"
+#include "netlab/process/types.hpp"
 #include "netlab/ip/types.hpp"
 
 namespace netlab::ip {
@@ -80,7 +83,10 @@ enum class FibStat : std::uint8_t {
     TimeBetweenUpdates,
 };
 
-enum class RedistAction : std::uint8_t { Add, Update, Withdraw };
+// The redistribution types of spec-ip-routing-core.md 13.2, with the model's own numbering --
+// note the gap: 3 is unused. `UpdateDirect` says that the route in the table is directly
+// connected and that the thing being offered sits in its backup list.
+enum class RedistAction : std::uint8_t { Add = 0, Withdraw = 1, Update = 2, UpdateDirect = 4 };
 
 struct AddOptions {
     // The next hop need not sit on a local network (used by recursive/indirect routes).
@@ -125,8 +131,38 @@ using PortResolver = std::function<PortInfo(netaddr::Ipv4Address)>;
 using InstallHook = std::function<bool(netaddr::Ipv4Prefix)>;
 // Statistic sink; `value` is the sample to write.
 using StatSink = std::function<void(FibStat, double)>;
-// Redistribution sink (spec 13.7): the table announces changes to the protocols that asked.
-using RedistSink = std::function<void(RedistAction, const RouteEntry&)>;
+// A routing process of this node: the routeproc identity plus the process handle the
+// redistribution interrupt is scheduled to (spec-ip-routing-core.md 3.4, 13.6).
+struct RoutingProcess {
+    RouteProto proto = RouteProto::Static;
+    std::int64_t source_id = 0;
+    process::ProHandle handle{};
+    // The source protocols this process redistributes FROM, ascending and deduplicated. A change
+    // to a route of any other protocol is not delivered to it at all -- no ICI, no interrupt,
+    // no event. Empty means "redistributes from nothing", which is the state of a protocol that
+    // has not configured redistribution, and it is the default.
+    //
+    // The full engine in `netlab_rtesupport` gets this from the redistribution matrix and drops
+    // a route whose source protocol has no matrix row; this list is the same filter, which the
+    // standalone FIB has no matrix to compute.
+    std::vector<RouteProto> redist_sources;
+    bool redistributes_from(RouteProto source) const {
+        return std::find(redist_sources.begin(), redist_sources.end(), source) != redist_sources.end();
+    }
+};
+
+// The payload of the `ip_ext_route` ICI's single `redist info` attribute (spec 13.6). The table
+// allocates it and the receiving protocol frees it with `redist_info_destroy`.
+struct RedistInfo {
+    RouteEntry rte_table_entry{};
+    RedistAction redist_type = RedistAction::Add;
+    const void* route_table = nullptr;
+};
+
+// How one redistribution reaches the target routing process. The IP root installs the delivery
+// that creates the ICI and schedules a process interrupt with code -100 at the current
+// simulation time (spec 13.6); a unit test installs a recorder instead.
+using RedistDelivery = std::function<void(const RoutingProcess&, std::unique_ptr<RedistInfo>)>;
 // Uniform draw in [0,1) from the caller's deterministic stream (next-hop choice, spec 13.3).
 using Uniform01 = std::function<double()>;
 
@@ -136,10 +172,18 @@ public:
 
     void set_port_resolver(PortResolver r) { resolve_port_ = std::move(r); }
     void set_stat_sink(StatSink s) { stats_ = std::move(s); }
-    // Redistribution sinks (spec 13.7): one per subscribing protocol instance, announced in
-    // (protocol, source_id) order. An empty sink removes the subscription.
-    void set_redist_sink(RouteProto p, std::int64_t source_id, RedistSink s);
-    void clear_redist_sink(RouteProto p, std::int64_t source_id);
+    // Redistribution (spec 13.6): every routing process of the node registers itself with the
+    // table, and a change is delivered to each one as a separate process interrupt carrying an
+    // `ip_ext_route` ICI -- not as a callback inside the installer's own call. The processes are
+    // kept in ascending (protocol, source_id) order, which is the order they are walked in.
+    // `redist_sources` names the source protocols this process redistributes from; a process
+    // registered without any receives no redistribution interrupt at all.
+    void register_routing_process(RouteProto p, std::int64_t source_id, process::ProHandle handle,
+                                  std::vector<RouteProto> redist_sources = {});
+    void unregister_routing_process(RouteProto p, std::int64_t source_id);
+    const std::vector<RoutingProcess>& routing_processes() const { return procs_; }
+    void set_redist_delivery(RedistDelivery d) { deliver_ = std::move(d); }
+    static void redist_info_destroy(RedistInfo* p) { delete p; }
     void set_clock(std::function<SimTime()> c) { clock_ = std::move(c); }
     // `Multipath Routes Threshold`: how many next hops of an entry may be used. -1 = unlimited.
     // The table is created with 1 so a passive-RIP host uses a single hop (spec 13.1).
@@ -205,9 +249,23 @@ private:
     void stat(FibStat s, double v) const {
         if (stats_) stats_(s, v);
     }
+    // One interrupt per registered routing process, in ascending (protocol, source_id) order.
+    // A connected entry is announced as `UpdateDirect`, which is what tells the target that the
+    // prefix is the node's own and that the offers sit in the entry's backup list.
     void announce(RedistAction a, const RouteEntry& e) const {
-        for (const auto& [key, sink] : redist_) {
-            if (sink) sink(a, e);
+        if (!deliver_) return;
+        const RedistAction action =
+            a == RedistAction::Update && is_connected_proto(e.proto) ? RedistAction::UpdateDirect : a;
+        for (const RoutingProcess& p : procs_) {
+            // The matrix filter: a target that does not redistribute this route's source
+            // protocol is not told about it, so no payload is built, no ICI is created and no
+            // event is scheduled for it.
+            if (!p.redistributes_from(e.proto)) continue;
+            auto info = std::make_unique<RedistInfo>();
+            info->rte_table_entry = e;
+            info->redist_type = action;
+            info->route_table = this;
+            deliver_(p, std::move(info));
         }
     }
     SimTime now() const { return clock_ ? clock_() : SimTime{}; }
@@ -241,7 +299,8 @@ private:
     std::map<std::pair<RouteProto, std::int64_t>, InstallHook> hooks_;
     PortResolver resolve_port_{};
     StatSink stats_{};
-    std::map<std::pair<RouteProto, std::int64_t>, RedistSink> redist_;
+    std::vector<RoutingProcess> procs_;  // ascending (protocol, source_id)
+    RedistDelivery deliver_{};
     std::function<SimTime()> clock_{};
     // Destination-based load balancing cache: (source, destination) -> the hop that was chosen.
     // Every table update clears it, so it never holds a stale hop and never grows beyond the
