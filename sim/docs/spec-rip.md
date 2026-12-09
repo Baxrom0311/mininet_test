@@ -1975,3 +1975,439 @@ type, and if it returned true call `rip_triggered_update_schedule`. **VERIFIED**
 `node_fail_rec`: call `rip_node_fail` or `rip_node_recover`. It does **not** set
 `current_routing_instance` itself — both functions loop over all instances and set it as the loop
 variable. **VERIFIED** `[v3.c]`.
+
+---
+
+## 14. Attributes
+
+All names, types, symbol maps and defaults in this section are **VERIFIED** `[attr]`: read out of
+the binary attribute block of `rip_v3.pr.m` with `strings`, then each default and each symbol
+value confirmed by `xxd` at its byte offset. Doubles are IEEE-754 big-endian and were decoded by
+hand. Where I write "not read by any code", that is **VERIFIED** `[v3.c]` by enumerating every
+`op_ima_obj_attr_get*` call in the process and finding no call for that name.
+
+The node attribute `RIP Parameters` is promoted from the `rip` module in the node model
+(`rip.RIP Parameters`), along with `RIP Routing Table`, `RIPng Parameters` and
+`RIPng Routing Table`. **VERIFIED** `[nd]`.
+
+### 14.1 Tree shape
+
+```
+RIP Parameters                                   (compound, one child)
+  Process Parameters                             (compound, N rows = N routing instances)
+    Address Family                               (enum, default "IPv4 - Any")      [not read]
+    Routing Instance / VRF Name                  (string, default "Global")
+    Process Parameters                           (compound, one child)
+      Start Time                                 (distribution string)
+      Timers                                     (compound, one child)
+        Update Interval                          (double, seconds)
+        Route Invalid                            (double, seconds)
+        Flush                                    (double, seconds)
+        Holddown                                 (double, seconds)              [not read]
+      Failure Impact                             (toggle)
+      Network Information                        (compound)                      [not read]
+      Version                                    (enum)
+      Auto Summary                               (toggle)
+      Default Information Originate              (compound)                      [not read]
+      Send Style                                 (enum)
+      Redistribution                             (compound, one child)
+        Default Metric                           (int)
+        Routing Protocols                        (compound, one child)
+          Directly Connected | Static | BGP | EIGRP | IGRP | IS-IS | OSPF | RIP
+            Redistribution                       (toggle)
+            Metric                               (int)
+            Route Map / Route Policy             (string)
+            Route Filter                         (string)                        [not read]
+            (+ per-protocol extras: BGP "Redistribution Type"; EIGRP "AS Number";
+               OSPF "Process Tag", "Metric Type", "Route Match";
+               IGRP "AS Number" [no DES effect]; IS-IS "Process Tag", "Source Level")
+      Route Filters                              (compound, one child)
+        Send Filter                              (string)
+        Receive Filter                           (string)
+        Routing Policies                         (compound)
+          Route Map / Route Policy               (string)
+          Applicable Direction                   (enum In/Out)
+      Offset Lists                               (compound)                       [not read]
+        Access List | Direction | Offset
+      Administrative Weight                      (int)
+      Administrative Weight (Prefix)             (compound)
+        Administrative Weight | IP Address | Wildcard | Route Filter
+  Interface Information                          (compound, one row per IP interface)
+    Name | Status | Silent Mode | Advertisement Mode | Cost | Send Version |
+    Receive Version | Triggered Extension | Route Filters | Offset Lists
+  Subinterface Information                       (compound, one row per IP subinterface)
+    same columns as Interface Information
+```
+
+**VERIFIED** `[attr]` for the names and for the order they appear in; the *nesting* of
+`Routing Policies` under `Route Filters` and of `Offset Lists` beside it is inferred from that
+order rather than from a decoded tree — **UNVERIFIED** in that one respect.
+
+### 14.2 Process-level attributes
+
+| attribute | type | symbols (value) | default | effect |
+|---|---|---|---|---|
+| `Routing Instance / VRF Name` | string | — | `Global` | selects the IP routing table; `Global` means the common table |
+| `Start Time` | distribution string | the full OPNET distribution menu | `uniform (5, 10)` | absolute time of this instance's first regular update; an outcome ≤ 0 is replaced by 5.0 with a log entry |
+| `Update Interval` | double, seconds | `30` → 30.0 | **30.0** | the regular-update period; no jitter |
+| `Route Invalid` | double, seconds | `NOT_USED` → 1e100, `180` → 180.0 | **180.0** | the route-invalid (timeout) timer |
+| `Flush` | double, seconds | `NOT_USED` → 1e100, `120` → 120.0, `240` → 240.0 | **240.0** | absolute flush time; `GAR_COLL_VAL` = `Flush` − `Route Invalid` = **60.0** by default |
+| `Holddown` | double, seconds | `130` → 130.0, `180` → 180.0 | **180.0** | **no effect on the simulation**; not read by any code, and its own description says so |
+| `Failure Impact` | toggle | `Retain Route Table` → 0, `Clear Route Table` → 1 | **Retain Route Table** | `CLEAR_ROUTES` (§13.1) |
+| `Version` | enum | `Version 1` → 1, `Version 2` → 2 | **Version 1** | the router-wide RIP version; also the resolution of the per-interface `Default` |
+| `Auto Summary` | toggle | `Enabled` → 1, `Disabled` → 0 | **Enabled** | §10.3; disabling it is honoured only on a pure-RIPv2 interface |
+| `Send Style` | enum | `Broadcast` → 1, `Broadcast & Multicast` → 2 | **Broadcast** | `COMPATIBILITY`; only consulted for an interface whose `Send Version` is `Version1&2` |
+| `Default Metric` | int | `Not Configured` → -1 | **Not Configured** | fallback redistribution metric |
+| `Administrative Weight` | int | 20, 90, 100, 110, 115, 120, 170, 220 | **120** | the administrative distance RIP installs routes with |
+| `Network Information` | compound (column `Network`) | — | `None` | **no effect**; the attribute's own description says it does not affect simulation behaviour |
+| `Default Information Originate` | compound (`Originate` toggle default `Disabled`, `Route Map` default `Not Configured`) | — | `Disabled` | **no effect**; not read. RIP in this model never originates a default route |
+| `Offset Lists` | compound (`Access List`, `Direction` default `In`, `Offset` default `None`) | — | `None` | **no effect**; not read |
+| `Route Filters` | compound | `Send Filter`, `Receive Filter` default `None`; `Routing Policies` rows default `<Not Set>` / `In` | `None` | router-wide inbound/outbound prefix filtering and route maps, via IP's ACL package |
+| `Administrative Weight (Prefix)` | compound | `Administrative Weight` default 120, `IP Address` / `Wildcard` default `Unassigned`, `Route Filter` default `None` | `None` | per-prefix administrative distance, applied in `Rip_Support_Cmn_Rte_Table_Entry_Add`; a prefix that fails its filter is kept out of IP's table |
+| `Address Family` | enum | `IPv4 - Any`, `IPv4 - Unicast` | `IPv4 - Any` | **no effect**; not read |
+
+Per-protocol redistribution rows all share `Redistribution` (toggle, default `Disabled`),
+`Metric` (int, default `Use Default Metric`), `Route Map / Route Policy` (default `None`) and
+`Route Filter` (default `None`, no simulation effect). The whole `Routing Protocols` compound has
+the convenience presets `None` and `All w/ Default Metric`, and each protocol row has the presets
+`No Redistribution`, `Redistribute w/ Default` and an editable form. BGP adds
+`Redistribution Type` (`EBGP Only` default, `IBGP and EBGP`). EIGRP and IGRP add `AS Number`
+(IGRP's has no discrete-event effect). OSPF adds `Process Tag`, `Metric Type`
+(`Internal` default, with `Internal`/`External`/`NSSA External` sub-selectors) and `Route Match`
+(same shape). IS-IS adds `Process Tag` (default `All`, no discrete-event effect) and
+`Source Level` (`Level-1-2` default, `Level-1`, `Level-2`). **VERIFIED** `[attr]`.
+
+### 14.3 Interface-level attributes
+
+One row per IP interface, matched to the interface **by name** through IP's
+name-to-attribute-row lookup table (which also covers loopback and tunnel interfaces). A missing
+row takes the default path of §4.8.
+
+| attribute | type | symbols (value) | default | effect |
+|---|---|---|---|---|
+| `Name` | string | — | `N/A` | read-only; **no effect** |
+| `Status` | toggle | `Enabled` → 1, `Disabled` → 0 | `Disabled` | read-only mirror of IP's `Routing Protocol(s)`; **no effect** (RIP reads IP's own setting) |
+| `Silent Mode` | toggle | `Disabled` → 0, `Enabled` → 1 | **Disabled** | `Enabled` makes the interface `RipC_Mode_Listen_Only`: it receives and processes updates but sends none |
+| `Advertisement Mode` | enum | `No Filtering` → 0, `Split Horizon` → 1, `Split Horizon with Poison Reverse` → 2 | **Split Horizon with Poison Reverse** | §10.2 |
+| `Cost` | int, range 0..16, named symbols `1`..`5` | 1..5 | **1** | added to every metric **received** on this interface |
+| `Send Version` | enum | `None` → 0, `Version1` → 1, `Version2` → 2, `Version1&2` → 3, `Default` → 4 | **Default** | §10.2; `Default` is replaced by the router `Version` while the row is read |
+| `Receive Version` | enum | same five symbols | **Default** | §11.3; `Default` becomes `Version1&2` when the router `Version` is RIPv1 and `Version2` when it is RIPv2 |
+| `Triggered Extension` | toggle | `Enabled` → 1, `Disabled` → 0 | **Disabled** | the interface sends only the first update and triggered updates; routes learned on it are `permanent` and never age |
+| `Route Filters` | compound | as the process-level one | `None` | per-interface filters, falling back to the process-level ones |
+| `Offset Lists` | compound | — | `None` | **no effect**; not read |
+
+Overrides RIP applies on top of the row:
+
+- a **loopback** interface is forced to `RipC_Mode_Listen_Only` and its `Receive Version` is set
+  to the router `Version`, before the row is even read;
+- an interface IP reports as **unconnected** is forced to `RipC_Mode_Disabled` with its triggered
+  mode cleared;
+- an interface whose IP `Routing Protocol(s)` does not include RIP is forced to
+  `RipC_Mode_Disabled`.
+
+**VERIFIED** `[v3.c]`.
+
+### 14.4 Simulation attributes
+
+| attribute | type | read by | effect |
+|---|---|---|---|
+| `RIP Sim Efficiency` | integer | `rip_sim_eff_mode_determine` | 0 = disabled; anything else enables §9.4 |
+| `RIP Stop Time` | double | same, only when efficiency is enabled | after it, no more updates are scheduled |
+| `IP Routing Table Export/Import` | integer | `init` enter (once per simulation) | 2 ("Import") sends RIP to `import_rte_table`; it also suppresses timers and change flags inside `rip_rte_new_entry_add` |
+| `RIP Configuration Log Message Limit` | integer | `rip_notification_log_init` | cap for the configuration log handles; default **64** |
+| `RIP Protocol Log Message Limit` | integer | same | cap for the protocol log handles; default **128** |
+| `RIP Results Log Message Limit` | integer | same | cap for the results log handle; default **128** |
+| `RIP Low-Level Log Message Limit` | integer | same | cap for the low-level log handles; default **32** |
+
+**VERIFIED** `[v3.c] [log.c]`.
+
+A defect to be aware of when matching numbers: the results and low-level limits are *tested* with
+their own attribute names but *read* from the configuration attribute's value, so setting
+`RIP Results Log Message Limit` or `RIP Low-Level Log Message Limit` in the real model has the
+effect of setting the configuration limit. **VERIFIED** `[log.c]`. Our port should read each
+attribute into its own limit; §18.12 records it.
+
+---
+
+## 15. Statistics
+
+### 15.1 RIP statistics
+
+Registered in `rip_sv_init` at begin-simulation, before any attribute is read, so they exist even
+on a node where RIP is never enabled. **VERIFIED** `[v3.c]`; the node model promotes exactly these
+local names. **VERIFIED** `[nd]`.
+
+| statistic | scope | units | written when | value written |
+|---|---|---|---|---|
+| `RIP.Traffic Sent (bits/sec)` | local | bits/second | every `rip_send`, i.e. once per message handed to UDP | the packet's total size in bits, then 0.0 at the same time |
+| `RIP.Traffic Sent (packets/sec)` | local | packets/second | same | 1.0, then 0.0 |
+| `RIP.Traffic Received (bits/sec)` | local | bits/second | every `rip_receive`, i.e. once per packet taken off the input stream, **before** any acceptance test | size in bits, then 0.0 |
+| `RIP.Traffic Received (packets/sec)` | local | packets/second | same | 1.0, then 0.0 |
+| `RIP.Traffic Sent (bits/sec)` | **global** | bits/second | every `rip_send` | size in bits, then 0.0 |
+| `RIP.Traffic Received (bits/sec)` | **global** | bits/second | every `rip_receive` | size in bits, then 0.0 |
+
+Three facts to reproduce exactly:
+
+- there is **no** global packets/sec statistic — only the two global bits/sec ones;
+- the "impulse then zero at the same time" pair is what makes the sum-over-time collectors
+  correct, and it is the convention `sim/docs/ip.md` already describes;
+- the received counters include Requests, version-rejected packets and packets a non-gateway
+  discards, because they are written inside `rip_receive`.
+
+### 15.2 UDP statistics (from `rip_udp_v3`)
+
+**VERIFIED** `[udp.c]`.
+
+| statistic | scope | units | value |
+|---|---|---|---|
+| `UDP.Traffic Sent (Packets/Sec)` | local | packets/second | 1.0, then 0.0, per datagram sent |
+| `UDP.Traffic Sent (Bytes/Sec)` | local | bytes/second | the datagram `length` field (8 + payload bytes), then 0.0 |
+| `UDP.Traffic Received (Packets/Sec)` | local | packets/second | 1.0, then 0.0, per datagram received |
+| `UDP.Traffic Received (Bytes/Sec)` | local | bytes/second | total size in bits divided by 8, then 0.0 |
+
+Note the capitalisation difference from RIP's own names: UDP uses `Packets/Sec` and `Bytes/Sec`,
+RIP uses `packets/sec` and `bits/sec`. Both spellings must be kept.
+
+### 15.3 Convergence statistics
+
+Registered through the routing-convergence package under protocol RIP, with one handle per node
+shared by every routing instance. **VERIFIED** `[v3.c]`; the node model promotes the two local
+names. **VERIFIED** `[nd]`.
+
+| statistic | scope | units |
+|---|---|---|
+| `RIP.Router Convergence Duration` | local | seconds |
+| `RIP.Router Convergence Activity` | local | unitless activity indicator |
+| `RIP.Network Convergence Duration (sec)` | global | seconds |
+| `RIP.Network Convergence Activity` | global | unitless activity indicator |
+
+A convergence *activity event* is triggered at exactly four places, all **VERIFIED** `[v3.c]`:
+
+1. `rip_rte_new_entry_add`, when `FIRST_UPDATE` is already false (so the initial load of connected
+   routes is excluded);
+2. `rip_rte_entry_update`, on the in-place update branch;
+3. `rip_rte_deletion_process_start`;
+4. the redistribution-withdrawal branch of `ExtRoute`.
+
+### 15.4 OT (Object Table) report export
+
+`rip_rte_table_to_ot_export` is called once at the end of initialisation and then re-schedules
+itself for each configured export time of the table named `RIP Routing Table`. Each export writes
+one table per node named `Performance.Routing Table - RIP at <integer seconds> seconds`.
+**VERIFIED** `[v3.c] [ot.c]`.
+
+Column tags and titles **VERIFIED** `[ot.c]`:
+
+| tag | title |
+|---|---|
+| `VRF Name` | VRF Name (the string `None` for the global instance) |
+| `DestAddr` | Destination |
+| `RouteMetric` | Metric |
+| `NextHopAddr` | Next Hop Address |
+| `NextHopNode` | Next Hop Node (the string `Unresolved` when the next hop maps to no node, and rows whose value is `Invalid` or `Unresolved` are treated specially) |
+| `OutgoingIfc` | Outgoing Interface |
+
+If no export time is configured for `RIP Routing Table`, nothing is opened and the function never
+runs again.
+
+---
+
+## 16. Simulation log messages and ODB traces
+
+### 16.1 Log handles
+
+Created once per simulation by `rip_notification_log_init`, which is called from both `rip_v3`'s
+`init` exit executive and `rip_udp_v3`'s `init` enter executive. **VERIFIED** `[v3.c] [udp.c]
+[log.c]`.
+
+| category | class | subclass | limit attribute (default) |
+|---|---|---|---|
+| Configuration | `RIP` | `Attribute Settings` | configuration (64) |
+| Configuration | `RIP` | `Neighbor Modules` | configuration (64) |
+| Configuration | `RIP` | `Routing Table Configuration` | configuration (64) |
+| Configuration | `UDP` | `Neighbor Modules` | configuration (64) |
+| Protocol | `RIP` | `Timeouts` | protocol (128) |
+| Protocol | `UDP` | `Packet Drop` | protocol (128) |
+| Results | `RIP` | `Performance` | results (128) |
+| Low-level | `UDP` | `LLM Related` | low-level (32) |
+| Low-level | `UDP` | `Create Local Port` | low-level (32) |
+| Low-level | `RIP` | `Create UDP Receive Port` | low-level (32) |
+
+### 16.2 The messages
+
+Names are the support-package entry points (what our port should name its log sites after); the
+"written when" column is **VERIFIED** `[v3.c] [udp.c] [log.c]`, and the lead line of each message
+body is given in our own paraphrase, not quoted.
+
+| entry point | handle | written when | body opens with |
+|---|---|---|---|
+| `rip_create_udp_rcv_port_log_write(port)` | RIP/Create UDP Receive Port | the CREATE_PORT command returns anything but success; the simulation then ends | an error: the receive port could not be created on that port number |
+| `udp_port_err_log_write(port)` | UDP/Create Local Port | CREATE_PORT for a port that already has a TCB | an error: the local port is already taken |
+| `udp_conf_err_log_write()` | UDP/Neighbor Modules | the sending application is not connected to UDP | an error about the missing connection |
+| `udp_llm_low_level_log_write()` | UDP/LLM Related | the LAN-model transport record cannot be created | an error about the LLM record |
+| `udp_dgram_discard_log_write(port)` | UDP/Packet Drop | a datagram arrives for a port with no TCB | a symptom: a datagram for that port is being discarded |
+| `udp_payload_too_large_log_write(pk id)` | UDP/Packet Drop | the payload exceeds 524216 bits | the payload is larger than a UDP datagram can carry |
+| `ripx_sim_eff_attr_log_write(value, type)` | RIP/Attribute Settings | the `… Sim Efficiency` simulation attribute has an unusable value | an error naming the attribute and the bad value |
+| `ripx_timeout_attrs_log_write(type)` | RIP/Attribute Settings | an inconsistent combination of timer attributes | an error listing the attributes involved |
+| `ripx_stop_time_attr_log_write(interval, stop, new_stop, type)` | RIP/Attribute Settings | `Update Interval >= RIP Stop Time`; the stop time is raised to `2*interval + 5` | an error about the NOT_USED/stop-time combination |
+| `rip_ip_conf_err_log_write()` | RIP/Neighbor Modules | the node has zero or several IP modules; the simulation then ends | an error: more than one IP module in the node |
+| `rip_udp_conf_err_log_write()` | RIP/Neighbor Modules | the node has zero or several UDP modules; the simulation then ends | an error: zero or more than one UDP module |
+| `ripx_silent_attr_log_write(type)` | RIP/Attribute Settings | after initialisation, `SILENT_PROCESS` is still enabled on a non-passive gateway | a warning: no interface of this node runs the protocol actively |
+| `rip_timeout_log_write(entry, RIPC_TIMEOUT_TIMER=0)` | RIP/Timeouts | the route-invalid timer of a route expires | the route-invalid timer for this route entry expired |
+| `rip_timeout_log_write(entry, RIPC_GARBAGE_COLL_TIMER=1)` | RIP/Timeouts | the flush timer of a route expires, just before the route is deleted | the flush timer for this route entry expired |
+| `ripx_sim_eff_log_write(type)` | RIP/Performance | efficiency mode is on, once at the end of initialisation | a symptom: no routing updates past a certain simulation time |
+| `rip_clear_rte_table_log_write()` | RIP/Performance | the node recovered but no triggered update could be scheduled | a warning: the route table was cleared and nothing will be added to it |
+| `rip_redist_update_not_sent_log_write()` | RIP/Performance | a redistribution event arrives after the stop time | a warning: the redistributed route will not be propagated |
+| `rip_routing_instance_not_found_log_write(name)` | RIP/Neighbor Modules | a process row names a VRF the node does not have | an error naming the unknown routing instance |
+| `rip_duplicate_routing_instance_log_write(name)` | RIP/Neighbor Modules | two process rows name the same instance | an error naming the duplicated routing instance |
+| `rip_send_misconfig_log_write(node, intf)` | RIP/Attribute Settings | a send-version misconfiguration on an interface | an attribute-settings error |
+| `rip_autosumm_misconfig_log_write(node)` | RIP/Attribute Settings | `Version` is RIPv1 and `Auto Summary` is disabled | an attribute-settings error |
+| `ripx_neg_start_time_log_write(value, type)` | RIP/Attribute Settings | the `Start Time` outcome is ≤ 0; 5.0 is used instead | an attribute-settings error |
+| `rip_intf_table_attr_log_write()` | RIP/Attribute Settings | a physical interface has no row in `Interface Information`; **once per node** | the row count of the interface table does not match the node's interfaces |
+| `rip_subintf_table_attr_log_write(name)` | RIP/Attribute Settings | a subinterface has no row; **once per physical interface** | the same, for subinterfaces |
+| `rip_small_flush_timer_msg_add(node)` + `rip_small_flush_timer_log_write()` | RIP/Timeouts | `Flush < Route Invalid`; the garbage-collection interval becomes 0. The message accumulates one line per offending node and is written **once**, from a call scheduled at the current time | advice to configure the flush timer above the route-invalid timer |
+| `rip_notification_log_init()` | — | once per simulation | creates the handles above |
+
+**VERIFIED** `[log.h] [log.c] [v3.c] [udp.c]`.
+
+### 16.3 ODB trace tags
+
+**VERIFIED** `[v3.c]` (the four macros in the header block, plus the tags used inline).
+
+| tag | what it prints |
+|---|---|
+| `rip_route_table` (or `rip`) | the whole RIP route table, entry by entry |
+| `rip_send` (or `rip`) | each outgoing RIP packet with its destination and entry set |
+| `rip_receive` (or `rip`) | each incoming RIP packet with its source |
+| `rip_failure_recovery` (or `rip`) | node and link failure/recovery decisions |
+| `rip_ot` | OT file open, export and close |
+| `ip_redist` | the redistribution add/update/withdraw decisions (IP's tag, used by RIP) |
+| `udp` | the UDP command/datagram trace in `rip_udp_v3` |
+| `per_prefix_distance` | the per-prefix administrative-weight parse |
+
+In our engine `op_prg_odb_ltrace_active` is always false (`sim/docs/process-kp-coverage.md`), so
+these paths are dead by construction; keep them behind the same tag names so that a future
+debugger can switch them on.
+
+---
+
+## 17. RIPng (`rip_ng`) — scope note
+
+**RIPng belongs to a later IPv6 wave and is out of scope for this module.** Recorded here so that
+the next wave does not have to rediscover the shape.
+
+- `rip_ng` is a **child process** of `rip_v3`, created in the `init_rte_table` exit executive only
+  when IP reports IPv6 active on the node, and invoked immediately after creation. **VERIFIED**
+  `[v3.c]`.
+- `rip_v3` forwards to it: every stream packet whose UDP source port is **521**, and every failure
+  or recovery interrupt (as a bare invocation with no argument). Both the `wait` and the `idle`
+  exit executives do this. **VERIFIED** `[v3.c]`.
+- `rip_ng` has **2 states**, `init` (forced) and `wait` (unforced), and does all its work in
+  transition actions rather than state executives: `init → wait` runs the table initialiser, and
+  `wait` has seven self-loops. **VERIFIED** `[ng.c]`.
+
+| order | condition | action |
+|---|---|---|
+| 0 | `OUTPUT_PROCESSING` | output processing |
+| 1 | `REQUEST` | request handling |
+| 2 | `EXT_ROUTE` | redistribution indication handling |
+| 3 | `ROUTE_TIMERS` | route-timer expiry handling |
+| 4 | `RESPONSE` | response handling, with the source address, source port and packet as arguments |
+| 5 | `FAIL_REC` | failure/recovery handling, with the interrupt type as the argument |
+| 6 | default | nothing |
+
+- RIPng's constants mirror RIP's with its own names: request 1, response 2, infinity 16, port
+  **521**. Its route entry is keyed by an `IpT_Dest_Prefix` and carries an `InetT_Address` next hop
+  plus an explicit `intf_index`. **VERIFIED** `[ng.h]`.
+- It has its own packet format `ripng_message2` (same three-field shape as `rip_message2`), its own
+  ICI `ripng_timer_event_ici` (one field, `dest prefix`, a structure), and its own node attributes
+  `RIPng Parameters` and `RIPng Routing Table`. **VERIFIED** `[pk] [ici] [nd]`.
+- Its log messages share RIP's handles and are selected by the `RipT_Type` argument, so the class
+  string becomes `RIPng`. **VERIFIED** `[log.c]` (the two-element type-name array).
+
+---
+
+## 18. Deliberate simplifications versus RFC 1058 / RFC 2453
+
+Each item says what the RFC asks for and what the model does, and whether our port should copy the
+model (fidelity) or deviate (with a switch).
+
+**18.1 No Request processing and no Request generation.** RFC 2453 §3.9 requires a router to
+answer a Request, including the whole-table request (one entry, AFI 0, metric 16), and §3.9.1
+lets a starting router ask for the table. The model never builds a Request and its `request`
+state is empty. Copy the model; a NetLab switch `rfc rip requests` may add it later.
+**VERIFIED** `[v3.c]`.
+
+**18.2 A received Request leaks.** The `request` state neither answers nor destroys the packet.
+Our port must destroy it (otherwise ASan fails the build). Deviation, unconditional.
+**VERIFIED** `[v3.c]`.
+
+**18.3 No authentication.** RFC 2453 §4.1 defines the RIPv2 authentication entry (AFI 0xFFFF) and
+RFC 4822 adds keyed MD5. The model has no authentication attribute, no authentication field and no
+authentication code anywhere. **VERIFIED** by absence in `[attr] [pk] [v3.c]`. Copy the model.
+
+**18.4 No Address Family Identifier on the wire.** Entries carry no AFI, so the model cannot
+express the "all routes" request entry or an authentication entry. Copy the model's sizes; §6.2
+gives an RFC-compatible encoding if we ever need byte fidelity.
+
+**18.5 Version is per entry, not per message.** The 24-bit `header` field is never written; the
+receiver takes the version from entry 0 only. A mixed-version message is impossible to represent
+faithfully. Copy the model, and keep `update_version` on each entry so the arithmetic matches.
+**VERIFIED** `[pk] [v3.c]`.
+
+**18.6 `route_tag` is a version marker, not a route tag.** RFC 2453 §4.2 makes the route tag an
+opaque value preserved across the RIP domain and intended for carrying EGP/BGP information. The
+model overwrites it with 0 for a RIPv1-sourced entry and 1 for a RIPv2-sourced entry, ignores the
+tag argument passed to `rip_rte_new_entry_add`, and never matches on it. So **route tagging is
+not modelled**. Copy the model. **VERIFIED** `[v3.c]`.
+
+**18.7 No jitter on the regular update timer.** RFC 2453 §3.8 asks for the 30-second timer to be
+offset by a small random amount (the usual implementation is ±4.5 s) to prevent synchronisation.
+The model fires exactly every `Update Interval` seconds and de-synchronises routers only through
+the random `Start Time` (`uniform (5, 10)` by default). Copy the model — our acceptance tests
+depend on the exact times — and record it as the biggest single behavioural difference from a real
+RIP implementation. **VERIFIED** `[v3.c]`.
+
+**18.8 The garbage-collection interval defaults to 60 s, not 120 s.** RFC 1058 §3.3 and RFC 2453
+§3.6 use 120 s. OPNET exposes the absolute `Flush` time (240 s) and subtracts `Route Invalid`
+(180 s). Copy the model, and expose `Flush` rather than the interval so the numbers line up.
+**VERIFIED** `[attr] [v3.c]`.
+
+**18.9 No holddown.** The `Holddown` attribute exists, defaults to 180 s, and is not read. The
+only thing resembling holddown is the 1-to-5-second triggered-update delay plus the
+one-pending-triggered-update rule. Copy the model; keep the attribute so configurations load.
+**VERIFIED** `[attr] [v3.c]`.
+
+**18.10 The interface cost is applied on receive.** RFC 2453 §3.9.2 adds the cost of the link the
+update *arrived on*, which is what the model does — but real implementations expose it as
+`ip rip metric-offset`/`offset-list` on either direction, and the model's own `Offset Lists`
+attribute (which would give the outbound direction) is not read. So only the inbound direction
+exists. Copy the model. **VERIFIED** `[v3.c] [attr]`.
+
+**18.11 No equal-cost multipath inside RIP.** One entry and one next hop per prefix; an equal-cost
+alternative is only adopted through the half-timeout heuristic. RFC 2453 does not require ECMP, so
+this is RFC-conformant but differs from Cisco's default of up to four RIP paths. Copy the model.
+**VERIFIED** `[sup.c] [v3.c]`.
+
+**18.12 Defects in the real model that our port should fix, with the fidelity switch named.**
+All **VERIFIED** `[v3.c]` / `[log.c]` as cited earlier.
+
+| # | defect | our behaviour |
+|---|---|---|
+| a | `rip_route_install` hands IP the **classful default mask** of the destination instead of the route's own mask, so a re-installed subnet route gets the wrong prefix length | use the entry's mask; switch `opnet rip install mask` to restore |
+| b | `rip_route_install` dereferences the looked-up entry without a null check | return failure when there is no entry |
+| c | the redistribution-withdrawal branch of `ExtRoute` sets `garbage_collection_started` but schedules **no flush timer** and does not update IP's entry, so the poisoned route is advertised with metric 16 forever | schedule the flush timer and update IP, as `rip_rte_deletion_process_start` does; switch `opnet rip redist withdraw` to restore |
+| d | case B of the response loop computes the RIPv1 mask from a local pointer the state never assigns (an uninitialised read) | use the receiving interface |
+| e | case B of the response loop compares against the **raw advertised** metric instead of the interface-adjusted one | keep the model's comparison (it is observable) and document it; no switch |
+| f | `rip_support.ex.c` as shipped names two route-entry members that the shipped header does not declare, so that translation unit cannot compile against this header — the extracted sources are from two different revisions | not applicable; noted so a reader does not look for those members |
+| g | the results and low-level log limits are read from the configuration attribute's value | read each attribute into its own limit |
+| h | a packet that arrives while the process is parked in `idle` is dequeued and leaked | destroy it |
+| i | `ROUTE_TIMERS` is the negation of the output codes rather than a test for 10002 | test the code explicitly; treat anything else as a model error |
+
+**18.13 Things RIP cannot do in this model at all.** Only one RIP process per node (the
+process id is built with the "no multiple processes" marker, and RIP is skipped in its own
+redistribution table). No default-route origination (`Default Information Originate` is not read).
+No `Network Information` statement — which interfaces run RIP comes from IP's per-interface
+`Routing Protocol(s)`, not from a network list. No metric offsets on output. No route tags. No
+authentication. No RIPv2 next-hop advertisement except when the stored next hop happens to be
+inside the outgoing interface's own subnet. **VERIFIED** `[v3.c] [attr]`.
