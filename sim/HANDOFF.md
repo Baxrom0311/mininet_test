@@ -133,7 +133,9 @@ sit on hubs and switches, not a coax bus), and no scenario of ours exists on its
 issue E-V1 in `sim/docs/ethernet.md`, and it is now the **only** one of the three: E-V2 ("only
 global statistics can be captured") and E-V3 ("`-probe` aborts the run") were measured wrong on
 2026-12-10 and are withdrawn - `-probe` takes a result-set *name*, not a path, and it reaches local
-statistics under `<network>.<node>.<group>.<statistic>`.
+statistics. (Their name was read as `<network>.<node>.<group>.<statistic>` here; that is the
+composition only when the probe names no module, as the shipped probe files do. With a module
+named it is `<subnet>.<node>.<module>.<group>.<statistic>` - see the 2026-12-10 section below.)
 
 Captured oracles live outside the repository in `~/netlab-oracles/opnet/`
 (`first-capture/`, `coax-lan-10seeds/` with its ten staging files and the reference file built from
@@ -147,15 +149,21 @@ reference side, and all four of its statistics agree:
 
 | statistic | reference | ours | difference |
 |---|---|---|---|
-| `Ethcoax.Delay (sec)` mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.9e-16 s (-5.7e-12 relative), band 1e-15 |
+| `Ethcoax.Delay (sec)` mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.9e-16 s (-5.7e-12 relative), band 3e-14 |
 | `s0.mac Ethcoax.Load (bits/sec)` sum/time | 100000 | 100000 | bit-identical |
 | `s1.mac Ethcoax.Traffic Received (bits/sec)` sum/time | 100000 | 100000 | bit-identical |
 | `s0.mac Ethcoax.Transmission Attempts` mean | 1 | 1 | bit-identical |
 
 Both sides are deterministic at this operating point (all ten runs of each give the same number to
 the last bit), so the verdict is the exact check `|d| <= Delta`, not a t-test. The one non-zero
-difference is floating-point accumulation over ~36000 additions and the two means bracket the exact
-closed form. `netlab-validate run eth-coax-bus-csmacd`: 4 pass, 0 fail, 0 inconclusive.
+difference is **per-sample** arithmetic, not accumulation: both sides form the delay as the
+difference of two absolute times held as doubles, so each sample lands on the double grid at its
+own instant (up to `ulp(t)`, 1.4e-14 s near t = 100 s) and the window mean is the weighted average
+of those grid values. The band is sized from that - 3e-14 s = `2 * ulp(duration_s)` - and the two
+means bracket the exact closed form. Re-derived from the staged series on 2026-12-10; the first
+write-up called it accumulation over 36000 additions, which is fourteen times too small and the
+wrong sign (`sim/docs/validation.md` section 6).
+`netlab-validate run eth-coax-bus-csmacd`: 4 pass, 0 fail, 0 inconclusive.
 
 ### The one real disagreement it found (issue E-V5, `sim/docs/ethernet.md`)
 
@@ -175,20 +183,31 @@ The general lesson for every case after this one: four numbers agreeing over a w
 same claim as four signals agreeing. A statistic's shape has to be checked on the series, which the
 probe route now makes possible.
 
-### The second finding: one of the four numbers is exact by 0.17 picoseconds
+### The second finding: the window edge, and how much of it rounding really covers
 
 Our case design, not either model. `s0`'s frame at the window start is printed by the reference's
-converter as `9.999999999999831` - 0.17 ps below the window start of 10 s, because its times carry
-the drift of adding 0.01 s in double precision (+14.2 ps by t = 99.99). At face value that row is
-outside the half-open window and `sum-per-time` would read 99988.9 against our 100000, which is
-1.1e-4 against a 1e-7 band: a failure. It reads 100000 because `Sample::time` is int64
-picoseconds, so the parser rounds the instant onto the window start and both sides count the same
-9000 writes. The agreement is real; the *reported* agreement survived by a rounding direction.
+converter as `9.999999999999831` - 0.169 ps below the window start of 10 s, because its times
+carry its own clock's drift. At face value that row is outside the half-open window and
+`sum-per-time` would read 99988.9 against our 100000, which is 1.1e-4 against a 1e-7 band: a
+failure. It reads 100000 because `SimTime::from_seconds` is `llround(s * 1e12)`, so an instant is
+included whenever it is no more than **0.5 ps below** the edge - a factor-three margin here, and
+0.17 ps the other way would have been inside too. (The first write-up said a +0.17 ps drift would
+have failed the case. Wrong in both direction and magnitude.)
 
-Rule for every case after this one: **when a case's numbers are sums or counts over a window, the
-warm-up must not be an exact multiple of the source interval.** 10.005 s instead of 10 s puts every
-write half an interval from the edge. Not changed here - that would invalidate the ten captured
-runs - and written next to `warmup_s` in the case so it is not rediscovered.
+What rounding does not do is make the arrangement safe. Measured over all 9990 of `s0`'s write
+instants in the staged seed-1 series: the drift envelope is **-4.164 ps to +14.248 ps**, and
+**2558 of 9990 (25.6 %)** are printed more than 0.5 ps early. A warm-up of 50, 60 or 70 s would
+each have dropped its edge sample and read ~99980 against 100000.
+
+Rule for every case after this one: **a window edge must never coincide with a source write
+instant** - so the warm-up must not be an exact multiple of the source interval, and for a case
+whose numbers are sums or counts the duration must be offset by the same amount so the window
+length stays a whole number of intervals (10.005 / 100.005 for a 10 ms source). It is step 4 of
+"adding a case" in `sim/docs/validation.md`. This case is not re-windowed - that would mean
+re-running the reference side - but the reliance is no longer incidental: `Window::edge_tolerance`
+is explicit, `build_reference` sets it to 1 ns for reference series (70x the measured envelope),
+it is recorded in `opnet.ref` as `meta edge-tolerance`, and re-deriving the file with it in place
+reproduces every number unchanged.
 
 ### What unblocked it: the scenario is a PROGRAM
 

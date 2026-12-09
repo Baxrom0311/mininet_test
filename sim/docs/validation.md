@@ -376,7 +376,7 @@ window [10, 100) s, our side through `EthBuilder`, the reference side through
 
 | statistic | reduction | reference | ours | difference | band | verdict |
 |---|---|---|---|---|---|---|
-| `(global)` `Ethcoax.Delay (sec)` | mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.92e-16 s, -5.7e-12 relative | 1e-15 s | pass |
+| `(global)` `Ethcoax.Delay (sec)` | mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.92e-16 s, -5.7e-12 relative | 3e-14 s | pass |
 | `s0.mac` `Ethcoax.Load (bits/sec)` | sum/time | 100000 | 100000 | 0, bit-identical | 1e-7 | pass |
 | `s1.mac` `Ethcoax.Traffic Received (bits/sec)` | sum/time | 100000 | 100000 | 0, bit-identical | 1e-7 | pass |
 | `s0.mac` `Ethcoax.Transmission Attempts` | mean | 1 | 1 | 0, bit-identical | 1e-12 | pass |
@@ -387,9 +387,78 @@ That is the strongest statement this harness can make, and it is available only 
 operating point was chosen to be collision-free.
 
 **No compared number disagrees.** The one non-zero difference among them is the frame delay,
-6.9e-16 s on 1.2105e-4 s, which is the floating-point accumulation of ~36000 additions of the same
-value: the reference's mean sits 6.6e-16 s above the exact `(1000 + 208)/1e7 + 2.5e-7` and ours
-3e-17 s below it. Three of the four statistics are bit-identical across the two simulators.
+6.9e-16 s on 1.2105e-4 s: the reference's mean sits 6.6e-16 s above the exact
+`(1000 + 208)/1e7 + 2.5e-7` and ours 3e-17 s below it. What that difference *is* - re-derived from
+the staged series on 2026-12-10, after a first write-up got it wrong - is the next subsection.
+Three of the four statistics are bit-identical across the two simulators.
+
+### Where the 6.9e-16 s comes from: both sides difference two absolute times
+
+The first write-up of this called it "the floating-point accumulation of ~36000 additions of the
+same value". That was wrong, and it is wrong in a way worth recording: a naive sum of 36000
+*identical* doubles of value 1.2105e-4, divided by 36000, comes out at 1.2105000000004559e-4, i.e.
++4.6e-17 - fourteen times too small for the measured +6.6e-16, and the wrong sign for our own
+-3.0e-17. The mean is not where the difference is made. **Each individual sample is.**
+
+Reducing the staged series of seed 1 by hand
+(`~/netlab-oracles/opnet/ema/refroot/eth-coax-bus-csmacd/staging/seed-1.txt`, 39961 delay rows,
+printed to 17 decimals) shows that the reference's delay samples take only a handful of distinct
+values, and which value a sample has depends on **when** it was taken:
+
+| submit instant | printed delay | samples in [10, 100) | offset from 1.2105e-4 |
+|---|---|---|---|
+| t in [10, 16) | 0.00012104999999885 | 2401 | -1.15e-15 |
+| t in [16, 32) | 0.00012105000000062 | 6399 | +6.20e-16 |
+| t in [32, 64) | 0.00012104999999707 | 12800 | -2.93e-15 |
+| t in [64, 100) | 0.00012105000000417 | 14400 | +4.17e-15 |
+
+Those are the binades of a double. Each value is exactly `fl(t + d) - t` for a `t` in that binade,
+where `d` is the double nearest 1.2105e-4 - recomputing that expression in double arithmetic
+reproduces **all ten** distinct values of the full series, the three below t = 0.25 s included. So
+the reference's delay sample is the exact difference of two absolute simulation times held as
+doubles: the subtraction itself is exact (the two operands are within a factor of two of each
+other), and what the sample carries is the rounding error of forming the later instant, which
+lands on the double grid at that instant - spacing `ulp(t) = 2^-52 * 2^floor(log2 t)`, so up to
+`ulp(t)/2` of error, 7.1e-15 s just below t = 64 s and 1.42e-14 s up to t = 128 s.
+
+Our side does the same thing: `EthernetMac` stores the submit instant as a double in seconds in
+the frame (`sim/modules/ethernet/src/mac.cpp`, `kSubmitTime`) and subtracts it from
+`op_sim_time_sec()` at reception. Our absolute times are exact picosecond counts, but converting
+two of them to double and subtracting carries the same `ulp(t)`-scale error - recomputed over this
+case's own write schedule, our samples land on the same grid and reach 1.0e-14 s of offset near
+t = 100 s.
+
+A window mean is therefore the sample-count-weighted average of those grid values, and it depends
+on which binades the window covers. Re-reducing the **same** staged file over other windows:
+
+| window | reference mean - 1.2105e-4 |
+|---|---|
+| [10, 100) s (this case) | +6.60e-16 |
+| [20, 100) s | +7.98e-16 |
+| [30, 70) s | **-1.69e-15** |
+| [40, 90) s | +7.62e-16 |
+| [50, 100) s | **+2.18e-15** |
+
+Two of those are outside the 1e-15 s band this case declared until now, so the 1.44x margin at
+[10, 100) was a property of which quantisation values this window happens to cover and not of the
+two models. The band was sized from our side alone ("averaging 36000 picosecond-derived values
+drifts by about 3e-17 s") and never accounted for the reference side's 20x larger per-sample
+noise.
+
+**The band is therefore re-sized from the noise, to 3e-14 s absolute**, and the argument is a
+bound rather than a measurement: each side's sample is the difference of two doubles whose
+magnitude is at most the run duration `T`, so each sample - and hence each window mean, and hence
+the difference of the two means - carries at most `2 * ulp(T)`. For `T` = 100 s, `ulp(T)` is
+2^-46 = 1.4211e-14 s, so the bound is 2.84e-14 s, rounded up to 3e-14. That number is a property
+of `duration_s`, not of this scenario: a longer run needs a wider band, and
+`tests/test_cases.cpp` checks the declared band against `2 * ulp(duration_s)` so it cannot be
+left behind.
+
+It still discriminates by a wide margin. Our own time grid is 1 ps, so the smallest difference
+that could be a *modelling* difference at all is 1e-12 s - 33 times the band - and the frame
+geometry errors this case exists to catch are 1e-7 s per bit of frame size and 6.4e-6 s for the
+64-bit preamble: seven and eight orders of magnitude above it. A band of 3e-14 s accepts the
+arithmetic and refuses everything else.
 
 **One real modelling difference did come out of it**, in a property of a statistic that none of
 this case's reductions looks at, and it is a defect of ours. The raw series - which the probe route
@@ -402,47 +471,79 @@ their side and 0 on ours. It is quantified, left unfixed and written up as issue
 `sim/docs/ethernet.md` - with the note that a statistic's *shape* has to be compared on the series,
 not on a reduction, which is a lesson for every case after this one.
 
-### The window edge, and why one of the four numbers is exact only by one picosecond
+### The window edge: 25.6 % of the write instants in this run would have lost their sample
 
 Two of the four compared numbers are sums of writes over a window, and one of them - `s0`'s offered
-load - has a write sitting exactly on the window's edge. This comparison came within **0.17
-picoseconds** of disagreeing on it. The fact is worth more than the pass. (The other sum, `s1`'s
-received traffic, is written 121.05 us after the generator fires, so its window-edge sample sits
-comfortably inside and its in-window count is 18000 in the raw text as well.)
+load - has a write sitting exactly on the window's edge. (The other sum, `s1`'s received traffic,
+is written 121.05 us after the generator fires, so its edge sample sits comfortably inside and its
+in-window count is 18000 in the raw text as well.) That edge is worth a subsection, and the first
+write-up of it got both the direction and the size of the hazard wrong. Corrected, with every
+figure measured on the staged seed-1 series:
 
 `s0`'s frame at the window start is printed by the reference's converter as
 
     9.999999999999831    1000
 
-- 0.17 ps *below* the measurement window's start of 10 s, because the converter's times carry the
-accumulated drift of repeatedly adding 0.01 s in double precision (by t = 99.99 the drift is
-+14.2 ps). The sample set of the window is half-open `[10, 100)`, so taken at face value that row
-is outside it: the raw text holds **17999** rows in the window, not 18000, its sum is 8 999 000 and
-`sum-per-time` would read **99988.9** against our 100000 - a relative difference of 1.1e-4 against a
-declared band of 1e-7, which is a *failure* by three orders of magnitude.
+- 0.169 ps *below* the measurement window's start of 10 s, because the converter's times carry the
+drift of repeatedly adding 0.01 s in double precision. Taken at face value that row is outside the
+half-open window `[10, 100)`: the raw text would hold **17999** rows, its sum would be 8 999 000,
+and `sum-per-time` would read **99988.9** against our 100000 - a relative difference of 1.1e-4
+against a declared band of 1e-7, a failure by three orders of magnitude.
 
-It reads 100000 because `Sample::time` is a `SimTime`, int64 **picoseconds**, as everything in this
-project is. The parser rounds 9.999999999999831 s to exactly 10 s, the sample lands on the window
-start, and the two sides then count the same 9000 writes. On our side the same instant is exact
-without rounding: 0.1 s and 0.01 s are both whole picosecond counts, so `0.1 + 990 x 0.01` is
-exactly 10 s.
+It reads 100000 because a printed instant becomes a `SimTime`, int64 **picoseconds**, through
+`SimTime::from_seconds`, which is `llround(s * 1e12)`: the rounding is to the NEAREST picosecond.
+So the inclusion rule is not "any instant below the edge is out" but **"an instant is included
+whenever it is no more than 0.5 ps below the edge"**, and the margin here is 0.5 ps against a drift
+of 0.169 ps - a factor of three, not a coin flip. 0.17 ps the *other* way (0.17 ps above 10 s)
+would have been inside too, so the sentence this subsection used to end on - "had the drift been
++0.17 ps instead of -0.17 ps, this case would have reported a failure" - was wrong in both
+direction and magnitude.
 
-So the agreement is real - both simulators did write a frame's load at the 10 s mark - but the
-*reported* agreement survives only because picosecond quantisation resolved a sub-picosecond
-disagreement in the converter's printed text in the direction that matches. Had the drift at that
-instant been +0.17 ps instead of -0.17 ps, this case would have reported a failure caused by
-nothing but double-precision addition in a text formatter.
+**The real hazard is much bigger than one sample, and 0.5 ps does not cover it.** Taking all 9990
+of `s0`'s write instants in the staged seed-1 series and subtracting the exact decimal
+`0.1 + k/100` from each printed value:
 
-**The case-design rule this discovered**, which the coax case itself violates: when a case's numbers
-are sums or counts over a window, the warm-up must not be an exact multiple of the source interval.
-`warmup_s = 10` with `interval_s = 0.01` puts a write exactly on the window edge for every station,
-which is the one place where a picosecond of drift decides a whole sample. A warm-up of 10.005 s
-would put every write half an interval away from the edge and make the comparison insensitive to
-any drift smaller than 5 ms.
+| measured over 9990 write instants | |
+|---|---|
+| drift envelope | **-4.164 ps .. +14.248 ps** |
+| printed more than 0.5 ps early (so *not* rescued by rounding) | **2558 of 9990 = 25.6 %** |
+| the instant at 10 s | -0.169 ps (included, margin 0.331 ps) |
 
-It is **not** changed here. Moving the window would invalidate the ten captured runs, and the
-numbers as they stand are right; the next case gets the offset warm-up, and this paragraph is why.
-(The frame delay and the attempts-per-frame comparisons are unaffected either way: both are means
+Concretely, of the nine whole-second warm-ups a case might have picked, three would have dropped
+their edge sample: 50 s (printed `49.999999999998622`, -1.378 ps), 60 s (-3.368 ps) and 70 s
+(-1.094 ps). 20, 30, 40, 80 and 90 s would not. A 50 s warm-up would have made the offered-load
+comparison read 99980 against 100000 - 2e-4 against a 1e-7 band. So the pass at `warmup_s = 10` is
+a factor-of-three margin on one instant, not the "sub-picosecond coincidence" the first write-up
+described, and nothing about picosecond rounding makes a window edge on a write instant safe in
+general.
+
+**Two things were changed because of this**, neither of them a number:
+
+1. **The design rule, restated as what it is.** A window edge must never coincide with a source
+   write instant: it is the only place where a few picoseconds of the reference's own clock drift
+   decide a whole sample. `warmup_s = 10.005` with `interval_s = 0.01` satisfies it. For a case
+   whose numbers are *sums or counts* there is a second half to the rule - the window length must
+   stay a whole number of source intervals, or the sum stops being exact: `[10.005, 100)` holds
+   8999 writes over 89.995 s and reads 99994.4, while `[10.005, 100.005)` holds 9000 over 90 s and
+   reads 100000 exactly. Offset the warm-up *and* the duration together. Section 8 carries this as
+   a step.
+2. **The reliance on rounding is now explicit instead of incidental.** `Window::edge_tolerance`
+   (`sim/modules/validate/src/reduction.cpp`) snaps a sample whose instant lies within a declared
+   tolerance of a window edge onto that edge - counted at `start`, not counted at `end`, so the
+   window stays half-open and a partition of the time line still counts every sample exactly once.
+   `build_reference` sets it to **1 ns** for reference series only (`kReferenceEdgeTolerance`),
+   which is 70x the measured drift envelope above and seven orders of magnitude below any sample
+   spacing a case uses; our own series keep a tolerance of zero, because our sample instants are
+   exact picosecond counts and a sample near an edge really is near it. It is recorded in the
+   captured file as `meta edge-tolerance`, and re-deriving `opnet.ref` from the ten staging files
+   with it in place reproduces every `value` and `sample` line unchanged - it decides nothing
+   today, which is the point: it decides the same thing next time.
+
+The coax case's own window is **not** moved. The ten captured runs are reduced over `[10, 100)`
+and re-windowing them would mean re-running the reference side; the numbers as they stand are
+right, the 0.331 ps margin is now measured rather than assumed, and the 1 ns tolerance covers the
+whole drift envelope of this run with 70x to spare. The next case gets the offset warm-up.
+(The frame delay and the attempts-per-frame comparisons were never exposed to this: both are means
 of a constant, so one sample more or less cannot move them.)
 
 What it establishes, and what it does not, is in `sim/docs/ethernet.md` section 7. The short form:
@@ -537,20 +638,32 @@ confidence.
    and the derivation are checked against each other, and raise `--require-pass` in
    `CMakeLists.txt` by the number of statistics the case adds - that number is what stops the suite
    from passing with no evidence (section 10).
-4. **Check it runs**: `netlab-validate run <id>`, then
+4. **Place the window off the source's write instants.** A window edge that coincides with a
+   write instant is the one place where a few picoseconds of the reference simulator's own clock
+   drift decide a whole sample, and 25.6 % of the write instants measured in the coax capture
+   drift far enough to lose theirs (section 6, "The window edge"). So `warmup_s` must not be an
+   exact multiple of a periodic source's interval - and for a case whose numbers are sums or
+   counts, offset `duration_s` by the same amount, so that the window length stays a whole number
+   of intervals and the sum stays exact: `warmup_s = 10.005`, `duration_s = 100.005` for a 10 ms
+   source. (`eth-coax-bus-csmacd` predates the rule and documents its own violation; the 1 ns
+   `kReferenceEdgeTolerance` protects a capture either way, but it is a net and not a design.)
+5. **Check it runs**: `netlab-validate run <id>`, then
    `netlab-validate determinism <id>`.
-5. **Write the scenario on the reference side**, as a program - section 13 is the recipe and
+6. **Write the scenario on the reference side**, as a program - section 13 is the recipe and
    `nlcoax.em.c` the worked example. This is the step that used to block every case, and it is now
    the cheapest part: an EMA program, `op_mkema -m <base>`, run it, and both model files are in the
    simulator's model directory.
-6. **Capture the reference numbers.** Besides `opnet_scenario` the case must say how that run
+7. **Capture the reference numbers.** Besides `opnet_scenario` the case must say how that run
    records its statistics - `opnet_probe` (the probe list's base **name**, not a path) or
    `opnet_record_gstats = true` - because the batch runner records nothing without one of them.
    Prefer the probe route: it reaches local statistics too, and with `capture mode "normal"` on
    every probe it records every sample. Then `netlab-validate capture-reference <id>` writes
    `opnet.ref`, which takes precedence automatically. Capture into a staging root **outside** the
    repository and copy only `opnet.ref` in: the staging files are the reference simulator's own
-   converter output.
+   converter output. A captured file records the window and the run length it was reduced over
+   (`meta window`, `meta case-duration`) and `run_case` refuses to compare against it once either
+   has changed, so a window edit after a capture is an error with a message and not a quiet
+   mismatch - re-capture, or re-derive the file from the staging text with `parse-export`.
 
 A case that cannot run yet is written anyway, with `state = Pending` and a `blocked_by` saying what
 it waits for; it appears in every report as `no-reference` with the reason, and its description must
@@ -636,9 +749,13 @@ in the suite.
     the wrong conclusion survived. A multi-statistic capture is now one conversion per pattern.
   - the base name handed to `-m` does pick up the run's `-DES-<n>` output set, as the help said.
   - the composition of a *global* statistic's hierarchical name is `<group>.<statistic>` with no
-    node path - measured. So is the composition of a *local* one, as of 2026-12-10:
-    `<network>.<node>.<group>.<statistic>`, with the annotation column reading "<node> of
-    <network>" (the probe route; issue E-V2 is withdrawn).
+    node path - measured. So is the composition of a *local* one, but ~~`<network>.<node>.<group>.<statistic>`,
+    with the annotation column reading "<node> of <network>"~~ **is the composition only when the
+    probe names no module**, which is what the shipped probe files do and where that first reading
+    came from. Measured on our own probe list, whose probes DO name a module:
+    `<subnet>.<node>.<module>.<group>.<statistic>`, annotation "<module> of <subnet>.<node>" -
+    sections 6 and 13, and `tools/opnet/README.md`. Writing the pattern without the module is the
+    one mistake that makes it match nothing, and it cost one whole empty capture.
 * The scalar text layout is guessed: the scalar parser is deliberately loose (name, then a number)
   and is the least trustworthy part of the module. The vector path is the one to rely on. (The
   module originally drove `op_cvos` here; reading the batch tools' help showed that a batch run

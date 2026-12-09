@@ -234,11 +234,20 @@ ValidationCase eth_coax_bus() {
     c.duration_s = 100.0;
     // KNOWN WEAKNESS, measured and deliberately not changed here: a warm-up that is an exact
     // multiple of `interval_s` puts a statistic write exactly on the window edge for every
-    // station, and the reference converter's printed times carry picoseconds of
-    // double-precision drift there. The two sides agree only because SimTime quantises to
-    // picoseconds in the matching direction; 0.17 ps the other way and the offered-load
-    // comparison would have read 99988.9 against 100000. Moving the window would invalidate the
-    // ten captured runs, so it stays; the next case gets an offset warm-up (10.005 s). See
+    // station, and the reference converter's printed times carry its own clock drift there -
+    // measured over this run's 9990 write instants: -4.164 ps to +14.248 ps.
+    // SimTime::from_seconds is llround(s * 1e12), so a printed instant is included whenever it is
+    // no more than 0.5 ps BELOW the edge; the instant at 10 s is printed 0.169 ps early, so it is
+    // in with a factor-three margin (and 0.17 ps the OTHER way would have been in as well - the
+    // first write-up of this had the direction backwards). What the rounding does NOT do is make
+    // the arrangement safe: 2558 of those 9990 instants (25.6 %) are printed more than 0.5 ps
+    // early, and a warm-up of 50, 60 or 70 s would each have dropped its edge sample and made the
+    // offered load read ~99980 against 100000.
+    // Not changed: re-windowing would mean re-running the reference side. Two things guard it
+    // instead - build_reference reduces a reference series with kReferenceEdgeTolerance (1 ns,
+    // 70x the measured envelope), and the rule is now a step in "adding a case": offset the
+    // warm-up off the write instants AND offset the duration by the same amount so the window
+    // length stays a whole number of intervals (10.005 / 100.005 here). See
     // sim/docs/validation.md section 6, "The window edge".
     c.warmup_s = 10.0;
     // The medium and every tap must share a partition - the lookahead between two taps is the tap
@@ -252,10 +261,21 @@ ValidationCase eth_coax_bus() {
         // probe route as well as under `-record_gstats TRUE`. That pattern is attested, not guessed.
         // CAPTURED 2026-12-10: the reference simulator's mean over ten runs is
         // 0.00012105000000066155 s against our 0.00012104999999996998 s - a difference of 6.9e-16 s,
-        // 5.7 parts in 10^12, inside the 1e-15 band. Both sides are deterministic here, so the
-        // verdict is the exact check and not a t-test, and the two means bracket the closed form.
+        // 5.7 parts in 10^12. Both sides are deterministic here, so the verdict is the exact check
+        // and not a t-test, and the two means bracket the closed form.
+        // BAND, sized from the arithmetic and not from the margin (see sim/docs/validation.md
+        // section 6, "Where the 6.9e-16 s comes from"): both sides compute the delay as the
+        // difference of two absolute simulation times held as DOUBLES, so a sample lands on the
+        // double grid at its own instant and carries up to ulp(t) of error - which is 1.42e-14 s
+        // for t near 100 s, twenty times the 1e-15 this case declared at first. The bound on the
+        // difference of the two window means is therefore 2 * ulp(duration_s) = 2.84e-14 s,
+        // rounded up to 3e-14. It is a function of the duration, so test_cases.cpp pins it to
+        // 2 * ulp(duration_s); a longer run needs a wider band. No relative term: the noise is
+        // ulp(TIME), which has nothing to do with the size of the delay. It still refuses
+        // everything this case exists to catch - 1 ps, the finest difference our own time grid can
+        // represent, is 33x the band, and one bit of frame size is 1e-7 s.
         stat("(global)", "Ethcoax.Delay (sec)", Reduction::Mean, "frame delay", "sec",
-             EquivalenceBand{.absolute = 1e-15, .relative = 1e-12}, "Ethcoax.Delay (sec)",
+             EquivalenceBand{.absolute = 3e-14}, "Ethcoax.Delay (sec)",
              "exact: (payload + 208)/rate + one tap spacing = 120.8 us + 0.25 us. The 208 bits are the MAC header "
              "including the 64-bit preamble; the delay is measured from the instant the frame is built at the "
              "sending MAC to the instant it is decapsulated at the receiving one, so it contains the whole "

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <string>
 #include <vector>
@@ -196,6 +197,26 @@ TEST_CASE("the coax case's captured reference is paired with our seeds and exact
             CHECK(t.opnet_pattern.find(".mac.Ethcoax.") != std::string::npos);
         else
             CHECK(t.opnet_pattern == "Ethcoax.Delay (sec)");
+    }
+
+    // The delay band is sized from the ARITHMETIC and not from the margin the capture happened to
+    // leave: both sides form the frame delay as the difference of two absolute simulation times
+    // held as doubles, so one sample carries up to ulp(t) of rounding error and the difference of
+    // the two window means at most 2 * ulp(duration_s). Pinned here because the bound grows with
+    // the run: a case that is later lengthened must not keep a band derived for a shorter one.
+    // See sim/docs/validation.md section 6, "Where the 6.9e-16 s comes from".
+    {
+        const StatTarget* delay = c->find_stat("(global)|Ethcoax.Delay (sec)|mean");
+        REQUIRE(delay != nullptr);
+        const double ulp_t =
+            std::nextafter(c->duration_s, std::numeric_limits<double>::infinity()) - c->duration_s;
+        CHECK(ulp_t > 0);
+        CHECK(delay->band.absolute >= 2 * ulp_t);
+        // No relative term: the noise is ulp(TIME) and has nothing to do with the size of the
+        // delay, so a relative band would be the wrong shape even where it is numerically inert.
+        CHECK(delay->band.relative == 0.0);
+        // ... and it still refuses a difference our own picosecond time grid could represent.
+        CHECK(delay->band.absolute < 1e-12);
     }
 
     auto bundle = load_reference_bundle(reference_root(), c->id);

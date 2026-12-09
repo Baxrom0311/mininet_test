@@ -145,7 +145,7 @@ window [10, 100) s, reference numbers from `sim/validation/reference/eth-coax-bu
 
 | statistic | reduction | reference | ours | difference | band | verdict |
 |---|---|---|---|---|---|---|
-| `(global)` `Ethcoax.Delay (sec)` | mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.92e-16 s (-5.7e-12 relative) | 1e-15 s | pass |
+| `(global)` `Ethcoax.Delay (sec)` | mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.92e-16 s (-5.7e-12 relative) | 3e-14 s | pass |
 | `s0.mac` `Ethcoax.Load (bits/sec)` | sum/time | 100000 | 100000 | 0 (bit-identical) | 1e-7 | pass |
 | `s1.mac` `Ethcoax.Traffic Received (bits/sec)` | sum/time | 100000 | 100000 | 0 (bit-identical) | 1e-7 | pass |
 | `s0.mac` `Ethcoax.Transmission Attempts` | mean | 1 | 1 | 0 (bit-identical) | 1e-12 | pass |
@@ -156,11 +156,17 @@ the reference give the same number to the last bit, so the verdict rule takes th
 it is only available because the operating point was chosen to be collision-free.
 
 **No compared number disagrees.** The one non-zero difference among them is the frame delay,
-6.9e-16 s on a 1.2105e-4 s quantity - 5.7 parts in 10^12, which is the floating-point
-accumulation of ~36000 additions of the same value and not a modelling difference. (A difference
-that is *not* in any of these four numbers did come out of the same capture: E-V5.) The two sides
-even bracket the exact closed form: the reference's mean sits 6.6e-16 s above
-`(1000 + 208)/1e7 + 2.5e-7` and ours 3e-17 s below it.
+6.9e-16 s on a 1.2105e-4 s quantity - 5.7 parts in 10^12, and it is arithmetic rather than a
+modelling difference. Both sides compute the delay as the difference of two absolute simulation
+times held as **doubles** (ours in `EthernetMac`: the submit instant goes into the frame as a
+double in seconds and is subtracted at reception), so every sample lands on the double grid at
+its own instant and carries up to `ulp(t)` of error - 1.4e-14 s for t near 100 s. The reference's
+in-window samples take exactly four distinct values, one per binade of t, and the window mean is
+their weighted average; the derivation, the measured values and the re-sized band (3e-14 s, from
+`2 * ulp(duration)`) are in `sim/docs/validation.md` section 6. (A difference that is *not* in any
+of these four numbers did come out of the same capture: E-V5.) The two sides still bracket the
+exact closed form: the reference's mean sits 6.6e-16 s above `(1000 + 208)/1e7 + 2.5e-7` and ours
+3e-17 s below it.
 
 What this does and does not establish:
 
