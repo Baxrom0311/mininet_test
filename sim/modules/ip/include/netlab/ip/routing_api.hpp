@@ -63,11 +63,24 @@ public:
     // Re-installation hook: the FIB calls it when this protocol's backup route must become
     // active again because the owner withdrew (spec 13.2).
     void set_install_hook(RouteProto proto, std::int64_t source_id, InstallHook hook);
-    // Redistribution sink: ADD/UPDATE/WITHDRAW of every FIB change (spec 13.7). Every protocol
-    // instance has its own subscription, keyed like the install hook, so two protocols in one
-    // node both see the whole sequence; the sinks are called in (protocol, source_id) order.
-    void set_redistribution_sink(RouteProto proto, std::int64_t source_id, RedistSink sink);
-    void clear_redistribution_sink(RouteProto proto, std::int64_t source_id);
+    // Redistribution (spec 13.6): a protocol registers its own process with the table and is
+    // then told about every FIB change by a *process interrupt* with code `kCodeRedistribute`
+    // (-100) carrying an `ip_ext_route` ICI, whose single `redist info` attribute holds
+    // {entry copy, redistribution type, table}. It must be called from inside an invocation of
+    // the protocol's own process, which is where the handle comes from.
+    //
+    // A callback would run inside the installing protocol's own call; the interrupt runs as a
+    // separate event at the same simulation time, after the installer returned, and that
+    // difference is observable in the event order.
+    // `redist_sources` names the source protocols this process redistributes from. A process
+    // registered without any is never interrupted for a route change, which is the state of a
+    // protocol that has not configured redistribution.
+    bool register_routing_process(RouteProto proto, std::int64_t source_id,
+                                  std::vector<RouteProto> redist_sources = {});
+    void unregister_routing_process(RouteProto proto, std::int64_t source_id);
+    // The payload of the interrupt currently being handled, or nullptr. The caller owns it and
+    // frees it with `Fib::redist_info_destroy`.
+    static RedistInfo* redist_info_of_current_interrupt();
 
     const Fib& fib() const { return md_->fib; }
     Fib& fib() { return md_->fib; }
