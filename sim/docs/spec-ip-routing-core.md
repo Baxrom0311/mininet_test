@@ -15,29 +15,46 @@ its section 13. **This spec is the control plane**: the part every routing proto
 the two overlap, this one is the finer-grained of the two and supersedes it; section 23 lists the
 places where I corrected or sharpened the earlier text.
 
-Files inspected (all under `~/opnet_std/std/`):
-`ip/ip_cmn_rte_table.ex.c` (route table, ~310 kB — the central file of this spec),
-`ip/ip_rte_support.ex.c`, `ip/ip_rte_sup_v4.ex.c`, `ip/ip_rte_table_v4.ex.c`,
-`ip/ip_rtab_sup_v4.ex.c`, `ip/ip_rte_map_support.ex.c`, `ip/ip_acl_support.ex.c`,
-`ip/ip_ot_support.ex.c`, `ip/ip_notif_log_support.ex.c`,
-`ip/ip_rte_central_cpu.pr.c`, `ip/ip_rte_central_cpu.pr.m`, `ip/ip_rte_distrib_cpu.pr.c`,
-`ip/ip_rte_distrib_cpu.pr.m`, `ip/ip_rte_slot.pr.c`, `ip/ip_rte_slot.pr.m`, `ip/ip_rte_slot.ex.c`,
-`ip/ip_dispatch.pr.c`, `ip/ip_dispatch.pr.m`,
-`ip/ip_ext_route.ic.m`, `ip/ip_rte_req_v4.ic.m`, `ip/ip_rte_ind_v4.ic.m`,
-`ip/ip_rte_table_import.ic.m`, `ip/ip_rte_slot.ic.m`,
-`include/ip_cmn_rte_table.h`, `include/ip_rte_v4.h`, `include/ip_rte_support.h`,
-`include/ip_rte_table_v4.h`, `include/ip_rte_map_support.h`, `include/ip_acl_support.h`,
-`include/ip_rte_slot.h`, `include/ip_notif_log_support.h`, `include/dci_redistribution.h`,
-`rip/rip_v3.pr.c`, `rip/rip_v3.pr.m`, `ospf/ospf_v2.pr.m`, `bgp/bgp.pr.m`, `eigrp/eigrp.pr.m`,
-`igrp/igrp.pr.m`, `isis/isis.pr.m`, `inet/ethernet4_slip8_gtwy_adv.nd.m`.
+Files read for this spec (all under `~/opnet_std/std/`). Those marked ● were read in full or in
+the parts this spec cites; those marked ○ were read only for the one fact attributed to them.
 
-Reading method: `.ex.c`, `.pr.c` and `.h` are plain text and were read directly. `.pr.m`, `.nd.m`
-and `.ic.m` are binary model files; their attribute trees, symbol maps and defaults were recovered
-by extracting printable runs (`python3` + a printable-run regex) and reading the resulting
-sequences. In that encoding an attribute appears as: name, then the **default value**, then the
-symbol-map entries (label, and for string symbols the value). Numeric symbol *values* are stored
-binary and do not appear, so a numeric symbol map is recorded here by its labels only; every such
-case is flagged.
+Plain text:
+● `ip/ip_cmn_rte_table.ex.c` (route table, ~310 kB — the central file of this spec),
+● `ip/ip_rte_table_v4.ex.c` (static table), ● `ip/ip_rte_map_support.ex.c` (policy engine),
+● `ip/ip_ot_support.ex.c` (export/import), ● `ip/ip_notif_log_support.ex.c` (log entries),
+● `ip/ip_rte_slot.ex.c`, ● `ip/ip_dispatch.pr.c` (initialisation, wake-up, registry, export
+driver, router id), ● `ip/ip_rte_central_cpu.pr.c`, ● `ip/ip_rte_distrib_cpu.pr.c`,
+● `rip/rip_v3.pr.c` (the model client of the redistribution configuration),
+○ `ip/ip_rte_support.ex.c` (the two default-metric functions only),
+○ `ip/ip_rtab_sup_v4.ex.c` (the classful "fast address" conversion only),
+○ `ip/ip_rte_sup_v4.ex.c`, ○ `ospf/ospf_v2.pr.c`, ○ `eigrp/eigrp.pr.c`, ○ `bgp/bgp.pr.c`,
+○ `isis/isis.pr.c`, ○ `rip/rip_ng.pr.c` (the registry publication and matrix-install sites only).
+
+Headers: ● `include/ip_cmn_rte_table.h`, ● `include/ip_rte_map_support.h`,
+● `include/ip_acl_support.h`, ● `include/ip_rte_slot.h`, ● `include/dci_redistribution.h`,
+● `include/oms_routing_convergence.h`, ○ `include/ip_rte_v4.h`, ○ `include/ip_rte_support.h`,
+○ `include/ip_rte_table_v4.h`, ○ `include/ip_addr_v4.h`, ○ `include/ip_ot_support.h`,
+○ `include/eigrp_summary_support.h`, ○ `include/eigrp_redist_support.h`.
+
+Binary model files: ● `ip/ip_dispatch.pr.m`, ● `ospf/ospf_v2.pr.m`, ● `rip/rip_v3.pr.m`,
+● `igrp/igrp.pr.m`, ● `eigrp/eigrp.pr.m`, ● `bgp/bgp.pr.m`, ● `isis/isis.pr.m`,
+● `ip/ip_ext_route.ic.m`, ● `ip/ip_rte_req_v4.ic.m`, ● `ip/ip_rte_ind_v4.ic.m`,
+● `ip/ip_rte_table_import.ic.m`, ● `ip/ip_rte_slot.ic.m`.
+
+Facts taken over from [`spec-ip-icmp.md`](spec-ip-icmp.md) rather than re-read here are marked as
+such at the point of use; everything else in this document was read for this document.
+
+Reading method: `.ex.c`, `.pr.c` and `.h` are plain text and were read directly. `.pr.m` and
+`.ic.m` are binary model files; their attribute trees, symbol maps and defaults were recovered in
+two steps. First, printable runs were extracted with a small script (`python3` + a printable-run
+regex) to locate an attribute by name. Second, the bytes around that offset were read as hex: an
+attribute is stored as a big-endian 32-bit name length, the name, a fixed header (range limits and
+a type code), then the **default value** — as a length-prefixed string for a string/symbol
+attribute, or as a 32-bit integer for an integer attribute — then the symbol map as a sequence of
+(length-prefixed label, 32-bit value) pairs. Numeric symbol values therefore *are* recoverable and
+several are quoted in this document (the multipath threshold's `Unlimited` = −1, the load-balancing
+options 0 and 1, the administrative-weight symbol sets); where a value did not decode cleanly it is
+flagged, and section 26 lists the one case where it mattered.
 
 Scope: the IPv4 control plane shared by all routing protocols — the common route table (FIB) with
 its sources, distances, metrics, multipath, backups, defaults and resolution lists; static and
@@ -244,8 +261,13 @@ hook up under `routing information <n>` **in quotes** for OSPF and EIGRP, and un
 including the quote characters for OSPF and EIGRP].
 
 That quoting detail is load-bearing: the attribute name OSPF must publish is literally
-`"routing information 0"` with the quotes included in the name. UNVERIFIED whether OSPF publishes
-it with quotes (I did not read the OSPF publication site); the lookup side is VERIFIED.
+`"routing information 0"` with the quotes included in the name. VERIFIED on **both** sides:
+ospf_v2.pr.c builds the attribute name with the format `"\"routing information %d\""` from the
+process tag (and additionally publishes a plain `routing information` for its first process), and
+eigrp.pr.c builds the same quoted form from its AS id; ip_cmn_rte_table.ex.c builds the identical
+string on the lookup side. The same convention appears a third time for `"router id %d"`, which
+ip_dispatch.pr.c reads from OSPF's record (section 18.2). IS-IS, BGP, RIP and RIPng publish the
+plain, unquoted `routing information`. VERIFIED [isis.pr.c, bgp.pr.c, rip_v3.pr.c].
 
 ### 3.3 The install-procedure record
 
@@ -1237,9 +1259,11 @@ static_route_add(table, static_table, prefix, next_hop, port_info, admin_distanc
     add(table, nil, prefix, next_hop, port_info, metric 0, STATIC, admin_distance)
 ```
 
-VERIFIED [ip_cmn_rte_table.ex.c, the static-route-add function]. Metric **0** at parse time;
-**1** when the route is re-installed through the install procedure during backup promotion.
-VERIFIED [ip_rte_table_v4.ex.c] (already recorded in spec-ip-icmp 13.1).
+VERIFIED [ip_cmn_rte_table.ex.c, the static-route-add function]. Metric **0** at parse time —
+the parser passes the named constant whose value is 0 — and the literal **1** when the route is
+re-installed through the install procedure during backup promotion. VERIFIED
+[ip_rte_support.h declares the static-route metric constant as 0; ip_rte_table_v4.ex.c passes it in
+the parse path and passes the literal 1 in the install procedure].
 
 A static route whose next hop is an interface name, Null0 or an unnumbered interface skips
 resolution entirely and is installed immediately. VERIFIED [ip_cmn_rte_table.ex.c, the guard
@@ -1251,6 +1275,35 @@ The IP root publishes the static table's `{table handle = the static table, inst
 as the registry attribute `routing information` on IP's **own** registry record, which is how the
 promotion path of 8.3.1 reaches it. VERIFIED [ip_dispatch.pr.c, the publication; ip_cmn_rte_table.ex.c,
 the Static case of the promotion switch uses IP's own record handle].
+
+The procedure itself is the *prefix* form (8.3.2) and is simple:
+
+```
+static_install(static_table, cmn_table, dest_prefix):
+    family = family(dest_prefix)
+    for each row in static_table.resolved_static_route_lists[family]:        # in list order
+        if row.dest_prefix == dest_prefix:
+            port_info = local_network_lookup(row.next_hop)
+            add(cmn_table, src_obj = row, dest_prefix, row.next_hop, port_info,
+                metric = 1, proto = Static, admin_distance = row.admin_weight)
+    return SUCCESS
+```
+
+VERIFIED [ip_rte_table_v4.ex.c, the route-install function]. Two consequences: the source object
+handed to the table is the **static row** (so a route map matching a static route matches the
+configuration row, which is why the static package registers its own access/match/print callbacks),
+and because the loop does not stop at the first hit, **two configured static rows with the same
+prefix are both re-installed** — the second becomes a second next hop at metric 1. A plain
+configuration parse would have produced the same two hops at metric 0; after a promotion they both
+read metric 1.
+
+The static package registers its own route-map callbacks and print procedure for protocol code 7 at
+table-creation time, mirroring what the route table does for code 0. VERIFIED
+[ip_rte_table_v4.ex.c, the two registrations; ip_cmn_rte_table.h declares the static access, match
+and print entry points]. Note that the creator of a dynamic-routing-info record initialises the
+table handle and the classful install procedure but **not** the prefix-form procedure. VERIFIED
+[ip_rte_table_v4.ex.c, the record creator]. The allocation is zero-filled, so the field is nil
+rather than garbage, but an implementation should initialise both explicitly.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -2169,8 +2222,25 @@ packet size, allocation failure). VERIFIED [both files].
 ### 17.5 The one ICI the slot model uses
 
 `ip_rte_slot` carries exactly one attribute, `packet`, of type structure, default nil. VERIFIED
-[ip_rte_slot.ic.m, extracted]. It is how a line-card slot hands an already-processed packet to the
-backplane CPU as a process interrupt.
+[ip_rte_slot.ic.m, extracted]. It is how one slot hands a packet to another through the backplane:
+
+```
+slot_forward(packet, slot_index, shared):     # shared = {num_slots, slot handles[], cpu handle,
+                                              #           forwarding_rate in bits/s}
+    if shared.forwarding_rate < 0:            # "Not Used": no backplane delay
+        invoke(shared.slot_handles[slot_index], packet)        # direct invocation, same event
+    else:
+        delay = total_size_bits(packet) / shared.forwarding_rate
+        ici = ici_create("ip_rte_slot"); ici_attr_set(ici, "packet", packet); ici_install(ici)
+        intrpt_schedule_process(shared.slot_handles[slot_index], now + delay, 89)
+        ici_install(nil)
+```
+
+VERIFIED [ip_rte_slot.ex.c, the whole file is this one function; ip_rte_slot.h declares the
+interrupt code **89** and the parent-to-child memory structure]. So `Backplane Transfer Rate` =
+`Not Used` makes the inter-slot hand-off free *and synchronous* (a direct invocation inside the
+same event), while any configured rate makes it a separate event `size/rate` seconds later. That
+is an observable difference in event ordering, not only in delay.
 
 ### 17.6 What this means for the control plane
 
@@ -3026,10 +3096,18 @@ happen at simulation time 0, in different initialisation phases of the IP root; 
 kernel's event ordering decides. Our implementation fixes the order (connected routes first) and
 test 2 of section 25 pins it down. Carried over from section 4.
 
-26.9 **The classful "fast address" conversion** used by the classful install procedures (RIP, IGRP).
-I verified the guard around it — an unconvertible destination means nothing is re-installed, with
-IS-IS and EIGRP exempt — but not the conversion itself, so I cannot say exactly which destinations
-are convertible. Section 8.3.2.
+26.9 **Which destinations the classful "fast address" conversion accepts.** I did read the
+conversion: it is a lookup of the address in a *global, network-wide* table of the IP networks that
+exist in the simulation (the "NATO" networks table), returning a small integer index, or the
+invalid sentinel −1; on a miss it writes a line (time, module hierarchical name, the address) into
+a separate address-error log file and writes one simulation-log entry pointing at that file.
+VERIFIED [ip_rtab_sup_v4.ex.c, the network-conversion function]. What I could **not** verify is how
+that global table is populated — which addresses and networks get registered into it and when — so
+I cannot say for a given prefix whether the conversion succeeds. Section 8.3.2. Note that
+`ip_dispatch.pr.c` deliberately adds the destinations of configured static routes to that table so
+that statically configured but otherwise absent networks can still be redistributed. VERIFIED
+[ip_dispatch.pr.c, the call that passes `Static Routing Table`, `Destination Address`,
+`Subnet Mask` and the class-based mask sentinel].
 
 26.10 **The Patricia-tree package's own behaviour** beyond the four operations the route table uses
 (add-keeping-existing returning the existing entry, address lookup = longest prefix match, access by
