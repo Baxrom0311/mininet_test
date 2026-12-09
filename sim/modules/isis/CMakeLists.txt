@@ -21,7 +21,8 @@ target_link_libraries(netlab_isis PUBLIC netlab_core netlab_kernel netlab_packet
 add_executable(netlab_isis_tests
     tests/test_id.cpp
     tests/test_pdu.cpp
-    tests/test_graph.cpp)
+    tests/test_graph.cpp
+    tests/test_adjacency.cpp)
 target_include_directories(netlab_isis_tests PRIVATE tests)
 target_link_libraries(netlab_isis_tests PRIVATE netlab_isis Catch2::Catch2WithMain)
 add_test(NAME netlab_isis_tests COMMAND netlab_isis_tests)

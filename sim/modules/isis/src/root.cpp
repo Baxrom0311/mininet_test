@@ -158,10 +158,19 @@ void Isis::init_enter() {
     (void)op_intrpt_disable(IntrptType::Recover, -1);
 }
 
-void Isis::init_exit() {
+void Isis::latch_event() {
     ev_type_ = op_intrpt_type().value_or(IntrptType::Invalid);
     ev_code_ = op_intrpt_code().value_or(0);
     ev_strm_ = ev_type_ == IntrptType::Stream ? op_intrpt_strm().value_or(-1) : -1;
+    ev_iface_ = kIntfIndexInvalid;
+    if (ev_type_ != IntrptType::Stream) return;
+    if (const packet::Ici* ici = op_intrpt_ici().value_or(nullptr); ici != nullptr) {
+        if (auto v = ici->get_int("incoming_intf_index")) ev_iface_ = static_cast<std::int32_t>(*v);
+    }
+}
+
+void Isis::init_exit() {
+    latch_event();
     // A packet that arrives before IS-IS is active is destroyed (spec 1.1).
     if (ev_type_ == IntrptType::Stream && ev_strm_ >= 0) {
         if (auto pk = op_pk_get(ev_strm_)) (void)op_pk_destroy(*pk);
@@ -169,15 +178,11 @@ void Isis::init_exit() {
 }
 
 void Isis::wait_exit() {
-    ev_type_ = op_intrpt_type().value_or(IntrptType::Invalid);
-    ev_code_ = op_intrpt_code().value_or(0);
-    ev_strm_ = ev_type_ == IntrptType::Stream ? op_intrpt_strm().value_or(-1) : -1;
+    latch_event();
 }
 
 void Isis::idle_exit() {
-    ev_type_ = op_intrpt_type().value_or(IntrptType::Invalid);
-    ev_code_ = op_intrpt_code().value_or(0);
-    ev_strm_ = ev_type_ == IntrptType::Stream ? op_intrpt_strm().value_or(-1) : -1;
+    latch_event();
 }
 
 void Isis::net_check_enter() { config_error_ = !proc_init(); }
@@ -460,9 +465,7 @@ void Isis::start_processing() {
     pending_interrupts_process();
 }
 
-void Isis::park_interrupt() {
-    parked_.push_back(Parked{ev_type_, ev_code_, ev_strm_});
-}
+void Isis::park_interrupt() { parked_.push_back(Parked{ev_type_, ev_code_, ev_strm_, ev_iface_}); }
 
 void Isis::pending_interrupts_process() {
     std::vector<Parked> parked;
@@ -472,6 +475,7 @@ void Isis::pending_interrupts_process() {
         ev_type_ = p.type;
         ev_code_ = p.code;
         ev_strm_ = p.strm;
+        ev_iface_ = p.iface;
         if (isis_message_rcvd()) {
             message_receive();
         } else if (routing_table_calc_cond()) {
@@ -508,13 +512,9 @@ void Isis::message_receive() {
         (void)op_pk_destroy(*pk);
         return;
     }
-    std::int32_t iface_index = kIntfIndexInvalid;
-    if (const packet::Ici* ici = op_intrpt_ici().value_or(nullptr); ici != nullptr) {
-        if (auto v = ici->get_int("incoming_intf_index")) iface_index = static_cast<std::int32_t>(*v);
-    }
     sys.stats.count_received(pk->size_bits());
     (void)op_pk_destroy(*pk);
-    message_process(iface_index, std::move(*pdu));
+    message_process(ev_iface_, std::move(*pdu));
 }
 
 void Isis::message_process(std::int32_t iface_index, Pdu&& pdu) {

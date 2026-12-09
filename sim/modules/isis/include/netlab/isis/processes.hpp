@@ -54,6 +54,7 @@ private:
     // transition actions
     void start_processing();
     void park_interrupt();
+    void latch_event();
     void message_receive();
     void routing_table_calc_wrapper();
     void failure_recovery();
@@ -82,10 +83,15 @@ private:
     process::IntrptType ev_type_ = process::IntrptType::Invalid;
     int ev_code_ = 0;
     int ev_strm_ = -1;
+    // The receiving interface index out of IP's indication ICI, latched with the rest of the
+    // event: an interrupt parked in `Wait` is replayed after its ICI is gone, so the index has
+    // to travel with the parked entry (spec 4.1, 4.5 and 21.4).
+    std::int32_t ev_iface_ = -1;
     struct Parked {
         process::IntrptType type = process::IntrptType::Invalid;
         int code = 0;
         int strm = -1;
+        std::int32_t iface = -1;
     };
     std::vector<Parked> parked_;
     bool replaying_ = false;
