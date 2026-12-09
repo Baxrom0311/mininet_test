@@ -54,6 +54,10 @@ const FsmDef& OspfRoot::table() {
         d.state_vars = {"OspfT_Module_Data module_data", "OspfT_Process_Data process_data_array[]",
                         "int as_count", "int ospf_router_ip_outstrm"};
         d.intrpts.begsim = true;
+        // Spec 3: the root process has FAILURE_OR_RECOVERY arcs, so the module's failure and
+        // recovery interrupts are enabled (the `Import_rte_table` state disables them again).
+        d.intrpts.failure = FailMode::LocalOnly;
+        d.intrpts.recovery = FailMode::LocalOnly;
         d.doc = "OSPF root process: one per node, owns the module data and every OSPF process.";
         return d;
     }();
@@ -283,13 +287,30 @@ void OspfRoot::forward_packet() {
 void OspfRoot::fail_recover() {
     if (data_ == nullptr) return;
     OspfModuleData& md = *data_;
+    const IntrptType t = op_intrpt_type().value_or(IntrptType::Invalid);
+    if (t == IntrptType::Fail || t == IntrptType::Recover) {
+        // A node-level failure or recovery: every interface of every process follows, and the
+        // process stops originating LSAs while it is down (spec 8.7's `ospf_active` gate).
+        const bool node_up = t == IntrptType::Recover;
+        for (const auto& router : md.routers) {
+            if (!router->started) continue;
+            router->ospf_active = node_up;
+            for (const auto& intf : router->interfaces) {
+                if (intf->is_virtual() || !intf->proc_handle.valid()) continue;
+                intf->connected = node_up;
+                interface_invoke(*intf, node_up ? InterfaceEvent::IntfUp : InterfaceEvent::IntfDown);
+            }
+        }
+        return;
+    }
+    // Otherwise one of IP's observer events, which names the interface it concerns.
     if (!md.ip.attached()) return;
     const ip::FailRecEvent& ev = md.ip.last_event();
     const bool up = ev.code == ip::kCodeLinkRecover || ev.code == ip::kCodeNodeRecover;
     for (const auto& router : md.routers) {
         if (!router->started) continue;
         for (const auto& intf : router->interfaces) {
-            if (intf->is_virtual()) continue;
+            if (intf->is_virtual() || !intf->proc_handle.valid()) continue;
             if (ev.iface_index >= 0 && intf->interface_num != ev.iface_index) continue;
             intf->connected = up;
             interface_invoke(*intf, up ? InterfaceEvent::IntfUp : InterfaceEvent::IntfDown);

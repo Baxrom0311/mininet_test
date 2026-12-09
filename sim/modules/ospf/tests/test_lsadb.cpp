@@ -396,6 +396,117 @@ TEST_CASE("acceptance 39: a flush sets the age to MaxAge and the purge removes i
     (void)in_process_at(std::move(script), 6.0);
 }
 
+TEST_CASE("acceptance 29: a Backup interface acknowledges nothing from a router that is neither DR nor BDR") {
+    auto fx = std::make_shared<LsaFixture>("1.1.1.1");
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [fx] {
+        OspfInterface& i = fx->add_iface("10.0.0.1", "255.255.255.0", InterfaceState::Backup);
+        i.dr_id = a4("5.5.5.5");
+        i.backup_dr_id = a4("1.1.1.1");  // we are the BDR
+        OspfNeighbor& sender = fx->add_neighbor(i, "2.2.2.2", "10.0.0.2", NeighborState::Full);
+        auto lsa = std::make_shared<Lsa>();
+        lsa->header = lsa_header_create(LsaType::RouterLinks, a4("2.2.2.2"), a4("2.2.2.2"),
+                                        fx->router.next_lsa_seq());
+        FloodContext ctx;
+        ctx.rcvd_nbr = &sender;
+        ctx.self_orig = false;
+        ctx.received_from_dr = false;  // the sender is neither DR nor BDR
+        CHECK(!interface_flood(fx->area(), i, lsa, ctx));
+        CHECK(i.delayed_ack_list.empty());
+        CHECK(sender.acks_direct == 0);
+    });
+    script.emplace_back(2.0, [fx] {
+        // With a second adjacent neighbour the LSA goes on its retransmission list, and the
+        // Backup interface still acknowledges nothing and still floods nothing.
+        OspfInterface& i = *fx->router.interfaces.front();
+        OspfNeighbor& other = fx->add_neighbor(i, "3.3.3.3", "10.0.0.3", NeighborState::Full);
+        OspfNeighbor& sender = *i.neighbors.front();
+        auto lsa = std::make_shared<Lsa>();
+        lsa->header = lsa_header_create(LsaType::RouterLinks, a4("2.2.2.2"), a4("2.2.2.2"),
+                                        fx->router.next_lsa_seq());
+        FloodContext ctx;
+        ctx.rcvd_nbr = &sender;
+        ctx.received_from_dr = false;
+        CHECK(!interface_flood(fx->area(), i, lsa, ctx));
+        CHECK(other.ls_transmit_list.size() == 1);
+        CHECK(i.delayed_ack_list.empty());
+        CHECK(sender.acks_direct == 0);
+    });
+    script.emplace_back(3.0, [fx] {
+        // Acceptance 28: the same interface, but the LSA came from the DR -- one delayed ack.
+        OspfInterface& i = *fx->router.interfaces.front();
+        OspfNeighbor& dr = fx->add_neighbor(i, "5.5.5.5", "10.0.0.5", NeighborState::Full);
+        auto lsa = std::make_shared<Lsa>();
+        lsa->header = lsa_header_create(LsaType::RouterLinks, a4("5.5.5.5"), a4("5.5.5.5"),
+                                        fx->router.next_lsa_seq());
+        FloodContext ctx;
+        ctx.rcvd_nbr = &dr;
+        ctx.received_from_dr = true;
+        CHECK(!interface_flood(fx->area(), i, lsa, ctx));
+        CHECK(i.delayed_ack_list.size() == 1);
+        CHECK(dr.acks_direct == 0);
+    });
+    script.emplace_back(4.0, [fx] {
+        // A DR Other interface with other adjacent neighbours floods the LSA onward and
+        // acknowledges nothing from this path: the flood itself is the acknowledgement the
+        // sender needs, and §8.15 only acknowledges when the LSA went on nobody's
+        // retransmission list or when it came from the DR or the BDR.
+        OspfInterface& i = *fx->router.interfaces.front();
+        i.oper_state = InterfaceState::DrOther;
+        i.delayed_ack_list.clear();
+        OspfNeighbor& sender = *i.neighbors.front();
+        auto lsa = std::make_shared<Lsa>();
+        lsa->header = lsa_header_create(LsaType::RouterLinks, a4("2.2.2.2"), a4("2.2.2.2"),
+                                        fx->router.next_lsa_seq());
+        FloodContext ctx;
+        ctx.rcvd_nbr = &sender;
+        ctx.received_from_dr = false;
+        CHECK(interface_flood(fx->area(), i, lsa, ctx));
+        CHECK(i.delayed_ack_list.empty());
+        CHECK(sender.acks_direct == 0);
+    });
+    script.emplace_back(5.0, [fx] {
+        // The same interface with the sender as its ONLY adjacent neighbour: nothing goes on a
+        // retransmission list, so this one is delayed-acknowledged.
+        OspfInterface& i = *fx->router.interfaces.front();
+        i.delayed_ack_list.clear();
+        for (const auto& n : i.neighbors) {
+            if (n->nbr_id != a4("2.2.2.2")) n->state = NeighborState::TwoWay;
+        }
+        OspfNeighbor& sender = *i.neighbors.front();
+        auto lsa = std::make_shared<Lsa>();
+        lsa->header = lsa_header_create(LsaType::RouterLinks, a4("2.2.2.2"), a4("2.2.2.2"),
+                                        fx->router.next_lsa_seq());
+        FloodContext ctx;
+        ctx.rcvd_nbr = &sender;
+        ctx.received_from_dr = false;
+        CHECK(!interface_flood(fx->area(), i, lsa, ctx));
+        CHECK(i.delayed_ack_list.size() == 1);
+    });
+    (void)in_process_at(std::move(script), 6.0);
+}
+
+TEST_CASE("acceptance 9: the delayed-ack timer batches the list into MTU-sized packets") {
+    auto fx = std::make_shared<LsaFixture>("1.1.1.1");
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [fx] {
+        OspfInterface& i = fx->add_iface("10.0.0.1", "255.255.255.0", InterfaceState::DrOther);
+        i.mtu = 1500;
+        OspfNeighbor& n = fx->add_neighbor(i, "2.2.2.2", "10.0.0.2", NeighborState::Full);
+        // 150 queued acks leave in three packets of 73, 73 and 4.
+        for (int k = 0; k < 150; ++k) {
+            const LsaHeader h = lsa_header_create(LsaType::RouterLinks, a4("2.2.2.2"), a4("2.2.2.2"), k);
+            lsa_ack_delayed_send(n, h);
+        }
+        CHECK(i.delayed_ack_list.size() == 150);
+        CHECK(max_lsack_headers(i.mtu) == 73);
+        lsa_ack_delay_timer_handler(i);
+        CHECK(i.delayed_ack_list.empty());
+        CHECK(i.acks_delayed_packets == 3);
+    });
+    (void)in_process_at(std::move(script), 3.0);
+}
+
 TEST_CASE("the MaxAge purge walks exactly three lists") {
     auto fx = std::make_shared<LsaFixture>("1.1.1.1");
     ScheduledProcess::Script script;

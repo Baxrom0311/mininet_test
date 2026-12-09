@@ -141,6 +141,43 @@ TEST_CASE("acceptance 74: failing a link in the chain withdraws the routes behin
     CHECK(ip->fib.find(netlab::netaddr::Ipv4Prefix{a4("10.0.3.0"), 24}) == nullptr);
 }
 
+TEST_CASE("a node failure takes its interfaces down and a recovery brings them back") {
+    Topology topo;
+    build_chain(topo);
+    REQUIRE(topo.run(150.0, false).has_value());
+    OspfRouter* r1 = topo.router("R1");
+    REQUIRE(r1 != nullptr);
+    REQUIRE(network_entries(*r1) == 3);
+
+    // Fail the whole R2 node: the root process's FAILURE_OR_RECOVERY arc takes every interface
+    // of every process down and stops the process originating LSAs (spec 3, 8.7, 11.2).
+    REQUIRE(topo.net().fail(topo.node("R2").node, netlab::SimTime::from_seconds(200.0)).has_value());
+    REQUIRE(topo.run(300.0, false).has_value());
+    OspfRouter* r2 = topo.router("R2");
+    REQUIRE(r2 != nullptr);
+    CHECK(!r2->ospf_active);
+    for (const auto& i : r2->interfaces) {
+        CHECK(i->oper_state == InterfaceState::Down);
+        // No adjacency survives. A Hello that still arrives can put a neighbour back into
+        // `Init` -- the header check does not look at the interface state, and in our engine a
+        // failure interrupt does not stop the node's other modules -- but nothing reaches 2-Way,
+        // because a Down interface sends no Hello of its own.
+        CHECK(i->count_at_least(NeighborState::TwoWay) == 0);
+    }
+    // R1's neighbour died on its inactivity timer and the far subnets are gone.
+    CHECK(r1->interfaces.front()->neighbors.front()->state == NeighborState::Down);
+    CHECK(network_entry(*r1, "10.0.3.0", 24) == nullptr);
+    CHECK(network_entry(*r1, "10.0.2.0", 24) == nullptr);
+
+    // Recovery brings them back and the chain converges again.
+    REQUIRE(topo.net().recover(topo.node("R2").node, netlab::SimTime::from_seconds(320.0)).has_value());
+    REQUIRE(topo.run(500.0).has_value());
+    CHECK(r2->ospf_active);
+    CHECK(r1->interfaces.front()->neighbors.front()->state == NeighborState::Full);
+    CHECK(network_entries(*r1) == 3);
+    CHECK(network_entry(*r1, "10.0.3.0", 24)->cost == 30);
+}
+
 TEST_CASE("acceptance 73: a five-router broadcast segment elects one DR and one BDR") {
     Topology topo;
     for (int k = 1; k <= 5; ++k) {

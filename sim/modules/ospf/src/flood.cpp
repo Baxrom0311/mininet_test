@@ -139,33 +139,32 @@ bool interface_flood(OspfArea& area, OspfInterface& intf, const LsaRef& lsa, con
     for (const auto& up : intf.neighbors) {
         OspfNeighbor& nbr = *up;
         if (nbr.state < NeighborState::Exchange) continue;
+        // Spec 8.15: the request list is only consulted while the neighbour is still exchanging.
         int cmp_result = 2;  // "no request found"
-        bool had_request = false;
-        for (std::size_t i = 0; i < nbr.ls_request_list.size(); ++i) {
-            if (!nbr.ls_request_list[i].same_lsa(lsa->header)) continue;
-            had_request = true;
-            const LsaHeader req = nbr.ls_request_list[i];
-            cmp_result = lsa_compare(lsa->header, req);
-            if (cmp_result == -1) break;  // ours is older than what it asked for
-            nbr.ls_request_list.erase(nbr.ls_request_list.begin() + static_cast<std::ptrdiff_t>(i));
-            // Was it on the pending list?
-            for (std::size_t k = 0; k < nbr.pending_req.size(); ++k) {
-                if (!nbr.pending_req[k].same_lsa(req)) continue;
-                nbr.pending_req.erase(nbr.pending_req.begin() + static_cast<std::ptrdiff_t>(k));
-                if (nbr.pending_req.empty()) {
-                    (void)op_ev_cancel_if_pending(nbr.rxmt_timer);
-                    nbr.rxmt_timer = Evhandle{};
-                    if (nbr.last_message) {
-                        (void)op_pk_destroy(*nbr.last_message);
-                        nbr.last_message.reset();
+        if (nbr.state == NeighborState::Exchange || nbr.state == NeighborState::Loading) {
+            for (std::size_t i = 0; i < nbr.ls_request_list.size(); ++i) {
+                if (!nbr.ls_request_list[i].same_lsa(lsa->header)) continue;
+                const LsaHeader req = nbr.ls_request_list[i];
+                cmp_result = lsa_compare(lsa->header, req);
+                if (cmp_result == -1) break;  // ours is older than what it asked for
+                nbr.ls_request_list.erase(nbr.ls_request_list.begin() + static_cast<std::ptrdiff_t>(i));
+                // Was it on the pending list?
+                for (std::size_t k = 0; k < nbr.pending_req.size(); ++k) {
+                    if (!nbr.pending_req[k].same_lsa(req)) continue;
+                    nbr.pending_req.erase(nbr.pending_req.begin() + static_cast<std::ptrdiff_t>(k));
+                    if (nbr.pending_req.empty()) {
+                        (void)op_ev_cancel_if_pending(nbr.rxmt_timer);
+                        nbr.rxmt_timer = Evhandle{};
+                        if (nbr.last_message) {
+                            (void)op_pk_destroy(*nbr.last_message);
+                            nbr.last_message.reset();
+                        }
+                        if (!nbr.ls_request_list.empty()) neighbor_send_ls_request(nbr);
                     }
-                    if (!nbr.ls_request_list.empty()) neighbor_send_ls_request(nbr);
+                    break;
                 }
                 break;
             }
-            break;
-        }
-        if (had_request && (nbr.state == NeighborState::Exchange || nbr.state == NeighborState::Loading)) {
             if (cmp_result == -1) continue;
             if (cmp_result == 0) continue;  // the same instance: nothing more to do
         }
