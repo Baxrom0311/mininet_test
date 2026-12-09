@@ -71,3 +71,31 @@ TEST_CASE("zero-width integer fields are pseudo fields") {
     CHECK(*(*all_pseudo)->fixed_bits() == 0);
     CHECK_FALSE((*all_pseudo)->serializable());
 }
+
+TEST_CASE("a real field may be narrower than 64 bits, and then the format is not serializable") {
+    // The reference library's BGP OPEN carries its hold time as a 16-bit floating-point field:
+    // it occupies 16 bits of the packet and holds a real number (sim/docs/spec-bgp.md 7.3).
+    auto f = Format::make({"narrow_real", {FieldDef::uint_("a", 8), FieldDef{"hold", FieldKind::Double, 16}}});
+    REQUIRE(f);
+    CHECK_FALSE((*f)->serializable());
+    REQUIRE((*f)->fixed_bits());
+    CHECK(*(*f)->fixed_bits() == 24);
+
+    Record r(*f);
+    CHECK(r.size_bits() == 24);
+    REQUIRE(r.set_double("hold", 90.5));
+    CHECK(*r.get_double("hold") == 90.5);
+    CHECK(r.size_bits() == 24);
+
+    // 64 bits stays the serializable default, and a declared width of 0 still means 64.
+    auto wide = Format::make({"wide_real", {FieldDef::real("d")}});
+    REQUIRE(wide);
+    CHECK((*wide)->serializable());
+    CHECK(*(*wide)->fixed_bits() == 64);
+    auto zero = Format::make({"zero_real", {FieldDef{"d", FieldKind::Double, 0}}});
+    REQUIRE(zero);
+    CHECK(*(*zero)->fixed_bits() == 64);
+    CHECK((*zero)->serializable());
+    // Above 64 is still refused.
+    CHECK(Format::make({"x", {FieldDef{"d", FieldKind::Double, 65}}}).error().code == Errc::invalid_format);
+}
