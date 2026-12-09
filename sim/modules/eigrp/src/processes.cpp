@@ -61,6 +61,13 @@ const FsmDef& Eigrp::table() {
         };
         d.state_vars = {"EigrpT_Module_Sv module_memory", "EigrpT_AS_Params* as_params_array"};
         d.intrpts.begsim = true;
+        // The module's `failure intrpts` and `recovery intrpts` are both "network wide" in the
+        // reference, which is how the root learns that a duplex link somewhere else in the
+        // network has failed; it then decides from op_intrpt_source() whether the object is one
+        // of its own (spec 3.4). The child process of the same module needs no setting of its
+        // own, because only a module's root process is given these interrupts.
+        d.intrpts.failure = FailMode::NetworkWide;
+        d.intrpts.recovery = FailMode::NetworkWide;
         d.doc = "EIGRP root process: one per eigrp processor module.";
         return d;
     }();
@@ -106,9 +113,12 @@ void Eigrp::sv_init_start() {
             start = op_dist_outcome(*dist).value_or(start);
         }
         if (start <= 0) {
+            mm.deferred_log.emplace_back(
+                LogKind::NegStartTime,
+                std::format("The sampled EIGRP start time of process {} was {}, which is not "
+                            "positive; {} s is used instead.",
+                            as.process_id, start, kDefaultStartTime));
             start = kDefaultStartTime;
-            (void)op_prg_odb_print_minor(std::format(
-                "EIGRP: a start time of {} is not positive; using {} s", as.start_time, kDefaultStartTime));
         }
         as.start_time = start;
         mm.latest_start_time = std::max(mm.latest_start_time, start);
@@ -194,10 +204,30 @@ void Eigrp::as_stats_register(AsParams& as) {
 
 void Eigrp::ip_notif_process() {
     ModuleMemory& mm = *mm_;
-    // spec 3.2 step 1: discover the node's IP process and take its shared module data.
+    // spec 3.2 step 1: discover the node's IP process and take its shared module data. More than
+    // one IP process in the node ends the simulation with an error and a log entry; zero means
+    // the node is a host and EIGRP does nothing.
+    const auto ip_handles =
+        oms::oms_pr_process_discover(mm.node, "ip", {{"protocol", AttrValue{std::string("ip")}}});
     mm.api = ip::RouteApi::attach(mm.node);
     mm.gateway_status = mm.api.attached() && mm.api.is_gateway();
     notification_log_init();
+    if (ip_handles && ip_handles->size() > 1) {
+        if (mm.conf_log) {
+            (void)op_prg_log_entry_write(
+                *mm.conf_log, std::format("{} contains {} IP processes; EIGRP needs exactly one.",
+                                          mm.node_name, ip_handles->size()));
+        }
+        (void)op_sim_end(std::format("{}: more than one IP process in the node", mm.node_name));
+        return;
+    }
+    // The entries the start-time sampling produced before the handles existed.
+    for (const auto& [kind, text] : mm.deferred_log) {
+        const std::optional<ProcessorModule::LogHandle>* h =
+            handle_of(kind) == LogHandleKind::AttrSetting ? &mm.attr_log : &mm.conf_log;
+        if (h->has_value()) (void)op_prg_log_entry_write(**h, text);
+    }
+    mm.deferred_log.clear();
     mm.debug_mode = op_sim_debug();
     stats_register();
     sv_init_complete();
@@ -397,7 +427,12 @@ void Eigrp::fail_rec_intrpt_process() {
             default: return;
         }
     } else {
-        // A module- or node-level fail/recover interrupt of our own node.
+        // spec 3.4: the interrupt is delivered network wide, so the source object decides. Our
+        // topology has no link objects -- a link event reaches us through IP's observer codes
+        // above (spec 20.3) -- so the only object we act on is our own node; anything else is
+        // ignored, which is the reference's `else` arm.
+        const ObjId source = op_intrpt_source().value_or(kInvalidObjId);
+        if (source != mm.node) return;
         ev.ev_type = type_ == IntrptType::Fail ? EventType::NodeFail : EventType::NodeRec;
     }
     for (const ProHandle& h : mm.children) (void)op_pro_invoke(h, &ev);

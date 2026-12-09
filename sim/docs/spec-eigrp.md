@@ -256,6 +256,16 @@ Transition table **VERIFIED** `[root.c]` (condition order is the evaluation orde
 `WAIT` has **no default transition**: an interrupt matching none of the three conditions leaves the
 process in `WAIT` with nothing executed. **VERIFIED** `[root.c]`.
 
+The root's **module interrupt attributes** matter as much as its state table, because they decide
+what the kernel delivers at all: `failure intrpts` and `recovery intrpts` are both **network wide**,
+not "local only", so the root is told about *every* failing object of the network and then decides
+from `op_intrpt_source()` whether the object is a duplex link of its own or its own node (§3.4);
+anything else is ignored. `begsim intrpt` is enabled, `endsim intrpt` and `intrpt interval` are
+disabled, the priority is 0 and super priority is off. The child's own `.pr.m` has both failure
+settings **disabled**, which is inert: `eigrp_as` is a child process of the root's module, and only
+a module's root process is given these interrupts. **VERIFIED** `[attr]` (the module attribute
+block of `eigrp.pr.m` and of `eigrp_as.pr.m`), read while implementing.
+
 The last two rows are emitted as `FSM_TRANSIT_FORCE` only because each is its state's *only* edge;
 both states are still unforced and still block after their enter executives. Do not read the macro
 name as "forced state". **VERIFIED** `[root.c]` (`FSM_STATE_ENTER_UNFORCED` for states 2 and 3).

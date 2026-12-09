@@ -258,6 +258,7 @@ private:
     void arm_sia(std::size_t di);
     void disarm_sia(std::size_t di);
     void rtp_enqueue(Neighbour& n, std::int32_t intf_index, OutMessage m);
+    void rtp_send_next(Neighbour& n, std::int32_t intf_index);
     void rtp_ack_received(Neighbour& n, std::int32_t intf_index, std::uint32_t ack);
     double redist_metric_resolve(Route& route, const MetricComponents& set, const RedistRoute& r);
     bool stub_suppresses_query(const Neighbour& n) const;

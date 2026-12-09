@@ -73,6 +73,10 @@ struct ModuleMemory {
     std::optional<process::ProcessorModule::LogHandle> attr_log, conf_log, results_log, import_log,
         own_log;
     std::set<LogKind> once_written;
+    // Configuration entries the root produced before the log handles existed (the start-time
+    // sampling of spec 3.1 step 5 runs in INIT enter, the handles are created in INIT exit), so
+    // they are written once the handles are there.
+    std::vector<std::pair<LogKind, std::string>> deferred_log;
     // Counters the tests assert on.
     std::uint64_t packets_received = 0;
     std::uint64_t packets_sent = 0;

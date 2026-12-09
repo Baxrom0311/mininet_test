@@ -101,7 +101,10 @@ protocol has them and a later RFC-faithful mode will want them:
 
 * **`reliable_transport`** (RFC 7868 §5.3): one outstanding packet per neighbour with a sequence
   number, the acknowledgement carried in the Parameters TLV, a retransmission timer and a retry
-  limit that resets the adjacency. The packet grows by the Sequence TLV's 64 bits.
+  limit that resets the adjacency. The sequence number and the acknowledgement ride in the
+  Parameters TLV the mode attaches to every Update, Query and Reply, and the packet grows by that
+  TLV's 96 bits plus a Sequence TLV's 64; both are this mode's own choice, not the reference's
+  (which has no reliable transport at all) and not RFC 7868's header layout.
 * **`stub_routing`** (RFC 7868 §5.6): the Stub TLV's flags ride in the Hello, a stub neighbour is
   never sent a Query, and a stub advertises only the route classes its flags name
   (`receive-only` advertising nothing).
@@ -181,7 +184,13 @@ summarisation has its own tests.
 * **`Administrative Weight (Prefix)` matches a prefix exactly**, not longest-prefix-first, because
   the reference's matching rule for the per-prefix array is unknown (the routing core records the
   same gap, spec-ip-routing-core 26.3).
-* **The simulation-report export of §17.4 is not implemented**: our results files replace it.
+* **The simulation-report export of §17.4 is not implemented**: our results files replace it. The
+  same goes for the route-table *import* of the `IMPORT` state: the state and its transition exist
+  and the root stalls there, but nothing parses an imported table, so `LogKind::RouteImportLineError`
+  and `RouteImportDiffNetwork` are defined and never written.
+* **ODB traces never fire in a network run,** because `op_prg_odb_ltrace_active` is hard-coded to
+  false in the `process` module. Every trace site of §18.3 is implemented and is exercised through
+  the engine fixture, which answers the label query itself.
 * **IGRP itself is out of scope.** What this module implements is the metric algebra the two share
   (§7.7, `igrp_metric_compute`); IGRP's own FSM, its three timers, holddown, poison reverse and
   periodic updates would need their own pass over the reference's `igrp` model.

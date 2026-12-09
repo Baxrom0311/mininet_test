@@ -281,9 +281,15 @@ int AsEngine::message_send(const Neighbour& n, std::int32_t intf_index, const In
     if (!unreach.empty()) {
         // Built after the known destinations and appended at the tail, which is why the
         // unreachable answers appear last; the reference pops them from the tail of the query's
-        // list, so they come out in reverse order (spec 14.2).
+        // list, so they come out in reverse order (spec 14.2). Unlike the reference (19.21) they
+        // obey the same MTU budget as everything else, so a Query for more prefixes than one
+        // message can answer is answered in several.
         for (std::size_t k = unreach.size(); k-- > 0;) {
-            tlvs.push_back(unreach_tlv(unreach[k], f.intf_addr));
+            RouteTlv t = unreach_tlv(unreach[k], f.intf_addr);
+            const std::uint64_t bits = tlv_bits(t, dev_.rfc_external_tlv);
+            tlvs.push_back(std::move(t));
+            available -= static_cast<std::int64_t>(bits);
+            if (available - static_cast<std::int64_t>(kInternalRouteTlvSize) < 0) flush();
         }
     }
     flush();
@@ -322,7 +328,11 @@ void AsEngine::rtp_enqueue(Neighbour& n, std::int32_t intf_index, OutMessage m) 
     // RFC 7868 section 5.3: one outstanding packet per neighbour, numbered, retransmitted until
     // acknowledged. The reference models none of this; it is reachable only through the switch.
     n.queue.push_back(std::move(m));
-    if (n.awaiting_ack) return;
+    rtp_send_next(n, intf_index);
+}
+
+void AsEngine::rtp_send_next(Neighbour& n, std::int32_t intf_index) {
+    if (n.awaiting_ack || n.queue.empty()) return;
     OutMessage next = n.queue.front();
     n.queue.erase(n.queue.begin());
     ++n.last_seq_sent;
@@ -350,10 +360,8 @@ void AsEngine::rtp_ack_received(Neighbour& n, std::int32_t intf_index, std::uint
     n.retransmit_timer = Timer{};
     n.awaiting_ack = false;
     n.retries = 0;
-    if (n.queue.empty()) return;
-    OutMessage next = n.queue.front();
-    n.queue.erase(n.queue.begin());
-    rtp_enqueue(n, intf_index, std::move(next));
+    // The next queued packet goes out in order; it is not re-queued, so the order is kept.
+    rtp_send_next(n, intf_index);
 }
 
 void AsEngine::rtp_retransmit(int code) {

@@ -292,6 +292,92 @@ TEST_CASE("21.39 the statistics the node and the AS write", "[eigrp][process][ac
     CHECK_FALSE(topo.stat("A", stat_name::router_conv_activity).empty());
 }
 
+TEST_CASE("the configuration log entries of 16.2 and 18.2 are written", "[eigrp][process]") {
+    Topology topo;
+    NodeConfig cfg = no_sim_efficiency();
+    AsConfig as;
+    as.process_id = 100;
+    // A start time that samples to zero is replaced by 5 s and logged.
+    as.start_time_dist = "constant (0)";
+    as.passive_interfaces = {"IFnope"};  // a name no interface has
+    cfg.processes.push_back(as);
+    // IF0's hello interval is not smaller than its hold time; IF1 has no row at all.
+    IfaceConfig row;
+    row.name = "IF0";
+    row.runs_eigrp = true;
+    row.hello_interval = 20.0;
+    row.hold_time = 15.0;
+    cfg.interfaces.push_back(row);
+    topo.add("R", {nif("10.0.0.1"), nif("10.0.1.1")}, 100, cfg);
+    REQUIRE(topo.run(sec(20)).has_value());
+
+    const std::vector<std::string> logs = topo.net().logs();
+    auto logged = [&logs](std::string_view needle) {
+        return std::any_of(logs.begin(), logs.end(),
+                           [&](const std::string& l) { return l.find(needle) != std::string::npos; });
+    };
+    // The attribute-settings log carries all four, and the start time really was replaced.
+    CHECK(logged("EIGRP/Attribute Settings"));
+    CHECK(logged("is not "));  // the non-positive start time
+    CHECK(logged(to_string(LogKind::IntfTableAttr)));
+    CHECK(logged(to_string(LogKind::HelloGreaterThanHold)));
+    CHECK(logged(to_string(LogKind::InvalidPassiveInterface)));
+    ModuleMemory* mm = topo.memory("R");
+    REQUIRE(mm != nullptr);
+    REQUIRE(mm->cfg.processes.size() == 1);
+    CHECK(mm->cfg.processes.front().start_time == kDefaultStartTime);
+    CHECK(mm->deferred_log.empty());  // written once the handles existed
+    // The values are reported, not corrected (spec 16.2).
+    AsEngine* e = topo.engine("R");
+    REQUIRE(e != nullptr);
+    CHECK(e->interfaces().at(0).hello_period == 20.0);
+    CHECK(e->interfaces().at(0).hold_time == 15.0);
+    // IF1 has no row, so it took the defaults.
+    CHECK(e->interfaces().at(1).hello_period == kDefaultHelloInterval);
+    CHECK(e->interfaces().at(1).hold_time == kDefaultHoldTime);
+}
+
+TEST_CASE("the root's module interrupt settings are the reference's", "[eigrp][process]") {
+    // `failure intrpts` and `recovery intrpts` are "network wide" on the root's module, which is
+    // how it learns about an object failing elsewhere in the network (spec 3.4).
+    CHECK(Eigrp::table().intrpts.failure == netlab::process::FailMode::NetworkWide);
+    CHECK(Eigrp::table().intrpts.recovery == netlab::process::FailMode::NetworkWide);
+    CHECK(Eigrp::table().intrpts.begsim);
+    // The child needs no setting of its own: only a module's root process is given them.
+    CHECK(EigrpAs::table().intrpts.failure == netlab::process::FailMode::Disabled);
+}
+
+TEST_CASE("a node failure reaches the children, and another node's does not",
+          "[eigrp][process]") {
+    Topology topo;
+    topo.add("A", {nif("10.0.0.1"), nif("10.1.0.1")}, 100, no_sim_efficiency());
+    topo.add("B", {nif("10.0.0.2"), nif("10.2.0.1")}, 100, no_sim_efficiency());
+    topo.connect("A", 0, "B", 0, SimTime::from_ms(1));
+    REQUIRE(topo.run(sec(20), false).has_value());
+    AsEngine* ea = topo.engine("A");
+    REQUIRE(ea != nullptr);
+    REQUIRE(ea->interfaces().at(0).neighbours.size() == 1);
+    const std::size_t dests_before = ea->topology().num_destinations();
+    REQUIRE(dests_before > 0);
+
+    // B fails. A is told (the interrupt is network wide) and must ignore it, because the source
+    // object is not its own node.
+    REQUIRE(topo.net().fail(topo.node("B").node, sec(21)).has_value());
+    REQUIRE(topo.run(sec(25), false).has_value());
+    CHECK(ea->topology().num_destinations() == dests_before);
+    AsEngine* eb = topo.engine("B");
+    REQUIRE(eb != nullptr);
+    // B itself kept nothing but (here: no) summaries, and lost every neighbour.
+    CHECK(eb->interfaces().neighbour_count() == 0);
+    CHECK(eb->topology().num_destinations() == 0);
+
+    // A's own failure does reach its child.
+    REQUIRE(topo.net().fail(topo.node("A").node, sec(26)).has_value());
+    REQUIRE(topo.run(sec(30)).has_value());
+    CHECK(ea->topology().num_destinations() == 0);
+    CHECK(ea->interfaces().neighbour_count() == 0);
+}
+
 TEST_CASE("a packet for an unsupported AS is counted and logged, not processed",
           "[eigrp][process]") {
     Topology topo;
