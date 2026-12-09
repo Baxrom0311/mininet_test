@@ -1160,34 +1160,64 @@ Properties a port must reproduce:
 The election itself does not change the interface state; the forced `Calc DIS` state's outgoing
 transitions do (§5.4).
 
-### 8.2 Pseudonode LSP — `isis_ls_psn_lsp_generate`
+### 8.2 Pseudonode LSP — `isis_ls_psn_lsp_generate` — **VERIFIED** `[ls.ex]` (read in full)
 
-The pseudonode LSP is generated **only** by the router that has just become DIS on a circuit, in the
-`DIS` enter executive, and only when it arrives there from `Calc DIS` (§5.6). **VERIFIED**
-`[intf.c]` (the only call site), `[ls.h]`, `[defs.h]` (`IsisT_Level_Control::next_psn_seq_num` is a
-counter separate from `next_lsp_seq_num`).
+Called from exactly one place: the `DIS` enter executive, and only when the FSM has just arrived from
+`Calc DIS` (§5.6). **VERIFIED** `[intf.c]`.
 
-Its shape:
+```
+if intf_fsm->intf_state != IsisC_Intf_State_DIS or the interface is not broadcast:   return
+level      = the FSM's level ;  circuit_id = intf_index + 1
+lsp_id     = lsp_id(local system id, pseudonode = circuit_id, lsp_number = 0)
+if local system id != intf_fsm->dis_sysid_ptr:
+    # we are not (or no longer) the DIS: remove and destroy OUR pseudonode LSP locally
+    # (unreachable in practice, because the enter executive sets intf_state = DIS first
+    #  and the DIS system id is ours whenever it does)
+    lookup(lsp_id) with remove = true ; destroy it ; destroy lsp_id ; return
+lsp          = create(L1_LSP or L2_LSP, system_id_len, max_area_addrs)
+lsp->lsp_id  = lsp_id
+lsp->seq     = level_control->next_psn_seq_num++          # a counter of its own
+lsp->bits    = LEVEL_1 and/or LEVEL_2 from the system type    # note: NO DEFAULT_METRIC bit
+mt           = the interface's address-family support
+for each neighbour n on this (interface, level), in list order:     # NO state check at all
+    mt |= n->nbr_ip_ver_support
+    if n supports IPv4: append an IS-Neighbours entry
+        { nbr_id = n->system_id with a zero byte appended, metric = 0,
+          nbr_addr = n->nbr_address, intf_index left at 0 }
+    if n supports IPv6: the same into the IS IPv6 Neighbours list, with the link-local address
+if mt covers IPv4:
+    insert at the HEAD of the IPv4 list an entry for the DIS itself
+        { nbr_id = local system id with a zero byte appended, metric = 0,
+          nbr_addr = the interface's own address, intf_index = ISISC_INTF_INDEX_INVALID (-1) }
+    set that list into the IS-Neighbours TLV
+if mt covers IPv6: the same for the IPv6 list
+lsp->ip_support = mt
+append the MT TLV, then the IS-Neighbours TLV (if IPv4), then the IS IPv6 Neighbours TLV (if IPv6)
+install it; set SRM on every interface of this level; destroy the LSP it displaced; flood it
+```
 
-* an LSP whose LSP id is the DIS's system id, with the **circuit id** as the pseudonode number and
-  LSP number 0;
-* numbered from the level's **separate** `next_psn_seq_num` counter;
-* describing the circuit's membership as IS-Neighbours entries, plus an MT TLV for the families the
-  LAN carries;
-* installed in the local LSP database and flooded like any other LSP (SRM set on every interface of
-  that level, §12.1).
+Five facts that matter:
 
-**UNVERIFIED** in these details, because I read `isis_ls_psn_lsp_generate` for structure and not line
-by line: the exact metric used for the pseudonode's neighbour entries (ISO 10589 and the SPF code of
-§14.2 both want 0, so that the link cost is charged once, on the router→pseudonode edge), whether the
-DIS lists itself, and the exact TLV set. A reference run must confirm the metric; §23 records this
-and T-13 of §22 pins what we implement.
+1. **Every entry's metric is 0** — the link cost is charged once, on the router→pseudonode edge of
+   the routers' own LSPs (§13.3). T-13 of §22 is the regression guard.
+2. The DIS **lists itself**, at the head of the list, with interface index −1.
+3. The loop has **no `nbr_state == Up` check**, so a neighbour in `Initializing` is already in the
+   pseudonode LSP. It produces no SPF edge until that system's own LSP arrives (the vertex lookup
+   fails, §14.1), so it is harmless, but it does change the LSP's size.
+4. The pseudonode LSP carries **only** the MT and IS-Neighbours TLVs: no Area Addresses, no IP
+   reachability, no TE Router ID, and the `DEFAULT_METRIC` bit of §2.4 is **not** set (unlike a
+   router's own LSP). A level-1-only router looking for the nearest attached level-2 router (§14.2)
+   therefore never mistakes a pseudonode for one, which is what the `DEFAULT_METRIC` test is doing
+   there.
+5. `next_psn_seq_num` is per level and independent of `next_lsp_seq_num`, so the first pseudonode
+   LSP a router ever generates also carries sequence number **0** (§11.3).
 
-There is **no** mechanism to **purge** a pseudonode LSP when a router stops being DIS: nothing sets a
-zero sequence number or a zero lifetime, so the old pseudonode LSP stays in every database until
-that router becomes DIS again and overwrites it with a higher sequence number. **VERIFIED** by
-absence — a directory-wide grep for `psn` finds only id construction, the generator and the
-`isis_id_is_psn_*` predicates. §19.5 and T-14 cover the consequence.
+There is **no** mechanism to purge a pseudonode LSP out of the *network* when a router stops being
+DIS. The "not the DIS" branch above removes it from the local database only, and is itself
+unreachable; nothing ever floods a zero-sequence or zero-lifetime copy. The stale pseudonode LSP
+therefore stays in every other router's database until that router becomes DIS again and overwrites
+it with a higher sequence number. **VERIFIED** `[ls.ex]`, and by absence across the directory.
+§19.5 and T-14 cover the consequence.
 
 ---
 
@@ -1400,6 +1430,10 @@ is a LAN-only mechanism and why a point-to-point adjacency is raised by the ISH/
 4. if the node supports IPv6: IS IPv6 Neighbors, Internal Reachable IPv6, and — only in a level-2
    LSP with external IPv6 routes — Ext Reachable IPv6;
 5. TE Router ID.
+
+**Pseudonode LSP** — **VERIFIED** `[ls.ex]` (`isis_ls_psn_lsp_generate`): the MT TLV, then the
+IS-Neighbours TLV if the LAN carries IPv4, then the IS IPv6 Neighbours TLV if it carries IPv6. That
+is all — see §8.2.
 
 **CSNP / PSNP** — **VERIFIED** `[ls.ex]` (`isis_ls_snp_pdu_send`): exactly one LSP Entries TLV. If
 the entry list would be empty, **no PDU is sent at all**.
@@ -2062,9 +2096,20 @@ Points a port must get right:
 * External routes are found by walking the level-2 LSPs of other routers, so the cost of an external
   destination is *distance to the advertiser* + *the advertised metric*, with no internal/external
   metric-type distinction (§19.7).
-* `isis_system_nh_psn_resolve(root, dest, next_hops)` turns a next hop that is a pseudonode vertex
-  into the real neighbour behind it, so that the installed next hop is a router address rather than
-  a LAN. **UNVERIFIED** in detail — I read its signature and both call sites, not its body.
+* `isis_system_nh_psn_resolve(root, dest, next_hops)` resolves a next hop that is a **pseudonode**
+  into the real router behind it. **VERIFIED** `[sys.ex]` (read in full). It returns a *parallel*
+  vector of the same length as `next_hops`, in which element `i` is:
+  * `nil` if `next_hops[i]` already leads to a real IS or to an ES (and it returns immediately, with
+    an all-`nil` vector, as soon as it sees a next hop whose target vertex is an ES — the
+    destination is directly attached);
+  * otherwise the **second** edge of a shortest path whose **first** edge is exactly `next_hops[i]`,
+    i.e. the pseudonode → router edge.
+
+  When the same pseudonode has **several** equal-cost routers behind it, the function **appends** to
+  both vectors — a repeat of the original pseudonode edge to `next_hops` and the extra second edge
+  to its own — so a LAN with two equal-cost exits yields **two** next hops. Note that it mutates the
+  caller's `next_hops` vector, which the caller destroys right afterwards. A port should return a
+  single list of (first edge, second edge) pairs instead; the behaviour is the same.
 
 ### 14.3 Narrow vs wide metrics — **VERIFIED** `[root.c]`, `[sys.ex]`, `[ls.ex]`
 
@@ -2869,10 +2914,14 @@ three routers **install** it (database size +1 each) and run an SPF, because PDU
 on the interface state only (§5.7). Shut A's LAN interface and inject the same LSP: A **discards**
 it and writes exactly **1** `Packet_Discards` log entry.
 
-**T-13 Pseudonode metric (resolves an open point).** Two routers A and B on one LAN, B also owning a
-stub LAN `10.2.0.0/24`, all metrics 10. A's cost to `10.2.0.0/24` is **20** if the pseudonode LSP
-advertises its members with metric 0, and **30** if it uses the interface metric. The reference run
-decides; our implementation uses **0** and this test is the regression guard.
+**T-13 Pseudonode LSP.** Two routers A and B on one LAN, B also owning a stub LAN `10.2.0.0/24`,
+all metrics 10, B the DIS. A's cost to `10.2.0.0/24` is **20** (10 for A→pseudonode plus 0 for
+pseudonode→B plus 10 for B→prefix), because every entry of the pseudonode LSP has metric **0**
+(§8.2). The pseudonode LSP's id ends in B's circuit id and `00`, its sequence number starts at
+**0**, its bit field has the `DEFAULT_METRIC` bit **clear**, it carries exactly **2** TLVs (MT and
+IS-Neighbours) for an IPv4-only LAN, and its IS-Neighbours TLV has **2** entries, B's first. Bring a
+third router C up: the next pseudonode LSP has **3** entries and sequence number **1**, and A's cost
+to `10.2.0.0/24` is still 20.
 
 **T-14 No pseudonode purge.** On the LAN of T-4, after C has been DIS, raise A's priority so A wins
 the next election. C's old pseudonode LSP stays in every database: the level-1 database size does
@@ -2902,9 +2951,11 @@ is cleared by the flood itself, so no LSP is ever retransmitted there, with or w
 | L1 PSNP listing 1 LSP | **360 bits** (45 bytes) — header **27**, not 17, because of the constant defect of §9.2 |
 | L1 LSP of a router with one point-to-point neighbour, prefixes `10.0.0.0/30` and `10.1.0.0/24`, two interface addresses | **704 bits** (88 bytes) = header 27 + MT 4 + Area 6 + IS-Neighbours 17 + IP-Internal-Reachability 18 + IP-Interface-Addresses 10 + TE-Router-ID 6 |
 
-The LSP row assumes the reachability entry costs `4 + ⌊prefix bits / 8⌋` bytes (7 for both a /24 and
-a /30); the formula is verified and the arithmetic follows, but the exact meaning of the model's mask
-helper is not (§23), so this row is the one to check against a capture first.
+The LSP row's reachability entries cost `4 + ⌊prefix bits / 8⌋` bytes each — 7 for a /24 **and** 7
+for a /30, because `ip_smask_length_count` returns the number of leading one bits of the mask and the
+division truncates. **VERIFIED** `ip/ip_addr_v4.ex.c` (`ip_smask_length_count` sums a per-byte
+leading-ones table) and `include/ip_addr_v4.h` (its declaration and the
+`inet_smask_from_ipv4_smask_create` macro that treats the result as a prefix length).
 
 **T-18 Sequence numbers.** In T-2, OPNET's first LSP from each router carries sequence number **0**
 and the second carries **1**. Our implementation starts at **1** to keep sequence 0 reserved for the
@@ -3023,56 +3074,50 @@ synchronous call at the end of `rte_table_calc_new`, §13.7); and what
 `isis_interface_fsm_message_received` does — it handles LSPs and SNPs itself, at the interface
 level, with no adjacency check, which makes three pieces of the neighbour FSM dead code (§5.7).
 
+Also resolved: the pseudonode LSP's exact contents (§8.2, every entry's metric is 0);
+`isis_system_nh_psn_resolve`'s multi-exit behaviour (§14.2, two equal-cost exits yield two next
+hops); and the unit of `ip_smask_length_count`, which is the prefix length in bits, so a /24 and a
+/30 reachability entry are both 7 bytes (§22, T-17).
+
 Still open:
 
-1. **The pseudonode LSP's contents.** I read `isis_ls_psn_lsp_generate` for structure and its single
-   call site in full, but not its body line by line. Open: the metric on its IS-Neighbours entries
-   (ISO 10589 and the SPF arithmetic both want 0), whether the DIS lists itself, and whether it
-   carries anything besides the IS-Neighbours and MT TLVs. **T-13** discriminates the metric from a
-   capture; the rest only affects PDU size.
-2. **`isis_system_nh_psn_resolve`.** Read the signature and both call sites. Open: what it does when
-   a pseudonode has several routers behind it on the shortest path, i.e. whether a LAN with two
-   equal-cost exits yields one next hop or two.
-3. **`isis_system_old_routes_update`** and the three primitives under it. Scanned, not read. Open:
+1. **`isis_system_old_routes_update`** and the three primitives under it. Scanned, not read. Open:
    the exact add/change/delete decisions, and whether a cost-only change is pushed as an update or
    as a delete plus an add (which is observable in the IP table's `Route Table` statistic).
-4. **`isis_system_graph_edge_weights_set`** for the `IsisC_TE_Metric` and `IsisC_Delay` graph types.
+2. **`isis_system_graph_edge_weights_set`** for the `IsisC_TE_Metric` and `IsisC_Delay` graph types.
    Not read. Irrelevant for the port, because those two graphs are only used by the CSPF/TE path we
-   are not porting.
-5. **`isis_start_processing`'s internal ordering.** Read its guards and head. Open: whether the
+   are not porting. Also not read: how it maps an entry's `metric` onto an edge weight for the
+   plain `IsisC_Metric` graph, although §14.2's arithmetic and the clamping of §14.3 only work if
+   the mapping is the identity.
+3. **`isis_start_processing`'s internal ordering.** Read its guards and head. Open: whether the
    parked interrupts are replayed before or after the interfaces are brought up, which matters only
    if a packet arrived between the IP notification and the start time.
-6. **The failure/recovery posting site.** Verified the classification, the interface walk, the route
+4. **The failure/recovery posting site.** Verified the classification, the interface walk, the route
    deletion and the transition condition; did not read the line that posts
    `ISISC_LS_L*_FAIL_RECOVER_CODE` to the root. Open: whether a node failure posts one code per
    affected level or one per affected interface.
-7. **`ip_smask_length_count`'s unit.** The IP-internal-reachability TLV length is
-   `4 + ip_smask_length_count(mask)/8` per entry. I read the arithmetic, not the helper. If it
-   returns the prefix length in **bits** (the natural reading), a /24 and a /30 both cost 7 bytes;
-   if it returns bytes, they cost 4 + 3 and 4 + 0. **T-17**'s LSP row settles it against a capture.
-8. **The OMS convergence package's internal timing.** Read its header and both trigger sites; the
+5. **The OMS convergence package's internal timing.** Read its header and both trigger sites; the
    rule that decides when a convergence cycle is closed is inside the package. Our implementation
    must match whatever OSPF already does in our tree, so the number is shared rather than guessed.
-9. **The real ISO/RFC TLV code numbers.** Not in the model at all (§9.4); the table's "standard
-    code" column is standards knowledge, not something I read. It matters only if we ever want to
-    interoperate with a real implementation.
-10. **Attribute values that are stored only as binary and whose symbol map I did not decode in
-    full**: `TE Metrics.Level-N`'s `IGP Metric` symbol (I read the label and the companion value 10
-    but not which one the loader resolves), and `Nonstop Forwarding.Interface Expires`'s
-    `3 resends` symbol. Neither affects the simulation.
-11. **Whether any router node model promotes IS-IS statistics under names other than the four of
-    §18.1.** I checked one gateway node model in full. The library has 384 node models and router
-    models live outside the extracted tree (`[vm]` shows them under `models/vendor_models`), so a
-    vendor model could promote more.
-12. **Multiple IS-IS processes.** The attribute tree supports them and the code reads row 0 only
-    (§16). Open: what the GUI/`op_runsim` does with rows 1…n — most likely nothing, but I did not
-    run a two-process configuration in the VM.
-13. **`last_rt_calc_time` being stamped on a deferred calculation** (§4.3). Verified in the code;
+6. **The real ISO/RFC TLV code numbers.** Not in the model at all (§9.4); the table's "standard
+   code" column is standards knowledge, not something I read. It matters only if we ever want to
+   interoperate with a real implementation.
+7. **Attribute values stored only as binary whose symbol map I did not decode in full**:
+   `TE Metrics.Level-N`'s `IGP Metric` symbol (I read the label and the companion value 10 but not
+   which one the loader resolves) and `Nonstop Forwarding.Interface Expires`'s `3 resends` symbol.
+   Neither affects the simulation.
+8. **Whether any router node model promotes IS-IS statistics under names other than the four of
+   §18.1.** I checked one gateway node model in full. The library has 384 node models and the
+   router models live outside the extracted tree (`[vm]` shows them under `models/vendor_models`),
+   so a vendor model could promote more.
+9. **Multiple IS-IS processes.** The attribute tree supports them and the code reads row 0 only
+   (§16). Open: what the GUI and `op_runsim` do with rows 1…n — most likely nothing, but I did not
+   run a two-process configuration in the VM.
+10. **`last_rt_calc_time` being stamped on a deferred calculation** (§4.3). Verified in the code;
     open whether it produces an observable difference from the obvious implementation over a long
-    run of frequent changes. **T-20**'s sibling for route calculation would measure it; we keep
-    OPNET's behaviour.
-14. **No reference capture exists yet.** Every expected number in §22 that is not a direct
-    consequence of a verified constant (the four event times, the PDU sizes, the retransmission
-    times) is a prediction from this reading, not an observation. The validation harness
+    run of frequent changes. We keep OPNET's behaviour either way.
+11. **No reference capture exists yet.** Every expected number in §22 that is not a direct
+    consequence of a verified constant (the event times, the PDU sizes, the retransmission times)
+    is a prediction from this reading, not an observation. The validation harness
     (`sim/docs/validation.md`, and step 1 of `sim/HANDOFF.md`) has to produce the first `opnet.ref`
     before §22 can be called passed against OPNET rather than against itself.
