@@ -154,7 +154,10 @@ const FsmDef& EthSink::table() {
         FsmDef d;
         d.model = "eth_sink_v2";
         d.initial = "DISCARD";
-        d.states = {{"DISCARD", false, "", "discard", "destroy every arriving packet"}};
+        // The executive is an *enter* executive: it runs on the first invocation as well as on
+        // every re-entry, so no packet waits for the next interrupt. The model takes no begsim
+        // or endsim interrupt, as the studied one does not.
+        d.states = {{"DISCARD", false, "discard", "", "destroy every arriving packet"}};
         d.transitions = {{"DISCARD", "DISCARD", "default", "", "tr_0"}};
         d.doc = "Terminal module of the generic Ethernet station: discards everything.";
         return d;

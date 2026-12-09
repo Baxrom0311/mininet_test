@@ -101,13 +101,18 @@ const FsmDef& BusReceiver::table() {
     static const FsmDef def = [] {
         FsmDef d;
         d.model = "eth_bus_rx";
-        d.initial = "idle";
-        d.states = {{"idle", false, "", "handle", "hand the frame to the MAC"}};
-        d.transitions = {{"idle", "idle", "default", "", "tr_0"}};
+        d.initial = "init";
+        // The `init` state and the begsim interrupt prime the machine: without them the very
+        // first invocation would only *enter* the unforced state and the exit executive would
+        // run one interrupt late, delaying every frame by one arrival.
+        d.states = {{"init", true, "", "", "primed by the begsim interrupt"},
+                    {"idle", false, "", "handle", "hand the frame to the MAC"}};
+        d.transitions = {{"init", "idle", "default", "", "tr_0"}, {"idle", "idle", "default", "", "tr_1"}};
         d.attributes = {
             {"transceiver", process::AttrValue{std::string("bus rx")}, "", "marks the module as a bus receiver", {}},
             {"data rate", process::AttrValue{kRate10M}, "bits/sec", "bus data rate", {}},
         };
+        d.intrpts.begsim = true;
         d.doc = "Bus receiver: the medium has already timed the reception.";
         return d;
     }();

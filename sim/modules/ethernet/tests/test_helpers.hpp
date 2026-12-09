@@ -95,6 +95,8 @@ T* proc_of(process::Network& net, ObjId module) {
 
 // Samples of a local statistic (empty when it does not exist).
 std::vector<process::Sample> stat(process::Network& net, ObjId module, std::string_view name);
+// Dimensioned statistic (the VLAN group is indexed by VLAN id).
+std::vector<process::Sample> stat_at(process::Network& net, ObjId module, std::string_view name, int index);
 double stat_sum(process::Network& net, ObjId module, std::string_view name);
 std::size_t stat_count(process::Network& net, ObjId module, std::string_view name, double value);
 

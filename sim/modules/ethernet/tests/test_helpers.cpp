@@ -141,6 +141,12 @@ std::vector<process::Sample> stat(process::Network& net, ObjId module, std::stri
     return *s;
 }
 
+std::vector<process::Sample> stat_at(process::Network& net, ObjId module, std::string_view name, int index) {
+    const auto* s = net.local_stat(module, name, index);
+    if (s == nullptr) return {};
+    return *s;
+}
+
 double stat_sum(process::Network& net, ObjId module, std::string_view name) {
     double sum = 0;
     for (const auto& sm : stat(net, module, name)) sum += sm.value;
