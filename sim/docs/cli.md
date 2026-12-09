@@ -220,7 +220,8 @@ selections. `--partitions` and `--threads` are deliberately **not** in it, becau
 kernel's contract they cannot change a result — so two runs that differ only in them share the
 same `meta.bin`, and the whole run directory except `manifest.json` is bit-identical.
 
-`manifest.json` is the only file the CLI itself writes. It records the model path as given, the
+`manifest.json` is written by the CLI itself (as are `trace.txt` and, for a sweep,
+`sweep.json`; everything else comes from the results module). It records the model path as given, the
 model name and format version, the scenario, seed, duration, partition and thread count, the
 configuration hash, the executed event count, the instantiated node/link/statistic counts, the
 statistic selections and the `--trace` flag. It contains **no** timestamp, host name, user name,
