@@ -1,6 +1,10 @@
 // Regression tests for the defects the wave-4 reviewers of this module found. Each case is named
 // after the finding it reproduces and would fail on the code as it stood before the fix.
+#include <array>
+
 #include <catch2/catch_test_macros.hpp>
+
+#include "netlab/rng/generator.hpp"
 
 #include "netlab/rtesupport/connected.hpp"
 #include "netlab/rtesupport/policy.hpp"
@@ -840,6 +844,78 @@ TEST_CASE("regression: the recursive lookup's multi-next-hop branch") {
         CHECK(r.steps == 1);
         CHECK(r.next_hop == h4("192.0.2.9"));
         CHECK(r.port.iface == 0);
+    }
+}
+
+TEST_CASE("regression: randomised operations keep the table's invariants") {
+    // The fuzz harness one of the reviewers wrote broke exactly two invariants -- a tree entry
+    // with an empty next-hop list, and a lookup that misses while a covering entry exists -- and
+    // both came from the in-place update of 22.22. This is that harness, seeded so each round is
+    // reproducible, extended with the invariants the other fixes established.
+    const std::array<std::string_view, 6> nets = {"10.0.0.0",    "10.0.1.0",    "172.16.0.0",
+                                                  "172.16.5.0",  "192.168.0.0", "192.168.7.0"};
+    const std::array<unsigned, 6> lens = {8, 24, 12, 24, 16, 24};
+    const std::array<RouteProto, 4> protos = {RouteProto::Rip, RouteProto::Ospf, RouteProto::Isis,
+                                              RouteProto::Static};
+    const std::array<std::int64_t, 4> dists = {120, 110, 115, 1};
+
+    for (std::uint64_t round = 0; round < 40; ++round) {
+        rng::Rng r(round, 7, 1);
+        Fixture f;
+        f.add_local(0, "10.0.1.0", 24);
+        f.add_local(1, "192.168.7.0", 24);
+        f.table().set_load_type(static_cast<int>(round % 2));
+        f.table().set_usage_threshold(round % 3 == 0 ? -1 : 2);
+        const Uniform u = Fixture::from_rng(r);
+
+        for (int op = 0; op < 400; ++op) {
+            const std::size_t k = static_cast<std::size_t>(r.below(nets.size()));
+            const std::size_t pi = static_cast<std::size_t>(r.below(protos.size()));
+            const Prefix p = p4(nets[k], lens[k]);
+            const Address hop = h4(k % 2 == 0 ? "10.0.1.9" : "192.168.7.9");
+            const Address other = h4(k % 2 == 0 ? "10.0.1.8" : "192.168.7.8");
+            switch (r.below(6)) {
+                case 0:
+                case 1: (void)f.install(p, hop, protos[pi], dists[pi], 1 + static_cast<double>(r.below(5))); break;
+                case 2: (void)f.install(p, other, protos[pi], dists[pi], 1 + static_cast<double>(r.below(5))); break;
+                case 3: (void)f.table().route_delete(p, routeproc_id(protos[pi])); break;
+                case 4: (void)f.table().entry_delete(p, hop, routeproc_id(protos[pi])); break;
+                default:
+                    // Half of these name a next hop the entry cannot hold (22.22).
+                    (void)f.table().entry_update(p, r.below(2) == 0 ? hop : h4("10.0.0.99"),
+                                                 routeproc_id(protos[pi]), other, f.local_lookup(other),
+                                                 1 + static_cast<double>(r.below(5)), nullptr);
+                    break;
+            }
+            f.advance(0.001);
+
+            // 1. no tree entry may be left without a next hop.
+            for (const RouteEntry* e : f.table().entries()) {
+                REQUIRE_FALSE(e->next_hop_list.empty());
+                // 2. a tree entry never borrows another entry's hop list.
+                REQUIRE(e->hop_share == nullptr);
+            }
+            // 3. a lookup inside a prefix that exists must find a route.
+            for (std::size_t j = 0; j < nets.size(); ++j) {
+                const Address probe = h4(nets[j]);
+                const RouteEntry* covering = f.table().tree_lookup(probe);
+                const LookupResult res = f.table().lookup(probe, u);
+                REQUIRE(res.found == (covering != nullptr && f.table().hop_count(*covering) > 0));
+            }
+            // 4. every resolved default-network candidate still has a live resolver.
+            for (const RouteEntry* cand : f.table().resolved_default_routes()) {
+                if (!cand->is_default_network()) continue;
+                REQUIRE(cand->hop_share != nullptr);
+                REQUIRE(f.table().find(cand->hop_share->dest_prefix) == cand->hop_share);
+            }
+            // 5. the gateway of last resort is always one of the resolved candidates.
+            if (const RouteEntry* g = f.table().gateway_of_last_resort(); g != nullptr) {
+                const auto& rs = f.table().resolved_default_routes();
+                REQUIRE(std::find(rs.begin(), rs.end(), g) != rs.end());
+            }
+            // 6. the cache never holds more flows than the lookups that created them.
+            REQUIRE(f.table().hop_cache_size() <= nets.size());
+        }
     }
 }
 
