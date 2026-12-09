@@ -155,6 +155,10 @@ struct DistribSetup {
     // synchronous; any configured rate makes it a separate event size/rate seconds later.
     double backplane_rate = kBackplaneNotUsed;
     std::vector<SlotInfo> slots;
+    // Which slot serves the packets arriving on each input stream: in the real model every line
+    // card's stream belongs to the slot the card sits in, and `ip slot information` is where
+    // that mapping comes from. An index past the end means "the slot with that index".
+    std::vector<std::size_t> stream_slot;
 };
 
 // The parent-to-child memory the slot model reads (spec 17.5).

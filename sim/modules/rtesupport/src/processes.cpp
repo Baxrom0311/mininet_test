@@ -477,7 +477,9 @@ const FsmDef& RteDistribCpu::table() {
         d.model = std::string(kModelName);
         d.initial = "init";
         d.states = {
-            {"init", false, "init_enter", "", "reads the slot information and creates one child per slot"},
+            // Forced, so the begsim invocation creates the slot children and falls through into
+            // `idle`, where every later interrupt is handled by the exit executive.
+            {"init", true, "init_enter", "", "reads the slot information and creates one child per slot"},
             {"idle", false, "", "idle_exit", "the backplane CPU's operational state"},
         };
         d.transitions = {
@@ -489,6 +491,7 @@ const FsmDef& RteDistribCpu::table() {
             {"Backplane Transfer Rate", AttrValue{static_cast<double>(kBackplaneNotUsed)}, "bits/second",
              "Not Used = -1", {{"Not Used", kBackplaneNotUsed}}},
         };
+        d.intrpts.begsim = true;
         d.doc = "the backplane CPU (sim/docs/spec-ip-routing-core.md 17.1, 17.2, 17.5)";
         return d;
     }();
@@ -541,7 +544,19 @@ void RteDistribCpu::init_enter() {
     shared_->pending_slot = 0;
 }
 
-void RteDistribCpu::idle_exit() {}
+void RteDistribCpu::idle_exit() {
+    // A packet arriving from a line card is handed to the slot that serves that stream, which is
+    // where the backplane delay of spec 17.5 is applied.
+    if (op_intrpt_type().value_or(IntrptType::Invalid) != IntrptType::Stream) return;
+    const auto strm = op_intrpt_strm();
+    if (!strm) return;
+    auto pk = op_pk_get(*strm);
+    if (!pk) return;
+    const auto index = static_cast<std::size_t>(*strm);
+    const std::size_t slot =
+        index < shared_->setup.stream_slot.size() ? shared_->setup.stream_slot[index] : index;
+    slot_forward(std::move(*pk), slot, *shared_);
+}
 
 void register_models(ProcessModelRegistry& reg) {
     (void)reg.add<RteSupport>(std::string(RteSupport::kModelName));

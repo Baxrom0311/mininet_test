@@ -17,7 +17,9 @@ void register_formats(packet::FormatRegistry& reg) {
     // it cannot influence a result.
     packet::FormatDef ext;
     ext.name = std::string(fmt_name::ext_route);
-    ext.fields = {packet::FieldDef::int_(std::string(ici_attr::redist_info), 64)};
+    // The payload pointer is set and read through op_ici_attr_set_ptr / _get_ptr, which store it
+    // as an unsigned field, so the field must be declared unsigned.
+    ext.fields = {packet::FieldDef::uint_(std::string(ici_attr::redist_info), 64)};
     add(std::move(ext));
     // Spec 17.5: `ip_rte_slot` carries exactly one attribute, `packet`, of type structure.
     packet::FormatDef slot;
