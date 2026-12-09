@@ -501,10 +501,6 @@ void PimSm::discard(packet::Packet& pk, DiscardReason reason) {
     if (ip::is_dgram(pk)) {
         write_rate(node_->stats.dropped_pkts, 1);
         write_rate(node_->stats.dropped_bits, static_cast<double>(pk.size_bits()));
-        if (reason != DiscardReason::None) {
-            packet::Record& r = pk.rec_mut();
-            (void)r;
-        }
     }
     node_->log.write(LogKind::PimPacketDrop, now_time(),
                      "Incomplete (" + std::string(to_string(reason)) + ") at " + node_->setup.node_name);
