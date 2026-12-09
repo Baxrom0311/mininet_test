@@ -223,7 +223,7 @@ written as one consolidated entry per (kind, text) with its occurrence count at 
 
 ## 11. Tests
 
-`netlab_multicast_tests`, 148 cases:
+`netlab_multicast_tests`, 150 cases:
 
 | File | Covers |
 |---|---|
