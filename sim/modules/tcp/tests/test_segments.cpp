@@ -1,0 +1,339 @@
+// Segment construction and the receive/send decisions: on-wire sizes, delayed-ACK grid, Nagle,
+// sender and receiver silly-window avoidance, window scaling, timestamps, MSS negotiation.
+// Acceptance tests T-01, T-04, T-05, T-06, T-07, T-08, T-18, T-19, T-31, T-32.
+#include <catch2/catch_test_macros.hpp>
+
+#include "netlab/netaddr/headers.hpp"
+#include "test_helpers.hpp"
+
+using namespace netlab;
+using namespace netlab::tcp;
+using namespace netlab::tcp::testing;
+using namespace netlab::process;
+
+namespace {
+
+constexpr std::uint32_t kClientIp = 0xC0A80001;
+constexpr std::uint32_t kServerIp = 0xC0A80002;
+
+struct Pair {
+    std::vector<AppEvent> log;
+    std::vector<SegRecord> trace;
+    std::unique_ptr<NetBuilder> b;
+    int client = 0, server = 0;
+    std::atomic<std::uint64_t> rx_bytes{0};
+    std::atomic<std::uint64_t> rx_packets{0};
+};
+
+std::unique_ptr<Pair> make_pair(SimTime delay, std::vector<AppAction> client_actions,
+                                std::vector<AppAction> server_actions,
+                                const std::vector<std::pair<std::string, AttrValue>>& attrs = {},
+                                bool server_receives = true,
+                                const std::vector<std::pair<std::string, AttrValue>>& node_attrs = {}) {
+    auto p = std::make_unique<Pair>();
+    p->b = std::make_unique<NetBuilder>(NetworkConfig{.seed = 1});
+    p->b->ip()->trace = &p->trace;
+    AppScript server;
+    server.actions = std::move(server_actions);
+    server.local_port = 80;
+    server.log = &p->log;
+    server.auto_receive = server_receives;
+    server.bytes_received = &p->rx_bytes;
+    server.packets_received = &p->rx_packets;
+    AppScript client;
+    client.actions = std::move(client_actions);
+    client.local_port = TCPC_PORT_UNSPEC;
+    client.rem_port = 80;
+    client.rem_addr = netaddr::Ipv4Address{kServerIp};
+    client.log = &p->log;
+    p->client = p->b->add_node("client", netaddr::Ipv4Address{kClientIp}, std::move(client), "Default", attrs);
+    p->server = p->b->add_node("server", netaddr::Ipv4Address{kServerIp}, std::move(server), "Default", attrs);
+    for (const auto& [n, v] : node_attrs) {
+        p->b->net().set_attr(p->b->at(p->client).node, n, v);
+        p->b->net().set_attr(p->b->at(p->server).node, n, v);
+    }
+    p->b->link(p->client, p->server, delay);
+    return p;
+}
+
+// Segments carrying payload (the SYN and FIN sequence numbers do not count as data).
+std::vector<SegRecord> data_segs(const std::vector<SegRecord>& trace, ObjId from) {
+    return filter(trace, [from](const SegRecord& r) {
+        std::uint32_t len = r.data_len;
+        if (has_flags(r, flag::syn) && len > 0) --len;
+        if (has_flags(r, flag::fin) && len > 0) --len;
+        return r.from == from && len > 0;
+    });
+}
+std::vector<SegRecord> pure_acks(const std::vector<SegRecord>& trace, ObjId from) {
+    return filter(trace, [from](const SegRecord& r) {
+        return r.from == from && r.data_len == 0 && has_flags(r, flag::ack) && !has_flags(r, flag::syn) &&
+               !has_flags(r, flag::fin) && !has_flags(r, flag::rst);
+    });
+}
+
+}  // namespace
+
+TEST_CASE("T-01: on-wire segment sizes without options") {
+    auto p = make_pair(ms(50), {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 1000, 0, 1}},
+                       {{ms(1), AppAction::Kind::listen}},
+                       {{"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}}});
+    REQUIRE(p->b->run(sec(3)));
+    REQUIRE(p->trace.size() >= 4);
+    CHECK(p->trace[0].bytes == 24);  // SYN: 20 + MSS option
+    CHECK(p->trace[1].bytes == 24);  // SYN-ACK
+    CHECK(p->trace[2].bytes == 20);  // pure ACK
+    auto data = data_segs(p->trace, p->b->at(p->client).ip);
+    REQUIRE(data.size() == 1);
+    CHECK(data[0].bytes == 1020);  // 20 + 1000
+    CHECK(data[0].data_len == 1000);
+    auto acks = pure_acks(p->trace, p->b->at(p->server).ip);
+    REQUIRE(!acks.empty());
+    CHECK(acks[0].bytes == 20);
+}
+
+TEST_CASE("T-01: on-wire segment sizes with window scaling, SACK and timestamps") {
+    auto p = make_pair(ms(50), {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 1000, 0, 1}},
+                       {{ms(1), AppAction::Kind::listen}},
+                       {{"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}},
+                        {"TCP Parameters.Window Scaling", AttrValue{std::string("Enabled")}},
+                        {"TCP Parameters.Selective ACK (SACK)", AttrValue{std::string("Enabled")}},
+                        {"TCP Parameters.Timestamp.Status", AttrValue{std::string("Enabled")}}});
+    REQUIRE(p->b->run(sec(3)));
+    REQUIRE(p->trace.size() >= 4);
+    // 20 + MSS 4 + window scale 4 + SACK-permitted 4 + timestamps 12 = 44.
+    CHECK(p->trace[0].bytes == 44);
+    CHECK(p->trace[1].bytes == 44);
+    CHECK(p->trace[2].bytes == 32);  // pure ACK with timestamps
+    auto data = data_segs(p->trace, p->b->at(p->client).ip);
+    REQUIRE(data.size() == 1);
+    CHECK(data[0].bytes == 1032);  // 20 + 12 + 1000
+}
+
+TEST_CASE("the segment header converts to an RFC 793/1323/2018 header through netaddr") {
+    SegFields f;
+    f.src_port = 1024;
+    f.dest_port = 80;
+    f.seq = 1000;
+    f.ack = 2000;
+    f.flags = flag::ack | flag::psh;
+    f.rcv_win = 8760;
+    f.data_len = 100;
+    f.set_option(opt::window_scale);
+    f.window_scale = 4;
+    f.set_option(opt::timestamps);
+    f.ts_value = 7;
+    f.ts_echo = 9;
+    f.set_option(opt::sack);
+    f.sack = {SackBlock{5000, 6000}, SackBlock{7000, 8000}};
+    const netaddr::TcpHeader h = rfc_header(f);
+    auto wire = h.encode(netaddr::TcpOptionLayout::word_aligned);
+    REQUIRE(wire);
+    auto back = netaddr::TcpHeader::decode(*wire);
+    REQUIRE(back);
+    CHECK(back->seq == 1000);
+    CHECK(back->ack == 2000);
+    CHECK(back->window == 8760);
+    CHECK(back->options.window_scale == 4);
+    REQUIRE(back->options.timestamps.has_value());
+    CHECK(back->options.timestamps->value == 7);
+    CHECK(back->options.timestamps->echo_reply == 9);
+    REQUIRE(back->options.sack.size() == 2);
+    CHECK(back->options.sack[0].left == 5000);
+    CHECK(back->options.sack[1].right == 8000);
+    const SegFields round = seg_from_rfc(*back, 100);
+    CHECK(round.seq == f.seq);
+    CHECK(round.sack == f.sack);
+    CHECK(round.option(opt::timestamps));
+    CHECK(round.data_len == 100);
+    // Our own accounting: 20 + 12 (timestamps) + 2 + 2*8 (SACK) + 4 (window scale).
+    CHECK(segment_header_bytes(f) == 20 + 12 + 2 + 16 + 4);
+}
+
+TEST_CASE("T-04: delayed ACKs sit on a fixed grid") {
+    SECTION("clock based, a lone segment arriving at 0.73 is acknowledged at 0.8") {
+        auto p = make_pair(ms(50), {{ms(10), AppAction::Kind::open}, {ms(680), AppAction::Kind::send, 100, 0, 1}},
+                           {{ms(1), AppAction::Kind::listen}},
+                           {{"TCP Parameters.Delayed ACK Mechanism", AttrValue{std::string("Clock Based")}}});
+        REQUIRE(p->b->run(sec(3)));
+        auto acks = pure_acks(p->trace, p->b->at(p->server).ip);
+        REQUIRE(acks.size() == 1);
+        CHECK(acks[0].time == ms(800));
+    }
+    SECTION("a segment arriving just after a tick waits a full period") {
+        auto p = make_pair(ms(50),
+                           {{ms(10), AppAction::Kind::open},
+                            {SimTime::from_ps(750'000'500'000), AppAction::Kind::send, 100, 0, 1}},
+                           {{ms(1), AppAction::Kind::listen}},
+                           {{"TCP Parameters.Delayed ACK Mechanism", AttrValue{std::string("Clock Based")}}});
+        REQUIRE(p->b->run(sec(3)));
+        auto acks = pure_acks(p->trace, p->b->at(p->server).ip);
+        REQUIRE(acks.size() == 1);
+        CHECK(acks[0].time == sec(1.0));
+    }
+    SECTION("segment/clock based with Maximum ACK Segments 2 acknowledges on the second segment") {
+        auto p = make_pair(ms(50), {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 100, 0, 2}},
+                           {{ms(1), AppAction::Kind::listen}});
+        REQUIRE(p->b->run(sec(3)));
+        auto acks = pure_acks(p->trace, p->b->at(p->server).ip);
+        REQUIRE(acks.size() == 1);
+        CHECK(acks[0].time == ms(350));  // immediate, no delay
+    }
+}
+
+TEST_CASE("T-05: Nagle coalesces small sends into one segment per round trip") {
+    const SimTime d = ms(50);
+    std::vector<AppAction> client{{ms(10), AppAction::Kind::open}};
+    for (int i = 0; i < 20; ++i)
+        client.push_back({ms(300 + i), AppAction::Kind::send, 100, 0, 1});
+    SECTION("Nagle enabled") {
+        auto p = make_pair(d, client, {{ms(1), AppAction::Kind::listen}},
+                           {{"TCP Parameters.Nagle Algorithm", AttrValue{std::string("Enabled")}},
+                            {"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}}});
+        REQUIRE(p->b->run(sec(5)));
+        auto data = data_segs(p->trace, p->b->at(p->client).ip);
+        // The first 100-byte send goes out at once, the rest coalesce.
+        REQUIRE(data.size() >= 2);
+        CHECK(data[0].data_len == 100);
+        CHECK(data[0].time == ms(300));
+        CHECK(data[1].data_len > 100);
+        CHECK(data.size() <= 4);
+        CHECK(p->b->stat_count(p->client, "TCP Connection.Send Delay (Nagle's) (sec)", 1) > 0);
+    }
+    SECTION("Nagle disabled") {
+        auto p = make_pair(d, client, {{ms(1), AppAction::Kind::listen}},
+                           {{"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}}});
+        REQUIRE(p->b->run(sec(5)));
+        auto data = data_segs(p->trace, p->b->at(p->client).ip);
+        CHECK(data.size() == 20);
+        for (const SegRecord& r : data) CHECK(r.data_len == 100);
+        CHECK(p->b->stat_count(p->client, "TCP Connection.Send Delay (Nagle's) (sec)", 1) == 0);
+    }
+}
+
+TEST_CASE("T-07: with threshold 0 the advertised window is the receive buffer") {
+    auto p = make_pair(ms(50),
+                       {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 1000, 0, 3}},
+                       {{ms(1), AppAction::Kind::listen}}, {}, /*server_receives=*/false);
+    REQUIRE(p->b->run(sec(3)));
+    auto acks = pure_acks(p->trace, p->b->at(p->server).ip);
+    REQUIRE(!acks.empty());
+    for (const SegRecord& r : acks) CHECK(r.win == 8760);
+}
+
+TEST_CASE("T-08: receiver silly-window avoidance with threshold 0.5") {
+    auto p = make_pair(ms(50),
+                       {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 1000, 0, 2}},
+                       {{ms(1), AppAction::Kind::listen}},
+                       {{"TCP Parameters.Receive Buffer Usage Threshold", AttrValue{0.5}},
+                        {"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}}},
+                       /*server_receives=*/false);
+    REQUIRE(p->b->run(sec(3)));
+    auto acks = pure_acks(p->trace, p->b->at(p->server).ip);
+    REQUIRE(!acks.empty());
+    // 2000 bytes held, limit = floor(8760*0.5) = 4380, free = 8760 - (2000 mod 4380) = 6760.
+    CHECK(acks.back().win == 6760);
+}
+
+TEST_CASE("T-18: window scaling negotiation and the scaled window field") {
+    auto p = make_pair(ms(50), {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 1000, 0, 1}},
+                       {{ms(1), AppAction::Kind::listen}},
+                       {{"TCP Parameters.Window Scaling", AttrValue{std::string("Enabled")}},
+                        {"TCP Parameters.Receive Buffer", AttrValue{std::int64_t{1'000'000}}},
+                        {"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}}});
+    REQUIRE(p->b->run(sec(3)));
+    REQUIRE(p->trace.size() >= 3);
+    // The SYN advertises the unscaled window, clamped to 65535.
+    CHECK(p->trace[0].win == 65535);
+    auto acks = pure_acks(p->trace, p->b->at(p->server).ip);
+    REQUIRE(!acks.empty());
+    // The smallest shift with 65535 << s >= 1000000 is 4, so the field carries RCV.WND >> 4.
+    CHECK(acks[0].win == 1'000'000u >> 4);
+}
+
+TEST_CASE("window scaling disabled truncates a large receive buffer to 65535") {
+    auto p = make_pair(ms(50), {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 1000, 0, 1}},
+                       {{ms(1), AppAction::Kind::listen}},
+                       {{"TCP Parameters.Receive Buffer", AttrValue{std::int64_t{1'000'000}}},
+                        {"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}}});
+    REQUIRE(p->b->run(sec(3)));
+    auto acks = pure_acks(p->trace, p->b->at(p->server).ip);
+    REQUIRE(!acks.empty());
+    CHECK(acks[0].win == 65535);
+}
+
+TEST_CASE("T-19: timestamps are carried on every segment once negotiated") {
+    auto p = make_pair(ms(50), {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 1000, 0, 1}},
+                       {{ms(1), AppAction::Kind::listen}},
+                       {{"TCP Parameters.Timestamp.Status", AttrValue{std::string("Enabled")}},
+                        {"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}}});
+    REQUIRE(p->b->run(sec(3)));
+    auto acks = pure_acks(p->trace, p->b->at(p->client).ip);
+    REQUIRE(!acks.empty());
+    CHECK(acks[0].bytes == 32);  // 20 + 12
+    auto data = data_segs(p->trace, p->b->at(p->client).ip);
+    REQUIRE(!data.empty());
+    CHECK(data[0].bytes == 1032);
+}
+
+TEST_CASE("T-31/T-32: MSS auto-assignment and receive-buffer adjustment") {
+    SECTION("auto-assigned MSS from a 1500-byte MTU with the default receive buffer") {
+        auto p = make_pair(ms(50), {{ms(10), AppAction::Kind::open}}, {{ms(1), AppAction::Kind::listen}},
+                           {{"TCP Parameters.Receive Buffer", AttrValue{std::string("Default")}}},
+                           true, {{"first interface mtu", AttrValue{std::int64_t{1500}}}});
+        REQUIRE(p->b->run(sec(3)));
+        REQUIRE(p->trace.size() >= 2);
+        // The SYN advertises min(4*MSS, 65535) = 5840 with MSS 1460.
+        CHECK(p->trace[0].win == 5840);
+        CHECK(p->trace[0].bytes == 24);
+    }
+    SECTION("an MTU of 4470 gives an MSS of 4430") {
+        auto p = make_pair(ms(50), {{ms(10), AppAction::Kind::open}}, {{ms(1), AppAction::Kind::listen}},
+                           {{"TCP Parameters.Receive Buffer", AttrValue{std::string("Default")}}},
+                           true, {{"first interface mtu", AttrValue{std::int64_t{4470}}}});
+        REQUIRE(p->b->run(sec(3)));
+        REQUIRE(p->trace.size() >= 2);
+        CHECK(p->trace[0].win == 4430 * 4);
+    }
+    SECTION("Solaris and Windows buffer adjustment round the buffer to MSS multiples") {
+        auto solaris = make_pair(ms(50), {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 100, 0, 1}},
+                                 {{ms(1), AppAction::Kind::listen}},
+                                 {{"TCP Parameters.Receive Buffer", AttrValue{std::int64_t{10000}}},
+                                  {"TCP Parameters.Receive Buffer Adjustment", AttrValue{std::string("Solaris Based")}},
+                                  {"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}}});
+        REQUIRE(solaris->b->run(sec(3)));
+        auto acks = pure_acks(solaris->trace, solaris->b->at(solaris->server).ip);
+        REQUIRE(!acks.empty());
+        CHECK(acks[0].win == 10220);  // 7 * 1460
+        auto windows = make_pair(ms(50), {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 100, 0, 1}},
+                                 {{ms(1), AppAction::Kind::listen}},
+                                 {{"TCP Parameters.Receive Buffer", AttrValue{std::int64_t{10000}}},
+                                  {"TCP Parameters.Receive Buffer Adjustment", AttrValue{std::string("Windows Based")}},
+                                  {"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}}});
+        REQUIRE(windows->b->run(sec(3)));
+        auto wacks = pure_acks(windows->trace, windows->b->at(windows->server).ip);
+        REQUIRE(!wacks.empty());
+        CHECK(wacks[0].win == 11680);  // 8 * 1460 (an even multiple)
+    }
+}
+
+TEST_CASE("T-06: sender silly-window avoidance") {
+    // The receiver advertises 2000 bytes; with MSS 1460 and 3000 bytes queued the sender emits
+    // 1460, then waits for an ACK instead of sending the remaining 540 bytes.
+    auto p = make_pair(ms(50),
+                       {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 3000, 0, 1}},
+                       {{ms(1), AppAction::Kind::listen}},
+                       {{"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1460}}},
+                        {"TCP Parameters.Receive Buffer", AttrValue{std::int64_t{2000}}},
+                        {"TCP Parameters.Slow-Start Initial Count", AttrValue{std::int64_t{4}}}});
+    REQUIRE(p->b->run(sec(3)));
+    auto data = data_segs(p->trace, p->b->at(p->client).ip);
+    REQUIRE(data.size() == 3);
+    CHECK(data[0].data_len == 1460);
+    CHECK(data[0].time == ms(300));
+    // 540 bytes would fit the window but 1540 bytes are waiting, so the sender holds them back
+    // until an acknowledgement opens a full MSS again.
+    CHECK(data[1].time > ms(300));
+    CHECK(data[1].data_len == 1460);
+    CHECK(data[2].data_len == 80);
+}
