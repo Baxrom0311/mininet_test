@@ -3467,11 +3467,16 @@ Each test states the expected number. Unless said otherwise the topology is buil
    the counter without writing a sample (the samples are 1, 3, 5, 7 — see 28.1);
    `Number of Route Additions` has been written **4** times and `Total Number of Updates` **4**
    times (the four `Local` routes write nothing).
-9. Failing the link of one of those interfaces: `Number of Route Deletions` is written **2** times
-   and the new `Size` sample is **6**. Recovering it: the counter is **8** again, the last `Size`
-   sample is **7** (28.2) and only **1** more addition is counted.
+9. Failing the link of one of those interfaces: `Number of Route Deletions` is written **2** times,
+   `Number of Next Hop Updates` **2** times and `Total Number of Updates` **4** times — the two
+   routes leave through the one-next-hop entry point of 8.1, which writes the total twice per
+   entry (section 12) — and the new `Size` sample is **6**. Recovering it: the counter is **8**
+   again, the last `Size` sample is **7** (28.2) and only **1** more addition is counted.
 10. A shutdown interface contributes **0** entries. An unnumbered interface contributes **0**.
-11. A /32 interface address contributes exactly **1** entry (no `Local` route).
+11. A /32 interface address contributes exactly **1** entry (no `Local` route). A MANET interface
+    contributes exactly **1** entry too, the `addr/32` connected route, and its link failure
+    withdraws **that** route under **Directly Connected** — not the configured range, and not the
+    /32 under `Local` (section 12).
 
 **Insertion**
 
