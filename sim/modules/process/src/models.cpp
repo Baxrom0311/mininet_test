@@ -220,7 +220,7 @@ const FsmDef& Sink::table() {
         d.state_vars = {"Stathandle bits, bitssec, pkts, pktssec, delay (local + global)"};
         d.temp_vars = {"Packet pk", "double pk_size", "double ete_delay"};
         d.intrpts.begsim = true;
-        d.doc = "Accepts packets from any number of sources and discards them.";
+        d.doc = "Terminal module: takes every arriving packet, records received traffic and end-to-end delay, then frees it.";
         return d;
     }();
     return def;
@@ -290,7 +290,7 @@ const FsmDef& PcFifo::table() {
         };
         d.intrpts.begsim = true;
         d.subqueue_count = 1;
-        d.doc = "Passive FIFO: holds packets until the destination requests one with an access interrupt.";
+        d.doc = "Pull-driven FIFO: a packet stays enqueued until a downstream module asks for one with an access interrupt.";
         return d;
     }();
     return def;
