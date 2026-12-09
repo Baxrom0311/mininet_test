@@ -137,6 +137,16 @@ TEST_CASE("ici: typed bag, COW, attach to packets") {
     CHECK(*i.get_uint("iface") == 3);
     CHECK(*j.get_uint("iface") == 4);
 
+    // rec_shared_mut: an installed command ICI is shared by pointer, so a callee's write is seen
+    // by the caller (how a transport command ICI returns a connection id).
+    Ici cmd(f);
+    REQUIRE(cmd.set_uint("iface", 1));
+    Ici callee = cmd;
+    CHECK(cmd.shares_storage_with(callee));
+    REQUIRE(callee.rec_shared_mut().set_uint("iface", 7));
+    CHECK(cmd.shares_storage_with(callee));
+    CHECK(*cmd.get_uint("iface") == 7);
+
     PacketIdGenerator ids;
     auto p = Packet::abstract(ids, SimTime{}, 8);
     CHECK(p.ici() == nullptr);
