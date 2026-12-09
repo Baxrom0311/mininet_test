@@ -49,9 +49,12 @@ Reading method: `.ex.c`, `.pr.c` and `.h` are plain text and were read directly.
 two steps. First, printable runs were extracted with a small script (`python3` + a printable-run
 regex) to locate an attribute by name. Second, the bytes around that offset were read as hex: an
 attribute is stored as a big-endian 32-bit name length, the name, a fixed header (range limits and
-a type code), then the **default value** — as a length-prefixed string for a string/symbol
-attribute, or as a 32-bit integer for an integer attribute — then the symbol map as a sequence of
-(length-prefixed label, 32-bit value) pairs. Numeric symbol values therefore *are* recoverable and
+a type code), then the **default value** as a small record of {tag, 32-bit integer part, optional
+length-prefixed label} — a symbol-valued attribute carries the label and the integer part is
+unused, an integer attribute carries the integer and no label — then a 32-bit symbol count and the
+symbol map as that many (length-prefixed label, 32-bit value) pairs. The default's label is then
+resolved through the symbol map: `Unlimited` → −1 for the multipath threshold, `Destination-Based`
+→ 1 for load balancing. Numeric symbol values therefore *are* recoverable and
 several are quoted in this document (the multipath threshold's `Unlimited` = −1, the load-balancing
 options 0 and 1, the administrative-weight symbol sets); where a value did not decode cleanly it is
 flagged, and section 26 lists the one case where it mattered.
