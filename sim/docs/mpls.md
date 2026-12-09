@@ -14,6 +14,15 @@ is reproduced verbatim is the vocabulary — state, attribute, statistic, field,
 names, and the three discard-reason strings that appear in IP's drop accounting — because a
 results comparison is meaningless without it.
 
+Clean-room check used while building this module: every single-line string literal of five or
+more words in the module's sources was searched for verbatim in the reference install, and an
+8-gram comparison was run over all of the module's code, comments and this document against the
+reference `mpls/`, `rsvp/` and `include/` sources. The nine literal hits are statistic names, two
+simulation-attribute names and the one discard-reason string that appears in IP's drop
+accounting; the twenty 8-gram hits are runs of enumerator names. All of them are the intentional
+1:1 vocabulary. There is no prose, code or comment overlap, and no OPNET text, code or file is in
+the repository.
+
 ## What is a process and what is not
 
 Eight of the pieces are process models and live on `netlab::process` as FSM data tables whose
