@@ -111,6 +111,19 @@ protocol has them and a later RFC-faithful mode will want them:
 
 Both are off by default so that a comparison run against the reference matches.
 
+**The multicast flow-control rule has no object in this model.** RFC 7868's rule — hold the next
+multicast Update until every neighbour has acknowledged the last one, and retransmit to the
+laggards by unicast with the Sequence TLV's conditional-receive list — presupposes that
+Update/Query/Reply are multicast. In the reference they never are: the only multicast is the Hello,
+which is unreliable and carries no sequence number, and every Update, Query and Reply is one unicast
+datagram per neighbour (§6.5, deviation 19.22). The reliable-transport mode above keeps that
+addressing and makes each unicast reliable, which is the same guarantee by a different route and
+needs no flow control: there is at most one packet outstanding per neighbour, so a slow neighbour
+can only delay its own queue. A faithful multicast mode would have to change the addressing first —
+multicast the Update, keep a per-neighbour unacknowledged set, carry the Sequence TLV with the
+addresses that must switch to unicast, and gate the next multicast on that set emptying — and it
+would no longer be comparable against the reference at all, which is why it is not built.
+
 ## What EIGRP needs from `ip`
 
 Everything through `ip::RouteApi` (`sim/docs/ip.md`): the wake-up remote interrupt with code 0, the

@@ -55,13 +55,32 @@ void AsEngine::write_table_size() {
 void AsEngine::interfaces_init(const std::vector<IfaceInit>& ifaces, const std::vector<IfaceConfig>& rows,
                                std::vector<std::pair<ConfigLog, AttrKind>>& log) {
     ip_ifaces_ = ifaces;
-    rows_ = rows;
     ifaces_.resize(ifaces.size());
+    // `rows_` is re-keyed by INTERFACE INDEX here, so every later use of it (the metric
+    // recomputation of 7.3, the recovery path of 13.4, the manual summaries of 11.5 and the
+    // redistribution metric of 12.4) names the row of the interface it is working on. The row an
+    // interface takes is found by NAME, as the reference's interface-name lookup table does
+    // (spec 13.2); a nameless row is taken by position, which is what a configuration that gives
+    // no names means.
+    std::vector<const IfaceConfig*> matched(ifaces.size(), nullptr);
+    for (std::size_t i = 0; i < ifaces.size(); ++i) {
+        for (const IfaceConfig& candidate : rows) {
+            if (candidate.name == ifaces[i].name) {
+                matched[i] = &candidate;
+                break;
+            }
+        }
+        if (matched[i] == nullptr && i < rows.size() && rows[i].name.empty()) matched[i] = &rows[i];
+    }
+    rows_.assign(ifaces.size(), IfaceConfig{});
+    for (std::size_t i = 0; i < ifaces.size(); ++i) {
+        if (matched[i] != nullptr) rows_[i] = *matched[i];
+    }
     const MetricComponentTable& table =
         metric_table_ != nullptr ? *metric_table_ : MetricComponentTable::shipped();
     for (std::size_t i = 0; i < ifaces.size(); ++i) {
         const IfaceInit& init = ifaces[i];
-        const IfaceConfig* row = i < rows.size() ? &rows[i] : nullptr;
+        const IfaceConfig* row = matched[i];
         Interface& f = ifaces_.at(static_cast<std::int32_t>(i));
         f.name = init.name;
         f.intf_addr = init.addr;

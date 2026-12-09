@@ -292,6 +292,54 @@ TEST_CASE("21.39 the statistics the node and the AS write", "[eigrp][process][ac
     CHECK_FALSE(topo.stat("A", stat_name::router_conv_activity).empty());
 }
 
+TEST_CASE("an interface takes its configuration row by name, not by position",
+          "[eigrp][process][config]") {
+    Topology topo;
+    NodeConfig cfg = no_sim_efficiency();
+    AsConfig as;
+    as.process_id = 100;
+    cfg.processes.push_back(as);
+    // The rows are given in the reverse of the interface order, and one interface has no row.
+    IfaceConfig r1;
+    r1.name = "IF1";
+    r1.runs_eigrp = true;
+    r1.hello_interval = 1.0;
+    r1.hold_time = 4.0;
+    r1.user_delay = 77.0;
+    IfaceConfig r0;
+    r0.name = "IF0";
+    r0.runs_eigrp = true;
+    r0.hello_interval = 3.0;
+    r0.hold_time = 9.0;
+    r0.user_delay = 11.0;
+    cfg.interfaces = {r1, r0};
+    topo.add("R", {nif("10.0.0.1"), nif("10.0.1.1"), nif("10.0.2.1")}, 100, cfg);
+    REQUIRE(topo.run(sec(10)).has_value());
+    AsEngine* e = topo.engine("R");
+    REQUIRE(e != nullptr);
+    CHECK(e->interfaces().at(0).hello_period == 3.0);
+    CHECK(e->interfaces().at(0).hold_time == 9.0);
+    CHECK(e->interfaces().at(0).delay == 11.0);
+    CHECK(e->interfaces().at(1).hello_period == 1.0);
+    CHECK(e->interfaces().at(1).hold_time == 4.0);
+    CHECK(e->interfaces().at(1).delay == 77.0);
+    // IF2 has no row: the defaults, and the delay comes from the table of 7.5.
+    CHECK(e->interfaces().at(2).hello_period == kDefaultHelloInterval);
+    CHECK(e->interfaces().at(2).hold_time == kDefaultHoldTime);
+    CHECK(e->interfaces().at(2).delay == 100.0);
+    // And the per-interface metric follows the configured delay.
+    const Destination* d0 = nullptr;
+    const Destination* d1 = nullptr;
+    for (const Destination& x : e->topology().dests()) {
+        if (x.prefix == Ipv4Prefix::parse("10.0.0.0/24").value()) d0 = &x;
+        if (x.prefix == Ipv4Prefix::parse("10.0.1.0/24").value()) d1 = &x;
+    }
+    REQUIRE(d0 != nullptr);
+    REQUIRE(d1 != nullptr);
+    CHECK(d0->best_cost == (1000.0 + 11.0) * 256.0);
+    CHECK(d1->best_cost == (1000.0 + 77.0) * 256.0);
+}
+
 TEST_CASE("the configuration log entries of 16.2 and 18.2 are written", "[eigrp][process]") {
     Topology topo;
     NodeConfig cfg = no_sim_efficiency();
