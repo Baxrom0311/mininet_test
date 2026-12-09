@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <set>
 #include <ios>
 #include <sstream>
 
@@ -88,6 +89,11 @@ std::string ReferenceSet::meta_value(std::string_view key) const {
 Result<ReferenceSet> parse_reference(std::string_view text) {
     ReferenceSet r;
     bool have_version = false, have_case = false, have_source = false;
+    // A repeated (statistic, seed) would silently double a replication: the sample would count
+    // twice in the mean and would shrink the standard error by sqrt(2) without any new run behind
+    // it. It is always a mistake (a re-parsed staging directory, a hand merge), so refuse it.
+    std::set<std::pair<std::string, std::uint64_t>> seen_samples;
+    std::set<std::string> seen_values;
     std::size_t lineno = 0;
     std::size_t pos = 0;
     while (pos <= text.size()) {
@@ -141,6 +147,8 @@ Result<ReferenceSet> parse_reference(std::string_view text) {
                 const auto d = to_double(*v);
                 if (!d) return perr(lineno, "'" + *v + "' is not a finite number");
                 if (!trim(rest).empty()) return perr(lineno, "trailing text after value");
+                if (!seen_values.insert(*stat).second)
+                    return perr(lineno, "a second 'value' line for statistic '" + *stat + "'");
                 r.set_value(*stat, *d);
             } else {
                 const auto seed = next_token(rest);
@@ -151,6 +159,9 @@ Result<ReferenceSet> parse_reference(std::string_view text) {
                 if (!s) return perr(lineno, "'" + *seed + "' is not a seed");
                 if (!d) return perr(lineno, "'" + *v + "' is not a finite number");
                 if (!trim(rest).empty()) return perr(lineno, "trailing text after sample");
+                if (!seen_samples.insert({*stat, *s}).second)
+                    return perr(lineno, "a second sample for statistic '" + *stat + "' and seed " + *seed +
+                                            ": every sample must come from its own run");
                 r.add_sample(*stat, *s, *d);
             }
         } else {
@@ -236,6 +247,24 @@ Result<ReferenceBundle> load_reference_bundle(const std::filesystem::path& root,
         if (r->kind != k)
             return fail(Errc::Parse, f.string() + ": declares source '" + std::string(to_string(r->kind)) +
                                          "', expected '" + std::string(to_string(k)) + "'");
+        for (const auto& [stat, e] : r->entries) {
+            // Belt and braces around the rule in sim/docs/validation.md section 1: comparing one
+            // run of theirs with a sample of ours measures the generators, not the models. The
+            // verdict rule refuses it too (a single replication is inconclusive), but a reference
+            // file that cannot produce a verdict is a defect in the file, so say so where it is
+            // cheap to see.
+            if (e.samples.size() == 1)
+                return fail(Errc::Parse, f.string() + ": statistic '" + stat +
+                                             "' carries a single sample; a reference sample needs at least two "
+                                             "independent runs (or a 'value' line for a closed form)");
+            // An analytic reference is a closed form: per-seed samples alone cannot stand in for
+            // it, and the comparison path would silently ignore them (it only uses samples from a
+            // captured reference), so refuse instead of comparing nothing.
+            if (k == ReferenceKind::Analytic && !e.value && !e.samples.empty())
+                return fail(Errc::Parse, f.string() + ": statistic '" + stat +
+                                             "' has per-seed samples but no 'value' line; an analytic reference is a "
+                                             "closed form and must state its value");
+        }
         if (k == ReferenceKind::Opnet)
             b.opnet = std::move(*r);
         else

@@ -215,3 +215,42 @@ TEST_CASE("the reference bundle prefers measured numbers over theory", "[validat
         CHECK_FALSE(none->analytic.has_value());
     }
 }
+
+TEST_CASE("a reference file that cannot produce a verdict is refused", "[validate][reference]") {
+    const auto root = temp_root("reference-guards");
+
+    SECTION("a repeated (statistic, seed) is not a second replication") {
+        auto r = parse_reference("version 1\ncase demo\nsource opnet\n"
+                                 "sample \"o|s|mean\" 7 1.5\n"
+                                 "sample \"o|s|mean\" 8 1.6\n"
+                                 "sample \"o|s|mean\" 7 1.5\n");
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("seed 7") != std::string::npos);
+        CHECK(r.error().message.find("line 6") != std::string::npos);
+    }
+    SECTION("a second value line for the same statistic is refused") {
+        auto r = parse_reference("version 1\ncase demo\nsource analytic\n"
+                                 "value \"o|s|mean\" 1\nvalue \"o|s|mean\" 2\n");
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().message.find("second 'value'") != std::string::npos);
+    }
+    SECTION("a captured reference with one sample for a statistic is refused on load") {
+        std::filesystem::create_directories(root / "demo");
+        std::ofstream(reference_file(root, "demo", ReferenceKind::Opnet))
+            << "version 1\ncase demo\nsource opnet\nsample \"o|s|mean\" 7 1.5\n";
+        auto b = load_reference_bundle(root, "demo");
+        REQUIRE_FALSE(b.has_value());
+        INFO(b.error().message);
+        CHECK(b.error().message.find("at least two independent runs") != std::string::npos);
+    }
+    SECTION("an analytic reference with samples but no value is refused on load, not silently ignored") {
+        std::filesystem::create_directories(root / "demo2");
+        std::ofstream(reference_file(root, "demo2", ReferenceKind::Analytic))
+            << "version 1\ncase demo2\nsource analytic\nsample \"o|s|mean\" 7 1.5\nsample \"o|s|mean\" 8 1.6\n";
+        auto b = load_reference_bundle(root, "demo2");
+        REQUIRE_FALSE(b.has_value());
+        INFO(b.error().message);
+        CHECK(b.error().message.find("closed form") != std::string::npos);
+    }
+}

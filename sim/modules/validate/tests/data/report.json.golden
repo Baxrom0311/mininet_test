@@ -78,7 +78,7 @@
           "statistic": "l1|link.throughput (bits/sec)|sum-per-time",
           "reference_source": "analytic",
           "verdict": "pass",
-          "note": "degenerate sample (zero variance or n < 2): exact comparison against the band",
+          "note": "deterministic quantity (zero variance on every side): exact comparison against the band",
           "reference_value": 1000,
           "band": 1e-09,
           "difference": 0,

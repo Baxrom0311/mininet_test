@@ -207,7 +207,7 @@ TEST_CASE("the verdict rule", "[validate][stats]") {
     SECTION("a deterministic quantity is compared exactly") {
         const auto in = compare_to_analytic("s", make({100.0, 100.0, 100.0}), 100.0, EquivalenceBand{.absolute = 1e-9});
         CHECK(in.verdict == Verdict::Pass);
-        CHECK(in.note.find("degenerate") != std::string::npos);
+        CHECK(in.note.find("deterministic quantity") != std::string::npos);
         const auto out = compare_to_analytic("s", make({100.1, 100.1}), 100.0, EquivalenceBand{.absolute = 1e-9});
         CHECK(out.verdict == Verdict::Fail);
     }
@@ -220,6 +220,46 @@ TEST_CASE("the verdict rule", "[validate][stats]") {
         const auto ok = compare_to_analytic("s", make({0.0, 0.0, 0.0}), 0.0,
                                             EquivalenceBand{.absolute = 1e-9, .relative = 0.05});
         CHECK(ok.verdict == Verdict::Pass);
+    }
+    SECTION("a single replication on either side can never give a confident verdict") {
+        // The failure mode this module exists to prevent: a 20-seed sample of ours whose spread is
+        // twice the band, held against ONE run of the reference. The exact check would call the
+        // same sample a pass against one reference value and a failure against another, which is a
+        // statement about one run of a random process and about nothing else.
+        std::vector<double> noisy;
+        for (int i = 0; i < 20; ++i) noisy.push_back(100.0 + (i % 2 ? 1 : -1) * (10.0 + i * 0.3));
+        const SeriesSummary ours = make(noisy);
+        REQUIRE(ours.stddev > 10.0);
+        for (double one : {100.0, 130.0}) {
+            const auto c = compare_to_reference("s", ours, make({one}), band, 0.95);
+            INFO("single reference value " << one << " -> " << c.note);
+            CHECK(c.verdict == Verdict::Inconclusive);
+            CHECK(c.note.find("the reference carries one run") != std::string::npos);
+        }
+        // Two reference runs make the test defined again (and this sample is far too noisy to
+        // establish equivalence, so the honest answer stays "inconclusive").
+        const auto two = compare_to_reference("s", ours, make({100.0, 101.0}), band, 0.95);
+        CHECK(two.verdict == Verdict::Inconclusive);
+        CHECK(two.equivalence_test.defined);
+        // ... and the mirror image: one run of ours against a reference sample.
+        const auto mirror = compare_to_reference("s", make({100.0}), make({100.0, 101.0}), band, 0.95);
+        CHECK(mirror.verdict == Verdict::Inconclusive);
+        CHECK(mirror.note.find("our sample carries one run") != std::string::npos);
+        // A single run of ours against a closed form is equally undecidable.
+        const auto analytic = compare_to_analytic("s", make({100.0}), 100.0, band);
+        CHECK(analytic.verdict == Verdict::Inconclusive);
+        CHECK(analytic.note.find("our sample carries one run") != std::string::npos);
+    }
+    SECTION("two deterministic sides are still compared exactly") {
+        // Zero variance on both sides with several replications each is the one case where the
+        // exact check is the right answer, and it must keep working.
+        const auto c = compare_to_reference("s", make({7.0, 7.0, 7.0}), make({7.0, 7.0}),
+                                            EquivalenceBand{.absolute = 1e-9}, 0.95);
+        CHECK(c.verdict == Verdict::Pass);
+        CHECK(c.note.find("deterministic quantity") != std::string::npos);
+        const auto off = compare_to_reference("s", make({7.5, 7.5, 7.5}), make({7.0, 7.0}),
+                                              EquivalenceBand{.absolute = 1e-9}, 0.95);
+        CHECK(off.verdict == Verdict::Fail);
     }
     SECTION("without a declared band nothing can be decided") {
         const auto c = compare_to_analytic("s", make({100.0, 100.1}), 100.0, EquivalenceBand{});

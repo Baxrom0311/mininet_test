@@ -30,7 +30,7 @@ case demo-exact  [PASS]
 
   statistic                                               source         reference          ours    rel.diff      band  verdict
   l1|link.throughput (bits/sec)|sum-per-time              analytic            1000          1000          0%     1e-09  pass
-      note: degenerate sample (zero variance or n < 2): exact comparison against the band
+      note: deterministic quantity (zero variance on every side): exact comparison against the band
       ours: n=2 sd=0 ci=[1000, 1000] min/median/max=1000/1000/1000
 
 case demo-pending  [NO-REFERENCE]

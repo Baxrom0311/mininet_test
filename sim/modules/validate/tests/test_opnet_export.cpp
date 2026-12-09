@@ -200,7 +200,9 @@ TEST_CASE("build_reference folds staging files into per-seed reference numbers",
 TEST_CASE("a summary export can only serve the reductions its columns express", "[validate][export]") {
     auto doc = load_export(data("export_vector_header.txt"));
     REQUIRE(doc.has_value());
-    std::vector<ExportDocument> docs{*doc};
+    // Two runs: a reference built from one replication is refused (see the section below).
+    std::vector<ExportDocument> docs{*doc, *doc};
+    docs[1].header.seed = docs[0].header.seed + 1;
     const StatKey delay{"srv.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean};
 
     auto ok = build_reference("mm1-queue", docs,
@@ -233,6 +235,22 @@ TEST_CASE("a summary export can only serve the reductions its columns express", 
     REQUIRE_FALSE(bad.has_value());
     INFO(bad.error().message);
     CHECK(bad.error().message.find("vector_data") != std::string::npos);
+
+    SECTION("a reference cannot be built from a single replication") {
+        auto one = build_reference("mm1-queue", {docs[0]},
+                                   {{"...sink.Traffic Sink.End-to-End Delay (seconds)", delay}}, win(200, 2000));
+        REQUIRE_FALSE(one.has_value());
+        INFO(one.error().message);
+        CHECK(one.error().message.find("at least two independent runs") != std::string::npos);
+    }
+    SECTION("the same staging document twice is not two runs") {
+        std::vector<ExportDocument> twice{docs[0], docs[0]};
+        auto r = build_reference("mm1-queue", twice,
+                                 {{"...sink.Traffic Sink.End-to-End Delay (seconds)", delay}}, win(200, 2000));
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("declare seed") != std::string::npos);
+    }
 }
 
 TEST_CASE("a reference sample must know which seed produced it", "[validate][export]") {

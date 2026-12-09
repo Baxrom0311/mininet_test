@@ -5,6 +5,7 @@
 #include <cmath>
 #include <fstream>
 #include <ios>
+#include <set>
 #include <span>
 #include <sstream>
 
@@ -436,6 +437,26 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                                      const std::vector<StatMapping>& mappings, const Window& w) {
     if (docs.empty()) return fail(Errc::InvalidArgument, "no export documents given");
     if (mappings.empty()) return fail(Errc::InvalidArgument, "no statistic mappings given");
+    // One run per seed, and at least two of them: a reference built from a single replication (or
+    // from the same staging document parsed twice) cannot be compared with a sample of ours, it can
+    // only pretend to be (sim/docs/validation.md section 1).
+    {
+        std::set<std::uint64_t> seeds;
+        for (const auto& doc : docs) {
+            if (!doc.header.has_seed)
+                return fail(Errc::Parse, "export of '" + doc.header.net_name +
+                                             "' has no '#@seed' line: a reference sample must say which seed "
+                                             "produced it");
+            if (!seeds.insert(doc.header.seed).second)
+                return fail(Errc::InvalidArgument, "two export documents declare seed " +
+                                                       std::to_string(doc.header.seed) +
+                                                       ": every sample must come from its own run");
+        }
+        if (seeds.size() < 2)
+            return fail(Errc::InvalidArgument, "a reference needs at least two independent runs, got " +
+                                                   std::to_string(seeds.size()) +
+                                                   "; a single replication cannot be compared");
+    }
     ReferenceSet out;
     out.case_id = case_id;
     out.kind = ReferenceKind::Opnet;
@@ -448,9 +469,6 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
     if (!docs.front().header.command.empty()) out.meta.emplace_back("command", docs.front().header.command);
 
     for (const auto& doc : docs) {
-        if (!doc.header.has_seed)
-            return fail(Errc::Parse, "export of '" + doc.header.net_name + "' has no '#@seed' line: a reference sample "
-                                     "must say which seed produced it");
         for (const auto& m : mappings) {
             const std::string key = m.key.to_string();
             std::size_t matches = 0;

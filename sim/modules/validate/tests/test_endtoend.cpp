@@ -80,7 +80,7 @@ TEST_CASE("the point-to-point case reproduces its exact reference numbers", "[va
         CHECK(cmp.ours.n == c.seeds.size());
         // Deterministic model: every seed gives the same number, so there is nothing to average.
         CHECK(cmp.ours.stddev == 0.0);
-        CHECK(cmp.note.find("degenerate") != std::string::npos);
+        CHECK(cmp.note.find("deterministic quantity") != std::string::npos);
     }
     CHECK_THAT(r->comparisons[0].ours.mean, WithinRel(100000.0, 1e-9));  // bits/s on the link
     CHECK_THAT(r->comparisons[1].ours.mean, WithinRel(0.003, 1e-9));     // end-to-end delay

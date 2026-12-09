@@ -169,10 +169,26 @@ void decide(Comparison& c, const EquivalenceBand& band) {
         return;
     }
     if (!c.equivalence_test.defined) {
-        // Zero spread on both sides (a deterministic quantity) or a single seed: no test has any
-        // power, so compare exactly against the band.
+        // No test is defined. There are two very different reasons for that and they must not share
+        // a verdict:
+        //
+        //  * Both sides are *deterministic* (n >= 2 replications, every one the same number). Then
+        //    the exact check |d| <= band is the right answer and carries full confidence.
+        //  * A side carries a single replication. Then nothing is known about its spread, and an
+        //    exact comparison would turn one run into a confident pass or fail - the precise
+        //    failure mode this module exists to prevent (sim/docs/validation.md section 1).
+        if (c.ours.n < 2) {
+            c.verdict = Verdict::Inconclusive;
+            c.note = "our sample carries one run: a single replication cannot be compared, run at least two seeds";
+            return;
+        }
+        if (c.reference && c.reference->n < 2) {
+            c.verdict = Verdict::Inconclusive;
+            c.note = "the reference carries one run: a single replication cannot be compared, capture at least two seeds";
+            return;
+        }
         c.verdict = std::fabs(c.difference) <= c.band ? Verdict::Pass : Verdict::Fail;
-        c.note = "degenerate sample (zero variance or n < 2): exact comparison against the band";
+        c.note = "deterministic quantity (zero variance on every side): exact comparison against the band";
         return;
     }
     if (c.equivalence_test.p < c.alpha) {
