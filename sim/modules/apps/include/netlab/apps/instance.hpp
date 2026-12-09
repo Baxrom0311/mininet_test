@@ -1,0 +1,118 @@
+#pragma once
+// The memory blocks the application layer hands down from the client/server manager to the
+// profile managers, from those to the application managers and from those to their client
+// processes: the equivalents of OPNET's `GnaT_Nam_Profile` / `GnaT_Nam_Appl` and of the global
+// information block of spec 7.4.
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "netlab/apps/common.hpp"
+#include "netlab/apps/config.hpp"
+#include "netlab/apps/tpal.hpp"
+
+namespace netlab::apps {
+
+class ClsvrMgr;
+
+// Statistic handle pair: the dimensioned local statistic of a client plus its global twin.
+struct StatPair {
+    Stathandle local, global;
+    void write(double v) const;
+    // "rate" statistics are written as the value followed by an extra 0.0 sample (spec 16).
+    void write_rate(double v) const;
+};
+
+// The four traffic statistics every client and server keeps.
+struct TrafficStats {
+    StatPair sent_bytes, sent_packets, received_bytes, received_packets;
+    void on_sent(std::uint64_t bits) const;
+    void on_received(std::uint64_t bits) const;
+};
+
+// `dim` values for register_stat_pair: an index >= 0 registers a dimensioned local statistic,
+// kNoDim an undimensioned one, and kNoLocalStat none at all (the per-type dimension limit of
+// spec 9 was reached, so only the global statistic is written).
+inline constexpr int kNoDim = process::kStatIndexNone;  // -1
+inline constexpr int kNoLocalStat = -2;
+
+// Registers "<group>.<name>" as a local statistic (dimension index `dim`, annotated with
+// `annotation`) and "<global_group>.<name>" as a global one.
+StatPair register_stat_pair(std::string_view group, std::string_view global_group, std::string_view name, int dim,
+                           std::string_view annotation);
+TrafficStats register_traffic_stats(std::string_view group, std::string_view global_group, int dim,
+                                    std::string_view annotation, bool with_received = true);
+
+// Stable storage for the instance blocks a process hands to its children.
+template <class T>
+class InstanceStore {
+public:
+    T* add(T v) {
+        items_.push_back(std::make_unique<T>(std::move(v)));
+        return items_.back().get();
+    }
+    void clear() { items_.clear(); }
+    std::size_t size() const { return items_.size(); }
+
+private:
+    std::deque<std::unique_ptr<T>> items_;
+};
+
+struct NamAppl;
+
+// The node-wide information block (spec 7.4 step 2): what every application instance of this
+// node needs. Owned by the ClsvrMgr, handed down by pointer.
+struct NodeInfo {
+    EnvPtr env;
+    ObjId app_module = kInvalidObjId;
+    ObjId node = kInvalidObjId;
+    ObjId tpal_module = kInvalidObjId;
+    int tpal_out_stream = 0;  // output stream of the application module towards `tpal`
+    std::uint64_t segment_bits = kSegmentSizeDefault;
+    std::string node_name;
+    double sim_duration = 1000;
+    ClsvrMgr* root = nullptr;
+    // The per-instance blocks the profile managers hand to their application managers live
+    // here, in the root process, because a manager may still end after its profile manager has
+    // destroyed itself.
+    InstanceStore<NamAppl> instances;
+};
+
+// One application row of a profile, resolved for this node (`GnaT_Nam_Appl`).
+struct NamAppl {
+    std::string profile_name;
+    std::string app_name;
+    std::shared_ptr<const AppDefinition> def;
+    std::string protocol;  // transport protocol for this application type
+    std::vector<tpal::ActualServer> servers;
+    std::string symbolic_server;
+    int stat_dim = 0;             // dimension index of the dimensioned client statistics
+    double application_duration = -1;  // seconds; < 0 = run to the end of the profile
+    double scaling_factor = 1.0;
+    NodeInfo* node = nullptr;
+    ProHandle owner{};  // the profile manager
+    int end_code = 0;   // process interrupt code that reports "this instance finished"
+    // The statistic annotation OPNET uses: "profile name / application name".
+    std::string annotation() const { return profile_name + " / " + app_name; }
+};
+
+// One profile instance of this node (`GnaT_Nam_Profile`).
+struct NamProfile {
+    std::shared_ptr<const ProfileDef> def;
+    std::vector<NamAppl> apps;
+    int index = 0;
+};
+
+// What a profile manager is created with (spec 7.5 `gna_profile_spawn`).
+struct ProfileMem {
+    NamProfile* profile = nullptr;
+    NodeInfo* node = nullptr;
+    std::string node_name;
+    int instance_index = 0;
+    int end_code = 0;  // offset + profile index, the code the manager reports back with
+    ProHandle clsvr{};
+};
+
+}  // namespace netlab::apps

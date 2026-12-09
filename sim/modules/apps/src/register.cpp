@@ -1,6 +1,11 @@
+#include <functional>
+
 #include "netlab/apps/register.hpp"
 
 #include "netlab/apps/common.hpp"
+#include "netlab/apps/clsvr.hpp"
+#include "netlab/apps/profile.hpp"
+#include "netlab/apps/std_apps.hpp"
 #include "netlab/apps/tpal.hpp"
 
 namespace netlab::apps {
@@ -11,7 +16,36 @@ void register_models(process::Network& net, EnvPtr env) {
     (void)reg.add("application_config", [env] { return make_application_config(env); });
     (void)reg.add("profile_config", [env] { return make_profile_config(env); });
     (void)reg.add("task_config", [env] { return make_task_config(env); });
-    (void)reg.add("tpal_v3", [env] { return std::unique_ptr<process::Process>(std::make_unique<tpal::TpalRoot>(env)); });
+    auto add = [&reg](const char* name, std::function<std::unique_ptr<process::Process>()> f) {
+        (void)reg.add(name, std::move(f));
+    };
+    add("tpal_v3", [env] { return std::unique_ptr<process::Process>(std::make_unique<tpal::TpalRoot>(env)); });
+    add("gna_clsvr_mgr", [env] { return std::unique_ptr<process::Process>(std::make_unique<ClsvrMgr>(env)); });
+    add("gna_profile_mgr", [env] { return std::unique_ptr<process::Process>(std::make_unique<ProfileMgr>(env)); });
+    add("gna_ftp_mgr", [] {
+        return std::unique_ptr<process::Process>(std::make_unique<StdManager>(StdManager::Kind::Ftp, ftp_mgr_table()));
+    });
+    add("gna_email_mgr", [] {
+        return std::unique_ptr<process::Process>(
+            std::make_unique<StdManager>(StdManager::Kind::Email, email_mgr_table()));
+    });
+    add("gna_print_mgr", [] {
+        return std::unique_ptr<process::Process>(
+            std::make_unique<StdManager>(StdManager::Kind::Print, print_mgr_table()));
+    });
+    add("gna_ftp_cli", [] { return std::unique_ptr<process::Process>(std::make_unique<StdClient>(ftp_cli_table())); });
+    add("gna_email_cli",
+        [] { return std::unique_ptr<process::Process>(std::make_unique<StdClient>(email_cli_table())); });
+    add("gna_print_cli",
+        [] { return std::unique_ptr<process::Process>(std::make_unique<StdClient>(print_cli_table())); });
+    add("gna_database_mgr", [] {
+        return std::unique_ptr<process::Process>(
+            std::make_unique<TransactionMgr>(TransactionMgr::Kind::Database, database_mgr_table()));
+    });
+    add("gna_rlogin_mgr", [] {
+        return std::unique_ptr<process::Process>(
+            std::make_unique<TransactionMgr>(TransactionMgr::Kind::RemoteLogin, rlogin_mgr_table()));
+    });
 }
 
 }  // namespace netlab::apps

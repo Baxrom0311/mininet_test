@@ -370,4 +370,29 @@ void write_voice_tables(process::Network& net, ObjId node, const std::vector<Voi
 void write_profiles(process::Network& net, ObjId node, const std::vector<ProfileDef>& profiles);
 void write_tasks(process::Network& net, ObjId node, const std::vector<TaskDef>& tasks);
 
+// ---- node-level application attributes (spec 13) ---------------------------------------------
+// `app` is the `application` module of a workstation or server node.
+
+// `Application: Supported Profiles`: rows {Profile Name, Traffic Type}.
+void write_supported_profiles(process::Network& net, ObjId app, const std::vector<std::string>& profiles);
+// `Application: Supported Services`: rows {Name, Service Status, Processing Speed, Overhead,
+// Selection Weight, Type of Service}. `Name` may be "All Services".
+struct ServiceRow {
+    std::string name;
+    bool enabled = true;
+    double processing_speed = kServerSpeedDefault;
+    double overhead = kServerOverheadDefault;
+    double selection_weight = kSelectionWeightDefault;
+    std::int32_t tos = -1;  // -1 = `As Requested by Client`
+};
+void write_supported_services(process::Network& net, ObjId app, const std::vector<ServiceRow>& services);
+// `Application: Destination Preferences`: one row {Symbolic Name, Application, Actual Name rows}.
+void write_destination_preference(process::Network& net, ObjId app, std::string symbolic_name,
+                                 std::string application,
+                                 const std::vector<std::pair<std::string, double>>& actual_servers);
+// `Application: Transport Protocol Specification`: the transport of one application type, or of
+// every type when `kind` is not given.
+void write_transport_protocol(process::Network& net, ObjId app, std::optional<AppKind> kind,
+                              std::string protocol);
+
 }  // namespace netlab::apps

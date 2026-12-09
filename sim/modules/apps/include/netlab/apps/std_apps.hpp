@@ -1,0 +1,157 @@
+#pragma once
+// The standard applications of spec 9: FTP, Email and Print (a manager that schedules sessions
+// plus one client process per session) and Database and Remote Login (a single process holding
+// one long session). The client processes of FTP, Email and Print share one implementation
+// (`StdClient`) because the three models differ only in their packet plan and their statistic
+// group; each keeps its own process model name and FSM table.
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "netlab/apps/common.hpp"
+#include "netlab/apps/dist.hpp"
+#include "netlab/apps/instance.hpp"
+#include "netlab/process/process.hpp"
+
+namespace netlab::apps {
+
+// What a manager hands to one client process.
+struct ClientMem {
+    NamAppl* appl = nullptr;
+    AppType type = AppType::Custom;
+    std::string server;    // chosen server name ("" = let TPAL pick a random host)
+    std::int32_t port = 0;
+    std::string group;         // dimensioned statistic group, e.g. "Client Ftp"
+    std::string global_group;  // global statistic group, e.g. "Ftp"
+    std::vector<GnaRequest> requests;  // sent, in order, when the session is established
+    enum class ResponseTime : std::uint8_t { None, Download, Upload } response_time = ResponseTime::None;
+    enum class SizeStat : std::uint8_t { None, UploadFile, DownloadFilePerSegment, PrintFile } size_stat =
+        SizeStat::None;
+    double file_size = 0;
+};
+
+const process::FsmDef& ftp_cli_table();
+const process::FsmDef& email_cli_table();
+const process::FsmDef& print_cli_table();
+
+// One session of FTP / Email / Print (spec 9.1, 9.2, 9.3).
+class StdClient final : public process::Process {
+public:
+    explicit StdClient(const process::FsmDef& table) : table_(&table) {}
+    const process::FsmDef& fsm() const override { return *table_; }
+    void bind(process::Binder& b) override;
+
+private:
+    void open_enter();
+    void dispatch();
+    void close_enter();
+    bool finished() const { return finished_; }
+
+    void established();
+    void arrival();
+
+    const process::FsmDef* table_;
+    ClientMem* mem_ = nullptr;
+    std::int64_t app_id_ = 0;
+    std::int64_t session_ = tpal::kSessionNil;
+    std::optional<packet::Ici> ici_;
+    SimTime open_time_{};
+    bool established_ = false;
+    bool finished_ = false;
+    bool closing_ = false;
+    bool clean_close_ = false;
+    SegmentBuffer reassembly_;
+    TrafficStats traffic_;
+    StatPair rt_download_, rt_upload_, size_download_, size_upload_, size_print_;
+};
+
+const process::FsmDef& ftp_mgr_table();
+const process::FsmDef& email_mgr_table();
+const process::FsmDef& print_mgr_table();
+
+// The session-scheduling managers (spec 9.1, 9.2, 9.3).
+class StdManager final : public process::Process {
+public:
+    enum class Kind : std::uint8_t { Ftp, Email, Print };
+    StdManager(Kind kind, const process::FsmDef& table) : kind_(kind), table_(&table) {}
+    const process::FsmDef& fsm() const override { return *table_; }
+    void bind(process::Binder& b) override;
+
+    static constexpr int kCodeFirst = -1;   // FTP get/put, Email send, Print job
+    static constexpr int kCodeSecond = -2;  // Email receive
+    static constexpr int kCodeEnd = -3;
+
+private:
+    void init_enter();
+    void dispatch();
+    void spawn_enter();
+    void end_enter();
+    bool is_spawn() const { return action_ == Action::Spawn; }
+    bool is_end() const { return action_ == Action::End; }
+
+    void spawn_ftp();
+    void spawn_email(bool send);
+    void spawn_print();
+    std::string pick_server();
+    void create_client(const char* model, ClientMem mem);
+
+    enum class Action : std::uint8_t { None, Spawn, End };
+
+    Kind kind_;
+    const process::FsmDef* table_;
+    NamAppl* appl_ = nullptr;
+    Action action_ = Action::None;
+    int code_ = 0;
+    SimTime end_{};
+    DistAttr interarrival_, interarrival2_, size_, size2_, group_size_, group_size2_;
+    double mix_ = 1.0;
+    InstanceStore<ClientMem> mem_;
+};
+
+const process::FsmDef& database_mgr_table();
+const process::FsmDef& rlogin_mgr_table();
+
+// Database and Remote Login: one process, one long session, periodic transactions
+// (spec 9.4, 9.5).
+class TransactionMgr final : public process::Process {
+public:
+    enum class Kind : std::uint8_t { Database, RemoteLogin };
+    TransactionMgr(Kind kind, const process::FsmDef& table) : kind_(kind), table_(&table) {}
+    const process::FsmDef& fsm() const override { return *table_; }
+    void bind(process::Binder& b) override;
+
+    static constexpr int kCodeTransaction = -100;
+    static constexpr int kCodeEnd = -101;
+
+private:
+    void open_enter();
+    void dispatch();
+    void transaction_enter();
+    void response_enter();
+    void send_close_enter();
+    void close_enter();
+    bool is_transaction() const { return ev_ == Ev::Transaction; }
+    bool is_response() const { return ev_ == Ev::Response; }
+    bool is_send_close() const { return ev_ == Ev::SendClose; }
+    bool is_closed() const { return ev_ == Ev::Closed; }
+
+    enum class Ev : std::uint8_t { None, Established, Transaction, Response, SendClose, Closed };
+
+    Kind kind_;
+    const process::FsmDef* table_;
+    NamAppl* appl_ = nullptr;
+    Ev ev_ = Ev::None;
+    std::int64_t app_id_ = 0;
+    std::int64_t session_ = tpal::kSessionNil;
+    std::optional<packet::Ici> ici_;
+    SimTime death_{};
+    DistAttr interarrival_, size_, second_;
+    double mix_ = 1.0;
+    bool closing_ = false;
+    SegmentBuffer reassembly_;
+    TrafficStats traffic_, traffic_entry_, traffic_query_;
+    StatPair rt_entry_, rt_query_, tx_size_entry_, tx_size_query_, rt_;
+};
+
+}  // namespace netlab::apps

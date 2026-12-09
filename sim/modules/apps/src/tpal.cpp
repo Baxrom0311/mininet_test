@@ -421,20 +421,23 @@ void TpalRoot::open_enter() {
     if (active) {
         // There is no handshake for DDP/UDP: the session is established instantly and the
         // application is told at the current simulation time (spec 5.3 step 6).
-        Session& stored = sessions_.back();
-        auto ind = kp::op_ici_create(kFmtInd);
-        if (ind) {
-            (void)kp::op_ici_attr_set_int64(*ind, "Session ID", stored.id);
-            (void)kp::op_ici_attr_set_int64(*ind, "Application ID", stored.application_id);
-            (void)kp::op_ici_attr_set_int32(*ind, "Sess Type", stored.sess_type);
-            (void)kp::op_ici_attr_set_int32(*ind, "Application Type", stored.application_type);
-            (void)kp::op_ici_attr_set_str(*ind, "Remote Address", stored.remote_address);
-            (void)kp::op_ici_attr_set_int32(*ind, "Remote Port", stored.remote_port);
-            (void)kp::op_ici_install(*ind);
-            (void)kp::op_intrpt_schedule_remote(kp::op_sim_time().value_or(SimTime{}), kEvConfOpen, stored.app_module);
-            (void)kp::op_ici_install(std::nullopt);
-        }
+        notify_application(sessions_.back(), kEvConfOpen);
     }
+}
+
+void TpalRoot::notify_application(const Session& s, int code, std::int32_t remote_port_override) {
+    auto ind = kp::op_ici_create(kFmtInd);
+    if (!ind) return;
+    (void)kp::op_ici_attr_set_int64(*ind, "Session ID", s.id);
+    (void)kp::op_ici_attr_set_int64(*ind, "Application ID", s.application_id);
+    (void)kp::op_ici_attr_set_int32(*ind, "Sess Type", s.sess_type);
+    (void)kp::op_ici_attr_set_int32(*ind, "Application Type", s.application_type);
+    (void)kp::op_ici_attr_set_str(*ind, "Remote Address", s.remote_address);
+    (void)kp::op_ici_attr_set_int32(*ind, "Remote Port",
+                                    remote_port_override == -2 ? s.remote_port : remote_port_override);
+    (void)kp::op_ici_install(*ind);
+    (void)kp::op_intrpt_schedule_remote(kp::op_sim_time().value_or(SimTime{}), code, s.app_module);
+    (void)kp::op_ici_install(std::nullopt);
 }
 
 KpStatus TpalRoot::deliver_to_application(Session& s, packet::Packet pk, std::int32_t src_port) {
@@ -503,10 +506,11 @@ void TpalRoot::data_send_enter() {
         if (Session* cur = session(id)) {
             cur->open = false;
             if (open_sessions_[protocol] > 0) --open_sessions_[protocol];
+            notify_application(*cur, kEvIndClose);
         }
-        (void)kp::op_intrpt_schedule_remote(kp::op_sim_time().value_or(SimTime{}), kEvIndClose, app);
         stat_session_count(protocol);
     }
+    (void)app;
 }
 
 Session* TpalRoot::session_for_incoming(std::int32_t local_port, std::int32_t remote_port, std::string_view remote) {
@@ -559,20 +563,7 @@ void TpalRoot::data_receive_enter() {
     write_rate(st.recv_bys, static_cast<double>(bits) / 8.0);
     ++s->received_packets;
 
-    if (adopted) {
-        auto ind = kp::op_ici_create(kFmtInd);
-        if (ind) {
-            (void)kp::op_ici_attr_set_int64(*ind, "Session ID", s->id);
-            (void)kp::op_ici_attr_set_int64(*ind, "Application ID", s->application_id);
-            (void)kp::op_ici_attr_set_int32(*ind, "Sess Type", s->sess_type);
-            (void)kp::op_ici_attr_set_int32(*ind, "Application Type", s->application_type);
-            (void)kp::op_ici_attr_set_str(*ind, "Remote Address", s->remote_address);
-            (void)kp::op_ici_attr_set_int32(*ind, "Remote Port", s->remote_port);
-            (void)kp::op_ici_install(*ind);
-            (void)kp::op_intrpt_schedule_remote(now, kEvIndOpen, s->app_module);
-            (void)kp::op_ici_install(std::nullopt);
-        }
-    }
+    if (adopted) notify_application(*s, kEvIndOpen);
     (void)deliver_to_application(*s, std::move(*inner), src_port);
 }
 
@@ -583,11 +574,10 @@ void TpalRoot::req_enter() {
         return;
     }
     const std::string protocol = s->protocol;
-    const ObjId app = s->app_module;
     s->open = false;
     if (TpalTransport* t = transport(protocol)) t->close(*this, *s);
     if (open_sessions_[protocol] > 0) --open_sessions_[protocol];
-    (void)kp::op_intrpt_schedule_remote(kp::op_sim_time().value_or(SimTime{}), kEvIndClose, app);
+    notify_application(*s, kEvIndClose);
     stat_session_count(protocol);
 }
 

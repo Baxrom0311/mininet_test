@@ -6,6 +6,7 @@
 #include <string>
 #include <vector>
 
+#include "netlab/apps/clsvr.hpp"
 #include "netlab/apps/config.hpp"
 #include "netlab/apps/register.hpp"
 #include "netlab/apps/tpal.hpp"
@@ -74,5 +75,128 @@ private:
     std::vector<Station> stations_;
     std::map<ObjId, int> peer_count_;
 };
+
+// ---- a complete client/server scenario --------------------------------------------------------
+
+struct Options {
+    std::vector<AppDefinition> apps;
+    std::vector<ProfileDef> profiles;
+    std::vector<std::string> client_profiles;
+    std::vector<ServiceRow> services{ServiceRow{"All Services"}};
+    std::uint64_t seed = 1;
+    std::uint32_t partitions = 1;
+    std::uint32_t threads = 1;
+    SimTime link_delay = SimTime::from_ms(1);
+    double traffic_scaling = 1.0;
+    double sim_duration = 1000;
+    bool destination_preferences = true;  // map each symbolic server name to the server node
+    std::string transport = "ddp";
+    double segment_bits = static_cast<double>(kSegmentSizeDefault);
+    std::string server_name = "server";
+    std::string client_name = "client";
+    // Selection Weight of each server station; one station per entry (default: one server).
+    std::vector<double> server_weights{kSelectionWeightDefault};
+};
+
+// One client workstation and one server, the configuration objects, Direct Delivery between the
+// two `tpal` modules.
+class AppScenario {
+public:
+    explicit AppScenario(const Options& o) : opt_(o), sc_(o.seed, o.partitions, o.threads) {
+        process::Network& net = sc_.net();
+        net.set_sim_attr("duration", process::AttrValue{o.sim_duration});
+        net.set_sim_attr("Traffic Scaling Factor", process::AttrValue{o.traffic_scaling});
+        sc_.env().set_sim_duration(o.sim_duration);
+
+        appcfg_ = add_application_config(net);
+        profcfg_ = add_profile_config(net);
+        write_application_definitions(net, appcfg_, o.apps);
+        write_voice_tables(net, appcfg_, all_encoder_schemes(), all_conversation_environments(),
+                           default_advantage_factors());
+        write_profiles(net, profcfg_, o.profiles);
+
+        for (std::size_t i = 0; i < o.server_weights.size(); ++i)
+            servers.push_back(sc_.add_station(i == 0 ? o.server_name : o.server_name + std::to_string(i + 1),
+                                              "gna_clsvr_mgr", 0));
+        server = servers.front();
+        client = sc_.add_station(o.client_name, "gna_clsvr_mgr", o.partitions > 1 ? 1u : 0u);
+        for (const Station& s : servers) sc_.link(s, client, o.link_delay);
+
+        for (std::size_t i = 0; i < servers.size(); ++i) {
+            std::vector<ServiceRow> rows = o.services;
+            for (ServiceRow& r : rows) r.selection_weight = o.server_weights[i];
+            write_supported_services(net, servers[i].app, rows);
+            write_transport_protocol(net, servers[i].app, std::nullopt, o.transport);
+            net.set_attr(servers[i].app, "Segment Size", process::AttrValue{o.segment_bits});
+        }
+        write_supported_profiles(net, client.app, o.client_profiles);
+        write_transport_protocol(net, client.app, std::nullopt, o.transport);
+        net.set_attr(client.app, "Segment Size", process::AttrValue{o.segment_bits});
+        if (o.destination_preferences)
+            for (const AppDefinition& d : o.apps)
+                if (!d.symbolic_server.empty())
+                    write_destination_preference(net, client.app, d.symbolic_server, d.name,
+                                                 {{o.server_name, 1.0}});
+    }
+
+    process::Network& net() { return sc_.net(); }
+    AppsEnv& env() { return sc_.env(); }
+    void run(double seconds) { (void)sc_.net().run_until(SimTime::from_seconds(seconds)); }
+    std::vector<process::Sample> stat(ObjId mod, std::string_view name, int dim = process::kStatIndexNone) {
+        if (const auto* v = sc_.net().local_stat(mod, name, dim)) return *v;
+        return {};
+    }
+    std::vector<process::Sample> global(std::string_view name) { return sc_.net().global_stat(name); }
+    // The client/server manager process of a station (tests inspect its service list).
+    ClsvrMgr* clsvr(const Station& st) {
+        process::ProcessorModule* m = sc_.net().module(st.app);
+        return m ? dynamic_cast<ClsvrMgr*>(m->process(m->root())) : nullptr;
+    }
+    std::vector<double> times(ObjId mod, std::string_view name, int dim = process::kStatIndexNone) {
+        std::vector<double> v;
+        for (const auto& s : stat(mod, name, dim)) v.push_back(s.time.seconds());
+        return v;
+    }
+    std::vector<double> values(ObjId mod, std::string_view name, int dim = process::kStatIndexNone) {
+        std::vector<double> v;
+        for (const auto& s : stat(mod, name, dim)) v.push_back(s.value);
+        return v;
+    }
+
+    Station server, client;
+    std::vector<Station> servers;
+
+private:
+    Options opt_;
+    Scenario sc_;
+    ObjId appcfg_ = kInvalidObjId, profcfg_ = kInvalidObjId;
+};
+
+// A one-application profile, as the scheduling tests need it.
+inline ProfileDef one_app_profile(std::string profile, std::string app, std::string start_time,
+                                  std::string offset = "constant (0)") {
+    ProfileDef p;
+    p.name = std::move(profile);
+    p.start_time = std::move(start_time);
+    p.mode = OperationMode::Simultaneous;
+    ProfileAppRow r;
+    r.name = std::move(app);
+    r.start_offset = std::move(offset);
+    r.repetitions = "constant (0)";
+    p.apps.push_back(r);
+    return p;
+}
+
+inline AppDefinition ftp_app(std::string name, std::string inter_request, std::string file_size,
+                             double command_mix = 1.0) {
+    AppDefinition d;
+    d.name = std::move(name);
+    d.kind = AppKind::Ftp;
+    d.symbolic_server = default_symbolic_server(AppKind::Ftp);
+    d.ftp.command_mix = command_mix;
+    d.ftp.inter_request = std::move(inter_request);
+    d.ftp.file_size = std::move(file_size);
+    return d;
+}
 
 }  // namespace netlab::apps::testing

@@ -1202,6 +1202,82 @@ void write_tasks(Network& net, ObjId node, const std::vector<TaskDef>& tasks) {
     }
 }
 
+void write_supported_profiles(Network& net, ObjId app, const std::vector<std::string>& profiles) {
+    auto comp = net.add_compound(app, "Supported Profiles");
+    if (!comp) return;
+    for (const std::string& p : profiles) {
+        auto row = net.add_row(*comp);
+        if (!row) return;
+        set(net, *row, "Profile Name", p);
+        set(net, *row, "Traffic Type", 100.0);
+    }
+}
+
+void write_supported_services(Network& net, ObjId app, const std::vector<ServiceRow>& services) {
+    auto comp = net.add_compound(app, "Services");
+    if (!comp) return;
+    for (const ServiceRow& s : services) {
+        auto row = net.add_row(*comp);
+        if (!row) return;
+        set(net, *row, "Name", s.name);
+        set(net, *row, "Service Status", std::string(s.enabled ? "Enabled" : "Disabled"));
+        set(net, *row, "Processing Speed", s.processing_speed);
+        set(net, *row, "Overhead", s.overhead);
+        set(net, *row, "Selection Weight", s.selection_weight);
+        if (s.tos < 0)
+            set(net, *row, "Type of Service", std::string("As Requested by Client"));
+        else
+            set(net, *row, "Type of Service", static_cast<int>(s.tos));
+    }
+}
+
+void write_destination_preference(Network& net, ObjId app, std::string symbolic_name, std::string application,
+                                  const std::vector<std::pair<std::string, double>>& actual_servers) {
+    auto comp = net.attr_exists(app, "Destination Preferences")
+                    ? net.attr(app, "Destination Preferences").and_then([](const AttrValue& v) {
+                          return std::holds_alternative<ObjId>(v) ? std::optional<ObjId>{std::get<ObjId>(v)}
+                                                                  : std::optional<ObjId>{};
+                      })
+                    : std::optional<ObjId>{};
+    if (!comp) {
+        auto made = net.add_compound(app, "Destination Preferences");
+        if (!made) return;
+        comp = *made;
+    }
+    auto row = net.add_row(*comp);
+    if (!row) return;
+    set(net, *row, "Symbolic Name", std::move(symbolic_name));
+    set(net, *row, "Application", std::move(application));
+    auto actual = net.add_compound(*row, "Actual Name");
+    if (!actual) return;
+    for (const auto& [name, weight] : actual_servers) {
+        auto ar = net.add_row(*actual);
+        if (!ar) return;
+        set(net, *ar, "Name", name);
+        set(net, *ar, "Selection Weight", weight);
+    }
+}
+
+void write_transport_protocol(Network& net, ObjId app, std::optional<AppKind> kind, std::string protocol) {
+    if (!kind) {
+        set(net, app, "Transport Protocol", std::move(protocol));
+        return;
+    }
+    const char* attr = "Custom Application Transport";
+    switch (*kind) {
+        case AppKind::Custom: attr = "Custom Application Transport"; break;
+        case AppKind::Database: attr = "Database Transport"; break;
+        case AppKind::Email: attr = "Email Transport"; break;
+        case AppKind::Ftp: attr = "Ftp Transport"; break;
+        case AppKind::Http: attr = "Http Transport"; break;
+        case AppKind::Print: attr = "Print Transport"; break;
+        case AppKind::RemoteLogin: attr = "Remote Login Transport"; break;
+        case AppKind::Video: attr = "Video Conferencing Transport"; break;
+        case AppKind::Voice: attr = "Voice Transport"; break;
+    }
+    set(net, app, attr, std::move(protocol));
+}
+
 // Factories (used by register.cpp).
 std::unique_ptr<process::Process> make_application_config(EnvPtr env) {
     return std::make_unique<ApplicationConfig>(std::move(env));

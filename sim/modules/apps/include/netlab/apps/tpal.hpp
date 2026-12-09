@@ -181,6 +181,9 @@ private:
     bool is_error() const { return event_ == Ev::Error; }
 
     TpalTransport* transport(std::string_view protocol);
+    // Builds the session's `tpal_ind` ICI, installs it and schedules the remote interrupt `code`
+    // to the session's application module at the current time.
+    void notify_application(const Session& s, int code, std::int32_t remote_port_override = -2);
     std::int32_t next_local_port();
     std::int64_t new_session_id();
     Session* session_for_incoming(std::int32_t local_port, std::int32_t remote_port, std::string_view remote);
