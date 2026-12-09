@@ -251,7 +251,7 @@ if type != Mcast:  (RSVP / VPN paths, out of scope)
 if node.multicast_routing_protocol != PIM_SM:
     log "custom multicast: application join/leave is invalid"; ignore
 else if node.is_mcast_router:
-    log "a multicast router cannot join or leave a group"; ignore     # see section 1
+    log "join/leave refused: this node is a multicast router"; ignore  # see section 1
 else:
     copy major_port, group address, mcast_type, application_port into the IP→child shared memory
     if mcast_type == Join:
@@ -313,7 +313,7 @@ The multicast decision is **not** a route-table lookup. It is "which single inte
 caller name?":
 
 ```
-if the packet came from the higher layer or from a child process:
+if the datagram was handed down by a higher layer or by a child process:
     if multicast_major_port is the invalid marker:
         if the node is a gateway:  deliver to the higher layer (i.e. to PIM-SM), recvd_index = invalid
         else:                      multicast_major_port = 0
@@ -2450,7 +2450,7 @@ a report".
 rte_plus():
     G = ip_grp_addr ; I = ip_intf_num
     if I != -5 and not intf_array[I].pim_sm_status:
-        log "IGMP request on an interface that does not support PIM"; return
+        log "IGMP notification refused: PIM-SM is not enabled here"; return
     if I != -5:
         dr = dr_array[I]                            # fatal if null
     if I == -5 or dr.i_am_dr_flag:
@@ -3815,10 +3815,13 @@ the nested `Subinterface Information` row] [U — I did not confirm in the GUI t
 record is the subinterface one rather than a second physical-interface record; the only evidence is
 file order.] Our implementation uses 30000 ms for both and treats the 30 as a model defect.
 
-Note the `Hello Interval` and `Hello Holdtime` help texts **also** carry the "does not affect
-simulation behavior" marker, and yet both attributes are read and used. [V the marker strings
-immediately after each attribute's help text in `ip_dispatch.pr.m`; V
-`ip_pim_sm_routing_iface_enabled` reads both] The marker is stale; trust the code.
+Note that `Hello Interval` carries the "does not affect simulation behavior" marker and yet **is**
+read and used; `Hello Holdtime`, which is also read, does not carry the marker. [V the marker
+string follows `Hello Interval`'s help text and precedes the `Hello Holdtime` record in
+`ip_dispatch.pr.m`, in both the interface and the subinterface rows; V
+`ip_pim_sm_routing_iface_enabled` reads both attributes] The marker on `Hello Interval` is stale;
+trust the code. This is the only attribute in the whole multicast tree where the marker is wrong,
+so an implementation can otherwise take the marker at face value.
 
 ### 22.3 Static RP rows
 
