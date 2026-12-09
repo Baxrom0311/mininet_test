@@ -5,10 +5,24 @@ add_library(netlab_ospf
     src/config.cpp
     src/stats.cpp
     src/log.cpp
-    src/graph.cpp)
+    src/graph.cpp
+    src/model.cpp
+    src/dispatch.cpp
+    src/send.cpp
+    src/lsadb.cpp
+    src/flood.cpp
+    src/statechange.cpp
+    src/arrival.cpp
+    src/receive.cpp
+    src/interface_proc.cpp
+    src/neighbor_proc.cpp
+    src/root_proc.cpp
+    src/process_proc.cpp
+    src/spf.cpp
+    src/externals.cpp)
 target_include_directories(netlab_ospf PUBLIC include)
 target_link_libraries(netlab_ospf PUBLIC netlab_core netlab_kernel netlab_packet netlab_netaddr netlab_process
-    netlab_rng netlab_results netlab_ip netlab_rtesupport netlab_warnings)
+    netlab_rng netlab_results netlab_ip netlab_warnings)
 
 add_executable(netlab_ospf_tests
     tests/test_packets.cpp
