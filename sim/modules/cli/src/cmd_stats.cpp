@@ -1,0 +1,324 @@
+// `netlab stats`: print and aggregate the contents of results run directories.
+//
+// Every listing is sorted by (owner, name) and, across several run directories, by the order the
+// directories were given on the command line. Nothing here looks at the file system order, so
+// the output of one invocation is reproducible byte for byte.
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <ostream>
+#include <string>
+#include <vector>
+
+#include "netlab/cli/commands.hpp"
+#include "netlab/cli/format.hpp"
+#include "netlab/cli/json.hpp"
+#include "netlab/cli/run.hpp"
+#include "netlab/results/aggregate.hpp"
+#include "netlab/results/reader.hpp"
+
+namespace netlab::cli {
+namespace {
+
+constexpr std::array<OptionSpec, 10> kStatsOptions{{
+    {"filter", ArgType::Value, "PAT", "only statistics matching OWNER:NAME (globs, repeatable)"},
+    {"vectors", ArgType::Flag, "", "list the sample series (vectors) instead of the scalars"},
+    {"samples", ArgType::Value, "OWNER:NAME", "print every sample of one vector (exact names)"},
+    {"aggregate", ArgType::Flag, "", "mean/stddev/confidence interval per scalar across the runs"},
+    {"level", ArgType::Value, "L", "confidence level for --aggregate (default 0.95)"},
+    {"allow-incomplete", ArgType::Flag, "", "tolerate a damaged tail in scalars.bin"},
+    {"verify", ArgType::Flag, "", "check the CRC of every vector chunk that is read"},
+    {"meta", ArgType::Flag, "", "print the run metadata (run id, seed, configuration hash)"},
+    {"format", ArgType::Value, "F", "output format: text (default), csv or json"},
+    {"help", ArgType::Flag, "", "show this help"},
+}};
+
+std::string stats_help() {
+    std::string out =
+        "usage: netlab stats <run_dir>... [options]\n"
+        "\n"
+        "Prints the scalars of one or more results run directories (as written by 'netlab run'),\n"
+        "their sample series, or an aggregation across runs. Rows are sorted by (owner, name).\n"
+        "\n"
+        "options:\n";
+    out += format_options(kStatsOptions);
+    out +=
+        "\n"
+        "exit codes: 0 ok, 2 usage, 5 a run directory could not be read.\n";
+    return out;
+}
+
+std::string_view kind_name(results::fmt::ScalarKind k) {
+    switch (k) {
+        case results::fmt::ScalarKind::f64: return "f64";
+        case results::fmt::ScalarKind::i64: return "i64";
+        case results::fmt::ScalarKind::summary: return "summary";
+        case results::fmt::ScalarKind::histogram: return "histogram";
+    }
+    return "?";
+}
+
+struct Selection {
+    std::vector<StatPattern> filters;
+    bool matches(std::string_view owner, std::string_view name) const {
+        if (filters.empty()) return true;
+        return std::any_of(filters.begin(), filters.end(),
+                           [&](const StatPattern& p) { return p.matches(owner, name); });
+    }
+};
+
+double scalar_value(const results::ScalarRecord& r) {
+    if (r.kind == results::fmt::ScalarKind::i64) return static_cast<double>(r.int_value);
+    if (r.kind == results::fmt::ScalarKind::summary && r.stat) return r.stat->mean();
+    return r.value;
+}
+
+void emit_rows(OutputFormat format, std::span<const std::string> header,
+               std::span<const std::vector<std::string>> rows, Streams& io) {
+    switch (format) {
+        case OutputFormat::Csv:
+            io.out << csv_row(header);
+            for (const auto& r : rows) io.out << csv_row(r);
+            break;
+        case OutputFormat::Text:
+            io.out << text_table(header, rows);
+            break;
+        case OutputFormat::Json: {
+            JsonWriter j;
+            j.begin_array();
+            for (const auto& r : rows) {
+                j.begin_object();
+                for (std::size_t c = 0; c < header.size(); ++c) j.member(header[c], c < r.size() ? r[c] : std::string());
+                j.end_object();
+            }
+            j.end_array();
+            io.out << j.str();
+            break;
+        }
+    }
+}
+
+// --- the four modes ----------------------------------------------------------------------------
+
+Result<void> print_meta(std::span<const std::string> dirs, OutputFormat format, Streams& io) {
+    const std::vector<std::string> header{"run", "run_id", "seed", "config_hash", "schema_version"};
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& d : dirs) {
+        auto meta = results::read_meta(std::filesystem::path(d) / "meta.bin");
+        if (!meta) return fail(ExitCode::ResultsError, d + ": " + meta.error().message);
+        rows.push_back({d, fmt_u64(meta->run_id), fmt_u64(meta->seed), fmt_u64(meta->config_hash),
+                        fmt_u64(meta->schema_version)});
+    }
+    emit_rows(format, header, rows, io);
+    return {};
+}
+
+Result<void> print_scalars(std::span<const std::string> dirs, const Selection& sel, bool allow_incomplete,
+                           OutputFormat format, Streams& io) {
+    const bool many = dirs.size() > 1;
+    std::vector<std::string> header;
+    if (many) header.push_back("run");
+    for (const char* h : {"owner", "name", "kind", "value", "count", "min", "max", "mean", "stddev"})
+        header.emplace_back(h);
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& d : dirs) {
+        auto reader = results::ScalarReader::open(std::filesystem::path(d) / "scalars.bin");
+        if (!reader) return fail(ExitCode::ResultsError, d + ": " + reader.error().message);
+        if (!reader->complete() && !allow_incomplete)
+            return fail(ExitCode::ResultsError,
+                        d + "/scalars.bin: " + reader->problem() + " (use --allow-incomplete to read it anyway)");
+        std::vector<const results::ScalarRecord*> recs;
+        for (const auto& r : reader->records())
+            if (sel.matches(r.owner, r.name)) recs.push_back(&r);
+        std::stable_sort(recs.begin(), recs.end(), [](const auto* a, const auto* b) {
+            return a->owner != b->owner ? a->owner < b->owner : a->name < b->name;
+        });
+        for (const auto* r : recs) {
+            std::vector<std::string> row;
+            if (many) row.push_back(d);
+            row.emplace_back(r->owner);
+            row.emplace_back(r->name);
+            row.emplace_back(kind_name(r->kind));
+            row.push_back(fmt_double(scalar_value(*r)));
+            if (r->stat) {
+                row.push_back(fmt_u64(r->stat->count()));
+                row.push_back(fmt_double(r->stat->min()));
+                row.push_back(fmt_double(r->stat->max()));
+                row.push_back(fmt_double(r->stat->mean()));
+                row.push_back(fmt_double(r->stat->stddev()));
+            } else if (r->histogram) {
+                row.push_back(fmt_u64(r->histogram->total()));
+                row.push_back(fmt_double(r->histogram->edges().front()));
+                row.push_back(fmt_double(r->histogram->edges().back()));
+                row.emplace_back("");
+                row.emplace_back("");
+            } else {
+                row.insert(row.end(), 5, std::string());
+            }
+            rows.push_back(std::move(row));
+        }
+    }
+    emit_rows(format, header, rows, io);
+    return {};
+}
+
+Result<void> print_vectors(std::span<const std::string> dirs, const Selection& sel, bool verify,
+                           OutputFormat format, Streams& io) {
+    const bool many = dirs.size() > 1;
+    std::vector<std::string> header;
+    if (many) header.push_back("run");
+    for (const char* h : {"owner", "name", "samples", "t_first", "t_last", "min", "max", "mean", "stddev", "complete"})
+        header.emplace_back(h);
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& d : dirs) {
+        auto run = results::RunReader::open(d);
+        if (!run) return fail(ExitCode::ResultsError, d + ": " + run.error().message);
+        for (const auto& info : run->vectors()) {  // already sorted by (owner, name)
+            if (!sel.matches(info.owner, info.name)) continue;
+            results::OpenOptions oo;
+            oo.verify_crc = verify;
+            auto vec = run->open_vector(info.owner, info.name, oo);
+            if (!vec) return fail(ExitCode::ResultsError, d + ": " + info.owner + ":" + info.name + ": " + vec.error().message);
+            const auto s = vec->summary();
+            std::vector<std::string> row;
+            if (many) row.push_back(d);
+            row.emplace_back(info.owner);
+            row.emplace_back(info.name);
+            row.push_back(fmt_u64(s.count));
+            row.push_back(fmt_double(SimTime::from_ps(s.t_min_ps).seconds()));
+            row.push_back(fmt_double(SimTime::from_ps(s.t_max_ps).seconds()));
+            row.push_back(fmt_double(s.v_min));
+            row.push_back(fmt_double(s.v_max));
+            row.push_back(fmt_double(s.mean));
+            row.push_back(fmt_double(s.stddev));
+            row.emplace_back(vec->complete() ? "yes" : "no");
+            rows.push_back(std::move(row));
+        }
+    }
+    emit_rows(format, header, rows, io);
+    return {};
+}
+
+Result<void> print_samples(std::span<const std::string> dirs, std::string_view selector, bool verify,
+                           OutputFormat format, Streams& io) {
+    const auto colon = selector.find(':');
+    if (colon == std::string_view::npos)
+        return fail(ExitCode::Usage, "--samples needs OWNER:NAME (the exact statistic owner and name)");
+    const std::string owner(selector.substr(0, colon));
+    const std::string name(selector.substr(colon + 1));
+    const bool many = dirs.size() > 1;
+    std::vector<std::string> header;
+    if (many) header.push_back("run");
+    for (const char* h : {"time_s", "value"}) header.emplace_back(h);
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& d : dirs) {
+        auto run = results::RunReader::open(d);
+        if (!run) return fail(ExitCode::ResultsError, d + ": " + run.error().message);
+        results::OpenOptions oo;
+        oo.verify_crc = verify;
+        auto vec = run->open_vector(owner, name, oo);
+        if (!vec) return fail(ExitCode::ResultsError, d + ": " + owner + ":" + name + ": " + vec.error().message);
+        vec->for_each([&](std::int64_t t_ps, double v) {
+            std::vector<std::string> row;
+            if (many) row.push_back(d);
+            row.push_back(fmt_double(SimTime::from_ps(t_ps).seconds()));
+            row.push_back(fmt_double(v));
+            rows.push_back(std::move(row));
+        });
+    }
+    emit_rows(format, header, rows, io);
+    return {};
+}
+
+Result<void> print_aggregate(std::span<const std::string> dirs, const Selection& sel, double level,
+                             bool allow_incomplete, OutputFormat format, Streams& io) {
+    std::vector<std::filesystem::path> paths;
+    paths.reserve(dirs.size());
+    for (const auto& d : dirs) paths.emplace_back(d);
+    results::AggregateOptions ao;
+    ao.level = level;
+    ao.allow_incomplete = allow_incomplete;
+    auto rowsv = results::aggregate_scalars(paths, ao);
+    if (!rowsv) return fail(ExitCode::ResultsError, std::string("aggregate: ") + rowsv.error().message);
+
+    const std::vector<std::string> header{"owner", "name",      "runs", "mean", "stddev",
+                                          "ci_lo", "ci_hi",     "half_width", "min", "max"};
+    std::vector<std::vector<std::string>> rows;
+    for (const auto& r : *rowsv) {
+        if (!sel.matches(r.owner, r.name)) continue;
+        rows.push_back({r.owner, r.name, fmt_u64(r.runs), fmt_double(r.ci.mean), fmt_double(r.ci.stddev),
+                        fmt_double(r.ci.lo), fmt_double(r.ci.hi), fmt_double(r.ci.half_width), fmt_double(r.min),
+                        fmt_double(r.max)});
+    }
+    emit_rows(format, header, rows, io);
+    return {};
+}
+
+}  // namespace
+
+ExitCode cmd_stats(std::span<const std::string_view> argv, const Registry&, Streams& io) {
+    auto args = parse_args(argv, kStatsOptions);
+    if (!args) {
+        io.err << "netlab stats: " << args.error().message << "\nTry 'netlab stats --help'.\n";
+        return ExitCode::Usage;
+    }
+    if (args->has("help")) {
+        io.out << stats_help();
+        return ExitCode::Ok;
+    }
+    if (args->positionals().empty()) {
+        io.err << "netlab stats: expected at least one run directory\nTry 'netlab stats --help'.\n";
+        return ExitCode::Usage;
+    }
+    OutputFormat format = OutputFormat::Text;
+    if (auto v = args->value("format"); v && !parse_output_format(*v, format)) {
+        io.err << "netlab stats: --format must be text, csv or json\n";
+        return ExitCode::Usage;
+    }
+    double level = 0.95;
+    if (auto v = args->value("level")) {
+        auto l = parse_double(*v);
+        if (!l) {
+            io.err << "netlab stats: --level: " << l.error().message << '\n';
+            return ExitCode::Usage;
+        }
+        if (!(*l > 0.0 && *l < 1.0)) {
+            io.err << "netlab stats: --level must be strictly between 0 and 1\n";
+            return ExitCode::Usage;
+        }
+        level = *l;
+    }
+    Selection sel;
+    for (const auto& f : args->values("filter")) sel.filters.push_back(StatPattern::parse(f));
+
+    const auto& dirs = args->positionals();
+    const bool verify = args->has("verify");
+    const bool allow_incomplete = args->has("allow-incomplete");
+
+    const int modes = static_cast<int>(args->has("meta")) + static_cast<int>(args->has("vectors")) +
+                      static_cast<int>(args->value("samples").has_value()) + static_cast<int>(args->has("aggregate"));
+    if (modes > 1) {
+        io.err << "netlab stats: --meta, --vectors, --samples and --aggregate are mutually exclusive\n";
+        return ExitCode::Usage;
+    }
+
+    Result<void> r = {};
+    if (args->has("meta")) {
+        r = print_meta(dirs, format, io);
+    } else if (args->has("vectors")) {
+        r = print_vectors(dirs, sel, verify, format, io);
+    } else if (auto s = args->value("samples")) {
+        r = print_samples(dirs, *s, verify, format, io);
+    } else if (args->has("aggregate")) {
+        r = print_aggregate(dirs, sel, level, allow_incomplete, format, io);
+    } else {
+        r = print_scalars(dirs, sel, allow_incomplete, format, io);
+    }
+    if (!r) {
+        io.err << "netlab stats: " << r.error().message << '\n';
+        return r.error().code;
+    }
+    return ExitCode::Ok;
+}
+
+}  // namespace netlab::cli

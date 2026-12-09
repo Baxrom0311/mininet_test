@@ -1,0 +1,235 @@
+// End-to-end `netlab run`: the results of a generated model checked against hand-computed
+// values, the run directory layout, and the option handling of the command.
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <string>
+#include <vector>
+
+#include "helpers.hpp"
+#include "netlab/cli/run.hpp"
+#include "netlab/results/reader.hpp"
+
+using Catch::Approx;
+using namespace netlab;
+using namespace netlab::cli::test;
+
+namespace {
+
+// chain_model: one source (1024-bit packets every 10 ms from t=0) -> 1 Mbit/s link with 1 ms
+// propagation delay -> one sink, 1 s of simulated time.
+//   transmission delay = 1024 bit / 1e6 bit/s = 1.024 ms, propagation 1 ms
+//   => a packet sent at t arrives at t + 2.024 ms
+//   sends at t = 0, 0.01, ..., 1.00                        -> 101 packets
+//   arrivals with t + 0.002024 <= 1.0, i.e. t <= 0.99      -> 100 packets
+constexpr int kSends = 101;
+constexpr int kArrivals = 100;
+constexpr double kDelayS = 0.002024;
+
+const results::ScalarRecord* find(const results::ScalarReader& r, const char* owner, const char* name) {
+    return r.find(owner, name);
+}
+
+}  // namespace
+
+TEST_CASE("a generated model runs and its statistics match the hand computation") {
+    TempDir tmp("run");
+    const auto model_path = write_model(chain_model(), tmp / "chain.nlm");
+    const auto out = (tmp / "run0").string();
+
+    const auto r = run_cli({"run", model_path, "--out", out});
+    CAPTURE(r.out, r.err);
+    REQUIRE(r.code == cli::ExitCode::Ok);
+    CHECK(r.err.empty());
+    CHECK(r.out.find("seed: 7\n") != std::string::npos);
+    CHECK(r.out.find("scenario: base\n") != std::string::npos);
+    CHECK(r.out.find("nodes: 2\n") != std::string::npos);
+
+    // The run directory holds exactly the results files plus the manifest.
+    const auto files = list_files(out);
+    CHECK(std::find(files.begin(), files.end(), "meta.bin") != files.end());
+    CHECK(std::find(files.begin(), files.end(), "scalars.bin") != files.end());
+    CHECK(std::find(files.begin(), files.end(), "manifest.json") != files.end());
+    CHECK(std::find(files.begin(), files.end(), "trace.txt") == files.end());
+
+    auto meta = results::read_meta(std::filesystem::path(out) / "meta.bin");
+    REQUIRE(meta.has_value());
+    CHECK(meta->seed == 7);
+    CHECK(meta->run_id == 0);
+    CHECK(meta->config_hash != 0);
+
+    auto scalars = results::ScalarReader::open(std::filesystem::path(out) / "scalars.bin");
+    REQUIRE(scalars.has_value());
+    CHECK(scalars->complete());
+
+    const auto* sent = find(*scalars, "n0.proc", "Traffic Source.Traffic Sent (packets/sec)");
+    REQUIRE(sent != nullptr);
+    CHECK(sent->value == Approx(static_cast<double>(kSends)));
+
+    const auto* recv = find(*scalars, "n1.proc", "Traffic Sink.Traffic Received (packets/sec)");
+    REQUIRE(recv != nullptr);
+    CHECK(recv->value == Approx(static_cast<double>(kArrivals)));
+
+    const auto* delay = find(*scalars, "n1.proc", "Traffic Sink.End-to-End Delay (sec)");
+    REQUIRE(delay != nullptr);
+    REQUIRE(delay->stat.has_value());
+    CHECK(delay->stat->count() == static_cast<std::uint64_t>(kArrivals));
+    CHECK(delay->stat->mean() == Approx(kDelayS).epsilon(1e-12));
+    CHECK(delay->stat->min() == Approx(kDelayS).epsilon(1e-12));
+    CHECK(delay->stat->max() == Approx(kDelayS).epsilon(1e-12));
+}
+
+TEST_CASE("--duration and --seed override the scenario") {
+    TempDir tmp("run_override");
+    const auto model_path = write_model(chain_model(), tmp / "chain.nlm");
+    const auto r = run_cli({"run", model_path, "--out", (tmp / "r").string(), "--duration", "500ms", "--seed", "99"});
+    CAPTURE(r.out, r.err);
+    REQUIRE(r.code == cli::ExitCode::Ok);
+    CHECK(r.out.find("seed: 99\n") != std::string::npos);
+    CHECK(r.out.find("duration: 0.5s\n") != std::string::npos);
+
+    auto scalars = results::ScalarReader::open(tmp / "r" / "scalars.bin");
+    REQUIRE(scalars.has_value());
+    const auto* recv = scalars->find("n1.proc", "Traffic Sink.Traffic Received (packets/sec)");
+    REQUIRE(recv != nullptr);
+    // Sends at 0 .. 0.5 (51), arrivals with t <= 0.497976 -> 50, over 0.5 s => 100/s.
+    CHECK(recv->value == Approx(100.0));
+}
+
+TEST_CASE("a model without a duration needs --duration") {
+    TempDir tmp("run_nodur");
+    auto m = chain_model();
+    m.scenarios.clear();
+    const auto model_path = write_model(m, tmp / "chain.nlm");
+    const auto r = run_cli({"run", model_path, "--out", (tmp / "r").string()});
+    CHECK(r.code == cli::ExitCode::Usage);
+    CHECK(r.err.find("no simulation duration") != std::string::npos);
+    CHECK(r.out.empty());
+
+    const auto ok = run_cli({"run", model_path, "--out", (tmp / "r2").string(), "--duration", "0.2"});
+    CAPTURE(ok.err);
+    CHECK(ok.code == cli::ExitCode::Ok);
+}
+
+TEST_CASE("running without --out writes nothing and still reports") {
+    TempDir tmp("run_noout");
+    const auto model_path = write_model(chain_model(), tmp / "chain.nlm");
+    const auto r = run_cli({"run", model_path});
+    CAPTURE(r.out, r.err);
+    REQUIRE(r.code == cli::ExitCode::Ok);
+    CHECK(r.out.find("results: (none)\n") != std::string::npos);
+    CHECK(list_files(tmp.path()) == std::vector<std::string>{"chain.nlm"});
+}
+
+TEST_CASE("--trace writes a deterministic trace file") {
+    TempDir tmp("run_trace");
+    const auto model_path = write_model(chain_model(0.1, 1024, 7, 0.5), tmp / "chain.nlm");
+    const auto r = run_cli({"run", model_path, "--out", (tmp / "r").string(), "--trace"});
+    CAPTURE(r.out, r.err);
+    REQUIRE(r.code == cli::ExitCode::Ok);
+    const auto text = read_text(tmp / "r" / "trace.txt");
+    REQUIRE_FALSE(text.empty());
+    CHECK(text.starts_with("# time_ps\tnode\tseq\tevent\tpacket\n"));
+    const auto lines = static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n'));
+    CHECK(lines > 5);
+
+    const auto r2 = run_cli({"run", model_path, "--out", (tmp / "r2").string(), "--trace"});
+    REQUIRE(r2.code == cli::ExitCode::Ok);
+    CHECK(read_text(tmp / "r2" / "trace.txt") == text);
+}
+
+TEST_CASE("--progress reports simulation time on stderr without changing results") {
+    TempDir tmp("run_progress");
+    const auto model_path = write_model(chain_model(0.01, 1024, 7, 0.5), tmp / "chain.nlm");
+    const auto plain = run_cli({"run", model_path, "--out", (tmp / "a").string()});
+    const auto noisy = run_cli({"run", model_path, "--out", (tmp / "b").string(), "--progress"});
+    REQUIRE(plain.code == cli::ExitCode::Ok);
+    REQUIRE(noisy.code == cli::ExitCode::Ok);
+    CHECK(plain.err.empty());
+    CHECK(noisy.err.find("netlab: t=") != std::string::npos);
+    CHECK(noisy.err.find("100.0%") != std::string::npos);
+    // The two summaries agree on every property of the model and the run. They differ in the
+    // output directory they name and in "windows": stepping the kernel for progress reporting
+    // cuts the same events into more parallel windows, which is a scheduling diagnostic and not
+    // a result (which is why it is not recorded in the manifest).
+    auto line_of = [](const std::string& text, std::string_view key) {
+        const auto at = text.find(std::string(key) + ": ");
+        REQUIRE(at != std::string::npos);
+        return text.substr(at, text.find('\n', at) - at);
+    };
+    for (const char* key : {"scenario", "seed", "duration", "partitions", "threads", "nodes", "links",
+                            "statistics", "events", "config_hash"})
+        CHECK(line_of(noisy.out, key) == line_of(plain.out, key));
+    CHECK(line_of(noisy.out, "windows") != line_of(plain.out, "windows"));
+    std::string diff;
+    CHECK(dirs_identical(tmp / "a", tmp / "b", diff));
+    CAPTURE(diff);
+}
+
+TEST_CASE("--stats selects sample series") {
+    TempDir tmp("run_stats");
+    const auto model_path = write_model(chain_model(0.1, 1024, 7, 1.0), tmp / "chain.nlm");
+    const auto r = run_cli({"run", model_path, "--out", (tmp / "r").string(), "--stats",
+                            "n1.proc:Traffic Sink.End-to-End Delay (sec)"});
+    CAPTURE(r.out, r.err);
+    REQUIRE(r.code == cli::ExitCode::Ok);
+    auto run = results::RunReader::open((tmp / "r").string());
+    REQUIRE(run.has_value());
+    REQUIRE(run->vectors().size() == 1);
+    CHECK(run->vectors().front().owner == "n1.proc");
+    CHECK(run->vectors().front().name == "Traffic Sink.End-to-End Delay (sec)");
+    auto vec = run->open_vector("n1.proc", "Traffic Sink.End-to-End Delay (sec)");
+    REQUIRE(vec.has_value());
+    CHECK(vec->size() == 10);  // sends at 0 .. 1.0, arrivals up to 0.9 + 2.024 ms
+    CHECK(vec->at(0).second == Approx(kDelayS).epsilon(1e-12));
+}
+
+TEST_CASE("a non-empty output directory is refused unless --force") {
+    TempDir tmp("run_force");
+    const auto model_path = write_model(chain_model(0.1, 1024, 7, 0.2), tmp / "chain.nlm");
+    const auto out = (tmp / "r").string();
+    REQUIRE(run_cli({"run", model_path, "--out", out}).code == cli::ExitCode::Ok);
+    const auto again = run_cli({"run", model_path, "--out", out});
+    CHECK(again.code == cli::ExitCode::ResultsError);
+    CHECK(again.err.find("not empty") != std::string::npos);
+    CHECK(run_cli({"run", model_path, "--out", out, "--force"}).code == cli::ExitCode::Ok);
+}
+
+TEST_CASE("--format json prints a machine-readable summary") {
+    TempDir tmp("run_json");
+    const auto model_path = write_model(chain_model(0.1, 1024, 7, 0.2), tmp / "chain.nlm");
+    const auto r = run_cli({"run", model_path, "--out", (tmp / "r").string(), "--format", "json"});
+    CAPTURE(r.out, r.err);
+    REQUIRE(r.code == cli::ExitCode::Ok);
+    CHECK(r.out.starts_with("{\n"));
+    CHECK(r.out.find("\"seed\": 7") != std::string::npos);
+    CHECK(r.out.find("\"wall_us\"") == std::string::npos);  // only with --wall-time
+    const auto w = run_cli({"run", model_path, "--out", (tmp / "r2").string(), "--format", "json", "--wall-time"});
+    CHECK(w.out.find("\"wall_us\"") != std::string::npos);
+}
+
+TEST_CASE("an unknown scenario is a usage error that lists the scenarios") {
+    TempDir tmp("run_scen");
+    const auto model_path = write_model(chain_model(), tmp / "chain.nlm");
+    const auto r = run_cli({"run", model_path, "--scenario", "nope"});
+    CHECK(r.code == cli::ExitCode::Usage);
+    CHECK(r.err.find("scenarios: base") != std::string::npos);
+}
+
+TEST_CASE("a module without a registered process model is an error unless allowed") {
+    TempDir tmp("run_missing");
+    auto m = chain_model();
+    for (auto& nm : m.node_models)
+        for (auto& mod : nm.modules)
+            if (mod.process_model == "builtin.sink") mod.process_model = "nosuch.model";
+    for (auto& pm : m.process_models)
+        if (pm.name == "builtin.sink") pm.name = "nosuch.model";
+    const auto model_path = write_model(m, tmp / "chain.nlm");
+    const auto r = run_cli({"run", model_path, "--out", (tmp / "r").string()});
+    CHECK(r.code == cli::ExitCode::BadModel);
+    CHECK(r.err.find("no process factory for 'nosuch.model'") != std::string::npos);
+    const auto ok = run_cli({"run", model_path, "--out", (tmp / "r2").string(), "--allow-missing-processes"});
+    CAPTURE(ok.err);
+    CHECK(ok.code == cli::ExitCode::Ok);
+}
