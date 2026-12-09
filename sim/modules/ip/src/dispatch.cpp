@@ -330,6 +330,20 @@ void IpDispatch::phase2_exit() {
         }
         return info;
     });
+    // Redistribution reaches a routing process as a process interrupt carrying an `ip_ext_route`
+    // ICI, not as a callback inside the installing protocol's own call
+    // (spec-ip-routing-core.md 13.6).
+    md.fib.set_redist_delivery([](const RoutingProcess& target, std::unique_ptr<RedistInfo> info) {
+        if (!target.handle.valid() || !op_pro_valid(target.handle)) return;
+        auto ici = op_ici_create(fmt_name::ext_route);
+        if (!ici) return;
+        (void)op_ici_attr_set_ptr(*ici, "redist info", info.get());
+        (void)op_ici_install(*ici);
+        const SimTime at = op_sim_time().value_or(SimTime{});
+        const auto ev = op_intrpt_schedule_process(target.handle, at, kCodeRedistribute);
+        (void)op_ici_install(std::nullopt);
+        if (ev) (void)info.release();  // the receiving protocol frees it
+    });
     // The table is created with threshold 1 and the router then overwrites it (spec 13.1).
     md.fib.set_usage_threshold(md.gateway ? cfg_.multipath_threshold : 1);
     md.fib.set_load_type(cfg_.load_balancing);
@@ -519,6 +533,11 @@ void IpDispatch::distribute_routing_info() {
     // The route table and the stream to ip_encap are published now that they exist, so a woken
     // protocol finds them in the registry (spec 6.6).
     (void)oms::oms_pr_attr_set(self(), "ip route table", AttrValue{static_cast<std::int64_t>(md.module)});
+    // The static table's {table handle, install procedure} record, published under the name the
+    // route table's backup-promotion path looks it up by (spec-ip-routing-core.md 3.1, 11.4).
+    // The record itself is the FIB's install hook for `Static`, registered by
+    // `parse_static_routes` just above.
+    (void)oms::oms_pr_attr_set(self(), "routing information", AttrValue{static_cast<std::int64_t>(md.module)});
     (void)oms::oms_pr_attr_set(self(), "instrm from ip_encap",
                                AttrValue{static_cast<std::int64_t>(md.instrm_from_ip_encap)});
     // The interface table and the connected and static routes now exist, which is the moment the
