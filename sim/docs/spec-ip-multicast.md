@@ -7,12 +7,13 @@ recorded, described in my own words. Every claim carries a tag:
 
 - **[V `file`]** — verified: I read it in that file of the real installation and the note says what
   I saw.
-- **[U]** — unverified: reasoning, or a gap I could not close. Section 24 lists every one of them
+- **[U]** — unverified: reasoning, or a gap I could not close. Section 28 lists every one of them
   with the reason.
 
 The reader is an engineer who will implement IGMP and PIM-SM in C++23 on `netlab::process` without
-ever looking at OPNET. Section 22 says how it plugs into our existing modules and names the
-`op_*` KPs the process module still lacks. Section 23 is the numbered acceptance-test list.
+ever looking at OPNET. Section 25 says how it plugs into our existing modules and names the
+`op_*` KPs the process module still lacks. Section 27 is the numbered acceptance-test list, and
+section 28 is the list of everything that could not be verified.
 
 Files inspected (all under `/home/user/opnet_std/std/`):
 `ip/ip_igmp_host.pr.c`, `ip/ip_igmp_host.pr.m`, `ip/ip_igmp_rte_intf.pr.c`,
@@ -21,10 +22,12 @@ Files inspected (all under `/home/user/opnet_std/std/`):
 `ip/ip_pim_sm_support.ex.c`, `ip/ip_pim_sm.pk.m`, `ip/ip_mcast_support.ex.c`,
 `ip/ip_mcast_custom_rte_table.ex.c`, `ip/ip_custom_mrp.pr.c`, `ip/ip_custom_mrp.pr.m`,
 `ip/ip_dispatch.pr.c`, `ip/ip_dispatch.pr.m`, `ip/ip_rte_support.ex.c`, `ip/ip_arp_v4.pr.c`,
-`ip/ip_rte_req_v4.ic.m`, `ip/ip_rte_ind_v4.ic.m`, `applications/gna_clsvr_mgr.pr.c`,
+`ip/ip_rte_req_v4.ic.m`, `ip/ip_rte_ind_v4.ic.m`, `ip/ip_notif_log_support.ex.c`,
+`applications/gna_clsvr_mgr.pr.c`,
 `include/ip_igmp_support.h`, `include/ip_pim_sm_support.h`, `include/ip_mcast_support.h`,
 `include/ip_mcast_custom_rte_table.h`, `include/ip_rte_v4.h`, `include/ip_cmn_rte_table.h`,
-`include/ip_addr_v4.h`, `include/ip_support.h`.
+`include/ip_addr_v4.h`, `include/ip_support.h`, `include/ip_notif_log_support.h`,
+`include/ip_rte_support.h`.
 
 Reading method: the `.pr.c` files are the generated C form of the process models and are plain
 text, so FSM tables, executives and support procedures can be read directly. The `.pr.m`/`.pk.m`
@@ -68,8 +71,8 @@ mentioned only where they touch this path.
 23. Statistics tables (complete)
 24. Timers and constants (summary)
 25. How this plugs into our modules, and the `op_*` KPs we still need
-26. Deliberate simplifications and deviations from the RFCs
-27. Acceptance tests our C++ implementation must pass
+26. Deliberate simplifications and deviations (OPNET vs the RFCs, and ours vs OPNET)
+27. Acceptance tests our C++ implementation must pass (53 numbered cases)
 28. What I could NOT verify, and why
 
 ---------------------------------------------------------------------------------------------------
@@ -248,7 +251,7 @@ if type != Mcast:  (RSVP / VPN paths, out of scope)
 if node.multicast_routing_protocol != PIM_SM:
     log "custom multicast: application join/leave is invalid"; ignore
 else if node.is_mcast_router:
-    log "a multicast router cannot join or leave a group"; ignore     # see 26.1
+    log "a multicast router cannot join or leave a group"; ignore     # see section 1
 else:
     copy major_port, group address, mcast_type, application_port into the IP→child shared memory
     if mcast_type == Join:
@@ -457,7 +460,7 @@ Message types [V `include/ip_pim_sm_support.h` `IpT_Pim_Sm_Msg_Type`]:
 | 1 | Register | yes |
 | 2 | Register-Stop | yes |
 | 3 | Join/Prune | yes |
-| 4 | Bootstrap | declared only — see 17.3 |
+| 4 | Bootstrap | declared only — see 17.1 |
 | 5 | Assert | declared only — see 19.6 |
 | 8 | Candidate-RP-Advertisement | declared only |
 | −1 | invalid | sentinel |
@@ -519,7 +522,7 @@ joined/pruned sources" encoded in bits** — the group mask field of the real pr
 
 Because the body is a zero-size structure, a PIM control message costs only the bits the sender
 adds explicitly when it hands the packet to `ip_pim_sm_send_pkt`. All four senders do add bits;
-the exact arithmetic is in section 19.7, and the resulting sizes are:
+the exact arithmetic is in sections 16.1, 18.6, 19.5 and 19.9, and the resulting sizes are:
 
 | Message | Simulated size |
 |---|---|
@@ -640,7 +643,7 @@ frees it after `op_pro_invoke`, and PIM-SM does not free it either. [V `ip_igmp_
 Also note the pool is defined with the **wrong element size** — `sizeof (IpT_Igmp_Rte_Grp_Elem)`
 instead of `sizeof (IpT_Igmp_Rte_Pim_Sm_Arg_Mem)` — which in the real build happens to be large
 enough only by luck. [V `ip_igmp_support.ex.c` `ip_igmp_rte_pim_sm_arg_mem_alloc`] Our
-implementation must not copy either bug; see 26.
+implementation must not copy either bug; see 26.4e.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -758,7 +761,7 @@ Validation and a bug to **not** reproduce:
   heap contents. [V `ip_igmp_support.ex.c`, lines reading `"Robustness Variable"`: the second read
   is guarded by `igmp_attrs_ptr->query_response_interval == IP_IGMP_TIMER_SET_AS_ROUTER_SETS`
   before `query_response_interval` is ever assigned] Our implementation resolves `-2` for the
-  robustness variable the same way as for every other timer; see deviation 26.2.
+  robustness variable the same way as for every other timer; see deviation 26.4f.
 
 ### 9.5 Static membership groups on a router
 
@@ -1134,7 +1137,7 @@ this puts 10 in the field, which the host reads back as 1.0 s. So the hosts' rep
 `Query Response Time / 10` seconds, not `Query Response Time`. [V the call
 `ip_igmp_create_igmp_msg (Query, igmp_attrs_ptr->query_response_interval, 0)` against
 `max_resp_time = tmp_max_resp_time / 10.0` in `ip_igmp_host.pr.c`] The same mismatch exists on the
-group-specific query path (section 12.3), where it cancels out. We reproduce OPNET; see 26.3.
+group-specific query path (section 12.3), where it cancels out. We reproduce OPNET; see 26.2i.
 
 ### 11.5 START state: the packet-dropping window
 
@@ -1238,11 +1241,11 @@ Transitions:
 | `REPORT_RECVD` | default | `MEMBERS PRESENT` |
 
 Neither blocking state has a default transition, so an event neither state lists is fatal: the
-exit executive ends the simulation with "An invalid event has occurred." In particular a
+exit executive ends the simulation with an "invalid event" error. In particular a
 **group-specific query received while in `CHECKING MEMBERS`** (i.e. a second query from the querier
 while we are already querying) is fatal, and a **leave received while in `CHECKING MEMBERS`** is
 fatal. [V both exit executives: they test for `Invalid` and call `ip_igmp_rte_grp_error`, and the
-condition lists are as tabulated] This is a real robustness hole in the shipped model; see 26.4.
+condition lists are as tabulated] This is a real robustness hole in the shipped model; see 26.4m.
 
 ### 12.2 Event decoding and the two "destroy myself" paths
 
@@ -1489,8 +1492,8 @@ exactly one of them [V `ip_pim_sm.pr.c` `IpT_Pim_Sm_Rte_Entry_Type` and
 | **SG-SPT** | 0 | 0 | 1 | (S,G) entry on the source tree |
 | **SG** | 0 | 0 | 0 | (S,G) entry created but not yet switched to the source tree |
 
-Any other combination is a fatal error (`"Route Entry classification failed."`). [V the `default:`
-arm of the switch calls `ip_pim_sm_error`]
+Any other combination is a fatal error: the classifier's default arm ends the simulation. [V the
+`default:` arm of the switch calls `ip_pim_sm_error`]
 
 ### 14.3 The oif (outgoing interface) entry
 
@@ -1535,7 +1538,8 @@ period of 30 s and is never used (a Hello always carries a holdtime).
 collected lazily, during a DR election, by walking the list and dropping every entry whose expiry
 time has passed. A neighbour that goes silent therefore stays in the list, indefinitely, until
 something triggers an election on *its* interface. [V `ip_pim_sm_perform_dr_election`, the sweep
-at the top of its loop, and the comment that says this is deliberate]
+at the top of its loop; its comment states that removing neighbours this way is deliberate, to
+avoid one timeout event per neighbour]
 
 ### 14.5 The DR entry
 
@@ -1671,8 +1675,7 @@ SEND_JOIN_PRUNE_MSG, SEND_HELLO_MSG, FAILURE_RECOVERY`. [V the `FSM_INIT_COND`/`
 sequence]
 
 The `IDLE` **exit** executive decodes the event once, into a `transition_code`, and calls
-`ip_pim_sm_error` (which ends the simulation, message "An invalid event has occured") if the code
-is invalid. [V the `IDLE` exit block]
+`ip_pim_sm_error`, which ends the simulation, if the code is invalid. [V the `IDLE` exit block]
 
 ### 15.2 `do_init()`
 
@@ -1823,7 +1826,7 @@ Note what is **not** disabled: `join_prune_period` itself, the data-rate timer (
 `ip_pim_sm_determine_efficiency_status` sets only the four fields listed; `interval` is untouched]
 
 I could not read the default of the `PIM-SM Sim Efficiency` simulation attribute (it is not
-declared in `ip_pim_sm.pr.m`; see 28.4). The IGMP equivalent defaults to `Enabled`, and the PIM-SM
+declared in `ip_pim_sm.pr.m`; see 28.3). The IGMP equivalent defaults to `Enabled`, and the PIM-SM
 log text recommends enabling the attribute to speed runs up, which suggests `Enabled` here too —
 but that is an inference. [U]
 
@@ -2071,7 +2074,7 @@ perform_dr_election (intf, dr_timed_out):
         dr_address = dr.dr_ip_addr
         dr_nbr     = dr.nbr_entry_ptr
         changed    = false
-    now_eps = now + 1e-9                     # 1 ns of slack, deliberate
+    now_eps = now + 1e-9                     # 1 ns of tolerance, deliberate
     pos = 0
     for each of the (snapshot) number of neighbours:
         e = neighbour at position pos
@@ -2104,16 +2107,17 @@ perform_dr_election (intf, dr_timed_out):
   marker; the code never reads it. [V `ip_dispatch.pr.m` strings for `Priority` under PIM
   Parameters -> Interface Information; V the only `"Priority"` reads in `ip_pim_sm.pr.c` are the
   bootstrap candidate-RP and candidate-BSR priorities]
-- The 1 ns slack in the expiry comparison is deliberate ("build in some error so that the timeout
-  calculations don't have to be exact"). Our int64-picosecond clock does not need it, but
-  reproducing OPNET's numbers does: a neighbour whose expiry is exactly `now` **is** expired here.
+- The 1 ns slack in the expiry comparison is deliberate: the source comment explains it as
+  tolerance so that the timeout arithmetic need not be exact. Our int64-picosecond clock does not
+  need it, but reproducing OPNET's numbers does: a neighbour whose expiry is exactly `now` **is**
+  expired here.
 - This neighbour sweep is where **all** non-DR neighbour expiry happens. There is no other sweep.
 - The old DR's `dr_flag` is cleared using `dr.nbr_entry_ptr`, which still holds the value from
   before the loop. With three or more neighbours on one interface, if the best changes twice in one
   sweep, this clears the flag on the wrong record. [V the
   `dr_entry_ptr->nbr_entry_ptr->dr_flag = OPC_FALSE;` line sits inside the loop while
   `dr_entry_ptr->nbr_entry_ptr` is only written after it] Our implementation should clear the flag
-  on the record actually being displaced; see deviation 26.4.
+  on the record actually being displaced; see deviation 26.4d.
 
 ### 16.4 DR timeout
 
@@ -2477,7 +2481,7 @@ the oif entry's `out_intf_addr` is garbage for locally joined interfaces, and th
 iif to the oif list" guard may spuriously fire or not fire. Nothing reads `out_intf_addr` of a
 `local_entry` oif, so the first part is benign; the second part is a real non-determinism. **Our
 implementation uses the interface's own primary IPv4 address here**, which is clearly what was
-intended; see deviation 26.4.
+intended; see deviation 26.4a.
 
 Note the join is accepted and the (\*,G) entry created **without** checking whether this router is
 the RP. If it is the RP, `determine_join_prune_parameters` later refuses to send the Join (section
@@ -2586,7 +2590,7 @@ the (S,G) list with `i` instead of `j` (`op_prg_list_access (…, i)` inside the
 actually compares `st.oif[i]` against `e.oif[i]` repeatedly rather than searching. With equal-size
 lists this makes the test "the two lists agree position by position" rather than "as sets". [V the
 `spt_out_intf_table_entry_ptr = … op_prg_list_access (spt_rpt_rte_entry_ptr->out_intf_table_lptr,
-i);` line inside `for (j = …)`] Our implementation compares as sets; see 26.4.
+i);` line inside `for (j = …)`] Our implementation compares as sets; see 26.4c.
 
 ### 18.4 Receiving a Join/Prune — `join_prune_msg()`
 
@@ -3483,7 +3487,7 @@ has exactly 20 slots.** A scenario with more than 20 distinct multicast groups i
 of `routing_convg_handle_array[20]` and corrupts adjacent state. [V the state-variable declaration
 `OmsT_Convergence_Handle routing_convg_handle_array [20];`, the `for (i = 0; i < 20; i++)`
 initialisation, and the unchecked `convg_handle_array [stat_index]` accesses] Our implementation
-must size this container dynamically; see 26.4. The practical limit to reproduce OPNET faithfully
+must size this container dynamically; see 26.4g. The practical limit to reproduce OPNET faithfully
 is **at most 20 groups per scenario**.
 
 ### 20.4 Statistics PIM-SM writes
@@ -3876,7 +3880,7 @@ an RP by the BSR", while the code's comparison prefers the **higher** priority
 | Attribute | Type | Default | Read by |
 |---|---|---|---|
 | `IGMP Sim Efficiency` | Enabled/Disabled | **Enabled** | both IGMP sides (section 9.3) |
-| `PIM-SM Sim Efficiency` | toggle | **Enabled** [U, see 28.4] | `ip_pim_sm` (section 15.5) |
+| `PIM-SM Sim Efficiency` | toggle | **Enabled** [U, see 28.3] | `ip_pim_sm` (section 15.5) |
 
 ### 22.7 The IGMP attribute tree
 
@@ -4157,6 +4161,7 @@ Against RFC 2236 (IGMPv2), RFC 2362 (PIM-SM v2) and RFC 3376 (IGMPv3):
 | 26.2f | DR priority is ignored (16.3) | changes which router is the DR |
 | 26.2g | the first RPF update is at start + 50 s regardless of the period (15.2) | changes timing |
 | 26.2h | a Register-Stop with no matching (S,G) entry at the RP is **not** rate limited (19.5) | changes the packet count |
+| 26.2i | the IGMP router writes `Query Response Time` into `max resp time` in **seconds** while the host reads that field as **tenths of a second**, so the host report spread is one tenth of the configured value (section 11.4) | it sets the observable report spread |
 
 ### 26.3 Model defects we reproduce only as an option
 
@@ -4184,6 +4189,8 @@ Against RFC 2236 (IGMPv2), RFC 2362 (PIM-SM v2) and RFC 3376 (IGMPv3):
 | 26.4j | `rpf_update_period` is truncated by integer division, so a sub-second interval becomes a zero-delay loop (15.6) | keep the value in `SimTime` picoseconds and reject 0 |
 | 26.4k | two discard reasons differ by one word ("No host joined **the** multicast group" / "No host joined multicast group") (20.4) | one spelling |
 | 26.4l | `transition_code_get` can return an uninitialised transition code (15.7) | initialise to `Invalid` |
+| 26.4m | `ip_igmp_rte_grp` ends the whole simulation on a group-specific query or a leave received in `CHECKING MEMBERS` (section 12.1) | ignore the message and write a log entry |
+| 26.4n | the IGMP-to-PIM notification for a static membership uses interface marker −5, which `rte_minus` would index an array with (18.2) | a distinct `LocalGroup` interface kind, not a negative index |
 
 Every item in 26.4 is a case where OPNET's behaviour is either undefined (uninitialised memory,
 out-of-bounds, use-after-free) or cannot be made deterministic. Reproducing undefined behaviour is
@@ -4270,11 +4277,11 @@ R1, and a receiver host on the segment.
     deletes the group at `t = 102.0 s` (the last-member group timer is `1.0 × 2 = 2.0` s).
 15. Same with `IGMP Sim Efficiency` **Enabled**: R deletes the group **immediately** at
     `t = 100 s` and sends **0** group-specific queries.
-16. Topology A with a second router R' whose segment address is lower than R's: after both have
-    sent their startup queries, **R** (higher address loses, lower address wins) — specifically
-    the router with the **lower** address becomes the querier, and the other sends **0** further
-    general queries while its other-querier-present timer (125 s with Auto-Calculate, 120 s with
-    the default) keeps being refreshed.
+16. Topology A with a second router R' whose segment address is **lower** than R's: both start as
+    querier and send a startup query at `t = 0`; after they have heard each other, **R'** (the
+    lower address) is the querier and **R** sends **0** further general queries, its
+    other-querier-present timer (120 s, or 125 s if `Querier Timeout` is `Auto-Calculate`) being
+    refreshed by every one of R''s queries. R' sends the same 6 queries as in test 9.
 17. Topology A, H1 joins and then stops answering queries at `t = 100 s`: R deletes the group at
     `t = 100 + 130 = 230` s (Group Membership Interval 130 s), ±1 query response time.
 18. A router interface with 1 static `Membership Groups` row for `225.2.2.2` notifies PIM-SM
@@ -4406,7 +4413,15 @@ is now verified.** The four size expressions were read literally. What remains u
 length and an option value), and of the Register's `1 + 1 + 30` (the B bit, the N bit and 30
 reserved bits). The arithmetic itself is certain.
 
-**28.2 The default of the simulation attribute `PIM-SM Sim Efficiency`.** It is not declared in
+**28.2 The router-side IGMP `Querier Timeout` default of 120 s.** Section 9.4 reports 120 from the
+binary attribute record (`0x78`), but that attribute also offers `Auto-Calculate`, and I could not
+tell from the record alone whether the stored 120 is the default *value* or merely the value the
+symbolic label `Auto-Calculate` is paired with. If it is the latter, the effective default is the
+auto-calculated **125 s** (`Robustness x Query Interval + Query Response Interval / 2`). **To
+close:** open `IGMP Parameters -> Timers` in the GUI, or run a two-router IGMP scenario and measure
+how long the non-querier waits before taking over.
+
+**28.3 The default of the simulation attribute `PIM-SM Sim Efficiency`.** It is not declared in
 `ip_pim_sm.pr.m` (the process model has no attribute block for it) and `op_ima_sim_attr_get` reads
 it from the simulation-attribute namespace, which lives outside the model library. The IGMP
 counterpart defaults to `Enabled`, and the log text recommends enabling it, so `Enabled` is my
@@ -4414,12 +4429,12 @@ inference. **To close:** run `op_runsim` in the VM with no explicit setting and 
 back, or find the attribute in the `sys/` preference files (`07_xx` PDFs describe the preference
 mechanism).
 
-**28.3 Which of the two `Hello Interval` records is the subinterface one.** Section 22.2 reports
+**28.4 Which of the two `Hello Interval` records is the subinterface one.** Section 22.2 reports
 30000 ms for the physical-interface row and 30 ms for the other, on the evidence of file order
 alone. **To close:** open the PIM Parameters attribute in the GUI, or decode the compound nesting
 of `ip_dispatch.pr.m` properly rather than by offset.
 
-**28.4 Whether `PIM-SM Interval` / `PIM-SM Source Threshold` resolve their default label
+**28.5 Whether `PIM-SM Interval` / `PIM-SM Source Threshold` resolve their default label
 `First Packet` to −1.0.** The default record holds the double `0.0` with the label `First Packet`
 attached, and the symbolic table separately maps `First Packet` → `-1.0`. Section 19.8 assumes the
 label wins (so the row default is −1.0 and the "first packet" path is taken). If the stored `0.0`
@@ -4427,59 +4442,59 @@ wins instead, a configured row behaves like the 0-row case. **To close:** add on
 in the GUI and read the value, or run a one-source scenario and observe whether the switchover
 happens on the first packet or one interval later.
 
-**28.5 The producer of the `("IP Multicast Information", "RP Information Table")` data-definition
+**28.6 The producer of the `("IP Multicast Information", "RP Information Table")` data-definition
 entry.** Nothing in the extracted `std/` writes it (section 17.2). Either the extraction is
 incomplete, or the entry exists only for user extensions. **To close:** grep the full installation
 tree (not just `std/`) in the VM, and check the "IP Multicast Config" / "IP Attribute Config"
 utility node models.
 
-**28.6 That OPNET zeroes process state variables at allocation.** Section 17.3 concludes that
+**28.7 That OPNET zeroes process state variables at allocation.** Section 17.3 concludes that
 `bsr_hash_mask_length` is effectively 0 and `i_am_selected_bsr` effectively false because nothing
 assigns them. The allocator is `Vos_Alloc_Object` on a `Vos_Define_Object_Prstate` type, which I
 did not inspect. **To close:** read the Vos allocator, or set a breakpoint in the debugger.
 
-**28.7 The `IGMP Router.*` statistic registered once per interface process.** Section 13.1 flags
+**28.8 The `IGMP Router.*` statistic registered once per interface process.** Section 13.1 flags
 that a router with N IGMP interfaces registers the same local statistic name N times, and I did not
 determine what OPNET's collector does with that (sum, last writer wins, or N separate series).
 **To close:** build a two-interface IGMP router scenario in the VM, collect
 `IGMP Router.IGMP Traffic Sent (packets/sec)` and compare against the hand-counted queries.
 
-**28.8 Whether the bridge / switch models have any multicast handling of their own.** Section 5.2
+**28.9 Whether the bridge / switch models have any multicast handling of their own.** Section 5.2
 concludes that IGMP snooping is impossible because there is no group MAC address, but I did not read
 `ethernet/*bridge*.pr.m`. **To close:** read the bridge process models' learning and flooding
 paths.
 
-**28.9 The source-address selection for a child-originated multicast datagram.** Section 6.2 notes
+**28.10 The source-address selection for a child-originated multicast datagram.** Section 6.2 notes
 that neither the IGMP helper nor `ip_pim_sm_send_pkt` sets `fields.src_addr`, and that "the
 outgoing interface's primary address" is an inference from the unicast path. **To close:** read
 `ip_rte_support.ex.c`'s source-address assignment for a datagram arriving from a child process.
 
-**28.10 Everything about live behaviour.** No number in this document comes from a run of the real
+**28.11 Everything about live behaviour.** No number in this document comes from a run of the real
 simulator. The reference VM was reachable during this work, but building a PIM-SM scenario,
 running it and exporting the vectors is a separate task (it is step 1 of `sim/HANDOFF.md`'s next
 steps, and the `validate` module still has no `opnet.ref`). Every count in section 27 is derived
 from the code, not observed. **To close:** build topology B in the VM, run it with 20–30 seeds and
 capture the eight PIM-SM statistics plus the per-interface multicast statistics.
 
-**28.11 The OT report file layout.** Section 20.6 lists the two tables' column names but not the
+**28.12 The OT report file layout.** Section 20.6 lists the two tables' column names but not the
 file format the `Oma_Ot_Table_*` calls produce, so our CLI commands reproduce the content and not
 the file. **To close:** run a scenario with `IP Multicast Group-to-RP Table` set to
 `Export at End of Simulation` and inspect the resulting report.
 
-**28.12 ACL semantics for group filters.** `Inet_Acl_Std_Apply_Address` returns a permit flag plus
+**28.13 ACL semantics for group filters.** `Inet_Acl_Std_Apply_Address` returns a permit flag plus
 an address and a mask, which `rp_addr_get` then uses as the matched prefix (17.4). I did not read
 `ip_acl_support.ex.c`, so what address and mask a standard ACL yields for a permitted group — the
 matching ACE's own address/wildcard, presumably — is unverified. **To close:** read
 `ip_acl_support.ex.c`'s `Inet_Acl_Std_Apply_Address`.
 
-**28.13 The exact behaviour of `op_prg_list_elems_copy`.** Section 18.4 states it copies element
+**28.14 The exact behaviour of `op_prg_list_elems_copy`.** Section 18.4 states it copies element
 *pointers* (a shallow copy), which is what makes the oif aliasing defect 26.4b real. The KP's
 semantics are documented in our own coverage table as "implemented", but I inferred the shallow
 behaviour from the fact that the model never frees the copies separately and from the KP's name.
 **To close:** read the Kernel Procedure reference (the `03_xx` PDFs) entry for
 `op_prg_list_elems_copy`.
 
-**28.14 Whether a subinterface can actually run PIM-SM.** `intf_init` iterates the IP interface
+**28.15 Whether a subinterface can actually run PIM-SM.** `intf_init` iterates the IP interface
 table, which includes logical interfaces, and `send_hello_msg(arg)` has a branch for "a physical
 interface and all its subinterfaces" — but the per-subinterface PIM rows are looked up by name in
 the **same** hash table as the physical ones, built from `PIM Parameters → Interface Information`,
