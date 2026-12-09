@@ -480,19 +480,33 @@ interrupts), `isis_lsp_gen_evh1` / `isis_lsp_gen_evh2` (L1/L2 LSP-generation cal
 {`IsisC_Rte_Calc_L1_IPv4`, `IsisC_Rte_Calc_L1_IPv6`} and
 {`IsisC_Rte_Calc_L2_IPv4`, `IsisC_Rte_Calc_L2_IPv6`}.
 
-### 4.1 `isis_start_processing` — **VERIFIED** `[root.c]` (head and guards read in full)
+### 4.1 `isis_start_processing` — **VERIFIED** `[root.c]` (read in full)
 
-1. Read the parent node's `condition` attribute. If the node is failed, return at once — IS-IS stays
-   silent and will be started by the later recovery interrupt.
-2. Bring every non-loopback interface whose IP interface is operational up: the per-level interface
-   FSM children are invoked with `ISISC_INTERFACE_UP_CODE`.
-3. Mark the system active (`IsisT_System::isis_active`).
-4. Re-enable failure and recovery interrupts.
-5. Replay every interrupt parked in `Wait` through `isis_pending_interrupts_process`.
+In this order:
 
-The relative order of 2–5 inside the function body is **UNVERIFIED** (I read the node-condition
-guard and the function's head, not every line). What matters for a port — that parked interrupts are
-replayed and that fail/recover becomes enabled only now — is VERIFIED.
+1. Read the parent node's `condition` attribute into a `Boolean`. If the node is failed, **return at
+   once**, before step 2.
+2. Mark the system active (`IsisT_System::isis_active = OPC_TRUE`).
+3. Re-enable failure and recovery interrupts (`op_intrpt_enable` for `OPC_INTRPT_FAIL` and
+   `OPC_INTRPT_RECOVER`).
+4. Walk the interface table by index and, for every entry that is neither absent nor a loopback,
+   invoke the level-1 interface FSM child with `ISISC_INTERFACE_UP_CODE` if it exists and then the
+   level-2 one if it exists. There is **no** test here of whether the IP interface is operational or
+   connected — that test lives in the children's `Waiting` and `Point-to-Point` enter executives
+   (`ip_rte_intf_is_unconnected`, §5.3, §5.5), which is why an unconnected interface still reaches
+   `Waiting` or `Point-to-Point` but sends nothing.
+5. Replay every interrupt parked in `Wait` through `isis_pending_interrupts_process` — **after** the
+   interfaces are up, so a PDU that arrived between the IP notification and the start time is
+   delivered to an interface FSM that has already left `Down`. (This resolves what §23 used to list
+   as an open point.)
+
+The early return of step 1 is a dead end, not a deferral: because the enable calls of step 3 are
+*after* it, a node that is failed at the IS-IS start time keeps failure and recovery interrupts
+**disabled** (they were switched off in `Init`, §1.1) and so never receives the recovery interrupt
+that would start IS-IS. On that node IS-IS stays silent for the whole run. **VERIFIED** `[root.c]`
+(the `Init` enter executive's two `op_intrpt_disable` calls and this function's ordering). Our port
+reproduces the silence and writes one configuration-warning log line, because the alternative is to
+diverge from the reference run.
 
 ### 4.2 `isis_ls_change(code)` — **VERIFIED** `[root.c]`
 
@@ -746,7 +760,11 @@ Both begin by processing a received PDU through the generic LAN handler, then
    LSP at this level (process interrupt, code 6 or 7, at the current time); **otherwise** schedule a
    route calculation directly, as a process interrupt to the root at `now + 0.5` with code 1 (both
    families), 40 (IPv4 only) or 41 (IPv6 only), selected from the node's address-family support and
-   from which of the two `rt_calc_evh` handles is still free.
+   from which of the two `rt_calc_evh` handles is still free. Two quirks of that selection to keep:
+   on a dual-stack node, the "both handles free" and the "only the IPv6 handle free" branches both
+   assign the resulting event handle to `rt_calc_evh[IPv4]` **and** `rt_calc_evh[IPv6]`, so an
+   IPv6-only calculation also occupies the IPv4 slot and blocks the next IPv4 scheduling until it
+   fires; and the single-family branches assign only their own slot. **VERIFIED** `[intf.c]`.
 
 `DIS-Other`: steps 1 and 3 only (the interval is *not* restored here), **no** pseudonode LSP, and
 step 5 without the else branch — no new self LSP and no route calculation when the DIS did not
@@ -2054,9 +2072,21 @@ register the consider procedure (isis_system_prg_djk_consider_proc for IsisC_Met
 clear the dirty flag
 ```
 
-Note the asymmetry between the two passes: pass 2 does **not** skip sequence-number-0 LSPs. A
-placeholder LSP has no TLVs, so it creates no edges, but a port should keep the filter in both
-passes for clarity — the result is identical.
+Note the asymmetry between the two passes: pass 2 does **not** repeat the `seq == 0` test. That is
+safe only by accident, and the accident is load-bearing. `isis_system_graph_edges_create` begins by
+looking the **source** vertex up and calls `isis_fatal_error` (which is `op_sim_end`, §1.2) when it
+is absent — so if a sequence-0 placeholder ever reached pass 2 the simulation would **abort**, not
+quietly produce no edges. It never does, because `isis_ls_snp_entry_new` builds the placeholder with
+`isis_pdu_create`, which leaves `ip_support` at `IsisC_No_IP`, and the **topology filter** in pass 2
+then rejects it for both topologies. **VERIFIED** `[ls.ex]` (`isis_ls_snp_entry_new`), `[pdu.ex]`
+(`isis_pdu_lsp_create` sets `ip_support = IsisC_No_IP`), `[sys.ex]` (both passes and the fatal
+error). Our port tests the sequence number in both passes explicitly rather than relying on the
+`ip_support` coincidence.
+
+The same `ip_support == IsisC_No_IP` has a second effect worth knowing: `isis_system_lsp_install`
+keys the dirty flags and `last_update_time` off the installed LSP's `ip_support` (§11.2), so
+installing a placeholder marks **nothing** dirty and does **not** advance `last_update_time` —
+materialising a placeholder never by itself triggers an SPF.
 
 `isis_system_graph_edges_create(graph, lsp, type, topology)` — **VERIFIED** `[sys.ex]`:
 
@@ -2118,8 +2148,8 @@ if system->system_type == IsisC_Level_1:
         if not (lsp->bit_fields & ISISC_LSP_LEVEL_2):          continue
         if not (lsp->bit_fields & ISISC_LSP_DEFAULT_METRIC):   continue
         d = path_cost(root, w)
-        if d <  min_d:  min_d = d ; best = [w]
-        if d == min_d:  best.append(w)
+        if   d <  min_d:  min_d = d ; best = [w]       # note: if / else if, not two ifs
+        elif d == min_d:  best.append(w)
     if best is not empty:
         union the next-hop vectors of every w in best
         install 0.0.0.0/0 (or ::/0) with type IsisC_Rte_L1_Internal and cost min_d
@@ -2153,7 +2183,11 @@ Points a port must get right:
 * A level-1-**only** router gets a default route to the nearest router whose LSP has the level-2 and
   default-metric bits, with equal-cost multipath across all nearest such routers. A level-1-2
   router does **not** install this default route (the `system_type == IsisC_Level_1` test is exact
-  equality, not a bitmask test).
+  equality, not a bitmask test). Two details of the search: `min_d` starts at `max_path_metric`, not
+  at infinity, so a candidate at exactly the path limit is admitted through the equality branch and
+  one beyond it (including an unreachable vertex, whose cost is `(unsigned)-1`) is rejected by both;
+  and the two branches are `if` / `else if`, so a strictly better candidate replaces the list rather
+  than being appended to it twice.
 * External routes are found by walking the level-2 LSPs of other routers, so the cost of an external
   destination is *distance to the advertiser* + *the advertised metric*, with no internal/external
   metric-type distinction (§19.7).
