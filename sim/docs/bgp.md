@@ -98,6 +98,15 @@ defects with no observable protocol effect:
 * spec 10.5 reads `d2` after assigning it only when `d1` is finite and relies on C's `&&`
   short-circuit. We initialise it to infinity.
 
+One structural divergence remains, with no protocol effect:
+
+* the reference schedules **one MRAI send event per route** -- `bgp_support_mrai_delayed_process`
+  takes the element as its argument and invokes the child for that single route. Ours schedules
+  one procedure call per deadline, and the child drains every due route in prefix order when it
+  runs. Each due route still becomes its own UPDATE at the same simulated time, in a fixed order;
+  only the number of kernel events differs. Both ends of the MRAI contract -- the deadline reset
+  as a route leaves and the replace-not-queue hold -- are reproduced exactly.
+
 ## Tests
 
 `netlab_bgp_tests`, 153 cases.
