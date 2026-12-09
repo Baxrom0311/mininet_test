@@ -150,7 +150,7 @@ public:
             FsmDef d;
             d.model = "rip_test_peer";
             d.initial = "init";
-            d.states = {{"init", false, "init_enter", "", "binds UDP port 520 and schedules the script"},
+            d.states = {{"init", true, "init_enter", "", "binds UDP port 520 and schedules the script"},
                         {"wait", false, "", "wait_exit", "sends one scripted message per self interrupt"}};
             d.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "default", "", "tr_1"}};
             d.intrpts.begsim = true;
@@ -256,6 +256,88 @@ private:
     bool bound_ = false;
 };
 
+// ---- a route injector ---------------------------------------------------------------------------
+
+// A module beside RIP that installs or withdraws a route of another protocol in the node's FIB
+// at a scheduled time, which is what makes the FIB announce it to RIP as a redistribution
+// (spec 12.2). The node's own static routes are parsed before RIP registers as a routing
+// process, so a test that wants to see the redistribution interrupt has to add the route after
+// RIP is up - exactly as a protocol of the node would.
+struct Injection {
+    double at = 20.0;
+    std::string prefix;  // "192.168.7.0/24"
+    std::string next_hop;
+    ip::RouteProto proto = ip::RouteProto::Static;
+    double metric = 1;
+    bool withdraw = false;
+};
+
+struct InjectorHooks {
+    std::vector<Injection> injections;
+    std::uint64_t installed = 0;
+    std::uint64_t withdrawn = 0;
+};
+
+class RouteInjector final : public Process {
+public:
+    explicit RouteInjector(std::shared_ptr<InjectorHooks> h) : hooks_(std::move(h)) {}
+    static const FsmDef& table() {
+        static const FsmDef def = [] {
+            FsmDef d;
+            d.model = "rip_test_injector";
+            d.initial = "init";
+            d.states = {{"init", true, "init_enter", "", "schedules the script"},
+                        {"wait", false, "", "wait_exit", "installs or withdraws one route"}};
+            d.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "default", "", "tr_1"}};
+            d.intrpts.begsim = true;
+            return d;
+        }();
+        return def;
+    }
+    const FsmDef& fsm() const override { return table(); }
+    void bind(Binder& b) override {
+        b.exec("init_enter", &RouteInjector::init_enter);
+        b.exec("wait_exit", &RouteInjector::wait_exit);
+    }
+
+private:
+    void init_enter() {
+        using namespace kp;
+        node_ = op_topo_parent(op_id_self().value_or(kInvalidObjId)).value_or(kInvalidObjId);
+        for (std::size_t k = 0; k < hooks_->injections.size(); ++k) {
+            (void)op_intrpt_schedule_self(SimTime::from_seconds(hooks_->injections[k].at),
+                                          static_cast<int>(k));
+        }
+    }
+    void wait_exit() {
+        using namespace kp;
+        if (op_intrpt_type().value_or(IntrptType::Invalid) != IntrptType::Self) return;
+        const auto k = static_cast<std::size_t>(op_intrpt_code().value_or(0));
+        if (k >= hooks_->injections.size()) return;
+        const Injection& i = hooks_->injections[k];
+        ip::RouteApi api = ip::RouteApi::attach(node_);
+        if (!api.attached()) return;
+        const auto prefix = Ipv4Prefix::parse(i.prefix);
+        if (!prefix) return;
+        if (i.withdraw) {
+            (void)api.withdraw(*prefix, i.proto, 0);
+            ++hooks_->withdrawn;
+            return;
+        }
+        ip::RouteSpec spec;
+        spec.prefix = *prefix;
+        spec.next_hop = a4(i.next_hop);
+        spec.metric = i.metric;
+        spec.proto = i.proto;
+        spec.indirect_next_hop = true;
+        (void)api.install(spec);
+        ++hooks_->installed;
+    }
+
+    std::shared_ptr<InjectorHooks> hooks_;
+    ObjId node_ = kInvalidObjId;
+};
+
 // ---- the topology builder ----------------------------------------------------------------------
 
 class Topology {
@@ -331,6 +413,14 @@ public:
         return nodes_[name];
     }
 
+    // Adds a route injector to an existing node, in its own module.
+    ObjId add_injector(const std::string& name, std::shared_ptr<InjectorHooks> hooks) {
+        const std::string model = "rip_test_injector_" + name;
+        (void)net_.models().add(model,
+                                [hooks] { return std::unique_ptr<Process>(std::make_unique<RouteInjector>(hooks)); });
+        return module(nodes_.at(name).node, "injector", model);
+    }
+
     // Wakes a node's RIP process the way `ip_dispatch` does (a remote interrupt with code 0).
     // Needed only where IP itself does not wake it: on a node that is neither a gateway nor a
     // passive-RIP host, which is exactly what acceptance test 8 is about.
@@ -353,6 +443,14 @@ public:
     KpStatus run(SimTime until, bool final = true) { return net_.run_until(until, final); }
 
     RipNode& node(const std::string& name) { return nodes_.at(name); }
+    // The FSM state the node's RIP process is parked in, or "" when there is none.
+    std::string fsm_state(const std::string& name) {
+        ProcessorModule* m = net_.module(nodes_.at(name).rip);
+        if (m == nullptr) return {};
+        Process* p = m->process(m->root());
+        if (p == nullptr) return {};
+        return std::string(p->engine().state_name());
+    }
     RipState* state(const std::string& name) { return state_of(nodes_.at(name).rip); }
     const ip::ModuleData* ip_data(const std::string& name) const {
         const ProcessorModule* m = net_.module(nodes_.at(name).ip);
