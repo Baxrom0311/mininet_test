@@ -1031,12 +1031,23 @@ MRAI is **per connection per address family**, held in
 
 | fact | value |
 |---|---|
-| iBGP MRAI | hard-wired to `BGPC_MRAI_TIMER_FOR_IBGP` = **30 s** |
-| eBGP MRAI | configurable per neighbour (see §15) |
-| jitter added when re-arming | `BGPC_MRAI_TIMER_JITTER` = 0.001 |
+| eBGP MRAI default | **30.0 s** |
+| iBGP MRAI default | **5.0 s** |
+| where configured | per address family (`Min Route Advertisement Interval` on the address-family attribute), falling back to a per-router value, falling back to the 30/5 defaults; on an IOS-XR-style node it is a neighbour-level session attribute instead and all families share it |
+| jitter added each time | `op_dist_uniform(BGPC_MRAI_TIMER_JITTER)` = U(0, 0.001) s, **added**, not multiplied |
 | compliance result codes | `BGPC_MRAI_COMPLIANT` = true, `BGPC_MRAI_NONCOMPLIANT` = false |
 
-**VERIFIED** `[bgp.h]` for all four. The hash key is built by
+**VERIFIED** `[bgp.c]` (the MRAI attribute-parsing block: `mrai_time_sec` defaults to −1, is read
+from the address-family attribute if present, falls back to the router-level value, then to
+`(conn type is Ebgp) ? 30.0 : 5.0`), `[bgp.h]` (`BGPC_MRAI_TIMER_JITTER`, the compliance codes).
+
+`BGPC_MRAI_TIMER_FOR_IBGP` = 30 exists in the header but **is dead**: the only line that would have
+used it, in `bgp_connection_type_set`, is commented out with a note that the override is tentatively
+disabled for iBGP. The effective iBGP MRAI is therefore the 5-second default, not 30.
+**VERIFIED** `[conn.c]` line 1807 (the commented-out assignment), and a repository-wide grep for the
+constant finds no live use.
+
+The hash key is built by
 `bgp_support_mrai_hash_key_create` from the prefix bytes, with the per-family key sizes of §2.8;
 separate hashes per family are used precisely because the key lengths differ. **VERIFIED**
 `[bgp.h]` (comment on the key-size constants), `[defs.h]` (the function's signature),
@@ -1049,6 +1060,35 @@ procedure callback and the child's `ESTABLISHED` exit executives see a stream/pr
 with **no** argument memory, which they route to `handle_new_route_indication()`. That is how a
 delayed UPDATE finally goes out. **VERIFIED** `[conn.c]` (`ESTABLISHED` exit execs comment and the
 `info is none` branch), `[sup.c]` (`bgp_support_mrai_delayed_process`).
+
+#### 5.5.1 The compliance check
+
+`bgp_support_rte_mrai_timer_check(conn, rte)` — **VERIFIED** `[sup.c]` around line 4190:
+
+```
+h = lookup rte.dest_prefix in conn.af_info[family].mrai_delayed_rte_hash
+if h is none:
+    h = new element
+    h.earliest_mrai_compliant_time = now + mrai_timer_value + U(0, 0.001)
+    h.rte_entry_ptr = none
+    insert h into the hash keyed by the prefix
+    return COMPLIANT                      # the FIRST advertisement is always allowed
+if h.earliest_mrai_compliant_time <= now:
+    h.earliest_mrai_compliant_time = now + mrai_timer_value + U(0, 0.001)
+    return COMPLIANT
+# not compliant: stash the route and make sure a send event is pending for the
+# earliest compliant time; if one is already pending, update the route it carries
+return NONCOMPLIANT
+```
+
+Two consequences for an implementation and for tests:
+
+- **The first advertisement of a prefix to a peer is never delayed**, and the clock starts at that
+  moment. So the initial table dump goes out immediately and the *second* change to each prefix is
+  the first one that can be held.
+- When a route is delayed and a newer route for the same prefix arrives before the timer fires, the
+  pending event's payload is **replaced**, not queued. Only the newest route is ever sent. That is
+  the whole point of MRAI and it must be reproduced, not approximated with a queue.
 
 Withdrawals bypass the delay store: `bgp_support_mrai_delayed_rtes_purge(conn, withdrawn_list)`
 removes any pending delayed advertisement for a prefix that is being withdrawn, so a withdrawal is
@@ -1433,31 +1473,931 @@ acceptance test can assert.
 
 ## 8. Path attributes
 
-(section unwritten)
+### 8.1 What is modelled and what is not
+
+`BgpT_Path_Attrs` is the complete set. **VERIFIED** `[bgp.h]`:
+
+| RFC attribute | modelled? | field | notes |
+|---|---|---|---|
+| ORIGIN (1) | yes | `origin` : `BgpT_Path_Origin` | Igp=0, Egp=1, Incomplete=2; charged 4 octets on the wire (§2.7) |
+| AS_PATH (2) | yes | `as_path_list_ptr` : list of `BgpT_Path_Segment`, plus a cached `as_path_length` | 2-octet AS numbers only |
+| NEXT_HOP (3) | yes | `next_hop` : `InetT_Address` | 0.0.0.0 means "locally originated"; it is also how the attribute is suppressed |
+| MULTI_EXIT_DISC (4) | yes | `multi_exit_disc` : `OpT_Int64` | −1 = unset |
+| LOCAL_PREF (5) | yes | `local_pref` : `OpT_Int64` | −1 = unset |
+| ATOMIC_AGGREGATE (6) | **no** | — | not present in any structure or packet field |
+| AGGREGATOR (7) | **no** | — | not present |
+| COMMUNITIES (8) | yes | `community_set_ptr` : `BgpT_Community_Set` | one array holds standard **and** extended communities |
+| ORIGINATOR_ID (9) | yes | `originator_id` : `IpT_Address` | 0.0.0.0 = unset |
+| CLUSTER_LIST (10) | yes | `cluster_list_ptr` : `List` of `IpT_Address` | |
+| MP_REACH_NLRI (14) | yes | built at send time into `BgpT_Path_Attrs_In_Pkt` | VPNv4 and IPv6 only |
+| MP_UNREACH_NLRI (15) | yes | same | |
+| EXTENDED COMMUNITIES (16) | yes | shares `community_set_ptr` | tagged by the top two octets of the 64-bit value |
+
+**ATOMIC_AGGREGATE and AGGREGATOR are absent because route aggregation is not implemented.** The
+model says so in its own words in two places and acts on it: the AS-path parser throws away any
+AS_SET component it finds in a route file "because we do not support address aggregation", and the
+Adj-RIB-In insert path has a note that overlapping-route search would have to be added when
+aggregation support arrives. **VERIFIED** `[sup.c]` `bgp_support_as_path_parse`, `[conn.c]`
+`bgp_conn_route_entry_process`.
+
+`num_references` on `BgpT_Path_Attrs` is a reference count: one path-attribute block is shared by
+every route entry that arrived in the same UPDATE, and the block is freed only when the count
+reaches zero. `BgpT_Rte_Entry` carries its own `num_references` for the same reason (a route can sit
+in Adj-RIB-In, the Loc-RIB and an Adj-RIB-Out at once). **VERIFIED** `[bgp.h]`,
+`[sup.c]` (`bgp_support_rte_entry_insert` increments, `bgp_support_rte_entry_destroy` decrements).
+
+### 8.2 AS_PATH representation
+
+A `BgpT_Path_Segment` is `{segment_type, segment_length, segment_value_array}` where
+`segment_length` is the **count of AS numbers**, not an octet count, and the array is ordered with
+**the most recently prepended AS first**. **VERIFIED** `[bgp.h] [sup.c]`
+(`bgp_support_local_as_add` writes the new AS at index 0 and shifts the rest up).
+
+Segment ordering in the list, as the string builder documents and relies on: the list runs
+`[AS set] [AS sequence] [Confed set] [Confed sequence]`, each optional, and a human-readable path is
+produced by walking the list **backwards** and each segment **forwards**, which puts the nearest
+neighbour leftmost and the origin rightmost. **VERIFIED** `[sup.c]`
+`bgp_support_as_path_str_create`.
+
+`bgp_support_local_as_add(attrs, as, seg_type)` — **VERIFIED** `[sup.c]`:
+
+```
+seg = last segment of attrs.as_path_list
+if seg.segment_type != seg_type:
+    seg = new empty segment of seg_type, appended to the list
+prepend `as` at index 0 of seg.segment_value_array, shifting the rest
+seg.segment_length += 1
+if seg_type is As_Sequence or As_Set:
+    attrs.as_path_length += 1          # confed segments do NOT count
+```
+
+So `as_path_length` deliberately excludes confederation segments — that is the "confederations are
+invisible to path-length comparison" rule, and it is implemented by simply not counting them here.
+**VERIFIED** `[sup.c]`, and the comment on `as_path_length` in `[bgp.h]` says the same.
+
+`bgp_support_as_path_length_get(list, unique)` recomputes a length on demand.
+**VERIFIED** `[sup.c]` line 6751:
+
+```
+length = 0
+for each segment:
+    if segment_type is As_Set or As_Confed_Set:
+        length += 1                          # an unordered set counts as one hop
+    elif unique:
+        # collapse runs of the same AS, i.e. ignore AS-path prepending
+        prev = -1
+        for each as in segment:
+            if as != prev: length += 1; prev = as
+    else:
+        length += segment.segment_length     # prepends counted
+```
+
+Note this function **does** count confed sequences, unlike the cached `as_path_length`. The two
+numbers therefore differ for a confederation route, and the decision process uses the cached one.
+**VERIFIED** `[sup.c]` (the function body; and §10 uses `path_attrs_ptr->as_path_length`).
+
+### 8.3 Default path attributes for a locally originated route
+
+`bgp_support_default_path_attrs_create(origin)` — **VERIFIED** `[sup.c]` line 1970:
+
+| field | value |
+|---|---|
+| `origin` | the argument |
+| `as_path_list_ptr` | one segment, type `As_Sequence`, `segment_length` = 0, value array NIL |
+| `as_path_length` | 0 |
+| `next_hop` | 0.0.0.0 |
+| `local_pref` | **100 if `origin == Igp` (`BGPC_IGP_LOCAL_PREF`), otherwise 100 (`BGPC_DEFAULT_LOCAL_PREF`)** — both constants are 100, so the branch has no observable effect |
+| `multi_exit_disc` | 0 (`BGPC_DEFAULT_MULTI_EXIT_DISC`) |
+| `originator_id` | 0.0.0.0 |
+| `cluster_list_ptr` | NIL |
+| `community_set_ptr` | NIL |
+| `num_references` | 1 (pre-charged so the shared default block is never freed) |
+
+### 8.4 Unset sentinels and the import-time normalisation
+
+LOCAL_PREF and MED are stored in **signed 64-bit** fields precisely so that −1 can mean "attribute
+absent", which is what the size calculation needs. On receipt, the child normalises them before the
+decision process ever sees them. **VERIFIED** `[bgp.h]` (the comment on the fields), `[conn.c]`
+`bgp_conn_update_message_handle`:
+
+```
+if attrs.local_pref      == -1: attrs.local_pref      = 100   # BGPC_DEFAULT_LOCAL_PREF
+if attrs.multi_exit_disc == -1: attrs.multi_exit_disc = 0     # BGPC_DEFAULT_MULTI_EXIT_DISC
+...
+if connection type is Ebgp:  attrs.local_pref = 100           # LOCAL_PREF never crosses an AS
+```
+
+Note the eBGP reset happens **after** the loop check and **after** the −1 normalisation, and it
+overwrites whatever the peer sent — so a LOCAL_PREF received on an eBGP session is always discarded.
+**VERIFIED** `[conn.c]`.
+
+### 8.5 Communities
+
+One array of 64-bit `BgpT_Community_Number` values holds both kinds. A value is "extended" when the
+macro `IP_ACL_COMM_IS_EXT` says so, which is driven by the top two octets: an ordinary 32-bit
+community is stored with 0xFFFF in the top two octets, an extended one is a genuine 64-bit value.
+**VERIFIED** `[bgp.h]` (the comment on `BgpT_Community_Number`), `[sup.c]`
+(`bgp_support_path_attr_size_bits_get` uses `IP_ACL_COMM_IS_EXT` to split the array).
+
+The well-known values are the standard ones (§2.3). `BGPC_COMMUNITY_INTERNET` is 0.
+
+Community helpers, all **VERIFIED** `[defs.h]` for signatures and `[sup.c]` for bodies as cited:
+
+| function | what it does |
+|---|---|
+| `bgp_support_community_set(attrs, oper, value)` | apply one set/add/subtract operation for a single community |
+| `bgp_support_community_list_array_set(attrs, oper, values)` | the same for a route-map value array |
+| `bgp_support_community_acl_set(attrs, oper, acl)` | the same from an ACL-style community list |
+| `bgp_support_communities_remove(attrs)` | delete the whole community set; returns whether anything changed |
+| `bgp_support_specific_communities_remove(set, ext)` | delete only the standard (`ext=false`) or only the extended (`ext=true`) communities |
+| `bgp_support_community_set_contains(set, value)` | membership test |
+| `bgp_support_community_match(set, condition, list, any_comm)` | match a route's set against a configured community list |
+| `bgp_support_communities_str_parse(group, str)` | parse a configured community string into a group |
+
+### 8.6 Route-reflector attributes
+
+- `bgp_support_local_cluster_id_add(attrs, &cluster_id)` prepends the local cluster id to the
+  cluster list, creating the list if it did not exist.
+- `bgp_support_cluster_attrs_remove(attrs)` strips both ORIGINATOR_ID and CLUSTER_LIST. It is called
+  on **every** route advertised to an eBGP peer, whether or not this router is a reflector, because
+  this router might itself be a client.
+- `bgp_support_cluster_id_find(list, id)` is the loop test.
+
+**VERIFIED** `[defs.h]` (signatures), `[sup.c]` (`bgp_support_route_send_preprocess` call sites and
+the comment explaining why the removal is unconditional).
+
+### 8.7 Confederation path handling
+
+- `bgp_support_confed_path_segments_remove(attrs)` strips every confederation segment from the AS
+  path. It runs when a route leaves the confederation, i.e. on an `Ebgp` connection while
+  `confed_id` is set, immediately before the confederation id is prepended as an `As_Sequence`.
+- A route handed to a `Confed_Ebgp` peer gets the **local member AS** prepended as an
+  `As_Confed_Sequence` instead, and LOCAL_PREF and MED are left alone.
+
+**VERIFIED** `[sup.c]` `bgp_support_route_send_preprocess` (the two branches), `[defs.h]`.
+
+### 8.8 AS override
+
+`bgp_support_rte_entry_as_override(as_path_list, peer_as, my_as)` replaces **every** occurrence of
+the peer's AS number in the path with the local AS number, and reports whether it changed anything.
+It runs last, after the AS prepend, when `BGPC_CONN_FLAG_AS_OVERRIDE` is set on the connection — the
+VPN case where two sites share one AS number. **VERIFIED** `[sup.c]`
+`bgp_support_route_send_preprocess`, `[defs.h]` (`bgp_conn_as_override_is_enabled`).
 
 ---
 
 ## 9. Routing tables and route entries
 
-(section unwritten)
+### 9.1 Which tables exist
+
+`BgpT_Rte_Table` with `table_type` ∈ {`RIB_In`, `RIB_Out`, `Loc_RIB`}. **VERIFIED** `[bgp.h]`.
+
+| table | one per | created by | reached through |
+|---|---|---|---|
+| Adj-RIB-In | connection | the speaker | `conn.adj_rib_in_ptr` |
+| Adj-RIB-Out | connection | the speaker | `conn.adj_rib_out_ptr` |
+| Loc-RIB | node | the speaker (`bgp_adj_local_rib_ptr`) | `conn.adj_local_rib_ptr` on every connection (all peers share one pointer) |
+
+`BgpT_Rte_Table` fields, **VERIFIED** `[bgp.h]`:
+
+| field | meaning |
+|---|---|
+| `decision_proc_reqd` | set when the table changed and the decision process must run |
+| `num_new_routes` | how many entries at the head of `new_routes_lptr` are fresh |
+| `owner_as_number` | the local AS; used by the decision process for the eBGP/iBGP tie-break |
+| `routeproc_id` | the IP unique route-process id for eBGP routes |
+| `ibgp_routeproc_id` | the same for iBGP routes |
+| `ibgp_admin` | administrative distance for iBGP routes |
+| `rte_list_ptr` | the routes, **kept sorted by prefix** |
+| `new_routes_lptr` | the temporary hand-off list to the parent |
+| `table_type` | which of the three |
+| `convergence_handle` | the convergence-statistics handle, only meaningful for the Loc-RIB |
+| `bgp_per_prefix_distance_array_pptr` / `_size` | per-prefix administrative distances, parsed once from the IPv4 address-family attributes |
+
+### 9.2 The route list is sorted and searched by binary search
+
+`bgp_support_rte_entry_find(table, prefix, &pos)` does a binary search over `rte_list_ptr` using
+`bgp_support_mp_prefix_compare`, and on a miss returns NIL with `pos` set to the insertion point. So
+every table is a **prefix-sorted array**, and our port must preserve the same ordering to get
+identical iteration order (which matters because the initial table dump walks the list backwards —
+§7.4.1). **VERIFIED** `[sup.c]` `bgp_support_rte_entry_find`.
+
+`bgp_support_ip_prefix_compare(a, b)` returns 0 when the two prefixes are identical, 1 when `a` is
+more specific than `b`, 2 when `b` is more specific than `a`, and −1 when they do not overlap.
+**VERIFIED** `[sup.c]`. Note the values 1 and 2 are *not* an ordering, so this function cannot be
+used as a sort comparator; the sort uses `bgp_support_mp_prefix_compare`, which returns a signed
+ordering. **VERIFIED** `[defs.h]` (two distinct functions), `[sup.c]`.
+
+### 9.3 `BgpT_Rte_Entry`
+
+**VERIFIED** `[bgp.h]`:
+
+| field | type | meaning |
+|---|---|---|
+| `dest_prefix_ptr` | `BgpT_Mp_Prefix*` | the destination, carrying its address family |
+| `path_attrs_ptr` | `BgpT_Path_Attrs*` | shared, reference-counted |
+| `degree_of_preference` | `int` | the RFC's "degree of preference"; default `BGPC_DEFAULT_DEGREE_OF_PREF` = 100 |
+| `weight` | `int` | Cisco-style weight, never advertised; locally originated routes get `BGPC_DEFAULT_LOCAL_RTE_WEIGHT` = 32768 |
+| `local_adv_receive_peer_id` | `int` | which peer advertised it: ≥ 0 a real peer, −1 a `network`-statement route, −2 a redistributed route |
+| `advertising_rtr_bgp_id` | `IpT_Address` | tie-break input |
+| `advertising_rtr_as_number` | `int` | tie-break input |
+| `advertising_neighbor_type` | `BgpT_Neighbor_Type` | None / Client / Non_Client — set only when this node is a reflector |
+| `num_references` | `int` | how many tables hold it |
+| `admin` | `int` | the administrative distance to use when installing into IP |
+
+`advertising_neighbor_type` is set at import time: `Client` if this node is a reflector and the peer
+carries `BGPC_CONN_AF_FLAG_RR_CLIENT`, `Non_Client` if this node is a reflector and the peer does
+not, and `None` if this node is not a reflector at all. **VERIFIED** `[conn.c]`
+`bgp_conn_reachability_info_process`.
+
+### 9.4 Import path: from UPDATE to Adj-RIB-In
+
+`bgp_conn_update_message_handle(pk)` — **VERIFIED** `[conn.c]`:
+
+```
+(withdrawn, nlri, attrs) = get_info_from_update(pk)   # splits plain fields and MP_*_NLRI
+
+# STEP 1 — withdrawals
+if withdrawn != none:
+    drop from `withdrawn` any prefix that is one of this node's own interface addresses
+    if withdrawn is now empty:
+        free it;  conn.unreachable_rte_exists = false
+    else:
+        remove those prefixes from this peer's Adj-RIB-In
+        conn.unreachable_rte_list = withdrawn
+        conn.unreachable_rte_exists = true
+else:
+    conn.unreachable_rte_exists = false
+
+# STEP 2 — reachability
+if nlri != none:
+    drop from `nlri` any prefix that is one of this node's own interface addresses
+    if nlri is now empty: free it and the attrs; return
+    if attrs.local_pref == -1:      attrs.local_pref = 100
+    if attrs.multi_exit_disc == -1: attrs.multi_exit_disc = 0
+    if update_loop_check(attrs):
+        for each prefix in nlri: previously_advertised_route_check(prefix)
+        free nlri and attrs
+        return
+    if connection type is Ebgp: attrs.local_pref = 100
+    reachability_info_process(nlri, attrs)
+    free nlri                 # NOT attrs: the Loc-RIB now references it
+else:
+    conn.adj_rib_in.num_new_routes = 0
+```
+
+Two behaviours worth calling out:
+
+- **A peer advertising or withdrawing a host route for one of our own interface addresses is
+  silently ignored**, in both directions, before anything else happens. The model's comment says
+  this mirrors real behaviour. **VERIFIED** `[conn.c]` `bgp_conn_remove_local_intf_updates`.
+- **A route rejected by the loop check, or by an inbound policy, is treated as an implicit
+  withdrawal if this peer had advertised it before.** `bgp_conn_previously_advertised_route_check`
+  adds such prefixes to the withdrawal list. **VERIFIED** `[conn.c]`.
+
+### 9.5 Loop check on import
+
+`bgp_conn_update_loop_check(attrs)` — **VERIFIED** `[conn.c]` line 2124:
+
+```
+if BGPC_CONN_FLAG_ALLOW_AS_IN is set on this connection:
+    return false                     # skip the whole check, AS-path part included
+return  as_path_contains(attrs, my_as_number)
+     or (my_confed_id != -1 and as_path_contains(attrs, my_confed_id))
+     or (this node is a route reflector and attrs.originator_id == my_bgp_id)
+     or (this node is a route reflector and attrs.cluster_list contains my cluster_id)
+```
+
+The containment test is `bgp_support_as_path_match(attrs, as, BgpC_Match_Condition_Contains)`.
+
+Note that `allow-as-in` disables **all four** checks, not just the AS-path ones — including the
+route-reflector originator-id and cluster-list checks. That is broader than the Cisco feature of the
+same name. **VERIFIED** `[conn.c]` (the early return precedes everything).
+
+### 9.6 Per-route import processing
+
+`bgp_conn_reachability_info_process(nlri, attrs)` — **VERIFIED** `[conn.c]` line 1518:
+
+```
+conn.adj_rib_in.new_routes_lptr = new empty list
+for each prefix in nlri:
+    p   = copy of prefix
+    rte = new route entry (p, attrs, peer_id = my_peer_id, weight = 0)
+    af  = p.address_family_id
+    if conn.af_info_array[af] is none:
+        destroy rte; continue                      # address family not enabled on this peer
+    rte.weight = conn.af_info_array[af].weight
+    if not filter_policy_apply(rte, af.incoming_update_pib,
+                               af.filter_opts.pre_filter_in, af.filter_opts.path_filter_in,
+                               rte_received = true, conn_type = None):
+        destroy rte
+        previously_advertised_route_check(prefix)
+        write 1 then 0 to the "BGP.Policy Discards" statistic
+        continue
+    rte.advertising_rtr_bgp_id    = conn.neighbor_bgp_id
+    rte.advertising_rtr_as_number = conn.neighbor_as_number
+    rte.advertising_neighbor_type = Client / Non_Client / None    (§9.3)
+    route_entry_process(rte)
+if conn.adj_rib_in.num_new_routes == 0: free the temporary list
+```
+
+The connection type is deliberately passed as `None` on the **inbound** call, so the policy engine
+does not apply the well-known-community rules to a route being received. **VERIFIED** `[conn.c]`
+(the comment on the call and the argument value).
+
+`bgp_conn_route_entry_process(rte)` — **VERIFIED** `[conn.c]` line 1687:
+
+```
+if an entry for rte.dest_prefix already exists in Adj-RIB-In at position k:
+    delete it
+insert rte into Adj-RIB-In at position k
+append a COPY of rte to Adj-RIB-In.new_routes_lptr
+Adj-RIB-In.num_new_routes += 1
+```
+
+A **copy** goes on the hand-off list because the Loc-RIB entry and the Adj-RIB-In entry can differ:
+at a VPN PE the Adj-RIB-In route from a CE is IPv4 while the Loc-RIB route is VPNv4.
+**VERIFIED** `[conn.c]` (the comment on the copy).
+
+### 9.7 Speaker-side installation into the Loc-RIB and into IP
+
+`Update Message` (state 6) in the speaker, after invoking the child — **VERIFIED** `[bgp.c]`:
+
+```
+conn = connection for the ICI's conn_id
+if conn is none: destroy the packet and return            # same tolerance as §6.5
+update the "traffic received" statistics
+invoke the child with the shared interrupt info
+if conn.unreachable_rte_exists:
+    list = conn.unreachable_rte_list
+    (at a PE with a VRF peer, convert the prefixes IPv4 -> VPNv4 first)
+    process_unfeasible_routes(list, conn.peer_id)
+    conn.unreachable_rte_exists = false
+else:
+    list = none
+if conn.adj_rib_in.num_new_routes > 0:
+    for i in 0 .. num_new_routes-1:
+        e = remove element i from conn.adj_rib_in.new_routes_lptr
+        e.admin = (conn type is Ebgp) ? admin_distance : ibgp_admin_distance
+        (at a PE with a VRF peer, stamp the route distinguisher)
+        insert e at the HEAD of the speaker's new_rte_list
+    reachability_info_process(conn)
+    conn.adj_rib_in.num_new_routes = 0;  free the temporary list
+n = size of the speaker's new_rte_list
+if n > 0 or list != none:
+    if this node is not an external-AS stub:
+        propagate_new_routes(list, n, conn.peer_id)
+    remove the first n entries from new_rte_list (do not free the entries)
+    if list != none: destroy the withdrawal list
+```
+
+The `op_prg_list_remove(new_routes_lptr, count_i)` with an increasing index while elements are being
+removed is worth noting: it removes element 0, then element 1 of what remains, and so on, so it
+visits every **other** element of the original list if the list is longer than the counter expects.
+In practice `num_new_routes` equals the list size and the loop drains it, but the indexing is
+fragile. Our port should drain from the head. **VERIFIED** `[bgp.c]` (the loop as written).
+
+`bgp_reachable_rte_process(rte, remote_vpn_site)` — **VERIFIED** `[bgp.c]` line 2714:
+
+```
+selected = route_select(ip_rte_table, Loc-RIB, rte, remote_vpn_site,
+                        &old_rte, &old_pos, &nhlfe, &fec)
+if not selected: return
+append rte to the speaker's new_rte_list          # so it gets propagated onward
+if old_rte is none:
+    add = true;  update = delete = false
+elif old_rte.admin != rte.admin or old_rte.next_hop != rte.next_hop:
+    add = delete = true;  update = false          # IP cannot be edited in place
+else:
+    update = true;  add = delete = false          # metric-only change
+bgp_update_ip_tables(old_rte, rte, ip_module_data, delete, update, add,
+                     ibgp_proc_id, bgp_proc_id, ibgp_admin_distance, nhlfe, fec, Loc-RIB)
+if old_rte is none: insert rte into the Loc-RIB at old_pos
+else:               replace the Loc-RIB entry at old_pos with rte
+```
+
+**IP is updated before the BGP table**, and the add/delete/update decision is made purely on
+(admin distance, next hop) equality. **VERIFIED** `[bgp.c]`.
+
+### 9.8 Convergence statistics triggers
+
+Every Loc-RIB mutation fires `oms_routing_convergence_event_trigger(OmsC_Protocol_BGP, handle,
+now, nil)`. Specifically it is fired by `bgp_support_rte_entry_insert`,
+`bgp_support_rte_entry_ith_place_insert` and `bgp_support_ith_rte_entry_delete`, and each checks
+`table_type == Loc_RIB` first, so Adj-RIB changes do not count. **VERIFIED** `[sup.c]` (all three
+functions).
+
+### 9.9 Next-hop reachability gate (synchronisation)
+
+`bgp_support_route_select` rejects a route outright, before any comparison, if its NEXT_HOP is not
+resolvable. **VERIFIED** `[sup.c]` line 1069:
+
+```
+if family != VPNv4 and next_hop != 0.0.0.0 and next_hop is not an IPv4-mapped address:
+    if the IP common route table has no route to next_hop:
+        return false                              # the route is unusable
+if next_hop is an IPv4-mapped address:            # 6PE
+    if no LSP to the remote PE: return false
+elif remote_vpn_site:
+    check for an LSP to the remote PE, but DO NOT reject if it is missing
+    (the rejection is commented out, for VRF-lite support)
+```
+
+This is exactly what "synchronisation is always on" means in this model: a route is not usable
+until its next hop is reachable by some other protocol. **VERIFIED** `[sup.c]`, and `[conn.c]`
+(`bgp_conn_local_tbl_advertise` comment says synchronisation is always on).
+
+### 9.10 Same-peer replacement shortcut
+
+Also in `bgp_support_route_select`: if an entry for this prefix already exists **and it came from
+the same peer** (`local_adv_receive_peer_id` matches), the new route replaces the old one
+**without running the decision process at all**. **VERIFIED** `[sup.c]`.
+
+This is correct behaviour (a peer's newer advertisement supersedes its older one) but it has a
+consequence a test must check: a peer can make the local best route *worse* by re-advertising, and
+no comparison against the previous value happens.
+
+### 9.11 Withdrawal and replacement
+
+`bgp_support_unreachable_routes_withdraw(table, withdrawn_list)` removes matching entries from a
+table. **VERIFIED** `[defs.h] [sup.c]` line 1436.
+
+`bgp_replacement_route_find(old_rte, ip_rte_table)` searches **every** connection's Adj-RIB-In for
+the best alternative to a route that has just been withdrawn from the Loc-RIB, by running the
+decision process pairwise over the candidates. **VERIFIED** `[bgp.c]` line 2792.
+
+`bgp_unfeasible_routes_process(withdrawn_list, withdrawing_peer_id)` prunes the Loc-RIB and, for
+each prefix that really was the best route, pulls in a replacement if one exists; afterwards the
+list contains only the prefixes that were actually in the Loc-RIB, which is what gets advertised
+onward as withdrawals. **VERIFIED** `[bgp.c]` line 2567, and `[bgp.c]` `Data Arrival` (the comment
+describing exactly this post-condition).
 
 ---
 
 ## 10. The best-path decision process
 
-(section unwritten)
+The whole decision process is the pairwise comparator `bgp_support_best_rte_find(a, b, my_as,
+ip_cmn_rte_table, bgp_proc_id, ibgp_proc_id)`, which returns **1** if `a` is better and **2** if `b`
+is better. It is never a sort; it is applied to exactly two candidates at a time, the incumbent
+Loc-RIB entry and the newcomer. All **VERIFIED** `[sup.c]` line 1576, read in full.
+
+### 10.1 The rules, in OPNET's exact evaluation order
+
+| step | rule | comparison | wins |
+|---|---|---|---|
+| 0 | **Weight** | `a.weight` vs `b.weight` | higher |
+| 1 | **Degree of preference** | `a.degree_of_preference` vs `b.degree_of_preference` | higher |
+| 2 | **LOCAL_PREF** | `a.path_attrs.local_pref` vs `b.path_attrs.local_pref` | higher |
+| 3 | **Locally originated** | NEXT_HOP == 0.0.0.0 | the one that is locally originated, if exactly one is |
+| 4 | **AS-path length** | `a.path_attrs.as_path_length` vs `b.path_attrs.as_path_length` | shorter |
+| 5 | **ORIGIN** | `a.path_attrs.origin` vs `b.path_attrs.origin` | lower ordinal, i.e. Igp(0) < Egp(1) < Incomplete(2) |
+| 6 | **MED** | only if the first AS in each path is the same **and** the MEDs differ | lower |
+| 7 | **eBGP over iBGP** | only if `advertising_rtr_as_number` differs between the two | the one whose advertiser type is `Ebgp` |
+| 8 | **IGP metric to NEXT_HOP** | only if **both** advertisers are in the local AS and the two NEXT_HOPs differ and both metrics are finite and unequal | lower metric |
+| 9 | **Advertising router ID** | `a.advertising_rtr_bgp_id` vs `b.advertising_rtr_bgp_id` as integers | lower |
+| — | fall-through | two routers with the same BGP identifier | returns 1 (the incumbent `a`) |
+
+`weight` is step 0 even though the function's own documentation block lists the rules starting at
+"degree of preference". The code checks weight first. **VERIFIED** `[sup.c]` (the weight block
+precedes the documented rule 1).
+
+Note what is **not** in the list:
+- No "prefer the oldest route" rule.
+- No "prefer the route with the lowest neighbour address" final tie-break (the RFC's last resort);
+  the last tie-break is the advertising router's BGP identifier, and after that the incumbent wins.
+- No `always-compare-med`: the code says the feature is not supported.
+- No deterministic-MED grouping.
+- No "prefer the shortest cluster list".
+
+### 10.2 Step 3 — "locally originated" is detected by NEXT_HOP == 0.0.0.0
+
+```
+if a.next_hop == 0.0.0.0 and b.next_hop != 0.0.0.0: return 1
+if b.next_hop == 0.0.0.0 and a.next_hop != 0.0.0.0: return 2
+# if both or neither are local, fall through
+```
+
+`InetI_Default_v4_Addr` is the 0.0.0.0 constant. **VERIFIED** `[sup.c]`.
+
+### 10.3 Step 6 — MED is compared only within one AS
+
+```
+first_as(attrs):
+    seg = head segment of attrs.as_path_list
+    return 0 (BGPC_DEFAULT_AS_NUMBER) if seg.segment_length == 0
+           else seg.segment_value_array[0]
+
+if first_as(a) == first_as(b) and a.multi_exit_disc != b.multi_exit_disc:
+    return (a.multi_exit_disc < b.multi_exit_disc) ? 1 : 2
+```
+
+**VERIFIED** `[sup.c]` `bgp_support_first_as_in_path_get`.
+
+Two consequences:
+- `first_as` reads the **head** segment of the list, which by the segment ordering of §8.2 is the
+  AS_SET segment if one exists, otherwise the AS_SEQUENCE segment. For a path with no set it is the
+  most recently prepended AS, which is what "the AS that advertised this to us" means.
+- Two locally originated routes both report first AS = 0, so their MEDs **are** compared against
+  each other.
+
+### 10.4 Step 7 — advertiser type classification
+
+```
+neighbor_type(rte, my_as):
+    if rte.advertising_rtr_as_number == my_as:                return Ibgp
+    if size(rte.path_attrs.as_path_list) > 1:                 return Confed_Ebgp
+    return Ebgp
+
+if a.advertising_rtr_as_number != b.advertising_rtr_as_number:
+    ta = neighbor_type(a, my_as);  tb = neighbor_type(b, my_as)
+    if ta == Ebgp and tb != Ebgp: return 1
+    if tb == Ebgp and ta != Ebgp: return 2
+```
+
+**VERIFIED** `[sup.c]` `bgp_support_neighbor_type_determine`.
+
+Two things a 1:1 port must know:
+- Confederation-external peers are deliberately lumped with iBGP for this rule, so a true eBGP path
+  beats a confed-eBGP path.
+- The classification "has more than one AS-path segment ⇒ confederation peer" is a heuristic, not a
+  check for a confederation segment type. Any route carrying, say, an AS_SET plus an AS_SEQUENCE will
+  be mis-classified as `Confed_Ebgp` and will lose step 7 against a single-segment eBGP route. Since
+  the model never creates AS_SETs (§8.1), this cannot arise from OPNET's own advertisements, but it
+  can arise from a route read out of an external-AS route file if that file's AS path were to produce
+  two segments. **VERIFIED** `[sup.c]` for the code; the reachability of the case is **UNVERIFIED**.
+- The rule is guarded by `advertising_rtr_as_number` differing, so two eBGP routes from the same
+  neighbouring AS skip it.
+
+### 10.5 Step 8 — IGP metric to the next hop
+
+```
+if a.advertising_rtr_as_number == my_as and b.advertising_rtr_as_number == my_as
+   and a.next_hop != b.next_hop:
+    d1 = igp_metric_to_next_hop(a)
+    if d1 != INFINITY: d2 = igp_metric_to_next_hop(b)
+    if d1 != INFINITY and d2 != INFINITY and d1 != d2:
+        return (d1 < d2) ? 1 : 2
+```
+
+So the IGP-metric rule applies **only when both routes came from iBGP peers**. An eBGP-vs-eBGP or
+mixed pair never reaches it.
+
+`igp_metric_to_next_hop(rte)` — **VERIFIED** `[sup.c]`
+`bgp_support_igp_metric_to_next_hop_get`:
+
+```
+metric = INFINITY
+look up rte.path_attrs.next_hop in the IP common route table
+if found:
+    if the entry's source protocol is "not BGP":
+        metric = the entry's least cost
+    else:
+        # the next hop is itself reached by a BGP route; recurse one level
+        look up that entry's first hop
+        if found and its source protocol is "not BGP":
+            metric = that entry's least cost
+        # a second level of BGP indirection leaves the metric at INFINITY
+return metric
+```
+
+**The "not BGP" test is written with a logical OR**: `bgp_proc_id != src || ibgp_proc_id != src`.
+Since `bgp_proc_id` and `ibgp_proc_id` are different values, at least one of the two inequalities
+holds for any `src`, so the condition is **always true** and the else-branch (the recursion) is dead
+code. The practical effect: step 8 always uses the least cost of whatever IP route covers the next
+hop, even when that route is itself a BGP route. This is a defect in OPNET, **VERIFIED** by reading
+the two `if` conditions in `bgp_support_igp_metric_to_next_hop_get`. Our implementation should
+reproduce it behind the same compatibility flag as the size defects of §7.4.2 and compute the
+intended `&&` by default.
+
+`d2` is only assigned when `d1` is finite, and the guard that reads `d2` tests `d1 != INFINITY`
+first; C's left-to-right `&&` short-circuit makes this safe but it is fragile, and in our port `d2`
+should simply be initialised to infinity.
+
+### 10.6 When the decision process runs
+
+**VERIFIED** `[sup.c] [bgp.c]`:
+
+1. Per newly accepted route, from `bgp_reachable_rte_process` → `bgp_support_route_select` →
+   `bgp_support_best_rte_find`, but **skipped** when the incumbent came from the same peer (§9.10).
+2. When a route is withdrawn and a replacement must be chosen, from `bgp_replacement_route_find`,
+   which runs the comparator pairwise across all peers' Adj-RIB-In entries. **VERIFIED** `[bgp.c]`.
+
+It is **not** run on a timer, and there is no "scan for better paths" sweep other than the periodic
+scan described in §12.4, which is about reachability and NLRI metric changes, not about re-running
+the comparator.
+
+### 10.7 Full pseudocode
+
+```
+best_of(a, b, my_as, ip_table, bgp_proc_id, ibgp_proc_id) -> 1 or 2:
+    if a.weight               != b.weight:               return a.weight > b.weight ? 1 : 2
+    if a.degree_of_preference != b.degree_of_preference:  return a.degree_of_preference > b.degree_of_preference ? 1 : 2
+    pa = a.path_attrs;  pb = b.path_attrs
+    if pa.local_pref != pb.local_pref:                    return pa.local_pref > pb.local_pref ? 1 : 2
+    a_local = (pa.next_hop == 0.0.0.0);  b_local = (pb.next_hop == 0.0.0.0)
+    if a_local and not b_local: return 1
+    if b_local and not a_local: return 2
+    if pa.as_path_length != pb.as_path_length:            return pa.as_path_length < pb.as_path_length ? 1 : 2
+    if pa.origin != pb.origin:                            return pa.origin < pb.origin ? 1 : 2
+    if first_as(pa) == first_as(pb) and pa.multi_exit_disc != pb.multi_exit_disc:
+                                                          return pa.multi_exit_disc < pb.multi_exit_disc ? 1 : 2
+    if a.advertising_rtr_as_number != b.advertising_rtr_as_number:
+        ta = neighbor_type(a, my_as);  tb = neighbor_type(b, my_as)
+        if ta == Ebgp and tb != Ebgp: return 1
+        if tb == Ebgp and ta != Ebgp: return 2
+    if a.advertising_rtr_as_number == my_as and b.advertising_rtr_as_number == my_as
+       and pa.next_hop != pb.next_hop:
+        d1 = igp_metric(a);  d2 = INFINITY
+        if d1 != INFINITY: d2 = igp_metric(b)
+        if d1 != INFINITY and d2 != INFINITY and d1 != d2: return d1 < d2 ? 1 : 2
+    if a.advertising_rtr_bgp_id != b.advertising_rtr_bgp_id:
+        return a.advertising_rtr_bgp_id < b.advertising_rtr_bgp_id ? 1 : 2
+    return 1
+```
+
+This comparator is **not** a strict weak ordering (step 7 and step 8 are conditional on the pair),
+so it must be used exactly as OPNET uses it — pairwise against the incumbent — and never handed to a
+sort algorithm. Our implementation should assert that.
 
 ---
 
 ## 11. iBGP vs eBGP, next-hop-self, route reflection, confederations, peer groups
 
-(section unwritten)
+### 11.1 Deciding the connection type
+
+`bgp_connection_type_set()` — **VERIFIED** `[conn.c]` line 1790:
+
+```
+if conn.neighbor_as_number == my_as_number:        conn.type = Ibgp
+elif is_confed_peer(conn.neighbor_as_number, my_confed_id, confed_peer_list):
+                                                   conn.type = Confed_Ebgp
+else:                                              conn.type = Ebgp
+```
+
+`is_confed_peer(remote_as, confed_id, list)` returns false immediately if `confed_id` is
+`BGPC_INVALID_CONFED_ID` (−1); otherwise it is a linear search of the configured member-AS array.
+**VERIFIED** `[sup.c]` line 2485.
+
+The type is computed at configuration time and **recomputed** when a peer's AS number is learned
+from its OPEN (§4.11). **VERIFIED** `[conn.c]`.
+
+### 11.2 Export rules — the complete `bgp_support_route_send_preprocess` order
+
+This one function is the entire export pipeline. It returns the route to advertise, or NIL to
+suppress it. All **VERIFIED** `[sup.c]` line 3692, read in full. The steps run in exactly this order:
+
+1. **VRF import check** (BGP/MPLS VPN only). If the peer is a VRF site: a non-VPNv4 prefix is
+   suppressed; otherwise, if the VRF has any policies at all and the VRF's import policy rejects the
+   route, suppress it. If the VRF has neither import nor export policies (VRF-lite), advertise.
+2. **iBGP-to-iBGP suppression.** If the route was learned from a peer in the local AS **and** this
+   connection is `Ibgp`:
+   - if this node is **not** a route reflector → **suppress**;
+   - if the route came from a `Non_Client` and this peer is **not** a client → **suppress**;
+   - if the route came from a `Client` and this peer **is** a client and client-to-client reflection
+     is **off** → **suppress**;
+   - otherwise mark the route as a **reflected route** and continue.
+3. **Copy the route entry**, so nothing below mutates the Loc-RIB.
+4. **VPNv4 → IPv4 conversion** if the peer is a CE.
+5. **Address-family gate.** If the (possibly converted) family is not enabled on this peer, suppress.
+6. **MED reset on eBGP.** If the connection is `Ebgp` **and** the route was learned from a real peer
+   (`local_adv_receive_peer_id >= 0`, i.e. not a `network` or redistributed route), set
+   `multi_exit_disc = -1` (unset). Done **before** policies, so an outbound route map can set a MED.
+7. **Route-reflector attributes**, only for a reflected route:
+   - to a **non-client**: set ORIGINATOR_ID to this router's BGP identifier if it is still 0.0.0.0,
+     **and** prepend the local cluster id to CLUSTER_LIST;
+   - to a **client**: set ORIGINATOR_ID only, no cluster-list change.
+8. **NEXT_HOP rewrite.** Set NEXT_HOP to `conn.update_source_addr` when **any** of:
+   - next-hop-self is enabled for this peer/family, or the family is VPNv4 — **and** this is not a
+     reflected route; or
+   - the route is a `network`-statement route (peer id −1); or
+   - the route is a redistributed route (peer id −2); or
+   - the connection type is `Ebgp`.
+
+   For an IPv6 destination with an IPv4 update source, the address is converted to
+   `::FFFF:a.b.c.d` (an IPv4-**mapped** address) if MPLS is enabled on the node — the 6PE case — and
+   to `::a.b.c.d` (an IPv4-**compatible** address) otherwise.
+9. **Outbound policy.** Run `bgp_support_rte_filter_policy_apply` with this family's
+   `outgoing_update_pib`, `pre_filter_out` and `path_filter_out`, with `rte_received = false` and the
+   real connection type. If it rejects, destroy the copy, **write 1 then 0 to
+   `BGP.Policy Discards`**, and suppress.
+10. **Community stripping**, skipped entirely for a reflected route. Pick the ibgp or ebgp pair of
+    flags according to the connection type, then:
+    - neither send-community nor send-extcommunity → remove the whole community set;
+    - send-extcommunity only → remove the standard communities;
+    - send-community only → remove the extended communities.
+11. **AS-path and LOCAL_PREF, by connection type:**
+    - `Ebgp`: set `local_pref = -1` (unset — LOCAL_PREF must not leave the AS); strip ORIGINATOR_ID
+      and CLUSTER_LIST unconditionally; then, if **not** in a confederation, prepend the local AS as
+      an `As_Sequence`; if in a confederation, first remove every confederation segment and then
+      prepend the **confederation id** as an `As_Sequence`.
+    - `Confed_Ebgp`: prepend the local **member** AS as an `As_Confed_Sequence`. LOCAL_PREF and MED
+      are left untouched.
+    - `Ibgp`: nothing — no prepend, LOCAL_PREF and MED pass through.
+12. **AS override**, if the flag is set: replace every occurrence of the peer's AS in the path with
+    the local AS.
+13. If nothing in steps 4–12 actually changed the route, throw the copy away and reuse the original
+    entry (with its reference count bumped).
+14. **MRAI check.** If compliant, insert the route into this peer's Adj-RIB-Out and return it. If
+    not, return NIL — deliberately, so the caller does not count a new Adj-RIB-Out route; the route
+    will reach the Adj-RIB-Out when the MRAI event fires.
+
+### 11.3 Next-hop-self
+
+Controlled by `BGPC_CONN_AF_FLAG_NHS` per connection per family, tested with
+`bgp_conn_nhs_is_enabled(conn, family)`. The three symbol-map values are
+`BGPC_NEXT_HOP_SELF_DEFAULT` (0), `_ENABLED` (1), `_DISABLED` (2). **VERIFIED** `[bgp.h] [defs.h]`.
+
+The effective rule, from step 8 above: **the NEXT_HOP is always rewritten on an eBGP session, always
+rewritten for locally originated routes, and rewritten on an iBGP session only if next-hop-self is
+on (or the family is VPNv4) and the route is not being reflected.** Reflected routes keep their
+NEXT_HOP even when next-hop-self is configured — that is the RFC 4456 rule and it is implemented by
+the `&& (!reflected_route)` guard. **VERIFIED** `[sup.c]`.
+
+### 11.4 Route reflection
+
+| aspect | how it works |
+|---|---|
+| is this node a reflector? | `local_info.rr_info_ptr != NIL`, i.e. a cluster id was configured. Macro `bgp_node_is_route_reflector`. |
+| cluster id | `BgpT_Route_Reflector_Info.cluster_id`, one `IpT_Address` per node — **one cluster per router**, not per peer group |
+| is this peer a client? | `BGPC_CONN_AF_FLAG_RR_CLIENT`, per family. Macro `bgp_conn_nbr_is_rrc`. |
+| client-to-client reflection | `BGPC_CONN_AF_FLAG_CLI_TO_CLI_REFL`, per family. Macro `bgp_conn_nbr_cli_to_cli_ref_enabled`. |
+| where the client/non-client label is stored per route | `BgpT_Rte_Entry.advertising_neighbor_type`, stamped at import (§9.3) |
+| ORIGINATOR_ID | set to this router's BGP identifier on reflection **only if still 0.0.0.0**, so the first reflector owns it |
+| CLUSTER_LIST | the local cluster id is prepended only when reflecting **to a non-client** |
+| loop prevention | on import, a route whose ORIGINATOR_ID equals our BGP identifier, or whose CLUSTER_LIST contains our cluster id, is dropped — but only when this node is a reflector (§9.5) |
+| policies on reflection | **not applied.** Step 7 of §11.2 is reached before step 9, but the model's comment cites RFC 2796 §8 and the flow still runs step 9 for reflected routes — see the note below |
+
+**VERIFIED** `[bgp.h] [defs.h] [sup.c] [conn.c]` as cited above.
+
+Note on policies and reflection: the comment above step 7 says that for a reflected route the
+policies are not applied and only ORIGINATOR_ID and CLUSTER_LIST are adjusted, but the code does
+**not** skip step 9 — the outbound filter/route-map call is unconditional. What the
+`reflected_route` flag actually skips is step 10 (community stripping) and the eBGP/confed AS-path
+handling of step 11 does not apply because a reflected route by definition goes to an `Ibgp` peer.
+So the comment overstates what is skipped. **VERIFIED** `[sup.c]` (the call to
+`bgp_support_rte_filter_policy_apply` has no `reflected_route` guard).
+
+There is a log message `bgp_client_list_empty_log_write` for a reflector configured with no clients.
+**VERIFIED** `[log.h]`.
+
+### 11.5 Confederations
+
+| aspect | how it works |
+|---|---|
+| configured by | a confederation identifier plus a list of member AS numbers (`BgpT_Confed_Peer_List`) |
+| not in a confederation | `confed_id == BGPC_INVALID_CONFED_ID` (−1) |
+| peer classification | a peer whose AS is in the member list, and is not our own AS, is `Confed_Ebgp` |
+| AS number advertised in OPEN | the **confederation id** to a true `Ebgp` peer; the **member AS** otherwise (§7.3) |
+| AS path, leaving the confederation | confederation segments removed, then the confederation id prepended as `As_Sequence` |
+| AS path, within the confederation | the member AS prepended as `As_Confed_Sequence` |
+| AS-path length | confederation segments do **not** increment the cached `as_path_length` (§8.2) |
+| LOCAL_PREF across member ASes | preserved (the `Confed_Ebgp` branch does not reset it) |
+| MED across member ASes | preserved |
+| loop check | the confederation id is also searched for in the AS path on import (§9.5) |
+| decision process | a `Confed_Ebgp` advertiser counts as iBGP for step 7 (§10.4) |
+| deferred OPEN | if the peer AS is unknown and we are in a confederation, the OPEN is withheld until the peer's OPEN reveals its AS (§4.10) |
+
+**VERIFIED** `[conn.c] [sup.c] [bgp.h]` as cited in §4.10, §4.11, §8.7, §10.4, §11.1, §11.2.
+
+### 11.6 Peer groups
+
+**There is no peer-group object in this model.** A repository-wide grep of the five BGP source files
+for "peer group", "peer_group" and "peergroup" returns nothing. What exists instead is:
+
+- **attribute inheritance** from a neighbour-level group for IOS-XR-style nodes, via
+  `bgp_nbr_session_attribute_get(nbr_objid, "<group>", "<attribute>", …)` — and the model explicitly
+  notes that for non-XR devices "there is no concept of inheritance from groups";
+- **policy copying** between two connection records, `bgp_neighbor_policy_info_copy(from, to)`, used
+  when an inbound connection adopts a configured neighbour's settings (§3.6) and during collision
+  resolution (§3.5).
+
+So a reimplementation gets peer-group semantics by expanding the group at configuration time into
+per-neighbour settings. **VERIFIED** `[bgp.c]` (the inheritance comment in the MRAI parsing block,
+`bgp_neighbor_policy_info_copy`), and the grep result.
 
 ---
 
 ## 12. Loop prevention, synchronisation, aggregation
 
-(section unwritten)
+### 12.1 Loop prevention — the complete set of mechanisms
+
+| mechanism | where | effect |
+|---|---|---|
+| AS-path contains the local AS | import, `bgp_conn_update_loop_check` | the whole UPDATE's NLRI is discarded |
+| AS-path contains the confederation id | import, same function, only when `confed_id != -1` | same |
+| ORIGINATOR_ID equals our BGP identifier | import, same function, only when this node is a reflector | same |
+| CLUSTER_LIST contains our cluster id | import, same function, only when this node is a reflector | same |
+| iBGP routes are not re-advertised to iBGP peers | export, step 2 of §11.2 | suppressed unless this node is a reflector |
+| route-reflector client/non-client rules | export, step 2 of §11.2 | suppressed per RFC 4456 |
+| `allow-as-in` | import | disables **all four** import checks |
+| `as-override` | export, step 12 | rewrites the peer's AS out of the path, deliberately defeating the peer's own AS-path check |
+
+**VERIFIED** `[conn.c] [sup.c]` as cited in §9.5 and §11.2.
+
+A route rejected by the loop check is also treated as an implicit withdrawal of anything that peer
+had previously advertised for the same prefixes (§9.4). **VERIFIED** `[conn.c]`.
+
+`bgp_support_as_path_match(attrs, as, condition)` is the AS-path search used by both the loop check
+and the policy engine. **VERIFIED** `[sup.c]` line 2322:
+
+```
+for each segment in attrs.as_path_list:
+    if condition is Equals or StartsWith:
+        if segment is empty: return false
+        return segment.value[0] == as                     # returns on the FIRST segment
+    if condition is EndsWith:
+        if segment is empty: return false
+        return segment.value[segment_length - 1] == as     # returns on the FIRST segment
+    if condition is Contains:
+        scan the whole segment; return true on a hit
+return false
+```
+
+Note that for `Equals`, `StartsWith` and `EndsWith` the function **returns from inside the first
+iteration** — it only ever examines the first segment of the path and never continues to later
+segments. Only `Contains` iterates over all segments. A reimplementation must copy this, because it
+changes which routes a `StartsWith`/`EndsWith` AS-path filter matches on a confederation path.
+**VERIFIED** `[sup.c]` (both `FRET` statements sit inside the segment loop).
+
+Also note `Equals` and `StartsWith` are treated identically: there is no check that the path has
+length one.
+
+### 12.2 Synchronisation
+
+**Synchronisation is always on and cannot be turned off.** There is no `no synchronization`
+attribute; the model's own comment states that synchronisation is always on. The enforcement is the
+next-hop reachability gate of §9.9: `bgp_support_route_select` rejects any route whose NEXT_HOP is
+not resolvable in the IP common route table, and because the gate runs before the comparator, such a
+route never enters the Loc-RIB at all. **VERIFIED** `[conn.c]`
+(`bgp_conn_local_tbl_advertise` comment), `[sup.c]` (`bgp_support_route_select`), and a grep of the
+BGP sources for "synchroniz"/"synchronis" returns exactly that one comment.
+
+The consequence the model works around: on the initial table dump the Loc-RIB is walked **backwards**
+so that directly connected BGP networks go out before routes whose NEXT_HOP lies inside them (§7.4.1).
+Our implementation must reproduce the same ordering or the receiver will reject routes it would
+otherwise accept, and the UPDATE counts in a test will not match.
+
+### 12.3 Aggregation
+
+**Not implemented.** There is no `aggregate-address` attribute, no AS_SET creation, no
+ATOMIC_AGGREGATE and no AGGREGATOR attribute (§8.1). The three traces of the intent are:
+
+- the AS-path parser for external-AS route files **discards** any AS_SET component, with a comment
+  that aggregation is not supported;
+- `bgp_conn_route_entry_process` has a note that an overlapping-prefix search would have to be added
+  when aggregation support arrives;
+- `bgp_support_as_path_length_get` and `bgp_support_as_path_str_create` both handle AS_SET and
+  AS_CONFED_SET segments correctly (a set counts as one hop), so the *reading* side is ready even
+  though nothing in the model produces a set.
+
+**VERIFIED** `[sup.c]` (lines 667, 6765, 7063), `[conn.c]` (line 1701), and the grep of §8.1.
+
+For our port: implement the set-aware path-length and string functions (they are cheap and they make
+externally supplied paths work), and leave aggregation out of the first version so the OPNET
+comparison runs match. Record it as a known gap in the module doc.
+
+### 12.4 The periodic scan
+
+A node-level periodic scan exists and is scheduled from `Create_Connection`. **VERIFIED**
+`[bgp.c]`:
+
+```
+if not bgp_sim_efficiency_enabled:
+    schedule a procedure call at now + scan_period with code BGPC_SCAN_NEIGHBOR_DOWN
+    to bgp_support_periodic_scan
+```
+
+Its two jobs, from the model's own description: detect that a previously unreachable neighbour has
+become reachable again, and detect metric changes on `network`-statement (NLRI) routes. When it finds
+a neighbour reachable it invokes that neighbour's child with a procedure interrupt carrying
+`BGPC_SCAN_NEIGHBOR_DOWN`, which the child sees as `SCAN_FOUND_NEIGHBOR_UP_AGAIN` and therefore as
+`RECOVERY`, taking it out of `IDLE` into `CONNECT` (§4.1, §4.2). **VERIFIED** `[bgp.c]`
+(the schedule and the comment), `[conn.c]` (the two macros).
+
+The scan period comes from a per-node attribute; `BGPC_TIMER_SCAN_NOT_USED` = −1 is the "Not Used"
+symbol-map value. The scan is disabled entirely in simulation-efficiency mode. **VERIFIED**
+`[bgp.c]`.
+
+The speaker also keeps `nlri_routes_lptr`, a list of the `network`-statement routes, specifically so
+the scan can watch their metrics. **VERIFIED** `[bgp.c]` `bgp_sv_init`.
+
+### 12.5 Fast external fallover
+
+When IP's observer reports a link failure, the speaker's `Active` state takes the
+`FAST_EXTERNAL_FALLOVER` transition and runs `bgp_fast_fail_notify(intrpt_code)`, which forwards a
+remote interrupt with code `IPC_INTRPT_TYPE_LINK_FAIL` to the affected children. In the child that
+code makes `FAST_FALLOVER` — and therefore `ERROR` — true, so the session goes to `IDLE`, where the
+fallover branch records `BgpC_Error_Code_Fast_Fallover`, closes TCP, withdraws every route exchanged
+on that session, and **sends no NOTIFICATION** (the link is already down). **VERIFIED** `[bgp.c]`
+(`FAST_EXTERNAL_FALLOVER`, `FAST_FAIL_NOTIFY`), `[conn.c]` (`FAST_FALLOVER`, `ERROR`, IDLE enter
+execs).
+
+The feature is per neighbour: `BgpT_Conn_Info.fast_external_fallover`, with symbol-map value
+`BGPC_FAST_EXTERNAL_FALLOVER` = 0. **VERIFIED** `[bgp.h]`.
+
+Note `FAST_FALLOVER` in the child tests only the interrupt **code**, not the type, so any interrupt
+whose code happens to equal `IPC_INTRPT_TYPE_LINK_FAIL` will tear the session down. **VERIFIED**
+`[conn.c]` (the macro has no type test, unlike every other condition in that block).
 
 ---
 
