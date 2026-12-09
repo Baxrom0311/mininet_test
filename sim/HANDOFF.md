@@ -53,12 +53,20 @@ Owner asked for more parallelism: from wave 3 use many independent protocol modu
 and 3 reviewers per module (lenses: correctness, determinism, OPNET fidelity). Server cap is
 min(16, cores-2) = 16 concurrent agents.
 
+## Status (2026-12-09)
+Waves 1 and 2 are merged into `sim/foundation`: modules core, kernel, rng, results, model,
+packet, netaddr, netmodel, process. Every module went through one builder plus three
+independent adversarial reviewers (correctness, determinism/performance, OPNET fidelity and
+clean-room) and a fixer. All 10 test suites pass under GCC 15 + ASan/UBSan, Clang 21 +
+ASan/UBSan and GCC + TSAN.
+`sim/docs/` also holds fact-checked OPNET behaviour specs for the next wave:
+spec-ethernet-arp.md, spec-ip-icmp.md, spec-tcp.md, spec-udp-apps.md (~5500 lines).
+
 ## Next steps
-1. Merge wave-2 branches into `sim/foundation` (resolve conflicts, full build GCC+Clang+TSAN).
-2. Wave 3 (parallel, independent modules): arp, ethernet (switching/bridging, 802.1D/Q),
-   ip (forwarding, FIB from netaddr LPM, fragmentation, ICMP, TTL), udp, tcp (full RFC 793/
-   5681/6298 + options, OPNET-equivalent attributes), app layer (OPNET-style application
-   profiles: HTTP/FTP/email/voice/video/custom with the standard statistics), dhcp, a `netlab`
-   CLI runner (load .nlm → instantiate → run → results dir, seeds, threads), plus validation
-   harness (batch `op_runsim` in VM vs ours, multi-seed stats). Then routing protocols.
-3. Keep `sim/docs/<module>.md` behaviour specs and `process-kp-coverage.md` up to date.
+1. Wave 3 (running): ethernet, arp, ip, udp, tcp, apps, cli, validate. Protocol models are
+   written as process models on `netlab::process` (FSM + op_* KPs), not ad-hoc C++ classes.
+2. Wave 4: routing protocols (OSPF, RIP, BGP, then IS-IS, EIGRP, MPLS, multicast) through the
+   route-installation interface the ip module exposes.
+3. Wave 5: ATM/Frame Relay/wireless, Qt 6 desktop UI, then SDN (S1 OpenFlow switch model,
+   S2 real Ryu/os_ken bridge in real time, S3 ONOS, S4 virtual-time lockstep).
+4. Keep the `sim/docs/*.md` specs and `process-kp-coverage.md` in step with the code.
