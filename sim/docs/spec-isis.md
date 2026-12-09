@@ -3247,6 +3247,18 @@ synchronous call at the end of `rte_table_calc_new`, §13.7); and what
 `isis_interface_fsm_message_received` does — it handles LSPs and SNPs itself, at the interface
 level, with no adjacency check, which makes three pieces of the neighbour FSM dead code (§5.7).
 
+Resolved during the fact-check pass that followed, each of which had been asserted wrongly or left
+open before: `ISISC_DEFAULT_ID_LEN` is a **prefix** comparison over the shorter of two ids, not a
+whole-id comparison (§3.1), and that is what makes the LAN-id-to-pseudonode-LSP lookup of §14.1 work
+and what makes §12.3's "from us" test catch our own pseudonode LSPs; the LSP database is ordered by
+id **length** first (§11.1); `isis_start_processing`'s ordering, which also shows that a node failed
+at the start time never starts IS-IS at all (§4.1); the hold timer's single call site, so that a
+neighbour stuck in `Initializing` never times out (§6.2); that creating a neighbour notifies nobody
+(§6.8); that `TE_enabled` is hard-coded true, so every point-to-point IPv4 neighbour entry in an LSP
+carries a TE sub-TLV and costs 50 bytes more than §9.4's base formula (§13.3, T-17); that
+`isis.pr.m` declares **no** statistics and every statistic property comes from the node model
+(§18.1); and the `EXT_ROUTE` scheduling site and its `ip_ext_route` format check (§15.4).
+
 Also resolved: the pseudonode LSP's exact contents (§8.2, every entry's metric is 0);
 `isis_system_nh_psn_resolve`'s multi-exit behaviour (§14.2, two equal-cost exits yield two next
 hops); and the unit of `ip_smask_length_count`, which is the prefix length in bits, so a /24 and a
@@ -3262,9 +3274,12 @@ Still open:
    are not porting. Also not read: how it maps an entry's `metric` onto an edge weight for the
    plain `IsisC_Metric` graph, although §14.2's arithmetic and the clamping of §14.3 only work if
    the mapping is the identity.
-3. **`isis_start_processing`'s internal ordering.** Read its guards and head. Open: whether the
-   parked interrupts are replayed before or after the interfaces are brought up, which matters only
-   if a packet arrived between the IP notification and the start time.
+3. **The IP External Reachability TLV's modelled length.** `[tlv.ex]`'s dispatch table sends it to
+   the IP-*internal* setter, which reads a `subnet_mask` field that the external info structure does
+   not have at that offset (§9.4). The length OPNET computes therefore depends on struct padding and
+   on the build's pointer width, and I will not guess it. It must be measured from a reference
+   capture before T-27 can compare against OPNET; our port uses the formula the setter was written
+   for.
 4. **The failure/recovery posting site.** Verified the classification, the interface walk, the route
    deletion and the transition condition; did not read the line that posts
    `ISISC_LS_L*_FAIL_RECOVER_CODE` to the root. Open: whether a node failure posts one code per
@@ -3277,8 +3292,17 @@ Still open:
    interoperate with a real implementation.
 7. **Attribute values stored only as binary whose symbol map I did not decode in full**:
    `TE Metrics.Level-N`'s `IGP Metric` symbol (I read the label and the companion value 10 but not
-   which one the loader resolves) and `Nonstop Forwarding.Interface Expires`'s `3 resends` symbol.
-   Neither affects the simulation.
+   which one the loader resolves) and `Nonstop Forwarding.Interface Expires`'s `3 resends` symbol
+   (its default *string* is `3 resends`, which I did decode). Neither affects the simulation. The
+   defaults that **are** decoded byte for byte and can be relied on: `Administrative Weight` 115
+   with the eight symbols 20/90/100/110/115/120/170/220; `Priority.Level-N` 64 with symbols
+   0/32/64; `Metrics.Level-N` 10; `Hello Multiplier.Level-N` 3; `Minimum Interval`,
+   `Retransmit Interval` and `Min Generation Interval` 5.0 s; `Initial Wait` and
+   `Wait Time Increment` 5000.0 ms; `LSP Interval` and `Retransmit Throttle Interval` 33.0 ms;
+   `Zero Age Lifetime` 60.0 s; `Refresh Interval.Level-N` 900.0 s; `Max Lifetime.Level-N` 1200;
+   `Max Size` 1492; `Multipath Routes Threshold` 6; `System ID Length` 6 (range 1…8);
+   `Maximum Area Addresses` 3 (range 1…254); `Maximum Prefixes Allowed` 1000; `Threshold` 75;
+   `Nonstop Forwarding.Interface Timer` 10.
 8. **Whether any router node model promotes IS-IS statistics under names other than the six of
    §18.1.** I checked one gateway node model in full. The library has 384 node models and the
    router models live outside the extracted tree (`[vm]` shows them under `models/vendor_models`),
