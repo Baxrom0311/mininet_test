@@ -1,0 +1,45 @@
+# netlab_validate: the OPNET comparison harness (validation cases, statistics, reports).
+add_library(netlab_validate
+  src/reduction.cpp
+  src/stats.cpp
+  src/reference.cpp
+  src/opnet_export.cpp
+  src/case.cpp
+  src/cases.cpp
+  src/runner.cpp
+  src/report.cpp
+  src/vm.cpp)
+target_include_directories(netlab_validate PUBLIC include)
+target_link_libraries(netlab_validate PUBLIC
+  netlab_core netlab_kernel netlab_rng netlab_results netlab_model netlab_packet netlab_netmodel netlab_process
+  netlab_warnings)
+
+# Default locations of the checked-in reference tree and of the OPNET-side scripts, so the CLI
+# works from any working directory inside a checkout.
+set(NETLAB_VALIDATE_REFERENCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../validation/reference")
+set(NETLAB_VALIDATE_TOOLS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../tools/opnet")
+target_compile_definitions(netlab_validate PRIVATE
+  NETLAB_VALIDATE_REFERENCE_DIR="${NETLAB_VALIDATE_REFERENCE_DIR}"
+  NETLAB_VALIDATE_TOOLS_DIR="${NETLAB_VALIDATE_TOOLS_DIR}")
+
+add_executable(netlab-validate src/main.cpp)
+target_link_libraries(netlab-validate PRIVATE netlab_validate)
+target_compile_definitions(netlab-validate PRIVATE
+  NETLAB_VALIDATE_REFERENCE_DIR="${NETLAB_VALIDATE_REFERENCE_DIR}"
+  NETLAB_VALIDATE_TOOLS_DIR="${NETLAB_VALIDATE_TOOLS_DIR}")
+
+add_executable(netlab_validate_tests
+  tests/test_stats.cpp
+  tests/test_reference.cpp
+  tests/test_opnet_export.cpp
+  tests/test_cases.cpp
+  tests/test_report.cpp
+  tests/test_endtoend.cpp
+  tests/test_vm.cpp)
+target_include_directories(netlab_validate_tests PRIVATE tests)
+target_compile_definitions(netlab_validate_tests PRIVATE
+  NETLAB_VALIDATE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  NETLAB_VALIDATE_REFERENCE_DIR="${NETLAB_VALIDATE_REFERENCE_DIR}"
+  NETLAB_VALIDATE_TOOLS_DIR="${NETLAB_VALIDATE_TOOLS_DIR}")
+target_link_libraries(netlab_validate_tests PRIVATE netlab_validate Catch2::Catch2WithMain)
+add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)

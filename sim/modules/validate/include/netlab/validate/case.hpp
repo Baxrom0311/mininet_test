@@ -1,0 +1,99 @@
+#pragma once
+// A validation case is *data*: which of our models to run, with which parameters and seeds, which
+// numbers to extract, which reference numbers to compare them with and how close they must be.
+// Nothing about a case is hard-coded in the comparison logic.
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "netlab/validate/reduction.hpp"
+#include "netlab/validate/stats.hpp"
+
+namespace netlab::validate {
+
+// Numeric parameters handed to the model builder (packet rate, link rate, station count, ...).
+// Deliberately a sorted map of doubles: a case definition stays printable, hashable and diffable,
+// and the builder documents the keys it understands.
+using Params = std::map<std::string, double>;
+
+double param_or(const Params& p, const std::string& key, double fallback);
+Result<double> param(const Params& p, const std::string& key);
+
+// Where the model comes from.
+enum class ModelKind : std::uint8_t {
+    Builtin,  // a registered builder constructs (and for some cases emits) the model in code
+    Nlm,      // an .nlm file on disk plus a scenario name
+};
+
+struct ModelSource {
+    ModelKind kind = ModelKind::Builtin;
+    std::string builder;   // Builtin: name in the RunnerRegistry
+    std::string nlm_path;  // Nlm: path to the .nlm file (relative paths resolve against the repo)
+    std::string scenario;  // Nlm: scenario name, empty = the model's first
+    Params params;
+};
+
+// One number to compare.
+struct StatTarget {
+    StatKey key;
+    std::string title;  // short human label for reports
+    std::string unit;
+    EquivalenceBand band;
+    // Hierarchical statistic pattern for the reference simulator's vector export, so the OPNET
+    // side knows which statistic produces this number. Empty while the case has no OPNET side.
+    std::string opnet_pattern;
+    std::string comment;
+};
+
+enum class CaseState : std::uint8_t {
+    Ready,    // can be run today
+    Pending,  // defined on purpose for a later wave; `blocked_by` says what is missing
+};
+
+std::string_view to_string(CaseState s);
+
+struct ValidationCase {
+    std::string id;  // file-system safe: [a-z0-9-]
+    std::string title;
+    std::string description;
+    CaseState state = CaseState::Ready;
+    std::string blocked_by;
+
+    ModelSource model;
+
+    std::vector<std::uint64_t> seeds;
+    double duration_s = 0;  // simulated time of one run
+    double warmup_s = 0;    // discarded transient; the measurement window is [warmup, duration]
+    std::uint32_t partitions = 1;
+    std::uint32_t threads = 1;
+
+    std::vector<StatTarget> stats;
+    double level = 0.95;  // confidence level of both tests
+
+    // The reference simulator's side of the case.
+    std::string opnet_scenario;  // `net_name` for the batch runner, empty when there is none
+    std::string opnet_note;
+
+    Window window() const;
+    const StatTarget* find_stat(const std::string& key) const;
+    // Structural check: unique ids, a declared band per statistic, at least two seeds, a
+    // measurement window of positive length, ...
+    Result<void> validate() const;
+};
+
+class CaseCatalogue {
+public:
+    Result<void> add(ValidationCase c);
+    const ValidationCase* find(const std::string& id) const;
+    const std::vector<ValidationCase>& all() const { return cases_; }  // sorted by id
+
+private:
+    std::vector<ValidationCase> cases_;
+};
+
+// The cases this project ships with (see sim/docs/validation.md for the table).
+CaseCatalogue builtin_cases();
+
+}  // namespace netlab::validate

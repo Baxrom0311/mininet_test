@@ -1,0 +1,95 @@
+#include "netlab/validate/case.hpp"
+
+#include <algorithm>
+#include <set>
+
+namespace netlab::validate {
+
+double param_or(const Params& p, const std::string& key, double fallback) {
+    const auto it = p.find(key);
+    return it == p.end() ? fallback : it->second;
+}
+
+Result<double> param(const Params& p, const std::string& key) {
+    const auto it = p.find(key);
+    if (it == p.end()) return fail(Errc::InvalidArgument, "missing case parameter '" + key + "'");
+    return it->second;
+}
+
+std::string_view to_string(CaseState s) {
+    switch (s) {
+        case CaseState::Ready: return "ready";
+        case CaseState::Pending: return "pending";
+    }
+    return "pending";
+}
+
+Window ValidationCase::window() const {
+    return Window{SimTime::from_seconds(warmup_s), SimTime::from_seconds(duration_s)};
+}
+
+const StatTarget* ValidationCase::find_stat(const std::string& key) const {
+    for (const auto& s : stats)
+        if (s.key.to_string() == key) return &s;
+    return nullptr;
+}
+
+Result<void> ValidationCase::validate() const {
+    if (id.empty()) return fail(Errc::InvalidArgument, "case has no id");
+    for (char ch : id)
+        if (!((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '-'))
+            return fail(Errc::InvalidArgument, "case id '" + id + "' must match [a-z0-9-]+");
+    if (title.empty()) return fail(Errc::InvalidArgument, "case '" + id + "' has no title");
+    if (stats.empty()) return fail(Errc::InvalidArgument, "case '" + id + "' compares no statistic");
+    if (!(level > 0 && level < 1)) return fail(Errc::InvalidArgument, "case '" + id + "': confidence level must be in (0,1)");
+    if (state == CaseState::Pending) {
+        if (blocked_by.empty())
+            return fail(Errc::InvalidArgument, "pending case '" + id + "' must say what blocks it");
+    } else {
+        if (seeds.size() < 2)
+            return fail(Errc::InvalidArgument, "case '" + id + "' needs at least two seeds (a single run proves nothing)");
+        std::set<std::uint64_t> uniq(seeds.begin(), seeds.end());
+        if (uniq.size() != seeds.size()) return fail(Errc::InvalidArgument, "case '" + id + "' repeats a seed");
+        if (!(duration_s > warmup_s))
+            return fail(Errc::InvalidArgument, "case '" + id + "': duration must exceed the warm-up");
+        if (warmup_s < 0) return fail(Errc::InvalidArgument, "case '" + id + "': negative warm-up");
+        if (partitions == 0 || threads == 0)
+            return fail(Errc::InvalidArgument, "case '" + id + "': partitions and threads must be >= 1");
+        if (model.kind == ModelKind::Builtin && model.builder.empty())
+            return fail(Errc::InvalidArgument, "case '" + id + "' names no builder");
+        if (model.kind == ModelKind::Nlm && model.nlm_path.empty())
+            return fail(Errc::InvalidArgument, "case '" + id + "' names no .nlm file");
+    }
+    std::set<std::string> keys;
+    for (const auto& s : stats) {
+        const std::string k = s.key.to_string();
+        if (!keys.insert(k).second) return fail(Errc::InvalidArgument, "case '" + id + "' lists '" + k + "' twice");
+        if (s.key.owner.empty() || s.key.name.empty())
+            return fail(Errc::InvalidArgument, "case '" + id + "': statistic with an empty owner or name");
+        if (s.key.owner.find('|') != std::string::npos || s.key.name.find('|') != std::string::npos)
+            return fail(Errc::InvalidArgument, "case '" + id + "': statistic owner/name must not contain '|'");
+        if (!s.band.declared())
+            return fail(Errc::InvalidArgument, "case '" + id + "': statistic '" + k + "' has no equivalence band");
+        if (s.band.absolute < 0 || s.band.relative < 0)
+            return fail(Errc::InvalidArgument, "case '" + id + "': negative equivalence band for '" + k + "'");
+    }
+    return {};
+}
+
+Result<void> CaseCatalogue::add(ValidationCase c) {
+    if (auto r = c.validate(); !r) return r;
+    if (find(c.id)) return fail(Errc::InvalidArgument, "duplicate case id '" + c.id + "'");
+    const auto at = std::lower_bound(cases_.begin(), cases_.end(), c.id,
+                                     [](const ValidationCase& a, const std::string& id) { return a.id < id; });
+    cases_.insert(at, std::move(c));
+    return {};
+}
+
+const ValidationCase* CaseCatalogue::find(const std::string& id) const {
+    const auto at = std::lower_bound(cases_.begin(), cases_.end(), id,
+                                     [](const ValidationCase& a, const std::string& want) { return a.id < want; });
+    if (at == cases_.end() || at->id != id) return nullptr;
+    return &*at;
+}
+
+}  // namespace netlab::validate

@@ -1,0 +1,255 @@
+#include "netlab/validate/vm.hpp"
+
+#include <poll.h>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <system_error>
+#include <vector>
+
+namespace netlab::validate {
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path env_path(const char* name) {
+    const char* v = std::getenv(name);
+    return (v && *v) ? fs::path(v) : fs::path{};
+}
+
+fs::path home_dir() {
+    const char* v = std::getenv("HOME");
+    return (v && *v) ? fs::path(v) : fs::path{"/"};
+}
+
+#ifndef NETLAB_VALIDATE_TOOLS_DIR
+#define NETLAB_VALIDATE_TOOLS_DIR ""
+#endif
+
+}  // namespace
+
+VmOptions default_vm_options() {
+    VmOptions o;
+    o.winrun = env_path("NETLAB_WINRUN");
+    if (o.winrun.empty()) o.winrun = home_dir() / "bin" / "winrun";
+    o.share = env_path("NETLAB_WIN_SHARE");
+    if (o.share.empty()) o.share = home_dir() / "windows_share";
+    o.tools = env_path("NETLAB_OPNET_TOOLS");
+    if (o.tools.empty()) o.tools = fs::path(NETLAB_VALIDATE_TOOLS_DIR);
+    return o;
+}
+
+Result<CommandResult> run_command(const std::vector<std::string>& argv, int timeout_s) {
+    if (argv.empty()) return fail(Errc::InvalidArgument, "run_command needs a program to run");
+    if (timeout_s <= 0) return fail(Errc::InvalidArgument, "run_command needs a positive timeout");
+    int fds[2];
+    if (::pipe(fds) != 0) return fail(Errc::Io, std::string("pipe() failed: ") + std::strerror(errno));
+
+    const ::pid_t pid = ::fork();
+    if (pid < 0) {
+        ::close(fds[0]);
+        ::close(fds[1]);
+        return fail(Errc::Io, std::string("fork() failed: ") + std::strerror(errno));
+    }
+    if (pid == 0) {
+        // Child: stdout and stderr into the pipe, then exec. Nothing here may allocate after
+        // fork() in a threaded parent, so the argv vector is built before.
+        ::dup2(fds[1], STDOUT_FILENO);
+        ::dup2(fds[1], STDERR_FILENO);
+        ::close(fds[0]);
+        ::close(fds[1]);
+        std::vector<char*> args;
+        args.reserve(argv.size() + 1);
+        for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+        args.push_back(nullptr);
+        ::execvp(args[0], args.data());
+        ::_exit(127);
+    }
+
+    ::close(fds[1]);
+    CommandResult res;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
+    char buf[4096];
+    for (;;) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+        if (left.count() <= 0) {
+            res.timed_out = true;
+            break;
+        }
+        ::pollfd p{fds[0], POLLIN, 0};
+        const int n = ::poll(&p, 1, static_cast<int>(left.count()));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) {
+            res.timed_out = true;
+            break;
+        }
+        const ::ssize_t got = ::read(fds[0], buf, sizeof buf);
+        if (got < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (got == 0) break;  // EOF: the child closed its end
+        res.output.append(buf, static_cast<std::size_t>(got));
+        if (res.output.size() > 8u * 1024u * 1024u) {
+            res.output.resize(8u * 1024u * 1024u);
+            res.output += "\n[output truncated]\n";
+            break;
+        }
+    }
+    ::close(fds[0]);
+    if (res.timed_out) ::kill(pid, SIGKILL);
+    int status = 0;
+    while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    res.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return res;
+}
+
+VmStatus probe_vm(const VmOptions& opt) {
+    VmStatus s;
+    s.winrun = opt.winrun;
+    s.share = opt.share;
+    s.tools = opt.tools;
+    std::error_code ec;
+
+    if (opt.tools.empty() || !fs::is_directory(opt.tools, ec)) {
+        s.detail = "the OPNET helper scripts are not where they are expected (" + opt.tools.string() + ")";
+        s.remedy = "set NETLAB_OPNET_TOOLS to the sim/tools/opnet directory of this checkout";
+        return s;
+    }
+    for (const char* script : {"probe_vm.sh", "fetch_reference.sh"}) {
+        if (!fs::is_regular_file(opt.tools / script, ec)) {
+            s.detail = std::string("the helper script ") + script + " is missing from " + opt.tools.string();
+            s.remedy = "restore sim/tools/opnet from the repository";
+            return s;
+        }
+    }
+    if (!fs::is_regular_file(opt.winrun, ec)) {
+        s.detail = "the winrun helper was not found at " + opt.winrun.string();
+        s.remedy = "install it (it is a 5-line shell script around the VM's shared folder) or set NETLAB_WINRUN";
+        return s;
+    }
+    if (::access(opt.winrun.c_str(), X_OK) != 0) {
+        s.detail = opt.winrun.string() + " is not executable";
+        s.remedy = "chmod +x " + opt.winrun.string();
+        return s;
+    }
+    if (!fs::is_directory(opt.share / "agent" / "in", ec) || !fs::is_directory(opt.share / "agent" / "out", ec)) {
+        s.detail = "the VM's shared folder has no agent/in and agent/out directories under " + opt.share.string();
+        s.remedy = "start the VM container and its shared folder, or set NETLAB_WIN_SHARE";
+        return s;
+    }
+    // Last and slowest: does anything inside the VM actually answer?
+    auto r = run_command({(opt.tools / "probe_vm.sh").string(), std::to_string(opt.probe_timeout_s)},
+                         opt.probe_timeout_s + 10);
+    if (!r) {
+        s.detail = "could not start " + (opt.tools / "probe_vm.sh").string() + ": " + r.error().message;
+        s.remedy = "check the script's permissions";
+        return s;
+    }
+    if (r->timed_out || r->exit_code != 0) {
+        s.detail = "the VM did not answer within " + std::to_string(opt.probe_timeout_s) + " s" +
+                   (r->output.empty() ? std::string{} : (": " + r->output));
+        s.remedy =
+            "the in-VM poller is not running: open the VM console and start agent\\poller.bat, then retry. "
+            "Until then every case is compared against its analytic reference instead.";
+        return s;
+    }
+    s.available = true;
+    s.detail = "the VM answered the probe";
+    return s;
+}
+
+Result<std::vector<fs::path>> fetch_opnet_exports(const FetchRequest& req, const VmOptions& opt) {
+    if (req.scenario.empty())
+        return fail(Errc::InvalidArgument, "no reference scenario name: this case has no OPNET side yet");
+    if (req.seeds.empty()) return fail(Errc::InvalidArgument, "no seeds to run");
+    if (req.patterns.empty()) return fail(Errc::InvalidArgument, "no statistic patterns to export");
+    if (req.staging_dir.empty()) return fail(Errc::InvalidArgument, "no staging directory");
+
+    const VmStatus st = probe_vm(opt);
+    if (!st.available) return fail(Errc::Unavailable, st.detail + " - " + st.remedy);
+
+    std::error_code ec;
+    fs::create_directories(req.staging_dir, ec);
+    if (ec) return fail(Errc::Io, "cannot create " + req.staging_dir.string() + ": " + ec.message());
+
+    std::string patterns;
+    for (const auto& p : req.patterns) {
+        if (!patterns.empty()) patterns += ';';
+        patterns += p;
+    }
+    std::vector<fs::path> out;
+    for (std::uint64_t seed : req.seeds) {
+        const fs::path file = req.staging_dir / ("seed-" + std::to_string(seed) + ".txt");
+        const std::vector<std::string> argv{(opt.tools / "fetch_reference.sh").string(),
+                                            req.scenario,
+                                            std::to_string(seed),
+                                            std::to_string(req.duration_s),
+                                            std::string(to_string(req.mode)),
+                                            patterns,
+                                            file.string(),
+                                            std::to_string(opt.run_timeout_s)};
+        auto r = run_command(argv, opt.run_timeout_s + 60);
+        if (!r) return std::unexpected(r.error());
+        if (r->timed_out)
+            return fail(Errc::Unavailable, "the reference run for seed " + std::to_string(seed) + " timed out after " +
+                                               std::to_string(opt.run_timeout_s) + " s");
+        if (r->exit_code != 0)
+            return fail(Errc::Unavailable, "the reference run for seed " + std::to_string(seed) +
+                                               " failed (exit " + std::to_string(r->exit_code) + "): " + r->output);
+        if (!fs::is_regular_file(file, ec))
+            return fail(Errc::Io, "the reference run for seed " + std::to_string(seed) + " produced no staging file");
+        out.push_back(file);
+    }
+    return out;
+}
+
+Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& reference_root, const VmOptions& opt) {
+    if (auto r = c.validate(); !r) return std::unexpected(r.error());
+    if (c.opnet_scenario.empty())
+        return fail(Errc::InvalidArgument, "case '" + c.id +
+                                               "' has no reference scenario name yet (see its opnet_note); build the "
+                                               "scenario in the reference simulator first");
+    std::vector<StatMapping> mappings;
+    for (const auto& t : c.stats) {
+        if (t.opnet_pattern.empty())
+            return fail(Errc::InvalidArgument,
+                        "case '" + c.id + "': statistic '" + t.key.to_string() + "' has no reference-side pattern");
+        mappings.push_back(StatMapping{t.opnet_pattern, t.key});
+    }
+    FetchRequest req;
+    req.scenario = c.opnet_scenario;
+    req.seeds = c.seeds;
+    req.duration_s = c.duration_s;
+    req.mode = ExportMode::VectorData;
+    req.staging_dir = reference_root / c.id / "staging";
+    for (const auto& m : mappings) req.patterns.push_back(m.opnet_pattern);
+    auto files = fetch_opnet_exports(req, opt);
+    if (!files) return std::unexpected(files.error());
+
+    std::vector<ExportDocument> docs;
+    for (const auto& f : *files) {
+        auto d = load_export(f);
+        if (!d) return std::unexpected(d.error());
+        docs.push_back(std::move(*d));
+    }
+    auto ref = build_reference(c.id, docs, mappings, c.window());
+    if (!ref) return std::unexpected(ref.error());
+    ref->meta.emplace_back("captured-by", "netlab-validate capture-reference");
+    ref->meta.emplace_back("case-duration", std::to_string(c.duration_s) + " s");
+    const fs::path file = reference_file(reference_root, c.id, ReferenceKind::Opnet);
+    if (auto r = save_reference(*ref, file); !r) return std::unexpected(r.error());
+    return file;
+}
+
+}  // namespace netlab::validate

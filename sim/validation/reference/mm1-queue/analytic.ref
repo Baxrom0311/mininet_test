@@ -1,0 +1,18 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case mm1-queue
+source analytic
+meta derivation Closed form for M/M/1 in steady state. Arrivals are Poisson with rate lambda = 7.03125 /s; packet sizes are exponential with mean S = 1024 bits and the server works at R = 9600 bit/s, so service times are exponential with mean S/R and mu = R/S = 9.375 /s. rho = lambda/mu = 0.75 < 1.
+meta sojourn W = 1/(mu - lambda) = 32/75 s = 0.426666... s. The compared statistic is measured at the sink, behind the 1 ms source-to-queue stream, so the reference is W + 0.001 s.
+meta throughput In steady state everything that arrives departs: lambda * S = 7200 bits/s and lambda = 7.03125 packets/s. Packets still in the system at the end of the window are not counted, a deficit of about E[L] = 3 packets in 1800 s (0.02%), far inside the band.
+meta caveat The estimators are unbiased only asymptotically; the 200 s warm-up and the 1800 s window leave a residual transient bias well below the declared bands.
+meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes all three numbers from the case parameters.
+meta author netlab validate module, 2026-12-09
+
+value "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 0.42766666666666669
+
+value "srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time" 7200
+
+value "srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7.03125
