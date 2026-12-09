@@ -8,6 +8,7 @@
 #include "netlab/apps/media.hpp"
 #include "netlab/apps/profile.hpp"
 #include "netlab/apps/std_apps.hpp"
+#include "netlab/apps/traf_gen.hpp"
 #include "netlab/apps/tpal.hpp"
 
 namespace netlab::apps {
@@ -54,6 +55,8 @@ void register_models(process::Network& net, EnvPtr env) {
     add("gna_video_called_mgr", [] {
         return std::unique_ptr<process::Process>(std::make_unique<VideoMgr>(true, video_called_table()));
     });
+    add("simple_source", [] { return std::unique_ptr<process::Process>(std::make_unique<SimpleSource>()); });
+    add("bursty_source", [] { return std::unique_ptr<process::Process>(std::make_unique<BurstySource>()); });
     add("gna_database_mgr", [] {
         return std::unique_ptr<process::Process>(
             std::make_unique<TransactionMgr>(TransactionMgr::Kind::Database, database_mgr_table()));
