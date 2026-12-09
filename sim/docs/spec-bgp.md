@@ -1989,6 +1989,56 @@ describing exactly this post-condition).
 
 ---
 
+### 9.12 Export path: the incremental advertisement
+
+`bgp_conn_new_route_indication_handle()` is the child's side of "the Loc-RIB changed" and of
+"an MRAI-delayed advertisement is now due". It is reached from `ESTABLISHED`'s exit executives
+(§4.15) on a process interrupt from the parent, on a procedure interrupt with no argument memory,
+and when another peer's TCP connection went down. **VERIFIED** `[conn.c]` line 1384, read in full:
+
+```
+if conn.unreachable_rte_exists:
+    withdrawn = conn.unreachable_rte_list        # already removed from the Adj-RIB-Out by the parent
+    conn.unreachable_rte_list = none
+    conn.unreachable_rte_exists = false
+else:
+    withdrawn = none
+
+if adj_rib_out.num_new_routes > 0:
+    for i in 0 .. num_new_routes-1:
+        rte   = remove the HEAD of adj_rib_out.new_routes_lptr
+        nlri  = a new one-element list holding a copy of rte.dest_prefix
+        attrs = a copy of rte.path_attrs      # each route is advertised on its own, because a
+                                              # replacement route can carry different attributes
+        if withdrawn != none or nlri != none:
+            send_update(withdrawn, nlri, attrs)
+            withdrawn = none                  # the withdrawals ride on the FIRST update only
+    free adj_rib_out.new_routes_lptr
+elif withdrawn != none:
+    send_update(withdrawn, none, none)        # a withdrawal-only UPDATE, no path attributes
+adj_rib_out.num_new_routes = 0
+```
+
+Three facts a reimplementation must reproduce, all **VERIFIED** `[conn.c]`:
+
+1. **Withdrawals and an advertisement can share one UPDATE.** The withdrawal list is attached to the
+   first UPDATE of the batch and then cleared, so the remaining UPDATEs of the same batch carry NLRI
+   only. A batch of 3 new routes plus 2 withdrawals therefore produces **3** UPDATEs, the first of
+   which carries both withdrawals.
+2. **Each new route gets its own UPDATE and its own copy of the path attributes**, because a
+   replacement route found after a withdrawal can have attributes that differ from its neighbours in
+   the batch.
+3. **A withdrawal-only UPDATE carries no path attributes at all** — both the NLRI list and the
+   attribute block are passed as NIL, so `bgp_support_create_path_attrs_for_update` returns NIL and
+   the size formula charges nothing for attributes (§7.4.2, test 11).
+
+The routes in `new_routes_lptr` arrived there from the parent's `bgp_new_routes_propagate`, which is
+what walks every other connection after the speaker's decision process has run (§9.7); the
+per-connection export pipeline of §11.2 is applied on the way in, which is where MRAI can hold a
+route back.
+
+---
+
 ## 10. The best-path decision process
 
 The whole decision process is the pairwise comparator `bgp_support_best_rte_find(a, b, my_as,
@@ -3772,6 +3822,17 @@ the computed part only.
     size per router, `BGP.Traffic Sent (bits/sec)` time-average, and the convergence duration.
     **(reference)** — these are the numbers to capture, and the four scenarios are the ones to build
     first inside the reference simulator.
+
+### 20.13 Export batching
+
+76. **Withdrawals ride on the first UPDATE of a batch.** A batch of 3 new Adj-RIB-Out routes and 2
+    withdrawals produces exactly **3** UPDATEs: the first carries 2 withdrawn prefixes and 1 NLRI
+    prefix, the second and third carry 1 NLRI prefix and **0** withdrawn prefixes each.
+    **(computed from §9.12)**
+77. **A withdrawal with no new routes is one attribute-free UPDATE.** A batch of 0 new routes and 2
+    withdrawals produces exactly **1** UPDATE whose path-attribute field is unset and whose total
+    size is 184 + 2 × 32 = **248 bits (31 octets)** for two /24s.
+    **(computed from §7.4.2, §9.12)**
 
 ---
 
