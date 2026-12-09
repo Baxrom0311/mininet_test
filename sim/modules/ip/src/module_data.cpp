@@ -55,10 +55,19 @@ void RteInfoPool::destroy(std::int64_t handle) {
 }
 
 std::int32_t FlowStats::index_of(netaddr::Ipv4Address src, netaddr::Ipv4Address dest) const {
-    for (std::size_t k = 0; k < flows.size(); ++k) {
-        if (flows[k].src == src && flows[k].dest == dest) return static_cast<std::int32_t>(k);
-    }
-    return -1;
+    const auto it = index.find({src.value(), dest.value()});
+    if (it == index.end()) return -1;
+    return static_cast<std::int32_t>(it->second);
+}
+
+FlowStats::Flow& FlowStats::row_for(netaddr::Ipv4Address src, netaddr::Ipv4Address dest, const Flow& fresh) {
+    const auto key = std::pair<std::uint32_t, std::uint32_t>{src.value(), dest.value()};
+    const auto it = index.find(key);
+    if (it != index.end()) return flows[it->second];
+    if (flows.size() >= kFlowMaxDimension) return overflow;
+    index.emplace(key, flows.size());
+    flows.push_back(fresh);
+    return flows.back();
 }
 
 }  // namespace netlab::ip

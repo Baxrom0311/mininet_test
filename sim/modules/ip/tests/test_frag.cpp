@@ -179,9 +179,12 @@ TEST_CASE("a partial payload is never delivered and is flushed 120 s after the f
     CHECK(topo.node("H2").hooks->rx.empty());        // nothing was delivered whole
     CHECK(h2d->reassembly_timeouts == 1);            // the partial payload was flushed once
     CHECK(h2d->reassembly.empty());                  // and nothing is left pending
-    // The flush writes no statistic and no drop sample of its own (spec 10.5): the only dropped
-    // packets at H2 are the fragments the failed interface refused.
-    CHECK(h2d->drops_by_reason.count(DropReason::ReassemblyTimeout) == 0);
+    // The flush writes no statistic and no drop sample of its own (spec 10.5). Asserted over
+    // the whole map, which does constrain the flush: the only dropped packets at H2 are the
+    // fragments its own failed interface refused, and nothing else was ever counted.
+    CHECK(h2d->dropped_packets == 1);
+    REQUIRE(h2d->drops_by_reason.size() == 1);
+    CHECK(h2d->drops_by_reason.at(DropReason::ShutdownInterface) == 1);
 }
 
 TEST_CASE("fragments that all arrive within the timeout are delivered") {

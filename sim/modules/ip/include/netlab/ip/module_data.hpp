@@ -104,8 +104,15 @@ struct IpStats {
     process::Stathandle cpu_overflows{}, cpu_free_bytes{}, cpu_queue_bytes{}, cpu_queue_pkts{}, cpu_delay{};
 };
 
+// How many "src --> dest" dimensions one receiver registers before the rest are folded into the
+// dimension-0 probe, the way ip_icmp caps its own ping dimensions. Without a ceiling one
+// receiver facing many sources grows the result set without limit.
+inline constexpr std::size_t kFlowMaxDimension = 1024;
+
 // Per-flow end-to-end delay statistics: one dimension per "src --> dest" pair, allocated in
-// first-sample order so the dimension index is a pure function of the event order.
+// first-sample order so the dimension index is a pure function of the event order. `index` is an
+// ordered lookup beside the vector, so a delivery costs a map lookup rather than a scan of every
+// flow seen so far.
 struct FlowStats {
     struct Flow {
         netaddr::Ipv4Address src{};
@@ -116,7 +123,13 @@ struct FlowStats {
         std::uint64_t count = 0;
     };
     std::vector<Flow> flows;
+    std::map<std::pair<std::uint32_t, std::uint32_t>, std::size_t> index;
+    // Dimension-0 fallback for the flows past `kFlowMaxDimension`, so the samples are still
+    // written somewhere and the mean they are compared against is still a per-run quantity.
+    Flow overflow{};
     std::int32_t index_of(netaddr::Ipv4Address src, netaddr::Ipv4Address dest) const;
+    // Registers a flow (or returns the overflow row) and returns the row to write into.
+    Flow& row_for(netaddr::Ipv4Address src, netaddr::Ipv4Address dest, const Flow& fresh);
 };
 
 // ---- reassembly (spec 10.5) -------------------------------------------------------------------

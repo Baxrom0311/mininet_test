@@ -668,7 +668,11 @@ set equal to the destination at delivery time [ip_dispatch.pr.c].
 
 Default 32 (header unset -> 32; ICI default 32) [ip_rte_support.h, ip_encap_req_v4.ic.m].
 Decremented once per transit node in direct forwarding (8.3); packets that terminate locally are
-not decremented; 0 -> silent drop "Routing Loop" + simulation log. Broadcast TTL forcing per 9.4.
+not decremented; nothing left to spend -> silent drop "Routing Loop" + simulation log.
+*Implementation note*: the test is made BEFORE the decrement and with `ttl <= 1`, and `ip_encap`
+refuses a TTL outside 0..255 (plus the -1 sentinel) from the higher layer. Testing `ttl == 0`
+after the decrement lets a header with TTL 0 become -1, which the next hop reads as "unset" and
+refills to 32, and lets anything below -1 circulate for ever (20.39). Broadcast TTL forcing per 9.4.
 Echo replies are created with TTL 32 regardless of the request's TTL [ip_icmp.pr.c]. The
 "Number of Hops" statistic at delivery = 32 - (ttl - 1) = 33 - ttl, i.e. it assumes an initial TTL of
 32 [ip_dispatch.pr.c].
@@ -1003,7 +1007,11 @@ by: (1) lower admin distance; (2) between a default-network route and a 0/0 rout
 metric, (3) then the 0/0 route; (4) between two default networks the numerically lower prefix;
 (5) two 0/0 routes with equal distance are equivalent. Routers also support "Default Network(s)"
 (classful network that resolves to a default) and the `Default Gateway` attribute is explicitly
-unsupported (warning).
+unsupported (warning). A candidate may carry several next hops: a protocol that announces two
+equal-cost gateways installs them one by one and both stay, so the gateway of last resort is
+chosen among them by the same `1/metric` weighting as any other multipath entry.
+**Not implemented here**: the classful "Default Network(s)" attribute, and with it the tie-breaks
+(2) to (4), which only ever compare a default network with a 0/0 route. See deviation 20.33.
 
 ### 13.6 Directly connected and local routes [ip_dispatch.pr.c]
 
@@ -1026,8 +1034,15 @@ ip_rte_cloud.pr.c]. Out of scope for the first implementation but the interrupt 
 
 Written on changes: `Route Table.Number of Route Additions`, `Route Table.Number of Route Deletions`,
 `Route Table.Number of Next Hop Updates`, `Route Table.Total Number of Updates`,
-`Route Table.Size (number of entries)`, `Route Table.Time Between Updates (sec)`. Local (/32) routes
-do not count. Convergence statistics are handled by the shared convergence package (reported under
+`Route Table.Size (number of entries)`, `Route Table.Time Between Updates (sec)`.
+**Correction (fifth pass):** the entry counter is incremented for *every* entry, `Local` /32
+routes included; what a `Local` route suppresses is only the three statistic WRITES on the ADD
+path (`Number of Route Additions`, `Total Number of Updates`, `Size`). The delete path has no
+such gate at all, so removing a `Local` route does write `Number of Route Deletions`,
+`Total Number of Updates` and the new `Size`. A router with four /24 interfaces therefore reports
+a `Size` of 8, not 4 [ip_cmn_rte_table.ex.c, `++(route_table->num_entries)` outside the
+`proto_type != IPC_DYN_RTE_LOCAL` guard, and the unguarded `--(route_table->num_entries)` with
+its three writes on the delete path]. See deviation 20.34. Convergence statistics are handled by the shared convergence package (reported under
 the IP forwarding table family, e.g. `IP.Network Convergence Duration (sec)`).
 
 ### 13.9 Failure and recovery [ip_dispatch.pr.c, ip_observer.h]
@@ -1087,14 +1102,23 @@ ToS classes used by the built-in profiles are the 8 precedence values 0,32,...,2
 
 ### 14.3 Enqueue test (`ip_qos_packet_enqueue_test`) [ip_qos_support.ex.c]
 
-In order: (1) if `bytes_in_buffer + packet_bytes > max_buffer_size` -> drop (buffer overflow),
+The occupancy every one of these checks reads is the **node's** buffer pool, not this interface's
+own backlog: there is one pool per node (created by `ip_rte_central_cpu` from `Memory Size` and
+handed to every `ip_output_iface`), shared by the forwarding memory buffer and the QoS queues of
+all interfaces, and the checks compare the POOL's bytes and packets with the PER-INTERFACE limits
+[ip_rte_central_cpu.pr.c `oms_buffer_bgutil_pool_create`, ip_output_iface.pr.c
+`op_pro_argmem_access`, ip_qos_support.ex.c `oms_buffer_pool_num_packets_get` /
+`oms_buffer_pool_num_bytes_get`]. Only the per-queue packet count of check 5 is per queue
+(`oms_buffer_num_packets_get` on the queue's own buffer handle). See correction 20.36.
+
+In order: (1) if `pool_bytes + packet_bytes > max_buffer_size` -> drop (buffer overflow),
 where `max_buffer_size` is the interface attribute **`Buffer Size`** in bytes (1,000,000 for a
 sub-interface) and **not** the hold queue; see the correction in 14.3a and 20.30; (2) OSPF/IGRP/EIGRP packets are accepted
 without further checks; (3) LLQ queues (pool type LLQ, positive rate, scheme WFQ/MDRR/DWRR): if the
-interface is congested (buffer bytes > threshold x capacity; threshold from simulation attribute
+interface is congested (pool bytes > threshold x capacity; threshold from simulation attribute
 `Interface Buffer Congestion Threshold`, default 0.8) apply the token bucket (rate = queue weight in
 bytes/s, bucket = `Burst Size` bytes; permit if tokens > packet bytes) else accept; (4) RSVP queues:
-per-queue limit in bytes; (5) otherwise: drop if `total_packets_in_all_queues >= Aggregate Queue
+per-queue limit in bytes; (5) otherwise: drop if `packets_in_the_pool >= Aggregate Queue
 Limit` **and** `packets_in_this_queue >= this queue's limit` (so a per-queue limit only bites once
 the aggregate limit is reached); else if (W)RED is enabled compute RED (14.6). Average queue size is
 updated on every arrival before the test when RED is on.
@@ -1135,6 +1159,17 @@ datagram overflow is `Buffer Size`, and a `Hold Queue Capacity` of 1 packet make
 datagram overflow on the packet count instead.
 
 ### 14.4 Scheduling algorithms [oms_qm.ex.c]
+
+**WFQ bookkeeping (fifth pass).** Two pool-wide quantities are kept incrementally and are easy
+to get wrong by recomputing them. (a) `total_active_weight` counts a queue as active while its
+packet is being served even though its backlog is empty: a queue's weight is added on the
+enqueue that takes its backlog from 0 to 1 *and* only when it is not the queue in service, and is
+subtracted on the service completion of its packet, and only if nothing is left in it. The
+virtual-clock advance `V += dt * W_total / W_active` uses the value from BEFORE the arrival being
+stamped. (b) `last_virtual_time` is raised to the finish time of a packet on that packet's
+SERVICE COMPLETION, not when it is extracted; the extract only caches the finish time as the
+queue's `previous_finish_time` [oms_qm.ex.c `Oms_Qm_Wfq_Pkt_Deq_Complete`,
+`Oms_Qm_Wfq_Vars_Update_Enq`, `Oms_Qm_Wfq_Vars_Update_Deq`].
 
 All schedulers are work-conserving and pick the next queue when the previous service completes;
 service time of the chosen head packet = `bits / service_rate`; queuing delay statistic =
@@ -1189,7 +1224,11 @@ Parameters per queue (from `RED/WRED Profiles`): `Exponential Weighting Constant
 value (precedence, DSCP or discard class) `Minimum Threshold`, `Maximum Threshold`,
 `Mark Probability Denominator`. Average queue size (in packets) on each arrival: `w = 2^-n`; if the
 queue is empty `avg = (1-w)^m * avg` with `m = (now - idle_start) / 0.001` (0.001 s is the assumed
-small-packet transmission time), else `avg = (1-w) avg + w q`. Choose the class whose match value
+small-packet transmission time), else `avg = (1-w) avg + w q`. *Implementation note*: `m` is
+taken as the whole number of 1 ms intervals and `(1-w)^m` is raised by repeated multiplication.
+`std::pow` with a fractional exponent is not correctly rounded and need not agree between libm
+builds, and this value decides whether a packet is dropped, which CONTRACT.md requires to be
+reproducible. See deviation 20.38. Choose the class whose match value
 equals the packet's precedence (`tos/32`), DSCP (`tos`) or discard class (`(tos & 24) >> 3`); no
 match -> the Best-Effort class if present, else never drop. Legacy WRED (`red_status` = WRED) raises
 the minimum threshold to `min + (max - min) * precedence / 7`. If `min <= avg < max`: `p = (avg - min) / (max - min) / denominator`, draw `u` uniform on [0,1) and
@@ -1201,14 +1240,16 @@ Idle start time is recorded when a queue's processor goes idle.
 ### 14.7 CAR policing and marking [ip_qos_support.ex.c, ip_qos_attr_def_support.ex.c]
 
 Per interface, inbound and/or outbound, a CAR profile = list of classes of service, each {match
-criteria, `Average Rate` (bytes/s), `Conform Burst Size`, `Excess Burst Size`, actions for
+criteria, `Average Rate` (**bits/s**), `Conform Burst Size` (**bits**), `Excess Burst Size`
+(**bits**; a negative value is normalised to the conform burst where the attributes are read, and
+a negative `Average Rate` abandons the profile), actions for
 conform/exceed: Transmit / Drop / Continue, optional set DSCP or set precedence}. Token bucket per
 class (state = {tokens, last_update, actual_debt, compounded_debt}): on each matching packet
 `tokens += rate * (now - last_update)`, `last_update = now`; if `actual_debt > 0` the new tokens repay
 the debt first (`tokens >= debt`: `tokens -= debt`, `debt = 0`; else `debt -= tokens`, `tokens = 0`);
-then cap `tokens` at `normal_burst`. If `packet_bytes < tokens` (strict) -> conform, `tokens -=
-bytes`. Else attempt to borrow: `extended = excess_burst - normal_burst`; `actual' = actual_debt +
-bytes - tokens`; `compounded' = compounded_debt + actual'`; if `actual' > extended` **or**
+then cap `tokens` at `normal_burst`. If `packet_bits < tokens` (strict) -> conform, `tokens -=
+bits`. Else attempt to borrow: `extended = excess_burst - normal_burst`; `actual' = actual_debt +
+bits - tokens`; `compounded' = compounded_debt + actual'`; if `actual' > extended` **or**
 `compounded' > extended` -> **exceed**, `compounded_debt = 0` (tokens and actual_debt unchanged);
 else -> conform with `tokens = 0`, `actual_debt = actual'`, `compounded_debt += actual'`.
 Initial state: `tokens = 0`, `last_update = 0` [ip_dispatch.pr.c]; `actual_debt` and
@@ -1221,10 +1262,23 @@ borrowing; the bucket only fills with elapsed time. Apply the action's set-prope
 top 3 bits), Drop returns "drop", Transmit returns "keep", Continue tries the next class. Inbound
 CAR runs in the arrival pipeline (8, step 9) before routing; outbound CAR runs in fragmentation
 (10.1) on the whole datagram. Marking (traffic policies) sets DSCP/precedence/queue/forwarding
-class on matching packets inbound (arrival) and outbound (before sending). Built-in CAR profiles
-when no QoS config node exists: "All Traffic Limit" (all IP, 2,000,000 bytes/s, bursts 1,000,000 /
-2,000,000, conform transmit) and "HTTP Traffic Limit" (any port 80, 1,000,000 bytes/s, same bursts,
-conform -> set precedence Excellent Effort (3) and transmit, exceed -> drop).
+class on matching packets inbound (arrival) and outbound (before sending). **Correction (fifth pass): the policer meters in BITS.** The packet size it is handed comes from
+`ip_qos_pk_info_get`, which returns `op_pk_total_size_get` with no division, i.e. a bit count, and
+the limiter consumes it unconverted in the bucket comparison, the bucket decrement and the debt
+arithmetic. The contrast is deliberate in the same file: the output-queue enqueue test divides by
+8 on purpose. So `All Traffic Limit` polices at 2 Mbit/s, and a 1500-byte datagram costs 12,000
+tokens, not 1,500 [ip_qos_support.ex.c `ip_qos_pk_info_get`, `Ip_Qos_Car_Policy_Limit`].
+
+Built-in CAR profiles when no QoS config node exists: "All Traffic Limit" (all IP, 2,000,000
+bits/s, bursts 1,000,000 / 2,000,000 bits, conform transmit) and "HTTP Traffic Limit" (any port
+80, 1,000,000 bits/s, same bursts, conform -> set precedence Excellent Effort (3) and transmit,
+exceed -> drop). **These numbers are the real model's evident intent, not observable behaviour**:
+the registration function writes them into a by-value copy of the profile's class-of-service
+structure and never back into the profile, so the two built-in profiles are registered with an
+uninitialised class of service [ip_qos_attr_def_support.ex.c
+`ip_rte_car_profiles_defaults_register`] -- the same class of defect this section already records
+for `potential_compounded_debt`. This implementation uses the intended values; see deviation
+20.37.
 
 ### 14.8 Default queuing profiles (no "QoS Attribute Config" node) [ip_qos_attr_def_support.ex.c]
 
@@ -1404,10 +1458,15 @@ Routing` (Disabled); `Default Route` (Auto Assigned); `Static Routing Table` (No
 ### 16.5 `ip qos parameters` and QoS config [ip_qos_support.ex.c, QoS Attribute Config.nd.m]
 
 Per interface rows (`Interface Information`, `Subinterface Information`): `QoS Scheme` {`Type`
-(FIFO | Priority Queuing | Custom Queuing | WFQ | MWRR/MDRR/DWRR ...), `Name` (profile)}, `Hold
-Queue Capacity` (buffer bytes), `Bandwidth Type` (Relative | Absolute), `Bandwidth Value`
-(fraction of link rate or bps), `Outbound`/inbound `Traffic Policies`, `Policer Details`
-(in/out CAR). The network-wide "QoS Attribute Config" node defines `FIFO Profiles`, `Priority
+(FIFO | Priority Queuing | Custom Queuing | WFQ | MWRR/MDRR/DWRR ...), `Name` (profile)},
+`Buffer Size` (bytes, default 1 MByte; fixed at 1,000,000 for a sub-interface),
+`Hold Queue Capacity` (a compound with `Inbound` and `Outbound` rows in **packets**, of which
+only `Outbound` is ever read; default "N/A", and a negative value inherits the buffer pool's
+limit -- see 14.3a and deviation 20.30), `Reserved Bandwidth Type` (Relative | Absolute, default
+Relative), `Maximum Reserved Bandwidth` (a **percentage** of the link bandwidth when Relative,
+absolute bits/s when Absolute; default "N/A" on the interface row and "75 %" on the QoS row, and
+"N/A" means the whole link bandwidth), `Outbound`/inbound `Traffic Policies`, `Policer Details`
+(in/out CAR) [ip_qos_support.ex.c `ip_qos_iface_info_create`, ip_output_iface.pr.c]. The network-wide "QoS Attribute Config" node defines `FIFO Profiles`, `Priority
 Queuing Profiles` (`Default Queue`, `Configuration` rows: `Queue Priority`, `Queue Limit`, `Match
 Info`), `Custom Queuing Profiles` (`Queue Number`, `Number of Bytes Allowed`, `Queue Limit`, `Match
 Info`), `WFQ/DWFQ Profiles` -> `Class-based WFQ Profiles` / `Class-based DWFQ Profiles` (`Name`,
@@ -1499,7 +1558,7 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
 | Default TTL | 32 (unset header or ICI default) | ip_rte_support.h, ip_encap_req_v4.ic.m |
 | Hop count statistic | 33 - TTL at delivery | ip_dispatch.pr.c |
 | Broadcast TTL | locally generated: 1; remote directed broadcast: min(TTL, 2) before decrement | ip_rte_support.ex.c |
-| Datagram identification | per-node counter starting at 0, assigned to packets entering from the higher layer with `ident == 0` | ip_rte_support.ex.c |
+| Datagram identification | per-node counter initialised to **1** and assigned with a post-increment, so the first datagram of a node carries `ident = 1`; assigned to packets entering from the higher layer with `ident == 0` | ip_dispatch.pr.c (initialisation), ip_rte_support.ex.c (assignment) |
 | Fragment count | `ceil(payload_bytes / (MTU - header_bytes))`; each but last exactly MTU bytes | ip_rte_support.ex.c |
 | Reassembly | at destination only; kernel timed flush of incomplete payloads after 120 s (`IPC_REASSEMBLY_TIMEOUT`, set on the buffer by `ip_dispatch`) | ip_dispatch.pr.c, ip_frag_sup_v3.h |
 | CPU service time | pps: `1/rate`; bps: `bits/rate`; labeled: `1/switching_rate`; + extra delays | ip_rte_central_cpu.pr.c |
@@ -1507,14 +1566,14 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
 | Efficiency Mode | forwarding rate -1: no buffer, zero delay | ip_rte_central_cpu.pr.c |
 | Cloud latency | `max(0, sample)`, per-port FIFO: `max(latency, busy_until - now)`; `busy_until = now + latency + bits/speed` | ip_rte_cloud.pr.c |
 | Cloud discard | drop if uniform(0,100) < Packet Discard Ratio | ip_rte_cloud.pr.c |
-| Output queue service | `bits / (link_rate * reserved_fraction)` or `bits / absolute_rate`; unconnected default 1 Mbps | ip_output_iface.pr.c, ip_qos_support.ex.c |
-| WFQ | `V += dt * W_total / W_active`; `F_i = max(VAT, F_prev_i) + bits / R / (w_i / W_total)`; min F wins | oms_qm.ex.c |
+| Output queue service | `bits / (link_rate * Maximum Reserved Bandwidth / 100)` (Relative) or `bits / Maximum Reserved Bandwidth` (Absolute); "N/A" = the whole link rate; no rate at all -> 1 Mbps with a log | ip_output_iface.pr.c, ip_qos_support.ex.c |
+| WFQ | `V += dt * W_total / W_active` with the pre-arrival `W_active` (a queue counts as active while its packet is in service); `F_i = max(VAT, F_prev_i) + bits / R / (w_i / W_total)`; min F wins; `V` is raised to a packet's `F` on its service completion, not at its extract (14.4) | oms_qm.ex.c |
 | CQ | serve queue while `bytes_served < byte_count`; cyclic | oms_qm.ex.c |
 | MDRR/DWRR quantum | `MTU + 512 * percent` bytes | ip_qos_support.ex.c |
 | MWRR | deficit -= bytes/53 | oms_qm.ex.c |
 | RED | `w = 2^-n`; `avg = (1-w) avg + w q`; empty: `avg *= (1-w)^(idle/0.001)`; `p = (avg-min)/(max-min)/D`; WRED min shift `(max-min) * prec/7` | oms_qm.ex.c |
 | LLQ bucket | `tokens += rate_bytes_per_s * dt`, cap burst, permit if tokens > bytes; congestion when buffer bytes > 0.8 x capacity | ip_qos_support.ex.c |
-| CAR | token bucket with normal/excess burst and debt (14.7) | ip_qos_support.ex.c |
+| CAR | token bucket in **bits** with normal/excess burst and debt (14.7) | ip_qos_support.ex.c |
 | Ping defaults | interval 1 s, 64 bytes (+8 header), count 5, timeout 20 s (config node "Default" row; the no-config-node fallback is registered under an unread key, 15.2) | ip_attr_def_support.ex.c, ip_attribute_definer.pr.m |
 | Ping stats dimension | 32 specifications max | ip_icmp.pr.c |
 | Multicast start | max(sample, 5 s) | ip_dispatch.pr.c |
@@ -1638,9 +1697,15 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
     must never influence a result (CONTRACT.md determinism rules).
 25. **Link failure without link objects** (our build): our process engine has no link object a
     failure could be attached to, so an interface's -9001/-9002 event is injected as a remote
-    interrupt whose code carries the interface index (`ip::iface_event_code`), and a receiving
-    interface whose link is down drops what arrives on it instead of relying on the kernel not to
-    deliver. Node failure and recovery use the engine's own FAIL/RECOVER interrupts and the
+    interrupt whose code carries the interface index (`ip::iface_event_code`). Two places stand in
+    for the missing link: a receiving interface whose link is down drops what arrives on it, and a
+    datagram handed to an interface whose link is down is destroyed at the transmission point,
+    after `IP.Traffic Sent` has counted it and with no drop statistic -- which is what the real
+    link's transmission pipeline does. Route resolution deliberately does NOT consult the link
+    state (`ip_rte_intf_link_is_failed` is defined but used nowhere in the standard models, and
+    `link_status` is read only where the connected routes are inserted), so a static route whose
+    next hop sits on a failed interface keeps its resolved port and its traffic is lost in the
+    link rather than refused by the lookup. Node failure and recovery use the engine's own FAIL/RECOVER interrupts and the
     -9003/-9004 codes. `ip_observer` is folded into `ip_dispatch`, because our engine delivers a
     module's interrupts to its root process and a child cannot register for them.
 26. **`IP.Number of Hops -->` is not written** (our build): OPNET writes the *source* node's
@@ -1680,6 +1745,47 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
     may be given explicitly in its row as well as discovered from the stream's `ip addr index`
     attribute; and `ip_output_iface`'s `init2` state is forced, because there is no memory pool to
     wait for (our interface configuration is complete at initialisation).
+
+33. **Classful "Default Network(s)" are not implemented** (our build): a default candidate is
+    always a 0/0 route, so the gateway-of-last-resort tie-breaks (2) "between a default network
+    and a 0/0 route prefer the lower metric", (3) "then the 0/0 route" and (4) "between two
+    default networks the numerically lower prefix" of 13.5 are unreachable and the corresponding
+    comparison is not written. Rules (1) lower administrative distance and (5) "equal 0/0 routes
+    are equivalent, the first one keeps the gateway" are implemented. Nothing parses the routers'
+    `Default Network(s)` attribute.
+34. **`Route Table.Size` counts every entry** (13.8, correction): the entry counter is
+    unconditional and only the ADD-path writes are suppressed for a hidden `Local` route;
+    deletions always write. `Fib::size()` reports that number, so it includes the `Local` /32
+    routes and the default candidates.
+35. **The pending static routes are an index, and the re-check is flat** (our build): routes
+    whose next hop is not resolvable yet are kept in a multimap keyed by that next hop's address,
+    so inserting a prefix only re-checks the routes that prefix can resolve, and the re-check
+    runs as one loop over a work queue instead of calling back into `Fib::add`. OPNET re-walks
+    its pending list; a chain of N recursive static routes cost N stack frames and O(N^2) work
+    here, which overflowed the stack at 20,000 links. Observably identical, bounded in stack and
+    near-linear in time.
+36. **One buffer pool per node** (14.3, correction): the output-queue enqueue checks read the
+    node's shared pool (forwarding memory plus every interface's queues) and compare it with the
+    per-interface `Buffer Size` and the profile's aggregate packet limit. Measuring one
+    interface's own backlog, as the earlier text and the first implementation did, let an
+    N-interface router accept N times the real load.
+37. **The built-in CAR profiles use their intended values** (14.7, deliberate): the real model
+    registers "All Traffic Limit" and "HTTP Traffic Limit" with an uninitialised class of service
+    because the registration writes into a by-value copy, so their configured rate, bursts and
+    actions never take effect. We register the evident intent (2 Mbit/s and 1 Mbit/s with bursts
+    1,000,000 / 2,000,000 bits), including an exceed action of Drop on `All Traffic Limit`, which
+    the real code does not set either -- a rate limiter without one would never police anything.
+38. **RED's idle decay is raised over whole 1 ms steps** (14.6, our build): `(1-w)^m` is computed
+    by repeated multiplication from the integer number of 1 ms intervals rather than with
+    `std::pow` and a fractional exponent, because the result decides whether a packet is dropped
+    and `pow` is neither correctly rounded nor portable between libm builds. Taking whole
+    intervals also matches the model's own "idle time / assumed small-packet transmission time"
+    wording.
+39. **A TTL out of range is refused at the entry point** (9.6, our build): OPNET copies the
+    `ip_encap_req_v4` TTL into the header unchecked, which is harmless there only because no
+    standard transport sets a negative one. We accept 0..255 and the -1 "unset" sentinel and warn
+    otherwise, so the sentinel cannot be forged from above, and we test the expiry before the
+    decrement so a TTL of 0 cannot be refilled at the next hop.
 
 ---------------------------------------------------------------------------------------------------
 

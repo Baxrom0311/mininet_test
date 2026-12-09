@@ -172,7 +172,6 @@ enum class DropReason : std::uint8_t {
     CloudDiscard,
     UnknownInputStream,
     InvalidOutputAggregate,
-    ReassemblyTimeout,     // our addition: a flushed partial reassembly
 };
 std::string_view to_string(DropReason r);
 

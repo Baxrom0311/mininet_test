@@ -654,3 +654,35 @@ TEST_CASE("the higher layer can force a datagram out one named interface") {
     // ...and an index that names no interface is refused rather than used.
     CHECK(rd->drops_by_reason.at(DropReason::InvalidOutputInterface) == 1);
 }
+
+TEST_CASE("the harness scripts more than a thousand repetitions without losing or swapping them") {
+    // Regression in the test harness itself: the interrupt code packed the specification index
+    // and the repetition number with a stride of 1000, so repetition 1000 of specification 0
+    // decoded as specification 1. With one specification the packets vanished; with two they
+    // were sent as the other specification's and collided with its own codes. Nothing was wrong
+    // yet, but the first load or determinism test to ask for real volume would have been
+    // quietly weaker than it reads.
+    Chain c;
+    SendSpec first;
+    first.at = 1.0;
+    first.dest = "10.0.3.2";
+    first.payload_bits = 8000;
+    first.count = 1500;
+    first.interval = 0.001;
+    SendSpec second = first;
+    second.at = 4.0;
+    second.payload_bits = 800;
+    c.topo.node("H1").hooks->sends = {first, second};
+    REQUIRE(c.topo.run(sec(10)).has_value());
+
+    const AppHooks& tx = *c.topo.node("H1").hooks;
+    const AppHooks& rx = *c.topo.node("H2").hooks;
+    CHECK(tx.sent == 3000);
+    REQUIRE(rx.rx.size() == 3000);
+    // Every repetition was sent as its own specification's packet, so the payload sizes split
+    // exactly 1500/1500.
+    const auto big = std::count_if(rx.rx.begin(), rx.rx.end(), [](const Rx& r) { return r.bits == 8000; });
+    const auto small = std::count_if(rx.rx.begin(), rx.rx.end(), [](const Rx& r) { return r.bits == 800; });
+    CHECK(big == 1500);
+    CHECK(small == 1500);
+}

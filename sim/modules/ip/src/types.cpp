@@ -28,7 +28,6 @@ std::string_view to_string(DropReason r) {
         case DropReason::CloudDiscard: return "Cloud discard";
         case DropReason::UnknownInputStream: return "Unknown input stream";
         case DropReason::InvalidOutputAggregate: return "Invalid output aggregate interface";
-        case DropReason::ReassemblyTimeout: return "Reassembly timeout";
     }
     return "";
 }

@@ -928,20 +928,23 @@ void deliver_to_higher_layer(ModuleData& md, packet::Packet pk) {
     const bool measurable = rec != nullptr && rec->dest_type == PktDestType::Unicast && !rec->broadcast;
     if (measurable) {
         const double delay = (op_sim_time().value_or(SimTime{}) - full.creation_time()).seconds();
-        std::int32_t index = md.flows.index_of(d.src, d.dest);
-        if (index < 0) {
-            FlowStats::Flow flow;
-            flow.src = d.src;
-            flow.dest = d.dest;
-            index = static_cast<std::int32_t>(md.flows.flows.size()) + 1;  // dimension 0 is the probe
-            flow.delay = op_stat_reg(stat_name::ete_delay, index, OPC_STAT_LOCAL).value_or(Stathandle{});
-            flow.variation = op_stat_reg(stat_name::ete_variation, index, OPC_STAT_LOCAL).value_or(Stathandle{});
-            (void)op_stat_annotate(flow.delay,
+        FlowStats::Flow fresh;
+        fresh.src = d.src;
+        fresh.dest = d.dest;
+        if (md.flows.index_of(d.src, d.dest) < 0 && md.flows.flows.size() < kFlowMaxDimension) {
+            // Dimension 0 is the probe, so the first flow is dimension 1.
+            const auto dimension = static_cast<std::int32_t>(md.flows.flows.size()) + 1;
+            fresh.delay = op_stat_reg(stat_name::ete_delay, dimension, OPC_STAT_LOCAL).value_or(Stathandle{});
+            fresh.variation =
+                op_stat_reg(stat_name::ete_variation, dimension, OPC_STAT_LOCAL).value_or(Stathandle{});
+            (void)op_stat_annotate(fresh.delay,
                                    std::format("{} --> {}", d.src.to_string(), d.dest.to_string()));
-            md.flows.flows.push_back(flow);
-            index = static_cast<std::int32_t>(md.flows.flows.size()) - 1;
+        } else if (md.flows.overflow.count == 0) {
+            // Past the ceiling every further flow shares the dimension-0 probe.
+            md.flows.overflow.delay = md.stats.ete_probe;
+            md.flows.overflow.variation = md.stats.ete_var_probe;
         }
-        FlowStats::Flow& flow = md.flows.flows[static_cast<std::size_t>(index)];
+        FlowStats::Flow& flow = md.flows.row_for(d.src, d.dest, fresh);
         (void)op_stat_write(flow.delay, delay);
         const double deviation = flow.count == 0 ? 0.0 : std::abs(delay - flow.mean);
         (void)op_stat_write(flow.variation, deviation);

@@ -82,7 +82,13 @@ deviation 20.26 for why a partition-independent run cannot write it.
 `routing_api.hpp`. A protocol lives in its own processor module of the same node and:
 
 1. is woken by a remote interrupt from `ip_dispatch` with code 0 ("operate") or 1 ("the table
-   will be imported, stall");
+   will be imported, stall"). `ip_dispatch` sends it during initialisation, after the interface
+   table, the connected routes and the static routes exist, to the single process registered
+   under the protocol's name (`rip`, `igrp`, `ospf`, `bgp`, `eigrp`, `isis`) for every
+   `Routing Protocol(s)` bit any interface of the node sets, from the highest bit down: IS-IS,
+   EIGRP, BGP, OSPF, IGRP, RIP. A missing process is a warning, except for BGP, which is
+   configured per node rather than per interface. Hosts that are neither routers nor passive-RIP
+   wake nobody;
 2. calls `RouteApi::attach(node)`, which finds the IP process through
    `oms_pr_process_discover(node, "ip", {{"protocol", "ip"}})` and wraps its shared module data;
 3. reads `interfaces()` and installs routes with `install(RouteSpec)`, withdraws them with
@@ -92,7 +98,16 @@ deviation 20.26 for why a partition-independent run cannot write it.
 4. registers `subscribe_events(module)` and is then invoked with a forced remote interrupt
    carrying one of the observer codes −9001…−9004; `last_event()` names the code, the interface
    index and the time. `set_link_state(iface, up)` does the same work from inside the node.
-5. may register `set_redistribution_sink(sink)` to see every ADD/UPDATE/WITHDRAW the table makes.
+5. may register `set_redistribution_sink(proto, source_id, sink)` to see every
+   ADD/UPDATE/WITHDRAW the table makes, and drop it again with
+   `clear_redistribution_sink(proto, source_id)`. Each protocol instance has its own
+   subscription, so two protocols in one node both see the whole sequence; the sinks are called
+   in (protocol, source_id) order.
+
+A protocol that wants a datagram to leave by one named interface (a hello, an IS-IS PDU) sets
+`out_intf_index` in the `ip_encap_req_v4` ICI: IP then bypasses the lookup, takes the destination
+as the next hop and sets the broadcast flag when the destination is that interface's broadcast
+address. An index of -1 means "all interfaces".
 
 `source_id` separates two instances of the same protocol (an OSPF process id, a BGP AS number) and
 is part of the owner identity in the FIB, so two instances do not silently take each other's

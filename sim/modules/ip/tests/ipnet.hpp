@@ -2,6 +2,8 @@
 // Test harness: builds small IP networks (host/router nodes with app + ip_encap + ip modules)
 // and a scriptable transport stub that sits above ip_encap.
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <optional>
@@ -22,6 +24,10 @@ using netaddr::Ipv4Address;
 inline SimTime sec(double s) { return SimTime::from_seconds(s); }
 
 inline constexpr std::string_view kPduFormat = "udp_test_pdu";
+
+// Interrupt-code stride between two scripted transmissions: code = spec index * stride +
+// repetition. A `count` at or above the stride is rejected rather than silently folded.
+inline constexpr int kSendCodeStride = 1'000'000;
 
 // One scripted transmission.
 struct SendSpec {
@@ -84,10 +90,17 @@ private:
         (void)oms::oms_pr_attr_set(self(), "protocol", AttrValue{hooks_->protocol});
         for (std::size_t k = 0; k < hooks_->sends.size(); ++k) {
             const SendSpec& s = hooks_->sends[k];
+            // The specification index and the repetition number share one interrupt code. The
+            // stride has to be larger than any `count`, or repetitions spill into the next
+            // specification's range and are sent as (or mistaken for) its packets.
+            if (s.count >= kSendCodeStride) {
+                std::fputs("ipnet.hpp: SendSpec::count is too large for the interrupt code\n", stderr);
+                std::abort();
+            }
             for (int i = 0; i < s.count; ++i) {
                 const double at = s.at + static_cast<double>(i) * s.interval;
                 (void)op_intrpt_schedule_self(SimTime::from_seconds(at),
-                                              static_cast<int>(k) * 1000 + i);
+                                              static_cast<int>(k) * kSendCodeStride + i);
             }
         }
     }
@@ -97,7 +110,7 @@ private:
         const IntrptType t = op_intrpt_type().value_or(IntrptType::Invalid);
         if (t == IntrptType::Self) {
             const int code = op_intrpt_code().value_or(0);
-            const auto index = static_cast<std::size_t>(code / 1000);
+            const auto index = static_cast<std::size_t>(code / kSendCodeStride);
             if (index < hooks_->sends.size()) send(hooks_->sends[index]);
             return;
         }
