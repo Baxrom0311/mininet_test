@@ -1422,8 +1422,10 @@ Two consequences for a port:
 * Because the ICI is reused and the send is forced, the receiving side must have consumed the ICI's
   contents before IS-IS returns — which is exactly what the forced send guarantees.
 * On an **IPv6-only** interface this code still builds an IPv4 directed broadcast from
-  `intf_ptr->ip_address`, which was never assigned. §23 records this; our port refuses an
-  IPv6-only IS-IS interface rather than reproducing the undefined behaviour.
+  `intf_ptr->ip_address`, which `isis_intf_info_parse` never assigned for such an interface
+  (**VERIFIED** `[root.c]`: only the IPv4 and both-families branches set `ip_address`). §19.17
+  records it; our port refuses an IPv6-only IS-IS interface with a configuration error rather than
+  reproducing undefined behaviour.
 
 ### 10.3 Inbound: IP's indication ICI — **VERIFIED** `[root.c]`
 
@@ -2360,9 +2362,11 @@ in LSPs with metric 10 (§13.3). **VERIFIED** `[root.c]`, `[ls.ex]`.
 | `ISISC_RESULTS_LOG_LIMIT` | maximum `Results`-category log entries, default **25** |
 | `ISISC_LOW_LEV_LOG_LIMIT` | maximum `Lowlevel`-category log entries, default **25** |
 
-The last three are read with a copy-paste defect: the code reads the **configuration** limit's
-attribute name into the results and low-level variables, so setting the results or low-level limit
-has no effect. **VERIFIED** `[log.ex]`.
+The last two are read with a copy-paste defect: the code tests for the existence of
+`ISISC_RESULTS_LOG_LIMIT` / `ISISC_LOW_LEV_LOG_LIMIT` but then fetches the value of
+`ISISC_CONF_LOG_LIMIT` into the results and low-level variables. So those two limits take the
+*configuration* limit's value whenever their own attribute happens to be present, and keep the
+default 25 when it is not. **VERIFIED** `[log.ex]`.
 
 ---
 
@@ -2403,7 +2407,7 @@ triggers; nothing uses a stat wire or an interrupt port. **VERIFIED** throughout
 | `Traffic Sent (bits/sec)` | `ISIS` | **global**, bucket/default total/sum_time | linear | **no** |
 
 The four traffic statistics are declared and **never written**: there is no `op_stat_reg`,
-`op_stat_write` or `Stathandle` anywhere in the nine `.ex.c` files and three `.pr.c` files of the
+`op_stat_write` or `Stathandle` anywhere in the fourteen `.ex.c` files and three `.pr.c` files of the
 IS-IS directory, and no other model writes a statistic whose name starts with `ISIS.`.
 **VERIFIED** by a grep over `~/opnet_std/std/isis/*.c` (zero hits for all three names) and over
 `~/opnet_std/std` for the full statistic names (zero hits).
@@ -2540,9 +2544,10 @@ Seven handles, created once, each `(category, "IS-IS", subclass, limit)`:
 | `isis_results_warn_loghndl` | `OpC_Log_Category_Results` | `Unexpected_Results` | `ISISC_RESULTS_LOG_LIMIT` |
 | `isis_packet_discard_loghndl` | `OpC_Log_Category_Results` | `Packet_Discards` | `ISISC_RESULTS_LOG_LIMIT` |
 
-Of the seven, only four are ever written to: configuration error, configuration warning and packet
-discards. (`isis_prot_error`, `isis_prot_warning`, `isis_kp_error` and `isis_results_warn` are
-created and never used.) **VERIFIED** `[log.ex]` — the eight `op_prg_log_entry_write` call sites use
+Of the seven, only **three** are ever written to: configuration error, configuration warning and
+packet discards. (`isis_prot_error_loghndl`, `isis_prot_warning_loghndl`, `isis_kp_error_loghndl`
+and `isis_results_warn_loghndl` are created and never used.) **VERIFIED** `[log.ex]` — the eight
+`op_prg_log_entry_write` call sites use
 `isis_config_error_loghndl` ×3, `isis_config_warning_loghndl` ×3 and
 `isis_packet_discard_loghndl` ×1, plus one direct write to the configuration-warning handle.
 
@@ -2683,8 +2688,10 @@ order and never in pointer or hash order.
 
 ### 21.6 `op_*` KPs the process module does not have yet
 
-Measured against `sim/docs/process-kp-coverage.md`, IS-IS uses 60 distinct `op_*` KPs. Three of them
-are **unimplemented** today and must be added:
+Measured against `sim/docs/process-kp-coverage.md`, IS-IS uses **70** distinct `op_*` KPs (the
+distinct `op_*` identifiers in its seventeen `.c` files, minus the fifteen `op_isis*` names that are
+the generated process-model entry points rather than KPs). Three of the seventy are
+**unimplemented** today and must be added:
 
 | KP | status today | why IS-IS needs it | what we will do |
 |---|---|---|---|
