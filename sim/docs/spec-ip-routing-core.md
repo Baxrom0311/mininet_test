@@ -2039,7 +2039,15 @@ of the extracted standard-model library, so I could not read a single cell of th
 
 ### 14.4 The metric sentinels and how each protocol interprets them
 
-The matrix may return a *code* instead of a number:
+The matrix cell is a plain `int`. A value in [−7, −1] is one of the *codes* below; **any other
+value is an ordinary metric** and the pair is redistributed with it, which is the whole purpose of
+the matrix. The interpretation switch has one arm per code and a `default: break` that leaves the
+metric untouched and redistribution enabled — so "the cell is a number" is the ordinary case and
+the codes are the exceptions, not the other way round. VERIFIED [ip_rte_support.ex.c, the
+default-metric getter returns the raw cell and every inner switch of the interpretation ends in
+`default: break`].
+
+The codes are:
 
 | Code | Name |
 |---:|---|
@@ -2075,6 +2083,7 @@ is a per-target-protocol switch:
 | IS-IS | off | use redist-proto metric (−3) | off | use redist-proto metric (−3) | off | invalid (−7) | off |
 | RIP, RIPng | off | use redist-proto metric (−3) | off | use redist-proto metric (−3) | off | invalid (−7) | off |
 | Directly Connected, Static | *(no translation; the code is passed through)* | | | | | | |
+| *any other value* | *(an ordinary metric: enabled, unchanged, for every target)* | | | | | | |
 
 VERIFIED [ip_rte_support.ex.c, the metric-interpretation switch, every case read]. Note the
 commented-out "native metric" handling for EIGRP and IGRP: the model deliberately substitutes the

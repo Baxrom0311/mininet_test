@@ -65,6 +65,15 @@ MetricInterpretation interpret_metric(RouteProto target, DciMetricCode code) {
     }
 }
 
+MetricInterpretation interpret_metric_cell(RouteProto target, double cell) {
+    // The sentinel band. Everything outside it is an ordinary metric that the real switches leave
+    // untouched through their `default: break`, with redistribution still enabled (spec 14.4).
+    if (cell < 0 && cell >= -7 && cell == static_cast<double>(static_cast<std::int32_t>(cell))) {
+        return interpret_metric(target, static_cast<DciMetricCode>(static_cast<std::int32_t>(cell)));
+    }
+    return MetricInterpretation{true, cell};
+}
+
 DciMetricCode VendorMetricTable::lookup_code(RouteProto source, RouteProto target, std::string_view vendor,
                                              double os_version) const {
     auto value = lookup(source, target, vendor, os_version);

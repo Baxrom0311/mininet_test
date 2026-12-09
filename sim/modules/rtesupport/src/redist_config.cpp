@@ -69,11 +69,14 @@ std::size_t configure_redistribution(CommonRouteTable& table, const PolicyEngine
             if (!metric.has_value()) {
                 std::optional<double> fallback = cfg.default_metric;
                 if (!fallback.has_value()) {
-                    // Neither level configured: the vendor/OS table decides, and it may turn
-                    // redistribution off.
-                    const DciMetricCode code =
-                        vendors.lookup_code(source, my_proto, cfg.vendor, cfg.os_version);
-                    const MetricInterpretation interp = interpret_metric(my_proto, code);
+                    // Neither level configured: the vendor/OS table decides. A cell holding one
+                    // of the sentinels of 14.3 may turn redistribution off or name a route-table
+                    // metric code; a cell holding a plain number IS the metric to use, which is
+                    // what the matrix is for (spec 14.4).
+                    const std::optional<double> cell =
+                        vendors.lookup(source, my_proto, cfg.vendor, cfg.os_version);
+                    if (!cell.has_value()) continue;  // no data file for this vendor: no pair
+                    const MetricInterpretation interp = interpret_metric_cell(my_proto, *cell);
                     if (!interp.enabled) continue;
                     fallback = interp.metric;
                 }

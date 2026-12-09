@@ -4,6 +4,7 @@
 
 #include "netlab/rtesupport/connected.hpp"
 #include "netlab/rtesupport/policy.hpp"
+#include "netlab/rtesupport/redist_config.hpp"
 #include "netlab/rtesupport/otable.hpp"
 #include "rtefix.hpp"
 
@@ -538,6 +539,58 @@ TEST_CASE("regression: a locally installed routing-information record beats the 
     REQUIRE(f.install(q, h4("10.0.1.1"), RouteProto::Isis, 200).outcome == AddOutcome::Backed);
     REQUIRE(f.table().route_delete(q, routeproc_id(RouteProto::Rip)));
     CHECK(registry_calls == 1);
+}
+
+TEST_CASE("regression: a positive vendor-matrix cell is the metric, not a refusal") {
+    // A cell outside the sentinel band [-7, -1] is an ordinary metric and redistribution stays
+    // enabled -- that is what the matrix exists for. Every positive cell used to be mapped to the
+    // `Error` sentinel, which switched redistribution off for the pair (spec 14.4).
+    VendorMetricTable vendors;
+    VendorMetricTable::Range r;
+    r.vendor = VendorMetricTable::kDefaultVendor;
+    r.min_os_version = 12.0;
+    r.max_os_version = 15.0;
+    r.cells.assign(kDciSourceProtocols * kDciTargetProtocols,
+                   static_cast<double>(static_cast<std::int32_t>(DciMetricCode::NoRedistribution)));
+    r.cells[static_cast<std::size_t>(DciProtocol::Ospf) * kDciTargetProtocols +
+            static_cast<std::size_t>(DciProtocol::Rip)] = 20;
+    vendors.add(r);
+
+    SECTION("the interpretation passes the number through") {
+        const MetricInterpretation i = interpret_metric_cell(RouteProto::Rip, 20);
+        CHECK(i.enabled);
+        CHECK(i.metric == 20);
+        // Zero is a metric too, not a sentinel.
+        CHECK(interpret_metric_cell(RouteProto::Rip, 0).enabled);
+        // The sentinels still translate.
+        CHECK_FALSE(interpret_metric_cell(RouteProto::Rip, -1).enabled);
+        CHECK(interpret_metric_cell(RouteProto::Rip, -2).metric ==
+              static_cast<double>(static_cast<std::int32_t>(RteMetricCode::UseRedistProtoMetric)));
+    }
+
+    SECTION("the pair is installed at the cell's metric") {
+        Fixture f;
+        PolicyEngine policy;
+        RedistConfig cfg;
+        cfg.enabled = true;
+        cfg.vendor = "cisco";
+        cfg.os_version = 12.4;
+        cfg.rows[RouteProto::Ospf].push_back(RedistPairConfig{});  // no metric at either level
+        const RouteProcId me = routeproc_id(RouteProto::Rip);
+        CHECK(configure_redistribution(f.table(), policy, me, cfg, vendors) == 1);
+        CHECK(f.table().redist_metric(me, routeproc_id(RouteProto::Ospf), Family::Ipv4) == 20);
+    }
+
+    SECTION("a no-redistribution cell still installs nothing") {
+        Fixture f;
+        PolicyEngine policy;
+        RedistConfig cfg;
+        cfg.enabled = true;
+        cfg.vendor = "cisco";
+        cfg.os_version = 12.4;
+        cfg.rows[RouteProto::Bgp].push_back(RedistPairConfig{});
+        CHECK(configure_redistribution(f.table(), policy, routeproc_id(RouteProto::Rip), cfg, vendors) == 0);
+    }
 }
 
 }  // namespace netlab::rtesupport::testing

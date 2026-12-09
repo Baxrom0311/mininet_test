@@ -90,6 +90,10 @@ struct MetricInterpretation {
     double metric = 0;  // a number, or an RteMetricCode value
 };
 MetricInterpretation interpret_metric(RouteProto target, DciMetricCode code);
+// The same translation over the RAW cell value. A cell in [-7, -1] is one of the codes above; any
+// other value is an ordinary metric and comes back enabled, unchanged -- which is the whole point
+// of the matrix, and the arm the real switches reach through their `default: break` (spec 14.4).
+MetricInterpretation interpret_metric_cell(RouteProto target, double cell);
 
 // Spec 14.5: the five legacy per-protocol external-route metrics. They are declared in the real
 // header and read by nothing, so they must not be implemented as live behaviour; they are here
@@ -111,7 +115,8 @@ inline constexpr std::int32_t kOspfExtMetricTypeDefault = kOspfExtMetricType2;
 // Spec 14.3: the vendor/OS default-metric matrix. Its dimensions, its protocol enumeration and
 // its sentinels are known; every actual cell lives in a data file that is not part of the
 // studied library (26.1), so the table is empty until a caller loads one and the lookup then
-// answers "no redistribution", which is what the interpretation switch does for most pairs.
+// answers "no redistribution". A loaded cell is either one of the sentinels of [-7, -1] or a
+// plain metric to redistribute with.
 enum class DciProtocol : std::uint8_t { Bgp = 0, Eigrp = 1, Igrp = 2, Isis = 3, Ospf = 4, Rip = 5, Connected = 6, Static = 7 };
 inline constexpr std::size_t kDciSourceProtocols = 8;
 inline constexpr std::size_t kDciTargetProtocols = 6;
@@ -128,7 +133,10 @@ public:
     // Unknown vendors are treated as Cisco (spec 14.3).
     static constexpr std::string_view kDefaultVendor = "cisco";
     void add(Range r) { ranges_.push_back(std::move(r)); }
-    // The cell, or NoRedistribution when no data file has been loaded for that vendor.
+    // The cell as one of the sentinel codes: `NoRedistribution` when no data file has been loaded
+    // for that vendor, and `Error` for a cell that is not a sentinel at all. A caller that wants
+    // positive cells to mean "redistribute with this metric" must use `lookup` (or
+    // `interpret_metric_cell`) instead; `configure_redistribution` does.
     DciMetricCode lookup_code(RouteProto source, RouteProto target, std::string_view vendor, double os_version) const;
     std::optional<double> lookup(RouteProto source, RouteProto target, std::string_view vendor,
                                  double os_version) const;
