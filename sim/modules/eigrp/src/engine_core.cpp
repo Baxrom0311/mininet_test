@@ -211,7 +211,10 @@ void AsEngine::tables_conn_ntwrk_init() {
             r.successor_addr = f.intf_addr;
             const double metric = metric_intf_compute(init, row, r, index, f.loopback);
             r.cost = metric;
-            r.advertised_cost = metric;
+            // spec 5.4: a directly connected network needs no next hop, so its reported distance
+            // is zero -- which is also what keeps the route out of `feasibility_check`'s reach
+            // once a learned route for the same prefix sorts above it.
+            r.advertised_cost = 0;
             d.fd = metric;
             d.best_cost = metric;
             d.successor_count = 1;

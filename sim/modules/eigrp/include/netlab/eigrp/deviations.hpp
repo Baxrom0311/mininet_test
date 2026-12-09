@@ -69,6 +69,12 @@ struct Deviations {
     // summary is advertised as internal whatever its components are. `true` reproduces the
     // reference condition (manual summary loses the external data, auto summary keeps it).
     bool opnet_summary_ext_data = false;
+    // 19.38 Link recovery inserts the recovered connected route at the HEAD of the cost-ordered
+    // route list and overwrites `best_cost` and `fd` with its metric, whatever the other routes
+    // cost. Default: insert in cost order and let `successors_update` recompute the rest, which
+    // keeps the ascending-cost invariant every other DUAL step assumes. `true` reproduces the
+    // reference's head insert.
+    bool opnet_recovery_head_insert = false;
     // 19.36 `eigrp_summary_dest_route_replace`, the function the update path reaches, updates a
     // summary's own route only when a component got *cheaper*; the upward re-selection lives in
     // the separate `eigrp_summary_dest_route_update_entry_updated` that only the handlers'

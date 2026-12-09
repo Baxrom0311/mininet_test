@@ -276,7 +276,7 @@ void AsEngine::network_recovery_process(std::int32_t intf_index, Indices& update
         r.successor_addr = f.intf_addr;
         const double metric = metric_intf_compute(init, row, r, intf_index, f.loopback);
         r.cost = metric;
-        r.advertised_cost = metric;
+        r.advertised_cost = 0;  // spec 5.4, 13.4: a connected network reports no distance
         const auto di = topo_.find(prefix, DestType::Explicit);
         if (!di.has_value()) {
             Destination d;
@@ -298,20 +298,48 @@ void AsEngine::network_recovery_process(std::int32_t intf_index, Indices& update
         }
         Destination& d = topo_.at(*di);
         const bool had_finite_metric = d.best_cost < kInfiniteMetric;
-        d.routes.insert(d.routes.begin(), r);
-        if (!d.active()) ++d.successor_count;
-        d.best_cost = metric;
-        if (metric < d.fd || d.fd == kInfiniteMetric) d.fd = metric;
+        bool install_fib = true;
+        if (dev_.opnet_recovery_head_insert || d.active()) {
+            // 19.38: the reference inserts at the head whatever the cost is, and overwrites
+            // `best_cost` and `fd` with the recovered metric. While the destination is active
+            // that is also what the port does, because route 0 of an active destination is the
+            // stale pre-DUAL route by definition (spec 5.2) and DUAL completion drops it; the
+            // reference's own comment says the recovered route "will be processed when all
+            // replies are received".
+            d.routes.insert(d.routes.begin(), r);
+            if (!d.active()) ++d.successor_count;
+            d.best_cost = metric;
+            d.fd = metric;
+        } else {
+            // The whole engine rests on `routes` being cost-ordered (spec 5.2), so the recovered
+            // route goes to its ordered position and the successor machinery decides the rest.
+            std::size_t at = d.routes.size();
+            while (at > 0 && metric < d.routes[at - 1].cost) --at;
+            d.routes.insert(d.routes.begin() + static_cast<std::ptrdiff_t>(at), r);
+            // The feasible distance only ever falls while a destination is passive, so a
+            // recovered link that is *worse* than what we already have does not raise it (the
+            // reference assigns the recovered metric unconditionally).
+            if (metric < d.fd || d.fd == kInfiniteMetric) d.fd = metric;
+            install_fib = static_cast<int>(at) <= d.successor_count &&
+                          (at == 0 || metric <= d.best_cost * cfg_.variance);
+            if (install_fib) ++d.successor_count;
+            // Only a route that landed at the head can change `best_cost` and the successor
+            // set; `successors_update` is the one place that recomputes both.
+            if (at == 0) successors_update(*di);
+        }
         if (had_finite_metric) feasibility_check(*di);
         const Destination& d2 = topo_.at(*di);
-        if (!d2.routes.empty()) {
+        if (install_fib) {
+            // The reference installs the route it has just built, not whatever sits at the head,
+            // and installs it whatever the other routes cost; we install it only when it is a
+            // successor, so the FIB and `successor_count` cannot disagree.
             FibRequest q;
             q.op = FibOp::Add;
             q.prefix = d2.prefix;
-            q.next_hop = d2.routes.front().successor_addr;
+            q.next_hop = r.successor_addr;
             q.out_iface = intf_index;
             q.metric = dev_.opnet_recovery_metric_zero ? 0.0 : metric;
-            q.external = d2.routes.front().external();
+            q.external = r.external();
             q.admin = cfg_.admin_for(d2.prefix, q.external);
             host_->fib(q);
         }

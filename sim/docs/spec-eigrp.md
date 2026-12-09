@@ -681,8 +681,13 @@ Two call shapes, both used **VERIFIED** `[as.c]`:
 
 `eigrp_tables_conn_ntwrk_init` walks the IP interface table and, for each interface that runs EIGRP
 for this AS, creates a topology destination and a route-table destination for the connected network
-with one route whose `connected` flag is true, `successor_addr` the interface address, and
-`cost = advertised_cost = fd = best_cost` equal to the interface metric (§7.4). Loopback interfaces
+with one route whose `connected` flag is true, `successor_addr` the interface address,
+`cost = fd = best_cost` equal to the interface metric (§7.4) and
+**`advertised_cost = 0`, `hopcount = 0`** -- the model's own comment says a directly connected
+network needs no next hop, so there is no distance to report. (An earlier revision of this section
+claimed all four fields were equal; they are not.) That zero is also what keeps the connected route
+out of `feasibility_check`'s reach once a cheaper learned route for the same prefix sorts above it.
+Loopback interfaces
 get `eigrp_used = false` and `delay = EIGRPC_LOOPBACK_IFACE_DELAY`. Secondary addresses of an
 interface are handled as separate entries. **VERIFIED** `[root.c]` (`eigrp_tables_conn_ntwrk_init`,
 `eigrp_intf_info_read`, `eigrp_addr_tables_add`), `[tbl.h]`, `[met.c]`.
@@ -2407,11 +2412,26 @@ interface with `schedule_next = false`, because the periodic chain was never int
 **VERIFIED** `[as.c]`.
 
 `eigrp_network_recovery_process(intf_index, addr_range, updated)` recreates the route to the
-connected network: it recomputes the interface metric, builds a route, inserts it at the **head** of
-the topology list and (when the destination is not active) at the head of the route-table list,
-calls `eigrp_feasibility_check` if the destination previously had a finite metric, adds an FIB entry
-and appends the destination index — plus any summary index it changed — to `updated`. **VERIFIED**
-`[as.c]`, read in full.
+connected network: it recomputes the interface metric, **assigns it to `dest->fd` and
+`dest->best_cost` unconditionally**, builds a route with `cost` = that metric and
+`advertised_cost = 0`, inserts it at the **head** of the topology list and (when the destination is
+not active) at the head of the route-table list, calls `eigrp_feasibility_check` if the destination
+previously had a finite metric, adds an FIB entry for the route it just built and appends the
+destination index — plus any summary index it changed — to `updated`. **VERIFIED** `[as.c]`, read
+in full.
+
+The head insert and the unconditional `best_cost`/`fd` assignment contradict the ascending-cost
+invariant of §5.2 that every other DUAL step assumes: with a per-interface `Delay` or `Bandwidth`
+override the recovered route can be far more expensive than a route DUAL found while the link was
+down, and the destination is then left with an unordered route list, a `best_cost` that is not its
+head route's cost, a `best_cost` above its own FD while passive, and a `successor_count` the FIB
+does not match. *Port:* while the destination is **passive**, insert in cost order, lower `fd`
+only if the recovered metric is lower, let `successors_update` recompute `best_cost` and the
+successor set when the route lands at the head, and install the FIB entry only when the route is a
+successor. While the destination is **active**, keep the head insert: route 0 of an active
+destination is the stale pre-DUAL route by definition and DUAL completion drops it, which is what
+the reference's own comment describes. `opnet_recovery_head_insert` restores the reference's
+behaviour everywhere. Deviation 19.38.
 
 One oddity: the FIB add on this path passes a **metric of 0**, not the recomputed cost. **VERIFIED**
 `[as.c]` (the literal `0` in the `Eigrp_Support_Cmn_Rte_Table_Entry_Add` call). Deviation 19.18.
@@ -3277,6 +3297,17 @@ neighbour therefore stays active for the rest of the run with no query outstandi
 answered -- the same end state as the absent SIA timer of 19.10 reaches, by a different route.
 *Port:* reproduce it, and reach it in a test. **VERIFIED** `[as.c]` (the assignment at the end of
 `eigrp_as_update_process`, with no `if (query_count == 0)` arm).
+
+**19.38 Link recovery breaks the cost ordering of the route list.** `eigrp_network_recovery_
+process` inserts the recovered connected route at the head of a list the whole engine treats as
+ascending by cost, and assigns the recovered metric to `best_cost` and `fd` whatever the other
+routes cost (§13.4). Reached with a per-interface `Delay`/`Bandwidth` override and a single-ended
+link failure, the destination ends up with an out-of-order list, `best_cost` above its own FD while
+passive, and `successor_count` disagreeing with the FIB; every later `cost_insert_position`,
+`route_move_down` and `successors_update` on that destination then works on a corrupted list.
+*Port:* ordered insert while passive, head insert while active, FIB entry only for a route that is
+a successor (`opnet_recovery_head_insert` reproduces the reference). **VERIFIED** `[as.c]`
+(`OPC_LISTPOS_HEAD` and the two assignments before the active test).
 
 **19.36 A summary's metric never follows its best component upward on the update path.** The
 update handler reaches `eigrp_summary_dest_route_replace`, which updates the aggregate's own route

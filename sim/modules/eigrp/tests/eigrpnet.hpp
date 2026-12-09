@@ -220,6 +220,39 @@ public:
         return total;
     }
 
+    // The structural invariants `tables.hpp` states, checked for every destination of every
+    // node: the route list is cost-ordered, and while a destination is passive its `best_cost`
+    // is the cost of its head route and its successor count fits its route list. Returns one
+    // line per violation, so a test can assert the list is empty.
+    std::vector<std::string> invariant_violations() {
+        std::vector<std::string> out;
+        for (const std::string& name : order_) {
+            AsEngine* e = engine(name);
+            if (e == nullptr) continue;
+            for (const Destination& d : e->topology().dests()) {
+                const std::string who = name + " " + d.prefix.to_string();
+                for (std::size_t i = 1; i < d.routes.size(); ++i) {
+                    if (d.routes[i].cost < d.routes[i - 1].cost) {
+                        out.push_back(who + ": route list out of order at " + std::to_string(i));
+                    }
+                }
+                if (d.successor_count < 0 ||
+                    static_cast<std::size_t>(d.successor_count) > d.routes.size()) {
+                    out.push_back(who + ": successor_count " + std::to_string(d.successor_count) +
+                                  " outside a route list of " + std::to_string(d.routes.size()));
+                }
+                if (d.status == DestStatus::Passive && !d.routes.empty() &&
+                    d.best_cost != d.routes.front().cost) {
+                    out.push_back(who + ": passive best_cost " +
+                                  std::to_string(static_cast<std::int64_t>(d.best_cost)) +
+                                  " is not the head route's " +
+                                  std::to_string(static_cast<std::int64_t>(d.routes.front().cost)));
+                }
+            }
+        }
+        return out;
+    }
+
     // A text digest of every node's EIGRP state and forwarding table: a pure function of the run.
     std::string digest() {
         std::string out;

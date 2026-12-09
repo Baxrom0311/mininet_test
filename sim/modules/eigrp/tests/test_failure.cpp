@@ -305,3 +305,92 @@ TEST_CASE("an interface whose AS(es) row names another AS is ignored by a link f
     CHECK_FALSE(e->interfaces().at(1).eigrp_used);
     CHECK(e->interfaces().at(0).neighbours.size() == 1);
 }
+
+TEST_CASE("19.38 link recovery keeps the route list cost-ordered", "[eigrp][failure]") {
+    // The recovered connected route is far more expensive than the route DUAL found while the
+    // link was down (a per-interface `Delay` override makes it so). The reference inserts it at
+    // the head of the cost-ordered list and overwrites `best_cost` with its metric, which leaves
+    // the list unordered, `best_cost` above the destination's own FD while passive, and
+    // `successor_count` disagreeing with what is in the FIB.
+    AsConfig cfg;
+    cfg.auto_summary = false;
+    Fixture f{{iface(0, "10.0.0.1", 24, 100'000'000.0), iface(1, "172.16.0.1", 24, 100'000'000.0)},
+              cfg};
+    f.rows[0].user_delay = 500'000.0;  // units of 10 us, i.e. 5 s of link delay
+    f.start();
+    f.discover(1, "172.16.0.2");
+    const double connected_cost = f.dest("10.0.0.0/24")->best_cost;
+    REQUIRE(connected_cost > 1'000'000.0);
+
+    // The link fails while another neighbour exists, so the connected network goes active and is
+    // queried; the reply offers a much cheaper path.
+    f.eng->link_fail_rec(EventType::LinkFail, 0);
+    REQUIRE(f.dest("10.0.0.0/24")->status == DestStatus::Active);
+    f.receive(Opcode::Reply, 1, "172.16.0.2",
+              {Fixture::tlv("10.0.0.0", 24, "172.16.0.2", 1000.0, 0.0)});
+    const Destination* via_r2 = f.dest("10.0.0.0/24");
+    REQUIRE(via_r2 != nullptr);
+    REQUIRE(via_r2->status == DestStatus::Passive);
+    const double learned_cost = via_r2->best_cost;
+    REQUIRE(learned_cost < connected_cost);
+
+    f.eng->link_fail_rec(EventType::LinkRec, 0);
+    const Destination* d = f.dest("10.0.0.0/24");
+    REQUIRE(d != nullptr);
+    REQUIRE(d->routes.size() == 2);
+    // Cost-ordered, and the cheap learned route is still the successor.
+    CHECK(d->routes[0].cost == learned_cost);
+    CHECK(d->routes[1].cost == connected_cost);
+    CHECK(d->routes[1].connected);
+    CHECK(d->best_cost == learned_cost);
+    CHECK(d->fd == learned_cost);
+    CHECK(d->successor_count == 1);
+    // The connected route's reported distance is zero (spec 5.4), which is what keeps
+    // `feasibility_check` from pruning it the moment it sorts below a learned route.
+    CHECK(d->routes[1].advertised_cost == 0.0);
+    // The FIB holds exactly the successors.
+    CHECK(f.host.fib_count(prefix("10.0.0.0/24")) == 1);
+    CHECK(f.host.table.at(prefix("10.0.0.0/24")).front().next_hop == addr("172.16.0.2"));
+
+    SECTION("the reference's head insert leaves the list unordered") {
+        Deviations dev;
+        dev.opnet_recovery_head_insert = true;
+        AsConfig c2;
+        c2.auto_summary = false;
+        Fixture g{{iface(0, "10.0.0.1", 24, 100'000'000.0), iface(1, "172.16.0.1", 24, 100'000'000.0)},
+                  c2, dev};
+        g.rows[0].user_delay = 500'000.0;
+        g.start();
+        g.discover(1, "172.16.0.2");
+        g.eng->link_fail_rec(EventType::LinkFail, 0);
+        g.receive(Opcode::Reply, 1, "172.16.0.2",
+                  {Fixture::tlv("10.0.0.0", 24, "172.16.0.2", 1000.0, 0.0)});
+        g.eng->link_fail_rec(EventType::LinkRec, 0);
+        const Destination* h = g.dest("10.0.0.0/24");
+        REQUIRE(h != nullptr);
+        REQUIRE(h->routes.size() == 2);
+        CHECK(h->routes[0].cost > h->routes[1].cost);  // out of order, as the reference leaves it
+        CHECK(h->best_cost == connected_cost);
+    }
+}
+
+TEST_CASE("an asymmetric link failure and recovery leaves every table consistent",
+          "[eigrp][failure]") {
+    // The same shape on a real network: a triangle where R0's direct link to R2 carries a large
+    // per-interface Delay, failed and then recovered at one end only.
+    Topology topo;
+    NetIface slow = nif("172.16.1.1", 100'000'000.0);
+    slow.user_delay = 500'000.0;
+    topo.add("R0", {nif("172.16.0.1", 100'000'000.0), slow}, 100, no_sim_efficiency());
+    topo.add("R1", {nif("172.16.0.2", 100'000'000.0), nif("172.16.2.1", 100'000'000.0)}, 100,
+             no_sim_efficiency());
+    topo.add("R2", {nif("172.16.1.2", 100'000'000.0), nif("172.16.2.2", 100'000'000.0)}, 100,
+             no_sim_efficiency());
+    topo.connect("R0", 0, "R1", 0, SimTime::from_ms(1));
+    topo.connect("R0", 1, "R2", 0, SimTime::from_ms(1));
+    topo.connect("R1", 1, "R2", 1, SimTime::from_ms(1));
+    topo.fail_iface("R0", 1, sec(31));
+    topo.recover_iface("R0", 1, sec(101));
+    REQUIRE(topo.run(sec(160)).has_value());
+    CHECK(topo.invariant_violations() == std::vector<std::string>{});
+}

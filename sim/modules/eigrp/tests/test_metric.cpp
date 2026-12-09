@@ -297,3 +297,33 @@ TEST_CASE("21.37-21.38 offset lists", "[eigrp][metric][acceptance]") {
         REQUIRE(f.dest("10.9.9.0/24")->routes.front().advertised_cost == 1100.0);
     }
 }
+
+TEST_CASE("5.4 a connected network reports a distance of zero", "[eigrp][metric]") {
+    // `eigrp_intf_init` sets the connected route's advertised cost to 0 with the comment that a
+    // directly connected network needs no next hop; only `cost`, `fd` and `best_cost` carry the
+    // interface metric. The spec used to claim all four were equal.
+    AsConfig cfg;
+    cfg.auto_summary = false;
+    Fixture f{{iface(0, "10.0.0.1", 24, 10'000'000.0), iface(1, "172.16.0.1", 24, 100'000'000.0)},
+              cfg};
+    f.start();
+    const Destination* d = f.dest("10.0.0.0/24");
+    REQUIRE(d != nullptr);
+    REQUIRE(d->routes.size() == 1);
+    CHECK(d->routes.front().connected);
+    CHECK(d->routes.front().cost == 281600.0);
+    CHECK(d->fd == 281600.0);
+    CHECK(d->best_cost == 281600.0);
+    CHECK(d->routes.front().advertised_cost == 0.0);
+    CHECK(d->routes.front().hopcount == 0);
+    // The consequence: a cheaper learned route for the same prefix takes the head without
+    // `feasibility_check` pruning the connected route it pushed down.
+    f.discover(1, "172.16.0.2");
+    f.receive(Opcode::Update, 1, "172.16.0.2",
+              {Fixture::tlv("10.0.0.0", 24, "172.16.0.2", 1000.0, 0.0)});
+    const Destination* d2 = f.dest("10.0.0.0/24");
+    REQUIRE(d2 != nullptr);
+    REQUIRE(d2->routes.size() == 2);
+    CHECK(d2->routes[0].cost < d2->routes[1].cost);
+    CHECK(d2->routes[1].connected);
+}
