@@ -12,7 +12,7 @@ using namespace netlab::kernel::testing;
 
 namespace {
 SimTime us(std::int64_t v) { return SimTime::from_us(v); }
-Message msg(std::uint32_t kind = 0) { return Message{0, kind, 0, 0, nullptr}; }
+Message msg(std::uint32_t kind = 0, std::uint64_t a = 0) { return Message{0, kind, a, 0, nullptr}; }
 }  // namespace
 
 TEST_CASE("partition distances: shortest lookahead chains, cycles on the diagonal") {
@@ -188,4 +188,27 @@ TEST_CASE("a feed-forward source partition is paced instead of running the whole
     const auto one_thread = run(us(4000), 1, 512);
     CHECK(one_thread.windows == short_run.windows);
     CHECK(one_thread.peak == short_run.peak);
+}
+
+TEST_CASE("a large partition count costs memory proportional to the links, not to P^2") {
+    // Each partition used to own P outbox pairs and P batch tables, so constructing this
+    // simulation allocated about 13 GB (measured) before the cross-partition state was indexed by
+    // linked pair; it now costs about half a kilobyte per partition. Above 512 partitions the
+    // distance matrix is replaced by the global minimum lookahead, which this also exercises.
+    Simulation sim({4096, 2});
+    ModuleId b = 0;
+    int got = 0;
+    auto a = *sim.add_module(0, [&](Context& ctx, const Message& m) {
+        if (!ctx.send(b, us(10), msg(1))) return;
+        if (m.a < 99) (void)ctx.schedule_self(us(1), msg(0, m.a + 1));
+    });
+    b = *sim.add_module(4095, [&](Context&, const Message&) { ++got; });
+    REQUIRE(sim.connect(a, b, us(10)));
+    REQUIRE(sim.post(a, SimTime{}, msg()));
+    REQUIRE(sim.run_until(us(500)));
+    CHECK(got == 100);
+    CHECK(sim.partition_distance(0, 4095) == us(10));  // uniform fallback: the global minimum
+    CHECK(sim.partition_distance(4095, 0) == us(10));  // (not an exact chain distance any more)
+    CHECK(sim.windows_executed() <= 16);  // the fallback bound is the global Tmin + Lmin rule
+    CHECK(sim.remote_batches_live() <= 1);
 }
