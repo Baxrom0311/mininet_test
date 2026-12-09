@@ -506,30 +506,25 @@ void BgpConn::active_exit() {
 // ---- 6.4 LOCAL_INTF_FIND ------------------------------------------------------------------------
 
 void BgpConn::local_intf_find() {
-    if (conn_ == nullptr) return;
+    if (conn_ == nullptr || conn_->local_info == nullptr) return;
     // An Update Source was configured: nothing to do.
     if (conn_->update_source_addr.is_valid) return;
-    // Whatever local address TCP chose for the connection. The interface lookup that follows is
-    // only a validity check whose sole effect is the log entry; there is no loopback rule and no
-    // iBGP special case (6.4).
-    if (conn_->local_info == nullptr) return;
-    const std::vector<netaddr::Ipv4Prefix>* ifaces = nullptr;
-    if (SpeakerRuntime* rt = speaker_of(op_id_self().value_or(kInvalidObjId)); rt != nullptr) {
-        ifaces = &rt->setup.interfaces;
-        // TCP tells us the local address it chose through the interface that reaches the peer.
-        if (!ifaces->empty()) {
-            for (const netaddr::Ipv4Prefix& n : *ifaces) {
-                if (!n.contains(conn_->neighbor_ip_address.v4)) continue;
-                conn_->update_source_addr = Addr::v4_of(rt->setup.router_id);
-                for (const netaddr::Ipv4Prefix& own : *ifaces) {
-                    if (own == n) {
-                        // The interface's own address is the network's first host in our setup.
-                        conn_->update_source_addr = Addr::v4_of(own.first_host());
-                        break;
-                    }
-                }
-                return;
-            }
+    // 6.4: the source address is whatever local address the transport chose. In a correctly
+    // configured node that is this node's own address on the network that reaches the peer, so
+    // the interface table answers the same question; the lookup's only other effect is the log
+    // entry. There is no loopback preference and no iBGP special case.
+    SpeakerRuntime* rt = speaker_of(op_id_self().value_or(kInvalidObjId));
+    if (rt != nullptr) {
+        for (const BgpSetup::InterfaceAddr& n : rt->setup.interfaces) {
+            if (!n.network().contains(conn_->neighbor_ip_address.v4)) continue;
+            conn_->update_source_addr = Addr::v4_of(n.address);
+            return;
+        }
+        // An eBGP peer that is not on a directly connected subnet needs multihop (17.2).
+        if (conn_->bgp_connection_type == ConnType::Ebgp &&
+            conn_->local_info->router.confed_id == BGPC_INVALID_CONFED_ID) {
+            conn_->local_info->log(LogKind::NonDirectlyConnectedEbgpNeighbor,
+                                   conn_->neighbor_ip_address.to_string());
         }
     }
     conn_->local_info->log(LogKind::ConnNoLocalInterface, conn_->neighbor_ip_address.to_string());

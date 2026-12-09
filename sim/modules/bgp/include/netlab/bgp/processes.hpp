@@ -49,8 +49,16 @@ struct BgpSetup {
     netaddr::Ipv4Address router_id{};
     std::size_t interface_count = 1;
     AsNumber as_number = BGPC_DEFAULT_AS_NUMBER;
-    // 9.4: the node's own interface networks, for the own-interface filter.
-    std::vector<netaddr::Ipv4Prefix> interfaces;
+    // One of the node's IP interfaces: its own address and the length of the network it is on.
+    // Used for the own-interface filter of 9.4 and, in 6.4, to answer "the local address the
+    // transport chose for this connection" -- which in a correctly configured node is this
+    // node's address on the network that reaches the peer.
+    struct InterfaceAddr {
+        netaddr::Ipv4Address address{};
+        unsigned prefix_length = 24;
+        netaddr::Ipv4Prefix network() const { return netaddr::Ipv4Prefix{address, prefix_length}; }
+    };
+    std::vector<InterfaceAddr> interfaces;
     // 14.3: the node's first loopback, which an external-AS stub also advertises.
     std::optional<netaddr::Ipv4Address> first_loopback;
     // 14.3: the route file of each neighbour row, by row index.
@@ -142,6 +150,9 @@ private:
 
     // helpers
     void collect_child_withdrawals(ConnInfo& conn);
+    // `Active`'s exit executives: a child reports that its session went away and parked a
+    // withdrawal list in the shared record. The interrupt CODE is the calling peer id.
+    void child_report(int calling_peer_id);
     void propagate_after_child(ConnInfo& conn, std::vector<MpPrefix>* withdrawn);
     bool collision_clear(ConnInfo& neu, ConnInfo& dup);
     ConnInfo* duplicate_connection_find(netaddr::Ipv4Address remote_bgp_id, bool locally_initiated);

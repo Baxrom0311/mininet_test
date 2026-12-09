@@ -60,11 +60,16 @@ private:
         if (auto v = op_ima_obj_attr_get_int32(module().objid(), "ip address")) {
             addr_ = static_cast<std::uint32_t>(*v);
         }
+    }
+
+    // The output stream that reaches `dest_module`, or -1. One stream per peer relay, so a
+    // node with several links picks the right one instead of the last one.
+    int stream_towards(process::ObjId dest_module) const {
         for (std::size_t i = 0; i < module().out_streams().size(); ++i) {
-            if (module().out_streams()[i].dest_module != process::kInvalidObjId && i != 0) {
-                out_peer_ = static_cast<int>(i);
-            }
+            if (i == 0) continue;  // stream 0 goes up to the local TCP module
+            if (module().out_streams()[i].dest_module == dest_module) return static_cast<int>(i);
         }
+        return -1;
     }
 
     void event_exit() {
@@ -82,8 +87,8 @@ private:
                 if (s != 0) src = s;
             }
             const auto it = script_->routes.find(dest);
-            if (it == script_->routes.end() || out_peer_ < 0 || script_->is_down(dest) ||
-                script_->is_down(addr_)) {
+            const int out = it == script_->routes.end() ? -1 : stream_towards(it->second);
+            if (out < 0 || script_->is_down(dest) || script_->is_down(addr_)) {
                 ++script_->dropped;
                 (void)op_pk_destroy(*pk);
                 return;
@@ -101,7 +106,7 @@ private:
             (void)ind->set_int("vrf_index", -1);
             (void)op_ici_install(*ind);
             ++script_->carried;
-            (void)op_pk_send(std::move(*pk), out_peer_);
+            (void)op_pk_send(std::move(*pk), out);
             (void)op_ici_install(std::nullopt);
             (void)op_ici_destroy(*ind);
             return;
@@ -115,7 +120,61 @@ private:
     std::shared_ptr<RelayScript> script_;
     process::FsmDef def_;
     std::uint32_t addr_ = 0;
-    int out_peer_ = -1;
+};
+
+// 6.5: a module that hands the BGP speaker a message on an input stream with a transport ICI
+// naming a connection id the speaker does not have, which is what a half-closed TCP connection
+// does. It must be dropped, not asserted on.
+class HalfClosedInjector final : public process::Process {
+public:
+    HalfClosedInjector() {
+        def_.model = "bgp_test_injector";
+        def_.initial = "init";
+        def_.states = {{"init", true, "inject_init", "", ""}, {"wait", false, "", "inject", ""}};
+        def_.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "", "", "tr_1"}};
+        def_.intrpts.begsim = true;
+    }
+    const process::FsmDef& fsm() const override { return def_; }
+    void bind(process::Binder& b) override {
+        b.exec("inject_init", &HalfClosedInjector::init_enter);
+        b.exec("inject", &HalfClosedInjector::fire);
+    }
+    // When to inject, and the connection id to claim.
+    static double& at() {
+        static double v = 30.0;
+        return v;
+    }
+    static int& claim_conn_id() {
+        static int v = 9999;
+        return v;
+    }
+
+private:
+    void init_enter() {
+        using namespace process::kp;
+        (void)op_intrpt_schedule_self(SimTime::from_seconds(at()), 1);
+    }
+    void fire() {
+        using namespace process::kp;
+        if (op_intrpt_type().value_or(process::IntrptType::Invalid) != process::IntrptType::Self) return;
+        auto pk = keepalive_packet_create();
+        if (!pk) return;
+        auto ici = op_ici_create(tcp::kStatusIci);
+        if (!ici) {
+            message_destroy(*pk);
+            return;
+        }
+        (void)ici->set_int("conn_id", claim_conn_id());
+        (void)ici->set_int("status", tcp::TCPC_IND_SEG_FWD);
+        (void)ici->set_int("packet count", 1);
+        (void)ici->set_int("urgent", 0);
+        (void)ici->set_int("ICI type", 2);
+        (void)op_ici_install(*ici);
+        (void)op_pk_send(std::move(*pk), 0);
+        (void)op_ici_install(std::nullopt);
+        (void)op_ici_destroy(*ici);
+    }
+    process::FsmDef def_;
 };
 
 struct BgpNode {
@@ -173,21 +232,39 @@ public:
         (void)net_->add_stream(n.tcp, n.relay, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
         (void)net_->add_stream(n.relay, n.tcp, process::StreamAttrs{0, 0, SimTime{}, process::IntrptMethod::Scheduled});
         relay_->routes[n.addr.value()] = n.relay;
+        next_stream_[name] = 1;
 
         if (setup.router_id.is_unspecified()) setup.router_id = n.addr;
-        if (setup.interfaces.empty()) setup.interfaces.push_back(Ipv4Prefix{n.addr, 24});
+        if (setup.interfaces.empty()) setup.interfaces.push_back(BgpSetup::InterfaceAddr{n.addr, 24});
         setup.use_route_api = false;  // the relay is not the real IP module
         set_bgp_setup(n.bgp, std::move(setup));
         nodes_[name] = n;
         return nodes_[name];
     }
 
-    // A link between two nodes' relays, with `delay` in each direction.
+    // Adds the half-closed injector to a node, streaming into the BGP module's input stream 1.
+    void add_injector(const std::string& name) {
+        const BgpNode& n = nodes_.at(name);
+        (void)net_->models().add("bgp_test_injector", [] {
+            return std::unique_ptr<process::Process>(std::make_unique<HalfClosedInjector>());
+        });
+        process::ModuleAttrs attrs;
+        attrs.process_model = "bgp_test_injector";
+        const process::ObjId m = *net_->add_module(n.node, "injector", process::ModuleKind::Processor, attrs);
+        (void)net_->add_stream(m, n.bgp, process::StreamAttrs{0, 1, SimTime{}, process::IntrptMethod::Scheduled});
+    }
+
+    // A link between two nodes' relays, with `delay` in each direction. Each node allocates its
+    // own stream index per link, so a relay with several links can tell them apart.
     void link(const std::string& a, const std::string& b, SimTime delay) {
         const BgpNode& na = nodes_.at(a);
         const BgpNode& nb = nodes_.at(b);
-        (void)net_->add_stream(na.relay, nb.relay, process::StreamAttrs{1, 1, delay, process::IntrptMethod::Scheduled});
-        (void)net_->add_stream(nb.relay, na.relay, process::StreamAttrs{1, 1, delay, process::IntrptMethod::Scheduled});
+        const int ia = next_stream_[a]++;
+        const int ib = next_stream_[b]++;
+        (void)net_->add_stream(na.relay, nb.relay,
+                               process::StreamAttrs{ia, ib, delay, process::IntrptMethod::Scheduled});
+        (void)net_->add_stream(nb.relay, na.relay,
+                               process::StreamAttrs{ib, ia, delay, process::IntrptMethod::Scheduled});
     }
 
     // Wakes BGP the way `ip_dispatch` does: a remote interrupt with code 0 ("operate").
@@ -258,10 +335,57 @@ public:
                                                       }));
     }
 
+    // A deterministic digest of everything a run produced: every node's final Loc-RIB, every
+    // connection's state, and every statistic sample. Two runs that differ in the partition or
+    // thread count must produce the same string (acceptance test 73).
+    std::string digest() {
+        std::string out;
+        for (auto& [name, n] : nodes_) {
+            out += "node " + name + "\n";
+            LocalSystemInfo* l = speaker_of(n.bgp) == nullptr ? nullptr : &speaker_of(n.bgp)->local;
+            if (l == nullptr) {
+                out += "  <no speaker>\n";
+                continue;
+            }
+            for (const RteEntryPtr& e : l->loc_rib.routes()) {
+                out += "  rte " + e->dest_prefix.to_string() + " nh=" + e->attrs().next_hop.to_string() +
+                       " path=[" + as_path_str_create(e->attrs()) + "]" +
+                       " lp=" + std::to_string(e->attrs().local_pref) +
+                       " med=" + std::to_string(e->attrs().multi_exit_disc) +
+                       " org=" + std::string(to_string(e->attrs().origin)) +
+                       " peer=" + std::to_string(e->local_adv_receive_peer_id) +
+                       " admin=" + std::to_string(e->admin) + " w=" + std::to_string(e->weight) + "\n";
+            }
+            for (const ConnInfoPtr& c : l->conn_list) {
+                out += "  conn " + c->neighbor_ip_address.to_string() + " as=" +
+                       std::to_string(c->neighbor_as_number) + " type=" +
+                       std::string(conn_type_name(c->bgp_connection_type)) + " state=" +
+                       std::string(conn_state_name(c->bgp_connection_state)) + " err=" +
+                       std::string(to_string(c->error_code)) + " in=" +
+                       std::to_string(c->adj_rib_in.size()) + " out=" +
+                       std::to_string(c->adj_rib_out.size()) + " updates=" +
+                       std::to_string(c->num_updates_sent) + "\n";
+            }
+            const process::ProcessorModule* m = net_->module(n.bgp);
+            if (m == nullptr) continue;
+            for (const auto& rec : m->stats()) {
+                out += "  stat " + rec.name + "[" + std::to_string(rec.dim_index) + "] n=" +
+                       std::to_string(rec.samples.size());
+                for (const process::Sample& s : rec.samples) {
+                    out += " (" + std::to_string(s.time.ps()) + "," + std::to_string(s.value) + ")";
+                }
+                out += "\n";
+            }
+        }
+        return out;
+    }
+
 private:
     std::unique_ptr<process::Network> net_;
     std::shared_ptr<RelayScript> relay_ = std::make_shared<RelayScript>();
     std::map<std::string, BgpNode> nodes_;
+    // The next free relay stream index of each node; index 0 goes up to the local TCP module.
+    std::map<std::string, int> next_stream_;
 };
 
 // A plain one-family neighbour row.

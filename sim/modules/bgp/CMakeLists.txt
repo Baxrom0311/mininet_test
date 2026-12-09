@@ -30,7 +30,8 @@ add_executable(netlab_bgp_tests
     tests/test_import.cpp
     tests/test_speaker.cpp
     tests/test_fsm.cpp
-    tests/test_session.cpp)
+    tests/test_session.cpp
+    tests/test_network.cpp)
 target_include_directories(netlab_bgp_tests PRIVATE tests)
 target_link_libraries(netlab_bgp_tests PRIVATE netlab_bgp Catch2::Catch2WithMain)
 add_test(NAME netlab_bgp_tests COMMAND netlab_bgp_tests)

@@ -149,11 +149,11 @@ void Bgp::init_enter() {
     // sequence does not depend on which thread ran.
     Process* self_proc = this;
     local.uniform = [self_proc](double limit) { return self_proc->rng().uniform01() * limit; };
-    const std::vector<netaddr::Ipv4Prefix> ifaces = rt_->setup.interfaces;
+    const std::vector<BgpSetup::InterfaceAddr> ifaces = rt_->setup.interfaces;
     local.is_local_interface = [ifaces](const MpPrefix& p) {
         if (p.family != AddrFamily::Ipv4) return false;
         return std::any_of(ifaces.begin(), ifaces.end(),
-                           [&p](const netaddr::Ipv4Prefix& n) { return n.contains(p.v4); });
+                           [&p](const BgpSetup::InterfaceAddr& n) { return n.address == p.v4; });
     };
     SpeakerRuntime* rt = rt_.get();
     local.convergence_hook = [rt] { ++rt->convergence_events; };
@@ -412,17 +412,52 @@ void Bgp::rearm_scan(double period) {
 void Bgp::active_enter() {}
 
 void Bgp::active_exit() {
-    // A stream interrupt means TCP handed data up: remember the transport ICI and the packet
-    // count, which is what drives the Receive loop (3.3).
-    if (op_intrpt_type().value_or(IntrptType::Invalid) != IntrptType::Stream) return;
-    const packet::Ici* ici = op_intrpt_ici().value_or(nullptr);
-    if (ici == nullptr) {
-        num_pkts_ = 0;
+    const IntrptType t = op_intrpt_type().value_or(IntrptType::Invalid);
+    if (t == IntrptType::Stream) {
+        // TCP can hand several BGP messages up in one indication; the count is in the ICI and it
+        // is what drives the Receive loop (3.3).
+        const packet::Ici* ici = op_intrpt_ici().value_or(nullptr);
+        if (ici == nullptr) {
+            num_pkts_ = 0;
+            return;
+        }
+        transport_ici_ = *ici;
+        num_pkts_ = static_cast<int>(ici->get_int(kIciPacketCount).value_or(1));
+        if (num_pkts_ < 1) num_pkts_ = 1;
         return;
     }
-    transport_ici_ = *ici;
-    num_pkts_ = static_cast<int>(ici->get_int(kIciPacketCount).value_or(1));
-    if (num_pkts_ < 1) num_pkts_ = 1;
+    if (t == IntrptType::Process && op_intrpt_code().value_or(0) != IPC_EXT_RTE_REMOTE_INTRPT_CODE) {
+        // A process interrupt from a child whose session went away: the code is the calling peer
+        // id and the withdrawal list is already in the shared record.
+        child_report(op_intrpt_code().value_or(0));
+    }
+}
+
+void Bgp::child_report(int calling_peer_id) {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    ConnInfo* conn = local.conn_by_peer_id(calling_peer_id);
+    if (conn == nullptr || !conn->unreachable_rte_exists) return;
+    conn->unreachable_rte_exists = false;
+    std::vector<MpPrefix> withdrawn =
+        conn->unreachable_rte_list ? *conn->unreachable_rte_list : std::vector<MpPrefix>{};
+    (void)unfeasible_routes_process(local, withdrawn, calling_peer_id);
+    conn->unreachable_rte_list.reset();
+    const std::size_t n = local.new_rte_list.size();
+    if (n == 0 && withdrawn.empty()) return;
+    if (!local.external_as_node) {
+        (void)new_routes_propagate(local, &withdrawn, n, calling_peer_id);
+        for (const ConnInfoPtr& c : local.conn_list) {
+            if (c->peer_id == calling_peer_id) continue;
+            if (c->bgp_connection_state != ConnState::Established) continue;
+            if (c->adj_rib_out.num_new_routes == 0 && !c->unreachable_rte_exists) continue;
+            if (!c->bgp_connection_prohandle.valid()) continue;
+            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
+                                             c->peer_id);
+        }
+    }
+    local.new_rte_list.erase(local.new_rte_list.begin(),
+                             local.new_rte_list.begin() + static_cast<std::ptrdiff_t>(n));
 }
 
 void Bgp::dec_num_pkts() {
