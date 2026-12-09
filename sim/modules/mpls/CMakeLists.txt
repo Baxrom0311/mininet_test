@@ -6,7 +6,9 @@ add_library(netlab_mpls
     src/path.cpp
     src/shim.cpp
     src/stats.cpp
-    src/forward.cpp)
+    src/forward.cpp
+    src/codec.cpp
+    src/ldp.cpp)
 target_include_directories(netlab_mpls PUBLIC include)
 target_link_libraries(netlab_mpls PUBLIC netlab_core netlab_kernel netlab_packet netlab_netaddr netlab_process
     netlab_rng netlab_results netlab_ip netlab_warnings)
@@ -14,7 +16,8 @@ target_link_libraries(netlab_mpls PUBLIC netlab_core netlab_kernel netlab_packet
 add_executable(netlab_mpls_tests
     tests/test_lib.cpp
     tests/test_fec.cpp
-    tests/test_forward.cpp)
+    tests/test_forward.cpp
+    tests/test_ldp.cpp)
 target_include_directories(netlab_mpls_tests PRIVATE tests)
 target_link_libraries(netlab_mpls_tests PRIVATE netlab_mpls Catch2::Catch2WithMain)
 add_test(NAME netlab_mpls_tests COMMAND netlab_mpls_tests)
