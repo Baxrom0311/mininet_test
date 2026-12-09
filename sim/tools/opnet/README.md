@@ -18,8 +18,9 @@ every step here is a command string:
    runs the scenario and writes its output-vector container.
 2. `op_cvov -m <container> -vector_data -vector_data_format HOS# -output_file_path ...` converts
    that container to tab-separated text (or `-vector_header` with `-vector_header_format
-   HOSF#tT-vsmM` for one summary row per statistic; or `op_cvos -to_text` for the scalar
-   container).
+   HOSF#tT-vsmM` for one summary row per statistic; or `op_cvov -scalar` for the scalars, which
+   live in the same container - `op_cvos` reads a separate `.os` file that a batch run never
+   produces; see sim/docs/validation.md).
 3. `fetch_reference.sh` prepends our own provenance block and writes the result as a *staging
    file*, which `netlab-validate parse-export` turns into a reference file of numbers.
 

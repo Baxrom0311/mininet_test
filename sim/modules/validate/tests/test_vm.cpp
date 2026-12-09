@@ -311,6 +311,19 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     CHECK(header_mode->output.find("-vector_header_format HOSF#tT-vsmM") != std::string::npos);
     CHECK(header_mode->output.find("#@format   HOSF#tT-vsmM") != std::string::npos);
 
+    // Scalars live in the output-vector container, so the batch route to them is op_cvov -scalar;
+    // op_cvos reads a separate .os file that a batch run never writes (see sim/docs/validation.md).
+    auto scalar_mode = run_command({(tools / "fetch_reference.sh").string(), "proj-mm1", "7", "10", "scalar_text",
+                                    "...", "/dev/null"},
+                                   30);
+    REQUIRE(scalar_mode.has_value());
+    CHECK(scalar_mode->exit_code == 0);
+    INFO(scalar_mode->output);
+    CHECK(scalar_mode->output.find("op_cvov.exe") != std::string::npos);
+    CHECK(scalar_mode->output.find("-scalar") != std::string::npos);
+    CHECK(scalar_mode->output.find("op_cvos") == std::string::npos);
+    CHECK(scalar_mode->output.find("#@tool     op_cvov") != std::string::npos);
+
     auto bad_mode = run_command({(tools / "fetch_reference.sh").string(), "p", "1", "10", "nonsense", "...",
                                  "/dev/null"},
                                 30);

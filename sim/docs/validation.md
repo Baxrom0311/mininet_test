@@ -168,7 +168,7 @@ them before):
 |---|---|
 | `op_runsim` | the batch runner. Required preference `net_name` (`<project>-<scenario>`); `duration` (default 1000 s), `seed` (default 128), `kernel_type` (`development`/`optimized`), `ov_file`, `ot_file`, `log_file`, `probe`, `probe_start_time`/`probe_stop_time`, `noprompt`. Unknown `-name value` pairs become model preferences. Without `net_name` it aborts. There is **no** sweep flag: a seed list is a loop over `op_runsim`, which is exactly what `fetch_reference.sh` does. |
 | `op_cvov` | output vectors → **tab-separated** text. Required: `m` (base names of `.ov` files; a name including `-DES-<run#>` selects one run) and `output_file_path`. `-vector_data` with `vector_data_format` emits the series; `-vector_header` with `vector_header_format` emits one summary row per statistic. `-vector_patterns` restricts the output to matching hierarchical names, with `*` for one item and a leading or trailing `...` for any prefix/suffix. `-vector_min_time`/`-vector_max_time` clip the window; `time_precision`/`data_precision` default to 12 decimal digits. `-scalar` extracts scalar information. |
-| `op_cvos` | the scalar container ↔ editable text (`-to_text`, `-from_text`, `-sort_key`). |
+| `op_cvos` | the separate scalar container ↔ editable text (`-to_text`, `-from_text`, `-sort_key`). **Not reachable from a batch run:** no batch tool has an `os_file` or `scalar_file` preference, and `op_runsim`'s own help describes scalars as being recorded "in the .ov file". The `.os` container is a product of the GUI's scalar collection. The batch route to scalars is therefore `op_cvov -scalar`, which is what `fetch_reference.sh` uses for its `scalar_text` mode. |
 
 The column-format vocabulary of `op_cvov` (used by both format strings): `H` hierarchical name,
 `O` object name, `S` statistic name, `R` report, `F` file name, `d` date, `h` time of day,
@@ -229,6 +229,14 @@ in hand.
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
+
+The statistic names the three ready cases compare were checked against the installed standard
+models (read-only, `~/opnet_std/std`): `Traffic Sink.Traffic Received (bits)`,
+`(bits/sec)`, `(packets)`, `(packets/sec)` and `Traffic Sink.End-to-End Delay (seconds)` are
+registered exactly like that by the standard traffic sink, local and global; the standard source
+registers `Generator.Traffic Sent (bits/sec)` and reads the attributes `Packet Interarrival Time`
+and `Packet Size`. So a captured reference will line up with our owners and names without a
+translation table, which is why the cases use those spellings rather than nicer ones.
 
 **Nothing is validated against the real reference simulator yet.** Every passing comparison above is
 against closed-form theory, which is a strong check of our arithmetic and of the mechanisms
@@ -309,8 +317,11 @@ notice a protocol regression, so it is in `ctest` and not only in a human's term
 
 * No `opnet.ref` exists: nothing is validated against the real simulator yet (section 5).
 * The export parsers are unverified against real converter output (section 5).
-* `op_cvos`'s text layout is guessed: the scalar parser is deliberately loose (name, then a number)
-  and is the least trustworthy part of the module. The vector path is the one to rely on.
+* The scalar text layout is guessed: the scalar parser is deliberately loose (name, then a number)
+  and is the least trustworthy part of the module. The vector path is the one to rely on. (The
+  module originally drove `op_cvos` here; reading the batch tools' help showed that a batch run
+  never produces the `.os` container that converter reads, so the scalar mode now goes through
+  `op_cvov -scalar`.)
 * The equivalence bands of the two pending cases, and the statistic owners and names they use, are
   placeholders taken from `spec-ip-icmp.md` and `spec-tcp.md` and must be confirmed against those
   modules when they land.

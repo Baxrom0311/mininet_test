@@ -74,8 +74,13 @@ case "$mode" in
     conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$pat_args"
     ;;
   *)
-    conv_tool=op_cvos
-    conv_cmd="$(nl_exe op_cvos) -m \"${vm_ov%.ov}.os\" -to_text"
+    # Scalars live *in the output-vector container* - no batch tool has an os_file/scalar_file
+    # preference, and op_runsim's own help says it records scalars "in the .ov file". So the batch
+    # route to scalars is op_cvov -scalar, not op_cvos: that converter reads the separate .os
+    # container, which only the GUI's scalar collection produces. See sim/docs/validation.md.
+    conv_tool=op_cvov
+    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov\" -scalar -output_file_path \"$vm_txt\""
+    conv_cmd="$conv_cmd -data_precision 17$pat_args"
     ;;
 esac
 
