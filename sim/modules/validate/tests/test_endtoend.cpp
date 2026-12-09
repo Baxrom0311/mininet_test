@@ -160,18 +160,39 @@ TEST_CASE("a case can take its model from an .nlm file on disk", "[validate][e2e
     REQUIRE(r.has_value());
     expect_pass(*r);
 
-    SECTION("a runner may hand over a derived number instead of a statistic") {
-        // Some analytic references need a quantity that is not a statistic of the model (the load
-        // actually offered to a shared medium, say). A runner can put it in RunOutcome::derived,
-        // and that takes precedence over the run directory.
+    SECTION("a runner may hand over a number only for a statistic the case marks derived") {
+        // Some analytic references need a quantity that is not a statistic of the model (the mean
+        // number in an M/M/1 system, say). A runner can put it in RunOutcome::derived - but only
+        // for a statistic the *case* declares derived. Anything else would let a runner report a
+        // number the simulator never recorded as if it were a measurement.
         RunOutcome o;
         o.seed = base.seeds.front();
         o.dir = keep.work_dir / base.id / ("seed-" + std::to_string(base.seeds.front()));
         o.derived[base.stats[1].key.to_string()] = 42.0;
-        auto m = measure_run(base, o);
+
+        ValidationCase declared = base;
+        declared.stats[1].derived = true;
+        auto m = measure_run(declared, o);
         REQUIRE(m.has_value());
         CHECK(m->at(base.stats[1].key.to_string()) == 42.0);                         // handed over
         CHECK_THAT(m->at(base.stats[0].key.to_string()), WithinRel(100000.0, 1e-9));  // read from disk
+
+        // The same outcome against the case as shipped, where stats[1] is a real measurement.
+        auto refused = measure_run(base, o);
+        REQUIRE_FALSE(refused.has_value());
+        INFO(refused.error().message);
+        CHECK(refused.error().code == Errc::Statistic);
+        CHECK(refused.error().message.find("does not mark derived") != std::string::npos);
+
+        // And a derived statistic the runner forgot to fill says exactly that, instead of looking
+        // for a statistic that was never meant to be in the run directory.
+        RunOutcome empty;
+        empty.seed = o.seed;
+        empty.dir = o.dir;
+        auto missing = measure_run(declared, empty);
+        REQUIRE_FALSE(missing.has_value());
+        INFO(missing.error().message);
+        CHECK(missing.error().message.find("derived but the runner produced no value") != std::string::npos);
     }
     SECTION("a missing .nlm file is reported, not ignored") {
         ValidationCase missing = from_file;
@@ -212,10 +233,16 @@ TEST_CASE("the harness refuses to invent numbers", "[validate][e2e]") {
         ValidationCase c = base;
         c.stats[0].key = StatKey{"l1", "no such statistic", Reduction::Mean};
         auto r = run_case(c, builtin_runners(), options("e2e-missing-stat", shipped_reference_root()));
-        REQUIRE_FALSE(r.has_value());
-        CHECK(r.error().code == Errc::Statistic);
-        INFO(r.error().message);
-        CHECK(r.error().message.find("no such statistic") != std::string::npos);
+        // The case still reports - the statistic that could not be measured is the one that fails,
+        // with the reason, and it never acquires a number.
+        REQUIRE(r.has_value());
+        REQUIRE(r->comparisons.size() == c.stats.size());
+        CHECK(r->comparisons[0].verdict == Verdict::Error);
+        CHECK(r->comparisons[0].ours.n == 0);
+        INFO(r->comparisons[0].note);
+        CHECK(r->comparisons[0].note.find("no such statistic") != std::string::npos);
+        CHECK(r->verdict == Verdict::Error);
+        CHECK(suite_exit_code(summarize_suite({*r})) == 1);
     }
     SECTION("a statistic with no reference number is reported as such") {
         ValidationCase c = base;
@@ -255,6 +282,41 @@ TEST_CASE("the harness refuses to invent numbers", "[validate][e2e]") {
         REQUIRE_FALSE(r.has_value());
         CHECK(r.error().code == Errc::Parse);
     }
+}
+
+TEST_CASE("one unmeasurable statistic costs its own comparison, not the report", "[validate][e2e]") {
+    // A statistic that cannot be measured used to abort the whole run: run_case returned an error,
+    // the CLI printed nothing and the results of every case that had already finished were thrown
+    // away. Now the comparison is Verdict::Error with the reason, the rest of the case still
+    // compares, and the suite exits 1.
+    const CaseCatalogue cat = builtin_cases();
+    ValidationCase c = shipped(cat, "ptp-link-throughput-delay");
+    StatTarget impossible = c.stats.front();
+    impossible.key = StatKey{"r1.sink", "Traffic Sink.No Such Statistic", Reduction::Mean};
+    impossible.opnet_pattern.clear();
+    impossible.title = "a statistic no module publishes";
+    c.stats.push_back(impossible);
+
+    auto r = run_case(c, builtin_runners(), options("e2e-one-bad-stat", shipped_reference_root()));
+    REQUIRE(r.has_value());
+    INFO(render_text(summarize_suite({*r})));
+    REQUIRE(r->comparisons.size() == 3);
+    CHECK(r->comparisons[0].verdict == Verdict::Pass);
+    CHECK(r->comparisons[1].verdict == Verdict::Pass);
+    const Comparison& bad = r->comparisons[2];
+    CHECK(bad.verdict == Verdict::Error);
+    INFO(bad.note);
+    CHECK(bad.note.find("is not in the results") != std::string::npos);
+    CHECK(bad.note.find("No Such Statistic") != std::string::npos);
+    CHECK(r->verdict == Verdict::Error);
+
+    // The suite still renders and the exit status says "a failure or an error".
+    const SuiteResult suite = summarize_suite({*r});
+    CHECK(suite.errored == 1);
+    CHECK(suite.passed == 2);
+    CHECK(suite_exit_code(suite) == 1);
+    CHECK_FALSE(render_text(suite).empty());
+    CHECK(render_ci(suite).find("\terror\n") != std::string::npos);
 }
 
 TEST_CASE("a pending case is reported but not run", "[validate][e2e]") {

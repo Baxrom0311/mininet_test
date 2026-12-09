@@ -426,30 +426,62 @@ RunnerRegistry builtin_runners() {
     return r;
 }
 
-Result<std::map<std::string, double>> measure_run(const ValidationCase& c, const RunOutcome& o) {
+Result<std::map<std::string, Result<double>>> measure_run_each(const ValidationCase& c, const RunOutcome& o) {
     auto reader = results::RunReader::open(o.dir);
     if (!reader) return fail(Errc::Io, "cannot open run directory " + o.dir.string() + ": " + reader.error().message);
+    const std::string run = "run " + std::to_string(o.seed) + ": ";
+    // A runner may only substitute a number for a statistic the *case* marks derived. Letting a
+    // runner override any statistic would make the harness report a value the simulator never
+    // recorded as a measurement, which is the one thing this module must not do.
+    for (const auto& [key, value] : o.derived) {
+        const StatTarget* t = c.find_stat(key);
+        if (t && !t->derived)
+            return fail(Errc::Statistic, run + "the runner handed over a value for '" + key +
+                                             "', which the case does not mark derived: only a derived statistic may "
+                                             "be substituted for a measurement");
+    }
     const Window win = c.window();
-    std::map<std::string, double> out;
+    std::map<std::string, Result<double>> out;
     for (const auto& t : c.stats) {
         const std::string key = t.key.to_string();
-        if (const auto it = o.derived.find(key); it != o.derived.end()) {
-            out[key] = it->second;
+        if (t.derived) {
+            const auto it = o.derived.find(key);
+            out.emplace(key, it != o.derived.end()
+                                 ? Result<double>{it->second}
+                                 : fail(Errc::Statistic, run + "the case marks '" + key +
+                                                             "' derived but the runner produced no value for it"));
             continue;
         }
         auto v = reader->open_vector(t.key.owner, t.key.name);
-        if (!v)
-            return fail(Errc::Statistic, "run " + std::to_string(o.seed) + ": statistic '" + t.key.owner + "' / '" +
-                                             t.key.name + "' is not in the results (" + v.error().message + ")");
-        if (!v->complete())
-            return fail(Errc::Statistic, "run " + std::to_string(o.seed) + ": statistic '" + key +
-                                             "' has a damaged tail: " + v->problem());
+        if (!v) {
+            out.emplace(key, fail(Errc::Statistic, run + "statistic '" + t.key.owner + "' / '" + t.key.name +
+                                                       "' is not in the results (" + v.error().message + ")"));
+            continue;
+        }
+        if (!v->complete()) {
+            out.emplace(key, fail(Errc::Statistic, run + "statistic '" + key + "' has a damaged tail: " + v->problem()));
+            continue;
+        }
         std::vector<Sample> samples;
         samples.reserve(static_cast<std::size_t>(v->size()));
         v->for_each([&](std::int64_t t_ps, double value) { samples.push_back(Sample{SimTime::from_ps(t_ps), value}); });
         auto value = reduce(t.key.reduction, samples, win);
-        if (!value) return fail(value.error().code, "run " + std::to_string(o.seed) + ", '" + key + "': " + value.error().message);
-        out[key] = *value;
+        if (!value) {
+            out.emplace(key, fail(value.error().code, run + "'" + key + "': " + value.error().message));
+            continue;
+        }
+        out.emplace(key, *value);
+    }
+    return out;
+}
+
+Result<std::map<std::string, double>> measure_run(const ValidationCase& c, const RunOutcome& o) {
+    auto each = measure_run_each(c, o);
+    if (!each) return std::unexpected(each.error());
+    std::map<std::string, double> out;
+    for (auto& [key, v] : *each) {
+        if (!v) return std::unexpected(v.error());
+        out[key] = *v;
     }
     return out;
 }
@@ -526,6 +558,10 @@ Result<CaseResult> run_case(const ValidationCase& c, const RunnerRegistry& runne
 
     const fs::path work = case_work_dir(opt, c.id);
     std::map<std::string, std::vector<double>> measured;
+    // Why a statistic is short of values, kept per statistic and first-come: a number that cannot
+    // be measured costs its own comparison (Verdict::Error with the reason) and nothing else, so
+    // the report of every other case and statistic survives.
+    std::map<std::string, std::string> stat_errors;
     for (std::uint64_t seed : c.seeds) {
         RunRequest rq;
         rq.kase = &c;
@@ -537,9 +573,14 @@ Result<CaseResult> run_case(const ValidationCase& c, const RunnerRegistry& runne
         fs::remove_all(rq.out_dir, ec);
         auto out = (*runner)(rq);
         if (!out) return std::unexpected(out.error());
-        auto vals = measure_run(c, *out);
+        auto vals = measure_run_each(c, *out);
         if (!vals) return std::unexpected(vals.error());
-        for (const auto& [k, v] : *vals) measured[k].push_back(v);
+        for (const auto& [k, v] : *vals) {
+            if (v)
+                measured[k].push_back(*v);
+            else
+                stat_errors.try_emplace(k, v.error().message);
+        }
         if (!opt.keep_runs) fs::remove_all(rq.out_dir, ec);
     }
     if (!opt.keep_runs) {
@@ -555,8 +596,14 @@ Result<CaseResult> run_case(const ValidationCase& c, const RunnerRegistry& runne
         cmp.alpha = 1.0 - c.level;
         if (it == measured.end() || it->second.size() != c.seeds.size()) {
             cmp.verdict = Verdict::Error;
-            cmp.note = "statistic was not measured in every run";
+            const auto err = stat_errors.find(key);
+            cmp.note = err != stat_errors.end()
+                           ? err->second
+                           : "statistic was not measured in every run (" +
+                                 std::to_string(it == measured.end() ? 0 : it->second.size()) + " of " +
+                                 std::to_string(c.seeds.size()) + ")";
             res.comparisons.push_back(std::move(cmp));
+            res.warnings.push_back(key + ": not measured in every run");
             continue;
         }
         auto ours = summarize(it->second, c.level);
@@ -577,6 +624,18 @@ Result<CaseResult> run_case(const ValidationCase& c, const RunnerRegistry& runne
         }
         const ReferenceEntry* e = ref->find(key);
         if (!e->samples.empty() && ref->kind == ReferenceKind::Opnet) {
+            // A reference captured for a different seed list still compares (the two samples are
+            // independent either way), but it is almost always a stale file, so it is visible.
+            std::vector<std::uint64_t> ref_seeds;
+            ref_seeds.reserve(e->samples.size());
+            for (const auto& [seed, v] : e->samples) ref_seeds.push_back(seed);
+            std::sort(ref_seeds.begin(), ref_seeds.end());
+            std::vector<std::uint64_t> ours_seeds = c.seeds;
+            std::sort(ours_seeds.begin(), ours_seeds.end());
+            if (ref_seeds != ours_seeds)
+                res.warnings.push_back(key + ": the captured reference covers " + std::to_string(ref_seeds.size()) +
+                                       " seed(s) that are not the case's " + std::to_string(ours_seeds.size()) +
+                                       " - re-capture it if the seed list changed");
             auto rs = reference_summary(*e, c.level);
             if (!rs) return std::unexpected(rs.error());
             cmp = compare_to_reference(key, *ours, *rs, t.band, c.level);
@@ -586,7 +645,10 @@ Result<CaseResult> run_case(const ValidationCase& c, const RunnerRegistry& runne
         } else {
             cmp.ours = *ours;
             cmp.verdict = Verdict::NoReference;
-            cmp.note = "reference entry carries neither a value nor per-seed samples";
+            // Reachable only for a hand-written captured file: `build_reference` always writes a
+            // `value`, and an analytic entry with samples but no value is refused when the bundle
+            // is loaded.
+            cmp.note = "reference entry has no 'value' line";
             res.comparisons.push_back(std::move(cmp));
             continue;
         }

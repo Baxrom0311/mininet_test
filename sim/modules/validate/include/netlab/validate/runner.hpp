@@ -81,7 +81,15 @@ struct SuiteResult {
     std::size_t passed = 0, failed = 0, inconclusive = 0, no_reference = 0, errored = 0;
 };
 
-// Extracts one number per statistic from a finished run.
+// Extracts one number per statistic from a finished run: one entry per case statistic, each either
+// the number or the reason it could not be measured. The outer Result covers a failure of the run
+// as a whole (an unreadable run directory, a runner that substituted a number for a statistic the
+// case does not mark `derived`). Per-statistic failures are reported per statistic so that one
+// unmeasurable number costs that comparison and not the whole report.
+Result<std::map<std::string, Result<double>>> measure_run_each(const ValidationCase& c, const RunOutcome& o);
+
+// All-or-nothing wrapper around measure_run_each(), for callers that cannot do anything useful
+// with a partial measurement (the determinism check compares complete sets).
 Result<std::map<std::string, double>> measure_run(const ValidationCase& c, const RunOutcome& o);
 
 // Runs every seed, aggregates and compares. A Pending case is not run: its comparisons are
