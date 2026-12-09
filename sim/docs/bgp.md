@@ -109,7 +109,8 @@ One structural divergence remains, with no protocol effect:
 
 ## Tests
 
-`netlab_bgp_tests`, 153 cases.
+`netlab_bgp_tests`, 177 cases. Every acceptance test of spec 20 has one except test 75, the
+run against the real simulator (an open item).
 
 | File | Covers |
 |---|---|
