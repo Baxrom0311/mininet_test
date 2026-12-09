@@ -1,0 +1,6 @@
+# The repository root marks *.csv as git-lfs (evidence files of the old Python NetLab).
+# Everything under sim/ is source: test fixtures and reference data must stay plain text in
+# git, or a clone without the LFS objects checks out a pointer file and the tests compare
+# against it (netlab_cli_tests golden/stats_csv.csv did exactly that after the wave-3 merge).
+*.csv -filter diff merge text
+*.ref -filter diff merge text
