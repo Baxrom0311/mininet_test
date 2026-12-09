@@ -132,10 +132,12 @@ time), T-15 (three CSNPs, not four) and T-33 (95.000 on a LAN).
    capture settles the question.
 3. **The convergence package's timing rule** is ours, not the model's (§23.5). When OSPF or
    another protocol lands, the rule and the package should move to one shared place.
-4. **`isis_system_route_add` / `_delete` / `_update` were read through
-   `isis_system_old_routes_update`** (§24.5), but the three primitives themselves were only
-   scanned: what they do beyond installing and withdrawing in the IP common route table (the
-   `Route Table` statistic they write, for instance) is not reproduced.
+4. **An IP route update is a withdraw plus an install here.** The three primitives are now read
+   (§24.5): `_add` writes one IP row per next hop, `_delete` removes the destination's rows for
+   the routing process, and `_update` rewrites the single row in place when both the old and the
+   new entry hold exactly one next hop. Our FIB has no single-row rewrite, so every update is a
+   withdraw followed by installs. The table content matches; a model that watched individual FIB
+   change events would see one extra pair per updated single-hop route.
 5. **The TE and delay graphs, `SIG_CHANGE`, route maps, route policies, the per-prefix
    administrative-weight table beyond a wildcard match, and IPv6** are all out of scope above.
 6. **Multiple IS-IS processes per node** are not supported, as in the model (§19.18); the

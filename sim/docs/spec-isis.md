@@ -3410,9 +3410,20 @@ said, what the model really does, and what our port does.
    * otherwise, if `last_update_time < now`, the route is deleted from the IS-IS table **and**
      from the IP common route table;
    * otherwise the entry was recomputed: if it had a previous-run entry it is pushed as an IP
-     **delete followed by an add** — in both branches of the comparison, so a cost-only change
-     and an unchanged entry are both re-installed that way — and if it had none it is added.
-   Our port implements exactly this in `old_routes_update`.
+     **update** — in both branches of the comparison, so a cost-only change and an unchanged
+     entry are both pushed — and if it had none it is added.
+   `isis_system_route_update` itself has two paths: when the new entry **and** the previous-run
+   entry each hold exactly one next hop it calls `Inet_Cmn_Rte_Table_Entry_Update`, which
+   rewrites that one row in place (old next hop, new next hop, new port info, new cost);
+   otherwise it deletes the destination's rows for this routing process (leaving the IS-IS entry
+   alone) and adds every next hop again. `isis_system_route_add` adds **one IP row per next
+   hop**, each with the next hop's interface index and name, the entry's cost, the routing
+   process id and the weight `isis_system_admin_weight_get` returns for the prefix;
+   `isis_system_route_delete` removes the destination's rows for this process, and destroys the
+   IS-IS entry only when its caller asks.
+   Our port implements the walk exactly as described in `old_routes_update`, and pushes every
+   update as a withdraw followed by an install of each next hop, because our FIB has no
+   single-row rewrite; the resulting table content is the same.
 6. **`retrans_interval` is per (interface, level)** (§5.8): the PSNP tick compares
    `intf_fsm_ptr->retrans_count` against `intf_fsm_ptr->retrans_interval`, both on the interface
    FSM, not on the shared interface. Everything else about the tick is as §5.8 describes,
