@@ -579,3 +579,54 @@ TEST_CASE("9.11 the prune keeps only this peer's prefixes and resets their MRAI 
     REQUIRE(it != elems.end());
     CHECK(it->second.earliest_mrai_compliant_time == f.clock + sec(30.0));
 }
+
+TEST_CASE("5.5 a withdrawal starts an MRAI interval even for a prefix this peer never had") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& source = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& other = f.add_peer({.remote_as = 65003, .address = "10.0.0.3", .mrai = 30.0});
+    ConnAddrFamilyInfo* af = other.af(AddrFamily::Ipv4);
+    REQUIRE(af != nullptr);
+    CHECK(af->mrai.size() == 0);
+
+    // A prefix `other` was never sent is withdrawn by the source peer. The prune drops it from
+    // `other`'s withdrawal list, but the purge that ran first still left an MRAI entry behind.
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
+    (void)new_routes_propagate(f.local, &withdrawn, 0, source.peer_id);
+    CHECK_FALSE(other.unreachable_rte_exists);
+    REQUIRE(af->mrai.size() == 1);
+    const auto it = af->mrai.elems().find(mp("192.168.0.0/16"));
+    REQUIRE(it != af->mrai.elems().end());
+    CHECK(it->second.rte_entry == nullptr);
+    CHECK(it->second.earliest_mrai_compliant_time >= f.clock + sec(30.0));
+
+    // So the FIRST advertisement of that prefix to that peer is now delayed, where without the
+    // entry it would have gone out at once.
+    auto rte = from_peer("192.168.0.0/16", source.peer_id, 65002, "10.0.0.2", "2.2.2.2");
+    MraiStore::Env env;
+    env.now = f.clock;
+    env.mrai_seconds = 30.0;
+    CHECK(af->mrai.check(mp("192.168.0.0/16"), env, rte) == BGPC_MRAI_NONCOMPLIANT);
+}
+
+TEST_CASE("5.5 purge_one drops a held route but keeps the entry and its deadline") {
+    MraiStore store;
+    MraiStore::Env env;
+    env.mrai_seconds = 30.0;
+    auto rte = entry({.prefix = "192.168.0.0/16"});
+    // The first advertisement is compliant, and the entry's deadline becomes now + 30.
+    CHECK(store.check(mp("192.168.0.0/16"), env, rte) == BGPC_MRAI_COMPLIANT);
+    // A second one inside the interval is held.
+    CHECK(store.check(mp("192.168.0.0/16"), env, rte) == BGPC_MRAI_NONCOMPLIANT);
+    const auto deadline = store.elems().at(mp("192.168.0.0/16")).earliest_mrai_compliant_time;
+    CHECK(store.purge_one(mp("192.168.0.0/16"), env));
+    REQUIRE(store.size() == 1);
+    const MraiStore::Elem& e = store.elems().at(mp("192.168.0.0/16"));
+    CHECK(e.rte_entry == nullptr);
+    CHECK_FALSE(e.event_pending);
+    // A purge does NOT touch the deadline; only `unreachable_routes_list_prune` moves it.
+    CHECK(e.earliest_mrai_compliant_time == deadline);
+    // Purging it again finds no held route.
+    CHECK_FALSE(store.purge_one(mp("192.168.0.0/16"), env));
+}

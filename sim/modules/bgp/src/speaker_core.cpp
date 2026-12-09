@@ -163,9 +163,10 @@ std::size_t unreachable_routes_list_prune(ConnInfo& conn, std::vector<MpPrefix>&
         if (out == nullptr || out->local_adv_receive_peer_id != withdrawing_peer_id) continue;
         kept.push_back(prefix);
         // A prefix that really is being withdrawn from this peer has its MRAI deadline reset, so
-        // the next advertisement of it is held for a full interval.
+        // the next advertisement of it is held for a full interval. The jitter is drawn only when
+        // the store has an entry, which is the reference's draw order.
         ConnAddrFamilyInfo* af = conn.af(prefix.family);
-        if (af == nullptr) continue;
+        if (af == nullptr || !af->mrai.has(prefix)) continue;
         double jitter = 0;
         if (conn.local_info != nullptr && conn.local_info->uniform) {
             jitter = conn.local_info->uniform(BGPC_MRAI_TIMER_JITTER);
@@ -196,9 +197,19 @@ std::size_t new_routes_propagate(LocalSystemInfo& local, const std::vector<MpPre
         }
         if (withdrawn != nullptr && conn->peer_id != source_peer_id) {
             // The MRAI store is purged with the WHOLE list first, so a withdrawal is never
-            // queued behind a delayed advertisement of the same prefix (5.5)...
-            for (std::size_t f = 0; f < BgpC_Addr_Family_Count; ++f) {
-                if (conn->af_info_array[f]) (void)conn->af_info_array[f]->mrai.purge(*withdrawn);
+            // queued behind a delayed advertisement of the same prefix (5.5) -- and a prefix with
+            // no entry in the store gets one, so its first later advertisement to this peer is
+            // delayed. A prefix whose family this connection does not carry is skipped.
+            for (const MpPrefix& prefix : *withdrawn) {
+                ConnAddrFamilyInfo* af = conn->af(prefix.family);
+                if (af == nullptr) continue;
+                MraiStore::Env env;
+                env.now = local.now();
+                env.mrai_seconds = af->mrai_timer_value;
+                if (local.uniform) {
+                    env.jitter = [&local] { return local.uniform(BGPC_MRAI_TIMER_JITTER); };
+                }
+                (void)af->mrai.purge_one(prefix, env);
             }
             // ... and the list this peer actually gets is pruned to the prefixes its own
             // Adj-RIB-Out holds from the withdrawing peer (9.11).

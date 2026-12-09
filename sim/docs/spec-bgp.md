@@ -78,7 +78,7 @@ changed, and each is marked in place in the section it affects.
 | 20 test 24 | one NOTIFICATION with error code 8 on a collision | **two**, one per end: both nodes resolve their own duplicate pair and both close the same connection |
 | 12.4 | the scan's neighbour revival was given as "state Idle and reachable" | plus two more guards -- **only from the initiating side** and **not while the node is in `Node failure`** -- and the metric part runs first and propagates with peer id -2 |
 | 4.15 | a NOTIFICATION received in `ESTABLISHED` was said to be destroyed later, in `IDLE`'s exit executives | the stream branch's `op_pk_destroy` is unconditional, so it is freed in `ESTABLISHED`'s exit executives like every other message |
-| 9.11, 9.12 | `bgp_new_routes_propagate` was described in one line as walking "every other connection", and `bgp_support_unreachable_routes_list_prune` was missing entirely | §9.12 now carries the function in full: every established connection is visited and the source-peer skip is **per route**, which is what lets a replacement route reach the peer whose own route went away; and each peer's withdrawal list is pruned to the prefixes its own Adj-RIB-Out holds **from the withdrawing peer**, with each survivor's MRAI deadline reset (§9.11) |
+| 9.11, 9.12 | `bgp_new_routes_propagate` was described in one line as walking "every other connection", and `bgp_support_unreachable_routes_list_prune` and `bgp_support_mrai_delayed_rtes_purge` were missing or one-line | §9.12 now carries the function in full: every established connection is visited and the source-peer skip is **per route**, which is what lets a replacement route reach the peer whose own route went away; and each peer's withdrawal list is pruned to the prefixes its own Adj-RIB-Out holds **from the withdrawing peer**, with each survivor's MRAI deadline reset (§9.11). The purge that runs before it also CREATES an MRAI entry for a withdrawn prefix the peer never had, which delays that prefix's first later advertisement (§5.5a) |
 
 Everything else in this document was re-checked against the sources and found correct, including
 both FSM tables and their condition order, the four timers, all four packet formats and their
@@ -2153,6 +2153,19 @@ table. **VERIFIED** `[defs.h] [sup.c]` line 1436.
 the best alternative to a route that has just been withdrawn from the Loc-RIB, by running the
 decision process pairwise over the candidates. **VERIFIED** `[bgp.c]` line 2792.
 
+<a name="s5-5a"></a>`bgp_support_mrai_delayed_rtes_purge(conn, withdrawn_list)` (§5.5a) does two
+things per prefix, skipping a prefix whose address family this connection does not carry --
+**VERIFIED** `[sup.c]` line 1319, read in full:
+
+* if the MRAI hash **has** an entry for the prefix, any pending expiry event is cancelled and the
+  held route is destroyed. The entry itself stays, with its `earliest_mrai_compliant_time`
+  untouched: a withdrawal is never queued behind a delayed advertisement of the same prefix.
+* if it has **no** entry, one is CREATED, with `earliest_mrai_compliant_time = now + MRAI +
+  U(0, 0.001)` and no route. This is not incidental: a prefix this peer was never sent still
+  starts an MRAI interval on this connection, so the first *later* advertisement of that prefix to
+  that peer is delayed by a full interval instead of going out at once. The jitter is drawn only
+  on this creating path.
+
 `bgp_support_unreachable_routes_list_prune(conn, withdrawing_peer_id)` narrows ONE connection's
 withdrawal list to the prefixes that peer actually has to be told about: a prefix survives only
 when that connection's **Adj-RIB-Out** holds an entry for it *and* that entry's
@@ -2236,7 +2249,7 @@ for each conn in connection-list order:
     conn.unreachable_rte_list = a copy of unfeasible_list
     if unfeasible_list != none and conn.peer_id != receive_peer_id:
         (at a PE with a VRF peer, convert the prefixes VPNv4 -> IPv4 first)
-        mrai_delayed_rtes_purge(conn, unfeasible_list)       # the WHOLE list, §5.5
+        mrai_delayed_rtes_purge(conn, unfeasible_list)       # the WHOLE list, §5.5a
         unreachable_routes_list_prune(conn, receive_peer_id) # §9.11
         if conn.unreachable_rte_list is non-empty:
             unreachable_routes_withdraw(conn.adj_rib_out, conn.unreachable_rte_list)

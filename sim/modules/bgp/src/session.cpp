@@ -77,6 +77,24 @@ bool MraiStore::check(const MpPrefix& prefix, const Env& env, RteEntryPtr rte) {
     return BGPC_MRAI_NONCOMPLIANT;
 }
 
+bool MraiStore::purge_one(const MpPrefix& prefix, const Env& env) {
+    const auto it = elems_.find(prefix);
+    if (it != elems_.end()) {
+        const bool had = it->second.rte_entry != nullptr;
+        // The entry itself STAYS, with its deadline untouched; only the held route goes. Our MRAI
+        // send event is a procedure call that simply invokes the child, so there is nothing to
+        // cancel: the child finds nothing due and does nothing.
+        it->second.rte_entry.reset();
+        it->second.event_pending = false;
+        return had;
+    }
+    Elem e;
+    const double jitter = env.jitter ? env.jitter() : 0.0;
+    e.earliest_mrai_compliant_time = env.now + SimTime::from_seconds(env.mrai_seconds + jitter);
+    elems_.emplace(prefix, std::move(e));
+    return false;
+}
+
 std::size_t MraiStore::purge(std::span<const MpPrefix> withdrawn) {
     std::size_t gone = 0;
     for (const MpPrefix& p : withdrawn) {

@@ -163,7 +163,10 @@ changed; the details are in the spec's own fact-check record.
    away; and each peer's withdrawal list is pruned to the prefixes its own Adj-RIB-Out holds
    **from the withdrawing peer**, with each survivor's MRAI deadline pushed out a full interval.
    A per-connection skip, or an unpruned list, both produce wire traffic the reference never
-   sends.
+   sends. `bgp_support_mrai_delayed_rtes_purge` is in the spec in full too (new §5.5a): besides
+   dropping a held advertisement it **creates** an MRAI entry for a withdrawn prefix the peer
+   never had, so that prefix's first later advertisement to that peer is delayed by a full
+   interval.
 
 ### A model limitation this exposed
 

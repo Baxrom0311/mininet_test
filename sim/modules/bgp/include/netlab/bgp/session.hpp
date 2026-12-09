@@ -56,9 +56,17 @@ public:
 
     // `bgp_support_rte_mrai_timer_check`. True == BGPC_MRAI_COMPLIANT.
     bool check(const MpPrefix& prefix, const Env& env, RteEntryPtr rte);
-    // `bgp_support_mrai_delayed_rtes_purge`: a withdrawal removes any pending advertisement for
-    // the same prefix, so a withdrawal is never queued behind one.
+    // `bgp_support_mrai_delayed_rtes_purge` for ONE prefix: a withdrawal drops any pending
+    // advertisement of that prefix, so a withdrawal is never queued behind one -- and if the
+    // prefix has NO entry in the store, one is created, with a deadline a full interval away and
+    // no route. That is deliberate in the reference: a prefix this peer was never sent still
+    // starts an MRAI interval here, so its first later advertisement to this peer is delayed.
+    // The jitter is drawn only on the creating path, which is the reference's draw order.
+    bool purge_one(const MpPrefix& prefix, const Env& env);
+    // The whole list, for a store whose family is configured. Returns how many held routes went.
     std::size_t purge(std::span<const MpPrefix> withdrawn);
+    // True when the store has an entry for that prefix at all.
+    bool has(const MpPrefix& prefix) const { return elems_.find(prefix) != elems_.end(); }
     // The routes whose deadline has arrived, in prefix order, removed from the store.
     std::vector<RteEntryPtr> take_due(SimTime now);
     // The earliest pending deadline, if any.
