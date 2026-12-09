@@ -20,7 +20,7 @@ talks to the kernel directly.
 | `tcb.hpp` | the TCB, the node-wide shared structure (parameters, node statistics, next port, node-failed flag), the event record and the child's parent memory |
 | `api.hpp/.cpp` | `netlab::tcp::TcpApi`: the application side of §9.1 (forced command interrupts with the command ICI installed, forced packet send for SEND, ports from the manager's next-available-port) |
 | `manager.hpp/.cpp` | `tcp_manager_v3`: 9 states, TCB list and dispatch table, connection ids, ephemeral ports, the four TCB lookups, command handling, segment demultiplexing, RSTs for unmatched segments, node and per-connection statistics |
-| `conn.hpp/.cpp` | `tcp_conn_v3`: the 12-state RFC 793 machine with the model's state names and 36 arcs, plus the whole data path |
+| `conn.hpp/.cpp` | `tcp_conn_v3`: the 12-state RFC 793 machine with the model's state names and the reference's 35 arcs (`CLOSED` is terminal and declares none, as in the reference), plus the whole data path |
 | `tcp.hpp/.cpp` | `register_tcp(Network&)`: formats plus both process models |
 
 `register_tcp` is idempotent about formats: a format another protocol module already registered
@@ -59,8 +59,41 @@ statistic of §10.1/§10.2.
    from its own event rather than from inside an indication.
 8. `tcp_seg_v2` carries an extra `set_options` mask and the application packets travel in a
    `tcp_data_v1` chain; both are invisible on the wire (spec §8.1).
+9. Reassembly and the send store work in whole application packets: a packet is attached to the
+   segment that carries its **last** byte, so a retransmission is clipped at packet granularity
+   (every packet ending at or below the old RCV.NXT is dropped). The reference clips at byte
+   granularity through a scratch buffer; the delivered byte stream is the same.
+10. `tcp_scoreboard_update_newack`'s `pipe -= acked + (last_retran_end - old SND.UNA)` branch is
+   guarded here with `old SND.UNA < last_retran_end`, so a stale `last_retran_end` cannot subtract
+   a wrapped sequence difference, and `pipe` is clamped at 0 after every update. The reference does
+   neither and lets `pipe` go negative until the next recovery re-initialises it; all use sites
+   treat a negative pipe as 0, so the two agree.
+11. `backoff_` is kept because the reference keeps it, and like the reference never reads it: a
+   backed-off `current_rto` stays in use until the next round-trip sample replaces it
+   (RFC 6298 §5.7), which is also why `Karn's Algorithm` has no observable effect here - its
+   RTO-skip branch is unreachable, since every retransmission path abandons the running
+   measurement and the next one is timed from the first byte the retransmission did not cover
+   (spec §5.5, test T-13).
+12. `OPEN_ACTIVE` on an existing connection id does not reach the arc LISTEN -> SYN_SENT: the
+   manager creates a fresh connection process for it, exactly as the reference does, so of the two
+   arcs that leave LISTEN for SYN_SENT only the `SEND` one is reachable. Both are nevertheless
+   correct: the SYN is built from the configured ISS, and a missing remote address or port turns
+   the event into ABORT_NO_RST before anything is sent.
 
 ## Determinism
+
+`collect_data` finds the packets a segment carries by binary search over the append-ordered send
+store, and the reassembly buffer is a deque that is appended to in order (it is merged, not
+re-sorted, and only if an append ever breaks the order), so neither the send nor the receive path
+is quadratic in the queue depth. Both were. Measured on a clean non-sanitised Release build,
+identical delivered bytes in every row:
+
+| scenario | before | after |
+|---|---|---|
+| 32000 x 1000-byte packets handed over in 1 batch | 599 ms | 214 ms |
+| the same in 256 batches (shallow send store) | 441 ms | 220 ms |
+| 16000 x 500-byte segments, receiver never drained | 1767 ms | 88 ms |
+| the same with the receiver draining | 344 ms | 107 ms |
 
 The module draws no random numbers. All timers are integer picosecond times: the slow-timer
 quantisation and the delayed-ACK grid are computed with integer division on `SimTime`, never with
@@ -85,7 +118,8 @@ segment byte-for-byte.
 | `test_sack.cpp` | option negotiation, block lists, hole-only retransmission, scoreboard clearing (T-17) |
 | `test_throughput.cpp` | the bandwidth-delay-product limit, the AIMD square-root law, SACK vs Reno ordering |
 | `test_stats.cpp` | every write point of a ten-packet transfer, the per-connection dimension and annotation (T-29, T-30) |
-| `test_determinism.cpp` | T-37 |
+| `test_determinism.cpp` | T-37, including a scenario in which both streams use the same initial sequence number, so the harness's drop filter cannot tell them apart by `(port, sequence)` alone |
+| `test_regress.cpp` | the invariants the review pass found broken: a retransmission overlapping RCV.NXT is delivered once, the advertised window stays inside the receive buffer, an initial sequence number above 2^31 behaves like a low one (urgent data, Karn, SACK recovery), a SEND on a listening connection emits nothing, a re-bound listener's statistics use the new connection id, `Active Connection Count` never goes negative, no resend requests ECT, a reordered stale acknowledgement leaves the sender probing, and SACK recovery retransmits one segment per hole |
 
 Not covered here: T-35/T-36 (TPAL and UDP sessions — other modules) and T-38 (the multi-seed
 comparison against a real OPNET run, which needs the validation harness).
