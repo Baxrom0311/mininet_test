@@ -257,34 +257,53 @@ Result<RunOutcome> run_mm1(const RunRequest& rq) {
     const double service_rate = param_or(c.model.params, "service_rate_bps", 9600);
     const double mean_size = param_or(c.model.params, "mean_size_bits", 1024);
     const double stream_delay = param_or(c.model.params, "stream_delay_s", 1e-3);
+    // Several independent queues, so a *stochastic* model can be cut more than two ways. With one
+    // chain the node names and the placement are exactly what they have always been, so the
+    // shipped case's numbers and its reference file are untouched.
+    const double chains_d = param_or(c.model.params, "chains", 1);
+    if (!(chains_d >= 1 && chains_d <= 64))
+        return fail(Errc::InvalidArgument, "parameter 'chains' must be in [1, 64]");
+    const auto chains = static_cast<std::uint32_t>(chains_d);
 
     process::Network net({.seed = rq.seed, .partitions = rq.partitions, .threads = rq.threads});
     process::models::register_std_models(net.models());
-    auto n_src = net.add_node("src", 0);
-    auto n_srv = net.add_node("srv", rq.partitions > 1 ? 1u : 0u);
-    if (!n_src || !n_srv) return fail(Errc::Run, "cannot create the M/M/1 nodes");
     process::ModuleAttrs sa;
     sa.process_model = "simple_source";
     process::ModuleAttrs qa;
     qa.process_model = "acb_fifo";
     process::ModuleAttrs ka;
     ka.process_model = "sink";
-    auto src = net.add_module(*n_src, "gen", process::ModuleKind::Processor, sa);
-    auto q = net.add_module(*n_srv, "queue", process::ModuleKind::Queue, qa);
-    auto sink = net.add_module(*n_srv, "sink", process::ModuleKind::Processor, ka);
-    if (!src || !q || !sink) return fail(Errc::Run, "cannot create the M/M/1 modules");
-    char buf[64];
-    std::snprintf(buf, sizeof buf, "exponential (%.17g)", 1.0 / lambda);
-    net.set_attr(*src, "Packet Interarrival Time", process::AttrValue{std::string(buf)});
-    std::snprintf(buf, sizeof buf, "exponential (%.17g)", mean_size);
-    net.set_attr(*src, "Packet Size", process::AttrValue{std::string(buf)});
-    net.set_attr(*src, "Start Time", process::AttrValue{0.0});
-    net.set_attr(*q, "service_rate", process::AttrValue{service_rate});
-    if (!net.add_stream(*src, *q,
-                        process::StreamAttrs{.src_index = 0, .dest_index = 0, .delay = SimTime::from_seconds(stream_delay)}))
-        return fail(Errc::Run, "cannot connect source to queue");
-    if (!net.add_stream(*q, *sink, process::StreamAttrs{.src_index = 0, .dest_index = 0}))
-        return fail(Errc::Run, "cannot connect queue to sink");
+    // The generator and its queue sit on consecutive partitions, so chain i occupies 2i and 2i+1
+    // modulo the partition count: every partition gets work and every chain keeps a cross-
+    // partition stream (whose 1 ms delay is the lookahead the partitioner needs). For one chain
+    // this is the original placement - src on 0, srv on 1 when there is more than one partition.
+    const std::uint32_t parts = rq.partitions == 0 ? 1u : rq.partitions;
+    std::vector<process::ObjId> srcs, sinks;
+    for (std::uint32_t i = 0; i < chains; ++i) {
+        const std::string suffix = chains == 1 ? std::string{} : std::to_string(i + 1);
+        auto n_src = net.add_node("src" + suffix, static_cast<kernel::PartitionId>((2 * i) % parts));
+        auto n_srv = net.add_node("srv" + suffix, static_cast<kernel::PartitionId>((2 * i + 1) % parts));
+        if (!n_src || !n_srv) return fail(Errc::Run, "cannot create the M/M/1 nodes");
+        auto src = net.add_module(*n_src, "gen", process::ModuleKind::Processor, sa);
+        auto q = net.add_module(*n_srv, "queue", process::ModuleKind::Queue, qa);
+        auto sink = net.add_module(*n_srv, "sink", process::ModuleKind::Processor, ka);
+        if (!src || !q || !sink) return fail(Errc::Run, "cannot create the M/M/1 modules");
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "exponential (%.17g)", 1.0 / lambda);
+        net.set_attr(*src, "Packet Interarrival Time", process::AttrValue{std::string(buf)});
+        std::snprintf(buf, sizeof buf, "exponential (%.17g)", mean_size);
+        net.set_attr(*src, "Packet Size", process::AttrValue{std::string(buf)});
+        net.set_attr(*src, "Start Time", process::AttrValue{0.0});
+        net.set_attr(*q, "service_rate", process::AttrValue{service_rate});
+        if (!net.add_stream(*src, *q,
+                            process::StreamAttrs{.src_index = 0, .dest_index = 0,
+                                                 .delay = SimTime::from_seconds(stream_delay)}))
+            return fail(Errc::Run, "cannot connect source to queue");
+        if (!net.add_stream(*q, *sink, process::StreamAttrs{.src_index = 0, .dest_index = 0}))
+            return fail(Errc::Run, "cannot connect queue to sink");
+        srcs.push_back(*src);
+        sinks.push_back(*sink);
+    }
 
     if (auto r = net.run_until(SimTime::from_seconds(c.duration_s)); !r)
         return fail(Errc::Run, "the M/M/1 run was refused by the engine");
@@ -304,12 +323,14 @@ Result<RunOutcome> run_mm1(const RunRequest& rq) {
     // two counting processes that live in different modules. The runner builds it from their own
     // sample series, time-averaged over the measurement window, and hands it over as a derived
     // number (see the case's comment on that statistic).
+    // With several chains the number in the system is per chain; the case that declares this
+    // derived statistic is the single-chain one, so it is built from the first chain.
     const Window win = c.window();
     std::vector<SimTime> arrivals, departures;
-    if (const auto* a = net.local_stat(*src, "Generator.Traffic Sent (packets/sec)"))
+    if (const auto* a = net.local_stat(srcs.front(), "Generator.Traffic Sent (packets/sec)"))
         for (const auto& s : *a)
             if (s.value == 1.0) arrivals.push_back(s.time);  // the source writes 1 then 0 per packet
-    if (const auto* d = net.local_stat(*sink, "Traffic Sink.Traffic Received (packets)"))
+    if (const auto* d = net.local_stat(sinks.front(), "Traffic Sink.Traffic Received (packets)"))
         for (const auto& s : *d) departures.push_back(s.time);
     if (!arrivals.empty() && !departures.empty()) {
         std::size_t ia = 0, id = 0;

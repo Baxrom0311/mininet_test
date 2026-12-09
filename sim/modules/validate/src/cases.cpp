@@ -51,6 +51,12 @@ ValidationCase ptp_link() {
     c.seeds = seed_range(1, 3);  // deterministic: different seeds must give identical numbers
     c.duration_s = 100.0;
     c.warmup_s = 10.0;
+    // Two partitions and two threads, so the suite that gates CI runs the parallel engine and not
+    // only the serial one. The numbers must be bit-identical to the single-threaded ones (that is
+    // the contract, and `netlab-validate determinism` checks it over seven configurations), so
+    // this costs nothing in confidence and buys the one thing the gate was missing.
+    c.partitions = 2;
+    c.threads = 2;
     c.stats = {
         stat("l1", "point-to-point.throughput (bits/sec) -->", Reduction::SumPerTime, "link throughput", "bits/sec",
              EquivalenceBand{.absolute = 1e-6, .relative = 1e-9}, "...l1.point-to-point.throughput (bits/sec)->",
@@ -91,6 +97,11 @@ ValidationCase mm1_queue() {
     c.seeds = seed_range(1001, 20);
     c.duration_s = 2000.0;
     c.warmup_s = 200.0;
+    // See the note on the point-to-point case: the gate runs the parallel engine. Here the
+    // generator and its queue land on different partitions, so the 1 ms stream delay is the
+    // lookahead and events really do cross a partition boundary.
+    c.partitions = 2;
+    c.threads = 2;
     c.stats = {
         stat("srv.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean, "sojourn time", "sec",
              EquivalenceBand{.relative = 0.08}, "...sink.Traffic Sink.End-to-End Delay (seconds)",

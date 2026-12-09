@@ -359,6 +359,45 @@ TEST_CASE("the numbers are identical for 1/2/4 partitions and 1/2/4/8 threads", 
         INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
         CHECK(r.has_value());
     }
+    SECTION("four independent M/M/1 chains, so a *stochastic* model cut four ways") {
+        // The risk the contract is about is per-node random streams and event ordering changing
+        // when the partitioner cuts a randomised model several ways. With one chain the M/M/1 case
+        // only ever occupies two partitions however many are asked for, and the only model that
+        // reached four was the point-to-point one, which has no randomness at all. Four chains
+        // spread over 2i / 2i+1 give every one of four partitions work and a cross-partition
+        // stream, with twelve independent random streams in play.
+        ValidationCase c = shrink(shipped(cat, "mm1-queue"), 3, 10.0, 120.0, 0.2);
+        c.model.params["chains"] = 4;
+        c.stats.clear();
+        for (int i = 1; i <= 4; ++i) {
+            const std::string owner = "srv" + std::to_string(i) + ".sink";
+            StatTarget delay;
+            delay.key = StatKey{owner, "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean};
+            delay.title = "sojourn time of chain " + std::to_string(i);
+            delay.unit = "sec";
+            delay.band = EquivalenceBand{.relative = 0.2};
+            c.stats.push_back(delay);
+            StatTarget rate = delay;
+            rate.key = StatKey{owner, "Traffic Sink.Traffic Received (packets/sec)", Reduction::SumPerTime};
+            rate.title = "packet rate of chain " + std::to_string(i);
+            rate.unit = "packets/sec";
+            c.stats.push_back(rate);
+        }
+        auto r = check_determinism(c, builtin_runners(), options("det-mm1-chains", shipped_reference_root()), configs);
+        INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
+        CHECK(r.has_value());
+
+        SECTION("and the four chains really are four different random streams") {
+            // A determinism check passes trivially if every chain produces the same number, so
+            // show that they do not.
+            auto one = run_case(c, builtin_runners(), options("det-mm1-chains-run", shipped_reference_root()));
+            REQUIRE(one.has_value());
+            REQUIRE(one->comparisons.size() == 8);
+            CHECK(one->comparisons[0].ours.mean != one->comparisons[2].ours.mean);
+            CHECK(one->comparisons[0].ours.mean != one->comparisons[4].ours.mean);
+            for (const auto& cmp : one->comparisons) CHECK(cmp.ours.n == c.seeds.size());
+        }
+    }
     SECTION("the shared bus, where every station draws from its own stream") {
         ValidationCase c = shrink(shipped(cat, "aloha-bus-collisions"), 2, 2.0, 10.0, 0.2);
         c.model.params["stations"] = 30;
