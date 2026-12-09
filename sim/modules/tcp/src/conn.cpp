@@ -1810,6 +1810,7 @@ void TcpConn::fast_retransmit() {
         if (sack_active_ && in_sack_recovery()) {
             pipe_ += len;
             last_retran_end_ = snd_una_ + len;
+            sack_mark_retransmitted(snd_una_, len);
         }
     }
     if (flavour_ == Flavour::tahoe) {
@@ -1878,17 +1879,19 @@ void TcpConn::sack_option_process(const SegFields& f, std::uint32_t acked, Seq o
         Seq start = seq_lt(b.left, snd_una_) ? snd_una_ : b.left;
         Seq end = b.right;
         std::uint32_t fresh = seq_len(end, start);
+        // `retran_end` is how far the hole *before* this block has been retransmitted; a new
+        // entry starts at the current left edge of the send window.
+        Seq retran_end = snd_una_;
         // Merge with the existing entries, counting only the newly SACKed bytes.
         for (auto it = board_.begin(); it != board_.end();) {
             if (seq_lt(it->end, start) || seq_lt(end, it->start)) {
                 ++it;
                 continue;
             }
-            const std::uint32_t overlap_start = seq_lt(it->start, start) ? seq_len(start, it->start) : 0;
-            (void)overlap_start;
             const Seq merged_start = seq_min(it->start, start);
             const Seq merged_end = seq_max(it->end, end);
             const std::uint32_t old_len = seq_len(it->end, it->start);
+            if (seq_gt(it->retran_end, retran_end)) retran_end = it->retran_end;
             start = merged_start;
             end = merged_end;
             fresh = seq_len(end, start) > old_len ? seq_len(end, start) - old_len : 0;
@@ -1897,7 +1900,7 @@ void TcpConn::sack_option_process(const SegFields& f, std::uint32_t acked, Seq o
         ScoreEntry e;
         e.start = start;
         e.end = end;
-        e.retran_end = start;
+        e.retran_end = seq_lt(retran_end, start) ? retran_end : start;
         board_.push_back(e);
         std::stable_sort(board_.begin(), board_.end(),
                          [](const ScoreEntry& a, const ScoreEntry& b2) { return seq_lt(a.start, b2.start); });
@@ -1952,7 +1955,7 @@ void TcpConn::sack_retransmit_loop() {
         bool found = false;
         for (ScoreEntry& e : board_) {
             if (seq_lt(hole_start, e.start)) {
-                const Seq from = seq_max(hole_start, e.retran_end);
+                const Seq from = seq_lt(e.retran_end, e.start) ? seq_max(hole_start, e.retran_end) : e.start;
                 if (seq_lt(from, e.start)) {
                     const std::uint32_t len = std::min<std::uint32_t>(seq_len(e.start, from), snd_mss_);
                     if (cwnd_ <= static_cast<std::uint32_t>(std::max<std::int64_t>(pipe_, 0))) return;
@@ -1981,6 +1984,20 @@ void TcpConn::sack_retransmit_loop() {
             more_retran_ = false;
             return;
         }
+    }
+}
+
+// Records that [from, from+len) of a hole has been retransmitted, so the scoreboard does not
+// offer it again.
+void TcpConn::sack_mark_retransmitted(Seq from, std::uint32_t len) {
+    Seq hole_start = snd_una_;
+    for (ScoreEntry& e : board_) {
+        if (seq_lt(hole_start, e.start) && seq_geq(from, hole_start) && seq_lt(from, e.start)) {
+            const Seq reached = seq_min(from + len, e.start);
+            if (seq_gt(reached, e.retran_end)) e.retran_end = reached;
+            return;
+        }
+        hole_start = seq_max(hole_start, e.end);
     }
 }
 

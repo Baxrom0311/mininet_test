@@ -146,6 +146,7 @@ private:
     void sack_option_process(const SegFields& f, std::uint32_t acked, Seq old_una);
     void sack_cumulative_ack(Seq ack, std::uint32_t acked, Seq old_una);
     void sack_retransmit_loop();
+    void sack_mark_retransmitted(Seq from, std::uint32_t len);
     void sack_list_add(Seq start, Seq end);
     void sack_list_trim();
     std::uint32_t sacked_bytes() const;
