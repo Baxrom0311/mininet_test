@@ -119,13 +119,35 @@ delivery mechanism and the registry publication.
 
 ## Tests
 
-`netlab_rtesupport_tests`, 143 cases. The acceptance tests of spec 25 are named after their
+`netlab_rtesupport_tests`, 165 cases. The acceptance tests of spec 25 are named after their
 numbers; `test_acceptance.cpp` adds a five-node line topology whose converged table is written out
 by hand entry by entry, with hand-computed install times (`|i − j| × link delay`) and a
 hand-computed convergence time of `(N−1) × link delay`, a redistribution scenario in which a second
 protocol takes every prefix over at distance 110 and leaves the first as the backup, a
 failure/recovery scenario that promotes a static backup and then loses the prefix again, and an
 interface failure that withdraws its connected and local routes.
+
+`test_regressions.cpp` holds one case per defect the module's three wave-4 reviewers found, each
+named after it and each written so that it fails on the code as it stood before the fix. Where the
+fix is a `Deviations` flag the case has a flag-off section that reproduces the original behaviour.
+
+## API changes made while fixing the reviewers' findings
+
+Everything below is source-compatible for a caller that does not want the new behaviour, except
+the one removal.
+
+| Change | Why |
+|---|---|
+| `withdraw_connected_routes_of` gains a defaulted `bool manet` | the withdrawal has to build the same prefix the insert did (spec 12) |
+| `Fib::register_routing_process` and `RouteApi::register_routing_process` gain a defaulted `std::vector<RouteProto> redist_sources` | the redistribution filter the standalone FIB has no matrix to compute; empty means "no redistribution", so an existing caller stops receiving interrupts it never asked for |
+| `RoutingProcess` (ip) gains `redist_sources` and `redistributes_from` | same |
+| `CoreSetup` gains `bool record_history` | the per-update history vectors are opt-in |
+| `RoutingCore` gains `stat_handles` | the six statistics are registered once |
+| `Deviations` gains `fix_empty_update_hop_list` | 22.22 |
+| `PolicyEngine::ConfigError` gains `RouteMapNextLoop` | 22.23 |
+| `interpret_metric_cell(RouteProto, double)` added | a vendor-matrix cell that is not a sentinel is a metric |
+| `Prefix::contains_address(const Address&)` added | the family-generic containment test the re-checks need |
+| **`LogKind::InvalidRoutingTable` removed** | the real model has one log writer for the recursive lookup's two exits, and a rejected insertion writes no entry at all (spec 20). Use `LogKind::RecursiveLookupLoop` |
 
 ## The control-plane process's in-memory history
 
