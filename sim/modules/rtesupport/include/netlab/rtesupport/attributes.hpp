@@ -60,7 +60,7 @@ const std::vector<AdminWeightDefault>& administrative_weight_defaults();
 // The default administrative distance of a route source, as the owning protocol's attribute
 // default says. OSPF, EIGRP and BGP have several, so the generic form returns the one the spec
 // lists first (intra-area / internal / EBGP).
-std::int64_t default_admin_distance(RouteProto p);
+std::int64_t default_admin_weight(RouteProto p);
 // The symbol map offered on the OSPF and EIGRP administrative-weight attributes.
 const std::vector<double>& administrative_weight_symbols();
 

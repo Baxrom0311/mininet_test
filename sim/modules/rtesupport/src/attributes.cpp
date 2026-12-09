@@ -187,7 +187,7 @@ const std::vector<double>& administrative_weight_symbols() {
     return v;
 }
 
-std::int64_t default_admin_distance(RouteProto p) {
+std::int64_t default_admin_weight(RouteProto p) {
     switch (p) {
         case RouteProto::DirectlyConnected:
         case RouteProto::Local: return 0;
