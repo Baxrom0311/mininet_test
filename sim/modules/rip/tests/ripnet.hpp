@@ -119,6 +119,10 @@ inline RipConfig rip_cfg(std::size_t n, const std::string& start_time = "constan
 struct PeerSend {
     double at = 10.0;
     std::string dest;  // dotted: the subnet broadcast of the link, or the router's own address
+    // The source address of this datagram; empty means the peer's own `PeerHooks::src`. A test
+    // that needs two gateways on one subnet gives each transmission its own source, which is
+    // exactly how RIP tells its neighbours apart (spec 11.2).
+    std::string src;
     RteUpdateSet updates;
     int command = RIPC_COMMAND_RESPONSE;
     int version = static_cast<int>(VersionMode::RIPv1);
@@ -235,7 +239,8 @@ private:
         (void)op_ici_attr_set_int64(*ici, "local_port", RIPC_PORT_NUMBER);
         (void)op_ici_attr_set_int64(*ici, "rem_port", RIPC_PORT_NUMBER);
         (void)op_ici_attr_set_int32(*ici, "rem_addr", static_cast<std::int32_t>(a4(spec.dest).value()));
-        (void)op_ici_attr_set_int32(*ici, "src_addr", static_cast<std::int32_t>(a4(hooks_->src).value()));
+        const std::string& src = spec.src.empty() ? hooks_->src : spec.src;
+        (void)op_ici_attr_set_int32(*ici, "src_addr", static_cast<std::int32_t>(a4(src).value()));
         (void)op_ici_attr_set_int64(*ici, "strm_index", hooks_->iface);
         (void)op_ici_attr_set_int64(*ici, "connection_class", CONNECTION_CLASS_1);
         (void)op_ici_install(std::move(*ici));
