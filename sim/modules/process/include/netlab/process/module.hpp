@@ -248,7 +248,7 @@ private:
     KpResult<Evhandle> post(ProcessorModule& dest, SimTime at, std::shared_ptr<Envelope> env);
     void stat_wires_evaluate(int stat_index, double old_v, double new_v);
     void report_fsm_error(const Process& p, const FsmError& e);
-    void dispatch(const Interrupt& in, ProHandle target);
+    KpStatus dispatch(const Interrupt& in, ProHandle target);
     void reap();
     void schedule_regular();
     std::shared_ptr<Envelope> make_envelope(IntrptType type, int code, int index, ProHandle target) const;

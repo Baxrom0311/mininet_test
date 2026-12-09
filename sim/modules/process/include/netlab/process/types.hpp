@@ -75,6 +75,7 @@ enum class KpError {
     Running,         // structural change while the simulation runs
     Duplicate,
     Disabled,        // module disabled after an error
+    Reentrant,       // the target process is already executing (nested invocation refused)
 };
 std::string_view to_string(KpError e);
 

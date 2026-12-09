@@ -134,6 +134,16 @@ void ProcessorModule::report_fsm_error(const Process& p, const FsmError& e) {
 
 KpStatus ProcessorModule::run_process(Process& p, InvokeMode mode, ProHandle invoker, void* argmem) {
     if (p.engine_.failed()) return kp_fail(KpError::FsmError);
+    // An FSM has one current state, so a process that is already on the invocation stack cannot
+    // be entered again (op_pro_invoke of itself or of an ancestor, a forced send or an access
+    // interrupt that loops back into a running module). Refuse and report instead of corrupting
+    // the state machine.
+    if (p.active_ != 0) {
+        net_->report(RunError{RunError::Kind::Kp, self_,
+                              hname_ + " [" + p.fsm().model + "]: nested invocation of a process that is already running",
+                              now()});
+        return kp_fail(KpError::Reentrant);
+    }
     Process* prev = cur_proc_;
     const InvokeMode prev_mode = p.mode_;
     const ProHandle prev_inv = p.invoker_;
@@ -156,15 +166,15 @@ KpStatus ProcessorModule::run_process(Process& p, InvokeMode mode, ProHandle inv
     return {};
 }
 
-void ProcessorModule::dispatch(const Interrupt& in, ProHandle target) {
+KpStatus ProcessorModule::dispatch(const Interrupt& in, ProHandle target) {
     if (!target.valid()) target = root_;
     Process* p = process(target);
     if (!p) {
         net_->log(hname_ + ": " + std::string(to_string(in.type)) + " interrupt for a destroyed process dropped",
                   self_, in.time);
-        return;
+        return kp_fail(KpError::InvalidProcess);
     }
-    (void)run_process(*p, InvokeMode::Indirect, ProHandle{}, nullptr);
+    return run_process(*p, InvokeMode::Indirect, ProHandle{}, nullptr);
 }
 
 KpStatus ProcessorModule::invoke(ProHandle h, void* argmem) {
@@ -375,17 +385,29 @@ KpStatus ProcessorModule::deliver_now(ProcessorModule& dest, Interrupt in, packe
     if (pk) {
         if (in.strm < 0 || static_cast<std::size_t>(in.strm) >= dest.in_.size()) return kp_fail(KpError::InvalidStream);
     }
+    {  // refuse before the packet is handed over, so the caller still owns it
+        const ProHandle t = target.valid() ? target : dest.root_;
+        const Process* p = dest.process(t);
+        if (p && p->active_ != 0) {
+            net_->report(RunError{RunError::Kind::Kp, self_,
+                                  hname_ + ": nested " + std::string(to_string(in.type)) + " delivery to " +
+                                      dest.hname_ + " whose process is already running",
+                                  in.time});
+            return kp_fail(KpError::Reentrant);
+        }
+    }
     ScopedContext sc(&dest, &*ctx2, &in);
     ++dest.nesting_;
     ++dest.handled_;
     if (pk) dest.in_[static_cast<std::size_t>(in.strm)].queue.push_back(std::move(*pk));
+    KpStatus r;
     if (in.type == IntrptType::Stat && in.stat >= 0 && static_cast<std::size_t>(in.stat) < dest.instat_.size()) {
         dest.instat_[static_cast<std::size_t>(in.stat)].value = in.stat_value;
         dest.instat_[static_cast<std::size_t>(in.stat)].written = true;
     }
-    dest.dispatch(in, target);
+    r = dest.dispatch(in, target);
     if (--dest.nesting_ == 0) dest.reap();
-    return {};
+    return r;
 }
 
 void ProcessorModule::handle(kernel::Context& ctx, const kernel::Message& msg) {

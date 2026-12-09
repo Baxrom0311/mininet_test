@@ -57,6 +57,7 @@ std::string_view to_string(KpError e) {
         case KpError::CrossPartition: return "cross-partition delivery";
         case KpError::WrongInterrupt: return "wrong interrupt type";
         case KpError::SimEnded: return "simulation ended";
+        case KpError::Reentrant: return "process already executing";
         case KpError::FsmError: return "fsm error";
         case KpError::Running: return "simulation running";
         case KpError::Duplicate: return "duplicate";

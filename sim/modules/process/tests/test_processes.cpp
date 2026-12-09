@@ -173,3 +173,45 @@ TEST_CASE("module memory, tags, invalid handles, child slots are reused with new
     CHECK(gen_bumped);
     CHECK(net.module(pm)->live_processes() == 2);
 }
+
+TEST_CASE("a process that is already running cannot be entered again") {
+    Network net({.seed = 1});
+    auto a = add_scripted(net, "a");
+    auto b = add_scripted(net, "b");
+    const ObjId am = add_proc(net, "n", "a", "a");
+    const ObjId bm = add_proc(net, "n", "b", "b");
+    // a -> b forced, b -> a forced: b's executive sends straight back into the running a
+    REQUIRE(net.add_stream(am, bm, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Forced}));
+    REQUIRE(net.add_stream(bm, am, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Forced}));
+
+    KpError self_invoke = KpError::NoContext;
+    KpError pingpong = KpError::NoContext;
+    bool self_invoke_seen = false, pingpong_seen = false;
+    a->on_init = [&](Process&) { REQUIRE(op_intrpt_schedule_self(sec(1), 0)); };
+    a->on_intrpt = [&](Process&, const Interrupt& in) {
+        if (in.type != IntrptType::Self) return;
+        // op_pro_invoke of the running process itself
+        auto r = op_pro_invoke(*op_pro_self(), nullptr);
+        self_invoke_seen = true;
+        self_invoke = r ? KpError::Unimplemented : r.error();
+        auto pk = op_pk_create(64);
+        REQUIRE(pk);
+        (void)op_pk_send_forced(std::move(*pk), 0);  // nests into b
+    };
+    b->on_intrpt = [&](Process&, const Interrupt& in) {
+        if (in.type != IntrptType::Stream) return;
+        auto pk = op_pk_create(64);
+        REQUIRE(pk);
+        auto r = op_pk_send_forced(std::move(*pk), 0);  // back into a, which is still running
+        pingpong_seen = true;
+        pingpong = r ? KpError::Unimplemented : r.error();
+    };
+    REQUIRE(net.run_until(sec(2)));
+    CHECK(self_invoke_seen);
+    CHECK(self_invoke == KpError::Reentrant);
+    CHECK(pingpong_seen);
+    CHECK(pingpong == KpError::Reentrant);
+    const auto errs = net.errors();
+    REQUIRE(errs.size() == 2);
+    CHECK(errs[0].kind == RunError::Kind::Kp);
+}
