@@ -62,6 +62,20 @@ and recovery interrupts last), §4.4 (the withdrawal list is NIL when empty and 
 Adj-RIB-In order), §12.4 (the scan's FIB-change early-out), §12.5 (`bgp_fast_fail_notify` invokes
 one child inside the current interrupt rather than scheduling a new one).
 
+### Corrections the implementation pass made
+
+A third agent then implemented the module (`sim/modules/bgp`, see `sim/docs/bgp.md`) and corrected
+five more claims. Each one was re-derived from the same primary sources before the text was
+changed, and each is marked in place in the section it affects.
+
+| § | what was wrong | now |
+|---|---|---|
+| 3.2 | `Active`'s executives were not described, and the `BGP_CHILD_IND` row's empty action read as "nothing happens" | §3.2.1 added: `Active`'s **exit** executives are where the speaker processes the withdrawal list a child parked, with the interrupt code as the calling peer id. Without them a hold-timer teardown never withdraws its routes |
+| 3.7 | the IDLE+`Cease` reaping rule was read as "i.e. closed by collision resolution" | the catch-all teardown branch of §4.4 records `Cease` too, so an AS mismatch or a peer reset also reaps the child; an AS mismatch is terminal |
+| 4.4, 7.5.1, 18.3 row 20 | `MAX_RETRY_COUNT_REACHED` was presented as a live branch of `IDLE`'s enter executives, and the session was said to stay in `IDLE` after the cap | the counter is zeroed by the first statement of the body, so that branch is **unreachable**: the give-up records `Tcp_Abort`, never `Max_Retries`, and arms the Restart timer, so the cycle repeats |
+| 7.3 | the OPEN's `My Autonomous System` and `BGP Identifier` were listed as signed integers with no note | both carry unsigned quantities their signed slots cannot hold; the note and the port's choice are recorded in §7.3 |
+| 20 test 19 | the four opens were spaced by the ConnectRetry period alone | plus the transport's own give-up time, and the recorded error code is `Tcp_Abort` |
+
 Everything else in this document was re-checked against the sources and found correct, including
 both FSM tables and their condition order, the four timers, all four packet formats and their
 arithmetic, the UPDATE size formula and its two defects, the nine-rule decision process and its
@@ -455,6 +469,35 @@ order shown and takes the first that is true (`FSM_INIT_COND` then successive `F
 e.g. in `Active` a `TCP_OPEN_IND` wins over `TCP_INTRPT`, and `TCP_PK_RCVD` is the last resort for
 stream interrupts. **VERIFIED** `[bgp.c]`.
 
+#### 3.2.1 `Active`'s executives (added by the `bgp` module)
+
+The table above shows the `BGP_CHILD_IND` transition with no action, which is correct — the work
+is in `Active`'s **exit** executives, which the original draft did not describe at all. Without
+them a session torn down by its own hold timer leaves its routes in the Loc-RIB for ever, because
+nothing processes the withdrawal list the child parked. **VERIFIED** `[bgp.c]` (`Active`'s
+`state2_exit_exec` block, read in full):
+
+```
+intrpt_type = interrupt type
+if intrpt_type is stream:
+    num_pkts = transport_ici."packet count"        # what drives the Receive loop, 3.3
+elif intrpt_type is process and intrpt_code != IPC_EXT_RTE_REMOTE_INTRPT_CODE:
+    # The interrupt CODE is the calling peer id (4.4 pokes the parent with it).
+    calling_peer_id = intrpt_code
+    conn = connection whose peer_id == calling_peer_id
+    if conn.unreachable_rte_exists:
+        conn.unreachable_rte_exists = false
+        process_unfeasible_routes(conn.unreachable_rte_list, calling_peer_id)
+        if that list is now empty: free it and set it to none
+        n = size of the speaker's new_rte_list
+        if n > 0 or conn.unreachable_rte_list != none:
+            propagate_new_routes(conn.unreachable_rte_list, n, calling_peer_id)
+            drain n entries from the head of new_rte_list
+            destroy the withdrawal list and set it to none
+```
+
+`Active`'s **enter** executives only refresh the debugger tag. **VERIFIED** `[bgp.c]`.
+
 ### 3.3 The receive loop
 
 `Receive` / `Data Arrival` / `Update Message` form a loop that drains **all** packets TCP handed up
@@ -632,9 +675,13 @@ destroy the transport ICI
 Two facts a port must keep:
 
 - **This is the only place a `bgp_conn` child is ever destroyed.** The child is reaped only when it
-  is already in `IDLE` **and** its recorded error code is `Cease` — i.e. it was closed by collision
-  resolution. A child that went to `IDLE` for any other reason is kept alive so it can retry.
-  **VERIFIED** `[bgp.c]` (the guarded `bgp_neighbor_connection_delete` call and the comment).
+  is already in `IDLE` **and** its recorded error code is `Cease`. **Correction (`bgp` module):**
+  the original draft read that as "i.e. it was closed by collision resolution", but `Cease` is also
+  what the **catch-all** teardown branch of §4.4 records, which is the branch an AS mismatch
+  (§4.11) or a peer reset takes. So those connections are reaped too, and an AS mismatch is
+  terminal: the connection record disappears rather than retrying. A child that went to `IDLE` with
+  any other error code is kept alive so it can retry. **VERIFIED** `[bgp.c]` (the guarded
+  `bgp_neighbor_connection_delete` call) and `[conn.c]` (the `else` branch that writes `Cease`).
 - A `Fin_Received` indication is swallowed here, so a peer's half-close does not reach the child at
   all. **VERIFIED** `[bgp.c]`.
 
@@ -779,7 +826,7 @@ if conn.state != Idle:                     # i.e. this is a real teardown
             poke the PARENT with a process interrupt at the current time, code = my peer id
         if conn.locally_initiated:
             start the Restart timer (60 s)
-    elif MAX_RETRY_COUNT_REACHED:
+    elif MAX_RETRY_COUNT_REACHED:               # DEAD: see the correction below
         conn.error_code = Max_Retries           # nothing to withdraw
     elif interrupt type is failure:
         (do nothing)
@@ -804,6 +851,23 @@ if conn.state != Idle:                     # i.e. this is a real teardown
         # NOTE: no Restart timer in this branch
 conn.state = Idle
 ```
+
+**Correction (`bgp` module, verified against `[conn.c]`): the `MAX_RETRY_COUNT_REACHED` branch of
+these enter executives is unreachable.** `connect_retry_count = 0` is the *first* statement of the
+body, and `MAX_RETRY_COUNT_REACHED` is `connect_retry_count > 3 && status != Established`, so by the
+time the branch chain is evaluated the counter is 0 and the condition is false. The consequences,
+all **VERIFIED** `[conn.c]` (the reset at the top of the `state0_enter_exec` block precedes the
+`else if (MAX_RETRY_COUNT_REACHED)` test):
+
+- `BgpC_Error_Code_Max_Retries` is **never** recorded anywhere (correcting §7.5.1, which lists it
+  among the codes that are "only ever recorded");
+- a give-up after the retry cap takes the **TCP-abort** branch instead, because the interrupt that
+  carried the FSM into `IDLE` is the transport's abort indication, so the error code is `Tcp_Abort`
+  and the routes are withdrawn;
+- and that branch **does** arm the Restart timer when this node opened actively, so the connection
+  comes back to `CONNECT` 60 s later and the whole retry cycle repeats. §18.3 row 20's "after the
+  cap the session stays in `IDLE` for good unless recovery or the periodic scan revives it" is
+  therefore wrong.
 
 Three asymmetries a reimplementation must reproduce exactly:
 
@@ -1392,6 +1456,15 @@ Facts a reimplementation must copy:
   (`op_pk_nfd_get(pk, "Hold Time", &incoming_hold_time)` where the variable is `double`).
   **VERIFIED** `[pk]` (type `floating point`, byte order `big endian` with no "signed"),
   `[conn.c]`.
+- **`My Autonomous System` and `BGP Identifier` carry unsigned quantities that their decoded
+  "signed, big endian" slots cannot hold** — an AS number up to 65535 and a whole IPv4 address. On
+  the reference an AS above 32767, or an identifier above 127.255.255.255, therefore wraps when the
+  field is read back as a signed integer. Added by the `bgp` module, which declares both fields
+  unsigned at the reference's widths so the value round-trips; nothing in either process model ever
+  reads these fields as negative, so the choice is invisible except for AS numbers and identifiers
+  in the upper half of their range. **UNVERIFIED** as a run-time behaviour (what the reference does
+  with AS 65001 was not observed); **VERIFIED** `[pk]` that the slots decode as signed and
+  `[conn.c]` that the two fields are read into plain `int`s.
 - `Optional Prameter Length` is spelled with that typo in the model, and must be spelled that way if
   we want trace/field-name compatibility. Both optional-parameter fields are 0 bits and unset; their
   field descriptions say optional parameters are not used.
@@ -1588,8 +1661,9 @@ numbering. Codes observed being sent:
 | `Cease` | 8 | a duplicate connection is being closed on request from the parent; or the peer's OPEN carried a mismatched or zero AS number | `[conn.c]` `OPEN_SENT`/`OPEN_CONFIRM` exit execs |
 
 Codes that are only ever **recorded** in `conn.error_code` and never put on the wire:
-`Max_Retries` (5), `Tcp_Abort` (6), `Fast_Fallover` (7), `Cease` (8, in the catch-all teardown
-branch). `Message_Header` (0), `Open_Message` (1), `Update_Message` (2) and `FSM` (4) are defined
+`Tcp_Abort` (6), `Fast_Fallover` (7), `Cease` (8, in the catch-all teardown branch). `Max_Retries`
+(5) is never recorded either, because the branch that would write it is unreachable (§4.4's
+correction). `Message_Header` (0), `Open_Message` (1), `Update_Message` (2) and `FSM` (4) are defined
 but I found no send site for any of them. **VERIFIED** `[conn.c]` (every
 `bgp_conn_notification_message_send` call site and every `conn_info_ptr->error_code =` assignment in
 the file).
@@ -3496,7 +3570,7 @@ code does something its own comments say it should not.
 | # | RFC 4271 | OPNET 14.5 | kind | evidence |
 |---|---|---|---|---|
 | 19 | the six states, with explicit `ManualStart` / `ManualStop` and `AutomaticStart` events | six states plus a forced `Init`; events are OPNET interrupts, and there is no administrative stop | simplification | `[conn.c]`, §4.2 |
-| 20 | `ConnectRetryCounter` grows without a cap and `ConnectRetryTimer` backs off exponentially | a hard cap of 3 attempts (`MAX_CONNECT_RETRY_COUNT`), no exponential back-off, and after the cap the session stays in `IDLE` for good unless recovery or the periodic scan revives it | deliberate | `[conn.c]` (the comment next to `RESTART_TIMER_VALUE` says the connection is reattempted only once so back-off is unnecessary) |
+| 20 | `ConnectRetryCounter` grows without a cap and `ConnectRetryTimer` backs off exponentially | a hard cap of 3 attempts (`MAX_CONNECT_RETRY_COUNT`) and no exponential back-off. **Corrected by the `bgp` module:** the session does *not* stay in `IDLE` for good — the give-up takes the TCP-abort branch of §4.4 (the `MAX_RETRY_COUNT_REACHED` branch above it is unreachable), which arms the Restart timer whenever this node opened actively, so the cap-plus-60-s cycle repeats indefinitely | deliberate, with a defect | `[conn.c]` (the counter reset at the top of `IDLE`'s enter executives, and the comment next to `RESTART_TIMER_VALUE`) |
 | 21 | `Active` means "listening for an inbound connection" | `ACTIVE` means "the outbound open failed, wait out ConnectRetry" | simplification | `[conn.c]`, §4.8 |
 | 22 | collisions are resolved in `OpenSent`, `OpenConfirm` and `Established` | only in `OpenConfirm` and `Established`; any other state means "not a collision" | simplification | `[bgp.c]`, §3.5 |
 | 23 | on a collision tie the comparison is on BGP identifiers; equal identifiers are an error | strictly `peer_id > my_id`, so an exact tie keeps the locally initiated connection | simplification | `[bgp.c]` |
@@ -3678,7 +3752,10 @@ already **implemented** or **adapted**:
 | `prg_cmo_define` / `prg_cmo_alloc` | unimplemented | the AS-path value arrays come from a chunked-memory object (`bgp_as_path_list_cmh`). Note the names carry **no** `op_` prefix — they are `prg_cmo_*`, which is why they do not appear in the `op_*` count above — and nothing in BGP calls a `cmo` *dealloc* at all; the arrays are released with `op_prg_mem_free` | not needed: same reasoning |
 
 So the **one blocking gap is `op_stat_rename`**, and the one that gates a named feature is
-`op_prg_gdf_read`. Both are small. I recommend the `process` module implement
+`op_prg_gdf_read`. Both are small. **Status after the implementation pass:** `op_stat_rename` is
+implemented (`fix(process)`, see `sim/docs/process-kp-coverage.md`) as a display-name rename that
+keeps the registration name as the series key; `op_prg_gdf_read` is still unimplemented, so an
+external-AS stub's route file arrives through the module's configuration seam instead. I recommend the `process` module implement
 `op_stat_rename(Stathandle, name)` as a rename of the registered statistic's display name in the
 `results` module's registry, keeping the registration name as the series key so that an
 already-written series is not orphaned.
@@ -3815,10 +3892,17 @@ the computed part only.
     half-open interval that includes 0 — and the sample mean is 52.5 ± 0.5 (the multiplier is 1 − U(0, 0.25), mean
     0.875; 60 × 0.875 = 52.5). **(computed from §5)**
 19. **Connect-retry give-up.** With ConnectRetry = 120 s and a peer that never answers, the child
-    issues exactly **4** active opens (at t, t+120, t+240, t+360) and reaches `IDLE` at
-    **t + 480 s**, because `MAX_RETRY_COUNT_REACHED` becomes true when the counter exceeds 3.
-    Exactly **1** "max connect retry count reached" log entry is written.
-    **(computed from §2.2, §4.1, §4.6)**
+    issues exactly **4** active opens and then reaches `IDLE`, because `MAX_RETRY_COUNT_REACHED`
+    becomes true when the counter exceeds 3, and exactly **1** "max connect retry count reached"
+    log entry is written. Two corrections the `bgp` module made to this test:
+    - the four opens are spaced by the ConnectRetry period **plus the transport's own give-up
+      time**, because the transport reports an abort that moves the FSM `CONNECT → ACTIVE` before
+      the ConnectRetry timer would. Only a transport that never answers at all gives the
+      t, t+120, t+240, t+360 / `IDLE` at t+480 timing the original draft asserted;
+    - the error code recorded is **`Tcp_Abort` (6), not `Max_Retries` (5)**, and the Restart timer
+      *is* armed, so the connection leaves `IDLE` 60 s later and the cycle repeats (§4.4's
+      correction).
+    **(computed from §2.2, §4.1, §4.4, §4.6)**
 20. **Restart timer.** A session torn down by hold-timer expiry on the side that did the active open
     re-enters `CONNECT` exactly **60.0 s** later; the side that did not actively open never
     restarts on its own. **(computed from §4.4, §5)**
@@ -3847,7 +3931,10 @@ the computed part only.
 26. **AS mismatch.** Configure the peer's remote AS as 200 while the peer announces 300: the session
     reaches `OPEN_SENT`, sends exactly **1** NOTIFICATION with error code **8** (not 1, not 2),
     writes exactly **1** AS-mismatch log entry, and ends in `IDLE`. The `Error Subcode` field of
-    that NOTIFICATION is **0**. **(computed from §4.11, §7.5.1)**
+    that NOTIFICATION is **0**. The teardown falls through to §4.4's catch-all branch, which
+    records `Cease`, so the speaker then **reaps the child and removes the connection record**
+    (§3.7's correction): an AS mismatch is terminal, and the connection list is empty afterwards.
+    **(computed from §3.7, §4.4, §4.11, §7.5.1)**
 27. **Unconfigured peer AS is learned.** With the peer's remote AS left `Not Configured` and the
     local node not in a confederation, the OPEN is sent on entry to `OPEN_SENT` (**1** OPEN before
     the peer's OPEN arrives) and the connection type is recomputed once the peer's OPEN is read.
