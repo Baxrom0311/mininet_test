@@ -695,4 +695,50 @@ TEST_CASE("regression: the matrix installer appends, it does not update in place
     }
 }
 
+TEST_CASE("regression: a lookup without defaults is never answered from the cache") {
+    // The cache key is (source, destination, lookup index) and knows nothing about the
+    // no-defaults flag, so a mode-2 lookup used to be answered with the gateway of last resort it
+    // has to ignore (spec 15.7).
+    Fixture f;
+    f.add_local(1, "192.168.1.0", 24);
+    f.table().set_load_type(1);
+    REQUIRE(f.install(p4("192.168.1.0", 24), h4("192.168.1.1"), RouteProto::DirectlyConnected, 0, 0).ok);
+    AddRequest def;
+    def.prefix = p4("0.0.0.0", 0);
+    def.next_hop = h4("192.168.1.9");
+    def.port = PortInfo{1, 0};
+    def.proto = routeproc_id(RouteProto::Static);
+    def.admin_distance = 1;
+    REQUIRE(f.table().add(def).outcome == AddOutcome::DefaultStored);
+    REQUIRE(f.table().gateway_of_last_resort() != nullptr);
+
+    LookupOptions opt;
+    opt.src_fast_addr = 1;
+    opt.dest_fast_addr = 2;
+    const LookupResult normal = f.table().lookup(h4("9.9.9.9"), Fixture::fixed(0.0), opt);
+    REQUIRE(normal.found);
+    REQUIRE(normal.via_default);
+    REQUIRE(f.table().hop_cache_size() == 1);
+
+    LookupOptions no_def = opt;  // the same (source, destination, index)
+    no_def.ignore_defaults = true;
+    const LookupResult plain = f.table().lookup(h4("9.9.9.9"), Fixture::fixed(0.0), no_def);
+    CHECK_FALSE(plain.found);
+    // It left the ordinary flow's entry alone and added none of its own.
+    CHECK(f.table().hop_cache_size() == 1);
+    const LookupResult again = f.table().lookup(h4("9.9.9.9"), Fixture::fixed(0.0), opt);
+    CHECK(again.found);
+    CHECK(again.via_default);
+    CHECK(again.next_hop == h4("192.168.1.9"));
+    // A destination the tree does answer is found in both modes.
+    LookupOptions inside;
+    inside.src_fast_addr = 1;
+    inside.dest_fast_addr = 3;
+    inside.ignore_defaults = true;
+    const LookupResult hit = f.table().lookup(h4("192.168.1.7"), Fixture::fixed(0.0), inside);
+    CHECK(hit.found);
+    CHECK_FALSE(hit.via_default);
+    CHECK(f.table().hop_cache_size() == 1);
+}
+
 }  // namespace netlab::rtesupport::testing

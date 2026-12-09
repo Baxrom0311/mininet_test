@@ -245,7 +245,9 @@ struct AddResult {
 };
 
 struct LookupOptions {
-    bool ignore_defaults = false;  // the route-map "lookup without defaults" mode (spec 15.7)
+    // The route-map "lookup without defaults" mode (spec 15.7 mode 2). A lookup carrying it
+    // bypasses the per-destination cache entirely, in both directions.
+    bool ignore_defaults = false;
     std::int32_t dest_fast_addr = -1;
     std::int32_t src_fast_addr = -1;
     int lookup_index = 0;

@@ -2393,7 +2393,12 @@ the next hop, the output interface and a **route-table-lookup mode**:
 | lookup without defaults | 2 | the map set a *default* interface or next hop: do the lookup, and if it misses or returns a default route, use the map's values instead |
 
 VERIFIED [ip_acl_support.h, the lookup-mode enumeration with its explanatory comment;
-ip_rte_map_support.h, the packet-apply signature]. The map's name comes from the receiving
+ip_rte_map_support.h, the packet-apply signature]. Note that mode 2 is not a *lookup* variant: the
+route table has no "ignore the defaults" lookup at all, and the caller does the ordinary cached
+lookup of 9.2 and then tests whether the answer came from a default route. An implementation that
+offers the mode as a lookup option (ours does) must keep that option out of the destination cache
+in both directions — the cache key has no room for it, so a cached ordinary answer would be
+returned to a no-defaults lookup and vice versa. The map's name comes from the receiving
 interface's `Policy Routing` attribute, which is held per interface as `policy_routing_name`.
 VERIFIED [ip_rte_v4.h].
 

@@ -82,7 +82,13 @@ const NextHop* CommonRouteTable::next_hop_pick(const RouteEntry& e, const Unifor
 
 LookupResult CommonRouteTable::lookup(const Address& dest, const Uniform& u, const LookupOptions& opt) const {
     LookupResult r;
-    const bool cacheable = load_type_ == 1 && opt.dest_fast_addr >= 0 && opt.src_fast_addr >= 0;
+    // The real model has no "lookup without defaults" variant at all: mode 2 of spec 15.7 is the
+    // caller doing an ordinary lookup and then testing whether the answer was a default route. So
+    // the cache knows nothing about the flag, and a lookup that carries it must neither read nor
+    // write the cache -- otherwise it is answered with the gateway of last resort it has to
+    // ignore, and it poisons the ordinary flow's entry.
+    const bool cacheable =
+        load_type_ == 1 && opt.dest_fast_addr >= 0 && opt.src_fast_addr >= 0 && !opt.ignore_defaults;
     const RouteEntry* best = nullptr;
     const NextHop* hop = nullptr;
 
