@@ -465,3 +465,447 @@ All eleven transitions return to `WAIT`. Condition order is the evaluation order
 A received UPDATE/QUERY/REPLY whose source is not a known neighbour falls to the default transition
 with the TLV list already extracted from the destroyed packet: **the list and its TLVs leak** in
 OPNET. Our implementation must free them; that is deviation 19.14.
+
+---
+
+## 5. Data model: interface table, topology table, route table
+
+### 5.1 `EigrpT_Interface_Info` — one per IP interface index
+
+**VERIFIED** `[eigrp.h]`:
+
+| field | type | meaning |
+|---|---|---|
+| `eigrp_used` | `Boolean` | this interface runs EIGRP for this AS |
+| `split_hor_flag` | `Boolean` | split horizon enabled on this interface |
+| `mtu` | `int` | interface MTU in bytes; bounds the TLV count per message |
+| `conn_link_objid` | `Objid` | the duplex link attached, used to match failure/recovery interrupts |
+| `hello_period` | `double` | seconds; `EIGRP_PASSIVE_IFACE` (−1) marks a passive interface |
+| `hold_time` | `double` | seconds this router asks its neighbours to wait for its next Hello |
+| `delay` | `double` | interface delay in units of 10 µs |
+| `intf_addr` | `IpT_Address` | the interface's own address; also the `next_hop` this router advertises |
+| `intf_mask` | `IpT_Address` | subnet mask |
+| `dest_net_addr` | `IpT_Address` | the connected network reached through it |
+| `filter_ptr` | `IpT_Acl_Filter_Info*` | per-interface inbound and outbound route filters |
+| `neighbors_lptr` | `List*` of `EigrpT_Neighbor` | discovered neighbours, tail-appended |
+| `offset_table` | `EigrpT_Offset_Table*` | per-interface metric offset lists |
+
+`EigrpT_Neighbor` **VERIFIED** `[eigrp.h]`: `address` (`IpT_Address`), `hold_time` (`double`, taken
+from the neighbour's own Parameters TLV, **not** from local configuration), `hold_timer`
+(`Evhandle`), `queue_plptr` (`List*`). `queue_plptr` is set to nil when a neighbour is created and
+is never used again — it is the vestigial RTP transmit queue. **VERIFIED** `[as.c]`
+`eigrp_neighbor_add`; `grep` finds no other reference.
+
+### 5.2 Topology table
+
+`EigrpT_Topology_Table` is `{ num_destinations, dest_lptr }` — a list of `EigrpT_Destination`,
+kept **sorted by (destination address, mask)** so a binary search works. **VERIFIED** `[eigrp.h]`,
+`[tbl.h]` (`eigrp_topology_table_binary_tree_search`, `eigrp_topology_table_sort_proc`).
+
+`EigrpT_Destination` **VERIFIED** `[eigrp.h]`:
+
+| field | type | meaning |
+|---|---|---|
+| `dest_net_mask` | `int` | prefix length, **not** a mask |
+| `successor_count` | `int` | how many of the leading routes are successors (installed in the route table) |
+| `route_count` | `int` | routes known to this destination |
+| `query_count` | `int` | queries still unanswered while active |
+| `summary_status` | `EigrpT_Summary` | none / manual summary / auto summary / summarised |
+| `status` | `char` | `'P'` passive, `'A'` active |
+| `fd` | `double` | feasible distance |
+| `best_cost` | `double` | cost of the current best route; may differ from `fd` |
+| `dest_net_addr` | `IpT_Address` | |
+| `query_neighbor` | `IpT_Address` | the neighbour whose query made this destination active, or `IPC_ADDR_INVALID` |
+| `route_lptr` | `List*` of `EigrpT_Route` | routes, **sorted by ascending `cost`** |
+
+`EigrpT_Route` **VERIFIED** `[eigrp.h]`:
+
+| field | type | meaning |
+|---|---|---|
+| `intf_index` | `int` | the interface this route was learned on |
+| `hopcount` | `int` | hops to the destination |
+| `connected` | `Boolean` | this node is directly attached to the destination network |
+| `cost` | `double` | **this** router's composite metric over this route (the "computed distance") |
+| `advertised_cost` | `double` | the successor's own cost (the "reported distance") |
+| `delay` | `double` | accumulated delay, units of 10 µs |
+| `bandwidth` | `double` | **inverse** bandwidth, `1e7 / kbit_per_s`, i.e. the minimum bandwidth is the maximum of this |
+| `reliability` | `double` | minimum over the path, 0…255 |
+| `load` | `double` | maximum over the path, 0…255 (256 means infinity) |
+| `mtu` | `double` | minimum over the path |
+| `successor_addr` | `IpT_Address` | next hop |
+| `ext_data_ptr` | `EigrpT_External_Data*` | nil for an internal route; §12 |
+
+The route list is **cost-ordered**, and the *first `successor_count` entries are the successors*.
+Everything after them is a feasible successor. There is no separate structure for feasible
+successors and no structure for infeasible routes at all. **VERIFIED** `[as.c]`
+`eigrp_successors_update`, `eigrp_route_remove`, `eigrp_new_route_from_tlv_add`.
+
+While a destination is **active** the list is re-purposed: element 0 is the stale route from the
+moment DUAL started, and elements 1… are the replies received so far, themselves sorted by
+ascending `cost`. **VERIFIED** `[as.c]` `eigrp_reply_process`, `eigrp_reply_from_tlv_update`,
+`eigrp_dual_computation_complete`.
+
+### 5.3 Route table
+
+`EigrpT_Route_Table` **VERIFIED** `[eigrp.h]`: `admin`, `ext_admin`, `num_destinations`,
+`traffic_share`, `routeproc_id`, `ext_routeproc_id`, `dest_lptr`, `convergence_handle`,
+`ip_rte_table_ptr` (the IP common or VRF route table) and the per-prefix administrative-distance
+array with its size.
+
+`EigrpT_Route_Table_Destination` **VERIFIED** `[eigrp.h]`: `dest_net_mask` (prefix length),
+`route_count`, `summary_status`, `dest_net_addr`, `route_lptr`, `out_ifaces_lptr` (only for a
+summary or a summarised destination — the interface indices on which it may be advertised; nil
+otherwise).
+
+Critically, the route table's `dest_lptr` is kept **index-parallel to the topology table's
+`dest_lptr`**: the model repeatedly does `op_prg_list_access(route_table->dest_lptr, topo_index)`
+and treats a mismatch as a fatal internal error. Both lists are re-sorted with their own sort
+procedures after any state that can insert a destination. **VERIFIED** `[as.c]`
+(`eigrp_route_from_tlv_update`, `eigrp_dual_computation_complete` and others all index by
+`topo_index` and call `eigrp_internal_error_write` on nil), `[as.c]` end of
+`eigrp_as_query_process` (both lists sorted).
+
+The route-table entries for a destination are the **same `EigrpT_Route` objects** as the first
+`successor_count` entries of the topology entry, not copies. **VERIFIED** `[as.c]`
+`eigrp_new_destination_from_tlv_add` (the one `route_ptr` is inserted into both lists).
+
+Our port must not copy that aliasing: deviation 19.15 says to hold successors as indices into the
+topology entry instead.
+
+### 5.4 Connected networks at initialisation
+
+`eigrp_tables_conn_ntwrk_init` walks the IP interface table and, for each interface that runs EIGRP
+for this AS, creates a topology destination and a route-table destination for the connected network
+with one route whose `connected` flag is true, `successor_addr` the interface address, and
+`cost = advertised_cost = fd = best_cost` equal to the interface metric (§7.4). Loopback interfaces
+get `eigrp_used = false` and `delay = EIGRPC_LOOPBACK_IFACE_DELAY`. Secondary addresses of an
+interface are handled as separate entries. **VERIFIED** `[root.c]` (`eigrp_tables_conn_ntwrk_init`,
+`eigrp_intf_info_read`, `eigrp_addr_tables_add`), `[tbl.h]`, `[met.c]`.
+
+---
+
+## 6. Neighbour discovery, hello/hold timers, and what OPNET does instead of RTP
+
+### 6.1 Starting up
+
+`eigrp_as_first_hello_send` (the `INIT → WAIT` action) loops over the interface table in index order
+and, for each interface with `eigrp_used == true` **and** `hello_period != EIGRP_PASSIVE_IFACE`,
+calls `eigrp_as_hello_send(i, schedule_next = true)`. It then enables `OPC_INTRPT_FAIL` and
+`OPC_INTRPT_RECOVER` on the child. **VERIFIED** `[as.c]`.
+
+So the first Hello on every interface leaves at `start_time + U(0, 1e−5)`, all interfaces at the same
+instant, and the periodic chain starts from there.
+
+### 6.2 Sending a Hello
+
+`eigrp_as_hello_send(intf_index, schedule_next)` **VERIFIED** `[as.c]`:
+
+```
+intf = interface_table[intf_index]
+if intf->hello_period == EIGRP_PASSIVE_IFACE: return      # second, defensive check
+
+pkt = eigrp_msg_hello_create(intf, as_id)
+#   Opcode = 5, AS = as_id, "Parameters TLV" = { type 0x0001, length 96, value = intf->hold_time }
+#   bulk size = EIGRPC_PARAMETERS_TLV_SIZE = 96 bits  ⇒ total size 160 + 96 = 256 bits = 32 bytes
+
+if stop_time == +inf  or  (schedule_next and now + hello_period < stop_time):
+    op_intrpt_schedule_self(now + hello_period, intf_index)
+
+send pkt to 224.0.0.10, multicast_major_port = intf_index
+```
+
+Note the guard: with simulation efficiency enabled, the next Hello is **not** scheduled once it
+would fall after the stop time, so the periodic chain simply stops. **VERIFIED** `[as.c]`.
+
+A unicast Hello (`eigrp_unicast_hello_send`) is identical except it is addressed to one neighbour
+with `out_intf_index` instead of `multicast_major_port`, and it never schedules anything.
+**VERIFIED** `[as.c]`.
+
+### 6.3 Receiving a Hello
+
+`eigrp_as_hello_process` accepts the Hello only if all three hold **VERIFIED** `[as.c]`:
+
+1. the receiving interface is not passive (`hello_period != EIGRP_PASSIVE_IFACE`);
+2. the source address lies inside the receiving interface's configured address range
+   (`ip_address_range_check` against `ip_rte_intf_addr_range_get`);
+3. the source is not one of this node's own addresses (`ip_rte_is_local_address`).
+
+Then, if the neighbour is already known, `eigrp_hello_process` refreshes it; otherwise
+`eigrp_neighbor_add` creates it. Either way the Hello packet and the copied source address are
+destroyed afterwards. **VERIFIED** `[as.c]`.
+
+`eigrp_hello_process` (known neighbour) **VERIFIED** `[as.c]`:
+
+```
+neighbour->hold_time = Parameters TLV value        # the neighbour dictates its own hold time
+if op_ev_valid(neighbour->hold_timer): op_ev_cancel(neighbour->hold_timer)
+if stop_time == +inf  or  now + hold_time <= stop_time:
+    neighbour->hold_timer = op_intrpt_schedule_self(now + hold_time,
+                                                    EIGRPC_HOLD_TIMER_OFFSET + intf_index)
+free the TLV
+```
+
+`eigrp_neighbor_add` (new neighbour) **VERIFIED** `[as.c]`, in order:
+
+1. allocate the record; `address` = copy of the source; `hold_time` = the Parameters TLV value;
+   `queue_plptr` = nil;
+2. `hold_timer = op_intrpt_schedule_self(now + hold_time, EIGRPC_HOLD_TIMER_OFFSET + intf_index)`
+   — note this one is **not** guarded against the stop time, unlike the refresh path;
+3. append the neighbour at the tail of the interface's neighbour list;
+4. free the TLV;
+5. send a **unicast Hello back to that neighbour immediately** (so that a neighbour that just came up
+   learns about us without waiting for our next periodic Hello);
+6. send that neighbour a **full update**: `eigrp_message_send(neighbour, intf, intf_index, nil, nil,
+   UPDATE, all_routes = true)`, i.e. every destination in our route table, filtered and split into
+   MTU-sized messages;
+7. `oms_routing_convergence_event_trigger(OmsC_Protocol_EIGRP, convergence_handle, now, nil)`.
+
+There is no Init-flag handshake, no "pending" neighbour state and no adjacency state machine at all:
+a neighbour exists from the first accepted Hello. **VERIFIED** `[as.c]`, `[eigrp.h]` (no state field
+in `EigrpT_Neighbor`).
+
+### 6.4 Hold timer expiry
+
+See §4.1 for the code space. `eigrp_as_neighbor_down_process(code, now)` **VERIFIED** `[as.c]`:
+
+```
+intf_index = code - EIGRPC_HOLD_TIMER_OFFSET
+intf       = interface_table[intf_index]
+failed     = []                                   # sorted ascending by list position
+
+for i, nbr in enumerate(intf->neighbors_lptr):
+    if not op_ev_pending(nbr->hold_timer):        # this is the one that just fired
+        failed.insert_sorted(i)
+    elif op_ev_valid(nbr->hold_timer) and now == op_ev_time(nbr->hold_timer):
+        op_ev_cancel(nbr->hold_timer)             # would fire at this very instant
+        failed.insert_sorted(i)
+
+if the eigrp / eigrp_all trace is active: print the failed-neighbour trace
+neighbour_exists = eigrp_support_more_neighbors_exist(as, module, intf_index, failed)
+
+for j from len(failed)-1 down to 0:               # descending, so earlier indices stay valid
+    i   = failed[j]
+    nbr = intf->neighbors_lptr[i]
+    eigrp_down_neighbor_process_many(nbr, updated, dual_dests, replied, delete_dests,
+                                     summary, neighbour_exists)
+    eigrp_table_neighbor_remove(intf, i, trace_active)
+
+if replied   is non-empty: eigrp_delayed_replies_send(replied)
+eigrp_summary_update(summary, delete_dests)
+eigrp_triggered_updates_and_queries_send(updated, dual_dests)
+eigrp_dest_delete(topology_table, route_table, delete_dests)
+if the route-table-size statistic is collected: write EIGRP AS.Routing Table Size
+# the tables are NOT re-sorted: no destination was added
+```
+
+`eigrp_support_more_neighbors_exist` answers "after these failures, does this AS still have any
+neighbour anywhere?" — it is what decides whether DUAL is worth starting at all. **VERIFIED**
+`[sup.h]`, `[as.c]` (its single call site and the two branches of
+`eigrp_down_route_process` that use the flag).
+
+### 6.5 What replaces RTP
+
+| Cisco EIGRP | OPNET 14.5 |
+|---|---|
+| Hello multicast to 224.0.0.10, unreliable | same (the only multicast) |
+| Update/Query/Reply multicast where possible, with sequence number, ack and per-neighbour retransmission | one **unicast** datagram per neighbour, no sequence number, no ack, no retransmission |
+| Sequence TLV + conditional receive for multicast flow control | absent |
+| Ack packet (an Update with zero TLVs) | absent |
+| retransmission timeout / 16 retries before resetting the adjacency | absent; a lost message is lost |
+| Init flag on the first Update after adjacency | absent; the full table is simply unicast to the new neighbour |
+
+**VERIFIED** `[as.c]` (`eigrp_message_send` is the only producer of Update/Query/Reply and always
+passes `mcast = OPC_FALSE`; `eigrp_pk_send` only sets `multicast_major_port` when `mcast` is true),
+`[pk]` (the header's `sequence` and `ack` fields exist only inside the opaque `header` field — see
+§14, they are never read or written), `[msg.h]` (no ack opcode).
+
+Because there is no reliability, the model has one explicit work-around, and an implementation must
+copy it or diverge visibly: while a destination is **active**, an Update arriving from the *old
+successor* (route 0 of the active list) would normally be ignored, since Cisco relies on the sender
+retransmitting it after the reply. OPNET instead builds a route from that Update and inserts it into
+the reply list in cost order **without** touching `query_count`, so the information survives until
+DUAL completes. **VERIFIED** `[as.c]` `eigrp_as_update_process`, the active-destination branch.
+
+---
+
+## 7. The composite metric: K1..K5, scaling, the delay/bandwidth tables
+
+### 7.1 `eigrp_metric_compute(delay, bandwidth, reliability, load, as)`
+
+This is the one function that turns components into a metric. **VERIFIED** `[met.c]`, read in full.
+`bandwidth` is the **inverse, normalised** bandwidth (§7.2), `delay` is in units of 10 µs,
+`reliability` and `load` are 0…255 (`load == 256` is the infinity marker).
+
+```
+if delay, bandwidth, reliability and load are ALL IpC_Invalid_Metric:
+    return IpC_Invalid_Metric
+
+bandwidth = floor(bandwidth)                 # Cisco uses integer arithmetic
+
+if load == 256:
+    metric = EIGRPC_INFINITE_METRIC
+elif K5 == 0:
+    metric = K1*bandwidth + (K2*bandwidth)/(256 - load) + K3*delay
+    if K2 == 0 and K3 == 0 and K4 == 0 and K5 == 0:
+        return 1.0                           # note: K1 is NOT tested
+elif reliability == 0:
+    metric = EIGRPC_INFINITE_METRIC
+else:
+    metric = ( K1*bandwidth
+             + (K2*bandwidth) / ((256 - load) + K3*delay) )
+             * ( K5 / (reliability + K4) )
+
+metric = floor(metric * EIGRPC_METRIC_COEFFICIENT)      # × 256
+metric = min(metric, EIGRPC_INFINITE_METRIC)
+return metric
+```
+
+Four facts about this code that an implementation must decide about explicitly:
+
+- **The K5 ≠ 0 branch does not match the formula in the attribute help.** The help (and IGRP) say
+  `[K1·BW + (K2·BW)/(256−load) + K3·delay] · [K5/(reliability+K4)]`; the code puts `K3·delay`
+  **inside the denominator of the K2 term** instead, and drops it entirely when `K2 = 0`. With the
+  default `K5 = 0` the branch is dead, which is why the discrepancy survives. **VERIFIED** `[met.c]`
+  (the expression, parenthesised as written above), `[attr]` (the help text's formula).
+  Deviation 19.1.
+- **The "all Ks are zero ⇒ metric 1" special case omits K1 from its test.** With the defaults
+  `K1 = 1, K3 = 1` it is not reached; with `K1 = 1, K3 = 0` and everything else 0 it returns 1.0,
+  although the bandwidth term is non-zero. **VERIFIED** `[met.c]`. Deviation 19.2.
+- The early-out when every component is `IpC_Invalid_Metric` lets a redistributed route with no
+  configured metric propagate as "invalid" rather than as a number. **VERIFIED** `[met.c]`, `[as.c]`
+  `eigrp_redist_metrics_resolve`.
+- `floor(metric·256)` and the `min` with 0xFFFFFFFF mean the metric is always an integer in
+  0 … 4 294 967 295, and that a neighbour's infinite metric plus our delay still clamps to infinite
+  rather than wrapping. **VERIFIED** `[met.c]` (the comment states exactly that intent).
+
+With the defaults (`K1 = K3 = 1`, `K2 = K4 = K5 = 0`) the formula reduces to the familiar
+
+```
+metric = floor( (floor(1e7 / min_bandwidth_kbps) + total_delay_in_10us) * 256 )
+```
+
+**VERIFIED** by substitution into the code above.
+
+### 7.2 Component accumulation along a path
+
+`eigrp_metric_route_fields_fill(route, tlv, metric_elements)` **VERIFIED** `[met.c]`:
+
+| component | rule | why |
+|---|---|---|
+| `delay` | `tlv.delay + receiving_interface.delay` | additive |
+| `bandwidth` | `max(tlv.bandwidth, receiving_interface.bandwidth)` | stored inverted, so max of the inverse is min of the real bandwidth |
+| `reliability` | `min(tlv.reliability, receiving_interface.reliability)` | worst link wins |
+| `mtu` | `min(tlv.mtu, receiving_interface.mtu)` | |
+| `load` | `max(tlv.load, receiving_interface.load)` | busiest link wins |
+
+`receiving_interface.*` is the file-scope `curr_metric_elements` that §4.1 refreshed from the ICI.
+Hop count is handled separately, always `tlv.hopcount + 1`. **VERIFIED** `[as.c]` (every call site:
+`eigrp_new_destination_from_tlv_add`, `eigrp_new_route_from_tlv_add`, `eigrp_route_from_tlv_update`,
+`eigrp_reply_from_tlv_update`, `eigrp_reply_process`).
+
+### 7.3 Where the interface components come from
+
+`eigrp_intf_metric_update(ici, intf_index)` **VERIFIED** `[as.c]`:
+
+```
+iface_speed = ici["iface_speed"]                                       # bits/s
+curr.interface_delay     = interface_table[intf_index]->delay          # static, from config or the table
+curr.interface_bandwidth = 1e7 / ip_interface[intf_index].user_metrics->bandwidth    # bandwidth in kbit/s
+curr.interface_load        = floor( (ici["iface_load"] / iface_speed) * 255 )
+curr.interface_reliability = ici["iface_reliability"] * 255
+curr.interface_mtu         = ici["iface_mtu"]
+return eigrp_metric_compute(curr.delay, curr.bandwidth, curr.reliability, curr.load, as)
+```
+
+So load is derived from IP's offered-load measurement scaled to 0…255, and reliability from IP's
+0…1 reliability scaled to 0…255. Both only matter when K2 or K4/K5 are non-zero, which the defaults
+are not. **VERIFIED** `[as.c]`, `[met.h]`.
+
+### 7.4 The connected-interface metric
+
+`eigrp_metric_intf_compute(ip_iface, route, intf_index, loopback, curr, as)` **VERIFIED** `[met.c]`:
+
+```
+curr.interface_delay = interface_table[intf_index]->delay
+if not loopback:
+    curr.interface_bandwidth   = 1e7 / ip_iface->user_metrics->bandwidth     # kbit/s in
+    curr.interface_load        = ip_iface->user_metrics->load
+    curr.interface_reliability = ip_iface->user_metrics->reliability
+else:
+    curr.interface_bandwidth   = 1e7 / EIGRPC_LOOPBACK_IFACE_BANDWIDTH       # = 1.25
+    curr.interface_load        = 255
+    curr.interface_reliability = 255
+
+metric = eigrp_metric_compute(curr.delay, curr.bandwidth, curr.reliability, curr.load, as)
+route.delay, route.bandwidth, route.reliability, route.load = curr.*
+route.mtu = ip_iface->mtu
+return metric
+```
+
+A loopback with `load = 255` and the default `K2 = 0` is harmless; with `K2 ≠ 0` the
+`256 − load = 1` term would blow up. **UNVERIFIED** that this is intentional.
+
+### 7.5 The delay table (`eigrp_metric_compute_support.gdf`)
+
+When an interface's `delay` attribute is `Default`, the delay is looked up by link data rate in a
+table read from a GDF file named by the simulation attribute
+`EIGRP Metric Component Specification File` (default base name
+`eigrp_metric_compute_support`). The shipped file contains, with the data rate in bit/s and the
+delay in units of 10 µs **VERIFIED** `[gdf]`:
+
+| data rate (bit/s) | delay (units of 10 µs) | delay |
+|---|---|---|
+| 100 000 000 | 10 | 100 µs |
+| 16 000 000 | 63 | 630 µs |
+| 10 000 000 | 100 | 1 ms |
+| 1 544 000 | 2000 | 20 ms |
+| 64 000 | 2000 | 20 ms |
+| 56 000 | 2000 | 20 ms |
+| 10 000 | 2000 | 20 ms |
+
+The table is sorted by **descending** data rate on load (`eigrp_metric_component_compare_proc`), and
+each row also gets a precomputed `bandwidth = (1/rate)·1e7·1000` which **nothing ever reads** —
+`eigrp_metric_delay_bw_from_iface_speed_compute` returns only the delay, despite its name.
+**VERIFIED** `[met.c]`.
+
+Lookup (`eigrp_metric_delay_bw_from_iface_speed_compute(iface_speed)`) **VERIFIED** `[met.c]`:
+
+```
+if iface_speed >= table[0].media_speed:            return table[0].delay
+if iface_speed <= table[last].media_speed:         return table[last].delay
+for i in 1 .. size-2:                              # note: the last row is NOT visited here
+    if iface_speed >= table[i].media_speed:        return table[i].delay
+return -1                                          # unreachable with a sorted, non-degenerate table
+```
+
+If the file is missing or empty the simulation is ended with an error naming the attribute.
+**VERIFIED** `[met.c]`.
+
+### 7.6 Metric offset lists
+
+`Offset Lists` can add a fixed integer to the metric of routes matching an access list, inbound or
+outbound. `EigrpT_Offset` is `{ access_list_ptr, direction, offset }` and
+`EigrpT_Offset_Table` is `{ num_offsets, offset_array }`; both a per-AS table and a per-interface
+table exist, and `eigrp_offsets_apply(tlv, intf_info, direction)` is called on every inbound TLV (in
+`eigrp_as_update_process`, `eigrp_as_query_process`, `eigrp_as_reply_process`, direction
+`EigrpC_Metric_Offset_In`) and on every outbound TLV (in `eigrp_message_send`, direction
+`EigrpC_Metric_Offset_Out`). **VERIFIED** `[eigrp.h]`, `[as.c]` (the four call sites),
+`[root.c]` (`eigrp_offset_lists_read` reads `Access List`, `Direction`, `Offset` per row).
+The trace label is `eigrp_offsets`. **VERIFIED** `[as.c]`.
+
+**UNVERIFIED**: exactly which TLV field the offset is added to (cost only, or delay as well) — I did
+not read the body of `eigrp_offsets_apply` (`[as.c]` lines 5614–5700). See §22.
+
+### 7.7 IGRP: the shared part
+
+IGRP is a separate process model (`igrp`, one state machine, 599 lines of `.pr.m`, 6540 lines of
+generated C) with its own packet format and its own periodic-update timers. What it shares with
+EIGRP is exactly the **metric algebra**: the same five components, the same accumulation rules and
+the same formula, **without** the ×256 scaling. The EIGRP model's own comment states that EIGRP
+computes the IGRP metric and multiplies by `EIGRPC_METRIC_COEFFICIENT`. **VERIFIED** `[met.c]`
+(comment and code), `[igrp]` (`IgrpT_Rte_Update` carries `dest_net_addr`, `delay`, `bandwidth`,
+`mtu`, `reliability`, `load`, `hopcount` — the same five components plus hop count).
+
+IGRP's own update record and its timer ICI are given in §14.3 for completeness. Everything else
+about IGRP (periodic updates, flash updates, holddown, poison reverse, the three timers) is **out of
+scope for this document** and not needed by the EIGRP port. **UNVERIFIED** beyond the packet format.
