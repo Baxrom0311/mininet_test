@@ -1,6 +1,15 @@
 #include "harness.hpp"
 
+#include <algorithm>
+#include <cstdlib>
 #include <utility>
+
+// A link the builder could not create would silently change the topology under a test, so the
+// builder refuses to carry on instead.
+#define REQUIRE_LINK(expr)        \
+    do {                          \
+        if (!(expr)) std::abort(); \
+    } while (false)
 
 #include "netlab/udp/formats.hpp"
 
@@ -120,15 +129,33 @@ void IpEncapStub::init_enter() {
 }
 
 void IpEncapStub::init_exit() {
-    auto found = process::oms::oms_pr_process_discover(own_node_, "",
-                                                       {{"protocol", AttrValue{std::string(kProtocolUdp)}}});
-    if (found && !found->empty())
-        if (auto e = op_kp_network()->registry().entry(found->front())) udp_mod_ = e->module;
-    // Streams: index 0 of each direction faces udp, index 1 faces the peer node.
-    udp_in_ = kStrmUp;
-    udp_out_ = kStrmUp;
-    net_in_ = kStrmNet;
-    net_out_ = kStrmNet;
+    // Every output stream above index 0 reaches one peer node; its address is the route.
+    const int outs = op_topo_assoc_count(own_mod_, process::TopoAssoc::Out, ObjType::Stream).value_or(0);
+    for (int i = 0; i < outs; ++i) {
+        auto s = op_topo_assoc(own_mod_, process::TopoAssoc::Out, ObjType::Stream, i);
+        if (!s) continue;
+        int idx = -1;
+        if (auto v = op_ima_obj_attr_get(*s, "src stream"))
+            if (const auto* n = std::get_if<std::int64_t>(&*v)) idx = static_cast<int>(*n);
+        if (idx < kFirstNetStrm) continue;
+        const ObjId peer = op_topo_connect(*s, own_mod_).value_or(process::kInvalidObjId);
+        const ObjId peer_node = op_topo_parent(peer).value_or(process::kInvalidObjId);
+        auto addr = InetAddress::parse(
+            op_ima_obj_attr_get_str(peer_node, "Primary IP Address").value_or(std::string{}));
+        if (!addr || !addr->valid()) continue;
+        routes_.push_back(Route{*addr, idx});
+    }
+    std::sort(routes_.begin(), routes_.end(),
+              [](const Route& a, const Route& b) { return a.out_strm < b.out_strm; });
+}
+
+int IpEncapStub::route_to(const InetAddress& dest) const {
+    for (const Route& r : routes_)
+        if (r.addr == dest) return r.out_strm;
+    // Broadcast and multicast leave on the lowest-numbered peer stream, which is all a
+    // single-interface stand-in can do.
+    if ((dest.is_limited_broadcast() || dest.is_multicast()) && !routes_.empty()) return routes_.front().out_strm;
+    return -1;
 }
 
 void IpEncapStub::wait_exit() {
@@ -137,22 +164,28 @@ void IpEncapStub::wait_exit() {
     auto pk = op_pk_get(strm);
     if (!pk) return;
 
-    if (strm == udp_in_) {
-        // Downwards: read the request ICI and carry the datagram to the peer, attaching the
-        // indication ICI the receiving side will install.
+    if (strm == kStrmUp) {
+        // Downwards: read the request ICI, route by destination address and carry the datagram
+        // to that peer, attaching the indication ICI the receiving side will install.
         std::string dest;
         int tos = 0;
         if (auto ici = op_intrpt_ici(); ici && *ici) {
             dest = op_ici_attr_get_str(**ici, "dest_addr").value_or(std::string{});
             tos = static_cast<int>(op_ici_attr_get_int64(**ici, "Type of Service").value_or(0));
         }
-        (void)dest;
+        const int out = route_to(InetAddress::parse(dest).value_or(InetAddress::invalid()));
+        if (out < 0) {
+            ++unroutable_;
+            (void)op_pk_destroy(*pk);
+            return;
+        }
         auto ind = op_ici_create(formats::inet_encap_ind_name);
         if (!ind) {
             (void)op_pk_destroy(*pk);
             return;
         }
         (void)op_ici_attr_set_str(*ind, "src_addr", own_addr_.to_string());
+        (void)op_ici_attr_set_str(*ind, "dest_addr", dest);
         (void)op_ici_attr_set_int64(*ind, "Type of Service", tos);
         (void)op_ici_attr_set_int64(*ind, "incoming_intf_index", 0);
         (void)op_pk_ici_set(*pk, std::move(*ind));
@@ -160,22 +193,17 @@ void IpEncapStub::wait_exit() {
                                ? SimTime::from_seconds(static_cast<double>(pk->size_bits()) / data_rate_)
                                : SimTime{};
         ++forwarded_;
-        (void)op_pk_send_delayed(std::move(*pk), net_out_, tx);
+        (void)op_pk_send_delayed(std::move(*pk), out, tx);
         return;
     }
-    if (strm == net_in_) {
-        // Upwards: install the indication ICI the sender attached and hand the datagram to udp.
-        if (auto* ici = pk->ici_mut()) {
-            packet::Ici copy = *ici;
-            (void)op_ici_attr_set_str(copy, "dest_addr", own_addr_.to_string());
-            (void)op_ici_attr_set_str(copy, "interface_received", own_addr_.to_string());
-            pk->clear_ici();
-            (void)op_ici_install(std::move(copy));
-        }
-        (void)op_pk_send_forced(std::move(*pk), udp_out_);
-        return;
+    // Upwards: install the indication ICI the sender attached and hand the datagram to udp.
+    if (auto* ici = pk->ici_mut()) {
+        packet::Ici copy = *ici;
+        (void)op_ici_attr_set_str(copy, "interface_received", own_addr_.to_string());
+        pk->clear_ici();
+        (void)op_ici_install(std::move(copy));
     }
-    (void)op_pk_destroy(*pk);
+    (void)op_pk_send_forced(std::move(*pk), kStrmUp);
 }
 
 // ---- builder -----------------------------------------------------------------------------------
@@ -240,12 +268,24 @@ NodeModules add_udp_node(Network& net, const std::string& name, const std::strin
 }
 
 void link(Network& net, const NodeModules& a, const NodeModules& b, SimTime delay, double data_rate) {
-    StreamAttrs s;
-    s.src_index = IpEncapStub::kStrmNet;
-    s.dest_index = IpEncapStub::kStrmNet;
-    s.delay = delay;
-    (void)net.add_stream(a.ip, b.ip, s);
-    (void)net.add_stream(b.ip, a.ip, s);
+    // Each new link takes the next free stream index on both stubs, so a node may have several
+    // peers and the stub can route between them.
+    const auto next_out = [&net](ObjId m) {
+        return static_cast<int>(net.associations(m, process::TopoAssoc::Out, ObjType::Stream).size());
+    };
+    const auto next_in = [&net](ObjId m) {
+        return static_cast<int>(net.associations(m, process::TopoAssoc::In, ObjType::Stream).size());
+    };
+    StreamAttrs ab;
+    ab.src_index = next_out(a.ip);
+    ab.dest_index = next_in(b.ip);
+    ab.delay = delay;
+    REQUIRE_LINK(net.add_stream(a.ip, b.ip, ab));
+    StreamAttrs ba;
+    ba.src_index = next_out(b.ip);
+    ba.dest_index = next_in(a.ip);
+    ba.delay = delay;
+    REQUIRE_LINK(net.add_stream(b.ip, a.ip, ba));
     net.set_attr(a.ip, "data rate", AttrValue{data_rate});
     net.set_attr(b.ip, "data rate", AttrValue{data_rate});
 }

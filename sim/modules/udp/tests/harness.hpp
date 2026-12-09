@@ -79,26 +79,31 @@ public:
     const process::FsmDef& fsm() const override { return table(); }
     void bind(process::Binder& b) override;
 
-    static constexpr int kStrmUp = 0;   // towards udp
-    static constexpr int kStrmNet = 1;  // towards the peer node
+    static constexpr int kStrmUp = 0;        // towards udp
+    static constexpr int kFirstNetStrm = 1;  // towards the first peer node
 
     std::uint64_t forwarded() const { return forwarded_; }
+    std::uint64_t unroutable() const { return unroutable_; }
 
 private:
     void init_enter();
     void init_exit();
     void wait_exit();
 
+    // One peer reachable over an output stream, and the address that selects it.
+    struct Route {
+        InetAddress addr;
+        int out_strm = -1;
+    };
+    int route_to(const InetAddress& dest) const;
+
     ObjId own_mod_ = process::kInvalidObjId;
     ObjId own_node_ = process::kInvalidObjId;
-    ObjId udp_mod_ = process::kInvalidObjId;
-    int udp_in_ = -1;   // input stream of ip_encap fed by udp
-    int udp_out_ = -1;  // output stream of ip_encap towards udp
-    int net_in_ = -1;
-    int net_out_ = -1;
+    std::vector<Route> routes_;  // ordered by stream index: deterministic
     InetAddress own_addr_;
     double data_rate_ = 0;
     std::uint64_t forwarded_ = 0;
+    std::uint64_t unroutable_ = 0;
 };
 
 // ---- network builder ---------------------------------------------------------------------------
