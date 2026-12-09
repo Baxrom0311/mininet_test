@@ -630,6 +630,19 @@ Two facts to carry over exactly:
    reschedule** stop as soon as `now + hello_interval >= Ospf_Stop_Time`; the timer is not
    rearmed, so the interface goes quiet for the rest of the run. **VERIFIED** `[intf.c]`.
 
+**Where the Hello goes** (`ospf_interface_hello_message_send`, **VERIFIED** `[intf.ex]` lines
+483–640, read in full):
+
+| interface type | destination |
+|---|---|
+| `Virtual_Link` | **unicast** to `interface.neighbor_interface_addr` |
+| `Pt_To_Pt`, `Broadcast`, `MANET` | `224.0.0.5` (AllSPFRouters), with `multicast_major_port` and `out_intf_index` set to the interface index |
+| `Non_Broadcast`, `Pt_To_Multi_Pt` | **successive unicasts**: one `op_pk_copy` of the Hello per neighbour on the interface's neighbour list, each sent through `ospf_neighbor_message_send(..., rxmt_message = false)`, and the original packet destroyed. The trace line is `Hello message sent as successive unicasts to <n> neighbors on interface <addr>` |
+
+Note that a broadcast interface sends its **Hello** to `224.0.0.5` whatever its state, while its
+LS Updates and LS Acks go to `224.0.0.6` when it is `DR Other` (§8.15). Note also that the NBMA
+path unicasts to **every** neighbour on the list, including ones in `Down`.
+
 ### 5.8 Wait timer
 
 **VERIFIED** `[intf.c]` `ospf_interface_wait_timer_set`.
