@@ -1,4 +1,6 @@
 // The checked-in reference-number format: round trip, the shipped files, and the error reporting.
+#include <unistd.h>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <filesystem>
@@ -27,7 +29,7 @@ std::string read_text(const std::filesystem::path& p) {
 }
 
 std::filesystem::path temp_root(const char* name) {
-    const auto p = std::filesystem::temp_directory_path() / "netlab-validate-tests" / name;
+    const auto p = std::filesystem::temp_directory_path() / ("netlab-validate-tests-" + std::to_string(::getpid())) / name;
     std::error_code ec;
     std::filesystem::remove_all(p, ec);
     std::filesystem::create_directories(p, ec);

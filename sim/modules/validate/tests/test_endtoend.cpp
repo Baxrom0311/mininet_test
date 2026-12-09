@@ -1,6 +1,8 @@
 // End to end: build the model, run our simulator over a seed list, extract the numbers, compare
 // them with the checked-in reference numbers, and prove that the numbers do not depend on how the
 // run was partitioned or threaded.
+#include <unistd.h>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <filesystem>
@@ -24,7 +26,7 @@ namespace fs = std::filesystem;
 fs::path shipped_reference_root() { return fs::path(NETLAB_VALIDATE_REFERENCE_DIR); }
 
 fs::path work_dir(const char* name) {
-    const auto p = fs::temp_directory_path() / "netlab-validate-tests" / name;
+    const auto p = fs::temp_directory_path() / ("netlab-validate-tests-" + std::to_string(::getpid())) / name;
     std::error_code ec;
     fs::remove_all(p, ec);
     fs::create_directories(p, ec);
@@ -95,7 +97,21 @@ TEST_CASE("the M/M/1 case agrees with queueing theory", "[validate][e2e]") {
     auto r = run_case(c, builtin_runners(), options("e2e-mm1", shipped_reference_root()));
     REQUIRE(r.has_value());
     expect_pass(*r);
-    REQUIRE(r->comparisons.size() == 3);
+    REQUIRE(r->comparisons.size() == 4);  // delay, bit rate, packet rate, mean number in system
+    // The occupancy is a derived number: the runner computes it, so it exercises the hand-over
+    // path as well as queueing theory. Little's law must hold between it and the sojourn time.
+    const Comparison* delay = nullptr;
+    const Comparison* occupancy = nullptr;
+    const Comparison* rate = nullptr;
+    for (const auto& cmp : r->comparisons) {
+        if (cmp.stat.find("End-to-End Delay") != std::string::npos) delay = &cmp;
+        if (cmp.stat.find("Mean number in system") != std::string::npos) occupancy = &cmp;
+        if (cmp.stat.find("Received (packets/sec)") != std::string::npos) rate = &cmp;
+    }
+    REQUIRE(delay != nullptr);
+    REQUIRE(occupancy != nullptr);
+    REQUIRE(rate != nullptr);
+    CHECK_THAT(occupancy->ours.mean, WithinRel(rate->ours.mean * delay->ours.mean, 0.02));
     for (const auto& cmp : r->comparisons) {
         CHECK(cmp.ours.n == 10);
         CHECK(cmp.ours.stddev > 0.0);  // a stochastic model: the replications must differ

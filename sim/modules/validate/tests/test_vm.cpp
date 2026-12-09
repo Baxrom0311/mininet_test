@@ -1,6 +1,8 @@
 // The reference simulator's side: process plumbing, the graceful-failure contract when the VM is
 // not there, and the whole capture path (fetch -> parse -> map -> reference file) against a test
 // double of the scripts (tests/data/fake-tools).
+#include <unistd.h>
+
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <cstdlib>
@@ -24,7 +26,7 @@ fs::path source_dir() { return fs::path(NETLAB_VALIDATE_SOURCE_DIR); }
 fs::path fake_tools() { return source_dir() / "tests" / "data" / "fake-tools"; }
 
 fs::path temp_dir(const char* name) {
-    const auto p = fs::temp_directory_path() / "netlab-validate-tests" / name;
+    const auto p = fs::temp_directory_path() / ("netlab-validate-tests-" + std::to_string(::getpid())) / name;
     std::error_code ec;
     fs::remove_all(p, ec);
     fs::create_directories(p, ec);

@@ -1,5 +1,7 @@
 #include "netlab/validate/runner.hpp"
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -455,7 +457,13 @@ Result<std::map<std::string, double>> measure_run(const ValidationCase& c, const
 namespace {
 
 fs::path case_work_dir(const RunOptions& opt, const std::string& case_id) {
-    const fs::path root = opt.work_dir.empty() ? fs::temp_directory_path() / "netlab-validate" : opt.work_dir;
+    // The default lives under the temporary directory, which is shared: two harness processes
+    // running at the same time (a GCC and a Clang suite, say) would otherwise use the same path,
+    // and each one wipes a case's directory before it runs it. The process id keeps them apart.
+    // It never reaches a result, so nothing about the numbers depends on it.
+    const fs::path root = opt.work_dir.empty()
+                              ? fs::temp_directory_path() / ("netlab-validate-" + std::to_string(::getpid()))
+                              : opt.work_dir;
     return root / case_id;
 }
 
