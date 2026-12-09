@@ -167,6 +167,23 @@ TEST_CASE("statistic patterns") {
     CHECK(cli::StatPattern::parse("a:b").to_string() == "a:b");
 }
 
+// The owner-prefix shorthand needs the colon: a selection without one is a *name* pattern, so
+// `n1` means `*:n1` and selects nothing on a normal model, while `n1:` selects every statistic
+// of node n1. cli.md used to give `n1` as the example for the shorthand.
+TEST_CASE("the owner-prefix shorthand only applies to an owner pattern") {
+    const auto no_colon = cli::StatPattern::parse("n1");
+    CHECK(no_colon.to_string() == "*:n1");
+    CHECK_FALSE(cli::stat_matches(no_colon, "n1.proc", "Traffic Sink.Traffic Received (packets/sec)"));
+    CHECK(cli::stat_matches(no_colon, "anything", "n1"));
+
+    const auto with_colon = cli::StatPattern::parse("n1:");
+    CHECK(with_colon.to_string() == "n1:*");
+    CHECK(cli::stat_matches(with_colon, "n1.proc", "Traffic Sink.Traffic Received (packets/sec)"));
+    CHECK(cli::stat_matches(with_colon, "n1.rx.channel [0]", "whatever"));
+    CHECK(cli::stat_matches(with_colon, "n1", "the owner itself still matches its own prefix"));
+    CHECK_FALSE(cli::stat_matches(with_colon, "n10.proc", "not a dot-extension of n1"));
+}
+
 TEST_CASE("the option table renders aligned help") {
     const std::string help = cli::format_options(kSpecs);
     CHECK(help.find("--seed N") != std::string::npos);

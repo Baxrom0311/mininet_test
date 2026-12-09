@@ -301,7 +301,7 @@ TEST_CASE("the statistics of a real run can be listed and aggregated") {
     CAPTURE(r.out, r.err);
     REQUIRE(r.code == cli::ExitCode::Ok);
     CHECK(r.out.find("Traffic Sink.Traffic Received (packets/sec)") != std::string::npos);
-    CHECK(r.out.find("Traffic Sink.End-to-End Delay (sec)") != std::string::npos);
+    CHECK(r.out.find("Traffic Sink.End-to-End Delay (seconds)") != std::string::npos);
     // Three runs contributed to every row.
     CHECK(r.out.find(" 3 ") != std::string::npos);
 }

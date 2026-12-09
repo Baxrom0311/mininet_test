@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <csignal>
+#include <regex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -296,4 +297,34 @@ TEST_CASE("waiting for a child survives a signal") {
     CHECK(reaped == child);
     CHECK(WIFEXITED(status));
     CHECK(WEXITSTATUS(status) == 7);
+}
+
+// cli.md lists sweep.json's fields; this keeps the list honest (it used to omit `tool`,
+// `sweep_version`, `model_name` and - materially - `partitions` and `threads`, the two that make
+// the index depend on the schedule although the run directories do not).
+TEST_CASE("sweep.json has exactly the documented fields") {
+    TempDir tmp("batch_index_keys");
+    const auto model_path = write_model(chain_model(1.0, 1024, 7, 0.02), tmp / "chain.nlm");
+    const auto out = (tmp / "s").string();
+    REQUIRE(run_cli({"batch", model_path, "--out", out, "--seeds", "1,2"}).code == cli::ExitCode::Ok);
+    const auto index = read_text(std::filesystem::path(out) / "sweep.json");
+    std::vector<std::string> keys;
+    const std::regex key(R"(\"([A-Za-z_]+)\": )");
+    for (std::sregex_iterator it(index.begin(), index.end(), key), end; it != end; ++it)
+        keys.push_back((*it)[1].str());
+    std::sort(keys.begin(), keys.end());
+    keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+    CHECK(keys == std::vector<std::string>{"config_hash", "dir", "duration_ps", "model", "model_name",
+                                           "partitions", "run_id", "runs", "scenario", "seed", "status",
+                                           "sweep_version", "threads", "tool"});
+    // The requested scenario and duration, not the effective ones: both came from the model here.
+    CHECK(index.find("\"scenario\": \"\"") != std::string::npos);
+    CHECK(index.find("\"duration_ps\": null") != std::string::npos);
+    // A failing run adds "error" and nothing else.
+    auto broken = chain_model(1.0, 1024, 7, 0.02);
+    broken.scenarios.clear();
+    const auto broken_path = write_model(broken, tmp / "broken.nlm");
+    REQUIRE(run_cli({"batch", broken_path, "--out", (tmp / "f").string(), "--seeds", "1"}).code ==
+            cli::ExitCode::Usage);
+    CHECK(read_text(tmp / "f" / "sweep.json").find("\"error\": ") != std::string::npos);
 }

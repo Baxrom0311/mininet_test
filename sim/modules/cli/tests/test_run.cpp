@@ -72,7 +72,7 @@ TEST_CASE("a generated model runs and its statistics match the hand computation"
     REQUIRE(recv != nullptr);
     CHECK(recv->value == Approx(static_cast<double>(kArrivals)));
 
-    const auto* delay = find(*scalars, "n1.proc", "Traffic Sink.End-to-End Delay (sec)");
+    const auto* delay = find(*scalars, "n1.proc", "Traffic Sink.End-to-End Delay (seconds)");
     REQUIRE(delay != nullptr);
     REQUIRE(delay->stat.has_value());
     CHECK(delay->stat->count() == static_cast<std::uint64_t>(kArrivals));
@@ -172,15 +172,15 @@ TEST_CASE("--stats selects sample series") {
     TempDir tmp("run_stats");
     const auto model_path = write_model(chain_model(0.1, 1024, 7, 1.0), tmp / "chain.nlm");
     const auto r = run_cli({"run", model_path, "--out", (tmp / "r").string(), "--stats",
-                            "n1.proc:Traffic Sink.End-to-End Delay (sec)"});
+                            "n1.proc:Traffic Sink.End-to-End Delay (seconds)"});
     CAPTURE(r.out, r.err);
     REQUIRE(r.code == cli::ExitCode::Ok);
     auto run = results::RunReader::open((tmp / "r").string());
     REQUIRE(run.has_value());
     REQUIRE(run->vectors().size() == 1);
     CHECK(run->vectors().front().owner == "n1.proc");
-    CHECK(run->vectors().front().name == "Traffic Sink.End-to-End Delay (sec)");
-    auto vec = run->open_vector("n1.proc", "Traffic Sink.End-to-End Delay (sec)");
+    CHECK(run->vectors().front().name == "Traffic Sink.End-to-End Delay (seconds)");
+    auto vec = run->open_vector("n1.proc", "Traffic Sink.End-to-End Delay (seconds)");
     REQUIRE(vec.has_value());
     CHECK(vec->size() == 10);  // sends at 0 .. 1.0, arrivals up to 0.9 + 2.024 ms
     CHECK(vec->at(0).second == Approx(kDelayS).epsilon(1e-12));
@@ -197,7 +197,7 @@ TEST_CASE("--stats takes globs and the owner-prefix shorthand, and warns when no
     auto a = results::RunReader::open((tmp / "a").string());
     REQUIRE(a.has_value());
     REQUIRE(a->vectors().size() == 1);
-    CHECK(a->vectors().front().name == "Traffic Sink.End-to-End Delay (sec)");
+    CHECK(a->vectors().front().name == "Traffic Sink.End-to-End Delay (seconds)");
 
     // The owner shorthand: a node name selects every statistic of its modules and channels.
     const auto prefix = run_cli({"run", model_path, "--out", (tmp / "b").string(), "--stats", "n1:*"});

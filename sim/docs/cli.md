@@ -32,9 +32,14 @@ These are the properties the module is built and tested against; they are not me
 1. **No hidden state.** The tool reads no environment variable, no configuration file, no home
    directory and no registry. Everything that affects a run is on the command line or in the
    model file. (This is the one deliberate departure from the reference tool, `op_runsim`, whose
-   ~250 preferences come from built-in defaults, a binary `env_db` database, `-ef` environment
-   files and the command line, in that precedence order. We keep the useful part — one uniform
-   option table printed by `--help` — and drop the implicit layers.)
+   ~250 preferences come from six mechanisms. Their precedence is fixed and, in descending order:
+   an environment file `.ef` in a `mod_dirs` directory, **then** the command line, then shell
+   variables, then the environment database `env_db`, then a product environment file
+   `<product>.ef` under `<reldir>/sys/configs/global_prefs`, then — on Windows — registry
+   variables; the built-in defaults sit below all six. So an `.ef` file silently overrides what
+   was typed on the command line, which is exactly the kind of surprise this rule exists to
+   avoid. We keep the useful part — one uniform option table printed by `--help` — and drop every
+   implicit layer.)
 2. **Standard output carries the result, standard error carries diagnostics.** Progress
    (`--progress`), warnings and error messages never appear on stdout, so a pipe only ever sees
    data. A command that cannot produce a result writes nothing at all to stdout. The one
@@ -83,10 +88,10 @@ finite, non-negative and fit the int64 picosecond clock (≈ 9.2·10⁶ s).
 `SEL` is `OWNER:NAME`, both shell-style globs over the whole string (`*` any run, `?` one
 character). Without a colon the whole text is the name pattern and the owner pattern is `*`; an
 empty side means `*`. As a shorthand, an owner pattern without wildcards also matches every
-owner that extends it by a dot, so `n1` selects all statistics of node `n1`'s modules and
-channels. Owners are `<node>.<module>` (`n1.proc`), `<node>.<module>.channel [k]` or a link
+owner that extends it by a dot, so `n1:` (with the colon — `n1` alone has no colon and is
+therefore a *name* pattern, `*:n1`) selects all statistics of node `n1`'s modules and channels. Owners are `<node>.<module>` (`n1.proc`), `<node>.<module>.channel [k]` or a link
 name. Examples: `--stats '*:*'` (everything), `--stats 'n1.proc:*'`, `--stats 'n1.*:*Delay*'`,
-`--stats '*:Traffic Sink.End-to-End Delay (sec)'`.
+`--stats '*:Traffic Sink.End-to-End Delay (seconds)'`.
 
 The same syntax selects rows in `netlab stats --filter`. A `--stats` selection that matches no
 statistic is reported as a warning on stderr (it is almost always a typo) and the run continues.
@@ -213,11 +218,26 @@ otherwise.
 
 Lists what this build can simulate: `process_models`, `node_models`, `link_models`,
 `statistics` (as declared by the registered process models) and `distributions` (the
-`netlab::rng` table with its parameter order). `--what KIND` prints one section
+`netlab::rng` table with **netlab's** parameter order — see the note below, it is not OPNET's). `--what KIND` prints one section
 (`all|processes|nodes|links|statistics|distributions`), `--format` chooses text/CSV/JSON, and
 `--fsm MODEL` prints the FSM table of one process model as JSON. Registry problems (for example
 a name registered twice by two modules) are printed as `problem:` lines, so a misconfigured build
 is visible instead of silently losing a model.
+
+The distribution table is `netlab::rng`'s own (documented in `sim/docs/rng.md`), and its
+parameterisation deliberately differs from the reference tool's `op_dist_load` table in six
+places: `normal(mean,stddev)` and `lognormal(mu,sigma)` take a standard deviation where OPNET's
+second argument is the **variance**; `gamma(shape,scale)`, `erlang(k,scale)` and
+`pareto(shape,scale)` have their two arguments in the opposite order (OPNET: `(scale, shape)`,
+`(scale, shape)`, `(location, shape)`); and `triangular(lo,mode,hi)` takes three arguments where
+OPNET's triangular is the symmetrical two-argument `(min, max)`. `weibull(shape,scale)`,
+`uniform`, `uniform_int`, `exponential`, `constant`, `poisson`, `binomial`, `geometric` and
+`bernoulli` agree. Seven of OPNET's predefined distributions have no netlab equivalent at all:
+`chi_square`, `extreme` (Gumbel), `laplace`, `logistic`, `power function`, `rayleigh` and
+`fast_normal`. A distribution string copied out of an OPNET model therefore has to be converted,
+not pasted: it would otherwise sample a different distribution without any error. Whether `rng`
+should switch to OPNET's argument order is an open question for the `rng` module, not for the
+driver that prints its table.
 
 ## RUN DIRECTORY
 
@@ -265,9 +285,16 @@ So `--out .`, `--out ..` and `--out <the directory the model lives in>` are refu
 directory is refused too (it is named in the message); remove it by hand or choose another
 `--out`. The checks run before the simulation, like the rest of the output-directory preparation.
 
-A sweep adds `<out>/sweep.json`: the model, scenario and duration, then one entry per run with
-`run_id`, `seed`, `dir`, `config_hash` and `status` (`ok`/`failed`, with the error message when
-it failed), in sweep order. It is identical for any `--jobs`.
+A sweep adds `<out>/sweep.json`, whose fields are exactly `tool`, `sweep_version`, `model`,
+`model_name`, `scenario`, `duration_ps`, `partitions`, `threads` and `runs`; each entry of `runs`
+has `run_id`, `seed`, `dir`, `config_hash` and `status` (`ok`/`failed`, plus `error` with the
+message when it failed), in sweep order. Two scoping details: `scenario` and `duration_ps` are
+the *requested* values, so `scenario` is the empty string and `duration_ps` is `null` when they
+come from the model (every run's own `manifest.json` names the effective ones); and `partitions`
+and `threads` are recorded, so unlike a run directory the index does change when only the
+schedule changes. It is byte-identical for any `--jobs` — including the per-seed error messages
+of a failing sweep — but not across different `--partitions`/`--threads`, while the per-seed run
+directories are bit-identical in both cases.
 
 ## EXIT CODES
 
@@ -313,7 +340,22 @@ reported by `netlab verify` and refused by `netlab run`.
 The CLI itself registers three reference process models so that a model can be run end to end
 before any protocol module exists: `builtin.source` (periodic source; attributes `start time`,
 `interarrival time`, `packet size`, `packet count`), `builtin.forwarder` (attribute
-`out stream`) and `builtin.sink`. They are reference and test models, not protocol models.
+`out stream`) and `builtin.sink`. They are reference and test models, not protocol models, and
+their attribute interface is netlab's own, deliberately: the attributes are plain scalars with
+lowercase names, not OPNET's `Start Time` / `Packet Interarrival Time` / `Packet Size` /
+`Packet Format` / `Stop Time` with distribution-valued strings and `Start Time` defaulting to
+10 s. The faithful counterpart of `simple_source` — those names, those types, those defaults —
+is the FSM model `simple_source` in `netlab::process` (see `sim/docs/process.md`); giving the
+reference models the OPNET names while they take a `double` where OPNET takes
+`constant (1.0)` would claim a compatibility they do not have.
+
+Their *statistic* names, on the other hand, are the real OPNET names on purpose
+(`Traffic Source.Traffic Sent (packets/sec)`, `Traffic Sink.Traffic Received (packets/sec)`,
+`Traffic Sink.End-to-End Delay (seconds)`): statistic names are the join key of the planned
+comparison against the real tool, so they must match character for character. `builtin.sink`
+records a deliberate subset of OPNET's sink: two statistics, local only, where the reference
+model registers five (`Traffic Received` in bits, bits/sec, packets, packets/sec and the delay),
+each local and global.
 
 ### Where an FSM process model plugs in
 
@@ -343,11 +385,13 @@ what we deliberately did differently:
   front-end over libraries (`netlab` is a few lines over `netlab_cli`); the idea behind
   `etrace_dump`/`etrace_diff` (our `--trace` writes a deterministic event trace that `diff`
   compares directly).
-* **Different:** progress reporting. `op_runsim` prints a progress message every
-  `update_interval` = 500 000 *executed events*; we report every one-hundredth of the simulated
-  duration, which is what gives a usable idea of how much of the run is left. Both are
-  deterministic (neither reads a clock), and ours goes to stderr so stdout stays a clean result
-  stream.
+* **Different:** progress reporting. `op_runsim`'s update messages are opt-in (preference
+  `verbose_sim`, default FALSE), go to standard output every `update_interval` = 500 000
+  *executed events*, and carry the elapsed **real** time and an events-per-second figure, so they
+  are not reproducible. Ours are opt-in in the same way (`--progress`), but keyed to one
+  hundredth of the simulated duration — which is what gives a usable idea of how much of the run
+  is left — contain no wall-clock quantity at all, and go to stderr so stdout stays a clean
+  result stream.
 * **Dropped:** the implicit preference layers (`env_db`, `-ef` files, ~250 preferences, unknown
   `-name value` pairs silently becoming model attributes). Everything here is explicit and
   declared.
@@ -401,7 +445,8 @@ what we deliberately did differently:
   unbiased standard deviation and `t_{0.975,4} = 2.776445105198631` interval; a failing run
   marked per seed with the sweep's exit code; the exit code taken from the first failure in seed
   order whatever order the results were recorded in; a child wait that survives a signal
-  (`EINTR`); `run --seeds` ≡ `batch`.
+  (`EINTR`); `sweep.json`'s exact field set, with the requested scenario/duration;
+  `run --seeds` ≡ `batch`.
 * **Stats:** golden files for the text, CSV and JSON scalar listings of a synthetic run
   directory (regenerate with `netlab_cli_tests "[.regen]"`); sorting independent of write order;
   filters; `--meta`; `--vectors` and `--samples` with exact values; several run directories;
@@ -419,6 +464,9 @@ what we deliberately did differently:
 * **Info:** all sections, `--what`, stable sorted listings, the JSON shape, `--fsm` (including a
   model without a table), stray arguments, and a registry with duplicate registrations whose
   problems appear in the listing.
+* **Arguments, continued:** that the owner-prefix shorthand needs its colon (`n1` parses to
+  `*:n1`, `n1:` to `n1:*` and matches `n1.proc` but not `n10.proc`), so the documented example
+  cannot drift from the code again.
 * **The real binary:** exit codes 0/2/3/5 as documented, `--help` and `-h` for every subcommand
   (usage line and exit-code table on stdout, stderr empty), the top-level help, `version`,
   progress on stderr while the summary stays on stdout, and a full `pack → verify → batch →

@@ -44,6 +44,14 @@ void register_builtin_processes(Registry& r) {
         p.name = "builtin.source";
         p.provider = "cli";
         p.description = "Periodic packet source on output stream 0 (reference model, no protocol).";
+        // The attribute interface is netlab's own on purpose: plain scalars with lowercase names,
+        // not the reference tool's `Start Time` / `Packet Interarrival Time` / `Packet Size` /
+        // `Packet Format` / `Stop Time`, whose values are distribution strings ("constant (1.0)")
+        // and whose Start Time defaults to 10 s. The faithful counterpart lives in
+        // netlab::process as the FSM model `simple_source`; using those names here for a double
+        // would claim a compatibility this model does not have. The statistic name below, in
+        // contrast, is the reference name character for character - statistic names are the join
+        // key of the planned comparison against the real tool. See sim/docs/cli.md, PLUGINS.
         p.attributes = {
             attr_double("start time", 0.0, "s", "simulation time of the first packet"),
             attr_double("interarrival time", 1.0, "s", "constant gap between packets"),
@@ -81,7 +89,7 @@ void register_builtin_processes(Registry& r) {
         p.description = "Destroys every packet and records throughput and end-to-end delay.";
         p.statistics = {
             {"Traffic Sink.Traffic Received (packets/sec)", "packets/sec", "accepted packets per second"},
-            {"Traffic Sink.End-to-End Delay (sec)", "s", "arrival time minus creation time"},
+            {"Traffic Sink.End-to-End Delay (seconds)", "s", "arrival time minus creation time"},
         };
         p.factory = [](const netmodel::ProcessSpec&) -> std::unique_ptr<netmodel::ProcessBehaviour> {
             return std::make_unique<netmodel::behaviours::Sink>();
