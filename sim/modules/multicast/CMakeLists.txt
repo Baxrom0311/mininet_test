@@ -1,0 +1,13 @@
+add_library(netlab_multicast
+    src/formats.cpp
+    src/registry.cpp)
+target_include_directories(netlab_multicast PUBLIC include)
+target_link_libraries(netlab_multicast PUBLIC netlab_core netlab_kernel netlab_packet netlab_netaddr netlab_process
+    netlab_rng netlab_results netlab_ip netlab_warnings)
+
+add_executable(netlab_multicast_tests
+    tests/test_formats.cpp
+    tests/test_registry.cpp)
+target_include_directories(netlab_multicast_tests PRIVATE tests)
+target_link_libraries(netlab_multicast_tests PRIVATE netlab_multicast Catch2::Catch2WithMain)
+add_test(NAME netlab_multicast_tests COMMAND netlab_multicast_tests)
