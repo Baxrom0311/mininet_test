@@ -3255,9 +3255,14 @@ interface comes up.
 address with metric **10** regardless of any configured metric, no interface FSM is created for it,
 and no IIH is ever sent on it.
 
-**T-33 Simulation efficiency.** With `Isis_Sim_Efficiency` enabled and `Isis_Stop_Time = 100`: the
-last LAN IIH is sent at **90.000** (the next would be at 100.000, which is not `< 100`), the last
-CSNP likewise, and the PSNP tick keeps running to the end because it has no efficiency guard.
+**T-33 Simulation efficiency.** With `Isis_Sim_Efficiency` enabled and `Isis_Stop_Time = 100`: on
+a **point-to-point** circuit the last ISH and the last IIH are sent at **90.000** (the next would
+be at 100.000, which is not `< 100`), the last CSNP likewise, and the PSNP tick keeps running to
+the end because it has no efficiency guard. **CORRECTED while implementing:** on a **LAN** the
+90.000 prediction does not hold, because entering `DIS` or `DIS-Other` cancels and re-arms the LAN
+IIH timer (§5.6): a DIS-Other router's chain is 10, 20, 25, 35, … 95, so its last IIH is at
+**95.000**, and the DIS's chain, re-armed at 25.000 and once at the fast rate, ends at
+**88.3333…**. What holds in every case is that no PDU goes out at or after the stop time.
 
 **T-34 Determinism.** Every test above produces bit-identical statistics, route tables and PDU
 traces for 1, 2, 4 and 8 threads and for 1, 2 and 4 partitions with the same seed. IS-IS draws no

@@ -46,6 +46,9 @@ enum class LogKind : std::uint8_t {
     MissingInterfaceAttrRow,    // configuration warning
     IntfMetricTooLarge,         // configuration warning
     DiscardPacket,              // packet discard
+    // Our own addition: the model is simply silent on a node that is failed at the IS-IS start
+    // time, because the interrupts that would start it stay disabled (spec 4.1).
+    NodeFailedAtStart,          // configuration warning
 };
 LogHandleId handle_of(LogKind k);
 std::string_view log_name(LogKind k);
@@ -95,5 +98,6 @@ void isisnl_missing_interface_attr_row(Logger& log, std::string_view node, std::
 void isisnl_intf_metric_too_large(Logger& log, std::string_view node, std::string_view iface, Level level,
                                   std::uint64_t configured, std::uint32_t max);
 void isisnl_discard_packet(Logger& log, std::string_view node, const PduHeader& header, std::string_view reason);
+void isisnl_node_failed_at_start(Logger& log, std::string_view node);
 
 }  // namespace netlab::isis

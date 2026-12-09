@@ -55,7 +55,8 @@ LogHandleId handle_of(LogKind k) {
         case LogKind::TooManyNets:
         case LogKind::MisconfiguredInterface:
         case LogKind::MissingInterfaceAttrRow:
-        case LogKind::IntfMetricTooLarge: return LogHandleId::ConfigWarning;
+        case LogKind::IntfMetricTooLarge:
+        case LogKind::NodeFailedAtStart: return LogHandleId::ConfigWarning;
         case LogKind::DiscardPacket: return LogHandleId::PacketDiscard;
     }
     return LogHandleId::ConfigError;
@@ -71,6 +72,7 @@ std::string_view log_name(LogKind k) {
         case LogKind::MissingInterfaceAttrRow: return "isisnl_missing_interface_attr_row";
         case LogKind::IntfMetricTooLarge: return "isisnl_intf_metric_too_large";
         case LogKind::DiscardPacket: return "isisnl_discard_packet";
+        case LogKind::NodeFailedAtStart: return "isisnl_node_failed_at_start";
     }
     return "?";
 }
@@ -174,6 +176,15 @@ void isisnl_intf_metric_too_large(Logger& log, std::string_view node, std::strin
               std::format("Node {}: interface {} has a {} metric of {}, which is larger than the maximum {} the "
                           "configured Metric Style allows; the metric is clamped to {}.",
                           node, iface, level_attr_name(level), configured, max, max));
+}
+
+void isisnl_node_failed_at_start(Logger& log, std::string_view node) {
+    log.write(LogKind::NodeFailedAtStart,
+              std::format("Node {}: the node is failed at the IS-IS start time, so IS-IS never starts on it. The "
+                          "failure and recovery interrupts are still disabled at that point, so the recovery "
+                          "interrupt that would start IS-IS is never delivered and the node stays silent for the "
+                          "whole run. Recover the node before the IS-IS start time, or raise Start Time.",
+                          node));
 }
 
 void isisnl_discard_packet(Logger& log, std::string_view node, const PduHeader& header, std::string_view reason) {

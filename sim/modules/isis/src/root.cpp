@@ -438,11 +438,7 @@ void Isis::start_processing() {
     bool node_up = true;
     if (auto v = op_ima_obj_attr_get_int32(node_, kNodeConditionAttr)) node_up = *v != 0;
     if (!node_up) {
-        sys.log.write(LogKind::MisconfiguredInterface,
-                      std::format("Node {}: the node is failed at the IS-IS start time, so IS-IS never starts on "
-                                  "it: the failure and recovery interrupts are still disabled and the recovery "
-                                  "interrupt that would start it is never delivered.",
-                                  sys.node_name));
+        isisnl_node_failed_at_start(sys.log, sys.node_name);
         return;
     }
     // 2, 3. Mark the system active and re-enable the failure and recovery interrupts.

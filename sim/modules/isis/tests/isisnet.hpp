@@ -302,6 +302,25 @@ struct RouterSpec {
     bool record_history = true;  // the tests read the per-PDU trace
     std::int64_t admin_weight = kDefaultAdminWeight;
     RedistConfig redist{};
+    // Attributes the simulation does not read (spec 16.1), so that T-28 can set them.
+    std::string overload_bit = "Disabled";
+    std::string area_password = "<Not Set>";
+    std::string domain_password = "<Not Set>";
+    bool hello_padding = true;
+    bool sticky_dr = false;
+    double max_lifetime = 1200.0;
+    double refresh_interval = 900.0;
+    double zero_age_lifetime = 60.0;
+    std::int64_t max_size = 1492;
+    double min_generation_interval = kDefaultLspGenInterval;
+    std::int64_t multipath_threshold = 6;
+    std::string mesh_group = "None";
+    double lsp_interval = 33.0;
+    double retransmit_throttle = 33.0;
+    std::string partition_handling = "No Special Handling";
+    bool adjacency_check = true;
+    bool ispf = false;
+    std::string routes_propagation = "Level 1 to 2";
     bool node_up = true;                   // the node's `condition` attribute
     kernel::PartitionId partition = 0;
 };
@@ -388,7 +407,9 @@ public:
         IsisConfig icfg;
         icfg.write_traffic_stats = spec.write_traffic_stats;
         icfg.record_history = spec.record_history;
-        icfg.process.nets.push_back(spec.area + "." + spec.system_id + ".00");
+        // An empty system id means "write no NET row at all", which is the zero-row case of
+        // spec 3.2.
+        if (!spec.system_id.empty()) icfg.process.nets.push_back(spec.area + "." + spec.system_id + ".00");
         for (const std::string& n : spec.extra_nets) icfg.process.nets.push_back(n);
         icfg.process.system_type = spec.system_type;
         icfg.process.metric_style[0] = spec.metric_style_l1;
@@ -398,17 +419,34 @@ public:
         icfg.process.spf_min_interval[1] = spec.spf_min_interval;
         icfg.process.admin_weight = spec.admin_weight;
         icfg.process.redist = spec.redist;
+        icfg.process.overload_bit = spec.overload_bit;
+        icfg.process.area_password = spec.area_password;
+        icfg.process.domain_password = spec.domain_password;
+        icfg.process.hello_padding = spec.hello_padding;
+        icfg.process.sticky_dr = spec.sticky_dr;
+        icfg.process.max_lifetime[0] = icfg.process.max_lifetime[1] = spec.max_lifetime;
+        icfg.process.refresh_interval[0] = icfg.process.refresh_interval[1] = spec.refresh_interval;
+        icfg.process.zero_age_lifetime = spec.zero_age_lifetime;
+        icfg.process.max_size = spec.max_size;
+        icfg.process.min_generation_interval = spec.min_generation_interval;
+        icfg.process.multipath_threshold = spec.multipath_threshold;
+        icfg.process.partition_handling = spec.partition_handling;
+        icfg.process.adjacency_check = spec.adjacency_check;
+        icfg.process.ispf[0] = icfg.process.ispf[1] = spec.ispf;
+        icfg.process.routes_propagation = spec.routes_propagation;
         // The interface rows are matched by name, so they follow the IP interface table order:
         // the physical interfaces first, then the loopbacks (the order `ip` builds its table in).
         std::size_t index = 0;
         for (const IfaceSpec& f : spec.ifaces) {
             if (f.loopback) continue;
-            icfg.interfaces.push_back(iface_row("IF" + std::to_string(index_of_spec(spec, index)), f));
+            icfg.interfaces.push_back(iface_row("IF" + std::to_string(index_of_spec(spec, index)), f,
+                                                spec.mesh_group, spec.lsp_interval, spec.retransmit_throttle));
             ++index;
         }
         for (const IfaceSpec& f : spec.ifaces) {
             if (!f.loopback) continue;
-            icfg.interfaces.push_back(iface_row(loopback_name(spec, f), f));
+            icfg.interfaces.push_back(iface_row(loopback_name(spec, f), f, spec.mesh_group, spec.lsp_interval,
+                                                spec.retransmit_throttle));
         }
         apply_config(net_, r.isis, icfg);
         routers_[name] = r;
@@ -614,7 +652,9 @@ private:
         }
         return "IF0";
     }
-    static IfaceInfoConfig iface_row(const std::string& name, const IfaceSpec& f) {
+    static IfaceInfoConfig iface_row(const std::string& name, const IfaceSpec& f,
+                                     const std::string& mesh_group = "None", double lsp_interval = 33.0,
+                                     double retransmit_throttle = 33.0) {
         IfaceInfoConfig row;
         row.name = name;
         row.interface_type = f.type;
@@ -630,6 +670,9 @@ private:
         row.levels[0].csnp_interval = f.csnp_l1;
         row.levels[1].csnp_interval = f.csnp_l2;
         row.retransmit_interval = f.retransmit;
+        row.mesh_group = mesh_group;
+        row.lsp_interval = lsp_interval;
+        row.retransmit_throttle_interval = retransmit_throttle;
         return row;
     }
 
