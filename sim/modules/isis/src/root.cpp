@@ -478,7 +478,18 @@ void Isis::start_processing() {
     pending_interrupts_process();
 }
 
-void Isis::park_interrupt() { parked_.push_back(Parked{ev_type_, ev_code_, ev_strm_, ev_iface_}); }
+void Isis::park_interrupt() {
+    // A redistribution interrupt is handled at once rather than parked. Its payload is owned by
+    // the ICI, which the replay of spec 4.1 no longer has -- the model parks only the interrupt
+    // type and code -- so parking it would drop a route and leak the payload. Handling it early
+    // is harmless: it only fills `ext_route_lptr` and posts the LS change of code 11, which an
+    // inactive system's LSP generation and route calculation both decline.
+    if (ext_route_cond()) {
+        ext_route();
+        return;
+    }
+    parked_.push_back(Parked{ev_type_, ev_code_, ev_strm_, ev_iface_});
+}
 
 void Isis::pending_interrupts_process() {
     std::vector<Parked> parked;

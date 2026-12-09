@@ -425,6 +425,38 @@ TEST_CASE("T-27: withdrawing a redistributed route shrinks the TLV again") {
     CHECK(t.errors().empty());
 }
 
+TEST_CASE("T-27: a route that appears before the IS-IS start time is still redistributed") {
+    IsisNet t;
+    RedistConfig redist;
+    redist.enabled = true;
+    RedistProtoConfig statics;
+    statics.protocol = "Static";
+    statics.enabled = true;
+    statics.metric = 20;
+    redist.protocols.push_back(statics);
+    RouterSpec a = router("1111.1111.1111", {p2p("10.0.0.1", "255.255.255.252", Level::L2)}, Level::L2,
+                          "49.0001");
+    a.redist = redist;
+    t.add("A", a);
+    t.add("B", router("2222.2222.2222", {p2p("10.0.0.2", "255.255.255.252", Level::L2)}, Level::L2,
+                      "49.0001"));
+    t.connect("A", 0, "B", 0);
+    // The route appears at t = 5, before the IS-IS start time of 10: the interrupt arrives while
+    // the root is still in `Wait`, where it is handled at once instead of being parked.
+    t.install_route("A", 5.0, "10.7.0.0/24", "10.0.0.2", 0);
+    REQUIRE(t.run(sec(6.0)));
+    REQUIRE(t.system("A")->ext_routes.size() == 1);
+    REQUIRE(t.run(sec(15.0)));
+    const Pdu* lsp = t.lsp("A", Level::L2, Id::lsp_id(sysid("111111111111"), 0, 0));
+    REQUIRE(lsp != nullptr);
+    REQUIRE(lsp->find(TlvType::IpExtReachability) != nullptr);
+    CHECK(lsp->find(TlvType::IpExtReachability)->reach()->size() == 1);
+    const RteEntry* e = t.route("B", "10.7.0.0/24");
+    REQUIRE(e != nullptr);
+    CHECK(e->cost == 30);
+    CHECK(t.errors().empty());
+}
+
 TEST_CASE("T-27: with redistribution disabled the TLV is absent entirely") {
     IsisNet t;
     t.add("A", router("1111.1111.1111", {p2p("10.0.0.1", "255.255.255.252", Level::L2)}, Level::L2,

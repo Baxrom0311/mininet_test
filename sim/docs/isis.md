@@ -74,8 +74,9 @@ from the model.
    `Isis_Convergence_Quiet_Period`, defaulting to 1 s.
 10. **IPv6 is structural only.** The MT TLV, the IPv6 TLV types, the `IpSupport` masks and the
     two-topology bookkeeping are all present and exercised by the PDU sizes, but no IS-IS
-    interface can be IPv6: the `ip` module's route API is IPv4-only, and §10.2 already notes that
-    the model cannot really send on an IPv6-only interface. An IPv6-only interface is refused.
+    interface can be IPv6: the `ip` module has no IPv6 interfaces and its route API is IPv4-only,
+    and §10.2 already notes that the model cannot really send on an IPv6-only interface either.
+    An interface without a usable IPv4 address is skipped, so the case cannot arise.
 11. **The TE and delay graphs and the `SIG_CHANGE` path are not ported** (§21.4): `GraphType`
     exists, `area_graph_get` builds only the metric graph, and the `SIG_CHANGE` transition
     condition is present and never true.

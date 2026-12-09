@@ -323,8 +323,10 @@ void p2p_iih_timer_set(IntfFsm& fsm) {
 }
 
 void wait_timer_set(IntfFsm& fsm) {
-    // Single shot per visit to `Waiting`: armed only when no handle is valid yet (spec 5.3).
-    if (op_ev_valid(fsm.wait_timer)) return;
+    // Single shot per visit to `Waiting`: the model arms it only when no handle is valid, and a
+    // handle whose event has fired or been cancelled is invalid there. In our engine a handle
+    // stays "valid" after its event fired, so the equivalent test is "valid and still pending".
+    if (timer_armed(fsm.wait_timer)) return;
     const SimTime at = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(fsm.wait_interval);
     auto ev = op_intrpt_schedule_self(at, code::kWaitTimer);
     if (ev) fsm.wait_timer = *ev;
