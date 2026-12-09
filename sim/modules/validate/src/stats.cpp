@@ -161,6 +161,13 @@ void decide(Comparison& c, const EquivalenceBand& band) {
         c.note = "no equivalence band declared for this statistic";
         return;
     }
+    if (!(c.band > 0)) {
+        // A purely relative band around a reference of zero collapses to nothing, which would
+        // make every comparison fail on the exact check below. Say so instead.
+        c.verdict = Verdict::Inconclusive;
+        c.note = "the declared band is zero at this reference value: declare an absolute band";
+        return;
+    }
     if (!c.equivalence_test.defined) {
         // Zero spread on both sides (a deterministic quantity) or a single seed: no test has any
         // power, so compare exactly against the band.

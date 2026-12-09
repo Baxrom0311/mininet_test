@@ -76,7 +76,9 @@ So the verdict is driven by the *equivalence* test, and the difference test only
 **The equivalence band is part of the case definition, not of the comparison code.** It is declared
 as `max(absolute, relative × |reference|)` and every statistic must declare one, otherwise the case
 can never reach a positive verdict (and `validate()` refuses it). Choosing a band is a modelling
-judgement and belongs in review: it says how close "the same" means for *this* quantity.
+judgement and belongs in review: it says how close "the same" means for *this* quantity. A purely
+relative band collapses to nothing when the reference value is zero; that is reported as
+inconclusive with the advice to add an absolute floor, never as a failure.
 
 **Degenerate samples.** A deterministic model gives the same number for every seed, so every
 t-statistic is infinite and no test is defined. The comparison then degenerates to the exact check
@@ -166,7 +168,7 @@ them before):
 
 | tool | what we use |
 |---|---|
-| `op_runsim` | the batch runner. Required preference `net_name` (`<project>-<scenario>`); `duration` (default 1000 s), `seed` (default 128), `kernel_type` (`development`/`optimized`), `ov_file`, `ot_file`, `log_file`, `probe`, `probe_start_time`/`probe_stop_time`, `noprompt`. Unknown `-name value` pairs become model preferences. Without `net_name` it aborts. There is **no** sweep flag: a seed list is a loop over `op_runsim`, which is exactly what `fetch_reference.sh` does. |
+| `op_runsim` | the batch runner. Required preference `net_name` (`<project>-<scenario>`); `duration` (default 1000 s), `seed` (default 128), `kernel_type` (`development`/`optimized`), `ov_file`, `ot_file`, `log_file`, `probe`, `probe_start_time`/`probe_stop_time`, `noprompt`. Unknown `-name value` pairs become model preferences. Without `net_name` it aborts. There is **no** sweep flag: a seed list has to be a loop over `op_runsim`, so `fetch_reference.sh` runs exactly one seed and `capture_reference()` loops over the case's seed list. |
 | `op_cvov` | output vectors → **tab-separated** text. Required: `m` (base names of `.ov` files; a name including `-DES-<run#>` selects one run) and `output_file_path`. `-vector_data` with `vector_data_format` emits the series; `-vector_header` with `vector_header_format` emits one summary row per statistic. `-vector_patterns` restricts the output to matching hierarchical names, with `*` for one item and a leading or trailing `...` for any prefix/suffix. `-vector_min_time`/`-vector_max_time` clip the window; `time_precision`/`data_precision` default to 12 decimal digits. `-scalar` extracts scalar information. |
 | `op_cvos` | the separate scalar container ↔ editable text (`-to_text`, `-from_text`, `-sort_key`). **Not reachable from a batch run:** no batch tool has an `os_file` or `scalar_file` preference, and `op_runsim`'s own help describes scalars as being recorded "in the .ov file". The `.os` container is a product of the GUI's scalar collection. The batch route to scalars is therefore `op_cvov -scalar`, which is what `fetch_reference.sh` uses for its `scalar_text` mode. |
 

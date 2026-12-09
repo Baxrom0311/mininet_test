@@ -211,6 +211,16 @@ TEST_CASE("the verdict rule", "[validate][stats]") {
         const auto out = compare_to_analytic("s", make({100.1, 100.1}), 100.0, EquivalenceBand{.absolute = 1e-9});
         CHECK(out.verdict == Verdict::Fail);
     }
+    SECTION("a purely relative band around a zero reference collapses and is reported, not failed") {
+        const auto c = compare_to_analytic("s", make({0.0, 0.0, 0.0}), 0.0, EquivalenceBand{.relative = 0.05});
+        CHECK(c.band == 0.0);
+        CHECK(c.verdict == Verdict::Inconclusive);
+        CHECK(c.note.find("absolute band") != std::string::npos);
+        // With an absolute floor the same comparison is decidable again.
+        const auto ok = compare_to_analytic("s", make({0.0, 0.0, 0.0}), 0.0,
+                                            EquivalenceBand{.absolute = 1e-9, .relative = 0.05});
+        CHECK(ok.verdict == Verdict::Pass);
+    }
     SECTION("without a declared band nothing can be decided") {
         const auto c = compare_to_analytic("s", make({100.0, 100.1}), 100.0, EquivalenceBand{});
         CHECK(c.verdict == Verdict::Inconclusive);
