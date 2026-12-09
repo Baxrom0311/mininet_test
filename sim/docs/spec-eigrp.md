@@ -30,7 +30,8 @@ not show). Unmarked rows of a table inherit the marking stated for the table.
 | `[msg.c]` | `eigrp/eigrp_msg_support.ex.c` (379) | read in full |
 | `[red.c]` | `eigrp/eigrp_redist_support.ex.c` (127) | read in full |
 | `[sum.c]` | `eigrp/eigrp_summary_support.ex.c` (1005) | auto-summary and advertise paths read |
-| `[tbl.c]` | `eigrp/eigrp_table_support.ex.c` (1918) | read as cited |
+| `[tbl.c]` | `eigrp/eigrp_table_support.ex.c` (1918) | both sort procedures read in full; the rest as cited |
+| `[sup.c]` | `eigrp/eigrp_support.ex.c` (417) | `eigrp_support_more_neighbors_exist` read in full; the rest as cited |
 | `[log.c]` | `eigrp/eigrp_notif_log_support.ex.c` (1033) | log handles plus every log writer read |
 | `[pk]` | `eigrp/eigrp_message.pk.m`, `igrp/igrp_message.pk.m` | binary; decoded with `strings`/`xxd` |
 | `[attr]` | `eigrp/eigrp.pr.m` (274 829 bytes, binary, XML-imported) | attribute interface decoded with `strings -t d` + `xxd`; IEEE-754 big-endian doubles decoded by hand |
@@ -571,6 +572,51 @@ The route-table entries for a destination are the **same `EigrpT_Route` objects*
 
 Our port must not copy that aliasing: deviation 19.15 says to hold successors as indices into the
 topology entry instead.
+
+### 5.3.1 The exact sort order of both destination lists
+
+`eigrp_topology_table_sort_proc` and `eigrp_route_table_sort_proc` are character-for-character the
+same comparison on their respective structures. **VERIFIED** `[tbl.c]`, both read in full.
+
+OPNET's convention for `op_prg_list_insert_sorted` / `op_prg_list_sort` is that a return of **+1**
+means "this element belongs closer to the head". Decoding the comparison with that convention gives:
+
+1. **ascending destination address** (a returns +1 when `a.addr < b.addr`);
+2. within one address, **ascending prefix length** (a returns −1 when `a.mask > b.mask`);
+3. within one (address, prefix length), by summary role: **auto summary first, then manual summary,
+   then explicit** (`eigrp_dest_is_explicit` covers both `Summary_None` and `Summarized_Addr`, and
+   the three same-category comparisons return 0, so ties are order-stable).
+
+That third rule is what the rest of the model relies on: a summary's entry is always *above* every
+entry it summarises, which is the invariant `eigrp_summary_init_complete` exploits to build the
+component lists in one forward scan (§11.6). **VERIFIED** `[tbl.c]`, `[sum.c]`.
+
+A port using an ordered container should therefore key on
+`(address, prefix_length, summary_rank)` with `summary_rank` = 0 for auto summary, 1 for manual
+summary, 2 for explicit.
+
+### 5.3.2 `eigrp_support_more_neighbors_exist`
+
+The predicate that decides whether DUAL is worth starting. **VERIFIED** `[sup.c]`, read in full.
+
+```
+eigrp_support_more_neighbors_exist(as, module, intf_index, failed_neighbour_list) -> bool:
+    num_sub = ip_rte_num_subinterfaces_get(ip interface[intf_index])
+    for i in 0 .. num_interfaces-1:
+        if failed_neighbour_list == nil and intf_index <= i <= intf_index + num_sub:
+            continue                       # a link failed: ignore it and all its sub-interfaces
+        n = len(interface_table[i]->neighbors_lptr)
+        if i != intf_index and n != 0:                              return true
+        if i == intf_index and len(failed_neighbour_list) != n:      return true
+    return false
+```
+
+Two call shapes, both used **VERIFIED** `[as.c]`:
+
+| caller | `failed_neighbour_list` | meaning |
+|---|---|---|
+| `eigrp_as_neighbor_down_process` | the sorted list of failed neighbour **positions** on that interface | "some neighbours on this interface died" |
+| `eigrp_down_link_process` | `OPC_NIL` | "the whole interface, and all its sub-interfaces, are gone" |
 
 ### 5.4 Connected networks at initialisation
 
@@ -3267,11 +3313,14 @@ FIB metric equals `(1000 + 100·hops_to_destination_network) × 256`.
 6. **`eigrp_delayed_replies_send`'s grouping order.** I verified that it groups destinations by
    `query_neighbor` and sends one Reply per neighbour, but not the iteration order over interfaces
    and neighbours, which matters for packet ordering within one event.
-7. **`eigrp_table_support.ex.c` in full.** I read the header and the functions the DUAL paths call,
-   but 1918 lines of table and printing code were read selectively; in particular
-   `eigrp_topo_table_dest_insert_sorted`'s tie-breaking between equal addresses with different
-   prefix lengths, and `eigrp_dest_delete`'s exact handling of a list of indices while the list
-   shifts, are stated from their call sites rather than from their bodies.
+7. **`eigrp_table_support.ex.c` in full.** I read the header, both sort procedures in full (§5.3.1)
+   and the functions the DUAL paths call, but 1918 lines of table and printing code were read
+   selectively. In particular `eigrp_dest_delete`'s exact handling of a list of indices while the
+   list shifts underneath it, and `eigrp_topology_table_binary_tree_search`'s behaviour when several
+   entries share an address and prefix length but differ in summary role, are stated from their call
+   sites rather than from their bodies. `eigrp_topo_table_dest_insert_sorted` is covered by the sort
+   order of §5.3.1 only insofar as it uses the same comparison; that it does is an inference from the
+   name and the invariant the rest of the model assumes.
 8. **IGRP beyond its packet format and its shared metric.** The task asked for IGRP "where it shares
    code"; what it shares is the metric algebra (§7.7), which is verified. IGRP's own FSM, its three
    timers, holddown, poison reverse and periodic updates are **not** covered here and would need
