@@ -223,7 +223,7 @@ written as one consolidated entry per (kind, text) with its occurrence count at 
 
 ## 11. Tests
 
-`netlab_multicast_tests`, 132 cases:
+`netlab_multicast_tests`, 148 cases:
 
 | File | Covers |
 |---|---|
@@ -235,11 +235,20 @@ written as one consolidated entry per (kind, text) with its occurrence count at 
 | `test_rp.cpp` | the configuration readers, the selection rules, the hash, the memo cache |
 | `test_igmp.cpp` | topology A in a live network (9–18, 47–50) |
 | `test_pim.cpp` | topology B in a live network (19–44) |
+| `test_pim_state.cpp` | every branch of the join/prune receiver, driven by a stub PIM neighbour |
 | `test_acceptance.cpp` | the shared LAN (41), the custom hook (45, 46), determinism (51), the convergence indices (52) and a six-router chain against hand-computed trees (53) |
 
 The fixture (`tests/mcastfix.hpp`) builds networks out of nodes, point-to-point links and a
 repeater that stands in for a broadcast segment, plus an application model that joins, leaves,
-sources multicast data and counts what it receives.
+sources multicast data and counts what it receives, and a stub PIM neighbour that sends
+hand-built control messages into one interface of a target router.
+
+None of the KP additions spec 25.3 lists turned out to be needed: the pooled allocators, the
+string-keyed hash table, the dimensioned-statistic rename, the convergence service and the
+network-wide data definitions are all replaced by ordinary C++ containers inside the module,
+which is both simpler and easier to keep deterministic. What the module uses from the KP layer is
+the already-implemented set: the process, interrupt, event, packet, ICI, statistic, distribution
+and program families, plus the `oms_pr_` process registry.
 
 ## 12. Open items
 
