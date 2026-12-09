@@ -445,3 +445,716 @@ dispatch read):
 
 `ospf_router_interface_find(intf_addr)` maps the receiving IP interface address to the
 `OspfT_Interface`. **VERIFIED** `[proc.c]`.
+
+---
+
+## 5. `ospf_interface_v2` — interface FSM, DR/BDR election, Hello protocol
+
+### 5.1 Two different "state" notions — do not conflate them
+
+OPNET keeps **two** state variables per interface and our port must keep both:
+
+- the **FSM state** of the `ospf_interface_v2` process model: 8 states, including two
+  housekeeping states (`Init`, `Calc DR`) that are not OSPF protocol states;
+- the **operational state** `OspfT_Interface.oper_state` of type `OspfT_Interface_State`
+  (7 values, §2.5), which is what Hello packets, router-LSA origination and the statistics read.
+
+They are kept in step by `ospf_interface_state_change(new_state)`, called from the enter
+executive of each FSM state that corresponds to a protocol state.
+**VERIFIED** `[intf.c]` (FSM block lines 2583–3040 read in full; `ospf_interface_state_change`
+read in full).
+
+`OspfC_Interface_State_Loopback` exists in the enumeration but **no FSM state maps to it and
+nothing ever assigns it** — OPNET does not model the OSPF Loopback interface state, and therefore
+does not model the `Loop_Ind` / `Unloop_Ind` events either, even though both enumerants exist.
+**VERIFIED** `[intf.c]` (no occurrence of `Loop_Ind`, `Unloop_Ind` or `State_Loopback` outside the
+`[defs.h]` enum; a grep over the whole `ospf/` directory finds no assignment).
+
+### 5.2 Interface FSM state table
+
+**VERIFIED** `[intf.c]`, FSM block read line by line.
+
+| # | FSM state name | kind | `oper_state` set on entry | other entry actions |
+|---|---|---|---|---|
+| 0 | `Down` | unforced | `Down` (only if the event really was `Intf_Down`) | see §5.5 |
+| 1 | `Point-to-Point` | unforced | `Pt_To_Pt` | — |
+| 2 | `DR Other` | unforced | `DR_Other` | leave the AllDRRouters group, but **only if** `oper_state` was not already `DR_Other` |
+| 3 | `Waiting` | unforced | `Waiting` | arm the wait timer (§5.8) |
+| 4 | `Calc DR` | **forced** | — (nothing) | run the DR election, then classify this router as DR / Backup / Other into the temporary variable `router_dr_status` |
+| 5 | `DR` | unforced | `DR` | join the AllDRRouters group |
+| 6 | `Backup` | unforced | `Backup` | join the AllDRRouters group |
+| 7 | `Init` | **forced**, no label | — | read the invoke-info from argument memory, run `ospf_interface_sv_init` (§5.11–5.12), join **both** AllSPFRouters and AllDRRouters |
+
+Note the asymmetry that is easy to get wrong: in state 7 (`Init`) the interface joins
+**AllDRRouters as well as AllSPFRouters**; `DR Other` then leaves AllDRRouters again, and `DR` /
+`Backup` re-join it. Entering `Down` from `DR Other` re-joins AllDRRouters so that the interface is
+in the same group membership it had at `Init` ("clean state for recovery").
+**VERIFIED** `[intf.c]` states 0, 2, 5, 6, 7 enter executives.
+
+### 5.3 Transition conditions (exact predicates)
+
+**VERIFIED** `[intf.c]` lines 93–107.
+
+| macro | predicate |
+|---|---|
+| `INTERFACE_UP` | current event == `Intf_Up` |
+| `INTERFACE_DOWN` | current event == `Intf_Down` |
+| `NEIGHBOR_CHANGE` | current event == `Nbr_Change` |
+| `PT_TO_PT` | `interface_type` is `Pt_To_Pt` **or** `Pt_To_Multi_Pt` |
+| `DR_ELIGIBLE` | `interface_type` is `MANET` **or** `router_priority > 0` |
+| `MANET_INTF` | `interface_type` is `MANET` |
+| `BACKUP_SEEN` | current event == `Bkup_Seen`; **and as a side effect cancels the wait timer** |
+| `WAIT_TIMER` | `op_intrpt_type() == OPC_INTRPT_SELF` — i.e. *any* self interrupt counts as the wait timer, because the wait timer is the only self interrupt this process ever schedules |
+| `DR` / `BACKUP` / `DR_OTHER` | `router_dr_status` equals `Dr` / `Backup` / `Other` |
+
+`BACKUP_SEEN` is **not a pure predicate**: the function it calls cancels the pending wait timer when
+the event is `Bkup_Seen`. Our FSM engine must therefore evaluate this condition at most once per
+transition evaluation, or the cancel must be moved into the transition's action.
+**VERIFIED** `[intf.c]` `ospf_interface_event_backup`.
+
+### 5.4 Interface transition table
+
+Order matters: the FSM evaluates the init condition first, then each test condition in order, and
+takes the first that is true. **VERIFIED** `[intf.c]`.
+
+| from | ord | condition | to | OPNET transition label |
+|---|---|---|---|---|
+| `Down` | 0 | `INTERFACE_UP && PT_TO_PT` | `Point-to-Point` | tr_0 |
+| `Down` | 1 | `INTERFACE_UP && !PT_TO_PT && !DR_ELIGIBLE` | `DR Other` | tr_1 |
+| `Down` | 2 | `INTERFACE_UP && !PT_TO_PT && DR_ELIGIBLE` | `Waiting` | tr_2 |
+| `Point-to-Point` | — | `INTERFACE_DOWN` (only arc) | `Down` | tr_3 |
+| `DR Other` | 0 | `INTERFACE_DOWN` | `Down` | tr_8 |
+| `DR Other` | 1 | `NEIGHBOR_CHANGE` | `Calc DR` | tr_4 |
+| `Waiting` | 0 | `(BACKUP_SEEN \|\| WAIT_TIMER) && !MANET_INTF` | `Calc DR` | tr_12 |
+| `Waiting` | 1 | `INTERFACE_DOWN` | `Down` | tr_11 |
+| `Waiting` | 2 | `WAIT_TIMER && MANET_INTF` | `DR Other` | tr_20 |
+| `Calc DR` | 0 | `DR` | `DR` | tr_6 |
+| `Calc DR` | 1 | `DR_OTHER` | `DR Other` | tr_5 |
+| `Calc DR` | 2 | `BACKUP` | `Backup` | tr_9 |
+| `DR` | 0 | `NEIGHBOR_CHANGE` | `Calc DR` | tr_7 |
+| `DR` | 1 | `INTERFACE_DOWN` | `Down` | tr_13 |
+| `Backup` | 0 | `INTERFACE_DOWN` | `Down` | tr_14 |
+| `Backup` | 1 | `NEIGHBOR_CHANGE` | `Calc DR` | tr_10 |
+| `Init` | — | forced default | `Down` | tr_60 |
+
+Consequences an implementor must reproduce:
+
+- A **point-to-point or point-to-multipoint** interface never runs the election and never leaves
+  `Point-to-Point` except to `Down`. `Nbr_Change` on such an interface is simply dropped.
+- `Down` has **no self-arc**: an `Intf_Down` event while already in `Down` matches nothing.
+- The only way to reach `DR`/`Backup`/`DR Other` is through the forced state `Calc DR`, so **every
+  DR/BDR change runs the full election**; there is no cached "I am still DR" shortcut.
+- A broadcast interface with `router_priority == 0` goes `Down → DR Other` **directly** and never
+  enters `Waiting`, so it never runs the election from its own side. **VERIFIED** `[intf.c]` tr_1.
+- `MANET` interfaces leave `Waiting` for `DR Other` on the wait timer and use a completely different
+  (MDR/BMDR) election; this document does not specify MANET, see §19.
+
+### 5.5 `Down` enter executive (interface teardown), in order
+
+Executed only when the triggering event really is `Intf_Down` (entry from `Init` runs nothing).
+**VERIFIED** `[intf.c]` state 0 enter executive, read in full.
+
+```
+if event == Intf_Down:
+    if oper_state == DR_Other:  rejoin AllDRRouters group    # restore Init-time membership
+    oper_state := Down                                       # via state_change()
+    dr_id := 0.0.0.0 ; dr_intf_addr := 0.0.0.0
+    backup_dr_id := 0.0.0.0 ; backup_dr_intf_addr := 0.0.0.0
+    prev_dr_id := 0.0.0.0
+    cancel hello timer
+    cancel wait timer
+    cancel network-LSA regeneration timer
+    cancel (v3) intra-area-prefix-DR-LSA and link-LSA regeneration timers
+    while delayed_ack_list non-empty: pop head, destroy the LSA header   # delayed acks are lost
+    for every neighbour on this interface: invoke it with event Kill_Nbr
+```
+
+### 5.6 `Down` exit executive — first Hello, with jitter
+
+**VERIFIED** `[intf.c]` state 0 exit executive.
+
+```
+if (IP interface is connected) and (not passive_mode):
+    hello_timer := schedule_call(now + Uniform(0, 0.1) s, ospf_interface_hello_timer_set)
+(v3 only) intra_area_prefix_lsa_originated := false ; link_lsa_originated := false
+```
+
+So the **first** Hello on an interface coming up is sent at a uniform random offset in
+**[0, 0.1) s**, and subsequent Hellos use a different jitter rule (§5.7). An interface that is
+`passive_mode` (attribute `Silent Mode`) or whose IP interface is unconnected sends **no Hello at
+all** but still runs the rest of the FSM. **VERIFIED** `[intf.c]`.
+
+### 5.7 Hello timer
+
+`ospf_interface_hello_timer_set` is a *call* interrupt handler (not a self interrupt), so it runs in
+the interface process's context without going through the FSM. **VERIFIED** `[intf.c]`.
+
+```
+if sim-efficiency disabled  or  (now + hello_interval) < Ospf_Stop_Time:
+    (MANET-only MDR bookkeeping, omitted here)
+    hello_pk := ospf_message_hello_create(interface)
+    ospf_interface_hello_message_send(interface, hello_pk)
+    hello_timer := schedule_call(now + hello_interval + Uniform(0, hello_interval/10),
+                                 ospf_interface_hello_timer_set)
+```
+
+Two facts to carry over exactly:
+
+1. **Hello jitter is `hello_interval + U(0, hello_interval/10)`**, i.e. the mean Hello period is
+   `1.05 × hello_interval`, never exactly `hello_interval`. With the default 10 s the mean period is
+   10.5 s. An implementation that sends Hellos exactly every 10 s will diverge from OPNET's
+   convergence times. **VERIFIED** `[intf.c]`.
+2. If the simulation attribute `OSPF Sim Efficiency` is enabled, Hello generation **and the timer
+   reschedule** stop as soon as `now + hello_interval >= Ospf_Stop_Time`; the timer is not
+   rearmed, so the interface goes quiet for the rest of the run. **VERIFIED** `[intf.c]`.
+
+### 5.8 Wait timer
+
+**VERIFIED** `[intf.c]` `ospf_interface_wait_timer_set`.
+
+```
+if not MANET:  wait_timer := schedule_self(now + router_dead_interval + Uniform(0, 1.0))
+else:          wait_timer := schedule_self(now + 10*hello_interval  + Uniform(0, 1.0))
+```
+
+Note the extra `U(0,1)` second: OPNET's wait time is `RouterDeadInterval + U(0,1)`, not exactly
+`RouterDeadInterval`. It is a **self** interrupt (that is why `WAIT_TIMER` is just
+"type == self"). **VERIFIED** `[intf.c]`.
+
+### 5.9 DR/BDR election — exact algorithm
+
+`ospf_interface_dr_elect()`, run in the forced state `Calc DR`. **VERIFIED** `[intf.c]`, read in
+full (lines 680–1055). Written below in our own words as pseudocode. `R` = this router.
+
+**Candidate filter** (`ospf_interface_dr_choose(list, exclude, want_backup)`) — a neighbour is a
+candidate only if **all** of:
+
+1. `neighbour state >= Two_Way`;
+2. `neighbour priority > 0`;
+3. when choosing the Backup DR: the neighbour does **not** declare itself DR
+   (`nbr.router_id != nbr.dr_id`);
+4. when choosing the Backup DR and `exclude != invalid`: `nbr.router_id != exclude`.
+
+Within the survivors, "declares itself" wins over "does not declare itself", and among equals the
+higher priority wins, ties broken by the **numerically larger router ID** (the router ID is
+compared as a 32-bit integer, so this is the usual "highest router ID"):
+
+```
+choose(list, exclude, want_backup):
+    must_declare := not want_backup          # for DR we initially require self-declaration
+    best_prio := 0 ; best := nil
+    for nbr in list (list order):
+        if not candidate(nbr): continue
+        declared := want_backup ? (nbr.backup_dr_id == nbr.router_id)
+                                : (nbr.dr_id        == nbr.router_id)
+        if declared:
+            if not must_declare:             # first self-declaring candidate seen
+                best_prio := nbr.prio ; best := nbr
+            must_declare := true             # from now on only self-declaring candidates count
+        else if must_declare:
+            continue
+        if nbr.prio > best_prio  or (nbr.prio == best_prio and int(nbr.router_id) > int(best.router_id)):
+            best_prio := nbr.prio ; best := nbr
+    return best                              # may be nil
+```
+
+**VERIFIED** `[intf.c]` `ospf_interface_dr_choose`, read in full. Note that the list is walked in
+insertion order and the comparison is strict `>`, so with a stable neighbour-list order the result
+is deterministic. Our port must keep the neighbour list in the same insertion order (§17).
+
+**Election proper:**
+
+```
+dr_elect():
+    self_id    := router.router_id
+    self_prio  := interface.router_priority
+    self_addr  := interface.interface_address
+    self_ifnum := interface.interface_num
+    old_dr        := interface.dr_id
+    old_backup_dr := interface.backup_dr_id
+
+    # ---- step 2: Backup DR ----
+    self_declares := (interface.backup_dr_id == self_id)
+    cand := choose(neighbours, invalid, want_backup=true)
+    if cand == nil and self_prio == 0:
+        return                                  # ABANDON the whole election, nothing changes
+    if cand == nil:
+        best_backup := (self_id, self_addr, self_ifnum)
+    else:
+        best_declares := (cand.router_id == cand.backup_dr_id)
+        if best_declares == self_declares:      # neither or both declare themselves
+            best_backup := better_of_by(prio, then int(router_id))  of {self, cand}
+        else:
+            best_backup := (self_declares and self_prio > 0) ? self : cand
+
+    # ---- step 3: DR ----
+    self_declares := (interface.dr_id == self_id)
+    cand := choose(neighbours, invalid, want_backup=false)
+    if cand == nil and not self_declares:  best_dr := best_backup        # promote the Backup DR
+    elif cand == nil and self_declares:    best_dr := self
+    elif not self_declares or self_prio < cand.prio:   best_dr := cand
+    else:   best_dr := better_of_by(prio, then int(router_id)) of {self, cand}
+
+    # ---- step 4: one re-run if R's own role changed ----
+    if (best_dr != old_dr            and (self_id == old_dr        or self_id == best_dr)) or
+       (best_backup != old_backup_dr and (self_id == old_backup_dr or self_id == best_backup)):
+        cand := choose(neighbours, invalid, want_backup=true)
+        if cand != nil and best_dr == self_id:
+            best_backup := cand                 # R is DR, so R cannot also be Backup DR
+        elif cand != nil:
+            ... same comparison as step 2, but with self_declares := (best_backup == self_id) ...
+        else:
+            best_backup := (self_prio > 0) ? self : (0.0.0.0, 0.0.0.0, ifnum = -1)
+        ... then repeat step 3 verbatim, with self_declares := (best_dr == self_id) ...
+
+    # ---- tie collapse ----
+    if best_dr == best_backup:  best_backup := (0.0.0.0, 0.0.0.0, ifnum = -1)
+
+    interface.dr_id, dr_intf_addr, dr_intf_id                      := best_dr
+    interface.backup_dr_id, backup_dr_intf_addr, backup_dr_intf_id := best_backup
+
+    # ---- steps 6 and 7, one pass over the neighbours ----
+    for nbr in neighbours:
+        if nbr.priority == 0 and interface_type == Non_Broadcast:
+            invoke nbr with Start
+        if nbr.state >= Two_Way and (best_dr != old_dr or best_backup != old_backup_dr):
+            invoke nbr with Adj_OK
+    prev_dr_id := old_dr
+```
+
+Points that differ from a naive RFC 2328 §9.4 reading and must be copied exactly:
+
+- **The election is abandoned entirely** (no state variables written, no neighbour invoked, and the
+  FSM's `router_dr_status` is then computed from the *unchanged* `dr_id`/`backup_dr_id`) when no
+  neighbour is eligible for Backup DR **and** this interface's own priority is 0. **VERIFIED**
+  `[intf.c]`.
+- Step 4 is run at most **once**, not iterated to a fixed point. **VERIFIED** `[intf.c]`.
+- The election stores not only the DR/BDR router IDs but also their **interface addresses and
+  interface indices** (`dr_intf_addr`, `dr_intf_id`, `backup_dr_intf_addr`, `backup_dr_intf_id`);
+  the router-LSA's transit-link entry is built from `dr_intf_id` / `dr_intf_addr`, so our port must
+  carry these two extra fields. A missing Backup DR is recorded as router ID `0.0.0.0`, address
+  `0.0.0.0`, interface index `-1`. **VERIFIED** `[intf.c]`.
+- Comparisons use the router ID **as a 32-bit integer**, i.e. `ip_address_to_int`. **VERIFIED**
+  `[intf.c]`.
+
+### 5.10 `ospf_interface_state_change` — when a router-LSA is originated
+
+**VERIFIED** `[intf.c]`, read in full. The trigger condition is
+`(old_state != new_state) || (dr_id != prev_dr_id)`, and there are two code paths:
+
+| interface type | behaviour |
+|---|---|
+| `MANET` or `Pt_To_Pt` | **lazy origination**: cancel any pending LSA-generation event and schedule `ospf_lsa_lazy_generate` at `now + delay` with interrupt code `OSPFC_INTF_LSA_ORIGINATE_CODE` (1). `delay = 0.5 s` for MANET, **`delay = 0.0`** for point-to-point. |
+| everything else | **immediate origination**: originate the area's router-LSA; if the new state is `DR`, also originate the network-LSA for this interface; then flood both into the area. |
+
+The `Pt_To_Pt` lazy path with delay 0 is *not* the same as the immediate path: it is a separate
+zero-delay interrupt, so it runs **after** the current interrupt finishes and it coalesces several
+adjacency changes in the same instant into one router-LSA, because a pending event is cancelled and
+rescheduled. Our port must model it as a zero-delay deferred call, not as an in-line call.
+**VERIFIED** `[intf.c]`, and the identical rule in `[nbr.c]` `ospf_neighbor_state_change`.
+
+The trace tag for the state-change line is `ospf_state`, and the text names the interface address,
+the old operational state and the new one (§15).
+
+### 5.11 Interface attribute read and auto cost
+
+`ospf_interface_info_read(objid)`. **VERIFIED** `[intf.c]`, read in full.
+
+When the row is missing from the `Interface Information` table (`objid` invalid), **hard-coded
+defaults** are used; these are the authoritative numeric defaults for our port:
+
+| field | default when the row is missing |
+|---|---|
+| `area_id` | `0.0.0.0` |
+| `hello_interval` | 10 (s) |
+| `router_dead_interval` | 40 (s) |
+| `transmit_delay` | 1.0 (s) |
+| `retransmit_interval` | 5.0 (s) |
+| `cost` | −1 (= auto calculate) |
+| `router_priority` | 1 |
+| `interface_type` | `Pt_To_Pt` |
+| `passive_mode` | false |
+
+**VERIFIED** `[intf.c]`.
+
+Otherwise the attributes read are, with their exact names:
+`Name`, `Area ID`, `Cost`, `Router Priority`, `Type`, `Silent Mode`, and under
+`Timers` → child 0: `Hello Interval`, `Router Dead Interval`,
+`Interface Transmission Delay`, `Retransmission Interval`. For NBMA and point-to-multipoint
+interfaces the sub-table `Neighbor List` is read as well and becomes a list of statically
+configured neighbours. **VERIFIED** `[intf.c]`.
+
+**Auto cost formula.** **VERIFIED** `[intf.c]` `ospf_interface_sv_init`:
+
+```
+bandwidth_bps := ip_interface.user_metrics.bandwidth * 1000      # the IP attribute is in kbit/s
+if interface.delay == -1: interface.delay := 10                  # units of 10 µs
+interface.delay_seconds := interface.delay * 1e-5
+
+if cost == OSPFC_COST_AUTO_CALCULATE (-1):
+    cost := floor(reference_bandwidth / bandwidth_bps)
+    if cost <= 0:    cost := 1
+    if cost > 65535: cost := 65535
+```
+
+`reference_bandwidth` is in bit/s and is handed down from the root process in the invoke-info
+(§1.1); it comes from the per-process `Reference Bandwidth` attribute (§12). The clamp at 65535 is
+applied **only on the auto path** — an explicitly configured `Cost` is used as given and is not
+clamped. **VERIFIED** `[intf.c]`.
+
+A warning is raised (recoverable simulation error) when the IP interface is unnumbered but the OSPF
+interface type is not point-to-point. **VERIFIED** `[intf.c]`.
+
+### 5.12 Other interface state initialised at `Init`
+
+**VERIFIED** `[intf.c]` `ospf_interface_sv_init`: `neighbor_list_ptr` = empty list,
+`dr_id` = `backup_dr_id` = `0.0.0.0`, `oper_state` = `Down`, `prev_dr_id` = `0.0.0.0`,
+`interface_address` / `interface_mask` / `mtu` taken from the IP interface (v4 family for v2),
+`interface_num` = IP interface index, `intf_unnumbered`, `connected_link_objid`,
+`supported_resource_class` and `iface_mpls_status` from the IP interface's MPLS info (0 when absent),
+`previous_num_adj_nbr` = 0.
+
+---
+
+## 6. `ospf_neighbor_v2` — neighbour FSM and database exchange
+
+### 6.1 Neighbour FSM state table
+
+10 FSM states; states 0–8 carry the 8 protocol states plus the forced decision state `DetAdj`, and
+state 9 is the process bootstrap (confusingly also named `Init`, which is **not** the OSPF `Init`
+state — that is FSM state 2). **VERIFIED** `[nbr.c]`, FSM block lines 850–1560 read in full.
+
+| # | FSM state | kind | `nbr_state` set on entry | entry actions |
+|---|---|---|---|---|
+| 0 | `Down` | unforced | `Down` (only if the event really was a NEIGHBOR_DOWN event) | full teardown, §6.13 |
+| 1 | `Attempt` | unforced | `Attempt` | — |
+| 2 | `Init` | unforced | `Init` | cancel LSA-retransmission timer; clear LS-retransmission, database-summary and LS-request lists |
+| 3 | `2-Way` | unforced | `Two_Way` | — |
+| 4 | `DetAdj` | **forced** | — | nothing at all (the decision is made purely in the transition conditions) |
+| 5 | `ExStart` | unforced | `Ex_Start` | §6.5 — become master, bump DD sequence number, send empty DD with I+M set |
+| 6 | `Exchng` | unforced | `Exchange` | §6.6 — arm LSA-retransmission timer, build the database-summary list |
+| 7 | `Loading` | unforced | `Loading` | §6.7 — send one LS-Request packet filled to the MTU |
+| 8 | `Full` | unforced | `Full` | schedule a zero-delay call to purge MaxAge LSAs (§6.9) |
+| 9 | `Init` (bootstrap) | **forced**, no label | — | read the invoke-info, record own Objid, run `ospf_neighbor_sv_init` |
+
+### 6.2 Neighbour transition conditions
+
+**VERIFIED** `[nbr.c]` lines 63–83. `current_event` is a temporary variable refreshed in every
+state's **exit** executive by `ospf_neighbor_current_event()` (§1.1), so the FSM's conditions read
+the event that caused the *departure* from the state.
+
+| macro | predicate |
+|---|---|
+| `HELLO_RECEIVED`, `START`, `TWO_WAY_RCVD`, `ONE_WAY_RCVD`, `NEG_DONE`, `EXCHG_DONE`, `ADJ_OK`, `BAD_LS_REQ`, `LOAD_DONE`, `SEQ_NUM_MIS`, `INACT_TIMER`, `LL_DOWN` | `current_event` equals the matching `OspfT_Neighbor_Event` enumerant |
+| `NEIGHBOR_DOWN` | `current_event` is `Kill_Nbr` **or** `Inactive_Timer` **or** `Ll_Down` |
+| `FORM_ADJ` | `ospf_neighbor_adj_eval(neighbour)` — §6.3 |
+| `ADJ_RESET` | `SEQ_NUM_MIS \|\| BAD_LS_REQ` |
+| `ADJ_TEARDOWN` | `ADJ_OK && !FORM_ADJ` |
+| `REQ_PENDING` | the LS-request list is non-empty |
+| `SIG_CHANGE` | interrupt type `OPC_INTRPT_PROCESS` and code `IPTEC_INTRPT_CODE_SIG_CHANGE` (MPLS/TE "significant bandwidth change" notification) |
+| `LSA_REGENERATE` | the **action** `ospf_area_router_links_lsa_regenerate(area, 0)` |
+
+### 6.3 `FORM_ADJ` — should an adjacency be formed?
+
+`ospf_neighbor_adj_eval`. **VERIFIED** `[nbr.ex]` lines 1218–1272, read in full.
+
+```
+if interface_type in {Pt_To_Pt, Pt_To_Multi_Pt, Virtual_Link}: return true
+if interface_type == MANET: return (nbr.state == Two_Way)
+if router_id == interface.dr_id or router_id == interface.backup_dr_id: return true
+if nbr.router_id == interface.dr_id or nbr.router_id == interface.backup_dr_id: return true
+return false
+```
+
+So on a broadcast or NBMA network an adjacency is formed iff **either end** is the DR or the BDR —
+exactly RFC 2328 §10.4 minus the "first adjacency on an NBMA network" subtleties.
+
+### 6.4 Neighbour transition table
+
+**VERIFIED** `[nbr.c]`.
+
+| from | ord | condition | to | action on the arc | label |
+|---|---|---|---|---|---|
+| `Down` | 0 | `START` | `Attempt` | — | tr_23 |
+| `Down` | 1 | `HELLO_RECEIVED` | `Init` | — | tr_24 |
+| `Attempt` | 0 | `HELLO_RECEIVED` | `Init` | — | tr_25 |
+| `Attempt` | 1 | `NEIGHBOR_DOWN` | `Down` | — | tr_143 |
+| `Init` | 0 | `TWO_WAY_RCVD` | `DetAdj` | — | tr_26 |
+| `Init` | 1 | `NEIGHBOR_DOWN` | `Down` | — | tr_144 |
+| `2-Way` | 0 | `ADJ_OK` | `DetAdj` | — | tr_40 |
+| `2-Way` | 1 | `ONE_WAY_RCVD` | `Init` | — | tr_74 |
+| `2-Way` | 2 | `NEIGHBOR_DOWN` | `Down` | — | tr_147 |
+| `DetAdj` | 0 | `FORM_ADJ` | `ExStart` | — | tr_66 |
+| `DetAdj` | 1 | `!FORM_ADJ` | `2-Way` | — | tr_68 |
+| `ExStart` | 0 | `NEG_DONE` | `Exchng` | — | tr_29 |
+| `ExStart` | 1 | `ONE_WAY_RCVD` | `Init` | — | tr_76 |
+| `ExStart` | 2 | `ADJ_TEARDOWN` | `2-Way` | `ospf_neighbor_adj_tear()` | tr_78 |
+| `ExStart` | 3 | `NEIGHBOR_DOWN` | `Down` | — | tr_145 |
+| `Exchng` | 0 | `EXCHG_DONE && REQ_PENDING` | `Loading` | — | tr_44 |
+| `Exchng` | 1 | `ADJ_RESET` | `ExStart` | — | tr_50 |
+| `Exchng` | 2 | `ONE_WAY_RCVD` | `Init` | — | tr_64 |
+| `Exchng` | 3 | `EXCHG_DONE && !REQ_PENDING` | `Full` | — | tr_85 |
+| `Exchng` | 4 | `ADJ_TEARDOWN` | `2-Way` | `ospf_neighbor_adj_tear()` | tr_87 |
+| `Exchng` | 5 | `NEIGHBOR_DOWN` | `Down` | — | tr_149 |
+| `Loading` | 0 | `ADJ_TEARDOWN` | `2-Way` | `ospf_neighbor_adj_tear()` | tr_46 |
+| `Loading` | 1 | `LOAD_DONE` | `Full` | — | tr_58 |
+| `Loading` | 2 | `ADJ_RESET` | `ExStart` | — | tr_70 |
+| `Loading` | 3 | `ONE_WAY_RCVD` | `Init` | — | tr_72 |
+| `Loading` | 4 | `NEIGHBOR_DOWN` | `Down` | — | tr_148 |
+| `Full` | 0 | `ONE_WAY_RCVD` | `Init` | — | tr_80 |
+| `Full` | 1 | `ADJ_RESET` | `ExStart` | — | tr_81 |
+| `Full` | 2 | `ADJ_TEARDOWN` | `2-Way` | `ospf_neighbor_adj_tear()` | tr_83 |
+| `Full` | 3 | `SIG_CHANGE` | `Full` (self) | `LSA_REGENERATE` | tr_136 |
+| `Full` | 4 | `NEIGHBOR_DOWN` | `Down` | — | tr_146 |
+| `Init` (9) | — | forced default | `Down` | — | tr_140 |
+
+Differences from RFC 2328 figure 13 that are deliberate in OPNET and must be reproduced:
+
+- There is **no `Attempt → Down` on a Hello timeout distinct from the inactivity timer**; `Attempt`
+  leaves only on a Hello or on `NEIGHBOR_DOWN`.
+- `Seq_Num_Mismatch` and `Bad_Ls_Req` are **merged** into the single predicate `ADJ_RESET`, so they
+  have identical effect everywhere (`Exchng`, `Loading`, `Full` → `ExStart`).
+- `Adj_OK` in `2-Way` goes through the forced `DetAdj`, so an `Adj_OK` that still evaluates
+  `FORM_ADJ` false leaves the neighbour in `2-Way` (a loop through `DetAdj`) without running
+  `adj_tear` — the tear-down action is on the arcs *out of* `ExStart`/`Exchng`/`Loading`/`Full` only.
+- There is **no arc at all** for `Hello_Rcvd` in states `Init` and above: a Hello that merely
+  refreshes an existing neighbour is handled outside the FSM by `ospf_neighbor_inactive_reset`
+  (§6.8) and never reaches it.
+
+### 6.5 `ExStart` enter executive — negotiation start
+
+**VERIFIED** `[nbr.c]` state 5 enter executive, read in full.
+
+```
+nbr_state := Ex_Start                               # via state_change(), §6.10
+cancel lsa_rxmt_timer if pending
+clear ls_transmit_list
+destroy and clear every header on dbase_sum_list    # these are deep copies, they must be freed
+clear ls_request_list
+master_status := true                               # always declare self master first
+sequence_num  := sequence_num + 1
+send DD(flags = INIT|MORE, body empty) to the neighbour, with retransmission armed
+```
+
+The initial DD sequence number is `Uniform(0, 1000000)` truncated to an integer, drawn once in
+`ospf_neighbor_sv_init`. **VERIFIED** `[nbr.c]` `ospf_neighbor_sv_init`. Note that OPNET sets
+`INIT|MORE` but **not** `MASTER` in the first DD: the master bit is `1<<0` and is simply not set
+here, while `master_status` is tracked in the neighbour structure. **VERIFIED** `[nbr.c]`,
+`[const.h]`.
+
+### 6.6 `Exchng` enter executive — database summary list
+
+**VERIFIED** `[nbr.c]` state 6 enter executive and `ospf_neighbor_dbase_summary_list`, read in full.
+
+```
+nbr_state := Exchange
+cancel lsa_rxmt_timer if pending
+next_rxmt_time := now + Uniform(0, 1.0) + interface.retransmit_interval
+if sim-efficiency disabled or next_rxmt_time < Ospf_Stop_Time:
+    lsa_rxmt_timer := schedule_call(next_rxmt_time, ospf_neighbor_lsa_rxmt)
+    dbase_summary_list()
+```
+
+If simulation efficiency has cut in, **the database summary list is not even built**, so the
+neighbour can never finish the exchange. That is intentional (the run is over), but an
+implementation must reproduce the same "do nothing" behaviour or it will diverge on long runs.
+**VERIFIED** `[nbr.c]`.
+
+```
+dbase_summary_list():
+    area := interface.parent_area
+    for each of the area's LSA lists, in this order:
+        router_lsa_list, network_lsa_list, network_summary_lsa_list,
+        asbr_summary_lsa_list, as_external_lsa_list,
+        (v3 only) link_lsa_list, intra_area_prefix_lsa_list
+      for lsa in list (list order):
+        if lsa.header.age == MaxAge (3600):
+            ospf_neighbor_lsa_rxmt_add(nbr, lsa)        # goes on the retransmission list instead
+        else:
+            append a *copy of the LSA header* to dbase_sum_list
+```
+
+The database-summary list holds **deep copies of the 20-byte headers** (not the LSAs), which is why
+every path that clears the list destroys each header. The retransmission list holds **pointers to
+the LSAs themselves**. **VERIFIED** `[nbr.c]`.
+
+### 6.7 `Loading` enter executive — the LS Request packet
+
+**VERIFIED** `[nbr.c]` state 7 enter executive, read in full.
+
+```
+nbr_state := Loading
+mtu_bits        := interface.mtu * 8
+max_lsr_headers := (mtu_bits - ospf_message_lsr_header_size(version)) / 96      # integer division
+if |ls_request_list| < max_lsr_headers: max_lsr_headers := |ls_request_list|
+pk := ospf_message_lsr_create(nbr)
+for i in 0 .. max_lsr_headers-1:
+    h := ls_request_list[i]                      # read, NOT removed
+    append h to the packet's "LSA_header_list"
+    append h to nbr.pending_req                  # "I am waiting for this LSA"
+set the size of field "LSA_header_list" to max_lsr_headers * 96 bits
+send pk to the neighbour, with retransmission armed
+```
+
+Three facts to carry over:
+
+1. OPNET puts the **whole 20-byte LSA header** into the packet's field list for convenience but
+   **accounts for only 96 bits (12 bytes) per request entry** in the packet size, which is what RFC
+   2328 says an LS-Request entry costs (type + Link State ID + Advertising Router). The field's
+   logical size is overridden explicitly. **VERIFIED** `[nbr.c]`.
+2. Requested headers are **copied, not removed** from `ls_request_list`; they are additionally
+   tracked in `pending_req`. The request list is only emptied as the LSAs arrive.
+   **VERIFIED** `[nbr.c]`.
+3. Only **one** LS-Request packet is sent on entry to `Loading`, however long the request list is.
+   The rest is driven by the retransmission timer and by arriving LS Updates.
+   **VERIFIED** `[nbr.c]`.
+
+### 6.8 Timers of the neighbour process
+
+**VERIFIED** `[nbr.c]`, `[nbr.ex]`.
+
+| timer | armed where | value | handler | cancelled by |
+|---|---|---|---|---|
+| inactivity (`inactive_timer`) | exit executive of `Down` (first arm) and `ospf_neighbor_inactive_reset` | `now + router_dead_interval` (no jitter) | `ospf_neighbor_inactive_timer_expire` → invoke self with `Inactive_Timer` | entering `Down` (unless the event *is* `Inactive_Timer`), and reset on every Hello |
+| message retransmission (`rxmt_timer`) | `ospf_neighbor_message_send(..., rxmt_message = true)` | `now + Uniform(0,1.0) + interface.retransmit_interval` | `ospf_neighbor_message_rxmt` — resends the **stored copy of the last message** | entering `Down`; `ospf_neighbor_adj_tear()` |
+| LSA retransmission (`lsa_rxmt_timer`) | `Exchng` enter executive, then re-armed by its own handler | `now + Uniform(0,1.0) + interface.retransmit_interval` | `ospf_neighbor_lsa_rxmt` — §6.11 | entering `Down`, `Init` or `ExStart` |
+
+`ospf_neighbor_inactive_reset` first cancels the pending timer, then re-arms it **only if**
+simulation efficiency is disabled or `now + router_dead_interval < Ospf_Stop_Time`. The inactivity
+timer carries **no jitter** — unlike the wait timer and the retransmission timers.
+**VERIFIED** `[nbr.ex]`.
+
+### 6.9 `Full` enter executive
+
+**VERIFIED** `[nbr.c]` state 8 enter executive.
+
+```
+nbr_state := Full
+schedule_call(now + 0, ospf_neighbor_max_age_lsa_handle)       # zero-delay, same simulated instant
+```
+
+`ospf_neighbor_max_age_lsa_handle` then does: *if no neighbour anywhere on this router is in
+`Exchange` or `Loading`, purge every MaxAge LSA from the database* (`ospf_lsa_max_age_purge`). The
+indirection through a zero-delay interrupt exists because reaching `Full` can happen inside
+`ospf_area_flood`, and the purge must not run re-entrantly inside the flood.
+**VERIFIED** `[nbr.c]`, and `ospf_neighbor_router_dbase_exchange_check` in `[nbr.ex]`.
+
+### 6.10 `ospf_neighbor_state_change` — side effects
+
+**VERIFIED** `[nbr.c]`, read in full. Three independent effects, evaluated in this order:
+
+1. **Interface notification.** If the state crossed the `Init` boundary in either direction, i.e.
+   `(old <= Init && new > Init) || (old > Init && new <= Init)`, the parent interface is invoked
+   with `Nbr_Change` (for MANET only a flag `schedule_MDRNeighborChange` is set instead). This is
+   the *only* producer of the interface FSM's `Nbr_Change` event in the non-MANET case.
+   The comparison is on the **numeric order** of `OspfT_Neighbor_State` (§2.5), so "crossed the
+   `Init` boundary" means crossed between `{Down, Attempt, Init}` and `{Two_Way … Full}`.
+2. **Router-LSA origination.** If `new != old` and **either** of them is `Full`:
+   - `Pt_To_Pt` (and MANET): schedule `ospf_lsa_lazy_generate` at `now + delay` with code
+     `OSPFC_NBR_LSA_ORIGINATE_CODE` (2), `delay = 0` for Pt_To_Pt and `0.5 s` for MANET — but
+     **only if no such event is already pending** (`!op_ev_valid(LSA_generation_event)`), and
+     **never on a `Kill_Nbr` event** (the interface FSM handles that case);
+   - all other interface types: originate the area's router-LSA immediately; if this neighbour is a
+     virtual-link endpoint, also originate the router-LSA in the virtual link's **transit area**; if
+     this interface is DR, also originate the network-LSA; then flood.
+3. **MPLS/TE registration.** If the interface is MPLS-enabled: on entering `Full`, register for
+   significant-change notification with a **significant change factor of 10.0**; on leaving `Full`,
+   deregister. **VERIFIED** `[nbr.c]` (the literal 10.0 is in the call).
+
+Trace tag: `ospf_state`; the line names the neighbour ID, old state, new state and the event name.
+
+### 6.11 LSA retransmission (`ospf_neighbor_lsa_rxmt`)
+
+**VERIFIED** `[nbr.ex]` lines 1400–1530, read in full.
+
+```
+next_rxmt_time := now + Uniform(0,1.0) + interface.retransmit_interval
+if sim-efficiency enabled and next_rxmt_time >= Ospf_Stop_Time: return     # timer NOT re-armed
+max_pk_size := interface.mtu * 8
+lsa_index := 0 ; num_lsa := |ls_transmit_list|
+while lsa_index < num_lsa:
+    for ctr in lsa_index .. num_lsa-1:
+        lsa := ls_transmit_list[ctr]
+        if (now - lsa.timestamp) > interface.retransmit_interval:      # strict >
+            if no packet open yet: open an LS Update packet
+            else if size(pk) > max_pk_size - size_of(lsa): break       # MTU fit check
+            if lsa.header.age != MaxAge: lsa.header.age += (int) interface.transmit_delay
+            lsa.header.num_retrans := lsa.header.num_retrans + 1
+            add lsa to the packet's "LSA_list"
+            write statistic "LSA Retransmission Rate" (1 then 0)
+    if a packet was opened: send it to the neighbour with retransmission NOT armed
+    lsa_index := ctr + 1
+lsa_rxmt_timer := schedule_call(next_rxmt_time, ospf_neighbor_lsa_rxmt)
+```
+
+Details with observable consequences:
+
+- An LSA is retransmitted only when it has been on the list for **strictly more than**
+  `retransmit_interval`; `lsa.timestamp` is set when the LSA is put on the list.
+- Each retransmitted LSA has its age **incremented by `transmit_delay`, truncated to an integer
+  second** (default 1 s), unless it is already at MaxAge.
+- The retransmitted LS Update is sent with `rxmt_message = false`, so it does **not** arm the
+  per-message retransmission timer — only the periodic `lsa_rxmt_timer` drives it.
+- The MTU fit test compares the already-built packet's size against `mtu*8 - size(next LSA)`, so one
+  LSA may overshoot the MTU by up to the size of one LSA. That is OPNET's behaviour and the packet
+  is still sent.
+- `num_retrans` is a per-LSA-header counter that our port needs as an observable field.
+
+### 6.12 `ospf_neighbor_adj_tear`
+
+**VERIFIED** `[nbr.c]`: clear `ls_transmit_list`; destroy and clear every header on
+`dbase_sum_list`; clear `ls_request_list`; cancel `rxmt_timer`. It does **not** cancel
+`lsa_rxmt_timer` and does not touch the inactivity timer.
+
+### 6.13 `Down` enter executive (neighbour teardown)
+
+**VERIFIED** `[nbr.c]` state 0 enter executive, read in full. Executed only when the event is one
+of `Kill_Nbr`, `Inactive_Timer`, `Ll_Down`:
+
+```
+nbr_state := Down
+master_status := false
+dr_id := 0.0.0.0 ; backup_dr_id := 0.0.0.0
+clear ls_transmit_list
+destroy and clear dbase_sum_list
+clear ls_request_list
+(MANET only) destroy and clear the per-neighbour ack list
+if event != Inactive_Timer: cancel inactive_timer
+cancel rxmt_timer ; cancel lsa_rxmt_timer
+destroy the stored last_message copy, set it to nil
+```
+
+The neighbour **process is not destroyed** — it stays in `Down` and can be revived by a Hello
+(`Down → Init`) or by `Start` (`Down → Attempt`). **VERIFIED** `[nbr.c]`, `[nbr.ex]`
+(`ospf_neighbor_create` is called only for genuinely new neighbours).
+
+### 6.14 Packet transmission to a neighbour
+
+`ospf_neighbor_message_send(nbr, pk, rxmt_message)`. **VERIFIED** `[nbr.ex]` lines 442–745, read in
+full.
+
+- The ICI handed to IP is named **`inet_encap_req`** and is a *static, reused* ICI. Attributes set:
+  `dest_addr` (pointer to an `InetT_Address`), `src_addr` (NIL for v2 — IP picks the source),
+  `out_intf_index`, `multicast_major_port` (unnumbered/multicast case only),
+  `vrf_index` = `IPC_VRF_INDEX_NONE`, and `connection_class` = **1**.
+  After the send, `out_intf_index` is reset to `IPC_INTF_INDEX_INVALID` and `vrf_index` back to
+  none, because the ICI is reused. **VERIFIED** `[nbr.ex]`.
+  (This refines §1's remark: OSPF has no ICI format of its own, but it *does* use IP's
+  `inet_encap_req`.)
+- Destination: the **neighbour's IP address** (unicast) normally; on an **unnumbered** interface
+  the packet goes to `224.0.0.5` with `multicast_major_port` set to the interface index.
+- `rxmt_message = true` arms `rxmt_timer` and stores `op_pk_copy(pk)` in `last_message_ptr`,
+  destroying any previous copy. Used for DD and LS-Request packets (§6.5, §6.7).
+- Statistics are written **only when `op_sim_time() > 0.0`** (§14), and always as a pair
+  (value, then 0.0) so that the result is a rate.
+- The packet leaves on `parent_router.ip_outstrm` with `op_pk_send_forced` (zero-delay forced send).
+- If simulation efficiency has cut in, the packet is **destroyed instead of sent**.
+
+### 6.15 Neighbour state initialised at bootstrap
+
+**VERIFIED** `[nbr.c]` `ospf_neighbor_sv_init`: `nbr_state = Down`, `master_status = false`,
+`sequence_num = (int) Uniform(0, 1000000)`, `dr_id = backup_dr_id = 0.0.0.0`,
+`nbr_id = 0.0.0.0`, `options = 0` (no TOS routing, no AS-external capability advertised by default),
+`priority` from the invoke-info, `ip_address` from the invoke-info,
+`last_dd_lsa_header_index = 0`, and four empty lists: `ls_transmit_list`, `dbase_sum_list`,
+`ls_request_list`, `pending_req`.
