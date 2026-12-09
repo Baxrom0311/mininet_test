@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "netlab/ospf/formats.hpp"
+#include "netlab/ospf/processes.hpp"
 #include "netlab/process/kp.hpp"
 #include "netlab/process/module.hpp"
 
@@ -49,6 +50,7 @@ inline std::unique_ptr<Network> in_process(std::function<void()> fn, std::uint64
     cfg.seed = seed;
     auto net = std::make_unique<Network>(cfg);
     register_formats(net->formats());
+    register_models(net->models());
     auto shared = std::make_shared<std::function<void()>>(std::move(fn));
     (void)net->models().add("ospf_test_callback",
                             [shared] { return std::unique_ptr<Process>(std::make_unique<CallbackProcess>(shared)); });
@@ -102,6 +104,7 @@ inline std::unique_ptr<Network> in_process_at(ScheduledProcess::Script script, d
     cfg.seed = seed;
     auto net = std::make_unique<Network>(cfg);
     register_formats(net->formats());
+    register_models(net->models());
     auto shared = std::make_shared<ScheduledProcess::Script>(std::move(script));
     (void)net->models().add("ospf_test_scheduled", [shared] {
         return std::unique_ptr<Process>(std::make_unique<ScheduledProcess>(shared));
