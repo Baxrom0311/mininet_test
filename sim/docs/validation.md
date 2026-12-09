@@ -401,9 +401,11 @@ k ≤ partitions groups. Every runner therefore reports the partition and thread
 the engine (`RunOutcome::partitions`), `check_determinism` labels each configuration with those and
 de-duplicates them, and the printed line names them:
 
-    eth-coax-bus-csmacd: identical numbers over 4 effective configurations (1p/1t, 1p/2t, 1p/4t,
-    1p/8t), 3 of the 7 requested repeated one of them because the model cannot use that many
-    partitions
+    eth-coax-bus-csmacd: identical numbers over 4 effective configurations (1p/1t, 1p/2t,
+    1p/4t, 1p/8t), 3 of the 7 requested repeated one of them because the model cannot use
+    that many partitions
+
+(verbatim output of `netlab-validate determinism eth-coax-bus-csmacd`, 2026-12-10)
 
 Before 2026-12-10 the coax runner dropped `rq.partitions` and the gate printed "1/2/4 partitions
 and 1/2/4/8 threads (7 configurations)" for it regardless - three of those runs were bit-for-bit
