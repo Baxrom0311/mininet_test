@@ -255,3 +255,24 @@ TEST_CASE("VCR quality video is segmented into 32 packets per frame", "[media][v
         if (s.value == 1) ++segments;
     CHECK(segments == 32 * frames + 1);  // + the SETUP packet
 }
+
+TEST_CASE("the offered load of a silence-suppressed G.711 call is the duty cycle times 64 kbps",
+          "[media][voice][statistics]") {
+    // Closed form: with constant talk 0.352 s and silence 0.65 s a spurt sends packets at 10 ms
+    // spacing and ends with the first packet sent after the spurt expired, so it carries 37
+    // packets over 0.36 s; the cycle is 0.36 + 0.65 = 1.01 s. The packet rate is therefore
+    // 37 / 1.01 = 36.63 packets/s and the payload rate 37 x 80 x 8 / 1.01 = 23445 bits/s.
+    AppScenario sc(media_options(voice_app("voip", "G.711 (silence)", 1, "constant (0.352)", "constant (0.65)"),
+                                 101.0));
+    sc.run(300);
+    CHECK(sc.net().errors().empty());
+    std::vector<double> times;
+    for (const auto& s : sc.stat(sc.client.app, "Voice Calling Party.Traffic Sent (bytes/sec)", 0))
+        if (s.value > 0) times.push_back(s.time.seconds());
+    REQUIRE(times.size() > 3000);
+    const double span = times.back() - times.front();
+    const double rate = static_cast<double>(times.size() - 1) / span;
+    INFO("packet rate " << rate << " over " << span << " s");
+    CHECK_THAT(rate, WithinRel(37.0 / 1.01, 0.01));
+    CHECK_THAT(rate * 80 * 8, WithinRel(37.0 * 640.0 / 1.01, 0.01));
+}
