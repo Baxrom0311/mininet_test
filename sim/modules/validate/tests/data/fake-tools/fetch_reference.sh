@@ -22,7 +22,10 @@ case "$selection" in
 esac
 
 [ "$mode" = "vector_data" ] || { echo "fake fetch: only vector_data is implemented" >&2; exit 64; }
+# The real script refuses a series export without a narrowing pattern, because the converter was
+# measured to abort when asked for every vector; the double refuses it too.
 case "$patterns" in
+  "") echo "fake fetch: a vector_data export needs -vector_patterns" >&2; exit 64 ;;
   *"Traffic Sink"*) ;;
   *) echo "fake fetch: unexpected patterns '$patterns'" >&2; exit 64 ;;
 esac
@@ -44,11 +47,25 @@ mkdir -p "$(dirname -- "$out_file")" || exit 1
   printf '#@date     2026-12-09T00:00:00Z\n'
   printf '#@selection %s\n' "$selection"
   printf '#@command  fake fetch_reference.sh (test double, no simulator involved)\n'
-  printf 'top.srv.sink.Traffic Sink.End-to-End Delay (seconds)\nsink\nTraffic Sink.End-to-End Delay (seconds)\n2\n'
+  # The layout measured on a real export (sim/docs/validation.md section 12): per statistic an
+  # empty line, one '<label><TAB><value>' preamble line per letter of the declared format, the
+  # 'Sim time'/'Value' column header, then the samples.
+  preamble() {  # preamble <hierarchical> <object> <statistic> <count>
+    printf '\n'
+    printf 'Hierarchical name\t%s\n' "$1"
+    printf 'Object\t%s\n' "$2"
+    printf 'Statistic\t%s\n' "$3"
+    printf 'Number of values\t%s\n' "$4"
+    printf 'Sim time\tValue\n'
+  }
+  preamble 'top.srv.sink.Traffic Sink.End-to-End Delay (seconds)' sink \
+           'Traffic Sink.End-to-End Delay (seconds)' 2
   printf '300\t%s\n1900\t%s\n' "$delay" "$delay"
-  printf 'top.srv.sink.Traffic Sink.Traffic Received (bits/sec)\nsink\nTraffic Sink.Traffic Received (bits/sec)\n1\n'
+  preamble 'top.srv.sink.Traffic Sink.Traffic Received (bits/sec)' sink \
+           'Traffic Sink.Traffic Received (bits/sec)' 1
   printf '1000\t%s\n' "$bits"
-  printf 'top.srv.sink.Traffic Sink.Traffic Received (packets/sec)\nsink\nTraffic Sink.Traffic Received (packets/sec)\n1\n'
+  preamble 'top.srv.sink.Traffic Sink.Traffic Received (packets/sec)' sink \
+           'Traffic Sink.Traffic Received (packets/sec)' 1
   printf '1000\t%s\n' "$pkts"
 } > "$out_file" || exit 1
 echo "wrote $out_file"

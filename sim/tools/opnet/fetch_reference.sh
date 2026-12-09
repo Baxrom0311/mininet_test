@@ -30,7 +30,11 @@
 # The three steps are: run the scenario, convert its result container to text inside the VM (the
 # converters write into the shared folder), then prepend our provenance block. Nothing binary ever
 # leaves the VM and nothing of the simulator's own files enters the repository.
-set -u
+# -f (noglob) is load-bearing: the statistic patterns are split on ';' by word splitting,
+# which also triggers pathname expansion. A pattern of '*' or '...*.*...' - exactly the
+# patterns that must be refused - would otherwise expand to the file names in the current
+# directory and be handed to the converter as a comma-separated list of them.
+set -uf
 dir=$(cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=lib.sh
 . "$dir/lib.sh"
@@ -47,8 +51,16 @@ selection="${8:-}"
 window="${9:-}"
 
 case "$selection" in
-  probe=?*) probe_file=${selection#probe=}; record_gstats="" ;;
-  gstats)   probe_file=""; record_gstats=TRUE ;;
+  probe=?*)
+    # MEASURED 2026-12-09: `-probe <file>` aborted the run itself ("program abort -- Invalid
+    # Memory Access", package Vos) on a scenario's own shipped probe file, after the simulation
+    # had already been paid for. Global statistics cover everything we compare, so this route is
+    # closed until somebody debugs it; NETLAB_OPNET_ALLOW_PROBE=1 reopens it for that work.
+    if [ "${NETLAB_OPNET_ALLOW_PROBE:-0}" != "1" ]; then
+      nl_die "selection 'probe=...' is refused: passing -probe was measured to abort the run (Invalid Memory Access). Use 'gstats' (-record_gstats TRUE), or set NETLAB_OPNET_ALLOW_PROBE=1 to try it anyway" 64
+    fi
+    probe_file=${selection#probe=} ;;
+  gstats)   probe_file="" ;;
   "")       nl_die "no statistic selection: pass 'probe=<file.pb.m>' or 'gstats' (a batch run records no vectors at all without one, so the export would be empty)" 64 ;;
   *)        nl_die "unknown selection '$selection' (probe=<file.pb.m> | gstats)" 64 ;;
 esac
@@ -61,6 +73,45 @@ if [ -n "$window" ]; then
     *)   nl_die "window must be '<start>:<end>' in seconds, got '$window'" 64 ;;
   esac
   [ -n "$win_start" ] && [ -n "$win_end" ] || nl_die "window must be '<start>:<end>' in seconds, got '$window'" 64
+fi
+
+# MEASURED 2026-12-09: `op_cvov -vector_data` aborts the same way ("Invalid Memory Access") when
+# it is asked for every vector, and works only when -vector_patterns narrows the selection. So a
+# series export without a pattern, or with a pattern that selects everything, is refused here -
+# before a simulation is paid for - instead of crashing the converter at the end.
+nl_selects_everything() {
+  # Mirrors hierarchical_match(): a pattern is "everything" when, after the optional leading and
+  # trailing '...', nothing but '*' items is left.
+  local p="$1"
+  p=${p# }
+  p=${p% }
+  case "$p" in ...*) p=${p#...} ;; esac
+  case "$p" in *...) p=${p%...} ;; esac
+  while :; do
+    case "$p" in .*) p=${p#.} ;; *.) p=${p%.} ;; *) break ;; esac
+  done
+  [ -z "$p" ] && return 0
+  local old_ifs="$IFS" item
+  IFS='.'
+  for item in $p; do
+    if [ "$item" != "*" ]; then IFS="$old_ifs"; return 1; fi
+  done
+  IFS="$old_ifs"
+  return 0
+}
+
+if [ "$mode" = "vector_data" ]; then
+  [ -n "$patterns" ] || nl_die "a vector_data export needs at least one -vector_patterns value: the converter was measured to abort when asked for every vector" 64
+  old_ifs="$IFS"
+  IFS=';'
+  for p in $patterns; do
+    [ -n "$p" ] || continue
+    if nl_selects_everything "$p"; then
+      IFS="$old_ifs"
+      nl_die "pattern '$p' selects every statistic, which was measured to abort the converter; name the statistic (a case may not fall back to '*')" 64
+    fi
+  done
+  IFS="$old_ifs"
 fi
 
 case "$mode" in
@@ -83,11 +134,15 @@ vm_log="$NETLAB_STAGE_UNC\\$tag.log"
 # --- step 1: the run -----------------------------------------------------------------------------
 run_cmd="$(nl_exe op_runsim) -net_name \"$net_name\" -duration $duration -seed $seed"
 run_cmd="$run_cmd -kernel_type optimized -ov_file \"$vm_ov\" -log_file \"$vm_log\" -noprompt"
-# Without one of these the run records nothing we could export.
+# Without one of these the run records nothing we could export: MEASURED 2026-12-09, a run with
+# neither produced an output-vector container with no vectors at all (700 events, an export whose
+# only line was the column header). `-record_gstats TRUE` records every global statistic
+# regardless of probes and is the deliberate default of this harness: it costs one container per
+# run and removes the probe file - and the crash above - from the picture entirely.
 if [ -n "$probe_file" ]; then
   run_cmd="$run_cmd -probe \"$probe_file\""
 else
-  run_cmd="$run_cmd -record_gstats $record_gstats"
+  run_cmd="$run_cmd -record_gstats TRUE"
 fi
 
 # --- step 2: the conversion ----------------------------------------------------------------------

@@ -349,3 +349,140 @@ TEST_CASE("the two column-format strings do not share a vocabulary", "[validate]
     // A header format without numeric columns needs no F.
     CHECK(parse_export_header(header("HOS#", "vector_header")).has_value());
 }
+
+// ----- the layouts the real converter was measured to emit (2026-12-09) -------------------------
+//
+// These fixtures are excerpts of a real export (numbers only, provenance inside each file); the raw
+// exports are kept outside the repository. They are the first thing in this module that was checked
+// against the reference simulator rather than against its help text.
+
+TEST_CASE("the real series layout parses: labelled preamble, 'Sim time'/'Value', samples",
+          "[validate][export][real]") {
+    // Measured facts this pins: the body starts with an empty line; the preamble is one
+    // "<label><TAB><value>" line per letter of the declared format; a "Sim time<TAB>Value" row
+    // stands above the samples; simulated times are printed with 12 digits after the point.
+    auto shortf = load_export(data("export_real_vector_data_short.txt"));
+    REQUIRE(shortf.has_value());
+    REQUIRE(shortf->series.size() == 1);
+    const VectorSeries& s = shortf->series[0];
+    CHECK(s.hierarchical == "Ethcoax.Delay (sec)");
+    CHECK(s.object == "Ethcoax");
+    CHECK(s.statistic == "Delay (sec)");
+    REQUIRE(s.samples.size() == 8);
+    CHECK(s.samples[0].time == SimTime::from_seconds(105.479653860246));
+    CHECK_THAT(s.samples[0].value, WithinRel(0.000057644723, 1e-12));
+    CHECK(s.samples[7].time == SimTime::from_seconds(105.482330346946));
+
+    // The default column format prints five more preamble lines ("Report", "File", "Start date",
+    // "Start time", "Annotation") and must parse to exactly the same series.
+    auto longf = load_export(data("export_real_vector_data_long.txt"));
+    REQUIRE(longf.has_value());
+    CHECK(longf->header.format == "HOSRFdha#");
+    REQUIRE(longf->series.size() == 1);
+    CHECK(longf->series[0].hierarchical == s.hierarchical);
+    REQUIRE(longf->series[0].samples.size() == s.samples.size());
+    for (std::size_t i = 0; i < s.samples.size(); ++i) {
+        CHECK(longf->series[0].samples[i].time == s.samples[i].time);
+        CHECK(longf->series[0].samples[i].value == s.samples[i].value);
+    }
+}
+
+TEST_CASE("the real summary layout parses: a column-header row, then one row per statistic",
+          "[validate][export][real]") {
+    auto doc = load_export(data("export_real_vector_header.txt"));
+    REQUIRE(doc.has_value());
+    REQUIRE(doc->rows.size() == 3);  // the column-header row is not a statistic
+    const VectorHeaderRow& r = doc->rows[0];
+    CHECK(r.hierarchical == "Ethcoax.Delay (sec)");
+    CHECK(r.object == "Ethcoax");  // the column is labelled "Annotation" but carries the object
+    CHECK(r.statistic == "Delay (sec)");
+    CHECK(r.file == "run3");
+    REQUIRE(r.count.has_value());
+    CHECK(*r.count == 1674);
+    REQUIRE(r.t_min.has_value());
+    CHECK_THAT(*r.t_min, WithinRel(105.479653860246, 1e-15));
+    REQUIRE(r.t_max.has_value());
+    CHECK_THAT(*r.t_max, WithinRel(288.600057677434, 1e-15));
+    // '-' is the sample mean and 'm' the minimum value: the quirk the tool's own help half states.
+    REQUIRE(r.mean.has_value());
+    CHECK_THAT(*r.mean, WithinRel(0.002580822527, 1e-15));
+    REQUIRE(r.v_min.has_value());
+    CHECK_THAT(*r.v_min, WithinRel(0.000057636802, 1e-15));
+    REQUIRE(r.v_max.has_value());
+    CHECK_THAT(*r.v_max, WithinRel(0.009331457613, 1e-15));
+    REQUIRE(r.stddev.has_value());
+    CHECK_THAT(*r.stddev, WithinRel(0.002274083911, 1e-15));
+}
+
+TEST_CASE("a summary row for a statistic that was never written is refused", "[validate][export][real]") {
+    // Measured: the summary export has a row for every *registered* statistic. One that was never
+    // written carries '# elements' = the number of objects that registered it and 0 in every other
+    // column. Reducing it would publish a confident reference value of 0 for a quantity nothing
+    // measured, which is the one thing this module must never do.
+    auto doc = load_export(data("export_real_vector_header.txt"));
+    REQUIRE(doc.has_value());
+    std::vector<ExportDocument> docs{*doc, *doc};
+    docs[1].header.seed = docs[0].header.seed + 1;
+    const StatKey k{"owner", "H323.Total Calls", Reduction::Mean};
+    auto r = build_reference("x", docs, {{"H323.Total Calls", k}}, win(0, 300));
+    REQUIRE_FALSE(r.has_value());
+    INFO(r.error().message);
+    CHECK(r.error().message.find("never written") != std::string::npos);
+    CHECK(r.error().message.find("H323.Total Calls") != std::string::npos);
+
+    // The statistic that *was* written in the same export is still usable.
+    const StatKey ok{"owner", "Ethcoax.Delay (sec)", Reduction::Mean};
+    auto good = build_reference("x", docs, {{"Ethcoax.Delay (sec)", ok}}, win(0, 300));
+    REQUIRE(good.has_value());
+    CHECK_THAT(good->find(ok.to_string())->samples[0].second, WithinRel(0.002580822527, 1e-15));
+}
+
+TEST_CASE("a body that contradicts its declared column format is a named parse error",
+          "[validate][export][real]") {
+    SECTION("a preamble label the declared format does not put there") {
+        auto d = load_export(data("export_bad_label.txt"));
+        REQUIRE_FALSE(d.has_value());
+        CHECK(d.error().code == Errc::Parse);
+        INFO(d.error().message);
+        CHECK(d.error().message.find("'Report'") != std::string::npos);
+        CHECK(d.error().message.find("'Number of values'") != std::string::npos);
+        CHECK(d.error().message.find("line") != std::string::npos);
+    }
+    SECTION("a series with no sample column header") {
+        auto d = load_export(data("export_no_sample_header.txt"));
+        REQUIRE_FALSE(d.has_value());
+        INFO(d.error().message);
+        CHECK(d.error().message.find("Sim time") != std::string::npos);
+    }
+    SECTION("an export that recorded nothing says why") {
+        // What a run without -record_gstats TRUE produced: the body is the column-header row and
+        // nothing else. The old parser accepted it and reported zero statistics.
+        auto d = load_export(data("export_empty_header.txt"));
+        REQUIRE(d.has_value());  // the summary form is well formed, it just has no statistic
+        CHECK(d->rows.empty());
+        const StatKey k{"o", "n", Reduction::Mean};
+        std::vector<ExportDocument> docs{*d, *d};
+        docs[1].header.seed = 2;
+        auto r = build_reference("x", docs, {{"...", k}}, win(0, 300));
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().code == Errc::NotFound);
+    }
+}
+
+TEST_CASE("every format letter our export scripts pin has an attested label", "[validate][export][real]") {
+    // sim/tools/opnet/lib.sh pins HOS# for the series export and HOSF#tT-vsmM for the summary. If
+    // one of those letters had no attested label the parser would accept that column unchecked,
+    // which is exactly the blindness the first real capture removed. A format whose letters are
+    // all attested parses the matching fixture; this test fails if a pinned letter is dropped from
+    // the label table.
+    const auto parses = [](const char* file) { return load_export(data(file)).has_value(); };
+    CHECK(parses("export_real_vector_data_short.txt"));
+    CHECK(parses("export_real_vector_header.txt"));
+    // A mislabelled column in the summary header row is caught, not carried.
+    auto bad = parse_export(
+        "#!netlab-opnet-export 1\n#@tool op_cvov\n#@mode vector_header\n#@format HOSF#\n#@net_name d\n#@seed 1\n"
+        "Hierarchical Name\tObject\tStatistic\tFile\t# elements\n");
+    REQUIRE_FALSE(bad.has_value());
+    INFO(bad.error().message);
+    CHECK(bad.error().message.find("'Annotation'") != std::string::npos);
+}

@@ -5,14 +5,17 @@
 #@net_name demo-mm1
 #@seed     1001
 #@date     2026-12-09T00:00:00Z
-#@command  op_cvov -m demo-mm1-s1001.ov -vector_data -vector_data_format HOS# -output_file_path demo.txt
+#@command  op_cvov -m demo-mm1-s1001 -vector_data -vector_data_format HOS# -output_file_path demo.txt
 # Synthetic sample written by hand for the parser tests (sim/modules/validate/tests).
 # It is NOT output of the reference simulator: no file of that simulator may enter this
-# repository. It follows the layout the pinned column-format string describes, which is what the
-# export scripts in sim/tools/opnet ask the converter for.
-top.a.b
-b
-b
-5
+# repository. It follows the layout a real export was measured to have on 2026-12-09
+# (sim/docs/validation.md section 12): a labelled preamble, one line per letter of the
+# declared column format, then the 'Sim time'/'Value' column header, then the samples.
+
+Hierarchical name	top.a.b
+Object	b
+Statistic	b
+Number of values	5
+Sim time	Value
 1	1
 2	2

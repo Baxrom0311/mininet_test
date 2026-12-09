@@ -202,6 +202,18 @@ bool hierarchical_match(std::string_view pattern, std::string_view name) {
     return items_match(pat, std::span<const std::string_view>(nm).subspan(0, pat.size()));
 }
 
+bool pattern_selects_everything(std::string_view pattern) {
+    std::string_view core = trim(pattern);
+    if (core.starts_with("...")) core.remove_prefix(3);
+    if (core.ends_with("...")) core.remove_suffix(3);
+    while (!core.empty() && core.front() == '.') core.remove_prefix(1);
+    while (!core.empty() && core.back() == '.') core.remove_suffix(1);
+    if (core.empty()) return true;
+    for (std::string_view item : split_items(core))
+        if (item != "*") return false;
+    return true;
+}
+
 Result<ExportHeader> parse_export_header(std::string_view text) {
     ExportHeader h;
     const auto lines = split_lines(text);

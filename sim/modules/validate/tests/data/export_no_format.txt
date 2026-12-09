@@ -3,8 +3,10 @@
 #@mode     vector_data
 #@net_name demo
 #@seed     1
-top.a.b
-b
-b
-1
+
+Hierarchical name	top.a.b
+Object	b
+Statistic	b
+Number of values	1
+Sim time	Value
 1	1

@@ -123,6 +123,12 @@ struct StatMapping {
 // the converter's own statistic filter, so a case can hand the same pattern to both sides).
 bool hierarchical_match(std::string_view pattern, std::string_view name);
 
+// True when `pattern` matches every statistic: after the optional leading and trailing '...',
+// nothing but '*' items is left. `op_cvov -vector_data` was measured to abort ("Invalid Memory
+// Access") when it is asked for every vector, so such a pattern may not reach it - a case
+// declaring one is refused by ValidationCase::validate() and by the capture script.
+bool pattern_selects_everything(std::string_view pattern);
+
 // Folds a set of staging documents (one per seed) into a reference set.
 //
 // VectorData documents are reduced with our own reduce() over `w`, so the reference number and our
