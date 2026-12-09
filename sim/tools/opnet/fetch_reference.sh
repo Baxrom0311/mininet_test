@@ -123,17 +123,19 @@ esac
 
 # One result set per (scenario, seed) so concurrent captures cannot collide.
 tag="${net_name}-s${seed}"
-vm_ov="$NETLAB_STAGE_UNC\\$tag.ov"
-# The converter's `m` preference is a *base name*, not a file name: "names without -DES-<run#>
-# refer to all matching files", so the extension must not be there (and the base name also picks up
-# the -DES-<n> suffix the runner appends to its output set).
-vm_ov_base="$NETLAB_STAGE_UNC\\$tag"
+# MEASURED: `-ov_file` is a result-set NAME resolved against the model directory, not a path. With a
+# UNC path the run completes and writes no container at all, and the conversion fails afterwards
+# with "Unable to find .ov file" - after a full-length simulation has been paid for. The same holds
+# for the converter's `m` preference, which is in addition a *base* name: "names without
+# -DES-<run#> refer to all matching files", so it carries neither a directory nor the extension and
+# still picks up the -DES-<n> suffix the runner appends. Only the converter's -output_file_path
+# takes a real path, and a UNC path into the shared folder works there.
+vm_cd="cd /d \"$NETLAB_OPNET_MODEL_DIR\" &&"
 vm_txt="$NETLAB_STAGE_UNC\\$tag.txt"
-vm_log="$NETLAB_STAGE_UNC\\$tag.log"
 
 # --- step 1: the run -----------------------------------------------------------------------------
-run_cmd="$(nl_exe op_runsim) -net_name \"$net_name\" -duration $duration -seed $seed"
-run_cmd="$run_cmd -kernel_type optimized -ov_file \"$vm_ov\" -log_file \"$vm_log\" -noprompt"
+run_cmd="$vm_cd $(nl_exe op_runsim) -net_name \"$net_name\" -duration $duration -seed $seed"
+run_cmd="$run_cmd -kernel_type optimized -ov_file \"$tag\" -log_file \"$tag\" -noprompt"
 # Without one of these the run records nothing we could export: MEASURED 2026-12-09, a run with
 # neither produced an output-vector container with no vectors at all (700 events, an export whose
 # only line was the column header). `-record_gstats TRUE` records every global statistic
@@ -181,13 +183,13 @@ case "$mode" in
   vector_data)
     # Not clipped on purpose (see the usage note): the harness reduces the series itself.
     conv_tool=op_cvov
-    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov_base\" -vector_data -vector_data_format $format"
+    conv_cmd="$vm_cd $(nl_exe op_cvov) -m \"$tag\" -vector_data -vector_data_format $format"
     conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$pat_args"
     stage_window=""
     ;;
   vector_header)
     conv_tool=op_cvov
-    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov_base\" -vector_header -vector_header_format $format"
+    conv_cmd="$vm_cd $(nl_exe op_cvov) -m \"$tag\" -vector_header -vector_header_format $format"
     conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$clip_args$pat_args"
     if [ -n "$win_start" ]; then stage_window="$win_start $win_end"; else stage_window=""; fi
     ;;
@@ -197,16 +199,25 @@ case "$mode" in
     # route to scalars is op_cvov -scalar, not op_cvos: that converter reads the separate .os
     # container, which only the GUI's scalar collection produces. See sim/docs/validation.md.
     conv_tool=op_cvov
-    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov_base\" -scalar -output_file_path \"$vm_txt\""
+    conv_cmd="$vm_cd $(nl_exe op_cvov) -m \"$tag\" -scalar -output_file_path \"$vm_txt\""
     conv_cmd="$conv_cmd -data_precision 17$clip_args$pat_args"
     if [ -n "$win_start" ]; then stage_window="$win_start $win_end"; else stage_window=""; fi
     ;;
 esac
 
+# A run leaves its container, its log and its tables in the model directory - the only directory
+# the simulator looks in. A capture over a seed list would fill it up, so each seed cleans up after
+# its own text has been written. `del` is given each pattern separately: one missing file must not
+# stop the others.
+clean_cmd="$vm_cd (del /q \"$tag.ov\" 2>nul & del /q \"$tag-DES-*.ov\" 2>nul"
+clean_cmd="$clean_cmd & del /q \"$tag.log\" 2>nul & del /q \"$tag*.ot\" 2>nul"
+clean_cmd="$clean_cmd & rmdir /s /q \"$tag.olf.dir\" 2>nul) & echo CLEANED"
+
 if [ "$NETLAB_DRY_RUN" = "1" ]; then
   nl_vm "mkdir \"$NETLAB_STAGE_UNC\" 2>nul" 10
   nl_vm "$run_cmd" "$timeout"
   nl_vm "$conv_cmd" 300
+  nl_vm "$clean_cmd" 60
   printf 'OUT> %s\n' "$out_file"
   printf 'HEADER>\n'
   nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window"
@@ -246,4 +257,5 @@ mkdir -p "$(dirname -- "$out_file")" || nl_die "cannot create the output directo
 } > "$out_file" || nl_die "cannot write $out_file"
 
 rm -f "$NETLAB_STAGE_LINUX/$tag.txt"
+nl_vm "$clean_cmd" 120 >/dev/null
 printf 'wrote %s\n' "$out_file"

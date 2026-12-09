@@ -120,3 +120,75 @@ virtual MACs, background utilisation, IPX, packet-analyzer capture and the spann
 file written at endsim. The dispatch keeps the hooks (BPDU classification by destination -2/-3/-4,
 grouped-port send, the QoS branch in `send_entity`) so they can be added without reshaping the
 module.
+
+## 7. Validation against the reference simulator (status 2026-12-09)
+
+`sim/validation` has one Ethernet case, `eth-coax-bus-csmacd`: four stations on one 10Base2
+coaxial segment built through `EthBuilder`, at a deliberately collision-free operating point so
+that all four compared numbers are exact. It passes against closed-form ground truth
+(sim/docs/validation.md). **Nothing in the Ethernet layer has been compared with the reference
+simulator yet**, and the three things that block it are specific, not vague.
+
+### Issue E-V1: no reference scenario exists that today's modules can reproduce
+
+The reference installation ships ~45 example projects, and none of them is a comparable Ethernet
+scenario:
+
+* `LANs-coaxial_ethernet` is the one that runs (it is the scenario of the first real capture). Its
+  traffic comes entirely from the application/profile framework - the node models are
+  `ethcoax_wkstn` and `ethcoax_server` carrying "File Transfer (Heavy/Light)", "Database Access
+  (Heavy/Light)", "Email (Heavy)", "Web Browsing (Light HTTP1.1)" and "Executive Video" profiles
+  per station - so reproducing it means reproducing several dozen standard application-definition
+  defaults *and* H.323 call signalling (the capture shows `H323.*` statistics registered), none of
+  which has been checked against the installation. Its per-station profile parameters are also
+  scenario-specific values inside a proprietary binary model file.
+* `RPG_Traf_Gen-over_Ethernet` drives its stations from the raw packet generator with self-similar
+  arrival processes (`Sup-FRP`, `PowON-PowOFF`, `H-FSNDP`, `F-FSNDP-EF`), which this module set
+  does not have.
+* A search of the whole `example_networks` directory finds **no** scenario that uses
+  `ethcoax_station` (the simple coax station: generator + MAC + deference + bus transceivers) or
+  `bursty_source` at all.
+
+So the first comparable Ethernet case needs a scenario *built* on the reference side. The recipe is
+in the case's `opnet_note`, and it is a few GUI steps (Rapid Configuration, a bus of
+`ethcoax_station` nodes, one attribute edit applied to the selection), not a modelling exercise.
+Until it exists, every Ethernet number in this project is checked against theory only.
+
+### Issue E-V2: only `Ethcoax.Delay (sec)` can be captured at all
+
+Measured: the batch runner records nothing unless it is told to, and the only instruction that
+works records **global** statistics only - all 37 names in a real `-record_gstats TRUE` export are
+`<group>.<statistic>` with no node path. The other route, a probe file, aborts the run (E-V3). And
+the installed coax MAC registers exactly one global statistic:
+
+| statistic | scope in the reference model | capturable today |
+|---|---|---|
+| `Ethcoax.Delay (sec)` | local **and** global | yes, as `Ethcoax.Delay (sec)` |
+| `Ethcoax.Load` (bits, packets, bits/sec, packets/sec) | local | no |
+| `Ethcoax.Traffic Received` (bits, packets, bits/sec, packets/sec) | local | no |
+| `Ethcoax.Collision Count` | local | no |
+| `Ethcoax.Transmission Attempts` | local | no |
+| `Ethcoax.Frame Waiting` | local | no |
+
+Our module matches that split exactly (only the delay is registered globally, `src/mac.cpp`), which
+is itself a fidelity check that passed. But it means a captured Ethernet case can compare **one**
+number per scenario until E-V3 is fixed, and the other three statistics of `eth-coax-bus-csmacd`
+are marked `opnet_unreachable` for that reason.
+
+### Issue E-V3: the probe route aborts the run
+
+Passing `-probe <the scenario's own probe file>` ended the run with "program abort -- Invalid
+Memory Access" (package Vos) instead of collecting the probes' vectors. Unresolved. Smallest
+reproduction: the `LANs-coaxial_ethernet` scenario, `-duration 300 -seed 1001`, with
+`-probe "<op_models>\LANs-coaxial_ethernet.pb.m"` and nothing else changed; the same command
+without `-probe` and with `-record_gstats TRUE` completes in 0.06 s. `fetch_reference.sh` refuses
+the probe route until this is understood (`NETLAB_OPNET_ALLOW_PROBE=1` to work on it).
+
+### A difference worth knowing before the first comparison
+
+A statistic that a model *registers* but never *writes* behaves differently on the two sides. The
+reference's summary export still has a row for it, carrying `# elements` equal to the number of
+objects that registered it and 0 in every other column; our results run directory simply has no
+vector for it. A comparison of such a statistic would be a confident `0` on their side and an
+`error` on ours. `build_reference` now refuses those rows by name rather than turning one into a
+reference value (`sim/modules/validate/src/opnet_export.cpp`).

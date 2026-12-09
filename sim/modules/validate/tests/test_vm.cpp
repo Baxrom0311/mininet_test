@@ -419,12 +419,19 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     // runner collects no vectors at all and the export would be empty.
     CHECK(fetch->output.find("-record_gstats TRUE") != std::string::npos);
     CHECK(fetch->output.find("#@selection gstats") != std::string::npos);
-    // The converter's `m` preference is a base name, not a file name - no extension.
-    CHECK(fetch->output.find("-m \"\\\\172.30.0.1\\Data\\validate\\proj-mm1-s1001\"") != std::string::npos);
-    CHECK(fetch->output.find("-m \"\\\\172.30.0.1\\Data\\validate\\proj-mm1-s1001.ov\"") == std::string::npos);
-    // ... while -ov_file, which really is a file name, keeps the extension.
-    CHECK(fetch->output.find("-ov_file \"\\\\172.30.0.1\\Data\\validate\\proj-mm1-s1001.ov\"") !=
-          std::string::npos);
+    // MEASURED 2026-12-09: both `-ov_file` and the converter's `m` preference are result-set
+    // *names* resolved against the model directory, not paths. Given a path the run completes and
+    // writes no container at all, so the conversion fails after the simulation has been paid for.
+    // Neither carries a directory or the .ov extension, and both tools run with the current
+    // directory set to the model directory.
+    CHECK(fetch->output.find("cd /d \"C:\\Users\\Docker\\op_models\"") != std::string::npos);
+    CHECK(fetch->output.find("-ov_file \"proj-mm1-s1001\"") != std::string::npos);
+    CHECK(fetch->output.find("-m \"proj-mm1-s1001\"") != std::string::npos);
+    CHECK(fetch->output.find("-ov_file \"proj-mm1-s1001.ov\"") == std::string::npos);
+    CHECK(fetch->output.find("-m \"proj-mm1-s1001.ov\"") == std::string::npos);
+    // Each seed cleans up its own result set: the model directory is the only directory the
+    // simulator looks in, so a seed list would fill it with one container per seed.
+    CHECK(fetch->output.find("del /q \"proj-mm1-s1001.ov\"") != std::string::npos);
     // A string-list preference takes one comma-separated value; repeating the flag would be a
     // second assignment and only the last pattern would survive.
     CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.End-to-End Delay (seconds),...sink.Traffic "

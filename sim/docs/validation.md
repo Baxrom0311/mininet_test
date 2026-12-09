@@ -254,6 +254,17 @@ netlab-validate probe-vm                     # is the VM there at all?
 netlab-validate capture-reference mm1-queue  # run the seed list, export, parse, write opnet.ref
 ```
 
+Two commands make the step before that cheap, which is where the work actually is - finding out what
+the two sides record, instead of guessing names:
+
+```sh
+netlab-validate inspect-export <staging file>...   # what the reference recorded, per statistic
+netlab-validate run-stats <case>                   # what ours records, with every reduction
+# and, for staging files that have no case yet:
+netlab-validate parse-export --map '<pattern>=<owner>|<name>|<reduction>' \
+                             --window <a>:<b> --out <file> <staging file>...
+```
+
 `capture-reference` runs `fetch_reference.sh` once per seed. Each invocation runs the scenario,
 converts the result container to text inside the VM, and writes a **staging file**: the converter's
 output, unmodified, behind a provenance block of ours that records the exact command and - crucially
@@ -281,13 +292,25 @@ says which of those happened, so a flooding converter is not reported as a silen
 compared against its analytic ground truth, every such comparison is marked `analytic` in the
 report, and the case carries a warning line saying so.
 
-**Status at the time of writing: the in-VM poller is not running** (requests have been piling up in
-`~/windows_share/agent/in` since 2026-12-08), so no scenario could be captured and no `opnet.ref`
-exists yet. Everything downstream of a capture is nevertheless exercised: the parsers run against
-staging samples we wrote by hand, and the whole capture path (fetch → parse → map → reference file)
-runs against a test double of the scripts in `tests/data/fake-tools`. The text layouts the real
-converters emit are **unverified**; expect to adjust the series parser once the first real export is
-in hand.
+**Status: the scripts have now been run against the real simulator** (section 12). Four things in
+this section were wrong and are corrected there and in the scripts:
+
+* `-ov_file` is a result-set **name** resolved against the model directory, not a path. Given a path
+  the run completes and writes no container at all, and the conversion then fails with "Unable to
+  find .ov file" *after* a full-length simulation has been paid for. The run and the conversion now
+  happen with the current directory set to the model directory and a plain base name; only the
+  converter's `-output_file_path` takes a real path, and a UNC path into the share works there.
+  Each seed deletes its own container, log and tables afterwards, because the model directory is
+  the only directory the simulator looks in and a seed list would fill it.
+* a series export must narrow its selection: the converter aborts when asked for every vector, so
+  `fetch_reference.sh` refuses an empty pattern list and any pattern that selects everything.
+* the probe route aborts the run; `-record_gstats TRUE` is the route that works.
+* `-record_gstats TRUE` records **global** statistics only. That is the biggest constraint on what a
+  case can compare, and it is not a detail of the tooling: a statistic a model registers locally has
+  no capture route at all today, which is what `StatTarget::opnet_unreachable` exists to record.
+
+The text layouts the parsers were written for were wrong in both modes; section 12 has the measured
+ones and the parsers now check their own column labels against the declared format.
 
 ## 6. What is validated so far
 
@@ -296,6 +319,7 @@ in hand.
 | `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: link throughput and end-to-end delay. Also covers the `.nlm` path (the model is written, read back and instantiated). | analytic, **exact** (100000 bits/s; 1 ms transmission + 2 ms propagation) | pass |
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
+| `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | analytic, **exact** (121.05 us; 100 kbit/s in and out; 1 attempt) | pass |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
@@ -331,6 +355,13 @@ against closed-form theory, which is a strong check of our arithmetic and of the
 (transmission and propagation delay, queueing, collision detection, the random streams) but says
 nothing about *fidelity to OPNET's choices* where OPNET had a choice. The reports state this on
 every line.
+
+That sentence now has a measured reason behind it rather than "the VM is down" (section 12): the
+reference simulator runs, ten seeds of one of its own scenarios have been captured through this
+harness end to end, and the blocker is that **no shipped scenario can be reproduced with today's
+modules and no scenario of ours exists on its side yet**. The three specific obstacles are written
+up as issues E-V1 (no comparable scenario), E-V2 (only global statistics can be captured, and the
+coax MAC has exactly one) and E-V3 (the probe route aborts the run) in `sim/docs/ethernet.md`.
 
 Caveats recorded in the reference files themselves:
 
@@ -455,18 +486,20 @@ it.
 
 ## 11. Known gaps
 
-* No `opnet.ref` exists: nothing is validated against the real simulator yet (section 5).
-* The export parsers are unverified against real converter output (section 5), and so is the whole
-  command construction: every fact in section 5 comes from the batch tools' own `-help`, not from a
-  run. Three things in particular will be settled by the first real capture, and all three are
-  marked where they live:
-  - the separator of a `<string list>` preference on the command line. The help documents the
-    pattern language but not the separator; `fetch_reference.sh` passes one comma-separated value,
-    which is the likelier of the two forms. If it is wrong, `build_reference` reports "no statistic
-    matches '<pattern>'" for every pattern but one.
-  - the composition of the link and bus statistic names (section 6).
-  - whether the base name handed to `-m` picks up the run's `-DES-<n>` output set as the help says
-    it should.
+* No `opnet.ref` exists **under `sim/validation/reference/`**: no *case* is validated against the
+  real simulator yet. The machinery is no longer the reason - ten seeds of a real scenario have
+  been captured, parsed and folded into a reference file (section 12) - the reason is that no
+  comparable scenario exists on the reference side (`sim/docs/ethernet.md`, issue E-V1).
+* The export parsers and the command construction **have** now been run against the real tools
+  (section 12), and were wrong in four places, all fixed: both body layouts, the meaning of
+  `-ov_file`, the need for a narrowing pattern, and the probe route. Three of the open questions
+  listed here before are settled:
+  - a `<string list>` preference does take one comma-separated value on the command line: the
+    ten-seed capture passed its pattern that way and matched exactly one statistic each time.
+  - the base name handed to `-m` does pick up the run's `-DES-<n>` output set, as the help said.
+  - the composition of a *global* statistic's hierarchical name is `<group>.<statistic>` with no
+    node path - measured. The composition of a *local* one is still unknown, because no capture
+    route reaches a local statistic (issue E-V2).
 * The scalar text layout is guessed: the scalar parser is deliberately loose (name, then a number)
   and is the least trustworthy part of the module. The vector path is the one to rely on. (The
   module originally drove `op_cvos` here; reading the batch tools' help showed that a batch run
@@ -487,7 +520,7 @@ it.
 
 ---
 
-## 6. First real capture from the reference simulator (2026-12-09)
+## 12. The first real runs of the reference simulator (2026-12-09)
 
 Until this date nothing in this project had ever run the reference simulator: its VM had no C
 compiler, so every `op_runsim` ended in `sim_load_repos_load` ("Error encountered rebuilding
@@ -560,3 +593,90 @@ and the matching data export carries all 1674 (time, value) pairs. This is the s
 `opnet.ref` will be built from: `netlab-validate parse-export` turns staging files like these
 into reference numbers, and the window convention of section 5 (half-open at the top on our side,
 closed on theirs) applies to the Min/Max Time columns above.
+
+### A second thing that is a path and a thing that is not
+
+`-ov_file` is a result-set **name**, resolved against the model directory (`mod_dirs`), not a path.
+Given a path the run completes normally - banner, event count, "Simulation Completed" - and writes
+no container anywhere, and the conversion then fails with `Unable to find .ov file "<path>"` after
+the simulation has been paid for. The converter's `-output_file_path`, by contrast, does take a
+real path, and a UNC path into the shared folder works there. So a capture runs both tools with the
+current directory set to the model directory and a plain base name, and only the text comes out
+through the share. Each seed then deletes its own container, log and tables: the model directory is
+the only directory the simulator looks in, and a seed list would otherwise fill it with one result
+set per seed.
+
+### What `-record_gstats TRUE` actually gives you
+
+**Global statistics only.** All 37 names in the real export are of the form
+`<group>.<statistic>` - `Ethcoax.Delay (sec)`, `TCP.Segment Delay (sec)`, `Ftp.Upload Response
+Time (sec)`, `IP.Number of Hops`, ... - with no node path anywhere. Not one per-module name. Since
+`-probe`, the route that collects a probe file's own vectors, aborts the run, **a statistic a model
+registers locally has no capture route today.**
+
+That is the single biggest constraint on what a case can compare, and it is not a tooling detail.
+Reading the installed coax MAC shows it registers eleven statistics `OPC_STAT_LOCAL` and exactly
+one of them, `Ethcoax.Delay (sec)`, a second time `OPC_STAT_GLOBAL`. Our module makes the same
+split, which is a fidelity check that passed - but it means one capturable number per coax
+scenario. `StatTarget::opnet_unreachable` records that per statistic, so a case can still compare a
+local number against theory and say honestly why it has no captured counterpart.
+
+### Ten seeds, end to end
+
+Ten runs of the same scenario (seeds 1001-1010, 300 simulated seconds, `-record_gstats TRUE`) were
+captured through `fetch_reference.sh`, parsed by `netlab-validate parse-export` and folded into a
+reference file. This is the first time anything in this project has done that. The staging files
+and the reference file are kept outside the repository, in
+`~/netlab-oracles/opnet/coax-lan-10seeds/`; the numbers below are the result, reduced over the
+window [110, 300) s with our own reductions:
+
+| seed | samples | mean delay (s) | frames/s |
+|---|---|---|---|
+| 1001 | 1674 | 0.0028971072930968 | 7.04 |
+| 1002 | 1865 | 0.0027739044095896 | 7.88 |
+| 1003 | 1547 | 0.0027144516752796 | 6.37 |
+| 1004 | 2336 | 0.0040673168481841 | 10.55 |
+| 1005 | 2466 | 0.0054895058999481 | 11.04 |
+| 1006 | 2923 | 0.0061648000850910 | 13.42 |
+| 1007 | 3429 | 0.0062441640224361 | 16.26 |
+| 1008 | 4041 | 0.0064205799027422 | 19.51 |
+| 1009 | 1350 | 0.0027126703546314 | 5.32 |
+| 1010 | 1496 | 0.0027956588715165 | 6.10 |
+
+Mean over the ten runs: **4.228 ms**, standard deviation 1.659 ms (39.2 % of the mean), standard
+error 0.525 ms, 95 % confidence interval ±1.19 ms. The per-seed values span 2.713 ms to 6.421 ms, a
+factor of 2.37; the offered frame rate spans a factor of 3.67.
+
+Those two factors are the empirical answer to the question section 1 of this document is built
+around. A single replication of this scenario could have reported a mean MAC delay of 2.7 ms or of
+6.4 ms with equal honesty, and nothing in a single run would have said which. Any comparison that
+had been declared "1:1 agreement" or "15 % disagreement" from one run of each side would have been
+measuring the seed. The harness refuses a single replication by design, and that refusal has now
+been justified with the reference simulator's own numbers rather than with an argument.
+
+### What this capture is *not*
+
+It is not a comparison. This scenario cannot be reproduced with today's modules - its traffic is
+the standard application/profile framework plus H.323 call signalling - so there is no number of
+ours to put beside those ten. It is kept as an oracle of the reference simulator's behaviour and as
+the end-to-end proof that the capture path works; it is deliberately **not** checked in under
+`sim/validation/reference/`, where it would look like a case's reference. The scenario that *can*
+be compared is described in `eth-coax-bus-csmacd`'s `opnet_note` and has to be built on the
+reference side first (`sim/docs/ethernet.md`, issue E-V1).
+
+### The parsers, afterwards
+
+Both body parsers were wrong on the first line of the body and are now label-driven: the labels the
+converter prints are tabulated per format letter, so a body that does not match its declared
+`#@format` is a parse error with a line number instead of numbers read out of the wrong column.
+Cross-checks that now hold on real data:
+
+* the series export of a statistic and the summary export of the same run agree exactly: 1674
+  samples over [105.479653860246, 288.600057677434] s from both the short (`HOS#`) and the default
+  (`HOSRFdha#`) preamble form, and the mean we compute from the series equals the converter's own
+  `Sample Mean` column to all twelve printed digits (0.002580822527), as do its Min Val and Max Val.
+* a summary row for a statistic that was registered but never written - `# elements` equal to the
+  number of objects that registered it and 0 in every other column - is refused by name instead of
+  becoming a reference value of 0.
+* three excerpts of the real exports are checked in as parser fixtures
+  (`tests/data/export_real_*.txt`): numbers only, with their provenance inside each file.

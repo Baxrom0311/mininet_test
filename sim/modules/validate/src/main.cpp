@@ -38,6 +38,8 @@ int usage() {
         "  capture-reference <case>        run the reference scenario in the VM and store its numbers\n"
         "  parse-export --case <id> --out <file> <staging file>...\n"
         "                                  turn staging files into a reference file\n"
+        "  parse-export --map '<pattern>=<owner>|<name>|<reduction>' --window <a>:<b> --out <file> <file>...\n"
+        "                                  the same, for staging files that have no case yet\n"
         "  inspect-export <staging file>...  what a staging file holds (statistics, counts, window)\n"
         "  run-stats <case> [--seed <n>]   run one seed and list every statistic it recorded\n"
         "\n"
@@ -89,6 +91,8 @@ bool write_file(const fs::path& p, const std::string& text) {
 class Options {
 public:
     void value(const char* name, std::string* dst) { values_[name] = dst; }
+    // An option that may be given several times, each occurrence appending.
+    void repeated(const char* name, std::vector<std::string>* dst) { repeated_[name] = dst; }
     void flag(const char* name, bool* dst) { flags_[name] = dst; }
     const std::vector<std::string>& positional() const { return positional_; }
 
@@ -117,6 +121,17 @@ public:
                 }
                 continue;
             }
+            if (const auto it = repeated_.find(name); it != repeated_.end()) {
+                if (has_inline) {
+                    it->second->push_back(inline_value);
+                } else if (i + 1 >= args.size()) {
+                    std::fprintf(stderr, "netlab-validate: %s needs a value\n", name.c_str());
+                    return false;
+                } else {
+                    it->second->push_back(args[++i]);
+                }
+                continue;
+            }
             if (const auto it = flags_.find(name); it != flags_.end()) {
                 if (has_inline) {
                     std::fprintf(stderr, "netlab-validate: %s takes no value\n", name.c_str());
@@ -134,6 +149,7 @@ public:
 private:
     std::map<std::string, std::string*> values_;
     std::map<std::string, bool*> flags_;
+    std::map<std::string, std::vector<std::string>*> repeated_;
     std::vector<std::string> positional_;
 };
 
@@ -428,31 +444,77 @@ int cmd_inspect_export(const std::vector<std::string>& args) {
     return status;
 }
 
+// '<pattern>=<owner>|<name>|<reduction>'
+Result<StatMapping> parse_mapping(const std::string& spec) {
+    const std::size_t eq = spec.find('=');
+    if (eq == std::string::npos || eq == 0 || eq + 1 >= spec.size())
+        return fail(Errc::InvalidArgument, "--map needs '<pattern>=<owner>|<name>|<reduction>', got '" + spec + "'");
+    auto key = stat_key_from_string(spec.substr(eq + 1));
+    if (!key) return std::unexpected(key.error());
+    return StatMapping{spec.substr(0, eq), *key};
+}
+
 int cmd_parse_export(const std::vector<std::string>& args) {
-    std::string case_id, out_arg;
+    std::string case_id, out_arg, window_arg;
+    std::vector<std::string> map_specs;
     std::vector<fs::path> files;
     const CaseCatalogue cat = builtin_cases();
     Options o;
     o.value("--case", &case_id);
     o.value("--out", &out_arg);
+    o.value("--window", &window_arg);
+    o.repeated("--map", &map_specs);
     if (!o.parse(args)) return 64;
     fs::path out = out_arg;
     for (const auto& f : o.positional()) files.emplace_back(f);
-    if (case_id.empty() || files.empty()) return usage();
-    const ValidationCase* c = cat.find(case_id);
-    if (!c) {
-        std::fprintf(stderr, "netlab-validate: no case '%s'\n", case_id.c_str());
+    if (files.empty()) return usage();
+    if (case_id.empty() == map_specs.empty()) {
+        std::fprintf(stderr, "netlab-validate: parse-export needs either --case or one or more --map\n");
         return 64;
     }
     std::vector<StatMapping> mappings;
-    for (const auto& t : c->stats) {
-        if (t.opnet_pattern.empty()) continue;
-        mappings.push_back(StatMapping{t.opnet_pattern, t.key});
-    }
-    if (mappings.empty()) {
-        std::fprintf(stderr, "netlab-validate: case '%s' declares no reference-side statistic patterns\n",
-                     case_id.c_str());
-        return 1;
+    const ValidationCase* c = nullptr;
+    Window window{};
+    std::string out_case = case_id;
+    if (!case_id.empty()) {
+        c = cat.find(case_id);
+        if (!c) {
+            std::fprintf(stderr, "netlab-validate: no case '%s'\n", case_id.c_str());
+            return 64;
+        }
+        if (!window_arg.empty()) {
+            std::fprintf(stderr, "netlab-validate: --window belongs to --map; a case carries its own window\n");
+            return 64;
+        }
+        for (const auto& t : c->stats) {
+            if (t.opnet_pattern.empty()) continue;
+            mappings.push_back(StatMapping{t.opnet_pattern, t.key});
+        }
+        if (mappings.empty()) {
+            std::fprintf(stderr, "netlab-validate: case '%s' declares no reference-side statistic patterns\n",
+                         case_id.c_str());
+            return 1;
+        }
+        window = c->window();
+    } else {
+        double a = 0, b = 0;
+        const std::size_t colon = window_arg.find(':');
+        if (colon == std::string::npos ||
+            std::sscanf(window_arg.c_str(), "%lf:%lf", &a, &b) != 2 || !(b > a)) {
+            std::fprintf(stderr, "netlab-validate: --map needs --window <start>:<end> in seconds, with end > start\n");
+            return 64;
+        }
+        window = Window{netlab::SimTime::from_seconds(a), netlab::SimTime::from_seconds(b)};
+        for (const auto& spec : map_specs) {
+            auto m = parse_mapping(spec);
+            if (!m) return die(m.error());
+            mappings.push_back(*m);
+        }
+        out_case = "(no case)";
+        if (out.empty()) {
+            std::fprintf(stderr, "netlab-validate: --map needs --out, there is no case directory to write into\n");
+            return 64;
+        }
     }
     std::vector<ExportDocument> docs;
     for (const auto& f : files) {
@@ -460,7 +522,7 @@ int cmd_parse_export(const std::vector<std::string>& args) {
         if (!d) return die(d.error());
         docs.push_back(std::move(*d));
     }
-    auto ref = build_reference(case_id, docs, mappings, c->window());
+    auto ref = build_reference(out_case, docs, mappings, window);
     if (!ref) return die(ref.error());
     if (out.empty()) out = reference_file(default_reference_root(), case_id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, out); !r) return die(r.error());
