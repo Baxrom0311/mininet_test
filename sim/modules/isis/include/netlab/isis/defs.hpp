@@ -239,6 +239,14 @@ struct Counters {
     std::uint64_t lsp_retransmitted = 0;
     std::uint64_t spf_runs = 0;
     std::uint64_t elections = 0;
+    // The notifications of spec 6.8, counted where they are posted: a broadcast circuit posts
+    // ISISC_NEIGHBOR_CHANGE_CODE to its interface FSM, a point-to-point one an LS-change code to
+    // the root. T-12 counts them.
+    std::uint64_t neighbor_change_posted = 0;
+    std::uint64_t ls_nbr_change_posted = 0;
+    std::uint64_t ls_intf_change_posted = 0;
+    std::uint64_t ls_fail_recover_posted = 0;
+    std::uint64_t ls_ext_route_posted = 0;
 };
 
 struct PduTraceEntry {

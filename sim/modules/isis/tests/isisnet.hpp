@@ -321,6 +321,7 @@ struct RouterSpec {
     bool adjacency_check = true;
     bool ispf = false;
     std::string routes_propagation = "Level 1 to 2";
+    bool import_routing_table = false;     // IP wakes the protocols with the import code
     bool node_up = true;                   // the node's `condition` attribute
     kernel::PartitionId partition = 0;
 };
@@ -382,6 +383,7 @@ public:
         cfg.gateway = true;
         cfg.processing.forwarding_rate = -1;  // no CPU delay
         cfg.multipath_threshold = -1;
+        cfg.import_routing_table = spec.import_routing_table;
         std::size_t k = 0;
         for (const IfaceSpec& f : spec.ifaces) {
             ip::IfaceConfig c;

@@ -245,6 +245,7 @@ void IsisInterfaceFsm::post_intf_change() {
     if (sys_ == nullptr || fsm_ == nullptr) return;
     const int code = fsm_->level == IntfLevel::L2 ? code::kLsL2IntfChange : code::kLsL1IntfChange;
     post_to_root(*sys_, op_sim_time().value_or(SimTime{}), code);
+    ++sys_->counters.ls_intf_change_posted;
 }
 
 void IsisInterfaceFsm::lan_message_process() {

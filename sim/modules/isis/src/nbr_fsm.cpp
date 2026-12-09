@@ -183,11 +183,13 @@ void IsisNeighborFsm::state_change(NbrState new_state) {
     if (intf_ != nullptr && intf_->type == IntfType::Broadcast) {
         // A broadcast circuit re-runs the DIS election.
         if (fsm_->proc.valid()) (void)op_intrpt_schedule_process(fsm_->proc, now, code::kNeighborChange);
+        if (sys_ != nullptr) ++sys_->counters.neighbor_change_posted;
         return;
     }
     // A point-to-point circuit asks the root for a new LSP at this level.
     const int code = fsm_->level == IntfLevel::L2 ? code::kLsL2NbrChange : code::kLsL1NbrChange;
     post_to_root(*sys_, now, code);
+    if (sys_ != nullptr) ++sys_->counters.ls_nbr_change_posted;
 }
 
 void IsisNeighborFsm::up_iih_received() {

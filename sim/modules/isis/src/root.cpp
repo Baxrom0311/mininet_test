@@ -671,8 +671,14 @@ void Isis::post_ls_change(Level affected, bool failure) {
     (void)failure;
     System& sys = *sys_;
     const SimTime now = op_sim_time().value_or(SimTime{});
-    if (has_level(affected, Level::L1)) post_to_root(sys, now, code::kLsL1FailRecover);
-    if (has_level(affected, Level::L2)) post_to_root(sys, now, code::kLsL2FailRecover);
+    if (has_level(affected, Level::L1)) {
+        post_to_root(sys, now, code::kLsL1FailRecover);
+        ++sys.counters.ls_fail_recover_posted;
+    }
+    if (has_level(affected, Level::L2)) {
+        post_to_root(sys, now, code::kLsL2FailRecover);
+        ++sys.counters.ls_fail_recover_posted;
+    }
 }
 
 // ---- redistribution (spec 15.4) ----------------------------------------------------------------
@@ -729,6 +735,7 @@ void Isis::ext_route() {
     // spec 4.2 damps (spec 15.4).
     if (auto ev = op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), code::kLsL2ExtRoute)) {
         sys.ls_change_ext_ev = *ev;
+        ++sys.counters.ls_ext_route_posted;
     }
 }
 
