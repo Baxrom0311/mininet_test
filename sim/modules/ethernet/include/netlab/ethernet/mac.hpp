@@ -51,6 +51,7 @@ private:
     void init_exit();
     void start_enter();
     void start_exit();
+    void drain_stream();
     void unconnected_enter();
     void unconnected_exit();
     void txwait_exit();
@@ -146,6 +147,7 @@ private:
     // the enter executive must not run a second time.
     bool init_entered_ = false;
     bool start_entered_ = false;
+    bool start_exit_done_ = false;
 
     std::optional<packet::Ici> ind_ici_;
 

@@ -1,6 +1,7 @@
 #include "netlab/ethernet/formats.hpp"
 
 #include "netlab/ethernet/constants.hpp"
+#include "netlab/process/kp.hpp"
 
 namespace netlab::ethernet {
 
@@ -126,6 +127,26 @@ void register_formats(packet::FormatRegistry& reg) {
     add(reg, ip_mac_req_def());
     add(reg, eth_mac_ind_def());
     add(reg, bridge_indication_def());
+}
+
+std::optional<packet::Ici> create_ici(std::string_view format) {
+    auto created = process::kp::op_ici_create(format);
+    if (!created) return std::nullopt;
+    std::optional<packet::Ici> ici(std::move(*created));
+    if (format == fmt_name::kMacRequest) {
+        (void)ici->set_int("dest_addr", 0);
+        (void)ici->set_int("protocol_type", -1);
+        (void)ici->set_int("src_addr", 0);
+        (void)ici->set_int("src_mac_addr", -1);
+        (void)ici->set_double("arrival_time", -1.0);
+    } else if (format == fmt_name::kIpMacReq) {
+        (void)ici->set_int("dest_addr", -1);
+        (void)ici->set_int("src_mac_addr", -1);
+    } else if (format == fmt_name::kEthMacInd) {
+        (void)ici->set_int("dest_addr", -1);
+        (void)ici->set_int("src_addr", -1);
+    }
+    return ici;
 }
 
 std::uint64_t eth_header_bits(bool tagged) { return kMacHeaderSize + (tagged ? kTagSize : 0); }

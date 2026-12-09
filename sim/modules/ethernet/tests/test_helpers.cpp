@@ -41,7 +41,7 @@ void TestLlc::init_enter() {
     (void)op_ima_obj_attr_get(self_, "dest addr", dest_);
     (void)op_ima_obj_attr_get(self_, "protocol type", proto_);
     (void)op_ima_obj_attr_get(self_, "vlan id", vlan_);
-    if (auto ici = op_ici_create(fmt_name::kMacRequest)) req_ = std::move(*ici);
+    if (auto ici = create_ici(fmt_name::kMacRequest)) req_ = std::move(*ici);
 }
 
 void TestLlc::idle_exit() {

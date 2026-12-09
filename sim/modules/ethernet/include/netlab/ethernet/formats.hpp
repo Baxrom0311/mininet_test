@@ -7,6 +7,7 @@
 // (`eth_header_bits`, `kBpduSize`, ...). sim/docs/spec-ethernet-arp.md section 3 lists those
 // numbers; section 15 records that this is how we reproduce them.
 #include <cstdint>
+#include <optional>
 #include <string_view>
 
 #include "netlab/netaddr/headers.hpp"
@@ -45,6 +46,13 @@ inline constexpr std::string_view kData = "data";
 
 // Registers ethernet_v2, bpdu_format, tcn_bpdu and the four ICI formats. Idempotent.
 void register_formats(packet::FormatRegistry& reg);
+
+// Creates an ICI of `format` with the template values of the studied `.ic.m` files
+// (sim/docs/spec-ethernet-arp.md section 4), not with the zero-initialised record a bare
+// op_ici_create gives: `mac_request.src_mac_addr` is -1, `mac_request.protocol_type` is -1,
+// `eth_mac_ind.dest_addr`/`src_addr` are -1, `ip_mac_req.dest_addr` is -1 and
+// `ip_mac_req.src_mac_addr` is -1. A model that reads a field nobody set must see those values.
+std::optional<packet::Ici> create_ici(std::string_view format);
 
 // Header bits charged for a frame: 208 untagged, 240 tagged.
 std::uint64_t eth_header_bits(bool tagged);

@@ -61,7 +61,7 @@ void MacInterface::init_enter() {
     shared_ = EthShared::of(module().network());
     (void)op_pro_registry_register("mac_if");
     (void)op_pro_registry_attr_set(self(), "location", process::AttrValue{std::string("mac_if")});
-    if (auto ici = op_ici_create(fmt_name::kMacRequest)) req_ = std::move(*ici);
+    if (auto ici = create_ici(fmt_name::kMacRequest)) req_ = std::move(*ici);
     (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
 }
 

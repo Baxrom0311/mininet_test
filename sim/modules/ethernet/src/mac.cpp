@@ -238,13 +238,14 @@ void EthernetMac::init_enter() {
 
     last_free_ = SimTime::from_ps(-2 * ifg_.ps());
     end_of_gap_time_ = SimTime::from_ps(-1);
-    if (auto ici = op_ici_create(fmt_name::kEthMacInd)) ind_ici_ = std::move(*ici);
+    if (auto ici = create_ici(fmt_name::kEthMacInd)) ind_ici_ = std::move(*ici);
 
     register_statistics();
     (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
 }
 
 void EthernetMac::init_exit() {
+    drain_stream();
     if (mode_ == OpMode::NotConnected) return;
     auto& pool = shared_->addresses();
     if (pool.duplicate_static()) {
@@ -270,7 +271,10 @@ void EthernetMac::start_enter() {
 }
 
 void EthernetMac::start_exit() {
+    drain_stream();
     if (mode_ == OpMode::NotConnected) return;
+    if (start_exit_done_) return;
+    start_exit_done_ = true;
 
     // A bridge/switch process in our node makes us a bridge port.
     bridge_port_ = node_has_protocol(node_, "bridge");
@@ -326,6 +330,17 @@ void EthernetMac::start_exit() {
     (void)op_pro_registry_attr_set(self(), "link_speed", process::AttrValue{bit_rate_});
     (void)op_pro_registry_attr_set(self(), "address", process::AttrValue{my_address_});
     if (bridge_port_) shared_->addresses().set_invalid_destination(my_address_);
+}
+
+// A packet that arrives before the MAC is operational (INIT/START) must be taken off its input
+// stream: leaving it there would desynchronise the stream's FIFO from the later interrupts.
+void EthernetMac::drain_stream() {
+    const Interrupt& in = intrpt();
+    if (in.type != IntrptType::Stream) return;
+    if (auto pk = op_pk_get(in.strm)) {
+        (void)op_pk_destroy(*pk);
+        log("packet dropped: the MAC is still initialising");
+    }
 }
 
 void EthernetMac::unconnected_enter() {}
@@ -494,7 +509,8 @@ void EthernetMac::accept_from_llc() {
     const packet::Ici& ici = *in.ici;
 
     int protocol_type = 0;
-    if (auto v = op_ici_attr_get_int64(ici, "protocol_type")) protocol_type = static_cast<int>(*v);
+    // -1 is the template value: the higher layer did not set a protocol type.
+    if (auto v = op_ici_attr_get_int64(ici, "protocol_type"); v && *v != -1) protocol_type = static_cast<int>(*v);
 
     std::optional<netaddr::VlanTag> tag;
     if (auto v = op_ici_attr_get_int64(ici, "vlan_id"); v && *v != 0) {

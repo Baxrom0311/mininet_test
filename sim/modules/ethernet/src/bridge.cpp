@@ -456,7 +456,7 @@ void BridgeDispatch::idle_exit() {
     }
 
     // The serviced-packet record travels with the frame.
-    if (auto ind = op_ici_create(fmt_name::kBridgeIndication)) {
+    if (auto ind = create_ici(fmt_name::kBridgeIndication)) {
         (void)op_ici_attr_set_int64(*ind, "src_addr", src);
         (void)op_ici_attr_set_int64(*ind, "dest_addr", dst);
         (void)op_ici_attr_set_int64(*ind, "protocol_type", proto);
@@ -541,7 +541,7 @@ void BridgeRelay::init_enter() {
     self_ = op_id_self().value_or(process::kInvalidObjId);
     if (shared_ == nullptr) return;
     service_time_ = SimTime::from_seconds(1.0 / shared_->cfg.packet_service_rate);
-    if (auto ici = op_ici_create(fmt_name::kMacRequest)) req_ = std::move(*ici);
+    if (auto ici = create_ici(fmt_name::kMacRequest)) req_ = std::move(*ici);
     auto reg = [&](std::string_view name) {
         auto h = op_stat_reg(name, OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL);
         return h ? *h : Stathandle{};

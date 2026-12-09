@@ -686,7 +686,7 @@ void BridgeProtocolEntity::send_bpdu(StpPort& p, const BpduMessage& m, int type)
         pk->set_abstract_size(type == kBpduTypeRst ? kRstBpduSize : kBpduSize);
     }
     const double bits = static_cast<double>(pk->size_bits());
-    if (auto ici = op_ici_create(fmt_name::kMacRequest)) {
+    if (auto ici = create_ici(fmt_name::kMacRequest)) {
         (void)op_ici_attr_set_int64(*ici, "dest_addr", kBridgeBroadcastAddr);
         (void)op_ici_attr_set_int64(*ici, "src_addr", bridge_id_);
         (void)op_ici_attr_set_int64(*ici, "src_mac_addr", bridge_id_);

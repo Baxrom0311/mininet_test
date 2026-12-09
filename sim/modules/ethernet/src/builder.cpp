@@ -127,11 +127,13 @@ HubNode EthBuilder::add_hub(const std::string& name, int ports, kernel::Partitio
 SwitchNode EthBuilder::add_switch(const std::string& name, int ports, kernel::PartitionId partition) {
     SwitchNode sw;
     sw.node = *net_->add_node(name, partition);
-    process::ModuleAttrs disp_attrs;
-    disp_attrs.process_model = "bridge_dispatch_v2";
-    disp_attrs.subqueues = 2;  // 0 = BPDUs, 1 = data
-    sw.dispatch = *net_->add_module(sw.node, "eth_switch", process::ModuleKind::Queue, disp_attrs);
 
+    // The port MACs and their transceivers are created *before* the queue module that runs the
+    // bridge processes. Our kernel runs all events of one timestamp in module order (the event
+    // key is (time, priority, source module, sequence)), so every port MAC finishes its two-step
+    // initialisation before the dispatch reaches `spawn` and the spanning-tree entity sends its
+    // first BPDU. The real kernel orders equal-time interrupts by generation instead, which is
+    // what makes the dispatch's four initialisation steps enough there.
     for (int i = 0; i < ports; ++i) {
         process::ModuleAttrs mac_attrs;
         mac_attrs.process_model = "ethernet_mac_v2";
@@ -150,12 +152,22 @@ SwitchNode EthBuilder::add_switch(const std::string& name, int ports, kernel::Pa
         (void)net_->add_statwire(p.rx, mac,
                                  process::StatwireAttrs{std::string(stat_name::kRxBusy), kReceivingInstat, SimTime{},
                                                         process::IntrptMethod::Scheduled, {}});
-        // mac_<n> stream 1 <-> dispatch stream n.
-        (void)net_->add_stream(mac, sw.dispatch, process::StreamAttrs{1, i, SimTime{}, process::IntrptMethod::Scheduled});
-        (void)net_->add_stream(sw.dispatch, mac, process::StreamAttrs{i, 1, SimTime{}, process::IntrptMethod::Scheduled});
-        net_->set_attr(sw.dispatch, std::format("Port Configuration.{}.Name", i), process::AttrValue{std::format("P{}", i)});
         sw.macs.push_back(mac);
         sw.ports.push_back(p);
+    }
+
+    process::ModuleAttrs disp_attrs;
+    disp_attrs.process_model = "bridge_dispatch_v2";
+    disp_attrs.subqueues = 2;  // 0 = BPDUs, 1 = data
+    sw.dispatch = *net_->add_module(sw.node, "eth_switch", process::ModuleKind::Queue, disp_attrs);
+
+    for (int i = 0; i < ports; ++i) {
+        // mac_<n> stream 1 <-> dispatch stream n.
+        const ObjId mac = sw.macs[static_cast<std::size_t>(i)];
+        (void)net_->add_stream(mac, sw.dispatch, process::StreamAttrs{1, i, SimTime{}, process::IntrptMethod::Scheduled});
+        (void)net_->add_stream(sw.dispatch, mac, process::StreamAttrs{i, 1, SimTime{}, process::IntrptMethod::Scheduled});
+        net_->set_attr(sw.dispatch, std::format("Port Configuration.{}.Name", i),
+                       process::AttrValue{std::format("P{}", i)});
     }
     return sw;
 }

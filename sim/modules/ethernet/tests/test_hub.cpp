@@ -228,21 +228,3 @@ TEST_CASE("saturated shared medium: utilisation against the textbook efficiency"
     CHECK(small.efficiency < big.efficiency);
 }
 
-TEST_CASE("debug: hub saturation timeline", "[.debug]") {
-    HubNet h(2, kRate10M, us(1));
-    for (int i = 0; i < 2; ++i) {
-        set_injector(h.s.n(), h.st[static_cast<std::size_t>(i)].mac_if, 12000, (i + 1) % 2, kProtoIp);
-        inject(h.s.n(), h.st[static_cast<std::size_t>(i)].mac_if, SimTime{}, 10);
-    }
-    REQUIRE(h.s.n().run_until(SimTime::from_seconds(0.05)));
-    for (int i = 0; i < 2; ++i) {
-        const auto starts = tx_starts(h.s.n(), h.st[static_cast<std::size_t>(i)].port.tx);
-        printf("S%d starts=%zu collisions=%g attempts=%zu rx=%zu\n", i, starts.size(),
-               stat_sum(h.s.n(), h.st[static_cast<std::size_t>(i)].mac, "Ethernet.Collision Count"),
-               stat(h.s.n(), h.st[static_cast<std::size_t>(i)].mac, "Ethernet.Transmission Attempts").size(),
-               llc_of(h.s.n(), h.st[static_cast<std::size_t>(i)].mac_if)->received().size());
-        for (std::size_t k = 0; k < starts.size() && k < 12; ++k)
-            printf("   start[%zu] = %.9f\n", k, starts[k].seconds());
-    }
-    for (const std::string& line : h.s.n().logs()) printf("LOG %s\n", line.c_str());
-}
