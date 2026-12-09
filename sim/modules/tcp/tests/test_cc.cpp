@@ -307,3 +307,40 @@ TEST_CASE("T-20: ECN negotiation, ECE echo and the window reduction") {
         if (cwnd[i] < cwnd[i - 1]) halved = true;
     CHECK(halved);
 }
+
+TEST_CASE("a failed node freezes every TCP timer instead of resetting the connection") {
+    // Section 13 item 17: while the surrounding node is down, a retransmission, delayed-ACK or
+    // persist expiry does nothing - in particular the retransmission limit cannot abort the
+    // connection - and the connection carries on after the node recovers.
+    auto o = bulk_opts(ms(50), 20, "Reno", 4);
+    o.client_actions = {{ms(10), AppAction::Kind::open},
+                        {ms(300), AppAction::Kind::send, 1000, 0, 4},
+                        {sec(100), AppAction::Kind::send, 1000, 0, 4}};
+    auto s = make_scenario(o);
+    // Every segment the client sends from 0.3 s on is lost, so its retransmission timer keeps
+    // firing; the node is down for most of that time.
+    auto counter = std::make_shared<std::atomic<int>>(0);
+    const ObjId client_ip = s->client_ip;
+    s->b->ip()->drop = [counter, client_ip](ObjId from, const SegFields& f) {
+        if (from != client_ip) return false;
+        std::uint32_t len = f.data_len;
+        if ((f.flags & flag::syn) != 0 && len > 0) --len;
+        if (len == 0) return false;
+        counter->fetch_add(1, std::memory_order_relaxed);
+        return true;
+    };
+    REQUIRE(s->b->fail(s->b->at(s->client).node, sec(1)));
+    REQUIRE(s->b->recover(s->b->at(s->client).node, sec(90)));
+    REQUIRE(s->b->run(sec(120)));
+    CHECK(s->b->net().errors().empty());
+    // Without the freeze the six data attempts would have been used up long before 90 s and the
+    // connection would have been aborted with a RST.
+    CHECK(s->b->stat_sum(s->client, "TCP.Connection Aborts (RST Sent)") == 0);
+    CHECK(events_of(*s, "aborted").empty());
+    auto data = data_segs_from(*s, true);
+    REQUIRE(!data.empty());
+    // No segment left the client while its node was down.
+    for (const SegRecord& r : data) CHECK((r.time < sec(1) || r.time >= sec(90)));
+    // And the connection is still there afterwards.
+    CHECK(s->b->stat_sum(s->client, "TCP.Active Connection Count") == 1);
+}

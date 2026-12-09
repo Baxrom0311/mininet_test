@@ -1059,7 +1059,7 @@ void TcpConn::segment_receive(SegFields& f, packet::Packet& pk) {
             }
         }
         std::stable_sort(rcv_msgs_.begin(), rcv_msgs_.end(),
-                         [this](const RcvMsg& a, const RcvMsg& b) { return seq_lt(a.end_seq, b.end_seq); });
+                         [](const RcvMsg& a, const RcvMsg& b) { return seq_lt(a.end_seq, b.end_seq); });
         if (sack_active_) sack_list_trim();
         if (filled && seq_gt(rcv_nxt_, old_nxt + len)) {
             ack_needed_ = true;
@@ -1161,9 +1161,8 @@ void TcpConn::deliver_received_data() {
         }
     }
     if (status) (void)op_ici_destroy(*status);
-    if (p_.recv_buffer_threshold < 0) {
-        rcv_wnd_ = std::min<std::uint32_t>(rcv_buff_, rcv_wnd_ + 0);
-    }
+    // With the frozen-right-edge threshold (-1) the delivered bytes re-open the window, which is
+    // what recomputing it from the reassembly occupancy does.
     window_update_after_data();
 }
 

@@ -57,13 +57,16 @@ std::unique_ptr<Run> build(std::uint32_t partitions, std::uint32_t threads, bool
         server.log = &r->log;
         server.actions = {{ms(1), AppAction::Kind::listen}, {sec(9), AppAction::Kind::close}};
 
-        const auto part = [partitions](int node) { return static_cast<kernel::PartitionId>(node % partitions); };
+        const auto part = [partitions](std::uint32_t node) {
+            return static_cast<kernel::PartitionId>(node % partitions);
+        };
         const int c = r->b->add_node("c" + std::to_string(pair),
                                      netaddr::Ipv4Address{static_cast<std::uint32_t>(0x0A000001 + 2 * pair)},
-                                     std::move(client), "Default", attrs, part(2 * pair));
+                                     std::move(client), "Default", attrs, part(static_cast<std::uint32_t>(2 * pair)));
         const int s = r->b->add_node("s" + std::to_string(pair),
                                      netaddr::Ipv4Address{static_cast<std::uint32_t>(0x0A000002 + 2 * pair)},
-                                     std::move(server), "Default", attrs, part(2 * pair + 1));
+                                     std::move(server), "Default", attrs,
+                                     part(static_cast<std::uint32_t>(2 * pair + 1)));
         r->b->link(c, s, ms(50));
         r->clients.push_back(c);
         r->servers.push_back(s);

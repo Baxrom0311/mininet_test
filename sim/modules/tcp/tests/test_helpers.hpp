@@ -150,6 +150,8 @@ public:
     const Endpoint& at(int i) const { return ends_[static_cast<std::size_t>(i)]; }
     std::shared_ptr<IpScript> ip() { return ip_; }
     process::KpStatus run(SimTime until) { return net_->run_until(until); }
+    process::KpStatus fail(process::ObjId obj, SimTime at) { return net_->fail(obj, at); }
+    process::KpStatus recover(process::ObjId obj, SimTime at) { return net_->recover(obj, at); }
 
     // Statistic helpers.
     std::vector<process::Sample> stat(int endpoint, std::string_view name, int index = process::kStatIndexNone) const;

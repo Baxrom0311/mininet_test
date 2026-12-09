@@ -73,14 +73,15 @@ const FsmDef& TcpManager::table() {
             {"active", "ABORT", "ABORT_CMD", "", "tr_6"},
             {"active", "SEG_RCV", "NET_STREAM", "", "tr_7"},
             {"active", "STATUS", "STATUS_CMD", "", "tr_8"},
-            {"active", "active", "default", "", "tr_9"},
-            {"OPEN", "active", "", "", "tr_10"},
-            {"SEND", "active", "", "", "tr_11"},
-            {"RECEIVE", "active", "", "", "tr_12"},
-            {"CLOSE", "active", "", "", "tr_13"},
-            {"ABORT", "active", "", "", "tr_14"},
-            {"SEG_RCV", "active", "", "", "tr_15"},
-            {"STATUS", "active", "", "", "tr_16"},
+            {"active", "active", "ENDSIM", "", "tr_9"},
+            {"active", "active", "default", "", "tr_10"},
+            {"OPEN", "active", "", "", "tr_11"},
+            {"SEND", "active", "", "", "tr_12"},
+            {"RECEIVE", "active", "", "", "tr_13"},
+            {"CLOSE", "active", "", "", "tr_14"},
+            {"ABORT", "active", "", "", "tr_15"},
+            {"SEG_RCV", "active", "", "", "tr_16"},
+            {"STATUS", "active", "", "", "tr_17"},
         };
         d.attributes = {
             AttrDef{"TCP Parameters", AttrValue{std::string("Default")}, "", "preset of the TCP Parameters compound",
@@ -88,6 +89,10 @@ const FsmDef& TcpManager::table() {
         };
         d.intrpts.begsim = true;
         d.intrpts.endsim = true;
+        // The manager tracks the failure state of its own node: while the node is down every
+        // timer expiry of every connection is a no-op (section 5.6).
+        d.intrpts.failure = FailMode::LocalOnly;
+        d.intrpts.recovery = FailMode::LocalOnly;
         d.doc = "OPNET-style TCP manager: connection table, port allocation, segment demultiplexing";
         return d;
     }();
@@ -459,20 +464,20 @@ void TcpManager::do_open() {
     TcpTcb* tcb = nullptr;
     if (conn_id == 0) {
         if (local_port == TCPC_PORT_UNSPEC) {
-            fail("local port must be specified");
+            fail("a local port is required for a new connection");
             return;
         }
         if (local_port > kEphemeralPortBase && local_port < shared_->next_port && !shared_->ports_wrapped) {
             for (const auto& t : tcbs_)
                 if (t->local_port == local_port) {
-                    fail(std::format("port {} already in use", local_port));
+                    fail(std::format("local port {} is held by another connection", local_port));
                     return;
                 }
         }
         if (active && rem_port == TCPC_PORT_UNSPEC) {
             for (const auto& t : tcbs_)
                 if (t->local_port == local_port && t->rem_port == rem_port && t->rem_addr == rem_addr) {
-                    fail("duplicate specification");
+                    fail("a connection with the same address pair already exists");
                     return;
                 }
         }
