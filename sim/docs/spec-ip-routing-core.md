@@ -105,6 +105,7 @@ uniformly, MANET.
 25. Acceptance tests an implementation must pass
 26. What I could not verify, and why
 27. Fact-check log: what the independent re-read changed
+28. Corrections made while implementing the spec
 
 ---------------------------------------------------------------------------------------------------
 
@@ -1413,7 +1414,9 @@ VERIFIED [ip_cmn_rte_table.ex.c, the default-network-add, classful-entry-exists,
 new-default-route-handle and default-network-route-resolve functions]. Five facts to copy exactly:
 
 1. the candidate is a **separate entry** whose prefix is `<network>/0` — the network address with a
-   zero-length mask. Because its mask length is 0 it answers "is a default" like a real 0/0 route,
+   zero-length mask. It is **appended** to the list, not folded in by the `default_route_list_add`
+   of 10.2: every default network is owned by the one pseudo-protocol `Default`, so folding would
+   leave a single candidate and rule 4 of 10.3 could never fire (28.5). Because its mask length is 0 it answers "is a default" like a real 0/0 route,
    and because its *address* is the network it can be told apart from one; that is what rule 4 of
    10.3 compares and what the 19.1 reason strings print;
 2. its next-hop list is the resolver's list, **shared by pointer, not copied**. The candidate
@@ -3233,12 +3236,14 @@ Each test states the expected number. Unless said otherwise the topology is buil
 
 **Connected and local routes**
 
-8. A router with four /24 interfaces, no protocols: `Route Table.Size` reports **8**;
+8. A router with four /24 interfaces, no protocols: the table's entry counter reports **8** and
+   the `Route Table.Size` statistic's last sample is **7**, because the fourth `Local` route raises
+   the counter without writing a sample (the samples are 1, 3, 5, 7 — see 28.1);
    `Number of Route Additions` has been written **4** times and `Total Number of Updates` **4**
    times (the four `Local` routes write nothing).
 9. Failing the link of one of those interfaces: `Number of Route Deletions` is written **2** times
-   and the new `Size` is **6**. Recovering it: `Size` is **8** again but only **1** more addition is
-   counted.
+   and the new `Size` sample is **6**. Recovering it: the counter is **8** again, the last `Size`
+   sample is **7** (28.2) and only **1** more addition is counted.
 10. A shutdown interface contributes **0** entries. An unnumbered interface contributes **0**.
 11. A /32 interface address contributes exactly **1** entry (no `Local` route).
 
@@ -3311,7 +3316,8 @@ Each test states the expected number. Unless said otherwise the topology is buil
 31. A route whose next hop is invalid (a tunnel) returns the **destination address** as the next hop.
 32. Recursion: a /32 route via a next hop that is itself reached through another route resolves in
     **2** steps; a two-route cycle fails with `loop = true` and writes one "invalid routing table"
-    log entry; a 16-step chain fails, a 15-step chain succeeds.
+    log entry; a chain of **15** indirect routes resolves (one lookup per route) and a chain of
+    **16** fails (28.6).
 
 **Defaults**
 
@@ -3323,8 +3329,8 @@ Each test states the expected number. Unless said otherwise the topology is buil
     `UPDATE`.
 35. A 0/0 route whose next hop is unreachable goes to the unresolved list and is **not** the gateway
     of last resort; adding a route that resolves the next hop promotes it, sets the resolving route's
-    *default* flag and makes it the gateway of last resort — all without a further `Route Additions`
-    write.
+    *default* flag and makes it the gateway of last resort. The resolving route itself writes the one
+    `Route Additions` sample of the step; the promotion writes none (28.3).
 36. A lookup that misses the tree returns the gateway of last resort, with `via_default = true`; with
     no gateway it fails. For IPv6 it always fails.
 37. Default-network comparison: a default-network candidate and a 0/0 candidate at equal distance and
@@ -3400,7 +3406,8 @@ Each test states the expected number. Unless said otherwise the topology is buil
 **Export/import**
 
 65. Exporting a table with 3 entries and one gateway of last resort writes **9** columns in the order
-    of 16.3, one row per next hop, plus the gateway row; `Local` entries are omitted.
+    of 16.3, one row per next hop, plus **one** gateway row — the two forms of 16.3 are two shapes of
+    that one row, not two rows (28.4); `Local` entries are omitted.
 66. Re-importing that export reproduces the same entries: same prefixes, protocols, distances,
     metrics and interface indices; a row with a blank destination becomes an extra next hop of the
     previous prefix.
@@ -3564,3 +3571,59 @@ Two clean-room repairs were made at the same time: the protocol-name array is no
 list of facts rather than reproduced as a source literal, a sentence that advertised its own
 closeness to a source comment was rewritten, and a quoted error-message string was replaced by a
 description of the error.
+
+---------------------------------------------------------------------------------------------------
+
+## 28. Corrections made while implementing the spec (`sim/modules/rtesupport`)
+
+The module was built from this document and its acceptance tests. Six statements had to be
+corrected on the way; each correction is marked in the section it belongs to as well, and the
+implementation asserts the corrected number.
+
+28.1 **Test 8's `Size` expectation.** "a router with four /24 interfaces … `Route Table.Size`
+reports **8**" conflates the table's own entry counter with the statistic. The counter *is* 8, but
+the fourth `Local` route raises it silently (section 19 row 5, deviation 22.15), so the last sample
+the statistic carries is the one the fourth *connected* route wrote: the sequence is 1, 3, 5, 7.
+The test now asserts `num_entries() == 8` and a last sample of 7.
+
+28.2 **Test 9's recovery expectation.** Same cause: after the recovery the counter is 8 again and
+the last `Size` sample is 7, because the pair's `Local` route is inserted last and writes nothing.
+
+28.3 **Test 35's addition count.** "all without a further `Route Additions` write" reads as if the
+whole step writes none. The route that resolves the unresolved default *is* a new tree entry and
+writes exactly one; what writes nothing is the promotion of the candidate from the unresolved to
+the resolved list. The test asserts exactly one addition.
+
+28.4 **Test 65's gateway rows.** Section 16.3 says "two extra rows are produced for the gateway of
+last resort", and its own next sentence gives the reason it is really one: "the import side parses
+exactly those two shapes back". There are two *shapes* of one row — its protocol cell either names
+the gateway and the network it points at, or says the gateway is not set — not two rows. The
+exported table therefore carries one extra row, and test 65 expects one.
+
+28.5 **A default-network candidate is appended, not folded.** Section 10.4's pseudocode says
+"append cand to table.resolved_default_routes", while 10.2 uses `default_route_list_add`, which
+folds a new candidate into an existing one of the same routeproc id. The two look alike and the
+difference is load-bearing: every default network is owned by the one pseudo-protocol `Default`, so
+folding them would leave a single candidate and rule 4 of the comparison in 10.3 (prefer the
+numerically lower prefix of two default networks) could never fire. The append in 10.4 is
+therefore *not* the folding list-add of 10.2.
+
+28.6 **Test 32's step count.** "a 16-step chain fails, a 15-step chain succeeds" does not say what
+a step is. Resolving the last host of a chain of *n* indirect routes costs *n* lookups (one per
+host), so the chain of 15 routes is the one that resolves within the 15-step limit and the chain of
+16 is the one that fails. The test builds the chains that way.
+
+Two further findings are properties of our own kernel rather than corrections to this document, and
+are recorded here because the next implementer will meet them:
+
+* the `redist info` attribute of the `ip_ext_route` ICI (13.6) must be declared as an **unsigned**
+  field in our packet/ICI model, because the pointer accessors store a pointer as an unsigned
+  value; declaring it signed makes every `set` fail silently and the receiving protocol sees no
+  payload;
+* an attribute a process model *declares* (with its default) shadows a value set programmatically
+  on the module, because `op_ima_obj_attr_get` answers from the declared default. `Backplane
+  Transfer Rate` (17.2) is therefore configured by writing the module attribute, which is what the
+  real model does anyway.
+
+Where the module lives, and what it covers, is [`rtesupport.md`](rtesupport.md); the two items this
+spec's section 24.2 asked of `sim/modules/ip` are implemented there.
