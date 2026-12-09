@@ -17,11 +17,17 @@
 # [105.479653860246, 288.600057677434] s with a sample mean of 0.002580822527 s.
 # The scenario itself is NOT reproducible with our modules (see sim/docs/validation.md),
 # so these numbers are a layout fixture, never a reference value.
+# Added 2026-12-10, measured from the same export: a statistic that was registered by ONE object
+# and never written prints '# elements' 1 and leaves every other column EMPTY, not 0. The
+# two-object row below it was written and is the control. Both shapes have to be refused /
+# accepted by build_reference, which is why they are here.
 Hierarchical Name	Annotation	Statistic	File	# elements	Min Time	Max Time	Sample Mean	Variance	Standard Deviation	Min Val	Max Val
 Ethcoax.Delay (sec)	Ethcoax	Delay (sec)	run3	1674	105.479653860246	288.600057677434	0.002580822527	0.000005171458	0.002274083911	0.000057636802	0.009331457613
 
 H323.Total Calls	H323	Total Calls	run3	11	0	0	0	0	0	0	0
 H323.Setup Time	H323	Setup Time	run3	11	0	0	0	0	0	0	0
+Ftp.Download Response Time (sec)	Ftp	Download Response Time (sec)	run3	1							
+Ftp.Upload Response Time (sec)	Ftp	Upload Response Time (sec)	run3	2	105.482490570559	106.29039151198	0.00291509212	0.00000000043	0.000020737084	0.002894355036	0.002935829204
 
 
 

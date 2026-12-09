@@ -89,6 +89,13 @@ struct VectorHeaderRow {
 struct VectorSeries {
     std::string hierarchical, object, statistic;
     std::vector<Sample> samples;
+    // A probe-collected (bucketed) vector is a grid of bucket times rather than a list of events.
+    // MEASURED 2026-12-10: its last grid point carries the word `Vector end` instead of a value
+    // (recorded here as the end of the series, never as a sample), and a bucket that received no
+    // data carries `Undefined` (counted here, never reduced as a 0 - the converter's own summary
+    // columns ignore those buckets too). The declared element count covers all three kinds of row.
+    std::optional<SimTime> end_time;
+    std::size_t undefined = 0;
 };
 
 struct ScalarRow {

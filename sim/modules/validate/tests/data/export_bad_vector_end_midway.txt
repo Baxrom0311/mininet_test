@@ -1,0 +1,141 @@
+#!netlab-opnet-export 1
+#@tool     op_cvov
+#@mode     vector_data
+#@format   HOS#
+#@net_name reference-coax-lan
+#@seed     1001
+#@date     2026-12-10T00:10:00Z
+#@selection probe=reference-coax-lan
+#@command  op_cvov -m <run> -vector_data -vector_data_format HOS# -time_precision 17 -data_precision 17 -vector_patterns "<one local statistic>"
+# NEGATIVE fixture, derived from export_real_vector_data_bucketed.txt by MOVING a second
+# 'Vector end' row into the middle of the grid. The terminator ends the series, so anything
+# after it is a parse error with a line number and not silently dropped samples.
+# Numbers measured from the reference simulator on 2026-12-10 and nothing else. This is the
+# series export of a PROBE-COLLECTED (bucketed) vector, which is a different shape from the
+# event-driven global vectors the other fixtures carry, and the one the parser used to reject:
+#   * the grid is one row every 3 s; the LAST grid point carries the word 'Vector end' instead
+#     of a value and terminates the series - it is not a sample;
+#   * a bucket that received no data in its interval carries the word 'Undefined';
+#   * the declared "Number of values" counts all three kinds of row (41 defined buckets +
+#     59 undefined ones + the terminator = 101).
+# Cross-check that the converter itself ignores the undefined buckets: the summary export of the
+# same run gives this statistic Sample Mean 0.45951314253055198, which is the mean of the 41
+# defined values below to all 17 printed digits (computed, not copied).
+# Provenance: one 300 s batch run of one of the simulator's own example scenarios (a shared
+# coaxial Ethernet LAN) with -probe <name>, i.e. the probe route, converted with op_cvov. The
+# raw export is kept outside this repository in
+# ~/netlab-oracles/opnet/probe-route-check/ and ~/windows_share/export/.
+# The hierarchical and object names below are OURS: the layout <network>.<node>.<group>.<statistic>
+# and the annotation "<node> of <network>" are measured facts, the example project's own network
+# and node names are its model content and are not reproduced here. The group and statistic name
+# are facts we already document. The numbers are untouched.
+# The scenario itself is NOT reproducible with our modules, so these numbers are a layout
+# fixture, never a reference value.
+
+Hierarchical name	ref-net.station 1.Ethcoax.Deference Time (sec)
+Object	station 1 of ref-net
+Statistic	Ethcoax.Deference Time (sec)
+Number of values	102
+Sim time	Value
+0	Undefined
+3	Undefined
+6	Undefined
+9	Undefined
+12	Undefined
+150	Vector end
+15	Undefined
+18	Undefined
+21	Undefined
+24	Undefined
+27	Undefined
+30	Undefined
+33	Undefined
+36	Undefined
+39	Undefined
+42	Undefined
+45	Undefined
+48	Undefined
+51	Undefined
+54	Undefined
+57	Undefined
+60	Undefined
+63	Undefined
+66	Undefined
+69	Undefined
+72	Undefined
+75	Undefined
+78	Undefined
+81	Undefined
+84	Undefined
+87	Undefined
+90	Undefined
+93	Undefined
+96	Undefined
+99	Undefined
+102	Undefined
+105	0.03389543636140217
+108	0.10638221224015736
+111	Undefined
+114	Undefined
+117	0.13177275362668439
+120	Undefined
+123	0.14816271725226551
+126	0.16378569029487108
+129	0.16616272643011598
+132	0.16646592643010649
+135	0.16653312643009599
+138	0.19060440099816497
+141	0.21069634902981257
+144	0.21684421708680665
+147	0.23307571384296102
+150	Undefined
+153	Undefined
+156	Undefined
+159	0.27637673868808776
+162	0.30864094933664027
+165	0.31174900289459134
+168	0.31667121973302886
+171	Undefined
+174	Undefined
+177	0.32520807303483301
+180	0.33015217335593167
+183	Undefined
+186	Undefined
+189	Undefined
+192	Undefined
+195	Undefined
+198	0.3462408856359297
+201	0.37505458911606909
+204	0.39618521271437407
+207	0.43136401828249793
+210	Undefined
+213	0.46483180228972748
+216	0.47743861024281387
+219	0.47798314357614419
+222	Undefined
+225	Undefined
+228	0.49420364853146392
+231	Undefined
+234	0.52068875248189106
+237	0.55694763385679857
+240	0.58605750717171712
+243	0.59915985221944845
+246	Undefined
+249	Undefined
+252	0.61506143166867466
+255	0.64451282062080217
+258	0.68900156141875724
+261	Undefined
+264	0.73103595419977041
+267	0.80508647150407497
+270	0.8620787076324774
+273	0.8939080796115727
+276	0.96627523814078331
+279	1.0259902353634129
+282	1.0385694302034285
+285	Undefined
+288	1.0391838302034462
+291	Undefined
+294	Undefined
+297	Undefined
+300	Vector end

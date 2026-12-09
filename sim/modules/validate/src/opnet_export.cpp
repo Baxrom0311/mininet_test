@@ -124,6 +124,16 @@ std::string_view label_for(char letter, ExportMode mode) {
 // The series export writes its own two-column header above the samples.
 constexpr std::string_view kSampleTimeLabel = "Sim time";
 constexpr std::string_view kSampleValueLabel = "Value";
+// MEASURED 2026-12-10: a probe-collected (bucketed) vector is a fixed grid of bucket times, and
+// two of its rows carry a word where a number would be. The last grid point prints
+// `<time><TAB>Vector end` instead of a value - it is the terminator, not a sample - and a bucket
+// that received no data in its interval prints `<time><TAB>Undefined`. Both count towards the
+// declared "Number of values", and the converter's own summary columns ignore the undefined
+// buckets: the Sample Mean of the measured example equals the mean of its defined buckets alone to
+// all 17 printed digits. Treating either word as a sample (or as the start of the next statistic)
+// would corrupt every reduction, so they are recognised by name.
+constexpr std::string_view kVectorEndValue = "Vector end";
+constexpr std::string_view kUndefinedValue = "Undefined";
 
 std::string quoted_text(std::string_view s) { return "'" + std::string(s) + "'"; }
 
@@ -450,11 +460,37 @@ Result<void> parse_vector_data_body(const ExportHeader& h, const std::vector<std
                                         "', got " + quoted_text(trim(lines[i])));
             ++i;
         }
+        std::size_t undefined = 0;
+        std::optional<SimTime> last_time;
         while (i < lines.size()) {
             const std::string_view line = lines[i];
             if (trim(line).empty()) break;  // the empty line that separates two statistics
             const auto cells = split_tabs(line);
             const auto t = cells.size() == 2 ? to_double(cells[0]) : std::nullopt;
+            const std::string_view word = cells.size() == 2 ? trim(cells[1]) : std::string_view{};
+            if (t && (word == kVectorEndValue || word == kUndefinedValue)) {
+                const SimTime when = SimTime::from_seconds(*t);
+                if (last_time && when < *last_time)
+                    return perr(i + 1, "statistic '" + cur.hierarchical + "': samples are not in time order");
+                last_time = when;
+                ++i;
+                if (word == kUndefinedValue) {
+                    ++undefined;
+                    continue;
+                }
+                // The terminator closes the block: anything after it belongs to no sample series.
+                cur.end_time = when;
+                if (i < lines.size() && !trim(lines[i]).empty()) {
+                    const auto next = split_tabs(lines[i]);
+                    const bool starts_next =
+                        !h.format.empty() && trim(next.front()) == label_for(h.format[0], ExportMode::VectorData);
+                    if (!starts_next)
+                        return perr(i + 1, "statistic '" + cur.hierarchical + "': " + quoted_text(trim(lines[i])) +
+                                               " follows the '" + std::string(kVectorEndValue) +
+                                               "' terminator, which ends the series");
+                }
+                break;
+            }
             const auto v = cells.size() == 2 ? to_double(cells[1]) : std::nullopt;
             if (!t || !v) {
                 // The layout is declared, so a line that is neither a sample nor a separator is an
@@ -466,15 +502,25 @@ Result<void> parse_vector_data_body(const ExportHeader& h, const std::vector<std
                                        "statistic");
             }
             const SimTime when = SimTime::from_seconds(*t);
-            if (!cur.samples.empty() && when < cur.samples.back().time)
+            if (last_time && when < *last_time)
                 return perr(i + 1, "statistic '" + cur.hierarchical + "': samples are not in time order");
+            last_time = when;
             cur.samples.push_back(Sample{when, *v});
             ++i;
         }
-        if (declared_count && static_cast<std::size_t>(*declared_count) != cur.samples.size())
+        cur.undefined = undefined;
+        // The declared count is the number of rows the converter wrote, which for a bucketed
+        // vector is the grid size: defined buckets, undefined ones and the terminator together.
+        const std::size_t rows = cur.samples.size() + undefined + (cur.end_time ? 1u : 0u);
+        if (declared_count && static_cast<std::size_t>(*declared_count) != rows) {
+            std::string detail = std::to_string(cur.samples.size()) + " were parsed";
+            if (undefined || cur.end_time)
+                detail += " (" + std::to_string(cur.samples.size()) + " samples + " + std::to_string(undefined) +
+                          " undefined bucket(s)" + (cur.end_time ? " + the 'Vector end' terminator" : "") + ")";
             return fail(Errc::Parse, "statistic '" + cur.hierarchical + "': the export declares " +
                                          std::to_string(static_cast<std::uint64_t>(*declared_count)) +
-                                         " elements but " + std::to_string(cur.samples.size()) + " were parsed");
+                                         " elements but " + detail);
+        }
         doc.series.push_back(std::move(cur));
     }
     if (doc.series.empty())
@@ -597,14 +643,26 @@ Result<void> check_export_window(const ExportHeader& h, const Window& w) {
 }
 
 // A summary export has a row for every statistic the model *registered*, including the ones the
-// run never wrote: measured on a real export, such a row carries `# elements` equal to the number
-// of objects that registered the statistic and 0 in every other column. Reducing it would hand the
-// comparison a confident 0 for a quantity that was never measured, so it is refused by name.
+// run never wrote. MEASURED on real exports, such a row comes in two shapes, and `# elements` is
+// the only column that may carry anything:
+//   * `# elements` = the number of objects that registered the statistic, 0 in every other column
+//     (seen with 11 objects in a `-record_gstats TRUE` export);
+//   * `# elements` = 1 and every other column EMPTY (seen in the same export), or every column
+//     including the count empty (seen in a probe-collected export, 60 of its 315 rows).
+// Reducing either would hand the comparison a confident 0 for a quantity that was never measured,
+// so both are refused by name. The count itself is deliberately not part of the test: a single
+// object is the common case (one server, one router), and a summary export cannot distinguish
+// "never written" from "one sample of value 0 at t = 0" - only the series export can, where no
+// samples and one sample are different documents.
+//
+// A bucketed vector whose every bucket really is 0 is NOT caught by this, because its Max Time is
+// the end of the grid and not 0 (measured: `# elements` 101, Min Time 0, Max Time 300, zeros in
+// the value columns).
 bool row_is_unwritten(const VectorHeaderRow& row) {
     const auto zero = [](const std::optional<double>& v) { return !v.has_value() || *v == 0.0; };
-    if (!row.count || *row.count < 2) return false;  // one object, one sample at t = 0 is possible
     return zero(row.t_min) && zero(row.t_max) && zero(row.mean) && zero(row.variance) &&
-           zero(row.stddev) && zero(row.v_min) && zero(row.v_max);
+           zero(row.stddev) && zero(row.v_min) && zero(row.v_max) && zero(row.first) && zero(row.last) &&
+           zero(row.expected);
 }
 
 Result<double> header_value(const VectorHeaderRow& row, Reduction r, const std::string& pattern) {
@@ -698,11 +756,16 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                     if (row_is_unwritten(row))
                         return fail(Errc::NotFound,
                                     "seed " + std::to_string(doc.header.seed) + ": statistic '" + row.hierarchical +
-                                        "' was registered by " +
-                                        std::to_string(static_cast<std::uint64_t>(*row.count)) +
-                                        " objects but never written in this run (every summary column is 0), so it "
-                                        "carries no measurement - check the scenario's traffic and that the run was "
-                                        "told to record statistics");
+                                        "' carries no measurement in this summary export" +
+                                        (row.count ? " (registered by " +
+                                                         std::to_string(static_cast<std::uint64_t>(*row.count)) +
+                                                         " object(s), every other column 0 or empty)"
+                                                   : " (every column is empty)") +
+                                        ": a summary export cannot tell \"registered but never written\" apart from "
+                                        "\"one sample of value 0 at t = 0\", so this statistic has to come from the "
+                                        "sample series (mode vector_data), where the two are different documents - "
+                                        "and check the scenario's traffic and that the run was told to record "
+                                        "statistics");
                     auto v = header_value(row, m.key.reduction, m.opnet_pattern);
                     if (!v) return std::unexpected(v.error());
                     value = *v;

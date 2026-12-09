@@ -391,7 +391,7 @@ TEST_CASE("the real summary layout parses: a column-header row, then one row per
           "[validate][export][real]") {
     auto doc = load_export(data("export_real_vector_header.txt"));
     REQUIRE(doc.has_value());
-    REQUIRE(doc->rows.size() == 3);  // the column-header row is not a statistic
+    REQUIRE(doc->rows.size() == 5);  // the column-header row is not a statistic
     const VectorHeaderRow& r = doc->rows[0];
     CHECK(r.hierarchical == "Ethcoax.Delay (sec)");
     CHECK(r.object == "Ethcoax");  // the column is labelled "Annotation" but carries the object
@@ -414,6 +414,58 @@ TEST_CASE("the real summary layout parses: a column-header row, then one row per
     CHECK_THAT(*r.stddev, WithinRel(0.002274083911, 1e-15));
 }
 
+TEST_CASE("the real bucketed series layout parses: 'Undefined' buckets and a 'Vector end' row",
+          "[validate][export][real]") {
+    // MEASURED 2026-12-10, the probe route's own shape. Three facts are pinned here, and each of
+    // them used to fail the whole export:
+    //   * a bucket with no data in its interval prints the word 'Undefined', which is not a sample
+    //     of value 0 - the converter's own Sample Mean ignores those buckets;
+    //   * the last grid point prints 'Vector end' and terminates the series;
+    //   * the declared "Number of values" counts defined buckets, undefined ones and the
+    //     terminator together, so the declared-count check has to count all three.
+    auto doc = load_export(data("export_real_vector_data_bucketed.txt"));
+    REQUIRE(doc.has_value());
+    REQUIRE(doc->series.size() == 1);
+    const VectorSeries& s = doc->series[0];
+    CHECK(s.hierarchical == "ref-net.station 1.Ethcoax.Deference Time (sec)");
+    CHECK(s.statistic == "Ethcoax.Deference Time (sec)");
+    CHECK(s.samples.size() == 41);
+    CHECK(s.undefined == 59);
+    REQUIRE(s.end_time.has_value());
+    CHECK(*s.end_time == SimTime::from_seconds(300));
+    // 41 + 59 + 1 = the declared 101, which is what makes the count check meaningful rather than
+    // merely satisfied.
+    CHECK(s.samples.size() + s.undefined + 1 == 101);
+    // No 'Undefined' bucket became a 0 sample: the series' own mean is the converter's Sample
+    // Mean of the same statistic, to all 17 digits it printed.
+    double sum = 0;
+    for (const auto& x : s.samples) sum += x.value;
+    CHECK_THAT(sum / 41.0, WithinRel(0.45951314253055198, 1e-15));
+    CHECK(s.samples.front().time == SimTime::from_seconds(105));
+    CHECK(s.samples.back().time == SimTime::from_seconds(288));
+
+    // The series export is the route a bucketed local statistic has to take, so a reduction over
+    // a window must work on it, and must see 41 samples and not 100.
+    std::vector<ExportDocument> docs{*doc, *doc};
+    docs[1].header.seed = docs[0].header.seed + 1;
+    const StatKey k{"owner", "Ethcoax.Deference Time (sec)", Reduction::Count};
+    auto r = build_reference("x", docs, {{"...Ethcoax.Deference Time (sec)", k}}, win(0, 300));
+    REQUIRE(r.has_value());
+    CHECK(r->find(k.to_string())->samples[0].second == 41);
+}
+
+TEST_CASE("a 'Vector end' row anywhere but at the end is a named parse error",
+          "[validate][export][real]") {
+    // The terminator ends the series. A second one in the middle must not silently truncate the
+    // samples after it (and must not be read as the start of the next statistic either).
+    auto d = load_export(data("export_bad_vector_end_midway.txt"));
+    REQUIRE_FALSE(d.has_value());
+    CHECK(d.error().code == Errc::Parse);
+    INFO(d.error().message);
+    CHECK(d.error().message.find("Vector end") != std::string::npos);
+    CHECK(d.error().message.find("line") != std::string::npos);
+}
+
 TEST_CASE("a summary row for a statistic that was never written is refused", "[validate][export][real]") {
     // Measured: the summary export has a row for every *registered* statistic. One that was never
     // written carries '# elements' = the number of objects that registered it and 0 in every other
@@ -427,7 +479,7 @@ TEST_CASE("a summary row for a statistic that was never written is refused", "[v
     auto r = build_reference("x", docs, {{"H323.Total Calls", k}}, win(0, 300));
     REQUIRE_FALSE(r.has_value());
     INFO(r.error().message);
-    CHECK(r.error().message.find("never written") != std::string::npos);
+    CHECK(r.error().message.find("carries no measurement") != std::string::npos);
     CHECK(r.error().message.find("H323.Total Calls") != std::string::npos);
 
     // The statistic that *was* written in the same export is still usable.
@@ -435,6 +487,55 @@ TEST_CASE("a summary row for a statistic that was never written is refused", "[v
     auto good = build_reference("x", docs, {{"Ethcoax.Delay (sec)", ok}}, win(0, 300));
     REQUIRE(good.has_value());
     CHECK_THAT(good->find(ok.to_string())->samples[0].second, WithinRel(0.002580822527, 1e-15));
+
+    // MEASURED 2026-12-10, in the same export: a statistic that ONE object registered and nobody
+    // wrote prints '# elements' 1 and leaves every other column empty. The guard used to let
+    // every count below 2 through, so this row reached header_value() and reported "the export
+    // has no sample-mean column" - and a row of the same shape carrying literal zeros became a
+    // reference value of 0. A single object is the common case (one server, one router), so this
+    // is the central case and not an edge one.
+    const StatKey one{"owner", "Ftp.Download Response Time (sec)", Reduction::Mean};
+    auto single = build_reference("x", docs, {{"Ftp.Download Response Time (sec)", one}}, win(0, 300));
+    REQUIRE_FALSE(single.has_value());
+    INFO(single.error().message);
+    CHECK(single.error().message.find("Ftp.Download Response Time (sec)") != std::string::npos);
+    CHECK(single.error().message.find("vector_data") != std::string::npos);
+    // ... while the two-object statistic of the same export, which was written, still reduces.
+    const StatKey two{"owner", "Ftp.Upload Response Time (sec)", Reduction::Mean};
+    auto up = build_reference("x", docs, {{"Ftp.Upload Response Time (sec)", two}}, win(0, 300));
+    REQUIRE(up.has_value());
+    CHECK_THAT(up->find(two.to_string())->samples[0].second, WithinRel(0.00291509212, 1e-15));
+}
+
+TEST_CASE("every shape of an unwritten summary row is refused, and a written zero vector is not",
+          "[validate][export][real]") {
+    auto doc = load_export(data("export_unwritten_shapes.txt"));
+    REQUIRE(doc.has_value());
+    REQUIRE(doc->rows.size() == 5);
+    std::vector<ExportDocument> docs{*doc, *doc};
+    docs[1].header.seed = docs[0].header.seed + 1;
+    const auto refused = [&](const char* pattern) {
+        const StatKey k{"owner", pattern, Reduction::Mean};
+        auto r = build_reference("x", docs, {{pattern, k}}, win(0, 300));
+        if (r.has_value()) return std::string{"accepted"};
+        return r.error().message;
+    };
+    for (const char* p : {"one.object.unwritten", "many.objects.unwritten", "nothing.at.all",
+                          "one.object.zero.at.t0"}) {
+        INFO(p);
+        const std::string msg = refused(p);
+        CHECK(msg != "accepted");
+        CHECK(msg.find("carries no measurement") != std::string::npos);
+        // The message has to say what to do instead, because a summary export simply cannot tell
+        // "never written" apart from "one sample of value 0 at t = 0".
+        CHECK(msg.find("vector_data") != std::string::npos);
+    }
+    // A bucketed vector whose every bucket is 0 WAS written: its Max Time is the end of the grid.
+    // Refusing it would be the opposite error, so it is pinned here too.
+    const StatKey z{"owner", "bucketed.all.zero", Reduction::Mean};
+    auto kept = build_reference("x", docs, {{"bucketed.all.zero", z}}, win(0, 300));
+    REQUIRE(kept.has_value());
+    CHECK(kept->find(z.to_string())->samples[0].second == 0.0);
 }
 
 TEST_CASE("a body that contradicts its declared column format is a named parse error",

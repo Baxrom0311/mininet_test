@@ -1,0 +1,28 @@
+#!netlab-opnet-export 1
+#@tool     op_cvov
+#@mode     vector_header
+#@format   HOSF#tT-vsmM
+#@net_name demo-shapes
+#@seed     1001
+#@date     2026-12-10T00:00:00Z
+#@selection probe=demo-shapes
+#@command  op_cvov -m demo-shapes-s1001 -vector_header -vector_header_format HOSF#tT-vsmM -output_file_path demo.txt
+# Synthetic sample written by hand for the parser tests: NOT output of the reference simulator.
+# It collects the three shapes a summary row of a never-written statistic was MEASURED to take
+# (2026-12-09/10, sim/docs/validation.md section 12) plus the two written shapes that must NOT be
+# confused with them:
+#   one.object.unwritten   '# elements' 1, every other column empty   (measured shape)
+#   many.objects.unwritten '# elements' 11, 0 in every other column   (measured shape)
+#   nothing.at.all         every column empty, count included         (measured shape, probe route)
+#   one.object.zero.at.t0  '# elements' 1 and 0 everywhere: indistinguishable from the first shape
+#                          in a SUMMARY export, which is why it is refused too and has to come
+#                          from the series export instead
+#   bucketed.all.zero      a bucketed vector whose every bucket is 0: written, and kept, because
+#                          its Max Time is the end of the grid and not 0 (measured: 101 buckets
+#                          over [0, 300] s)
+Hierarchical Name	Annotation	Statistic	File	# elements	Min Time	Max Time	Sample Mean	Variance	Standard Deviation	Min Val	Max Val
+one.object.unwritten	o	unwritten	demo	1							
+many.objects.unwritten	o	unwritten	demo	11	0	0	0	0	0	0	0
+nothing.at.all	o	nothing	demo								
+one.object.zero.at.t0	o	zero	demo	1	0	0	0	0	0	0	0
+bucketed.all.zero	o	bucketed	demo	101	0	300	0	0	0	0	0
