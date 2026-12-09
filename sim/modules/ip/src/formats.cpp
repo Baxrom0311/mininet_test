@@ -88,6 +88,11 @@ void register_formats(packet::FormatRegistry& reg) {
     add(ici(fmt_name::rte_req_v4,
             {FieldDef::int_("multicast_major_port", 32), FieldDef::int_("multicast_group_address", 64),
              FieldDef::int_("type", 32), FieldDef::int_("multicast_minor_port", 32),
+             // `mcast_type` (0 = join, 1 = leave) is what tells `ip_dispatch` which of the two
+             // IGMP requests an application is making; its default is "undefined"
+             // (spec-ip-multicast.md 7.1). The two RSVP structure attributes of the real ICI are
+             // out of scope here.
+             FieldDef::int_("mcast_type", 32),
              FieldDef::int_("multicast_application_port", 32), FieldDef::int_("out_intf_index", 32),
              FieldDef::int_("src_mac_addr", 64)}));
     // `rte_info_fields` is a handle into the module's routing-record pool, not a pointer
