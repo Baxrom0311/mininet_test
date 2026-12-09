@@ -811,6 +811,14 @@ void RipV3::wait_enter() {
     // The sentinel of spec 1.1: a stale routing instance cannot be used by the next event.
     current_routing_instance_ = -1000;
     initialised_ = true;
+    // A datagram that satisfied neither REQUEST nor RESPONSE - a `command` field that is neither
+    // 1 nor 2 - took the default arc back here with nobody to free it. The reference leaks it
+    // (the same defect as spec 18.12h); ours destroys it and counts it.
+    if (pkptr_) {
+        ++st_->responses_ignored;
+        (void)op_pk_destroy(*pkptr_);
+        pkptr_.reset();
+    }
 }
 
 void RipV3::import_rte_table_enter() {

@@ -96,6 +96,13 @@ TEST_CASE("acceptance 26: metric 16 from the current next hop starts the deletio
     // event, and exactly one triggered update is scheduled.
     CHECK(s->convergence_events == conv_before + 2);
     CHECK(s->triggered_updates_scheduled == trig_before + 1);
+    // The poisoned route is still in IP's table, with metric 16 and an invalid next hop, and RIP
+    // never leaves a second hop behind: it installs the new one and then drops the old one.
+    const ip::RouteEntry* poisoned = p.t.ip_data("R1")->fib.find(*netaddr::Ipv4Prefix::parse("172.16.0.0/16"));
+    REQUIRE(poisoned != nullptr);
+    REQUIRE(poisoned->hops.size() == 1);
+    CHECK(poisoned->hops.front().addr == ipc_addr_invalid());
+    CHECK(poisoned->hops.front().metric == 16.0);
     REQUIRE(p.t.run(sec(120)).has_value());
     // It is gone at the flush, and the FIB no longer has it either.
     CHECK(p.t.route("R1", "172.16.0.0/16") == nullptr);
