@@ -3188,6 +3188,46 @@ Only two of the fifteen writers are guarded to fire once per simulation. *Port:*
 category, honoured, and an explicit once-per-simulation flag where the message is advisory.
 **VERIFIED** `[log.c]` (§16.3, §18.2).
 
+**19.32 The summary route-replace path writes a mask into an address field.** When a component's
+best route improves, `eigrp_summary_dest_route_replace` records which component the summary's own
+route came from by copying the component's address and mask into the summary route's two fields --
+and the second assignment writes the component's **mask** into the summary route's **address**
+field, overwriting the address the line before it had just copied. The address is what the function
+then compares against on its next visit, so after the first improvement the summary route no longer
+identifies its own best component. *Port:* record the component's prefix, which is what the two
+fields are for. **VERIFIED** `[sum.c]` `eigrp_summary_dest_route_replace` (the two consecutive
+assignments to `dest_net_addr`).
+
+**19.33 The handlers pass topology-table indices that go stale on an insertion.** Every handler
+collects destinations into `updated`, `dual`, `replied` and `delete_dests` as *indices* into the
+topology table, and the same loop can insert a new destination into the sorted list, which shifts
+every index at or after the insertion point. The reference neither re-bases the collected indices
+nor re-finds them, so a triggered update or a deletion can name the wrong destination; the same
+hazard is why `eigrp_dest_delete` has to walk its index list backwards (§22 item 7) and why
+`eigrp_down_route_process` decrements its caller's loop variable by hand. *Port:* give every
+destination a stable id and pass ids, resolving an id to an index only where one is needed. The
+ordering the lists carry (and therefore the order destinations appear in a message) is unchanged.
+**VERIFIED** `[as.c]` (`eigrp_as_update_process` inserts through
+`eigrp_new_destination_from_tlv_add` while holding indices collected earlier in the same loop).
+
+**19.34 An Update that reports a finite distance at or above FD never drives DUAL.** §8.3's
+per-TLV guard discards such an update before the destination is examined, so the only Update that
+can drive a destination active is one reporting an **infinite** cost from the sole successor; a
+Query has no such guard and does drive it active (§9.3). The two rows of §9.1 that say
+"an Update/Query ... reports `RD >= FD`" are therefore only reachable from a Query or from an
+infinite Update. *Port:* reproduce the guard; it is what keeps a router from reacting to its own
+advertisement coming back. **VERIFIED** `[as.c]` `eigrp_as_update_process` (the `continue` before
+the passive/active branch).
+
+**19.35 The update handler sets `query_count` without the query handler's zero check.** When
+update processing drives a destination active, `eigrp_as_update_process` stores the return value of
+`eigrp_messages_to_neighbors_send` and does nothing else; the query handler, by contrast, completes
+DUAL at once when that count is zero (§9.2). A destination driven active by an Update from its only
+neighbour therefore stays active for the rest of the run with no query outstanding that can ever be
+answered -- the same end state as the absent SIA timer of 19.10 reaches, by a different route.
+*Port:* reproduce it, and reach it in a test. **VERIFIED** `[as.c]` (the assignment at the end of
+`eigrp_as_update_process`, with no `if (query_count == 0)` arm).
+
 ---
 
 ## 20. How this plugs into the existing NetLab modules
@@ -3388,8 +3428,14 @@ Then `B` advertises `RD = 150000`: expect it to be **rejected** (`route_count` s
 and **not** appear in the FIB (`successor_count = 1`).
 
 **21.12 Local computation, no query.** With the 21.11 state (one successor, one feasible successor),
-fail the link to `A`. Expect: **zero** Query messages sent; the destination stays `'P'`;
-`B` becomes the successor; exactly one triggered Update is sent to every remaining neighbour.
+lose the neighbour `A` (its hold timer expires). Expect: **zero** Query messages sent; the
+destination stays `'P'`; `B` becomes the successor; exactly one triggered Update is sent to every
+remaining neighbour.
+*Correction:* the test originally said "fail the link to `A`". A **link** failure additionally puts
+that interface's own connected network into DUAL (§13.3), so two Queries do leave -- carrying only
+the connected network, not `D`. The zero-query claim is about the loss of a *neighbour*, which is
+what the test now says; the link-failure variant is worth asserting separately, and the
+implementation's test suite does both.
 
 **21.13 Going active and the query/reply cycle.** `R1` has exactly one route to `D` through `A`, and
 two other neighbours `B` and `C`. Fail the link to `A`. Expect: the destination becomes `'A'`;
@@ -3484,9 +3530,18 @@ EIGRP-enabled interface immediately; every connected network reinstalled with th
 the summaries rebuilt; both destination lists sorted; and the peers' next Hellos to produce one full
 Update each.
 
-**21.32 Link recovery sends one Hello and does not re-arm the chain.** Fail then recover one
-interface. Expect exactly **1** extra Hello at the recovery instant and the periodic Hello to still
-land on the original 5 s grid (the recovery Hello passes `schedule_next = false`).
+**21.32 Link recovery sends one Hello.** Fail then recover one interface. Expect exactly **1** extra
+Hello at the recovery instant. Whether the periodic chain is re-armed depends on the stop time,
+because §6.2's guard is
+`(stop_time == infinity) || (schedule_next && now + hello_period < stop_time)`:
+with simulation efficiency **enabled** (a finite stop time) the recovery Hello does not re-arm the
+chain and the periodic Hello stays on the original 5 s grid; with it **disabled** the first disjunct
+is true and every Hello re-arms the chain, `schedule_next` or not, so the grid shifts to the
+recovery instant.
+*Correction:* this test's preamble disables simulation efficiency, so the "original 5 s grid" claim
+as first written is only true in the other configuration. Both cases are worth asserting, and the
+implementation's test suite does both. The guard's parenthesisation was re-read in the reference
+while implementing, and it is as written here.
 
 **21.33 Simulation efficiency stop time.** Leave `EIGRP Sim Efficiency` at its default and set
 `EIGRP Stop Time` to 50 s with `Start Time = constant(5)`. Expect the stop time to be raised to
@@ -3543,19 +3598,39 @@ FIB metric equals `(1000 + 100·hops_to_destination_network) × 256`.
 2. **`ip_default_smask_create`'s exact boundaries.** The auto-summary class boundary (§11.4) depends
    on it. The name, the `ip_smask_length_count` call and the classful comment make /8, /16, /24
    certain in intent, but I did not read `ip_addr_v4`'s implementation, so the behaviour for class D
-   and E addresses is unverified.
+   and E addresses is unverified. *The port's choice:* `netaddr`'s `classful_prefix_length` answers
+   32 for classes D and E, i.e. such a destination counts as "already classful" in §11.4's test and
+   is never summarised. That is the only reading the length count admits (a class with no network
+   part), and it only matters for a destination inside 224.0.0.0/3, which EIGRP never learns.
 3. **The `ip_ext_route.ic.m` field list.** I verified that EIGRP reads exactly one attribute,
    `redist info`, and what it contains, but not the rest of the ICI's fields (§15.3).
 4. **`eigrp_redist_get_best_route`'s route-map handling.** I read its call site and its contract
    (returns nil for a withdrawal or when nothing passes the maps) but not its body
    (`[as.c]` 5933–6386), so I cannot state exactly how a route map's `set metric` interacts with
    `Default Metric` and with the per-protocol `Metric`.
-5. **`eigrp_summary_dest_update` and `eigrp_summary_dest_route_insert` bodies.** I verified their
-   contracts from the call sites, the header and the two functions I did read in full
-   (`eigrp_summary_dest_advertise`, `eigrp_summary_auto_addr_find`,
-   `eigrp_summary_auto_ifaces_list_set`, `eigrp_summary_init_complete`,
-   `eigrp_summary_dest_route_update_dest_deleted`), but not the exact cost arithmetic a summary
-   inherits from its components on every update path.
+5. ~~**`eigrp_summary_dest_update` and `eigrp_summary_dest_route_insert` bodies.**~~ **Resolved
+   while implementing:** all three were read in full (`eigrp_summary_dest_update`,
+   `eigrp_summary_dest_route_insert`, `eigrp_summary_dest_route_replace`) and the arithmetic is:
+   - `eigrp_summary_dest_update(dest, index, new_dest)` scans the table **upwards** from
+     `index - 1`, skipping entries that are not summaries. It skips an **auto** summary when the
+     destination's best route is external and the summary holds fewer than 2 routes -- an external
+     route is never auto-summarised while no internal route shares the summary. It stops (returns)
+     at the first summary whose address does not cover the destination, so one pass covers the
+     nested summaries above it. For each summary that does cover it, `new_dest` chooses between the
+     insert and the replace path, `eigrp_summary_dest_iface_list_update` then copies the summary's
+     outgoing-interface list into the destination's, and an updated summary's index is prepended to
+     the returned list. An `index` of 0 returns immediately, because any summary would sit above it.
+   - `eigrp_summary_dest_route_insert` tags the destination `EigrpC_Summarized_Addr` (unless it is
+     itself a summary), merges the summary's interface list into the destination's, and -- when the
+     summary's own route is more expensive than the destination's best route -- **copies that route
+     wholesale** into the summary's own route record, records which component it came from, and sets
+     the summary's `best_cost` **and** `fd` to that cost through `eigrp_summary_topo_dest_update`.
+     It then appends one `EigrpT_Summary_Route` per component at the tail and increments
+     `route_count`. So a summary's metric is its cheapest component's metric, and its feasible
+     distance follows it.
+   - `eigrp_summary_dest_route_replace` does the same comparison when a component's best route
+     changes, and additionally, when the component's outgoing interface changed, removes the old
+     interface from the summary's list and appends the new one. It carries deviation 19.32.
 6. ~~**`eigrp_delayed_replies_send`'s grouping order.**~~ **Resolved by the fact-check pass:** the
    function was read in full. Interfaces are scanned in index order and each interface's neighbours
    in list order, the first address match wins, destinations keep their order inside one Reply, and
@@ -3568,11 +3643,12 @@ FIB metric equals `(1000 + 100·hops_to_destination_network) × 256`.
    an address and prefix length but differing in summary role is now **verified** (it skips summaries
    when the caller asks for `EigrpC_Dest_Type_Explicit` by moving `low` past them, and returns the
    first entry it lands on for `EigrpC_Dest_Type_Any`, which for a summary/explicit pair is
-   whichever the midpoint hits). Still unverified: `eigrp_dest_delete`'s exact handling of a list of
-   indices while the list shifts underneath it, and the tail of
+   whichever the midpoint hits). Still unverified: the tail of
    `eigrp_topo_table_dest_insert_sorted` (its first three special cases were read and they key on
    address then prefix length only, with summary role **not** considered — so a freshly inserted
    destination can land on the wrong side of a same-prefix summary until the next full sort).
+   `eigrp_dest_delete`'s handling of a shifting index list is no longer a question for the port:
+   deviation 19.33 replaces the indices with stable ids, so deletion order cannot matter.
 8. **IGRP beyond its packet format and its shared metric.** The task asked for IGRP "where it shares
    code"; what it shares is the metric algebra (§7.7), which is verified. IGRP's own FSM, its three
    timers, holddown, poison reverse and periodic updates are **not** covered here and would need
@@ -3601,3 +3677,44 @@ FIB metric equals `(1000 + 100·hops_to_destination_network) × 256`.
     derived from the verified constants and formulas, not measured. The first job after implementing
     is to run 4–5 of these against the real OPNET on the Windows VM with 20–30 seeds and compare
     aggregates, as `sim/CONTRACT.md` requires.
+
+---
+
+## 23. Where the implementation of this specification lives
+
+`sim/modules/eigrp` (library `netlab_eigrp`, namespace `netlab::eigrp`). The map from this document
+to the code, and the one structural decision worth stating here:
+
+| this document | the code |
+|---|---|
+| §2 constants, enumerations | `include/netlab/eigrp/constants.hpp` |
+| §19 switches | `include/netlab/eigrp/deviations.hpp` |
+| §7 metric, delay table, offset lists | `metric.hpp`, `src/metric.cpp` |
+| §14 packet format and TLVs | `message.hpp`, `src/message.cpp` |
+| §5 interface, neighbour, topology and route tables | `tables.hpp`, `src/tables.cpp` |
+| §16 attribute tree | `config.hpp`, `src/config.cpp`, `src/attributes.cpp` |
+| §17, §18 statistics, logs, traces | `host.hpp`, `src/strings.cpp` |
+| §6, §7.3, §7.4, §17 start-up and the receive path | `src/engine_core.cpp` |
+| §8, §9 DUAL | `src/engine_dual.cpp` |
+| §9.2, §9.4, §14.4, §14.5 message assembly | `src/engine_msg.cpp` |
+| §11 summarisation | `src/engine_summary.cpp` |
+| §12 redistribution | `src/engine_redist.cpp` |
+| §13 failure and recovery | `src/engine_fail.cpp` |
+| §3, §4, §15 the two process models | `processes.hpp`, `src/processes.cpp` |
+| §21 acceptance tests | `tests/test_*.cpp`, named after the test numbers |
+
+**The structural decision.** The per-AS protocol logic is an `AsEngine` that reaches the node only
+through one interface, `AsHost` (the FIB, sending a message, timers, statistics, logs, traces). The
+`eigrp_as` process model implements that interface on the `op_*` KP layer and `ip::RouteApi`; the
+tests implement it as a recorder. The FSM tables of §3 and §4 are real: the process's transition
+conditions test the parsed state the receive path of §4.1 produced, so the state machine still
+decides what runs. The engine builds its own tables on the child's first invocation rather than in
+the root's step 7 (§3.2), because the engine's host *is* the child; the order relative to everything
+else the root does is unchanged, since the root invokes each child immediately after creating it.
+
+Two further mechanical differences from the reference, both forced by our own modules and both
+invisible in the results: our `packet` module's abstract own size *replaces* the declared field
+sizes instead of adding to them, so the whole message size is set where the reference sets the bulk
+size (§20.6); and `oms_routing_convergence_register` has no equivalent yet, so the four convergence
+statistic names of §17.3 are registered directly and the trigger sites of §17.3 are reproduced
+exactly.
