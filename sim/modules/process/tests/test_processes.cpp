@@ -270,3 +270,48 @@ TEST_CASE("oms_pr_* process registry is scoped to a node") {
     CHECK(net.registry().entries()[0].node == na);
     CHECK(net.registry().entries()[1].node == nb);
 }
+
+// ---- op_stat_obj_reg -------------------------------------------------------------------------
+// An object statistic belongs to a topology object, not to the module that registered it: the
+// MPLS and RSVP LSP statistics are all registered against an LSP path object this way.
+TEST_CASE("op_stat_obj_reg owns its samples through the object, not the module") {
+    Network net({.seed = 1});
+    auto h = add_scripted(net, "owner");
+    const ObjId m = add_proc(net, "n", "p", "owner");
+    const ObjId other = add_proc(net, "n", "q", "owner");
+    Stathandle first{}, again{}, module_wide{};
+    bool bad_object = false;
+    h->on_init = [&](Process& p) {
+        if (p.module().objid() != m) return;
+        auto a = op_stat_obj_reg(other, "LSP.Traffic In (bits/sec)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL);
+        REQUIRE(a);
+        first = *a;
+        // The same (object, name, index, scope) returns the same handle.
+        auto b = op_stat_obj_reg(other, "LSP.Traffic In (bits/sec)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL);
+        REQUIRE(b);
+        again = *b;
+        // The module's own statistic of the same name is a different one.
+        auto c = op_stat_reg("LSP.Traffic In (bits/sec)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL);
+        REQUIRE(c);
+        module_wide = *c;
+        bad_object = !op_stat_obj_reg(9999, "A.B", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).has_value();
+        REQUIRE(op_stat_write(first, 1000.0));
+        REQUIRE(op_stat_write(module_wide, 7.0));
+    };
+    REQUIRE(net.run_until(sec(1)));
+
+    CHECK(first == again);
+    CHECK_FALSE(first == module_wide);
+    CHECK(bad_object);
+    // The object statistic is reachable through the object it names and invisible to the
+    // module-owned lookup.
+    const std::vector<Sample>* obj = net.object_stat(m, other, "LSP.Traffic In (bits/sec)");
+    REQUIRE(obj != nullptr);
+    REQUIRE(obj->size() == 1);
+    CHECK((*obj)[0].value == 1000.0);
+    const std::vector<Sample>* mod = net.local_stat(m, "LSP.Traffic In (bits/sec)");
+    REQUIRE(mod != nullptr);
+    REQUIRE(mod->size() == 1);
+    CHECK((*mod)[0].value == 7.0);
+    CHECK(net.object_stat(m, m, "LSP.Traffic In (bits/sec)") == nullptr);
+}

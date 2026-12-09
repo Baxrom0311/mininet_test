@@ -339,7 +339,10 @@ KpStatus op_stat_annotate(const Stathandle& h, std::string_view text);
 bool op_stat_valid(const Stathandle& h);
 KpResult<double> op_stat_local_read(int instat_index);  // OPC_DBL_INVALID before the first delivery
 KpResult<double> op_stat_read(const Stathandle& h);    // last value written to our own statistic
-KpStatus op_stat_obj_reg();        // Unimplemented
+// Registers a statistic against a topology object (an LSP path object, a link) rather than
+// against the calling module: the results carry it under that object's hierarchical name. The
+// MPLS/RSVP LSP and flow statistics are all of this kind.
+KpResult<Stathandle> op_stat_obj_reg(ObjId obj, std::string_view name, int index, StatScope scope);
 KpStatus op_stat_dim_size_get();   // Unimplemented
 KpStatus op_stat_obj_dim_size_get();  // Unimplemented
 KpStatus op_stat_rename();         // Unimplemented

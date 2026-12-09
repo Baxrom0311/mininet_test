@@ -143,6 +143,10 @@ public:
         std::string name;
         StatScope scope = StatScope::Local;
         int dim_index = kStatIndexNone;
+        // Object statistics (op_stat_obj_reg) belong to a topology object rather than to the
+        // module that registered them: the results carry them under that object's hierarchical
+        // name. kInvalidObjId means the ordinary module-owned statistic.
+        ObjId owner = kInvalidObjId;
         std::vector<Sample> samples;
         double last = 0;
         bool written = false;
@@ -236,12 +240,17 @@ public:
 
     // statistics
     KpResult<Stathandle> stat_reg(std::string_view name, int index, StatScope scope);
+    // op_stat_obj_reg: the same registration against a topology object (an LSP path object, a
+    // link). Registering the same (object, name, index, scope) twice returns the same handle.
+    KpResult<Stathandle> stat_obj_reg(ObjId obj, std::string_view name, int index, StatScope scope);
     KpStatus stat_write(const Stathandle& h, double v, SimTime t);
     bool stat_valid(const Stathandle& h) const;
     KpStatus stat_annotate(const Stathandle& h, std::string_view text);
     const std::vector<StatRec>& stats() const { return stats_; }
     const StatRec* find_stat(std::string_view name, int index = kStatIndexNone,
                              StatScope scope = StatScope::Local) const;
+    const StatRec* find_obj_stat(ObjId obj, std::string_view name, int index = kStatIndexNone,
+                                 StatScope scope = StatScope::Local) const;
     KpResult<double> instat(int index) const;
     const std::vector<InStatwire>& in_statwires() const { return instat_; }
     const std::vector<OutStatwire>& out_statwires() const { return wires_out_; }
@@ -427,6 +436,9 @@ public:
 
     // statistics (deterministic order)
     const std::vector<Sample>* local_stat(ObjId module, std::string_view name, int index = kStatIndexNone) const;
+    // Samples of an object statistic (op_stat_obj_reg) registered by `module` against `object`.
+    const std::vector<Sample>* object_stat(ObjId module, ObjId object, std::string_view name,
+                                           int index = kStatIndexNone) const;
     std::vector<Sample> global_stat(std::string_view name) const;  // merged by (time, module, order)
     std::vector<std::string> global_stat_names() const;
     std::vector<ScalarRecord> scalars() const;  // module order

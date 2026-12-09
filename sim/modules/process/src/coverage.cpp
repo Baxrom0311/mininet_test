@@ -188,7 +188,7 @@ const std::vector<KpCoverageRow> kRows = {
     {"stat", "op_stat_annotate", I, true, 349, ""},
     {"stat", "op_stat_valid", I, true, 288, ""},
     {"stat", "op_stat_local_read", I, true, 32, "OPC_DBL_INVALID before the first delivery"},
-    {"stat", "op_stat_obj_reg", U, true, 109, ""},
+    {"stat", "op_stat_obj_reg", I, true, 109, "statistic owned by a topology object, not by the module"},
     {"stat", "op_stat_dim_size_get", U, true, 111, ""},
     {"stat", "op_stat_obj_dim_size_get", U, true, 3, ""},
     {"stat", "op_stat_rename", U, true, 82, ""},

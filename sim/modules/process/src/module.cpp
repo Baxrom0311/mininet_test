@@ -657,10 +657,34 @@ KpStatus ProcessorModule::strm_access(int instrm) {
 
 // ---- statistics --------------------------------------------------------------------------------
 
+KpResult<Stathandle> ProcessorModule::stat_obj_reg(ObjId obj, std::string_view name, int index, StatScope scope) {
+    if (name.empty()) return kp_fail(KpError::InvalidArgument);
+    if (!net_->valid(obj)) return kp_fail(KpError::InvalidObject);
+    for (std::size_t i = 0; i < stats_.size(); ++i)
+        if (stats_[i].owner == obj && stats_[i].name == name && stats_[i].dim_index == index &&
+            stats_[i].scope == scope)
+            return Stathandle{self_, static_cast<std::uint32_t>(i), 1};
+    StatRec rec;
+    rec.name = std::string(name);
+    rec.scope = scope;
+    rec.dim_index = index;
+    rec.owner = obj;
+    stats_.push_back(std::move(rec));
+    return Stathandle{self_, static_cast<std::uint32_t>(stats_.size() - 1), 1};
+}
+
+const ProcessorModule::StatRec* ProcessorModule::find_obj_stat(ObjId obj, std::string_view name, int index,
+                                                               StatScope scope) const {
+    for (const StatRec& rec : stats_)
+        if (rec.owner == obj && rec.name == name && rec.dim_index == index && rec.scope == scope) return &rec;
+    return nullptr;
+}
+
 KpResult<Stathandle> ProcessorModule::stat_reg(std::string_view name, int index, StatScope scope) {
     if (name.empty()) return kp_fail(KpError::InvalidArgument);
     for (std::size_t i = 0; i < stats_.size(); ++i)
-        if (stats_[i].name == name && stats_[i].dim_index == index && stats_[i].scope == scope)
+        if (stats_[i].owner == kInvalidObjId && stats_[i].name == name && stats_[i].dim_index == index &&
+            stats_[i].scope == scope)
             return Stathandle{self_, static_cast<std::uint32_t>(i), 1};
     StatRec rec;
     rec.name = std::string(name);
@@ -696,7 +720,7 @@ KpStatus ProcessorModule::stat_annotate(const Stathandle& h, std::string_view te
 
 const ProcessorModule::StatRec* ProcessorModule::find_stat(std::string_view name, int index, StatScope scope) const {
     for (const auto& s : stats_)
-        if (s.name == name && s.dim_index == index && s.scope == scope) return &s;
+        if (s.owner == kInvalidObjId && s.name == name && s.dim_index == index && s.scope == scope) return &s;
     return nullptr;
 }
 
