@@ -13,10 +13,14 @@ that file is the contract, this one is the map from it to the code.
 | `include/netlab/udp/formats.hpp` | `udp_dgram_v2`, the TPAL wrapper, and the ten ICI formats |
 | `include/netlab/udp/udp.hpp` | `UdpProcess` — the FSM `rip_udp_v3` and its port table |
 | `include/netlab/udp/tpal.hpp` | `TpalRoot` (`tpal_v3`), `TpalIntfUdp` (`tpal_intf_udp_v3`), `TpalGlobals`, `register_udp`, and the application-facing calls of section 5.8 |
+| `include/netlab/udp/log_limit.hpp` | `LogLimiter`: the per-message cap on the simulation-log entries a packet path may write |
 
 Tests mirror the spec's acceptance tests: `test_udp_bind` (1), `test_udp_send` (2, 3, 5),
 `test_udp_arrive` (4), `test_tpal` and `test_tpal_mcast` (7, 8), `test_e2e` (8, 9),
-`test_determinism` (6), `test_formats` (sizes and the address type).
+`test_determinism` (6), `test_formats` (sizes and the address type). `test_tpal_fidelity` holds the
+regressions of the three reviews: the reserved host names, the service-port rule, the per-session
+indication ICI, the duplicate-registration test, the subnet and IP-mode rules of the random-server
+choice, the session gauge after a failed open and the paths that must not strand a packet.
 
 ## Deliberate deviations, and why
 
@@ -43,9 +47,75 @@ them quickly.
    transport's interface child instead (state `xport`).
 5. **One ICI object per long-lived role, as in the reference.** `UdpProcess` keeps its
    `inet_encap_req` and the two application ICIs and rewrites them per datagram, because the stale
-   fields that leaves behind are observable (spec 4.4 step 5 and acceptance test 5). TPAL's
-   per-session indication ICI is rebuilt from the session record instead, which cannot differ: all
-   of its fields are written on every use.
+   fields that leaves behind are observable (spec 4.4 step 5 and acceptance test 5). TPAL keeps one
+   `tpal_ind` ICI **inside each session record** for the same reason: the reference writes only
+   four fields of it at open time, `Remote Address` / `Remote Port` when a passive session adopts
+   its peer and `interface received` on each delivery, so what an indication carries depends on
+   what has happened to that session so far. (An earlier version of this module rebuilt the ICI
+   from the session record on every use and claimed that could not differ. It could: an open
+   confirmation carried a remote address the reference does not put there, and the interface
+   address was process-wide, so an indication for one session could report the interface of a
+   datagram another session had received.)
+6. **Every ICI of these formats is created through `formats::create_ici`.** `packet::FieldDef` has
+   no default-value support and a fresh record zero-initialises every field, so the declared
+   defaults of spec 4.7 only reach a reader if the creator applies them. The factory holds one
+   table of (field, default) pairs per format; spec 5.8.5 requires the ip and apps modules to use
+   it as well.
+7. **The simulation-wide tables answer by simulation time, not by wall clock.** See below.
+8. **Log entries on a packet path are capped per message.** `op_prg_log_entry_write` appends to one
+   unbounded network-wide vector under a global mutex; "no application bound to this port" or "no
+   session for this datagram" is normal traffic, not an error, and one entry per packet would grow
+   memory with the traffic and serialise it. The first ten occurrences of each message are written
+   (the tenth says the rest are suppressed) and the counters stay readable
+   (`UdpProcess::dropped_unknown_port`, `TpalIntfUdp::no_session_datagrams`,
+   `unregistered_source_datagrams`).
+
+## The two simulation-wide tables, and why they answer by simulation time
+
+`TpalGlobals` holds the TPAL address map and the service registry of the whole simulation: state
+every node writes at init and reads whenever an application opens a session. The kernel runs
+partitions concurrently *within one simulation time* (`sim/docs/kernel.md`: with a run-ahead cap of
+0 - the process module's default - only simultaneous events of different partitions overlap), so a
+mutex makes such a table race-free but not reproducible: whether a lookup at time T sees a
+registration written at T depends on which thread got there first, and the outcome then depends on
+the partition count. (Measured by one of the reviews: the module's own determinism scenario with
+the registrations moved onto the clients' open time produced five different result digests over a
+1/2/4-partition x 1/2/4/8-thread matrix.)
+
+Every entry therefore carries the `SimTime` of its write, and the lookups model code uses
+(`services(at)`, `address_by_name(name, at)`, `address_by_ip(ip, at)`) answer only with entries
+written **strictly before** `at`. Visibility is then a function of simulation time alone: identical
+for every partition and thread count, and identical between runs. Entries published before the run
+(the unspecified host) carry `kTpalStaticEntry` and are always visible. `all_services()`,
+`any_address_by_name()` and `any_address_by_ip()` ignore the stamps and exist for tests and tools
+outside a run.
+
+What it costs: a registration made at time T is invisible at T, so a server cannot register a
+service and have a client of another node open it in the same instant (one picosecond later works).
+A sequential simulator would order those two events by their event keys and could show the entry;
+we trade that for a result that does not depend on the partitioning. The guarantee needs the
+run-ahead cap to be 0 (the default): with a positive cap a partition may execute an event at T
+while another partition has not yet written an entry stamped before T.
+
+The address map also carries an index by address text, so the receive path's "which host is this
+datagram from" is an O(log N) lookup and not a scan of every node in the simulation - and the
+lookup only happens when a session cannot be matched by the IP address it is already talking to.
+
+## Reproduced reference defects
+
+Pinned by tests, because a 1:1 rebuild has to show the same numbers:
+
+- an OPEN whose local port is already bound increments `UDP.Number of Sessions over UDP` before it
+  asks UDP to bind and never gives it back, so the gauge stays one too high for the rest of the run
+  (spec 5.3 step 5);
+- `src_minor_port` of a datagram holds its format default (0) until the SEND state writes it, which
+  it does on every datagram; nothing is ever read out of a pooled packet body (an earlier note in
+  this file said the field is "left as the pooled allocation found it", which would have been a
+  determinism defect by itself - packet bodies come from a per-partition pool);
+- the UDP checksum is never computed and never verified, and the length field is never read on
+  receive;
+- a second CREATE_PORT for a bound port answers `UDPC_IND_EADDRINUSE` and leaves the first TCB in
+  place, including the duplicate-TCB and port-sequence quirks pinned in `test_udp_bind`.
 
 ## What this module needs from `ip`
 
@@ -66,3 +136,17 @@ carries datagrams between two nodes with a propagation and a transmission delay.
   `Multicast Mode` (default on) rather than a walk over IP's interface table. Both wait on `ip`.
 - `tpal_intf_rsvp`, the DDP transport and the LAN (`llm`) bookkeeping of CREATE_PORT are out of
   scope for this wave; the places they hook into are marked in the code.
+- **The "connected node" rule is not implemented.** The reference calls a node connected if it has a
+  radio or bus transmitter, or a point-to-point transmitter with a link, and resolves a random-host
+  open on an *unconnected* node to the node itself. There is no transmitter inventory to walk until
+  the ethernet and ip modules land, so the field and its branch are left out of the code entirely
+  rather than hard-coded to "connected"; a link-less node simply finds no server. The code has to
+  grow a real test of the topology, not a constant, when the inventory exists.
+- **A node's IP mode comes from its one primary address** (v4-only or v6-only), so the IP-mode
+  compatibility filter of `serv_select` (spec 5.1) never sees a dual-stack node. The reference reads
+  the node's whole interface table.
+- **`TpalRoot` has seven states, not the reference's eleven**: the five `pre_init*` stages only
+  decide *when* the process registry entry appears, and we publish it in the `begsim` executive, one
+  round earlier, like every other model of this project (spec 5.1 argues why).
+- **No session can be opened at simulation time 0**, and none at the exact instant a service is
+  registered: the tables answer by simulation time (see above).

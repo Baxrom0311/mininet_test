@@ -282,8 +282,11 @@ Triggered by a packet arriving on an application stream with an installed `udp_c
 `[F: rip/udp_dgram_v2.pk.m decoded; include/udp_dgram_sup.h; rip/udp_dgram_sup.ex.c]`
 
 The structure's constructor initialises `src_port = -1`, `dest_port = -1`, `length = 0`,
-`checksum = 0`; `src_minor_port` is left as the pooled allocation found it and is only ever set by
-the SEND state. `[F: rip/udp_dgram_sup.ex.c udp_dgram_fdstruct_create]` `[corrected]`
+`checksum = 0`; `src_minor_port` is not initialised there and is only ever set by the SEND state.
+`[F: rip/udp_dgram_sup.ex.c udp_dgram_fdstruct_create]` `[corrected]` In our build that field holds
+its format default (0) until SEND writes it, which it does on every datagram - nothing is ever read
+out of a recycled packet body. It must stay that way: packet bodies come from a per-partition pool,
+so a value that depended on allocation history would depend on the partitioning.
 
 Our representation: `fields` is one 64-bit unsigned field (the wire header's size) and the five
 numbers are *pseudo fields* of declared width 0, which hold a value of unrestricted range but add
@@ -315,6 +318,14 @@ whose size is inherited from the payload, so a datagram is `64 + payload` bits.
 `udp_command_inet` differs only in: `rem_addr`, `interface received`, `src_addr` are structures
 (InetT_Address pointers), `inet_support` default 1, `incoming_intf_index` default -50. `[F: rip/udp_command_inet.ic.m]`
 
+**The defaults in these tables are part of the contract between udp, ip and the application layer,
+and `packet::FieldDef` has no default-value support**: a fresh record zero-initialises every field,
+so an ICI created with a bare `op_ici_create` and only partly filled would carry 0 where the
+reference has -1, -50, -16843010, 1 or 32, and the reader cannot tell the difference. Every module
+that creates one of these ICIs therefore creates it with `formats::create_ici(name)`
+(`netlab/udp/formats.hpp`), which applies the declared defaults of the format. The udp and tpal
+models do; the ip and application modules must too.
+
 `inet_encap_req` (UDP -> ip_encap) `[F: ip/inet_encap_req.ic.m]`: `connection_class` 0, `dest_addr`
 struct, `multicast_major_port`, `Type of Service` 0, `src_addr` struct NIL, `RSVP Packet Route Info`
 NIL, `multicast_minor_port` 0, `TTL` 32, `ECN` 0, `out_intf_index` -50, `version` 6, `src_mac_addr` -1,
@@ -338,11 +349,25 @@ rip_udp_v3.pr.c; manet/olsr_rte.pr.m]` `[corrected]`
 ### 5.1 `tpal_v3` root process
 
 Attribute: `Address` on the `tpal` module, promoted at the node as `Server Address` (servers) or
-`Client Address` (workstations), default `Auto Assigned` (= use the node name). `[F: ethernet_wkstn_adv.nd.m / ethernet_server_adv.nd.m strings]`
+`Client Address` (workstations), default `Auto Assigned` (= the node's *hierarchical* name, so two
+nodes of the same name in different subnets get different TPAL addresses). `[F: ethernet_wkstn_adv.nd.m / ethernet_server_adv.nd.m strings]`
+A TPAL address identifies one node: a name already held by another tpal module ends the simulation
+(the reference renumbers an entry it had chosen automatically and ends the simulation for two
+statically configured duplicates; ours ends it in both cases, because an automatic address is the
+node's hierarchical name and therefore already unique). `[F: tpal_v3.pr.c tpal_address_resolve]`
 
 States `[F: tpal/tpal_v3.pr.c]`: `pre_init` (unforced, the initial state), `pre_init_0..3` (unforced
 waits used by other transports), `init` (unforced), `wait` (unforced), `reg`, `open`, `error_trap`, `req`
 (forced).
+
+`[deviation]` Our `TpalRoot` has seven states, not eleven: the five `pre_init*` stages are a chain of
+self interrupts at the same simulation time whose only observable effect is *when* the process
+registry entry appears, and we publish it in the `begsim` executive instead (one round earlier than
+the reference's `pre_init_0`). Every model of this project publishes in `begsim` and discovers one
+round later, which is what makes discovery independent of the order in which same-time events of
+different partitions run; staging the publication later would make an application's discovery of
+`tpal` depend on that order. The `req -> error_trap` transition and the `error_trap` behaviour below
+*are* implemented.
 
 | From | To | Condition |
 |---|---|---|
@@ -353,6 +378,13 @@ waits used by other transports), `init` (unforced), `wait` (unforced), `reg`, `o
 | wait | error_trap | unknown ICI format |
 | req | error_trap | the request names a transport that is not attached |
 | reg/open/error_trap/req | wait | default |
+
+`error_trap` forwards the interrupt to a transport interface child it can still identify: first the
+interface of the transport module the interrupt came from, then the interface whose protocol name
+matches the ICI's `Protocol` field. This is what keeps a data request with a stale or unusable
+`Session ID` from stranding its packet at the head of the input stream, where the *next* send on
+that module would pick it up instead of its own packet. If no transport can be identified at all, a
+log entry is written and the packet of a stream interrupt is destroyed. `[F: tpal_v3.pr.c error_trap]`
 
 Init exit behaviour: read `Address`; walk all output streams. A neighbour module that has not
 registered in the process registry, or registered without a `protocol` attribute, is an application
@@ -365,21 +397,43 @@ stream index 10. A node is "connected" if it has a radio or bus transmitter or a
 point-to-point transmitter with a link. `[F: tpal_v3.pr.c init exit]`
 
 `reg` state: builds a service record {host = own TPAL address, protocol (aal5/aal2 -> "aal"), port,
-service name, popularity, server type (standalone 0 / LAN 1), tpal object, node object, ip mode} and
-appends it to the global service list if the protocol is attached, otherwise logs and drops it.
-`[F: tpal_v3.pr.c reg state; include/tpal.h]`
+service name, popularity, server type (standalone 0 / LAN 1), tpal object, node object, subnet
+(`net_id`), ip mode} and appends it to the global service list if the protocol is attached,
+otherwise logs and drops it. A record that matches an existing one in *every* field is **not**
+appended: the standard models register the same row more than once (once per server process), and a
+duplicate would count twice in the popularity-weighted draw and double that host's chance.
+`[F: tpal_v3.pr.c reg state, tpal_serv_reg_entry_add; include/tpal.h]`
 
-`open` state: reads Protocol, Remote Address, Service, Remote Port, flags. Empty Remote Address ->
-"random host" with a log. Random host specs are resolved with a popularity-weighted server selection
+`open` state: reads Protocol, Remote Address, Service, Remote Port, flags. An *empty* Remote Address
+-> "random host" with a log (`TpalC_Host_Unspec` is not empty: it is a host name of its own, see
+5.8.4). Random host specs are resolved with a popularity-weighted server selection
 (`tpal_serv_select`: a U(0, total popularity) draw walked over the matching registered services, i.e.
 weights = the `Popularity` each server registered, which is the server's `Selection Weight` sub-attribute
 of `Supported Services`, default 10 (7.3) `[F: tpal_v3.pr.c tpal_serv_select; gna_clsvr_mgr.pr.c conf_read]`;
-nodes that are not connected resolve to themselves). For an active open with a service name and a unicast host,
-the global service list must contain an entry with the same host, protocol and service name (port is
-taken from the registered service if the request's port differs or is unspecified); otherwise a
-"host not found" log is written and the transport is NOT invoked (the application then sees Session ID
-= NIL and destroys itself). Passive opens and opens with explicit ports always invoke the transport
-interface process, passing the application record of the interrupt source. `[F: tpal_v3.pr.c open state]`
+nodes that are not connected resolve to themselves). `tpal_serv_select` skips, before it adds anything
+to the weight total:
+* a service whose node's IP mode is not compatible with this node's (an IPv4-only client never draws
+  an IPv6-only server; a dual-stack node is compatible with both). The mode is `tpal_ip_mode_get` of
+  the serving node, recorded on the service record at registration time. `[F: tpal_v3.pr.c:243-247, 1057]`
+* a stand-alone server on this node itself (a node never serves itself),
+* and, for `Random, Local` / `Random, Remote`, a server whose **subnet** (`net_id`, the parent of the
+  parent of the tpal module) does or does not equal this node's. "Local" is the same subnet, never
+  the same node, so in a flat network every server is local and a `Random, Remote` open finds
+  nothing. `[F: tpal_v3.pr.c:281]`
+
+For an active open with a service name and a unicast host, the global service list must contain an
+entry with the same host and protocol whose service name matches **and whose port is the one the
+request asked for**: a registration that names a real port is only accepted when `Remote Port` equals
+it, and only a registration with an unspecified port lets the registry decide the port
+`[corrected]` (the earlier wording said the registered port is adopted whenever the request's port
+differs or is unspecified; the reference requires equality, because one service may be offered on
+several ports - a custom application spawns passive clients on further ports - so the request
+decides which one it wants). An entry whose service name differs is still accepted when its port
+equals the requested one. Otherwise a "host not found" log is written and the transport is NOT
+invoked (the application then sees Session ID = NIL and destroys itself). **An application therefore
+has to pass the service's port**, which the standard models take from the well-known service table
+(6.3). Passive opens and opens with explicit ports always invoke the transport interface process,
+passing the application record of the interrupt source. `[F: tpal_v3.pr.c open state]`
 
 Event/command constants `[F: include/tpal.h]`: commands OPEN 1, CLOSE 2, ABORT 3, SERV_REG 4,
 CLOSE_CONFIRM 5, REMOTE_DATA_REQUEST 6. Event codes are bit masks: REQ 0x01, IND 0x02, CONF 0x04,
@@ -407,10 +461,18 @@ ICI `tpal_req` (application -> TPAL, also reused as the per-session request ICI)
 | `AAL Type` | int | 5 |
 | `RSVP Parameters` | structure | NIL |
 | `Application Type` | int | -2 |
+| `Want Indication` | int | 1 | `[ours]` |
+
+`Want Indication` is a field of ours, not one of the reference's fourteen: the reference passes the
+"schedule a confirmation" flag as a C argument of its `open_process` function, which an ICI-only
+interface cannot do. 1 (the default, and what the reference's OPEN state passes) = schedule
+`TPALC_EV_CONF_OPEN` once the session exists.
 
 ICI `tpal_ind` (TPAL -> application) `[F: tpal/tpal_ind.ic.m]`: `Session ID` 0, `Application ID` 0,
 `flags` 0, `Remote Address` 0, `Remote Port` 0, `Sess Type` 0, `Application Type` -1,
-`interface received` int.
+`interface received` int (no declared default; ours defaults to -16843010, the invalid IPv4
+address, so that an indication for a session that has not received a datagram reads as "no
+interface" instead of as 0.0.0.0).
 
 ICI `tpal_serv_reg` (server -> TPAL) `[F: tpal/tpal_serv_reg.ic.m; gna_clsvr_mgr.pr.c]`, in the
 file's field order `[corrected]`: `Protocol`, `Service Name`, `Port` 0, `Popularity` 0.0,
@@ -438,7 +500,7 @@ current ephemeral port (starts 1024), 10 statistic handles, session counters, mu
 
 Event classification in `wait` `[F: tpal_intf_udp_v3.pr.c wait exit]`: the reference splits on the
 invocation mode. One branch (a stream interrupt arriving on the stream from UDP, which the child
-has taken over with `op_intrpt_port_register (OPC_PORT_TYPE_STRM, ...)`) is a DATA indication: the
+has taken over by registering itself for that stream port) is a DATA indication: the
 wrapper packet is taken from the UDP stream, the inner application packet is field 0, and the
 session is looked up from the `udp_command_inet` ICI fields `rem_addr`, `rem_port`, `local_port`
 (and `interface received`). No matching session -> the inner packet is destroyed, event =
@@ -483,18 +545,32 @@ registration.
    IP; `rem_port`, `local_port`, `Type of Service` are set.
 5. If not BOUND: install that ICI and force a remote interrupt `UDPC_COMMAND_CREATE_PORT` on the UDP
    module; if `status` != success the session is removed and `Session ID` = NIL (+ "open failed" log).
+   The session counters incremented in step 3 are **not** given back: `UDP.Number of Sessions over
+   UDP` stays one too high for every open whose port was already bound. That is a defect of the
+   reference, and a 1:1 rebuild reproduces it (it is pinned by a test). `[F: tpal_intf_udp_v3.pr.c:711-731]`
 6. Fill the request ICI (`Transport ID`, `Session ID`, `Remote Address`, `Local Port`), create the
-   session's `tpal_ind` ICI (`Session ID`, `Application ID`, `Sess Type`, `Application Type`) and, when
-   an indication is wanted, schedule a remote interrupt `TPALC_EV_CONF_OPEN` to the application module
-   at the current time. There is no handshake delay for UDP: an active UDP "session" is established
-   instantly.
+   session's `tpal_ind` ICI with **only** these four fields - `Session ID`, `Application ID`,
+   `Sess Type`, `Application Type` - and, when an indication is wanted (`Want Indication`), install
+   that ICI, schedule a remote interrupt `TPALC_EV_CONF_OPEN` to the application module at the
+   current time and write `UDP.Number of Sessions over UDP`. Both the confirmation and that one
+   statistic sample hang off the same flag in the reference, so an open that asks for no
+   confirmation writes no sample either. There is no handshake delay for UDP: an active UDP
+   "session" is established instantly.
+   The session's `tpal_ind` ICI lives as long as the session and is amended in place: `Remote
+   Address` and `Remote Port` are written only when a passive session adopts its peer (5.5), and
+   `interface received` only when a datagram is delivered (5.5). An open confirmation therefore
+   carries no remote address - at that moment the session's ICI does not have one - and a recycled
+   session record keeps whatever its ICI held before. `[F: tpal_intf_udp_v3.pr.c:758-768]`
 
 ### 5.4 Data send
 
 `[F: tpal_intf_udp_v3.pr.c data_snd, data_send]`
 
-- The session must be OPEN (else warn, destroy). If the session has no destination yet, `Remote
-  Address`/`Remote Port` are taken from the request ICI; still unknown -> error.
+- The session must be OPEN (else warn, destroy). If the session has no destination yet (its remote
+  address is `TpalC_Host_Unspec`), `Remote Address`/`Remote Port` are taken from the request ICI;
+  still unknown -> `op_sim_end`: a model that sends on a session with no destination is mis-wired,
+  and dropping the packet would leave the scenario's statistics quietly wrong.
+  `[F: tpal_intf_udp_v3.pr.c:1641-1645, tpal_intf_udp_error]`
 - The request ICI gets `Remote Address`, `Remote Port`, `Type of Service` written back.
 - Multicast destination: one send. Broadcast: one copy per active, non-loopback, addressed IP interface
   to that interface's subnet broadcast address (MPLS hello gets an LDP id per interface). Unicast: one send.
@@ -520,12 +596,23 @@ breaking, it is the **last** such session on the port, not the first `[corrected
 command in a packet of at most 8 bits arriving for an unused passive session is a stray packet and is
 discarded with a warning (the size test is what lets a multi-tier application send data together
 with a CLOSE). If a passive candidate is used: its
-`Remote Address`/`Remote Port` are set in both ICIs, the session adopts the sender as its destination
-(`"NAT Address"` string if the TPAL address is unknown) and its UDP ICI `rem_port` is set.
+`Remote Address`/`Remote Port` are set in both ICIs - this is the only place the session's
+indication ICI learns its peer - the session adopts the sender as its destination (`"NAT Address"`
+string if the TPAL address is unknown) and its UDP ICI `rem_port` is set.
 
-In `data_rcv`: if a passive session was just adopted, mark it OPEN, if its ToS is -1 ("as requested
-by client") copy the ToS from the UDP ICI, and schedule a remote `TPALC_EV_IND_OPEN` to the application.
-Always: set `interface received` (IPv4 address, or invalid for IPv6) in the `tpal_ind` ICI, install it,
+The sender's TPAL name is only looked up when it is needed: a session whose remote IP address
+already equals the datagram's source matches without it, so the simulation-wide address map is not
+consulted once per datagram on an established session. The lookup itself is an index lookup, not a
+scan of the map. `[ours; the reference walks its address list]`
+
+In `data_rcv`: set `interface received` (IPv4 address, or invalid for IPv6) in **that session's**
+`tpal_ind` ICI - it is session state, not a per-process variable. Then, if a passive session was
+just adopted, mark it OPEN, if its ToS is -1 ("as requested by client") copy the ToS from the UDP
+ICI, and schedule a remote `TPALC_EV_IND_OPEN` to the application. `[corrected]` The reference
+writes `interface received` *after* scheduling that indication, but its ICIs are shared by pointer
+and the indication is delivered later in the same instant, so the application reads the new value
+either way; our ICI is copied into the scheduled interrupt, so the write has to come first for the
+application to see what OPNET shows it. Always: install the session ICI,
 write `UDP.Session Delay (sec)` = now - creation time of the wrapper packet (i.e. TPAL-to-TPAL latency
 including UDP/IP/MAC queueing and transmission), `Session Receive Rate (packets)` += 1, `(bytes)` +=
 size/8, per-second variants with trailing 0, then send the inner packet on the session's application
@@ -534,7 +621,8 @@ stream (normal send) and destroy the wrapper.
 ### 5.6 CLOSE / ABORT request
 
 Clear OPEN; if RSVP was started invoke the RSVP interface; schedule `TPALC_EV_IND_CLOSE` to the
-application at the current time; decrement session counts and write `Number of Sessions over UDP`.
+application at the current time (for **both** CLOSE and ABORT: a connectionless session has nothing
+to abort, and `TPALC_EV_IND_ABORT` is never scheduled by this interface); decrement session counts and write `Number of Sessions over UDP`.
 A CLOSE on an already closed session is ignored with a warning. `[F: tpal_intf_udp_v3.pr.c req state]`
 
 ### 5.7 TPAL UDP statistics
@@ -630,11 +718,23 @@ struct Indication {                   // the fields of the tpal_ind ICI
 
 ### 5.8.4 What the application sees
 
-- Four `remote_address` values are reserved and are not looked up as host names: `""` and
-  `"Random"` (a weighted random server of the service), `"Random Local"`, `"Random Remote"`, plus
-  `"broadcast"` and `"mpls_broadcast"`. The reference compares the application's pointer against
-  its own globals, so a node that happened to be *called* "Random" would still be found there and
-  would not be here; naming a node after one of these strings is therefore not supported.
+- The reserved `remote_address` values are the constants of `netlab/udp/constants.hpp`, with the
+  reference's own spellings `[corrected]`: `TpalC_Host_Random` = `"Random TPAL Host"` (a weighted
+  random server of the service), `TpalC_Host_Random_Local` = `"Random, Local TPAL Host"`,
+  `TpalC_Host_Random_Remote` = `"Random, Remote TPAL Host"`, plus `TPALC_BROADCAST_ADDRESS` =
+  `"broadcast"` and `TPALC_MPLS_BROADCAST_ADDRESS` = `"mpls_broadcast"`. An application compares
+  against the constants, never against a literal. The reference compares the application's pointer
+  against its own globals, so a node that happened to be *called* "Random TPAL Host" would still be
+  found there and would not be here; naming a node after one of these strings is not supported.
+- `TpalC_Host_Unspec` = `"Unspecified TPAL Host"` is **not** in that list: it is a host name of its
+  own, registered in the address map with the invalid IP address, and it is what a **passive** open
+  names - "this session has no destination yet". The session's remote address stays that string
+  until the first datagram arrives and the session adopts its sender (5.5). An *empty*
+  `remote_address` is a third thing again: it means "I named no destination", and TPAL turns it
+  into `TpalC_Host_Random` with a log entry.
+- `remote_port` must be the port the server registered the service on (5.1); the standard models
+  take it from the well-known service table of section 6.3. An open for a service with an
+  unspecified or different port is refused with a "host not found" log entry.
 - `tpal_open` is synchronous: TPAL and the transport interface run nested inside the call (a forced
   remote interrupt) and the answer is read back out of the request ICI, so `ok()` already says
   whether the session exists. A failed open leaves no record behind. For UDP the session is usable
@@ -642,12 +742,22 @@ struct Indication {                   // the fields of the tpal_ind ICI
   `TPALC_EV_CONF_OPEN` before relying on it, so the portable idiom is: check `ok()`, then act on
   the confirmation.
 - Indications arrive as **remote interrupts** whose code is `TPALC_EV_CONF_OPEN`,
-  `TPALC_EV_IND_OPEN`, `TPALC_EV_IND_CLOSE` or `TPALC_EV_IND_ABORT`, each with the session's
-  `tpal_ind` ICI installed; read it with `tpal_indication()`.
+  `TPALC_EV_IND_OPEN` or `TPALC_EV_IND_CLOSE`, each with the session's `tpal_ind` ICI installed;
+  read it with `tpal_indication()`. A UDP session never reports `TPALC_EV_IND_ABORT`
+  `[corrected]`: `tpal_abort` on a connectionless session produces `TPALC_EV_IND_CLOSE`, like
+  `tpal_close`, so an application that waits for IND_ABORT waits forever.
+- An indication carries only what the session's `tpal_ind` ICI holds at that moment (5.3 step 6):
+  an open confirmation has `Session ID`, `Application ID`, `Sess Type` and `Application Type` but
+  no remote address or port, and `interface_received` reads as the invalid IPv4 address until a
+  datagram has been delivered on that session. The address TPAL resolved for an active open is in
+  the `OpenResult`, not in the confirmation.
+- `want_indication = false` opens the session without scheduling `TPALC_EV_CONF_OPEN`; it also
+  skips the `UDP.Number of Sessions over UDP` sample, because the reference writes that statistic
+  in the same branch (5.3 step 6).
 - Data arrives as a **stream interrupt** with the same ICI installed: `op_pk_get(intrpt().strm)`
   gives the application packet, `tpal_indication()` says which session it belongs to.
 - A server registers each service once and then opens one **passive** session per service on the
-  service's port. The first datagram to that port establishes the session, which produces
+  service's port, with `remote_address = TpalC_Host_Unspec`. The first datagram to that port establishes the session, which produces
   `TPALC_EV_IND_OPEN` immediately before the data interrupt; from then on the session has a
   destination and `tpal_send` can answer on it.
 - Ordering trap worth knowing: `tpal_send` is a scheduled stream interrupt, while `tpal_close` is a
@@ -679,11 +789,35 @@ two modules only need to agree on these names:
   `Type of Service` and `incoming_intf_index`.
 - `netlab::udp` does not fragment, compute a checksum or report an ICMP error; all of that is the
   ip module's business, exactly as in the reference model.
+- **every ICI of these formats is created with `formats::create_ici(name)`**, never with a bare
+  `op_ici_create`: our field definitions carry no default values, so the declared defaults of
+  section 4.7 (`src_addr` NIL / -16843010, `src_mac_addr` -1, `routing instance` / `vrf_index` -1,
+  `incoming_intf_index` / `out_intf_index` -50, `TTL` 32, `version` 6 or 4, `inet_support` 1,
+  `rem_port` / `local_port` -1) only reach the reader when the creator applies them.
+
+Two more rules the layers above and below share, both of them about simulation time:
+
+- **The simulation-wide TPAL tables answer by simulation time.** A TPAL name or service
+  registration becomes visible to a reader *strictly after* the simulation time at which it was
+  written. Partitions execute events of the same simulation time concurrently, so a registration
+  and a lookup at one instant would otherwise resolve in thread-timing order and the result would
+  depend on the partition count. The consequence for a scenario: a session cannot be opened at the
+  very instant the server registers its service (or at time 0, when the address map is built) - one
+  picosecond later is enough, and the standard profile start times are seconds away. The rule holds
+  as long as the run-ahead cap `NetworkConfig::end_lookahead` is 0, which is the process module's
+  default; a positive cap lets a partition run ahead of a write it should have seen.
+- An application opens a session **after** time 0. At time 0 the address map is still being built
+  by the nodes' own init executives.
 
 Open points, to be closed when the ip module lands: TPAL's broadcast open sends one copy to the
 limited broadcast address instead of one per interface subnet broadcast (it has no interface table
-yet), and "is this node multicast enabled" is read as the node toggle `Multicast Mode` (default on)
-instead of `ip_rte_node_multicast_enabled` over the interface table.
+yet), "is this node multicast enabled" is read as the node toggle `Multicast Mode` (default on)
+instead of `ip_rte_node_multicast_enabled` over the interface table, and a node's IP mode (used by
+the random-server choice, 5.1) is derived from its one primary address, so no node is dual-stack
+yet. The reference's "connected node" rule (a node with no radio, bus or linked point-to-point
+transmitter resolves a random-host open to itself) is not implemented either: there is no
+transmitter inventory to walk before the ethernet and ip modules land, and a link-less node
+therefore just fails to find a server.
 
 ## 6. Application layer common machinery
 
@@ -1865,12 +1999,16 @@ UDP
    reused for every send, so a port-520 unicast send that follows a port-520 multicast send still
    carries the multicast ports the earlier send left behind. The test asserts that behaviour, since it
    is what a 1:1 rebuild has to show.
-6. Determinism: two runs with the same seed produce identical port assignments and statistic streams.
+6. Determinism: two runs with the same seed produce identical port assignments and statistic streams,
+   for every partition and thread count - including a scenario in which one node registers a service
+   and another opens a session for it at the *same* simulation time (5.8.5: the registration is
+   visible one picosecond later, on every configuration).
 
 TPAL
 7. Service registry: a server with Supported Services = {Http app} registers service (name, protocol
    tcp, port 80, popularity) and opens exactly one passive session even when two HTTP applications are
-   enabled; a client active open with that service name and host resolves; an unknown host yields
+   enabled; a client active open with that service name, host **and the registered port** resolves
+   (the same open with an unspecified or different port is refused, 5.1); an unknown host yields
    Session ID NIL and the client process destroys itself after an "open failed" log.
 8. UDP session: an active open returns CONF_OPEN at the same simulation time; the first datagram from
    the client to a passive server session produces IND_OPEN at the server, then data; the client's local
