@@ -615,7 +615,7 @@ Time (sec)`, `IP.Number of Hops`, ... - with no node path anywhere. Not one per-
 registers locally has no capture route today.**
 
 That is the single biggest constraint on what a case can compare, and it is not a tooling detail.
-Reading the installed coax MAC shows it registers eleven statistics `OPC_STAT_LOCAL` and exactly
+Reading the installed coax MAC shows it registers twelve statistics `OPC_STAT_LOCAL` and exactly
 one of them, `Ethcoax.Delay (sec)`, a second time `OPC_STAT_GLOBAL`. Our module makes the same
 split, which is a fidelity check that passed - but it means one capturable number per coax
 scenario. `StatTarget::opnet_unreachable` records that per statistic, so a case can still compare a
