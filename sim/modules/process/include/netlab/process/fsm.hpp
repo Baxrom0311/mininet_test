@@ -8,6 +8,7 @@
 #include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "netlab/core/time.hpp"
@@ -20,6 +21,10 @@ struct AttrDef {
     AttrValue default_value;
     std::string units;
     std::string doc;
+    // Symbolic values of a numeric attribute: the display string and the number a model reads
+    // through op_ima_obj_attr_get. The real simple_source pairs "Infinity" with -1.0, and its
+    // code branches on exactly that value, so the mapping is per attribute, not global.
+    std::vector<std::pair<std::string, double>> symbols;
 };
 
 struct StateDef {

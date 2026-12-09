@@ -1164,11 +1164,24 @@ KpStatus op_ima_obj_attr_get(ObjId obj, std::string_view name, std::int64_t& out
     out = *i;
     return {};
 }
+namespace {
+// A string-valued attribute read as a number resolves through the attribute's own symbol list
+// first ("Infinity" -> -1.0 for the source's start and stop times).
+KpResult<double> attr_number(ProcessorModule& m, ObjId obj, std::string_view name, const AttrValue& v) {
+    if (v.index() == 2)
+        if (auto sym = m.network().attr_symbol(obj, name, std::get<2>(v))) return *sym;
+    auto d = attr_as_double(v);
+    if (!d) return kp_fail(KpError::TypeMismatch);
+    return *d;
+}
+}  // namespace
+
 KpStatus op_ima_obj_attr_get(ObjId obj, std::string_view name, double& out) {
+    NETLAB_KP_CTX(m);
     auto v = op_ima_obj_attr_get(obj, name);
     if (!v) return kp_fail(v.error());
-    auto d = attr_as_double(*v);
-    if (!d) return kp_fail(KpError::TypeMismatch);
+    auto d = attr_number(*m, obj, name, *v);
+    if (!d) return kp_fail(d.error());
     out = *d;
     return {};
 }
@@ -1207,9 +1220,10 @@ KpStatus op_ima_obj_attr_get(ObjId obj, std::string_view name, bool& out) {
     return {};
 }
 KpResult<double> op_ima_obj_attr_get_dbl(ObjId obj, std::string_view name) {
-    double d = 0;
-    if (auto r = op_ima_obj_attr_get(obj, name, d); !r) return kp_fail(r.error());
-    return d;
+    NETLAB_KP_CTX(m);
+    auto v = op_ima_obj_attr_get(obj, name);
+    if (!v) return kp_fail(v.error());
+    return attr_number(*m, obj, name, *v);
 }
 KpResult<std::int32_t> op_ima_obj_attr_get_int32(ObjId obj, std::string_view name) {
     int i = 0;

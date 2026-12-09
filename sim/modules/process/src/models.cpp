@@ -38,13 +38,16 @@ const FsmDef& SimpleSource::table() {
             {"generate", "generate", "", "", "tr_generate"},
         };
         d.attributes = {
-            {"Packet Interarrival Time", AttrValue{std::string("exponential (1.0)")}, "seconds", "distribution of the time between packets"},
-            {"Packet Size", AttrValue{std::string("constant (1024)")}, "bits", "distribution of the packet size"},
-            {"Packet Format", AttrValue{std::string("NONE")}, "", "NONE = unformatted"},
-            {"Start Time", AttrValue{10.0}, "seconds", "Infinity disables the source"},
-            {"Stop Time", AttrValue{std::string("Infinity")}, "seconds", ""},
+            {"Packet Interarrival Time", AttrValue{std::string("constant (1.0)")}, "seconds",
+             "distribution of the time between packets", {}},
+            {"Packet Size", AttrValue{std::string("constant (1024)")}, "bits", "distribution of the packet size", {}},
+            {"Packet Format", AttrValue{std::string("NONE")}, "", "NONE = unformatted", {}},
+            {"Start Time", AttrValue{10.0}, "secs", "Infinity disables the source", {{"Infinity", kInfiniteTime}}},
+            {"Stop Time", AttrValue{std::string("Infinity")}, "secs", "Infinity = until the end of the run",
+             {{"Infinity", kInfiniteTime}}},
         };
-        d.state_vars = {"Distribution interarrival", "Distribution size", "Evhandle next", "Stathandle pkts, bits"};
+        d.state_vars = {"Distribution interarrival", "Distribution size", "Evhandle next",
+                        "Stathandle bitssec, pktssec, pksize, interarr"};
         d.temp_vars = {"Packet pk", "double size"};
         d.intrpts.begsim = true;
         d.doc = "Ideal packet source: packets of a random size at random intervals on output stream 0.";
@@ -61,28 +64,33 @@ void SimpleSource::bind(Binder& b) {
 
 void SimpleSource::init_enter() {
     const ObjId self_id = op_id_self().value_or(kInvalidObjId);
-    auto ia = op_dist_load_from_string(attr_string(self_id, "Packet Interarrival Time", "exponential (1.0)"));
+    auto ia = op_dist_load_from_string(attr_string(self_id, "Packet Interarrival Time", "constant (1.0)"));
     auto sz = op_dist_load_from_string(attr_string(self_id, "Packet Size", "constant (1024)"));
     if (ia) interarrival_ = *ia;
     if (sz) size_ = *sz;
     format_ = attr_string(self_id, "Packet Format", "NONE");
-    const double start = attr_double(self_id, "Start Time", 10.0);
-    const double stop = attr_double(self_id, "Stop Time", std::numeric_limits<double>::infinity());
-    pkts_ = op_stat_reg("Traffic Source.Traffic Sent (packets)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).value_or(Stathandle{});
-    bits_ = op_stat_reg("Traffic Source.Traffic Sent (bits)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).value_or(Stathandle{});
-    gpkts_ = op_stat_reg("Traffic Source.Traffic Sent (packets)", OPC_STAT_INDEX_NONE, OPC_STAT_GLOBAL).value_or(Stathandle{});
-    gbits_ = op_stat_reg("Traffic Source.Traffic Sent (bits)", OPC_STAT_INDEX_NONE, OPC_STAT_GLOBAL).value_or(Stathandle{});
-    if (!std::isfinite(start) || !interarrival_ || !size_) return;  // disabled source
+    double start = attr_double(self_id, "Start Time", 10.0);
+    const double stop = attr_double(self_id, "Stop Time", kInfiniteTime);
+    // the four local statistics of the model's "Generator" group
+    bitssec_ = op_stat_reg("Generator.Traffic Sent (bits/sec)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).value_or(Stathandle{});
+    pktssec_ =
+        op_stat_reg("Generator.Traffic Sent (packets/sec)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).value_or(Stathandle{});
+    pksize_ = op_stat_reg("Generator.Packet Size (bits)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL).value_or(Stathandle{});
+    interarr_ = op_stat_reg("Generator.Packet Interarrival Time (secs)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL)
+                    .value_or(Stathandle{});
+    if (stop <= start && stop != kInfiniteTime) start = kInfiniteTime;  // nothing to generate
+    if (start == kInfiniteTime || !interarrival_ || !size_) return;     // disabled source
     start_ = SimTime::from_seconds(std::max(start, 0.0));
     const SimTime now = op_sim_time().value_or(SimTime{});
     if (start_ < now) start_ = now;
     next_ = op_intrpt_schedule_self(start_, kCodeStart).value_or(Evhandle{});
-    if (std::isfinite(stop)) {
+    if (stop != kInfiniteTime) {
         stop_at_infinity_ = false;
         stop_ = SimTime::from_seconds(std::max(stop, 0.0));
         if (stop_ < start_) stop_ = start_;
         (void)op_intrpt_schedule_self(stop_, kCodeStop);
     }
+    next_gap_ = std::max(0.0, op_dist_outcome(*interarrival_).value_or(0.0));
 }
 
 bool SimpleSource::is_stop() const { return op_intrpt_code().value_or(0) == kCodeStop; }
@@ -96,22 +104,25 @@ void SimpleSource::generate_exit() {
     if (code != kCodeStart && code != kCodeGenerate) return;
     if (!stop_at_infinity_ && op_sim_time().value_or(SimTime{}) >= stop_) return;
     const double raw = op_dist_outcome(*size_).value_or(0.0);
-    const std::uint64_t bits = raw <= 0.0 ? 0 : static_cast<std::uint64_t>(std::llround(raw));
+    const double rounded = raw <= 0.0 ? 0.0 : std::ceil(raw);  // the model rounds the size up
+    const std::uint64_t bits = static_cast<std::uint64_t>(rounded);
     KpResult<packet::Packet> pk = (format_.empty() || format_ == "NONE") ? op_pk_create(bits) : op_pk_create_fmt(format_);
     if (!pk) return;
     if (!(format_.empty() || format_ == "NONE")) (void)op_pk_total_size_set(*pk, bits);
-    (void)op_stat_write(pkts_, 1.0);
-    (void)op_stat_write(bits_, static_cast<double>(bits));
-    (void)op_stat_write(gpkts_, 1.0);
-    (void)op_stat_write(gbits_, static_cast<double>(bits));
+    (void)op_stat_write(pktssec_, 1.0);
+    (void)op_stat_write(pktssec_, 0.0);
+    (void)op_stat_write(bitssec_, rounded);
+    (void)op_stat_write(bitssec_, 0.0);
+    (void)op_stat_write(pksize_, rounded);
+    (void)op_stat_write(interarr_, next_gap_);
     ++sent_;
     (void)op_pk_send(std::move(*pk), 0);
     schedule_next();
 }
 
 void SimpleSource::schedule_next() {
-    const double gap = std::max(0.0, op_dist_outcome(*interarrival_).value_or(0.0));
-    const SimTime at = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(gap);
+    next_gap_ = std::max(0.0, op_dist_outcome(*interarrival_).value_or(0.0));
+    const SimTime at = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(next_gap_);
     if (!stop_at_infinity_ && at >= stop_) return;
     next_ = op_intrpt_schedule_self(at, kCodeGenerate).value_or(Evhandle{});
 }
@@ -144,7 +155,7 @@ const FsmDef& AcbFifo::table() {
             {"svc_compl", "svc_start", "QUEUE_NOT_EMPTY", "", "tr_8"},
             {"svc_compl", "idle", "default", "", "tr_9"},
         };
-        d.attributes = {{"service_rate", AttrValue{9600.0}, "bits/sec", "bits completing service per second"}};
+        d.attributes = {{"service_rate", AttrValue{9600.0}, "bits/sec", "bits completing service per second", {}}};
         d.state_vars = {"int server_busy", "double service_rate", "Objid own_id"};
         d.temp_vars = {"Packet pk", "uint64 pk_len", "double pk_svc_time", "int insert_ok"};
         d.intrpts.begsim = true;

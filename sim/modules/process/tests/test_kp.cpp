@@ -114,7 +114,8 @@ TEST_CASE("op_prg lists, memory and string utilities") {
 TEST_CASE("attribute value conversions") {
     CHECK(*attr_as_double(AttrValue{std::string("9,600")}) == 9600.0);
     CHECK(*attr_as_int(AttrValue{std::string(" 42 ")}) == 42);
-    CHECK(*attr_as_double(AttrValue{std::string("Infinity")}) == std::numeric_limits<double>::infinity());
+    // symbolic values do not parse generically: they resolve through the attribute's own symbols
+    CHECK(!attr_as_double(AttrValue{std::string("Infinity")}).has_value());
     CHECK(!attr_as_double(AttrValue{std::string("abc")}));
     CHECK(*attr_as_int(AttrValue{2.9}) == 2);
     CHECK(*attr_as_objid(AttrValue{std::int64_t{7}}) == 7u);
@@ -544,4 +545,77 @@ TEST_CASE("typed indexed-field KPs, queue timestamps, stream indices and the new
     CHECK(ev_seen <= net.sim().events_executed());  // op_ev_count reports the kernel's counter
     CHECK(net.sim().events_executed() > 0);
     CHECK(net.module(am)->interrupts_handled() == 1);  // begsim only: the self interrupts were cleared
+}
+
+TEST_CASE("attribute defaults and symbolic values come from the process model") {
+    Network net({.seed = 1});
+    models::register_std_models(net.models());
+    ModuleAttrs sa;
+    sa.process_model = "simple_source";
+    const ObjId n = *net.add_node("n", 0);
+    const ObjId src = *net.add_module(n, "gen", ModuleKind::Processor, sa);
+    // the model's defaults are published, with the real values and units
+    CHECK(*net.attr(src, "Packet Interarrival Time") == AttrValue{std::string("constant (1.0)")});
+    CHECK(*net.attr(src, "Packet Size") == AttrValue{std::string("constant (1024)")});
+    CHECK(*net.attr(src, "Start Time") == AttrValue{10.0});
+    CHECK(*net.attr(src, "Stop Time") == AttrValue{std::string("Infinity")});
+    // "Infinity" is this attribute's symbol for -1.0, which is what a model compares against
+    CHECK(net.attr_symbol(src, "Stop Time", "Infinity") == -1.0);
+    CHECK(net.attr_symbol(src, "Start Time", "Infinity") == -1.0);
+    CHECK(!net.attr_symbol(src, "Packet Size", "Infinity").has_value());
+    CHECK(!net.attr_symbol(src, "Stop Time", "Nope").has_value());
+
+    double stop = 0, start = 0;
+    bool thousands = false;
+    auto probe = add_scripted(net, "probe");
+    const ObjId pm = add_proc(net, "n", "probe", "probe");
+    net.set_attr(pm, "rate", AttrValue{std::string("9,600")});
+    probe->on_init = [&](Process&) {
+        REQUIRE(op_ima_obj_attr_get(src, "Stop Time", stop));
+        REQUIRE(op_ima_obj_attr_get(src, "Start Time", start));
+        double rate = 0;
+        thousands = op_ima_obj_attr_get(pm, "rate", rate).has_value() && rate == 9600.0;
+    };
+    REQUIRE(net.run_until(sec(1)));
+    CHECK(stop == -1.0);
+    CHECK(start == 10.0);
+    CHECK(thousands);  // OPNET stores "9,600" next to the number; the separator still parses
+}
+
+TEST_CASE("simple_source statistics, interarrival default and size rounding") {
+    Network net({.seed = 4});
+    models::register_std_models(net.models());
+    ModuleAttrs sa;
+    sa.process_model = "simple_source";
+    const ObjId n = *net.add_node("n", 0);
+    const ObjId src = *net.add_module(n, "gen", ModuleKind::Processor, sa);
+    std::vector<Event> log;
+    auto consumer = add_scripted(net, "consumer", &log);
+    const ObjId dst = add_proc(net, "n", "consumer", "consumer");
+    (void)consumer;
+    REQUIRE(net.add_stream(src, dst, StreamAttrs{.src_index = 0, .dest_index = 0}));
+    net.set_attr(src, "Start Time", AttrValue{0.0});
+    net.set_attr(src, "Packet Size", AttrValue{std::string("uniform (100.5, 100.5)")});
+    REQUIRE(net.run_until(sec(4.5)));
+    REQUIRE(net.errors().empty());
+    // default interarrival is constant (1.0): packets at 0, 1, 2, 3, 4 s
+    std::vector<double> times;
+    for (const Event& e : log) times.push_back(e.time.seconds());
+    CHECK(times == std::vector<double>{0, 1, 2, 3, 4});
+    for (const Event& e : log) CHECK(e.pk_bits == 101);  // ceil(100.5), not llround
+
+    const auto* bits = net.local_stat(src, "Generator.Traffic Sent (bits/sec)");
+    const auto* pkts = net.local_stat(src, "Generator.Traffic Sent (packets/sec)");
+    const auto* size = net.local_stat(src, "Generator.Packet Size (bits)");
+    const auto* gap = net.local_stat(src, "Generator.Packet Interarrival Time (secs)");
+    REQUIRE((bits && pkts && size && gap));
+    CHECK(bits->size() == 10);  // value then 0.0 per packet
+    CHECK(pkts->size() == 10);
+    CHECK(size->size() == 5);
+    CHECK((*size)[0].value == 101.0);
+    CHECK(gap->size() == 5);
+    CHECK((*gap)[0].value == 1.0);
+    // and none of bursty_source's statistic names
+    CHECK(net.local_stat(src, "Traffic Source.Traffic Sent (packets)") == nullptr);
+    CHECK(net.global_stat_names().empty());
 }

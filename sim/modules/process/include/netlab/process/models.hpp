@@ -12,11 +12,14 @@
 
 namespace netlab::process::models {
 
-// Attributes: "Packet Interarrival Time" (distribution string, default "exponential (1.0)"),
-// "Packet Size" (bits, distribution string, default "constant (1024)"), "Packet Format"
-// ("NONE" = unformatted), "Start Time" (seconds, default 0), "Stop Time" (seconds or
-// "Infinity"). Packets leave on output stream 0.
-// Statistics: "Traffic Source.Traffic Sent (packets)" / "(bits)" local, plus global copies.
+// Attributes, defaults and units as in the studied model: "Packet Interarrival Time"
+// ("constant (1.0)", seconds), "Packet Size" ("constant (1024)", bits), "Packet Format"
+// ("NONE" = unformatted), "Start Time" (10.0 secs), "Stop Time" ("Infinity" secs); for both
+// times the symbol "Infinity" is the number -1.0, which disables the source resp. lets it run
+// to the end. Packets leave on output stream 0, their size is rounded up.
+// Statistics (local, group "Generator"): "Traffic Sent (bits/sec)", "Traffic Sent
+// (packets/sec)", "Packet Size (bits)", "Packet Interarrival Time (secs)".
+// The state structure is ours; the attributes, statistics and arithmetic are the model's.
 class SimpleSource final : public Process {
 public:
     static const FsmDef& table();
@@ -31,12 +34,15 @@ private:
     bool is_stop() const;
     void schedule_next();
 
+    static constexpr double kInfiniteTime = -1.0;  // the value behind the symbol "Infinity"
+
     std::optional<rng::Distribution> interarrival_, size_;
     std::string format_;
     SimTime start_{}, stop_{};
     bool stop_at_infinity_ = true;
+    double next_gap_ = 0;  // interarrival outcome that scheduled the next packet
     Evhandle next_{};
-    Stathandle pkts_, bits_, gpkts_, gbits_;
+    Stathandle bitssec_, pktssec_, pksize_, interarr_;
     std::uint64_t sent_ = 0;
 };
 

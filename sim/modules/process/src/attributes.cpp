@@ -29,13 +29,18 @@ std::optional<double> parse_double(std::string_view s) {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
     while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) s.remove_suffix(1);
     if (s.empty()) return std::nullopt;
-    if (s == "Infinity" || s == "infinity" || s == "inf") return std::numeric_limits<double>::infinity();
-    if (s == "-Infinity" || s == "-infinity" || s == "-inf") return -std::numeric_limits<double>::infinity();
+    // Symbolic values such as "Infinity" are per-attribute symbols whose number comes from the
+    // model's AttrDef (Network::attr_symbol), not from a global convention: the real
+    // simple_source pairs "Infinity" with -1.0. They do not parse here.
     // OPNET writes thousands separators ("9,600"); strip them.
     std::string clean;
     clean.reserve(s.size());
     for (char c : s)
         if (c != ',') clean.push_back(c);
+    // std::from_chars accepts "inf"/"nan"; an attribute string is a plain decimal number here
+    for (char c : clean)
+        if (!(c == '+' || c == '-' || c == '.' || c == 'e' || c == 'E' || (c >= '0' && c <= '9')))
+            return std::nullopt;
     double d = 0;
     const char* b = clean.data();
     const char* e = b + clean.size();

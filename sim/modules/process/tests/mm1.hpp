@@ -63,8 +63,10 @@ inline Mm1Result run_mm1(const Mm1Config& c) {
     Mm1Result r;
     r.errors = net.errors().size();
     if (const auto* d = net.local_stat(sink, "Traffic Sink.End-to-End Delay (seconds)")) r.delays = *d;
-    if (const auto* a = net.local_stat(src, "Traffic Source.Traffic Sent (packets)"))
-        for (const auto& s : *a) r.arrivals.push_back(s.time);
+    // the source writes "Generator.Traffic Sent (packets/sec)" as 1.0 then 0.0 per packet
+    if (const auto* a = net.local_stat(src, "Generator.Traffic Sent (packets/sec)"))
+        for (const auto& s : *a)
+            if (s.value == 1.0) r.arrivals.push_back(s.time);
     if (const auto* d = net.local_stat(sink, "Traffic Sink.Traffic Received (packets)"))
         for (const auto& s : *d) r.departures.push_back(s.time);
     r.q_pksize_avg = net.module(q)->subqueues()[0].stat(QStat::PkSizeAvg, end);

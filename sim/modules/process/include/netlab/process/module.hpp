@@ -340,6 +340,10 @@ public:
     bool attr_exists(ObjId obj, std::string_view name) const;
     void set_sim_attr(std::string_view name, AttrValue v);
     std::optional<AttrValue> sim_attr(std::string_view name) const;
+    // Numeric value of a symbolic attribute value ("Infinity" -> -1.0 for the source's Start
+    // Time), as the object's own process model declares it in its AttrDef. Per attribute, never
+    // global.
+    std::optional<double> attr_symbol(ObjId obj, std::string_view name, std::string_view text) const;
     void use_attr_store(std::shared_ptr<AttrStore> s) { attrs_ = std::move(s); }
     AttrStore& attr_store() { return *attrs_; }
 

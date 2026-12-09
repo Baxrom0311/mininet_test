@@ -70,6 +70,12 @@ KpResult<ObjId> Network::add_module(ObjId node, std::string name, ModuleKind kin
         }
     }
     attrs_->set(id, "process model", AttrValue{attrs.process_model});
+    {  // the model's attribute defaults, unless the caller set them already
+        std::unique_ptr<Process> probe = (*f)();
+        if (probe)
+            for (const AttrDef& a : probe->fsm().attributes)
+                if (!attrs_->exists(id, a.name)) attrs_->set(id, a.name, a.default_value);
+    }
     attrs_->set(id, "begsim intrpt", AttrValue{static_cast<std::int64_t>(intr.begsim ? 1 : 0)});
     attrs_->set(id, "endsim intrpt", AttrValue{static_cast<std::int64_t>(intr.endsim ? 1 : 0)});
     attrs_->set(id, "failure intrpts", AttrValue{std::string(to_string(intr.failure))});
@@ -234,6 +240,20 @@ void Network::apply_stream_attr(ObjId stream_id, std::string_view name, const At
 }
 std::optional<AttrValue> Network::attr(ObjId obj, std::string_view name) const { return attrs_->get(obj, name); }
 bool Network::attr_exists(ObjId obj, std::string_view name) const { return attrs_->exists(obj, name); }
+std::optional<double> Network::attr_symbol(ObjId obj, std::string_view name, std::string_view text) const {
+    const ProcessorModule* m = module(obj);
+    if (!m) return std::nullopt;
+    const Process* p = m->process(m->root());
+    if (!p) return std::nullopt;
+    for (const AttrDef& a : p->fsm().attributes) {
+        if (a.name != name) continue;
+        for (const auto& [sym, value] : a.symbols)
+            if (sym == text) return value;
+        return std::nullopt;
+    }
+    return std::nullopt;
+}
+
 void Network::set_sim_attr(std::string_view name, AttrValue v) { sim_attrs_[std::string(name)] = std::move(v); }
 std::optional<AttrValue> Network::sim_attr(std::string_view name) const {
     auto it = sim_attrs_.find(name);
