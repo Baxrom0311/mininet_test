@@ -40,7 +40,13 @@ TEST_CASE("spec 18.1: `ip router parameters` defaults and symbol maps") {
     REQUIRE(attr(v, "Extended ACL Configuration").default_label == "None");
     REQUIRE(attr(v, "Prefix Filter Configuration").default_label == "None");
     REQUIRE(attr(v, "Route Map Configuration").default_label == "None");
-    REQUIRE(find_attr(v, "Default Gateway") != nullptr);  // present but not supported
+    // Present but not supported, and its default label is `Unassigned`: the model's own read
+    // tests the string against exactly that (spec 18.1).
+    REQUIRE(attr(v, "Default Gateway").default_label == "Unassigned");
+    // `(....)` is OPNET's placeholder label for a populated compound attribute, not a word.
+    REQUIRE(attr(v, "Administrative Weights").default_label == "(....)");
+    // The ATTRIBUTE default is None; a node model's row named `Loopback` is row content.
+    REQUIRE(attr(v, "Loopback Interfaces").default_label == "None");
 }
 
 TEST_CASE("spec 18.1/6.2: the correction -- the attribute default and the creation value differ") {
@@ -79,6 +85,7 @@ TEST_CASE("spec 18.3: the static routing table has seven columns on a router and
     const auto& v6 = v6_static_routing_table_columns_host();
     REQUIRE(v6.size() == 4);
     REQUIRE(v6[1].name == "Prefix Length");
+    REQUIRE(v6[1].default_value == 64);  // a plain integer default of 64, not 0
     REQUIRE(v6[3].default_value == 1);
 }
 

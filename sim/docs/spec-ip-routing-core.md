@@ -2727,15 +2727,15 @@ it only when it adds a value, a symbol map or a correction.
 | `Autonomous System Number` | **`Auto Assigned`** (the integer −1) | auto means "allocate one" |
 | `Static Routing Table` | **`None`** | columns in 18.3 |
 | `Default Network(s)` | **`None`** | classful networks that become default candidates (10.4) |
-| `Default Gateway` | — | present but **not supported**; a warning is logged if it is set |
+| `Default Gateway` | **`Unassigned`** | present but **not supported**; a warning is logged if it is set, and the read tests the text against exactly `Unassigned` |
 | `Multipath Routes Threshold` | **`Unlimited`** = −1 | symbol map: Unlimited = **−1**, `1` = 1, `2` = 2, `3` = 3 |
 | `Load Balancing Options` | **`Destination-Based`** | symbol map: `Packet-Based` = **0**, `Destination-Based` = **1** |
-| `Administrative Weights` | a per-protocol table | 18.4 |
+| `Administrative Weights` | **`(....)`** | OPNET's placeholder label for a populated compound, not a word; the contents are the per-protocol table of 18.4 |
 | `Extended ACL Configuration` | `None` | |
 | `Prefix Filter Configuration` | `None` | |
 | `Route Map Configuration` | `None` | |
 | `Interface Information` | one row per physical interface | the routing-relevant columns in 18.5 |
-| `Loopback Interfaces` | one row named `Loopback` | also carries `Static Routing Table`, `Extended ACL Configuration`, `Prefix Filter Configuration` |
+| `Loopback Interfaces` | **`None`** | a node model may ship a row named `Loopback`, which is the row's content and not this attribute's default; the row also carries `Static Routing Table`, `Extended ACL Configuration`, `Prefix Filter Configuration` |
 
 VERIFIED [ip_dispatch.pr.m, each default recovered from the model file; the two symbol maps
 recovered as (label, value) pairs from the attribute's binary symbol table;
@@ -2796,8 +2796,8 @@ because mistaking one for the other is exactly how a wrong default gets implemen
 | `VRF Name` | `None` |
 
 `ip host parameters` → `V6 Static Routing Table`: `Destination Address` (`Specify ...`),
-`Prefix Length`, `Next Hop` (`Specify ...`), `Administrative Weight` default **1** (a plain integer,
-no symbol map).
+`Prefix Length` default **64** (a plain integer), `Next Hop` (`Specify ...`),
+`Administrative Weight` default **1** (a plain integer, no symbol map).
 
 VERIFIED [ip_dispatch.pr.m: each default decoded from the attribute's own default record and symbol
 table at the offsets of the two definitions; the two blocks are told apart by their enclosing

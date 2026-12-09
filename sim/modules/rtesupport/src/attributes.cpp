@@ -18,15 +18,20 @@ const std::vector<AttrSpec>& ip_router_parameters() {
         sym("Autonomous System Number", "Auto Assigned", -1, {{"Auto Assigned", -1}}),
         text("Static Routing Table", "None"),
         text("Default Network(s)", "None"),
-        text("Default Gateway", "None"),  // present but not supported; a warning is logged
+        // Present but not supported; a warning is logged. The default label is `Unassigned`, and
+        // the model's own read tests the string against exactly that (spec 18.1).
+        text("Default Gateway", "Unassigned"),
         sym("Multipath Routes Threshold", "Unlimited", -1, {{"Unlimited", -1}, {"1", 1}, {"2", 2}, {"3", 3}}),
         sym("Load Balancing Options", "Destination-Based", 1, {{"Packet-Based", 0}, {"Destination-Based", 1}}),
-        text("Administrative Weights", "Default"),
+        // `(....)` is the placeholder label of a populated compound attribute, not a word.
+        text("Administrative Weights", "(....)"),
         text("Extended ACL Configuration", "None"),
         text("Prefix Filter Configuration", "None"),
         text("Route Map Configuration", "None"),
         text("Interface Information", "Default"),
-        text("Loopback Interfaces", "Loopback"),
+        // The ATTRIBUTE's default is None. A node model may ship a row named `Loopback`, which is
+        // the row's content and not this default (spec 18.1).
+        text("Loopback Interfaces", "None"),
     };
     return v;
 }
@@ -58,7 +63,7 @@ const std::vector<AttrSpec>& static_routing_table_columns_host() {
 const std::vector<AttrSpec>& v6_static_routing_table_columns_host() {
     static const std::vector<AttrSpec> v = {
         text("Destination Address", "Specify ..."),
-        num("Prefix Length", 0),
+        num("Prefix Length", 64),
         text("Next Hop", "Specify ..."),
         num("Administrative Weight", 1),
     };
