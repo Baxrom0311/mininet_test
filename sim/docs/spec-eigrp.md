@@ -893,8 +893,25 @@ table exist, and `eigrp_offsets_apply(tlv, intf_info, direction)` is called on e
 `[root.c]` (`eigrp_offset_lists_read` reads `Access List`, `Direction`, `Offset` per row).
 The trace label is `eigrp_offsets`. **VERIFIED** `[as.c]`.
 
-**UNVERIFIED**: exactly which TLV field the offset is added to (cost only, or delay as well) — I did
-not read the body of `eigrp_offsets_apply` (`[as.c]` lines 5614–5700). See §22.
+`eigrp_offsets_apply(tlv, intf_info, direction)` **VERIFIED** `[as.c]`:
+
+```
+if tlv.cost == EIGRPC_INFINITE_METRIC: return        # never raise an already-infinite cost
+
+for table in [ intf_info->offset_table, as_params->offset_tbl_ptr ]:   # interface first, then process
+    for entry in table, in configured row order:
+        if entry.offset == 0:              continue
+        if entry.direction != direction:   continue
+        if Ip_Acl_Apply_Route(entry.access_list, tlv.destination, mask) is TRUE:
+            tlv.delay += entry.offset / EIGRPC_METRIC_COEFFICIENT       # offset/256, in 10 µs units
+            tlv.cost  += entry.offset                                   # the scaled metric
+            return                                                     # first match wins, overall
+```
+
+Three properties worth noting: the interface table takes precedence over the process table and the
+search stops at the **first** matching row in either; the offset is added to the *scaled* cost but
+to the delay only after dividing by 256, so that re-deriving the cost from the components reproduces
+the same number; and an offset of 0 is skipped rather than applied. **VERIFIED** `[as.c]`.
 
 ### 7.7 IGRP: the shared part
 
@@ -909,3 +926,730 @@ computes the IGRP metric and multiplies by `EIGRPC_METRIC_COEFFICIENT`. **VERIFI
 IGRP's own update record and its timer ICI are given in §14.3 for completeness. Everything else
 about IGRP (periodic updates, flash updates, holddown, poison reverse, the three timers) is **out of
 scope for this document** and not needed by the EIGRP port. **UNVERIFIED** beyond the packet format.
+
+---
+
+## 8. DUAL as OPNET implements it
+
+### 8.1 Vocabulary mapped onto the structures
+
+| DUAL term | OPNET field | note |
+|---|---|---|
+| computed distance *D* over a route | `EigrpT_Route.cost` | our own metric via that next hop |
+| reported distance *RD* of a neighbour | `EigrpT_Route.advertised_cost` | the cost the neighbour put in the TLV |
+| feasible distance *FD* | `EigrpT_Destination.fd` | lowest `cost` ever seen while passive |
+| current best metric | `EigrpT_Destination.best_cost` | can exceed `fd` after a successor's metric rises |
+| successor set | the first `successor_count` entries of `route_lptr` | all installed in the route table and in IP's FIB |
+| feasible successor set | entries `successor_count … route_count−1` | satisfy FC but are outside variance |
+| infeasible route | **not stored** | deleted the moment FC fails |
+| passive / active | `status` = `'P'` / `'A'` | |
+| outstanding replies | `query_count` | |
+
+**VERIFIED** `[eigrp.h]`, `[as.c]`.
+
+### 8.2 The feasibility condition
+
+OPNET tests the condition in two forms, and the asymmetry matters:
+
+- **On accepting a new route** (`eigrp_new_route_from_tlv_add`) and **on an update to an existing
+  route** (`eigrp_route_from_tlv_update`): the route is rejected / declared infeasible when
+  `tlv.cost >= dest->fd`, i.e. accepted only when `RD < FD`. **VERIFIED** `[as.c]`.
+- **When pruning after FD has dropped** (`eigrp_feasibility_check`, and the inner loop of
+  `eigrp_new_route_from_tlv_add`): a route is removed when `advertised_cost >= fd` in
+  `eigrp_feasibility_check` but when `advertised_cost > fd` in the inner loop of
+  `eigrp_new_route_from_tlv_add` and in `eigrp_redist_new_best_route_from_redistr_add`.
+  **VERIFIED** `[as.c]`, `[red.c]`.
+
+So a route whose reported distance equals the new FD exactly is kept by one path and dropped by
+another. Reproduce `>= fd` everywhere (that is the RFC's strict condition) and record it as
+deviation 19.3; the ambiguity only bites on exact ties.
+
+`eigrp_feasibility_check(dest, rte_dest)` **VERIFIED** `[as.c]`:
+
+```
+for i = 1; i < dest->route_count:            # route 0 is the successor, always kept
+    if route[i].advertised_cost >= dest->fd:  eigrp_route_remove(dest, rte_dest, i)   # no i++
+    else:                                     i++
+```
+
+### 8.3 Processing an Update
+
+`eigrp_as_update_process(tlvs, intf_index, intf_info, neighbour)` **VERIFIED** `[as.c]`, read in
+full. The outer loop pops TLVs from the head of the list:
+
+```
+updated  = []        # topology indices whose best cost changed → triggered UPDATE
+dual     = []        # topology indices that just went active   → triggered QUERY
+
+for each tlv (head first):
+    if tlv.type != EIGRPC_TYPE_IP_INTERNAL_ROUTE: fatal internal error
+    if an inbound route filter (interface, then process) rejects the prefix:
+        log under the eigrp_acl trace; destroy the TLV; continue
+    eigrp_offsets_apply(tlv, intf_info, In)
+    dest, topo_index = eigrp_topo_dest_for_update_find(tlv.destination, tlv.prefix_length)
+
+    # --- internal beats external, unconditionally ---
+    has_external = any route of dest carries ext_data        # scanned from index 0 normally,
+                                                             # from index 1 for a manual summary
+                                                             # (auto summaries are skipped entirely)
+    if has_external and tlv is internal:
+        if tlv.cost == infinite: destroy TLV; continue
+        delete the whole destination (it will be recreated below); dest = nil
+
+    if dest == nil:
+        if tlv.cost == infinite: destroy TLV; continue        # never create an unreachable dest
+        summary_list = eigrp_new_destination_from_tlv_add(tlv, intf_index, &new_index)
+        updated += new_index
+        updated += summary_list                               # the summary entry changed too
+    else:
+        if dest is a manual or auto summary: destroy TLV; continue   # summaries are never updated
+        if tlv.cost < infinite and tlv.cost >= dest->fd: destroy TLV; continue   # upstream, ignore
+        if dest->status == 'P':
+            route_index = index of the route whose successor_addr == tlv.next_hop, or none
+            if none:  changed = eigrp_new_route_from_tlv_add(dest, tlv, intf_index, topo_index)
+            else:     changed = eigrp_route_from_tlv_update(dest, route, tlv, intf_index,
+                                                            route_index, &went_active, topo_index)
+                      if went_active: dual += topo_index
+            if changed:
+                summary_list = eigrp_summary_dest_update(...)
+                updated += topo_index; updated += summary_list
+        else:                                                  # dest->status == 'A'
+            if a reply from this next hop is already queued: eigrp_reply_from_tlv_update(...)
+            if tlv.next_hop == route[0].successor_addr:         # the old successor
+                build a route from the TLV and insert it into the reply list in cost order,
+                WITHOUT touching query_count                    # the no-RTP work-around, §6.5
+    destroy the TLV
+
+# --- triggered messages ---
+if updated is non-empty:
+    if intf_info->split_hor_flag:  eigrp_messages_to_neighbors_send(intf_index, updated, UPDATE, nil)
+    else:                          eigrp_messages_to_neighbors_send(-1,         updated, UPDATE, nil)
+if dual is non-empty:
+    q = eigrp_messages_to_neighbors_send(-1, dual, QUERY, neighbour)   # exclude the sender
+    for each topo_index in dual: topology[topo_index].query_count = q
+
+if the route-table-size statistic is collected: write EIGRP AS.Routing Table Size
+```
+
+Note that `eigrp_as_update_process` does **not** re-sort the two destination lists even though it can
+insert destinations, whereas `eigrp_as_query_process` does. **VERIFIED** `[as.c]` (the sort calls
+exist only at the end of the query handler). Our port should sort in both; deviation 19.4.
+
+### 8.4 A new destination
+
+`eigrp_new_destination_from_tlv_add(tlv, intf_index, &insert_index)` **VERIFIED** `[as.c]`:
+
+```
+proto, admin = internal EIGRP proc id, Administrative Weight (Internal)
+
+route = new route
+route.successor_addr  = tlv.next_hop
+route.advertised_cost = tlv.cost
+route.intf_index      = intf_index
+route.hopcount        = tlv.hopcount + 1
+eigrp_metric_route_fields_fill(route, tlv, curr_metric_elements)
+route.cost      = eigrp_metric_compute(route.delay, route.bandwidth, route.reliability, route.load)
+route.connected = false
+if tlv carries ext_data:
+    route.ext_data = copy of it
+    proto, admin   = external EIGRP proc id, Administrative Weight (External)
+
+dest = new topology destination
+dest.dest_net_addr = tlv.destination ; dest.dest_net_mask = tlv.prefix_length
+dest.successor_count = 1 ; dest.route_count = 1
+dest.fd = dest.best_cost = route.cost
+eigrp_topo_table_dest_insert_sorted(topology_table, dest, &insert_index)
+#   an insert_index of OPC_INT_INVALID produces an ODB warning and nothing else
+
+rte_dest = new route-table destination with the same address/mask and route_count = 1
+insert rte_dest into route_table->dest_lptr AT insert_index ; num_destinations++
+append route to BOTH dest.route_lptr and rte_dest.route_lptr     # the same object
+
+summary_list = eigrp_summary_dest_update(as, module, dest, insert_index, new_dest = true)
+Eigrp_Support_Cmn_Rte_Table_Entry_Add(ip table, rte_dest, prefix, route.successor_addr,
+                                     port_info, route.cost, proto, admin, per-prefix array)
+return summary_list
+```
+
+So the very first route to a destination sets `FD = best_cost = cost` with no feasibility test at
+all — there is nothing to compare against. **VERIFIED** `[as.c]`.
+
+### 8.5 A new route to a known destination
+
+`eigrp_new_route_from_tlv_add(dest, tlv, intf_index, topo_index) -> bool` **VERIFIED** `[as.c]`,
+read in full. Returns true when the best cost changed (⇒ the destination goes into `updated`).
+
+```
+if tlv.cost >= dest->fd:  return false                    # infeasible: not even stored
+
+build route exactly as in §8.4 (cost, components, hop count, ext data)
+rte_dest = route_table->dest_lptr[topo_index]             # nil ⇒ fatal internal error
+
+if route.cost < dest->best_cost:
+    # ---- the new route wins ----
+    add it to IP's FIB (an Add, whether or not the old best was infinite)
+    if traffic_share == Minimum and the old best cost was finite:
+        delete from IP's FIB every leading route whose cost == the old best_cost
+        (walk the route-table list from the head, stop at the first mismatch)
+    dest->best_cost      = route.cost
+    old_successor_count  = dest->successor_count + 1
+    dest->successor_count = 1
+    dest->route_count++   ; insert route at the HEAD of dest->route_lptr
+    rte_dest->route_count++; insert route at the HEAD of rte_dest->route_lptr
+    if dest->best_cost < dest->fd:  dest->fd = dest->best_cost
+
+    for i = 1; i < dest->route_count:                     # re-apply FC and recount successors
+        if route[i].advertised_cost > dest->fd:
+            remove route[i] from the topology list; route_count--
+            if i < old_successor_count:
+                remove the same index from the route-table list; route_count--; old_successor_count--
+                if traffic_share == Balanced: delete it from IP's FIB
+            destroy the route                              # no i++
+        else:
+            if route[i].cost <= dest->best_cost * variance: dest->successor_count++
+            i++
+
+    for i = dest->successor_count; i < rte_dest->route_count:     # trim the route table
+        remove route-table entry i; rte_dest->route_count--
+        if traffic_share == Balanced: delete it from IP's FIB
+    return true
+
+else:
+    # ---- the new route is not the best ----
+    walk the list downwards from route_count-1 while route.cost < list[i].cost
+    insert the new route at i+1 ; dest->route_count++
+    if route.cost <= dest->best_cost * variance:
+        dest->successor_count++ ; rte_dest->route_count++
+        insert it into the route-table list at i+1
+        if traffic_share == Balanced or route.cost == dest->best_cost:
+            add it to IP's FIB
+    return false
+```
+
+Two sharp edges to copy or to deviate from deliberately:
+
+- the downward search `do { i--; } while (route.cost < list[i].cost)` has **no lower bound check**;
+  it is only safe because the `route.cost < best_cost` case was handled above, so `list[0].cost <=
+  route.cost` always holds. Keep the invariant or add the bound. **VERIFIED** `[as.c]`.
+- the FC re-check uses `> fd`, not `>= fd` (§8.2).
+
+### 8.6 An update to a route we already have
+
+`eigrp_route_from_tlv_update(dest, route, tlv, intf_index, route_index, &went_active, topo_index)`
+**VERIFIED** `[as.c]`, read in full:
+
+```
+went_active = false
+
+if dest->fd == infinite and tlv.cost == infinite:  return false        # nothing to do
+
+if tlv.cost >= dest->fd:
+    # ---- the route became infeasible ----
+    if dest->route_count == 1:
+        dest->status = 'A' ; went_active = true
+        update the route from the TLV (advertised_cost, hop count, components)
+        route.cost = eigrp_metric_compute(...)   ;  dest->best_cost = route.cost
+        Ip_Cmn_Rte_Table_Entry_Update(prefix, route.successor_addr, proto, port_info,
+                                      (int) dest->best_cost, rte_dest)
+        return false                              # an active destination is NOT advertised
+    else:
+        changed = eigrp_route_remove(dest, rte_dest, route_index)
+        if traffic_share == Minimum and old successor_count != 1 and changed:
+            add back to IP's FIB every leading route whose cost == the new best_cost
+        return changed
+
+else:
+    # ---- still feasible: recompute our own cost ----
+    update the route from the TLV ; old = route.cost
+    route.cost = eigrp_metric_compute(...)
+    if route.cost == old:                         return false
+    if route.cost <  old:
+        changed = eigrp_route_move_up(dest, rte_dest, route, route_index)
+        if route.cost < dest->fd:
+            dest->fd = route.cost ; eigrp_feasibility_check(dest, rte_dest)
+        if old == infinite:  add the route to IP's FIB (the destination became reachable again)
+        return changed
+    else:
+        return eigrp_route_move_down(dest, rte_dest, route, route_index)
+```
+
+Note that going active **does not reset** `fd`; `fd` keeps its old value and `best_cost` is set to
+the newly computed (worse) cost. The FIB entry is *updated in place* to the infeasible successor and
+metric rather than withdrawn, so traffic keeps using the old next hop while DUAL runs. **VERIFIED**
+`[as.c]`. The port's own choice (withdraw or keep) is deviation 19.5; keeping it reproduces OPNET.
+
+A real bug to know about: in the `route_count == 1` branch, `port_info` is passed to
+`Ip_Cmn_Rte_Table_Entry_Update` **uninitialised** — it is never assigned on that path. **VERIFIED**
+`[as.c]` (no assignment to `port_info` before the call). Our port must compute it; deviation 19.6.
+
+### 8.7 `eigrp_route_move_up` — a route's cost fell
+
+**VERIFIED** `[as.c]`, read in full. Returns true when the *best* cost changed.
+
+```
+if route_index == 0:
+    eigrp_successors_update(dest, rte_dest) ; return true
+
+new_index = route_index
+while new_index > 0 and route.cost < list[new_index-1].cost:  new_index--
+
+if new_index == route_index:                       # position unchanged
+    if route_index == dest->successor_count and route.cost <= best_cost * variance:
+        dest->successor_count++ ; insert into the route table at route_index
+        if traffic_share == Balanced or route.cost == best_cost:  add to IP's FIB
+    return false
+
+move the route from route_index to new_index in the topology list
+if route_index < dest->successor_count:
+    move it the same way in the route-table list
+elif new_index < dest->successor_count
+     or (new_index == dest->successor_count and route.cost <= best_cost * variance):
+    dest->successor_count++ ; insert into the route-table list at new_index
+    if traffic_share == Balanced:
+        add to IP's FIB
+    elif route.cost <= dest->best_cost:
+        add to IP's FIB
+        # and then delete from IP's FIB every later route whose cost > best_cost,
+        # walking from index 1 and stopping at the first route whose cost <= best_cost
+if new_index == 0:
+    eigrp_successors_update(dest, rte_dest) ; return true
+return false
+```
+
+### 8.8 `eigrp_route_move_down` — a route's cost rose
+
+**VERIFIED** `[as.c]`, read in full.
+
+```
+new_index = route_index
+while new_index + 1 < dest->route_count and route.cost > list[new_index+1].cost:  new_index++
+
+if new_index != route_index:
+    move the route from route_index to new_index in the topology list
+    if route_index < dest->successor_count:
+        if new_index < dest->successor_count:  move it the same way in the route-table list
+        else:
+            dest->successor_count-- ; remove it from the route-table list
+            if traffic_share == Balanced or route.cost <= dest->best_cost:
+                delete it from IP's FIB
+elif route_index + 1 == dest->successor_count and route_index != 0:
+    if route.cost > dest->best_cost * variance:
+        dest->successor_count-- ; remove it from the route-table list
+        if traffic_share == Balanced or route.cost <= dest->best_cost:
+            delete it from IP's FIB
+
+if route_index == 0:
+    eigrp_successors_update(dest, rte_dest) ; return true
+return false
+```
+
+### 8.9 `eigrp_successors_update` — recompute the successor set
+
+Called whenever route 0's cost changed. **VERIFIED** `[as.c]`, read in full.
+
+```
+route = list[0] ; old_cost = dest->best_cost ; dest->best_cost = route.cost
+
+if traffic_share == Balanced:
+    Ip_Cmn_Rte_Table_Entry_Update(prefix, route.successor_addr, proto, port_info,
+                                  (int) dest->best_cost, rte_dest)
+    #  port_info is UNINITIALISED here too — the same defect as §8.6
+
+if dest->successor_count == 0:
+    dest->successor_count = 1 ; append list[0] to the route-table list
+    add it to IP's FIB
+
+new_count = 1
+while new_count < dest->route_count:
+    r = list[new_count]
+    if r.cost <= dest->best_cost * variance:
+        new_count++
+        if new_count > dest->successor_count:
+            dest->successor_count++ ; append r to the route-table list
+            if traffic_share == Balanced or r.cost == dest->best_cost:  add r to IP's FIB
+    else:
+        break                                     # the list is cost-ordered
+
+while dest->successor_count > new_count:
+    r = remove the TAIL of the route-table list ; dest->successor_count--
+    if traffic_share == Balanced or old_cost <= r.cost:  delete r from IP's FIB
+```
+
+`port_info` is again read uninitialised on the Balanced path. **VERIFIED** `[as.c]`. Deviation 19.6
+covers both sites.
+
+### 8.10 `eigrp_route_remove` — drop one route
+
+**VERIFIED** `[as.c]`, read in full. Returns true when the best cost changed.
+
+```
+if route_index < dest->successor_count:
+    remove the entry from the route-table list ; rte_dest->route_count-- ; successor_count--
+    if (traffic_share == Balanced or route.cost == dest->best_cost)
+       and route.successor_addr != IpI_Default_Addr:
+        delete it from IP's FIB
+remove the entry from the topology list ; dest->route_count-- ; destroy the route
+
+if route_index == 0 and dest->route_count > 0:
+    if list[0].cost != dest->best_cost:
+        eigrp_successors_update(dest, rte_dest) ; return true
+
+if dest->route_count == 0:
+    dest->fd = dest->best_cost = EIGRPC_INFINITE_METRIC ; return true
+
+return false
+```
+
+The `successor_addr != IpI_Default_Addr` guard is how the model recognises a route that came from
+redistribution rather than from a neighbour; such a route was never installed by EIGRP and must not
+be withdrawn by EIGRP. **VERIFIED** `[as.c]` (the same guard appears in
+`eigrp_dual_computation_complete` and `eigrp_down_route_process`, there spelled as
+`update_ip_table`).
+
+---
+
+## 9. Queries, replies, the active/passive machine and SIA resolution
+
+### 9.1 The active/passive state machine
+
+Only two states exist per destination, held in `EigrpT_Destination.status`.
+
+| from | event | guard | action | to |
+|---|---|---|---|---|
+| `'P'` | an Update/Query from the current sole route reports `RD >= FD` | `route_count == 1` | set `best_cost` to the recomputed (worse) cost, update the FIB entry in place, add the destination to the DUAL list | `'A'` |
+| `'P'` | the successor is declared down (hold timer / link / node) | `route_count == 1` **and** at least one other neighbour exists anywhere | `fd = best_cost = infinite`; the route's `cost`, `advertised_cost` and `delay` all set to infinite; FIB entry updated in place | `'A'` |
+| `'P'` | the successor is declared down | `route_count == 1` **and** no other neighbour exists | run `eigrp_dual_computation_complete` immediately (there is nobody to query) | `'P'` |
+| `'P'` | anything else | — | local computation only (§8.5–8.10) | `'P'` |
+| `'A'` | a Reply arrives for this destination | `query_count > 1` after decrement | insert the reply into the cost-ordered reply list | `'A'` |
+| `'A'` | a Reply arrives | `query_count` reaches 0 | `eigrp_dual_computation_complete` | `'P'` |
+| `'A'` | an Update or Query arrives from a neighbour that already replied | — | `eigrp_reply_from_tlv_update` rewrites and re-sorts that reply; `query_count` unchanged | `'A'` |
+| `'A'` | an Update arrives from the *old successor* (route 0) | — | the no-RTP work-around: build a route and insert it into the reply list, `query_count` unchanged | `'A'` |
+| `'A'` | a Query arrives for this destination | — | reply immediately with our current (stale) information; the destination does **not** go active again | `'A'` |
+| `'A'` | a neighbour we are waiting for is declared down | that neighbour had not replied | `query_count--`, synthesise an infinite-metric reply from it; if `query_count` hits 0, complete DUAL | `'A'` or `'P'` |
+| `'A'` | a neighbour that had already replied is declared down | — | rewrite its reply to infinite and move it to the tail; `query_count` unchanged | `'A'` |
+
+**VERIFIED** `[as.c]`: `eigrp_route_from_tlv_update`, `eigrp_down_route_process`,
+`eigrp_reply_process`, `eigrp_dual_computation_complete`, `eigrp_as_query_process`,
+`eigrp_as_update_process`, `eigrp_stuck_in_active_check`.
+
+### 9.2 Sending queries
+
+Queries are produced only by `eigrp_messages_to_neighbors_send(excluded_intf, dests, QUERY, excl_nbr)`
+and `query_count` is set to that function's **return value**, which is the number of
+*(interface, neighbour)* pairs it sent to — **not** the number of messages, despite the local
+variable's name (the accumulation line that would have summed the per-neighbour message counts is
+commented out in the source and replaced by a plain `++`). **VERIFIED** `[as.c]`.
+
+```
+eigrp_messages_to_neighbors_send(excluded_intf_index, dests, type, exc_neighbour):
+    oms_routing_convergence_event_trigger(EIGRP, convergence_handle, now, nil)
+    count = 0
+    for i in 0 .. num_interfaces-1:
+        if i == excluded_intf_index: continue
+        for each neighbour of interface i, in list order:
+            if exc_neighbour != nil and neighbour.address == exc_neighbour.address: continue
+            eigrp_message_send(neighbour, interface i, i, dests, nil, type, all_routes = false)
+            count++                               # one per neighbour, regardless of how many
+                                                  # packets eigrp_message_send actually emitted
+    return count
+```
+
+So a query is sent to **every** neighbour on every interface except the excluded ones, including
+neighbours that are the destination's own feasible successors — OPNET does not restrict queries by
+split horizon. **VERIFIED** `[as.c]`.
+
+The exclusions actually used **VERIFIED** `[as.c]`:
+
+| trigger | `excluded_intf_index` | `exc_neighbour` |
+|---|---|---|
+| update processing drove a destination active | −1 (none) | the neighbour whose update did it |
+| query processing drove a destination active | −1 (none) | the neighbour whose query did it |
+| neighbour/link/node failure drove it active | −1 (none) | nil (the failed neighbour is already gone) |
+
+Note that a query triggered by another query excludes only the *sender*, not its whole interface,
+even though the comment in the source says it never queries back over the receiving interface.
+**VERIFIED** `[as.c]` (the call passes `EIGRPC_INVALID_INTF_INDEX`). Deviation 19.7.
+
+If `query_count` comes out as 0 (we had no other neighbour at all), the query handler calls
+`eigrp_dual_computation_complete` straight away. **VERIFIED** `[as.c]`.
+
+### 9.3 Processing a Query
+
+`eigrp_as_query_process(tlvs, intf_index, intf_info, src_addr, neighbour)` **VERIFIED** `[as.c]`,
+read in full. The handler sorts its outcomes into three lists, which the model's own comment names
+as three cases:
+
+```
+replied = []   # answer the query now
+updated = []   # our best cost changed too → also tell everyone else
+dual    = []   # we went active → query everyone else
+unreach = []   # TLVs for prefixes we have never heard of → reply with infinity
+
+for each tlv (head first):
+    if tlv.type != IP_INTERNAL_ROUTE: destroy TLV; break        # silently stops the loop
+    if an inbound filter rejects the prefix: log; destroy TLV; continue
+    eigrp_offsets_apply(tlv, intf_info, In)
+    dest, topo_index = eigrp_topology_table_binary_tree_search(tlv.destination,
+                                                               tlv.prefix_length, Dest_Type_Any)
+    if dest == nil:
+        unreach += tlv                                           # note: the TLV is NOT destroyed
+        continue
+
+    if dest->status != 'A':
+        route_index = index of the route whose successor_addr == tlv.next_hop, else "new"
+        if found:  changed = eigrp_route_from_tlv_update(dest, route, tlv, intf_index,
+                                                         route_index, &went_active, topo_index)
+        else:      changed = false ; went_active = false         # a query from a non-successor
+                                                                 # changes nothing
+    else:
+        if a queued reply from tlv.next_hop exists: eigrp_reply_from_tlv_update(...)
+        changed = false ; went_active = false                    # already active: just answer
+
+    if went_active:  dual    += topo_index
+    else:            replied += topo_index
+                     if changed: updated += topo_index
+    destroy the TLV
+
+if dual is non-empty:
+    q = eigrp_messages_to_neighbors_send(-1, dual, QUERY, neighbour)
+    for each topo_index in dual:
+        dest.query_count    = q
+        dest.query_neighbor = copy of src_addr        # remember whom to answer when DUAL ends
+        if q == 0: eigrp_dual_computation_complete(dest, replied, updated, delete_dests, topo_index)
+
+if replied or unreach is non-empty:
+    eigrp_reply_to_query_send(src_addr, intf_info, intf_index, replied, unreach)
+
+eigrp_summary_update(updated, delete_dests)
+if updated is non-empty: eigrp_messages_to_neighbors_send(-1, updated, UPDATE, nil)
+eigrp_dest_delete(topology_table, route_table, delete_dests)
+if the route-table-size statistic is collected: write EIGRP AS.Routing Table Size
+sort topology_table->dest_lptr and route_table->dest_lptr
+```
+
+Three consequences:
+
+- a query for an unknown prefix is answered with an explicit infinite-metric reply TLV, built by
+  `eigrp_msg_reply_unreach_dest_tlv_add` (§14.2). The incoming TLV is consumed there.
+  **VERIFIED** `[as.c]`, `[msg.c]`.
+- a query about a destination that is already active is answered immediately with our stale
+  information, which is what keeps OPNET from ever deadlocking on mutual queries. **VERIFIED**
+  `[as.c]`.
+- a malformed TLV type aborts the loop with `break`, leaving the remaining TLVs in the list; the
+  caller then writes a fatal internal error. **VERIFIED** `[as.c]` (the check after the loop).
+
+### 9.4 Replying
+
+`eigrp_reply_to_query_send(src_addr, intf_info, intf_index, replied, unreach)` searches the
+receiving interface's neighbour list for `src_addr` and, if found, calls `eigrp_message_send(...,
+REPLY, all_routes = false)`. If the neighbour has meanwhile disappeared, nothing is sent.
+**VERIFIED** `[as.c]`.
+
+`eigrp_delayed_replies_send(replied)` is the path used when a destination becomes passive *later*
+(after the last reply arrived, or after a failure resolved an SIA). It groups the destinations by
+`query_neighbor`, so one reply message per neighbour carries every destination that neighbour is
+waiting for. **VERIFIED** `[as.c]` (function present, grouping by neighbour over
+`intf_info->neighbors_lptr`).
+
+### 9.5 Processing a Reply
+
+`eigrp_as_reply_process(tlvs, intf_index, intf_info)` **VERIFIED** `[as.c]`, read in full:
+
+```
+for each tlv (head first):
+    if tlv.type != IP_INTERNAL_ROUTE: destroy TLV; break
+    dest, topo_index = binary search for (tlv.destination, tlv.prefix_length), Dest_Type_Explicit
+    if dest == nil or dest->query_count == 0:
+        destroy TLV; continue                    # a late reply from a neighbour we gave up on
+    if an inbound filter rejects the prefix:
+        dest->query_count--                      # DUAL still needs the count to reach zero
+        log; destroy TLV; continue
+    eigrp_offsets_apply(tlv, intf_info, In)
+    eigrp_reply_process(dest, tlv, intf_index, replied, updated, delete_dests, topo_index)
+    destroy TLV
+
+if replied is non-empty: eigrp_delayed_replies_send(replied)
+eigrp_summary_update(updated, delete_dests)
+if updated is non-empty: eigrp_messages_to_neighbors_send(-1, updated, UPDATE, nil)
+eigrp_dest_delete(topology_table, route_table, delete_dests)
+if the route-table-size statistic is collected: write EIGRP AS.Routing Table Size
+# no re-sort: no destination was added
+```
+
+`eigrp_reply_process(dest, tlv, intf_index, …)` **VERIFIED** `[as.c]`:
+
+```
+build a route from the TLV exactly as in §8.4 (cost, components, hop count, ext data)
+insert it into dest->route_lptr at the first index i >= 1 where route.cost <= list[i].cost,
+    or at dest->route_count if none                      # element 0 is the stale pre-DUAL route
+dest->route_count++
+dest->query_count--
+if dest->query_count == 0:
+    eigrp_dual_computation_complete(dest, replied, updated, delete_dests, topo_index)
+```
+
+Note a reply is **not** feasibility-tested on arrival; every reply is stored and the condition is
+applied once, at the end, against the new FD. **VERIFIED** `[as.c]`.
+
+### 9.6 Completing DUAL
+
+`eigrp_dual_computation_complete(dest, replied, updated, deleted, topo_index)` **VERIFIED**
+`[as.c]`, read in full. This is the single most important function to get right.
+
+```
+rte_dest = route_table->dest_lptr[topo_index]            # nil ⇒ fatal internal error
+
+old = remove the HEAD of dest->route_lptr                # the stale pre-DUAL route
+update_ip_table = (old.successor_addr != IpI_Default_Addr)   # false ⇒ came from redistribution
+dest->route_count--
+remove the HEAD of rte_dest->route_lptr ; rte_dest->route_count--
+
+for j = 0; j < dest->route_count; j++:                   # drop every infinite reply
+    if list[j].cost == EIGRPC_INFINITE_METRIC:
+        remove list[j] ; j-- ; dest->route_count--
+        # NOTE: the removed route object is NOT destroyed here — it leaks in OPNET
+
+if dest->route_count == 0:
+    if update_ip_table: Ip_Cmn_Rte_Table_Route_Delete(prefix, proto)
+    dest->fd = EIGRPC_INFINITE_METRIC ; dest->status = 'P'
+    updated += topo_index                                # tell the neighbours we have nothing
+    destroy old
+    deleted += topo_index                                # the destination will be removed
+    if dest->query_neighbor != IPC_ADDR_INVALID: replied += topo_index
+    return
+
+if update_ip_table:
+    Ip_Cmn_Rte_Table_Entry_Delete(prefix, old.successor_addr, proto)
+destroy old
+
+best = list[0]
+insert best at the HEAD of rte_dest->route_lptr ; rte_dest->route_count++
+if update_ip_table:
+    Eigrp_Support_Cmn_Rte_Table_Entry_Add(prefix, best.successor_addr, port_info, best.cost,
+                                          proto, admin, per-prefix array)
+
+dest->fd = best.cost                                     # the new feasible distance
+eigrp_feasibility_check(dest, rte_dest)                  # drop replies that fail FC against it
+eigrp_successors_update(dest, rte_dest)                  # choose the successor set under variance
+dest->status = 'P'
+updated += topo_index
+if dest->query_neighbor != IPC_ADDR_INVALID: replied += topo_index
+
+if dest->fd == EIGRPC_INFINITE_METRIC:
+    if update_ip_table: Ip_Cmn_Rte_Table_Route_Delete(prefix, proto)
+    deleted += topo_index
+```
+
+Note `successor_count` is **not** reset before `eigrp_successors_update` runs, and
+`eigrp_successors_update` only grows it from the value left over from before DUAL started; the
+leading `if successor_count == 0` branch covers the common case. An implementation should set
+`successor_count = 1` before calling it so the result cannot depend on pre-DUAL history.
+Deviation 19.8. **VERIFIED** `[as.c]` (no reset).
+
+Also note `query_neighbor` is never cleared when the reply is finally sent; only
+`eigrp_stuck_in_active_check` clears it, and only for the failed neighbour. **VERIFIED** `[as.c]`.
+Deviation 19.9.
+
+### 9.7 Stuck-in-active resolution
+
+There is no timer (fact 3 at the top of this document). The only resolution path is
+`eigrp_stuck_in_active_check(dest, neighbour, replied, updated, delete_dests, topo_index)`, called
+from `eigrp_down_neighbor_process_many` for every destination that is already `'A'` when a
+neighbour is declared down. **VERIFIED** `[as.c]`:
+
+```
+for i = 1; i < dest->route_count; i++:                   # the replies received so far
+    if list[i].successor_addr == neighbour.address:
+        # it HAD replied; rewrite the reply as infinite and move it to the tail
+        list[i].advertised_cost = list[i].cost = list[i].delay = EIGRPC_INFINITE_METRIC
+        move list[i] to the TAIL of dest->route_lptr
+        return                                            # query_count is NOT touched
+
+# it had not replied: we will never get one
+dest->query_count--
+synth = new route { successor_addr = neighbour.address,
+                    advertised_cost = cost = delay = EIGRPC_INFINITE_METRIC }
+append synth at the TAIL ; dest->route_count++
+if dest->query_neighbor == neighbour.address: dest->query_neighbor = IPC_ADDR_INVALID
+if dest->query_count == 0:
+    eigrp_dual_computation_complete(dest, replied, updated, delete_dests, topo_index)
+```
+
+A node whose queried neighbour never answers and never goes down therefore stays active for the rest
+of the simulation, with the FIB still pointing at the infeasible successor. That is the behaviour to
+reproduce and to test for (acceptance test 21.14).
+
+An implementation that wants a real SIA timer should add it as an opt-in switch, not as the default;
+deviation 19.10.
+
+---
+
+## 10. Variance, successors and unequal-cost load balancing
+
+### 10.1 Variance
+
+`Variance` is an **integer** attribute, default 1, offered as the symbols 1, 2 and 3.
+**VERIFIED** `[attr]` (the attribute's default is the string `1`, and its symbol map holds exactly
+`1`, `2`, `3`), `[eigrp.h]` (`int variance`).
+
+The rule is applied in exactly one form, at every site that recounts successors:
+
+```
+route i (i >= 1) is a successor  ⟺  route[i].cost <= dest->best_cost * variance
+```
+
+**VERIFIED** `[as.c]` (`eigrp_new_route_from_tlv_add`, `eigrp_successors_update`,
+`eigrp_route_move_up`, `eigrp_route_move_down`, `eigrp_down_route_process`), `[red.c]`.
+
+Because the route list is cost-ordered, the successor set is always a **prefix** of the list, and the
+scan stops at the first route that fails the test. **VERIFIED** `[as.c]`
+`eigrp_successors_update` (the `break`).
+
+Note what variance does **not** do here: there is no second condition on the reported distance. Cisco
+requires a route to be a feasible successor (`RD < FD`) *and* within variance; OPNET gets the first
+half for free because infeasible routes are never stored. The effect is the same. **UNVERIFIED** that
+the two are equivalent in every corner case.
+
+There is no cap on how many successors a destination may have. The attribute
+`Multipath Routes Threshold` exists (default `Unlimited`) but its own help text says it does not
+affect simulation behaviour. **VERIFIED** `[attr]`.
+
+### 10.2 Traffic share and what reaches IP's FIB
+
+`Traffic Share` is per AS, read into `route_table->traffic_share`, default `Balanced`.
+**VERIFIED** `[attr]`, `[root.c]`.
+
+| mode | which successors are installed in IP's common route table |
+|---|---|
+| `EigrpC_Traffic_Share_Balanced` | **all** successors, each with its own metric |
+| `EigrpC_Traffic_Share_Minimum` | only those whose `cost == dest->best_cost` |
+
+**VERIFIED** `[as.c]`: every `Eigrp_Support_Cmn_Rte_Table_Entry_Add` call site is guarded by
+`traffic_share == Balanced || route.cost == dest->best_cost` (or `<= best_cost` on a couple of
+paths), and every `Ip_Cmn_Rte_Table_Entry_Delete` call site by the matching condition.
+
+The EIGRP route table itself always holds the whole successor set in both modes; only the FIB
+differs. **VERIFIED** `[as.c]`.
+
+How traffic is then split between equal-cost or unequal-cost next hops is **IP's** job, not EIGRP's:
+EIGRP hands IP one FIB entry per successor with that successor's metric, and IP's multipath logic
+chooses. In NetLab that is `Fib`'s "next hop chosen with probability proportional to 1/metric"
+(`sim/docs/ip.md`), which is exactly the Cisco traffic-share-balanced semantics. **VERIFIED**
+`[as.c]` (EIGRP only ever adds/deletes entries), `sim/docs/ip.md` for our side. **UNVERIFIED** that
+OPNET's own IP uses the same 1/metric weighting for EIGRP routes specifically.
+
+### 10.3 Administrative distance
+
+| attribute | stored in | used for |
+|---|---|---|
+| `Administrative Weight (Internal)` | `as_params->admin_distance` | internal EIGRP routes |
+| `Administrative Weight (External)` | `as_params->ext_admin_distance` | routes carrying `ext_data` |
+| `EIGRPC_SUMMARY_ADMIN_WEIGHT` = 5 | compile-time constant | summary routes |
+
+plus a per-prefix override array parsed by `ip_rte_support_per_prefix_admin_weights_parse` and
+passed to every FIB add. Internal and external routes are installed under **different protocol
+ids** (`IPC_DYN_RTE_EIGRP` vs `IPC_DYN_RTE_EXT_EIGRP`, each combined with the AS number), so IP sees
+them as two protocols. **VERIFIED** `[root.c]`, `[as.c]`, `[sum.h]`.
+
+**UNVERIFIED**: the numeric defaults of the two administrative-weight attributes. I did not locate
+them in `[attr]`; Cisco uses 90 internal / 170 external. See §22.
