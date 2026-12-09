@@ -3466,6 +3466,19 @@ said, what the model really does, and what our port does.
    free) { send the PDU; schedule the next call; } }`, so a chain whose next firing would fall at
    or after `Isis_Stop_Time` sends nothing at the current firing either. The last PDU of a chain
    is therefore one interval before the stop time; T-33 is rewritten above.
-15. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
+15. **`isisnl_missing_interface_attr_row` has no call site** (§20.1, §20.2, §16.2). The whole
+   standard library holds exactly three references to it: the declaration in the header, the
+   definition, and its own `FIN` marker. An interface that runs IS-IS but has no matching
+   `Interface Information` row is skipped **silently** -- `isis_intf_info_parse` simply
+   `continue`s on an invalid row objid -- so there are **seven** live log call sites, not eight:
+   three configuration errors, three configuration warnings (too many NETs, a misconfigured
+   interface, a metric too large) and one packet discard. Our port calls the writer where the
+   model is silent, because an interface IS-IS was asked to run on and did not is exactly what a
+   user has to be told.
+16. **A loopback's coarse state is `Loopback`, not `Up`**, and `ISIS_INTF_IS_UP` tests for `Up`
+   exactly, so nothing can be transmitted on a loopback; LSP generation skips only `Down`, which
+   is why the loopback's address still reaches the LSP (§13.3). The attribute-row lookup is also
+   skipped for a loopback, so a loopback needs no `Interface Information` row at all.
+17. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
    OPNET. Our port gives `Stop` a default self loop that destroys an arriving PDU, so one
    misconfigured node cannot end a whole simulation run; the node stays as dead as the model's.

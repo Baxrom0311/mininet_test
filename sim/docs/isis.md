@@ -82,7 +82,10 @@ from the model.
 12. **Route maps and route policies are ignored** beyond the redistribution metric (§21.4), and
     `Not Configured` combined with `Use Default Metric` falls back to the attribute's own symbol,
     20, instead of asking IP for a vendor default we do not model.
-13. **`op_prg_pmo_*` and `op_pk_format_print_proc_set` were not needed.** §21.6 lists them as
+13. **An interface with no attribute row is logged.** The model's writer for it
+    (`isisnl_missing_interface_attr_row`) has no call site at all: the interface is skipped in
+    silence (§24.15). We call the writer.
+14. **`op_prg_pmo_*` and `op_pk_format_print_proc_set` were not needed.** §21.6 lists them as
     blocking KPs because every OPNET IS-IS object comes out of a named memory pool and the PDU
     print procedure is installed on the format. With owning smart pointers and a serialised PDU
     there is nothing to pool and nothing to print through the format, so `process-kp-coverage.md`

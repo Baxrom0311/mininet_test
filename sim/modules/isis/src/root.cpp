@@ -376,7 +376,7 @@ void Isis::intf_info_parse() {
             intf->loopback = true;
             intf->type = IntfType::P2P;
             intf->circuit_type = sys.system_type;
-            intf->state = IntfState::Up;
+            intf->state = IntfState::Loopback;
             Interface* raw = intf.get();
             sys.intf_table[k] = std::move(intf);
             for (const Level l : {Level::L1, Level::L2}) {

@@ -342,7 +342,7 @@ bool ls_lsp_generate(System& sys, Level level) {
 
     for (Interface* intf : lc.interfaces) {
         if (intf == nullptr) continue;
-        if (!intf->is_up()) continue;  // the coarse Down test of spec 13.3
+        if (intf->is_down()) continue;  // only `Down` is skipped (spec 13.3)
         IntfFsm* fsm = intf->fsm_of(level);
         const std::uint32_t metric = fsm != nullptr ? fsm->metric : kDefaultMetric;
         if (supports(sys.node_ip_support, IpSupport::Ipv4)) {

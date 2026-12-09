@@ -148,7 +148,11 @@ struct Interface {
     }
     bool runs_level(Level l) const { return fsm_of(l) != nullptr; }
     std::uint8_t circuit_id() const { return static_cast<std::uint8_t>(index + 1); }
-    bool is_up() const { return state != IntfState::Down; }
+    // `ISIS_INTF_IS_UP`: exactly `Up`, so a loopback (whose coarse state is `Loopback`) is not
+    // "up" and nothing can be sent on it. LSP generation skips only `Down`, which is why a
+    // loopback's address still reaches the LSP (spec 13.3).
+    bool is_up() const { return state == IntfState::Up; }
+    bool is_down() const { return state == IntfState::Down; }
 };
 
 // ---- per-level control block (spec 4, 11.3) ---------------------------------------------------
