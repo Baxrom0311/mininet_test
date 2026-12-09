@@ -72,7 +72,7 @@ runs the simulation on the partitioned parallel kernel and writes a results run 
 | `--trace` | write the event trace to `<out>/trace.txt` |
 | `--progress` | print simulation-time progress to **stderr** |
 | `--allow-missing-processes` | modules whose process model is not registered become inert instead of an error |
-| `--force` | replace a non-empty output directory |
+| `--force` | replace a non-empty output directory (only if it is a netlab run directory, see *RUN DIRECTORY*) |
 | `--wall-time` | additionally print wall-clock timings (the only non-deterministic output) |
 | `--format F` | summary format: `text` (default), `csv`, `json` |
 
@@ -233,6 +233,21 @@ A run refuses to write into a directory that already has files in it unless `--f
 in which case the directory is removed first. That is what makes byte-identity a property of the
 tool rather than of the reader: a run directory is never a mixture of two runs.
 
+`--force` means *replace a netlab results directory*, not "remove whatever was typed". Before
+anything is deleted the directory must pass all of these, or the command fails with exit code 5
+and removes nothing:
+
+* every entry in it is one netlab writes itself — `meta.bin`, `scalars.bin`, `manifest.json`,
+  `trace.txt`, `vectors/` for a run directory, `sweep.json` and `seed-<N>` for a sweep directory,
+* at least one of those entries is present, so that an unrelated directory is never mistaken for
+  a results directory that is merely incomplete,
+* it is not the working directory or an ancestor of it, and it does not contain the model file.
+
+So `--out .`, `--out ..` and `--out <the directory the model lives in>` are refused with
+`refusing to replace this directory with --force`. A stray file of your own inside a run
+directory is refused too (it is named in the message); remove it by hand or choose another
+`--out`. The checks run before the simulation, like the rest of the output-directory preparation.
+
 A sweep adds `<out>/sweep.json`: the model, scenario and duration, then one entry per run with
 `run_id`, `seed`, `dir`, `config_hash` and `status` (`ok`/`failed`, with the error message when
 it failed), in sweep order. It is identical for any `--jobs`.
@@ -387,9 +402,11 @@ what we deliberately did differently:
   negative/`nan`/`inf`/`1e300` durations, zero/huge partition and thread counts, duplicate
   seeds); a 100 000-character option and a 2000-wildcard pattern; directories, `/dev/null`,
   empty and truncated files as model files at every entry point; a clobbered `meta.bin` and a
-  deleted `scalars.bin`; `--out` pointing at a file; a deep output path; `--force` removing
-  stale files; a valid model with nothing in it; a zero duration; repeated options; a 40-seed
-  sweep with `--jobs 4`.
+  deleted `scalars.bin`; `--out` pointing at a file; a deep output path; `--force` replacing a
+  previous run directory (including its `trace.txt`) but refusing the working directory, an
+  ancestor of it, the model's own directory, a run directory with a file of the user's in it and
+  a directory that holds no results at all - for `run` and for `batch`; a valid model with
+  nothing in it; a zero duration; repeated options; a 40-seed sweep with `--jobs 4`.
 * **Documentation:** this file is checked against the code — every subcommand and every option
   of every subcommand must appear in it, and every exit code must be documented.
 

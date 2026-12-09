@@ -115,13 +115,117 @@ TEST_CASE("the output directory is never confused with something else") {
     const auto deep = (tmp / "a" / "b" / "c").string();
     CHECK(run_cli({"run", model_path, "--out", deep}).code == cli::ExitCode::Ok);
     CHECK(std::filesystem::exists(std::filesystem::path(deep) / "meta.bin"));
-    // --force on a directory holding unrelated files replaces it wholesale.
-    {
-        std::ofstream f(std::filesystem::path(deep) / "stale.txt", std::ios::binary);
-        f << "left over from an earlier format";
-    }
+    // --force on a run directory of an earlier run replaces it wholesale, including the files
+    // this run does not write again (here: the trace of the earlier run).
+    REQUIRE(run_cli({"run", model_path, "--out", deep, "--force", "--trace"}).code == cli::ExitCode::Ok);
+    REQUIRE(std::filesystem::exists(std::filesystem::path(deep) / "trace.txt"));
     CHECK(run_cli({"run", model_path, "--out", deep, "--force"}).code == cli::ExitCode::Ok);
-    CHECK_FALSE(std::filesystem::exists(std::filesystem::path(deep) / "stale.txt"));
+    CHECK_FALSE(std::filesystem::exists(std::filesystem::path(deep) / "trace.txt"));
+    CHECK(std::filesystem::exists(std::filesystem::path(deep) / "meta.bin"));
+}
+
+namespace {
+
+// Restores the working directory whatever the test does to it.
+class ScopedCwd {
+public:
+    ScopedCwd() : old_(std::filesystem::current_path()) {}
+    ~ScopedCwd() {
+        std::error_code ec;
+        std::filesystem::current_path(old_, ec);
+    }
+    ScopedCwd(const ScopedCwd&) = delete;
+    ScopedCwd& operator=(const ScopedCwd&) = delete;
+
+private:
+    std::filesystem::path old_;
+};
+
+void write_file(const std::filesystem::path& p, std::string_view text) {
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f << text;
+}
+
+}  // namespace
+
+// --force used to mean remove_all() on whatever directory was named, so `--out .`, `--out ..` or
+// `--out <the model's own directory>` deleted the user's files - and, because the model is
+// already in memory by then, the run could even succeed afterwards. --force now means "replace a
+// netlab run directory" and refuses anything else before removing a single file.
+TEST_CASE("--force never replaces a directory that is not a results directory") {
+    TempDir tmp("hostile_force");
+    const auto model_path = write_model(chain_model(0.1, 1024, 7, 0.2), tmp / "chain.nlm");
+    write_file(tmp / "notes.txt", "the user's notes");
+    std::filesystem::create_directories(tmp / "sub");
+
+    SECTION("the working directory") {
+        ScopedCwd cwd;
+        std::filesystem::current_path(tmp.path());
+        const auto r = run_cli({"run", "chain.nlm", "--out", ".", "--force"});
+        CAPTURE(r.err);
+        CHECK(r.code == cli::ExitCode::ResultsError);
+        CHECK(r.err.find("refusing to replace") != std::string::npos);
+        CHECK(std::filesystem::exists(tmp / "chain.nlm"));
+        CHECK(std::filesystem::exists(tmp / "notes.txt"));
+    }
+    SECTION("an ancestor of the working directory") {
+        ScopedCwd cwd;
+        std::filesystem::current_path(tmp / "sub");
+        const auto r = run_cli({"run", model_path, "--out", "..", "--force"});
+        CAPTURE(r.err);
+        CHECK(r.code == cli::ExitCode::ResultsError);
+        CHECK(std::filesystem::exists(tmp / "chain.nlm"));
+        CHECK(std::filesystem::exists(tmp / "notes.txt"));
+    }
+    SECTION("the directory the model file lives in") {
+        std::filesystem::create_directories(tmp / "data");
+        const auto inner = write_model(chain_model(0.1, 1024, 7, 0.2), tmp / "data" / "chain.nlm");
+        write_file(tmp / "data" / "other.csv", "x,y\n");
+        const auto r = run_cli({"run", inner, "--out", (tmp / "data").string(), "--force"});
+        CAPTURE(r.err);
+        CHECK(r.code == cli::ExitCode::ResultsError);
+        CHECK(std::filesystem::exists(tmp / "data" / "chain.nlm"));
+        CHECK(std::filesystem::exists(tmp / "data" / "other.csv"));
+    }
+    SECTION("a run directory with an unrelated file in it") {
+        const auto dir = (tmp / "r").string();
+        REQUIRE(run_cli({"run", model_path, "--out", dir}).code == cli::ExitCode::Ok);
+        write_file(std::filesystem::path(dir) / "thesis.txt", "do not delete");
+        const auto r = run_cli({"run", model_path, "--out", dir, "--force"});
+        CAPTURE(r.err);
+        CHECK(r.code == cli::ExitCode::ResultsError);
+        CHECK(r.err.find("thesis.txt") != std::string::npos);
+        CHECK(std::filesystem::exists(std::filesystem::path(dir) / "thesis.txt"));
+        CHECK(std::filesystem::exists(std::filesystem::path(dir) / "meta.bin"));
+    }
+    SECTION("a directory that only looks like one (no results in it)") {
+        std::filesystem::create_directories(tmp / "looks" / "vectors");
+        const auto r = run_cli({"run", model_path, "--out", (tmp / "looks").string(), "--force"});
+        CAPTURE(r.err);
+        CHECK(r.code == cli::ExitCode::ResultsError);
+        CHECK(std::filesystem::exists(tmp / "looks" / "vectors"));
+    }
+}
+
+TEST_CASE("--force on a sweep directory is just as careful") {
+    TempDir tmp("hostile_force_sweep");
+    const auto model_path = write_model(chain_model(1.0, 1024, 7, 0.02), tmp / "chain.nlm");
+    write_file(tmp / "notes.txt", "the user's notes");
+    // The model's own directory is not a sweep directory, whatever --force says.
+    const auto r = run_cli({"batch", model_path, "--out", tmp.path().string(), "--force", "--seeds", "1,2"});
+    CAPTURE(r.err);
+    CHECK(r.code == cli::ExitCode::ResultsError);
+    CHECK(std::filesystem::exists(tmp / "chain.nlm"));
+    CHECK(std::filesystem::exists(tmp / "notes.txt"));
+    // A real sweep directory is replaced, an intruding file in it is not.
+    const auto sweep = (tmp / "s").string();
+    REQUIRE(run_cli({"batch", model_path, "--out", sweep, "--seeds", "1,2"}).code == cli::ExitCode::Ok);
+    CHECK(run_cli({"batch", model_path, "--out", sweep, "--force", "--seeds", "3"}).code == cli::ExitCode::Ok);
+    CHECK_FALSE(std::filesystem::exists(std::filesystem::path(sweep) / "seed-1"));
+    write_file(std::filesystem::path(sweep) / "thesis.txt", "do not delete");
+    CHECK(run_cli({"batch", model_path, "--out", sweep, "--force", "--seeds", "4"}).code ==
+          cli::ExitCode::ResultsError);
+    CHECK(std::filesystem::exists(std::filesystem::path(sweep) / "thesis.txt"));
 }
 
 TEST_CASE("a model that is valid but has nothing to simulate still runs") {

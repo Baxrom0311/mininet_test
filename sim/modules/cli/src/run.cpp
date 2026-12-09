@@ -47,36 +47,89 @@ ExitCode map_netmodel(netmodel::Errc c) {
     return ExitCode::Failed;
 }
 
-// Creates `dir` as an empty directory. A non-empty directory is refused unless `force`, in
-// which case it is removed first: a run directory must be a complete, self-consistent set of
-// files, so that two runs of the same configuration produce byte-identical directories by
-// construction rather than by ignoring leftovers.
-Result<void> prepare_out_dir(const std::filesystem::path& dir, bool force) {
-    std::error_code ec;
-    if (std::filesystem::exists(dir, ec)) {
-        if (!std::filesystem::is_directory(dir, ec))
-            return fail(ExitCode::ResultsError, dir.string() + ": exists and is not a directory");
-        const bool empty = std::filesystem::is_empty(dir, ec);
-        if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
-        if (!empty) {
-            if (!force)
-                return fail(ExitCode::ResultsError,
-                            dir.string() + ": output directory is not empty (use --force to replace it)");
-            std::filesystem::remove_all(dir, ec);
-            if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
-        }
-    }
-    std::filesystem::create_directories(dir, ec);
-    if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
-    return {};
-}
-
 Result<void> write_text_file(const std::filesystem::path& p, const std::string& text) {
     std::ofstream f(p, std::ios::binary | std::ios::trunc);
     if (!f) return fail(ExitCode::ResultsError, p.string() + ": cannot open for writing");
     f << text;
     f.flush();
     if (!f) return fail(ExitCode::ResultsError, p.string() + ": write error");
+    return {};
+}
+
+// --- replacing a results directory (--force) ---------------------------------------------------
+//
+// --force means "replace a netlab run or sweep directory", never "remove whatever was typed".
+// The checks below are what makes that true: the directory must hold nothing but files netlab
+// itself writes, it must hold at least one of them that identifies it as such, and it must not
+// be the working directory, an ancestor of it, or a directory that holds the model file. Without
+// them `--out .`, `--out ..` or `--out <the model's own directory>` would hand remove_all() a
+// tree full of the user's files.
+
+bool all_digits(std::string_view s) {
+    return !s.empty() && s.find_first_not_of("0123456789") == std::string_view::npos;
+}
+
+// `seed-<N>` (a per-seed run directory) or `seed-<N>.error` (a child's error report, which the
+// parent deletes as it reaps the child; one can survive a killed sweep).
+bool is_sweep_entry(const std::string& name) {
+    if (name == "sweep.json") return true;
+    if (!name.starts_with("seed-")) return false;
+    std::string_view rest = std::string_view(name).substr(5);
+    if (rest.ends_with(".error")) rest = rest.substr(0, rest.size() - 6);
+    return all_digits(rest);
+}
+
+bool is_run_entry(const std::string& name) {
+    return name == "meta.bin" || name == "scalars.bin" || name == "manifest.json" ||
+           name == "trace.txt" || name == "vectors";
+}
+
+// True when `prefix` is `p` itself or one of its ancestors (both already canonical).
+bool path_covers(const std::filesystem::path& prefix, const std::filesystem::path& p) {
+    auto pi = p.begin();
+    const auto pe = p.end();
+    for (auto qi = prefix.begin(), qe = prefix.end(); qi != qe; ++qi, ++pi) {
+        if (qi->empty()) continue;  // a trailing separator contributes an empty component
+        if (pi == pe || *pi != *qi) return false;
+    }
+    return true;
+}
+
+std::unexpected<CommandError> refuse_replace(const std::filesystem::path& dir, const std::string& why) {
+    return fail(ExitCode::ResultsError,
+                dir.string() + ": refusing to replace this directory with --force (" + why +
+                    "); --force replaces a netlab run or sweep directory, nothing else");
+}
+
+// Everything --force is allowed to delete, checked before a single file is removed.
+Result<void> check_replaceable(const std::filesystem::path& dir, const std::string& model_path, DirKind kind) {
+    std::error_code ec;
+    const auto canonical = std::filesystem::weakly_canonical(dir, ec);
+    if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
+    const auto cwd = std::filesystem::current_path(ec);
+    if (!ec && path_covers(canonical, cwd))
+        return refuse_replace(dir, "it is the working directory or an ancestor of it");
+    if (!model_path.empty()) {
+        const auto model = std::filesystem::weakly_canonical(model_path, ec);
+        if (!ec && path_covers(canonical, model)) return refuse_replace(dir, "it holds the model file");
+    }
+    bool anchored = false;
+    for (std::filesystem::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (kind == DirKind::Sweep ? !is_sweep_entry(name) : !is_run_entry(name))
+            return refuse_replace(dir, "it holds '" + name + "', which netlab did not write");
+        // One entry must identify the directory as a results directory rather than a directory
+        // that happens to contain a file with one of those names.
+        if (kind == DirKind::Sweep) {
+            if (name == "sweep.json" || !name.ends_with(".error")) anchored = true;
+        } else if (name == "meta.bin" || name == "scalars.bin" || name == "manifest.json") {
+            anchored = true;
+        }
+    }
+    if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
+    if (!anchored)
+        return refuse_replace(dir, kind == DirKind::Sweep ? "it holds no sweep index and no run of a sweep"
+                                                         : "it holds no results of a previous run");
     return {};
 }
 
@@ -98,6 +151,29 @@ std::string trace_text(const netmodel::Network& net) {
 }
 
 }  // namespace
+
+Result<void> prepare_results_dir(const std::filesystem::path& dir, bool force, const std::string& model_path,
+                                 DirKind kind) {
+    const char* what = kind == DirKind::Sweep ? "sweep" : "output";
+    std::error_code ec;
+    if (std::filesystem::exists(dir, ec)) {
+        if (!std::filesystem::is_directory(dir, ec))
+            return fail(ExitCode::ResultsError, dir.string() + ": exists and is not a directory");
+        const bool empty = std::filesystem::is_empty(dir, ec);
+        if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
+        if (!empty) {
+            if (!force)
+                return fail(ExitCode::ResultsError, dir.string() + ": " + what +
+                                                        " directory is not empty (use --force to replace it)");
+            if (auto r = check_replaceable(dir, model_path, kind); !r) return std::unexpected(r.error());
+            std::filesystem::remove_all(dir, ec);
+            if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
+        }
+    }
+    std::filesystem::create_directories(dir, ec);
+    if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
+    return {};
+}
 
 std::string run_manifest(const RunOptions& opt, const RunOutcome& out, const model::Model& m) {
     JsonWriter j;
@@ -163,7 +239,8 @@ Result<RunOutcome> execute_run(const model::Model& m, const RunOptions& opt, con
     // Before the run, not after it: a long simulation must not be thrown away because the output
     // directory turns out to be unusable once it is finished.
     if (!opt.out_dir.empty())
-        if (auto r = prepare_out_dir(opt.out_dir, opt.force); !r) return std::unexpected(r.error());
+        if (auto r = prepare_results_dir(opt.out_dir, opt.force, opt.model_path, DirKind::Run); !r)
+            return std::unexpected(r.error());
 
     const netmodel::ProcessRegistry processes = reg.netmodel_registry(opt.allow_missing_processes);
     netmodel::InstantiateOptions iopt;

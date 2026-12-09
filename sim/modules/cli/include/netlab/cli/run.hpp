@@ -44,6 +44,21 @@ struct RunOutcome {
     std::uint64_t wall_us = 0;  // wall-clock of the run phase; never written to the run directory
 };
 
+// Which results directory a path is meant to become: one run, or a sweep of per-seed runs. It
+// decides which file names --force is allowed to delete (see prepare_results_dir).
+enum class DirKind { Run, Sweep };
+
+// Creates `dir` as an empty directory. A non-empty directory is refused unless `force`, and even
+// then only when it really is a results directory of that kind: it must contain nothing but the
+// files netlab writes itself (`meta.bin`, `scalars.bin`, `manifest.json`, `trace.txt`, `vectors/`
+// for a run; `sweep.json` and `seed-<N>` for a sweep), at least one of them must be present, and
+// it must not be the working directory, an ancestor of it, or a directory holding the model file.
+// Anything else is refused with ExitCode::ResultsError instead of being removed, so --force can
+// never delete a user's files. `model_path` is the model as given on the command line ("" if
+// none).
+Result<void> prepare_results_dir(const std::filesystem::path& dir, bool force, const std::string& model_path,
+                                 DirKind kind);
+
 // Loads a model from a path: ".json" is read through the JSON codec (same codec as nlmdump),
 // anything else as a binary .nlm. Both are fully validated.
 Result<model::Model> load_model_path(const std::string& path);

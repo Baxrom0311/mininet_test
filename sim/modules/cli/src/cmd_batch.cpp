@@ -72,26 +72,6 @@ std::string batch_help() {
     return out;
 }
 
-Result<void> prepare_sweep_dir(const std::filesystem::path& dir, bool force) {
-    std::error_code ec;
-    if (std::filesystem::exists(dir, ec)) {
-        if (!std::filesystem::is_directory(dir, ec))
-            return fail(ExitCode::ResultsError, dir.string() + ": exists and is not a directory");
-        const bool empty = std::filesystem::is_empty(dir, ec);
-        if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
-        if (!empty) {
-            if (!force)
-                return fail(ExitCode::ResultsError,
-                            dir.string() + ": sweep directory is not empty (use --force to replace it)");
-            std::filesystem::remove_all(dir, ec);
-            if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
-        }
-    }
-    std::filesystem::create_directories(dir, ec);
-    if (ec) return fail(ExitCode::ResultsError, dir.string() + ": " + ec.message());
-    return {};
-}
-
 // A child process exits with one of the documented codes; anything else (a signal turned into
 // an exit code by a wrapper, a code from outside the table) is reported as a plain failure
 // instead of being cast into an enumerator that does not exist.
@@ -206,7 +186,7 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
         io.err << "netlab: a sweep needs --out DIR\n";
         return ExitCode::Usage;
     }
-    if (auto r = prepare_sweep_dir(opt.base.out_dir, opt.base.force); !r) {
+    if (auto r = prepare_results_dir(opt.base.out_dir, opt.base.force, opt.base.model_path, DirKind::Sweep); !r) {
         io.err << "netlab: " << r.error().message << '\n';
         return r.error().code;
     }
