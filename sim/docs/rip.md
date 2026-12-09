@@ -130,7 +130,7 @@ Three further divergences are ours, not fixes of a defect:
 
 ## Tests
 
-`netlab_rip_tests`, 80 cases. The acceptance tests of spec 20 are named after their numbers.
+`netlab_rip_tests`, 82 cases. The acceptance tests of spec 20 are named after their numbers.
 
 | File | Covers |
 |---|---|
