@@ -145,9 +145,10 @@ public:
     std::uint64_t windows_executed() const { return windows_; }
     std::uint64_t remote_cancels() const;          // cross-partition cancellations performed
     std::uint64_t remote_cancel_failures() const;  // anti-messages that found no pending event (kernel bug if > 0)
-    // Cancellations of remote handles refused because they came too late (now + D > event time).
+    // Cancellations refused for coming too late (now + D > event time, or now + L in strict mode).
     // A model whose results must not depend on the partitioning can assert this stays 0: every
-    // refusal here is a cancellation that would have succeeded had both modules shared a partition.
+    // refusal here is a cancellation that would have succeeded without the rule, i.e. with both
+    // modules in one partition and strict_link_cancel off.
     std::uint64_t late_cancels() const;
     // Diagnostics for the cross-partition bookkeeping; both must stay O(events in flight),
     // independently of how long the simulation runs.
