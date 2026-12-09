@@ -238,42 +238,48 @@ ValidationCase eth_coax_bus() {
     c.partitions = 1;
     c.threads = 1;
     c.stats = {
-        // The one statistic the reference side can actually supply today. MEASURED: the ethcoax MAC
-        // of the installed library registers exactly one global statistic, `Ethcoax.Delay (sec)`,
-        // and a real `-record_gstats TRUE` export carries it under the hierarchical name
-        // "Ethcoax.Delay (sec)" with no node path. That pattern is attested, not guessed.
+        // The only GLOBAL statistic of the four. MEASURED: the ethcoax MAC of the installed library
+        // registers exactly one global statistic, `Ethcoax.Delay (sec)`, and a real export carries
+        // it under the bare hierarchical name "Ethcoax.Delay (sec)" with no node path - on the
+        // probe route as well as under `-record_gstats TRUE`. That pattern is attested, not guessed.
+        // CAPTURED 2026-12-10: the reference simulator's mean over ten runs is
+        // 0.00012105000000066155 s against our 0.00012104999999996998 s - a difference of 6.9e-16 s,
+        // 5.7 parts in 10^12, inside the 1e-15 band. Both sides are deterministic here, so the
+        // verdict is the exact check and not a t-test, and the two means bracket the closed form.
         stat("(global)", "Ethcoax.Delay (sec)", Reduction::Mean, "frame delay", "sec",
              EquivalenceBand{.absolute = 1e-15, .relative = 1e-12}, "Ethcoax.Delay (sec)",
              "exact: (payload + 208)/rate + one tap spacing = 120.8 us + 0.25 us. The 208 bits are the MAC header "
              "including the 64-bit preamble; the delay is measured from the instant the frame is built at the "
              "sending MAC to the instant it is decapsulated at the receiving one, so it contains the whole "
              "transmission time and exactly one tap-to-tap propagation."),
-        // MEASURED 2026-12-10: these three ARE capturable on the reference side. The first version
+        // These three are CAPTURED on the reference side, not merely capturable. The first version
         // of this case marked them `opnet_unreachable` because `-probe` was believed to abort the
-        // run; it does not - it takes a result-set NAME, and a probe-collected container holds
-        // local statistics under the hierarchical name <network>.<node>.<group>.<statistic>, which
-        // is where the patterns below come from (the annotation column reads "<node> of
-        // <network>"). What they still need is the scenario itself plus a probe file that selects
-        // them, which is part of building it. One caveat IS still open and is written into each
-        // comment: the one probe-collected vector we read came out as a 101-point bucket grid (a
-        // value every 3 s, empty buckets printed as "Undefined"), not as the raw sample series, so
-        // whether these reductions apply unchanged to the reference side depends on the probe's
-        // capture mode - a setting on the probe, not a tooling limit.
+        // run; it does not - it takes a result-set NAME, and a probe-collected container holds the
+        // local statistics. MEASURED on our own scenario: a local name is
+        // <subnet>.<node>.<module>.<group>.<statistic> when the probe names a module (annotation
+        // "<module> of <subnet>.<node>"), which is where the patterns below come from and why they
+        // carry `.mac.` - the 2026-12-10 reading without the module came from a probe file that
+        // names none. The bucket-grid caveat this block used to carry is withdrawn: `capture mode`
+        // is an attribute of each probe and "normal" records every sample, so these reductions are
+        // the same arithmetic on both sides.
         stat("s1.mac", "Ethcoax.Traffic Received (bits/sec)", Reduction::SumPerTime, "carried load", "bits/sec",
              EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s1.mac.Ethcoax.Traffic Received (bits/sec)",
              "exact: payload/interval = 100 kbit/s. s1 receives from s0 alone, and the statistic counts the "
              "decapsulated payload, so this is the offered load arriving unchanged - nothing lost, nothing "
-             "duplicated. On the reference side this is an OPC_STAT_LOCAL statistic of the ethcoax MAC, so it needs "
-             "the probe route (-probe <name>) and a probe that captures every sample rather than a bucket grid."),
+             "duplicated. On the reference side this is an OPC_STAT_LOCAL statistic of the ethcoax MAC, so it is "
+             "captured through the probe route (-probe <name>) with capture mode \"normal\". Measured: 100000 on "
+             "both sides, bit-identical over ten seeds."),
         stat("s0.mac", "Ethcoax.Load (bits/sec)", Reduction::SumPerTime, "offered load", "bits/sec",
              EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s0.mac.Ethcoax.Load (bits/sec)",
              "exact: payload/interval = 100 kbit/s. The offered load the MAC was handed, which must equal the load "
-             "that arrives at s1 above. Local on the reference side, so same route and same caveat."),
+             "that arrives at s1 above. Local on the reference side, so the same probe route. Measured: 100000 on "
+             "both sides, bit-identical over ten seeds."),
         stat("s0.mac", "Ethcoax.Transmission Attempts", Reduction::Mean, "attempts per frame", "attempts",
              EquivalenceBand{.absolute = 1e-12}, "...s0.mac.Ethcoax.Transmission Attempts",
              "exact: 1. This is what makes the operating point's claim checkable rather than assumed - if the "
              "schedule ever let two transmissions overlap, a frame would cost more than one attempt and this number "
-             "would rise. Local on the reference side, so same route and same caveat."),
+             "would rise. Local on the reference side, so the same probe route. Measured: exactly 1 on both sides, "
+             "which is the reference simulator agreeing that the operating point really is collision-free."),
     };
     // The scenario now EXISTS on the reference side: it was built by a program, not by hand
     // (see sim/docs/validation.md section 13). Both model files live in the simulator's only
