@@ -944,14 +944,39 @@ support, creates the `isis_neighbor_fsm` process and invokes it with `ISISC_INIT
 system id, the LAN id and the IPv6 address block, and frees the structure — the process itself is
 left to destroy itself from `Down`. **VERIFIED** `[nbr.ex]`.
 
-### 6.8 Who posts `ISISC_NEIGHBOR_CHANGE_CODE`
+### 6.8 `isis_neighbor_fsm_state_change` — the one notification site — **VERIFIED** `[nbrf.c]`
 
-The interface FSM re-runs the DIS election on `NEIGHBOR_CHANGE`. I verified the condition, the
-transition and the fact that the election reads only `Up` neighbours (§8.1), but I did **not** find
-and read the call site that posts code 23 to the interface child. **UNVERIFIED**: the exact set of
-events that triggers a re-election. §23 records it as an open point; T-12 of §22 pins the behaviour
-we will implement (re-elect when a neighbour enters or leaves `Up`, and when an `Up` neighbour's
-advertised priority or LAN id changes).
+Every state change of a neighbour runs through this function, and it is the **only** place in the
+model that notifies anyone of a neighbour event:
+
+```
+prev_nbr_state = nbr_state ;  nbr_state = new_state
+if prev_nbr_state != nbr_state:
+    if the parent interface is BROADCAST:
+        schedule_process(intf_fsm->intf_proc_handle, now, ISISC_NEIGHBOR_CHANGE_CODE)
+    if the parent interface is POINT-TO-POINT:
+        schedule_process(root, now, ISISC_LS_L1_NBR_CHANGE_CODE or ISISC_LS_L2_NBR_CHANGE_CODE)
+```
+
+So the split is by circuit type, not by which transition happened:
+
+* on a **broadcast** circuit a neighbour entering or leaving any state re-runs the **DIS election**
+  (and nothing else directly — LSP regeneration then follows from the `Calc DIS → DIS/DIS-Other`
+  path of §5.6);
+* on a **point-to-point** circuit it directly asks the root process for a new **LSP** at that level
+  (codes 8 / 9), which §4.2 damps by 0.1 s and which also schedules a route calculation at +0.5 s.
+
+Because the function is called from the enter executives of `Initializing`, `Up` **and** `Down`, the
+notification also fires when the neighbour dies — including from inside `Down`, just before the
+process destroys itself. The posted interrupt is delivered later, to a process that may already be
+gone in the broadcast case (the interface FSM is still alive, so that is safe) or to the root in the
+point-to-point case.
+
+One real consequence on a LAN: a new adjacency that does **not** change the DIS causes the DIS to
+re-enter `DIS` from `Calc DIS`, which regenerates the **pseudonode** LSP and schedules a route
+calculation, but a DIS-Other router regenerates **nothing** — not even its own LSP, whose
+IS-Neighbours entry already names the (unchanged) pseudonode. That is correct, and it is why the
+pseudonode LSP is the only thing that has to change when LAN membership changes.
 
 ---
 
@@ -1054,8 +1079,9 @@ traced but **not** logged as a packet discard.
 | ISH from a different system id on a point-to-point circuit | old neighbour destroyed, new one created |
 | interface goes down (link or node failure) | `isis_interface_fsm_down` kills every neighbour of that level |
 
-There is **no** "adjacency down" notification path other than these; in particular I found nothing
-in the model that sends `ISISC_LS_L1_NBR_CHANGE_CODE` or `ISISC_LS_L2_NBR_CHANGE_CODE` — see §23.
+Every one of these paths ends in `isis_neighbor_fsm_state_change`, so every one of them notifies
+either the interface FSM (broadcast: re-elect) or the root process (point-to-point: regenerate the
+LSP), per §6.8. **VERIFIED** `[nbrf.c]`.
 
 ---
 
@@ -1789,12 +1815,17 @@ Only when `level == Level_2`:
   redistributed metric as-is (no clamping).
 
 Note the ordering dependency: the level-2 LSP's content depends on the level-1 **route table**, so a
-level-1-2 router must have run its level-1 SPF before its level-2 LSP is meaningful. The model deals
-with it through `l2_calc_force_flag` and `l2_lsp_gen_force_flag` in `IsisT_System`, which are set
-right after a level-1 route calculation to force the level-2 work to happen even inside its hold
-time. **VERIFIED** `[defs.h]` (the two flags and their comments), `[ls.ex]`
-(`isis_ls_satisfy_hold_and_exec` consumes them). **UNVERIFIED**: the exact site that sets them (I
-read the consumer, not the producer).
+level-1-2 router must have run its level-1 SPF before its level-2 LSP is meaningful. The model
+resolves it in `rte_table_calc_new` (§13.7): right after a level-1 route calculation that changed
+the table, a level-1-2 system calls `isis_ls_lsp_generate(system, IsisC_Level_2)` **directly and
+synchronously**, with no 0.1 s damping and no minimum-generation-interval check. **VERIFIED**
+`[root.c]`.
+
+The two fields `l2_calc_force_flag` and `l2_lsp_gen_force_flag` in `IsisT_System` were meant for
+this job (their comments say so) but are **dead**: the only code that reads them is
+`isis_ls_satisfy_hold_and_exec`, which is itself never called (§13.6), and nothing ever sets them.
+**VERIFIED** by a grep over the whole standard library: four hits, all inside that one dead
+function, plus the two declarations.
 
 ### 13.5 Install and flood
 
@@ -1808,7 +1839,15 @@ isis_ls_flood(system, lsp)
 The new LSP is installed **before** the SRM flags are set, and flooding happens from the installed
 copy. Note that `remaining_life` is never set here either.
 
-### 13.6 The hold-time wrapper — `isis_ls_satisfy_hold_and_exec` — **VERIFIED** `[ls.ex]`
+### 13.6 The hold-time wrapper — `isis_ls_satisfy_hold_and_exec` — **dead code**
+
+This function is declared in `[ls.h]`, defined in `[ls.ex]`, and **never called anywhere in the
+standard model library**: a grep over every `.c` and `.h` file under `~/opnet_std/std` finds exactly
+three hits — the declaration, the definition and its own `FIN` marker. **VERIFIED**.
+
+It is documented here anyway, because it is the only place that would have applied the
+`Min Generation Interval` attribute, and because a reader comparing our port against the OPNET
+sources will find it. What it *would* do:
 
 Shared by LSP generation and route calculation:
 
@@ -1828,8 +1867,34 @@ else if no event is already scheduled on this handle:
     last_performed = future            # claim the slot now
 ```
 
-`lsp_gen_time` is the `LS PDU Parameters.Min Generation Interval` attribute, default **5 s**. So a
-router generates at most one LSP per level per 5 s, plus the 0.1 s damping of §4.2 in front of it.
+`lsp_gen_time` is the `LS PDU Parameters.Min Generation Interval` attribute, default **5 s**, and
+`IsisT_System::lsp_gen_time` is set from it in `isis_sv_init` — so the attribute **is** parsed, it is
+just never used. Because the wrapper is dead, the **only** damping on LSP generation is the 0.1 s
+delay of §4.2 plus the "one pending event at a time" guard on `isis_lsp_gen_evh1` /
+`isis_lsp_gen_evh2`. A storm of topology changes inside 0.1 s therefore produces one LSP; a change
+every 0.2 s produces an LSP every 0.2 s, regardless of `Min Generation Interval`. §19.10 and T-20
+record it.
+
+### 13.7 `rte_table_calc_new(system, code)` — the real route-calculation callback — **VERIFIED** `[root.c]`
+
+`isis_routing_table_calc` (§4.3) schedules **this** function, with `code` an
+`IsisT_Rte_Wrapper_Call_Code` naming the (level, topology) pair. For each of the four codes it:
+
+1. optionally traces the route table before the calculation;
+2. runs `isis_system_route_table_calc(system, level, topology)` and keeps its boolean "the table
+   changed" result;
+3. runs `isis_system_old_routes_update(system, ip_route_table, l1_changed, l2_changed, family)` to
+   push adds, changes and deletions into the IP common route table;
+4. **only for an L1 code on a system whose type is exactly `IsisC_Level_1_2`, and only when the L1
+   table changed**: calls `isis_ls_lsp_generate(system, IsisC_Level_2)` immediately, in the same
+   event, so that the new level-1 routes appear in the level-2 LSP (§13.4);
+5. for an unrecognised code: a fatal simulation error;
+6. at the very end, for every code, fires an OMS convergence trigger with the current time
+   (`oms_routing_convergence_event_trigger(..., convg_handle, cur_time, nil)`).
+
+Note that step 4 means a level-1-2 router emits a level-2 LSP with a **fresh sequence number** on
+every level-1 route change, with no damping at all, and that the level-2 LSP generated this way is
+flooded from inside the route-calculation event.
 
 ---
 
