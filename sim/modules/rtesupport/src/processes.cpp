@@ -173,22 +173,23 @@ void RteSupport::create_tables() {
     c.table.set_clock([] { return op_sim_time().value_or(SimTime{}); });
     c.table.set_static_table(&c.statics);
     c.table.set_iface_view(make_iface_view(c.setup.ifaces));
-    c.table.set_stat_sink([&c](TableStat s, double v) {
-        c.stat_writes.emplace_back(s, v);
+    const bool history = c.setup.record_history;
+    c.table.set_stat_sink([&c, history](TableStat s, double v) {
+        if (history) c.stat_writes.emplace_back(s, v);
         // The six statistics of spec 19 are registered by the table at creation time and are
         // local and un-dimensioned.
         if (auto h = op_stat_reg(stat_name(s), OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL)) (void)op_stat_write(*h, v);
     });
-    c.table.set_log_sink([&c](const LogEntry& e) {
-        c.logs.push_back(e);
+    c.table.set_log_sink([&c, history](const LogEntry& e) {
+        if (history) c.logs.push_back(e);
         (void)op_sim_error(OPC_SIM_ERROR_WARNING, e.text, std::string(log_name(e.kind)));
     });
-    c.table.set_error_sink([&c](std::string_view t) {
-        c.errors.emplace_back(t);
+    c.table.set_error_sink([&c, history](std::string_view t) {
+        if (history) c.errors.emplace_back(t);
         (void)op_sim_error(OPC_SIM_ERROR_RECOVER, t, "");
     });
-    c.table.set_convergence_hook([&c](SimTime t, std::string_view reason) {
-        c.convergence.emplace_back(t, std::string(reason));
+    c.table.set_convergence_hook([&c, history](SimTime t, std::string_view reason) {
+        if (history) c.convergence.emplace_back(t, std::string(reason));
     });
     c.table.set_route_info_lookup(make_registry_route_info_lookup(node_));
     auto injector = make_interrupt_injector();

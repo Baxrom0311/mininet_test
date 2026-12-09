@@ -355,6 +355,7 @@ struct DvScenario {
     static CoreSetup node_setup(int i, int count) {
         CoreSetup s;
         s.gateway = true;
+        s.record_history = true;  // the tests inspect the table's statistic and convergence history
         auto add = [&s](const std::string& name, Ipv4Address a, std::int32_t row, std::uint32_t protos) {
             netlab::ip::Iface f;
             f.name = name;

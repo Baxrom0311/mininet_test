@@ -62,6 +62,12 @@ struct CoreSetup {
     std::vector<double> export_times;  // the module's `IP Forwarding Table` export times
     bool export_at_end = false;
     bool default_gateway_configured = false;
+    // Keep a full in-memory history of the table's statistic writes, log entries, recoverable
+    // errors and convergence stamps in the `RoutingCore` vectors below. They grow per route
+    // update and nothing trims them, so a long run with route churn would reach hundreds of
+    // megabytes per node; the authoritative sinks are the statistic and simulation-error kernel
+    // calls, which happen either way. Off for a simulation run, on in the test fixtures.
+    bool record_history = false;
 };
 
 // Everything the control-plane process owns, reachable from the module's memory.
@@ -81,6 +87,9 @@ struct RoutingCore {
         process::ObjId module = process::kInvalidObjId;
     };
     std::vector<WakeUp> wakeups;
+    // The four histories below are filled from the table's sinks only when
+    // `CoreSetup::record_history` is set; the configuration-time entries of phase 2 and phase 3
+    // are recorded either way, because they are bounded by the configuration's own size.
     std::vector<LogEntry> logs;
     std::vector<std::string> errors;
     std::vector<std::pair<TableStat, double>> stat_writes;

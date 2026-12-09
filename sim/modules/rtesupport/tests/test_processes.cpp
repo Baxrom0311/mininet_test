@@ -236,6 +236,7 @@ struct Net {
 CoreSetup router_setup(const std::vector<std::pair<std::string, std::uint32_t>>& ifaces, bool gateway = true) {
     CoreSetup s;
     s.gateway = gateway;
+    s.record_history = true;  // the tests inspect the table's statistic and log history
     for (std::size_t i = 0; i < ifaces.size(); ++i) {
         netlab::ip::Iface f;
         f.name = "IF" + std::to_string(i);
@@ -297,6 +298,54 @@ TEST_CASE("acceptance 7: a router reads the two attributes, a host keeps the cre
         // hop per destination and per-packet load balancing (spec 6.2, 18.1).
         REQUIRE(n.core()->table.usage_threshold() == 1);
         REQUIRE(n.core()->table.load_type() == 0);
+    }
+}
+
+TEST_CASE("regression: the in-memory table history is opt-in") {
+    // The four history vectors grow per route update and nothing trims them, so a run with route
+    // churn would reach hundreds of megabytes per node. They are a test convenience; the
+    // authoritative sinks are the statistic and simulation-error kernel calls.
+    auto setup = [](bool history) {
+        CoreSetup s = router_setup({{"10.0.0.1", 0}, {"10.0.1.1", 0}});
+        s.record_history = history;
+        return s;
+    };
+    SECTION("off by default for a simulation run") {
+        Net n;
+        CoreSetup s = setup(false);
+        n.add_ip(s);
+        n.run();
+        RoutingCore* core = n.core();
+        REQUIRE(core != nullptr);
+        // The table was seeded, so the sinks were called...
+        REQUIRE(core->table.num_entries() == 4);
+        // ...and recorded nothing.
+        CHECK(core->stat_writes.empty());
+        CHECK(core->convergence.empty());
+        // A burst of route churn leaves them empty too.
+        for (int i = 0; i < 50; ++i) {
+            const Prefix p = Prefix::v4(Ipv4Prefix{a4("172.16.0.0"), 16});
+            AddRequest req;
+            req.prefix = p;
+            req.next_hop = Address::v4(a4("10.0.0.9"));
+            req.port = PortInfo{0, 0};
+            req.proto = routeproc_id(RouteProto::Rip);
+            req.admin_distance = 120;
+            REQUIRE(core->table.add(req).ok);
+            REQUIRE(core->table.route_delete(p, routeproc_id(RouteProto::Rip)));
+        }
+        CHECK(core->stat_writes.empty());
+        CHECK(core->convergence.empty());
+    }
+    SECTION("on when a test asks for it") {
+        Net n;
+        CoreSetup s = setup(true);
+        n.add_ip(s);
+        n.run();
+        RoutingCore* core = n.core();
+        REQUIRE(core != nullptr);
+        CHECK_FALSE(core->stat_writes.empty());
+        CHECK_FALSE(core->convergence.empty());
     }
 }
 

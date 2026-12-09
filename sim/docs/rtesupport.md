@@ -127,6 +127,16 @@ protocol takes every prefix over at distance 110 and leaves the first as the bac
 failure/recovery scenario that promotes a static backup and then loses the prefix again, and an
 interface failure that withdraws its connected and local routes.
 
+## The control-plane process's in-memory history
+
+`RoutingCore` keeps the table's statistic writes, log entries, recoverable errors and convergence
+stamps in four vectors. They are a test convenience, not a result sink — the authoritative ones are
+`op_stat_write`, `op_sim_error` and the results module — and they grow once per route update with
+nothing trimming them, so they are filled only when `CoreSetup::record_history` is set. The test
+fixtures set it; a simulation run leaves it off. The bounded configuration-time entries (the
+`Default Gateway` warning, a missing routing process, an unparsable static route, the exports and
+the wake-ups) are recorded either way.
+
 ## Open items
 
 * **IPv6 is structural, not complete.** Both trees exist and the add/delete/lookup/redistribute
