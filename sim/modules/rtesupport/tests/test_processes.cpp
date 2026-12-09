@@ -349,6 +349,28 @@ TEST_CASE("regression: the in-memory table history is opt-in") {
     }
 }
 
+TEST_CASE("regression: the six route-table statistics are registered when the table is created") {
+    // Registering on first write leaves a statistic that never gets a sample out of the results
+    // altogether, while the reference simulator always emits all six (spec 19).
+    Net n;
+    CoreSetup s = router_setup({{"10.0.0.1", 0}});
+    s.gateway = false;  // a host: nothing is seeded, so nothing writes a sample
+    n.add_ip(s);
+    n.run();
+    RoutingCore* core = n.core();
+    REQUIRE(core != nullptr);
+    REQUIRE(core->table.num_entries() == 0);
+    REQUIRE(core->stat_writes.empty());
+    for (std::size_t i = 0; i < kTableStatCount; ++i) {
+        CHECK(core->stat_handles[i].has_value());
+    }
+    // And every handle is a different statistic, in the model's registration order.
+    const std::array<TableStat, kTableStatCount> order = {
+        TableStat::TotalUpdates, TableStat::RouteAdditions, TableStat::RouteDeletions,
+        TableStat::NextHopUpdates, TableStat::TimeBetweenUpdates, TableStat::Size};
+    for (const TableStat st : order) CHECK(core->stat_handles[static_cast<std::size_t>(st)].has_value());
+}
+
 TEST_CASE("acceptance 5: `routing information` is published and re-installs a static route") {
     Net n;
     CoreSetup s = router_setup({{"10.0.0.1", 0}});

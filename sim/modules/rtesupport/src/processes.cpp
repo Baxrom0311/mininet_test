@@ -173,12 +173,20 @@ void RteSupport::create_tables() {
     c.table.set_clock([] { return op_sim_time().value_or(SimTime{}); });
     c.table.set_static_table(&c.statics);
     c.table.set_iface_view(make_iface_view(c.setup.ifaces));
+    // The six statistics of spec 19 are registered here, when the table is created, in the
+    // model's own order, and are local and un-dimensioned. Registering them on first write
+    // instead would leave a statistic that never gets a sample out of the results altogether,
+    // while the reference simulator always emits all six.
+    for (const TableStat s : {TableStat::TotalUpdates, TableStat::RouteAdditions, TableStat::RouteDeletions,
+                              TableStat::NextHopUpdates, TableStat::TimeBetweenUpdates, TableStat::Size}) {
+        auto h = op_stat_reg(stat_name(s), OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL);
+        if (h) c.stat_handles[static_cast<std::size_t>(s)] = *h;
+    }
     const bool history = c.setup.record_history;
     c.table.set_stat_sink([&c, history](TableStat s, double v) {
         if (history) c.stat_writes.emplace_back(s, v);
-        // The six statistics of spec 19 are registered by the table at creation time and are
-        // local and un-dimensioned.
-        if (auto h = op_stat_reg(stat_name(s), OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL)) (void)op_stat_write(*h, v);
+        const auto& h = c.stat_handles[static_cast<std::size_t>(s)];
+        if (h.has_value()) (void)op_stat_write(*h, v);
     });
     c.table.set_log_sink([&c, history](const LogEntry& e) {
         if (history) c.logs.push_back(e);

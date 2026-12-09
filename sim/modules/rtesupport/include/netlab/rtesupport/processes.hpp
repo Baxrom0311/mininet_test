@@ -16,6 +16,7 @@
 //
 // The central CPU of 17.1 already exists in `sim/modules/ip` (`ip_rte_central_cpu`); the
 // attribute names, defaults and statistic names of 17.2 and 17.4 are in `attributes.hpp`.
+#include <array>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -95,6 +96,10 @@ struct RoutingCore {
     std::vector<std::pair<TableStat, double>> stat_writes;
     std::vector<std::pair<SimTime, std::string>> convergence;
     std::vector<OtTable> exports;
+    // The six route-table statistics of spec 19, registered ONCE when the table is created -- so
+    // a statistic that never gets a sample still appears in the results, as the reference
+    // simulator's do -- and written through the stored handle afterwards.
+    std::array<std::optional<process::Stathandle>, kTableStatCount> stat_handles{};
     std::size_t redist_injections = 0;
     // The interface a link/node event concerns, when the interrupt carries no stream index.
     std::int32_t pending_event_iface = 0;

@@ -2938,7 +2938,10 @@ all un-dimensioned:
 
 VERIFIED [ip_cmn_rte_table.ex.c, the six registrations in the create function with exactly these
 names, `OPC_STAT_INDEX_NONE` and `OPC_STAT_LOCAL`; the write sites in the add, delete, next-hop and
-default-route paths]. The time-between-updates statistic is written **first** inside the
+default-route paths]. Registration order in the create function is Total Updates, Route Additions,
+Route Deletions, Next Hop Updates, Time Between Updates, Size, and the six handles are kept in the
+table. Registering them once at creation rather than on first write is result-file visible: a run
+in which no route is ever deleted still produces a `Number of Route Deletions` vector, empty. The time-between-updates statistic is written **first** inside the
 last-update-time setter, before the stored time is overwritten, so the very first sample is
 `now − table creation time`. VERIFIED [ip_cmn_rte_table.ex.c, the setter].
 
