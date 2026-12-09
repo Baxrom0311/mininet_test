@@ -3490,6 +3490,13 @@ said, what the model really does, and what our port does.
    exactly, so nothing can be transmitted on a loopback; LSP generation skips only `Down`, which
    is why the loopback's address still reaches the LSP (§13.3). The attribute-row lookup is also
    skipped for a loopback, so a loopback needs no `Interface Information` row at all.
-17. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
+17. **`isis_gw.ex.c` has no simulation-time call site (new, §21.7).** The file is a set of
+    `oms_gw` graph-walk handlers -- neighbour query, through-neighbour query, usefulness query,
+    collection and dealloc handlers over `Objid`s and links -- used to walk the *network model*
+    rather than the running simulation. Nothing in the three process models, the support files or
+    anything else under `std/` calls them; only `include/isis_gw.h` declares them. They are
+    scenario-build-time helpers (the kind the deployment wizards use), so the module needs
+    nothing for them, and this spec's scope is unaffected.
+18. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
    OPNET. Our port gives `Stop` a default self loop that destroys an arriving PDU, so one
    misconfigured node cannot end a whole simulation run; the node stays as dead as the model's.
