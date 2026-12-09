@@ -113,8 +113,13 @@ TEST_CASE("convergence: the whole route table of a four-router diamond, and when
 
 TEST_CASE("the administrative weight, and the per-prefix table that overrides it") {
     IsisNet t;
+    // A owns two stubs: one the per-prefix row of B names, one it does not. A route to a
+    // connected subnet always loses to the connected entry in the IP table, so both prefixes
+    // have to be remote for B to install them at all.
     t.add("A", router("1111.1111.1111",
-                      {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.1.1")}, Level::L1));
+                      {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.1.1"),
+                       bcast("10.1.3.1")},
+                      Level::L1));
     RouterSpec b = router("2222.2222.2222",
                           {p2p("10.0.1.2", "255.255.255.252", Level::L1), bcast("10.1.2.1")},
                           Level::L1);
@@ -134,7 +139,7 @@ TEST_CASE("the administrative weight, and the per-prefix table that overrides it
         if (e.prefix == p4("10.1.1.0/24")) {
             CHECK(e.admin_distance == 170);
             saw_override = true;
-        } else {
+        } else if (e.prefix == p4("10.1.3.0/24")) {
             CHECK(e.admin_distance == 90);
             saw_default = true;
         }
