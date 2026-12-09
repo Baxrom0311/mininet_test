@@ -18,6 +18,7 @@ add_executable(netlab_multicast_tests
     tests/test_igmp.cpp
     tests/test_igmp_attrs.cpp
     tests/test_mroute.cpp
+    tests/test_pim.cpp
     tests/test_pim_nbr.cpp
     tests/test_registry.cpp
     tests/test_rp.cpp)

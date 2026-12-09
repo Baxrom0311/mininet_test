@@ -287,6 +287,9 @@ public:
     std::vector<process::ProHandle> igmp_ifaces;
     IpMcastStats stats;
     McastLog log;
+    // The node is down (spec 20.1). The reference kernel disables every module of a failed node,
+    // so nothing is sent or received until it recovers; this flag is how that shows here.
+    bool node_failed = false;
 
     // diagnostics the tests read (never used for a decision)
     std::uint64_t datagrams_sent = 0;

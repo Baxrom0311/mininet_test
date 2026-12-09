@@ -576,7 +576,26 @@ void McastDispatch::handle_child_send() {
 
 bool McastDispatch::forward_out(packet::Packet& dgram, std::int32_t major_port) {
     McastNode& n = *node_;
+    if (n.node_failed) return false;
     std::int32_t i = major_port;
+    bool unicast = false;
+    netaddr::Ipv4Address unicast_hop{};
+    if (i == kUnicastSend) {
+        // A child asked IP to route the datagram: a Register towards the RP or a Register-Stop
+        // towards a first-hop DR (spec 19.5). The unicast table names the outgoing interface and
+        // the real next hop, and the interface need not be multicast enabled.
+        const auto d = ip::dgram_get(dgram);
+        const auto nh = d ? n.unicast_next_hop(d->dest) : std::nullopt;
+        if (!nh) {
+            n.log.write(LogKind::IpNotification, op_sim_time().value_or(SimTime{}),
+                        "no unicast route for a PIM message to " + (d ? d->dest.to_string() : std::string("?")));
+            n.count_discard(DiscardReason::NoRouteToRendezvousPoint);
+            return false;
+        }
+        i = nh->iface;
+        unicast = true;
+        unicast_hop = nh->addr;
+    }
     if (i == kIfaceUndef || i == ip::kIfaceInvalid) {
         // A locally generated multicast datagram with no interface named: on a gateway it is
         // handed up to PIM-SM, otherwise interface 0 is used (spec 5.1).
@@ -595,7 +614,7 @@ bool McastDispatch::forward_out(packet::Packet& dgram, std::int32_t major_port) 
         i = 0;
     }
     const ip::Iface* f = n.iface(i);
-    if (f == nullptr || !n.iface_mcast_enabled(i)) {
+    if (f == nullptr || (!unicast && !n.iface_mcast_enabled(i))) {
         n.log.write(LogKind::IpNotification, op_sim_time().value_or(SimTime{}),
                     "cannot forward a multicast packet out of interface " + std::to_string(i));
         n.count_discard(DiscardReason::OutgoingInterfaceNoMulticast);
@@ -613,7 +632,7 @@ bool McastDispatch::forward_out(packet::Packet& dgram, std::int32_t major_port) 
     // BROADCAST address, not the group address (spec 5.2). `ip_arp_v4` then sends the frame to
     // the MAC broadcast address with no ARP exchange, which is why there is no
     // IP-multicast-to-Ethernet-multicast mapping in OPNET 14.5 at all.
-    const netaddr::Ipv4Address next_hop = f->primary.prefix.broadcast();
+    const netaddr::Ipv4Address next_hop = unicast ? unicast_hop : f->primary.prefix.broadcast();
     auto d = ip::dgram_get(dgram);
     if (d) {
         d->next_addr = next_hop;
@@ -645,6 +664,11 @@ void McastDispatch::handle_arrival(int instrm) {
     McastNode& n = *node_;
     auto pk = op_pk_get(instrm);
     if (!pk) return;
+    if (n.node_failed) {
+        // A failed node's modules are disabled, so nothing arrives at all (spec 20.1).
+        (void)op_pk_destroy(*pk);
+        return;
+    }
     const auto higher_layer = static_cast<int>(n.setup.ifaces.size());
     const bool from_higher_layer = instrm == higher_layer;
     auto d = ip::dgram_get(*pk);
@@ -666,7 +690,22 @@ void McastDispatch::handle_arrival(int instrm) {
     }
     const std::int32_t iface = n.setup.ifaces.by_in_stream(instrm);
     if (!is_group(d->dest)) {
-        // Not our business: the normal unicast path of the IP layer.
+        // A unicast PIM message addressed to this node -- a Register at the RP, a Register-Stop
+        // at a first-hop DR -- is delivered to PIM-SM through the ordinary local-delivery path
+        // (spec 19.5). Anything else is the IP layer's unicast business, not ours.
+        if (d->protocol == ip::proto::pim && n.is_local_address(d->dest) && n.pim_sm.valid()) {
+            n.ptc.child_pkptr = std::move(*pk);
+            n.ptc.type = McastPtcType::IgmpMessage;
+            n.ptc.major_port = iface;
+            n.ptc.minor_port = 0;
+            (void)op_pro_invoke(n.pim_sm, nullptr);
+            if (n.ptc.child_pkptr.has_value()) {
+                packet::Packet left = std::move(*n.ptc.child_pkptr);
+                n.ptc.child_pkptr.reset();
+                (void)op_pk_destroy(left);
+            }
+            return;
+        }
         (void)op_pk_destroy(*pk);
         return;
     }
@@ -876,6 +915,8 @@ void McastDispatch::handle_fail_rec(int code) {
     McastNode& n = *node_;
     const auto ev = fail_rec_of_code(code);
     if (!ev) return;
+    if (ev->kind == FailRecKind::NodeFail) n.node_failed = true;
+    if (ev->kind == FailRecKind::NodeRecover) n.node_failed = false;
     if (!n.pim_sm.valid()) return;
     // The observer invokes the PIM-SM process with its own payload, which `pim_fail_rec_invoke`
     // builds so PIM can tell it from a membership notification (spec 20.1).

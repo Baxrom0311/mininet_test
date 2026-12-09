@@ -1,0 +1,715 @@
+// PIM-SM driven inside a real network: topology B of the spec's acceptance list --
+// S - R1 - R2 - R3 - D over four point-to-point links, R2 statically configured as the RP
+// (spec 15-20; acceptance tests 19-23, 24-29, 30-40, 42-44).
+#include <algorithm>
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include "mcastfix.hpp"
+
+using namespace netlab::multicast;
+using namespace netlab::multicast::testing;
+using Catch::Approx;
+
+namespace {
+
+constexpr std::string_view kGroup = "225.1.1.1";
+constexpr std::string_view kRp = "10.0.2.2";  // R2's address on the R1-R2 link
+
+// S --- R1 --- R2(RP) --- R3 --- D
+struct TopologyB {
+    Net net;
+
+    explicit TopologyB(bool pim_efficiency = false, const std::vector<std::int32_t>& rpf_ms = {},
+                       const std::vector<SptThresholdRow>& spt = {}, PimTimerAttrs timers = {}) {
+        timers_ = timers;
+        // the source host
+        McastSetup s = host_setup({{"10.0.1.2", 24}});
+        net.add_node("S", s);
+        // R1: IF0 to S, IF1 to R2
+        McastSetup r1 = router_setup({{"10.0.1.1", 24}, {"10.0.2.1", 24}});
+        configure(r1, pim_efficiency, rpf_ms, spt);
+        add_route(r1, "10.0.3.0", 24, "10.0.2.2", 1);
+        add_route(r1, "10.0.4.0", 24, "10.0.2.2", 1);
+        net.add_node("R1", r1);
+        // R2 (the RP): IF0 to R1, IF1 to R3
+        McastSetup r2 = router_setup({{"10.0.2.2", 24}, {"10.0.3.2", 24}});
+        configure(r2, pim_efficiency, rpf_ms, spt);
+        add_route(r2, "10.0.1.0", 24, "10.0.2.1", 0);
+        add_route(r2, "10.0.4.0", 24, "10.0.3.3", 1);
+        net.add_node("R2", r2);
+        // R3: IF0 to R2, IF1 to D
+        McastSetup r3 = router_setup({{"10.0.3.3", 24}, {"10.0.4.3", 24}});
+        configure(r3, pim_efficiency, rpf_ms, spt);
+        add_route(r3, "10.0.1.0", 24, "10.0.3.2", 0);
+        add_route(r3, "10.0.2.0", 24, "10.0.3.2", 0);
+        net.add_node("R3", r3);
+        // the receiver host
+        McastSetup d = host_setup({{"10.0.4.4", 24}});
+        net.add_node("D", d);
+
+        net.link("S", 0, "R1", 0);
+        net.link("R1", 1, "R2", 0);
+        net.link("R2", 1, "R3", 0);
+        net.link("R3", 1, "D", 0);
+    }
+
+    void configure(McastSetup& s, bool efficiency, const std::vector<std::int32_t>& rpf_ms,
+                   const std::vector<SptThresholdRow>& spt) const {
+        s.pim_sim_efficiency = efficiency;
+        s.rpf_interval_ms = rpf_ms;
+        s.pim.spt_thresholds = spt;
+        s.pim.timers = timers_;
+        add_static_rp(s, kRp);
+    }
+
+    PimTimerAttrs timers_{};
+
+    void receiver(double join_at, double leave_at = -1) {
+        AppConfig c;
+        c.src_addr = a4("10.0.4.4");
+        c.requests = {AppRequest{join_at, a4(kGroup), 0, 1000, false}};
+        if (leave_at > 0) c.requests.push_back(AppRequest{leave_at, a4(kGroup), 0, 1000, true});
+        net.add_app("D", std::move(c));
+    }
+    void source(double start, double stop, double interval = 1.0, std::uint64_t bits = 1000) {
+        AppConfig c;
+        c.src_addr = a4("10.0.1.2");
+        AppSource src;
+        src.start = start;
+        src.stop = stop;
+        src.interval = interval;
+        src.group = a4(kGroup);
+        src.payload_bits = bits;
+        c.sources = {src};
+        net.add_app("S", std::move(c));
+    }
+};
+
+std::vector<SimTime> pim_sends(McastNode& n, PimType type) {
+    std::vector<SimTime> out;
+    for (const McastNode::SentRecord& r : n.sent) {
+        if (r.protocol != netlab::ip::proto::pim) continue;
+        if (r.msg_type != static_cast<std::int32_t>(type)) continue;
+        out.push_back(r.time);
+    }
+    return out;
+}
+
+std::size_t count_sends(McastNode& n, PimType type, std::int32_t iface) {
+    std::size_t k = 0;
+    for (const McastNode::SentRecord& r : n.sent) {
+        if (r.protocol != netlab::ip::proto::pim) continue;
+        if (r.msg_type != static_cast<std::int32_t>(type)) continue;
+        if (r.iface != iface) continue;
+        ++k;
+    }
+    return k;
+}
+
+}  // namespace
+
+TEST_CASE("acceptance 19: a hello goes out per PIM interface at the start time, then every 30 s") {
+    TopologyB t;
+    t.net.run(300.0);
+    McastNode* r2 = t.net.data("R2");
+    REQUIRE(r2 != nullptr);
+    // t = 5, 35, ..., 275: ten per interface, so twenty for R2's two interfaces.
+    CHECK(count_sends(*r2, PimType::Hello, 0) == 10);
+    CHECK(count_sends(*r2, PimType::Hello, 1) == 10);
+    const std::vector<SimTime> hellos = pim_sends(*r2, PimType::Hello);
+    REQUIRE(hellos.size() == 20);
+    CHECK(hellos.front() == SimTime::from_seconds(5.0));
+    CHECK(hellos.back() == SimTime::from_seconds(275.0));
+    const PimSm* pim = t.net.pim("R2");
+    REQUIRE(pim != nullptr);
+    CHECK(pim->hellos_sent() == 20);
+    CHECK(pim->interfaces()[0].hello_period == 30.0);
+    CHECK(pim->interfaces()[0].hello_holdtime == 105.0);
+    // A host runs no PIM at all.
+    McastNode* s = t.net.data("S");
+    REQUIRE(s != nullptr);
+    CHECK(pim_sends(*s, PimType::Hello).empty());
+    CHECK(t.net.pim("S") == nullptr);
+}
+
+TEST_CASE("acceptance 20: the hello carries one holdtime option and costs 96 bits") {
+    TopologyB t;
+    t.net.run(10.0);
+    McastNode* r2 = t.net.data("R2");
+    REQUIRE(r2 != nullptr);
+    REQUIRE_FALSE(r2->sent.empty());
+    for (const McastNode::SentRecord& r : r2->sent) {
+        if (r.msg_type != static_cast<std::int32_t>(PimType::Hello)) continue;
+        CHECK(r.dest == kAllPimRouters);
+        CHECK(r.bits == netlab::ip::kIpv4HeaderBits + 96);
+    }
+}
+
+TEST_CASE("acceptance 21: one neighbour per link and the higher address is the DR") {
+    TopologyB t;
+    t.net.run(60.0);
+    const PimSm* p1 = t.net.pim("R1");
+    const PimSm* p2 = t.net.pim("R2");
+    const PimSm* p3 = t.net.pim("R3");
+    REQUIRE(p1 != nullptr);
+    REQUIRE(p2 != nullptr);
+    REQUIRE(p3 != nullptr);
+    // R1 hears only R2; R2 hears R1 and R3; R3 hears only R2.
+    CHECK(p1->neighbours().size() == 1);
+    CHECK(p2->neighbours().size() == 2);
+    CHECK(p3->neighbours().size() == 1);
+    // 10.0.2.0/24: R2 (10.0.2.2) beats R1 (10.0.2.1).
+    REQUIRE(p1->drs().at(1) != nullptr);
+    CHECK_FALSE(p1->drs().at(1)->i_am_dr_flag);
+    CHECK(p1->drs().at(1)->dr_ip_addr == a4("10.0.2.2"));
+    REQUIRE(p2->drs().at(0) != nullptr);
+    CHECK(p2->drs().at(0)->i_am_dr_flag);
+    // 10.0.3.0/24: R3 (10.0.3.3) beats R2 (10.0.3.2).
+    REQUIRE(p2->drs().at(1) != nullptr);
+    CHECK_FALSE(p2->drs().at(1)->i_am_dr_flag);
+    REQUIRE(p3->drs().at(0) != nullptr);
+    CHECK(p3->drs().at(0)->i_am_dr_flag);
+    // The links towards the two hosts have no PIM neighbour, so each router stays the DR.
+    REQUIRE(p1->drs().at(0) != nullptr);
+    CHECK(p1->drs().at(0)->i_am_dr_flag);
+    REQUIRE(p3->drs().at(1) != nullptr);
+    CHECK(p3->drs().at(1)->i_am_dr_flag);
+}
+
+TEST_CASE("acceptance 23: with PIM-SM Sim Efficiency enabled one hello goes out per interface") {
+    TopologyB t(true);
+    t.net.run(300.0);
+    McastNode* r2 = t.net.data("R2");
+    REQUIRE(r2 != nullptr);
+    CHECK(count_sends(*r2, PimType::Hello, 0) == 1);
+    CHECK(count_sends(*r2, PimType::Hello, 1) == 1);
+    const PimSm* pim = t.net.pim("R2");
+    REQUIRE(pim != nullptr);
+    CHECK(pim->efficiency());
+    CHECK(is_infinite(pim->interfaces()[0].hello_holdtime));
+    CHECK(is_infinite(pim->timers().join_prune_holdtime));
+    CHECK(is_infinite(pim->timers().data_timeout));
+    CHECK(is_infinite(pim->timers().rpf_update_period));
+    // No DR timeout is ever scheduled, and no periodic join/prune is sent.
+    CHECK(pim->join_prunes_sent() == 0);
+    const PimSm* p1 = t.net.pim("R1");
+    REQUIRE(p1 != nullptr);
+    REQUIRE(p1->drs().at(1) != nullptr);
+    CHECK_FALSE(p1->drs().at(1)->timeout.valid());
+}
+
+TEST_CASE("acceptance 24, 25, 26: a receiver join builds the shared tree") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.net.run(40.0);
+    const PimSm* p3 = t.net.pim("R3");
+    const PimSm* p2 = t.net.pim("R2");
+    const PimSm* p1 = t.net.pim("R1");
+    REQUIRE(p3 != nullptr);
+    REQUIRE(p2 != nullptr);
+    REQUIRE(p1 != nullptr);
+
+    // R3 is the DR on D's subnet: exactly one (*,G) entry with src_addr = the RP.
+    REQUIRE(p3->routes().size() == 1);
+    const RteEntry& st3 = p3->routes().at(0);
+    CHECK(st3.grp_addr == a4(kGroup));
+    CHECK(st3.src_addr == a4(kRp));
+    CHECK(st3.wc_flag);
+    CHECK(st3.rpt_flag);
+    CHECK_FALSE(st3.spt_flag);
+    CHECK(classify(st3) == EntryType::SharedTree);
+    REQUIRE(st3.oifs.size() == 1);
+    CHECK(st3.oifs[0].out_intf == 1);
+    CHECK(st3.oifs[0].local_entry);
+    // Its RPF points at R2 over interface 0.
+    CHECK(st3.in_intf == 0);
+    CHECK(st3.in_intf_addr == a4("10.0.3.2"));
+
+    // Exactly one join/prune, at t = 20, carrying one group set with one {RP, wc, rpt} record.
+    const std::vector<PimSm::SentJoinPrune>& jps = p3->sent_join_prunes();
+    REQUIRE(jps.size() == 1);
+    CHECK(jps[0].time == SimTime::from_seconds(20.0));
+    CHECK(jps[0].upstream == a4("10.0.3.2"));
+    CHECK(jps[0].hold_time == 210.0);
+    REQUIRE(jps[0].groups.size() == 1);
+    CHECK(jps[0].groups[0].grp_addr == a4(kGroup));
+    REQUIRE(jps[0].groups[0].join.size() == 1);
+    CHECK(jps[0].groups[0].join[0].src_addr == a4(kRp));
+    CHECK(jps[0].groups[0].join[0].wc_bit);
+    CHECK(jps[0].groups[0].join[0].rpt_bit);
+    CHECK(jps[0].groups[0].prune.empty());
+    CHECK(jps[0].bits == 256);
+
+    // R2 is the RP: one (*,G) entry, no join/prune of its own.
+    REQUIRE(p2->routes().size() == 1);
+    const RteEntry& st2 = p2->routes().at(0);
+    CHECK(classify(st2) == EntryType::SharedTree);
+    CHECK(st2.in_intf == kIfaceUndef);  // "I am the RP, accept from anywhere"
+    REQUIRE(st2.oifs.size() == 1);
+    CHECK(st2.oifs[0].out_intf == 1);
+    CHECK(st2.oifs[0].downstream_entry);
+    CHECK(st2.oifs[0].out_intf_addr == a4("10.0.3.3"));
+    CHECK(st2.oifs[0].hold_time == 210.0);
+    CHECK(p2->sent_join_prunes().empty());
+
+    // R1 and the two hosts have nothing.
+    CHECK(p1->routes().size() == 0);
+}
+
+TEST_CASE("acceptance 27: the periodic join/prune runs every 60 s from start + 60") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.net.run(300.0);
+    const PimSm* p3 = t.net.pim("R3");
+    REQUIRE(p3 != nullptr);
+    std::vector<SimTime> periodic;
+    for (const PimSm::SentJoinPrune& jp : p3->sent_join_prunes())
+        if (jp.time > SimTime::from_seconds(20.0)) periodic.push_back(jp.time);
+    // t = 65, 125, 185, 245 -- four in (0, 300].
+    REQUIRE(periodic.size() == 4);
+    CHECK(periodic[0] == SimTime::from_seconds(65.0));
+    CHECK(periodic[1] == SimTime::from_seconds(125.0));
+    CHECK(periodic[2] == SimTime::from_seconds(185.0));
+    CHECK(periodic[3] == SimTime::from_seconds(245.0));
+    for (const PimSm::SentJoinPrune& jp : p3->sent_join_prunes()) CHECK(jp.hold_time == 210.0);
+}
+
+TEST_CASE("acceptance 28: an oif expires at last join + holdtime, with no prune") {
+    // A long `Join/Prune Interval` with a short `Join/Prune Holdtime`: R3's triggered join at
+    // t = 20 s asks R2 to keep the oif for 20 s and the next periodic join is far away, so the
+    // oif expiry is observable on its own.
+    PimTimerAttrs timers;
+    timers.join_prune_interval_ms = 400000;
+    timers.join_prune_holdtime_ms = 20000;
+    TopologyB t(false, {}, {}, timers);
+    t.receiver(20.0);
+    t.net.run_to(30.0);
+    const PimSm* p3 = t.net.pim("R3");
+    const PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p3 != nullptr);
+    REQUIRE(p2 != nullptr);
+    REQUIRE(p3->sent_join_prunes().size() == 1);
+    CHECK(p3->sent_join_prunes()[0].hold_time == 20.0);
+    REQUIRE(p2->routes().size() == 1);
+    REQUIRE(p2->routes().at(0).oifs.size() == 1);
+    CHECK(p2->routes().at(0).oifs[0].hold_time == 20.0);
+    CHECK(p2->routes().at(0).oifs[0].expire_time() == SimTime::from_seconds(40.0));
+    // Just before the expiry the entry is still there.
+    t.net.run_to(39.0);
+    CHECK(p2->routes().size() == 1);
+    // At t = 40 the oif expires, the oif list empties and the entry goes with it in the same
+    // event -- and R2 sends no prune, unlike every other path that empties an oif list.
+    t.net.run_to(41.0);
+    CHECK(p2->routes().size() == 0);
+    CHECK(p2->sent_join_prunes().empty());
+    t.net.run(50.0);
+}
+
+TEST_CASE("acceptance 29: a leave sends one (*,G) prune and removes the entry") {
+    TopologyB t;
+    t.receiver(20.0, 200.0);
+    t.net.run(300.0);
+    const PimSm* p3 = t.net.pim("R3");
+    REQUIRE(p3 != nullptr);
+    const PimSm::SentJoinPrune* prune = nullptr;
+    for (const PimSm::SentJoinPrune& jp : p3->sent_join_prunes()) {
+        if (jp.groups.empty() || jp.groups[0].prune.empty()) continue;
+        prune = &jp;
+    }
+    REQUIRE(prune != nullptr);
+    REQUIRE(prune->groups.size() == 1);
+    REQUIRE(prune->groups[0].prune.size() == 1);
+    CHECK(prune->groups[0].prune[0].src_addr == a4(kRp));
+    CHECK(prune->groups[0].prune[0].wc_bit);
+    CHECK(prune->groups[0].prune[0].rpt_bit);
+    CHECK(prune->groups[0].join.empty());
+    // The IGMP group timer expires 2 s after the leave with the last-member procedure, so the
+    // prune goes out then and the entry is gone.
+    CHECK(prune->time >= SimTime::from_seconds(200.0));
+    CHECK(p3->routes().size() == 0);
+}
+
+TEST_CASE("acceptance 30, 31, 32: the first-hop router registers and the RP forwards") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 60.0);
+    // Before the RP's first data-rate tick, so no (S,G) Join has reached R1 yet.
+    t.net.run_to(50.5);
+    const PimSm* p1 = t.net.pim("R1");
+    REQUIRE(p1 != nullptr);
+    // R1 creates one (S,G) entry on the first datagram; with no (*,G) of its own it is an SPT
+    // entry with an empty oif list.
+    REQUIRE(p1->routes().size() == 1);
+    const RteEntry& sg = p1->routes().at(0);
+    CHECK(sg.src_addr == a4("10.0.1.2"));
+    CHECK(sg.grp_addr == a4(kGroup));
+    CHECK(classify(sg) == EntryType::SgSpt);
+    CHECK(sg.oifs.empty());
+    CHECK(sg.in_intf == 0);
+    CHECK(sg.in_intf_addr == a4("10.0.1.2"));  // the SOURCE address, not a next hop
+    // It registers every datagram until a register-stop arrives.
+    CHECK(p1->registers_sent() >= 1);
+    McastNode* n1 = t.net.data("R1");
+    for (const McastNode::SentRecord& r : n1->sent) {
+        if (r.msg_type != static_cast<std::int32_t>(PimType::Register)) continue;
+        CHECK(r.dest == a4(kRp));
+        CHECK(r.iface == 1);
+    }
+    // The RP decapsulates and forwards down the shared tree, and the receiver gets the data.
+    t.net.run(70.0);
+    const AppRecord* rec = t.net.app_record("D");
+    REQUIRE(rec != nullptr);
+    CHECK(rec->received.size() >= 5);
+    for (const auto& [at, group] : rec->received) {
+        CHECK(group == a4(kGroup));
+        CHECK(at >= SimTime::from_seconds(50.0));
+    }
+}
+
+TEST_CASE("acceptance 33, 34: the RP counts bits per source and switches at the first tick") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 50.0);  // exactly one datagram
+    t.net.run_to(50.5);
+    PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p2 != nullptr);
+    CHECK(p2->source_threshold() == 0.0);
+    CHECK(p2->rate_interval() == 1.0);
+    REQUIRE(p2->routes().size() == 1);
+    const RteEntry& st = p2->routes().at(0);
+    REQUIRE(st.pkt_counts_created);
+    REQUIRE(st.pkt_counts.size() == 1);
+    CHECK(st.pkt_counts[0].src_addr == a4("10.0.1.2"));
+    // One datagram of 1000 payload bits plus the 160-bit header, counted once.
+    CHECK(st.pkt_counts[0].byte_count == 1160);
+    CHECK(p2->spt_switchovers() == 0);
+    // The tick is one interval after that first counted packet, not on a second boundary.
+    t.net.run(52.0);
+    CHECK(p2->data_rate_ticks() >= 1);
+    CHECK(p2->spt_switchovers() == 1);
+    // The switch created an (S,G) entry at the head of the table.
+    REQUIRE(p2->routes().size() == 2);
+    CHECK_FALSE(p2->routes().at(0).wc_flag);
+    CHECK(p2->routes().at(0).src_addr == a4("10.0.1.2"));
+    CHECK(p2->routes().at(1).wc_flag);
+}
+
+TEST_CASE("acceptance 35: one threshold row at its defaults switches on the first packet") {
+    SptThresholdRow row;  // both fields default to `First Packet` = -1
+    TopologyB t(false, {}, {row});
+    t.receiver(20.0);
+    t.source(50.0, 50.0);
+    t.net.run_to(50.5);
+    const PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p2 != nullptr);
+    CHECK(p2->source_threshold() == kSwitchAfterFirstPacket);
+    CHECK(p2->rate_interval() == kSwitchAfterFirstPacket);
+    CHECK(p2->spt_switchovers() == 1);
+    // The data-rate timer is never started.
+    t.net.run(60.0);
+    CHECK(p2->data_rate_ticks() == 0);
+}
+
+TEST_CASE("acceptance 36: a 10 kbps threshold is never reached by a 1000 bit/s source") {
+    SptThresholdRow row;
+    row.source_threshold_kbps = 10;
+    row.interval_s = 1.0;
+    TopologyB t(false, {}, {row});
+    t.receiver(20.0);
+    t.source(50.0, 250.0);
+    t.net.run(300.0);
+    const PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p2 != nullptr);
+    CHECK(p2->source_threshold() == 10000.0);  // kbps -> bps
+    CHECK(p2->data_rate_ticks() > 100);
+    CHECK(p2->spt_switchovers() == 0);
+    // No (S,G) entry was ever built at the RP, so its table still holds only the shared tree.
+    REQUIRE(p2->routes().size() == 1);
+    CHECK(p2->routes().at(0).wc_flag);
+}
+
+TEST_CASE("acceptance 37, 38: the switchover joins towards the source and draws a register-stop") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 120.0);
+    t.net.run(130.0);
+    const PimSm* p1 = t.net.pim("R1");
+    const PimSm* p2 = t.net.pim("R2");
+    const PimSm* p3 = t.net.pim("R3");
+    REQUIRE(p1 != nullptr);
+    REQUIRE(p2 != nullptr);
+    REQUIRE(p3 != nullptr);
+
+    // R2 sent exactly one (S,G) Join towards R1 and, being the RP, no (S,G)RPT prune.
+    std::size_t sg_joins = 0;
+    std::size_t prunes = 0;
+    for (const PimSm::SentJoinPrune& jp : p2->sent_join_prunes()) {
+        for (const JoinPruneGroup& g : jp.groups) {
+            for (const JoinPruneSource& s : g.join)
+                if (!s.wc_bit && !s.rpt_bit) ++sg_joins;
+            prunes += g.prune.size();
+        }
+    }
+    CHECK(sg_joins >= 1);
+    CHECK(prunes == 0);
+    CHECK(p2->spt_switchovers() == 1);
+
+    // R1 added the oif the (S,G) Join asked for and then got a register-stop.
+    REQUIRE(p1->routes().size() == 1);
+    const RteEntry& sg = p1->routes().at(0);
+    REQUIRE(sg.oifs.size() == 1);
+    CHECK(sg.oifs[0].out_intf == 1);
+    CHECK(sg.oifs[0].downstream_entry);
+    CHECK(p2->register_stops_sent() >= 1);
+    CHECK_FALSE(sg.send_register_msgs);
+    // The suppression interval is uniform(0.5, 1.5) x 60 s, so it lies in [30, 90] s.
+    CHECK(sg.send_reg.valid());
+
+    // The receiver keeps getting the data over the source tree.
+    const AppRecord* rec = t.net.app_record("D");
+    REQUIRE(rec != nullptr);
+    CHECK(rec->received.size() >= 60);
+}
+
+TEST_CASE("the register-suppression interval is uniform(0.5, 1.5) x 60 s from a named stream") {
+    // OPNET draws from one image-wide stream; ours is a named stream per (node, G, S), so the
+    // value is reproducible for a given seed and independent of the thread count (26.7).
+    std::vector<double> draws;
+    for (std::uint64_t seed = 1; seed <= 20; ++seed) {
+        NetworkConfig cfg;
+        cfg.seed = seed;
+        Net fresh(cfg);
+        {
+            McastSetup s = host_setup({{"10.0.1.2", 24}});
+            fresh.add_node("S", s);
+            McastSetup r1 = router_setup({{"10.0.1.1", 24}, {"10.0.2.1", 24}});
+            r1.pim_sim_efficiency = false;
+            add_static_rp(r1, kRp);
+            add_route(r1, "10.0.3.0", 24, "10.0.2.2", 1);
+            add_route(r1, "10.0.4.0", 24, "10.0.2.2", 1);
+            fresh.add_node("R1", r1);
+            McastSetup r2 = router_setup({{"10.0.2.2", 24}, {"10.0.3.2", 24}});
+            r2.pim_sim_efficiency = false;
+            add_static_rp(r2, kRp);
+            add_route(r2, "10.0.1.0", 24, "10.0.2.1", 0);
+            add_route(r2, "10.0.4.0", 24, "10.0.3.3", 1);
+            fresh.add_node("R2", r2);
+            McastSetup r3 = router_setup({{"10.0.3.3", 24}, {"10.0.4.3", 24}});
+            r3.pim_sim_efficiency = false;
+            add_static_rp(r3, kRp);
+            add_route(r3, "10.0.1.0", 24, "10.0.3.2", 0);
+            add_route(r3, "10.0.2.0", 24, "10.0.3.2", 0);
+            fresh.add_node("R3", r3);
+            McastSetup d = host_setup({{"10.0.4.4", 24}});
+            fresh.add_node("D", d);
+            fresh.link("S", 0, "R1", 0);
+            fresh.link("R1", 1, "R2", 0);
+            fresh.link("R2", 1, "R3", 0);
+            fresh.link("R3", 1, "D", 0);
+            AppConfig rc;
+            rc.src_addr = a4("10.0.4.4");
+            rc.requests = {AppRequest{20.0, a4(kGroup), 0, 1000, false}};
+            fresh.add_app("D", std::move(rc));
+            AppConfig sc;
+            sc.src_addr = a4("10.0.1.2");
+            AppSource src;
+            src.start = 50.0;
+            src.stop = 120.0;
+            src.interval = 1.0;
+            src.group = a4(kGroup);
+            src.payload_bits = 1000;
+            sc.sources = {src};
+            fresh.add_app("S", std::move(sc));
+        }
+        fresh.run_to(60.0);
+        const PimSm* p1 = fresh.pim("R1");
+        REQUIRE(p1 != nullptr);
+        REQUIRE(p1->routes().size() == 1);
+        const RteEntry& sg = p1->routes().at(0);
+        REQUIRE(sg.send_reg.valid());
+        // The register-stop arrived at some t0 <= 60 and muted the register path until
+        // t0 + uniform(0.5, 1.5) x 60.
+        const double scheduled = sg.send_reg.time.seconds();
+        CHECK(scheduled > 50.0 + 30.0 - 10.0);
+        CHECK(scheduled < 60.0 + 90.0);
+        draws.push_back(scheduled);
+        fresh.run(130.0);
+    }
+    REQUIRE(draws.size() == 20);
+    // Different seeds give different draws, so the stream really is seeded.
+    CHECK(std::adjacent_find(draws.begin(), draws.end(), std::not_equal_to<>()) != draws.end());
+}
+
+TEST_CASE("acceptance 39: the RP rate-limits register-stops to one per second per entry") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 60.0, 0.1);  // ten datagrams per second
+    t.net.run(70.0);
+    const PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p2 != nullptr);
+    CHECK(p2->register_stops_sent() >= 1);
+    // At most one per second of the registering window.
+    CHECK(p2->register_stops_sent() <= 12);
+}
+
+TEST_CASE("acceptance 40: a silent source's (S,G) entries expire after the data timeout") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 70.0);
+    t.net.run_to(80.0);
+    PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p2 != nullptr);
+    REQUIRE(p2->routes().size() == 2);
+    const std::size_t prunes_before = p2->sent_join_prunes().size();
+    // Data Timeout is 210 s, measured from the last forward at t = 70.
+    t.net.run(290.0);
+    CHECK(p2->routes().size() == 1);
+    CHECK(p2->routes().at(0).wc_flag);
+    // No prune is sent as a result of the timeout; the periodic join/prune still runs.
+    std::size_t timeout_prunes = 0;
+    for (std::size_t i = prunes_before; i < p2->sent_join_prunes().size(); ++i) {
+        for (const JoinPruneGroup& g : p2->sent_join_prunes()[i].groups) timeout_prunes += g.prune.size();
+    }
+    CHECK(timeout_prunes == 0);
+}
+
+TEST_CASE("acceptance 42, 43: a node failure clears the state and recovery restarts the timers") {
+    TopologyB t(false, {10000});
+    t.receiver(20.0);
+    t.net.run_to(149.0);
+    PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p2 != nullptr);
+    REQUIRE(p2->routes().size() == 1);
+    REQUIRE(p2->neighbours().size() == 2);
+    const std::uint64_t hellos_before = p2->hellos_sent();
+    const std::uint64_t rpf_before = p2->rpf_updates();
+    CHECK(rpf_before >= 1);  // the first RPF update is at start + 50 = 55 s
+
+    REQUIRE(post_fail_rec(*t.net.net, t.net.nodes["R2"].mcast, FailRecEvent{FailRecKind::NodeFail, kIfaceUndef},
+                          SimTime::from_seconds(151.0))
+                .has_value());
+    t.net.run_to(199.0);
+    // Nothing reaches a failed node, so the neighbours' hellos and R3's periodic join/prune at
+    // t = 185 do not rebuild any state.
+    CHECK(p2->routes().size() == 0);
+    CHECK(p2->neighbours().size() == 0);
+    for (const DrEntry& dr : p2->drs().slots()) {
+        if (!dr.present) continue;
+        CHECK(dr.i_am_dr_flag);
+    }
+    const std::uint64_t hellos_during = p2->hellos_sent();
+    const std::uint64_t rpf_during = p2->rpf_updates();
+
+    REQUIRE(post_fail_rec(*t.net.net, t.net.nodes["R2"].mcast, FailRecEvent{FailRecKind::NodeRecover, kIfaceUndef},
+                          SimTime::from_seconds(200.0))
+                .has_value());
+    t.net.run_to(215.0);
+    // One hello per PIM interface at t = 200.
+    CHECK(p2->hellos_sent() == hellos_during + 2);
+    CHECK(hellos_during == hellos_before);  // nothing went out while the node was down
+    CHECK(rpf_during == rpf_before);
+    // The next RPF update is 50 s after recovery, not one period.
+    t.net.run_to(249.0);
+    CHECK(p2->rpf_updates() == rpf_during);
+}
+
+TEST_CASE("acceptance 44: a link failure clears that interface's oifs, iifs and neighbours") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 80.0);
+    t.net.run_to(149.0);
+    PimSm* p2 = t.net.pim("R2");
+    PimSm* p3 = t.net.pim("R3");
+    REQUIRE(p2 != nullptr);
+    REQUIRE(p3 != nullptr);
+    REQUIRE(p2->routes().size() == 2);
+    REQUIRE(p3->routes().size() >= 1);
+
+    // The R2 - R3 link fails: R2's interface 1 and R3's interface 0.
+    REQUIRE(post_fail_rec(*t.net.net, t.net.nodes["R2"].mcast, FailRecEvent{FailRecKind::LinkFail, 1},
+                          SimTime::from_seconds(151.0))
+                .has_value());
+    REQUIRE(post_fail_rec(*t.net.net, t.net.nodes["R3"].mcast, FailRecEvent{FailRecKind::LinkFail, 0},
+                          SimTime::from_seconds(151.0))
+                .has_value());
+    t.net.run_to(160.0);
+    // R2's shared tree had only that oif, so it is gone; its (S,G) entry survives while the
+    // source is directly reachable through R1.
+    for (std::size_t i = 0; i < p2->routes().size(); ++i) {
+        const RteEntry& e = p2->routes().at(i);
+        CHECK(e.find_oif(1) == nullptr);
+        CHECK(e.in_intf != 1);
+    }
+    CHECK(p2->neighbours().size() == 1);
+    REQUIRE(p2->drs().at(1) != nullptr);
+    CHECK(p2->drs().at(1)->i_am_dr_flag);
+    // R3's entries lost their incoming interface.
+    for (std::size_t i = 0; i < p3->routes().size(); ++i) CHECK(p3->routes().at(i).in_intf != 0);
+    CHECK(p3->neighbours().size() == 0);
+}
+
+TEST_CASE("the eight PIM-SM statistics are registered local and global and written as rates") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 55.0);
+    t.net.run(70.0);
+    const ProcessorModule* m2 = t.net.module("R2");
+    REQUIRE(m2 != nullptr);
+    const ProcessorModule::StatRec* ctrl = m2->find_stat(stat_name::pim_ctrl_sent_pkts);
+    REQUIRE(ctrl != nullptr);
+    REQUIRE(ctrl->samples.size() >= 2);
+    CHECK(ctrl->samples.size() % 2 == 0);
+    CHECK(ctrl->samples[0].value == 1.0);
+    CHECK(ctrl->samples[1].value == 0.0);
+    CHECK(ctrl->samples[0].time == ctrl->samples[1].time);
+    // Registers are counted in their own pair, not in the control statistics.
+    const ProcessorModule::StatRec* reg = m2->find_stat(stat_name::pim_reg_rcvd_pkts);
+    REQUIRE(reg != nullptr);
+    CHECK_FALSE(reg->samples.empty());
+    // Both the local and the global series exist.
+    CHECK(m2->find_stat(stat_name::pim_ctrl_sent_pkts, netlab::process::kStatIndexNone,
+                        netlab::process::StatScope::Global) != nullptr);
+    CHECK_FALSE(t.net.net->global_stat(stat_name::pim_ctrl_sent_pkts).empty());
+    // The per-interface multicast statistics carry the interface name.
+    CHECK(m2->find_stat(std::string(stat_name::intf_mcast_sent_pkts) + " on IF0") != nullptr);
+    CHECK(m2->find_stat(std::string(stat_name::intf_mcast_rcvd_pkts) + " on IF1") != nullptr);
+}
+
+TEST_CASE("the export tables report the RP mapping and the multicast routes") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.source(50.0, 55.0);
+    t.net.run(70.0);
+    const PimSm* p2 = t.net.pim("R2");
+    REQUIRE(p2 != nullptr);
+    const auto rp_rows = p2->rp_mapping_table();
+    REQUIRE(rp_rows.size() == 1);
+    CHECK(rp_rows[0].group == "224.0.0.0/4");
+    CHECK(rp_rows[0].rp == a4(kRp));
+    CHECK(rp_rows[0].source == RpSource::Static);
+    CHECK_FALSE(rp_rows[0].overwrite);
+    const auto rows = p2->mroute_table();
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].type == EntryType::SgSpt);
+    CHECK(rows[0].source == a4("10.0.1.2"));
+    CHECK(rows[1].type == EntryType::SharedTree);
+    CHECK(rows[1].rp == a4(kRp));
+    CHECK(rows[1].out_intfs == std::vector<std::int32_t>{1});
+}
+
+TEST_CASE("a routing-convergence sample is written per group for every table change") {
+    TopologyB t;
+    t.receiver(20.0);
+    t.net.run(60.0);
+    const PimSm* p3 = t.net.pim("R3");
+    REQUIRE(p3 != nullptr);
+    CHECK(p3->convergence_events() >= 2);  // the entry and its oif
+    const ProcessorModule* m3 = t.net.module("R3");
+    REQUIRE(m3 != nullptr);
+    CHECK(m3->find_stat(stat_name::pim_router_convg_activity, 0) != nullptr);
+}
