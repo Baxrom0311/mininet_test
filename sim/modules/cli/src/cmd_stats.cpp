@@ -73,8 +73,25 @@ double scalar_value(const results::ScalarRecord& r) {
     return r.value;
 }
 
-void emit_rows(OutputFormat format, std::span<const std::string> header,
+// A column of the output table. `numeric` decides how JSON renders it: a numeric column becomes
+// a JSON number (or null when the cell is empty, or a string for nan/inf, which JSON cannot
+// express), a text column always becomes a string - so a statistic owner called "42" stays a
+// string while a count stays a number.
+struct Column {
+    std::string name;
+    bool numeric = false;
+};
+
+std::vector<std::string> column_names(std::span<const Column> cols) {
+    std::vector<std::string> out;
+    out.reserve(cols.size());
+    for (const auto& c : cols) out.push_back(c.name);
+    return out;
+}
+
+void emit_rows(OutputFormat format, std::span<const Column> cols,
                std::span<const std::vector<std::string>> rows, Streams& io) {
+    const auto header = column_names(cols);
     switch (format) {
         case OutputFormat::Csv:
             io.out << csv_row(header);
@@ -88,7 +105,19 @@ void emit_rows(OutputFormat format, std::span<const std::string> header,
             j.begin_array();
             for (const auto& r : rows) {
                 j.begin_object();
-                for (std::size_t c = 0; c < header.size(); ++c) j.member(header[c], c < r.size() ? r[c] : std::string());
+                for (std::size_t c = 0; c < cols.size(); ++c) {
+                    const std::string cell = c < r.size() ? r[c] : std::string();
+                    j.key(cols[c].name);
+                    if (!cols[c].numeric) {
+                        j.value(cell);
+                    } else if (cell.empty()) {
+                        j.null();
+                    } else if (cell == "nan" || cell == "inf" || cell == "-inf") {
+                        j.value(cell);
+                    } else {
+                        j.raw_number(cell);
+                    }
+                }
                 j.end_object();
             }
             j.end_array();
@@ -101,7 +130,8 @@ void emit_rows(OutputFormat format, std::span<const std::string> header,
 // --- the four modes ----------------------------------------------------------------------------
 
 Result<void> print_meta(std::span<const std::string> dirs, OutputFormat format, Streams& io) {
-    const std::vector<std::string> header{"run", "run_id", "seed", "config_hash", "schema_version"};
+    const std::vector<Column> header{{"run", false}, {"run_id", true}, {"seed", true},
+                                     {"config_hash", true}, {"schema_version", true}};
     std::vector<std::vector<std::string>> rows;
     for (const auto& d : dirs) {
         auto meta = results::read_meta(std::filesystem::path(d) / "meta.bin");
@@ -116,10 +146,12 @@ Result<void> print_meta(std::span<const std::string> dirs, OutputFormat format, 
 Result<void> print_scalars(std::span<const std::string> dirs, const Selection& sel, bool allow_incomplete,
                            OutputFormat format, Streams& io) {
     const bool many = dirs.size() > 1;
-    std::vector<std::string> header;
-    if (many) header.push_back("run");
-    for (const char* h : {"owner", "name", "kind", "value", "count", "min", "max", "mean", "stddev"})
-        header.emplace_back(h);
+    std::vector<Column> header;
+    if (many) header.push_back({"run", false});
+    header.push_back({"owner", false});
+    header.push_back({"name", false});
+    header.push_back({"kind", false});
+    for (const char* h : {"value", "count", "min", "max", "mean", "stddev"}) header.push_back({h, true});
     std::vector<std::vector<std::string>> rows;
     for (const auto& d : dirs) {
         auto reader = results::ScalarReader::open(std::filesystem::path(d) / "scalars.bin");
@@ -165,10 +197,13 @@ Result<void> print_scalars(std::span<const std::string> dirs, const Selection& s
 Result<void> print_vectors(std::span<const std::string> dirs, const Selection& sel, bool verify,
                            OutputFormat format, Streams& io) {
     const bool many = dirs.size() > 1;
-    std::vector<std::string> header;
-    if (many) header.push_back("run");
-    for (const char* h : {"owner", "name", "samples", "t_first", "t_last", "min", "max", "mean", "stddev", "complete"})
-        header.emplace_back(h);
+    std::vector<Column> header;
+    if (many) header.push_back({"run", false});
+    header.push_back({"owner", false});
+    header.push_back({"name", false});
+    for (const char* h : {"samples", "t_first", "t_last", "min", "max", "mean", "stddev"})
+        header.push_back({h, true});
+    header.push_back({"complete", false});
     std::vector<std::vector<std::string>> rows;
     for (const auto& d : dirs) {
         auto run = results::RunReader::open(d);
@@ -207,9 +242,10 @@ Result<void> print_samples(std::span<const std::string> dirs, std::string_view s
     const std::string owner(selector.substr(0, colon));
     const std::string name(selector.substr(colon + 1));
     const bool many = dirs.size() > 1;
-    std::vector<std::string> header;
-    if (many) header.push_back("run");
-    for (const char* h : {"time_s", "value"}) header.emplace_back(h);
+    std::vector<Column> header;
+    if (many) header.push_back({"run", false});
+    header.push_back({"time_s", true});
+    header.push_back({"value", true});
     std::vector<std::vector<std::string>> rows;
     for (const auto& d : dirs) {
         auto run = results::RunReader::open(d);
@@ -241,8 +277,10 @@ Result<void> print_aggregate(std::span<const std::string> dirs, const Selection&
     auto rowsv = results::aggregate_scalars(paths, ao);
     if (!rowsv) return fail(ExitCode::ResultsError, std::string("aggregate: ") + rowsv.error().message);
 
-    const std::vector<std::string> header{"owner", "name",      "runs", "mean", "stddev",
-                                          "ci_lo", "ci_hi",     "half_width", "min", "max"};
+    const std::vector<Column> header{{"owner", false},     {"name", false},  {"runs", true},
+                                     {"mean", true},       {"stddev", true}, {"ci_lo", true},
+                                     {"ci_hi", true},      {"half_width", true}, {"min", true},
+                                     {"max", true}};
     std::vector<std::vector<std::string>> rows;
     for (const auto& r : *rowsv) {
         if (!sel.matches(r.owner, r.name)) continue;

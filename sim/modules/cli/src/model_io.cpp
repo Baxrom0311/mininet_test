@@ -59,10 +59,10 @@ Result<std::uint64_t> config_hash(const model::Model& m, const RunOptions& opt, 
     h = fnv1a(h, fmt_u64(seed));
     h = fnv1a(h, "|duration_ps=");
     h = fnv1a(h, fmt_i64(duration.ps()));
-    h = fnv1a(h, "|partitions=");
-    h = fnv1a(h, fmt_u64(opt.partitions));
-    h = fnv1a(h, "|threads=");
-    h = fnv1a(h, fmt_u64(opt.threads));
+    // Deliberately NOT part of the hash: --partitions and --threads. By the kernel's contract
+    // they cannot change a single result, so they are not part of the identity of a result; the
+    // hash is what tells two *different* experiments apart. Leaving them out makes meta.bin, and
+    // with it the whole run directory bar the manifest, independent of how the run was scheduled.
     for (const auto& s : opt.stats) {
         h = fnv1a(h, "|stat=");
         h = fnv1a(h, s.to_string());

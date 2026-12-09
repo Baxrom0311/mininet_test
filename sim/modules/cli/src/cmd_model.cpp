@@ -79,10 +79,9 @@ std::vector<Problem> registry_problems(const model::Model& m, const Registry& re
             }
         }
     }
-    for (std::size_t i = 0; i < m.scenarios.size(); ++i)
-        if (m.scenarios[i].duration.ps() <= 0)
-            out.push_back({"warning", "scenarios[" + fmt_u64(i) + "].duration",
-                           "no duration: 'netlab run' needs --duration for this scenario"});
+    // A loaded model always has a positive duration in every scenario (the .nlm validator
+    // enforces it), so the only duration a run can be missing is the one of a model that has no
+    // scenario at all.
     if (m.scenarios.empty())
         out.push_back({"warning", "scenarios", "the model has no scenario: 'netlab run' needs --duration"});
     for (std::size_t i = 0; i < m.nodes.size(); ++i) {
@@ -222,7 +221,8 @@ ExitCode cmd_verify(std::span<const std::string_view> argv, const Registry& reg,
         } else {
             io.out << "error: " << m.error().message << '\n';
         }
-        return ExitCode::BadModel;
+        // An unusable path is a usage error; an unusable *model* is a model error.
+        return m.error().code == ExitCode::Usage ? ExitCode::Usage : ExitCode::BadModel;
     }
 
     const auto problems = registry_problems(*m, reg);

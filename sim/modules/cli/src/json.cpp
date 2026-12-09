@@ -146,6 +146,15 @@ JsonWriter& JsonWriter::value(bool v) {
     return *this;
 }
 
+JsonWriter& JsonWriter::raw_number(std::string_view text) {
+    const bool numeric = !text.empty() && text.find_first_not_of("+-0123456789.eE") == std::string_view::npos &&
+                         text.find_first_of("0123456789") != std::string_view::npos;
+    if (!numeric) return value(text);
+    sep();
+    buf_ += text;
+    return *this;
+}
+
 JsonWriter& JsonWriter::null() {
     sep();
     buf_ += "null";

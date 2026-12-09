@@ -98,7 +98,18 @@ add_subdirectory(tests/plugin)
 # ---- tests ------------------------------------------------------------------------------------
 add_executable(netlab_cli_tests
   tests/test_args.cpp
+  tests/test_format.cpp
+  tests/test_json.cpp
+  tests/test_registry.cpp
   tests/test_run.cpp
+  tests/test_determinism.cpp
+  tests/test_batch.cpp
+  tests/test_stats.cpp
+  tests/test_model_cmds.cpp
+  tests/test_info.cpp
+  tests/test_cli_e2e.cpp
+  tests/test_hostile.cpp
+  tests/test_docs.cpp
   tests/helpers.cpp)
 target_include_directories(netlab_cli_tests PRIVATE tests)
 target_compile_definitions(netlab_cli_tests PRIVATE

@@ -30,6 +30,10 @@ public:
     JsonWriter& value(std::uint64_t v);
     JsonWriter& value(bool v);
     JsonWriter& null();
+    // Emits `text` verbatim as a number. The caller guarantees it is a JSON number (the CLI only
+    // ever passes what fmt_double/fmt_u64/fmt_i64 produced); anything else is emitted as a
+    // string so the document stays valid JSON.
+    JsonWriter& raw_number(std::string_view text);
 
     JsonWriter& member(std::string_view k, std::string_view v) { return key(k).value(v); }
     JsonWriter& member(std::string_view k, const char* v) { return key(k).value(v); }

@@ -53,12 +53,22 @@ model::ProcessModel simple_process(std::string name) {
     return pm;
 }
 
-model::LinkModel ptp_link() {
+// `simplex` is declared (and promoted) so the instance can set it: a chain of stations with one
+// transmitter and one receiver each can only be wired with simplex links, since a duplex link
+// claims a transceiver pair at both ends.
+model::LinkModel ptp_link(bool simplex, double ber = 0.0) {
     model::LinkModel lm;
     lm.name = "demo_ptp";
     lm.kind = model::LinkKind::PointToPoint;
     lm.rate_bps = 1e6;
     lm.delay = SimTime::from_ms(1);
+    if (ber > 0) {
+        lm.error_kind = model::ErrorKind::BitErrorRate;
+        lm.error_rate = ber;
+    }
+    auto sx = model::AttrDef::make("simplex", model::ValueKind::Bool, model::Value::boolean(simplex));
+    sx.promoted = true;
+    lm.attributes = {std::move(sx)};
     return lm;
 }
 
@@ -98,14 +108,15 @@ CliResult run_cli(std::vector<std::string> args, const Registry& reg) {
     return r;
 }
 
-model::Model chain_model(double interarrival_s, std::int64_t size_bits, std::uint64_t seed, double duration_s) {
+model::Model chain_model(double interarrival_s, std::int64_t size_bits, std::uint64_t seed, double duration_s,
+                         double ber) {
     model::ModelBuilder b("chain");
     b.description("two stations, one point-to-point link");
     b.process_model(source_process(interarrival_s, size_bits));
     b.process_model(simple_process("builtin.sink"));
     b.node_model(station("source_station", "builtin.source", {}, {}));
     b.node_model(station("sink_station", "builtin.sink", {}, {}));
-    b.link_model(ptp_link());
+    b.link_model(ptp_link(false, ber));
     b.node("n0", "source_station", {}, 0, 0);
     b.node("n1", "sink_station", {}, 1000, 0);
     b.link("l0", "demo_ptp", "n0", "n1");
@@ -126,7 +137,7 @@ model::Model line_model(std::size_t nodes, double interarrival_s, std::uint64_t 
     b.node_model(station("source_station", "builtin.source", {}, {}));
     b.node_model(station("relay_station", "builtin.forwarder", {}, {}));
     b.node_model(station("sink_station", "builtin.sink", {}, {}));
-    b.link_model(ptp_link());
+    b.link_model(ptp_link(true));
     const std::size_t n = std::max<std::size_t>(nodes, 2);
     for (std::size_t i = 0; i < n; ++i) {
         const char* nm = i == 0 ? "source_station" : (i + 1 == n ? "sink_station" : "relay_station");
@@ -151,6 +162,43 @@ std::string write_model(const model::Model& m, const std::filesystem::path& path
     }
     (void)model::write_file(m, path.string());
     return path.string();
+}
+
+std::vector<std::vector<std::string>> parse_csv(const std::string& text) {
+    std::vector<std::vector<std::string>> rows;
+    std::vector<std::string> row;
+    std::string cur;
+    bool quoted = false;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char c = text[i];
+        if (quoted) {
+            if (c == '"' && i + 1 < text.size() && text[i + 1] == '"') {
+                cur += '"';
+                ++i;
+            } else if (c == '"') {
+                quoted = false;
+            } else {
+                cur += c;
+            }
+        } else if (c == '"') {
+            quoted = true;
+        } else if (c == ',') {
+            row.push_back(cur);
+            cur.clear();
+        } else if (c == '\n') {
+            row.push_back(cur);
+            cur.clear();
+            rows.push_back(row);
+            row.clear();
+        } else {
+            cur += c;
+        }
+    }
+    if (!cur.empty() || !row.empty()) {
+        row.push_back(cur);
+        rows.push_back(row);
+    }
+    return rows;
 }
 
 std::string read_text(const std::filesystem::path& p) {

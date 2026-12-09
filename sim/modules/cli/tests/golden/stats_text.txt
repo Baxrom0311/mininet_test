@@ -1,0 +1,6 @@
+owner    name   kind       value  count  min  max  mean  stddev
+-------  -----  ---------  -----  -----  ---  ---  ----  ------------------
+owner.a  alpha  f64        1.5
+owner.a  beta   i64        42
+owner.b  gamma  summary    3      3      1    6    3     2.6457513110645907
+owner.b  hist   histogram  nan    3      0    4

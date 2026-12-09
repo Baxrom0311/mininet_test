@@ -49,9 +49,11 @@ struct RunOutcome {
 Result<model::Model> load_model_path(const std::string& path);
 bool has_json_extension(const std::string& path);
 
-// 64-bit FNV-1a of the canonical .nlm bytes of `m`, mixed with the effective run configuration
-// (scenario, seed, duration, partitions, threads, statistic selections). Deterministic across
-// platforms; recorded as RunMeta::config_hash and in the manifest.
+// 64-bit FNV-1a of the canonical .nlm bytes of `m`, mixed with everything that can change a
+// result: scenario, seed, duration and the statistic selections. The partition and thread count
+// are excluded on purpose - they cannot affect results, so two runs that differ only in them
+// carry the same hash and the same meta.bin. Deterministic across platforms; recorded as
+// RunMeta::config_hash and in the manifest.
 Result<std::uint64_t> config_hash(const model::Model& m, const RunOptions& opt, std::string_view scenario,
                                   std::uint64_t seed, SimTime duration);
 
