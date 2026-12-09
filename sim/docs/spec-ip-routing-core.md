@@ -3060,6 +3060,18 @@ four acquire sites]. A partitioned implementation can keep each node's table ins
 partition instead and needs no lock at all, which is what ours does — and which also removes this
 gap rather than reproducing it.
 
+22.23 **A cyclic route-map `next map` chain overflows the stack.** The route-map evaluator recurses
+into the map named by `next map` with no visited set, no depth bound and no self-reference check,
+and a term with no match statements matches by default (15.5) — so a single route map whose
+`Next Map Label` is its own label, or any cycle A→B→A, recurses until the process dies and takes
+the whole simulation with it. There is no configuration-time validation of the chain either.
+VERIFIED [ip_rte_map_support.ex.c, the apply-to-route core: the `next map` arm looks the label up
+and calls itself, and the only termination is a label that does not resolve]. Our implementation
+carries the set of maps already entered on the chain, reports
+`PolicyEngine::ConfigError::RouteMapNextLoop` when the next map is one of them, and returns
+"no action" (which denies the route) instead of recursing. This divergence is not switchable: the
+original behaviour is a crash, so no test could assert it.
+
 22.22 **An in-place update naming an absent next hop blackholes the prefix.** `entry_update` with a
 valid new next hop collapses the hop list down to the named old hop by removing every hop and
 re-inserting only the one that matches. If no hop matches, the list is left EMPTY, the helper

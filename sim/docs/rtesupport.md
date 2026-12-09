@@ -97,9 +97,11 @@ visible.
 | `whole_table_skips_absent_family` | 22.14 | leaves the whole-table redistribution function instead of skipping an absent address family, so an IPv6-only node redistributes nothing |
 | `fix_empty_update_hop_list` | 22.22 | an in-place update naming a next hop the entry does not hold empties the entry's whole hop list and leaves the empty entry in the tree, where it wins longest-prefix match and blackholes the prefix |
 
-Two further divergences are not switchable: the destination cache stores its creation time as a
-double rather than a single-precision float (22.6), and the table takes no lock at all because each
-node's table lives inside its own partition (22.20).
+Three further divergences are not switchable: the destination cache stores its creation time as a
+double rather than a single-precision float (22.6), the table takes no lock at all because each
+node's table lives inside its own partition (22.20), and a cyclic route-map `next map` chain is
+reported as a configuration error rather than recursed into until the stack overflows (22.23) —
+the original behaviour there is a crash, so no test could assert it.
 
 ## What `sim/modules/ip` gained
 

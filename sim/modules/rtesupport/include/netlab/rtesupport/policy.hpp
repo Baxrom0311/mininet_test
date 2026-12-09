@@ -351,6 +351,10 @@ public:
         InvalidMatchCondition,
         InvalidCombination,
         InvalidFilterName,
+        // 22.23: the `next map` chain of a route map is cyclic. The real model recurses into it
+        // without a visited set or a depth bound, so one self-referential map overflows the stack
+        // and takes the whole simulation with it; we report the configuration error and stop.
+        RouteMapNextLoop,
     };
     using ConfigErrorSink = std::function<void(ConfigError, std::string_view)>;
     void set_config_error_sink(ConfigErrorSink s) { errors_ = std::move(s); }
@@ -363,6 +367,10 @@ private:
         AlterProc alter;
         PrintProc print;
     };
+    // The recursion `next map` drives, carrying the maps already entered on this chain.
+    ApplyResult apply_chain(const RouteMapEntry* map, const void* orig, void* neu, bool redist,
+                            std::int32_t src_proto, std::int32_t dest_proto,
+                            std::vector<const RouteMapEntry*>& entered) const;
     bool term_match(const RouteMapTerm& term, const void* orig, const Procs* match_procs,
                     OverrideAction& override_out) const;
     bool term_set(const RouteMapTerm& term, void* target, const Procs* alter_procs) const;

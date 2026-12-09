@@ -315,6 +315,13 @@ bool PolicyEngine::term_set(const RouteMapTerm& term, void* target, const Procs*
 PolicyEngine::ApplyResult PolicyEngine::apply_to_route(const RouteMapEntry* map, const void* orig, void* neu,
                                                        bool redist, std::int32_t src_proto,
                                                        std::int32_t dest_proto) const {
+    std::vector<const RouteMapEntry*> entered;
+    return apply_chain(map, orig, neu, redist, src_proto, dest_proto, entered);
+}
+
+PolicyEngine::ApplyResult PolicyEngine::apply_chain(const RouteMapEntry* map, const void* orig, void* neu,
+                                                    bool redist, std::int32_t src_proto, std::int32_t dest_proto,
+                                                    std::vector<const RouteMapEntry*>& entered) const {
     ApplyResult out;
     // An unknown map passes everything (spec 15.5).
     if (map == nullptr) {
@@ -350,7 +357,17 @@ PolicyEngine::ApplyResult PolicyEngine::apply_to_route(const RouteMapEntry* map,
     }
     if (action == TermAction::NextMap) {
         const RouteMapEntry* next = maps_.find(map->next_label);
-        ApplyResult deeper = apply_to_route(next, orig, neu, redist, src_proto, dest_proto);
+        // Deviation 22.23: the real model recurses with no visited set and no depth bound, so a
+        // cyclic `next map` chain -- a map naming itself is enough -- overflows the stack. We
+        // report the configuration error and stop the chain instead.
+        if (next != nullptr && std::find(entered.begin(), entered.end(), next) != entered.end()) {
+            if (errors_) errors_(ConfigError::RouteMapNextLoop, map->next_label);
+            out.action = TermAction::NoAction;
+            return out;
+        }
+        entered.push_back(map);
+        ApplyResult deeper = apply_chain(next, orig, neu, redist, src_proto, dest_proto, entered);
+        entered.pop_back();
         deeper.edited = deeper.edited || out.edited;
         return deeper;
     }

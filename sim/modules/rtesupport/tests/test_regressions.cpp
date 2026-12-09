@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "netlab/rtesupport/connected.hpp"
+#include "netlab/rtesupport/policy.hpp"
 #include "netlab/rtesupport/otable.hpp"
 #include "rtefix.hpp"
 
@@ -330,6 +331,51 @@ TEST_CASE("regression: a second route to the static next hop inherits the STATIC
     REQUIRE(f.table().route_delete(p4("10.0.0.0", 8), routeproc_id(RouteProto::Ospf)));
     CHECK(f.statics().unresolved(Family::Ipv4).size() == 1);
     CHECK(f.table().find(p4("192.168.0.0", 16)) == nullptr);
+}
+
+TEST_CASE("regression: a cyclic route-map next-map chain is reported, not fatal") {
+    // A term with no match statements matches by default, so one map naming itself is enough to
+    // recurse for ever in the unguarded model (deviation 22.23).
+    auto run = [](bool self_reference) {
+        PolicyEngine engine;
+        std::vector<std::pair<PolicyEngine::ConfigError, std::string>> errors;
+        engine.set_config_error_sink(
+            [&errors](PolicyEngine::ConfigError e, std::string_view what) {
+                errors.emplace_back(e, std::string(what));
+            });
+        RouteMapEntry a;
+        a.label = "loop";
+        a.next_label = self_reference ? "loop" : "other";
+        a.term_array.push_back(RouteMapTerm{"t1", {}, {}, TermAction::NextMap});
+        RouteMapEntry b;
+        b.label = "other";
+        b.next_label = "loop";
+        b.term_array.push_back(RouteMapTerm{"t1", {}, {}, TermAction::NextMap});
+        engine.maps().add(a);
+        engine.maps().add(b);
+        PolicyRoute route;
+        route.prefix = p4("10.0.0.0", 8);
+        route.next_hop = h4("10.0.0.1");
+        const auto res = engine.apply_to_route(engine.maps().find("loop"), &route, nullptr, false,
+                                               static_cast<std::int32_t>(RouteProto::Static),
+                                               static_cast<std::int32_t>(RouteProto::Static));
+        return std::pair{res.action, errors};
+    };
+
+    SECTION("a map that names itself") {
+        auto [action, errors] = run(true);
+        CHECK(action == TermAction::NoAction);
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().first == PolicyEngine::ConfigError::RouteMapNextLoop);
+        CHECK(errors.front().second == "loop");
+    }
+    SECTION("a two-map cycle") {
+        auto [action, errors] = run(false);
+        CHECK(action == TermAction::NoAction);
+        REQUIRE(errors.size() == 1);
+        CHECK(errors.front().first == PolicyEngine::ConfigError::RouteMapNextLoop);
+        CHECK(errors.front().second == "loop");
+    }
 }
 
 }  // namespace netlab::rtesupport::testing
