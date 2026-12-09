@@ -337,6 +337,9 @@ std::optional<std::string> apply_tcp_attr(TcpParams& p, std::string_view row, co
         if (const auto* s = std::get_if<std::string>(&v)) {
             auto rows = retrans_preset(*s);
             if (rows.empty()) return "unknown Retransmission Thresholds preset '" + *s + "'";
+            // A compound attribute's value is a complete row set: the preset starts from the
+            // base defaults of its rows, it does not merge with what was there before.
+            p.retrans = RetransThresholds{};
             for (const auto& o : rows)
                 if (auto e = apply_tcp_attr(p, o.row, o.value)) return e;
             return std::nullopt;

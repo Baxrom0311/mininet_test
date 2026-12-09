@@ -153,6 +153,8 @@ public:
 
     // Statistic helpers.
     std::vector<process::Sample> stat(int endpoint, std::string_view name, int index = process::kStatIndexNone) const;
+    bool stat_registered(int endpoint, std::string_view name, int index = process::kStatIndexNone) const;
+    std::string stat_annotation(int endpoint, std::string_view name, int index = process::kStatIndexNone) const;
     double stat_sum(int endpoint, std::string_view name, int index = process::kStatIndexNone) const;
     std::size_t stat_count(int endpoint, std::string_view name, int index = process::kStatIndexNone) const;
     double stat_last(int endpoint, std::string_view name, int index = process::kStatIndexNone) const;

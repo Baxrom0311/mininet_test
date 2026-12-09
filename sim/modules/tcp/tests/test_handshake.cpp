@@ -56,6 +56,13 @@ std::vector<AppEvent> events_of(const std::vector<AppEvent>& log, std::string_vi
     return out;
 }
 
+std::vector<AppEvent> events_of_module(const std::vector<AppEvent>& log, std::string_view module) {
+    std::vector<AppEvent> out;
+    for (const AppEvent& e : log)
+        if (e.module == module) out.push_back(e);
+    return out;
+}
+
 }  // namespace
 
 TEST_CASE("T-02: three-way handshake timing and segment count") {
@@ -243,4 +250,104 @@ TEST_CASE("T-23: connect attempts are limited, then a RST is sent and the applic
     auto aborted = events_of(p->log, "aborted");
     REQUIRE(aborted.size() == 1);
     CHECK(p->b->stat_sum(p->client, "TCP.Active Connection Count") == 0);
+}
+
+TEST_CASE("T-25: a passive reset returns the listener to LISTEN and re-binds it") {
+    const SimTime d = ms(50);
+    // The client aborts before the SYN-ACK arrives, so its own manager answers the SYN-ACK with
+    // a RST; the server's half-open connection then returns to LISTEN.
+    auto p = make_pair(d,
+                       {{ms(10), AppAction::Kind::open},
+                        {ms(20), AppAction::Kind::abort},
+                        {ms(400), AppAction::Kind::open}},
+                       {{ms(1), AppAction::Kind::listen}, {ms(300), AppAction::Kind::listen}});
+    REQUIRE(p->b->run(sec(5)));
+    CHECK(p->b->net().errors().empty());
+
+    // The RST the client's manager sends has no ACK flag and carries the SYN-ACK's ack number.
+    auto rsts = filter(p->trace, [](const SegRecord& r) { return has_flags(r, flag::rst); });
+    REQUIRE(rsts.size() == 1);
+    CHECK_FALSE(has_flags(rsts[0], flag::ack));
+    CHECK(rsts[0].time == ms(110));
+
+    // The server's application is told the half-open connection was aborted, and the active
+    // connection count returns to zero before the next connection raises it again.
+    auto server_events = events_of_module(p->log, "server.app");
+    REQUIRE(server_events.size() >= 5);
+    CHECK(server_events[0].what == "listen");
+    CHECK(server_events[1].what == "open_ind");
+    CHECK(server_events[2].what == "aborted");
+    CHECK(server_events[2].time == ms(160));
+    CHECK(server_events[3].what == "listen");
+    auto active = p->b->stat(p->server, "TCP.Active Connection Count");
+    REQUIRE(active.size() == 3);
+    CHECK(active[0].value == 1);
+    CHECK(active[1].value == -1);
+    CHECK(active[1].time == ms(160));
+    CHECK(active[2].value == 1);
+
+    // The listener was re-bound with a fresh connection id without creating a second process.
+    const ProcessorModule* tcp = p->b->net().module(p->b->at(p->server).tcp);
+    REQUIRE(tcp != nullptr);
+    CHECK(tcp->live_processes() == 2);  // the manager plus one connection process
+    const auto* mgr = dynamic_cast<const TcpManager*>(tcp->process(tcp->root()));
+    REQUIRE(mgr != nullptr);
+    REQUIRE(mgr->tcbs().size() == 1);
+    CHECK(mgr->tcbs()[0]->conn_id == 2);
+    CHECK(events_of(p->log, "estab").size() == 2);  // the second connection is established
+}
+
+TEST_CASE("T-28: a CLOSE in SYN_RCVD resends the SYN-ACK and marks the FIN") {
+    const SimTime d = ms(50);
+    auto p = make_pair(d, {{ms(10), AppAction::Kind::open}, {ms(200), AppAction::Kind::close}},
+                       {{ms(1), AppAction::Kind::listen}, {ms(80), AppAction::Kind::close}});
+    REQUIRE(p->b->run(sec(30)));
+    CHECK(p->b->net().errors().empty());
+
+    const ObjId server_ip = p->b->at(p->server).ip;
+    auto server_segs = filter(p->trace, [server_ip](const SegRecord& r) { return r.from == server_ip; });
+    REQUIRE(server_segs.size() >= 3);
+    // The SYN-ACK is sent at 60 ms and resent at 80 ms by the CLOSE (RSND_SYN_FIN), followed by
+    // the FIN at the next sequence number.
+    CHECK(has_flags(server_segs[0], flag::syn | flag::ack));
+    CHECK(server_segs[0].time == ms(60));
+    CHECK(has_flags(server_segs[1], flag::syn | flag::ack));
+    CHECK(server_segs[1].time == ms(80));
+    CHECK(has_flags(server_segs[2], flag::fin));
+    CHECK(server_segs[2].time == ms(80));
+    CHECK(server_segs[2].seq == server_segs[0].seq + 1);
+    // The resend halves ssthresh and resets the window but is not a retransmission attempt: no
+    // RST and no abort follow.
+    auto cwnd = p->b->stat(p->server, "TCP Connection.Congestion Window Size (bytes)", 1);
+    REQUIRE(!cwnd.empty());
+    CHECK(cwnd.back().value > 0);
+    CHECK(p->b->stat_sum(p->server, "TCP.Connection Aborts (RST Sent)") == 0);
+    CHECK(p->b->stat_sum(p->server, "TCP.Retransmission Count") == 1);  // the SYN-ACK resend
+    // Both ends close down normally.
+    CHECK(events_of(p->log, "closed").size() == 2);
+    CHECK(p->b->stat_sum(p->server, "TCP.Active Connection Count") == 0);
+    CHECK(p->b->stat_sum(p->client, "TCP.Active Connection Count") == 0);
+}
+
+TEST_CASE("T-22: the interval-based retransmission limit sends the RST at start + interval") {
+    const SimTime d = ms(50);
+    auto p = make_pair(d, {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 100, 0, 1}},
+                       {{ms(1), AppAction::Kind::listen}}, "Default",
+                       {{"TCP Parameters.Retransmission Thresholds", AttrValue{std::string("Time Based")}}});
+    // Every data segment of the client is lost once the connection is established.
+    auto established = std::make_shared<std::atomic<bool>>(false);
+    const ObjId client_ip = p->b->at(p->client).ip;
+    p->b->ip()->drop = [established, client_ip](ObjId from, const SegFields& f) {
+        if (from != client_ip) return false;
+        if (f.data_len > 0 && (f.flags & flag::syn) == 0) established->store(true, std::memory_order_relaxed);
+        return established->load(std::memory_order_relaxed);
+    };
+    REQUIRE(p->b->run(sec(600)));
+    CHECK(p->b->net().errors().empty());
+    // The first transmission is reconstructed as (first timeout - RTO) = 3.5 - 3.0 = 0.5 s, and
+    // the data interval is 480 s, so the RST goes out at 480.5 s.
+    auto rsts = filter(p->trace, [](const SegRecord& r) { return has_flags(r, flag::rst); });
+    REQUIRE(rsts.size() == 1);
+    CHECK(rsts[0].time == ms(480'500));
+    CHECK(p->b->stat_sum(p->client, "TCP.Connection Aborts (RST Sent)") == 1);
 }

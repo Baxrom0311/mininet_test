@@ -180,6 +180,12 @@ void TcpManager::init_enter() {
     } else {
         log("unknown TCP Parameters preset '" + preset + "': using the base defaults");
     }
+    // The `Retransmission Thresholds` compound can be set as a whole (by preset name); it is
+    // applied before the individual rows so that an explicit row still wins.
+    if (op_ima_obj_attr_exists(m->objid(), "TCP Parameters.Retransmission Thresholds").value_or(false)) {
+        if (auto v = op_ima_obj_attr_get(m->objid(), "TCP Parameters.Retransmission Thresholds"))
+            if (auto err = apply_tcp_attr(shared_->params, "Retransmission Thresholds", *v)) log(*err);
+    }
     for (std::string_view row : tcp_attr_rows()) {
         const std::string name = "TCP Parameters." + std::string(row);
         if (!op_ima_obj_attr_exists(m->objid(), name).value_or(false)) continue;

@@ -296,6 +296,18 @@ std::vector<Sample> NetBuilder::stat(int endpoint, std::string_view name, int in
     const auto* v = net_->local_stat(ends_[static_cast<std::size_t>(endpoint)].tcp, name, index);
     return v ? *v : std::vector<Sample>{};
 }
+bool NetBuilder::stat_registered(int endpoint, std::string_view name, int index) const {
+    const ProcessorModule* m = net_->module(ends_[static_cast<std::size_t>(endpoint)].tcp);
+    return m && m->find_stat(name, index, StatScope::Local) != nullptr;
+}
+
+std::string NetBuilder::stat_annotation(int endpoint, std::string_view name, int index) const {
+    const ProcessorModule* m = net_->module(ends_[static_cast<std::size_t>(endpoint)].tcp);
+    if (!m) return {};
+    const auto* rec = m->find_stat(name, index, StatScope::Local);
+    return rec ? rec->annotation : std::string{};
+}
+
 double NetBuilder::stat_sum(int endpoint, std::string_view name, int index) const {
     double sum = 0;
     for (const Sample& s : stat(endpoint, name, index)) sum += s.value;
