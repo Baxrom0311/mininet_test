@@ -45,6 +45,20 @@ AppDefinition email_app(std::string name, std::string send_inter, std::string re
     return d;
 }
 
+AppDefinition http_light(std::string name) {
+    AppDefinition d;
+    d.name = std::move(name);
+    d.kind = AppKind::Http;
+    d.http.version = 1;
+    d.http.page_interarrival = "exponential (720)";
+    HttpPageRow row;
+    row.object_size = "constant (500)";
+    row.number_of_objects = "constant (1)";
+    d.http.pages = {row};
+    d.symbolic_server = "HTTP Server";
+    return d;
+}
+
 }  // namespace
 
 TEST_CASE("FTP get: request and response sizes, segmentation and response time", "[apps][ftp]") {
@@ -360,4 +374,30 @@ TEST_CASE("TPAL picks a random host by Selection Weight", "[apps][server]") {
     const double share = a / (a + b);
     INFO("server A got " << a << " of " << (a + b));
     CHECK_THAT(share, WithinAbs(0.75, 0.05));
+}
+
+TEST_CASE("two applications on the same port share one standing passive session", "[apps][server]") {
+    // acceptance test 7: a server with two HTTP applications enabled registers both services but
+    // opens exactly one passive session, because only one (protocol, port) pair is distinct.
+    AppDefinition light = http_light("Web Browsing (Light HTTP1.1)");
+    AppDefinition heavy = http_light("Web Browsing (Heavy HTTP1.1)");
+    Options o = options({light, heavy}, {}, {});
+    AppScenario sc(o);
+    sc.run(5);
+    CHECK(sc.net().errors().empty());
+    ClsvrMgr* srv = sc.clsvr(sc.server);
+    REQUIRE(srv);
+    const auto services = srv->server_services();
+    REQUIRE(services.size() == 2);
+    CHECK(services[0].port == kPortHttp);
+    CHECK(services[1].port == kPortHttp);
+    CHECK(srv->server_sessions() == 1);
+    // and TPAL knows both services under the same host, protocol and port
+    const auto registered = sc.env().services();
+    REQUIRE(registered.size() == 2);
+    for (const auto& r : registered) {
+        CHECK(r.host == "server");
+        CHECK(r.protocol == "ddp");
+        CHECK(r.port == kPortHttp);
+    }
 }
