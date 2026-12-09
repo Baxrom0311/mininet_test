@@ -220,7 +220,8 @@ otherwise.
 
 Lists what this build can simulate: `process_models`, `node_models`, `link_models`,
 `statistics` (as declared by the registered process models) and `distributions` (the
-`netlab::rng` table with **netlab's** parameter order — see the note below, it is not OPNET's). `--what KIND` prints one section
+`netlab::rng` table with **netlab's** parameter order, plus an `opnet` column naming the
+reference tool's order wherever it differs — see the note below). `--what KIND` prints one section
 (`all|processes|nodes|links|statistics|distributions`), `--format` chooses text/CSV/JSON, and
 `--fsm MODEL` prints the FSM table of one process model as JSON. Registry problems (for example
 a name registered twice by two modules) are printed as `problem:` lines, so a misconfigured build
@@ -237,9 +238,10 @@ OPNET's triangular is the symmetrical two-argument `(min, max)`. `weibull(shape,
 `bernoulli` agree. Seven of OPNET's predefined distributions have no netlab equivalent at all:
 `chi_square`, `extreme` (Gumbel), `laplace`, `logistic`, `power function`, `rayleigh` and
 `fast_normal`. A distribution string copied out of an OPNET model therefore has to be converted,
-not pasted: it would otherwise sample a different distribution without any error. Whether `rng`
-should switch to OPNET's argument order is an open question for the `rng` module, not for the
-driver that prints its table.
+not pasted: it would otherwise sample a different distribution without any error. Each divergent
+row says so in its `opnet` column, so `netlab info` warns on the spot and not only here. Whether
+`rng` should switch to OPNET's argument order is an open question for the `rng` module, not for
+the driver that prints its table.
 
 ## RUN DIRECTORY
 
@@ -469,7 +471,8 @@ what we deliberately did differently:
   model, on an unregistered process model (path reported),
   on a model with no scenario (`--strict`), on a corrupt file and on a JSON model whose node
   model does not exist; error paths of `dump`/`pack`.
-* **Info:** all sections, `--what`, stable sorted listings, the JSON shape, `--fsm` (including a
+* **Info:** all sections, `--what`, stable sorted listings, the `opnet` column of the
+  distribution table in all three formats, the JSON shape, `--fsm` (including a
   model without a table), stray arguments, and a registry with duplicate registrations whose
   problems appear in the listing.
 * **Arguments, continued:** that the owner-prefix shorthand needs its colon (`n1` parses to

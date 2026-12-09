@@ -92,8 +92,9 @@ std::vector<Section> collect(const Registry& reg, const std::string& what) {
         out.push_back(std::move(s));
     }
     if (all || what == "distributions") {
-        Section s{"distributions", {"name", "signature", "description"}, {}};
-        for (const auto* p : reg.distributions()) s.rows.push_back({p->name, p->signature, p->description});
+        Section s{"distributions", {"name", "signature", "description", "opnet"}, {}};
+        for (const auto* p : reg.distributions())
+            s.rows.push_back({p->name, p->signature, p->description, p->opnet_note});
         out.push_back(std::move(s));
     }
     return out;

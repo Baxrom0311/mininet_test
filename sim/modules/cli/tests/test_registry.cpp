@@ -146,6 +146,22 @@ TEST_CASE("the distribution table matches what netlab::rng accepts") {
         REQUIRE(spec.has_value());
         CHECK(rng::Distribution::create(*spec).has_value());
     }
+    // Every distribution whose parameterisation differs from the reference tool's op_dist_load
+    // table says so in its row, so `netlab info` warns on the spot instead of letting a parameter
+    // order copied out of an OPNET model sample a different distribution silently.
+    static const std::vector<std::string> kDiverging{"erlang", "gamma", "lognormal", "normal", "pareto",
+                                                     "triangular"};
+    for (const auto* d : cli::Registry::global().distributions()) {
+        CAPTURE(d->name);
+        const bool diverges = std::find(kDiverging.begin(), kDiverging.end(), d->name) != kDiverging.end();
+        if (diverges) CHECK_FALSE(d->opnet_note.empty());
+        if (d->name == "normal") CHECK(d->opnet_note.find("variance") != std::string::npos);
+        if (d->name == "gamma") CHECK(d->opnet_note.find("(scale, shape)") != std::string::npos);
+        // The ones that agree must not claim a divergence.
+        if (d->name == "uniform" || d->name == "weibull" || d->name == "exponential")
+            CHECK(d->opnet_note.empty());
+    }
+
     // PdfSpec::parse only checks the grammar; a name outside the table is refused when the
     // distribution is built, which is what a model attribute goes through.
     CHECK_FALSE(rng::Distribution::parse("gauss(0,1)").has_value());

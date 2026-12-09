@@ -102,31 +102,44 @@ void register_builtin_processes(Registry& r) {
 // rng::PdfSpec::parse by netlab_cli_tests (every row must parse, and parsing must reject a name
 // that is not in this table), so the table cannot silently drift from the rng module.
 void register_distributions(Registry& r) {
+    // The fourth column says where the reference tool's op_dist_load table parameterises the
+    // same distribution differently, so a value copied out of an OPNET model is not pasted into a
+    // netlab model unnoticed: it would sample a different distribution without any error. The
+    // semantics themselves are netlab::rng's decision (sim/docs/rng.md); this table only has to
+    // say so. OPNET distributions netlab has no equivalent for at all - chi_square, extreme,
+    // laplace, logistic, power function, rayleigh, fast_normal - are listed in sim/docs/cli.md.
     static constexpr struct {
         const char* name;
         const char* signature;
         const char* description;
+        const char* opnet;
     } kDists[] = {
-        {"constant", "constant(v)", "always v"},
-        {"uniform", "uniform(lo,hi)", "continuous uniform on [lo,hi)"},
-        {"uniform_int", "uniform_int(lo,hi)", "integers lo..hi, inclusive"},
-        {"exponential", "exponential(mean)", "memoryless interarrival times"},
-        {"normal", "normal(mean,stddev)", "Gaussian"},
-        {"lognormal", "lognormal(mu,sigma)", "exp of a normal with those parameters"},
-        {"gamma", "gamma(shape,scale)", "Marsaglia-Tsang"},
-        {"erlang", "erlang(k,scale)", "sum of k exponentials of mean scale"},
-        {"weibull", "weibull(shape,scale)", "Weibull"},
-        {"pareto", "pareto(shape,scale)", "heavy tail, support [scale,inf)"},
-        {"triangular", "triangular(lo,mode,hi)", "triangular"},
-        {"poisson", "poisson(mean)", "counts"},
-        {"binomial", "binomial(n,p)", "successes in n trials"},
-        {"geometric", "geometric(p)", "failures before the first success"},
-        {"bernoulli", "bernoulli(p)", "0 or 1"},
-        {"discrete", "discrete(w0,w1,...) | discrete(v0:w0,...)", "weighted index or weighted values"},
-        {"empirical", "empirical(v0:w0,...)", "alias of discrete with explicit values"},
+        {"constant", "constant(v)", "always v", ""},
+        {"uniform", "uniform(lo,hi)", "continuous uniform on [lo,hi)", ""},
+        {"uniform_int", "uniform_int(lo,hi)", "integers lo..hi, inclusive", ""},
+        {"exponential", "exponential(mean)", "memoryless interarrival times", ""},
+        {"normal", "normal(mean,stddev)", "Gaussian", "op_dist_load takes (mean, variance)"},
+        {"lognormal", "lognormal(mu,sigma)", "exp of a normal with those parameters",
+         "op_dist_load takes (mean outcome, outcome variance)"},
+        {"gamma", "gamma(shape,scale)", "Marsaglia-Tsang", "op_dist_load order: (scale, shape)"},
+        {"erlang", "erlang(k,scale)", "sum of k exponentials of mean scale",
+         "op_dist_load order: (scale, shape)"},
+        {"weibull", "weibull(shape,scale)", "Weibull", ""},
+        {"pareto", "pareto(shape,scale)", "heavy tail, support [scale,inf)",
+         "op_dist_load order: (location, shape)"},
+        {"triangular", "triangular(lo,mode,hi)", "triangular",
+         "op_dist_load is the symmetrical (min, max)"},
+        {"poisson", "poisson(mean)", "counts", ""},
+        {"binomial", "binomial(n,p)", "successes in n trials", ""},
+        {"geometric", "geometric(p)", "failures before the first success", ""},
+        {"bernoulli", "bernoulli(p)", "0 or 1", ""},
+        {"discrete", "discrete(w0,w1,...) | discrete(v0:w0,...)", "weighted index or weighted values",
+         "no equivalent predefined distribution"},
+        {"empirical", "empirical(v0:w0,...)", "alias of discrete with explicit values",
+         "OPNET reads tabular PDFs built with the PDF Editor instead"},
     };
     for (const auto& d : kDists)
-        r.add_distribution(DistributionInfo{d.name, d.signature, d.description});
+        r.add_distribution(DistributionInfo{d.name, d.signature, d.description, d.opnet});
 }
 
 }  // namespace

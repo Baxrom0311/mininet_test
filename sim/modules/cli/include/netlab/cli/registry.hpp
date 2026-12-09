@@ -70,6 +70,11 @@ struct DistributionInfo {
     std::string name;
     std::string signature;  // "exponential(mean)"
     std::string description;
+    // How the reference tool parameterises the same distribution, when it differs ("op_dist_load
+    // order: (scale, shape)"). Printed by `netlab info` as the `opnet` column, so a parameter
+    // order copied out of an OPNET model is not pasted into a netlab model unnoticed; empty when
+    // the two agree.
+    std::string opnet_note;
 };
 
 class Registry {

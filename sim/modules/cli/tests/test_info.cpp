@@ -21,6 +21,23 @@ TEST_CASE("info lists every kind by default") {
     CHECK(r.out.find("problem:") == std::string::npos);
 }
 
+// The distribution listing carries a fourth column naming the reference tool's parameter order
+// where it differs from ours (see sim/docs/cli.md); it is the only on-the-spot warning a user
+// gets before pasting an OPNET parameter order into a netlab model.
+TEST_CASE("the distribution listing names the reference tool's divergent parameter orders") {
+    const auto text = run_cli({"info", "--what", "distributions"});
+    REQUIRE(text.code == cli::ExitCode::Ok);
+    CHECK(text.out.find("opnet") != std::string::npos);
+    CHECK(text.out.find("op_dist_load order: (scale, shape)") != std::string::npos);
+    CHECK(text.out.find(" \n") == std::string::npos);  // no trailing spaces in the padded table
+    const auto json = run_cli({"info", "--what", "distributions", "--format", "json"});
+    REQUIRE(json.code == cli::ExitCode::Ok);
+    CHECK(json.out.find("\"opnet\": \"op_dist_load takes (mean, variance)\"") != std::string::npos);
+    const auto csv = run_cli({"info", "--what", "distributions", "--format", "csv"});
+    REQUIRE(csv.code == cli::ExitCode::Ok);
+    CHECK(csv.out.starts_with("section,name,signature,description,opnet\n"));
+}
+
 TEST_CASE("--what narrows the listing and drops the headings") {
     const auto r = run_cli({"info", "--what", "distributions"});
     REQUIRE(r.code == cli::ExitCode::Ok);
