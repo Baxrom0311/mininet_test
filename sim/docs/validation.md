@@ -920,8 +920,9 @@ outside this repository, with the reference tooling, in `~/netlab-oracles/opnet/
 A model file is binary (34 % printable), so hand-authoring one is not an option. The GUI is the
 other option and it is the wrong one for this project: a scenario clicked together once cannot be
 reviewed, cannot be diffed, cannot be rebuilt from a description and cannot be parameterised. An
-EMA program can. The scenario this section builds is 300 lines of C and takes its station count,
-bus geometry, interarrival and packet size on the command line.
+EMA program can. The scenario this section builds is about 430 lines of C (plus 150 for the repair
+program and 50 for the code-generation tool) and takes its station count, bus geometry,
+interarrival, packet size and start time on the command line.
 
 ### The minimum recipe
 
