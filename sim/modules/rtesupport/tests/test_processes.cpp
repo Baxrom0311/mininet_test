@@ -281,6 +281,25 @@ TEST_CASE("acceptance 4: IP publishes its registry record and a router says it i
     }
 }
 
+TEST_CASE("acceptance 7: a router reads the two attributes, a host keeps the creation values") {
+    SECTION("a router") {
+        Net n;
+        n.add_ip(router_setup({{"10.0.0.1", 0}}));
+        n.run();
+        REQUIRE(n.core()->table.usage_threshold() == -1);  // `Multipath Routes Threshold` = Unlimited
+        REQUIRE(n.core()->table.load_type() == 1);         // `Load Balancing Options` = Destination-Based
+    }
+    SECTION("a host") {
+        Net n;
+        n.add_ip(router_setup({{"10.0.0.1", 0}}, /*gateway=*/false));
+        n.run();
+        // Neither attribute is read on a host, so the table keeps its creation values: one next
+        // hop per destination and per-packet load balancing (spec 6.2, 18.1).
+        REQUIRE(n.core()->table.usage_threshold() == 1);
+        REQUIRE(n.core()->table.load_type() == 0);
+    }
+}
+
 TEST_CASE("acceptance 5: `routing information` is published and re-installs a static route") {
     Net n;
     CoreSetup s = router_setup({{"10.0.0.1", 0}});
