@@ -19,6 +19,7 @@ target_link_libraries(netlab_rtesupport PUBLIC netlab_core netlab_kernel netlab_
 add_executable(netlab_rtesupport_tests
     tests/test_ids.cpp
     tests/test_table.cpp
+    tests/test_lookup.cpp
     tests/test_defaults.cpp
     tests/test_static.cpp
     tests/test_redist.cpp
