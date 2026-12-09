@@ -385,6 +385,139 @@ TEST_CASE("20.11 test 74 the converged tables do not depend on the seed") {
     }
 }
 
+TEST_CASE("11.5 a confederation hides its member ASes and shows the confederation id outside") {
+    // Confederation 100 holds member ASes 65001 (r1) and 65002 (r2); r3 is a true eBGP peer in
+    // AS 65009. r1 originates the prefix.
+    BgpNet net;
+    const std::vector<AsNumber> members = {65001, 65002};
+    BgpSetup s1 = speaker_setup(65001, {"192.168.0.0/16"});
+    s1.config.router.start_time = 1.0;
+    s1.config.router.confed_id = 100;
+    s1.config.router.confed_peers = members;
+    s1.config.neighbors.push_back(peer_row("10.0.0.2", 65002));
+    BgpSetup s2 = speaker_setup(65002);
+    s2.config.router.start_time = 1.0;
+    s2.config.router.confed_id = 100;
+    s2.config.router.confed_peers = members;
+    s2.config.neighbors.push_back(peer_row("10.0.0.1", 65001));
+    s2.config.neighbors.push_back(peer_row("10.0.0.3", 65009));
+    BgpSetup s3 = speaker_setup(65009);
+    s3.config.router.start_time = 1.0;
+    s3.config.neighbors.push_back(peer_row("10.0.0.2", 100));  // r2 announces the confed id
+    net.add("r1", "10.0.0.1", std::move(s1));
+    net.add("r2", "10.0.0.2", std::move(s2));
+    net.add("r3", "10.0.0.3", std::move(s3));
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.link("r2", "r3", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(90.0));
+
+    CHECK(net.conn("r2", "10.0.0.1")->bgp_connection_type == ConnType::ConfedEbgp);
+    CHECK(net.conn("r2", "10.0.0.3")->bgp_connection_type == ConnType::Ebgp);
+    CHECK(net.established("r2") == 2);
+
+    // Inside the confederation: two segments, the empty leading As_Sequence and the member AS as
+    // an As_Confed_Sequence, and the cached length still 0 -- which is why `first_as` reports 0
+    // and MEDs are compared across member ASes (10.3).
+    LocalSystemInfo* l2 = net.local("r2");
+    REQUIRE(l2 != nullptr);
+    const RteEntryPtr* at_r2 = find(*l2, "192.168.0.0/16");
+    REQUIRE(at_r2 != nullptr);
+    REQUIRE((*at_r2)->attrs().as_path_list.size() == 2);
+    CHECK((*at_r2)->attrs().as_path_list.front().segment_type == PathSegType::AsSequence);
+    CHECK((*at_r2)->attrs().as_path_list.front().segment_length() == 0);
+    CHECK((*at_r2)->attrs().as_path_list.back().segment_type == PathSegType::AsConfedSequence);
+    CHECK((*at_r2)->attrs().as_path_list.back().segment_value_array == std::vector<AsNumber>{65001});
+    CHECK((*at_r2)->attrs().as_path_length == 0);
+    CHECK(first_as_in_path_get((*at_r2)->attrs()) == 0);
+    CHECK((*at_r2)->attrs().local_pref == 100);  // preserved across a member-AS edge
+    // The advertiser counts as iBGP for decision step 7 (10.4).
+    CHECK(neighbor_type_determine(**at_r2, 65002) == ConnType::ConfedEbgp);
+
+    // Outside: the confederation segments are gone and the confederation id is the only AS.
+    LocalSystemInfo* l3 = net.local("r3");
+    REQUIRE(l3 != nullptr);
+    const RteEntryPtr* at_r3 = find(*l3, "192.168.0.0/16");
+    REQUIRE(at_r3 != nullptr);
+    REQUIRE((*at_r3)->attrs().as_path_list.size() == 1);
+    CHECK((*at_r3)->attrs().as_path_list.front().segment_type == PathSegType::AsSequence);
+    CHECK((*at_r3)->attrs().as_path_list.front().segment_value_array == std::vector<AsNumber>{100});
+    CHECK((*at_r3)->attrs().as_path_length == 1);
+    CHECK(as_path_str_create((*at_r3)->attrs()) == "100");
+    // One segment, so step 7 classifies it as a true eBGP route at the receiver.
+    CHECK(neighbor_type_determine(**at_r3, 65009) == ConnType::Ebgp);
+    CHECK(update_payload_live_count() == 0);
+}
+
+TEST_CASE("3.8 a node failure takes every session down and a recovery brings them back") {
+    BgpNet net;
+    for (const auto& row : std::vector<std::tuple<std::string, std::string, AsNumber, std::string, AsNumber,
+                                                  std::string>>{
+             {"r1", "10.0.0.1", 65001, "10.0.0.2", 65002, "192.168.0.0/16"},
+             {"r2", "10.0.0.2", 65002, "10.0.0.1", 65001, "172.16.0.0/16"}}) {
+        BgpSetup s = speaker_setup(std::get<2>(row), {std::get<5>(row)});
+        s.config.router.start_time = 1.0;
+        // A short hold time with a shorter keepalive, so the recovery dwell (the router hold
+        // time) is short too and the session still stays up while nothing is failing.
+        s.config.router.hold_timer = 20.0;
+        s.config.router.keep_alive_timer = 5.0;
+        s.config.neighbors.push_back(peer_row(std::get<3>(row), std::get<4>(row)));
+        net.add(std::get<0>(row), std::get<1>(row), std::move(s));
+    }
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(29.0, /*final=*/false));
+    REQUIRE(net.established("r1") == 1);
+    SpeakerRuntime* r1 = net.speaker("r1");
+    REQUIRE(r1 != nullptr);
+    CHECK(r1->state == SpeakerState::Active);
+
+    const std::size_t rib_before = r1->local.loc_rib.size();
+    CHECK(rib_before == 2);  // its own prefix and the peer's
+
+    // The node fails: every child sees the ambient failure interrupt and goes to IDLE, and the
+    // failure branch of 4.4 deliberately withdraws nothing, so the Loc-RIB is untouched.
+    REQUIRE(net.net().fail(net.node("r1").node, SimTime::from_seconds(30.0)));
+    REQUIRE(net.run(34.0, false));
+    CHECK(net.established("r1") == 0);
+    CHECK(r1->state == SpeakerState::NodeFailure);
+    for (const ConnInfoPtr& c : r1->local.conn_list) {
+        CHECK(c->bgp_connection_state == ConnState::Idle);
+        CHECK(c->error_code == ErrorCode::MessageHeader);  // the failure branch records nothing
+    }
+    CHECK(r1->local.loc_rib.size() == rib_before);
+
+    // The node recovers: the speaker waits out the router hold time, returns to `Active` and
+    // pokes every child, which leaves IDLE for CONNECT and opens once.
+    REQUIRE(net.net().recover(net.node("r1").node, SimTime::from_seconds(35.0)));
+    REQUIRE(net.run(600.0));
+    CHECK(r1->state == SpeakerState::Active);
+    REQUIRE(r1->local.conn_list.size() == 1);
+    const ConnInfoPtr& after = r1->local.conn_list.front();
+    BgpConn* child = net.child("r1", "10.0.0.2");
+    REQUIRE(child != nullptr);
+    CHECK(child->active_opens() == 1);
+
+    // And then the session stays down, which is this model's behaviour rather than a defect of
+    // the port. The chain of guards that produces it:
+    //   * the original collision reaped each side's CONFIGURED (locally initiated) record (3.7),
+    //     leaving both ends holding only the record the PEER opened;
+    //   * the peer answers the recovered node's new open by closing it as a duplicate of its own
+    //     still-established session, which records `Cease` -- and the catch-all teardown branch
+    //     of 4.4 arms no Restart timer;
+    //   * the periodic scan re-connects an Idle session only from the initiating side (12.4),
+    //     so it skips a peer-initiated record for ever.
+    // Recorded as a model limitation in sim/docs/bgp.md.
+    CHECK_FALSE(after->locally_initiated);
+    CHECK(after->error_code == ErrorCode::Cease);
+    CHECK_FALSE(child->restart_timer_set());
+    CHECK(net.established("r1") == 0);
+    SpeakerRuntime* r2 = net.speaker("r2");
+    REQUIRE(r2 != nullptr);
+    CHECK(r2->scan_passes > 0);  // the scan did run, and deliberately did nothing
+    CHECK(update_payload_live_count() == 0);
+}
+
 TEST_CASE("a four-router line converges one hop per link delay, with a hand-computed time") {
     // r1 -- r2 -- r3 -- r4, one AS each, every link 10 ms, and ONLY r1 originates a prefix. Each
     // router therefore sends exactly one UPDATE in its whole life -- the one that carries that

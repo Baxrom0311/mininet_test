@@ -76,6 +76,7 @@ changed, and each is marked in place in the section it affects.
 | 7.3 | the OPEN's `My Autonomous System` and `BGP Identifier` were listed as signed integers with no note | both carry unsigned quantities their signed slots cannot hold; the note and the port's choice are recorded in §7.3 |
 | 20 test 19 | the four opens were spaced by the ConnectRetry period alone | plus the transport's own give-up time, and the recorded error code is `Tcp_Abort` |
 | 20 test 24 | one NOTIFICATION with error code 8 on a collision | **two**, one per end: both nodes resolve their own duplicate pair and both close the same connection |
+| 12.4 | the scan's neighbour revival was given as "state Idle and reachable" | plus two more guards -- **only from the initiating side** and **not while the node is in `Node failure`** -- and the metric part runs first and propagates with peer id -2 |
 
 Everything else in this document was re-checked against the sources and found correct, including
 both FSM tables and their condition order, the four timers, all four packet formats and their
@@ -2663,10 +2664,47 @@ so a quiet network costs one comparison per period. **VERIFIED** `[bgp.c]`
 
 Its two jobs, from the model's own description: detect that a previously unreachable neighbour has
 become reachable again, and detect metric changes on `network`-statement (NLRI) routes. When it finds
-a neighbour reachable it invokes that neighbour's child with a procedure interrupt carrying
-`BGPC_SCAN_NEIGHBOR_DOWN`, which the child sees as `SCAN_FOUND_NEIGHBOR_UP_AGAIN` and therefore as
-`RECOVERY`, taking it out of `IDLE` into `CONNECT` (§4.1, §4.2). **VERIFIED** `[bgp.c]`
-(the schedule and the comment), `[conn.c]` (the two macros).
+a neighbour reachable it invokes that neighbour's child **directly**, inside its own procedure
+interrupt, so the child's `op_intrpt_code()` is still `BGPC_SCAN_NEIGHBOR_DOWN` and it reads the
+event as `SCAN_FOUND_NEIGHBOR_UP_AGAIN` and therefore as `RECOVERY`, taking it out of `IDLE` into
+`CONNECT` (§4.1, §4.2). **VERIFIED** `[bgp.c]` (`bgp_support_periodic_scan`, read in full),
+`[conn.c]` (the two macros).
+
+**Correction (`bgp` module, from reading `bgp_support_periodic_scan` in full):** the body is more
+specific than the original draft said, and two of the extra conditions are protocol-visible.
+
+```
+if ip_rte_table.last_update_time >= now - scan_period:
+    # 1. the metric part, FIRST
+    collect the network-statement routes whose Loc-RIB metric changed into new_rte_list
+    n = size of new_rte_list
+    propagate_new_routes(none, n, BGPC_REDIST_ROUTE_PEER_ID)   # peer id -2, not "none"
+    drain n entries from the head of new_rte_list
+    # 2. the neighbour part
+    for each connection, in connection-list order:
+        if conn.state == Idle
+           and conn.neighbor_ip_address is in the IP route table
+           and failure_time == 0.0:                 # i.e. NOT in the Node failure state
+            if conn.locally_initiated:              # only the initiating side re-connects
+                op_pro_invoke(conn.child, nil)
+reschedule self after another scan_period           # unconditionally
+```
+
+The two conditions worth spelling out, because they decide whether a session ever comes back:
+
+- **a neighbour is re-connected only from the initiating side**; the model says so in its own
+  words next to the test. A connection whose `locally_initiated` is false is skipped for ever.
+- **nothing is revived while the node is in `Node failure`**, because the transition from that
+  state back to `Active` is not immediate with the recovery interrupt.
+
+Together with §3.7 (the collision loser is reaped) that has a consequence a port should know
+about: after a connection collision each end is left holding only the record the *peer* opened, so
+neither the Restart timer (armed only when `locally_initiated`, §4.4) nor the scan will ever
+re-open it, and a node-failure/recovery cycle on such a session leaves it down. Recorded as a
+model limitation in `sim/docs/bgp.md`.
+
+The metric part propagates with `BGPC_REDIST_ROUTE_PEER_ID` (−2): "scanning is just a selective
+form of redistribution", in the model's own words.
 
 The scan period comes from a per-node attribute; `BGPC_TIMER_SCAN_NOT_USED` = −1 is the "Not Used"
 symbol-map value. The scan is disabled entirely in simulation-efficiency mode. **VERIFIED**

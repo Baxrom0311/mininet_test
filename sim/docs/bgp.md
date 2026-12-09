@@ -147,6 +147,28 @@ details are in the spec's own fact-check record.
 6. **20.4 test 24** — a collision produces **two** NOTIFICATIONs with error code 8, one per end:
    both nodes resolve their own duplicate pair and both close the same connection, the one the
    router with the smaller BGP identifier opened.
+7. **12.4** — the periodic scan's neighbour revival carries two guards the draft did not have:
+   it re-connects an Idle session **only from the initiating side**, and it revives nothing at all
+   while the node is in `Node failure`. Its metric part runs first and propagates the changed
+   `network` routes with the redistributed peer id (−2), because "scanning is just a selective
+   form of redistribution".
+
+### A model limitation this exposed
+
+Chain the guards together and a session can stay down for good after a node failure:
+
+* the original connection collision reaps each end's **configured** (locally initiated) record
+  (spec 3.7), so both ends are left holding only the record the *peer* opened;
+* when the recovered node re-opens, the peer — whose own session is still established — closes the
+  new connection as a duplicate, which records `Cease`, and the catch-all teardown branch of
+  spec 4.4 arms **no** Restart timer;
+* the periodic scan re-connects only from the initiating side (spec 12.4), so it skips a
+  peer-initiated record for ever.
+
+The `3.8 a node failure ...` test asserts exactly that chain, so the behaviour is pinned rather
+than hidden. It is the reference model's behaviour, not an artefact of this port: every step of the
+chain was read in the reference sources. If a future version wants sessions to recover, the fix
+belongs in the collision path (keep the configured record) and should be a `Deviations` flag.
 
 ## Open items
 

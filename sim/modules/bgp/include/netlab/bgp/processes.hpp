@@ -163,6 +163,7 @@ private:
     void arm_periodic_scan();
     // 12.4: the scan reschedules itself every period, unconditionally.
     void rearm_scan(double period);
+    void run_scan(double period);
     void install_route(const LocalSystemInfo::IpUpdate& u);
 
     std::unique_ptr<SpeakerRuntime> rt_;

@@ -367,6 +367,8 @@ TEST_CASE("12.4 the periodic scan: a quiet FIB costs nothing, and it watches NLR
     f.igp.add("192.168.0.0/16", 7);
     f.refresh_igp();
     ConnInfo& peer = f.add_peer({.remote_as = 65002, .address = "10.0.0.2", .state = ConnState::Idle});
+    // 12.4: a reachable Idle neighbour is re-connected only from the INITIATING side.
+    peer.locally_initiated = true;
     BgpConfig cfg;
     AddrFamilyConfig af;
     af.family = AddrFamily::Ipv4;
@@ -398,6 +400,51 @@ TEST_CASE("12.4 the periodic scan: a quiet FIB costs nothing, and it watches NLR
     const ScanResult again = periodic_scan(f.local, true);
     CHECK(again.nlri_metric_changes.empty());
     CHECK(f.convergence_events == 1);
+
+    // A peer-initiated session is skipped, however reachable it is, and nothing at all is
+    // revived while the node is in "Node Failure" -- because the transition out of that state is
+    // not immediate with the recovery interrupt (12.4).
+    peer.locally_initiated = false;
+    CHECK(periodic_scan(f.local, true).peers_up_again.empty());
+    peer.locally_initiated = true;
+    CHECK(periodic_scan(f.local, true, /*node_in_failure=*/true).peers_up_again.empty());
+    CHECK(periodic_scan(f.local, true, /*node_in_failure=*/false).peers_up_again.size() == 1);
+    // An established session is never nudged either.
+    peer.bgp_connection_state = ConnState::Established;
+    CHECK(periodic_scan(f.local, true).peers_up_again.empty());
+}
+
+TEST_CASE("12.4 a changed NLRI metric is handed to the propagation with the redistributed peer id") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.igp.add("192.168.0.0/16", 7);
+    f.refresh_igp();
+    ConnInfo& peer = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    BgpConfig cfg;
+    AddrFamilyConfig af;
+    af.family = AddrFamily::Ipv4;
+    af.network_statements.push_back(NetworkStatement{a4("192.168.0.0"), 16});
+    cfg.families.push_back(af);
+    (void)external_networks_read(f.local, cfg);
+    f.local.new_rte_list.clear();
+
+    f.igp = IgpTable{};
+    f.igp.add("10.0.0.0/8", 1);
+    f.igp.add("192.168.0.0/16", 12);
+    f.refresh_igp();
+    const ScanResult r = periodic_scan(f.local, true);
+    REQUIRE(r.nlri_metric_changes.size() == 1);
+    // The changed route is on the speaker's hand-off list, so the caller propagates it.
+    REQUIRE(f.local.new_rte_list.size() == 1);
+    CHECK(f.local.new_rte_list.front()->attrs().multi_exit_disc == 12);
+    CHECK(new_routes_propagate(f.local, nullptr, 1, BGPC_REDIST_ROUTE_PEER_ID) == 1);
+    CHECK(peer.adj_rib_out.num_new_routes == 1);
+    const auto updates = new_route_indication_handle(peer);
+    REQUIRE(updates.size() == 1);
+    CHECK(updates.front().nlri.front() == mp("192.168.0.0/16"));
+    REQUIRE(updates.front().attrs);
+    // A `network` route keeps its MED even towards an eBGP peer (11.2 step 6).
+    CHECK(updates.front().attrs->multi_exit_disc == 12);
 }
 
 TEST_CASE("14.3 a route file is parsed line by line and a bad line is reported") {

@@ -155,6 +155,15 @@ void Bgp::init_enter() {
         return std::any_of(ifaces.begin(), ifaces.end(),
                            [&p](const BgpSetup::InterfaceAddr& n) { return n.address == p.v4; });
     };
+    // 9.9 / 12.4: without the IP module the interface table is what answers "is this address
+    // reachable" -- a directly connected address is, anything else is not. `init_exit` replaces
+    // this with the real FIB lookup once `RouteApi` is attached.
+    local.next_hop_reachable = [ifaces](const Addr& a) {
+        if (!a.is_valid) return false;
+        const netaddr::Ipv4Address v4 = a.family == AddrFamily::Ipv6 ? a.embedded_v4() : a.v4;
+        return std::any_of(ifaces.begin(), ifaces.end(),
+                           [v4](const BgpSetup::InterfaceAddr& n) { return n.network().contains(v4); });
+    };
     SpeakerRuntime* rt = rt_.get();
     local.convergence_hook = [rt] { ++rt->convergence_events; };
     local.loc_rib.set_convergence_hook([rt] { ++rt->convergence_events; });
@@ -266,25 +275,7 @@ void Bgp::arm_periodic_scan() {
     if (rt_->local.sim.sim_efficiency_enabled) return;
     const double period = rt_->local.router.scan_time;
     if (period <= 0) return;
-    SpeakerRuntime* rt = rt_.get();
-    auto alive = alive_;
-    Bgp* self_ptr = this;
-    auto cb = [rt, alive, self_ptr, period](void*) {
-        if (!*alive) return;
-        ++rt->scan_passes;
-        const ScanResult r = periodic_scan(rt->local, /*fib_changed_recently=*/true);
-        for (int peer_id : r.peers_up_again) {
-            ConnInfo* c = rt->local.conn_by_peer_id(peer_id);
-            if (c == nullptr || !c->bgp_connection_prohandle.valid()) continue;
-            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
-                                             BGPC_SCAN_NEIGHBOR_DOWN);
-        }
-        // It reschedules itself every period, unconditionally.
-        self_ptr->rearm_scan(period);
-    };
-    scan_event_ = op_intrpt_schedule_call(op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(period),
-                                          BGPC_SCAN_NEIGHBOR_DOWN, cb, nullptr)
-                      .value_or(Evhandle{});
+    rearm_scan(period);
 }
 
 void Bgp::create_children() {
@@ -387,24 +378,47 @@ void Bgp::create_children() {
 
 void Bgp::rearm_scan(double period) {
     if (rt_ == nullptr) return;
-    SpeakerRuntime* rt = rt_.get();
     auto alive = alive_;
     Bgp* self_ptr = this;
-    auto cb = [rt, alive, self_ptr, period](void*) {
+    auto cb = [alive, self_ptr, period](void*) {
         if (!*alive) return;
-        ++rt->scan_passes;
-        const ScanResult r = periodic_scan(rt->local, true);
-        for (int peer_id : r.peers_up_again) {
-            ConnInfo* c = rt->local.conn_by_peer_id(peer_id);
-            if (c == nullptr || !c->bgp_connection_prohandle.valid()) continue;
-            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
-                                             BGPC_SCAN_NEIGHBOR_DOWN);
-        }
-        self_ptr->rearm_scan(period);
+        self_ptr->run_scan(period);
     };
     scan_event_ = op_intrpt_schedule_call(op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(period),
                                           BGPC_SCAN_NEIGHBOR_DOWN, cb, nullptr)
                       .value_or(Evhandle{});
+}
+
+// 12.4: one pass of the scan. It runs inside its own procedure interrupt, so a child it revives
+// sees that interrupt (type Procedure, code BGPC_SCAN_NEIGHBOR_DOWN) and reads it as RECOVERY.
+void Bgp::run_scan(double period) {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    ++rt_->scan_passes;
+    const ScanResult r = periodic_scan(local, /*fib_changed_recently=*/true,
+                                       rt_->state == SpeakerState::NodeFailure);
+    // The changed-metric routes go to every established neighbour, with the REDISTRIBUTED peer
+    // id, exactly as a redistribution would: the scan is a selective form of it.
+    const std::size_t n = local.new_rte_list.size();
+    if (n > 0) {
+        (void)new_routes_propagate(local, nullptr, n, BGPC_REDIST_ROUTE_PEER_ID);
+        for (const ConnInfoPtr& c : local.conn_list) {
+            if (c->bgp_connection_state != ConnState::Established) continue;
+            if (c->adj_rib_out.num_new_routes == 0) continue;
+            if (!c->bgp_connection_prohandle.valid()) continue;
+            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
+                                             c->peer_id);
+        }
+        local.new_rte_list.erase(local.new_rte_list.begin(),
+                                 local.new_rte_list.begin() + static_cast<std::ptrdiff_t>(n));
+    }
+    for (int peer_id : r.peers_up_again) {
+        ConnInfo* c = local.conn_by_peer_id(peer_id);
+        if (c == nullptr || !c->bgp_connection_prohandle.valid()) continue;
+        (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+    }
+    // Irrespective of whether it scanned, it reschedules itself after another period.
+    rearm_scan(period);
 }
 
 // ---- Active -------------------------------------------------------------------------------------

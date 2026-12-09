@@ -305,16 +305,14 @@ std::vector<RouteFileEntry> route_file_parse(LocalSystemInfo& local, std::span<c
 
 // ---- 12.4 the periodic scan ---------------------------------------------------------------------
 
-ScanResult periodic_scan(LocalSystemInfo& local, bool fib_changed_recently) {
+ScanResult periodic_scan(LocalSystemInfo& local, bool fib_changed_recently, bool node_in_failure) {
     ScanResult out;
     // The whole body is guarded by "the FIB's last update is within one scan period", so a quiet
     // network costs one comparison per period.
     if (!fib_changed_recently) return out;
-    for (const ConnInfoPtr& conn : local.conn_list) {
-        if (conn->bgp_connection_state != ConnState::Idle) continue;
-        if (!local.next_hop_reachable || !local.next_hop_reachable(conn->neighbor_ip_address)) continue;
-        out.peers_up_again.push_back(conn->peer_id);
-    }
+    // The metric part comes FIRST: collect the `network`-statement routes whose IGP metric
+    // changed onto the speaker's hand-off list, so the caller propagates them to every
+    // established neighbour with the REDISTRIBUTED peer id (12.4).
     for (const MpPrefix& prefix : local.nlri_routes) {
         RteEntryPtr rte = local.loc_rib.find(prefix);
         if (rte == nullptr || !rte->path_attrs) continue;
@@ -325,9 +323,21 @@ ScanResult periodic_scan(LocalSystemInfo& local, bool fib_changed_recently) {
         if (rte->attrs().multi_exit_disc == metric) continue;
         rte->attrs().multi_exit_disc = metric;
         out.nlri_metric_changes.push_back(prefix);
+        local.new_rte_list.push_back(rte);
         // The fourth convergence trigger site: it names the Loc-RIB handle directly, with no
         // table-type guard (9.8).
         if (local.convergence_hook) local.convergence_hook();
+    }
+    // Then the neighbour part, under THREE guards: the session is Idle, the neighbour address is
+    // in the IP route table, and this node is not in "Node Failure" -- because the transition
+    // out of that state is not immediate with the recovery interrupt. And a reachable neighbour
+    // is re-connected only from the INITIATING side (12.4).
+    if (node_in_failure) return out;
+    for (const ConnInfoPtr& conn : local.conn_list) {
+        if (conn->bgp_connection_state != ConnState::Idle) continue;
+        if (!local.next_hop_reachable || !local.next_hop_reachable(conn->neighbor_ip_address)) continue;
+        if (!conn->locally_initiated) continue;
+        out.peers_up_again.push_back(conn->peer_id);
     }
     return out;
 }

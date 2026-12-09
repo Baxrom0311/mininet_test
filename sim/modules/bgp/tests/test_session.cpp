@@ -139,9 +139,11 @@ TEST_CASE("20.3 test 19 a peer that never answers gives up after four active ope
     BgpSetup a = speaker_setup(65001);
     a.config.router.start_time = 1.0;
     a.config.router.connect_retry_timer = 120.0;
-    a.config.neighbors.push_back(peer_row("10.0.0.9", 65002));
+    // 10.9.9.9 is off this node's interface network, so it is unreachable: the relay drops every
+    // open AND the periodic scan will not revive the session (12.4), which is what leaves the
+    // retry cap as the only thing driving this test.
+    a.config.neighbors.push_back(peer_row("10.9.9.9", 65002));
     net.add("r1", "10.0.0.1", std::move(a));
-    // 10.0.0.9 has no route in the relay, so every open is dropped.
     net.wake_all();
     // The give-up happens when the fourth open's transport gives up, i.e. after three
     // ConnectRetry periods plus the transport's own abort delay. The spec's "t, t+120, t+240,
@@ -156,7 +158,7 @@ TEST_CASE("20.3 test 19 a peer that never answers gives up after four active ope
     CHECK(l->count_log(LogKind::MaxConnectRetryCountReached) == 1);
     // Four active opens before the give-up: the entry into CONNECT plus three ConnectRetry
     // rounds.
-    BgpConn* child = net.child("r1", "10.0.0.9");
+    BgpConn* child = net.child("r1", "10.9.9.9");
     REQUIRE(child != nullptr);
     CHECK(child->active_opens() == 4);
     CHECK(l->conn_list.front()->bgp_connection_state == ConnState::Idle);

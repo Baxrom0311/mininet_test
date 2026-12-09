@@ -9,6 +9,7 @@
 // open item in sim/docs/bgp.md). Everything above the transport -- the two FSMs, the timers, the
 // collision resolution, the import and export pipelines and the statistics -- is the real thing.
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <memory>
 #include <string>
@@ -29,8 +30,11 @@ struct RelayScript {
     std::map<std::uint32_t, process::ObjId> routes;
     // Addresses whose link is down: a datagram towards one is dropped.
     std::vector<std::uint32_t> down;
-    std::size_t dropped = 0;
-    std::size_t carried = 0;
+    // Atomic, because one relay script is shared by every node and a parallel run touches it
+    // from several partitions at once. The counters are diagnostics only; nothing a result
+    // depends on is read from them.
+    std::atomic<std::size_t> dropped{0};
+    std::atomic<std::size_t> carried{0};
 
     bool is_down(std::uint32_t addr) const {
         return std::find(down.begin(), down.end(), addr) != down.end();
@@ -89,7 +93,7 @@ private:
             const auto it = script_->routes.find(dest);
             const int out = it == script_->routes.end() ? -1 : stream_towards(it->second);
             if (out < 0 || script_->is_down(dest) || script_->is_down(addr_)) {
-                ++script_->dropped;
+                script_->dropped.fetch_add(1, std::memory_order_relaxed);
                 (void)op_pk_destroy(*pk);
                 return;
             }
@@ -105,7 +109,7 @@ private:
             (void)ind->set_int("Type of Service", 0);
             (void)ind->set_int("vrf_index", -1);
             (void)op_ici_install(*ind);
-            ++script_->carried;
+            script_->carried.fetch_add(1, std::memory_order_relaxed);
             (void)op_pk_send(std::move(*pk), out);
             (void)op_ici_install(std::nullopt);
             (void)op_ici_destroy(*ind);

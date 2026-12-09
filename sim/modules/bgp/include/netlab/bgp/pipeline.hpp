@@ -161,15 +161,19 @@ std::vector<UpdateOut> route_list_advertise(LocalSystemInfo& local, ConnInfo& co
 
 struct ScanResult {
     // Connections the scan found reachable again; the speaker invokes each one's child with
-    // BGPC_SCAN_NEIGHBOR_DOWN, which the child sees as RECOVERY.
+    // BGPC_SCAN_NEIGHBOR_DOWN, which the child sees as RECOVERY. Only an Idle connection whose
+    // neighbour is reachable AND which this node initiated is listed, and none at all while the
+    // node is in "Node Failure".
     std::vector<int> peers_up_again;
     // `network`-statement prefixes whose IGP metric changed, so their MED was updated. Each one
-    // also fires the fourth convergence trigger site (9.8).
+    // also fires the fourth convergence trigger site (9.8) and is appended to the speaker's
+    // `new_rte_list` for propagation with the REDISTRIBUTED peer id.
     std::vector<MpPrefix> nlri_metric_changes;
 };
 // `bgp_support_periodic_scan`. The whole body is guarded by "the FIB changed within the last
-// period", so a quiet network costs one comparison.
-ScanResult periodic_scan(LocalSystemInfo& local, bool fib_changed_recently);
+// period", so a quiet network costs one comparison. The metric part runs first, then the
+// neighbour part.
+ScanResult periodic_scan(LocalSystemInfo& local, bool fib_changed_recently, bool node_in_failure = false);
 
 // ---- 5.4 hold-time negotiation ------------------------------------------------------------------
 // `bgp_neighbor_hold_time_value_set`. Returns true when the hold time actually decreased, which
