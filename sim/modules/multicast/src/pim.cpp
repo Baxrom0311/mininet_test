@@ -1,6 +1,7 @@
 #include "netlab/multicast/pim.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <utility>
 
@@ -202,6 +203,17 @@ void PimSm::sv_init() {
         source_threshold_ = row.source_threshold_kbps;
         interval_ = row.interval_s;
         if (source_threshold_ != kSwitchAfterFirstPacket) source_threshold_ *= 1000.0;  // kbps -> bps
+        // The interval reaches `op_intrpt_schedule_self` directly, so it is validated the way
+        // `read_timer_attrs` validates the RPF period (deviation 26.4j): `Infinity` means "never
+        // run the data-rate timer", and a non-positive or non-finite one would make it a
+        // zero-delay self interrupt that spins for ever at one simulated instant
+        // (correction 29.15).
+        if (interval_ != kSwitchAfterFirstPacket && !(interval_ > 0.0 && std::isfinite(interval_))) {
+            data_rate_disabled_ = true;
+            node_->log.accumulate(LogKind::PimConfigWarning,
+                                  "the `PIM-SM Interval` of the last `SPT Threshold Configuration` row is not a "
+                                  "positive finite number of seconds: no data-rate timer runs on this router");
+        }
     }
 
     read_timer_attrs();
@@ -1381,6 +1393,8 @@ void PimSm::mcast_pkt_forward(RteEntry& e, packet::Packet pk, netaddr::Ipv4Addre
     Count status = Count::Required;
     if (st == nullptr) status = Count::NotRequired;
     if (!e.rpt_flag && !e.wc_flag) status = Count::NotRequired;  // a pure (S,G) never counts
+    // With no data-rate timer nothing would ever read the counters (correction 29.15).
+    if (data_rate_disabled_) status = Count::NotRequired;
     if (!e.wc_flag) reset_data_timer(e);
     const bool mine = i_am_rp(rp);
     const std::uint64_t bits = pk.size_bits();
@@ -1404,7 +1418,7 @@ void PimSm::mcast_pkt_forward(RteEntry& e, packet::Packet pk, netaddr::Ipv4Addre
                     PktCount& c = counter_entry->count_for(src);
                     c.byte_count += bits;
                     status = Count::Done;
-                    if (!data_rate_timer_flag_) {
+                    if (!data_rate_timer_flag_ && !data_rate_disabled_) {
                         data_rate_timer_flag_ = true;
                         (void)op_intrpt_schedule_self(now_sec() + interval_, kCodeDataRateTimer);
                     }
@@ -1689,6 +1703,7 @@ void PimSm::data_rate_timer_expired() {
         }
         if (routes_.size() > before) i += static_cast<std::ptrdiff_t>(routes_.size() - before);
     }
+    if (data_rate_disabled_) return;  // correction 29.15
     (void)op_intrpt_schedule_self(now_sec() + interval_, kCodeDataRateTimer);
 }
 

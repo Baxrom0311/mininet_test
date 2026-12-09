@@ -5,6 +5,7 @@
 // re-derived from a clean-room study of the real OPNET 14.5 standard models; nothing is copied
 // from them.
 #include <cstdint>
+#include <limits>
 #include <string_view>
 
 #include "netlab/core/time.hpp"
@@ -29,6 +30,10 @@ inline constexpr double kInfiniteHoldtime = 65535.0;  // IPC_PIM_INFINITE_HOLDTI
 inline constexpr std::int32_t kAttrInfinite = -1;         // the "Infinite" attribute encoding
 inline constexpr std::int32_t kAttrDefaultHoldtime = -2;  // "3.5 x Interval"
 inline constexpr double kSwitchAfterFirstPacket = -1.0;   // the `First Packet` threshold/interval
+// The `Infinity` symbolic value both `PIM-SM Source Threshold` and `PIM-SM Interval` offer
+// (spec 19.8): for the threshold it means "never switch to the SPT", because no measured rate can
+// exceed it, and for the interval it means "never run the data-rate timer" (correction 29.15).
+inline constexpr double kSptInfinity = std::numeric_limits<double>::infinity();
 inline constexpr std::int32_t kAllInterfaces = -1;        // IPC_PIM_ALL_INTERFACES
 // The outgoing-interface value a child uses for "unicast this, let IP route it" (spec 19.5).
 inline constexpr std::int32_t kUnicastSend = -1;

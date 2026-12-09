@@ -945,3 +945,87 @@ TEST_CASE("29.14: an oif inherited from the (*,G) entry expires on its own holdt
     REQUIRE(p != nullptr);
     CHECK(p->routes().size() == 0);
 }
+
+// Correction 29.15: `PIM-SM Interval` reaches `op_intrpt_schedule_self` directly, so a value
+// that is not a positive finite number of seconds would make the data-rate timer a zero-delay
+// self interrupt that reschedules itself at the same simulated instant for ever.
+namespace {
+
+// One router that is its own RP, one downstream (*,G) Join, one source: every forward is counted.
+struct SptIntervalCase {
+    Net net;
+
+    explicit SptIntervalCase(double interval_s, double threshold_kbps = 0.0) {
+        McastSetup r1 = router_setup({{"10.0.1.1", 24}, {"10.0.2.1", 24}});
+        r1.pim_sim_efficiency = false;
+        SptThresholdRow row;
+        row.source_threshold_kbps = threshold_kbps;
+        row.interval_s = interval_s;
+        r1.pim.spt_thresholds = {row};
+        add_static_rp(r1, "10.0.1.1");
+        add_route(r1, "10.0.3.0", 24, "10.0.2.2", 1);
+        net.add_node("R1", r1);
+        net.add_node("S", host_setup({{"10.0.1.2", 24}}));
+        net.link("S", 0, "R1", 0);
+        PeerConfig pc;
+        pc.address = a4("10.0.2.2");
+        PeerSend js;
+        js.at = 10.0;
+        js.type = PimType::JoinPrune;
+        js.join_prune.upstream_neighbor_addr = a4("10.0.2.1");
+        js.join_prune.hold_time = 210.0;
+        JoinPruneGroup g;
+        g.grp_addr = a4(kGroup);
+        g.join.push_back(JoinPruneSource{a4("10.0.1.1"), true, true});
+        js.join_prune.groups.push_back(g);
+        pc.sends = {js};
+        net.add_peer("P", "R1", 1, pc);
+        AppConfig c;
+        c.src_addr = a4("10.0.1.2");
+        AppSource src;
+        src.start = 20.0;
+        src.stop = 21.0;
+        src.interval = 1.0;
+        src.group = a4(kGroup);
+        c.sources = {src};
+        net.add_app("S", c);
+    }
+};
+
+}  // namespace
+
+TEST_CASE("29.15: a non-positive PIM-SM Interval runs no data-rate timer and is reported") {
+    for (const double bad : {0.0, -3.0, kSptInfinity}) {
+        SptIntervalCase c(bad);
+        c.net.run(30.0);
+        const PimSm* p = c.net.pim("R1");
+        REQUIRE(p != nullptr);
+        INFO("interval " << bad << ": " << p->data_rate_ticks() << " data-rate ticks");
+        CHECK(p->data_rate_disabled());
+        CHECK(p->data_rate_ticks() == 0);
+        CHECK(p->spt_switchovers() == 0);
+        CHECK(c.net.data("R1")->log.count_text("PIM-SM Interval") == 1);
+        // The datagrams are still forwarded: only the rate measurement is off.
+        CHECK(p->data_forwarded() >= 2);
+    }
+}
+
+TEST_CASE("29.15: a positive PIM-SM Interval still runs the timer and switches to the SPT") {
+    SptIntervalCase c(1.0);
+    c.net.run(30.0);
+    const PimSm* p = c.net.pim("R1");
+    REQUIRE(p != nullptr);
+    CHECK_FALSE(p->data_rate_disabled());
+    CHECK(p->data_rate_ticks() >= 1);
+    CHECK(c.net.data("R1")->log.count_text("PIM-SM Interval") == 0);
+}
+
+TEST_CASE("29.15: an Infinity PIM-SM Source Threshold never switches to the SPT") {
+    SptIntervalCase c(1.0, kSptInfinity);
+    c.net.run(30.0);
+    const PimSm* p = c.net.pim("R1");
+    REQUIRE(p != nullptr);
+    CHECK_FALSE(p->data_rate_disabled());
+    CHECK(p->data_rate_ticks() >= 1);  // the timer runs
+    CHECK(p->spt_switchovers() == 0);  // but no measured rate can exceed the threshold
+}

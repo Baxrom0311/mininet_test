@@ -3858,8 +3858,8 @@ stated per row]
 | `PIM Parameters → Timers → Data Timeout` | ms, or `Infinite` = −1 | **210000** (210 s) | `ip_pim_sm` | (S,G) inactivity timeout |
 | `PIM Parameters → Timers → Dense Mode State Refresh Status` | Disabled/Enabled | Enabled | — | marked "does not affect simulation behavior" |
 | `PIM Parameters → SPT Threshold Configuration` | list of rows | **0 rows** | `ip_pim_sm` | 0 rows ⇒ `source_threshold = 0`, `interval = 1 s` |
-| `… → <row> → PIM-SM Source Threshold` | kbps, or `First Packet`, or `Infinity` | **`First Packet`** | `ip_pim_sm` | multiplied by 1000 to bps unless it is `First Packet` (−1) |
-| `… → <row> → PIM-SM Interval` | s, symbolic `1 / 60 / 600 / 1200 / 1800 / 2400 / 3600 / Infinity / First Packet` | **`First Packet`** | `ip_pim_sm` | the data-rate measurement interval |
+| `… → <row> → PIM-SM Source Threshold` | kbps, or `First Packet`, or `Infinity` | **`First Packet`** | `ip_pim_sm` | multiplied by 1000 to bps unless it is `First Packet` (−1); `Infinity` ⇒ never switch (29.15) |
+| `… → <row> → PIM-SM Interval` | s, symbolic `1 / 60 / 600 / 1200 / 1800 / 2400 / 3600 / Infinity / First Packet` | **`First Packet`** | `ip_pim_sm` | the data-rate measurement interval; `Infinity` or non-positive ⇒ no data-rate timer (29.15) |
 | `… → <row> → Group Filter ACL` | ACL name | Not Configured | — | **never applied** (see 15.4) |
 | `PIM Parameters → Source DR Configuration → Register Suppression Timeout` | s, or `Infinity` | **60** | `ip_pim_sm` | randomised ×uniform(0.5, 1.5) after a Register-Stop |
 | `PIM Parameters → Source DR Configuration → Register Rate Limit` | — | `Infinity` | — | marked Cisco-specific; never read |
@@ -4869,3 +4869,20 @@ branch nobody had joined -- alive for the rest of the run. `oif_list_copy` now t
 arms every copied downstream record at its inherited deadline, which means the entry must already
 be in the table when the copy is made (the event is keyed by `RteId`); all four callers were
 reordered accordingly.
+
+### 29.15 `PIM-SM Interval` is validated, like the RPF update period
+
+Section 15.4's `sv_init` takes `interval` straight from the last `SPT Threshold Configuration`
+row, and section 19.4/19.8 then pass it to `op_intrpt_schedule_self` twice: once when the first
+datagram is counted and once per tick. Deviation 26.4j already refuses a non-positive RPF update
+period for exactly this reason, and the same reasoning applies here: with `interval = 0` and a
+threshold that is not `First Packet` the data-rate timer reschedules itself at the same simulated
+instant for ever, with no diagnostic (measured: the run never ends).
+
+So: `First Packet` keeps the first-packet path; anything else that is not a positive finite number
+of seconds -- which includes the `Infinity` symbolic value section 19.8 lists for the attribute --
+means **no data-rate timer**. Nothing is counted, neither `op_intrpt_schedule_self` call is made,
+and a `PIM-SM Config Warning` naming the attribute is written. Datagrams are still forwarded; only
+the rate measurement, and with it the rate-driven SPT switchover, is off. `Infinity` for
+`PIM-SM Source Threshold` needs no special case: no finite measured rate exceeds it, which is how
+the attribute's own help text says "never switch" is expressed.

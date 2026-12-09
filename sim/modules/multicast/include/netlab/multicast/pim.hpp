@@ -68,6 +68,7 @@ public:
     const PimTimerInfo& timers() const { return timer_info_; }
     double source_threshold() const { return source_threshold_; }
     double rate_interval() const { return interval_; }
+    bool data_rate_disabled() const { return data_rate_disabled_; }
     bool efficiency() const { return efficiency_; }
     bool started() const { return started_; }
 
@@ -231,6 +232,9 @@ private:
     double source_threshold_ = 0.0;
     double interval_ = 1.0;
     bool data_rate_timer_flag_ = false;
+    // `PIM-SM Interval` was `Infinity`, or not a positive finite number of seconds: nothing is
+    // counted and the data-rate timer never runs (correction 29.15).
+    bool data_rate_disabled_ = false;
     bool efficiency_ = true;
     bool start_fired_ = false;
     bool started_ = false;
