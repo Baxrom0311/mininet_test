@@ -46,6 +46,7 @@ private:
     bool is_abort() const { return ev_ == Ev::Abort; }
 
     void start_task(std::size_t index);
+    void task_failed(std::size_t index);
 
     enum class Ev : std::uint8_t { None, NextTask, Complete, Abort };
 
@@ -83,7 +84,8 @@ private:
     TaskMem* mem_ = nullptr;
     Ev ev_ = Ev::None;
     SimTime start_{};
-    std::size_t phases_done_ = 0;
+    std::size_t ev_phase_ = 0;
+    std::vector<bool> phase_started_, phase_done_;
     InstanceStore<PhaseMem> phase_mem_;
     StatPair task_response_time_;
 };

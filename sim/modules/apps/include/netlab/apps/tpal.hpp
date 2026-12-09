@@ -144,6 +144,10 @@ public:
     // Output stream of this module towards the `tpal` module of the node whose TPAL address is
     // `a`, or -1 when there is none.
     int peer_stream(std::string_view a) const;
+    // True when a transport interface child for `protocol` is attached. Usable before the run
+    // (the root process exists as soon as the module does), so `load_configuration` can skip
+    // the services of an unattached transport exactly as the SERV_REG handler does (spec 5.1).
+    bool implements(std::string_view protocol) const;
     // Delivers an application packet to the session's application module with the session's
     // indication ICI installed (spec 5.5).
     process::KpStatus deliver_to_application(Session& s, packet::Packet pk, std::int32_t src_port);
@@ -237,8 +241,11 @@ struct OpenResult {
 // result's `session_id` is NIL when the open failed (the caller then destroys itself).
 process::KpResult<OpenResult> session_open(ObjId tpal_module, const OpenRequest& r);
 // Sends one application packet on `out_stream` (the application's stream to `tpal`) with the
-// session's request ICI installed.
-process::KpStatus session_send(packet::Packet pk, int out_stream, const packet::Ici& req_ici);
+// session's request ICI installed. `forced` delivers it to the `tpal` module synchronously
+// (`op_pk_send_forced`): an application that closes the session in the same executive must use
+// it, or TPAL would process the queued stream interrupt after the session is already closed and
+// drop the packet (spec 5.4, 10.2).
+process::KpStatus session_send(packet::Packet pk, int out_stream, const packet::Ici& req_ici, bool forced = false);
 // A `tpal_req` ICI that names an existing session: what a passive (server) session needs in
 // order to send on a session it did not open itself.
 process::KpResult<packet::Ici> make_session_ici(std::int64_t session_id);

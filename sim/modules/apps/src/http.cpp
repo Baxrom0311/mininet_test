@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 #include "netlab/apps/clsvr.hpp"
 #include "netlab/apps/tpal.hpp"
@@ -429,9 +430,13 @@ void HttpMgr::start_pending() {
             HttpBatch batch;
             batch.command = kHttpRtrv;
             std::vector<std::pair<std::string, double>> rest;
+            // `Number of Pipelined Requests` <= 0 means "All Inlined Objects in a Page": the
+            // attribute's own symbol is -1, and 0 is reachable through an explicit value. A
+            // literal `0 < 0` test would take no object at all and stall the page for ever.
+            const int limit = pipelined_ > 0 ? pipelined_ : std::numeric_limits<int>::max();
             for (const auto& item : pending_) {
-                const bool take = item.first == server &&
-                                  (pipelined_ < 0 || static_cast<int>(batch.object_bytes.size()) < pipelined_);
+                const bool take =
+                    item.first == server && static_cast<int>(batch.object_bytes.size()) < limit;
                 if (take)
                     batch.object_bytes.push_back(item.second);
                 else

@@ -72,6 +72,7 @@ private:
     void init_enter();
     void off_enter();
     void on_enter();
+    static bool is_self(int code);
     bool is_start() const;
     bool is_off_to_on() const;
     bool is_on_to_on() const;

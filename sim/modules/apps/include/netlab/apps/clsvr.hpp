@@ -64,6 +64,9 @@ private:
         std::string protocol;
         std::int32_t port = 0;
         double speed = kServerSpeedDefault;
+        // `Overhead` as the attribute carries it, plus the normal(m, m^2/100) the service time
+        // draws from (absent when the mean is not positive). Built once, in read_services().
+        double overhead_mean = kServerOverheadDefault;
         DistAttr overhead;
         double popularity = kSelectionWeightDefault;
         std::int32_t tos = 0;

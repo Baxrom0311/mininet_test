@@ -28,6 +28,10 @@ public:
     DistAttr() = default;
     // Parses `text`. Unparsable text yields an absent distribution and sets `error`.
     static DistAttr load(std::string_view text, double outcome_scale = 1.0);
+    // A distribution built numerically, with no string round trip: `op_dist_load (name, a, b)`.
+    // `normal (mean, variance)` is OPNET's argument order, as the string grammar uses it.
+    static DistAttr make(std::string_view name, double a, double b = 0, double outcome_scale = 1.0);
+    static DistAttr make_normal(double mean, double variance) { return make("normal", mean, variance); }
 
     bool present() const { return dist_.has_value(); }
     DistSymbol symbol() const { return symbol_; }

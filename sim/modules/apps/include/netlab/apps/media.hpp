@@ -47,8 +47,10 @@ public:
     void init(const MosEnvironment* env, double advantage, std::string_view encoder_name, int frames_per_packet,
               double compression, double decompression);
     // One received packet with end-to-end delay `delay` (seconds) and RTP sequence number
-    // `seq`. Returns the MOS value.
-    double on_packet(double delay, std::int64_t seq);
+    // `seq`, that arrived at `arrival_time` (seconds). Returns the MOS value. The dejitter
+    // test needs the real arrival instant: a difference of end-to-end *delays* is the measured
+    // interarrival minus the sender's packet interval, and its sign can even flip under jitter.
+    double on_packet(double delay, double arrival_time, std::int64_t seq);
 
     double dejitter_delay() const { return static_cast<double>(dejitter_size_) * inter_mean_; }
     double dejitter_loss_rate() const;
@@ -71,7 +73,7 @@ private:
     double dejitter_size_ = 50;
     double total_packets_ = 0, lost_ = 0, dejitter_lost_ = 0;
     std::int64_t expected_seq_ = -1;
-    double last_arrival_ = -1;
+    double last_arrival_time_ = -1;
 };
 
 // ---- voice ------------------------------------------------------------------------------------

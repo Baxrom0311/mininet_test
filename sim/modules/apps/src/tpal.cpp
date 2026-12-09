@@ -191,7 +191,10 @@ void TpalRoot::init_enter() {
     address_ = kp::op_ima_obj_attr_get_str(me, "Address").value_or("Auto Assigned");
     if (address_ == "Auto Assigned" || address_.empty())
         address_ = kp::op_ima_obj_hname_get(node).value_or("node");
-    env_->register_address(address_, node, me);
+    // `load_configuration` has already derived the address map from the topology (spec 5.1):
+    // writing it again during the run would be a registry write a concurrent partition could
+    // read, so the write only happens when the scenario did not pre-load the configuration.
+    if (!env_->configured()) env_->register_address(address_, node, me);
     (void)oms::oms_pr_process_register(node, me, self(), "tpal");
 
     auto* m = kp::op_kp_module();
@@ -234,6 +237,12 @@ int TpalRoot::peer_stream(std::string_view a) const {
         if (by_mod != peer_by_module_.end()) return by_mod->second;
     }
     return -1;
+}
+
+bool TpalRoot::implements(std::string_view protocol) const {
+    for (const auto& t : transports_)
+        if (t->protocol() == protocol) return true;
+    return false;
 }
 
 TpalTransport* TpalRoot::transport(std::string_view protocol) {
@@ -344,6 +353,9 @@ void TpalRoot::reg_enter() {
                                r.protocol);
         return;
     }
+    // Pre-loaded by `load_configuration` from the `Application: Supported Services` rows; see
+    // the note in init_enter.
+    if (env_->configured()) return;
     env_->register_service(std::move(r));
 }
 
@@ -369,7 +381,9 @@ void TpalRoot::open_enter() {
             // "random host": popularity-weighted selection among the registered servers.
             auto pick = serv_select(*env_, service, protocol);
             if (!pick) {
-                (void)kp::op_sim_error(process::SimErrorKind::Warning, "tpal: no server for service", service);
+                // A recoverable error, not a warning: a failed OPEN silently kills the
+                // application instance, so it must be visible in `Network::errors()`.
+                (void)kp::op_sim_error(process::SimErrorKind::Recover, "tpal: no server for service", service);
                 return;
             }
             remote = pick->host;
@@ -378,7 +392,7 @@ void TpalRoot::open_enter() {
         } else if (!service.empty()) {
             auto found = env_->find_service(remote, protocol, service);
             if (!found) {
-                (void)kp::op_sim_error(process::SimErrorKind::Warning, "tpal: host not found for service",
+                (void)kp::op_sim_error(process::SimErrorKind::Recover, "tpal: host not found for service",
                                        remote + "/" + service);
                 return;  // Session ID stays NIL: the application destroys itself
             }
@@ -648,9 +662,9 @@ KpResult<packet::Ici> make_session_ici(std::int64_t session_id) {
     return ici;
 }
 
-KpStatus session_send(packet::Packet pk, int out_stream, const packet::Ici& req_ici) {
+KpStatus session_send(packet::Packet pk, int out_stream, const packet::Ici& req_ici, bool forced) {
     if (auto st = kp::op_ici_install(req_ici); !st) return st;
-    auto st = kp::op_pk_send(std::move(pk), out_stream);
+    auto st = forced ? kp::op_pk_send_forced(std::move(pk), out_stream) : kp::op_pk_send(std::move(pk), out_stream);
     (void)kp::op_ici_install(std::nullopt);
     return st;
 }

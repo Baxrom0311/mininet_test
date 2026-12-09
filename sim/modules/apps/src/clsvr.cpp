@@ -52,10 +52,12 @@ StatPair register_stat_pair(std::string_view group, std::string_view global_grou
 }
 
 TrafficStats register_traffic_stats(std::string_view group, std::string_view global_group, int dim,
-                                    std::string_view annotation, bool with_received) {
+                                    std::string_view annotation, bool with_received, bool with_sent) {
     TrafficStats t;
-    t.sent_bytes = register_stat_pair(group, global_group, "Traffic Sent (bytes/sec)", dim, annotation);
-    t.sent_packets = register_stat_pair(group, global_group, "Traffic Sent (packets/sec)", dim, annotation);
+    if (with_sent) {
+        t.sent_bytes = register_stat_pair(group, global_group, "Traffic Sent (bytes/sec)", dim, annotation);
+        t.sent_packets = register_stat_pair(group, global_group, "Traffic Sent (packets/sec)", dim, annotation);
+    }
     if (with_received) {
         t.received_bytes = register_stat_pair(group, global_group, "Traffic Received (bytes/sec)", dim, annotation);
         t.received_packets = register_stat_pair(group, global_group, "Traffic Received (packets/sec)", dim, annotation);
@@ -174,25 +176,11 @@ void ClsvrMgr::start_exit() {
     }
     // `Application: Transport Protocol Specification` (spec 7.3): one transport per application
     // type; the `Default` row is TCP for everything but Voice and Video Conferencing.
-    static const std::pair<AppKind, const char*> defaults[] = {
-        {AppKind::Custom, "tcp"},  {AppKind::Database, "tcp"}, {AppKind::Email, "tcp"},
-        {AppKind::Ftp, "tcp"},     {AppKind::Http, "tcp"},     {AppKind::Print, "tcp"},
-        {AppKind::RemoteLogin, "tcp"}, {AppKind::Video, "udp"}, {AppKind::Voice, "udp"}};
-    for (auto [k, p] : defaults) transport_[k] = p;
+    for (AppKind k : kAllAppKinds) transport_[k] = default_transport(k);
     if (auto all = kp::op_ima_obj_attr_get_str(me, "Transport Protocol"); all && !all->empty() && *all != "Default")
         for (auto& [k, v] : transport_) v = *all;
-    static const std::pair<AppKind, const char*> attr_names[] = {
-        {AppKind::Custom, "Custom Application Transport"},
-        {AppKind::Database, "Database Transport"},
-        {AppKind::Email, "Email Transport"},
-        {AppKind::Ftp, "Ftp Transport"},
-        {AppKind::Http, "Http Transport"},
-        {AppKind::Print, "Print Transport"},
-        {AppKind::RemoteLogin, "Remote Login Transport"},
-        {AppKind::Video, "Video Conferencing Transport"},
-        {AppKind::Voice, "Voice Transport"}};
-    for (auto [k, n] : attr_names)
-        if (auto v = kp::op_ima_obj_attr_get_str(me, n); v && !v->empty()) transport_[k] = *v;
+    for (AppKind k : kAllAppKinds)
+        if (auto v = kp::op_ima_obj_attr_get_str(me, transport_attr_name(k)); v && !v->empty()) transport_[k] = *v;
 
     read_services();
     register_services();
@@ -270,13 +258,7 @@ void ClsvrMgr::read_services() {
             // A transport specification of the form "tcp+udp" (the `Default` row of the custom
             // application, and `TCP + FC`) registers one service per protocol (spec 7.3).
             const std::string spec = transport_.count(def->kind) ? transport_[def->kind] : "tcp";
-            std::vector<std::string> protocols;
-            for (std::size_t b = 0, e = 0; e <= spec.size(); ++e)
-                if (e == spec.size() || spec[e] == '+') {
-                    if (e > b) protocols.push_back(spec.substr(b, e - b));
-                    b = e + 1;
-                }
-            if (protocols.empty()) protocols.push_back("tcp");
+            const std::vector<std::string> protocols = split_transport_spec(spec);
             const int app_dim = dim;
             for (const std::string& protocol : protocols) {
             dim = app_dim;
@@ -287,15 +269,23 @@ void ClsvrMgr::read_services() {
             s.port = service_port(def->kind);
             if (def->kind == AppKind::Custom) s.port = def->custom.port;
             s.speed = row_dbl(row, "Processing Speed", kServerSpeedDefault);
-            s.overhead = DistAttr::load(row_str(row, "Overhead", "1E-06"));
-            const double ov = row_dbl(row, "Overhead", kServerOverheadDefault);
-            if (!s.overhead.present()) s.overhead = DistAttr::load("constant (" + std::to_string(ov) + ")");
+            // `Overhead` is a double attribute. Reading it as a distribution string and
+            // rebuilding the distribution from `std::to_string` lost every value below 5e-7 and
+            // rounded the rest to six decimals, so the mean is kept as a double and the
+            // normal(m, m^2/100) the service time draws from is built once, numerically.
+            s.overhead_mean = row_dbl(row, "Overhead", kServerOverheadDefault);
+            if (DistAttr d = DistAttr::load(row_str(row, "Overhead")); d.present())
+                s.overhead_mean = d.mean();  // a distribution string, if a scenario wrote one
+            s.overhead = s.overhead_mean > 0
+                             ? DistAttr::make_normal(s.overhead_mean, s.overhead_mean * s.overhead_mean / 100.0)
+                             : DistAttr{};
             s.popularity = row_dbl(row, "Selection Weight", kSelectionWeightDefault);
             const std::string tos = row_str(row, "Type of Service", "As Requested by Client");
             s.tos = tos == "As Requested by Client" ? -1 : static_cast<std::int32_t>(row_dbl(row, "Type of Service", 0));
             const std::string group = server_group(def->kind);
             const std::string gglobal = server_global_group(def->kind, kReqQuery);
-            s.traffic = register_traffic_stats(group, gglobal, dim, app_name, true);
+            s.traffic = register_traffic_stats(group, gglobal, dim, app_name, true,
+                                               /*with_sent=*/def->kind != AppKind::Print);
             s.load_sessions = register_stat_pair(group, "", "Load (sessions/sec)", dim, app_name);
             s.load_requests = register_stat_pair(group, "", "Load (requests/sec)", dim, app_name);
             s.task_time = register_stat_pair(group, "", "Task Processing Time (sec)", dim, app_name);
@@ -505,10 +495,14 @@ void ClsvrMgr::open_enter() {
 void ClsvrMgr::close_enter() {
     ServerSession* s = session_by_app_id(ev_app_id_);
     if (!s) return;
-    if (open_server_sessions_ > 0) --open_server_sessions_;
-    perf_load_tasks_.write(static_cast<double>(open_server_sessions_));
+    // `gna_clsvr_mgr_session_cleanup` writes the per-application `Load (sessions/sec)` with the
+    // *undecremented* count and only afterwards decrements and writes the global
+    // `Server Performance.Load (tasks/sec)`, so on a close the per-application gauge lags by
+    // one (spec 7.6, acceptance test 21d).
     if (s->service < services_.size())
         services_[s->service].load_sessions.write(static_cast<double>(open_server_sessions_));
+    if (open_server_sessions_ > 0) --open_server_sessions_;
+    perf_load_tasks_.write(static_cast<double>(open_server_sessions_));
     reassembly_.clear(s->id);
     const std::int64_t id = s->id;
     sessions_.erase(std::remove_if(sessions_.begin(), sessions_.end(),
@@ -535,16 +529,12 @@ void ClsvrMgr::arrival_enter() {
 }
 
 double ClsvrMgr::service_time_compute(const ServerService& svc, AppKind, double bytes, bool) {
-    double overhead = 0;
     // `Overhead` is a mean: the service time uses normal(overhead, overhead^2/100) when the
-    // overhead is positive, and a constant 0 otherwise (spec 7.6).
-    const double mean = svc.overhead.mean();
-    if (mean > 0) {
-        char buf[96];
-        std::snprintf(buf, sizeof buf, "normal (%.17g, %.17g)", mean, mean * mean / 100.0);
-        const DistAttr d = DistAttr::load(buf);
-        overhead = d.outcome().value_or(mean);
-    }
+    // overhead is positive, and a constant 0 otherwise (spec 7.6). The distribution is built
+    // once per service row in read_services(), so nothing is formatted or parsed per request;
+    // it is drawn from the same process RNG stream in the same order.
+    const double overhead =
+        svc.overhead.present() ? svc.overhead.outcome().value_or(svc.overhead_mean) : 0.0;
     return overhead + bytes / svc.speed;
 }
 
@@ -555,8 +545,6 @@ void ClsvrMgr::process_request(ServerSession& s, packet::Packet pk) {
         return;
     }
     ServerService& svc = services_[s.service];
-    svc.load_requests.write_rate(1.0);
-    perf_load_requests_.write_rate(1.0);
 
     const std::uint64_t bits = head->bits;
     // A one-byte packet carrying CLOSE is an explicit application close (spec 7.6).
@@ -618,6 +606,10 @@ void ClsvrMgr::process_request(ServerSession& s, packet::Packet pk) {
     job.arrival = kp::op_sim_time().value_or(SimTime{});
     job.response = std::move(response);
     const double service_time = service_time_compute(svc, kind, size_bytes, by_response);
+    // `Load (requests/sec)` is a job-occupancy step, written 1.0 when the job is created and
+    // 0.0 when it is destroyed, not an instantaneous pair at the request instant (spec 7.6).
+    svc.load_requests.write(1.0);
+    perf_load_requests_.write(1.0);
     ++s.jobs;
     const int job_id = job.id;
     jobs_[job_id] = std::move(job);
@@ -687,11 +679,17 @@ void ClsvrMgr::svc_compl_enter() {
             (void)tpal::session_send(std::move(seg.pk), info_.tpal_out_stream, s->ici);
         }
 
-    const double processing = (kp::op_sim_time().value_or(SimTime{}) - job.arrival).seconds();
-    perf_task_time_.write(processing);
-    svc.task_time.write(processing);
-    if (job.responses_left <= 0 && (s->close_received || job.command == kCmdClose) && s->jobs == 0)
-        send_close_confirm(*s);
+    if (job.responses_left <= 0) {
+        // The job is over: one `Task Processing Time (sec)` sample per job, not per response
+        // packet, and the `Load (requests/sec)` occupancy drops back to zero (spec 7.6).
+        const double processing = (kp::op_sim_time().value_or(SimTime{}) - job.arrival).seconds();
+        perf_task_time_.write(processing);
+        svc.task_time.write(processing);
+        perf_load_requests_.write(0.0);
+        svc.load_requests.write(0.0);
+        if (s->close_received || job.command == kCmdClose)
+            if (s->jobs == 0) send_close_confirm(*s);
+    }
 }
 
 // ---- client side: profiles --------------------------------------------------------------------

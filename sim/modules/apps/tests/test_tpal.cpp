@@ -139,12 +139,14 @@ TEST_CASE("an open to an unknown host fails with a NIL session id", "[tpal]") {
     REQUIRE(failed.size() == 1);
     CHECK(s.stat(s.client.app, "Test.Local Port").empty());
     CHECK(s.stat(s.server.app, "Test.Received (bytes)").empty());
-    // the failure is logged as a warning, not an abort
-    CHECK(s.sc.net().errors().empty());
-    bool logged = false;
-    for (const auto& line : s.sc.net().logs())
-        if (line.find("host not found") != std::string::npos) logged = true;
-    CHECK(logged);
+    // The failure is a recoverable error, not an abort and not a mere log line: a silent
+    // session that never opens must be visible in `Network::errors()`, or a test that only
+    // checks `errors().empty()` cannot see a scenario in which nothing ran at all.
+    CHECK_FALSE(s.sc.net().sim_ended());
+    bool reported = false;
+    for (const auto& e : s.sc.net().errors())
+        if (e.message.find("host not found") != std::string::npos) reported = true;
+    CHECK(reported);
 }
 
 TEST_CASE("TPAL results are identical across partitions and thread counts", "[tpal][determinism]") {

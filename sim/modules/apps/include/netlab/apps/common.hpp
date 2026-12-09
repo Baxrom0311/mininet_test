@@ -45,6 +45,10 @@ std::string_view to_string(AppType t);
 // AppType is the type of one request; a definition of kind Email produces EmailSend and
 // EmailRecv requests, a definition of kind Ftp produces FtpGet and FtpPut.
 enum class AppKind : std::uint8_t { Custom, Database, Email, Ftp, Http, Print, RemoteLogin, Video, Voice };
+// Every application type, in enumeration order (a deterministic iteration order).
+inline constexpr AppKind kAllAppKinds[] = {AppKind::Custom,      AppKind::Database, AppKind::Email,
+                                           AppKind::Ftp,         AppKind::Http,     AppKind::Print,
+                                           AppKind::RemoteLogin, AppKind::Video,    AppKind::Voice};
 std::string_view to_string(AppKind k);
 std::optional<AppKind> app_kind_from(std::string_view s);
 AppType default_app_type(AppKind k);
@@ -75,6 +79,16 @@ inline constexpr std::int32_t kPortVoice = 104;
 inline constexpr std::int32_t kPortVoiceMcast = 105;
 inline constexpr std::int32_t kPortCustomTransport = 450;  // custom application `Transport Port` default
 std::int32_t service_port(AppKind k);
+
+// `Application: Transport Protocol Specification` (spec 7.3): the per-application-type
+// attribute name and the protocol the `Default` row stands for. Shared by the server manager,
+// which reads them through the KP layer at run time, and by `load_configuration`, which reads
+// them from the Network before the run.
+const char* transport_attr_name(AppKind k);
+const char* default_transport(AppKind k);
+// Splits a transport specification such as "tcp+udp" (the custom application's `Default` row
+// and `TCP + FC`) into its protocols; never empty ("tcp" when the text has none).
+std::vector<std::string> split_transport_spec(std::string_view spec);
 
 // Interrupt codes between a client child process and its manager (spec 6.3).
 inline constexpr int kIndSessClosed = 1;

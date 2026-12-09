@@ -329,8 +329,8 @@ TEST_CASE("the Default transport row registers a custom application twice", "[ap
     AppScenario sc(o);
     sc.run(5);
     // The server builds one service record per protocol. (Neither tcp nor udp is attached to
-    // our TPAL yet, so the registration itself is refused with a warning - which is the
-    // documented behaviour for an unattached transport, spec 5.1.)
+    // our TPAL yet, so neither the pre-loaded registry nor the run-time SERV_REG handler
+    // records them - the documented behaviour for an unattached transport, spec 5.1.)
     ClsvrMgr* srv = sc.clsvr(sc.server);
     REQUIRE(srv);
     const auto services = srv->server_services();
@@ -357,8 +357,12 @@ TEST_CASE("Server Performance.Load (tasks/sec) is a gauge of the open server ses
     const auto load = sc.values(sc.server.app, "Server Performance.Load (tasks/sec)");
     const std::vector<double> expected{1, 2, 1, 2, 1, 0};
     CHECK(load == expected);
+    // `gna_clsvr_mgr_session_cleanup` writes the per-application gauge *before* decrementing
+    // the session count, so on every close it reports one more than the global gauge
+    // (spec 7.6, acceptance test 21d).
     const auto per_app = sc.values(sc.server.app, "Server Ftp.Load (sessions/sec)", 0);
-    CHECK(per_app == expected);
+    const std::vector<double> expected_per_app{1, 2, 2, 2, 2, 1};
+    CHECK(per_app == expected_per_app);
 }
 
 TEST_CASE("TPAL picks a random host by Selection Weight", "[apps][server]") {

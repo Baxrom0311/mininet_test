@@ -158,7 +158,9 @@ TEST_CASE("voice end-to-end delay, jitter and MOS", "[media][voice]") {
     const double delay = 0.061 + 0.004 /* packetisation */ + 0.2 /* dejitter */ + 0.04 /* comp + decomp */;
     const double d = delay * 1000;
     const double id = 0.024 * d + (d >= 177.3 ? (d - 177.3) * 0.11 : 0.0);
-    const double r = 94.77 - 1.43 - id - 0.0;
+    // Ie row 0 of every shipped environment (the row `mos_init` reads for the G.711 family)
+    // carries G1 = 11, G2 = 40, G3 = 10; at zero loss Ie = G1 = 11.
+    const double r = 94.77 - 1.43 - id - 11.0;
     const double expected = MosSession::r_to_mos(r);
     CHECK_THAT(mos.back(), WithinAbs(expected, 1e-9));
     const auto dejitter = sc.values(sc.server.app, "Voice Application.MOS Dejitter Delay");
@@ -182,7 +184,7 @@ TEST_CASE("the MOS advantage factor of the conversation environment", "[media][v
         MosEnvironment env;
         env.name = environment;
         s.init(&env, advantage, "G.711", 1, 0.02, 0.02);
-        return s.on_packet(0.061, 0);
+        return s.on_packet(0.061, 0.061, 0);
     };
     const double quiet = mos_for("Land phone - Quiet room", 0);
     const double building = mos_for("Cell phone in building", 5);
@@ -222,7 +224,8 @@ TEST_CASE("video conferencing: frame rate, frame size and segmentation", "[media
     int segments = 0;
     for (double v : sc.values(sc.client.tpal, "DDP.Session Send Rate (packets)"))
         if (v == 1) ++segments;
-    CHECK(segments == 3 * frames + 1);
+    // plus the SETUP packet and the explicit CLOSE packet at the end of the call
+    CHECK(segments == 3 * frames + 2);
     // the called party mirrors the stream
     const auto called = sc.values(sc.server.app, "Video Called Party.Traffic Sent (bytes/sec)", 0);
     int called_frames = 0;
@@ -258,7 +261,8 @@ TEST_CASE("VCR quality video is segmented into 32 packets per frame", "[media][v
     int segments = 0;
     for (double v : sc.values(sc.client.tpal, "DDP.Session Send Rate (packets)"))
         if (v == 1) ++segments;
-    CHECK(segments == 32 * frames + 1);  // 31 x 64000 + 43520 bits per frame, plus the SETUP
+    // 31 x 64000 + 43520 bits per frame, plus the SETUP and the CLOSE packet
+    CHECK(segments == 32 * frames + 2);
 }
 
 TEST_CASE("the offered load of a silence-suppressed G.711 call is the duty cycle times 64 kbps",

@@ -158,7 +158,14 @@ TEST_CASE("Application Config, Profile Config and Task Config parse their attrib
     REQUIRE(voice);
     CHECK(voice->voice.outgoing_encoder == "GSM FR");
     CHECK(voice->voice.frames_per_packet == 1);
-    CHECK(voice->tos == 6);
+    // `Type of Service = Interactive Voice (6)` comes from the symbol row, and only the four
+    // `PCM Quality ...` / `Low Quality ...` rows carry it: the GSM definition stays on the
+    // Voice default `Best Effort (0)` (spec 12.1).
+    CHECK(voice->tos == 0);
+    auto pcm = sc.env().application("Voice over IP Call (PCM Quality)");
+    REQUIRE(pcm);
+    CHECK(pcm->voice.outgoing_encoder == "G.711 (silence)");
+    CHECK(pcm->tos == 6);
 
     auto ftp = sc.env().application("File Transfer (Light)");
     REQUIRE(ftp);

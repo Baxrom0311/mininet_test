@@ -1,5 +1,7 @@
 #include "netlab/apps/config.hpp"
 
+#include "netlab/apps/tpal.hpp"
+
 #include <algorithm>
 #include <tuple>
 
@@ -250,17 +252,19 @@ bool apply_app_symbol(AppDefinition& def, std::string_view sym) {
         }
         case AppKind::Http: {
             HttpDef& h = def.http;
+            // The symbol rows set only the attributes listed below; everything else keeps the
+            // attribute default (Max Connections 4, Number of Pipelined Requests
+            // `All Inlined Objects in a Page`, Request Size "constant (350)").
             if (sym == "HTTP 1.1") {
                 h.version = 1;
-                h.max_connections = 4;
+                h.max_connections = 2;
                 h.max_idle_period = "constant (10)";
-                h.pipelined_requests = -1;
-                h.request_size = "constant (350)";
                 return true;
             }
             if (sym == "HTTP 1.0") {
                 h.version = 0;
                 h.max_idle_period = "None";
+                h.request_size = "constant (350)";
                 return true;
             }
             if (sym == "Microsoft Internet Explorer 5.0") {
@@ -328,6 +332,12 @@ bool apply_app_symbol(AppDefinition& def, std::string_view sym) {
         }
         case AppKind::Voice: {
             VoiceDef& v = def.voice;
+            // Only the four `PCM Quality ...` / `Low Quality ...` symbol rows carry
+            // `Type of Service = Interactive Voice (6)`; the GSM and IP Telephony rows leave
+            // the Voice `Type of Service` at its `Best Effort (0)` default (spec 12.1).
+            if (sym == "PCM Quality Speech" || sym == "PCM Quality and Silence Suppressed" ||
+                sym == "Low Quality Speech" || sym == "Low Quality and Silence Suppressed")
+                def.tos = 6;
             if (sym == "PCM Quality Speech") {
                 voice_scheme(v, "G.711");
                 return true;
@@ -356,7 +366,10 @@ bool apply_app_symbol(AppDefinition& def, std::string_view sym) {
                 voice_scheme(v, "GSM FR");
                 return true;
             }
-            if (sym == "GSM Quality and Silence Suppressed") {
+            // The shipped symbol is misspelled "Qualtiy" in the real model library; both
+            // spellings are accepted so a scenario that reproduces the real attribute string
+            // resolves (spec 12.1).
+            if (sym == "GSM Qualtiy and Silence Suppressed" || sym == "GSM Quality and Silence Suppressed") {
                 voice_scheme(v, "GSM FR (silence)");
                 return true;
             }
@@ -416,17 +429,11 @@ std::vector<AppDefinition> default_application_definitions() {
     v.push_back(from_symbol("Telnet Session (Light)", AppKind::RemoteLogin, "Low Load"));
     v.push_back(from_symbol("Video Conferencing (Heavy)", AppKind::Video, "VCR Quality Video"));
     v.push_back(from_symbol("Video Conferencing (Light)", AppKind::Video, "Low Resolution Video"));
-    {
-        AppDefinition d = from_symbol("Voice over IP Call (PCM Quality)", AppKind::Voice,
-                                      "PCM Quality and Silence Suppressed");
-        d.tos = 6;  // Interactive Voice (6)
-        v.push_back(d);
-    }
-    {
-        AppDefinition d = from_symbol("Voice over IP Call (GSM Quality)", AppKind::Voice, "GSM Quality Speech");
-        d.tos = 6;
-        v.push_back(d);
-    }
+    // The `Type of Service` of these two comes from the symbol row (spec 12.1): the PCM
+    // definition gets Interactive Voice (6), the GSM one keeps Best Effort (0).
+    v.push_back(from_symbol("Voice over IP Call (PCM Quality)", AppKind::Voice,
+                            "PCM Quality and Silence Suppressed"));
+    v.push_back(from_symbol("Voice over IP Call (GSM Quality)", AppKind::Voice, "GSM Quality Speech"));
     v.push_back(from_symbol("Web Browsing (Heavy HTTP1.1)", AppKind::Http, "Heavy Browsing"));
     v.push_back(from_symbol("Web Browsing (Light HTTP1.1)", AppKind::Http, "Light Browsing"));
     return v;
@@ -645,7 +652,20 @@ AppDefinition parse_application_row(const Network& net, ObjId row) {
             x.pipelined_requests = rint(net, row, "Number of Pipelined Requests", x.pipelined_requests);
             x.request_size = rstr(net, row, "Request Size", x.request_size);
             x.page_interarrival = rstr(net, row, "Page Interarrival Time", x.page_interarrival);
-            x.initial_repeat_probability = rdbl(net, row, "Initial Repeat Probability", x.initial_repeat_probability);
+            // `Initial Repeat Probability` may carry one of its symbols instead of a number.
+            if (const std::string irp = rstr(net, row, "Initial Repeat Probability"); !irp.empty()) {
+                if (irp == "None")
+                    x.initial_repeat_probability = 0.0;
+                else if (irp == "Search")
+                    x.initial_repeat_probability = 0.3;
+                else if (irp == "Browse")
+                    x.initial_repeat_probability = 0.6;
+                else if (irp == "Research")
+                    x.initial_repeat_probability = 0.9;
+                else
+                    x.initial_repeat_probability =
+                        rdbl(net, row, "Initial Repeat Probability", x.initial_repeat_probability);
+            }
             x.pages_per_server = rstr(net, row, "Pages Per Server", x.pages_per_server);
             const auto page_rows = rows(net, row, "Page Properties");
             if (!page_rows.empty()) {
@@ -1301,7 +1321,95 @@ void write_transport_protocol(Network& net, ObjId app, std::optional<AppKind> ki
     set(net, app, attr, std::move(protocol));
 }
 
+namespace {
+
+// ---- static derivation of the TPAL registries (spec 5.1) --------------------------------------
+//
+// `tpal_v3` would register its own address on its begsim interrupt and `gna_clsvr_mgr` would
+// drive one SERV_REG per supported service from a t = 0 self interrupt. Both registries are
+// read again during the run (`serv_select`, `find_service`, the address map on every Direct
+// Delivery send), and two partitions process their t = 0 events in either order, so a client
+// whose first session opens inside the first parallel window could race the server's
+// registration: the same seed then gave two different results. Both registries are derivable
+// from the topology alone, so `load_configuration` fills them here and the two process models
+// skip their own write once `env.configured()` is set.
+
+// The `tpal` module of `node`, or kInvalidObjId.
+ObjId tpal_module_of_node(const Network& net, ObjId node) {
+    for (const auto& m : net.modules())
+        if (m->node() == node && m->attrs().process_model == "tpal_v3") return m->objid();
+    return kInvalidObjId;
+}
+
+void load_tpal_addresses(const Network& net, AppsEnv& env) {
+    for (const auto& m : net.modules()) {
+        if (m->attrs().process_model != "tpal_v3") continue;
+        std::string address = rstr(net, m->objid(), "Address", "Auto Assigned");
+        if (address.empty() || address == "Auto Assigned") address = net.hname(m->node());
+        env.register_address(std::move(address), m->node(), m->objid());
+    }
+}
+
+void load_tpal_services(const Network& net, AppsEnv& env) {
+    for (const auto& m : net.modules()) {
+        if (m->attrs().process_model != "gna_clsvr_mgr") continue;
+        const ObjId app = m->objid();
+        const ObjId node = m->node();
+        const ObjId tpal = tpal_module_of_node(net, node);
+        if (tpal == kInvalidObjId) continue;  // no transport: the manager registers nothing
+        auto host = env.address_of_node(node);
+        if (!host) continue;
+
+        // `Application: Transport Protocol Specification`, read exactly as ClsvrMgr does.
+        std::map<AppKind, std::string> transport;
+        for (AppKind k : kAllAppKinds) transport[k] = default_transport(k);
+        const std::string all = rstr(net, app, "Transport Protocol");
+        if (!all.empty() && all != "Default")
+            for (auto& [k, v] : transport) v = all;
+        for (AppKind k : kAllAppKinds)
+            if (std::string v = rstr(net, app, transport_attr_name(k)); !v.empty()) transport[k] = v;
+
+        // Skip a service whose transport no interface child implements, exactly as the
+        // run-time SERV_REG handler does.
+        const tpal::TpalRoot* root = nullptr;
+        if (const process::ProcessorModule* tm = net.module(tpal))
+            root = dynamic_cast<const tpal::TpalRoot*>(
+                const_cast<process::ProcessorModule*>(tm)->process(tm->root()));
+
+        for (ObjId row : rows(net, app, "Services")) {
+            const std::string name = rstr(net, row, "Name");
+            if (name.empty()) continue;
+            if (rstr(net, row, "Service Status", "Enabled") == "Disabled") continue;
+            std::vector<std::string> names;
+            if (name == "All Services")
+                names = env.application_names();
+            else
+                names.push_back(name);
+            for (const std::string& app_name : names) {
+                auto def = env.application(app_name);
+                if (!def) continue;  // the manager warns about this at run time
+                for (const std::string& protocol : split_transport_spec(transport[def->kind])) {
+                    if (root && !root->implements(protocol)) continue;
+                    ServiceRecord r;
+                    r.host = *host;
+                    r.protocol = protocol;
+                    r.service = app_name;
+                    r.port = def->kind == AppKind::Custom ? def->custom.port : service_port(def->kind);
+                    r.popularity = rdbl(net, row, "Selection Weight", kSelectionWeightDefault);
+                    r.server_type = 0;
+                    r.tpal_module = tpal;
+                    r.node = node;
+                    env.register_service(std::move(r));
+                }
+            }
+        }
+    }
+}
+
+}  // namespace
+
 void load_configuration(Network& net, AppsEnv& env) {
+    load_tpal_addresses(net, env);
     for (const auto& m : net.modules()) {
         const std::string& model = m->attrs().process_model;
         const ObjId id = m->objid();
@@ -1314,6 +1422,8 @@ void load_configuration(Network& net, AppsEnv& env) {
             parse_task_specification(net, id, env);
         }
     }
+    // after the application definitions: `All Services` expands to their names
+    load_tpal_services(net, env);
     env.set_configured(true);
 }
 

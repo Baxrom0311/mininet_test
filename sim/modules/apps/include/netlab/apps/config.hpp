@@ -70,7 +70,9 @@ struct HttpDef {
     std::string request_size = "constant (350)";
     std::string page_interarrival;
     std::vector<HttpPageRow> pages;
-    double initial_repeat_probability = 1.0;        // symbol `None`
+    // `Initial Repeat Probability`: symbols None 0.0, Search 0.3, Browse 0.6, Research 0.9.
+    // The attribute's own default is the symbol `Browse`.
+    double initial_repeat_probability = 0.6;
     std::string pages_per_server = "exponential (10)";
 };
 
@@ -257,9 +259,14 @@ struct MosEnvironment {
     double r0 = 94.77;
     double is = 1.43;
     double d1 = 0.024, d2 = 0.11, d3 = 177.3;
-    // `Ie` rows: row 0 is used for the G.711 family, row 1 for every other codec.
-    double g711_g1 = 0, g711_g2 = 30, g711_g3 = 15;
-    double other_g1 = 11, other_g2 = 40, other_g3 = 10;
+    // `Ie` rows: `mos_init` picks the row purely by codec family - row 0 for the G.711 family,
+    // row 1 for every other codec - and never looks at the row's own `Codec` label. Every
+    // shipped environment carries exactly two rows, labelled `G.729` and `Default`, and both
+    // hold G1 = 11, G2 = 40, G3 = 10; there is no G.711 row anywhere in the shipped table. The
+    // constants 0/30/15 are the code's `MOS_DEFAULT_Ie_G711_*`, which apply only when no
+    // environment is found (`mos_default_init`), and MosSession keeps them for that case.
+    double g711_g1 = 11, g711_g2 = 40, g711_g3 = 10;   // Ie row 0
+    double other_g1 = 11, other_g2 = 40, other_g3 = 10;  // Ie row 1
     MosPlayout playout;
 };
 

@@ -59,6 +59,21 @@ DistAttr DistAttr::load(std::string_view text, double outcome_scale) {
     return d;
 }
 
+DistAttr DistAttr::make(std::string_view name, double a, double b, double outcome_scale) {
+    DistAttr d;
+    d.scale_ = outcome_scale;
+    auto loaded = kp::op_dist_load(name, a, b);
+    if (!loaded) {
+        d.symbol_ = DistSymbol::Absent;
+        d.error_ = true;
+        return d;
+    }
+    d.dist_ = std::move(*loaded);
+    d.symbol_ = DistSymbol::None;
+    d.text_ = std::string(name);
+    return d;
+}
+
 KpResult<double> DistAttr::outcome() const {
     if (!dist_) return kp_fail(KpError::NotFound);
     auto v = kp::op_dist_outcome(*dist_);

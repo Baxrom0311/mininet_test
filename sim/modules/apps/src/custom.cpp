@@ -111,6 +111,16 @@ void CustomAppMgr::init_enter() {
         start_task(order_.front());
 }
 
+// A task that cannot be started counts as finished *and* drives the chain: the completion is
+// scheduled to ourselves with the task's own code, so a serial order continues with the next
+// task and the instance still reaches `complete`. Marking it started is what keeps
+// next_task_enter from picking the same task again.
+void CustomAppMgr::task_failed(std::size_t index) {
+    started_[index] = true;
+    (void)kp::op_intrpt_schedule_process(self(), kp::op_sim_time().value_or(SimTime{}),
+                                         kTaskDoneBase + static_cast<int>(index));
+}
+
 void CustomAppMgr::start_task(std::size_t index) {
     const NamAppl& a = *appl_;
     const CustomDef& c = a.def->custom;
@@ -119,13 +129,18 @@ void CustomAppMgr::start_task(std::size_t index) {
     if (!task) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "custom application: unknown task",
                                c.tasks[index].task_name);
-        ++tasks_done_;
+        task_failed(index);
         return;
     }
     started_[index] = true;
     TaskMem* mem = mem_.add(TaskMem{appl_, task, self(), static_cast<int>(index)});
     auto child = kp::op_pro_create("gna_task_mgr", mem);
-    if (!child) return;
+    if (!child) {
+        (void)kp::op_sim_error(process::SimErrorKind::Warning, "custom application: cannot create a task manager",
+                               c.tasks[index].task_name);
+        task_failed(index);
+        return;
+    }
     (void)kp::op_pro_invoke(*child, nullptr);
 }
 
@@ -223,6 +238,8 @@ void TaskMgr::init_enter() {
     }
     // Every phase whose `Start Phase After` is `Application Starts` begins with the task; the
     // others follow the previous phase (spec 12.3).
+    phase_started_.assign(mem_->task->phases.size(), false);
+    phase_done_.assign(mem_->task->phases.size(), false);
     start_phase(0);
     for (std::size_t i = 1; i < mem_->task->phases.size(); ++i)
         if (mem_->task->phases[i].start_after == "Application Starts") start_phase(i);
@@ -230,10 +247,18 @@ void TaskMgr::init_enter() {
 
 void TaskMgr::start_phase(std::size_t index) {
     if (index >= mem_->task->phases.size()) return;
+    if (index < phase_started_.size()) phase_started_[index] = true;
     PhaseMem* pm = phase_mem_.add(PhaseMem{mem_->appl, mem_->task, &mem_->task->phases[index], self(),
                                            mem_->task->name, mem_->index, static_cast<int>(index), false});
     auto child = kp::op_pro_create("gna_phase_cli", pm);
-    if (!child) return;
+    if (!child) {
+        // nothing will report this phase: treat it as finished so the chain continues
+        (void)kp::op_sim_error(process::SimErrorKind::Warning, "custom application: cannot create a phase client",
+                               mem_->task->name);
+        (void)kp::op_intrpt_schedule_process(self(), kp::op_sim_time().value_or(SimTime{}),
+                                             kPhaseDoneBase + static_cast<int>(index));
+        return;
+    }
     (void)kp::op_pro_invoke(*child, nullptr);
 }
 
@@ -241,20 +266,29 @@ void TaskMgr::dispatch() {
     ev_ = Ev::None;
     const auto type = kp::op_intrpt_type().value_or(IntrptType::Invalid);
     const int code = kp::op_intrpt_code().value_or(0);
-    if (type == IntrptType::Process && code >= kPhaseDoneBase) ev_ = Ev::NextPhase;
+    if (type == IntrptType::Process && code >= kPhaseDoneBase) {
+        ev_ = Ev::NextPhase;
+        ev_phase_ = static_cast<std::size_t>(code - kPhaseDoneBase);
+    }
 }
 
 void TaskMgr::next_phase_enter() {
-    ++phases_done_;
-    if (phases_done_ >= mem_->task->phases.size()) {
+    // Per-phase state, not a count of finished phases: with a layout such as
+    // {0: Previous Phase, 1: Previous Phase, 2: Application Starts} phase 2 can finish first,
+    // and a counter would then start phase 1 while phase 0 is still running (spec 12.3).
+    if (ev_phase_ < phase_done_.size()) phase_done_[ev_phase_] = true;
+    // Start every phase whose `Start Phase After` is `Previous Phase` and whose immediate
+    // predecessor has just become done.
+    for (std::size_t i = 1; i < mem_->task->phases.size(); ++i) {
+        if (i < phase_started_.size() && phase_started_[i]) continue;
+        if (mem_->task->phases[i].start_after == "Application Starts") continue;
+        if (phase_done_[i - 1]) start_phase(i);
+    }
+    if (std::all_of(phase_done_.begin(), phase_done_.end(), [](bool b) { return b; })) {
         ev_ = Ev::Complete;
         return;
     }
     ev_ = Ev::None;
-    // the next phase that waits for its predecessor
-    const std::size_t next = phases_done_;
-    if (next < mem_->task->phases.size() && mem_->task->phases[next].start_after != "Application Starts")
-        start_phase(next);
 }
 
 void TaskMgr::complete_enter() {

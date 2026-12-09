@@ -103,6 +103,14 @@ void SimpleSource::init_enter() {
     }
     (void)kp::op_intrpt_schedule_self(SimTime::from_seconds(start_), kCodeStart);
     if (stop_ != kInfinity) (void)kp::op_intrpt_schedule_self(SimTime::from_seconds(stop_), kCodeStop);
+    // The real model draws the first interarrival here, at the end of the enabled branch of
+    // `init`, and `ss_packet_generate` - the transition executive - writes whatever
+    // `next_intarr_time` holds. The first `Generator.Packet Interarrival Time (secs)` sample is
+    // therefore that first drawn value, and the model consumes one draw more than there are
+    // packets (spec 15.1, acceptance test 30).
+    double ia = interarrival_.present() ? interarrival_.outcome().value_or(0) : 0;
+    if (ia < 0) ia = 0;
+    last_interarrival_ = ia;
 }
 
 void SimpleSource::generate_enter() {
@@ -180,10 +188,17 @@ void BurstySource::bind(process::Binder& b) {
     b.cond("ACTIVE_TO_INACTIVE", &BurstySource::is_on_to_off);
 }
 
-bool BurstySource::is_start() const { return kp::op_intrpt_code().value_or(-1) == kCodeStart; }
-bool BurstySource::is_off_to_on() const { return kp::op_intrpt_code().value_or(-1) == kCodeOffToOn; }
-bool BurstySource::is_on_to_on() const { return kp::op_intrpt_code().value_or(-1) == kCodeOnToOn; }
-bool BurstySource::is_on_to_off() const { return kp::op_intrpt_code().value_or(-1) == kCodeOnToOff; }
+// Every transition of this model is driven by one of our own self interrupts. The interrupt
+// type has to be part of the condition: a stream interrupt carries code 0, which is kCodeStart,
+// so a packet arriving on an input stream would otherwise restart the ON/OFF cycle.
+bool BurstySource::is_self(int code) {
+    return kp::op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Self &&
+           kp::op_intrpt_code().value_or(-1) == code;
+}
+bool BurstySource::is_start() const { return is_self(kCodeStart); }
+bool BurstySource::is_off_to_on() const { return is_self(kCodeOffToOn); }
+bool BurstySource::is_on_to_on() const { return is_self(kCodeOnToOn); }
+bool BurstySource::is_on_to_off() const { return is_self(kCodeOnToOff); }
 
 void BurstySource::init_enter() {
     const ObjId me = kp::op_id_self().value_or(kInvalidObjId);

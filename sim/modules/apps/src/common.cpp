@@ -89,6 +89,37 @@ std::int32_t service_port(AppKind k) {
     return 0;
 }
 
+const char* transport_attr_name(AppKind k) {
+    switch (k) {
+        case AppKind::Custom: return "Custom Application Transport";
+        case AppKind::Database: return "Database Transport";
+        case AppKind::Email: return "Email Transport";
+        case AppKind::Ftp: return "Ftp Transport";
+        case AppKind::Http: return "Http Transport";
+        case AppKind::Print: return "Print Transport";
+        case AppKind::RemoteLogin: return "Remote Login Transport";
+        case AppKind::Video: return "Video Conferencing Transport";
+        case AppKind::Voice: return "Voice Transport";
+    }
+    return "Custom Application Transport";
+}
+
+const char* default_transport(AppKind k) {
+    // The `Default` row is TCP for everything but Voice and Video Conferencing (spec 7.3).
+    return (k == AppKind::Voice || k == AppKind::Video) ? "udp" : "tcp";
+}
+
+std::vector<std::string> split_transport_spec(std::string_view spec) {
+    std::vector<std::string> protocols;
+    for (std::size_t b = 0, e = 0; e <= spec.size(); ++e)
+        if (e == spec.size() || spec[e] == '+') {
+            if (e > b) protocols.emplace_back(spec.substr(b, e - b));
+            b = e + 1;
+        }
+    if (protocols.empty()) protocols.emplace_back("tcp");
+    return protocols;
+}
+
 int stat_dim_limit(AppKind k) { return k == AppKind::Ftp ? kStatDimFtp : kStatDimOther; }
 
 // ---- formats ----------------------------------------------------------------------------------

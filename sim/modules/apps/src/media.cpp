@@ -140,7 +140,7 @@ double MosSession::dejitter_loss_rate() const {
 }
 double MosSession::network_loss_rate() const { return total_packets_ > 0 ? lost_ / total_packets_ : 0.0; }
 
-double MosSession::on_packet(double delay, std::int64_t seq) {
+double MosSession::on_packet(double delay, double arrival_time, std::int64_t seq) {
     // Loss accounting (spec 10.3): a sequence gap of k counts k - 1 lost and k total; a late
     // packet beyond the dejitter buffer, and an in-order packet whose interarrival exceeds the
     // dejitter delay, count as dejitter losses.
@@ -156,11 +156,11 @@ double MosSession::on_packet(double delay, std::int64_t seq) {
     }
     if (seq >= expected_seq_) expected_seq_ = seq + 1;
     const double dejitter = dejitter_delay();
-    if (last_arrival_ >= 0) {
+    if (last_arrival_time_ >= 0) {
         // an interarrival longer than the dejitter delay means the packet missed its playout
-        if (delay - last_arrival_ > dejitter) dejitter_lost_ += 1;
+        if (arrival_time - last_arrival_time_ > dejitter) dejitter_lost_ += 1;
     }
-    last_arrival_ = delay;
+    last_arrival_time_ = arrival_time;
 
     double loss = network_loss_rate() + dejitter_loss_rate();
     if (loss < 0) loss = 0;
@@ -374,6 +374,9 @@ void VoiceMgr::dispatch() {
 
 void VoiceMgr::send_enter() {
     const NamAppl& a = *appl_;
+    // The peer's CLOSE may have arrived before this packet's own send interrupt: a party that
+    // has closed its session sends nothing more (spec 10.1).
+    if (closing_) return;
     const SimTime now = kp::op_sim_time().value_or(SimTime{});
     GnaRequest r;
     r.type = AppType::Voice;
@@ -462,7 +465,7 @@ void VoiceMgr::receive_enter() {
     }
     prev_arrival_ = now.seconds();
     prev_timestamp_ = ts;
-    const double mos = mos_.on_packet(e2e, seq);
+    const double mos = mos_.on_packet(e2e, now.seconds(), seq);
     mos_value_.write(mos);
     mos_delay_.write(mos_.dejitter_delay());
     mos_dejitter_loss_.write(mos_.dejitter_loss_rate());
@@ -480,7 +483,12 @@ void VoiceMgr::close_enter() {
     r.bytes = static_cast<double>(kCloseBytes);
     r.response_count = 0;
     r.command = kCmdClose;
-    if (auto pk = gna_pk_create(r)) (void)tpal::session_send(std::move(*pk), a.node->tpal_out_stream, *ici_);
+    // The CLOSE packet must reach the peer (spec 10.1), so it is handed to TPAL with a forced
+    // send: `session_close` below runs TPAL's CLOSE request synchronously, and a scheduled
+    // stream interrupt would only be processed afterwards, when the session is already closed
+    // and TPAL destroys the packet.
+    if (auto pk = gna_pk_create(r))
+        (void)tpal::session_send(std::move(*pk), a.node->tpal_out_stream, *ici_, /*forced=*/true);
     (void)tpal::session_close(a.node->tpal_module, *ici_);
 }
 
@@ -621,6 +629,7 @@ void VideoMgr::dispatch() {
 
 void VideoMgr::send_enter() {
     const NamAppl& a = *appl_;
+    if (closing_) return;  // see VoiceMgr::send_enter
     const SimTime now = kp::op_sim_time().value_or(SimTime{});
     const double bytes = std::ceil(frame_size_.present() ? frame_size_.nonnegative().value_or(0) : 0);
     GnaRequest r;
@@ -733,7 +742,9 @@ void VideoMgr::close_enter() {
     r.bytes = static_cast<double>(kCloseBytes);
     r.response_count = 0;
     r.command = kCmdClose;
-    if (auto pk = gna_pk_create(r)) (void)tpal::session_send(std::move(*pk), a.node->tpal_out_stream, *ici_);
+    // forced, for the reason given in VoiceMgr::close_enter (spec 10.2)
+    if (auto pk = gna_pk_create(r))
+        (void)tpal::session_send(std::move(*pk), a.node->tpal_out_stream, *ici_, /*forced=*/true);
     closing_ = true;
     (void)tpal::session_close(a.node->tpal_module, *ici_);
 }

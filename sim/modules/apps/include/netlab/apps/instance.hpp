@@ -43,8 +43,11 @@ inline constexpr int kNoLocalStat = -2;
 // `annotation`) and "<global_group>.<name>" as a global one.
 StatPair register_stat_pair(std::string_view group, std::string_view global_group, std::string_view name, int dim,
                            std::string_view annotation);
+// `with_sent = false` is the Print server: `gna_clsvr_mgr_stat_initialize` deliberately skips
+// the two `Traffic Sent` statistics for the Print application type (spec 7.6).
 TrafficStats register_traffic_stats(std::string_view group, std::string_view global_group, int dim,
-                                    std::string_view annotation, bool with_received = true);
+                                    std::string_view annotation, bool with_received = true,
+                                    bool with_sent = true);
 
 // Stable storage for the instance blocks a process hands to its children.
 template <class T>
