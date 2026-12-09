@@ -94,7 +94,9 @@ void IpRteCentralCpu::arrival_exit() {
         return;
     }
     const std::uint64_t bytes = pk.size_bits() / 8;
-    if (buffer_bytes_ + bytes > md_->processing.memory_size) {
+    // The limit is the NODE's pool against `Memory Size`: the forwarding buffer and the output
+    // queues draw on one pool (correction 20.36).
+    if (md_->buffers.bytes + bytes > md_->processing.memory_size) {
         (void)op_stat_write(md_->stats.cpu_overflows, 1.0);
         (void)op_sim_message(std::format("{}: IP forwarding memory overflow", md_->node_name));
         fwd::discard(*md_, pk, DropReason::BufferOverflow);
@@ -102,6 +104,8 @@ void IpRteCentralCpu::arrival_exit() {
     }
     (void)op_pk_stamp(pk);
     buffer_bytes_ += bytes;
+    md_->buffers.bytes += bytes;
+    ++md_->buffers.packets;
     buffer_.push_back(std::move(pk));
     (void)op_stat_write(md_->stats.cpu_queue_bytes, static_cast<double>(buffer_bytes_));
     (void)op_stat_write(md_->stats.cpu_queue_pkts, static_cast<double>(buffer_.size()));
@@ -124,6 +128,8 @@ void IpRteCentralCpu::send_head_exit() {
     buffer_.pop_front();
     const std::uint64_t bytes = pk.size_bits() / 8;
     buffer_bytes_ = buffer_bytes_ >= bytes ? buffer_bytes_ - bytes : 0;
+    md_->buffers.bytes = md_->buffers.bytes >= bytes ? md_->buffers.bytes - bytes : 0;
+    if (md_->buffers.packets > 0) --md_->buffers.packets;
     cpu_busy_ = false;
     if (auto wait = op_q_wait_time(pk); wait) {
         (void)op_stat_write(md_->stats.cpu_delay, wait->seconds());

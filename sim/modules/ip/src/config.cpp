@@ -205,8 +205,9 @@ void write_iface_row(Network& net, ObjId row, const IfaceConfig& f) {
     net.set_attr(row, "QoS Scheme Name", AttrValue{f.qos_profile});
     net.set_attr(row, "Buffer Size", AttrValue{static_cast<std::int64_t>(f.buffer_size)});
     net.set_attr(row, "Hold Queue Capacity", AttrValue{f.hold_queue_capacity});
-    net.set_attr(row, "Bandwidth Type", AttrValue{static_cast<std::int64_t>(f.bandwidth_type)});
-    net.set_attr(row, "Bandwidth Value", AttrValue{f.bandwidth_value});
+    net.set_attr(row, "Reserved Bandwidth Type",
+                 AttrValue{static_cast<std::int64_t>(f.reserved_bandwidth_type)});
+    net.set_attr(row, "Maximum Reserved Bandwidth", AttrValue{f.max_reserved_bandwidth});
     net.set_attr(row, "Inbound CAR Profile", AttrValue{f.car_inbound});
     net.set_attr(row, "Outbound CAR Profile", AttrValue{f.car_outbound});
 }
@@ -402,8 +403,8 @@ IfaceConfig read_iface_row(ObjId row) {
     f.qos_profile = get_str(row, "QoS Scheme Name");
     f.buffer_size = static_cast<std::uint64_t>(get_int(row, "Buffer Size", 1000000));
     f.hold_queue_capacity = get_int(row, "Hold Queue Capacity", -1);
-    f.bandwidth_type = static_cast<BandwidthType>(get_int(row, "Bandwidth Type", 0));
-    f.bandwidth_value = get_dbl(row, "Bandwidth Value", 1.0);
+    f.reserved_bandwidth_type = static_cast<BandwidthType>(get_int(row, "Reserved Bandwidth Type", 0));
+    f.max_reserved_bandwidth = get_dbl(row, "Maximum Reserved Bandwidth", -1.0);
     f.car_inbound = get_str(row, "Inbound CAR Profile");
     f.car_outbound = get_str(row, "Outbound CAR Profile");
     return f;

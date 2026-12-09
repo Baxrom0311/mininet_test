@@ -86,8 +86,8 @@ std::string run_case(std::uint64_t seed, std::uint32_t partitions, std::uint32_t
     // RED on the interface towards D and E, so the queue draws as well.
     r2.interfaces[2].qos_scheme = QueueScheme::Fifo;
     r2.interfaces[2].qos_profile = "Red Profile";
-    r2.interfaces[2].bandwidth_type = BandwidthType::Absolute;
-    r2.interfaces[2].bandwidth_value = 2e6;
+    r2.interfaces[2].reserved_bandwidth_type = BandwidthType::Absolute;
+    r2.interfaces[2].max_reserved_bandwidth = 2e6;
     r2.interfaces[2].buffer_size = 1000000;
     QueueProfile red = default_profile_fifo();
     red.name = "Red Profile";

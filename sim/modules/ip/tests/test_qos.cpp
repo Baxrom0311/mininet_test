@@ -184,6 +184,7 @@ TEST_CASE("WFQ reproduces the finish-time formula and the long-run weight ratio"
         REQUIRE(out.has_value());
         ++served[static_cast<std::size_t>(out->queue)];
         now = now + qm.service_time(out->pk.size_bits());
+        qm.service_complete();  // the virtual clock moves here, not at the extract
         // Refill so both stay backlogged.
         (void)qm.enqueue(pkt(8000), info(1000, 0), now, true, never_drop());
         (void)qm.enqueue(pkt(8000), info(1000, 32), now, true, never_drop());
@@ -207,9 +208,55 @@ TEST_CASE("WFQ finish times follow F = max(VAT, prev) + bits / rate / (w/W)") {
     auto out = qm.dequeue(SimTime{});
     REQUIRE(out.has_value());
     CHECK(out->queue == 1);
+    qm.service_complete();
     out = qm.dequeue(SimTime::from_seconds(0.008));
     REQUIRE(out.has_value());
     CHECK(out->queue == 0);
+}
+
+TEST_CASE("the WFQ clock moves on service completion and counts the queue in service as active") {
+    // Spec 14.4. Two bugs met here: the virtual clock used to jump to the finish time of the
+    // packet that was only just entering service, and the active weight was recomputed from the
+    // backlogs, which drops the weight of a queue whose single packet is being served.
+    QueueProfile p = two_queues(QueueScheme::Wfq, 25, 75);
+    QueueManager qm;
+    qm.configure(p, 1e6, 100000000, 1500);
+    // An idle server takes the first packet of queue 0: V stays 0, queue 0 becomes active.
+    CHECK(qm.enqueue(pkt(8000), info(1000, 0), SimTime{}, false, never_drop()) == EnqueueVerdict::Accept);
+    CHECK(qm.active_weight() == 25.0);
+    auto first = qm.dequeue(SimTime{});
+    REQUIRE(first.has_value());
+    CHECK(first->queue == 0);
+    CHECK(first->virtual_arrival == 0.0);
+    // F0 = 0 + 8000 / 1e6 / (25/100) = 0.032 s, but the clock has NOT moved yet...
+    CHECK(qm.virtual_time() == 0.0);
+    // ...and queue 0 still counts as active although its backlog is empty.
+    CHECK(qm.active_weight() == 25.0);
+
+    // A packet arrives at queue 1 four milliseconds into that service: the clock advances by
+    // dt * W / W_active = 0.004 * 100 / 25 = 0.016, not by 0.004 * 100 / 75.
+    const SimTime dt = SimTime::from_ms(4);
+    CHECK(qm.enqueue(pkt(8000), info(1000, 32), dt, true, never_drop()) == EnqueueVerdict::Accept);
+    CHECK(qm.virtual_time() == Approx(0.016));
+    CHECK(qm.active_weight() == 100.0);
+    // A refill of queue 0 in the same instant does not count twice: it is the queue in service.
+    CHECK(qm.enqueue(pkt(8000), info(1000, 0), dt, true, never_drop()) == EnqueueVerdict::Accept);
+    CHECK(qm.active_weight() == 100.0);
+
+    // The service finishes: now the clock is raised to that packet's finish time.
+    qm.service_complete();
+    CHECK(qm.virtual_time() == Approx(0.032));
+    CHECK(qm.active_weight() == 100.0);  // both queues are backlogged
+
+    // Queue 1's packet was stamped VAT = 0.016, so F1 = 0.016 + 8000/1e6/(3/4) = 0.026667, which
+    // is ahead of queue 0's F0' = max(0.016, 0.032) + 0.032 = 0.064.
+    auto second = qm.dequeue(SimTime::from_ms(32));
+    REQUIRE(second.has_value());
+    CHECK(second->queue == 1);
+    CHECK(second->virtual_arrival == Approx(0.016));
+    qm.service_complete();
+    // Queue 1 is empty again and leaves the active weight.
+    CHECK(qm.active_weight() == 25.0);
 }
 
 TEST_CASE("WRR serves weight packets per round and DWRR counts bytes") {
@@ -343,13 +390,15 @@ TEST_CASE("RED with CE marking never drops: an ECT packet is marked, a non-ECT o
 }
 
 TEST_CASE("CAR follows the debt arithmetic of the specification") {
-    // Acceptance test 28, with the debts starting at 0 (spec 20.17).
+    // Acceptance test 28, with the debts starting at 0 (spec 20.17). CAR meters in BITS, so the
+    // scenario is the byte figures of the acceptance test times eight: rate 800 kbit/s, conform
+    // burst 80 kbit, excess burst 160 kbit and 1000-byte (8000-bit) packets.
     CarProfile profile;
     CarClass c;
     c.match = {MatchRule{MatchKind::Any, 0, {}}};
-    c.average_rate = 100000;
-    c.conform_burst = 10000;
-    c.excess_burst = 20000;
+    c.average_rate = 800000;
+    c.conform_burst = 80000;
+    c.excess_burst = 160000;
     c.conform_action = CarAction::Transmit;
     c.exceed_action = CarAction::Drop;
     profile.classes.push_back(c);
@@ -365,21 +414,21 @@ TEST_CASE("CAR follows the debt arithmetic of the specification") {
         debts.emplace_back(policer.state(0).actual_debt, policer.state(0).compounded_debt);
     }
     CHECK(outcome == "CCCCXCXCXC");
-    CHECK(debts[0] == std::pair<double, double>{1000, 1000});
-    CHECK(debts[1] == std::pair<double, double>{2000, 3000});
-    CHECK(debts[2] == std::pair<double, double>{3000, 6000});
-    CHECK(debts[3] == std::pair<double, double>{4000, 10000});
-    CHECK(debts[4] == std::pair<double, double>{4000, 0});  // the exceed resets the compounded debt
-    CHECK(debts[5] == std::pair<double, double>{5000, 5000});
-    CHECK(debts[7] == std::pair<double, double>{6000, 6000});
-    CHECK(debts[9] == std::pair<double, double>{7000, 7000});
+    CHECK(debts[0] == std::pair<double, double>{8000, 8000});
+    CHECK(debts[1] == std::pair<double, double>{16000, 24000});
+    CHECK(debts[2] == std::pair<double, double>{24000, 48000});
+    CHECK(debts[3] == std::pair<double, double>{32000, 80000});
+    CHECK(debts[4] == std::pair<double, double>{32000, 0});  // the exceed resets the compounded debt
+    CHECK(debts[5] == std::pair<double, double>{40000, 40000});
+    CHECK(debts[7] == std::pair<double, double>{48000, 48000});
+    CHECK(debts[9] == std::pair<double, double>{56000, 56000});
 
-    // One second later the bucket refills by 100,000 bytes: the 7000 debt is repaid, the bucket
-    // is capped at the conform burst and the packet conforms with 9000 tokens left.
+    // One second later the bucket refills by 800,000 bits: the 56,000 debt is repaid, the bucket
+    // is capped at the conform burst and the packet conforms with 72,000 tokens left.
     PacketInfo p = info(1000);
     CHECK(policer.apply(p, SimTime::from_seconds(1.0)) == CarVerdict::Keep);
     CHECK(policer.state(0).actual_debt == 0.0);
-    CHECK(policer.state(0).tokens == Approx(9000.0));
+    CHECK(policer.state(0).tokens == Approx(72000.0));
 }
 
 TEST_CASE("a CAR exceed action can rewrite the precedence instead of dropping") {
@@ -402,6 +451,7 @@ TEST_CASE("a CAR exceed action can rewrite the precedence instead of dropping") 
 }
 
 TEST_CASE("the built-in CAR profiles carry the documented numbers") {
+    // The numbers are bits and bits/s: `All Traffic Limit` polices at 2 Mbit/s, not 2 MByte/s.
     const CarProfile all = builtin_car_all_traffic();
     REQUIRE(all.classes.size() == 1);
     CHECK(all.classes[0].average_rate == 2000000.0);
@@ -414,6 +464,32 @@ TEST_CASE("the built-in CAR profiles carry the documented numbers") {
     CHECK(http.classes[0].exceed_action == CarAction::Drop);
     CHECK(http.classes[0].match[0].kind == MatchKind::AnyPort);
     CHECK(http.classes[0].match[0].value == 80);
+
+    // A 1500-byte datagram costs 12,000 tokens, not 1,500: the policer meters in bits. One
+    // second of refill fills the bucket to its conform burst of 1,000,000 bits, which is exactly
+    // 83 back-to-back datagrams before the 84th has to start borrowing.
+    CarPolicer policer;
+    policer.configure(all);
+    const SimTime t = SimTime::from_seconds(1.0);
+    int conforming = 0;
+    for (int k = 0; k < 83; ++k) {
+        PacketInfo p = info(1500);
+        if (policer.apply(p, t) == CarVerdict::Keep) ++conforming;
+    }
+    CHECK(conforming == 83);
+    CHECK(policer.state(0).tokens == Approx(1000000.0 - 83 * 12000.0));
+    CHECK(policer.state(0).actual_debt == 0.0);
+    PacketInfo over = info(1500);
+    CHECK(policer.apply(over, t) == CarVerdict::Keep);   // borrows from the excess burst
+    CHECK(policer.state(0).actual_debt == Approx(8000.0));
+
+    SECTION("a negative excess burst is normalised to the conform burst") {
+        CarProfile p = all;
+        p.classes[0].excess_burst = -1;
+        CarPolicer pol;
+        pol.configure(p);
+        CHECK(pol.profile().classes[0].excess_burst == 1000000.0);
+    }
 }
 
 TEST_CASE("the match and RED encodings round-trip through the attribute columns") {
@@ -438,4 +514,40 @@ TEST_CASE("the match and RED encodings round-trip through the attribute columns"
     CHECK(rows_back[1].min_threshold == 25.0);
     CHECK(rows_back[1].max_threshold == 45.0);
     CHECK(rows_back[1].mark_probability_denominator == 20.0);
+}
+
+TEST_CASE("the enqueue tests measure the node's shared buffer pool, not one interface") {
+    // Correction 20.36: there is one packet-buffer pool per node, shared by the forwarding CPU
+    // and the queues of every output interface, and enqueue checks 1, 3 and 5 read the POOL's
+    // occupancy while comparing it with the per-interface `Buffer Size`. Measuring one
+    // interface's own backlog let a four-interface router accept four times the real load.
+    QueueProfile p = default_profile_fifo();
+    p.aggregate_limit = 100000;
+    p.queues[0].queue_limit = 100000;
+    BufferPool pool;
+    QueueManager if0;
+    QueueManager if1;
+    if0.configure(p, 1e6, 2500, 1500, &pool);
+    if1.configure(p, 1e6, 2500, 1500, &pool);
+
+    CHECK(if0.enqueue(pkt(8000), info(1000), SimTime{}, false, never_drop()) == EnqueueVerdict::Accept);
+    CHECK(if0.enqueue(pkt(8000), info(1000), SimTime{}, true, never_drop()) == EnqueueVerdict::Accept);
+    CHECK(pool.bytes == 2000);
+    CHECK(pool.packets == 2);
+    // The second interface is empty, but the pool already holds 2000 of its 2500 bytes.
+    CHECK(if1.enqueue(pkt(8000), info(1000), SimTime{}, false, never_drop()) == EnqueueVerdict::Drop);
+    CHECK(if1.counters(0).dropped_packets == 1);
+    // Draining the first interface frees the pool and the second one accepts again.
+    REQUIRE(if0.dequeue(SimTime{}).has_value());
+    REQUIRE(if0.dequeue(SimTime{}).has_value());
+    CHECK(pool.bytes == 0);
+    CHECK(pool.packets == 0);
+    CHECK(if1.enqueue(pkt(8000), info(1000), SimTime{}, false, never_drop()) == EnqueueVerdict::Accept);
+
+    SECTION("a manager without a pool keeps its own, which is what the analytic tests use") {
+        QueueManager alone;
+        alone.configure(p, 1e6, 2500, 1500);
+        CHECK(alone.enqueue(pkt(8000), info(1000), SimTime{}, false, never_drop()) == EnqueueVerdict::Accept);
+        CHECK(pool.bytes == 1000);  // unchanged by `alone`
+    }
 }

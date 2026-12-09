@@ -210,6 +210,9 @@ struct ModuleData {
     std::uint64_t reassembly_timeouts = 0;  // our diagnostic counter (OPNET writes nothing)
 
     // QoS
+    // The node's single packet-buffer pool: the forwarding CPU's memory buffer and the output
+    // queues of every interface share it (spec 12.1, 14.3, correction 20.36).
+    BufferPool buffers{};
     std::vector<QueueProfile> qos_profiles;
     std::map<std::int32_t, process::ProHandle> output_ifaces;  // interface index -> child
     // The interface index `ip_dispatch` is about to hand to a freshly created output process.

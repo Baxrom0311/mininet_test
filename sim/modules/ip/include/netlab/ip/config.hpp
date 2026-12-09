@@ -41,8 +41,8 @@ struct IfaceConfig {
     std::string qos_profile;
     std::uint64_t buffer_size = 1000000;   // bytes
     std::int64_t hold_queue_capacity = -1;  // packets; negative = use the profile's limit
-    BandwidthType bandwidth_type = BandwidthType::Relative;
-    double bandwidth_value = 1.0;
+    BandwidthType reserved_bandwidth_type = BandwidthType::Relative;
+    double max_reserved_bandwidth = -1.0;  // percentage (Relative) or bits/s (Absolute); <=0 = N/A
     std::string car_inbound;   // CAR profile name, empty = none
     std::string car_outbound;
 };

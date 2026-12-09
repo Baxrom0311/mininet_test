@@ -127,12 +127,18 @@ private:
     void enqueue_packet(packet::Packet pk);
     void extract_and_send();
     void send_now(QueuedPacket qp);
+    void write_occupancy(std::int32_t queue);
 
     ModuleData* md_ = nullptr;
     std::int32_t iface_ = kIfaceInvalid;
     QueueManager qm_{};
     bool busy_ = false;
-    std::vector<process::Stathandle> delay_stats_, sent_pkts_, sent_bits_, dropped_pkts_, usage_pkts_;
+    // The eleven per-queue `IP Interface` statistics of spec 14.5, one handle per queue each.
+    std::vector<process::Stathandle> delay_stats_, delay_dev_stats_, sent_pkts_, sent_bits_, dropped_pkts_,
+        dropped_bits_, rcvd_pkts_, rcvd_bits_, usage_pkts_, usage_bytes_, red_avg_;
+    // Running mean of the queuing delay per queue, for the delay-deviation statistic.
+    std::vector<double> delay_mean_;
+    std::vector<std::uint64_t> delay_count_;
 };
 
 // ---- ip_icmp -----------------------------------------------------------------------------------

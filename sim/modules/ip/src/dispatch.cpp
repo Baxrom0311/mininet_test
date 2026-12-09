@@ -237,8 +237,8 @@ void IpDispatch::build_interface_table(const NodeIpConfig& cfg) {
             f.qos.profile = c.qos_profile;
             f.qos.buffer_size = c.buffer_size;
             f.qos.hold_queue_capacity = c.hold_queue_capacity;
-            f.qos.bandwidth_type = c.bandwidth_type;
-            f.qos.bandwidth_value = c.bandwidth_value;
+            f.qos.reserved_bandwidth_type = c.reserved_bandwidth_type;
+            f.qos.max_reserved_bandwidth = c.max_reserved_bandwidth;
             if (c.address == "No IP Address" || c.address == "Auto Assigned" || c.address.empty()) {
                 f.has_address = false;
                 // "No IP Address" becomes 0.0.0.0/255.255.255.255 (spec 6.3).

@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 #include "netlab/ip/processes.hpp"
@@ -49,13 +50,17 @@ void IpOutputIface::do_init() {
 void IpOutputIface::allocate_buffers() {
     if (md_ == nullptr || !md_->ifaces.valid(iface_)) return;
     const Iface& f = md_->ifaces.at(iface_);
-    // Processing rate = link rate x reserved fraction for "Relative" bandwidth, or the absolute
-    // value; an unconnected interface falls back to 1 Mbps with a log (spec 14.1).
+    // Processing rate: `Maximum Reserved Bandwidth` is a PERCENTAGE of the link rate when
+    // `Reserved Bandwidth Type` is Relative and an absolute bits/s value otherwise; "N/A"
+    // (a value of 0 or less) means the whole link bandwidth. An interface with no rate at all
+    // falls back to 1 Mbps with a log (spec 14.1, 16.5).
     double rate = 0;
-    if (f.qos.bandwidth_type == BandwidthType::Absolute) {
-        rate = f.qos.bandwidth_value;
+    if (f.qos.max_reserved_bandwidth <= 0) {
+        rate = f.link_bandwidth;
+    } else if (f.qos.reserved_bandwidth_type == BandwidthType::Absolute) {
+        rate = f.qos.max_reserved_bandwidth;
     } else {
-        rate = f.link_bandwidth * f.qos.bandwidth_value;
+        rate = f.link_bandwidth * f.qos.max_reserved_bandwidth / 100.0;
     }
     if (rate <= 0) {
         rate = 1e6;
@@ -96,34 +101,43 @@ void IpOutputIface::allocate_buffers() {
     } else if (hold >= 0) {
         profile.aggregate_limit = std::min(profile.aggregate_limit, hold);
     }
-    qm_.configure(profile, rate, f.qos.buffer_size, f.mtu);
+    qm_.configure(profile, rate, f.qos.buffer_size, f.mtu, &md_->buffers);
 
     // The per-queue statistics are registered up front here (OPNET registers them lazily on
-    // first use; the set and the labels are the same, spec 14.5).
+    // first use; the set and the labels are the same, spec 14.5). All eleven of them: six used
+    // to be missing although the queue manager already kept the data.
     const std::string scheme = std::string(to_string(f.qos.scheme));
+    const std::string group(stat_name::queue_group);
+    delay_mean_.assign(qm_.queue_count(), 0.0);
+    delay_count_.assign(qm_.queue_count(), 0);
     for (std::size_t k = 0; k < qm_.queue_count(); ++k) {
         const auto index = static_cast<int>(k);
-        const std::string suffix = std::format(" {} Q{}", f.name, index);
-        delay_stats_.push_back(
-            op_stat_reg(std::string(stat_name::queue_group) + "Queuing Delay", index, OPC_STAT_LOCAL)
-                .value_or(Stathandle{}));
-        sent_pkts_.push_back(
-            op_stat_reg(std::string(stat_name::queue_group) + "Traffic Sent (packets/sec)", index, OPC_STAT_LOCAL)
-                .value_or(Stathandle{}));
-        sent_bits_.push_back(
-            op_stat_reg(std::string(stat_name::queue_group) + "Traffic Sent (bits/sec)", index, OPC_STAT_LOCAL)
-                .value_or(Stathandle{}));
-        dropped_pkts_.push_back(
-            op_stat_reg(std::string(stat_name::queue_group) + "Traffic Dropped (packets/sec)", index, OPC_STAT_LOCAL)
-                .value_or(Stathandle{}));
-        usage_pkts_.push_back(
-            op_stat_reg(std::string(stat_name::queue_group) + "Buffer Usage (packets)", index, OPC_STAT_LOCAL)
-                .value_or(Stathandle{}));
-        (void)op_stat_annotate(delay_stats_.back(), scheme + " Queuing Delay" + suffix);
-        (void)op_stat_annotate(sent_pkts_.back(), scheme + " Traffic Sent (packets/sec)" + suffix);
-        (void)op_stat_annotate(sent_bits_.back(), scheme + " Traffic Sent (bits/sec)" + suffix);
-        (void)op_stat_annotate(dropped_pkts_.back(), scheme + " Traffic Dropped (packets/sec)" + suffix);
-        (void)op_stat_annotate(usage_pkts_.back(), scheme + " Buffer Usage (packets)" + suffix);
+        const QueueConfig& qc = qm_.profile().queues[k];
+        // The label carries the queue's role, the way the real model's renamed label does.
+        const bool is_default = qm_.profile().default_queue == index;
+        const char* role = is_default ? (qc.low_latency ? " (Default and Low Latency Queue)" : " (Default Queue)")
+                                      : (qc.low_latency ? " (Low Latency Queue)" : "");
+        const std::string suffix = std::format(" {} Q{}{}", f.name, index, role);
+        auto reg = [&](std::vector<Stathandle>& into, const char* name) {
+            into.push_back(op_stat_reg(group + name, index, OPC_STAT_LOCAL).value_or(Stathandle{}));
+            (void)op_stat_annotate(into.back(), scheme + " " + name + suffix);
+        };
+        reg(delay_stats_, "Queuing Delay");
+        reg(delay_dev_stats_, "Queuing Delay Deviation (sec)");
+        reg(sent_pkts_, "Traffic Sent (packets/sec)");
+        reg(sent_bits_, "Traffic Sent (bits/sec)");
+        reg(rcvd_pkts_, "Traffic Received (packets/sec)");
+        reg(rcvd_bits_, "Traffic Received (bits/sec)");
+        reg(dropped_pkts_, "Traffic Dropped (packets/sec)");
+        reg(dropped_bits_, "Traffic Dropped (bits/sec)");
+        reg(usage_pkts_, "Buffer Usage (packets)");
+        reg(usage_bytes_, "Buffer Usage (bytes)");
+        // RED's average queue size exists only where RED does.
+        if (qc.red != RedMode::None) {
+            reg(red_avg_, "RED Average Queue Size");
+        } else {
+            red_avg_.push_back(Stathandle{});
+        }
     }
 }
 
@@ -131,6 +145,9 @@ void IpOutputIface::idle_exit() {
     if (md_ == nullptr) return;
     const IntrptType t = op_intrpt_type().value_or(IntrptType::Invalid);
     if (t == IntrptType::Process && op_intrpt_code().value_or(0) == kCodeQueueServiceDone) {
+        // The packet handed out last has finished its service: that is where WFQ raises the
+        // virtual clock and where an emptied queue leaves the active weight (spec 14.4).
+        qm_.service_complete();
         extract_and_send();
         return;
     }
@@ -148,11 +165,20 @@ void IpOutputIface::enqueue_packet(packet::Packet pk) {
     const SimTime now = op_sim_time().value_or(SimTime{});
     PacketInfo info = fwd::packet_info(pk, *d, iface_);
     const std::int32_t queue = qm_.classify(info);
+    const auto bits = static_cast<double>(pk.size_bits());
     const auto verdict =
         qm_.enqueue(std::move(pk), info, now, busy_, [] { return op_dist_uniform(1.0).value_or(0.0); });
+    const auto q = static_cast<std::size_t>(queue);
+    const bool known_queue = queue >= 0 && q < usage_pkts_.size();
+    // Everything offered to a queue is "received" by it, accepted or not.
+    if (known_queue) {
+        fwd::write_rate(rcvd_pkts_[q], 1.0);
+        fwd::write_rate(rcvd_bits_[q], bits);
+    }
     if (verdict == EnqueueVerdict::Drop) {
-        if (queue >= 0 && static_cast<std::size_t>(queue) < dropped_pkts_.size()) {
-            fwd::write_rate(dropped_pkts_[static_cast<std::size_t>(queue)], 1.0);
+        if (known_queue) {
+            fwd::write_rate(dropped_pkts_[q], 1.0);
+            fwd::write_rate(dropped_bits_[q], bits);
         }
         ++md_->dropped_packets;
         ++md_->drops_by_reason[DropReason::QueueOverflow];
@@ -160,10 +186,7 @@ void IpOutputIface::enqueue_packet(packet::Packet pk) {
         fwd::write_rate(md_->stats.traffic_dropped_global, 1.0);
         return;  // the manager already released the packet
     }
-    if (queue >= 0 && static_cast<std::size_t>(queue) < usage_pkts_.size()) {
-        (void)op_stat_write(usage_pkts_[static_cast<std::size_t>(queue)],
-                            static_cast<double>(qm_.packets_in(queue)));
-    }
+    if (known_queue) write_occupancy(queue);
     if (!busy_) extract_and_send();
 }
 
@@ -181,14 +204,28 @@ void IpOutputIface::extract_and_send() {
     send_now(std::move(*next));
 }
 
+void IpOutputIface::write_occupancy(std::int32_t queue) {
+    const auto q = static_cast<std::size_t>(queue);
+    if (queue < 0 || q >= usage_pkts_.size()) return;
+    (void)op_stat_write(usage_pkts_[q], static_cast<double>(qm_.packets_in(queue)));
+    (void)op_stat_write(usage_bytes_[q], static_cast<double>(qm_.bytes_in(queue)));
+    if (op_stat_valid(red_avg_[q])) (void)op_stat_write(red_avg_[q], qm_.red_average(queue));
+}
+
 void IpOutputIface::send_now(QueuedPacket qp) {
     const auto q = static_cast<std::size_t>(qp.queue);
     const SimTime now = op_sim_time().value_or(SimTime{});
     if (q < delay_stats_.size()) {
-        (void)op_stat_write(delay_stats_[q], (now - qp.arrival).seconds());
+        const double delay = (now - qp.arrival).seconds();
+        (void)op_stat_write(delay_stats_[q], delay);
+        // The deviation is the distance from the running mean of this queue's delays.
+        const double deviation = delay_count_[q] == 0 ? 0.0 : std::abs(delay - delay_mean_[q]);
+        (void)op_stat_write(delay_dev_stats_[q], deviation);
+        ++delay_count_[q];
+        delay_mean_[q] += (delay - delay_mean_[q]) / static_cast<double>(delay_count_[q]);
         fwd::write_rate(sent_pkts_[q], 1.0);
         fwd::write_rate(sent_bits_[q], static_cast<double>(qp.pk.size_bits()));
-        (void)op_stat_write(usage_pkts_[q], static_cast<double>(qm_.packets_in(qp.queue)));
+        write_occupancy(qp.queue);
     }
     packet::Packet pk = std::move(qp.pk);
     // The QoS ICI carries the next hop, the destination type and the output stream (spec 14.1).

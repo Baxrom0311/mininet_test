@@ -31,8 +31,11 @@ struct IfaceQos {
     // `Hold Queue Capacity`.`Outbound`, in PACKETS; negative = inherit the buffer pool's limit,
     // i.e. use the profile's `Aggregate Queue Limit` (spec correction 20.30).
     std::int64_t hold_queue_capacity = -1;
-    BandwidthType bandwidth_type = BandwidthType::Relative;
-    double bandwidth_value = 1.0;                    // fraction of the link rate, or bps
+    // `Reserved Bandwidth Type` (Relative | Absolute) and `Maximum Reserved Bandwidth`: a
+    // PERCENTAGE of the link rate when Relative, bits/s when Absolute. A value of 0 or less is
+    // the attribute's "N/A", which means the whole link bandwidth.
+    BandwidthType reserved_bandwidth_type = BandwidthType::Relative;
+    double max_reserved_bandwidth = -1.0;
 };
 
 struct Iface {

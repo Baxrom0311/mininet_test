@@ -155,8 +155,8 @@ TEST_CASE("a partial payload is never delivered and is flushed 120 s after the f
     NodeIpConfig h1 = host({iface("10.0.1.2", "255.255.255.0", 1500)}, "10.0.1.1");
     h1.interfaces[0].qos_scheme = QueueScheme::Fifo;
     h1.interfaces[0].qos_profile = "FIFO Profile";
-    h1.interfaces[0].bandwidth_type = BandwidthType::Absolute;
-    h1.interfaces[0].bandwidth_value = 1e6;
+    h1.interfaces[0].reserved_bandwidth_type = BandwidthType::Absolute;
+    h1.interfaces[0].max_reserved_bandwidth = 1e6;
     h1.interfaces[0].buffer_size = 1000000;
     NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0", 1500), iface("10.0.2.1", "255.255.255.0", 1500)});
     NodeIpConfig h2 = host({iface("10.0.2.2", "255.255.255.0", 1500)}, "10.0.2.1");
@@ -190,8 +190,8 @@ TEST_CASE("fragments that all arrive within the timeout are delivered") {
     NodeIpConfig h1 = host({iface("10.0.1.2", "255.255.255.0", 1500)}, "10.0.1.1");
     h1.interfaces[0].qos_scheme = QueueScheme::Fifo;
     h1.interfaces[0].qos_profile = "FIFO Profile";
-    h1.interfaces[0].bandwidth_type = BandwidthType::Absolute;
-    h1.interfaces[0].bandwidth_value = 1e6;
+    h1.interfaces[0].reserved_bandwidth_type = BandwidthType::Absolute;
+    h1.interfaces[0].max_reserved_bandwidth = 1e6;
     NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0", 1500), iface("10.0.2.1", "255.255.255.0", 1500)});
     NodeIpConfig h2 = host({iface("10.0.2.2", "255.255.255.0", 1500)}, "10.0.2.1");
     topo.add("H1", h1);

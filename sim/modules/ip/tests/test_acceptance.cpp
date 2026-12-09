@@ -24,8 +24,8 @@ void build_queued(Topology& topo, QueueScheme scheme, const std::string& profile
     NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
     r.interfaces[1].qos_scheme = scheme;
     r.interfaces[1].qos_profile = profile;
-    r.interfaces[1].bandwidth_type = BandwidthType::Absolute;
-    r.interfaces[1].bandwidth_value = rate;
+    r.interfaces[1].reserved_bandwidth_type = BandwidthType::Absolute;
+    r.interfaces[1].max_reserved_bandwidth = rate;
     r.interfaces[1].buffer_size = buffer_bytes;
     NodeIpConfig b = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
     topo.add("A", a);
@@ -611,8 +611,8 @@ TEST_CASE("the outbound hold queue capacity caps the aggregate packet limit") {
     NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
     r.interfaces[1].qos_scheme = QueueScheme::Fifo;
     r.interfaces[1].qos_profile = "FIFO Profile";
-    r.interfaces[1].bandwidth_type = BandwidthType::Absolute;
-    r.interfaces[1].bandwidth_value = 1e6;
+    r.interfaces[1].reserved_bandwidth_type = BandwidthType::Absolute;
+    r.interfaces[1].max_reserved_bandwidth = 1e6;
     r.interfaces[1].buffer_size = 1000000;  // plenty of bytes
     r.interfaces[1].hold_queue_capacity = 1;
     NodeIpConfig b = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
@@ -815,4 +815,122 @@ TEST_CASE("CAR profiles follow the configuration row, not the interface-table in
     CHECK(topo.node("B").hooks->rx.size() == 1);
     CHECK(topo.node("A").hooks->rx.empty());
     CHECK(rd->drops_by_reason.at(DropReason::CarPolicyViolation) == 1);
+}
+
+TEST_CASE("Maximum Reserved Bandwidth is a percentage of the link rate, not a fraction") {
+    // Spec 16.5. The attributes used to be called `Bandwidth Type`/`Bandwidth Value` and the
+    // value was read as a fraction, so a node configured the OPNET way with 75 got a service
+    // rate 75 times the link rate instead of three quarters of it.
+    Topology topo;
+    NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    r.interfaces[1].qos_scheme = QueueScheme::Fifo;
+    r.interfaces[1].qos_profile = "FIFO Profile";
+    r.interfaces[1].speed = 1e6;  // link rate
+    r.interfaces[1].reserved_bandwidth_type = BandwidthType::Relative;
+    r.interfaces[1].max_reserved_bandwidth = 75;  // per cent
+    NodeIpConfig b = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
+    topo.add("A", a);
+    topo.add("R", r);
+    topo.add("B", b);
+    topo.connect("A", 0, "R", 0, SimTime::from_ms(1));
+    topo.connect("R", 1, "B", 0, SimTime::from_ms(1));
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.2.2";
+    s.payload_bits = (1000 - 20) * 8;  // a 1000-byte datagram = 8000 bits
+    s.count = 2;
+    topo.node("A").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+
+    const AppHooks& rx = *topo.node("B").hooks;
+    REQUIRE(rx.rx.size() == 2);
+    // 75 per cent of 1 Mbps is 750 kbps, so an 8000-bit datagram takes 10.6667 ms.
+    CHECK(rx.rx[1].time - rx.rx[0].time == SimTime::from_seconds(8000.0 / 750000.0));
+
+    SECTION("\"N/A\" means the whole link bandwidth") {
+        Topology other;
+        NodeIpConfig oa = a;
+        NodeIpConfig orr = r;
+        orr.interfaces[1].max_reserved_bandwidth = -1;  // the attribute's N/A
+        NodeIpConfig ob = b;
+        other.add("A", oa);
+        other.add("R", orr);
+        other.add("B", ob);
+        other.connect("A", 0, "R", 0, SimTime::from_ms(1));
+        other.connect("R", 1, "B", 0, SimTime::from_ms(1));
+        other.node("A").hooks->sends = {s};
+        REQUIRE(other.run(sec(3)).has_value());
+        REQUIRE(other.node("B").hooks->rx.size() == 2);
+        CHECK(other.node("B").hooks->rx[1].time - other.node("B").hooks->rx[0].time ==
+              SimTime::from_ms(8));
+    }
+}
+
+TEST_CASE("every per-queue IP Interface statistic of the specification is written") {
+    // Spec 14.5 names eleven statistics per queue; six of them used to be registered nowhere,
+    // although the queue manager already kept the data.
+    Topology topo;
+    NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    r.interfaces[1].qos_scheme = QueueScheme::Fifo;
+    r.interfaces[1].qos_profile = "FIFO Profile";
+    r.interfaces[1].reserved_bandwidth_type = BandwidthType::Absolute;
+    r.interfaces[1].max_reserved_bandwidth = 1e6;
+    r.interfaces[1].buffer_size = 1500;  // only one datagram fits, so the third is dropped
+    NodeIpConfig b = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
+    topo.add("A", a);
+    topo.add("R", r);
+    topo.add("B", b);
+    topo.connect("A", 0, "R", 0, SimTime::from_ms(1));
+    topo.connect("R", 1, "B", 0, SimTime::from_ms(1));
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.2.2";
+    s.payload_bits = (1000 - 20) * 8;
+    s.count = 3;
+    topo.node("A").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+
+    const std::string g(stat_name::queue_group);
+    auto samples = [&](const std::string& name) { return topo.stat("R", g + name, 0); };
+    // Everything offered to the queue is counted as received, accepted or not.
+    CHECK(topo.stat_count("R", g + "Traffic Received (packets/sec)", 0) == 3);
+    CHECK(samples("Traffic Received (bits/sec)").front().value == 8000.0);
+    CHECK(topo.stat_count("R", g + "Traffic Sent (packets/sec)", 0) == 2);
+    CHECK(topo.stat_count("R", g + "Traffic Dropped (packets/sec)", 0) == 1);
+    CHECK(samples("Traffic Dropped (bits/sec)").front().value == 8000.0);
+    CHECK_FALSE(samples("Buffer Usage (bytes)").empty());
+    CHECK(samples("Buffer Usage (bytes)").front().value == 1000.0);
+    CHECK_FALSE(samples("Buffer Usage (packets)").empty());
+    CHECK_FALSE(samples("Queuing Delay").empty());
+    // The deviation of the first delay from its own running mean is 0; the second one is not.
+    const auto deviation = samples("Queuing Delay Deviation (sec)");
+    REQUIRE(deviation.size() == 2);
+    CHECK(deviation[0].value == 0.0);
+    CHECK(deviation[1].value == Approx(0.008));
+    // RED is off on this queue, so its average queue size is not registered at all.
+    CHECK(samples("RED Average Queue Size").empty());
+
+    SECTION("a RED queue also reports its average queue size") {
+        Topology red;
+        NodeIpConfig rr = r;
+        rr.interfaces[1].buffer_size = 1000000;
+        QueueProfile profile = default_profile_fifo();
+        profile.name = "RedFifo";
+        profile.aggregate_limit = 100000;
+        profile.queues[0].queue_limit = 100000;
+        profile.queues[0].red = RedMode::Red;
+        profile.queues[0].red_params.rows = {RedParams::Row{0, 20, 40, 10}};
+        rr.qos_profiles = {profile};
+        rr.interfaces[1].qos_profile = "RedFifo";
+        red.add("A", a);
+        red.add("R", rr);
+        red.add("B", b);
+        red.connect("A", 0, "R", 0, SimTime::from_ms(1));
+        red.connect("R", 1, "B", 0, SimTime::from_ms(1));
+        red.node("A").hooks->sends = {s};
+        REQUIRE(red.run(sec(3)).has_value());
+        CHECK_FALSE(red.stat("R", g + "RED Average Queue Size", 0).empty());
+    }
 }

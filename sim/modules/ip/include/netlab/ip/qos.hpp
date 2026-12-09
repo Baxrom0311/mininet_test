@@ -18,6 +18,15 @@
 
 namespace netlab::ip {
 
+// The node's single packet-buffer pool (spec 12.1): the forwarding CPU's memory buffer and the
+// queues of every output interface draw on it, and the output-queue enqueue tests compare the
+// POOL's occupancy with the per-interface `Buffer Size` and with the profile's aggregate packet
+// limit (spec 14.3, correction 20.36).
+struct BufferPool {
+    std::uint64_t bytes = 0;
+    std::size_t packets = 0;
+};
+
 // What the classifier and the policers see of a packet (spec 14.2).
 struct PacketInfo {
     std::uint32_t tos = 0;
@@ -118,8 +127,15 @@ struct QueuedPacket {
 // Queue-management object of one output interface (OPNET's oms_qm pool plus the IP hooks).
 class QueueManager {
 public:
+    QueueManager() = default;
+    // Holds a pointer into itself (the fallback buffer pool), so it never moves or copies.
+    QueueManager(const QueueManager&) = delete;
+    QueueManager& operator=(const QueueManager&) = delete;
+
+    // `pool` is the node's shared buffer pool; nullptr gives this manager a private one, which
+    // is what the analytic unit tests use.
     void configure(QueueProfile profile, double service_rate_bps, std::uint64_t max_buffer_bytes,
-                   std::uint32_t mtu);
+                   std::uint32_t mtu, BufferPool* pool = nullptr);
     const QueueProfile& profile() const { return profile_; }
     double service_rate() const { return service_rate_; }
     std::size_t queue_count() const { return queues_.size(); }
@@ -141,10 +157,18 @@ public:
     std::size_t packets() const { return packets_; }
     std::uint64_t bytes() const { return bytes_; }
     std::size_t packets_in(std::int32_t q) const;
+    std::uint64_t bytes_in(std::int32_t q) const;
     // Average queue size RED keeps for queue `q` (packets).
     double red_average(std::int32_t q) const;
     // Called when the server goes idle so RED's idle decay and the schedulers reset (spec 14.4).
     void server_idle(SimTime now);
+    // Called on the service completion of the packet `dequeue` handed out last. This is where
+    // WFQ raises the pool's virtual clock to that packet's finish time and where a queue that
+    // ran empty stops counting towards the active weight (spec 14.4).
+    void service_complete();
+    // The virtual clock and the sum of the weights of the active queues (diagnostics/tests).
+    double virtual_time() const { return virtual_time_; }
+    double active_weight() const { return active_weight_; }
 
     // Per-queue counters the statistics of spec 14.5 are written from.
     struct Counters {
@@ -192,10 +216,17 @@ private:
     std::uint32_t mtu_ = 1500;
     double total_weight_ = 0;
     double virtual_time_ = 0;
+    // Sum of the weights of the active queues, kept incrementally: a queue stays active while
+    // its packet is in service even though its backlog is empty, which a recomputation from the
+    // backlogs cannot express (spec 14.4).
+    double active_weight_ = 0;
+    std::int32_t in_service_ = -1;  // the queue whose packet is being served, or -1
     SimTime last_event_{};
     std::int32_t current_ = 0;  // round-robin / deficit cursor
     std::size_t packets_ = 0;
     std::uint64_t bytes_ = 0;
+    BufferPool own_pool_{};
+    BufferPool* pool_ = &own_pool_;
     Counters zero_{};
 };
 
@@ -204,9 +235,13 @@ enum class CarAction : std::uint8_t { Transmit, Drop, Continue };
 
 struct CarClass {
     std::vector<MatchRule> match;
-    double average_rate = 0;          // bytes/s
-    double conform_burst = 0;         // bytes
-    double excess_burst = 0;          // bytes
+    // The policer meters in BITS: `ip_qos_pk_info_get` hands the CAR limiter
+    // `op_pk_total_size_get`, which is a bit count, and nothing divides it by 8 on the way (the
+    // output-queue enqueue test does divide, which is what made this easy to get wrong).
+    double average_rate = 0;          // bits/s  (`Average Rate`)
+    double conform_burst = 0;         // bits    (`Conform Burst Size`)
+    // bits (`Excess Burst Size`); a negative value means "same as the conform burst".
+    double excess_burst = 0;
     CarAction conform_action = CarAction::Transmit;
     CarAction exceed_action = CarAction::Drop;
     std::int32_t conform_set_dscp = -1;

@@ -128,7 +128,8 @@ std::optional<QueueProfile> builtin_profile(std::string_view name, QueueScheme s
 // ---- queue manager ---------------------------------------------------------------------------
 
 void QueueManager::configure(QueueProfile profile, double service_rate_bps, std::uint64_t max_buffer_bytes,
-                             std::uint32_t mtu) {
+                             std::uint32_t mtu, BufferPool* pool) {
+    pool_ = pool != nullptr ? pool : &own_pool_;
     profile_ = std::move(profile);
     service_rate_ = service_rate_bps > 0 ? service_rate_bps : 1e6;
     max_buffer_bytes_ = max_buffer_bytes;
@@ -182,6 +183,8 @@ void QueueManager::configure(QueueProfile profile, double service_rate_bps, std:
 
 void QueueManager::reset_scheduler() {
     virtual_time_ = 0;
+    active_weight_ = 0;
+    in_service_ = -1;
     last_event_ = SimTime{};
     current_ = 0;
     for (Queue& q : queues_) {
@@ -214,6 +217,13 @@ std::size_t QueueManager::packets_in(std::int32_t q) const {
     return queues_[static_cast<std::size_t>(q)].pk.size();
 }
 
+std::uint64_t QueueManager::bytes_in(std::int32_t q) const {
+    if (q < 0 || static_cast<std::size_t>(q) >= queues_.size()) return 0;
+    std::uint64_t total = 0;
+    for (const QueuedPacket& p : queues_[static_cast<std::size_t>(q)].pk) total += p.info.size_bytes;
+    return total;
+}
+
 double QueueManager::red_average(std::int32_t q) const {
     if (q < 0 || static_cast<std::size_t>(q) >= queues_.size()) return 0;
     return queues_[static_cast<std::size_t>(q)].red_average;
@@ -228,10 +238,17 @@ void QueueManager::red_update(Queue& q, SimTime now) {
     const double w = std::pow(2.0, -static_cast<double>(q.cfg.red_params.exponential_weight));
     const double size = static_cast<double>(q.pk.size());
     if (q.pk.empty()) {
-        // Idle decay: m = idle time / 1 ms, the model's assumed small-packet transmission time.
-        const double idle = (now - q.idle_start).seconds();
-        const double m = idle / 0.001;
-        q.red_average = std::pow(1.0 - w, m) * q.red_average;
+        // Idle decay over whole 1 ms steps (the model's assumed small-packet transmission time).
+        // Raised by repeated multiplication, never with std::pow and a fractional exponent:
+        // pow is not correctly rounded and need not agree between libm builds, and this value
+        // decides whether a packet is dropped, which CONTRACT.md requires to be reproducible.
+        auto steps = static_cast<std::uint64_t>((now - q.idle_start).ps() / 1'000'000'000LL);
+        double decay = 1.0;
+        double base = 1.0 - w;
+        for (; steps != 0; steps >>= 1, base *= base) {
+            if ((steps & 1U) != 0) decay *= base;
+        }
+        q.red_average = decay * q.red_average;
     } else {
         q.red_average = (1.0 - w) * q.red_average + w * size;
     }
@@ -307,8 +324,9 @@ EnqueueVerdict QueueManager::enqueue(packet::Packet pk, const PacketInfo& info, 
     if (q.cfg.red != RedMode::None) red_update(q, now);
 
     EnqueueVerdict verdict = EnqueueVerdict::Accept;
-    // CHECK 1: byte capacity of the whole interface buffer.
-    if (info.size_bytes + bytes_ > max_buffer_bytes_) {
+    // CHECK 1: the NODE's buffer pool against this interface's `Buffer Size`. The pool is shared
+    // by the forwarding CPU and every interface's queues (correction 20.36).
+    if (info.size_bytes + pool_->bytes > max_buffer_bytes_) {
         verdict = EnqueueVerdict::Drop;
     } else if (proto::is_routing_protocol(info.protocol)) {
         // CHECK 2: routing control packets skip every further test.
@@ -317,12 +335,12 @@ EnqueueVerdict QueueManager::enqueue(packet::Packet pk, const PacketInfo& info, 
                (profile_.scheme == QueueScheme::Wfq || profile_.scheme == QueueScheme::Dwrr ||
                 profile_.scheme == QueueScheme::Mdrr)) {
         // CHECK 3: an LLQ class is policed only while the interface is congested.
-        const bool congested =
-            static_cast<double>(bytes_) > kInterfaceCongestionThreshold * static_cast<double>(max_buffer_bytes_);
+        const bool congested = static_cast<double>(pool_->bytes) >
+                               kInterfaceCongestionThreshold * static_cast<double>(max_buffer_bytes_);
         if (congested && !llq_under_limit(q, info, now)) verdict = EnqueueVerdict::Drop;
     } else {
         // CHECK 5: the per-queue packet limit only bites once the aggregate limit is reached.
-        const bool aggregate_full = static_cast<std::int64_t>(packets_) >= profile_.aggregate_limit;
+        const bool aggregate_full = static_cast<std::int64_t>(pool_->packets) >= profile_.aggregate_limit;
         const bool queue_full = static_cast<std::int64_t>(q.pk.size()) >= q.cfg.queue_limit;
         if (aggregate_full && queue_full) {
             verdict = EnqueueVerdict::Drop;
@@ -350,27 +368,34 @@ EnqueueVerdict QueueManager::enqueue(packet::Packet pk, const PacketInfo& info, 
     entry.arrival = now;
     entry.queue = qi;
     // WFQ: advance the virtual clock while the server is busy and stamp the virtual arrival.
+    // 0 = no weight change, 1 = the queue joins unless it is the one in service, 2 = it joins.
+    int joins_active = 0;
     if (profile_.scheme == QueueScheme::Wfq) {
         if (!busy && packets_ == 0) {
+            // Idle server: the clock and the per-queue state start over.
             reset_scheduler();
             last_event_ = now;
             entry.virtual_arrival = 0;
+            joins_active = 2;
         } else {
-            double active = 0;
-            for (const Queue& x : queues_) {
-                if (!x.pk.empty()) active += x.cfg.weight;
-            }
-            if (active > 0) {
-                virtual_time_ += (now - last_event_).seconds() * total_weight_ / active;
+            // The advance uses the active weight BEFORE this arrival is accounted for.
+            if (active_weight_ > 0) {
+                virtual_time_ += (now - last_event_).seconds() * total_weight_ / active_weight_;
             }
             last_event_ = now;
             entry.virtual_arrival = virtual_time_;
+            joins_active = 1;
         }
     }
     q.pk.push_back(std::move(entry));
     q.finish = -1;
     ++packets_;
     bytes_ += info.size_bytes;
+    pool_->bytes += info.size_bytes;
+    ++pool_->packets;
+    if (joins_active == 2 || (joins_active == 1 && q.pk.size() == 1 && qi != in_service_)) {
+        active_weight_ += q.cfg.weight;
+    }
     return verdict;
 }
 
@@ -488,6 +513,9 @@ std::optional<QueuedPacket> QueueManager::dequeue(SimTime now) {
     const std::uint64_t bits = out.pk.size_bits();
     const std::uint64_t bytes = bits / 8;
     bytes_ = bytes_ >= out.info.size_bytes ? bytes_ - out.info.size_bytes : 0;
+    pool_->bytes = pool_->bytes >= out.info.size_bytes ? pool_->bytes - out.info.size_bytes : 0;
+    if (pool_->packets > 0) --pool_->packets;
+    in_service_ = k;
     q.cnt.sent_packets += 1;
     q.cnt.sent_bits += bits;
     q.cnt.last_delay = (now - out.arrival).seconds();
@@ -499,9 +527,10 @@ std::optional<QueuedPacket> QueueManager::dequeue(SimTime now) {
         case QueueScheme::Mdrr:
         case QueueScheme::Dwrr: q.deficit -= static_cast<double>(bytes); break;
         case QueueScheme::Wfq:
-            q.previous_finish = q.finish >= 0 ? q.finish : finish_time(q);
+            // Only the per-queue state moves here; the pool's virtual clock is raised on the
+            // SERVICE COMPLETION of this packet, in service_complete() (spec 14.4).
+            q.previous_finish = q.finish >= 0 ? q.finish : q.previous_finish;
             q.finish = -1;
-            virtual_time_ = std::max(virtual_time_, q.previous_finish);
             break;
         default: break;
     }
@@ -511,8 +540,23 @@ std::optional<QueuedPacket> QueueManager::dequeue(SimTime now) {
         q.deficit = profile_.scheme == QueueScheme::Mwrr ? q.cfg.weight : q.quantum;
         q.bytes_served = 0;
     }
-    if (packets_ == 0) reset_scheduler();
     return out;
+}
+
+void QueueManager::service_complete() {
+    if (in_service_ < 0 || static_cast<std::size_t>(in_service_) >= queues_.size()) return;
+    Queue& q = queues_[static_cast<std::size_t>(in_service_)];
+    if (profile_.scheme == QueueScheme::Wfq) {
+        // The clock is the finish time computed for the packet that has just been served.
+        if (q.previous_finish > virtual_time_) virtual_time_ = q.previous_finish;
+        // A queue counts as active while its packet is in service; only now, with nothing left
+        // in it, does its weight leave the sum.
+        if (q.pk.empty()) {
+            active_weight_ -= q.cfg.weight;
+            if (active_weight_ < 0) active_weight_ = 0;
+        }
+    }
+    in_service_ = -1;
 }
 
 SimTime QueueManager::service_time(std::uint64_t bits) const {
@@ -528,6 +572,10 @@ void QueueManager::server_idle(SimTime now) {
 
 // ---- CAR -------------------------------------------------------------------------------------
 
+// The two built-in profiles. The real model registers them with an uninitialised class of
+// service (it writes the numbers into a by-value copy of the structure), so these values are its
+// evident intent rather than observable behaviour; using them is a deliberate deviation (20.37).
+// The numbers themselves are bits and bits/s, the units CAR meters in.
 CarProfile builtin_car_all_traffic() {
     CarProfile p;
     p.name = "All Traffic Limit";
@@ -559,6 +607,11 @@ CarProfile builtin_car_http() {
 
 void CarPolicer::configure(CarProfile profile) {
     profile_ = std::move(profile);
+    // `Excess Burst Size` below zero means "the same as the conform burst", normalised where the
+    // attributes are read.
+    for (CarClass& c : profile_.classes) {
+        if (c.excess_burst < 0) c.excess_burst = c.conform_burst;
+    }
     state_.assign(profile_.classes.size(), State{});
 }
 
@@ -573,6 +626,9 @@ CarVerdict CarPolicer::apply(PacketInfo& p, SimTime now) {
             }
         }
         if (!hit) continue;
+        // A negative `Average Rate` means the class is not configured: the policer gives up on
+        // the whole profile rather than skipping to the next class.
+        if (c.average_rate < 0) break;
         State& s = state_[k];
         const double dt = (now - s.last_update).seconds();
         s.tokens += c.average_rate * dt;
@@ -587,14 +643,15 @@ CarVerdict CarPolicer::apply(PacketInfo& p, SimTime now) {
             }
         }
         s.tokens = std::min(s.tokens, c.conform_burst);
-        const double bytes = static_cast<double>(p.size_bytes);
+        // CAR meters in bits: the packet size the policer is handed is a bit count.
+        const double bits = static_cast<double>(p.size_bytes) * 8.0;
         bool conform = false;
-        if (bytes < s.tokens) {
+        if (bits < s.tokens) {
             conform = true;
-            s.tokens -= bytes;
+            s.tokens -= bits;
         } else {
             const double extended = c.excess_burst - c.conform_burst;
-            const double actual = s.actual_debt + bytes - s.tokens;
+            const double actual = s.actual_debt + bits - s.tokens;
             const double compounded = s.compounded_debt + actual;
             if (actual > extended || compounded > extended) {
                 conform = false;
