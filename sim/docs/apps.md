@@ -137,7 +137,7 @@ down, in the TPAL session send and receive rates.
 
 ## Tests
 
-`ctest -R netlab_apps_tests` (76 test cases, 1581 assertions), including
+`ctest -R netlab_apps_tests` (77 test cases, 1586 assertions), including
 `tests/test_regressions.cpp`, one case per defect the wave-3 adversarial review found (section 22 of
 the spec). Acceptance tests 7, 8 and 10 to 31 of spec section
 19 are covered (items 1-6 and 9 belong to the `udp` module), plus the shipped configuration tables,
