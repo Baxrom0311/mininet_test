@@ -9,7 +9,10 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <atomic>
 #include <string>
+#include <thread>
+#include <vector>
 
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/vm.hpp"
@@ -99,6 +102,53 @@ TEST_CASE("run_command captures output, exit codes and enforces its timeout", "[
 
     CHECK_FALSE(run_command({}, 10).has_value());
     CHECK_FALSE(run_command({"/bin/true"}, 0).has_value());
+}
+
+TEST_CASE("run_command survives a threaded parent and a child that will not stop", "[validate][vm]") {
+    SECTION("forking while other threads allocate") {
+        // Between fork() and exec, the child may not touch the allocator: only the forking thread
+        // survives the fork, so a malloc lock held by any other thread at that instant is held for
+        // ever in the child. The harness links a kernel with a worker pool, so this is the real
+        // situation; the argv array is therefore built by the parent. The symptom of getting it
+        // wrong is a child that never exec's, a parent that waits out its whole timeout and a
+        // "the VM did not answer" for a local bug.
+        std::atomic<bool> stop{false};
+        std::vector<std::thread> churn;
+        for (int t = 0; t < 4; ++t)
+            churn.emplace_back([&stop] {
+                while (!stop.load(std::memory_order_relaxed)) {
+                    std::vector<std::string> junk;
+                    for (int i = 0; i < 256; ++i) junk.emplace_back(64 + (i % 97), 'x');
+                }
+            });
+        bool all_ok = true;
+        for (int i = 0; i < 40 && all_ok; ++i) {
+            auto r = run_command({"/bin/sh", "-c", "printf 'ok\n'"}, 20);
+            all_ok = r.has_value() && !r->timed_out && r->exit_code == 0 &&
+                     r->output.find("ok") != std::string::npos;
+        }
+        stop.store(true, std::memory_order_relaxed);
+        for (auto& t : churn) t.join();
+        CHECK(all_ok);
+    }
+    SECTION("a child that floods the pipe and ignores SIGPIPE is killed, not waited for") {
+        // Leaving the read loop on the output cap used to fall into an undeadlined waitpid(). A
+        // child that ignores SIGPIPE then never exits and `capture-reference` hangs for ever
+        // instead of reporting - the one thing sim/docs/validation.md section 5 promises it will
+        // not do.
+        auto r = run_command({"/bin/sh", "-c", "trap '' PIPE; while :; do printf '%0999d\n' 0; done"}, 120);
+        REQUIRE(r.has_value());
+        CHECK_FALSE(r->timed_out);
+        INFO(r->abnormal);
+        CHECK(r->abnormal.find("MiB of output") != std::string::npos);
+        CHECK(r->output.find("[output truncated]") != std::string::npos);
+    }
+    SECTION("a timeout says so in `abnormal` as well") {
+        auto r = run_command({"/bin/sh", "-c", "trap '' PIPE; sleep 30"}, 1);
+        REQUIRE(r.has_value());
+        CHECK(r->timed_out);
+        CHECK(r->abnormal.find("did not finish within 1 s") != std::string::npos);
+    }
 }
 
 TEST_CASE("probe_vm names the missing prerequisite and how to fix it", "[validate][vm]") {

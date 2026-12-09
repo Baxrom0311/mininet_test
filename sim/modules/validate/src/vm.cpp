@@ -18,6 +18,9 @@ namespace {
 
 namespace fs = std::filesystem;
 
+// Hard cap on how much output one command may produce before it is cut off and killed.
+constexpr std::size_t kOutputLimit = 8u * 1024u * 1024u;
+
 fs::path env_path(const char* name) {
     const char* v = std::getenv(name);
     return (v && *v) ? fs::path(v) : fs::path{};
@@ -48,6 +51,20 @@ VmOptions default_vm_options() {
 Result<CommandResult> run_command(const std::vector<std::string>& argv, int timeout_s) {
     if (argv.empty()) return fail(Errc::InvalidArgument, "run_command needs a program to run");
     if (timeout_s <= 0) return fail(Errc::InvalidArgument, "run_command needs a positive timeout");
+
+    // The argv array is built *before* fork(). Between fork() and exec, only the forking thread
+    // exists in the child, so if any other thread held the allocator's lock at the moment of the
+    // fork the child would block in malloc for ever and never reach execvp - POSIX makes malloc
+    // neither async-signal-safe nor usable between fork and exec in a threaded process. This
+    // harness links a kernel that runs worker threads in the same process, so the precondition is
+    // real and not theoretical; the parent would sit in poll() until its timeout and then SIGKILL
+    // a child that never exec'd, reporting "the VM did not answer" for a local bug. The strings
+    // belong to `argv`, which outlives the fork, so nothing is copied.
+    std::vector<char*> args;
+    args.reserve(argv.size() + 1);
+    for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
+    args.push_back(nullptr);
+
     int fds[2];
     if (::pipe(fds) != 0) return fail(Errc::Io, std::string("pipe() failed: ") + std::strerror(errno));
 
@@ -58,16 +75,12 @@ Result<CommandResult> run_command(const std::vector<std::string>& argv, int time
         return fail(Errc::Io, std::string("fork() failed: ") + std::strerror(errno));
     }
     if (pid == 0) {
-        // Child: stdout and stderr into the pipe, then exec. Nothing here may allocate after
-        // fork() in a threaded parent, so the argv vector is built before.
+        // Child: stdout and stderr into the pipe, then exec. Only async-signal-safe calls here,
+        // and no allocation (see above) - the argv array was built by the parent.
         ::dup2(fds[1], STDOUT_FILENO);
         ::dup2(fds[1], STDERR_FILENO);
         ::close(fds[0]);
         ::close(fds[1]);
-        std::vector<char*> args;
-        args.reserve(argv.size() + 1);
-        for (const auto& a : argv) args.push_back(const_cast<char*>(a.c_str()));
-        args.push_back(nullptr);
         ::execvp(args[0], args.data());
         ::_exit(127);
     }
@@ -76,6 +89,11 @@ Result<CommandResult> run_command(const std::vector<std::string>& argv, int time
     CommandResult res;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_s);
     char buf[4096];
+    // Only an end-of-file says that every writer let go of the pipe, which is the one case where
+    // the child is known to be on its way out. Every other way of leaving this loop - a timeout, a
+    // poll or read error, the output cap - leaves a child that may run for ever, and the waitpid
+    // below has no deadline. So the child is killed on all of them; "never hang, never guess".
+    bool saw_eof = false;
     for (;;) {
         const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
         if (left.count() <= 0) {
@@ -86,6 +104,7 @@ Result<CommandResult> run_command(const std::vector<std::string>& argv, int time
         const int n = ::poll(&p, 1, static_cast<int>(left.count()));
         if (n < 0) {
             if (errno == EINTR) continue;
+            res.abnormal = std::string("poll() on the child's output failed: ") + std::strerror(errno);
             break;
         }
         if (n == 0) {
@@ -95,22 +114,30 @@ Result<CommandResult> run_command(const std::vector<std::string>& argv, int time
         const ::ssize_t got = ::read(fds[0], buf, sizeof buf);
         if (got < 0) {
             if (errno == EINTR) continue;
+            res.abnormal = std::string("reading the child's output failed: ") + std::strerror(errno);
             break;
         }
-        if (got == 0) break;  // EOF: the child closed its end
+        if (got == 0) {  // EOF: every writer closed its end
+            saw_eof = true;
+            break;
+        }
         res.output.append(buf, static_cast<std::size_t>(got));
-        if (res.output.size() > 8u * 1024u * 1024u) {
-            res.output.resize(8u * 1024u * 1024u);
+        if (res.output.size() > kOutputLimit) {
+            res.output.resize(kOutputLimit);
             res.output += "\n[output truncated]\n";
+            res.abnormal = "the command produced more than " + std::to_string(kOutputLimit / (1024u * 1024u)) +
+                           " MiB of output";
             break;
         }
     }
     ::close(fds[0]);
-    if (res.timed_out) ::kill(pid, SIGKILL);
+    if (!saw_eof) ::kill(pid, SIGKILL);
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0 && errno == EINTR) {
     }
     res.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    if (res.timed_out && res.abnormal.empty())
+        res.abnormal = "the command did not finish within " + std::to_string(timeout_s) + " s";
     return res;
 }
 

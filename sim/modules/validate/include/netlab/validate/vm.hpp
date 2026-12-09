@@ -73,6 +73,11 @@ Result<std::filesystem::path> capture_reference(const ValidationCase& c, const s
 struct CommandResult {
     int exit_code = -1;
     bool timed_out = false;
+    // Empty when the command ended of its own accord. Otherwise why it was cut short - a timeout,
+    // an error on the pipe, or more output than the cap allows - so a caller can tell "the
+    // converter flooded us" from "the VM never answered". The child is killed in every such case,
+    // so this call never waits for a process that may not exit.
+    std::string abnormal;
     std::string output;
 };
 Result<CommandResult> run_command(const std::vector<std::string>& argv, int timeout_s);
