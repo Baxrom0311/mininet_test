@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "netlab/validate/opnet_export.hpp"
 #include "netlab/validate/report.hpp"
 #include "netlab/validate/runner.hpp"
 #include "netlab/validate/vm.hpp"
@@ -34,6 +35,7 @@ int usage() {
         "  capture-reference <case>        run the reference scenario in the VM and store its numbers\n"
         "  parse-export --case <id> --out <file> <staging file>...\n"
         "                                  turn staging files into a reference file\n"
+        "  inspect-export <staging file>...  what a staging file holds (statistics, counts, window)\n"
         "\n"
         "options for run:\n"
         "  --reference-root <dir>   checked-in reference numbers (default: the build-time path)\n"
@@ -313,6 +315,47 @@ int cmd_capture(const CaseCatalogue& cat, const std::vector<std::string>& args) 
     return 0;
 }
 
+// What a staging file holds, before any case exists for it. This is the step that makes the next
+// case cheap: it prints the hierarchical names the export actually carries, so a case's
+// `opnet_pattern` can be written against observed names instead of guessed ones.
+int cmd_inspect_export(const std::vector<std::string>& args) {
+    Options o;
+    if (!o.parse(args)) return 64;
+    if (o.positional().empty()) return usage();
+    int status = 0;
+    for (const auto& f : o.positional()) {
+        auto d = load_export(f);
+        if (!d) {
+            status = die(d.error());
+            continue;
+        }
+        std::printf("%s\n", f.c_str());
+        std::printf("  tool %s  mode %s  format %s\n", d->header.tool.c_str(),
+                    std::string(to_string(d->header.mode)).c_str(), d->header.format.c_str());
+        std::printf("  net_name %s  seed %s  selection %s\n", d->header.net_name.c_str(),
+                    d->header.has_seed ? std::to_string(d->header.seed).c_str() : "(none)",
+                    d->header.selection.empty() ? "(none)" : d->header.selection.c_str());
+        if (d->header.has_window)
+            std::printf("  export clipped to [%.9g, %.9g] s\n", d->header.window_start, d->header.window_end);
+        for (const auto& s : d->series) {
+            std::printf("  series  %-60s  %zu samples", s.hierarchical.c_str(), s.samples.size());
+            if (!s.samples.empty())
+                std::printf("  t [%.12g, %.12g] s", s.samples.front().time.seconds(), s.samples.back().time.seconds());
+            std::printf("\n");
+        }
+        for (const auto& r : d->rows) {
+            std::printf("  summary %-60s  # %s", r.hierarchical.c_str(),
+                        r.count ? std::to_string(static_cast<long long>(*r.count)).c_str() : "-");
+            if (r.t_min && r.t_max) std::printf("  t [%.12g, %.12g] s", *r.t_min, *r.t_max);
+            if (r.mean) std::printf("  mean %.12g", *r.mean);
+            if (r.stddev) std::printf("  sd %.12g", *r.stddev);
+            std::printf("\n");
+        }
+        for (const auto& s : d->scalars) std::printf("  scalar  %-60s  %.12g\n", s.name.c_str(), s.value);
+    }
+    return status;
+}
+
 int cmd_parse_export(const std::vector<std::string>& args) {
     std::string case_id, out_arg;
     std::vector<fs::path> files;
@@ -372,6 +415,7 @@ int main(int argc, char** argv) {
     if (cmd == "probe-vm") return cmd_probe();
     if (cmd == "capture-reference") return cmd_capture(cat, rest);
     if (cmd == "parse-export") return cmd_parse_export(rest);
+    if (cmd == "inspect-export") return cmd_inspect_export(rest);
     if (cmd == "-h" || cmd == "--help" || cmd == "help") {
         usage();
         return 0;
