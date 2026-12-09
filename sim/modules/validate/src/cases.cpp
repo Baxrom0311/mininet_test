@@ -225,9 +225,12 @@ ValidationCase eth_coax_bus() {
                       {"payload_bits", 1000.0},
                       {"interval_s", 0.01},
                       {"start_s", 0.1}};
-    // Deterministic at this operating point: three seeds, and the suite checks they agree
-    // bit for bit (the same reason the point-to-point case uses three).
-    c.seeds = seed_range(5001, 3);
+    // Deterministic at this operating point on both sides, and the suite checks that our ten runs
+    // agree bit for bit. Ten *widely separated* seeds rather than a consecutive block: the
+    // reference simulator's own seed stream was checked for an ordering effect on 2026-12-10
+    // (sim/docs/validation.md section 12) and separated seeds are the form that check settled on.
+    // The reference side is captured over exactly this list, so the two samples are paired.
+    c.seeds = {1, 9001, 17001, 25001, 33001, 41001, 49001, 57001, 65001, 73001};
     c.duration_s = 100.0;
     c.warmup_s = 10.0;
     // The medium and every tap must share a partition - the lookahead between two taps is the tap
@@ -257,40 +260,57 @@ ValidationCase eth_coax_bus() {
         // whether these reductions apply unchanged to the reference side depends on the probe's
         // capture mode - a setting on the probe, not a tooling limit.
         stat("s1.mac", "Ethcoax.Traffic Received (bits/sec)", Reduction::SumPerTime, "carried load", "bits/sec",
-             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s1.Ethcoax.Traffic Received (bits/sec)",
+             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s1.mac.Ethcoax.Traffic Received (bits/sec)",
              "exact: payload/interval = 100 kbit/s. s1 receives from s0 alone, and the statistic counts the "
              "decapsulated payload, so this is the offered load arriving unchanged - nothing lost, nothing "
              "duplicated. On the reference side this is an OPC_STAT_LOCAL statistic of the ethcoax MAC, so it needs "
              "the probe route (-probe <name>) and a probe that captures every sample rather than a bucket grid."),
         stat("s0.mac", "Ethcoax.Load (bits/sec)", Reduction::SumPerTime, "offered load", "bits/sec",
-             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s0.Ethcoax.Load (bits/sec)",
+             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s0.mac.Ethcoax.Load (bits/sec)",
              "exact: payload/interval = 100 kbit/s. The offered load the MAC was handed, which must equal the load "
              "that arrives at s1 above. Local on the reference side, so same route and same caveat."),
         stat("s0.mac", "Ethcoax.Transmission Attempts", Reduction::Mean, "attempts per frame", "attempts",
-             EquivalenceBand{.absolute = 1e-12}, "...s0.Ethcoax.Transmission Attempts",
+             EquivalenceBand{.absolute = 1e-12}, "...s0.mac.Ethcoax.Transmission Attempts",
              "exact: 1. This is what makes the operating point's claim checkable rather than assumed - if the "
              "schedule ever let two transmissions overlap, a frame would cost more than one attempt and this number "
              "would rise. Local on the reference side, so same route and same caveat."),
     };
-    c.opnet_scenario = "";  // the scenario does not exist on the reference side yet
-    c.opnet_record_gstats = true;
+    // The scenario now EXISTS on the reference side: it was built by a program, not by hand
+    // (see sim/docs/validation.md section 13). Both model files live in the simulator's only
+    // model directory.
+    c.opnet_scenario = "NETLAB-ethcoax4";
+    // The probe route, not -record_gstats TRUE: a probe file whose probes are set to capture mode
+    // "normal" collects every sample of a LOCAL statistic, which is what the three local
+    // statistics below need and what -record_gstats TRUE cannot reach. The same probe file also
+    // carries one global statistic probe for the frame delay, so one run per seed supplies all
+    // four numbers.
+    c.opnet_probe = "NETLAB-ethcoax4";
+    c.opnet_record_gstats = false;
     c.opnet_note =
-        "Reference scenario to build: one coaxial Ethernet segment ('Eth_Coax' bus link) with four "
-        "`ethcoax_station` nodes at equal spacing, the bus link's per-length delay set so that two "
-        "adjacent taps are 250 ns apart, each station's traffic generation set to a constant 0.01 s "
-        "interarrival of constant 1000-bit packets with the start times staggered by 2.5 ms, and "
-        "each station's destination address range pinned to its neighbour. Run it with "
-        "-record_gstats TRUE for `Ethcoax.Delay (sec)` and with a probe file (-probe <name>) for "
-        "the three local statistics, whose hierarchical names are <network>.<node>.Ethcoax.<stat>. "
-        "None of the simulator's shipped example scenarios can stand in for this. MEASURED "
-        "2026-12-10: the example_networks directory holds 398 <project>-<scenario>.nt.m files, and "
-        "not one of them uses `ethcoax_station` or `bursty_source`; the only one that uses the coax "
-        "station models at all (`ethcoax_wkstn`/`ethcoax_server`) drives them from the "
-        "application/profile framework. Eight scenarios do drive plain `ethernet_station`/"
-        "`ethernet_station_adv` nodes from the raw traffic generator, but over hubs and switches "
-        "rather than a coax bus, and the nearest of them mixes self-similar and exponential "
-        "generators in one network, so its single global Ethernet delay statistic would merge the "
-        "two arms.";
+        "The reference scenario is built by an EMA program (External Model Access), not in the "
+        "GUI: `nlcoax.em.c` under ~/netlab-oracles/opnet/ema/ writes NETLAB-ethcoax4.nt.m and "
+        "NETLAB-ethcoax4.pb.m straight into the model directory. What it builds: a fixed subnet "
+        "'seg' whose grid unit is METRES, four `nl_ethcoax_station` nodes on the x axis 50 m "
+        "apart, one 'eth_coax' bus link at 10 Mbit/s along y = 0 with per-metre delay 5e-9 s/m "
+        "(so two adjacent taps are 250 ns apart), and one 'eth_tap' per node binding "
+        "s<i>.bus_tx0/s<i>.bus_rx0 to the bus at the node's own position. Each node carries three "
+        "promoted attribute values: Lowest = Highest Destination Address = the neighbour's index, "
+        "and the compound Traffic Generation Parameters set to Start Time constant(0.1 + 0.0025 i), "
+        "ON State Time constant(1e6), OFF State Time constant(0), Interarrival Time "
+        "constant(0.01) and Packet Size constant(125). MEASURED: the generator's Packet Size is in "
+        "BYTES, so 125 is this case's 1000-bit payload - a Packet Size of 1000 produces a 8208-bit "
+        "frame. `nl_ethcoax_station` is `ethcoax_station_adv` with its sink module pointed at a "
+        "repaired copy of the `sink` process model: the installed `sink.pr.m` carries two stray "
+        "states and a second unconditional transition out of DISCARD, so every node containing it "
+        "aborts the run with 'Multiple true transitions from state (DISCARD)' on the first packet "
+        "the sink receives (sim/docs/ethernet.md, issue E-V4). The repair removes that one "
+        "transition and nothing else; the sink only discards packets and writes no statistic this "
+        "case compares. The reference statistic names are MEASURED from this scenario: the global "
+        "one is the bare 'Ethcoax.Delay (sec)' and a local one is "
+        "<subnet>.<node>.<module>.<group>.<statistic>, e.g. 'seg.s1.mac.Ethcoax.Traffic Received "
+        "(bits/sec)' - the module name IS in it when the probe names a module, which corrects the "
+        "2026-12-10 reading of <network>.<node>.<group>.<statistic> taken from a probe file that "
+        "named none.";
     return c;
 }
 

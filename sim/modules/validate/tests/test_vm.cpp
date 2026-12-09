@@ -432,12 +432,18 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     // Each seed cleans up its own result set: the model directory is the only directory the
     // simulator looks in, so a seed list would fill it with one container per seed.
     CHECK(fetch->output.find("del /q \"proj-mm1-s1001.ov\"") != std::string::npos);
-    // A string-list preference takes one comma-separated value; repeating the flag would be a
-    // second assignment and only the last pattern would survive.
-    CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.End-to-End Delay (seconds),...sink.Traffic "
-                             "Sink.Traffic Received (bits/sec)\"") != std::string::npos);
-    CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.End-to-End Delay (seconds)\" ") ==
+    // MEASURED 2026-12-10: the converter takes exactly ONE pattern per invocation. A
+    // comma-separated value - which a <string list> preference was assumed to take - exports
+    // nothing at all, and repeating the flag is a second assignment of the same preference so
+    // only the last pattern survives. So a two-statistic capture is two conversions of the same
+    // result container, into two files, whose bodies are concatenated into one staging file.
+    CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.End-to-End Delay (seconds)\"") !=
           std::string::npos);
+    CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.Traffic Received (bits/sec)\"") !=
+          std::string::npos);
+    CHECK(fetch->output.find("(seconds),...sink") == std::string::npos);
+    CHECK(fetch->output.find("proj-mm1-s1001.1.txt") != std::string::npos);
+    CHECK(fetch->output.find("proj-mm1-s1001.2.txt") != std::string::npos);
     // The series export is not clipped: the harness reduces it over the window itself and needs
     // the sample before the window start for a time average.
     CHECK(fetch->output.find("-vector_min_time") == std::string::npos);
