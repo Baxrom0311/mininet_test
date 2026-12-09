@@ -236,8 +236,8 @@ ValidationCase eth_coax_bus() {
     // multiple of `interval_s` puts a statistic write exactly on the window edge for every
     // station, and the reference converter's printed times carry picoseconds of
     // double-precision drift there. The two sides agree only because SimTime quantises to
-    // picoseconds in the matching direction; 0.17 ps the other way and the two load comparisons
-    // would have read 99988.9 against 100000. Moving the window would invalidate the ten captured
+    // picoseconds in the matching direction; 0.17 ps the other way and the offered-load
+    // comparison would have read 99988.9 against 100000. Moving the window would invalidate the ten captured
     // runs, so it stays; the next case gets an offset warm-up (10.005 s). See
     // sim/docs/validation.md section 6, "The window edge".
     c.warmup_s = 10.0;

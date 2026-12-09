@@ -175,7 +175,7 @@ The general lesson for every case after this one: four numbers agreeing over a w
 same claim as four signals agreeing. A statistic's shape has to be checked on the series, which the
 probe route now makes possible.
 
-### The second finding: two of the four numbers are exact by 0.17 picoseconds
+### The second finding: one of the four numbers is exact by 0.17 picoseconds
 
 Our case design, not either model. `s0`'s frame at the window start is printed by the reference's
 converter as `9.999999999999831` - 0.17 ps below the window start of 10 s, because its times carry

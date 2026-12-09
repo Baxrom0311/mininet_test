@@ -402,10 +402,13 @@ their side and 0 on ours. It is quantified, left unfixed and written up as issue
 `sim/docs/ethernet.md` - with the note that a statistic's *shape* has to be compared on the series,
 not on a reduction, which is a lesson for every case after this one.
 
-### The window edge, and why two of the four numbers are exact only by one picosecond
+### The window edge, and why one of the four numbers is exact only by one picosecond
 
-Two of the four compared numbers are counts of writes over a window, and this comparison came
-within **0.17 picoseconds** of disagreeing on one of them. The fact is worth more than the pass.
+Two of the four compared numbers are sums of writes over a window, and one of them - `s0`'s offered
+load - has a write sitting exactly on the window's edge. This comparison came within **0.17
+picoseconds** of disagreeing on it. The fact is worth more than the pass. (The other sum, `s1`'s
+received traffic, is written 121.05 us after the generator fires, so its window-edge sample sits
+comfortably inside and its in-window count is 18000 in the raw text as well.)
 
 `s0`'s frame at the window start is printed by the reference's converter as
 
