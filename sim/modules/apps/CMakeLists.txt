@@ -23,6 +23,7 @@ add_executable(netlab_apps_tests
   tests/test_media.cpp
   tests/test_traf_gen.cpp
   tests/test_custom.cpp
+  tests/test_regressions.cpp
   tests/test_determinism.cpp)
 target_include_directories(netlab_apps_tests PRIVATE tests)
 target_link_libraries(netlab_apps_tests PRIVATE netlab_apps Catch2::Catch2WithMain)

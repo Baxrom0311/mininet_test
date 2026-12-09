@@ -62,15 +62,26 @@ is the shortest reference.
 ## Determinism
 
 Same seed ⇒ bit-identical statistics for any partition count and any thread count, checked by
-`test_determinism.cpp` with all nine applications running together over 1/2 partitions and 1/2/4/8
-threads. Two rules make that work and both are load-bearing:
+`test_determinism.cpp` with all nine applications running together over 1/2/4 partitions and
+1/2/4/8 threads, in both placements (client in partition 0 and in partition 1) and with a profile
+that starts at t = 0, i.e. inside the first parallel window. Two rules make that work and both are load-bearing:
 
 - **`load_configuration` before the run.** Two partitions may process their t = 0 events in either
   order, so a registry that one node writes during the run and another node reads is not
-  reproducible. The configuration objects are parsed up front and the configuration process models
-  then skip their parse step.
+  reproducible. **Every** registry is filled up front - the application/profile/task definitions and
+  the voice tables from the configuration objects, the TPAL address map from the `tpal_v3` modules
+  and the TPAL service list from the servers' `Application: Supported Services` rows - and the
+  process models that would otherwise write them skip that step. The address map and the service
+  list used to be written during the run (`tpal_v3`'s begsim interrupt, `gna_clsvr_mgr`'s t = 0
+  SERV_REG) and read during the run, so a profile that started inside the first parallel window
+  could give two different results for the same seed; `test_determinism.cpp` now has a case whose
+  profile starts at t = 0.
 - **Ordered registries.** The TPAL service list has a deterministic total order (service, protocol,
   port, host, node) instead of registration order; no `unordered_*` container is iterated anywhere.
+- **A failed lookup is an error, not a log line.** `op_sim_error(Warning, ...)` goes to
+  `Network::logs()`, so a run in which every application session failed to open used to look clean
+  to `errors().empty()`. A missing service or host is now a recoverable error, and the determinism
+  digest contains the message log as well.
 
 Per-process RNG streams do the rest: every distribution outcome is drawn through
 `op_dist_outcome`, i.e. from the drawing process's own substream, so the interleaving of processes
@@ -90,6 +101,25 @@ the `tpal_req` / `tpal_ind` ICIs). The transport below it is a `tpal::TpalTransp
   reconciled** with the parallel wave-3 work. Until then, a node's
   `Application: Transport Protocol Specification` is set to `ddp` in every test.
 
+## Memory and the hot path
+
+Nothing in the module grows with the simulated time:
+
+- TPAL erases a session record when the session closes and keeps the live sessions in a
+  `std::map` keyed by session id (ascending id = creation order, so the "first passive session on
+  this port" rule stays deterministic) plus a map of the local ports in use. The per-packet lookup is
+  therefore O(log *open sessions*) instead of a linear scan over every session the run ever opened.
+- A session resolves the output stream towards its peer's `tpal` module **once**, when it learns its
+  remote address. Resolving it per packet meant one lookup in the process-wide `AppsEnv` address map,
+  behind its single mutex, for every application packet in the simulation.
+- The instance blocks (`NamAppl`, `ClientMem`, `HttpConnMem`, `TaskMem`, `PhaseMem`, `ProfileMem`)
+  live in `InstanceStore`s and are freed when their last holder releases them. `NamAppl` is reference
+  counted - the application manager holds one reference and every child block it hands the pointer to
+  holds one more. `release()` really frees the block instead of recycling it, so a missed release or
+  retain is a use-after-free under ASan rather than two owners of the same block.
+- The FTP/Email/Print managers and the HTTP manager destroy their process in their end state once
+  their client processes are gone, as the real models' `end` states do.
+
 ## Statistics
 
 The names are the model's (spec section 16): `Client Ftp.*`, `Client Email.*`, `Client Print.*`,
@@ -107,7 +137,9 @@ down, in the TPAL session send and receive rates.
 
 ## Tests
 
-`ctest -R netlab_apps_tests` (59 test cases, 1411 assertions). Acceptance tests 7, 8 and 10 to 31 of spec section
+`ctest -R netlab_apps_tests` (76 test cases, 1581 assertions), including
+`tests/test_regressions.cpp`, one case per defect the wave-3 adversarial review found (section 22 of
+the spec). Acceptance tests 7, 8 and 10 to 31 of spec section
 19 are covered (items 1-6 and 9 belong to the `udp` module), plus the shipped configuration tables,
 the attribute round trip through the three configuration objects, distribution checks with fixed
 seeds against closed forms (exponential interarrivals and sizes, the duty cycle of a

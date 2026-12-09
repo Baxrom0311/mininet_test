@@ -133,9 +133,13 @@ void CustomAppMgr::start_task(std::size_t index) {
         return;
     }
     started_[index] = true;
-    TaskMem* mem = mem_.add(TaskMem{appl_, task, self(), static_cast<int>(index)});
+    // The task blocks live in the root process, not in this manager: an application `Duration`
+    // that expires aborts the manager while its task managers are still running.
+    TaskMem* mem = a.node->task_instances.add(TaskMem{a.node->retain(appl_), task, self(), static_cast<int>(index)});
     auto child = kp::op_pro_create("gna_task_mgr", mem);
     if (!child) {
+        a.node->release(appl_);
+        a.node->task_instances.release(mem);
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "custom application: cannot create a task manager",
                                c.tasks[index].task_name);
         task_failed(index);
@@ -183,11 +187,17 @@ void CustomAppMgr::complete_enter() {
     // the profile manager is told that this instance is over (an "End of Last Task" duration
     // has no end interrupt of its own, spec 8.3)
     if (appl_->owner.valid()) (void)kp::op_intrpt_schedule_process(appl_->owner, now, appl_->end_code);
+    appl_->node->release(appl_);
+    appl_ = nullptr;
     (void)kp::op_pro_destroy(self());
 }
 
 void CustomAppMgr::abort_enter() {
     instances_.write(0.0);
+    if (appl_) {
+        appl_->node->release(appl_);
+        appl_ = nullptr;
+    }
     (void)kp::op_pro_destroy(self());
 }
 
@@ -248,10 +258,14 @@ void TaskMgr::init_enter() {
 void TaskMgr::start_phase(std::size_t index) {
     if (index >= mem_->task->phases.size()) return;
     if (index < phase_started_.size()) phase_started_[index] = true;
-    PhaseMem* pm = phase_mem_.add(PhaseMem{mem_->appl, mem_->task, &mem_->task->phases[index], self(),
-                                           mem_->task->name, mem_->index, static_cast<int>(index), false});
+    NodeInfo* node = mem_->appl->node;
+    PhaseMem* pm = node->phase_instances.add(PhaseMem{node->retain(mem_->appl), mem_->task,
+                                                      &mem_->task->phases[index], self(), mem_->task->name,
+                                                      mem_->index, static_cast<int>(index), false});
     auto child = kp::op_pro_create("gna_phase_cli", pm);
     if (!child) {
+        node->release(mem_->appl);
+        node->phase_instances.release(pm);
         // nothing will report this phase: treat it as finished so the chain continues
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "custom application: cannot create a phase client",
                                mem_->task->name);
@@ -296,6 +310,11 @@ void TaskMgr::complete_enter() {
     task_response_time_.write((now - start_).seconds());
     if (mem_->manager.valid())
         (void)kp::op_intrpt_schedule_process(mem_->manager, now, CustomAppMgr::kTaskDoneBase + mem_->index);
+    NodeInfo* node = mem_->appl->node;
+    TaskMem* mem = mem_;
+    mem_ = nullptr;
+    node->release(mem->appl);
+    node->task_instances.release(mem);
     (void)kp::op_pro_destroy(self());
 }
 
@@ -393,6 +412,7 @@ void PhaseCli::open_enter() {
     if (!open || !open->ok()) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "custom application: open failed", a.app_name);
         a.node->root->detach_client(app_id_);
+        release_mem();
         (void)kp::op_pro_destroy(self());
         return;
     }
@@ -439,16 +459,21 @@ void PhaseCli::dispatch() {
         return;
     }
     if (type == IntrptType::Self) {
-        if (ev_code_ == kCodeRequest || ev_code_ == kCodePacket || ev_code_ == kCodeRespond ||
-            ev_code_ == kCodeRespPacket)
+        if (ev_code_ <= kCodeRespondBase) {
+            const int offset = kCodeRespondBase - ev_code_;
+            ev_response_token_ = offset / 2;
+            ev_response_start_ = offset % 2 == 0;
             ev_ = Ev::Send;
+            return;
+        }
+        if (ev_code_ == kCodeRequest || ev_code_ == kCodePacket) ev_ = Ev::Send;
         return;
     }
     if (type == IntrptType::Stream) ev_ = Ev::Receive;
 }
 
 void PhaseCli::send_enter() {
-    if (ev_code_ == kCodeRespond || ev_code_ == kCodeRespPacket) {
+    if (ev_code_ <= kCodeRespondBase) {
         send_response_packet();
         return;
     }
@@ -541,30 +566,30 @@ void PhaseCli::send_request_packet() {
 
 void PhaseCli::send_response_packet() {
     const NamAppl& a = *mem_->appl;
-    auto it = incoming_.find(current_peer_);
-    if (it == incoming_.end()) return;
-    Incoming& in = it->second;
+    auto it = responses_.find(ev_response_token_);
+    if (it == responses_.end()) return;
+    Pending& r = it->second;
+    if (ev_response_start_) r.sent = 0;
     const SimTime now = kp::op_sim_time().value_or(SimTime{});
-    if (ev_code_ == kCodeRespond) response_sent_ = 0;
     auto pk = kp::op_pk_create_fmt(kFmtPhasePacket);
     if (!pk) return;
-    (void)kp::op_pk_total_size_set(*pk, app_bits_from_bytes(in.response_bytes));
+    (void)kp::op_pk_total_size_set(*pk, app_bits_from_bytes(r.bytes));
     (void)kp::op_pk_nfd_set_int32(*pk, "is response", 1);
-    (void)kp::op_pk_nfd_set_int32(*pk, "request index", in.request_index);
-    (void)kp::op_pk_nfd_set_int32(*pk, "packet index", response_sent_);
-    (void)kp::op_pk_nfd_set_int32(*pk, "request packets", in.response_packets);
-    (void)kp::op_pk_nfd_set_dbl(*pk, "request processing time", in.processing);
+    (void)kp::op_pk_nfd_set_int32(*pk, "request index", r.request_index);
+    (void)kp::op_pk_nfd_set_int32(*pk, "packet index", r.sent);
+    (void)kp::op_pk_nfd_set_int32(*pk, "request packets", r.packets);
     (void)kp::op_pk_stamp(*pk);
-    ++response_sent_;
-    const bool last = response_sent_ >= in.response_packets;
+    ++r.sent;
+    const bool last = r.sent >= r.packets;
     (void)kp::op_pk_nfd_set_int32(*pk, "end marker", last ? 1 : 0);
     (void)tpal::session_send(std::move(*pk), a.node->tpal_out_stream, *ici_);
     if (!last) {
-        (void)kp::op_intrpt_schedule_self(now + SimTime::from_seconds(in.interpacket), kCodeRespPacket);
-    } else {
-        resp_size_.write(in.response_bytes * in.response_packets);
-        incoming_.erase(it);
+        (void)kp::op_intrpt_schedule_self(now + SimTime::from_seconds(r.interpacket),
+                                          resp_packet_code(ev_response_token_));
+        return;
     }
+    resp_size_.write(r.bytes * r.packets);
+    responses_.erase(it);
 }
 
 void PhaseCli::receive_enter() {
@@ -597,25 +622,30 @@ void PhaseCli::receive_enter() {
         std::int64_t peer = 0;
         if (auto ici = kp::op_intrpt_ici(); ici && *ici)
             if (auto v = kp::op_ici_attr_get_int64(**ici, "Session ID")) peer = *v;
-        current_peer_ = peer;
-        Incoming& in = incoming_[peer];
+        const int req_index = kp::op_pk_nfd_get_int32(*pk, "request index").value_or(0);
+        const std::pair<std::int64_t, int> key{peer, req_index};
+        Incoming& in = incoming_[key];
         if (in.packets == 0) in.first_arrival = now;
         ++in.packets;
         in.expected = kp::op_pk_nfd_get_int32(*pk, "request packets").value_or(1);
-        in.request_index = kp::op_pk_nfd_get_int32(*pk, "request index").value_or(0);
         in.processing = kp::op_pk_nfd_get_dbl(*pk, "request processing time").value_or(0);
         in.response_packets = kp::op_pk_nfd_get_int32(*pk, "packets per response").value_or(0);
         in.response_bytes = kp::op_pk_nfd_get_dbl(*pk, "response packet bytes").value_or(0);
         in.interpacket = kp::op_pk_nfd_get_dbl(*pk, "interpacket time").value_or(0);
         (void)kp::op_pk_destroy(*pk);
         if (in.packets < in.expected) return;
-        // the complete request arrived: wait the processing time, then respond
+        // The complete request arrived: wait the processing time, then respond. The response
+        // parameters are copied out of the request record right away, so a later request
+        // cannot change the response that is already on its way.
         proc_time_.write(in.processing);
-        if (in.response_packets <= 0) {
-            incoming_.erase(peer);
-            return;
-        }
-        (void)kp::op_intrpt_schedule_self(now + SimTime::from_seconds(in.processing), kCodeRespond);
+        const double processing = in.processing;
+        const int response_packets = in.response_packets;
+        const Pending pending{req_index, response_packets, 0, in.response_bytes, in.interpacket};
+        incoming_.erase(key);
+        if (response_packets <= 0) return;
+        const int token = next_response_token_++;
+        responses_[token] = pending;
+        (void)kp::op_intrpt_schedule_self(now + SimTime::from_seconds(processing), respond_code(token));
         return;
     }
     // the source side: a response packet
@@ -650,7 +680,19 @@ void PhaseCli::complete_enter() {
         (void)kp::op_intrpt_schedule_process(mem_->task_mgr, kp::op_sim_time().value_or(SimTime{}),
                                              TaskMgr::kPhaseDoneBase + mem_->phase_index);
     a.node->root->detach_client(app_id_);
+    release_mem();
     (void)kp::op_pro_destroy(self());
+}
+
+// Hands this phase's instance block back to the root process.
+void PhaseCli::release_mem() {
+    if (!mem_) return;
+    PhaseMem* mem = mem_;
+    mem_ = nullptr;
+    NodeInfo* node = mem->appl ? mem->appl->node : nullptr;
+    if (!node) return;
+    node->release(mem->appl);
+    node->phase_instances.release(mem);
 }
 
 }  // namespace netlab::apps

@@ -95,7 +95,9 @@ bool DirectDelivery::open(TpalRoot& root, Session& s) {
 }
 
 KpStatus DirectDelivery::send(TpalRoot& root, const Session& s, packet::Packet wrapper) {
-    const int strm = root.peer_stream(s.remote_address);
+    // Resolved once per session (see Session::peer_out_stream); the fallback covers a session
+    // whose remote address was only learned from the ICI of this very send.
+    const int strm = s.peer_out_stream >= 0 ? s.peer_out_stream : root.peer_stream(s.remote_address);
     if (strm < 0) {
         (void)kp::op_pk_destroy(wrapper);
         return kp_fail(KpError::InvalidStream);
@@ -257,9 +259,7 @@ std::int32_t TpalRoot::next_local_port() {
     for (int i = 0; i < 65536; ++i) {
         const std::int32_t port = ephemeral_++;
         if (ephemeral_ > 65535) ephemeral_ = kEphemeralPortStart;
-        const bool used = std::any_of(sessions_.begin(), sessions_.end(),
-                                      [port](const Session& s) { return s.open && s.local_port == port; });
-        if (!used) return port;
+        if (port_use_.find(port) == port_use_.end()) return port;
     }
     return kPortUnspec;
 }
@@ -271,8 +271,21 @@ std::int64_t TpalRoot::new_session_id() {
 }
 
 Session* TpalRoot::session(std::int64_t id) {
-    auto it = std::find_if(sessions_.begin(), sessions_.end(), [id](const Session& s) { return s.id == id; });
-    return it == sessions_.end() ? nullptr : &*it;
+    auto it = sessions_.find(id);
+    return it == sessions_.end() ? nullptr : &it->second;
+}
+
+int TpalRoot::bind_peer_stream(Session& s) {
+    s.peer_out_stream = s.remote_address.empty() ? -1 : peer_stream(s.remote_address);
+    return s.peer_out_stream;
+}
+
+void TpalRoot::erase_session(std::int64_t id) {
+    auto it = sessions_.find(id);
+    if (it == sessions_.end()) return;
+    auto pu = port_use_.find(it->second.local_port);
+    if (pu != port_use_.end() && --pu->second <= 0) port_use_.erase(pu);
+    sessions_.erase(it);
 }
 
 TpalRoot::SessionStats& TpalRoot::stats_for(std::string_view protocol) {
@@ -421,21 +434,27 @@ void TpalRoot::open_enter() {
     if (!active) {
         // UDP and DDP never unbind a port: a second passive session on the same local port is
         // marked BOUND and shares the binding (spec 5.3).
-        s.bound = std::any_of(sessions_.begin(), sessions_.end(), [&](const Session& o) {
-            return o.open && !o.active && o.local_port == s.local_port;
+        s.bound = std::any_of(sessions_.begin(), sessions_.end(), [&](const auto& kv) {
+            return !kv.second.active && kv.second.local_port == s.local_port;
         });
     }
     s.open = true;
     if (!t->open(*this, s)) return;
-    sessions_.push_back(s);
+    bind_peer_stream(s);
+    const std::int64_t id = s.id;
+    const std::int32_t port = s.local_port;
+    auto [it, inserted] = sessions_.emplace(id, std::move(s));
+    if (!inserted) return;
+    ++port_use_[port];
     ++open_sessions_[protocol];
     stat_session_count(protocol);
-    last_open_ = OpenResultData{s.id, s.remote_address, s.remote_port, s.local_port};
+    const Session& ns = it->second;
+    last_open_ = OpenResultData{ns.id, ns.remote_address, ns.remote_port, ns.local_port};
 
     if (active) {
         // There is no handshake for DDP/UDP: the session is established instantly and the
         // application is told at the current simulation time (spec 5.3 step 6).
-        notify_application(sessions_.back(), kEvConfOpen);
+        notify_application(ns, kEvConfOpen);
     }
 }
 
@@ -482,6 +501,7 @@ void TpalRoot::data_send_enter() {
     if (s->remote_address.empty() && ev_ici_) {
         s->remote_address = ici_str(*ev_ici_, "Remote Address");
         s->remote_port = static_cast<std::int32_t>(ici_int(*ev_ici_, "Remote Port", kPortUnspec));
+        bind_peer_stream(*s);
     }
     if (s->remote_address.empty()) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "tpal: session has no destination", "");
@@ -521,6 +541,7 @@ void TpalRoot::data_send_enter() {
             cur->open = false;
             if (open_sessions_[protocol] > 0) --open_sessions_[protocol];
             notify_application(*cur, kEvIndClose);
+            erase_session(id);
         }
         stat_session_count(protocol);
     }
@@ -530,10 +551,10 @@ void TpalRoot::data_send_enter() {
 Session* TpalRoot::session_for_incoming(std::int32_t local_port, std::int32_t remote_port, std::string_view remote) {
     // Spec 5.5: an OPEN session with equal local port, remote port and remote host first; then
     // the first OPEN passive session on that local port adopts the sender.
-    for (Session& s : sessions_)
+    for (auto& [id, s] : sessions_)
         if (s.open && s.local_port == local_port && s.remote_port == remote_port && s.remote_address == remote)
             return &s;
-    for (Session& s : sessions_)
+    for (auto& [id, s] : sessions_)
         if (s.open && !s.active && s.local_port == local_port && s.remote_port == kPortUnspec) return &s;
     return nullptr;
 }
@@ -560,6 +581,7 @@ void TpalRoot::data_receive_enter() {
         s->remote_address = src_addr;
         s->remote_port = src_port;
         if (s->tos == -1) s->tos = tos;
+        bind_peer_stream(*s);
         adopted = true;
     }
     const SimTime now = kp::op_sim_time().value_or(SimTime{});
@@ -588,10 +610,12 @@ void TpalRoot::req_enter() {
         return;
     }
     const std::string protocol = s->protocol;
+    const std::int64_t id = s->id;
     s->open = false;
     if (TpalTransport* t = transport(protocol)) t->close(*this, *s);
     if (open_sessions_[protocol] > 0) --open_sessions_[protocol];
     notify_application(*s, kEvIndClose);
+    erase_session(id);
     stat_session_count(protocol);
 }
 

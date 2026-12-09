@@ -74,6 +74,10 @@ AppType default_app_type(AppKind k) {
     return AppType::Custom;
 }
 
+const char* media_attr_field(AppType t) {
+    return t == AppType::Video ? "video attributes" : "voice attributes";
+}
+
 std::int32_t service_port(AppKind k) {
     switch (k) {
         case AppKind::Ftp: return kPortFtp;
@@ -136,7 +140,11 @@ void register_formats(packet::FormatRegistry& reg) {
                         FieldDef::string("list of sizes"), FieldDef::int_("type_of_request", 32),
                         FieldDef::real("response delay"), FieldDef::string("http obj name"),
                         FieldDef::int_("http command", 32), FieldDef::string("dest server name"),
-                        FieldDef::string("attributes"), FieldDef::uint_("seg total bits", 64),
+                        // The real format carries the called party's parameters in two
+                        // separate structure fields, one per medium; ours carry the same data
+                        // as a string (spec 21 item 12).
+                        FieldDef::string("voice attributes"), FieldDef::string("video attributes"),
+                        FieldDef::uint_("seg total bits", 64),
                         FieldDef::int_("seg index", 32),
                         // The sequence number and timestamp the real voice model carries in the
                         // RTP header; we have no RTP module yet (see media.hpp).
@@ -220,7 +228,8 @@ KpResult<packet::Packet> gna_pk_create(const GnaRequest& r) {
         if (auto s = kp::op_pk_nfd_set(*pk, "dest server name", packet::Value{r.dest_server_name}); !s)
             return kp_fail(s.error());
     if (!r.attributes.empty())
-        if (auto s = kp::op_pk_nfd_set(*pk, "attributes", packet::Value{r.attributes}); !s) return kp_fail(s.error());
+        if (auto s = kp::op_pk_nfd_set(*pk, media_attr_field(r.type), packet::Value{r.attributes}); !s)
+            return kp_fail(s.error());
     if (auto s = kp::op_pk_stamp(*pk); !s) return kp_fail(s.error());
     return pk;
 }
@@ -255,7 +264,7 @@ KpResult<GnaHeader> gna_header(const packet::Packet& pk) {
     gs("app name", h.app_name);
     gs("http obj name", h.http_object_name);
     gs("dest server name", h.dest_server_name);
-    gs("attributes", h.attributes);
+    gs(media_attr_field(h.type), h.attributes);
     std::string sizes;
     gs("list of sizes", sizes);
     h.list_of_sizes = sizes_from_string(sizes);

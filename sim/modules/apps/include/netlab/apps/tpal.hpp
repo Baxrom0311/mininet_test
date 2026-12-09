@@ -92,6 +92,11 @@ struct Session {
     std::int32_t sess_type = 0;
     ObjId app_module = kInvalidObjId;
     int app_out_stream = -1;  // output stream of the tpal module towards that application
+    // Output stream of the tpal module towards the peer's tpal module, resolved once when the
+    // session learns its remote address. Resolving it per packet meant one lookup in the
+    // process-wide AppsEnv address map - behind a single mutex - for every application packet
+    // in the simulation, which made the packet path scale negatively with the thread count.
+    int peer_out_stream = -1;
     std::uint64_t sent_packets = 0, received_packets = 0;
 };
 
@@ -152,7 +157,9 @@ public:
     // indication ICI installed (spec 5.5).
     process::KpStatus deliver_to_application(Session& s, packet::Packet pk, std::int32_t src_port);
     Session* session(std::int64_t id);
-    const std::vector<Session>& sessions() const { return sessions_; }
+    // Live sessions by id (ascending id == creation order). A closed session is erased, so the
+    // container holds the *open* sessions, not every session ever created.
+    const std::map<std::int64_t, Session>& sessions() const { return sessions_; }
     // The result of the last OPEN this module processed. OPNET hands the result back by writing
     // into the caller's ICI, which is a shared pointer there and copy-on-write here, so the
     // application-side helper reads it from the TPAL process right after the forced remote
@@ -194,10 +201,22 @@ private:
 
     enum class Ev { None, ServReg, Open, Req, DataSend, DataReceive, Error };
 
+    // Resolves and caches `peer_out_stream` for a session that has just learned its remote
+    // address; returns the stream index.
+    int bind_peer_stream(Session& s);
+    void erase_session(std::int64_t id);
+
     EnvPtr env_;
     std::string address_;
     Ev event_ = Ev::None;
-    std::vector<Session> sessions_;
+    // Open sessions by id. A closed record is erased at the end of the CLOSE handling, so
+    // neither the per-packet lookups nor the memory grow with the number of sessions the run
+    // has ever opened (spec 5.3 recycles the record; erasing it is the same observable thing,
+    // since a late packet for a closed session is refused either way).
+    std::map<std::int64_t, Session> sessions_;
+    // Local ports in use by an open session, with the number of sessions sharing each (a
+    // passive BOUND session shares another passive session's binding).
+    std::map<std::int32_t, int> port_use_;
     std::int64_t session_counter_ = 0;
     std::int32_t ephemeral_ = kEphemeralPortStart;
     std::vector<std::unique_ptr<TpalTransport>> transports_;

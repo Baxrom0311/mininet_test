@@ -326,10 +326,16 @@ HttpMgr::Conn* HttpMgr::connection_for(const std::string& server, bool force_new
                 c.gen = page_gen_;
                 return &c;
             }
-    HttpConnMem* mem = mem_.add(HttpConnMem{appl_, server, next_key_, next_key_, self(), version_ == 0});
+    HttpConnMem* mem = mem_.add(
+        HttpConnMem{appl_->node->retain(appl_), server, next_key_, next_key_, self(), version_ == 0});
     ++next_key_;
     auto child = kp::op_pro_create("gna_http_cli", mem);
-    if (!child) return nullptr;
+    if (!child) {
+        appl_->node->release(appl_);
+        mem_.release(mem);
+        return nullptr;
+    }
+    conn_mems_.push_back(mem);
     conns_.push_back(Conn{*child, server, mem->key, true, false, 0, page_gen_, Evhandle{}});
     ++active_per_server_[server];
     return &conns_.back();
@@ -530,16 +536,47 @@ void HttpMgr::client_closed_enter() {
         }
     conns_.erase(std::remove_if(conns_.begin(), conns_.end(), [this](const Conn& c) { return c.key == ev_key_; }),
                  conns_.end());
+    release_conn(ev_key_);
+    if (ending_) {
+        if (conns_.empty()) end_manager();
+        return;
+    }
     if (!pending_.empty()) start_pending();
 }
 
+// Frees the instance block of a connection that is gone.
+void HttpMgr::release_conn(int key) {
+    for (auto it = conn_mems_.begin(); it != conn_mems_.end(); ++it)
+        if ((*it)->key == key) {
+            appl_->node->release((*it)->appl);
+            mem_.release(*it);
+            conn_mems_.erase(it);
+            return;
+        }
+}
+
+// The real model's `close manager` state frees its memory and destroys the process; ours waits
+// until its connection processes are gone, because they own blocks of this store (spec 9.6).
+void HttpMgr::end_manager() {
+    for (HttpConnMem* m : conn_mems_) {
+        appl_->node->release(m->appl);
+        mem_.release(m);
+    }
+    conn_mems_.clear();
+    appl_->node->release(appl_);
+    appl_ = nullptr;
+    (void)kp::op_pro_destroy(self());
+}
+
 void HttpMgr::end_enter() {
+    ending_ = true;
     for (Conn& c : conns_)
         if (c.open) {
             (void)kp::op_intrpt_schedule_process(c.client, kp::op_sim_time().value_or(SimTime{}),
                                                  HttpClient::kCodeClose);
             c.open = false;
         }
+    if (conns_.empty()) end_manager();
 }
 
 }  // namespace netlab::apps

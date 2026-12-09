@@ -121,6 +121,8 @@ private:
     void start_pending();
     void page_over();
     void abandon_page();
+    void release_conn(int key);
+    void end_manager();
 
     enum class Ev : std::uint8_t { None, FirstPage, Inline, Retrieved, ClientClosed, End };
 
@@ -148,7 +150,9 @@ private:
     int version_ = 1;
     int max_connections_ = 4;
     int pipelined_ = -1;
+    bool ending_ = false;
     InstanceStore<HttpConnMem> mem_;
+    std::vector<HttpConnMem*> conn_mems_;  // the live connection blocks, in creation order
     StatPair page_rt_, downloaded_pages_, cancelled_;
 };
 

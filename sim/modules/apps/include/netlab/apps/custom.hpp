@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "netlab/apps/common.hpp"
@@ -58,7 +59,6 @@ private:
     std::size_t used_tasks_ = 0;
     std::vector<std::size_t> order_;
     std::vector<bool> started_;
-    InstanceStore<TaskMem> mem_;
     StatPair response_time_, instances_;
 };
 
@@ -86,7 +86,6 @@ private:
     SimTime start_{};
     std::size_t ev_phase_ = 0;
     std::vector<bool> phase_started_, phase_done_;
-    InstanceStore<PhaseMem> phase_mem_;
     StatPair task_response_time_;
 };
 
@@ -98,8 +97,13 @@ public:
     static constexpr int kCodeStart = -1;
     static constexpr int kCodePacket = -2;    // the next packet of the current request
     static constexpr int kCodeRequest = -3;   // the next request
-    static constexpr int kCodeRespond = -5;   // the destination's processing time elapsed
-    static constexpr int kCodeRespPacket = -6;
+    // The destination side can have several responses in flight at once (the Concurrent
+    // request/response pattern starts the next request while the previous response is still
+    // being paced out), so the response a self interrupt refers to travels in its code:
+    // -1000 - 2k starts response k, -1001 - 2k paces its next packet.
+    static constexpr int kCodeRespondBase = -1000;
+    static constexpr int respond_code(int token) { return kCodeRespondBase - 2 * token; }
+    static constexpr int resp_packet_code(int token) { return kCodeRespondBase - 2 * token - 1; }
 
 private:
     void open_enter();
@@ -115,6 +119,7 @@ private:
     void send_request_packet();
     void send_response_packet();
     void finish_phase();
+    void release_mem();
 
     enum class Ev : std::uint8_t { None, Send, Receive, Complete };
 
@@ -135,19 +140,32 @@ private:
     SimTime request_start_{};
     int responses_received_ = 0, expected_responses_ = 0;
     // destination role
+    // One record per request in flight, keyed by (session id, request index): with the
+    // Concurrent pattern the packets of the next request arrive while the previous response is
+    // still being sent, so a single per-peer record would be overwritten mid-response.
     struct Incoming {
         int packets = 0;
         int expected = 0;
-        int request_index = 0;
         double processing = 0;
         int response_packets = 0;
         double response_bytes = 0;
         double interpacket = 0;
         SimTime first_arrival{};
     };
-    std::map<std::int64_t, Incoming> incoming_;
-    std::int64_t current_peer_ = 0;
-    int response_sent_ = 0;
+    // One record per response being paced out; it owns its own copy of the response
+    // parameters and its own sent counter.
+    struct Pending {
+        int request_index = 0;
+        int packets = 0;
+        int sent = 0;
+        double bytes = 0;
+        double interpacket = 0;
+    };
+    std::map<std::pair<std::int64_t, int>, Incoming> incoming_;
+    std::map<int, Pending> responses_;
+    int next_response_token_ = 0;
+    int ev_response_token_ = -1;
+    bool ev_response_start_ = false;
     StatPair gen_time_, req_size_, resp_size_, req_delay_, resp_delay_, pkt_delay_, proc_time_, rtt_;
 };
 

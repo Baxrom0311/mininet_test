@@ -3,6 +3,7 @@
 // Direct Delivery streams between the `tpal` modules, plus the configuration objects.
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -96,6 +97,12 @@ struct Options {
     std::string client_name = "client";
     // Selection Weight of each server station; one station per entry (default: one server).
     std::vector<double> server_weights{kSelectionWeightDefault};
+    // Partition placement. By default the servers sit in partition 0 and the client in
+    // partition 1 whenever there is more than one; a test that wants the reverse placement -
+    // the one where the client's first session opens in the same window as the server's
+    // initialisation - sets these explicitly. Both are taken modulo the partition count.
+    std::optional<std::uint32_t> client_partition;
+    std::optional<std::uint32_t> server_partition;
 };
 
 // One client workstation and one server, the configuration objects, Direct Delivery between the
@@ -115,11 +122,14 @@ public:
                            default_advantage_factors());
         write_profiles(net, profcfg_, o.profiles);
 
+        const std::uint32_t parts = o.partitions > 0 ? o.partitions : 1u;
+        const std::uint32_t server_part = o.server_partition.value_or(0u) % parts;
+        const std::uint32_t client_part = o.client_partition.value_or(parts > 1 ? 1u : 0u) % parts;
         for (std::size_t i = 0; i < o.server_weights.size(); ++i)
             servers.push_back(sc_.add_station(i == 0 ? o.server_name : o.server_name + std::to_string(i + 1),
-                                              "gna_clsvr_mgr", 0));
+                                              "gna_clsvr_mgr", server_part));
         server = servers.front();
-        client = sc_.add_station(o.client_name, "gna_clsvr_mgr", o.partitions > 1 ? 1u : 0u);
+        client = sc_.add_station(o.client_name, "gna_clsvr_mgr", client_part);
         for (const Station& s : servers) sc_.link(s, client, o.link_delay);
 
         for (std::size_t i = 0; i < servers.size(); ++i) {
@@ -157,6 +167,11 @@ public:
         return {};
     }
     std::vector<process::Sample> global(std::string_view name) { return sc_.net().global_stat(name); }
+    // The TPAL root process of a station (tests inspect its live session list).
+    tpal::TpalRoot* tpal_root(const Station& st) {
+        process::ProcessorModule* m = sc_.net().module(st.tpal);
+        return m ? dynamic_cast<tpal::TpalRoot*>(m->process(m->root())) : nullptr;
+    }
     // The client/server manager process of a station (tests inspect its service list).
     ClsvrMgr* clsvr(const Station& st) {
         process::ProcessorModule* m = sc_.net().module(st.app);

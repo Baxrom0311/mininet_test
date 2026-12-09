@@ -80,6 +80,11 @@ inline constexpr std::int32_t kPortVoiceMcast = 105;
 inline constexpr std::int32_t kPortCustomTransport = 450;  // custom application `Transport Port` default
 std::int32_t service_port(AppKind k);
 
+// The `gna` field that carries a medium's called-party parameters: the real format has one
+// structure field per medium (`voice attributes` / `video attributes`), so ours has one string
+// field per medium (spec 6.1).
+const char* media_attr_field(AppType t);
+
 // `Application: Transport Protocol Specification` (spec 7.3): the per-application-type
 // attribute name and the protocol the `Default` row stands for. Shared by the server manager,
 // which reads them through the KP layer at run time, and by `load_configuration`, which reads
@@ -161,7 +166,8 @@ struct GnaRequest {
     std::string http_object_name;
     std::int32_t http_command = -1;
     std::string dest_server_name;
-    std::string attributes;             // voice/video attributes (our encoding, see media.hpp)
+    // The `voice attributes` / `video attributes` field, picked by `type` (see media.hpp).
+    std::string attributes;
 };
 
 // Creates the packet through the KP layer (op_pk_create_fmt + op_pk_nfd_set + total size).

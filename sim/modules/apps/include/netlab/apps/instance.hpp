@@ -49,23 +49,36 @@ TrafficStats register_traffic_stats(std::string_view group, std::string_view glo
                                     std::string_view annotation, bool with_received = true,
                                     bool with_sent = true);
 
-// Stable storage for the instance blocks a process hands to its children.
+// Stable storage for the instance blocks a process hands to its children. A block lives until
+// its last holder calls release(), so the footprint is the number of *concurrently live*
+// instances and not one block per application instance for the whole run.
+//
+// release() really frees the block instead of recycling it: a missed release or a missed
+// retain then shows up as a use-after-free under ASan rather than silently handing the same
+// block to two owners. The map is keyed by pointer, which is fine for determinism because the
+// store is never iterated - only add, release, clear and size.
 template <class T>
 class InstanceStore {
 public:
     T* add(T v) {
-        items_.push_back(std::make_unique<T>(std::move(v)));
-        return items_.back().get();
+        auto owned = std::make_unique<T>(std::move(v));
+        T* raw = owned.get();
+        items_.emplace(raw, std::move(owned));
+        return raw;
+    }
+    void release(T* p) {
+        if (p) items_.erase(p);
     }
     void clear() { items_.clear(); }
-    std::size_t size() const { return items_.size(); }
+    std::size_t size() const { return items_.size(); }  // live blocks
 
 private:
-    std::deque<std::unique_ptr<T>> items_;
+    std::map<T*, std::unique_ptr<T>> items_;
 };
 
 struct NamAppl;
 struct PhaseMem;
+struct TaskMem;
 
 // The node-wide information block (spec 7.4 step 2): what every application instance of this
 // node needs. Owned by the ClsvrMgr, handed down by pointer.
@@ -81,12 +94,18 @@ struct NodeInfo {
     ClsvrMgr* root = nullptr;
     // The per-instance blocks the profile managers hand to their application managers live
     // here, in the root process, because a manager may still end after its profile manager has
-    // destroyed itself.
+    // destroyed itself. The same holds for the custom application's task and phase blocks: a
+    // task manager or phase client can outlive the manager that created it (an application
+    // `Duration` that expires aborts the manager without tearing the children down).
     InstanceStore<NamAppl> instances;
+    // One reference to an application instance block; the block is freed by the last holder.
+    NamAppl* retain(NamAppl* a);
+    void release(NamAppl* a);
     // `Application: Destination Preferences` by symbolic name, for the HTTP page rows whose
     // `Location` is a symbolic server name of its own (spec 9.6).
     std::map<std::string, std::vector<tpal::ActualServer>, std::less<>> destinations;
     InstanceStore<PhaseMem> phase_instances;
+    InstanceStore<TaskMem> task_instances;
 };
 
 // One application row of a profile, resolved for this node (`GnaT_Nam_Appl`).
@@ -103,6 +122,10 @@ struct NamAppl {
     NodeInfo* node = nullptr;
     ProHandle owner{};  // the profile manager
     int end_code = 0;   // process interrupt code that reports "this instance finished"
+    // Holders of this block: the application manager plus every child block that points at it
+    // (one per client process, task manager or phase client). The block is freed when the last
+    // holder releases it.
+    int refs = 1;
     // The statistic annotation OPNET uses: "profile name / application name".
     std::string annotation() const { return profile_name + " / " + app_name; }
 };
@@ -113,6 +136,14 @@ struct NamProfile {
     std::vector<NamAppl> apps;
     int index = 0;
 };
+
+inline NamAppl* NodeInfo::retain(NamAppl* a) {
+    if (a) ++a->refs;
+    return a;
+}
+inline void NodeInfo::release(NamAppl* a) {
+    if (a && --a->refs <= 0) instances.release(a);
+}
 
 // What a custom-application task manager is created with (spec 11).
 struct TaskMem {

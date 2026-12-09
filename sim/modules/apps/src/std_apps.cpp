@@ -118,6 +118,7 @@ void StdClient::open_enter() {
     if (!open || !open->ok()) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "application session open failed", a.app_name);
         a.node->root->detach_client(app_id_);
+        release_mem();
         (void)kp::op_pro_destroy(self());
         return;
     }
@@ -196,7 +197,20 @@ void StdClient::close_enter() {
         if (mem_->response_time == ClientMem::ResponseTime::Upload) rt_upload_.write(rt);
     }
     a.node->root->detach_client(app_id_);
+    release_mem();
     (void)kp::op_pro_destroy(self());
+}
+
+// Hands the instance block back to the manager (which frees it) and destroys the manager when
+// it was only waiting for this last client.
+void StdClient::release_mem() {
+    if (!mem_) return;
+    StdManager* owner = mem_->owner;
+    const ProHandle owner_handle = mem_->owner_handle;
+    ClientMem* m = mem_;
+    mem_ = nullptr;
+    if (!owner) return;
+    if (owner->client_finished(m)) (void)kp::op_pro_destroy(owner_handle);
 }
 
 // ---- StdManager -------------------------------------------------------------------------------
@@ -276,13 +290,28 @@ std::string StdManager::pick_server() {
 }
 
 void StdManager::create_client(const char* model, ClientMem mem) {
+    mem.owner = this;
+    mem.owner_handle = self();
+    appl_->node->retain(mem.appl);
     ClientMem* m = mem_.add(std::move(mem));
     auto child = kp::op_pro_create(model, m);
     if (!child) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "cannot create an application client", model);
+        appl_->node->release(m->appl);
+        mem_.release(m);
         return;
     }
+    ++live_clients_;
     (void)kp::op_pro_invoke(*child, nullptr);
+}
+
+bool StdManager::client_finished(ClientMem* m) {
+    if (!m) return false;
+    NodeInfo* node = m->appl ? m->appl->node : nullptr;
+    if (node) node->release(m->appl);
+    mem_.release(m);
+    if (live_clients_ > 0) --live_clients_;
+    return ended_ && live_clients_ == 0;
 }
 
 void StdManager::spawn_enter() {
@@ -418,7 +447,16 @@ void StdManager::spawn_print() {
     }
 }
 
-void StdManager::end_enter() {}
+void StdManager::end_enter() {
+    // The real model's `end` state frees its memory and destroys the process (spec 9.1); ours
+    // can only go once its client processes are gone, because they own blocks of this store.
+    ended_ = true;
+    if (appl_) {
+        appl_->node->release(appl_);
+        appl_ = nullptr;
+    }
+    if (live_clients_ == 0) (void)kp::op_pro_destroy(self());
+}
 
 // ---- TransactionMgr ---------------------------------------------------------------------------
 
@@ -512,6 +550,8 @@ void TransactionMgr::open_enter() {
     if (!open || !open->ok()) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "application session open failed", a.app_name);
         a.node->root->detach_client(app_id_);
+        a.node->release(appl_);
+        appl_ = nullptr;
         (void)kp::op_pro_destroy(self());
         return;
     }
@@ -641,6 +681,8 @@ void TransactionMgr::send_close_enter() {
 void TransactionMgr::close_enter() {
     if (!appl_) return;
     appl_->node->root->detach_client(app_id_);
+    appl_->node->release(appl_);
+    appl_ = nullptr;
     (void)kp::op_pro_destroy(self());
 }
 

@@ -332,6 +332,8 @@ void VoiceMgr::open_enter() {
     if (!open || !open->ok()) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "voice: session open failed", a.app_name);
         a.node->root->detach_client(app_id_);
+        a.node->release(appl_);
+        appl_ = nullptr;
         (void)kp::op_pro_destroy(self());
         return;
     }
@@ -495,6 +497,8 @@ void VoiceMgr::close_enter() {
 void VoiceMgr::end_enter() {
     if (!appl_) return;
     appl_->node->root->detach_client(app_id_);
+    appl_->node->release(appl_);
+    appl_ = nullptr;
     (void)kp::op_pro_destroy(self());
 }
 
@@ -578,6 +582,8 @@ void VideoMgr::open_enter() {
     if (!open || !open->ok()) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "video: session open failed", a.app_name);
         a.node->root->detach_client(app_id_);
+        a.node->release(appl_);
+        appl_ = nullptr;
         (void)kp::op_pro_destroy(self());
         return;
     }
@@ -612,7 +618,8 @@ void VideoMgr::dispatch() {
                 (void)kp::op_pk_nfd_set_int32(*pk, "command", kCmdSetup);
                 (void)kp::op_pk_nfd_set_int32(*pk, "response count", 0);
                 (void)kp::op_pk_nfd_set_dbl(*pk, "response size", static_cast<double>(kVideoSetupBits));
-                (void)kp::op_pk_nfd_set(*pk, "attributes", packet::Value{outgoing_.encode()});
+                (void)kp::op_pk_nfd_set(*pk, media_attr_field(AppType::Video),
+                                        packet::Value{outgoing_.encode()});
                 (void)kp::op_pk_nfd_set(*pk, "app name", packet::Value{a.app_name});
                 (void)kp::op_pk_stamp(*pk);
                 traffic_.on_sent(kVideoSetupBits);
@@ -752,6 +759,8 @@ void VideoMgr::close_enter() {
 void VideoMgr::end_enter() {
     if (!appl_) return;
     appl_->node->root->detach_client(app_id_);
+    appl_->node->release(appl_);
+    appl_ = nullptr;
     (void)kp::op_pro_destroy(self());
 }
 

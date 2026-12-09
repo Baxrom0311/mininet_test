@@ -16,9 +16,13 @@
 
 namespace netlab::apps {
 
+class StdManager;
+
 // What a manager hands to one client process.
 struct ClientMem {
     NamAppl* appl = nullptr;
+    StdManager* owner = nullptr;   // the manager that owns this block
+    ProHandle owner_handle{};      // ... and its process handle
     AppType type = AppType::Custom;
     std::string server;    // chosen server name ("" = let TPAL pick a random host)
     std::int32_t port = 0;
@@ -50,6 +54,7 @@ private:
 
     void established();
     void arrival();
+    void release_mem();
 
     const process::FsmDef* table_;
     ClientMem* mem_ = nullptr;
@@ -82,6 +87,11 @@ public:
     static constexpr int kCodeSecond = -2;  // Email receive
     static constexpr int kCodeEnd = -3;
 
+    // A client process reports here, from its own `close` state, that it is finished: the
+    // block is freed and the manager is told whether it may now be destroyed (it may not
+    // destroy itself from inside this call - the caller does it).
+    bool client_finished(ClientMem* m);
+
 private:
     void init_enter();
     void dispatch();
@@ -106,6 +116,8 @@ private:
     SimTime end_{};
     DistAttr interarrival_, interarrival2_, size_, size2_, group_size_, group_size2_;
     double mix_ = 1.0;
+    int live_clients_ = 0;
+    bool ended_ = false;
     InstanceStore<ClientMem> mem_;
 };
 

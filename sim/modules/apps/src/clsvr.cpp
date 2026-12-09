@@ -377,6 +377,8 @@ void ClsvrMgr::spawn_passive_phase(const std::string& app_name) {
     auto child = kp::op_pro_create("gna_phase_cli", pm);
     if (!child) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "cannot create a passive phase client", app_name);
+        info_.phase_instances.release(pm);
+        info_.release(inst);
         return;
     }
     (void)kp::op_pro_invoke(*child, nullptr);
@@ -397,6 +399,7 @@ void ClsvrMgr::spawn_passive_media(AppKind kind, const std::string& app_name) {
     auto child = kp::op_pro_create(model, inst);
     if (!child) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "cannot create a called party", model);
+        info_.release(inst);
         return;
     }
     (void)kp::op_pro_invoke(*child, nullptr);
@@ -812,8 +815,10 @@ void ClsvrMgr::spawn_profile(std::size_t i) {
     auto child = kp::op_pro_create("gna_profile_mgr", mem);
     if (!child) {
         (void)kp::op_sim_error(process::SimErrorKind::Warning, "cannot create a profile manager", "");
+        profile_mem_.release(mem);
         return;
     }
+    st.mem = mem;
     st.manager = *child;
     st.running = true;
     profile_duration_ = st.duration;
@@ -825,6 +830,10 @@ void ClsvrMgr::destroy_profile_enter() {
     if (i >= profiles_.size()) return;
     ProfileState& st = profile_state_[i];
     st.running = false;
+    // The profile manager destroyed itself before sending this interrupt (spec 8.5), so its
+    // instance block can go.
+    profile_mem_.release(st.mem);
+    st.mem = nullptr;
     const ProfileDef& def = *profiles_[i].def;
     const SimTime now = kp::op_sim_time().value_or(SimTime{});
     if (def.pattern == RepetitionPattern::Serial && (st.unlimited || st.rep_index > 0)) {

@@ -135,10 +135,10 @@ std::vector<TaskDef> the_task() {
 }
 
 // Every profile runs every application at once, repeating until the end.
-ProfileDef busy_profile(const std::vector<AppDefinition>& apps) {
+ProfileDef busy_profile(const std::vector<AppDefinition>& apps, const char* start_time = "constant (100)") {
     ProfileDef p;
     p.name = "Busy";
-    p.start_time = "constant (100)";
+    p.start_time = start_time;
     p.mode = OperationMode::Simultaneous;
     p.duration = "End of Simulation";
     for (const AppDefinition& a : apps) {
@@ -158,16 +158,29 @@ struct Digest {
     bool operator==(const Digest&) const = default;
 };
 
-Digest run_scenario(std::uint64_t seed, std::uint32_t partitions, std::uint32_t threads) {
+struct Placement {
+    // Which partition holds the client and which the servers. The default (client 1, servers 0)
+    // is the only one the sweep used to exercise; `reversed` puts the client in partition 0 and
+    // the servers in partition 1, which is what makes a client session open in the same
+    // parallel window as the server's initialisation.
+    bool reversed = false;
+    const char* start_time = "constant (100)";
+};
+
+Digest run_scenario(std::uint64_t seed, std::uint32_t partitions, std::uint32_t threads, Placement pl = {}) {
     const auto apps = every_application();
     Options o;
     o.apps = apps;
-    o.profiles = {busy_profile(apps)};
+    o.profiles = {busy_profile(apps, pl.start_time)};
     o.client_profiles = {"Busy"};
     o.services = {ServiceRow{"All Services", true, 1000000, 1e-6}};
     o.seed = seed;
     o.partitions = partitions;
     o.threads = threads;
+    if (pl.reversed) {
+        o.client_partition = 0;
+        o.server_partition = 1;
+    }
     o.sim_duration = 400;
     AppScenario sc(o);
     const ObjId taskcfg = add_task_config(sc.net());
@@ -198,8 +211,11 @@ Digest run_scenario(std::uint64_t seed, std::uint32_t partitions, std::uint32_t 
     take(sc.server.app, "Server Performance.Load (tasks/sec)", process::kStatIndexNone);
     take(sc.client.tpal, "DDP.Session Delay (sec)", process::kStatIndexNone);
     take(sc.server.tpal, "DDP.Session Send Rate (bytes)", process::kStatIndexNone);
-    // the run must be clean
+    // The run must be clean, and the message log is part of the digest: op_sim_error(Warning)
+    // goes to the log, not to errors(), so a run in which every session silently failed to
+    // open would otherwise digest exactly like a healthy one.
     d.stats.push_back({"errors", {{static_cast<double>(sc.net().errors().size()), 0}}});
+    for (const std::string& line : sc.net().logs()) d.stats.push_back({"log:" + line, {}});
     return d;
 }
 
@@ -222,6 +238,28 @@ std::string first_difference(const Digest& a, const Digest& b) {
     return {};
 }
 
+// The number of errors the digest recorded, and the number of log lines it carries.
+double digest_errors(const Digest& d) {
+    for (const auto& [name, v] : d.stats)
+        if (name == "errors" && !v.empty()) return v[0].first;
+    return -1;
+}
+// Log lines that mean an application silently did not run. A few benign lines are expected
+// (a packet still in flight when its session closed, a self interrupt of a process that has
+// already destroyed itself), so the check names the signatures of the defects instead of
+// demanding an empty log.
+std::string digest_bad_log(const Digest& d) {
+    static constexpr std::string_view kBad[] = {"data for a closed session", "session open failed",
+                                                "no server for service", "host not found for service",
+                                                "cannot create"};
+    for (const auto& [name, v] : d.stats) {
+        if (!name.starts_with("log:")) continue;
+        for (std::string_view bad : kBad)
+            if (name.find(bad) != std::string::npos) return name;
+    }
+    return {};
+}
+
 std::size_t sample_count(const Digest& d) {
     std::size_t n = 0;
     for (const auto& [name, v] : d.stats) n += v.size();
@@ -235,9 +273,11 @@ TEST_CASE("the whole application stack is identical across partitions and thread
     const Digest base = run_scenario(2024, 1, 1);
     INFO("samples: " << sample_count(base));
     REQUIRE(sample_count(base) > 2000);
-    CHECK(base.stats.back().second[0].first == 0);  // no errors
-    for (auto [p, t] : {std::pair{1u, 2u}, std::pair{1u, 4u}, std::pair{2u, 1u}, std::pair{2u, 2u},
-                        std::pair{2u, 4u}, std::pair{2u, 8u}}) {
+    CHECK(digest_errors(base) == 0);
+    CHECK(digest_bad_log(base).empty());
+    for (auto [p, t] : {std::pair{1u, 2u}, std::pair{1u, 4u}, std::pair{1u, 8u}, std::pair{2u, 1u},
+                        std::pair{2u, 2u}, std::pair{2u, 4u}, std::pair{2u, 8u}, std::pair{4u, 1u},
+                        std::pair{4u, 2u}, std::pair{4u, 4u}, std::pair{4u, 8u}}) {
         INFO("partitions " << p << " threads " << t);
         const Digest r = run_scenario(2024, p, t);
         INFO(first_difference(base, r));
@@ -245,6 +285,48 @@ TEST_CASE("the whole application stack is identical across partitions and thread
     }
     const Digest other = run_scenario(2025, 1, 1);
     CHECK_FALSE(other == base);
+}
+
+TEST_CASE("the application stack is identical with the client and the servers swapped",
+          "[determinism]") {
+    // The shipped scaffolding always put the client in partition 1 and the servers in
+    // partition 0, so the sweep never exercised the placement in which a client event of the
+    // first window can precede the server's registration in another partition.
+    const Placement pl{/*reversed=*/true, "constant (100)"};
+    const Digest base = run_scenario(31, 1, 1, pl);
+    REQUIRE(sample_count(base) > 2000);
+    CHECK(digest_errors(base) == 0);
+    CHECK(digest_bad_log(base).empty());
+    for (auto [p, t] : {std::pair{2u, 1u}, std::pair{2u, 4u}, std::pair{4u, 2u}, std::pair{4u, 8u}}) {
+        INFO("partitions " << p << " threads " << t);
+        const Digest r = run_scenario(31, p, t, pl);
+        INFO(first_difference(base, r));
+        CHECK(r == base);
+    }
+}
+
+TEST_CASE("a profile that starts at t = 0 is reproducible across partitions", "[determinism]") {
+    // Every session of this scenario opens inside the very first parallel window, which is
+    // where the TPAL service list and the address map used to be written while another
+    // partition was already reading them: 50 runs of the identical configuration then produced
+    // two different results. With both registries derived by load_configuration before the run
+    // there is nothing left to race.
+    const Placement pl{/*reversed=*/true, "constant (0)"};
+    const Digest base = run_scenario(99, 2, 4, pl);
+    REQUIRE(sample_count(base) > 1000);
+    CHECK(digest_errors(base) == 0);
+    CHECK(digest_bad_log(base).empty());
+    for (int i = 0; i < 20; ++i) {
+        const Digest r = run_scenario(99, 2, 4, pl);
+        INFO("repeat " << i << ": " << first_difference(base, r));
+        CHECK(r == base);
+    }
+    for (auto [p, t] : {std::pair{1u, 1u}, std::pair{2u, 8u}, std::pair{4u, 8u}}) {
+        INFO("partitions " << p << " threads " << t);
+        const Digest r = run_scenario(99, p, t, pl);
+        INFO(first_difference(base, r));
+        CHECK(r == base);
+    }
 }
 
 TEST_CASE("FTP inter-request times and file sizes follow their distributions", "[statistics]") {

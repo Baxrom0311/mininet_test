@@ -40,6 +40,8 @@ All paths below are relative to `~/opnet_std/std/`.
 18. RFC comparison and known OPNET simplifications
 19. Acceptance tests
 20. Files inspected
+21. Corrections and implementation notes from the `apps` module (wave 3)
+22. Corrections from the wave-3 adversarial review of the `apps` module
 
 ---
 
@@ -426,6 +428,10 @@ indication or an open confirmation -> ind; any other request -> req; all return 
 2. Local port: if unspecified, scan from the current ephemeral counter (post-increment, start 1024,
    wrap to 1024 at the maximum); a port is usable if no OPEN session uses it; a CLOSED ACTIVE session
    record with that port is recycled. If specified, a CLOSED PASSIVE record with that port is recycled.
+   (Ours erases the record at the end of the CLOSE handling instead of keeping it CLOSED for recycling;
+   the observable behaviour is the same - a packet or a close for a session that is gone is refused
+   either way - and neither the per-packet lookups nor the memory grow with the number of sessions the
+   run has ever opened. See section 22.)
 3. Session record flags: OPEN; ACTIVE if the request flag is ACTIVE; a passive open is marked BOUND if
    another passive session already exists on the same local port (UDP never un-binds ports, so one
    bind per port). `rem_addr`, `rem_port`, `Type of Service`, application stream and module, local port
@@ -507,13 +513,13 @@ fields are modelling data only. `[F: applications/gna.pk.m decoded; tpal_app_sup
 | `response size` | double | 0 | size in bits of each response (after conversion by the sender) |
 | `echo required` | int | 0 | 1 = server first echoes the request at the request's size (remote login) |
 | `app name` | structure | unset | application definition name (string) |
-| `voice attributes` | structure | unset | called-party parameters at call setup |
+| `voice attributes` | structure | unset | called-party parameters at call setup (ours: a string, see section 21 item 12) |
 | `trans_sess_ptr` | int | 0 | - |
-| `video attributes` | structure | unset | called-party video parameters |
+| `video attributes` | structure | unset | called-party video parameters (ours: a string, see section 21 item 12) |
 | `list of sizes` | structure | unset | list of per-response sizes in bytes (email receive, remote login, HTTP cache) |
 | `type_of_request` | int | -4 | -2 entry, -3 query, -4 unspecified (database) |
 | `response delay` | double | 0 | explicit server processing time (custom application); negative = use server CPU |
-| `source prohandle`, `end marker`, `task index`, `phase index`, `custom app name`, `hit rate`, `request index` | - | - | custom-application plumbing |
+| `source prohandle`, `end marker`, `task index`, `phase index`, `custom app name`, `hit rate`, `request index` | - | - | custom-application plumbing (`custom app name` and `hit rate` are **not** carried by our format: back-end custom applications and the web cache are open items) |
 | `dest server name`, `http obj name`, `http pkt id`, `http command` | - | - | HTTP (cache, object group statistics, command) |
 | `application_info` | structure | unset | copy of the sender's application descriptor |
 | `apptrack_id` | int | unset | application delay tracking id |
@@ -719,7 +725,9 @@ and Heavy HTTP). `[F: gna_clsvr_mgr.pr.c start exit, open()]`
 `[F: gna_clsvr_mgr.pr.c arrival, process_request, service_time_compute, svc_compl, close_packet_send, stat_initialize, stats_update]`
 
 Arrival: segments are reassembled; a complete packet yields `command`, size, `type_of_request`,
-`service type`, `response count`, `echo required`, `app name`, `custom app name`/`hit rate`.
+`service type`, `response count`, `echo required`, `app name`, `custom app name`/`hit rate` (the last
+two are not carried by our `gna` format: back-end custom applications and the web cache are open items,
+see section 21 items 12 and 17) `[corrected]`.
 
 - A 1-byte (8-bit) packet with `command` = CLOSE is an explicit application close: it is destroyed and a
   CLOSE_CONFIRM packet is sent (format `gna`, size 64 bits, `command` 5) with the session ICI installed.
@@ -744,6 +752,12 @@ Arrival: segments are reassembled; a complete packet yields `command`, size, `ty
   `CPU Resource Parameters` attribute `Task Contention Mode` = `Contention Already Modeled` by default).
   Otherwise the job is done immediately: `Server Performance.Task Processing Time (sec)` = 0, and a
   CLOSE_CONFIRM if command = CLOSE.
+- `Load (requests/sec)` is a **job-occupancy step**, not an instantaneous pair `[corrected]`:
+  `gna_clsvr_mgr_job_create` writes 1.0 to `Server Performance.Load (requests/sec)` and to the
+  per-application `Load (requests/sec)`, and `gna_clsvr_mgr_job_destroy` - which runs after the service
+  time elapsed and the response went out - writes 0.0 to both. A server with a 0.05 s service time
+  therefore shows load 1 for 0.05 s, where a value-then-0.0-at-the-same-instant pair would show none
+  `[F: gna_clsvr_mgr.pr.c job_create, job_destroy]`.
 - `svc_compl`: locate the job by id; take the response packet; response size = its size; if more
   responses remain (`resp_count-- > 0`): the next response is a copy with size from `list of sizes` or
   the same size, its service time = `response_size / (8 P)` (no overhead) for standard apps, and it is
@@ -752,18 +766,26 @@ Arrival: segments are reassembled; a complete packet yields `command`, size, `ty
   sent (`Pkts_Sent` per segment) on stream 0 (to TPAL) with the session ICI installed. When the job is
   complete: if an application close was received and this was the last job (or the job carried the
   CLOSE command) send CLOSE_CONFIRM; write `Server Performance.Task Processing Time (sec)` = now - job
-  arrival time, and the per-application `Task Processing Time (sec)`; remove the job.
+  arrival time, and the per-application `Task Processing Time (sec)`; remove the job. Both samples are
+  written **once per completed job**, not once per response packet `[corrected]`: a multi-response
+  application (email receive, remote login, an HTTP cache list) keeps one job alive across all of its
+  responses and the job is only destroyed when the last one has left `[F: gna_clsvr_mgr.pr.c svc_compl,
+  the `job_ptr->result == OPC_NIL` branch]`.
 - `open` state: `no_of_act_sess++` and `Server Performance.Load (tasks/sec)` = count; per-application
   `Load (sessions/sec)` = count; for a passive session another passive session for the same service is
-  opened immediately (not for voice, video, ACE). The `close` state does `no_of_act_sess--` and writes
-  both statistics again, so despite its name the statistic is a gauge of the server sessions currently
-  open (not a cumulative count and not a rate) `[F: gna_clsvr_mgr.pr.c open and close states]`
-  `[corrected]`.
+  opened immediately (not for voice, video, ACE). The `close` state writes the per-application
+  `Load (sessions/sec)` with the **undecremented** count and only then does `no_of_act_sess--` and
+  writes `Server Performance.Load (tasks/sec)`, so on a close the per-application gauge lags the global
+  one by one `[corrected]` `[F: gna_clsvr_mgr_session_cleanup: stats_update (.., Num_Sess, (double)
+  no_of_act_sess, ..) precedes no_of_act_sess--]`. Despite its name the statistic is a gauge of the
+  server sessions currently open (not a cumulative count and not a rate).
 
 Per-application server statistics (dimensioned, annotation = application name, local): group
 `"Server <T>"` where T is `Remote Login`, `Email`, `Ftp`, `DB`, `Http`, `Print`: `Traffic Received
 (bytes/sec)`, `Traffic Received (packets/sec)`, `Traffic Sent (bytes/sec)`, `Traffic Sent (packets/sec)`
-(not for Print), `Load (sessions/sec)`, `Load (requests/sec)`, `Task Processing Time (sec)`; DB also
+(not for Print - `gna_clsvr_mgr_stat_initialize` guards both sent statistics with
+`strcmp (app_type, "Print")`, so a Print server registers neither of them), `Load (sessions/sec)`,
+`Load (requests/sec)`, `Task Processing Time (sec)`; DB also
 groups `Server DB Entry` and `Server DB Query` with the same names minus `Load (sessions/sec)`. Global:
 `<G>.Traffic Sent (packets/sec)`, `(bytes/sec)`, `Traffic Received (packets/sec)`, `(bytes/sec)` where G is
 `Remote Login`, `Email`, `Ftp`, `HTTP`, `Print` (received only), and `DB Entry`/`DB Query`.
@@ -1023,7 +1045,10 @@ inline: if the page has only row 0 the page is over. HTTP 1.1: for each row i >=
 nonnegative outcome(Object Size); group objects by server; per server reuse/spawn one session with
 command RTRV and the list of objects; if `Number of Pipelined Requests` N > 0 and the list is longer
 than N, only N are requested and the rest are queued on the session and sent in batches as each batch
-completes. HTTP 1.0: for each object a new connection with command RTRV+CLOSE; at most `Max Connections`
+completes. N <= 0 means every object of the page in one batch `[corrected]`: the attribute's symbol
+`All Inlined Objects in a Page` is -1, and a literal `0` must be read the same way (a limit of 0 would
+request nothing at all, so the page would never complete and every page interarrival would count as a
+user cancellation). HTTP 1.0: for each object a new connection with command RTRV+CLOSE; at most `Max Connections`
 (default 4) simultaneous sessions per server, excess objects queue and start when a session closes.
 
 objects retrieved: HTTP 1.0 counts objects; HTTP 1.1 sends the next queued batch or declares the page
@@ -1201,7 +1226,10 @@ rounded up to a whole packet - which is what acceptance test 28 expects (200 ms 
 frame per packet). `[F: mos_support.ex.c mos_compute_dejitter_buffer_size, mos_session init]`
 `[corrected]` Loss accounting in the receiver: a sequence
 gap of k counts k-1 lost and k total; a late (reordered) packet beyond the buffer counts as a dejitter
-loss; an in-order packet whose interarrival exceeds the dejitter delay counts as a dejitter loss.
+loss; an in-order packet whose interarrival exceeds the dejitter delay counts as a dejitter loss. The
+quantity compared with the dejitter delay is the difference of the two **arrival instants**, not of the
+two end-to-end delays `[corrected]`: a delay difference is the measured interarrival minus the sender's
+packet interval, and its sign flips when the delay drops while the real gap is long.
 `[F: gna_voice_calling_mgr.pr.c received_traffic_stats_write]`
 
 ## 11. Custom Application (manager level)
@@ -1238,6 +1266,11 @@ support layer). `[F: gna_custom_app_mgr.pr.c gna_ca_*; Oms_Dim_Stat_Reg name gre
 wait -> nxt_phase on phase complete, -> TO_action on phase timeout, -> abort on task abort; nxt_phase ->
 complete when completed phases == total phases; TO_action -> nxt_phase (skip to next phase) or complete
 (skip to next task); complete -> end if complete else abort. `[F: gna_task_mgr.pr.c]`
+The phase dependencies are **per phase**, not a count `[corrected]`: a phase whose `Start Phase After`
+is `Previous Phase` starts when its immediate predecessor is done, and the task completes when every
+phase is done. A layout such as {0: Previous Phase, 1: Previous Phase, 2: Application Starts} starts 0
+and 2 with the task, and phase 2 can finish first - using the number of finished phases as the index of
+the next one would then start phase 1 while phase 0 is still running.
 
 `gna_phase_cli` (`init` F, `wait` U, `complete?` F, `end` U): wait self-loops on response send,
 response packet send, connection closed; wait -> complete? on packet received, processing complete,
@@ -1335,18 +1368,19 @@ Ftp: `Command Mix (Get/Total)` (default 100%), `Inter-Request Time`, `File Size`
 Name` (`FTP Server`), ToS, RSVP, Back-End. Symbols: Low = 50%, exponential (3600), constant (1000);
 Medium = 50%, exponential (720), constant (5000); High = 50%, exponential (360), constant (50000).
 
-Http: `HTTP Specification` (symbol `HTTP 1.1`: Version 1.1, Max Connections 4, Max Idle Period constant
-(10), Number of Pipelined Requests `All Inlined Objects in a Page`, Request Size constant (350); symbol
-`HTTP 1.0`: Version 1.0, Max Idle Period None; `Microsoft Internet Explorer 5.0`: 1.1, Max Connections
-2, Pipelined 1; `Netscape Communicator 4.0`: Version 1.0, Pipelined 1, Max Connections not set by the
-symbol so the attribute default 4 applies `[F: application_config.pr.m decoded symbol rows]`),
+Http: `HTTP Specification` `[corrected]` - each symbol row sets only the attributes listed, everything
+else keeps the attribute default (Max Connections 4, Number of Pipelined Requests `All Inlined Objects
+in a Page`, Request Size constant (350)): symbol `HTTP 1.1`: Max Connections 2, Max Idle Period constant
+(10); symbol `HTTP 1.0`: Version 1.0, Max Idle Period None, Request Size constant (350);
+`Microsoft Internet Explorer 5.0`: Max Connections 2, Pipelined 1; `Netscape Communicator 4.0`: Version
+1.0, Pipelined 1 `[F: application_config.pr.m decoded symbol rows]`),
 `Page Interarrival Time` (s), `Page Properties` rows {`Object Size` (bytes, default symbol `Medium
 Image`; symbols `Small Image` = `uniform_int (10, 400)`, `Medium Image` = `uniform_int (500, 2000)`,
 `Large Image` = `uniform_int (2000, 10000)` `[F: application_config.pr.m]`), `Number of Objects` (default
 constant (5); symbol `Single Object` = constant (1); row 0 always 1), `Location` (`HTTP Server`),
 `Back-End Custom Application`, `Object Group Name` (`Not Used`/`HTTP Object`)}, `Server Selection`
-{`Initial Repeat Probability` (symbols Browse 0.6, Research 0.9, Search 0.3, None 1.0), `Pages Per
-Server` (exponential (10))}, RSVP, ToS. Symbols: Light Browsing = 1.1, exponential (720), page rows
+{`Initial Repeat Probability` `[corrected]` (symbols None 0.0, Search 0.3, Browse 0.6, Research 0.9;
+the attribute's own default is the symbol `Browse`, i.e. 0.6), `Pages Per Server` (exponential (10))}, RSVP, ToS. Symbols: Light Browsing = 1.1, exponential (720), page rows
 [constant (500)/constant (1)], [Small Image/constant (1)]; Heavy Browsing = 1.1, exponential (60),
 [constant (1000)/constant (1)]; Searching = exponential (10), [constant (1000)/1], [constant (1000)/
 constant (2)], repeat Search, pages exponential (2); Image Browsing = exponential (10), [constant
@@ -1373,12 +1407,18 @@ Quality = 30 fps + 352X240.
 Voice: `Silence Length` (symbol `default`: Incoming/Outgoing exponential (0.65)), `Talk Spurt Length`
 (`default`: exponential (0.352)), `Symbolic Destination Name` (`Voice Destination`), `Encoder Scheme`
 (symbol -> same incoming and outgoing scheme; default `G.711`), `Voice Frames per Packet` (default 1;
-menu 1/2/3/7/10), `Type of Service` (`Interactive Voice (6)` in the samples), RSVP, `Traffic Mix`,
+menu 1/2/3/7/10), `Type of Service` (default `Best Effort (0)`; only the four symbol rows
+`PCM Quality Speech`, `PCM Quality and Silence Suppressed`, `Low Quality Speech` and
+`Low Quality and Silence Suppressed` set `Interactive Voice (6)` - the GSM and IP Telephony rows do
+not, so `Voice over IP Call (GSM Quality)` runs at Best Effort) `[corrected]`, RSVP, `Traffic Mix`,
 `Signaling` (`None` / SIP / H.323), `Traffic Modeling` (`Control & Traffic Plane` / `Control Plane Only`),
 `Compression Delay` (0.02 s), `Decompression Delay` (0.02 s), `Conversation Environment` (Incoming /
 Outgoing, default `Land phone - Quiet room`). Symbols: PCM Quality Speech = G.711; PCM Quality and
 Silence Suppressed = G.711 (silence); Low Quality Speech = G.723.1 5.3K (+ silence variant); IP
-Telephony = G.729 A (+ silence); GSM Quality Speech = GSM FR (+ silence).
+Telephony = G.729 A (+ silence); GSM Quality Speech = GSM FR, and the silence-suppressed GSM symbol is
+spelled `GSM Qualtiy and Silence Suppressed` in the shipped model library - OPNET's own typo, which a
+scenario reproducing the real attribute string carries, so both spellings must resolve to
+`GSM FR (silence)` `[corrected]`.
 
 Custom: `Task Description` rows {`Task Name`, `Task Weight` (10)}, `Task Ordering` (`Serial
 (Ordered)`, `Serial (Random)` with `Number Of Used Tasks` default `Number of Specified Tasks`,
@@ -1493,8 +1533,12 @@ first packet 20 ms after connect (10 + 0 + 10 ms). With `Voice Frames per Packet
 | Cell phone in SUV or sedan | Mobility across geographical area | 80.73 | 3.24 | Adaptive |
 | Cell phone in convertible | Mobility across geographical area | 70.32 | 4.87 | Adaptive |
 
-All rows: `Id` D1 0.024, D2 0.11, D3 177.3; `Ie` rows {Codec G.729: 11/40/10; Default: 11/40/10}
-(the G.711 defaults 0/30/15 come from the code when the environment lacks a G.711 row). `MOS Advantage
+All rows: `Id` D1 0.024, D2 0.11, D3 177.3; `Ie` rows {row 0, labelled Codec `G.729`: 11/40/10; row 1,
+labelled `Default`: 11/40/10} `[corrected]`. `mos_init` picks the row by codec family alone - row 0 for
+the G.711 family, row 1 for every other codec - and never reads the row's `Codec` label, so a G.711 call
+in any shipped environment uses G1 = 11, G2 = 40, G3 = 10 even though row 0 is labelled G.729. The
+constants 0/30/15 (`MOS_DEFAULT_Ie_G711_*`) apply only when no Application Config node or no named
+environment is found (`mos_default_init`); there is no G.711 `Ie` row anywhere in the shipped table. `MOS Advantage
 Factors` rows (symbol `Default`, integer `Value`) `[F: application_config.pr.m hex-decoded]`:
 `Conventional Wirebound` 0, `Cellular Mobility in a Building` 5, `Mobility across geographical area`
 10, `Hard-to-reach locations` 20 (the ITU-T G.107 advantage-factor table). An environment whose
@@ -1520,15 +1564,25 @@ first packet would leave at t = 0 instead of at the start time) `[corrected]`, `
 on START (self code 0 at start time), init -> stop on DISABLED (self code 2 scheduled at the current
 time when start is infinite); generate -> generate on PACKET_GENERATE (code 1) with executive "generate
 packet"; generate -> stop on STOP (code 2 at stop time); the init -> generate transition also executes
-"generate packet". Generate state enter: draw the next interarrival (negative outcomes clamped to 0),
+"generate packet". Init state enter, at the end of the enabled branch (after the START and STOP
+interrupts were scheduled): draw the first interarrival and clamp a negative outcome to 0
+`[corrected]`. Generate state enter: draw the next interarrival (negative outcomes clamped to 0),
 schedule self code 1 at now + interarrival. Packet creation: `size = ceil(outcome(Packet Size))`;
 unformatted `op_pk_create(size)` or formatted with total size set; statistics `Generator.Traffic Sent
 (packets/sec)` (1 then 0), `Generator.Traffic Sent (bits/sec)` (size then 0), `Generator.Packet Size
 (bits)` (size), `Generator.Packet Interarrival Time (secs)` (last drawn interarrival); send on stream 0.
 Stop state: cancel the pending generation event. Note the first packet is sent at the start time itself
-(the init -> generate transition executive), then packets follow at interarrival spacing.
+(the init -> generate transition executive), then packets follow at interarrival spacing. Because the
+transition executive writes whatever `next_intarr_time` currently holds and `init` drew it, the first
+`Packet Interarrival Time` sample is that first drawn value and the model consumes one draw more from
+the interarrival distribution than it sends packets `[corrected]`.
 
 ### 15.2 `bursty_source` (traf_gen, used by `ethernet_station_adv`)
+
+All four transition conditions test the interrupt **type** as well as the code
+(`intrpt_type == OPC_INTRPT_SELF && intrpt_code == ...`) `[F: bursty_source.pr.m #define block]`, and
+the model has no default transition: START is code 0, which is also the code of every stream interrupt,
+so a condition on the code alone would take an arriving packet for a START.
 
 Attribute `Traffic Generation Parameters` (symbol `Default`): `Start Time` constant (5.0) (`Never`
 disables; node table shows 5.0), `ON State Time` exponential (10.0), `OFF State Time` exponential
@@ -1745,7 +1799,11 @@ FTP / Email / Print / DB / Rlogin
     already modelled); `Server Ftp.Task Processing Time (sec)` sample = 0.05; with an HTTP request the
     delay is based on the response size, with FTP PUT on the request size. With the default `Overhead`
     1e-6 the service time is `0.05 + normal(1e-6, 1e-14)` (one extra RNG draw per job); with
-    `Overhead` 1e-3 it is `0.05 + normal(1e-3, 1e-8)`.
+    `Overhead` 1e-3 it is `0.05 + normal(1e-3, 1e-8)`, and with `Overhead` 1e-7 or 1.5e-6 the overhead
+    is still there and still has that mean (the attribute is a double, so a value below the sixth
+    decimal must not be lost) `[corrected]`. One `Task Processing Time (sec)` sample is written per
+    completed **job**, so an email receive group of 3 (one request, three response packets) and a
+    remote login command (echo plus host response) each produce exactly one sample `[corrected]`.
 21b. Default transport row: a server with `Supported Services` = one Custom application and the
     `Default` transport row registers two TPAL services (`tcp` and `udp`, same name, port 450 default)
     and one passive session per protocol; Voice and Video register `udp`, every other type `tcp`.
@@ -1756,7 +1814,14 @@ FTP / Email / Print / DB / Rlogin
     with equal default weights the split is 0.5 / 0.5.
 21d. `Server Performance.Load (tasks/sec)` is a gauge: after two client sessions open it reads 2; when
     one of them closes (CLOSE_CONFIRM path or TPAL close indication) the next sample is 1, not 2 and
-    not a rate; the per-application `Server Ftp.Load (sessions/sec)` follows the same sequence.
+    not a rate. The per-application `Server Ftp.Load (sessions/sec)` follows the same sequence on an
+    open but **lags by one on a close** - it is written before the session count is decremented, so
+    the close samples read 2 then 1 where the global gauge reads 1 then 0 `[corrected]`.
+21e. `Load (requests/sec)` is a job-occupancy step: a single FTP GET with a 0.05 s service time writes
+    1.0 when the job is created and 0.0 when it is destroyed, 0.05 s later - two samples at different
+    times, not a value and a 0.0 at the same instant `[corrected]`.
+21f. A Print service registers no `Server Print.Traffic Sent (bytes/sec)` and no
+    `(packets/sec)` statistic at all (the real model guards both with `strcmp (app_type, "Print")`).
 
 HTTP
 22. Light Browsing page (row 0 constant (500), row 1 Small Image x constant (1)), HTTP 1.1: a page is one
@@ -1767,8 +1832,10 @@ HTTP
     same server; each object uses a new connection; queued objects start when a connection closes.
 24. A new page starting while the previous page is downloading increments `User Cancelled Connections`
     and aborts the open connections.
-25. Initial Repeat Probability 1.0 (None) and Pages Per Server constant (3): four consecutive pages go
-    to the same server before a new weighted choice.
+25. Initial Repeat Probability 1.0 (an explicit 1.0 or the symbol `Research` at 0.9, **not** `None`,
+    which is 0.0) and Pages Per Server constant (3): four consecutive pages go to the same server
+    before a new weighted choice `[corrected]`. The attribute's own default is the symbol `Browse`
+    = 0.6, so the shipped Web Browsing definitions repeat only 60% of the time.
 
 Voice / Video
 26. G.711, 1 frame per packet, no silence suppression: packets of 80 bytes every 10 ms starting 20 ms
@@ -1778,7 +1845,10 @@ Voice / Video
 28. Voice `Packet End-to-End Delay` on a lossless network with one-way delay D equals D + 0.02 + 0.02
     + 0.02 (two 10-ms intervals plus compression and decompression delays of 0.02 each); jitter is 0
     for constant network delay; MOS with zero loss and that delay matches the E-model formula with the
-    Quiet room constants (R0 94.77, Is 1.43, Id from D1/D2/D3, Ie G.711 0/30/15, dejitter 200 ms fixed).
+    Quiet room constants (R0 94.77, Is 1.43, Id from D1/D2/D3, dejitter 200 ms fixed, and Ie row 0 of
+    the environment = 11/40/10, so Ie = 11 at zero loss) `[corrected]`. A one-off arrival gap longer
+    than the dejitter delay raises `MOS Dejitter Loss Rate` even when the end-to-end delay does not
+    grow, because the test is on the arrival instants.
 29. Video Low Resolution: frames of 17280 bytes (138240 bits) every 0.1 s in both directions, segmented
     at the default 64000-bit Segment Size into 3 TPAL packets (64000, 64000, 10240 bits) per frame
     (`Video Calling Party.Traffic Sent (packets/sec)` counts one sample per frame, the TPAL session
@@ -1801,11 +1871,14 @@ Generators
     time); with Stop Time 15 the last packet is the one at t = 14: the STOP interrupt of t = 15 was
     scheduled first (in `init`) and is processed before the generation interrupt of the same instant,
     which `stop` cancels `[corrected]`; `Generator.Packet Interarrival Time (secs)` samples equal the
-    drawn interarrivals (the first sample is 0: that packet is generated by the start transition,
-    before any interarrival was drawn).
+    drawn interarrivals, including the first one, which `init` drew before scheduling the start
+    interrupt - with the default `constant (1.0)` every sample is 1.0 `[corrected]`.
 31. bursty_source with constant (5) start, ON constant (10), OFF constant (90), interarrival constant
     (1), size constant (1024) bytes: first packet at t = 95 (after the first OFF period), then every 1 s
     until t < 105, next ON at 195; packets are 8192 bits.
+31b. A packet arriving on an input stream of a `bursty_source` is not a START: the ON/OFF schedule must
+    not shift to the arrival instant. The model has no transition for it, so it is reported as an
+    unexpected interrupt - which is what the real model does too `[corrected]`.
 32. ethernet_mac_interface with Lowest = Highest = address 3 sends every packet to MAC 3; with the
     default symbols destinations are uniform over all valid end-node MACs excluding itself; mixed
     Broadcast/non-Broadcast bounds abort the simulation.
@@ -1886,12 +1959,19 @@ observable behaviour, and items marked **[reconcile]** must be agreed with anoth
    all of its initialisation in a forced `init` driven by begsim, and `gna_clsvr_mgr` reads its
    attributes at begsim and does the configuration (service registration, passive opens, profile
    scheduling) on one self interrupt of code -3 at t = 0.
-7. **[ours]** The configuration objects' registries (`Application Descriptions`,
-   `Profile Descriptions`, `Task Descriptions`, voice tables) are filled **before** the run by
-   `apps::load_configuration`, and the configuration process models skip their parse step when that
-   happened. Two partitions may process their t = 0 events in either order, so a registry written by
-   one node during the run and read by another node is not reproducible; with the registries filled
-   up front, nothing writes to them while the simulation runs.
+7. **[ours]** **Every** simulation-wide registry is filled **before** the run by
+   `apps::load_configuration`, and the process models that would otherwise write them skip that step
+   when it happened: the configuration objects' registries (`Application Descriptions`,
+   `Profile Descriptions`, `Task Descriptions`, voice tables), the **TPAL address map** (derived from
+   every `tpal_v3` module's `Address` attribute or its node's name) and the **TPAL service list**
+   (derived from every `gna_clsvr_mgr` module's `Application: Supported Services` rows, with the same
+   `All Services` expansion and `tcp+udp` split the server does at run time, and skipping a protocol
+   no transport interface child implements). Two partitions may process their t = 0 events in either
+   order, so a registry written by one node during the run and read by another node is not
+   reproducible: the service list and the address map used to be written during the run (`tpal_v3`'s
+   begsim interrupt and `gna_clsvr_mgr`'s t = 0 SERV_REG) and read during the run, which made a
+   profile that starts inside the first parallel window give two different results for the same seed.
+   With all of them filled up front, nothing writes to any registry while the simulation runs.
 8. **[ours]** The TPAL service list is kept in a deterministic total order (service, protocol, port,
    host, node) rather than in registration order, for the same reason. `tpal_serv_select` still
    draws U(0, total popularity) and walks the list, so the selection probabilities are the server
@@ -1952,3 +2032,72 @@ observable behaviour, and items marked **[reconcile]** must be agreed with anoth
     client's ToS (there is no ToS below TPAL on the Direct Delivery transport), and HTTP 1.1 keeps
     one connection per server as section 9.6 describes - it does not open a second one up to
     `Max Connections` while the first is busy (that limit is applied to HTTP 1.0 only).
+
+## 22. Corrections from the wave-3 adversarial review of the `apps` module
+
+Three independent reviewers (correctness, determinism/performance, OPNET fidelity and clean-room)
+rebuilt the module and tried to break it. What they found, and what changed. Items that corrected the
+text above are marked `[corrected]` in place; the entries here say what the behaviour is now.
+
+1. **The registries are no longer written during the run** (critical). See item 7 of section 21 for
+   the mechanism. A failed service or host lookup is now a *recoverable* error rather than a warning
+   log line, so an application whose session silently never opens shows up in `Network::errors()` and
+   cannot hide from a test that only checks that the run was clean.
+2. **Voice and video send their explicit CLOSE packet with a forced send.** `tpal::session_send` posts
+   a scheduled stream interrupt to the `tpal` module while `tpal::session_close` runs TPAL's CLOSE
+   request synchronously, so a CLOSE sent and a session closed in the same executive meant TPAL
+   destroyed the packet ("data for a closed session") and the peer kept streaming into a closed
+   session. The CLOSE now goes out with `op_pk_send_forced`, and a party that has closed sends
+   nothing more. (Our voice/video parties use the `gna` CLOSE packet because there is no RTP module
+   yet; see item 14 of section 21.)
+3. **HTTP `Number of Pipelined Requests` <= 0 means every object of the page** (section 9.6).
+4. **`Task Processing Time (sec)` is written once per completed job** and **`Load (requests/sec)` is a
+   job-occupancy step** (section 7.6).
+5. **The server `Overhead` keeps its double value.** It was read as a distribution string, failed to
+   parse, and was rebuilt from `std::to_string`, i.e. `%f` with six decimals: every value below 5e-7
+   became zero. The mean is now a double and the `normal(m, m^2/100)` the service time draws from is
+   built once per service row, numerically - which also removes a per-request format-and-parse from
+   the hot path.
+6. **A custom-application task that cannot start drives the chain.** An unknown task name (or a failed
+   `op_pro_create`) used to leave the serial order with nothing to wait for, so no later task ran and
+   the instance never completed. It now schedules its own completion.
+7. **`gna_task_mgr` tracks per-phase state** instead of counting finished phases (section 11).
+8. **`gna_phase_cli` keys the destination-side request state by (session, request index)** and gives
+   every response being paced out its own copy of the response parameters and its own packet counter,
+   so the Concurrent request/response pattern cannot overwrite a response that is still going out.
+9. **The MOS dejitter test compares arrival instants** (section 10.3).
+10. **`bursty_source`'s transition conditions require a self interrupt** (section 15.2).
+11. **`simple_source` draws the first interarrival in `init`** (section 15.1, acceptance test 30).
+12. **MOS Ie row 0 is 11/40/10** in every shipped environment (section 14, acceptance test 28).
+13. **`Initial Repeat Probability`: `None` is 0.0 and the attribute default is `Browse` = 0.6**
+    (section 12.1, acceptance test 25). The parser accepts the four symbols by name.
+14. **The `HTTP 1.1` symbol row sets Max Connections 2 and Max Idle Period only** (section 12.1).
+15. **Only the four PCM / Low Quality voice symbols carry `Type of Service` = Interactive Voice (6)**
+    (section 12.1).
+16. **The shipped symbol `GSM Qualtiy and Silence Suppressed`** (OPNET's own typo) is accepted
+    alongside the corrected spelling (section 12.1).
+17. **A Print server registers no `Traffic Sent` statistics** (section 7.6, acceptance test 21f).
+18. **The per-application `Load (sessions/sec)` is written before the session count is decremented**
+    (section 7.6, acceptance test 21d).
+19. **`voice attributes` and `video attributes` are two separate `gna` fields**, as in the real
+    format, instead of one merged `attributes` field; `custom app name` and `hit rate` are documented
+    as not carried (section 6.1, section 7.6).
+20. **Nothing grows with the simulated time any more.** TPAL erases a session record at the end of the
+    CLOSE handling and keeps the live sessions in a map keyed by id plus a map of the local ports in
+    use, so the per-packet session lookup is O(log n) over the *open* sessions instead of a linear
+    scan over every session the run has ever opened. A session resolves its peer output stream once,
+    when it learns its remote address, instead of going through the process-wide `AppsEnv` address map
+    - behind a single mutex - for every application packet; that lookup was serialising the whole
+    packet path and its aggregate throughput *fell* as threads were added. And the instance stores
+    free a block when its last holder releases it (the application instance blocks are reference
+    counted: the manager plus one reference per child block), so their footprint is the number of
+    *concurrently live* instances. `gna_ftp_mgr`/`gna_email_mgr`/`gna_print_mgr` and `gna_http_mgr`
+    destroy their process in their end state once their client processes are gone, as the real models'
+    `end` states do. The custom application's task and phase blocks moved into the root process,
+    because an application `Duration` that expires aborts the manager without tearing its children
+    down.
+21. **The determinism sweep covers 1/2/4 partitions x 1/2/4/8 threads, both placements (client in
+    partition 0 and in partition 1) and a profile that starts at t = 0**, and the digest contains the
+    message log as well as the error count - `op_sim_error(Warning, ...)` goes to the log, not to
+    `errors()`, so a run in which every session silently failed to open used to digest exactly like a
+    healthy one.

@@ -161,6 +161,7 @@ private:
         bool unlimited = false;
         double duration = -1;
         ProHandle manager{};
+        ProfileMem* mem = nullptr;  // freed when the profile manager is gone
         bool running = false;
     };
     std::vector<ProfileState> profile_state_;
