@@ -30,6 +30,8 @@ inline constexpr std::int32_t kAttrInfinite = -1;         // the "Infinite" attr
 inline constexpr std::int32_t kAttrDefaultHoldtime = -2;  // "3.5 x Interval"
 inline constexpr double kSwitchAfterFirstPacket = -1.0;   // the `First Packet` threshold/interval
 inline constexpr std::int32_t kAllInterfaces = -1;        // IPC_PIM_ALL_INTERFACES
+// The outgoing-interface value a child uses for "unicast this, let IP route it" (spec 19.5).
+inline constexpr std::int32_t kUnicastSend = -1;
 inline constexpr std::int32_t kComputeInterface = -2;     // IPC_PIM_COMPUTE_INTERFACE
 // "statically configured membership" / "deliver locally" (spec 9.5, 14.3). OPNET uses it as a
 // negative interface index, which `rte_minus` would then index an array with; we keep the value

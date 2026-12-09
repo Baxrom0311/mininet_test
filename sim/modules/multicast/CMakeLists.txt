@@ -1,7 +1,11 @@
 add_library(netlab_multicast
+    src/custom_mrp.cpp
     src/formats.cpp
+    src/igmp.cpp
     src/igmp_attrs.cpp
     src/mroute.cpp
+    src/node.cpp
+    src/pim.cpp
     src/pim_nbr.cpp
     src/registry.cpp
     src/rp.cpp)
@@ -11,6 +15,7 @@ target_link_libraries(netlab_multicast PUBLIC netlab_core netlab_kernel netlab_p
 
 add_executable(netlab_multicast_tests
     tests/test_formats.cpp
+    tests/test_igmp.cpp
     tests/test_igmp_attrs.cpp
     tests/test_mroute.cpp
     tests/test_pim_nbr.cpp
