@@ -845,3 +845,213 @@ Cross-checks that now hold on real data:
   provenance inside each file. The bucketed one carries our own network and node names - the
   layout and the numbers are measured, the example project's object names are its model content
   and are not reproduced.
+---
+
+## 13. Building the comparable scenario BY PROGRAM: the EMA recipe (2026-12-10)
+
+Section 12 ended with one blocker: no shipped scenario can be reproduced with our modules, and no
+scenario of ours existed on the reference side, so the first real comparison waited on a GUI
+session. It does not any more. The installation ships **`op_mkema`**, the compiler of its External
+Model Access (EMA) API, and a C compiler is now installed, so a scenario can be *written as a
+program*. Everything below is our own description of what we did; the programs themselves live
+outside this repository, with the reference tooling, in `~/netlab-oracles/opnet/ema/`.
+
+### Why a program and not the GUI
+
+A model file is binary (34 % printable), so hand-authoring one is not an option. The GUI is the
+other option and it is the wrong one for this project: a scenario clicked together once cannot be
+reviewed, cannot be diffed, cannot be rebuilt from a description and cannot be parameterised. An
+EMA program can. The scenario this section builds is 300 lines of C and takes its station count,
+bus geometry, interarrival and packet size on the command line.
+
+### The minimum recipe
+
+**1. Write `<base>.em.c`.** The suffix matters: `op_mkema` recognises an EMA application by
+`.em.c` / `.em.cpp`. The file includes `ema.h` (plus `opnet.h`, `opnet_emadefs.h` and
+`opnet_constants.h` for the `OPC_*` constants) and carries the `EMA_EXT_DECS` macro once, which
+declares the two globals every call sets: `EmaS_Oper_Status`
+(`EMAC_COMPCODE_SUCCESS` / `EMAC_COMPCODE_FAILURE`) and `EmaS_Error_Condition` (the message).
+Checking those two after each call is the whole error handling.
+
+**2. `Ema_Init (mode, argc, argv)` first.** Two traps, both paid for:
+
+* the `argc`/`argv` it takes are *preference* arguments, not the program's own. Handing it a plain
+  argument aborts the program with "command line flag (...) not preceded by a '-'". An EMA program
+  that wants its own command line calls `Ema_Init (mode, 0, (char **) 0)` and reads `argv` itself.
+* `OPC_NIL` is not declared by `ema.h` alone, so that null pointer is written as a plain one.
+
+`EMAC_MODE_ERR_PRINT` is the mode to use: a failing call prints why and returns instead of killing
+the program.
+
+**3. Create the model and its objects.** `Ema_Model_Create (MOD_NETWORK)` returns a model id;
+`Ema_Object_Create (model, <type>)` returns an object id. The network-domain types we need are
+`OBJ_NT_SUBNET_FIX`, `OBJ_NT_SUBNET_VIEW`, `OBJ_NT_NODE_FIXED`, `OBJ_NT_BU_LINK`, `OBJ_NT_TAP` and
+`OBJ_NT_POS` (a point, used for link paths).
+
+**4. Set attributes in ACV trios.** `Ema_Object_Attr_Set (model, object, <name>, <component>,
+<value>, ..., EMAC_EOL)` - attribute name, which *component* of it, and the value, repeated, closed
+by `EMAC_EOL`. `COMP_CONTENTS` is the value itself; `COMP_ARRAY_CONTENTS(i)` indexes an array
+attribute; `COMP_CONTENTS_TYPE` declares the type of a polymorphic attribute; `COMP_TOGGLE` sets an
+enabled/disabled attribute. A `textlist` attribute takes a `Prg_List*` from `prg_list_create()`,
+even when it is empty - and an empty one is still *required*, which is the fourth trap: a network
+model whose model-level attributes are unset is refused at write time with "unwritable due to
+incomplete model array (attr='view subnet')". `Ema_Model_Attr_Set (model, "ext fileset", ...,
+"keywords list", ..., "view subnet", <the subnet object>, "view index list", ..., EMAC_EOL)` is the
+minimum.
+
+**5. `Ema_Model_Write (model, "<base>")`** writes `<base>.nt.m` into the *primary model directory*
+and appends the path and the suffix itself; a path in the name is a mistake, exactly as with
+`-ov_file`. It returns `EMAC_COMPCODE_FAILURE` and says why.
+
+**6. Compile and run, inside the VM:**
+
+    op_mkema -m <base>                 ->  <base>.dev32.i0.em.x   (in the model directory)
+    <base>.dev32.i0.em.x <args>        ->  <base>.nt.m
+
+Both the source and the executable live in the model directory (`C:\Users\Docker\op_models`, the
+only `mod_dirs` entry), which is also where the model file lands - so a scenario is runnable the
+moment the program has run. `op_mkema -num_err <n>` prints the compiler's own errors.
+
+### The learning tool: let the simulator write the EMA code
+
+The single most useful call is **`Ema_Model_Code_Gen (model, "<out base>")`**: it reads an existing
+model and writes an EMA program that recreates it, object by object and attribute by attribute,
+into `<out base>.em.c`. A 20-line program that reads a model by name and calls it answers
+"which calls set this attribute, with which component and which value type" by *measurement*,
+without guessing from the manual - for the network domain, for a node model, for a process model
+and for a probe list alike. Every attribute name, type code and value form in the recipe below was
+read out of generated code, not inferred.
+
+It is also how the three facts below were established, each of which would have cost an afternoon
+of guessing:
+
+| what | value |
+|---|---|
+| the coax bus link model | `eth_coax`, `data rate` 10 000 000, `packet formats` "ethernet", `delay` in **s/m** (the shipped scenario uses 5.1282e-9 s/m = 0.65 c) |
+| the tap | model `eth_tap`, with `transmitter` / `receiver` set to the *hierarchical* module names `<node>.<module>`, `site` = the node object, `bus` = the bus-link object |
+| a station's promoted attributes | `Lowest`/`Highest Destination Address` (integer) and the compound `Traffic Generation Parameters` |
+
+### Setting a node's promoted attributes, including a compound one
+
+A fixed node object has only built-in attributes (`name`, `model`, `x position`, `subnet`, ...).
+Everything a node model *promotes* has to be declared on the object first:
+
+    Ema_Object_Prom_Attr_Set (model, node, "<attribute>", <properties object>);
+    Ema_Object_Attr_Set      (model, node, "<attribute>", COMP_CONTENTS, <value>, EMAC_EOL);
+
+The properties object is `OBJ_ATTR_PROPS` with `units`, `default value` (type and value),
+`comments` (a `Prg_List*`), `flags`, and `data type` - whose codes are **0 integer, 3 string,
+5 compound**. The names must match what the node model promotes exactly; the simulator discards
+values for promoted attributes it cannot match.
+
+A **compound** attribute's value is an `OBJ_ATTR_COMP_VALUE` object holding `count` and a `list`
+array of `OBJ_ATTR_COMP_OBJ` row objects, and each row gets its own fields the same way
+(`Ema_Object_Prom_Attr_Set` with a properties object, then `Ema_Object_Attr_Set`). Compounds nest:
+the traffic generator's parameters are one row with `Start Time`, `ON State Time`,
+`OFF State Time` and `Packet Generation Arguments`, and that last field is itself a compound value
+with one row carrying `Interarrival Time` and `Packet Size`. All four leaves are **distribution
+specification strings** - `"constant (0.01)"`, `"exponential (1.0)"` - so a *constant* process is
+set, not hoped for.
+
+**MEASURED, and it decides whether the comparison means anything: `Packet Size` is in BYTES.** The
+station model's own documentation calls it a packet length in bits. A `Packet Size` of
+`constant (1000)` produces a frame of 8208 bits on the wire (820.8 us at 10 Mbit/s), i.e. a payload
+of 8000 bits; `constant (125)` produces the 1208-bit frame this case is about. The first run is
+what said so, and it said so in the delay statistic to 17 digits.
+
+### The probe list, and the end of the bucket-grid caveat
+
+A probe list is a model like any other: `Ema_Model_Create (MOD_PROBES)`, model attribute
+`network name` = the network's base name, then one object per probe, written with
+`Ema_Model_Write` under the **same base name as the network** so that `-probe <name>` finds it.
+
+* `OBJ_PB_GSPROBE` (a global statistic): `group` + `statistic` as *separate* attributes -
+  `"Ethcoax"` and `"Delay (sec)"`, not the composed `"Ethcoax.Delay (sec)"`.
+* `OBJ_PB_SPROBE` (a node statistic): `subnet`, `node`, `module`, `group`, `statistic`, each its
+  own attribute. `"*"` is accepted as a wildcard in `subnet`/`node`.
+* both take `vector data` (toggle), `draw style`, a `pos` (`OBJ_PB_POS`) and - the one that
+  matters - **`capture mode`**.
+
+`capture mode` settles the caveat section 12 left open. Its values are `"normal"`,
+`"sample/<n>"`, `"bucket/<n>/<mode>"` and `"glitch removal"`, and **`"normal"` records every
+sample**. The 101-point bucket grid read on 2026-12-10 was not a property of the probe route: the
+shipped probe file sets `bucket/default total/time average` on its probes. With `capture mode
+"normal"` a probe-collected vector is the raw sample series, reducible with exactly our own
+arithmetic. The three local statistics of `eth-coax-bus-csmacd` therefore need no caveat any more.
+
+### What a probe-collected local statistic is called
+
+MEASURED on our own scenario, correcting section 12's reading:
+
+    <subnet>.<node>.<module>.<group>.<statistic>     seg.s1.mac.Ethcoax.Traffic Received (bits/sec)
+    annotation column:  "<module> of <subnet>.<node>"
+
+The module **is** in the name when the probe names a module. The earlier reading
+(`<network>.<node>.<group>.<statistic>`) came from the shipped probe file, whose probes name no
+module. A global statistic keeps its bare `<group>.<statistic>`.
+
+### `-vector_patterns` takes ONE pattern per invocation
+
+Section 5 recorded, as a guess, that a `<string list>` preference takes one comma-separated value.
+MEASURED 2026-12-10, on a container that holds all four statistics: it does not, and the failure is
+silent.
+
+| form | result |
+|---|---|
+| `-vector_patterns "a"` (one pattern, fully qualified or with a LEADING `...`) | works |
+| `-vector_patterns "a,b"` | **empty export** - no rows, no error, exit 0 |
+| `-vector_patterns "a" -vector_patterns "b"` | only `b` is exported (a second assignment of the same preference, as the help says) |
+| `-vector_patterns "...Ethcoax..."` (leading **and** trailing `...`) | **empty export** |
+
+So a multi-statistic capture is one conversion per pattern of the same result container.
+`fetch_reference.sh` now does that, checks each conversion on its own and names the pattern that
+came back empty, and concatenates the bodies: a series export is one block per statistic (an empty
+line, the preamble, the column header, the rows), so several single-statistic exports concatenate
+into byte-for-byte the layout of one multi-statistic export, and the parser needs no change.
+
+### The scenario, in our own words
+
+`nlcoax.em.c <base> <bus delay s/m> <spacing m> <stations> <interarrival s> <packet bytes> <start s>`
+builds, for the arguments `NETLAB-ethcoax4 5e-9 50 4 0.01 125 0.1`:
+
+* a top-level global subnet `top`, and inside it a fixed subnet `seg` whose **grid unit is metres**
+  (`OPC_GRID_UNIT_METER`). The grid unit is load-bearing: the bus propagation delay is the link's
+  per-metre `delay` times the distance the kernel measures *along the bus*
+  (`OPC_TDA_BU_DISTANCE`), so the geometry has to be in units we chose;
+* four nodes `s0..s3` of model `nl_ethcoax_station` at x = 0, 50, 100, 150 m, y = 0;
+* one `eth_coax` bus link along y = 0 from x = -1 to x = 151 m, 10 Mbit/s, `delay` 5e-9 s/m, so
+  two adjacent taps are **250 ns** apart - the case's `tap_delay_s`;
+* one `eth_tap` per node at the node's own x, binding `s<i>.bus_tx0` and `s<i>.bus_rx0` to the bus;
+* per node: `Lowest` = `Highest Destination Address` = the neighbour's index (0->1, 1->2, 2->3,
+  3->2, so every frame travels exactly one tap spacing), and
+  `Traffic Generation Parameters` = Start Time `constant (0.1 + 0.0025 i)`, ON State Time
+  `constant (1e+06)` (longer than any run, so the source never leaves the ON state), OFF State Time
+  `constant (0)`, Interarrival Time `constant (0.01)`, Packet Size `constant (125)` bytes;
+* a probe list of the same base name with one global probe for `Ethcoax.Delay (sec)` and, per node,
+  four node probes (`Load (bits/sec)`, `Traffic Received (bits/sec)`, `Transmission Attempts`,
+  `Delay (sec)`) on module `mac`, all with `capture mode "normal"`.
+
+That the geometry came out exactly as intended is not an assumption: the frame delay the reference
+simulator reports is `1.2105e-4` s to every digit it prints, and `1.2105e-4 = (1000 + 208)/1e7 +
+2.5e-7`. A tap spacing other than 250 ns, or a payload other than 1000 bits, could not produce
+that number.
+
+### One installed model had to be repaired first
+
+The first run of the scenario aborted:
+
+    Multiple true transitions from state (DISCARD)
+    T (0.100821), EV (70), MOD (top.seg.s1.sink), PROC (sim_pro_err_transit)
+
+The `sink` process model of this installation is damaged. It carries two states that no sink needs
+(`st_12`, `st_13`) and a second **unconditional** transition out of `DISCARD` beside the original
+`DISCARD -> DISCARD` self transition, so the FSM is ambiguous on the first packet the sink
+receives. Its file is the only process model in the installed library whose header names this
+machine and revision 2 instead of the vendor's build host and revision 1, so it was modified in
+place at some point; no shipped example scenario uses a node model that contains a `sink` module,
+which is why nothing had hit it before. `nlfix.em.c` writes two repaired **copies** into the model
+directory and never touches the installation: `nl_sink` (the same model with that one transition
+destroyed) and `nl_ethcoax_station` (`ethcoax_station_adv` with its sink module's `process model`
+attribute pointed at `nl_sink`). The sink only discards packets and registers nothing this case
+compares, so the repair cannot move a compared number - but it is a change to the reference side
+and it is recorded here rather than left as a footnote.
