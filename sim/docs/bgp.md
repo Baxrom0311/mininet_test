@@ -208,6 +208,22 @@ belongs in the collision path (keep the configured record) and should be a `Devi
 * **The convergence statistics are triggers, not series.** All four trigger sites of spec 9.8 fire
   and are counted, and the four statistic names of 16.3 are declared, but the series themselves are
   produced by the shared `oms_routing_convergence` package, which spec 21.1 item 5 never read.
+* **Peer groups and attribute inheritance are configuration-time only** (spec 11.6). There is no
+  peer-group object in the reference either; `Use Neighbor Group` and `Use Neighbor Template` are
+  accepted and ignored, and a scenario that wants group semantics must expand the group into
+  per-neighbour rows itself. `bgp_neighbor_policy_info_copy` *is* implemented, in the inbound-open
+  path and in collision resolution, because those two sites need it.
+* **Per-prefix administrative distances are not implemented** (spec 9.1's
+  `bgp_per_prefix_distance_array`): a route takes the eBGP or iBGP administrative weight of its
+  address family, and the per-prefix override's column names were never decoded.
+* **The route-map configuration diagnostics of spec 13.9 are not wired.** The six writers are in
+  `LogKind`, but the "an invalid combination is corrected, not rejected" behaviour and the
+  substitute condition/operation it reports live in the shared policy engine's own
+  `ConfigError` sink, which BGP does not translate into those log kinds yet.
+* **Three cosmetic `op_*` gaps remain** in the `process` module (spec 19.5):
+  `op_pk_format_print_proc_set` (a packet dump that shows an UPDATE's structure fields),
+  `op_prg_log_handle_severity_set` (the configuration-error handle's explicit error severity) and
+  `op_prg_log_entry_write_options` (the one summary entry written with no event, time or node).
 * **The reference comparison of spec 20.12 is not done.** No scenario of ours has been run inside
   the reference simulator yet (see `sim/HANDOFF.md`), so the four scenarios and their 20 seeds
   remain to be captured.
