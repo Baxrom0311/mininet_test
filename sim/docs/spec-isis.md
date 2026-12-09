@@ -169,7 +169,10 @@ common route table as a routing process under the unique id derived from `IPC_DY
 ### 1.2 Stream wiring
 
 The `isis` module has exactly **one** outgoing stream, to `ip_encap`; `isis_sv_init` counts the
-outgoing stream associations and aborts the whole simulation (`op_sim_end`) if the count is not 1.
+outgoing stream associations with `op_topo_assoc_count` and, if the count is not 1, calls
+`isis_fatal_error`, which is a thin wrapper over `op_sim_end` — the whole simulation stops.
+(`isis_warn_error`, its companion, is a wrapper over `op_prg_odb_print_minor` and so is silent
+unless the interactive debugger is on. **VERIFIED** `isis/isis_error.ex.c`, read in full.)
 The stream's `src stream` attribute gives the index IS-IS later sends on
 (`IsisT_System::ip_outstrm`). Incoming packets arrive as stream interrupts; the model does not care
 which input stream index they came on. **VERIFIED** `[root.c]`.
@@ -241,8 +244,10 @@ level is active, so `IsisC_Level_1_2` satisfies both tests. Our port must keep t
 values or the `&` tests break. **VERIFIED** `[root.c]`, `[ls.ex]`.
 
 The PDU type values are the model's own contiguous 0-based ordering, **not** the ISO 10589 PDU type
-codes; they are what travels in the packet's `Type` field and in the modelled header.
-**VERIFIED** `[pdu.h]`.
+codes (which are 15, 16, 17, 18, 20, 24, 25, 26, 27); they are what travels in the packet's `Type`
+field and in the modelled header. `[pdu.h]`'s own comment on the enum asserts the opposite — that
+the values are from ISO 10589 — and is simply wrong; the values in the file are 0…9. A port should
+believe the values, not the comment. **VERIFIED** `[pdu.h]` (the enum body).
 
 ### 2.3 Metric limits and metric style `[const.h]` — **VERIFIED**
 
@@ -1151,9 +1156,14 @@ supports IPv6, do the same over `IsisC_TLV_Type_IS_IPv6_Neighbors`. Return true 
 
 The IS-Neighbours TLV a node puts in its own IIH lists every neighbour of that (interface, level)
 whose state is `Initializing` **or** `Up` and whose address-family support intersects the TLV's
-family, identified by that neighbour's system id with a zero circuit byte appended. Metric, address
-and interface index are deliberately left unset in an IIH's neighbour entries.
-**VERIFIED** `[intf.ex]` (`isis_interface_iih_nbr_list_get`).
+family, identified by that neighbour's system id with a zero circuit byte appended. The metric,
+address and interface index of an IIH's neighbour entries are deliberately not filled in — which in
+practice means the metric is `ISISC_INVALID_METRIC` (2³² − 1, the value
+`isis_system_neighbor_create` initialises it to) and the address and interface index are whatever the
+pooled allocator last left there. Nothing reads them on the receive side, which only looks at
+`nbr_id_ptr` (§7.2), so the values do not matter — but a port must not *rely* on their being zero
+either. **VERIFIED** `[intf.ex]` (`isis_interface_iih_nbr_list_get`), `[sys.ex]`
+(`isis_system_neighbor_create`).
 
 ### 7.3 Acceptance checks on a received IIH — **VERIFIED** `[intf.ex]` (`isis_interface_iih_pdu_check`)
 
@@ -1264,7 +1274,7 @@ for each neighbour n on this (interface, level), in list order:     # NO state c
     mt |= n->nbr_ip_ver_support
     if n supports IPv4: append an IS-Neighbours entry
         { nbr_id = n->system_id with a zero byte appended, metric = 0,
-          nbr_addr = n->nbr_address, intf_index left at 0 }
+          nbr_addr = n->nbr_address, intf_index NOT set (pooled memory, see §7.2) }
     if n supports IPv6: the same into the IS IPv6 Neighbours list, with the link-local address
 if mt covers IPv4:
     insert at the HEAD of the IPv4 list an entry for the DIS itself
@@ -1776,6 +1786,14 @@ Three things to flag for the port:
 * The self-LSP case (A) is the **sequence-number recovery** mechanism: a router that sees a higher
   sequence number for its own LSP jumps its counter to that value + 1 and re-floods. It does not
   regenerate the content, only renumbers the stored copy.
+* "Comes from us" is tested as `isis_id_compare(system_id, lsp_id, system_id_len) == 0`, a prefix
+  comparison over the system-id length only (§3.1), so case A also catches a router's own
+  **pseudonode** LSPs — their ids start with the same system id. When it does, the counter it jumps
+  is `level_control->next_lsp_seq_num`, the counter for the router's *own* LSP, **not**
+  `next_psn_seq_num` (§11.3). A port that keeps the two counters separate, as OPNET does, inherits
+  this: a returning copy of our pseudonode LSP with a higher sequence number pushes the router-LSP
+  counter forward, and the next router LSP jumps its sequence number accordingly. **VERIFIED**
+  `[ls.ex]`, `[defs.h]`, and §3.1's comparison semantics.
 * In case C the variable `existing` has been **reassigned** by the install in case B to the *old*
   LSP that `lsp_install` returned (which is `nil` for a brand-new LSP). So after a successful
   install of a brand-new LSP the first branch is taken because `existing == nil`; after a successful
@@ -2394,9 +2412,16 @@ destroy the ICI and the info
 
 So the external route list holds one `IsisT_Inet_Ext_Reach_Info` per prefix (prefix, metric, up/down
 bit, interface index), it is rebuilt from IP's redistribution decisions, and §13.4 copies it into
-every level-2 LSP. `isis_ext_route()` (the `EXT_ROUTE` transition action) wraps this and then
-schedules the LS change with `ISISC_LS_L2_EXT_ROUTE_CODE` (11) — **UNVERIFIED** for the scheduling
-site, VERIFIED for the code's membership in the `LS_CHANGE` condition.
+every level-2 LSP.
+
+The wrapper around it, now **VERIFIED** `[root.c]` in full: the `EXT_ROUTE` transition action
+`isis_ext_route()` fetches the interrupt's ICI and calls `isis_ext_route_process(ici)`, which first
+checks the ICI's format name is exactly `ip_ext_route` and **silently returns** (leaking nothing,
+processing nothing) if it is not; otherwise it runs `isis_ext_route_info_process` above and, if that
+returned "redistribute" **and** `isis_ls_change_ext_evh` has no pending event, posts
+`op_intrpt_schedule_self(op_sim_time(), ISISC_LS_L2_EXT_ROUTE_CODE)` — a self interrupt with code 11
+at the **current** time, with no delay of its own, which the `LS_CHANGE` condition then picks up and
+§4.2 damps by 0.1 s / 0.5 s.
 
 The `up_bit` field of `IsisT_IPv6_Reach_Info` (the RFC 5308 up/down bit used for leak-loop
 prevention) exists in the structure and is never set or read. **VERIFIED** `[defs.h]`, grep.
@@ -3023,9 +3048,13 @@ minor diagnostic is written.
 
 **T-10 Area mismatch forces level 2.** Two level-1-2 routers with **different** area ids on one
 point-to-point link. Their level-1 adjacency never forms; the level-2 adjacency does. With
-`Circuit Type = Level-1-only` on either side, no adjacency forms at all and no packet-discard log
-entry is written (the rejection is traced only, §7.3). A **Level-2 LAN IIH** between two different
-areas is accepted without any area check.
+`Circuit Type = Level-1-only` on either side, no adjacency reaches `Up` and no packet-discard log
+entry is written (the rejection is traced only, §7.3) — but a **neighbour object is still created**
+on each side and stays in `Initializing` for the whole run, because the ISH is not an IIH and so
+never goes through `isis_interface_iih_pdu_check`, and a neighbour in `Initializing` has no hold
+timer (§6.2). Assert all three: zero `Up` adjacencies, exactly **1** neighbour process per router,
+and that it is still alive at the end of the run. A **Level-2 LAN IIH** between two different areas
+is accepted without any area check.
 
 **T-11 Header check.** Send a PDU whose `id_length` is 4 to a router with `System ID Length = 6`:
 it is dropped and exactly **1** `Packet_Discards` log entry is written. `id_length = 0` is read as 6
