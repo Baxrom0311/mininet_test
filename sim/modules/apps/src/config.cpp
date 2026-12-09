@@ -543,48 +543,55 @@ std::vector<std::pair<std::string, double>> default_advantage_factors() {
 
 // ---- attribute reading helpers ---------------------------------------------------------------
 
+// The attribute readers work on the Network, not on the KP layer, so the configuration tables
+// can be parsed both from inside the configuration process model and before the run starts
+// (load_configuration). See the note on load_configuration in config.hpp.
 namespace {
-std::string rstr(ObjId o, std::string_view n, std::string def = {}) {
-    if (auto v = kp::op_ima_obj_attr_get_str(o, n)) return *v;
+std::string rstr(const Network& net, ObjId o, std::string_view n, std::string def = {}) {
+    if (auto v = net.attr(o, n))
+        if (auto s = process::attr_as_string(*v)) return *s;
     return def;
 }
-double rdbl(ObjId o, std::string_view n, double def) {
-    if (auto v = kp::op_ima_obj_attr_get_dbl(o, n)) return *v;
+double rdbl(const Network& net, ObjId o, std::string_view n, double def) {
+    if (auto v = net.attr(o, n))
+        if (auto d = process::attr_as_double(*v)) return *d;
     return def;
 }
-int rint(ObjId o, std::string_view n, int def) {
-    if (auto v = kp::op_ima_obj_attr_get_int32(o, n)) return static_cast<int>(*v);
+int rint(const Network& net, ObjId o, std::string_view n, int def) {
+    if (auto v = net.attr(o, n))
+        if (auto i = process::attr_as_int(*v)) return static_cast<int>(*i);
     return def;
 }
-bool rbool(ObjId o, std::string_view n, bool def) {
-    if (auto v = kp::op_ima_obj_attr_get_toggle(o, n)) return *v;
+bool rbool(const Network& net, ObjId o, std::string_view n, bool def) {
+    if (auto v = net.attr(o, n))
+        if (auto b = process::attr_as_toggle(*v)) return *b;
     return def;
 }
 // Rows of a compound attribute `name` of `owner`.
-std::vector<ObjId> rows(ObjId owner, std::string_view name) {
+std::vector<ObjId> rows(const Network& net, ObjId owner, std::string_view name) {
     std::vector<ObjId> v;
-    auto comp = kp::op_ima_obj_attr_get_objid(owner, name);
-    if (!comp) return v;
-    auto n = kp::op_topo_child_count(*comp, ObjType::Generic);
-    if (!n) return v;
-    for (int i = 0; i < *n; ++i)
-        if (auto c = kp::op_topo_child(*comp, ObjType::Generic, i)) v.push_back(*c);
+    auto a = net.attr(owner, name);
+    if (!a) return v;
+    auto comp = process::attr_as_objid(*a);
+    if (!comp || !net.valid(*comp)) return v;
+    for (ObjId c : net.object(*comp).children)
+        if (net.object(c).type == ObjType::Generic) v.push_back(c);
     return v;
 }
-void read_backend(ObjId row, std::string_view prefix, BackEndCustom& b) {
-    b.app_name = rstr(row, std::string(prefix) + "Back-End Custom Application");
-    b.probability = rdbl(row, std::string(prefix) + "Back-End Execution Probability", 1.0);
+void read_backend(const Network& net, ObjId row, std::string_view prefix, BackEndCustom& b) {
+    b.app_name = rstr(net, row, std::string(prefix) + "Back-End Custom Application");
+    b.probability = rdbl(net, row, std::string(prefix) + "Back-End Execution Probability", 1.0);
 }
-PhaseTraffic read_traffic(ObjId row, const std::string& prefix, const PhaseTraffic& def) {
+PhaseTraffic read_traffic(const Network& net, ObjId row, const std::string& prefix, const PhaseTraffic& def) {
     PhaseTraffic t = def;
-    t.initialization_time = rstr(row, prefix + "Initialization Time", t.initialization_time);
-    t.request_count = rstr(row, prefix + "Request Count", t.request_count);
-    t.interrequest_time = rstr(row, prefix + "Interrequest Time", t.interrequest_time);
-    t.packet_size = rstr(row, prefix + "Packet Size", t.packet_size);
-    t.packets_per = rstr(row, prefix + "Packets Per", t.packets_per);
-    t.interpacket_time = rstr(row, prefix + "Interpacket Time", t.interpacket_time);
-    t.processing_time = rstr(row, prefix + "Request Processing Time", t.processing_time);
-    t.server_job_name = rstr(row, prefix + "Server Job Name", t.server_job_name);
+    t.initialization_time = rstr(net, row, prefix + "Initialization Time", t.initialization_time);
+    t.request_count = rstr(net, row, prefix + "Request Count", t.request_count);
+    t.interrequest_time = rstr(net, row, prefix + "Interrequest Time", t.interrequest_time);
+    t.packet_size = rstr(net, row, prefix + "Packet Size", t.packet_size);
+    t.packets_per = rstr(net, row, prefix + "Packets Per", t.packets_per);
+    t.interpacket_time = rstr(net, row, prefix + "Interpacket Time", t.interpacket_time);
+    t.processing_time = rstr(net, row, prefix + "Request Processing Time", t.processing_time);
+    t.server_job_name = rstr(net, row, prefix + "Server Job Name", t.server_job_name);
     return t;
 }
 }  // namespace
@@ -593,63 +600,63 @@ PhaseTraffic read_traffic(ObjId row, const std::string& prefix, const PhaseTraff
 
 namespace {
 
-AppDefinition parse_application_row(ObjId row) {
+AppDefinition parse_application_row(const Network& net, ObjId row) {
     AppDefinition d;
-    d.name = rstr(row, "Name");
-    const std::string kind = rstr(row, "Description");
+    d.name = rstr(net, row, "Name");
+    const std::string kind = rstr(net, row, "Description");
     if (auto k = app_kind_from(kind)) d.kind = *k;
     d.symbolic_server = default_symbolic_server(d.kind);
-    const std::string sym = rstr(row, "Symbol");
+    const std::string sym = rstr(net, row, "Symbol");
     if (!sym.empty()) (void)apply_app_symbol(d, sym);
-    d.tos = static_cast<std::int32_t>(rint(row, "Type of Service", 0));
-    d.symbolic_server = rstr(row, "Symbolic Server Name", d.symbolic_server);
+    d.tos = static_cast<std::int32_t>(rint(net, row, "Type of Service", 0));
+    d.symbolic_server = rstr(net, row, "Symbolic Server Name", d.symbolic_server);
     switch (d.kind) {
         case AppKind::Database: {
             DatabaseDef& x = d.database;
-            x.transaction_mix = rdbl(row, "Transaction Mix", x.transaction_mix);
-            x.interarrival = rstr(row, "Transaction Interarrival Time", x.interarrival);
-            x.size = rstr(row, "Transaction Size", x.size);
-            read_backend(row, "", x.back_end);
+            x.transaction_mix = rdbl(net, row, "Transaction Mix", x.transaction_mix);
+            x.interarrival = rstr(net, row, "Transaction Interarrival Time", x.interarrival);
+            x.size = rstr(net, row, "Transaction Size", x.size);
+            read_backend(net, row, "", x.back_end);
             break;
         }
         case AppKind::Email: {
             EmailDef& x = d.email;
-            x.send_interarrival = rstr(row, "Send Interarrival Time", x.send_interarrival);
-            x.send_group_size = rstr(row, "Send Group Size", x.send_group_size);
-            x.recv_interarrival = rstr(row, "Receive Interarrival Time", x.recv_interarrival);
-            x.recv_group_size = rstr(row, "Receive Group Size", x.recv_group_size);
-            x.email_size = rstr(row, "E-Mail Size", x.email_size);
-            read_backend(row, "", x.back_end);
+            x.send_interarrival = rstr(net, row, "Send Interarrival Time", x.send_interarrival);
+            x.send_group_size = rstr(net, row, "Send Group Size", x.send_group_size);
+            x.recv_interarrival = rstr(net, row, "Receive Interarrival Time", x.recv_interarrival);
+            x.recv_group_size = rstr(net, row, "Receive Group Size", x.recv_group_size);
+            x.email_size = rstr(net, row, "E-Mail Size", x.email_size);
+            read_backend(net, row, "", x.back_end);
             break;
         }
         case AppKind::Ftp: {
             FtpDef& x = d.ftp;
-            x.command_mix = rdbl(row, "Command Mix (Get/Total)", x.command_mix);
-            x.inter_request = rstr(row, "Inter-Request Time", x.inter_request);
-            x.file_size = rstr(row, "File Size", x.file_size);
-            read_backend(row, "", x.back_end);
+            x.command_mix = rdbl(net, row, "Command Mix (Get/Total)", x.command_mix);
+            x.inter_request = rstr(net, row, "Inter-Request Time", x.inter_request);
+            x.file_size = rstr(net, row, "File Size", x.file_size);
+            read_backend(net, row, "", x.back_end);
             break;
         }
         case AppKind::Http: {
             HttpDef& x = d.http;
-            x.version = rint(row, "HTTP Version", x.version);
-            x.max_connections = rint(row, "Max Connections", x.max_connections);
-            x.max_idle_period = rstr(row, "Max Idle Period", x.max_idle_period);
-            x.pipelined_requests = rint(row, "Number of Pipelined Requests", x.pipelined_requests);
-            x.request_size = rstr(row, "Request Size", x.request_size);
-            x.page_interarrival = rstr(row, "Page Interarrival Time", x.page_interarrival);
-            x.initial_repeat_probability = rdbl(row, "Initial Repeat Probability", x.initial_repeat_probability);
-            x.pages_per_server = rstr(row, "Pages Per Server", x.pages_per_server);
-            const auto page_rows = rows(row, "Page Properties");
+            x.version = rint(net, row, "HTTP Version", x.version);
+            x.max_connections = rint(net, row, "Max Connections", x.max_connections);
+            x.max_idle_period = rstr(net, row, "Max Idle Period", x.max_idle_period);
+            x.pipelined_requests = rint(net, row, "Number of Pipelined Requests", x.pipelined_requests);
+            x.request_size = rstr(net, row, "Request Size", x.request_size);
+            x.page_interarrival = rstr(net, row, "Page Interarrival Time", x.page_interarrival);
+            x.initial_repeat_probability = rdbl(net, row, "Initial Repeat Probability", x.initial_repeat_probability);
+            x.pages_per_server = rstr(net, row, "Pages Per Server", x.pages_per_server);
+            const auto page_rows = rows(net, row, "Page Properties");
             if (!page_rows.empty()) {
                 x.pages.clear();
                 for (ObjId p : page_rows) {
                     HttpPageRow r;
-                    r.object_size = rstr(p, "Object Size", r.object_size);
-                    r.number_of_objects = rstr(p, "Number of Objects", r.number_of_objects);
-                    r.location = rstr(p, "Location", r.location);
-                    r.object_group_name = rstr(p, "Object Group Name");
-                    read_backend(p, "", r.back_end);
+                    r.object_size = rstr(net, p, "Object Size", r.object_size);
+                    r.number_of_objects = rstr(net, p, "Number of Objects", r.number_of_objects);
+                    r.location = rstr(net, p, "Location", r.location);
+                    r.object_group_name = rstr(net, p, "Object Group Name");
+                    read_backend(net, p, "", r.back_end);
                     x.pages.push_back(std::move(r));
                 }
             }
@@ -658,68 +665,196 @@ AppDefinition parse_application_row(ObjId row) {
         }
         case AppKind::Print: {
             PrintDef& x = d.print;
-            x.interarrival = rstr(row, "Print Interarrival Time", x.interarrival);
-            x.file_size = rstr(row, "File Size", x.file_size);
-            d.symbolic_server = rstr(row, "Symbolic Printer Name", d.symbolic_server);
+            x.interarrival = rstr(net, row, "Print Interarrival Time", x.interarrival);
+            x.file_size = rstr(net, row, "File Size", x.file_size);
+            d.symbolic_server = rstr(net, row, "Symbolic Printer Name", d.symbolic_server);
             break;
         }
         case AppKind::RemoteLogin: {
             RloginDef& x = d.rlogin;
-            x.inter_command = rstr(row, "Inter-Command Time", x.inter_command);
-            x.terminal_traffic = rstr(row, "Terminal Traffic", x.terminal_traffic);
-            x.host_traffic = rstr(row, "Host Traffic", x.host_traffic);
-            read_backend(row, "", x.back_end);
+            x.inter_command = rstr(net, row, "Inter-Command Time", x.inter_command);
+            x.terminal_traffic = rstr(net, row, "Terminal Traffic", x.terminal_traffic);
+            x.host_traffic = rstr(net, row, "Host Traffic", x.host_traffic);
+            read_backend(net, row, "", x.back_end);
             break;
         }
         case AppKind::Video: {
             VideoDef& x = d.video;
-            x.incoming_interarrival = rstr(row, "Incoming Stream Interarrival Time", x.incoming_interarrival);
-            x.outgoing_interarrival = rstr(row, "Outgoing Stream Interarrival Time", x.outgoing_interarrival);
-            x.incoming_frame_size = rstr(row, "Incoming Stream Frame Size", x.incoming_frame_size);
-            x.outgoing_frame_size = rstr(row, "Outgoing Stream Frame Size", x.outgoing_frame_size);
-            x.background_mix_percent = rdbl(row, "Traffic Mix", x.background_mix_percent);
-            d.symbolic_server = rstr(row, "Symbolic Destination Name", d.symbolic_server);
+            x.incoming_interarrival = rstr(net, row, "Incoming Stream Interarrival Time", x.incoming_interarrival);
+            x.outgoing_interarrival = rstr(net, row, "Outgoing Stream Interarrival Time", x.outgoing_interarrival);
+            x.incoming_frame_size = rstr(net, row, "Incoming Stream Frame Size", x.incoming_frame_size);
+            x.outgoing_frame_size = rstr(net, row, "Outgoing Stream Frame Size", x.outgoing_frame_size);
+            x.background_mix_percent = rdbl(net, row, "Traffic Mix", x.background_mix_percent);
+            d.symbolic_server = rstr(net, row, "Symbolic Destination Name", d.symbolic_server);
             break;
         }
         case AppKind::Voice: {
             VoiceDef& x = d.voice;
-            x.incoming_silence = rstr(row, "Incoming Silence Length", x.incoming_silence);
-            x.outgoing_silence = rstr(row, "Outgoing Silence Length", x.outgoing_silence);
-            x.incoming_talk = rstr(row, "Incoming Talk Spurt Length", x.incoming_talk);
-            x.outgoing_talk = rstr(row, "Outgoing Talk Spurt Length", x.outgoing_talk);
-            x.incoming_encoder = rstr(row, "Incoming Encoder Scheme", x.incoming_encoder);
-            x.outgoing_encoder = rstr(row, "Outgoing Encoder Scheme", x.outgoing_encoder);
-            x.frames_per_packet = rint(row, "Voice Frames per Packet", x.frames_per_packet);
-            x.background_mix_percent = rdbl(row, "Traffic Mix", x.background_mix_percent);
-            x.signaling = rstr(row, "Signaling", x.signaling);
-            x.control_plane_only = rbool(row, "Control Plane Only", x.control_plane_only);
-            x.compression_delay = rdbl(row, "Compression Delay", x.compression_delay);
-            x.decompression_delay = rdbl(row, "Decompression Delay", x.decompression_delay);
-            x.incoming_environment = rstr(row, "Incoming Conversation Environment", x.incoming_environment);
-            x.outgoing_environment = rstr(row, "Outgoing Conversation Environment", x.outgoing_environment);
-            d.symbolic_server = rstr(row, "Symbolic Destination Name", d.symbolic_server);
+            x.incoming_silence = rstr(net, row, "Incoming Silence Length", x.incoming_silence);
+            x.outgoing_silence = rstr(net, row, "Outgoing Silence Length", x.outgoing_silence);
+            x.incoming_talk = rstr(net, row, "Incoming Talk Spurt Length", x.incoming_talk);
+            x.outgoing_talk = rstr(net, row, "Outgoing Talk Spurt Length", x.outgoing_talk);
+            x.incoming_encoder = rstr(net, row, "Incoming Encoder Scheme", x.incoming_encoder);
+            x.outgoing_encoder = rstr(net, row, "Outgoing Encoder Scheme", x.outgoing_encoder);
+            x.frames_per_packet = rint(net, row, "Voice Frames per Packet", x.frames_per_packet);
+            x.background_mix_percent = rdbl(net, row, "Traffic Mix", x.background_mix_percent);
+            x.signaling = rstr(net, row, "Signaling", x.signaling);
+            x.control_plane_only = rbool(net, row, "Control Plane Only", x.control_plane_only);
+            x.compression_delay = rdbl(net, row, "Compression Delay", x.compression_delay);
+            x.decompression_delay = rdbl(net, row, "Decompression Delay", x.decompression_delay);
+            x.incoming_environment = rstr(net, row, "Incoming Conversation Environment", x.incoming_environment);
+            x.outgoing_environment = rstr(net, row, "Outgoing Conversation Environment", x.outgoing_environment);
+            d.symbolic_server = rstr(net, row, "Symbolic Destination Name", d.symbolic_server);
             break;
         }
         case AppKind::Custom: {
             CustomDef& x = d.custom;
-            const std::string ordering = rstr(row, "Task Ordering", "Serial (Ordered)");
+            const std::string ordering = rstr(net, row, "Task Ordering", "Serial (Ordered)");
             x.ordering = ordering == "Serial (Random)" ? TaskOrdering::SerialRandom
                          : ordering == "Concurrent"    ? TaskOrdering::Concurrent
                                                        : TaskOrdering::SerialOrdered;
-            x.used_tasks = rint(row, "Number Of Used Tasks", x.used_tasks);
-            x.transport = rstr(row, "Transport Protocol", x.transport);
-            x.port = static_cast<std::int32_t>(rint(row, "Transport Port", x.port));
-            x.reuse_across_tasks = rstr(row, "Connection Policy") == "Reuse Across Tasks";
-            for (ObjId t : rows(row, "Task Description")) {
+            x.used_tasks = rint(net, row, "Number Of Used Tasks", x.used_tasks);
+            x.transport = rstr(net, row, "Transport Protocol", x.transport);
+            x.port = static_cast<std::int32_t>(rint(net, row, "Transport Port", x.port));
+            x.reuse_across_tasks = rstr(net, row, "Connection Policy") == "Reuse Across Tasks";
+            for (ObjId t : rows(net, row, "Task Description")) {
                 CustomTaskRow r;
-                r.task_name = rstr(t, "Task Name");
-                r.weight = rdbl(t, "Task Weight", 10);
+                r.task_name = rstr(net, t, "Task Name");
+                r.weight = rdbl(net, t, "Task Weight", 10);
                 x.tasks.push_back(std::move(r));
             }
             break;
         }
     }
     return d;
+}
+
+// The four parse steps, shared by the configuration process models and by
+// load_configuration().
+void parse_application_definitions(const Network& net, ObjId module, AppsEnv& env) {
+    for (ObjId row : rows(net, module, "Application Definitions")) {
+        AppDefinition d = parse_application_row(net, row);
+        if (!d.name.empty()) env.add_application(std::move(d));
+    }
+}
+
+void parse_voice_tables(const Network& net, ObjId module, AppsEnv& env) {
+    for (ObjId row : rows(net, module, "Voice Encoder Schemes")) {
+        VoiceEncoder e;
+        e.name = rstr(net, row, "Name");
+        if (e.name.empty()) continue;
+        e.codec = rstr(net, row, "Codec Type");
+        e.frame_size = rdbl(net, row, "Frame Size", 0.010);
+        e.lookahead = rdbl(net, row, "Lookahead Size", 0);
+        e.dsp_ratio = rdbl(net, row, "DSP Processing Ratio", 1.0);
+        e.coding_rate = rdbl(net, row, "Coding Rate", 64000);
+        e.silence_suppression = rbool(net, row, "Speech Activity Detection", false);
+        e.ie = rdbl(net, row, "Equipment Impairment Factor (Ie)", -1);
+        e.bpl = rdbl(net, row, "Packet Loss Robustness Factor (Bpl)", -1);
+        env.add_encoder(std::move(e));
+    }
+    for (ObjId row : rows(net, module, "Voice Conversation Environments")) {
+        MosEnvironment e;
+        e.name = rstr(net, row, "Name");
+        if (e.name.empty()) continue;
+        e.communication_system = rstr(net, row, "Communication System", e.communication_system);
+        e.r0 = rdbl(net, row, "R0", e.r0);
+        e.is = rdbl(net, row, "Is", e.is);
+        e.d1 = rdbl(net, row, "D1", e.d1);
+        e.d2 = rdbl(net, row, "D2", e.d2);
+        e.d3 = rdbl(net, row, "D3", e.d3);
+        e.g711_g1 = rdbl(net, row, "G711 G1", e.g711_g1);
+        e.g711_g2 = rdbl(net, row, "G711 G2", e.g711_g2);
+        e.g711_g3 = rdbl(net, row, "G711 G3", e.g711_g3);
+        e.other_g1 = rdbl(net, row, "Other G1", e.other_g1);
+        e.other_g2 = rdbl(net, row, "Other G2", e.other_g2);
+        e.other_g3 = rdbl(net, row, "Other G3", e.other_g3);
+        e.playout.mode = rint(net, row, "Playout Mode", e.playout.mode);
+        e.playout.nominal = rdbl(net, row, "Playout Nominal Value", e.playout.nominal);
+        e.playout.maximum = rdbl(net, row, "Playout Maximum Value", e.playout.maximum);
+        e.playout.minimum = rdbl(net, row, "Playout Minimum Value", e.playout.minimum);
+        e.playout.coefficient = rdbl(net, row, "Sliding Mean Coefficient", e.playout.coefficient);
+        e.playout.interval = rdbl(net, row, "Buffer Sizing Interval", e.playout.interval);
+        env.add_environment(std::move(e));
+    }
+    for (ObjId row : rows(net, module, "MOS Advantage Factors")) {
+        const std::string cs = rstr(net, row, "Communication System");
+        if (!cs.empty()) env.set_advantage_factor(cs, rdbl(net, row, "Value", 0));
+    }
+}
+
+void parse_profile_configuration(const Network& net, ObjId module, AppsEnv& env) {
+    for (ObjId row : rows(net, module, "Profile Configuration")) {
+        ProfileDef p;
+        p.name = rstr(net, row, "Profile Name");
+        if (p.name.empty() || p.name == "Enter Profile Name...") continue;
+        const std::string mode = rstr(net, row, "Operation Mode", "Serial (Ordered)");
+        p.mode = mode == "Serial (Random)" ? OperationMode::SerialRandom
+                 : mode == "Simultaneous"  ? OperationMode::Simultaneous
+                                           : OperationMode::SerialOrdered;
+        p.start_time = rstr(net, row, "Start Time", p.start_time);
+        p.duration = rstr(net, row, "Duration", p.duration);
+        p.inter_repetition_time = rstr(net, row, "Inter-repetition Time", p.inter_repetition_time);
+        p.repetitions = rstr(net, row, "Number of Repetitions", p.repetitions);
+        p.pattern = rstr(net, row, "Repetition Pattern") == "Concurrent" ? RepetitionPattern::Concurrent
+                                                                        : RepetitionPattern::Serial;
+        for (ObjId a : rows(net, row, "Applications")) {
+            ProfileAppRow r;
+            r.name = rstr(net, a, "Name");
+            if (r.name.empty() || r.name == "Enter Application Name...") continue;
+            r.start_offset = rstr(net, a, "Start Time Offset", r.start_offset);
+            r.duration = rstr(net, a, "Duration", r.duration);
+            r.inter_repetition_time = rstr(net, a, "Inter-repetition Time", r.inter_repetition_time);
+            r.repetitions = rstr(net, a, "Number of Repetitions", r.repetitions);
+            r.pattern = rstr(net, a, "Repetition Pattern") == "Concurrent" ? RepetitionPattern::Concurrent
+                                                                           : RepetitionPattern::Serial;
+            p.apps.push_back(std::move(r));
+        }
+        env.add_profile(std::move(p));
+    }
+}
+
+void parse_task_specification(const Network& net, ObjId module, AppsEnv& env) {
+    for (ObjId row : rows(net, module, "Task Specification")) {
+        TaskDef t;
+        t.name = rstr(net, row, "Task Name");
+        if (t.name.empty()) continue;
+        for (ObjId ph : rows(net, row, "Manual Configuration")) {
+            PhaseDef p;
+            p.name = rstr(net, ph, "Phase Name", p.name);
+            p.start_after = rstr(net, ph, "Start Phase After", p.start_after);
+            p.source = rstr(net, ph, "Source", p.source);
+            p.destination = rstr(net, ph, "Destination", p.destination);
+            p.src_dest = read_traffic(net, ph, "Source->Dest ", p.src_dest);
+            p.dest_src = read_traffic(net, ph, "Dest->Source ", p.dest_src);
+            p.pattern = rstr(net, ph, "REQ/RESP Pattern").find("Concurrent") != std::string::npos
+                            ? ReqRespPattern::Concurrent
+                            : ReqRespPattern::Serial;
+            const std::string end_when = rstr(net, ph, "End Phase When");
+            if (end_when == "Final Request Leaves Source")
+                p.end_when = PhaseEnd::FinalRequestLeavesSource;
+            else if (end_when == "Final Request Arrives at Destination")
+                p.end_when = PhaseEnd::FinalRequestArrivesAtDestination;
+            else if (end_when == "Final Response Leaves Destination")
+                p.end_when = PhaseEnd::FinalResponseLeavesDestination;
+            p.max_duration = rdbl(net, ph, "Max Phase Duration", -1);
+            p.timeout_action = rstr(net, ph, "Timeout Action") == "Skip To Next Task" ? 1 : 0;
+            t.phases.push_back(std::move(p));
+        }
+        env.add_task(std::move(t));
+    }
+}
+
+// One parse step of a configuration process model. It is skipped once the registries were
+// filled before the run (load_configuration), so that nothing writes to them while the
+// simulation runs: two partitions may process their t = 0 events in either order.
+template <class Fn>
+void config_parse_step(AppsEnv& env, Fn fn) {
+    if (env.configured()) return;
+    Network* net = kp::op_kp_network();
+    const ObjId me = kp::op_id_self().value_or(kInvalidObjId);
+    if (!net || me == kInvalidObjId) return;
+    fn(*net, me, env);
 }
 
 class ApplicationConfig final : public process::Process {
@@ -732,61 +867,8 @@ public:
     }
 
 private:
-    void parse() {
-        const ObjId self = kp::op_id_self().value_or(kInvalidObjId);
-        if (self == kInvalidObjId) return;
-        for (ObjId row : rows(self, "Application Definitions")) {
-            AppDefinition d = parse_application_row(row);
-            if (!d.name.empty()) env_->add_application(std::move(d));
-        }
-    }
-    void parse2() {
-        const ObjId self = kp::op_id_self().value_or(kInvalidObjId);
-        if (self == kInvalidObjId) return;
-        for (ObjId row : rows(self, "Voice Encoder Schemes")) {
-            VoiceEncoder e;
-            e.name = rstr(row, "Name");
-            if (e.name.empty()) continue;
-            e.codec = rstr(row, "Codec Type");
-            e.frame_size = rdbl(row, "Frame Size", 0.010);
-            e.lookahead = rdbl(row, "Lookahead Size", 0);
-            e.dsp_ratio = rdbl(row, "DSP Processing Ratio", 1.0);
-            e.coding_rate = rdbl(row, "Coding Rate", 64000);
-            e.silence_suppression = rbool(row, "Speech Activity Detection", false);
-            e.ie = rdbl(row, "Equipment Impairment Factor (Ie)", -1);
-            e.bpl = rdbl(row, "Packet Loss Robustness Factor (Bpl)", -1);
-            env_->add_encoder(std::move(e));
-        }
-        for (ObjId row : rows(self, "Voice Conversation Environments")) {
-            MosEnvironment e;
-            e.name = rstr(row, "Name");
-            if (e.name.empty()) continue;
-            e.communication_system = rstr(row, "Communication System", e.communication_system);
-            e.r0 = rdbl(row, "R0", e.r0);
-            e.is = rdbl(row, "Is", e.is);
-            e.d1 = rdbl(row, "D1", e.d1);
-            e.d2 = rdbl(row, "D2", e.d2);
-            e.d3 = rdbl(row, "D3", e.d3);
-            e.g711_g1 = rdbl(row, "G711 G1", e.g711_g1);
-            e.g711_g2 = rdbl(row, "G711 G2", e.g711_g2);
-            e.g711_g3 = rdbl(row, "G711 G3", e.g711_g3);
-            e.other_g1 = rdbl(row, "Other G1", e.other_g1);
-            e.other_g2 = rdbl(row, "Other G2", e.other_g2);
-            e.other_g3 = rdbl(row, "Other G3", e.other_g3);
-            e.playout.mode = rint(row, "Playout Mode", e.playout.mode);
-            e.playout.nominal = rdbl(row, "Playout Nominal Value", e.playout.nominal);
-            e.playout.maximum = rdbl(row, "Playout Maximum Value", e.playout.maximum);
-            e.playout.minimum = rdbl(row, "Playout Minimum Value", e.playout.minimum);
-            e.playout.coefficient = rdbl(row, "Sliding Mean Coefficient", e.playout.coefficient);
-            e.playout.interval = rdbl(row, "Buffer Sizing Interval", e.playout.interval);
-            env_->add_environment(std::move(e));
-        }
-        for (ObjId row : rows(self, "MOS Advantage Factors")) {
-            const std::string cs = rstr(row, "Communication System");
-            if (!cs.empty()) env_->set_advantage_factor(cs, rdbl(row, "Value", 0));
-        }
-    }
-
+    void parse() { config_parse_step(*env_, parse_application_definitions); }
+    void parse2() { config_parse_step(*env_, parse_voice_tables); }
     EnvPtr env_;
 };
 
@@ -797,38 +879,7 @@ public:
     void bind(process::Binder& b) override { b.exec("parse", &ProfileConfig::parse); }
 
 private:
-    void parse() {
-        const ObjId self = kp::op_id_self().value_or(kInvalidObjId);
-        if (self == kInvalidObjId) return;
-        for (ObjId row : rows(self, "Profile Configuration")) {
-            ProfileDef p;
-            p.name = rstr(row, "Profile Name");
-            if (p.name.empty() || p.name == "Enter Profile Name...") continue;
-            const std::string mode = rstr(row, "Operation Mode", "Serial (Ordered)");
-            p.mode = mode == "Serial (Random)" ? OperationMode::SerialRandom
-                     : mode == "Simultaneous"  ? OperationMode::Simultaneous
-                                               : OperationMode::SerialOrdered;
-            p.start_time = rstr(row, "Start Time", p.start_time);
-            p.duration = rstr(row, "Duration", p.duration);
-            p.inter_repetition_time = rstr(row, "Inter-repetition Time", p.inter_repetition_time);
-            p.repetitions = rstr(row, "Number of Repetitions", p.repetitions);
-            p.pattern = rstr(row, "Repetition Pattern") == "Concurrent" ? RepetitionPattern::Concurrent
-                                                                       : RepetitionPattern::Serial;
-            for (ObjId a : rows(row, "Applications")) {
-                ProfileAppRow r;
-                r.name = rstr(a, "Name");
-                if (r.name.empty() || r.name == "Enter Application Name...") continue;
-                r.start_offset = rstr(a, "Start Time Offset", r.start_offset);
-                r.duration = rstr(a, "Duration", r.duration);
-                r.inter_repetition_time = rstr(a, "Inter-repetition Time", r.inter_repetition_time);
-                r.repetitions = rstr(a, "Number of Repetitions", r.repetitions);
-                r.pattern = rstr(a, "Repetition Pattern") == "Concurrent" ? RepetitionPattern::Concurrent
-                                                                         : RepetitionPattern::Serial;
-                p.apps.push_back(std::move(r));
-            }
-            env_->add_profile(std::move(p));
-        }
-    }
+    void parse() { config_parse_step(*env_, parse_profile_configuration); }
     EnvPtr env_;
 };
 
@@ -839,35 +890,7 @@ public:
     void bind(process::Binder& b) override { b.exec("init", &TaskConfig::parse); }
 
 private:
-    void parse() {
-        const ObjId self = kp::op_id_self().value_or(kInvalidObjId);
-        if (self == kInvalidObjId) return;
-        for (ObjId row : rows(self, "Task Specification")) {
-            TaskDef t;
-            t.name = rstr(row, "Task Name");
-            if (t.name.empty()) continue;
-            for (ObjId ph : rows(row, "Manual Configuration")) {
-                PhaseDef p;
-                p.name = rstr(ph, "Phase Name", p.name);
-                p.start_after = rstr(ph, "Start Phase After", p.start_after);
-                p.source = rstr(ph, "Source", p.source);
-                p.destination = rstr(ph, "Destination", p.destination);
-                p.src_dest = read_traffic(ph, "Source->Dest ", p.src_dest);
-                p.dest_src = read_traffic(ph, "Dest->Source ", p.dest_src);
-                p.pattern = rstr(ph, "REQ/RESP Pattern").find("Concurrent") != std::string::npos
-                                ? ReqRespPattern::Concurrent
-                                : ReqRespPattern::Serial;
-                const std::string end = rstr(ph, "End Phase When");
-                if (end == "Final Request Leaves Source") p.end_when = PhaseEnd::FinalRequestLeavesSource;
-                else if (end == "Final Request Arrives at Destination") p.end_when = PhaseEnd::FinalRequestArrivesAtDestination;
-                else if (end == "Final Response Leaves Destination") p.end_when = PhaseEnd::FinalResponseLeavesDestination;
-                p.max_duration = rdbl(ph, "Max Phase Duration", -1);
-                p.timeout_action = rstr(ph, "Timeout Action") == "Skip To Next Task" ? 1 : 0;
-                t.phases.push_back(std::move(p));
-            }
-            env_->add_task(std::move(t));
-        }
-    }
+    void parse() { config_parse_step(*env_, parse_task_specification); }
     EnvPtr env_;
 };
 
@@ -1276,6 +1299,22 @@ void write_transport_protocol(Network& net, ObjId app, std::optional<AppKind> ki
         case AppKind::Voice: attr = "Voice Transport"; break;
     }
     set(net, app, attr, std::move(protocol));
+}
+
+void load_configuration(Network& net, AppsEnv& env) {
+    for (const auto& m : net.modules()) {
+        const std::string& model = m->attrs().process_model;
+        const ObjId id = m->objid();
+        if (model == "application_config") {
+            parse_application_definitions(net, id, env);
+            parse_voice_tables(net, id, env);
+        } else if (model == "profile_config") {
+            parse_profile_configuration(net, id, env);
+        } else if (model == "task_config") {
+            parse_task_specification(net, id, env);
+        }
+    }
+    env.set_configured(true);
 }
 
 // Factories (used by register.cpp).

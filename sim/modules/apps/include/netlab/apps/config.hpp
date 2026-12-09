@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -329,6 +330,12 @@ public:
     // Loads the shipped voice encoder / environment / advantage tables.
     void load_default_tables();
 
+    // Set once the configuration objects were parsed before the run (load_configuration); the
+    // configuration process models then skip their parse step, so nothing writes to the
+    // registries while the simulation runs.
+    void set_configured(bool v) { configured_ = v; }
+    bool configured() const { return configured_; }
+
 private:
     mutable std::mutex mu_;
     std::map<std::string, std::shared_ptr<const AppDefinition>, std::less<>> apps_;
@@ -341,9 +348,18 @@ private:
     std::map<std::string, std::pair<ObjId, ObjId>, std::less<>> addresses_;
     std::map<ObjId, std::string> node_address_;
     double sim_duration_ = 1000;
+    std::atomic<bool> configured_{false};
 };
 
 using EnvPtr = std::shared_ptr<AppsEnv>;
+
+// Parses every Application Config / Profile Config / Task Config object of `net` into `env`
+// before the run, and marks the registries configured. A scenario must call this: two
+// partitions may process their t = 0 events in either order, so a registry that one node writes
+// during the run and another node reads is not reproducible. With the registries filled up
+// front the configuration process models skip their own parse step and nothing writes to them
+// while the simulation runs.
+void load_configuration(process::Network& net, AppsEnv& env);
 
 // ---- configuration process models -------------------------------------------------------------
 

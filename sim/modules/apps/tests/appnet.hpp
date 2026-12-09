@@ -139,9 +139,19 @@ public:
                                                  {{o.server_name, 1.0}});
     }
 
+    // Must be called after the last configuration attribute was written and before the run
+    // (see load_configuration): `run()` does it, so a test only calls it when it inspects the
+    // registries before running.
+    void configure() {
+        if (!sc_.env().configured()) load_configuration(sc_.net(), sc_.env());
+    }
+
     process::Network& net() { return sc_.net(); }
     AppsEnv& env() { return sc_.env(); }
-    void run(double seconds) { (void)sc_.net().run_until(SimTime::from_seconds(seconds)); }
+    void run(double seconds) {
+        configure();
+        (void)sc_.net().run_until(SimTime::from_seconds(seconds));
+    }
     std::vector<process::Sample> stat(ObjId mod, std::string_view name, int dim = process::kStatIndexNone) {
         if (const auto* v = sc_.net().local_stat(mod, name, dim)) return *v;
         return {};
