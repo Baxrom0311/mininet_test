@@ -149,6 +149,23 @@ Measured 2026-12-10, replacing a weaker claim and a wrong count:
   `ethernet_station_adv` nodes with raw "Traffic Generation Parameters" - an exponential
   interarrival and an exponential packet size - which is a raw-generator Ethernet arm.
 
+The search was re-run over station and generator names rather than the two names the first version
+checked. Counts over the 398 files:
+
+| search | files |
+|---|---|
+| `ethcoax_station` | 0 |
+| `bursty_source` | 0 |
+| `ethcoax` (any coax node model) | 2 (the shared-coax LAN, and a VLAN scenario) |
+| `Eth_Coax` (the coax bus link model) | 0 |
+| `ethernet_station` | 8 |
+| `ethernet_station_adv` | 8 (the same eight) |
+| `eth.*_station` (regex) | 11 |
+| raw `Traffic Generation Parameters` | 35 |
+
+None of the 35 raw-generator scenarios is on a coaxial bus: the two files that mention `ethcoax` at
+all are not among them, and no file uses the `Eth_Coax` link model.
+
 That arm still cannot stand in for this case, for reasons that are about the model and not about
 the search: those stations sit on 10BaseT links into hubs and a switch rather than on a shared
 coaxial bus, so they are a different MAC, a different statistic group (`Ethernet.*`, not

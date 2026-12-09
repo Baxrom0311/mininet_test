@@ -94,8 +94,9 @@ reductions apply unchanged on the reference side depends on the probe's capture 
 
 None of the shipped example scenarios can stand in for this one (issue E-V1). Measured 2026-12-10:
 the example-network directory holds **398** `<project>-<scenario>.nt.m` files, not one of which
-uses `ethcoax_station` or `bursty_source`; the only one that uses the coax station models at all
-drives them from the application/profile framework; and the eight that do drive plain
+uses `ethcoax_station`, `bursty_source` or the `Eth_Coax` link model; the only one that uses the
+coax station models at all drives them from the application/profile framework; and the eight that
+do drive plain
 `ethernet_station`/`ethernet_station_adv` nodes from the raw traffic generator put them on 10BaseT
 links into hubs and switches, which is a different MAC, a different statistic group and no tap
 geometry. So the scenario has to be built once, in the GUI, inside the VM:
