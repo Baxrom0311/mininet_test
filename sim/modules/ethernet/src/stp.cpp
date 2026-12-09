@@ -214,6 +214,7 @@ void BridgeProtocolEntity::idle_enter() {
 
 void BridgeProtocolEntity::idle_exit() {
     if (shared_ == nullptr) return;
+    if (handle_invocation()) return;
     if (invoke_mode() == process::InvokeMode::Direct && !op_subq_empty(0).value_or(true)) {
         const SimTime now = op_sim_time().value_or(SimTime{});
         (void)op_intrpt_schedule_self(now + bpdu_service_time_, kBpduServiceCompletion);
@@ -227,6 +228,7 @@ void BridgeProtocolEntity::busy_enter() {
 
 void BridgeProtocolEntity::busy_exit() {
     if (shared_ == nullptr) return;
+    if (handle_invocation()) return;
     if (!(intrpt().type == IntrptType::Self && intrpt().code == kBpduServiceCompletion)) return;
     auto pk = op_subq_pk_remove(0, OPC_QPOS_HEAD);
     if (pk) process_bpdu(std::move(*pk));
@@ -234,6 +236,29 @@ void BridgeProtocolEntity::busy_exit() {
         const SimTime now = op_sim_time().value_or(SimTime{});
         (void)op_intrpt_schedule_self(now + bpdu_service_time_, kBpduServiceCompletion);
     }
+}
+
+// A direct invocation with a port number in the argument is the dispatch telling us that the
+// port failed or recovered: a down port is disabled, a recovered one re-runs role selection
+// through the message-age expiry path, exactly as the studied model does.
+bool BridgeProtocolEntity::handle_invocation() {
+    if (invoke_mode() != process::InvokeMode::Direct) return false;
+    const int* arg = static_cast<const int*>(argmem());
+    if (arg == nullptr) return false;
+    const int port_no = *arg;
+    PortInfo* pi = info(port_no);
+    if (pi == nullptr) return false;
+    if (!pi->oper_up) {
+        make_disabled(port_no);
+    } else {
+        if (StpPort* p = port(port_no)) {
+            p->role = PortRole::Designated;
+            become_designated(*p);
+        }
+        pi->state = PortState::Blocking;
+        message_age_timer_expiry(port_no);
+    }
+    return true;
 }
 
 void BridgeProtocolEntity::timer_enter() {
@@ -591,6 +616,7 @@ void BridgeProtocolEntity::record_configuration_information(StpPort& p, const Bp
     p.msg_age_running = true;
     double timeout = max_age_ - m.message_age;
     if (rstp()) timeout = std::min(timeout, 3 * hello_time_);
+    p.msg_age_timeout = timeout;
     if (!never(timeout) && timeout > 0)
         schedule_timer(msg_age_code(p.port_no), now + SimTime::from_seconds(timeout));
 }
@@ -674,9 +700,9 @@ void BridgeProtocolEntity::send_bpdu(StpPort& p, const BpduMessage& m, int type)
         (void)pk->set_uint("protocol_version_id", type == kBpduTypeRst ? 2u : 0u);
         (void)pk->set_uint("type", static_cast<std::uint64_t>(type));
         (void)pk->set_uint("flags", static_cast<std::uint64_t>(m.flags & 0xFF));
-        (void)pk->set_int("root_id", m.root_id);
+        (void)pk->set_int("root_id", static_cast<std::int64_t>(m.root_id));
         (void)pk->set_double("root_path_cost", m.root_path_cost);
-        (void)pk->set_int("bridge_id", m.bridge_id);
+        (void)pk->set_int("bridge_id", static_cast<std::int64_t>(m.bridge_id));
         (void)pk->set_uint("port_id", static_cast<std::uint64_t>(m.port_id & 0xFFFF));
         (void)pk->set_double("message_age", m.message_age);
         (void)pk->set_double("max_age", m.max_age);
@@ -688,8 +714,8 @@ void BridgeProtocolEntity::send_bpdu(StpPort& p, const BpduMessage& m, int type)
     const double bits = static_cast<double>(pk->size_bits());
     if (auto ici = create_ici(fmt_name::kMacRequest)) {
         (void)op_ici_attr_set_int64(*ici, "dest_addr", kBridgeBroadcastAddr);
-        (void)op_ici_attr_set_int64(*ici, "src_addr", bridge_id_);
-        (void)op_ici_attr_set_int64(*ici, "src_mac_addr", bridge_id_);
+        (void)op_ici_attr_set_int64(*ici, "src_addr", static_cast<std::int64_t>(bridge_id_));
+        (void)op_ici_attr_set_int64(*ici, "src_mac_addr", static_cast<std::int64_t>(bridge_id_));
         (void)op_ici_attr_set_int64(*ici, "protocol_type", kProtoStp);
         (void)op_ici_install(std::move(*ici));
     }
@@ -734,9 +760,9 @@ void BridgeProtocolEntity::process_bpdu(packet::Packet pk) {
     m.version = static_cast<int>(pk.get_uint("protocol_version_id").value_or(0));
     m.type = static_cast<int>(pk.get_uint("type").value_or(0));
     m.flags = static_cast<int>(pk.get_uint("flags").value_or(0));
-    m.root_id = pk.get_int("root_id").value_or(0);
+    m.root_id = static_cast<BridgeId>(pk.get_int("root_id").value_or(0));
     m.root_path_cost = pk.get_double("root_path_cost").value_or(0);
-    m.bridge_id = pk.get_int("bridge_id").value_or(0);
+    m.bridge_id = static_cast<BridgeId>(pk.get_int("bridge_id").value_or(0));
     m.port_id = static_cast<int>(pk.get_uint("port_id").value_or(0));
     m.message_age = pk.get_double("message_age").value_or(0);
     m.max_age = pk.get_double("max_age").value_or(20.0);
@@ -932,13 +958,28 @@ void BridgeProtocolEntity::port_state_and_role_selection(bool skip_roles) {
             pi->state = PortState::Listening;
             shared_->fdb.flush_port(p.port_no);
         }
-        if ((p.synced && p.sync) || (!p.synced && (pi->state == PortState::Listening || p.agreed || p.oper_edge)))
+        if ((p.synced && p.sync) || (!p.synced && (pi->state == PortState::Listening || p.agreed || p.oper_edge))) {
             p.synced = true;
+            p.sync = false;  // the port has acknowledged the synchronisation request
+        }
         if (pi->state != PortState::Forwarding && (p.agreed || p.oper_edge) && !p.sync) {
             pi->state = PortState::Forwarding;
-        } else if (pi->state != PortState::Forwarding && p.oper_ptp && !p.oper_edge && !p.proposing && !p.agreed) {
-            p.proposing = true;
-            p.new_info = true;
+            stop_timer(desig_fwd_code(p.port_no));
+            start_tc_procedure(p);
+        } else if (pi->state != PortState::Forwarding) {
+            if (p.oper_ptp && !p.oper_edge && !p.proposing && !p.agreed) {
+                p.proposing = true;
+                p.new_info = true;
+            }
+            // Without an agreement the port still has to come up: the designated-forward timer
+            // is the 802.1D fallback (one forward delay, measured from the last recent-root
+            // time), which is what lets a designated port towards an alternate port forward.
+            if (!timer_pending(desig_fwd_code(p.port_no)) && !never(forward_delay_)) {
+                const SimTime base = p.recent_root_time.ps() != 0 ? p.recent_root_time : now;
+                SimTime at = base + SimTime::from_seconds(forward_delay_);
+                if (at < now) at = now;
+                schedule_timer(desig_fwd_code(p.port_no), at);
+            }
         }
     }
 

@@ -155,9 +155,13 @@ inline constexpr int kRelayServiceCompletion = -1;
 // Port path cost from the link rate (802.1D-1998 recommendations, then the power-of-5 formula).
 int path_cost_for_rate(double rate_bps);
 
-// Bridge / port identifier packing.
-inline constexpr std::int64_t make_bridge_id(int priority, std::int64_t address) {
-    return (static_cast<std::int64_t>(priority) << 48) | (address & 0x0000FFFFFFFFFFFFLL);
+// Bridge / port identifier packing. The identifier is *unsigned*: the studied model keeps it in
+// an unsigned 64-bit field, so the default priority 32768 (which sets bit 63) still compares
+// above a configured priority of 4096, as 802.1D requires.
+using BridgeId = std::uint64_t;
+inline constexpr BridgeId make_bridge_id(int priority, std::int64_t address) {
+    return (static_cast<BridgeId>(static_cast<std::uint32_t>(priority)) << 48) |
+           (static_cast<BridgeId>(address) & 0x0000FFFFFFFFFFFFULL);
 }
 inline constexpr int make_port_id(int priority, int port_no) { return ((priority & 0xFF) << 8) | (port_no & 0xFF); }
 

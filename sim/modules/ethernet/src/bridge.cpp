@@ -220,8 +220,9 @@ const FsmDef& BridgeDispatch::table() {
         };
         d.state_vars = {"BridgeShared shared", "Prohandle relay, bpe"};
         d.intrpts.begsim = true;
-        d.intrpts.failure = process::FailMode::LocalOnly;
-        d.intrpts.recovery = process::FailMode::LocalOnly;
+        // Network wide, so that the bridge also hears about the node at the far end of a port.
+        d.intrpts.failure = process::FailMode::NetworkWide;
+        d.intrpts.recovery = process::FailMode::NetworkWide;
         d.subqueue_count = 2;
         d.doc = "Bridge/switch root process: configuration, port map, frame dispatching.";
         return d;
@@ -316,6 +317,7 @@ void BridgeDispatch::build_port_map() {
         if (!has_mac || !*has_mac) continue;  // not a MAC: unconnected or an RSM port
         auto tx = out_stream_to_transceiver(s.module);
         const bool connected = tx && peer_receiver_of(tx->module) != process::kInvalidObjId;
+        if (tx) p.peer_node = node_of(peer_receiver_of(tx->module));
         const std::string prefix = std::format("Port Configuration.{}.", s.index);
         p.enabled = attr_int(self_, prefix + "Status", 1) != 0;
         p.oper_up = attr_int(self_, prefix + "Operational Status", 1) != 0;
@@ -409,16 +411,32 @@ void BridgeDispatch::spawn_exit() {
     }
 }
 
+// A node (or our own module) failed or recovered: the ports whose link ends at that node change
+// their operational state and the spanning tree re-evaluates the roles. The studied model is
+// told about the failing object directly; our fail/recover interrupt carries the failing node.
+void BridgeDispatch::handle_failrec(bool recover, ObjId source_node) {
+    bool touched = false;
+    for (PortInfo& p : shared_->ports) {
+        if (!p.used) continue;
+        const bool mine = source_node == node_ || source_node == process::kInvalidObjId;
+        if (!mine && p.peer_node != source_node) continue;
+        p.oper_up = recover;
+        p.state = recover ? PortState::Blocking : PortState::Disabled;
+        touched = true;
+        if (bpe_.valid()) {
+            // The port number travels in the invocation argument.
+            static thread_local int port_arg = 0;
+            port_arg = p.port_no;
+            (void)op_pro_invoke(bpe_, &port_arg);
+        }
+    }
+    if (touched && !bpe_.valid()) log("spanning tree entity missing on failure handling");
+}
+
 void BridgeDispatch::idle_exit() {
     const process::Interrupt& in = intrpt();
     if (in.type == IntrptType::Fail || in.type == IntrptType::Recover) {
-        // A port came back: block it and let the spanning tree re-evaluate the roles.
-        for (PortInfo& p : shared_->ports) {
-            if (!p.used) continue;
-            p.oper_up = in.type == IntrptType::Recover;
-            if (in.type == IntrptType::Recover) p.state = PortState::Blocking;
-        }
-        if (bpe_.valid()) (void)op_pro_invoke(bpe_, nullptr);
+        handle_failrec(in.type == IntrptType::Recover, in.source);
         return;
     }
     if (in.type != IntrptType::Stream) return;

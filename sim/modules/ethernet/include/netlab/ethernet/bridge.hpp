@@ -54,6 +54,7 @@ struct PortInfo {
     int port_no = 0;        // mapped port number, 1..N
     int stream = -1;        // stream index on the dispatch
     ObjId mac = process::kInvalidObjId;
+    ObjId peer_node = process::kInvalidObjId;  // node at the far end of the port's link
     bool used = false;
     bool enabled = true;    // administrative status
     bool oper_up = true;    // operational status
@@ -113,7 +114,7 @@ struct BridgeShared {
     std::vector<int> used_ports;  // stream indices of the used ports, in port-number order
     int num_ports = 0;
     std::int64_t bridge_address = kUninitAddr;
-    std::int64_t bridge_id = 0;
+    BridgeId bridge_id = 0;
     FilteringDatabase fdb;
     double current_aging = 300.0;
     bool relay_busy = false;
@@ -153,6 +154,7 @@ private:
     void parse_configuration();
     void build_port_map();
     void choose_bridge_address();
+    void handle_failrec(bool recover, ObjId source_node);
     void log(std::string line) const;
 
     std::shared_ptr<BridgeShared> shared_;

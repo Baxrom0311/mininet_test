@@ -17,9 +17,9 @@ namespace netlab::ethernet {
 
 // The information a configuration/RST BPDU carries (and the per-port stored vector).
 struct BpduMessage {
-    std::int64_t root_id = 0;
+    BridgeId root_id = 0;
     double root_path_cost = 0;
-    std::int64_t bridge_id = 0;
+    BridgeId bridge_id = 0;
     int port_id = 0;
     double message_age = 0;
     double max_age = 20.0;
@@ -35,9 +35,9 @@ struct StpPort {
     int port_id = 0;
     double path_cost = 19;
     // stored vector
-    std::int64_t designated_root = 0;
+    BridgeId designated_root = 0;
     double designated_cost = 0;
-    std::int64_t designated_bridge = 0;
+    BridgeId designated_bridge = 0;
     int designated_port = 0;
     bool topology_change_acknowledge = false;
     bool config_pending = false;
@@ -61,6 +61,7 @@ struct StpPort {
     SimTime recent_root_time{};
     SimTime recent_backup_time{};
     bool tc_running = false;
+    double msg_age_timeout = 0;  // value the message age timer was last started with
     int version = 0;  // protocol version run on this port (0 = STP, 2 = RSTP)
 };
 
@@ -71,13 +72,15 @@ public:
     void bind(Binder& b) override;
 
     // Introspection for tests.
-    std::int64_t designated_root() const { return designated_root_; }
+    BridgeId designated_root() const { return designated_root_; }
     double root_path_cost() const { return root_path_cost_; }
     int root_port() const { return root_port_; }
     bool is_root() const { return designated_root_ == bridge_id_; }
     PortRole role_of(int port_no) const;
     PortState state_of(int port_no) const;
     std::uint64_t bpdus_sent() const { return bpdus_sent_; }
+    // Per-port spanning-tree record (tests inspect the timers and flags).
+    const StpPort* port_record(int port_no) const { return port(port_no); }
     std::uint64_t bpdus_received() const { return bpdus_received_; }
 
 private:
@@ -88,6 +91,7 @@ private:
     void busy_enter();
     void busy_exit();
     void timer_enter();
+    bool handle_invocation();
     bool c_bpdu_service_start() const;
     bool c_timer() const;
     bool c_queue_empty() const;
@@ -153,8 +157,8 @@ private:
     ObjId self_ = process::kInvalidObjId;
     std::vector<StpPort> ports_;
     int n_ports_ = 0;
-    std::int64_t bridge_id_ = 0;
-    std::int64_t designated_root_ = 0;
+    BridgeId bridge_id_ = 0;
+    BridgeId designated_root_ = 0;
     double root_path_cost_ = 0;
     int root_port_ = 0;
     double max_age_ = 20.0, hello_time_ = 2.0, forward_delay_ = 15.0;
