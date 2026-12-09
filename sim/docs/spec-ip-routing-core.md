@@ -1,10 +1,10 @@
 # Behaviour specification: the IP routing core (common route table, routing CPUs, redistribution, policy) as implemented in OPNET Modeler 14.5
 
-Status: implementation-ready behaviour spec, written from a clean-room study of the real OPNET
-14.5 standard model library (`~/opnet_std/std/`, read-only). Nothing here is copied from OPNET
-sources, headers, model files or documentation: what is recorded are facts — names, numeric
-values, orderings, field layouts, formulas — and behaviour described in my own words. Every claim
-carries a tag:
+Status: **complete** — all 26 sections written, revised once end to end. Implementation-ready
+behaviour spec, written from a clean-room study of the real OPNET 14.5 standard model library
+(`~/opnet_std/std/`, read-only). Nothing here is copied from OPNET sources, headers, model files or
+documentation: what is recorded are facts — names, numeric values, orderings, field layouts,
+formulas — and behaviour described in my own words. Every claim carries a tag:
 
 * **VERIFIED [file]** — I read it in that file of the installation and the text says what I saw.
 * **UNVERIFIED** — reasoning, or a value whose definition lives outside the extracted library.
@@ -112,7 +112,8 @@ VERIFIED [ip_dispatch.pr.c; ip_cmn_rte_table.ex.c; rip_v3.pr.c].
 |---|---|---|---|
 | `ip_dispatch` | process model | the `ip` processor module, one per node | creates the common route table and the static route table, builds the interface table, inserts connected/local/static/default routes, publishes the registry records, wakes the routing protocols, handles failure/recovery, exports/imports the table |
 | route-table package | support code (`ip_cmn_rte_table.ex.c`) | IP module memory | the FIB itself: add/delete/update/lookup, backups, defaults, multipath, redistribution engine, route-table statistics |
-| static-table package | support code (`ip_rte_table_v4.ex.c`, `ip_rtab_sup_v4.ex.c`) | IP module memory | parses `Static Routing Table`, keeps resolved/unresolved lists, offers an install procedure so a static route can be reinstalled |
+| static-table package | support code (`ip_rte_table_v4.ex.c`) | IP module memory | parses `Static Routing Table`, keeps resolved/unresolved lists per address family, offers an install procedure so a static route can be reinstalled (11.4) |
+| address/network registry | support code (`ip_rtab_sup_v4.ex.c`) | process-global | the network-wide tables of registered addresses and networks; supplies the classful "fast address" index the classful install procedures need (8.3.2) |
 | policy package | support code (`ip_rte_map_support.ex.c`, `ip_acl_support.ex.c`) | IP module memory | route maps, prefix lists, standard/extended ACLs, AS-path and community lists, policy routing on packets |
 | `ip_rte_central_cpu` | process model | child of `ip_dispatch` when `Processing Scheme` = Central Processing | models one forwarding CPU with one memory buffer; takes over every interface stream interrupt |
 | `ip_rte_distrib_cpu` | process model | child of `ip_dispatch` when `Processing Scheme` = Slot Based Processing | models the backplane CPU; creates one `ip_rte_slot` child per populated slot |
