@@ -14,7 +14,11 @@ Verification legend used on every fact:
 - `[UNVERIFIED]` could not be confirmed with the available tooling; implement as stated but flag in tests.
   (Second pass 2026-12-08: every item previously marked `[UNVERIFIED]` or `[inferred]` was re-checked
   against the install and resolved; none remain. Third pass 2026-12-08, independent fact-check: ~70
-  concrete facts re-verified against the install; corrections are marked `[corrected]`.)
+  concrete facts re-verified against the install; corrections are marked `[corrected]`.
+  Fourth pass 2026-12-09, while implementing the `udp` module: the UDP and TPAL sections were
+  re-read against `rip/rip_udp_v3.pr.c`, `rip/udp_dgram_sup.ex.c`, `tpal/tpal_v3.pr.c` and
+  `tpal/tpal_intf_udp_v3.pr.c` line by line; eight corrections, also marked `[corrected]`, and a
+  new section 5.8 for the C++ interface. Sections 6-15 were not revisited.)
 
 All paths below are relative to `~/opnet_std/std/`.
 
@@ -24,7 +28,8 @@ All paths below are relative to `~/opnet_std/std/`.
 2. Process / module inventory
 3. Node models: `ethernet_wkstn_adv`, `ethernet_server_adv`, `ethernet_station_adv`
 4. UDP: process `rip_udp_v3` (module `udp`)
-5. TPAL: `tpal_v3` and `tpal_intf_udp_v3` (transport adaptation layer)
+5. TPAL: `tpal_v3` and `tpal_intf_udp_v3` (transport adaptation layer), and 5.8 the C++ transport
+   interface the application module codes against
 6. Application layer common machinery (`gna` packet, ICIs, ports, session model)
 7. `gna_clsvr_mgr` (the `application` module root process: client manager + server)
 8. `gna_profile_mgr` (one child per running profile)
@@ -204,6 +209,17 @@ Rules `[F: rip_udp_v3.pr.c CREATE state]`:
    first free counter value. With no other bindings the sequence of assigned ports is 256, 258, 260, ...
    (counter starts at 255; test 255 free -> counter 256 -> port 256; next call tests 256 busy, 257 free
    -> counter 258 -> port 258; and so on). `[F: rip_udp_v3.pr.c]`
+   Two consequences of the same post-increment, both reproduced and tested `[corrected]`:
+   - the assigned port is one past the last port that was *tested*, so the port actually handed out
+     is itself never tested for being free. If that value is already bound (because an application
+     bound a low port explicitly), a second TCB appears on the same port; since the lookup returns
+     the first match, the duplicate can never receive a datagram. Example: bind 256 and 257
+     explicitly, then ask for any port -> 256 again (counter 255 is free, so the scan stops at once),
+     and the next automatic port is 259.
+   - the assigned port is **not** written back into the ICI. Only `status` and (when it was
+     unspecified) `strm_index` are. An application that passes `local_port = -1` therefore cannot
+     learn which port it got; the standard library never needs to, because TPAL and the routing
+     protocols always pass the port they want. Our tests read the port table instead.
 3. If `strm_index` is 0 (unspecified) the stream from the UDP module to the requesting module is
    located and its `src stream` attribute becomes the TCB stream index; it is also written back into
    the ICI. If no such stream exists the simulation is aborted with a configuration log.
@@ -264,6 +280,16 @@ Triggered by a packet arriving on an application stream with an installed `udp_c
 | `data` | packet | inherited | the application payload |
 
 `[F: rip/udp_dgram_v2.pk.m decoded; include/udp_dgram_sup.h; rip/udp_dgram_sup.ex.c]`
+
+The structure's constructor initialises `src_port = -1`, `dest_port = -1`, `length = 0`,
+`checksum = 0`; `src_minor_port` is left as the pooled allocation found it and is only ever set by
+the SEND state. `[F: rip/udp_dgram_sup.ex.c udp_dgram_fdstruct_create]` `[corrected]`
+
+Our representation: `fields` is one 64-bit unsigned field (the wire header's size) and the five
+numbers are *pseudo fields* of declared width 0, which hold a value of unrestricted range but add
+nothing to the packet's size. That required `netlab::packet` to allow zero-width integer fields,
+which the application-layer `gna` format needs anyway (section 6.1). `data` is a packet-kind field
+whose size is inherited from the payload, so a datagram is `64 + payload` bits.
 
 ### 4.7 ICIs
 
@@ -386,8 +412,13 @@ ICI `tpal_ind` (TPAL -> application) `[F: tpal/tpal_ind.ic.m]`: `Session ID` 0, 
 `flags` 0, `Remote Address` 0, `Remote Port` 0, `Sess Type` 0, `Application Type` -1,
 `interface received` int.
 
-ICI `tpal_serv_reg` (server -> TPAL) `[F: tpal/tpal_serv_reg.ic.m; gna_clsvr_mgr.pr.c]`: `Service Name`,
-`Port` 0, `Popularity` 0.0, `Server Type`, and `Protocol` (set by the server code).
+ICI `tpal_serv_reg` (server -> TPAL) `[F: tpal/tpal_serv_reg.ic.m; gna_clsvr_mgr.pr.c]`, in the
+file's field order `[corrected]`: `Protocol`, `Service Name`, `Port` 0, `Popularity` 0.0,
+`Server Type`.
+
+`udp_command_v3` and `udp_command_inet` also differ in field order, not only in field types:
+the v3 form has `local_minor_port`, `src_addr`, `inet_support`, while the inet form has
+`local_minor_port`, `inet_support`, `src_addr`. `[corrected]`
 
 ### 5.2 `tpal_intf_udp_v3` (UDP session emulation)
 
@@ -405,16 +436,28 @@ current ephemeral port (starts 1024), 10 statistic handles, session counters, mu
 | `ind` | forced | swallow "nonspecific" indications; warn on others |
 | `req` | forced | CLOSE/ABORT requests (5.6) |
 
-Event classification in `wait` `[F: tpal_intf_udp_v3.pr.c wait exit]`: if the process was invoked
-directly (by `tpal_v3` for an OPEN, or by a stream interrupt bound to this child) and the interrupt is a
-stream from UDP: event = DATA indication; the wrapper packet is taken from the UDP stream, the inner
-application packet is field 0, and the session is looked up from the `udp_command_inet` ICI fields
-`rem_addr`, `rem_port`, `local_port` (and `interface received`). No matching session -> the inner packet
-is destroyed, event = nonspecific indication. If invoked indirectly: a stream interrupt (from the
-application) = DATA request with `Session ID` from the installed ICI; a remote interrupt from the
-application with code OPEN = OPEN request, CLOSE/ABORT = CLOSE/ABORT request (Session ID from ICI).
+Event classification in `wait` `[F: tpal_intf_udp_v3.pr.c wait exit]`: the reference splits on the
+invocation mode. One branch (a stream interrupt arriving on the stream from UDP, which the child
+has taken over with `op_intrpt_port_register (OPC_PORT_TYPE_STRM, ...)`) is a DATA indication: the
+wrapper packet is taken from the UDP stream, the inner application packet is field 0, and the
+session is looked up from the `udp_command_inet` ICI fields `rem_addr`, `rem_port`, `local_port`
+(and `interface received`). No matching session -> the inner packet is destroyed, event =
+nonspecific indication. The other branch carries everything coming from the application: a stream
+interrupt = DATA request with `Session ID` from the installed ICI; a remote interrupt with code
+OPEN = OPEN request, CLOSE/ABORT = CLOSE/ABORT request (Session ID from the ICI); a remote
+interrupt whose source is the UDP module is unexpected and warns.
 Transitions: DATA request -> data_snd; OPEN request -> open; DATA indication -> data_rcv; any other
 indication or an open confirmation -> ind; any other request -> req; all return to wait.
+
+`[corrected]` The DIRECT/INDIRECT labels of those two branches cannot be taken at face value: an
+OPEN reaches the child through `op_pro_invoke` from `tpal_v3` and would land in the same branch as
+the port-registered stream interrupt, where the code warns and produces an unknown event. What the
+two branches really distinguish is *where the interrupt came from*, and that is observable: an
+interrupt of type stream whose source is the transport module is data from UDP, anything else is a
+request from an application. Our implementation classifies on (interrupt type, interrupt source),
+which needs no stream port registration, and the TPAL root forwards a stream interrupt coming from
+a transport module to that transport's interface child (state `xport`) in place of the port
+registration.
 
 ### 5.3 OPEN processing
 
@@ -423,9 +466,15 @@ indication or an open confirmation -> ind; any other request -> req; all return 
 1. Resolve the destination: an IP multicast group string (only if the node has multicast enabled) or
    `"broadcast"`/`"mpls_broadcast"` are accepted directly; otherwise the TPAL address is looked up in
    the global address map; unknown -> `Session ID` = NIL in the request ICI, log "no TPAL address".
-2. Local port: if unspecified, scan from the current ephemeral counter (post-increment, start 1024,
-   wrap to 1024 at the maximum); a port is usable if no OPEN session uses it; a CLOSED ACTIVE session
-   record with that port is recycled. If specified, a CLOSED PASSIVE record with that port is recycled.
+2. Local port: if unspecified, scan from the ephemeral counter. The loop raises the counter
+   *before* the first test (`for (orig = cur++; cur != orig; cur++)`), so with the counter starting
+   at 1024 the first port handed out is **1025**, and the sequence is 1025, 1026, 1027, ...
+   `[corrected]` (the spec's acceptance test 8 previously said 1024 then 1025). The counter wraps
+   back to 1024 past the maximum. A port is usable if no OPEN session uses it. While scanning, the
+   first CLOSED **ACTIVE** session record found is recycled *whatever port it holds*, and the open
+   adopts that record's port rather than the counter's value `[corrected]` (the earlier wording tied
+   the recycling to the port under test). If the port was specified, a CLOSED PASSIVE record with
+   that port is recycled instead.
 3. Session record flags: OPEN; ACTIVE if the request flag is ACTIVE; a passive open is marked BOUND if
    another passive session already exists on the same local port (UDP never un-binds ports, so one
    bind per port). `rem_addr`, `rem_port`, `Type of Service`, application stream and module, local port
@@ -465,9 +514,12 @@ indication or an open confirmation -> ind; any other request -> req; all return 
 
 Session matching, in order over the session list: an OPEN session with equal local port, remote port
 and remote host (TPAL address from the address map, or equal IP when the map fails because of NAT);
-or an OPEN multicast session with equal ports; otherwise the first OPEN passive session (remote port
-unspecified) on that local port is a candidate. A `gna` CLOSE command of 8 bits arriving for an unused
-passive session is a stray packet and is discarded with a warning. If a passive candidate is used: its
+or an OPEN multicast session with equal ports; otherwise an OPEN passive session (remote port
+unspecified) on that local port is a candidate — and because the scan records the candidate without
+breaking, it is the **last** such session on the port, not the first `[corrected]`. A `gna` CLOSE
+command in a packet of at most 8 bits arriving for an unused passive session is a stray packet and is
+discarded with a warning (the size test is what lets a multi-tier application send data together
+with a CLOSE). If a passive candidate is used: its
 `Remote Address`/`Remote Port` are set in both ICIs, the session adopts the sender as its destination
 (`"NAT Address"` string if the TPAL address is unknown) and its UDP ICI `rem_port` is set.
 
@@ -491,6 +543,138 @@ All `OPC_STAT_LOCAL`, on the `tpal` module: `UDP.Number of Sessions over UDP`, `
 (packets)`, `(bytes)`, `(packets/sec)`, `(bytes/sec)`, `UDP.Session Receive Rate (packets)`, `(bytes)`,
 `(packets/sec)`, `(bytes/sec)`, `UDP.Session Delay (sec)`. The TCP/ATM/FR/X25/NCP/DDP interfaces register
 the same ten names with their own group prefix. `[F: tpal_intf_udp_v3.pr.c init; op_stat_reg grep over tpal/*.pr.c]`
+
+## 5.8 The C++ transport interface (`netlab::udp`, library `netlab_udp`)
+
+This is the contract the application module codes against. It is deliberately small and meant to
+stay stable; everything else in `netlab::udp` is implementation. Header `netlab/udp/tpal.hpp`,
+constants in `netlab/udp/constants.hpp`, formats in `netlab/udp/formats.hpp`.
+
+### 5.8.1 Setting a scenario up
+
+```cpp
+packet::Status register_udp(process::Network& net);
+```
+Registers the packet and ICI formats and the process models `rip_udp_v3`, `tpal_v3` and
+`tpal_intf_udp_v3`, and clears the simulation-wide TPAL tables. Called once, before the topology is
+built. A node is then wired `application -> tpal -> udp -> ip_encap`, each pair joined by a stream
+in each direction; the models discover their neighbours, so no stream index is fixed by convention.
+
+### 5.8.2 Session handles
+
+```cpp
+using SessionId = std::uint64_t;                  // 0 == kNoSession == invalid
+constexpr SessionId make_session_id(ObjId transport_module, std::uint32_t seq);
+constexpr ObjId     session_transport(SessionId s);
+```
+A handle is the transport module's objid in the high half and a per-interface counter in the low
+half. It is never a pointer, so nothing a result depends on can be derived from an address, and it
+carries its transport, so a later send or close needs no second handle. The reference model passes
+the session's C pointer in the ICI's `Session ID` field; we pass this integer in the same field.
+
+### 5.8.3 The five calls
+
+All five run inside an application process's executive and name the node's `tpal` module by objid.
+
+```cpp
+KpResult<ObjId> tpal_module_of(ObjId module);                  // the node's tpal module
+KpStatus tpal_register_service(ObjId tpal, const ServiceRegistration&);
+KpResult<OpenResult> tpal_open(ObjId tpal, const OpenRequest&);
+KpStatus tpal_send(ObjId tpal, SessionId, packet::Packet,
+                   std::string remote_address = {}, int remote_port = TPALC_PORT_UNSPEC);
+KpStatus tpal_close(ObjId tpal, SessionId);
+KpStatus tpal_abort(ObjId tpal, SessionId);
+KpResult<Indication> tpal_indication();                        // the current interrupt's tpal_ind
+```
+
+```cpp
+struct ServiceRegistration {
+    std::string protocol = "tcp";     // the transport the service runs over
+    std::string service_name;         // the application definition name
+    int    port = TPALC_PORT_UNSPEC;
+    double popularity = 10.0;         // the server's Selection Weight
+    int    server_type = TPALC_SERVER_STANDALONE;
+};
+
+struct OpenRequest {
+    std::string protocol = "udp";
+    std::string remote_address;       // a TPAL address, "" = weighted random server of `service`,
+                                      // "broadcast" / "mpls_broadcast", or a multicast group
+    std::string service;              // service name, "" = none (then a port must be given)
+    int  remote_port = TPALC_PORT_UNSPEC;
+    int  local_port  = TPALC_PORT_UNSPEC;
+    int  flags = TPALC_OPT_ACTIVE;    // or TPALC_OPT_PASSIVE
+    int  type_of_service = 0;         // -1 on a passive open = "as requested by the client"
+    int  sess_type = 0;               // 1 active, 2 passive; echoed in every indication
+    int  application_type = -2;
+    std::uint64_t application_id = 0; // the application's own opaque key, echoed back
+    bool want_indication = true;      // schedule TPALC_EV_CONF_OPEN on success
+};
+
+struct OpenResult {
+    SessionId   session = kNoSession;
+    int         local_port, remote_port;
+    std::string remote_address;       // the server TPAL actually resolved
+    bool ok() const { return session != kNoSession; }
+};
+
+struct Indication {                   // the fields of the tpal_ind ICI
+    int event;                        // the TPALC_EV_* interrupt code; 0 for a data delivery
+    SessionId session;
+    std::uint64_t application_id;
+    std::string remote_address;
+    int remote_port, sess_type, application_type;
+    std::int32_t interface_received;  // IPv4 integer, -16843010 when not IPv4
+};
+```
+
+### 5.8.4 What the application sees
+
+- `tpal_open` is synchronous: TPAL and the transport interface run nested inside the call (a forced
+  remote interrupt) and the answer is read back out of the request ICI, so `ok()` already says
+  whether the session exists. A failed open leaves no record behind. For UDP the session is usable
+  at once; for a connection-oriented transport an application must still wait for
+  `TPALC_EV_CONF_OPEN` before relying on it, so the portable idiom is: check `ok()`, then act on
+  the confirmation.
+- Indications arrive as **remote interrupts** whose code is `TPALC_EV_CONF_OPEN`,
+  `TPALC_EV_IND_OPEN`, `TPALC_EV_IND_CLOSE` or `TPALC_EV_IND_ABORT`, each with the session's
+  `tpal_ind` ICI installed; read it with `tpal_indication()`.
+- Data arrives as a **stream interrupt** with the same ICI installed: `op_pk_get(intrpt().strm)`
+  gives the application packet, `tpal_indication()` says which session it belongs to.
+- A server registers each service once and then opens one **passive** session per service on the
+  service's port. The first datagram to that port establishes the session, which produces
+  `TPALC_EV_IND_OPEN` immediately before the data interrupt; from then on the session has a
+  destination and `tpal_send` can answer on it.
+- Ordering trap worth knowing: `tpal_send` is a scheduled stream interrupt, while `tpal_close` is a
+  forced remote request that takes effect at once. Closing in the same executive in which data was
+  queued therefore **loses that data** (the send finds the session closed, warns and destroys the
+  packet). A connectionless application ends a session the way the standard models do: by setting
+  the last packet's `command` field to `TPALC_CMD_CLOSE_CONFIRM`, which closes the session in order
+  with the data and schedules `TPALC_EV_IND_CLOSE`. There is a test for both behaviours.
+
+### 5.8.5 What `netlab::udp` expects of the `ip` module
+
+The udp module finds the layer below through the process registry and talks to it with ICIs, so the
+two modules only need to agree on these names:
+
+- the `ip_encap` process registers itself with `oms_pr_process_register` and sets the registry
+  attributes `protocol = "ip_encap"`, `node objid`, `module objid`, and - for TPAL's address map -
+  `primary address`, the text form of the node's primary IP address. Until it does, a node may
+  state the latter as the node attribute `Primary IP Address`.
+- downwards: a `udp_dgram_v2` packet on the stream to `ip_encap` with an `inet_encap_req` ICI
+  installed, whose fields are as in section 4.4 step 5. Addresses are the **text form** of the
+  address in a `String` field, `""` meaning NIL/invalid (`ip_encap_req_v4` carries the IPv4 integer
+  form instead, with -16843010 for invalid).
+- upwards: the datagram on the stream from `ip_encap` with an `inet_encap_ind` (or
+  `ip_encap_ind_v4`) ICI installed, from which udp reads `src_addr`, `interface_received`,
+  `Type of Service` and `incoming_intf_index`.
+- `netlab::udp` does not fragment, compute a checksum or report an ICMP error; all of that is the
+  ip module's business, exactly as in the reference model.
+
+Open points, to be closed when the ip module lands: TPAL's broadcast open sends one copy to the
+limited broadcast address instead of one per interface subnet broadcast (it has no interface table
+yet), and "is this node multicast enabled" is read as the node toggle `Multicast Mode` (default on)
+instead of `ip_rte_node_multicast_enabled` over the interface table.
 
 ## 6. Application layer common machinery
 
@@ -1585,8 +1769,8 @@ for status. `[F: simple_source.pr.m, bursty_source.pr.m, ethernet_station_adv.nd
 
 | Item | Value | Source |
 |---|---|---|
-| UDP ephemeral port start / sequence | 255 counter -> ports 256, 258, 260, ... | rip_udp_v3.pr.c |
-| TPAL ephemeral port start | 1024 | tpal_intf_udp_v3.pr.c |
+| UDP ephemeral port start / sequence | 255 counter -> ports 256, 258, 260, ... (the port handed out is never itself tested) | rip_udp_v3.pr.c |
+| TPAL ephemeral port start / sequence | 1024 counter -> ports 1025, 1026, 1027, ... `[corrected]` | tpal_intf_udp_v3.pr.c |
 | UDP max payload | 524216 bits | udp_api.h |
 | UDP header | 8 bytes (64-bit `fields`) | udp_dgram_v2.pk.m |
 | gna header | 0 bits; min packet 8 bits | gna.pk.m, tpal_app_support.ex.c |
@@ -1677,7 +1861,8 @@ TPAL
    Session ID NIL and the client process destroys itself after an "open failed" log.
 8. UDP session: an active open returns CONF_OPEN at the same simulation time; the first datagram from
    the client to a passive server session produces IND_OPEN at the server, then data; the client's local
-   port is 1024 for the first session, 1025 for the second.
+   port is **1025** for the first session and 1026 for the second (the counter is raised before it is
+   tested, see 5.3 step 2). `[corrected]`
 9. `UDP.Session Delay (sec)` equals the sum of the modelled UDP/IP/MAC/link delays between the two TPAL
    layers (verify analytically on a single 10 Mbps link: 8064-bit datagram + Ethernet overhead).
 
