@@ -531,7 +531,9 @@ Points an implementer will trip over:
   `rip_rte_entry_is_directly_connected` (metric 0 and next hop valid) work.
 - A non-gateway node that is not passive-RIP still creates the UDP port and still answers the
   OT-export check, but has no route table, no interface table and no timers. Its `response`
-  executive destroys every packet it receives (§11.1).
+  executive destroys every packet it receives (§11.1). It also reaches the two
+  `op_prg_mem_free` calls at the end of the function with pointers that were never assigned,
+  because both arrays are allocated only inside the gateway branch — see §18.12j.
 - The first regular update is scheduled at an **absolute** simulation time (the start-time
   outcome), not at "now plus start time".
 
@@ -2403,6 +2405,7 @@ All **VERIFIED** `[v3.c]` / `[log.c]` as cited earlier.
 | g | the results and low-level log limits are read from the configuration attribute's value | read each attribute into its own limit |
 | h | a packet that arrives while the process is parked in `idle` is dequeued and leaked | destroy it |
 | i | `ROUTE_TIMERS` is the negation of the output codes rather than a test for 10002 | test the code explicitly; treat anything else as a model error |
+| j | on a node that is neither a gateway nor passive-RIP, the end of `rip_init_rte_table` frees the start-time array and the routing-instance-valid array although neither was ever allocated (both allocations live inside the gateway branch) | allocate nothing and free nothing on that path |
 
 **18.13 Things RIP cannot do in this model at all.** Only one RIP process per node (the
 process id is built with the "no multiple processes" marker, and RIP is skipped in its own
@@ -2658,9 +2661,13 @@ defaults, and `Start Time` is pinned to `constant (7.0)` so the times are exact.
     run the RIP table size is constant and **0** Timeouts entries are written.
 19. Three route changes at `t`, `t + 0.1` and `t + 0.2` produce exactly **1** triggered update
     message per Active address range, fired once, at `t + U` with `U` in [1, 5].
-20. A regular update that fires while a triggered update is pending cancels it: over a 600 s run
-    with one topology change, the number of messages per interface is 20, not 21, when the change
-    falls inside the 1–5 s before a regular update.
+20. A regular update that fires while a triggered update is pending cancels it. With exactly one
+    route change at `t` = 33.0 s and the next regular update at 37.0 s: if the drawn delay `U`
+    puts the triggered update at or after 37.0 (that is, `U >= 4`), the triggered update never
+    fires and the run's message count per interface is exactly **20**; if `U < 4` it fires once
+    and the count is exactly **21**. The pending timer is cancelled inside the regular update's
+    own event, *after* the message has been broadcast and before the next regular update is
+    scheduled — the order of §4.12, which is observable in the event trace.
 21. A route change before the start time schedules **0** triggered updates; the first message is
     the regular update at exactly 7.0 s and it carries the whole table.
 
@@ -2754,82 +2761,94 @@ defaults, and `Start Time` is pinned to `constant (7.0)` so the times are exact.
     update events ever scheduled, and exactly **1** Attribute Settings log entry.
 49. An interface IP reports as unconnected: mode Disabled, **0** messages on it, but its connected
     route is in the RIP table and is advertised on the other interfaces.
-50. `Triggered Extension` enabled on R1 interface 1, 600 s run, no topology change: exactly **1**
-    message on interface 1 (the first update) against **20** on interface 0. Routes learned on
-    interface 1 have `permanent` = true, and **0** Timeouts entries are written even when the
-    neighbour stops sending for 600 s.
+50. `Triggered Extension` enabled on R1 interface 1, 600 s run, and R2 interface 0 set to
+    `Silent Mode` so that R1 never learns anything and never triggers: exactly **1** message on
+    interface 1 (the very first update, sent because `FIRST_UPDATE` is still true) against
+    **20** on interface 0. Without the silent neighbour the count on interface 1 is
+    1 + (number of triggered updates), which is 2 for a converged S1.
+51. Routes learned on a `Triggered Extension` interface have `permanent` = true, get **no**
+    route-invalid timer, and produce **0** Timeouts entries even when the neighbour stops sending
+    for 600 s. A link failure on that interface clears `permanent`, so the route can then die
+    (§13.3).
 
 **Redistribution**
 
-51. A static route 192.168.7.0/24 redistributed with `Default Metric` 5: the RIP entry has metric
+52. A static route 192.168.7.0/24 redistributed with `Default Metric` 5: the RIP entry has metric
     5, next hop invalid, `intf_rcvd` −1 and **no** pending timer; it is advertised on every Active
     interface with metric 5 and is **never** poisoned by split horizon or poison reverse; exactly
-    **1** triggered update is scheduled; the entry is **not** installed in the FIB by RIP.
-52. Withdrawing that redistribution (our fixed behaviour, §18.12c): the entry's metric becomes 16,
+    **1** triggered update is scheduled (0 if the redistribution arrives before the start time,
+    because `FIRST_UPDATE` is still true); the entry is **not** installed in the FIB by RIP.
+53. Withdrawing that redistribution (our fixed behaviour, §18.12c): the entry's metric becomes 16,
     a flush timer is scheduled at `now + 60`, the FIB entry is updated, and the entry disappears at
     exactly `now + 60`. With the fidelity switch `opnet rip redist withdraw` set: **no** flush
     timer and the entry persists for the whole run, advertised with metric 16 in every update.
-53. A redistributed route and a RIP-learned route for the same prefix: the redistributed one wins
-    (§8.4), whichever arrives second.
-54. A route learned from a neighbour for a prefix RIP currently holds as redistributed is adopted
-    only when the FIB's administrative distance for that prefix is ≥ 120.
+54. The two directions are **not** symmetric. A RIP-learned route for 192.168.7.0/24 followed by
+    a redistribution of the same prefix: the redistributed route wins (§8.4), the old entry's
+    route-invalid timer is cancelled, and the entry ends with next hop invalid and no timer.
+55. The reverse order — RIP holds 192.168.7.0/24 as a redistributed route and a neighbour
+    advertises it — is adopted **only** when the FIB's administrative distance for that prefix is
+    ≥ 120 (RIP's own distance) and the stored metric is not below the raw advertised metric
+    (§11.4 case B). Otherwise the neighbour's advertisement is discarded with no table change and
+    no triggered update.
 
 **Failure and recovery**
 
-55. Node failure with `Failure Impact` = `Retain Route Table`: in the failure event the node has
+56. Node failure with `Failure Impact` = `Retain Route Table`: in the failure event the node has
     **0** pending RIP events (both update timers and every route timer cancelled) and the RIP table
     size is unchanged; every entry's `garbage_collection_started` is false. On recovery every
     entry's change flag is set, a triggered update fires within [1, 5] s, and the next regular
     update is exactly 30 s after the recovery time.
-56. Node failure with `Failure Impact` = `Clear Route Table`: the RIP table becomes empty and
+57. Node failure with `Failure Impact` = `Clear Route Table`: the RIP table becomes empty and
     every RIP route leaves the FIB inside the failure event. On recovery only the **primary**
     connected route of each interface returns, so a node with one secondary address has exactly
     **one fewer** connected route after recovery than before.
-57. Link failure on R1 interface 1: in the failure event every entry whose `intf_rcvd` is 1 leaves
+58. Link failure on R1 interface 1: in the failure event every entry whose `intf_rcvd` is 1 leaves
     the FIB, is poisoned to metric 16 with the change flag set and `permanent` cleared; entries
     with metric ≠ 0 have a flush timer at `now + 60`; the metric-0 connected route 10.0.2.0/24 has
     **no** flush timer and stays at metric 16 until recovery. Exactly **1** triggered update is
     scheduled.
-58. Link recovery while the node at the far end is still down: **0** route changes and **0**
+59. Link recovery while the node at the far end is still down: **0** route changes and **0**
     triggered updates. With the far node up: the primary and every secondary range of the
     interface and its subinterfaces is re-added with metric 0, and exactly **1** triggered update
     is scheduled.
 
 **Statistics**
 
-59. S1, `Start Time` `constant (7.0)`, 600 s, no topology change: each router sends 20 updates on
+60. S1, `Start Time` `constant (7.0)`, 600 s, no topology change: each router sends 20 updates on
     each of its 2 Active interfaces = **40** messages, so `RIP.Traffic Sent (packets/sec)` holds
     40 unit samples and 40 zero samples, and `RIP.Traffic Received (packets/sec)` on R1 holds
     **20** unit samples (only R2's updates reach it).
-60. `RIP.Traffic Sent (bits/sec)` sums to the sum of the 40 packet sizes in bits; the **global**
+61. `RIP.Traffic Sent (bits/sec)` sums to the sum of the 40 packet sizes in bits; the **global**
     statistic has the same total and there is **no** global packets/sec statistic.
-61. `UDP.Traffic Sent (Bytes/Sec)` for each of those messages is the `length` field, i.e.
+62. `UDP.Traffic Sent (Bytes/Sec)` for each of those messages is the `length` field, i.e.
     `12 + 20 n` bytes, and `UDP.Traffic Received (Bytes/Sec)` is the received datagram's bits
     divided by 8 — the two agree for the same message.
-62. Convergence activity events on R1 over a converged S1 run: exactly **1** (the addition of
+63. Convergence activity events on R1 over a converged S1 run: exactly **1** (the addition of
     10.0.3.0/24 after the first update). The initial load of connected routes contributes **0**,
     because it happens while `FIRST_UPDATE` is true.
 
 **Simulation efficiency**
 
-63. `RIP Sim Efficiency` enabled, `RIP Stop Time` 100, `Update Interval` 30,
+64. `RIP Sim Efficiency` enabled, `RIP Stop Time` 100, `Update Interval` 30,
     `Start Time` `constant (7.0)`: regular updates at exactly 7, 37, 67 and 97 — **4** of them —
     and none afterwards; **0** Timeouts entries (both route timers are 1e100); exactly **1**
     Results log entry for the efficiency warning.
-64. `RIP Sim Efficiency` enabled with `Update Interval` 200 and `RIP Stop Time` 100: the stop time
+65. `RIP Sim Efficiency` enabled with `Update Interval` 200 and `RIP Stop Time` 100: the stop time
     becomes exactly **405** (2 × 200 + 5) and exactly **1** Attribute Settings log entry is
     written.
-65. A redistribution event delivered after the stop time writes exactly **1** Results log entry
+66. A redistribution event delivered after the stop time writes exactly **1** Results log entry
     and schedules **0** triggered updates.
 
 **Engine properties**
 
-66. Determinism: the same seed gives bit-identical scalar and vector results for 1/2/4 partitions
+67. Determinism: the same seed gives bit-identical scalar and vector results for 1/2/4 partitions
     and 1/2/4/8 threads. The only draws are one `Start Time` per routing instance and one delay
     per *scheduled* triggered update, in the order of §19.7.
-67. The FSM exported as JSON has 12 states with the names and kinds of §3 and the 22 transitions
-    of §3.2 in the given order, and `rip_udp_v3`'s has 5 states and 7 transitions (§5).
-68. Every statistic of §15 is registered at begin-simulation even on a node where RIP is never
+68. The FSM exported as JSON has 12 states with the names and kinds of §3 and the **21**
+    transitions of §3.2 in the given order (3 out of `init`, 2 out of `init_rte_table`, 8 out of
+    `wait`, one each out of the eight remaining states, and **none** out of
+    `import_rte_table`); `rip_udp_v3`'s has 5 states and 7 transitions (§5).
+69. Every statistic of §15 is registered at begin-simulation even on a node where RIP is never
     enabled, and registering them twice is refused.
 
 ---
