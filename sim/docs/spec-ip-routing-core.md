@@ -1694,7 +1694,30 @@ Properties to reproduce:
   IOS-XR policy match procedure and a print procedure for protocol code 0];
 * on link failure the connected and local routes of the physical interface *and all its
   sub-interfaces* are deleted, which runs the full withdrawal path — so a failing link can promote
-  another protocol's backup route for the same prefix.
+  another protocol's backup route for the same prefix. The withdrawal is the mirror image of the
+  insertion above, and both details matter:
+
+```
+entry_delete(table,                                        # the ONE-NEXT-HOP entry point of 8.1
+    prefix   = the address range of that address,          # /32 on a MANET interface, as on insert
+    next_hop = the interface's own address,                # the hop the insert used
+    proto    = Directly Connected)
+if mask_len != 32:                                         # the same guard as the insert
+    entry_delete(table, address/32, same next hop, proto = Local)
+```
+
+VERIFIED [ip_dispatch.pr.c, the one insert/withdraw function: the withdrawal rebuilds the MANET
+/32 before the delete exactly as the insertion does, the `Local` pair sits inside the same
+"mask is not /32" guard, and both deletes are the four-argument entry-delete, never the
+three-argument whole-route delete]. Two consequences an implementation must not lose:
+
+  * because the withdrawal goes through 8.1 and not 8.2, each entry writes
+    `Number of Next Hop Updates` once and `Total Number of Updates` **twice** (8.1), on top of the
+    `Number of Route Deletions` and `Size` samples of the entry removal itself;
+  * a MANET interface never had a route to its configured range and never had a `Local` route, so
+    deleting the configured range, or deleting the /32 as `Local`, removes nothing — and because a
+    delete aimed at a protocol that does not own the prefix is a silent success (8.2), the mistake
+    leaves a connected route over a dead link and reports it as removed.
 
 ---------------------------------------------------------------------------------------------------
 

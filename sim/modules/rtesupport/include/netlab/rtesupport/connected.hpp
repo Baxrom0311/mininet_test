@@ -33,7 +33,12 @@ std::size_t insert_connected_routes_of(CommonRouteTable& table, const ip::IfaceT
 // promotion and the WITHDRAW redistribution); on recover they are re-inserted through the
 // ordinary add path. Sub-interfaces are the rows of the same `Interface Information` row, i.e.
 // the records sharing `addr_index`.
-std::size_t withdraw_connected_routes_of(CommonRouteTable& table, const ip::IfaceTable& ifaces, std::int32_t index);
+//
+// `manet` must match the flag the insert was made with, because a MANET interface's connected
+// prefix is the /32 and not the configured range. Returns the number of entries that really left
+// the table.
+std::size_t withdraw_connected_routes_of(CommonRouteTable& table, const ip::IfaceTable& ifaces, std::int32_t index,
+                                         bool manet = false);
 
 // The observer codes the IP root receives (spec 5.5). `up` is false for a failure.
 void iface_link_event(CommonRouteTable& table, ip::IfaceTable& ifaces, std::int32_t index, bool up,

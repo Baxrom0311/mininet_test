@@ -83,10 +83,22 @@ std::size_t insert_connected_routes(CommonRouteTable& table, const ip::IfaceTabl
     return added;
 }
 
-std::size_t withdraw_connected_routes_of(CommonRouteTable& table, const ip::IfaceTable& ifaces, std::int32_t index) {
+std::size_t withdraw_connected_routes_of(CommonRouteTable& table, const ip::IfaceTable& ifaces, std::int32_t index,
+                                         bool manet) {
     if (!ifaces.valid(index)) return 0;
     const std::int32_t major = ifaces.at(index).addr_index;
     std::size_t removed = 0;
+    // Each route is withdrawn through the ONE-NEXT-HOP entry point of spec 8.1, with the
+    // interface's own address as the next hop -- exactly the hop the insert used -- and not
+    // through the whole-route entry point of 8.2. The two write different statistics: 8.1 writes
+    // `Number of Next Hop Updates` once and `Total Number of Updates` twice.
+    auto withdraw = [&table, &removed](const Prefix& p, const Address& hop, RouteProto proto) {
+        if (table.find(p) == nullptr) return;
+        (void)table.entry_delete(p, hop, routeproc_id(proto));
+        // A removal is only a removal when the entry really left: a connected route with a
+        // backup from another protocol is promoted, not removed.
+        if (table.find(p) == nullptr) ++removed;
+    };
     // The routes of the physical interface AND of every sub-interface on it (spec 5.5).
     for (std::size_t k = 0; k < ifaces.size(); ++k) {
         const auto i = static_cast<std::int32_t>(k);
@@ -97,15 +109,15 @@ std::size_t withdraw_connected_routes_of(CommonRouteTable& table, const ip::Ifac
         ranges.push_back(f.primary);
         for (const ip::AddressRange& r : f.secondary) ranges.push_back(r);
         for (const ip::AddressRange& r : ranges) {
-            const Prefix p = Prefix::v4(r.prefix);
-            if (table.find(p) != nullptr &&
-                table.route_delete(p, routeproc_id(RouteProto::DirectlyConnected))) {
-                ++removed;
-            }
-            const Prefix host = Prefix::v4(netaddr::Ipv4Prefix::host(r.addr));
-            if (!(host == p) && table.find(host) != nullptr &&
-                table.route_delete(host, routeproc_id(RouteProto::Local))) {
-                ++removed;
+            // The prefix must be built the way `add_range` built it: a MANET interface's
+            // connected route is the /32, whatever the configured mask says.
+            const unsigned len = manet ? 32u : r.prefix.length();
+            const Prefix p = Prefix::v4(netaddr::Ipv4Prefix{r.addr, len});
+            const Address hop = Address::v4(r.addr);
+            withdraw(p, hop, RouteProto::DirectlyConnected);
+            // The `Local` /32 exists only when the connected prefix was not itself a /32.
+            if (len != 32) {
+                withdraw(Prefix::v4(netaddr::Ipv4Prefix::host(r.addr)), hop, RouteProto::Local);
             }
         }
     }
@@ -116,7 +128,7 @@ void iface_link_event(CommonRouteTable& table, ip::IfaceTable& ifaces, std::int3
     if (!ifaces.valid(index)) return;
     const std::int32_t major = ifaces.at(index).addr_index;
     if (!up) {
-        (void)withdraw_connected_routes_of(table, ifaces, index);
+        (void)withdraw_connected_routes_of(table, ifaces, index, manet);
         for (std::size_t k = 0; k < ifaces.size(); ++k) {
             const auto i = static_cast<std::int32_t>(k);
             if (i == index || ifaces.at(i).addr_index == major) ifaces.at(i).link_up = false;

@@ -100,6 +100,10 @@ TEST_CASE("acceptance 9: a link failure deletes two entries and a recovery re-ad
     h.stats.clear();
     iface_link_event(*h.table, h.ifaces, 1, /*up=*/false);
     REQUIRE(h.count(TableStat::RouteDeletions) == 2);
+    // Both routes go out through the one-next-hop entry point of spec 8.1, which writes
+    // `Number of Next Hop Updates` once and `Total Number of Updates` TWICE per entry.
+    REQUIRE(h.count(TableStat::NextHopUpdates) == 2);
+    REQUIRE(h.count(TableStat::TotalUpdates) == 4);
     REQUIRE(h.table->num_entries() == 6);
     REQUIRE(h.last(TableStat::Size) == 6);
     h.stats.clear();
@@ -140,6 +144,59 @@ TEST_CASE("acceptance 11: a /32 interface address contributes exactly one entry"
     g.add_iface("IF0", "10.0.0.1", 24, 0);
     g.wire();
     REQUIRE(insert_connected_routes(*g.table, g.ifaces, /*manet=*/true) == 1);
+    const Prefix manet_route = Prefix::v4(Ipv4Prefix::host(addr("10.0.0.1")));
+    REQUIRE(g.table->find(manet_route) != nullptr);
+    REQUIRE(proto_of(g.table->find(manet_route)->route_src_proto) == RouteProto::DirectlyConnected);
+    // And the withdrawal must look for the same /32, under the same protocol: the configured /24
+    // was never installed, and the /32 is Directly Connected, not Local.
+    g.stats.clear();
+    iface_link_event(*g.table, g.ifaces, 0, /*up=*/false, /*manet=*/true);
+    REQUIRE(g.table->find(manet_route) == nullptr);
+    REQUIRE(g.table->num_entries() == 0);
+    REQUIRE(g.count(TableStat::RouteDeletions) == 1);
+    REQUIRE(g.count(TableStat::NextHopUpdates) == 1);
+    // One entry only: no `Local` route was inserted for a /32, so none is withdrawn either.
+    REQUIRE(withdraw_connected_routes_of(*g.table, g.ifaces, 0, /*manet=*/true) == 0);
+    // And the recovery brings exactly the one /32 back.
+    iface_link_event(*g.table, g.ifaces, 0, /*up=*/true, /*manet=*/true);
+    REQUIRE(g.table->num_entries() == 1);
+    REQUIRE(g.table->find(manet_route) != nullptr);
+}
+
+TEST_CASE("spec 12: a withdrawal reports only the entries that really left the table") {
+    Harness h;
+    h.add_iface("IF0", "10.0.0.1", 24, 0);
+    h.add_iface("IF1", "10.0.1.1", 24, 1);
+    h.wire();
+    REQUIRE(insert_connected_routes(*h.table, h.ifaces) == 4);
+    // Another protocol holds a backup of IF1's connected network, so the withdrawal promotes it
+    // instead of removing the entry.
+    RouteInfo info;
+    info.inet_install_proc = [](void*, CommonRouteTable& t, const Prefix& prefix) {
+        AddRequest req;
+        req.prefix = prefix;
+        req.next_hop = Address::v4(addr("10.0.0.9"));
+        req.port = PortInfo{0, 0};
+        req.proto = routeproc_id(RouteProto::Ospf);
+        req.admin_distance = 110;
+        req.opt.indirect_next_hop = true;
+        return t.add(req).ok;
+    };
+    h.table->set_route_info(routeproc_id(RouteProto::Ospf), info);
+    AddRequest backup;
+    backup.prefix = Prefix::v4(Ipv4Prefix{addr("10.0.1.0"), 24});
+    backup.next_hop = Address::v4(addr("10.0.0.9"));
+    backup.port = PortInfo{0, 0};
+    backup.proto = routeproc_id(RouteProto::Ospf);
+    backup.admin_distance = 110;
+    backup.opt.indirect_next_hop = true;
+    REQUIRE(h.table->add(backup).outcome == AddOutcome::Backed);
+    // The connected /24 is promoted to OSPF and stays; only the `Local` /32 leaves.
+    REQUIRE(withdraw_connected_routes_of(*h.table, h.ifaces, 1) == 1);
+    const RouteEntry* promoted = h.table->find(backup.prefix);
+    REQUIRE(promoted != nullptr);
+    REQUIRE(proto_of(promoted->route_src_proto) == RouteProto::Ospf);
+    REQUIRE(h.table->find(Prefix::v4(Ipv4Prefix::host(addr("10.0.1.1")))) == nullptr);
 }
 
 TEST_CASE("spec 12: a secondary address produces its own connected and local routes") {
