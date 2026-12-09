@@ -49,8 +49,11 @@ model::Model chain_model(double interarrival_s = 0.01, std::int64_t size_bits = 
                          std::uint64_t seed = 7, double duration_s = 1.0, double ber = 0.0,
                          std::int64_t packet_count = 0);
 // A line of `nodes` stations: source, forwarders, sink. Useful for partitioning/thread tests.
+// A positive `ber` gives every link a bit error rate, which is the only randomness in these
+// models: without it the event sequence is the same whatever the per-module random streams do,
+// so a determinism test over partitions and threads would prove nothing about them.
 model::Model line_model(std::size_t nodes, double interarrival_s = 0.01, std::uint64_t seed = 7,
-                        double duration_s = 1.0);
+                        double duration_s = 1.0, double ber = 0.0);
 
 // Writes a model as .nlm (or .json when the path ends in .json) and returns the path as string.
 std::string write_model(const model::Model& m, const std::filesystem::path& path);

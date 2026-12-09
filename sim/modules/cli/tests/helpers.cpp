@@ -131,7 +131,8 @@ model::Model chain_model(double interarrival_s, std::int64_t size_bits, std::uin
     return m ? *m : model::Model{};
 }
 
-model::Model line_model(std::size_t nodes, double interarrival_s, std::uint64_t seed, double duration_s) {
+model::Model line_model(std::size_t nodes, double interarrival_s, std::uint64_t seed, double duration_s,
+                        double ber) {
     model::ModelBuilder b("line");
     b.process_model(source_process(interarrival_s, 1024));
     b.process_model(simple_process("builtin.sink"));
@@ -139,7 +140,7 @@ model::Model line_model(std::size_t nodes, double interarrival_s, std::uint64_t 
     b.node_model(station("source_station", "builtin.source", {}, {}));
     b.node_model(station("relay_station", "builtin.forwarder", {}, {}));
     b.node_model(station("sink_station", "builtin.sink", {}, {}));
-    b.link_model(ptp_link(true));
+    b.link_model(ptp_link(true, ber));
     const std::size_t n = std::max<std::size_t>(nodes, 2);
     for (std::size_t i = 0; i < n; ++i) {
         const char* nm = i == 0 ? "source_station" : (i + 1 == n ? "sink_station" : "relay_station");

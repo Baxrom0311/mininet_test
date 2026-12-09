@@ -440,6 +440,10 @@ what we deliberately did differently:
   really created (`min(partitions, threads)`), not the echo of the request;
   the manifest differs only in the recorded configuration and contains no timestamp-like field;
   a `.json` and a `.nlm` of one model give identical results and the same configuration hash.
+  The model of that matrix has a link bit error rate, so the run really draws from the per-module
+  random streams (the test asserts that bit errors were sampled and that some packets were hit) —
+  a model without randomness would pass the matrix however the streams behaved under
+  partitioning.
 * **Batch:** per-seed directories and `sweep.json` in sweep order; seeds really change the
   results (a link BER makes the model random) and each seed is reproducible; `--jobs 4` is
   byte-identical to `--jobs 1`, including the printed table and `sweep.json`, for a succeeding

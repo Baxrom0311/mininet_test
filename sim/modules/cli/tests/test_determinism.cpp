@@ -65,13 +65,34 @@ TEST_CASE("different seeds produce different results but the same file set") {
 
 TEST_CASE("results are independent of the partition count and the thread count") {
     TempDir tmp("det_par");
-    // A line of eight stations: the partitioner can split it many ways.
-    const auto model_path = write_model(line_model(8, 0.005, 11, 0.5), tmp / "line.nlm");
+    // A line of eight stations: the partitioner can split it many ways. The links have a bit
+    // error rate, so the run really draws from the per-module random streams - the property most
+    // at risk when the run is split across partitions and threads. Without it the model's event
+    // sequence is fixed whatever the streams do, and this matrix would pass even if partitioning
+    // corrupted every one of them.
+    const auto model_path = write_model(line_model(8, 0.005, 11, 0.5, 1e-4), tmp / "line.nlm");
 
     REQUIRE(run_cli({"run", model_path, "--out", (tmp / "ref").string(), "--stats", "*:*"}).code ==
             cli::ExitCode::Ok);
     const auto reference = dir_bytes(tmp / "ref");
     REQUIRE_FALSE(reference.empty());
+
+    // Randomness was really drawn, and it really changed the run: bit errors were sampled per
+    // packet and some packets were hit. If this ever degrades to a deterministic model again, the
+    // matrix below stops testing what it claims to test.
+    {
+        auto scalars = results::ScalarReader::open(tmp / "ref" / "scalars.bin");
+        REQUIRE(scalars.has_value());
+        std::uint64_t draws = 0;
+        double worst = 0;
+        for (const auto& r : scalars->records())
+            if (r.name.find("bit errors per packet") != std::string::npos && r.stat) {
+                draws += r.stat->count();
+                worst = std::max(worst, r.stat->max());
+            }
+        CHECK(draws > 100);
+        CHECK(worst > 0.0);
+    }
 
     for (const char* partitions : {"1", "2", "4", "8"}) {
         for (const char* threads : {"1", "2", "4", "8"}) {
