@@ -59,6 +59,7 @@ void print_summary(const RunOutcome& o, const RunOptions& opt, bool wall, Output
         j.member("duration_s", o.duration.seconds());
         j.member("partitions", static_cast<std::uint64_t>(o.partitions));
         j.member("threads", static_cast<std::uint64_t>(o.threads));
+        j.member("threads_requested", static_cast<std::uint64_t>(o.threads_requested));
         j.member("nodes", static_cast<std::uint64_t>(o.nodes));
         j.member("links", static_cast<std::uint64_t>(o.links));
         j.member("statistics", static_cast<std::uint64_t>(o.statistics));
@@ -78,6 +79,7 @@ void print_summary(const RunOutcome& o, const RunOptions& opt, bool wall, Output
         {"duration", fmt_seconds(o.duration) + "s"},
         {"partitions", fmt_u64(o.partitions)},
         {"threads", fmt_u64(o.threads)},
+        {"threads_requested", fmt_u64(o.threads_requested)},
         {"nodes", fmt_u64(o.nodes)},
         {"links", fmt_u64(o.links)},
         {"statistics", fmt_u64(o.statistics)},

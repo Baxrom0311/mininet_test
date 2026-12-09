@@ -47,7 +47,7 @@ These are the properties the module is built and tested against; they are not me
    directory.
 4. **Byte-identical runs by construction.** The same command twice writes byte-identical run
    directories. Changing only `--partitions` or `--threads` leaves every file identical except
-   `manifest.json`, which records those two numbers on purpose — results, including `meta.bin`
+   `manifest.json`, which records the schedule on purpose — results, including `meta.bin`
    with its configuration hash, do not depend on them. Nothing is excluded from the comparison
    by filtering: the run directory simply contains nothing that is not a result or an explicit
    part of the configuration (see *RUN DIRECTORY*).
@@ -66,7 +66,7 @@ runs the simulation on the partitioned parallel kernel and writes a results run 
 | `--seeds A,B,C` | run once per seed into `<out>/seed-<N>`; same as `netlab batch` (needs `--out`) |
 | `--duration T` | simulated duration; default the scenario's duration |
 | `--partitions N` | requested partition count, 1..4096 (default 1) |
-| `--threads N` | worker threads, 1..1024 (default 1); never changes results |
+| `--threads N` | worker threads, 1..1024 (default 1); never changes results. The kernel creates `min(--threads, partitions)` of them, and that effective count is what the summary and `manifest.json` call `threads` |
 | `--out DIR` | results run directory; omitted (or empty) means "run but write nothing" |
 | `--stats SEL` | also collect the sample series of the matching statistics; repeatable and comma separated |
 | `--trace` | write the event trace to `<out>/trace.txt` |
@@ -238,8 +238,9 @@ same `meta.bin`, and the whole run directory except `manifest.json` is bit-ident
 
 `manifest.json` is written by the CLI itself (as are `trace.txt` and, for a sweep,
 `sweep.json`; everything else comes from the results module). It records the model path as given, the
-model name and format version, the scenario, seed, duration, partition and thread count, the
-configuration hash, the executed event count, the instantiated node/link/statistic counts, the
+model name and format version, the scenario, seed, duration, partition count, the thread count
+the kernel really created (`threads`, which is `min(--threads, partitions)`) together with the
+requested one (`threads_requested`), the configuration hash, the executed event count, the instantiated node/link/statistic counts, the
 statistic selections and the `--trace` flag. It contains **no** timestamp, host name, user name,
 process id or wall-clock duration, and it does **not** record the number of parallel windows: that
 is a diagnostic of how the kernel cut the run into windows (stepping for `--progress` cuts more of
@@ -387,7 +388,9 @@ what we deliberately did differently:
   to the run without it (the step clock must not overflow); the same command twice ⇒ byte-identical directories (and the fixed file set is
   exactly `manifest.json`, `meta.bin`, `scalars.bin`, `trace.txt`); different seeds ⇒ different
   results and different hashes; a line of eight stations run with **1/2/4/8 partitions × 1/2/4/8
-  threads** ⇒ every file except `manifest.json` bit-identical to the sequential reference;
+  threads** ⇒ every file except `manifest.json` bit-identical to the sequential reference, with
+  each cell asserting the partition count the assignment used and the worker count the kernel
+  really created (`min(partitions, threads)`), not the echo of the request;
   the manifest differs only in the recorded configuration and contains no timestamp-like field;
   a `.json` and a `.nlm` of one model give identical results and the same configuration hash.
 * **Batch:** per-seed directories and `sweep.json` in sweep order; seeds really change the

@@ -160,7 +160,11 @@ public:
     SimTime now() const { return now_; }
     std::uint64_t events_executed() const;
     std::uint32_t partitions() const;
-    std::uint32_t threads() const;
+    std::uint32_t threads() const;            // Config::threads, i.e. the requested count
+    // Worker threads that actually exist, including the caller: a partition is never worked on by
+    // more than one thread, so this is min(Config::threads, Config::partitions). Results never
+    // depend on it; reporting it is how a caller can tell what its request turned into.
+    std::uint32_t effective_threads() const;
     std::size_t module_count() const;
     PartitionId partition_of(ModuleId m) const;
     SimTime min_cross_lookahead() const;  // SimTime::max() if there are no cross-partition links

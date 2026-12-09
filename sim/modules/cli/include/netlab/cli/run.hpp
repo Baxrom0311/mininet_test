@@ -39,7 +39,9 @@ struct RunOutcome {
     std::uint64_t config_hash = 0;
     std::size_t nodes = 0, links = 0, statistics = 0;
     std::uint64_t events = 0, windows = 0;
-    std::uint32_t partitions = 0, threads = 0;
+    std::uint32_t partitions = 0;  // partitions the assignment really used
+    std::uint32_t threads = 0;     // worker threads the kernel really created: min(request, partitions)
+    std::uint32_t threads_requested = 0;  // --threads as given
     std::filesystem::path dir;
     std::uint64_t wall_us = 0;  // wall-clock of the run phase; never written to the run directory
 };

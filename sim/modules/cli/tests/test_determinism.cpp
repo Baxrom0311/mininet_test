@@ -2,6 +2,7 @@
 // the partition count nor the thread count may change a single byte of the results.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -80,9 +81,14 @@ TEST_CASE("results are independent of the partition count and the thread count")
             CAPTURE(partitions, threads, r.err);
             REQUIRE(r.code == cli::ExitCode::Ok);
             // The run really was split and really used that many threads - otherwise this test
-            // would compare sixteen identical sequential runs.
+            // would compare sixteen identical sequential runs. `threads` is the number of worker
+            // threads the kernel created, which is min(request, partitions) because a partition
+            // is never worked on by two threads; asserting the echo of the request instead would
+            // make this check self-fulfilling.
+            const auto effective = std::min(std::stoul(partitions), std::stoul(threads));
             CHECK(r.out.find(std::string("partitions: ") + partitions + "\n") != std::string::npos);
-            CHECK(r.out.find(std::string("threads: ") + threads + "\n") != std::string::npos);
+            CHECK(r.out.find("threads: " + std::to_string(effective) + "\n") != std::string::npos);
+            CHECK(r.out.find(std::string("threads_requested: ") + threads + "\n") != std::string::npos);
             // Everything but the manifest - scalars, every vector and even meta.bin with its
             // configuration hash - must be bit-identical; only the manifest records how the run
             // was scheduled.
@@ -111,6 +117,12 @@ TEST_CASE("the manifest differs from the reference only in the configuration it 
     CHECK(b.find("\"partitions\": 4") != std::string::npos);
     CHECK(a.find("\"threads\": 1") != std::string::npos);
     CHECK(b.find("\"threads\": 4") != std::string::npos);
+    // The manifest records both: what the kernel really ran with, and what was asked for.
+    REQUIRE(run_cli({"run", model_path, "--out", (tmp / "c").string(), "--partitions", "1", "--threads", "8"})
+                .code == cli::ExitCode::Ok);
+    const auto c = read_text(tmp / "c" / "manifest.json");
+    CHECK(c.find("\"threads\": 1") != std::string::npos);
+    CHECK(c.find("\"threads_requested\": 8") != std::string::npos);
     // The event count is a property of the model, not of the schedule.
     const auto events_of = [](const std::string& text) {
         const auto at = text.find("\"events\": ");

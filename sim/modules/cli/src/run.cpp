@@ -196,6 +196,7 @@ std::string run_manifest(const RunOptions& opt, const RunOutcome& out, const mod
     j.member("duration_s", out.duration.seconds());
     j.member("partitions", static_cast<std::uint64_t>(out.partitions));
     j.member("threads", static_cast<std::uint64_t>(out.threads));
+    j.member("threads_requested", static_cast<std::uint64_t>(out.threads_requested));
     j.member("config_hash", fmt_u64(out.config_hash));
     j.member("events", out.events);
     // Deliberately NOT recorded: the number of parallel windows. It is a diagnostic of how the
@@ -315,7 +316,11 @@ Result<RunOutcome> execute_run(const model::Model& m, const RunOptions& opt, con
     out.events = sim.events_executed();
     out.windows = sim.windows_executed();
     out.partitions = used;
-    out.threads = sim.threads();
+    // The kernel never puts two threads on one partition, so a request of 8 threads for 1
+    // partition is one thread. Reporting the request would make the summary, manifest.json and
+    // the determinism matrix's own assertion say something that did not happen.
+    out.threads = sim.effective_threads();
+    out.threads_requested = opt.threads;
 
     if (!opt.out_dir.empty()) {
         results::RunMeta meta;
