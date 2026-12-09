@@ -1133,3 +1133,1014 @@ zero sequence number or a zero lifetime, so the old pseudonode LSP stays in ever
 that router becomes DIS again and overwrites it with a higher sequence number. **VERIFIED** by
 absence — a directory-wide grep for `psn` finds only id construction, the generator and the
 `isis_id_is_psn_*` predicates. §19.5 and T-14 cover the consequence.
+
+---
+
+## 9. PDU formats, field by field, and TLVs
+
+### 9.1 The wire packet — format `isis_pdu` — **VERIFIED** `[pk]`, `[intf.ex]`
+
+The OPNET packet format has exactly **three** fields:
+
+| field | type | size | contents |
+|---|---|---|---|
+| `Type` | integer | **0 bits** (explicitly does not contribute to the packet size) | the `IsisT_PDU_Type` value, for convenience of inspection |
+| `Header` | structure | **64 bits**, fixed | the common IS-IS PDU header |
+| `PDU Fields` | structure | **set per packet** to `pdu->pdu_len` bytes | the whole `IsisT_PDU` (type-specific header + TLV list) |
+
+`isis_interface_pdu_send` builds the packet with `op_pk_create_fmt("isis_pdu")`, installs the
+`IsisT_PDU` in `PDU Fields` with a copy procedure (`isis_pdu_copy`), a destroy procedure
+(`isis_pdu_destroy`) and the size `pdu->pdu_len` **bytes**, writes `Type`, and then sets the
+packet's **bulk size** to
+
+```
+bulk_size_bits = pdu_len * 8 - ISISC_PDU_HEADER_LEN        # = pdu_len*8 - 64
+```
+
+so that the fixed 64-bit `Header` field plus the bulk makes the total exactly `pdu_len * 8` bits.
+**VERIFIED** `[intf.ex]`.
+
+If the parent interface's coarse state is not `Up`, `isis_interface_pdu_send` destroys the PDU and
+sends nothing. **VERIFIED** `[intf.ex]`.
+
+### 9.2 Common header — `IsisT_PDU_Header` — **VERIFIED** `[pdu.h]`, `[pk]`, `[pdu.ex]`
+
+The structure the model actually carries has four meaningful fields; the packet format's 64-bit
+`Header` accounts for four further bytes that are modelled only as size:
+
+| field | bits | modelled? | semantics |
+|---|---|---|---|
+| `header_len` | 8 | yes | length in bytes of the common + type-specific header |
+| `id_length` | 8 | yes | the sender's system-id length in bytes |
+| `pdu_type` | 8 | yes | `IsisT_PDU_Type` |
+| `max_area_addrs` | 8 | yes | the sender's `Maximum Area Addresses` |
+| protocol id | 8 | size only | — |
+| version / protocol-id extension | 8 | size only | — |
+| version (2) | 8 | size only | — |
+| reserved | 8 | size only | — |
+
+There is **no checksum field**, no PDU-length field on the wire and no "R" bits.
+
+`header_len` is computed at PDU creation from the type and the system-id length `L` (**VERIFIED**
+`[pdu.ex]` `isis_pdu_header_create`):
+
+| PDU type | `header_len` (bytes) |
+|---|---|
+| L1 / L2 LAN IIH | `15 + L + L` (source id and LAN id) |
+| P2P IIH | `14 + L` (source id) |
+| P2P ISH | `10 + L − 8` (source id, minus the 8 bytes the packet format adds as `Header`) |
+| L1 / L2 LSP | `21 + L` (LSP id) |
+| L1 / L2 CSNP | `15 + L + L + L` (source id, start LSP id, end LSP id) |
+| L1 / L2 PSNP | **`21 + L`** — the code uses the LSP constant, not `ISISC_PDU_PSNP_HEADER_LEN` |
+
+The PSNP row is a model defect worth reproducing deliberately or fixing deliberately: the constant
+`ISISC_PDU_PSNP_HEADER_LEN` (11) is declared in `[pdu.h]` and never used, and PSNPs are therefore
+**10 bytes larger** than their declared header length. Our port keeps OPNET's arithmetic so PDU
+sizes match a reference capture; §19.9 and T-17 record it. **VERIFIED** `[pdu.ex]`, `[pdu.h]`.
+
+The ISH row subtracts `ISISC_PDU_HEADER_LEN/8` = 8 so that the total still comes out right, because
+the packet format adds its own fixed 8-byte `Header` on top of `pdu_len`. With the default
+`L = 6` this makes an ISH's `pdu_len` 8 bytes and the packet 64 bits — i.e. an ISH is exactly the
+format's header and nothing else. **VERIFIED** `[pdu.ex]`, `[intf.ex]`.
+
+`pdu_len` starts at `header_len` and grows by `tlv.len + 2` for every TLV appended
+(`isis_pdu_tlv_set` inserts at the **tail** of the TLV list). **VERIFIED** `[pdu.ex]`.
+
+`isis_pdu_header_check(system, header)` — run on every received PDU before anything else
+(**VERIFIED** `[pdu.ex]`):
+
+```
+id_len = header->id_length ;  if id_len == 0: id_len = 6
+if id_len != system->system_id_len:                                   reject
+max_aa = header->max_area_addrs ;  if max_aa == 0: max_aa = 3
+if the PDU type is NOT one of {P2P ISH, L2 LAN IIH, L2 LSP, L2 CSNP, L2 PSNP}:
+    if max_aa != system->max_area_addrs:                              reject
+accept
+```
+
+So level-2 PDUs and ISHs skip the max-area-addresses check, zero means "6" for the id length and
+"3" for max-area-addresses, and a mismatch in either produces the `Packet_Discards` log entry of
+§20.
+
+### 9.3 Type-specific headers — **VERIFIED** `[pdu.h]`, `[intf.ex]`, `[ls.ex]`
+
+**LAN IIH** (`IsisT_LAN_IIH_PDU`), level 1 or 2:
+
+| field | size | set from |
+|---|---|---|
+| Source ID | `L` bytes | the local system id |
+| Circuit Type | (within the 15 fixed bytes) | the interface's `IsisT_Circuit_Type` |
+| Holding Time | " | `(int)(lan_iih_send_interval × hello_multiplier)` |
+| Priority | " | the FSM's `priority` for this level |
+| LAN ID | `L` bytes | the FSM's current `lan_id_ptr` |
+
+With the defaults a **non-DIS** router advertises Holding Time 10 × 3 = **30 s**, and a **DIS**,
+whose `lan_iih_send_interval` has become 10/3, advertises (10/3) × 3 = **10 s**. The value is
+truncated to `int`. **VERIFIED** `[intf.ex]`, `[intf.c]`, `[pdu.ex]`.
+
+**P2P IIH** (`IsisT_P2P_IIH_PDU`):
+
+| field | size | set from |
+|---|---|---|
+| Source ID | `L` bytes | the local system id |
+| Circuit Type | (within the 14 fixed bytes) | the interface's circuit type |
+| Holding Time | " | `(int)(lan_iih_send_interval × hello_multiplier)` — note: the *LAN* interval variable is used even for a point-to-point IIH |
+| Circuit ID | 1 byte | `interface index + 1` |
+
+**P2P ISH** (`IsisT_P2P_ISH_PDU`): Source ID only.
+
+**LSP** (`IsisT_LS_PDU`):
+
+| field | size | set from |
+|---|---|---|
+| LSP ID | `L + 2` bytes (the 21 fixed bytes assume a zero-length id, and `+L` is added once) | system id ‖ pseudonode number ‖ LSP number |
+| Remaining Lifetime | (within the fixed bytes) | **always 0** — never computed (§ fact 3) |
+| Sequence Number | " | `level_control->next_lsp_seq_num++` (or `next_psn_seq_num++` for a pseudonode LSP) |
+| LSP bit fields | " | §2.4 |
+
+Two fields of `IsisT_LS_PDU` are **local state, not wire content**: `flag_array[SRM]` and
+`flag_array[SSN]` are per-interface bit arrays (`unsigned long*`, sized to the interface count so
+that nodes with more than 32 interfaces work), and `ip_support` caches what the LSP's MT TLV says.
+**VERIFIED** `[pdu.h]`, `[ls.ex]`.
+
+**CSNP** (`IsisT_CSN_PDU`): Source ID (`L`), Start LSP ID (`L`), End LSP ID (`L`). The source id is
+the local system id; the model notes it should carry a zero circuit id. Start and End are copied
+from the **first** and **last** entry of the LSP-entries list the CSNP carries, i.e. they describe
+the range actually present rather than the full `0…FF` span. **VERIFIED** `[ls.ex]`
+(`isis_ls_snp_pdu_send`).
+
+**PSNP** (`IsisT_PSN_PDU`): Source ID (`L`) only.
+
+### 9.4 TLVs — **VERIFIED** `[tlv.h]`, `[tlv.ex]`
+
+A TLV is `IsisT_TLV { IsisT_TLV_Type type; int len; void* value; }` where `len` is the modelled
+length of the **value** only; the two bytes of type and length are added by `isis_pdu_tlv_set`.
+
+The `type` is the model's own enum index, **not** the ISO/RFC TLV code. I searched the whole
+directory for the real code numbers (1, 2, 128, 129, 130, 132, 134, 135, 222, 229, 232, 235, 236,
+237) and found none; the print procedures do not print them either, despite a comment claiming they
+do. A port that wants to interoperate with real IS-IS must choose the standard codes itself; a port
+that only has to match OPNET can keep the enum. **VERIFIED** `[tlv.h]`, `[tlv.ex]`, directory grep.
+
+| enum value | model name | standard code (**UNVERIFIED**, standards knowledge) | value payload |
+|---|---|---|---|
+| 0 | `IsisC_TLV_Type_Area_Addresses` | 1 | list of `IsisT_Id` (area ids) |
+| 1 | `IsisC_TLV_Type_IS_Neighbors` | 2 (LSP) / 6 (IIH) | list of `IsisT_System_Neighbor` |
+| 2 | `IsisC_TLV_Type_IP_Int_Reachability` | 128 | list of `IsisT_IP_Int_Reach_Info` |
+| 3 | `IsisC_TLV_Type_IP_Ext_Reachability` | 130 | list of `IsisT_Inet_Ext_Reach_Info` |
+| 4 | `IsisC_TLV_Type_IP_Intf_Addresses` | 132 | list of `IpT_Address` |
+| 5 | `IsisC_TLV_Type_LSP_Entries` | 9 | list of `IsisT_LSP_Entry` |
+| 6 | `IsisC_TLV_Type_TE_RID` | 134 | one `IpT_Address` (the TE router id) |
+| 7 | `IsisC_TLV_Type_IIH_MT` | 229 | one `IsisT_MT_Info` |
+| 8 | `IsisC_TLV_Type_LSP_MT` | 229 | one `IsisT_MT_Info` |
+| 9 | `IsisC_TLV_Type_IS_IPv6_Neighbors` | 222 | list of `IsisT_System_IPv6_Neighbor` |
+| 10 | `IsisC_TLV_Type_Ext_Reachable_IPv6` | 236 | list of `IsisT_IPv6_Reach_Info` |
+| 11 | `IsisC_TLV_Type_Int_Reachable_IPv6` | 236 | list of `IsisT_IPv6_Reach_Info` |
+| 12 | `IsisC_TLV_Type_IIH_IPv6_Intf_Addresses` | 232 | one `InetT_Address` |
+
+Modelled value lengths, in bytes — these are the numbers that decide packet sizes, so they are the
+part a port must copy exactly (**VERIFIED** `[tlv.ex]`, every `*_value_set`):
+
+| TLV | `len` |
+|---|---|
+| Area Addresses | Σ over area ids of (`id_len` + 1) |
+| IS Neighbors (IPv4) | `1 + Σ (nbr_id_len + 5)`, or `+ 55` instead of `+ 5` for an entry that carries a TE sub-TLV, **+ 2** for the MT id |
+| IS IPv6 Neighbors | same formula as above |
+| IP Internal Reachability | `Σ (4 + mask_length_in_bits/8)` **+ 2** for the MT id |
+| IPv4 Reachability (extended form) | `7 × entries` **+ 2** |
+| IP External Reachability | shares the IP-internal setter, so the same formula |
+| IP Interface Addresses | `4 × number_of_addresses` |
+| LSP Entries | `Σ (8 + lsp_id_len)` |
+| TE Router ID | `sizeof(IpT_Address)` (4) |
+| MT (IIH or LSP) | 2 for IPv4-only, 2 for IPv6-only, 4 for both, 0 for no-IP |
+| IS IPv6 Reachability / Internal Reachable IPv6 | `1 + Σ (6 + prefix_length)` |
+| IIH IPv6 Interface Addresses | 18 (16-byte address + 2-byte MT id) |
+
+The `1 +` in the IS-Neighbours and IPv6-reachability formulas is the virtual-link flag byte, which
+the model accounts for in the size but never uses.
+
+### 9.5 TLVs per PDU type, in the order the model appends them
+
+**LAN or P2P IIH** — **VERIFIED** `[intf.ex]` (`isis_interface_iih_pdu_send`):
+
+1. MT (`IsisC_TLV_Type_IIH_MT`) — the interface's address-family support; `mt_attach_status` is
+   always `IsisC_No_IP`;
+2. IIH IPv6 Interface Addresses — only if the interface supports IPv6; carries the interface's
+   link-local address;
+3. Area Addresses — the system's full area list;
+4. IS Neighbors (IPv4) **and** IS IPv6 Neighbors — **only on a broadcast interface**, both always
+   present there, each built from the neighbours whose family support matches (§7.2);
+5. IP Interface Addresses — only if the interface supports IPv4; exactly **one** address, the
+   interface's primary address.
+
+So a point-to-point IIH carries **no neighbour TLV at all**, which is why the two-way check (§7.2)
+is a LAN-only mechanism and why a point-to-point adjacency is raised by the ISH/IIH sequence instead.
+
+**LSP** — **VERIFIED** `[ls.ex]` (`isis_ls_lsp_generate`), appended in this order:
+
+1. MT (`IsisC_TLV_Type_LSP_MT`) — the node's address-family support;
+2. Area Addresses;
+3. if the node supports IPv4: IS Neighbors, IP Internal Reachability, IP Interface Addresses, and —
+   only in a level-2 LSP when at least one external route exists — IP External Reachability;
+4. if the node supports IPv6: IS IPv6 Neighbors, Internal Reachable IPv6, and — only in a level-2
+   LSP with external IPv6 routes — Ext Reachable IPv6;
+5. TE Router ID.
+
+**CSNP / PSNP** — **VERIFIED** `[ls.ex]` (`isis_ls_snp_pdu_send`): exactly one LSP Entries TLV. If
+the entry list would be empty, **no PDU is sent at all**.
+
+### 9.6 `IsisT_LSP_Entry` — **VERIFIED** `[pdu.h]`, `[tlv.ex]`
+
+```
+IsisT_LSP_Entry { IsisT_Id* lsp_id_ptr; unsigned int remaining_life; unsigned int sequence_num; }
+```
+
+modelled at `8 + lsp_id_len` bytes (2 for lifetime + 4 for sequence + 2 for the checksum the model
+does not carry, by arithmetic). `remaining_life` is always 0. The header comment requires this
+structure to stay field-compatible with the first three fields of `IsisT_LS_PDU`, because
+`isis_system_lsp_hdr_compare` casts an `IsisT_LS_PDU*` to an `IsisT_LSP_Entry*`. A C++23 port should
+express the comparison on a small `LspHeader` view instead of relying on layout.
+
+---
+
+## 10. ICIs and inter-process signalling
+
+### 10.1 `isis_pkt_rcvd` — **VERIFIED** `[ici]`
+
+The only ICI format IS-IS owns. One field:
+
+| field | type |
+|---|---|
+| `interface_rcvd` | integer |
+
+It is **not used** on the receive path, which reads `interface_received` out of IP's own ICI instead
+(§4.5). I found no `op_ici_create("isis_pkt_rcvd")` anywhere in the directory. A port does not need
+it; we register the format for fidelity and leave it unused. **VERIFIED** `[ici]`, directory grep.
+
+### 10.2 Outbound: `ip_encap_req_v4` — **VERIFIED** `[intf.ex]` (`isis_send_over_ip`)
+
+One **statically cached** ICI is created on first use and reused for every PDU the node ever sends.
+Fields set before each send:
+
+| field | value |
+|---|---|
+| `dest_addr` | `ip_address_node_broadcast_create(interface address, interface mask)` — the directed broadcast of the outgoing interface's subnet |
+| `out_intf_index` | the interface index, so IP bypasses its route lookup |
+| `src_addr` | the interface's own IPv4 address |
+
+Then `op_ici_install(ici)`, `op_pk_send_forced(pk, system->ip_outstrm)`, `op_ici_install(nil)`.
+Two consequences for a port:
+
+* IS-IS sends with a **forced** send, i.e. the IP layer runs nested inside the IS-IS event. Our
+  engine supports `op_pk_send_forced` within a partition.
+* Because the ICI is reused and the send is forced, the receiving side must have consumed the ICI's
+  contents before IS-IS returns — which is exactly what the forced send guarantees.
+* On an **IPv6-only** interface this code still builds an IPv4 directed broadcast from
+  `intf_ptr->ip_address`, which was never assigned. §23 records this; our port refuses an
+  IPv6-only IS-IS interface rather than reproducing the undefined behaviour.
+
+### 10.3 Inbound: IP's indication ICI — **VERIFIED** `[root.c]`
+
+The root process reads three fields from the ICI that accompanies a received packet: `src_addr` and
+`dest_addr` (both dynamically allocated `InetT_Address*` which IS-IS **frees**), and
+`interface_received` (an `InetT_Address*`, the address of the receiving interface, also freed by
+IS-IS). Our `ip` module's indication ICI must expose an equivalent of `interface_received`; today it
+offers the interface index, which is strictly better — §21 explains how we bridge the two.
+
+### 10.4 Redistribution ICI — **VERIFIED** `[root.c]` (`isis_ext_route_info_process`)
+
+The `EXT_ROUTE` process interrupt carries an ICI with a single pointer field `redist info` to an
+`IpT_Redist_Ici_Info`, which holds the IP common-route-table entry and a redistribution type. IS-IS
+reads it, converts it and destroys both the ICI and the info structure. §15.3 has the algorithm.
+
+### 10.5 Process invocation payloads — **VERIFIED** `[defs.h]`, `[lvl.h]`
+
+| direction | payload |
+|---|---|
+| root → interface child, code `ISISC_INIT_CODE` | the `IsisT_Intf_FSM*` itself |
+| root → interface child, code `ISISC_MESSAGE_RCVD_CODE` | `IsisT_Level_Packet_Data { IsisT_PDU* pdu_ptr; IsisT_Interface* rcvd_intf_ptr; }` |
+| root → interface child, codes 20 / 21 | none needed |
+| interface → neighbour child, code `ISISC_INIT_CODE` | the `IsisT_Neighbor*` itself |
+| interface → neighbour child, codes 3 / 30 / 31 / 32 | the `IsisT_PDU*` (ownership transfers) |
+| interface → neighbour child, code 34 | none |
+
+all wrapped in `IsisT_Invoke_Info { int code; void* data; }`. `IsisT_Level_Fail_Rec_Data`
+(`{ Objid failrec_objid; void* object_ptr; unsigned char status; }`) is declared in `[lvl.h]` for the
+level-control process that does not exist; I found no use of it. **VERIFIED** `[lvl.h]`, grep.
+
+---
+
+## 11. The LSP database
+
+### 11.1 Structure — **VERIFIED** `[defs.h]`, `[sys.ex]`
+
+```
+IsisT_LSP_Database      { List* area_lsp_dbase_lptr; }        # one process-wide singleton
+IsisT_Area_LSP_Dbase    { IsisT_Level level;
+                          List* area_addr_lptr;               # the area ids this DB belongs to
+                          List* lsp_lptr;                     # IsisT_PDU, sorted by LSP id
+                          PrgT_Graph* area_graph_ptr[2];      # per topology (IPv4, IPv6)
+                          unsigned char dirty_flag[2];
+                          PrgT_Graph* te_graph_ptr;    unsigned char te_dirty_flag;
+                          PrgT_Graph* delay_graph_ptr; unsigned char delay_dirty_flag;
+                          double last_update_time[2]; }
+```
+
+The database is keyed by **(level, area address set)**, so one node can hold several area databases
+at level 1 (one per area it has an address in) and the level-2 database is a separate entry. The
+handle is obtained with `isis_system_lsp_dbase_get()`, which returns a **process-wide singleton** —
+in OPNET all IS-IS systems in the simulation share one top-level list and each node's entries are
+found by (level, area). A port should give each node its own database and index by level only, with
+the area list as a filter, which is behaviourally identical and avoids the shared global; §21 notes
+it as a deliberate structural change.
+
+`lsp_lptr` is kept **sorted by LSP id** (`isis_system_lsp_insert`), which is what makes the merge
+walk of §12.4 and the CSNP range of §9.3 well defined. **VERIFIED** `[sys.ex]`.
+
+### 11.2 Lookup, insert, install — **VERIFIED** `[sys.ex]`
+
+* `isis_system_area_lsp_dbase_lookup(db, level, area_addr_lptr)` returns the list of area databases
+  matching the level and sharing an area address.
+* `isis_system_lsp_lookup(db, level, areas, lsp_id, remove?)` walks every matching area database and
+  every LSP in it, skipping PDUs that are not L1/L2 LSPs, and compares the full LSP id. On a hit it
+  marks the area database **dirty** (so the SPF graph is rebuilt) and optionally removes the LSP.
+  Note the dirty flag is set on a *lookup*, not only on a change — a conservative over-invalidation
+  our port can keep or tighten; tightening it changes no result, only run time.
+* `isis_system_lsp_install(system, level, num_interfaces, areas, new_lsp)` inserts the new LSP in id
+  order, allocates its SRM/SSN bit arrays for `num_interfaces` interfaces, removes and **returns**
+  any previous LSP with the same id (the caller destroys it), sets `dirty_flag` and
+  `last_update_time` for every topology the LSP's `ip_support` covers, and — if the new LSP's
+  sequence number is greater than 0 — fires an OMS convergence trigger with an undefined time.
+  **VERIFIED** `[sys.ex]` (the dirty-flag/convergence tail read in full; the insert and SRM
+  allocation scanned).
+* `isis_system_area_lsp_all_get(db, level, areas)` returns a fresh list of every LSP at that level
+  in the matching areas — used by the retransmission walk.
+
+### 11.3 Sequence numbers — **VERIFIED** `[defs.h]`, `[ls.ex]`
+
+Each `IsisT_Level_Control` holds `next_lsp_seq_num` and `next_psn_seq_num`, both `unsigned int`.
+They start at **0** (the structure is zero-initialised by `op_prg_mem_alloc`), so the **first LSP a
+router generates carries sequence number 0** and the counter becomes 1. That matters, because
+sequence number 0 is also the model's marker for "I know this LSP exists but have not got it yet"
+(§12.4): an LSP with sequence number 0 is **excluded from the SPF graph** (§14.1). Our port starts
+both counters at 1 so that a real first LSP is never confused with a placeholder; §23 records the
+difference and T-18 measures it.
+
+There is no sequence-number wrap handling, no `MaxAge`-style exhaustion and no 32-bit wrap test
+anywhere. **VERIFIED** by absence.
+
+### 11.4 Lifetime, purge and refresh — **VERIFIED** (fact 3 of the preamble)
+
+None of the three exists:
+
+* `remaining_life` is always 0 and never read;
+* nothing schedules a periodic self-LSP refresh — a router regenerates its LSP only when §4.2 is
+  triggered by a topology change;
+* nothing purges an LSP, by zero lifetime or otherwise. An LSP whose originator disappears stays in
+  every database for the rest of the simulation.
+
+The practical consequence is that a failed router's LSP keeps describing its links; what removes it
+from the *topology* is the **neighbours'** regenerated LSPs no longer listing it, because the SPF
+graph only creates an edge when both endpoints' LSPs exist and the edge is anchored at the
+advertising vertex (§14.2). This is a real and visible difference from ISO 10589 and it changes
+convergence after a node failure; §19.2 and T-19 cover it.
+
+---
+
+## 12. Flooding, SRM/SSN and CSNP/PSNP synchronisation
+
+### 12.1 The flags — **VERIFIED** `[pdu.h]`, `[ls.ex]`
+
+Each LSP in the database carries two per-interface bit arrays:
+
+* **SRM** (`IsisC_LSP_SRM_Flag`) — "send this LSP out of that interface";
+* **SSN** (`IsisC_LSP_SSN_Flag`) — "acknowledge this LSP on that interface with a PSNP".
+
+Operations: `isis_pdu_lsp_flag_set/clear/get(pdu, flag, intf_index)`,
+`..._set_all/clear_all(pdu, flag, num_intfs)` and
+`..._set_all_in_level/clear_all_in_level(pdu, flag, level, system)`, the last pair restricted to the
+interfaces that have an FSM at that level. The arrays are `unsigned long*` sized from the interface
+count, so nodes with more than 32 interfaces work.
+
+### 12.2 `isis_ls_flood(system, lsp)` — **VERIFIED** `[ls.ex]`
+
+```
+level = the LSP's level
+for intf_index in 0 .. num_interfaces-1:
+    if not SRM(lsp, intf_index):            continue
+    intf = interface_table[intf_index]
+    if intf has no FSM at `level`:           continue
+    if intf->intf_fsm_ptr[level]->num_up_neighbors == 0:   continue
+    send a COPY of the LSP out of intf
+    if intf is broadcast:
+        clear SRM(lsp, intf_index)
+```
+
+The asymmetry is deliberate and is the whole retransmission design: on a **broadcast** circuit the
+SRM flag is cleared as soon as the LSP has been sent once (flooding on a LAN is not acknowledged
+per-neighbour, the DIS's periodic CSNP repairs losses); on a **point-to-point** circuit SRM stays
+set, so the PSNP timer's retransmission walk (§12.5) keeps resending the LSP every
+⌈`Retransmit Interval`⌉ seconds until a PSNP or CSNP clears the flag.
+
+A port must also note what flooding does **not** do: it does not skip the interface the LSP arrived
+on (the caller clears that SRM bit first, §12.3), it does not rate-limit (`LSP Interval` /
+`Retransmit Throttle Interval`, both 33 ms, are never read), and it does not respect mesh groups.
+
+### 12.3 Receiving an LSP — `isis_ls_lsp_pdu_rcvd` — **VERIFIED** `[ls.ex]`
+
+```
+level   = the LSP's level
+rcvd_ix = the receiving interface index
+existing = lsp_lookup(db, level, areas, lsp->lsp_id)
+
+# --- case A: the LSP claims to come from us ---
+if compare(system_id, lsp->lsp_id, system_id_len) == 0:
+    if existing == nil:
+        major diagnostic "no self-generated LSP"; destroy the received LSP; return
+    if lsp->seq > existing->seq:
+        existing->seq = next_lsp_seq_num = lsp->seq + 1
+        set SRM on every interface of this level for `existing`
+        flood(existing)
+        destroy the received LSP; return
+    # else fall through to the normal path
+
+# --- case B: is the received LSP newer? ---
+need_install = (existing == nil) or (lsp->seq > existing->seq)
+if need_install:
+    old = lsp_install(system, level, num_interfaces, areas, lsp)
+    if old != nil: destroy old
+    schedule a route calculation at now + 0.5 for the address families that both
+        the LSP's ip_support and our own support, reusing a pending event where one exists
+        (code 1 for both, 40 for IPv4 only, 41 for IPv6 only)
+
+# --- case C: flags ---
+if existing == nil or lsp->seq > existing->seq:          # note: `existing` was REASSIGNED above
+    set SRM on every interface of this level for the received LSP
+    clear SRM on the receiving interface
+    if the receiving circuit is point-to-point:
+        clear SSN on every interface of this level
+        set   SSN on the receiving interface
+        intf_fsm->psnp_required = true
+    flood(the received LSP)
+else:
+    if lsp->seq == existing->seq:
+        clear SRM on the receiving interface for `existing`
+        set   SSN on the receiving interface for `existing`
+        intf_fsm->psnp_required = true
+    else:                       # lsp->seq < existing->seq: ours is newer
+        set   SRM on the receiving interface for `existing`
+        clear SSN on the receiving interface for `existing`
+    destroy the received LSP
+```
+
+Three things to flag for the port:
+
+* The self-LSP case (A) is the **sequence-number recovery** mechanism: a router that sees a higher
+  sequence number for its own LSP jumps its counter to that value + 1 and re-floods. It does not
+  regenerate the content, only renumbers the stored copy.
+* In case C the variable `existing` has been **reassigned** by the install in case B to the *old*
+  LSP that `lsp_install` returned (which is `nil` for a brand-new LSP). So after a successful
+  install of a brand-new LSP the first branch is taken because `existing == nil`; after a successful
+  install of an *updated* LSP, `existing` is the old PDU, `existing_seq` is the old sequence number,
+  and `lsp->seq > existing_seq` still holds — so the first branch is taken in both cases, which is
+  what we want. But when `need_install` was false, `existing_seq` was assigned in case B and the
+  comparison is well defined. The only path that reads an uninitialised `existing_seq` would be
+  `existing == nil` with `need_install` true, where the `||` short-circuits. Our port should
+  restructure this into an explicit three-way decision; the observable behaviour is as written above.
+* SSN (and therefore a PSNP acknowledgement) is only ever set from an LSP arrival on a
+  **point-to-point** circuit, or from a sequence-number *tie* on any circuit. A LAN flood is never
+  acknowledged by PSNP in this model.
+
+### 12.4 Receiving a CSNP or PSNP — **VERIFIED** `[ls.ex]`
+
+`isis_ls_snp_pdu_rcvd` decides `is_csnp` from the PDU type, takes the single LSP Entries TLV, returns
+silently if it has zero entries, and hands the list to `isis_ls_lsp_entries_list_process`, which does
+an **ordered merge** of the received entry list against the local area database (both sorted by LSP
+id):
+
+```
+i = 0  (index into the received entries)   ;   j = 0  (index into the local LSP list)
+new_lsps = []
+while i < n_entries or j < n_local:
+    cmp = -1                       if j >= n_local            # only remote has entries left
+        = +1                       if i >= n_entries          # only local has LSPs left
+        = compare(entry[i].lsp_id, local[j].lsp_id)           # -1 / 0 / +1
+    case cmp == -1:        # the neighbour has an LSP we do not
+        create a header-only LSP with this id and sequence number 0
+        add it to new_lsps
+        intf_fsm->psnp_required = true
+        i++
+    case cmp == 0:        # both have it
+        if local.seq == entry.seq:                  clear SRM(local, rcvd_ix)
+        elif local.seq >  entry.seq:                clear SSN(local, rcvd_ix)
+                                                    set   SRM(local, rcvd_ix)
+        else:  # local.seq < entry.seq, the neighbour is newer
+                                                    set   SSN(local, rcvd_ix)
+                                                    intf_fsm->psnp_required = true
+                                                    if the circuit is point-to-point:
+                                                        clear SRM(local, rcvd_ix)
+        i++ ; j++
+    case cmp == +1:       # we have an LSP the neighbour did not mention
+        if is_csnp:                                 set SRM(local, rcvd_ix)
+        j++                                         # a PSNP is only a partial list: ignore
+install every LSP in new_lsps, and set SSN on the receiving interface for each
+```
+
+So:
+
+* A **CSNP** is both a request and an advertisement: an LSP the CSNP does not mention gets SRM set
+  and is pushed to the neighbour; an LSP the CSNP mentions with a newer sequence number gets SSN set
+  so that the next PSNP asks for it.
+* A **PSNP** is treated as a pure advertisement (the `cmp == +1` branch does nothing), which is the
+  correct reading of a partial list.
+* An unknown LSP id is **materialised in the local database as a header-only LSP with sequence
+  number 0** and SSN set, so the next PSNP requests it. That placeholder is skipped when the SPF
+  graph is built (§14.1) and is replaced by the real LSP when it arrives, because any real sequence
+  number is greater than 0 — except for a genuine first LSP with sequence number 0 (§11.3).
+
+### 12.5 Sending CSNPs and PSNPs — **VERIFIED** `[ls.ex]`
+
+`isis_ls_snp_pdu_send(intf_fsm, type)`:
+
+```
+entries = isis_ls_lsp_entries_list_create(intf, level, type)
+if entries == nil or empty:            send nothing at all
+pdu = create(type, system_id_len, max_area_addrs)
+set Source ID = local system id
+append one LSP Entries TLV carrying `entries`
+if the type is a CSNP:
+    Start LSP ID = the FIRST entry's LSP id
+    End   LSP ID = the LAST  entry's LSP id
+send the PDU out of the interface
+```
+
+`isis_ls_lsp_entries_list_create(intf, level, type)` walks the matching area database in LSP-id order
+and, for a **PSNP**, includes an LSP only if its SSN flag is set for this interface — **and clears
+that flag as it does so**. For a **CSNP** it includes every LSP. Each entry carries the LSP id and
+the sequence number; `remaining_life` stays 0.
+
+`isis_ls_psnp_pdu_send` sends the level's PSNP and then clears `psnp_required`.
+`isis_ls_csnp_pdu_send` just picks the level's CSNP type.
+
+A CSNP is therefore **not** split into multiple PDUs: however large the database, one CSNP carries
+all of it, and its Start/End range is the actual first and last LSP id. **VERIFIED** `[ls.ex]`.
+
+### 12.6 Retransmission — `isis_ls_lsp_retransmit` — **VERIFIED** `[ls.ex]`
+
+Driven by the PSNP tick (§5.8) every ⌈`Retransmit Interval`⌉ seconds:
+
+```
+lsps = isis_system_area_lsp_all_get(db, level, areas)
+for each lsp in lsps:
+    if SRM(lsp, intf_index):
+        send a COPY of lsp out of the interface
+free the temporary list
+```
+
+Note it does **not** clear SRM and does **not** check `num_up_neighbors`: on a point-to-point
+circuit an LSP keeps being retransmitted until a PSNP or CSNP clears the flag, which is the intended
+reliability mechanism; on a broadcast circuit SRM was already cleared by the flood, so nothing is
+retransmitted there.
+
+### 12.7 Who is allowed to send a CSNP
+
+In ISO 10589 only the DIS sends periodic CSNPs on a LAN. In this model the CSNP timer is started by
+the **first adjacency reaching `Up`** on any circuit-level (§6.3) and is never gated on
+`dis_status`, so **every** router on a LAN sends periodic CSNPs, not just the DIS. **VERIFIED**
+`[nbrf.c]` (the timer start site), `[intf.ex]` (the timer body), and the absence of any
+`dis_status` test in either. §19.6 and T-15 record it.
+
+---
+
+## 13. LSP generation
+
+`isis_ls_lsp_generate(system, level)` — **VERIFIED** `[ls.ex]` (read in full for the IPv4 paths;
+the IPv6 paths are structurally identical and were read as well).
+
+### 13.1 Guards
+
+```
+if level is neither IsisC_Level_1 nor IsisC_Level_2:          return
+if (system->system_type & level) == 0:                        return
+if not system->isis_active:                                   return
+```
+
+### 13.2 Header
+
+```
+lsp = create(L1_LSP or L2_LSP, system_id_len, max_area_addrs)
+lsp->lsp_id  = lsp_id(system_id, pseudonode = 0, lsp_number = 0)
+lsp->seq     = level_control->next_lsp_seq_num++
+lsp->ip_support = system->node_ip_ver_support
+lsp->bit_fields = per §2.4
+```
+
+### 13.3 Per-interface content
+
+For every interface in `level_control->interface_lptr` (the list of interfaces that run this level),
+skipping those whose coarse state is `Down`:
+
+* **IPv4 addresses.** For the primary address and every secondary address of the interface, add the
+  address to the IP Interface Addresses list. Additionally, when `level == Level_1` **or** the
+  interface's circuit type is `Level_2` only, add an IP Internal Reachability entry for the
+  interface's *network* address and mask with:
+  * metric **10** if the interface is a loopback (the model notes this as the common vendor
+    default; a Juniper vendor name computes 0 into a local variable that is then **not used** — a
+    model defect, §19.8), and then `continue` without adding a neighbour entry;
+  * otherwise the level FSM's configured `metric`.
+  The condition is the level-1/level-2 split: a **level-2** LSP of a router whose circuit is
+  level-1 or level-1-2 does **not** advertise that interface's subnet directly, because the subnet
+  will be inherited from the level-1 routing table in §13.4.
+* **IPv6 addresses.** The same, over the interface's global IPv6 addresses, into the Internal
+  Reachable IPv6 list, with the network prefix of each address range.
+* **loopback interfaces** stop here (no neighbour entry).
+* **broadcast interface**: compute the OR of the `nbr_ip_ver_support` of every neighbour of this
+  level that is `Up`; then, for each family that both the interface and that OR support, add **one**
+  IS-Neighbours entry whose neighbour id is the **LAN id**:
+  * the local FSM's `lan_id_ptr` when the local system is the DIS,
+  * `dis_nbr_ptr->nbr_lan_id_ptr` when it is DIS-Other,
+  with metric = the level FSM's `metric`, `intf_index` = this interface, and `nbr_addr` = the
+  interface's masked network address (IPv4) or the link-local network address (IPv6). Then
+  `continue` — a broadcast interface contributes exactly one neighbour entry per family, the
+  pseudonode.
+* **point-to-point interface**: for every neighbour of this level that is `Up` and whose family
+  support matches, add an IS-Neighbours entry whose neighbour id is the **neighbour's system id with
+  a zero circuit byte**, metric = the level FSM's `metric`, `intf_index` = this interface,
+  `nbr_addr` = the neighbour's latched address. If the interface has TE enabled, attach a TE
+  sub-TLV carrying colour, maximum link bandwidth, maximum reservable bandwidth, unreserved
+  bandwidth, TE metric and link delay.
+
+A circuit with **no** `Up` neighbour still contributes its subnet (through the reachability TLV) but
+no neighbour entry, so it appears as a stub.
+
+### 13.4 Level-2 extras — **VERIFIED** `[ls.ex]`
+
+Only when `level == Level_2`:
+
+* **Level-1 routes are injected.** Walk the IS-IS route table; for each entry whose type is
+  `IsisC_Rte_L1_Internal` and whose family matches the TLV being built, add an IP Internal
+  Reachability entry with that destination prefix, the entry's cost clamped to
+  `min(cost, max_link_metric)` where `max_link_metric` is the wide or narrow **link** limit for
+  level 2, and `intf_index` from the entry's first next hop (or `ISISC_INTF_INDEX_INVALID` if it has
+  none). This is how a level-1-2 router advertises its area's prefixes into level 2 — not through a
+  summary, but one entry per level-1 route it has computed.
+* **External routes are injected.** Every entry of `system->ext_route_lptr` (IPv4) and
+  `ipv6_ext_route_lptr` becomes an IP External Reachability / Ext Reachable IPv6 entry with the
+  redistributed metric as-is (no clamping).
+
+Note the ordering dependency: the level-2 LSP's content depends on the level-1 **route table**, so a
+level-1-2 router must have run its level-1 SPF before its level-2 LSP is meaningful. The model deals
+with it through `l2_calc_force_flag` and `l2_lsp_gen_force_flag` in `IsisT_System`, which are set
+right after a level-1 route calculation to force the level-2 work to happen even inside its hold
+time. **VERIFIED** `[defs.h]` (the two flags and their comments), `[ls.ex]`
+(`isis_ls_satisfy_hold_and_exec` consumes them). **UNVERIFIED**: the exact site that sets them (I
+read the consumer, not the producer).
+
+### 13.5 Install and flood
+
+```
+old = isis_system_lsp_install(system, level, num_interfaces, areas, lsp)
+set SRM on every interface of this level for `lsp`
+if old != nil: destroy old
+isis_ls_flood(system, lsp)
+```
+
+The new LSP is installed **before** the SRM flags are set, and flooding happens from the installed
+copy. Note that `remaining_life` is never set here either.
+
+### 13.6 The hold-time wrapper — `isis_ls_satisfy_hold_and_exec` — **VERIFIED** `[ls.ex]`
+
+Shared by LSP generation and route calculation:
+
+```
+pick (last_performed, event_handle, threshold, forced) from (call_back_type, level, topology):
+    Route_Calc: threshold = l1/l2_rt_calc_time[topology]; forced = l2_calc_force_flag (level 2 only)
+    Lsp_Gen:    threshold = system->lsp_gen_time;         forced = l2_lsp_gen_force_flag (level 2 only)
+    (a consumed force flag is reset)
+if forced or (now - last_performed) >= threshold:
+    print a line to stdout naming the node, the level and the time    # unconditional, see §20.3
+    call the callback(system, level)
+    if not forced: last_performed = now
+else if no event is already scheduled on this handle:
+    future = last_performed + threshold
+    schedule_call(future, level, callback, system)
+    print a line to stdout naming the node, the level and the scheduled time
+    last_performed = future            # claim the slot now
+```
+
+`lsp_gen_time` is the `LS PDU Parameters.Min Generation Interval` attribute, default **5 s**. So a
+router generates at most one LSP per level per 5 s, plus the 0.1 s damping of §4.2 in front of it.
+
+---
+
+## 14. SPF, the area graph, metrics and route installation
+
+### 14.1 Building the area graph — `isis_system_area_graph_get` — **VERIFIED** `[sys.ex]`
+
+The graph is cached per (area database, graph type, topology) and rebuilt only when the matching
+dirty flag is set:
+
+```
+pick (graph, dirty_flag) from graph_type and topology:
+    IsisC_Metric    -> area_graph_ptr[topology], dirty_flag[topology]
+    IsisC_TE_Metric -> te_graph_ptr, te_dirty_flag          (IPv4 only; IPv6 is a fatal error)
+    IsisC_Delay     -> delay_graph_ptr, delay_dirty_flag    (IPv4 only; IPv6 is a fatal error)
+if graph != nil and not dirty:          return graph
+if graph != nil:                        destroy it
+graph = new graph
+# pass 1: one vertex per LSP
+for each LSP in the area database:
+    if LSP->seq == 0:                                   skip      # the §12.4 placeholder
+    if the LSP's ip_support does not cover `topology`:  skip
+    create an IsisC_Graph_Node_IS vertex whose state is the LSP
+# pass 2: edges
+for each LSP in the area database (same topology filter, but NOT the seq == 0 filter):
+    isis_system_graph_edges_create(graph, LSP, graph_type, topology)
+attach the area database as the graph's client state
+prg_djk_graph_init(graph)
+isis_system_graph_edge_weights_set(graph, graph_type)
+register the consider procedure (isis_system_prg_djk_consider_proc for IsisC_Metric)
+clear the dirty flag
+```
+
+Note the asymmetry between the two passes: pass 2 does **not** skip sequence-number-0 LSPs. A
+placeholder LSP has no TLVs, so it creates no edges, but a port should keep the filter in both
+passes for clarity — the result is identical.
+
+`isis_system_graph_edges_create(graph, lsp, type, topology)` — **VERIFIED** `[sys.ex]`:
+
+```
+src = vertex_lookup(IS, lsp->lsp_id)       # fatal error if absent
+# --- IS neighbours become IS->IS edges ---
+tlv = the LSP's IS Neighbors TLV (IPv4 topology) or IS IPv6 Neighbors TLV (IPv6 topology)
+for each entry e in that TLV:
+    dst = vertex_lookup(IS, e->nbr_id)
+    if dst == nil:                         continue      # we do not have that LSP yet
+    if dst == src:                         continue      # no self loops
+    if graph_type != IsisC_Metric and e has no TE sub-TLV:  continue
+    edge = insert_simplex_edge(src -> dst)
+    edge client state = the neighbour entry (so the next-hop interface and address are reachable)
+# --- IP reachability becomes IS->ES edges ---
+tlv = the LSP's IP Internal Reachability TLV / Internal Reachable IPv6 TLV
+for each entry r in that TLV:
+    dst = vertex_lookup(ES, r)             # keyed by the prefix
+    if dst == nil: dst = create ES vertex with state r
+    edge = insert_simplex_edge(src -> dst)
+    edge client state = r
+```
+
+So the graph has two vertex kinds — `IsisC_Graph_Node_IS` (a router or a pseudonode, keyed by LSP
+id) and `IsisC_Graph_Node_ES` (an IP prefix, keyed by the address range) — and only **simplex**
+edges, each anchored at the LSP that advertised it. A link is therefore only usable in the direction
+in which it was advertised: a one-way adjacency produces a one-way edge, and a two-way adjacency
+produces two edges. Edge weights come from the entry's `metric` field
+(`isis_system_graph_edge_weights_set`; **UNVERIFIED** in the exact mapping for the TE and delay
+graph types, which I did not read).
+
+### 14.2 `isis_system_route_table_calc(system, level, topology)` — **VERIFIED** `[sys.ex]`
+
+```
+area_db = the (level, area) database        # if there is none: return false
+if last_calc_time[level][topology] > area_db->last_update_time[topology]:
+    return false                            # nothing changed since the last calculation
+graph = area_graph_get(area_db, IsisC_Metric, topology)
+root  = vertex_lookup(IS, lsp_id(system_id, 0, 0))
+if root == nil:  return false               # our own LSP is not in the database yet
+prg_djk_single_source_compute(root)
+
+max_path_metric = wide or narrow PATH limit for this level (per the level's metric-style option)
+rte_type        = IsisC_Rte_L1_Internal for level 1, IsisC_Rte_L2_Internal for level 2
+
+# --- destinations: every ES vertex ---
+for each ES vertex v:
+    d = path_cost(root, v)
+    if d > max_path_metric:                 continue
+    next_hops     = prg_djk_next_hops_get(root, v)
+    psn_next_hops = isis_system_nh_psn_resolve(root, v, next_hops)
+    isis_system_route_install(system, rte_type, v.prefix, d, next_hops, psn_next_hops, topology)
+
+# --- a level-1-only system also injects a default route ---
+if system->system_type == IsisC_Level_1:
+    min_d = max_path_metric ; best = []
+    for each IS vertex w:
+        lsp = w.state
+        if not (lsp->bit_fields & ISISC_LSP_LEVEL_2):          continue
+        if not (lsp->bit_fields & ISISC_LSP_DEFAULT_METRIC):   continue
+        d = path_cost(root, w)
+        if d <  min_d:  min_d = d ; best = [w]
+        if d == min_d:  best.append(w)
+    if best is not empty:
+        union the next-hop vectors of every w in best
+        install 0.0.0.0/0 (or ::/0) with type IsisC_Rte_L1_Internal and cost min_d
+
+# --- level 2 also injects external routes ---
+if level == IsisC_Level_2:
+    for each IS vertex w != root:
+        lsp = w.state
+        if the LSP id is a pseudonode LSP id:        continue
+        d = path_cost(root, w)
+        if d == (unsigned)-1:                        continue      # unreachable
+        next_hops / psn_next_hops as above
+        for each entry e in w's IP External Reachability (or Ext Reachable IPv6) TLV:
+            m = d + e->metric
+            if m > max_path_metric:                  continue
+            install e->prefix with type IsisC_Rte_External and cost m
+last_calc_time[level][topology] = now
+prg_djk_graph_cache_disable(graph)
+return true
+```
+
+Points a port must get right:
+
+* The SPF is a **single-source Dijkstra on the whole area graph**, with the Dijkstra package
+  computing equal-cost next hops; the model does not implement the two-stage ISO algorithm (PATHS /
+  TENT) and has no notion of "leaf" processing. All equal-cost paths survive as next hops.
+* The **path metric limit** applies to the *path*, not the link: `1023` for narrow, `2^32 − 2^25`
+  for wide. A destination beyond it is silently skipped. The **link** limit (63 / 16 777 215) is
+  applied when an interface metric is read (§16) and when level-1 routes are injected into the
+  level-2 LSP (§13.4).
+* A level-1-**only** router gets a default route to the nearest router whose LSP has the level-2 and
+  default-metric bits, with equal-cost multipath across all nearest such routers. A level-1-2
+  router does **not** install this default route (the `system_type == IsisC_Level_1` test is exact
+  equality, not a bitmask test).
+* External routes are found by walking the level-2 LSPs of other routers, so the cost of an external
+  destination is *distance to the advertiser* + *the advertised metric*, with no internal/external
+  metric-type distinction (§19.7).
+* `isis_system_nh_psn_resolve(root, dest, next_hops)` turns a next hop that is a pseudonode vertex
+  into the real neighbour behind it, so that the installed next hop is a router address rather than
+  a LAN. **UNVERIFIED** in detail — I read its signature and both call sites, not its body.
+
+### 14.3 Narrow vs wide metrics — **VERIFIED** `[root.c]`, `[sys.ex]`, `[ls.ex]`
+
+The `Metric Style` attribute is read per level and the **only** thing it does is set
+`ISISC_OPT_WIDE_METRICS_L1` / `_L2` when the value is `ISISC_METRIC_STYLE_WIDE` (2). The value
+`ISISC_METRIC_STYLE_BOTH` (3) therefore behaves exactly like **Narrow**, because the test is
+equality against `WIDE`. Those two bits then select:
+
+| used at | narrow | wide |
+|---|---|---|
+| clamping a configured interface metric (`isis_intf_info_parse`) | 63 | 16 777 215 |
+| clamping a level-1 route's cost injected into the level-2 LSP | 63 | 16 777 215 |
+| the maximum acceptable path cost in SPF | 1023 | 4 261 412 864 |
+
+Nothing else changes: there is one metric encoding, one `unsigned int metric` per TLV entry, no
+sub-TLVs for wide metrics and no narrow/wide TLV type distinction. **VERIFIED** `[root.c]`,
+`[sys.ex]`, `[tlv.ex]`. §19.4 records the consequence.
+
+A configured metric above the limit is clamped **and** logged
+(`isisnl_intf_metric_too_large`, a configuration warning). Note the level-2 branch of
+`isis_intf_info_parse` passes `IsisC_Level_1` and `max_l1_metric` to that logger even when it is
+clamping a level-2 metric — a cosmetic model defect that changes only the log text. **VERIFIED**
+`[root.c]`.
+
+### 14.4 Route installation into the IS-IS table — `isis_system_route_install` — **VERIFIED** `[sys.ex]`
+
+```
+now = sim_time()
+find an existing entry with exactly this destination prefix (linear scan, first match)
+if found:
+    if found->rte_type < rte_type:              # a numerically smaller type is BETTER
+        found->last_update_time = now ; return false      # keep the existing route
+    if found->last_update_time < now:           # first time this prefix is touched in this SPF run
+        remember it as last_calc_rte_entry_ptr and REMOVE it from the table
+    elif found->last_update_time == now:
+        last_calc_rte_entry_ptr = found->last_calc_rte_entry_ptr
+    if found->last_update_time == now:          # both computed in this same SPF run: compare
+        if found->rte_type > rte_type or (same type and found->cost > distance):
+            remove and destroy `found`                     # the new one wins
+        elif found->rte_type == rte_type and found->cost == distance:
+            add the new next hops to `found` (ECMP merge) ; return true
+        else:
+            return false                                   # the existing one wins
+entry = new route entry { prefix, cost = distance, rte_type, last_update_time = now,
+                          last_calc_rte_entry_ptr }
+insert `entry` into the table sorted by prefix (descending, see below)
+add the next hops from the vectors
+return true
+```
+
+The route-type preference is therefore **L1 internal (1) better than L2 internal (2) better than
+external (3)**, matching ISO 10589's preference order, and it is expressed as a plain integer
+comparison on `IsisT_Rte_Type`.
+
+`last_update_time` is used as an "touched in this SPF run" marker, which is what lets the level-1 and
+level-2 calculations of one event overwrite each other correctly while two separate next-hop
+contributions in the *same* run merge into ECMP. `last_calc_rte_entry_ptr` keeps the previous run's
+entry so that the IP-table update step can tell an add from a change.
+
+The sort comparator `isis_system_rte_entry_compare` calls
+`inet_address_range_compare(&val2->dest_address, &val1->dest_address)` — arguments **swapped**, so
+the table is sorted in descending prefix order. A port should note the order because it is what the
+`cmp == ±1` merge of §12.4 and the route-table print depend on. **VERIFIED** `[sys.ex]`.
+
+### 14.5 Pushing routes into IP — **VERIFIED** `[root.c]`, `[sys.ex]` (scanned)
+
+After both levels have been calculated, `isis_system_old_routes_update(system, ip_table, ...)` walks
+the IS-IS table and the previous run's entries to (1) add new IS-IS routes to the IP common route
+table, (2) update entries whose cost or next-hop set changed, and (3) delete entries that no longer
+exist. `isis_route_install` (registered as the table's `inet_install_proc`) is the hook IP calls
+back; `isis_system_route_add` / `_delete` / `_update` are the three primitives. The administrative
+distance IS-IS installs with is the `Administrative Weight` attribute, default **115**, optionally
+overridden per prefix by the `Administrative Weight (Prefix)` table. **VERIFIED** `[root.c]`
+(the attribute reads and `ip_rte_support_per_prefix_admin_weights_parse`), `[defs.h]`
+(`IsisT_Rte_Table::admin_weight`, `isis_per_prefix_distance_array_pptr`). **UNVERIFIED**: the
+line-by-line behaviour of `isis_system_old_routes_update`.
+
+A node that **fails** has every IS-IS route deleted from the IP table immediately (§4.4).
+
+---
+
+## 15. Level-1 / level-2 interaction, external routes, redistribution
+
+### 15.1 The L1/L2 boundary — **VERIFIED** `[ls.ex]`, `[sys.ex]`, `[root.c]`
+
+The model's level interaction is exactly four mechanisms:
+
+1. **Circuit type consistency.** `isis_intf_info_parse` rejects a level-2 circuit on a level-1-only
+   system and a level-1 circuit on a level-2-only system, logging
+   `isisnl_misconfigured_interface` (configuration warning) and skipping the interface. A
+   level-1-2 circuit on a single-level system is silently narrowed to that system's level.
+2. **Level-1 prefixes into level 2.** A level-1-2 router's level-2 LSP carries one IP Internal
+   Reachability entry per level-1 route in its own route table (§13.4), metric clamped to the
+   level-2 link limit. There is no summarisation: `Address Summarization` is never read.
+3. **Default route down into level 1.** A level-1-**only** router installs a default route towards
+   the nearest router advertising the level-2 + default-metric bits (§14.2).
+4. **No route leaking.** Level-2 prefixes are never injected into a level-1 LSP. The
+   `Routes Propagation` attribute, which exposes exactly this ("Level 2 to 1"), and the per-protocol
+   `Target Level`, are never read. **VERIFIED** by directory grep. §19.1 records it.
+
+A level-1-2 router runs both SPFs over two different graphs built from two different databases, and
+the two results meet only in the shared IS-IS route table, where the type preference of §14.4
+decides.
+
+### 15.2 The attached bit — **VERIFIED** `[sys.ex]`, `[ls.ex]`
+
+What ISO 10589 calls the ATT (attached) bit is, in this model, the pair of LSP bits
+`ISISC_LSP_LEVEL_2` and `ISISC_LSP_DEFAULT_METRIC`, both set unconditionally by any level-2-capable
+router (§2.4). There is **no** test of whether that router actually has a level-2 adjacency or can
+reach another area, so a level-1 router will install a default route towards a level-1-2 router whose
+level-2 side is completely isolated. §19.1 and T-21 record it.
+
+### 15.3 Redistribution intake — **VERIFIED** `[root.c]`
+
+`isis_redist_init(redist_objid)` reads the `Default Metric` and then, for every protocol index in
+`0 .. IPC_DYN_RTE_NUM-1`, calls `isis_redist_set`. It also registers three callbacks for the IS-IS
+process id: route-map match/alter, route-policy match/alter, and a route-entry print procedure.
+
+`isis_redist_set(route_proto, attr_row, default_metric)`:
+
+```
+map route_proto to the attribute name: "Directly Connected", "Static", "BGP", "OSPF",
+    "EIGRP", "IGRP", "IS-IS", "RIP", "RIPng"; IPC_DYN_RTE_CUSTOM takes the default metric
+    directly and installs a redistribution-matrix entry; anything else returns
+rows = the number of sub-rows under that attribute; zero rows means redistribution is off
+if rows > 1 and the protocol is neither EIGRP nor OSPF:  rows = 1
+for each row:
+    if its `Redistribution` boolean is false:            continue
+    source instance id: OSPF -> from the `Process Tag` string; EIGRP -> from `AS Number`;
+                        everything else -> IPC_NO_MULTIPLE_PROC
+    if that id equals our own process id:                continue      # no self-redistribution
+    metric = the row's `Metric`
+    if metric == -1 ("Use Default Metric"):
+        if default_metric == -1 ("Not Configured"):
+            ask ip_rte_support_default_metric_get(src, ISIS, vendor, os_version) and interpret it;
+            if the interpretation disables redistribution: continue
+        metric = default_metric
+    BGP only: read `Redistribution Type` (EBGP only vs IBGP and EBGP)
+    read `Route Map / Route Policy`; "None" means no policy
+    if a non-IOS-XR policy is attached and the metric is still invalid and the policy has no
+        "set metric" clause:                             continue
+    install a redistribution-matrix entry (ISIS <- source, metric) in the IP common route table
+```
+
+The default metric for a redistributed route when nothing else applies is **20** (the symbol in the
+attribute's map), and `Not Configured` (−1) combined with `Use Default Metric` (−1) means "ask IP for
+the vendor default and possibly do not redistribute at all". **VERIFIED** `[root.c]`, `[attr]`.
+
+### 15.4 External route events — **VERIFIED** `[root.c]`
+
+`isis_ext_route_info_process(ici)`:
+
+```
+info = ici["redist info"]            # IpT_Redist_Ici_Info
+route = info->rte_table_entry ; redist_type = info->redist_type
+family = the family of route->dest_prefix
+required = IsisC_IPv4 or IsisC_IPv6 accordingly
+list = system->ext_route_lptr (v4) or system->ipv6_ext_route_lptr (v6)
+if the node does not support `required`:        destroy the ICI and the info; return false
+best = isis_redist_get_best_route(redist_type, route, &src_proto)
+if best == nil:                                  # the route was withdrawn
+    find the entry in `list` with an equal prefix, remove and destroy it
+else:
+    isis_system_ext_route_add(list, best)
+destroy the ICI and the info
+```
+
+So the external route list holds one `IsisT_Inet_Ext_Reach_Info` per prefix (prefix, metric, up/down
+bit, interface index), it is rebuilt from IP's redistribution decisions, and §13.4 copies it into
+every level-2 LSP. `isis_ext_route()` (the `EXT_ROUTE` transition action) wraps this and then
+schedules the LS change with `ISISC_LS_L2_EXT_ROUTE_CODE` (11) — **UNVERIFIED** for the scheduling
+site, VERIFIED for the code's membership in the `LS_CHANGE` condition.
+
+The `up_bit` field of `IsisT_IPv6_Reach_Info` (the RFC 5308 up/down bit used for leak-loop
+prevention) exists in the structure and is never set or read. **VERIFIED** `[defs.h]`, grep.
