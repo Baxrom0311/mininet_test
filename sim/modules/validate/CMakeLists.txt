@@ -53,4 +53,6 @@ add_test(NAME netlab_validate_suite
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci")
-set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 900)
+# The server is shared by many agents, so the wall-clock budget is generous: the suite itself runs
+# in about 90 s on an idle machine.
+set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)
