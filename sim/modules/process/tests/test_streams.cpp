@@ -316,6 +316,58 @@ TEST_CASE("remote interrupts carry the installed ICI and the source; forced remo
     CHECK(state_seen);
 }
 
+TEST_CASE("a forced remote interrupt's receiver answers in the caller's own ICI") {
+    // The synchronous request/status idiom: the caller installs an ICI, the receiver writes its
+    // answer into that very ICI through op_intrpt_ici_mut, and the caller reads it back as soon
+    // as op_intrpt_force_remote returns. A scheduled interrupt's ICI is only a snapshot, so
+    // op_intrpt_ici_mut refuses it.
+    Network net({.seed = 1});
+    REQUIRE(net.formats().add(
+        packet::FormatDef{"cmd", {packet::FieldDef::int_("code", 32), packet::FieldDef::real("value")}}));
+    auto a = add_scripted(net, "a");
+    auto b = add_scripted(net, "b");
+    const ObjId bm = add_proc(net, "n", "b", "b");
+    (void)add_proc(net, "n", "a", "a");
+
+    std::int32_t answer_seen = -1;
+    bool live_before_call = false, scheduled_refused = false, no_ici_refused = false;
+    a->on_init = [&](Process&) {
+        auto ici = *op_ici_create("cmd");
+        REQUIRE(op_ici_attr_set_int32(ici, "code", 7));
+        REQUIRE(op_ici_install(ici));
+        // Outside a delivery there is no installer, so the mutable form is not available.
+        live_before_call = op_intrpt_ici_mut().has_value();
+        REQUIRE(op_intrpt_force_remote(1, bm));
+        // The answer is in the module's installed ICI, which is the object the receiver wrote.
+        const auto& installed = op_kp_module()->installed_ici();
+        REQUIRE(installed.has_value());
+        answer_seen = op_ici_attr_get_int32(*installed, "code").value_or(-1);
+        // The ICI the caller still holds is a separate copy-on-write handle, so it kept its
+        // own value: the answer travels through the installed slot, not through this handle.
+        CHECK(op_ici_attr_get_int32(ici, "code").value_or(-1) == 7);
+        REQUIRE(op_intrpt_schedule_remote(sec(0.5), 2, bm));
+        REQUIRE(op_ici_install(std::nullopt));
+        REQUIRE(op_intrpt_force_remote(3, bm));  // nothing installed any more
+    };
+    b->on_intrpt = [&](Process&, const Interrupt& in) {
+        auto live = op_intrpt_ici_mut();
+        if (in.code == 1) {
+            REQUIRE(live);
+            CHECK(op_ici_attr_get_int32(**live, "code").value_or(-1) == 7);
+            REQUIRE(op_ici_attr_set_int32(**live, "code", 99));
+        } else if (in.code == 2) {
+            scheduled_refused = !live && live.error() == KpError::NotFound;
+        } else if (in.code == 3) {
+            no_ici_refused = !live && live.error() == KpError::NotFound;
+        }
+    };
+    REQUIRE(net.run_until(sec(1)));
+    CHECK_FALSE(live_before_call);
+    CHECK(answer_seen == 99);
+    CHECK(scheduled_refused);
+    CHECK(no_ici_refused);
+}
+
 TEST_CASE("op_intrpt_schedule_call runs a procedure with the interrupt attributes available") {
     Network net({.seed = 1});
     auto a = add_scripted(net, "a");
