@@ -17,7 +17,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
-#include <unordered_map>
+#include <map>
 
 namespace netlab::udp {
 
@@ -39,9 +39,10 @@ public:
     }
 
 private:
-    // Not iterated, only looked up by a small compile-time site id, so the container's order
-    // never reaches a result.
-    std::unordered_map<int, std::uint64_t> n_;
+    // Ordered, although it is only ever looked up by a small compile-time site id: the contract
+    // keeps unordered containers out of anything a result could depend on, and a log line is a
+    // result a test may assert on.
+    std::map<int, std::uint64_t> n_;
 };
 
 }  // namespace netlab::udp
