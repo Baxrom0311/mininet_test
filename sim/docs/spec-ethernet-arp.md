@@ -150,7 +150,7 @@ Lookups done by the MAC: a neighbour with `location="mac_if"` (its higher layer;
   - static address `>= elem_count`: kept in a side list sorted ascending (duplicates fatal).
   - when the last MAC has registered (`assign_count + unconnected_count == elem_count`) and the side list is not empty, the array is compacted: records above the first free slot are shifted down and the large statics are appended, so that index-based destination picking (section 7.1) is uniform over all valid records. Unconnected MACs register but take no address.
   - Consequence for 1:1 results: the integer that appears as a station's MAC address depends on the order of the time-0 `INIT`-exit events of all MACs (plus the bump rule); our runner must create and initialise MAC modules in the same order as OPNET's module traversal (node order in the network file, then module order inside the node) `[aa.c]` `[inferred: traversal order]`.
-- Bridge identifier: 64 bits = `priority (16) << 48 | bridge address (48)`; port identifier: 16 bits = `priority (8) << 8 | port number (8)`; MSTP uses only 4 priority bits in each (`STBC_MSTP_BRIDGE_PRIO_BITSIZE 4`, `STBC_MSTP_PORT_PRIO_BITSIZE 4`, 12-bit port number) `[bhdr.h]` `[bpe.c]`. Choice of bridge address: section 10.4.
+- Bridge identifier: 64 bits = `priority (16) << 48 | bridge address (48)`, held in an **unsigned** 64-bit field (`OpT_uInt64` in `[bhdr.h]`, for `bridge_id`, `designated_root` and `designated_bridge` alike), so the default priority 32768 sets bit 63 without making the identifier negative and all comparisons (root election, `supersedes`, designated-port selection) are unsigned. Implementing them signed inverts every election between a configured priority below 32768 and the default one. Port identifier: 16 bits = `priority (8) << 8 | port number (8)`; MSTP uses only 4 priority bits in each (`STBC_MSTP_BRIDGE_PRIO_BITSIZE 4`, `STBC_MSTP_PORT_PRIO_BITSIZE 4`, 12-bit port number) `[bhdr.h]` `[bpe.c]`. Choice of bridge address: section 10.4. **[corrected 2026-12-09: the field is unsigned; the first draft said only "64 bits".]**
 
 ---
 
@@ -477,7 +477,9 @@ Attributes: `low dest address` and `high dest address` (integer; symbolic values
 States: `init` (register `location="mac_if"`, create and permanently install a `mac_request` ICI, self interrupt) -> `init2`/`wait` (self interrupt; exit: find the single `protocol="mac"` process in the node, fatal if 0 or >1; read its `module objid`, `address`, `auto address handle`; find stream indices to/from the MAC; validate the destination range: both -1 means broadcast, one -1 is fatal, high < low (and high >= 0) resets the range to min/max with a warning, an explicit single address must exist and be a valid destination) -> `idle` (U).
 `idle` exit: get the packet; `APPL_LAYER_PKT_ARRVL` (stream != from MAC) -> `appl layer arrival`: pick a destination: if a range is configured, draw from `[low_index, high_index]` of the address array; else if a fixed/broadcast destination, use it; repeat up to 1024 times while the draw equals our own address (then fatal). If the draw is "uninitialised" destroy the packet; else set `dest_addr` in the ICI and send on the stream to the MAC. `MAC_LAYER_PKT_ARRVL` -> `mac layer arrival`: send on stream 0 to the application. Both return to `idle`.
 
-### 7.2 `eth_sink_v2` `[sink.m]`: single state `DISCARD`, destroys every packet. Must not receive begsim/endsim interrupts.
+### 7.2 `eth_sink_v2` `[sink.m]`
+
+Two states, `Init` and `DISCARD`, joined by the transitions `t2` and `tr_4`, both guarded by `PK_ARRIVAL`. `Init` carries no code at all, only the two comments that the process must not be given a begsim or an endsim interrupt. The packet is taken and destroyed in `DISCARD`'s **exit** executive (`op_pk_get (op_intrpt_strm ())`, `op_pk_destroy`). Because an unforced state's exit executive runs on the *next* interrupt, the real sink reads each packet one arrival late and holds the last one until the end of the run; as it only destroys them, nothing observable depends on it. **[corrected 2026-12-09: the first draft said "single state DISCARD".]**
 
 ---
 
@@ -923,6 +925,57 @@ Added by the fact-check pass (each anchored to a verified source fact)
 48. Frame size constants `[eth.pk]` `[arp.pk]` `[bpdu.pk]` `[tcn.pk]`: `ethernet_v2` = preamble 64 + fields 144 (+ tag 32); `arp_v2` = 16+16+8+8+16+48+32+48+32 = 224 with hardware/protocol length defaults 6 and 4; config BPDU 280 = 16+8+8+8+64+32+64+16+4x16, RST +8, TCN 32; so BPDU and ARP frames are always padded to 576 bits and an untagged 1500-byte payload frame is 12208 bits.
 
 ---
+
+## 16b. Adaptations the NetLab implementation needs (and why)
+
+These are deliberate differences between the studied model and `sim/modules/ethernet`. They do not
+change any observable quantity of a scenario; where one could, it is named.
+
+1. **Equal-time event order.** The real kernel orders simultaneous interrupts by *generation*
+   (every module's first time-0 self interrupt runs before any second one). Our kernel's total
+   order is `(time, priority, source module, sequence)`, so all time-0 events of a
+   lower-numbered module run before those of a higher-numbered one. Three consequences:
+   - the MAC's `INIT` and `START` only advance on their own self interrupt (a hub's time-0
+     `Deference_Off` can arrive earlier) and their enter executives run once per entry;
+   - a switch node creates its port MACs before the queue module that runs the bridge
+     processes, so every port MAC is operational before the spanning-tree entity sends its
+     first BPDU;
+   - hub attachment is detected by asking the process registry whether the node behind our
+     transmitter runs `protocol = "eth_hub"`, instead of reading the `hub_busy` cell the hub
+     writes into its clients during its own initialisation. The answer is the same.
+   A MAC that is still initialising takes a packet off its input stream and drops it (with a log)
+   rather than leaving the stream's FIFO out of step with the interrupts.
+2. **Automatic addresses.** The registrations are collected before the run and the whole pool is
+   resolved in one pass over them in module order, which is the traversal order the real
+   allocation walks, so the result does not depend on how far each partition has got through its
+   time-0 interrupts. A registration arriving after the pool was resolved ends the simulation.
+3. **Shared cells.** `op_ima_obj_svar_get` has no equivalent in our KP layer, so a hub and its
+   clients (and a bus medium and its taps) share `MacSvars` cells. They must therefore live in
+   one partition, which the hub and the medium enforce by ending the simulation otherwise.
+4. **Transmitter abort.** `op_ima_obj_command (tx_channel, "abort")` is replaced by a forced
+   remote interrupt into the transmitter process, which has the same synchronous effect: the
+   remainder of the frame is not transmitted and the far receiver is told after one propagation
+   delay, so its `busy` statistic falls there and the truncated frame is destroyed.
+5. **Sizes.** Our packet formats carry the field *values* with natural widths (an address is an
+   int64 because the reserved values are negative and a bridge identifier needs 64 bits) and the
+   *size* of a frame or BPDU is set explicitly to the number of bits this document lists
+   (208/240 for the Ethernet header, 280/288/32 for the BPDUs), instead of OPNET's structure
+   fields whose declared widths produce those numbers.
+6. **Backoff draws** come from the per-process random stream rather than OPNET's single default
+   stream, so a comparison against the real simulator is statistical, as section 16 item 35 says.
+7. **Bridge address** selection has no "if the candidate is taken, try the next port and then
+   count down from 2^48-1" fallback: port MAC addresses are unique, so the fallback could only
+   trigger on duplicate *configured* addresses, which stays fatal, and a search that depended on
+   the order in which bridges initialise would make a partitioned run differ from a sequential
+   one.
+8. **RSTP designated ports** fall back to the forward-delay timer when no agreement can arrive
+   (the peer port is alternate or runs STP), and a designated port clears its `sync` request when
+   it becomes `synced`. Without the first the port never leaves `LISTENING` towards an alternate
+   peer; without the second it is knocked back to `LISTENING` after the agreement it asked for.
+   Section 12.5 does not spell either out.
+9. **Not implemented** (hooks only): QoS output queues, MSTP/PVST/LACP, SAR segmentation between
+   different MAC types, HSRP virtual MACs, bgutil, IPX, packet-analyzer capture and the
+   spanning-tree info file written at endsim.
 
 ## 17. Open items / not verified
 
