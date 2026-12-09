@@ -868,8 +868,10 @@ void PimSm::join_prune_msg() {
                     RteEntry fresh;
                     fresh.src_addr = s.src_addr;
                     fresh.grp_addr = g.grp_addr;
-                    if (st != nullptr) oif_list_copy(*st, fresh);  // deep copy (deviation 26.4b)
                     e = &routes_.add(std::move(fresh), false);
+                    // After the add: the inherited records get their own expiry events, which
+                    // are keyed by the entry's id (deviation 26.4b, correction 29.14).
+                    if (st != nullptr) oif_list_copy(routes_, *st, *e);
                     send_jp = true;
                 } else if (e->rpt_flag) {
                     e->rpt_flag = false;
@@ -896,8 +898,8 @@ void PimSm::join_prune_msg() {
                     fresh.rpt_flag = true;
                     fresh.in_intf = st->in_intf;
                     fresh.in_intf_addr = st->in_intf_addr;
-                    oif_list_copy(*st, fresh);
                     e = &routes_.add(std::move(fresh), false);
+                    oif_list_copy(routes_, *st, *e);
                 }
             }
             if (e == nullptr) continue;
@@ -1341,13 +1343,12 @@ void PimSm::data_pkt() {
     fresh.grp_addr = grp;
     fresh.in_intf_addr = src;  // the SOURCE address, not a next hop
     fresh.in_intf = local_source ? kIfaceUndef : iif;
-    if (st != nullptr) {
-        oif_list_copy(*st, fresh);  // deep copy (deviation 26.4b)
-    } else {
-        fresh.spt_flag = true;
-    }
+    if (st == nullptr) fresh.spt_flag = true;
     RteEntry& added = routes_.add(std::move(fresh), false);
-    if (st != nullptr) (void)oif_remove(routes_, added, iif, true);
+    if (st != nullptr) {
+        oif_list_copy(routes_, *st, added);  // deep copy (deviation 26.4b, correction 29.14)
+        (void)oif_remove(routes_, added, iif, true);
+    }
     if (mine) {
         if (st != nullptr) {
             if (!node_->is_local_address(src)) {
@@ -1649,8 +1650,8 @@ void PimSm::spt_setup(RteEntry& st, netaddr::Ipv4Address src) {
         RteEntry fresh;
         fresh.src_addr = src;
         fresh.grp_addr = st.grp_addr;
-        oif_list_copy(st, fresh);  // deep copy (deviation 26.4b)
         e = &routes_.add(std::move(fresh), false);
+        oif_list_copy(routes_, st, *e);  // deep copy (deviation 26.4b, correction 29.14)
         if (!node_->is_local_address(src)) send_join = true;
     }
     if (!send_join || e == nullptr) return;

@@ -164,11 +164,16 @@ OifAdd oif_add(MrouteTable& table, RteEntry& e, std::int32_t iface, netaddr::Ipv
         if (local_member_joined) {
             o->local_entry = true;
         } else {
+            // A refresh keeps the holdtime and the upstream address the record was CREATED with
+            // (correction 29.13): the reference model writes both only on the creation path, and
+            // computes the new deadline from the stored holdtime while testing the newly passed
+            // one for infinity. The two creation sites pass very different holdtimes -- infinite
+            // for a local member, the message's holdtime for a Join -- so the difference is
+            // reachable on a segment that carries both a receiver and a downstream router.
             o->downstream_entry = true;
-            o->out_intf_addr = addr;
-            o->hold_time = hold_time;
             o->last_update_time = now;
-            if (o->expires() && table.hooks().schedule_oif_timeout) table.hooks().schedule_oif_timeout(e, *o);
+            if (!is_infinite(hold_time) && table.hooks().schedule_oif_timeout)
+                table.hooks().schedule_oif_timeout(e, *o);
         }
         return OifAdd::Refreshed;
     }
@@ -176,11 +181,13 @@ OifAdd oif_add(MrouteTable& table, RteEntry& e, std::int32_t iface, netaddr::Ipv
     fresh.out_intf = iface;
     fresh.hold_time = hold_time;
     fresh.last_update_time = now;
+    // Assigned on creation whatever the caller is, as the reference model does; it is only
+    // meaningful for a downstream record, which is the one that carries a real address.
+    fresh.out_intf_addr = addr;
     if (local_member_joined) {
         fresh.local_entry = true;
     } else {
         fresh.downstream_entry = true;
-        fresh.out_intf_addr = addr;
     }
     e.oifs.push_back(fresh);
     OifEntry& added = e.oifs.back();
@@ -214,13 +221,22 @@ bool oif_sets_equal(const RteEntry& a, const RteEntry& b) {
     return true;
 }
 
-void oif_list_copy(const RteEntry& from, RteEntry& to) {
+void oif_list_copy(MrouteTable& table, const RteEntry& from, RteEntry& to) {
     to.oifs.clear();
     to.oifs.reserve(from.oifs.size());
     for (const OifEntry& o : from.oifs) {
         OifEntry copy = o;
-        copy.timeout = process::Evhandle{};  // the copy owns no pending event
+        copy.timeout = process::Evhandle{};  // the copy must get an event of its OWN
         to.oifs.push_back(copy);
+    }
+    // The deep copy is our fix for the reference model's shared oif records (deviation 26.4b),
+    // and an inherited record keeps its own creation time and holdtime, so it needs its own
+    // expiry event or it becomes immortal and keeps the entry it belongs to alive for ever
+    // (correction 29.14). `to` must already be in the table: the event keys on `RteId`.
+    if (!table.hooks().schedule_oif_timeout) return;
+    for (OifEntry& copy : to.oifs) {
+        if (!copy.downstream_entry || !copy.expires()) continue;
+        table.hooks().schedule_oif_timeout(to, copy);
     }
 }
 

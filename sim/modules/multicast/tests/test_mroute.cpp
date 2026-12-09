@@ -284,13 +284,71 @@ TEST_CASE("oif lists compare as SETS and are deep-copied (deviations 26.4b, 26.4
     CHECK_FALSE(oif_sets_equal(st, sg));
 
     RteEntry& copy = f.add_sg("225.1.1.1", "10.0.8.8");
-    oif_list_copy(st, copy);
+    const std::size_t before = f.scheduled.size();
+    oif_list_copy(f.table, st, copy);
     REQUIRE(copy.oifs.size() == 2);
     CHECK(copy.oifs[0].out_intf == 1);
-    CHECK_FALSE(copy.oifs[0].timeout.valid());
+    // Correction 29.14: each copied downstream record gets an expiry event OF ITS OWN, at the
+    // deadline it inherited, or the inherited oif would never expire.
+    REQUIRE(f.scheduled.size() == before + 2);
+    CHECK(f.scheduled[before] == std::make_pair(copy.id, 1));
+    CHECK(f.scheduled[before + 1] == std::make_pair(copy.id, 2));
     // Deep copy: mutating one entry's oif leaves the other alone.
     copy.oifs[0].hold_time = 7.0;
     CHECK(st.oifs[0].hold_time == 210.0);
     CHECK(oif_remove(f.table, copy, 1, false));
     CHECK(st.find_oif(1) != nullptr);
+}
+
+// Correction 29.14, the other half: a LOCAL record carries an infinite holdtime, so its copy
+// gets no event, and a record the copy inherits keeps the deadline it was created with.
+TEST_CASE("an inherited oif keeps its own deadline and a local one is never armed") {
+    Fixture f;
+    RteEntry& st = f.add_st("225.1.1.1", "10.0.9.9");
+    f.at(10.0);
+    (void)oif_add(f.table, st, 1, a4("10.0.1.5"), 210.0, false);  // downstream
+    (void)oif_add(f.table, st, 2, Ipv4Address{}, kInfiniteHoldtime, true);  // a local member
+    f.at(12.0);
+    RteEntry& sg = f.add_sg("225.1.1.1", "10.0.8.8");
+    f.scheduled.clear();
+    oif_list_copy(f.table, st, sg);
+    REQUIRE(sg.oifs.size() == 2);
+    REQUIRE(f.scheduled.size() == 1);
+    CHECK(f.scheduled[0] == std::make_pair(sg.id, 1));
+    // The deadline is the ORIGINAL one: created at t = 10 with a 210 s holdtime.
+    CHECK(sg.oifs[0].expire_time() == SimTime::from_seconds(220.0));
+    CHECK_FALSE(sg.oifs[1].expires());
+}
+
+// Correction 29.13: a refresh keeps the holdtime and the upstream address of creation.
+TEST_CASE("an oif refresh keeps the holdtime and the address the record was created with") {
+    Fixture f;
+    RteEntry& st = f.add_st("225.1.1.1", "10.0.9.9");
+    f.at(10.0);
+    // A local member creates the oif with an infinite holdtime.
+    CHECK(oif_add(f.table, st, 1, a4("10.0.1.1"), kInfiniteHoldtime, true) == OifAdd::Created);
+    REQUIRE(st.find_oif(1) != nullptr);
+    CHECK(st.find_oif(1)->out_intf_addr == a4("10.0.1.1"));
+    CHECK(f.scheduled.empty());
+    // A downstream router's Join then refreshes it with 210 s.
+    f.at(40.0);
+    CHECK(oif_add(f.table, st, 1, a4("10.0.1.5"), 210.0, false) == OifAdd::Refreshed);
+    const OifEntry* o = st.find_oif(1);
+    REQUIRE(o != nullptr);
+    CHECK(o->local_entry);
+    CHECK(o->downstream_entry);
+    CHECK(o->hold_time == kInfiniteHoldtime);   // NOT replaced by 210
+    CHECK(o->out_intf_addr == a4("10.0.1.1"));  // NOT replaced either
+    CHECK(o->last_update_time == SimTime::from_seconds(40.0));
+    // The reschedule is gated on the holdtime that was PASSED, and uses the stored one, so this
+    // record's deadline is 40 + 65535 s: it does not expire inside any run.
+    REQUIRE(f.scheduled.size() == 1);
+    CHECK(f.scheduled[0] == std::make_pair(st.id, 1));
+    CHECK(o->expire_time() == SimTime::from_seconds(40.0 + kInfiniteHoldtime));
+    // A refresh carrying an infinite holdtime does not reschedule at all.
+    f.at(50.0);
+    f.scheduled.clear();
+    CHECK(oif_add(f.table, st, 1, a4("10.0.1.6"), kInfiniteHoldtime, false) == OifAdd::Refreshed);
+    CHECK(f.scheduled.empty());
+    CHECK(st.find_oif(1)->hold_time == kInfiniteHoldtime);
 }

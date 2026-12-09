@@ -88,8 +88,9 @@ EntryType classify(const RteEntry& e);
 // Hooks the owner (the PIM-SM process) installs so the table can drive the per-oif expiry event
 // and the routing-convergence statistic without knowing about the kernel.
 struct MrouteHooks {
-    // (Re)schedules an oif's expiry at `oif.expire_time()`, cancelling any pending one first.
-    // Not called for an oif whose holdtime is infinite.
+    // (Re)schedules an oif's expiry at `oif.expire_time()` -- `last_update_time` plus the
+    // holdtime the record was CREATED with -- cancelling any pending one first. A refresh that
+    // carries an infinite holdtime does not reschedule at all (correction 29.13).
     std::function<void(RteEntry&, OifEntry&)> schedule_oif_timeout;
     std::function<void(OifEntry&)> cancel_oif_timeout;
     // Cancels an entry's data-timeout and the two suppression timers (spec 20.1).
@@ -165,6 +166,9 @@ bool oif_sets_equal(const RteEntry& a, const RteEntry& b);
 
 // A deep copy of `from`'s oif list into `to` (deviation 26.4b: OPNET shares the oif records).
 // Timer handles are NOT copied: the copy's oifs own no pending event.
-void oif_list_copy(const RteEntry& from, RteEntry& to);
+// Replaces `to`'s oif list with a deep copy of `from`'s (deviation 26.4b) and gives every
+// copied downstream record its own expiry event, so an inherited oif expires at its own
+// `last_update_time + hold_time` (correction 29.14). `to` must already be in `table`.
+void oif_list_copy(MrouteTable& table, const RteEntry& from, RteEntry& to);
 
 }  // namespace netlab::multicast

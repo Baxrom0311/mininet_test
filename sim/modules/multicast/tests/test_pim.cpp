@@ -879,3 +879,69 @@ TEST_CASE("29.12: the body store stays bounded when nothing consumes the bodies"
     INFO("hellos sent: " << p->hellos_sent() << ", bodies retained: " << PimBodyStore::instance().size());
     CHECK(PimBodyStore::instance().size() <= PimBodyStore::kMaxLiveBodiesPerModule);
 }
+
+// Correction 29.14 in a live network: an (S,G) entry whose oif list was inherited from the
+// (*,G) entry must still go away when the inherited oif's own holdtime runs out, or the router
+// replicates every datagram of the group onto a branch nobody has joined for the rest of the run.
+TEST_CASE("29.14: an oif inherited from the (*,G) entry expires on its own holdtime") {
+    Net net;
+    McastSetup r = router_setup({{"10.0.0.1", 24}, {"10.0.1.1", 24}, {"10.0.2.1", 24}});
+    r.pim_sim_efficiency = false;
+    add_static_rp(r, "10.0.9.9");
+    add_route(r, "10.0.9.0", 24, "10.0.0.2", 0);
+    add_route(r, "10.0.8.0", 24, "10.0.0.2", 0);
+    net.add_node("R", r);
+    // A (*,G) Join at t = 10 installs oif IF1 with a 210 s holdtime, so it expires at 220 s.
+    PeerConfig c1;
+    c1.address = a4("10.0.1.2");
+    PeerSend j1;
+    j1.at = 10.0;
+    j1.type = PimType::JoinPrune;
+    j1.join_prune.upstream_neighbor_addr = a4("10.0.1.1");
+    j1.join_prune.hold_time = 210.0;
+    JoinPruneGroup g1;
+    g1.grp_addr = a4(kGroup);
+    g1.join.push_back(JoinPruneSource{a4("10.0.9.9"), true, true});
+    j1.join_prune.groups.push_back(g1);
+    c1.sends = {j1};
+    net.add_peer("P1", "R", 1, c1);
+    // An (S,G) Join at t = 12 creates the (S,G) entry, which inherits oif IF1 and adds IF2.
+    PeerConfig c2;
+    c2.address = a4("10.0.2.2");
+    PeerSend j2;
+    j2.at = 12.0;
+    j2.type = PimType::JoinPrune;
+    j2.join_prune.upstream_neighbor_addr = a4("10.0.2.1");
+    j2.join_prune.hold_time = 210.0;
+    JoinPruneGroup g2;
+    g2.grp_addr = a4(kGroup);
+    g2.join.push_back(JoinPruneSource{a4("10.0.8.8"), false, false});
+    j2.join_prune.groups.push_back(g2);
+    c2.sends = {j2};
+    net.add_peer("P2", "R", 2, c2);
+
+    net.run_to(15.0);
+    PimSm* p = net.pim("R");
+    REQUIRE(p != nullptr);
+    REQUIRE(p->routes().size() == 2);
+    const RteEntry& sg = p->routes().at(0);  // the head is the (S,G) block
+    REQUIRE(classify(sg) == EntryType::Sg);
+    REQUIRE(sg.oifs.size() == 2);
+    CHECK(sg.oifs[0].out_intf == 1);
+    // The inherited record keeps the deadline of the Join that created it: 10 + 210 s.
+    CHECK(sg.oifs[0].expire_time() == SimTime::from_seconds(220.0));
+    CHECK(sg.oifs[1].expire_time() == SimTime::from_seconds(222.0));
+
+    // Nothing refreshes anything after t = 12, so both oifs expire and both entries go.
+    net.run_to(221.0);
+    p = net.pim("R");
+    REQUIRE(p != nullptr);
+    REQUIRE(p->routes().size() == 1);  // the (*,G) entry went at 220 with its only oif
+    CHECK(classify(p->routes().at(0)) == EntryType::Sg);
+    CHECK(p->routes().at(0).oifs.size() == 1);
+    CHECK(p->routes().at(0).oifs[0].out_intf == 2);
+    net.run(260.0);
+    p = net.pim("R");
+    REQUIRE(p != nullptr);
+    CHECK(p->routes().size() == 0);
+}

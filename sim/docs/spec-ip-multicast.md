@@ -4812,3 +4812,60 @@ Join/Prune rebuilds the state of a node that is supposed to be down, and accepta
 "**0** further Hellos, Join/Prunes or RPF updates are scheduled until recovery" is not observable.
 Our root process therefore drops everything arriving at, and everything leaving, a failed node
 until it recovers.
+
+### 29.12 A control message's body belongs to its sender, not to its receivers
+
+Section 6.4 describes the per-type body as a structure field holding a pointer, and the reference
+model frees that structure in the receiver, once, because in OPNET a packet copy made for a second
+receiver carries its own copy of the structure field's *pointer value* and the model never actually
+reaches two receivers of one control message on one segment in its own regression scenarios.
+
+Our `message` field holds a handle into `PimBodyStore`, and `op_pk_copy` copies the handle, so
+every copy of one control datagram names one store entry. A receiver must therefore **never**
+destroy it: IP multicast rides Ethernet BROADCAST (section 5.2), so a segment with three PIM
+routers delivers three copies of each Hello and of each Join/Prune, and whichever station the
+scheduler serves first would otherwise empty the message for the rest. Measured before the fix: a
+3-router LAN where one router advertises `Hello Holdtime` 70 s recorded 70 s at the first receiver
+and the hard-coded 105 s at the others, and a (*,G) Join addressed to a router sharing its segment
+with one bystander built no state at all.
+
+The body is therefore owned by the sending module for a bounded window: each module keeps a ring
+of its `kMaxLiveBodiesPerModule` = 1024 most recent handles and evicts the oldest, which is also
+what reclaims the bodies no receiver ever reads -- a Hello arriving at a host, which the membership
+filter of section 5.1 destroys, or a Register dropped before its destination -- instead of
+retaining one per control message for the whole run. A reader holds a `shared_ptr`, so an eviction
+can never pull a body out from under it. The only early release left is `pim_body_set` replacing
+the body of a packet the sender is still building.
+
+Two guards went with it, because both turned a missing body into a plausible-looking message and so
+hid the defect: the `holdtime = 105.0` initialiser in the Hello receiver (the reference model reads
+the option straight out of the body with no fallback) and the silent drop when the Join/Prune
+receiver found no body. Both now write a `PIM-SM Internal Error` log entry.
+
+### 29.13 An oif refresh keeps the holdtime and the address of creation
+
+Section 14.3 presents `oif_table_add` as "create or refresh", which reads as though a refresh
+updates the record. It does not: the reference model writes `out_intf_addr` and `hold_time` only on
+the creation branch, and its refresh branch sets `downstream_entry` and `last_update_time`, then
+reschedules the expiry at the entry's **stored** `last_update_time + hold_time` while testing the
+newly *passed* holdtime for infinity. [V `ip_pim_sm.pr.c`: the two assignments inside
+`if (intf_found == OPC_FALSE)`, and the refresh branch's `ip_pim_sm_expire_time_get`, which is the
+macro `last_update_time + hold_time` over the entry]
+
+This is reachable because the two creation sites pass very different holdtimes: the IGMP
+local-member path passes the infinite holdtime and the Join/Prune receiver passes the message's
+(210 s by default). On a segment carrying both a receiver and a downstream PIM router, the
+receiver's report creates the oif as infinite and the router's Join then refreshes it, which leaves
+the record infinite -- so it stays installed for the run -- instead of giving it a 210 s deadline
+measured from the refresh. `out_intf_addr` is assigned on creation whatever the caller is.
+
+### 29.14 A deep-copied oif needs an expiry event of its own
+
+Deviation 26.4b replaces the reference model's shared oif records with a deep copy. The timer half
+of that deviation was missing: a copied record keeps its own `last_update_time` and its finite
+`hold_time` but owned no pending event, and no caller armed one, so an oif inherited from the
+(*,G) entry by a new (S,G) entry never expired and kept that entry -- and the replication onto a
+branch nobody had joined -- alive for the rest of the run. `oif_list_copy` now takes the table and
+arms every copied downstream record at its inherited deadline, which means the entry must already
+be in the table when the copy is made (the event is keyed by `RteId`); all four callers were
+reordered accordingly.
