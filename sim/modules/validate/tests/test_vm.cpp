@@ -1,2 +1,333 @@
+// The reference simulator's side: process plumbing, the graceful-failure contract when the VM is
+// not there, and the whole capture path (fetch -> parse -> map -> reference file) against a test
+// double of the scripts (tests/data/fake-tools).
 #include <catch2/catch_test_macros.hpp>
-TEST_CASE("placeholder test_vm") { CHECK(true); }
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <ios>
+#include <string>
+
+#include "netlab/validate/case.hpp"
+#include "netlab/validate/vm.hpp"
+
+using namespace netlab;
+using namespace netlab::validate;
+using Catch::Matchers::WithinRel;
+
+namespace {
+
+namespace fs = std::filesystem;
+
+fs::path source_dir() { return fs::path(NETLAB_VALIDATE_SOURCE_DIR); }
+fs::path fake_tools() { return source_dir() / "tests" / "data" / "fake-tools"; }
+
+fs::path temp_dir(const char* name) {
+    const auto p = fs::temp_directory_path() / "netlab-validate-tests" / name;
+    std::error_code ec;
+    fs::remove_all(p, ec);
+    fs::create_directories(p, ec);
+    return p;
+}
+
+// A VmOptions wired to the test double: the scripts are the fakes, and winrun and the share are
+// stand-ins that merely have to exist, because the fakes never touch them.
+VmOptions fake_options(const fs::path& sandbox) {
+    VmOptions o;
+    o.tools = fake_tools();
+    o.winrun = sandbox / "winrun";
+    o.share = sandbox / "share";
+    o.probe_timeout_s = 10;
+    o.run_timeout_s = 20;
+    std::error_code ec;
+    fs::create_directories(o.share / "agent" / "in", ec);
+    fs::create_directories(o.share / "agent" / "out", ec);
+    std::ofstream(o.winrun) << "#!/bin/sh\nexit 0\n";
+    fs::permissions(o.winrun, fs::perms::owner_all, ec);
+    return o;
+}
+
+// A fake script that is always available (the tests that need the probe to pass run it through
+// the fake tools directory).
+struct EnvGuard {
+    explicit EnvGuard(const char* name, const char* value) : name_(name) {
+        if (const char* old = std::getenv(name)) {
+            had_ = true;
+            old_ = old;
+        }
+        ::setenv(name, value, 1);
+    }
+    ~EnvGuard() {
+        if (had_)
+            ::setenv(name_, old_.c_str(), 1);
+        else
+            ::unsetenv(name_);
+    }
+    EnvGuard(const EnvGuard&) = delete;
+    EnvGuard& operator=(const EnvGuard&) = delete;
+    const char* name_;
+    bool had_ = false;
+    std::string old_;
+};
+
+}  // namespace
+
+TEST_CASE("run_command captures output, exit codes and enforces its timeout", "[validate][vm]") {
+    auto r = run_command({"/bin/sh", "-c", "printf 'hello\\n'; printf 'to stderr\\n' >&2; exit 0"}, 10);
+    REQUIRE(r.has_value());
+    CHECK(r->exit_code == 0);
+    CHECK_FALSE(r->timed_out);
+    CHECK(r->output.find("hello") != std::string::npos);
+    CHECK(r->output.find("to stderr") != std::string::npos);
+
+    auto bad = run_command({"/bin/sh", "-c", "exit 7"}, 10);
+    REQUIRE(bad.has_value());
+    CHECK(bad->exit_code == 7);
+
+    auto missing = run_command({"/definitely/not/a/program"}, 10);
+    REQUIRE(missing.has_value());
+    CHECK(missing->exit_code == 127);  // the child could not exec
+
+    // A command that never finishes is killed, not waited for: this is what keeps the harness
+    // from hanging on a half-dead VM.
+    auto slow = run_command({"/bin/sh", "-c", "sleep 30"}, 1);
+    REQUIRE(slow.has_value());
+    CHECK(slow->timed_out);
+
+    CHECK_FALSE(run_command({}, 10).has_value());
+    CHECK_FALSE(run_command({"/bin/true"}, 0).has_value());
+}
+
+TEST_CASE("probe_vm names the missing prerequisite and how to fix it", "[validate][vm]") {
+    const auto sandbox = temp_dir("vm-probe");
+
+    SECTION("no scripts") {
+        VmOptions o = fake_options(sandbox);
+        o.tools = sandbox / "nowhere";
+        const VmStatus s = probe_vm(o);
+        CHECK_FALSE(s.available);
+        INFO(s.detail << " / " << s.remedy);
+        CHECK(s.detail.find("helper scripts") != std::string::npos);
+        CHECK(s.remedy.find("NETLAB_OPNET_TOOLS") != std::string::npos);
+    }
+    SECTION("a scripts directory without the scripts") {
+        VmOptions o = fake_options(sandbox);
+        o.tools = sandbox / "empty-tools";
+        std::error_code ec;
+        fs::create_directories(o.tools, ec);
+        const VmStatus s = probe_vm(o);
+        CHECK_FALSE(s.available);
+        INFO(s.detail);
+        CHECK(s.detail.find("probe_vm.sh") != std::string::npos);
+    }
+    SECTION("no winrun helper") {
+        VmOptions o = fake_options(sandbox);
+        o.winrun = sandbox / "no-such-winrun";
+        const VmStatus s = probe_vm(o);
+        CHECK_FALSE(s.available);
+        INFO(s.detail);
+        CHECK(s.detail.find("winrun") != std::string::npos);
+    }
+    SECTION("a winrun helper that is not executable") {
+        VmOptions o = fake_options(sandbox);
+        o.winrun = sandbox / "plain-file";
+        std::ofstream(o.winrun) << "not executable\n";
+        std::error_code ec;
+        fs::permissions(o.winrun, fs::perms::owner_read | fs::perms::owner_write, ec);
+        const VmStatus s = probe_vm(o);
+        CHECK_FALSE(s.available);
+        INFO(s.detail);
+        CHECK(s.detail.find("not executable") != std::string::npos);
+    }
+    SECTION("no shared folder") {
+        VmOptions o = fake_options(sandbox);
+        o.share = sandbox / "no-share";
+        const VmStatus s = probe_vm(o);
+        CHECK_FALSE(s.available);
+        INFO(s.detail);
+        CHECK(s.detail.find("shared folder") != std::string::npos);
+    }
+    SECTION("everything in place but the poller inside the VM is dead") {
+        EnvGuard down("NETLAB_FAKE_VM_DOWN", "1");
+        const VmStatus s = probe_vm(fake_options(sandbox));
+        CHECK_FALSE(s.available);
+        INFO(s.detail << " / " << s.remedy);
+        CHECK(s.detail.find("did not answer") != std::string::npos);
+        CHECK(s.remedy.find("poller") != std::string::npos);
+        CHECK(s.remedy.find("analytic") != std::string::npos);  // say what happens instead
+    }
+    SECTION("everything in place and the VM answers") {
+        const VmStatus s = probe_vm(fake_options(sandbox));
+        INFO(s.detail);
+        CHECK(s.available);
+    }
+}
+
+TEST_CASE("fetching reference numbers fails gracefully when the VM is unavailable", "[validate][vm]") {
+    const auto sandbox = temp_dir("vm-fetch-down");
+    EnvGuard down("NETLAB_FAKE_VM_DOWN", "1");
+    FetchRequest req;
+    req.scenario = "demo-mm1";
+    req.seeds = {1, 2};
+    req.duration_s = 100;
+    req.patterns = {"...Traffic Sink.End-to-End Delay (seconds)"};
+    req.staging_dir = sandbox / "staging";
+    auto r = fetch_opnet_exports(req, fake_options(sandbox));
+    REQUIRE_FALSE(r.has_value());
+    CHECK(r.error().code == Errc::Unavailable);
+    INFO(r.error().message);
+    CHECK(r.error().message.find("poller") != std::string::npos);
+}
+
+TEST_CASE("a fetch request is checked before anything is started", "[validate][vm]") {
+    const auto sandbox = temp_dir("vm-fetch-args");
+    const VmOptions o = fake_options(sandbox);
+    FetchRequest ok;
+    ok.scenario = "demo";
+    ok.seeds = {1};
+    ok.patterns = {"..."};
+    ok.staging_dir = sandbox / "s";
+
+    FetchRequest no_scenario = ok;
+    no_scenario.scenario.clear();
+    auto r1 = fetch_opnet_exports(no_scenario, o);
+    REQUIRE_FALSE(r1.has_value());
+    CHECK(r1.error().message.find("scenario") != std::string::npos);
+
+    FetchRequest no_seeds = ok;
+    no_seeds.seeds.clear();
+    CHECK_FALSE(fetch_opnet_exports(no_seeds, o).has_value());
+
+    FetchRequest no_patterns = ok;
+    no_patterns.patterns.clear();
+    CHECK_FALSE(fetch_opnet_exports(no_patterns, o).has_value());
+}
+
+TEST_CASE("the whole capture path works against a test double of the scripts", "[validate][vm]") {
+    const auto sandbox = temp_dir("vm-capture");
+    const VmOptions o = fake_options(sandbox);
+    const auto reference_root = sandbox / "reference";
+
+    // A real case, with the reference scenario name filled in (the shipped cases have none yet,
+    // because the scenario does not exist on the reference side).
+    const CaseCatalogue cat = builtin_cases();
+    const ValidationCase* base = cat.find("mm1-queue");
+    REQUIRE(base != nullptr);
+    ValidationCase c = *base;
+    c.opnet_scenario = "demo-mm1";
+    c.seeds = {1001, 1002, 1003, 1004, 1005, 1006};
+
+    auto file = capture_reference(c, reference_root, o);
+    REQUIRE(file.has_value());
+    CHECK(*file == reference_file(reference_root, c.id, ReferenceKind::Opnet));
+    CHECK(fs::exists(*file));
+
+    auto ref = load_reference(*file);
+    REQUIRE(ref.has_value());
+    CHECK(ref->case_id == "mm1-queue");
+    CHECK(ref->kind == ReferenceKind::Opnet);
+    CHECK(ref->meta_value("runs") == "6");
+    CHECK(ref->meta_value("net_name") == "demo-mm1");
+    CHECK_FALSE(ref->meta_value("command").empty());  // provenance: exactly what was run
+    CHECK_FALSE(ref->meta_value("captured-by").empty());
+    REQUIRE(ref->entries.size() == c.stats.size());
+
+    // The numbers the double produced, reduced over the case's measurement window.
+    const ReferenceEntry* delay = ref->find("srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean");
+    REQUIRE(delay != nullptr);
+    REQUIRE(delay->samples.size() == 6);
+    CHECK(delay->samples.front().first == 1001);
+    CHECK_THAT(*delay->value, WithinRel(0.4276666666666667, 2e-3));
+    const ReferenceEntry* thr = ref->find("srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time");
+    REQUIRE(thr != nullptr);
+    CHECK_THAT(*thr->value, WithinRel(7200.0, 2e-3));
+
+    // And it is a drop-in reference: the bundle now prefers it over the analytic file.
+    auto analytic = load_reference(reference_file(std::filesystem::path(NETLAB_VALIDATE_REFERENCE_DIR), c.id,
+                                                 ReferenceKind::Analytic));
+    REQUIRE(analytic.has_value());
+    REQUIRE(save_reference(*analytic, reference_file(reference_root, c.id, ReferenceKind::Analytic)).has_value());
+    auto bundle = load_reference_bundle(reference_root, c.id);
+    REQUIRE(bundle.has_value());
+    CHECK(bundle->best_for("srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean")->kind == ReferenceKind::Opnet);
+
+    SECTION("a case without a reference scenario says so instead of guessing one") {
+        ValidationCase no_scenario = *base;
+        auto r = capture_reference(no_scenario, reference_root, o);
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("reference scenario") != std::string::npos);
+    }
+    SECTION("a statistic without a reference-side pattern cannot be captured") {
+        ValidationCase no_pattern = c;
+        no_pattern.stats[0].opnet_pattern.clear();
+        auto r = capture_reference(no_pattern, reference_root, o);
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("reference-side pattern") != std::string::npos);
+    }
+}
+
+TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") {
+    // The scripts cannot be run against the real VM here, but their command construction is pure
+    // text and is checked in a dry run.
+    const auto tools = fs::path(NETLAB_VALIDATE_TOOLS_DIR);
+    REQUIRE(fs::is_regular_file(tools / "probe_vm.sh"));
+    REQUIRE(fs::is_regular_file(tools / "fetch_reference.sh"));
+    REQUIRE(fs::is_regular_file(tools / "lib.sh"));
+    EnvGuard dry("NETLAB_DRY_RUN", "1");
+
+    auto probe = run_command({(tools / "probe_vm.sh").string(), "5"}, 30);
+    REQUIRE(probe.has_value());
+    CHECK(probe->exit_code == 0);
+    INFO(probe->output);
+    CHECK(probe->output.find("op_runsim.exe") != std::string::npos);
+
+    auto fetch = run_command({(tools / "fetch_reference.sh").string(), "proj-mm1", "1001", "2000", "vector_data",
+                              "...sink.Traffic Sink.End-to-End Delay (seconds)", "/dev/null"},
+                             30);
+    REQUIRE(fetch.has_value());
+    INFO(fetch->output);
+    CHECK(fetch->exit_code == 0);
+    CHECK(fetch->output.find("op_runsim.exe") != std::string::npos);
+    CHECK(fetch->output.find("-net_name \"proj-mm1\"") != std::string::npos);
+    CHECK(fetch->output.find("-seed 1001") != std::string::npos);
+    CHECK(fetch->output.find("-duration 2000") != std::string::npos);
+    CHECK(fetch->output.find("op_cvov.exe") != std::string::npos);
+    CHECK(fetch->output.find("-vector_data_format HOS#") != std::string::npos);
+    // The declared column format in the staging header must be the one handed to the converter,
+    // because that is the only thing the parser trusts.
+    CHECK(fetch->output.find("#@format   HOS#") != std::string::npos);
+    CHECK(fetch->output.find("#@seed     1001") != std::string::npos);
+    CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.End-to-End Delay (seconds)\"") !=
+          std::string::npos);
+
+    auto header_mode = run_command({(tools / "fetch_reference.sh").string(), "proj-mm1", "7", "10", "vector_header",
+                                    "...", "/dev/null"},
+                                   30);
+    REQUIRE(header_mode.has_value());
+    CHECK(header_mode->exit_code == 0);
+    CHECK(header_mode->output.find("-vector_header_format HOSF#tT-vsmM") != std::string::npos);
+    CHECK(header_mode->output.find("#@format   HOSF#tT-vsmM") != std::string::npos);
+
+    auto bad_mode = run_command({(tools / "fetch_reference.sh").string(), "p", "1", "10", "nonsense", "...",
+                                 "/dev/null"},
+                                30);
+    REQUIRE(bad_mode.has_value());
+    CHECK(bad_mode->exit_code == 64);
+
+    auto no_args = run_command({(tools / "fetch_reference.sh").string()}, 30);
+    REQUIRE(no_args.has_value());
+    CHECK(no_args->exit_code == 64);
+}
+
+TEST_CASE("the default VM options follow the environment", "[validate][vm]") {
+    EnvGuard w("NETLAB_WINRUN", "/tmp/netlab-test-winrun");
+    EnvGuard s("NETLAB_WIN_SHARE", "/tmp/netlab-test-share");
+    EnvGuard t("NETLAB_OPNET_TOOLS", "/tmp/netlab-test-tools");
+    const VmOptions o = default_vm_options();
+    CHECK(o.winrun == fs::path("/tmp/netlab-test-winrun"));
+    CHECK(o.share == fs::path("/tmp/netlab-test-share"));
+    CHECK(o.tools == fs::path("/tmp/netlab-test-tools"));
+}

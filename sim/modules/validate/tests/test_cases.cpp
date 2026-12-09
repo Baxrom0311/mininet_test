@@ -1,2 +1,224 @@
+// The case catalogue: structural rules, the runners it needs, and - most importantly - that the
+// checked-in analytic reference numbers really are the closed forms their derivations claim, as
+// computed from each case's own parameters.
 #include <catch2/catch_test_macros.hpp>
-TEST_CASE("placeholder test_cases") { CHECK(true); }
+#include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cmath>
+#include <filesystem>
+#include <map>
+#include <string>
+
+#include "netlab/validate/case.hpp"
+#include "netlab/validate/reference.hpp"
+#include "netlab/validate/runner.hpp"
+
+using namespace netlab;
+using namespace netlab::validate;
+using Catch::Matchers::WithinRel;
+
+namespace {
+
+std::filesystem::path reference_root() { return std::filesystem::path(NETLAB_VALIDATE_REFERENCE_DIR); }
+
+// The closed forms, written out here a second time and independently of the data files, so a
+// hand-edited reference number cannot silently drift away from its derivation.
+std::map<std::string, double> closed_forms(const ValidationCase& c) {
+    const Params& p = c.model.params;
+    std::map<std::string, double> out;
+    if (c.id == "ptp-link-throughput-delay") {
+        const double bits = p.at("packet_bits");
+        out["l1|point-to-point.throughput (bits/sec) -->|sum-per-time"] = bits / p.at("interval_s");
+        out["r1.sink|Traffic Sink.End-to-End Delay (sec)|mean"] = bits / p.at("link_rate_bps") + p.at("prop_delay_s");
+    } else if (c.id == "mm1-queue") {
+        const double lambda = p.at("lambda");
+        const double size = p.at("mean_size_bits");
+        const double mu = p.at("service_rate_bps") / size;
+        out["srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = 1.0 / (mu - lambda) + p.at("stream_delay_s");
+        out["srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time"] = lambda * size;
+        out["srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time"] = lambda;
+    } else if (c.id == "aloha-bus-collisions") {
+        const double g = p.at("offered_load_g");
+        const double tx = p.at("packet_bits") / p.at("data_rate_bps");
+        out["mon.rx.channel [0]|bus receiver.throughput (packets/sec)|sum-per-time"] = g * std::exp(-2.0 * g) / tx;
+        out["mon.rx.channel [0]|bus receiver.packet loss ratio|mean"] = 1.0 - std::exp(-2.0 * g);
+    }
+    return out;
+}
+
+ValidationCase minimal() {
+    ValidationCase c;
+    c.id = "demo";
+    c.title = "demo";
+    c.model.builder = "ptp-link";
+    c.seeds = {1, 2};
+    c.duration_s = 10;
+    c.warmup_s = 1;
+    StatTarget t;
+    t.key = StatKey{"o", "n", Reduction::Mean};
+    t.band = EquivalenceBand{.relative = 0.01};
+    c.stats = {t};
+    return c;
+}
+
+}  // namespace
+
+TEST_CASE("the catalogue holds the expected cases and every one of them is well formed", "[validate][cases]") {
+    const CaseCatalogue cat = builtin_cases();
+    std::vector<std::string> ids;
+    for (const auto& c : cat.all()) ids.push_back(c.id);
+    CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "ip-forward-chain", "mm1-queue",
+                                          "ptp-link-throughput-delay", "tcp-transfer"});
+    std::size_t ready = 0, pending = 0;
+    for (const auto& c : cat.all()) {
+        INFO(c.id);
+        REQUIRE(c.validate().has_value());
+        CHECK_FALSE(c.title.empty());
+        CHECK_FALSE(c.description.empty());
+        CHECK_FALSE(c.stats.empty());
+        for (const auto& t : c.stats) {
+            INFO(t.key.to_string());
+            CHECK_FALSE(t.title.empty());
+            CHECK_FALSE(t.unit.empty());
+            CHECK(t.band.declared());
+            // Every statistic must name its counterpart on the reference side, otherwise the
+            // OPNET capture cannot be reproduced later.
+            CHECK_FALSE(t.opnet_pattern.empty());
+        }
+        if (c.state == CaseState::Pending) {
+            ++pending;
+            CHECK_FALSE(c.blocked_by.empty());
+            // A pending case exists precisely so that the work it needs is written down.
+            CHECK(c.description.find("Enable by") != std::string::npos);
+        } else {
+            ++ready;
+            CHECK(c.seeds.size() >= 3);
+            CHECK(c.duration_s > c.warmup_s);
+            CHECK_FALSE(c.opnet_note.empty());
+        }
+    }
+    CHECK(ready == 3);
+    CHECK(pending == 2);
+    CHECK(cat.find("no-such-case") == nullptr);
+}
+
+TEST_CASE("every ready case has a runner, every pending case names the module it waits for",
+          "[validate][cases]") {
+    const CaseCatalogue cat = builtin_cases();
+    const RunnerRegistry runners = builtin_runners();
+    for (const auto& c : cat.all()) {
+        INFO(c.id);
+        if (c.state == CaseState::Ready) {
+            REQUIRE(c.model.kind == ModelKind::Builtin);
+            CHECK(runners.find(c.model.builder) != nullptr);
+        } else {
+            // A pending case deliberately names a runner that does not exist yet.
+            CHECK(runners.find(c.model.builder) == nullptr);
+            CHECK(c.blocked_by.find("module") != std::string::npos);
+        }
+    }
+    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "mm1-queue", "nlm", "ptp-link"});
+}
+
+TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
+          "[validate][cases]") {
+    const CaseCatalogue cat = builtin_cases();
+    std::size_t checked = 0;
+    for (const auto& c : cat.all()) {
+        const auto expected = closed_forms(c);
+        if (expected.empty()) {
+            CHECK(c.state == CaseState::Pending);
+            continue;
+        }
+        auto bundle = load_reference_bundle(reference_root(), c.id);
+        REQUIRE(bundle.has_value());
+        REQUIRE(bundle->analytic.has_value());
+        CHECK(expected.size() == c.stats.size());
+        for (const auto& [key, value] : expected) {
+            INFO(c.id << " / " << key);
+            const ReferenceEntry* e = bundle->analytic->find(key);
+            REQUIRE(e != nullptr);
+            REQUIRE(e->value.has_value());
+            CHECK_THAT(*e->value, WithinRel(value, 1e-14));
+            ++checked;
+        }
+    }
+    CHECK(checked == 7);
+}
+
+TEST_CASE("a case definition that cannot be compared is refused", "[validate][cases]") {
+    CHECK(minimal().validate().has_value());
+
+    const auto bad = [](auto mutate) {
+        ValidationCase c = minimal();
+        mutate(c);
+        auto r = c.validate();
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().code == Errc::InvalidArgument);
+        return r.error().message;
+    };
+
+    CHECK(bad([](ValidationCase& c) { c.id = "Not Lowercase"; }).find("[a-z0-9-]") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.id.clear(); }).find("no id") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.title.clear(); }).find("title") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.stats.clear(); }).find("compares no statistic") != std::string::npos);
+    // A single run of a stochastic model proves nothing, so one seed is a definition error.
+    CHECK(bad([](ValidationCase& c) { c.seeds = {1}; }).find("at least two seeds") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.seeds = {1, 1}; }).find("repeats a seed") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.warmup_s = c.duration_s; }).find("duration") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.level = 1.0; }).find("confidence level") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.partitions = 0; }).find("partitions") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.model.builder.clear(); }).find("builder") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) {
+              c.model.kind = ModelKind::Nlm;
+          }).find(".nlm") != std::string::npos);
+    // No band means no equivalence test, which means the case can never reach a positive verdict.
+    CHECK(bad([](ValidationCase& c) { c.stats[0].band = EquivalenceBand{}; }).find("equivalence band") !=
+          std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.stats[0].band = EquivalenceBand{.absolute = -1, .relative = 0.01}; }).find("negative") !=
+          std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.stats.push_back(c.stats[0]); }).find("twice") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.stats[0].key.owner = "has|pipe"; }).find("'|'") != std::string::npos);
+    CHECK(bad([](ValidationCase& c) { c.stats[0].key.name.clear(); }).find("empty owner or name") !=
+          std::string::npos);
+    CHECK(bad([](ValidationCase& c) {
+              c.state = CaseState::Pending;
+              c.blocked_by.clear();
+          }).find("what blocks it") != std::string::npos);
+
+    SECTION("a pending case may skip the run-related rules") {
+        ValidationCase c = minimal();
+        c.state = CaseState::Pending;
+        c.blocked_by = "the fictional module";
+        c.seeds.clear();
+        c.duration_s = 0;
+        CHECK(c.validate().has_value());
+    }
+    SECTION("the catalogue refuses duplicates and keeps itself sorted") {
+        CaseCatalogue cat;
+        REQUIRE(cat.add(minimal()).has_value());
+        CHECK_FALSE(cat.add(minimal()).has_value());
+        ValidationCase other = minimal();
+        other.id = "aaa";
+        REQUIRE(cat.add(other).has_value());
+        CHECK(cat.all()[0].id == "aaa");
+        CHECK(cat.all()[1].id == "demo");
+        CHECK(cat.find("demo") != nullptr);
+    }
+    SECTION("window and lookup helpers") {
+        const ValidationCase c = minimal();
+        CHECK(c.window().start == SimTime::from_seconds(1));
+        CHECK(c.window().end == SimTime::from_seconds(10));
+        CHECK_THAT(c.window().length_s(), WithinRel(9.0, 1e-12));
+        CHECK(c.find_stat("o|n|mean") != nullptr);
+        CHECK(c.find_stat("o|n|sum") == nullptr);
+    }
+    SECTION("parameter lookup") {
+        const Params p{{"a", 1.5}};
+        CHECK(param_or(p, "a", 9.0) == 1.5);
+        CHECK(param_or(p, "b", 9.0) == 9.0);
+        CHECK(param(p, "a").has_value());
+        auto missing = param(p, "b");
+        REQUIRE_FALSE(missing.has_value());
+        CHECK(missing.error().message.find("'b'") != std::string::npos);
+    }
+}

@@ -1,0 +1,124 @@
+{
+  "schema": "netlab-validation-report/1",
+  "verdict": "fail",
+  "counts": {"pass": 3, "fail": 1, "inconclusive": 0, "no_reference": 1, "error": 0},
+  "cases": [
+    {
+      "id": "demo-ready",
+      "title": "A case with both kinds of reference",
+      "state": "ready",
+      "verdict": "fail",
+      "duration_s": 100,
+      "warmup_s": 10,
+      "partitions": 2,
+      "threads": 4,
+      "level": 0.95,
+      "seeds": [1, 2, 3, 4, 5],
+      "warnings": ["l1|link.throughput (bits/sec)|sum-per-time: compared against analytic ground truth"],
+      "comparisons": [
+        {
+          "statistic": "l1|link.throughput (bits/sec)|sum-per-time",
+          "reference_source": "analytic",
+          "verdict": "pass",
+          "note": "equivalent within the band",
+          "reference_value": 100,
+          "band": 5,
+          "difference": 0,
+          "relative_difference": 0,
+          "alpha": 0.05,
+          "difference_test": {"defined": true, "t": 0, "df": 4, "p": 1},
+          "equivalence_test": {"defined": true, "t_lower": 28.2842712475, "t_upper": -28.2842712475, "df": 4, "p": 4.64869231833e-06},
+          "ours": {"n": 5, "mean": 100, "stddev": 0.395284707521, "stderr": 0.176776695297, "min": 99.5, "q1": 99.75, "median": 100, "q3": 100.25, "max": 100.5, "ci_level": 0.95, "ci_lo": 99.5091892096, "ci_hi": 100.49081079, "values": [100, 100.5, 99.5, 100.25, 99.75]}
+        },
+        {
+          "statistic": "h2.sink|Sink.Delay (sec)|mean",
+          "reference_source": "opnet",
+          "verdict": "pass",
+          "note": "equivalent within the band",
+          "reference_value": 0.3004,
+          "band": 0.03004,
+          "difference": -0.0004,
+          "relative_difference": -0.00133155792277,
+          "alpha": 0.05,
+          "difference_test": {"defined": true, "t": -0.0916217416703, "df": 7.29179119606, "p": 0.929465081553},
+          "equivalence_test": {"defined": true, "t_lower": 6.78917105777, "t_upper": -6.97241454111, "df": 7.29179119606, "p": 0.000106464544555},
+          "ours": {"n": 5, "mean": 0.3, "stddev": 0.00790569415042, "stderr": 0.00353553390593, "min": 0.29, "q1": 0.295, "median": 0.3, "q3": 0.305, "max": 0.31, "ci_level": 0.95, "ci_lo": 0.290183784193, "ci_hi": 0.309816215807, "values": [0.3, 0.31, 0.29, 0.305, 0.295]},
+          "reference": {"n": 5, "mean": 0.3004, "stddev": 0.00572712842531, "stderr": 0.00256124969497, "min": 0.292, "q1": 0.3, "median": 0.3, "q3": 0.302, "max": 0.308, "ci_level": 0.95, "ci_lo": 0.293288830821, "ci_hi": 0.307511169179, "values": [0.302, 0.308, 0.292, 0.3, 0.3]}
+        },
+        {
+          "statistic": "h2.sink|Sink.Broken (sec)|mean",
+          "reference_source": "analytic",
+          "verdict": "fail",
+          "note": "means differ significantly and the point estimate is outside the band",
+          "reference_value": 1,
+          "band": 0.05,
+          "difference": 4,
+          "relative_difference": 4,
+          "alpha": 0.05,
+          "difference_test": {"defined": true, "t": 113.13708499, "df": 4, "p": 3.66020280838e-08},
+          "equivalence_test": {"defined": true, "t_lower": 114.551298552, "t_upper": 111.722871427, "df": 4, "p": 0.999999980755},
+          "ours": {"n": 5, "mean": 5, "stddev": 0.0790569415042, "stderr": 0.0353553390593, "min": 4.9, "q1": 4.95, "median": 5, "q3": 5.05, "max": 5.1, "ci_level": 0.95, "ci_lo": 4.90183784193, "ci_hi": 5.09816215807, "values": [5, 5.1, 4.9, 5.05, 4.95]}
+        }
+      ]
+    },
+    {
+      "id": "demo-exact",
+      "title": "A deterministic case",
+      "state": "ready",
+      "verdict": "pass",
+      "duration_s": 10,
+      "warmup_s": 0,
+      "partitions": 1,
+      "threads": 1,
+      "level": 0.95,
+      "seeds": [7, 8],
+      "warnings": [],
+      "comparisons": [
+        {
+          "statistic": "l1|link.throughput (bits/sec)|sum-per-time",
+          "reference_source": "analytic",
+          "verdict": "pass",
+          "note": "degenerate sample (zero variance or n < 2): exact comparison against the band",
+          "reference_value": 1000,
+          "band": 1e-09,
+          "difference": 0,
+          "relative_difference": 0,
+          "alpha": 0.05,
+          "difference_test": {"defined": false, "t": 0, "df": 0, "p": 1},
+          "equivalence_test": {"defined": false, "t_lower": 0, "t_upper": 0, "df": 0, "p": 1},
+          "ours": {"n": 2, "mean": 1000, "stddev": 0, "stderr": 0, "min": 1000, "q1": 1000, "median": 1000, "q3": 1000, "max": 1000, "ci_level": 0.95, "ci_lo": 1000, "ci_hi": 1000, "values": [1000, 1000]}
+        }
+      ]
+    },
+    {
+      "id": "demo-pending",
+      "title": "A case waiting for a module",
+      "state": "pending",
+      "blocked_by": "the fictional module is not available yet",
+      "verdict": "no-reference",
+      "duration_s": 0,
+      "warmup_s": 0,
+      "partitions": 1,
+      "threads": 1,
+      "level": 0.95,
+      "seeds": [],
+      "warnings": [],
+      "comparisons": [
+        {
+          "statistic": "x.y|Some.Statistic (sec)|mean",
+          "reference_source": "none",
+          "verdict": "no-reference",
+          "note": "case is pending: the fictional module is not available yet",
+          "reference_value": 0,
+          "band": 0,
+          "difference": 0,
+          "relative_difference": 0,
+          "alpha": 0.05,
+          "difference_test": {"defined": false, "t": 0, "df": 0, "p": 1},
+          "equivalence_test": {"defined": false, "t_lower": 0, "t_upper": 0, "df": 0, "p": 1},
+          "ours": {"n": 0, "mean": 0, "stddev": 0, "stderr": 0, "min": 0, "q1": 0, "median": 0, "q3": 0, "max": 0, "ci_level": 0.95, "ci_lo": 0, "ci_hi": 0, "values": []}
+        }
+      ]
+    }
+  ]
+}

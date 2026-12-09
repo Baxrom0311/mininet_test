@@ -7,9 +7,10 @@ source analytic
 meta derivation Closed form. The source emits one 1000-bit packet every 10 ms from t = 10 ms on; the link carries 1 Mbit/s with a 2 ms propagation delay and no errors, so nothing is random.
 meta throughput 1000 bits / 0.01 s = 100000 bits/s. The 90 s measurement window [10 s, 100 s] contains exactly 9000 receptions (at 10.003 s .. 99.993 s), so the sum/time reduction is exact.
 meta delay transmission delay 1000 bits / 1 Mbit/s = 1 ms, plus 2 ms propagation = 3 ms, with no queueing (the source is slower than the link) and no in-node stream delays.
+meta bands The equivalence bands are not statistical here but numerical: 1e-9 s on the delay (summing 9000 identical picosecond-derived values in double arithmetic drifts by about 1e-14 s) and 1e-6 bits/s on the throughput (whose sum is exact in binary).
 meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes both numbers from the case parameters.
 meta author netlab validate module, 2026-12-09
 
-value "h2.sink|Traffic Sink.End-to-End Delay (sec)|mean" 0.0030000000000000001
-
 value "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 100000
+
+value "r1.sink|Traffic Sink.End-to-End Delay (sec)|mean" 0.0030000000000000001

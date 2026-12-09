@@ -1,0 +1,14 @@
+#!netlab-opnet-export 1
+#@tool     op_cvov
+#@mode     vector_header
+#@format   HOSF#tT-vsmM
+#@net_name demo-mm1
+#@seed     1001
+#@date     2026-12-09T00:00:00Z
+#@command  op_cvov -m demo-mm1-s1001.ov -vector_header -vector_header_format HOSF#tT-vsmM -output_file_path demo.txt
+# Synthetic sample written by hand for the parser tests (sim/modules/validate/tests).
+# It is NOT output of the reference simulator: no file of that simulator may enter this
+# repository. It follows the layout the pinned column-format string describes, which is what the
+# export scripts in sim/tools/opnet ask the converter for.
+top.srv.sink.Traffic Sink.End-to-End Delay (seconds)	sink	Traffic Sink.End-to-End Delay (seconds)	demo-mm1-DES-1.ov	12656	0.142	1999.87	0.4305	0.1853	0.43046	0.00123	3.9981
+top.srv.sink.Traffic Sink.Traffic Received (bits/sec)	sink	Traffic Sink.Traffic Received (bits/sec)	demo-mm1-DES-1.ov	25312	0.142	1999.87	3600.5	19000000	4358.9	0	9216

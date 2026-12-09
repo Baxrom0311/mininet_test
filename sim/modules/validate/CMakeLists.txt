@@ -43,3 +43,14 @@ target_compile_definitions(netlab_validate_tests PRIVATE
   NETLAB_VALIDATE_TOOLS_DIR="${NETLAB_VALIDATE_TOOLS_DIR}")
 target_link_libraries(netlab_validate_tests PRIVATE netlab_validate Catch2::Catch2WithMain)
 add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
+
+# The validation suite itself, as a test: every ready case over its full seed list against the
+# checked-in reference numbers. This is the one that would notice a protocol regression, so it runs
+# in ctest and not only by hand. Exit status 0 = every compared statistic passed.
+add_test(NAME netlab_validate_suite
+  COMMAND netlab-validate run
+          --reference-root "${NETLAB_VALIDATE_REFERENCE_DIR}"
+          --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
+          --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
+          --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci")
+set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 900)

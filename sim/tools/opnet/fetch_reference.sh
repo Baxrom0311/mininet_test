@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+# Run one scenario of the reference simulator for one seed and export the chosen statistics as
+# text, into a staging file our parser understands.
+#
+# usage: fetch_reference.sh <net_name> <seed> <duration_s> <mode> <patterns> <out_file> [timeout_s]
+#
+#   net_name    the scenario identifier the batch runner takes (<project>-<scenario>)
+#   seed        the seed to run
+#   duration_s  simulated seconds
+#   mode        vector_data | vector_header | scalar_text
+#   patterns    hierarchical statistic patterns, separated by ';'
+#   out_file    where the staging file is written (on this machine)
+#   timeout_s   how long the VM may take for the run (default 1800)
+#
+# NETLAB_DRY_RUN=1 prints the batch commands instead of running them, which is how the command
+# construction is tested without a VM.
+#
+# The three steps are: run the scenario, convert its result container to text inside the VM (the
+# converters write into the shared folder), then prepend our provenance block. Nothing binary ever
+# leaves the VM and nothing of the simulator's own files enters the repository.
+set -u
+dir=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=lib.sh
+. "$dir/lib.sh"
+
+[ "$#" -ge 6 ] || nl_die "usage: fetch_reference.sh <net_name> <seed> <duration_s> <mode> <patterns> <out_file> [timeout_s]" 64
+net_name="$1"
+seed="$2"
+duration="$3"
+mode="$4"
+patterns="$5"
+out_file="$6"
+timeout="${7:-1800}"
+
+case "$mode" in
+  vector_data) format="$NETLAB_FORMAT_VECTOR_DATA" ;;
+  vector_header) format="$NETLAB_FORMAT_VECTOR_HEADER" ;;
+  scalar_text) format="" ;;
+  *) nl_die "unknown mode '$mode' (vector_data|vector_header|scalar_text)" 64 ;;
+esac
+
+# One result set per (scenario, seed) so concurrent captures cannot collide.
+tag="${net_name}-s${seed}"
+vm_ov="$NETLAB_STAGE_UNC\\$tag.ov"
+vm_txt="$NETLAB_STAGE_UNC\\$tag.txt"
+vm_log="$NETLAB_STAGE_UNC\\$tag.log"
+
+# --- step 1: the run -----------------------------------------------------------------------------
+run_cmd="$(nl_exe op_runsim) -net_name \"$net_name\" -duration $duration -seed $seed"
+run_cmd="$run_cmd -kernel_type optimized -ov_file \"$vm_ov\" -log_file \"$vm_log\" -noprompt"
+
+# --- step 2: the conversion ----------------------------------------------------------------------
+pat_args=""
+if [ -n "$patterns" ]; then
+  # The converter takes a string list; one -vector_patterns argument per pattern.
+  old_ifs="$IFS"
+  IFS=';'
+  for p in $patterns; do
+    [ -n "$p" ] || continue
+    pat_args="$pat_args -vector_patterns \"$p\""
+  done
+  IFS="$old_ifs"
+fi
+
+case "$mode" in
+  vector_data)
+    conv_tool=op_cvov
+    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov\" -vector_data -vector_data_format $format"
+    conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$pat_args"
+    ;;
+  vector_header)
+    conv_tool=op_cvov
+    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov\" -vector_header -vector_header_format $format"
+    conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$pat_args"
+    ;;
+  *)
+    conv_tool=op_cvos
+    conv_cmd="$(nl_exe op_cvos) -m \"${vm_ov%.ov}.os\" -to_text"
+    ;;
+esac
+
+if [ "$NETLAB_DRY_RUN" = "1" ]; then
+  nl_vm "mkdir \"$NETLAB_STAGE_UNC\" 2>nul" 10
+  nl_vm "$run_cmd" "$timeout"
+  nl_vm "$conv_cmd" 300
+  printf 'OUT> %s\n' "$out_file"
+  printf 'HEADER>\n'
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd"
+  exit 0
+fi
+
+nl_need_winrun
+mkdir -p "$NETLAB_STAGE_LINUX" || nl_die "cannot create the staging directory $NETLAB_STAGE_LINUX"
+rm -f "$NETLAB_STAGE_LINUX/$tag.txt"
+
+nl_vm "mkdir \"$NETLAB_STAGE_UNC\" 2>nul" 20 >/dev/null
+
+run_out=$(nl_vm "$run_cmd" "$timeout")
+case "$run_out" in
+  *"not set"*|*rror*|*ERROR*|*Abort*)
+    printf 'netlab-opnet: the run of %s (seed %s) failed:\n%s\n' "$net_name" "$seed" "$run_out" >&2
+    exit 4
+    ;;
+esac
+if [ -z "$run_out" ]; then
+  printf 'netlab-opnet: the VM produced no output for the run of %s (seed %s); is the poller still alive?\n' \
+    "$net_name" "$seed" >&2
+  exit 3
+fi
+
+conv_out=$(nl_vm "$conv_cmd" 300)
+if [ ! -s "$NETLAB_STAGE_LINUX/$tag.txt" ]; then
+  printf 'netlab-opnet: the converter produced no text for %s (seed %s):\n%s\n' "$net_name" "$seed" "$conv_out" >&2
+  exit 5
+fi
+
+mkdir -p "$(dirname -- "$out_file")" || nl_die "cannot create the output directory for $out_file"
+{
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd"
+  # Strip the carriage returns the VM adds; keep everything else byte for byte.
+  tr -d '\r' < "$NETLAB_STAGE_LINUX/$tag.txt"
+} > "$out_file" || nl_die "cannot write $out_file"
+
+rm -f "$NETLAB_STAGE_LINUX/$tag.txt"
+printf 'wrote %s\n' "$out_file"

@@ -39,7 +39,7 @@ ValidationCase ptp_link() {
         "the transmission-delay and propagation-delay stages.";
     c.model.kind = ModelKind::Builtin;
     c.model.builder = "ptp-link";
-    c.model.params = {{"link_rate_bps", 1e6}, {"prop_delay_s", 2e-3}, {"packet_bits", 1000}, {"interval_s", 0.01}};
+    c.model.params = {{"link_rate_bps", 1e6}, {"prop_delay_s", 2e-3}, {"packet_bits", 1000}, {"interval_s", 0.01}, {"pairs", 1}};
     c.seeds = seed_range(1, 3);  // deterministic: different seeds must give identical numbers
     c.duration_s = 100.0;
     c.warmup_s = 10.0;
@@ -47,8 +47,8 @@ ValidationCase ptp_link() {
         stat("l1", "point-to-point.throughput (bits/sec) -->", Reduction::SumPerTime, "link throughput", "bits/sec",
              EquivalenceBand{.absolute = 1e-6, .relative = 1e-9}, "...l1.point-to-point.throughput (bits/sec) -->",
              "exact: 9000 packets of 1000 bits in the 90 s window"),
-        stat("h2.sink", "Traffic Sink.End-to-End Delay (sec)", Reduction::Mean, "end-to-end delay", "sec",
-             EquivalenceBand{.absolute = 1e-9}, "...h2.sink.Traffic Sink.End-to-End Delay (sec)",
+        stat("r1.sink", "Traffic Sink.End-to-End Delay (sec)", Reduction::Mean, "end-to-end delay", "sec",
+             EquivalenceBand{.absolute = 1e-9}, "...r1.sink.Traffic Sink.End-to-End Delay (sec)",
              "exact: 1 ms transmission + 2 ms propagation"),
     };
     c.opnet_scenario = "";

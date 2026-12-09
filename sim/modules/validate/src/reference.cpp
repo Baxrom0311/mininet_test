@@ -130,7 +130,9 @@ Result<ReferenceSet> parse_reference(std::string_view text) {
         } else if (*kw == "value" || *kw == "sample") {
             if (!have_version) return perr(lineno, "data line before 'version'");
             const auto stat = next_token(rest);
-            if (!stat) return perr(lineno, *kw + " needs a statistic key");
+            if (!stat)
+                return perr(lineno, rest.starts_with("\"") ? "unterminated quoted token"
+                                                           : *kw + " needs a statistic key");
             if (!stat_key_from_string(*stat))
                 return perr(lineno, "'" + *stat + "' is not a statistic key (owner|name|reduction)");
             if (*kw == "value") {

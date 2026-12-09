@@ -116,9 +116,12 @@ model::Model build_ptp_model(const Params& p, double duration_s) {
     const double prop = param_or(p, "prop_delay_s", 2e-3);
     const double bits = param_or(p, "packet_bits", 1000);
     const double interval = param_or(p, "interval_s", 0.01);
+    // `pairs` independent sender/receiver pairs. One pair is the case we compare; several give the
+    // partitioner something real to cut, which is what the determinism check needs.
+    const auto pairs = static_cast<unsigned>(param_or(p, "pairs", 1));
 
     model::ModelBuilder b("validate-ptp-link");
-    b.description("point-to-point link with one periodic source (validation case)");
+    b.description("independent point-to-point links with one periodic source each (validation case)");
 
     model::ProcessModel src;
     src.name = "src_proc";
@@ -130,14 +133,19 @@ model::Model build_ptp_model(const Params& p, double duration_s) {
     model::ProcessModel snk;
     snk.name = "sink_proc";
     b.process_model(snk);
+    model::ProcessModel fwd;
+    fwd.name = "fwd_proc";
+    b.process_model(fwd);
 
     const auto promoted = [](model::AttrDef d) {
         d.promoted = true;
         return d;
     };
     model::NodeModel host = model::make_node_model("host");
-    host.attributes.push_back(promoted(model::AttrDef::make("src.interval", model::ValueKind::Double, model::Value::real(interval))));
-    host.attributes.push_back(promoted(model::AttrDef::make("src.count", model::ValueKind::Int, model::Value::integer(0))));
+    host.attributes.push_back(promoted(model::AttrDef::make("src.interval", model::ValueKind::Double,
+                                                            model::Value::real(interval))));
+    host.attributes.push_back(promoted(model::AttrDef::make("src.count", model::ValueKind::Int,
+                                                            model::Value::integer(0))));
     host.modules.push_back(model::Module{"src", model::ModuleKind::Processor, "src_proc", {}});
     host.modules.push_back(model::Module{"tx", model::ModuleKind::Transmitter, "", {}});
     host.modules.push_back(model::Module{"rx", model::ModuleKind::Receiver, "", {}});
@@ -153,21 +161,27 @@ model::Model build_ptp_model(const Params& p, double duration_s) {
     ppp.delay = SimTime::from_seconds(prop);
     b.link_model(ppp);
 
-    b.node("h1", "host");
-    b.node("h2", "host");
-    // h2 is a pure receiver: its own source is pushed out of the run (one packet at a time far
-    // beyond the horizon), so the measured direction carries h1's traffic alone.
-    b.node_attr("h2", "src.interval", model::Value::real(duration_s * 1000.0));
-    b.node_attr("h2", "src.count", model::Value::integer(1));
-    b.link("l1", "ppp", "h1", "h2");
-
-    model::Scenario s;
-    s.name = "base";
-    s.seed = 1;
-    s.duration = SimTime::from_seconds(duration_s);
-    s.statistics.push_back(model::StatSelection{"*", "point-to-point.throughput (bits/sec) -->", model::StatMode::Normal, true});
-    s.statistics.push_back(model::StatSelection{"h2", "Traffic Sink.End-to-End Delay (sec)", model::StatMode::Normal, true});
-    b.scenario(s);
+    model::Scenario sc;
+    sc.name = "base";
+    sc.seed = 1;
+    sc.duration = SimTime::from_seconds(duration_s);
+    for (unsigned i = 1; i <= pairs; ++i) {
+        const std::string s_name = "s" + std::to_string(i);
+        const std::string r_name = "r" + std::to_string(i);
+        const std::string l_name = "l" + std::to_string(i);
+        b.node(s_name, "host");
+        b.node(r_name, "host");
+        // The receiving side is a pure sink: its own source is pushed out of the run (one packet,
+        // far beyond the horizon), so the measured direction carries the sender's traffic alone.
+        b.node_attr(r_name, "src.interval", model::Value::real(duration_s * 1000.0));
+        b.node_attr(r_name, "src.count", model::Value::integer(1));
+        b.link(l_name, "ppp", s_name, r_name);
+        sc.statistics.push_back(
+            model::StatSelection{l_name, "point-to-point.throughput (bits/sec) -->", model::StatMode::Normal, true});
+        sc.statistics.push_back(
+            model::StatSelection{r_name, "Traffic Sink.End-to-End Delay (sec)", model::StatMode::Normal, true});
+    }
+    b.scenario(sc);
     auto m = b.build();
     return m ? *m : model::Model{};
 }
@@ -188,6 +202,9 @@ netmodel::ProcessRegistry ptp_registry() {
     });
     reg.add("sink_proc", [](const netmodel::ProcessSpec&) -> std::unique_ptr<netmodel::ProcessBehaviour> {
         return std::make_unique<netmodel::behaviours::Sink>();
+    });
+    reg.add("fwd_proc", [](const netmodel::ProcessSpec&) -> std::unique_ptr<netmodel::ProcessBehaviour> {
+        return std::make_unique<netmodel::behaviours::Forwarder>();
     });
     return reg;
 }

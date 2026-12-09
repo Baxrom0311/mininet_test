@@ -1,0 +1,18 @@
+#!netlab-opnet-export 1
+#@tool     op_cvov
+#@mode     vector_data
+#@format   HOS#
+#@net_name demo-mm1
+#@seed     1001
+#@date     2026-12-09T00:00:00Z
+#@command  op_cvov -m demo-mm1-s1001.ov -vector_data -vector_data_format HOS# -output_file_path demo.txt
+# Synthetic sample written by hand for the parser tests (sim/modules/validate/tests).
+# It is NOT output of the reference simulator: no file of that simulator may enter this
+# repository. It follows the layout the pinned column-format string describes, which is what the
+# export scripts in sim/tools/opnet ask the converter for.
+top.a.b
+b
+b
+5
+1	1
+2	2
