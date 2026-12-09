@@ -24,10 +24,19 @@ way, from the same measurement window, with the same arithmetic.
 
 Three consequences shape the whole design:
 
-* **A case needs several seeds.** `ValidationCase::validate()` refuses a ready case with fewer than
-  two, and the shipped ones use 3 (for a deterministic model) to 20.
-* **A warm-up must be discarded.** The measurement window is `[warmup_s, duration_s]`; every
-  reduction that divides by time divides by that window's length.
+* **A case needs several seeds** - and so does the reference. `ValidationCase::validate()` refuses a
+  ready case with fewer than two, and the shipped ones use 3 (for a deterministic model) to 20. The
+  same rule binds the other side: `build_reference` refuses to write a reference from fewer than two
+  runs with distinct seeds, `load_reference_bundle` refuses a captured entry that carries one
+  sample, and a comparison against a single replication is `inconclusive` whatever the numbers are
+  (section 2). Nothing in the harness can turn one run of the reference simulator into a verdict.
+* **A warm-up must be discarded.** The measurement window is `[warmup_s, duration_s)`; every
+  reduction that divides by time divides by that window's length. It is half-open at the top on
+  purpose: closed at both ends, a series aligned to a window edge (a periodic source whose
+  warm-up is a multiple of its interval) holds one sample too many over a window of length
+  `duration - warmup`, and every rate comes out high by 1/n. `last` and `time-average` are about
+  the *level* of the signal at the closing instant rather than about the sample set, so they do
+  look at a sample sitting exactly on `duration`.
 * **A number must be reproducible.** Each run writes a results run directory and the harness reads
   the statistic back out of it, so what is compared is exactly what the simulator recorded.
 
@@ -65,11 +74,13 @@ So the verdict is driven by the *equivalence* test, and the difference test only
 
 | condition | verdict |
 |---|---|
+| either side carries a single replication | **inconclusive** - naming the side; no test has any meaning |
+| both sides deterministic (n ≥ 2, zero variance) | the exact check \|d\| ≤ Δ: **pass** or **fail** |
 | `p_TOST < α` | **pass** - equivalent within the band at this confidence level |
 | `p_difference < α` **and** \|d\| > Δ | **fail** - significantly different and outside the band |
 | otherwise | **inconclusive** - more seeds, or a wider band, or a real but small difference |
 | no reference number for this statistic | **no-reference** |
-| the statistic could not be measured | **error** |
+| the statistic could not be measured | **error** - with the reason in the note |
 
 `α = 1 - level`, `level` is per case and is 0.95 everywhere today.
 
@@ -80,11 +91,18 @@ judgement and belongs in review: it says how close "the same" means for *this* q
 relative band collapses to nothing when the reference value is zero; that is reported as
 inconclusive with the advice to add an absolute floor, never as a failure.
 
-**Degenerate samples.** A deterministic model gives the same number for every seed, so every
-t-statistic is infinite and no test is defined. The comparison then degenerates to the exact check
-`|d| ≤ Δ`, and the report says so in the note. This is the right answer for a quantity that has no
-randomness, and the point-to-point case uses it with bands of 1e-9 (numerical noise, not
-statistics).
+**Degenerate samples.** No test is defined when a sample has no spread - and there are two very
+different reasons for that, which must not share a verdict:
+
+* *Both sides are deterministic*: n ≥ 2 replications on each side, every one the same number. Then
+  the exact check `|d| ≤ Δ` is the right answer and carries full confidence. The point-to-point
+  case lives here, with bands of 1e-9 (numerical noise, not statistics).
+* *A side carries a single replication.* Then nothing at all is known about its spread, and the
+  exact check would turn one run of a random process into a confident pass or fail. The verdict is
+  `inconclusive` with a note naming the side. This matters because it is reachable: a captured
+  reference is written one run per seed, and before this rule a 20-seed sample of ours whose spread
+  was twice the band came out `pass` against one reference run of 100.0 and `fail` against one
+  reference run of 130.0.
 
 ### Measured error rates
 
@@ -125,6 +143,18 @@ over in `RunOutcome::derived`, keyed by the same statistic key; the case marks t
 `derived` and its `comment` must say how it is built. A derived number keeps its analytic reference
 and is skipped by the capture step, because it has no one-to-one counterpart to export.
 
+**Only a statistic the case marks `derived` may be substituted.** The declaration is the contract,
+and it is checked in both directions: a derived target the runner did not fill is an error naming
+it, and a value handed over for a target the case does *not* mark derived is refused. Otherwise a
+runner could put any number into the report and it would be presented as a measurement with a
+verdict, which is the one thing this module must never do. (A runner may still record extra derived
+keys that are not case statistics at all - the bus runner records the offered load it was asked for
+- and those are ignored by the comparison.)
+
+**One unmeasurable number costs its own comparison and nothing else.** Measurement is per statistic:
+the statistic that could not be read becomes `error` carrying the reason, every other statistic of
+the case still compares, the full report is still rendered and the exit status is 1.
+
 Reductions are the bridge to the reference simulator: its own analysis tool can produce the same
 quantities for the same window, so our number and its number mean the same thing. A reduction that
 has nothing to work with (`mean` of an empty window) is an **error**, never a silent zero -
@@ -150,6 +180,12 @@ sample   "srv.sink|...|mean" 1001 0.4312
 * `meta` lines are the **provenance** and are mandatory in review: an analytic file states the
   derivation and the caveats of its closed form, a captured file states the scenario, the converter
   command, the window and the date.
+* **What the format refuses.** A repeated `(statistic, seed)` - which would count one replication
+  twice and shrink the standard error by sqrt(2) with no new run behind it - and a second `value`
+  line for one statistic are parse errors. A captured entry with exactly one sample, and an
+  analytic entry that carries samples but no `value` (those samples would be silently ignored by
+  the comparison path, because samples are only used from a captured reference), are refused when
+  the bundle is loaded.
 * The format is line oriented on purpose: it diffs cleanly, needs no third-party parser, and a
   reference update is auditable in a pull request. The writer is canonical (sorted keys, `%.17g`
   numbers), so regenerating an unchanged file produces no diff - a test asserts that for every
@@ -175,19 +211,35 @@ them before):
 
 | tool | what we use |
 |---|---|
-| `op_runsim` | the batch runner. Required preference `net_name` (`<project>-<scenario>`); `duration` (default 1000 s), `seed` (default 128), `kernel_type` (`development`/`optimized`), `ov_file`, `ot_file`, `log_file`, `probe`, `probe_start_time`/`probe_stop_time`, `noprompt`. Unknown `-name value` pairs become model preferences. Without `net_name` it aborts. There is **no** sweep flag: a seed list has to be a loop over `op_runsim`, so `fetch_reference.sh` runs exactly one seed and `capture_reference()` loops over the case's seed list. |
-| `op_cvov` | output vectors → **tab-separated** text. Required: `m` (base names of `.ov` files; a name including `-DES-<run#>` selects one run) and `output_file_path`. `-vector_data` with `vector_data_format` emits the series; `-vector_header` with `vector_header_format` emits one summary row per statistic. `-vector_patterns` restricts the output to matching hierarchical names, with `*` for one item and a leading or trailing `...` for any prefix/suffix. `-vector_min_time`/`-vector_max_time` clip the window; `time_precision`/`data_precision` default to 12 decimal digits. `-scalar` extracts scalar information. |
+| `op_runsim` | the batch runner. Required preference `net_name` (`<project>-<scenario>`); `duration` (default 1000 s), `seed` (default 128), `kernel_type` (`development`/`optimized`), `ov_file`, `ot_file`, `log_file`, `probe_start_time`/`probe_stop_time`, `noprompt`. Unknown `-name value` pairs become model preferences. Without `net_name` it aborts. There is **no** sweep flag: a seed list has to be a loop over `op_runsim`, so `fetch_reference.sh` runs exactly one seed and `capture_reference()` loops over the case's seed list. **It records nothing unless it is told to:** `probe` (default `""`) collects the vectors of the probes set in a Probe Tool file (`.pb.m`), and `record_gstats` (default `FALSE`) records every global statistic regardless of probes. With neither, a full-length run produces an empty result container and the conversion step fails at the very end - so a case declares one of the two (`opnet_probe` or `opnet_record_gstats`), `capture_reference()` refuses a case that declares neither, and the staging file records which was used in `#@selection`. |
+| `op_cvov` | output vectors → **tab-separated** text. Required: `m` (base **names**, not file names: a name *including* `-DES-<run#>` selects one run, a name without it matches every run of that base - so `fetch_reference.sh` passes the base name with no `.ov` extension, which also picks up the `-DES-<n>` suffix the runner appends) and `output_file_path`. `-vector_data` with `vector_data_format` emits the series; `-vector_header` with `vector_header_format` emits one summary row per statistic. `-vector_patterns` restricts the output to matching hierarchical names, with `*` for one item and a leading or trailing `...` for any prefix/suffix; it is a `<string list>` preference, so all the patterns go into **one comma-separated value** - a repeated `-vector_patterns p` pair is a second assignment of the same preference and only the last pattern would survive. `-vector_min_time`/`-vector_max_time` clip the window; `time_precision`/`data_precision` default to 12 decimal digits. `-scalar` extracts scalar information. |
 | `op_cvos` | the separate scalar container ↔ editable text (`-to_text`, `-from_text`, `-sort_key`). **Not reachable from a batch run:** no batch tool has an `os_file` or `scalar_file` preference, and `op_runsim`'s own help describes scalars as being recorded "in the .ov file". The `.os` container is a product of the GUI's scalar collection. The batch route to scalars is therefore `op_cvov -scalar`, which is what `fetch_reference.sh` uses for its `scalar_text` mode. |
 
-The column-format vocabulary of `op_cvov` (used by both format strings): `H` hierarchical name,
-`O` object name, `S` statistic name, `R` report, `F` file name, `d` date, `h` time of day,
-`a` annotation, `#` element count, `t` min time, `T` max time, `m` min value, `M` max value,
-`[` first value, `]` last value, `e` expected value, `-` sample mean, `v` variance,
-`s` standard deviation, and a space for a filler column. The `vector_header` summary therefore
-already carries the count, mean, variance and standard deviation per statistic, which is most of
-what a comparison needs - but those columns cover the *whole file*, not the measurement window, so
-the harness only accepts them for window-independent reductions (`mean`, `count`, `min`, `max`,
-`last`, `sum`) and otherwise insists on the series export.
+The two column-format strings of `op_cvov` do **not** share a vocabulary, and the parser checks each
+against its own set (`is_known_format_letter` takes the mode):
+
+| format string | letters |
+|---|---|
+| `vector_data_format` (default `"HOSRFdha#"`) - which rows to generate per statistic before the time/data portion | `H` hierarchical name, `O` object name, `S` statistic name, `R` report, `F` file name, `d` date, `h` time of day, `a` annotation, `#` element count |
+| `vector_header_format` (default `"HOSRFdha#tTnM[]e-vs"`) - which columns to generate per statistic header entry *after the file name* | the nine above, plus `t` min time, `T` max time, `m` min value, `M` max value, `[` first value, `]` last value, `e` expected value, `-` sample mean, `v` variance, `s` standard deviation, and a space for a filler column. The help qualifies `F` as "file name, required to display the following elements", so a header format that asks for numeric columns without `F` is refused |
+
+The `vector_header` summary therefore already carries the count, mean, variance and standard
+deviation per statistic, which is most of what a comparison needs - **but those columns summarise
+the whole file, not the measurement window, and none of the reductions is window-independent.**
+(For mm1-queue, with a 200 s warm-up of a 2000 s run, a whole-run sample mean still contains the
+transient the case deliberately discards, and count and sum are off by the warm-up's share, about
+10%.) So a summary export is a window reference only once the *export itself* has been clipped:
+`fetch_reference.sh` passes `-vector_min_time <warmup>` and `-vector_max_time <duration>` for the
+summary and scalar modes and declares the interval as `#@window`, and `build_reference` requires
+that declaration to equal the case's window, refuses a summary export with no declaration for any
+case with a warm-up, and refuses a series export clipped to *less* than the window. The series
+export is deliberately **not** clipped: the harness reduces it itself and needs the sample before
+the window start to carry the level into a time average. One residual difference is recorded rather
+than papered over: the converter's clip is documented as "don't report data before/after that
+time", i.e. closed at both ends, while our window is half-open at the top, so a sample at exactly
+`duration` would be in their set and not in ours. For the stochastic cases that is a measure-zero
+event; for a periodic series it is the 1/n bias of section 1 and the reason to prefer the series
+export.
 
 Two details worth knowing, both handled by the parser: the help text prints the min-value letter as
 `m` in the legend but as `n` in the default header format, so both are accepted; and `H`, `O` and
@@ -205,7 +257,10 @@ netlab-validate capture-reference mm1-queue  # run the seed list, export, parse,
 `capture-reference` runs `fetch_reference.sh` once per seed. Each invocation runs the scenario,
 converts the result container to text inside the VM, and writes a **staging file**: the converter's
 output, unmodified, behind a provenance block of ours that records the exact command and - crucially
-- the column-format string the converter was given, so the parser never has to guess a layout.
+- the column-format string the converter was given (`#@format`), how the run was told to record
+statistics at all (`#@selection`: `probe=<file>` or `gstats`) and, for a summary or scalar export,
+the interval it was clipped to (`#@window`). So the parser never has to guess a layout and a
+reviewer can see what produced each number.
 Parsing is then a separate, offline step (`netlab-validate parse-export`), which means a staging
 file can be re-parsed after a parser fix without touching the VM again.
 
@@ -217,7 +272,12 @@ how the command construction is tested without a VM.
 It usually is not: the poller inside the VM has to be running, and the VM is shared. The contract is
 *never hang, never guess*. `probe_vm` checks the scripts, the helper, the shared folder and the
 poller separately, each with a bounded timeout, and reports which one is missing together with what
-to do about it. Nothing else in the harness depends on the VM: a case with no captured numbers is
+to do about it. `run_command` holds up the same contract on the process plumbing: the child's argv
+array is built before `fork()` (between fork and exec a child may not touch the allocator, and this
+process runs simulator worker threads), and the child is killed on *every* way of leaving the read
+loop except a real end-of-file - a timeout, an error on the pipe, the 8 MiB output cap - so the
+`waitpid` that follows can never wait for a process that will not exit. `CommandResult::abnormal`
+says which of those happened, so a flooding converter is not reported as a silent VM. Nothing else in the harness depends on the VM: a case with no captured numbers is
 compared against its analytic ground truth, every such comparison is marked `analytic` in the
 report, and the case carries a warning line saying so.
 
@@ -234,18 +294,37 @@ in hand.
 | case | what it checks | reference | verdict today |
 |---|---|---|---|
 | `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: link throughput and end-to-end delay. Also covers the `.nlm` path (the model is written, read back and instantiated). | analytic, **exact** (100000 bits/s; 1 ms transmission + 2 ms propagation) | pass |
-| `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
+| `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
-The statistic names the three ready cases compare were checked against the installed standard
-models (read-only, `~/opnet_std/std`): `Traffic Sink.Traffic Received (bits)`,
-`(bits/sec)`, `(packets)`, `(packets/sec)` and `Traffic Sink.End-to-End Delay (seconds)` are
-registered exactly like that by the standard traffic sink, local and global; the standard source
-registers `Generator.Traffic Sent (bits/sec)` and reads the attributes `Packet Interarrival Time`
-and `Packet Size`. So a captured reference will line up with our owners and names without a
-translation table, which is why the cases use those spellings rather than nicer ones.
+**Which names were actually checked.** `Traffic Sink.Traffic Received (bits)`, `(bits/sec)`,
+`(packets)`, `(packets/sec)` and `Traffic Sink.End-to-End Delay (seconds)` are registered exactly
+like that by the standard traffic sink, local and global; the standard source registers
+`Generator.Traffic Sent (bits/sec)` and `(packets/sec)` and reads the attributes `Packet
+Interarrival Time`, `Packet Size`, `Start Time`, `Stop Time` and `Packet Format`. Those are exact,
+and `tests/test_cases.cpp` now pins every `Traffic Sink.*` and `Generator.*` name and pattern of
+the catalogue to that list, so a new case cannot reintroduce a near miss. (There was one: the
+netmodel sink behaviour spelled the delay statistic `(sec)`, so our simulator published one
+statistic of theirs under two names and the point-to-point case's pattern would have matched
+nothing in a real export. It is now `(seconds)` everywhere.)
+
+**Which names are still guesswork.** Three of the compared names are *not* attested as composed:
+
+* the link throughput's direction suffix. Everywhere a link statistic is registered in the install
+  the suffix is `->` appended with no space; the ` --> ` form appears only in the human-readable
+  annotation beside it. The pattern uses `->`; the first real export settles it.
+* the two bus-receiver names. The owner `channel [0]` and the statistics `throughput
+  (packets/sec)` and `packet loss ratio` are real, but a promoted channel statistic is named
+  `<module>.channel [0].<statistic>` there with the model group (`bus receiver`,
+  `point-to-point receiver`) kept as a *separate field*, so the pattern keeps the group out of the
+  name and the alternative composition is recorded in each `StatTarget::comment`.
+
+Each of those three patterns is marked UNVERIFIED in the case definition. Re-parsing a staged file
+after a pattern fix is cheap (`netlab-validate parse-export`), and `build_reference` refuses an
+export in which a mapping matches nothing, so a wrong guess is a named error rather than silent
+data loss.
 
 **Nothing is validated against the real reference simulator yet.** Every passing comparison above is
 against closed-form theory, which is a strong check of our arithmetic and of the mechanisms
@@ -260,12 +339,16 @@ Caveats recorded in the reference files themselves:
   the measured bias is below 1% at G = 0.4 and the bands (2-3%) are sized for it. The case therefore
   tests the collision mechanism and the vulnerability period, not the ALOHA formula to high
   precision.
-* the M/M/1 estimators are unbiased only asymptotically; the 200 s warm-up and 1800 s window leave a
-  residual transient well inside the bands.
+* the M/M/1 estimators are unbiased only asymptotically; the 200 s warm-up and 1800 s window leave
+  a residual transient well inside the bands. The two wide bands (sojourn time and mean number in
+  the system) are sized as three standard errors plus that measured bias, which is 5% relative for
+  both: each establishes equivalence only up to an error of 2.7% and refuses one above 5%, and both
+  pass today with a 1.5x margin on the TOST threshold. The sizing argument, with the numbers, is a
+  `meta bands` line of the reference file.
 * the bus case runs in a single partition by construction (all taps are at the same position, so the
   lookahead between them is zero and the partitioner must keep them together). Multi-partition
-  determinism is covered by the other two cases and by a four-link variant of the point-to-point
-  case.
+  determinism is covered by the other two cases, by a four-link variant of the point-to-point case
+  and by a four-chain variant of the M/M/1 case (section 7).
 
 ## 7. Determinism
 
@@ -276,7 +359,21 @@ this is looking for. The first difference is reported with the statistic, the se
 
 The test suite runs this for the point-to-point case with four independent links (eight nodes, so
 four real partitions), for M/M/1 (where the source's random stream and the queue live on different
-nodes) and for the shared bus.
+nodes), for M/M/1 with **four independent chains** and for the shared bus.
+
+The four-chain variant exists because the other three cannot find what this check is looking for.
+`run_mm1` places chain *i* on partitions 2i and 2i+1 modulo the partition count, so with one chain
+it only ever occupies two partitions however many are asked for; the bus case is single-partition
+by construction; and the four-link point-to-point model has no randomness at all. Four chains give
+four busy partitions, a cross-partition stream per chain and twelve independent random streams - a
+*stochastic* model genuinely cut four ways, which is the risk the contract is about. The test also
+asserts that the four chains produce different numbers, since a determinism check over identical
+chains would pass for the wrong reason.
+
+Separately, the point-to-point and M/M/1 cases declare 2 partitions and 2 threads, so the suite
+that gates CI runs the parallel engine rather than only the serial one. Every number is
+bit-identical to the single-threaded one - that is the contract - so it costs nothing in
+confidence.
 
 ## 8. Adding a case
 
@@ -291,13 +388,18 @@ nodes) and for the shared bus.
    statistic, and the hierarchical pattern that selects the same statistic on the reference side.
    Add the scenario to build in the reference simulator to `opnet_note`.
 3. **Write the reference file**: `sim/validation/reference/<id>/analytic.ref`, with `meta` lines
-   carrying the derivation and the caveats. Add the closed form to `closed_forms()` in
-   `tests/test_cases.cpp` so the file and the derivation are checked against each other.
+   carrying the derivation, the caveats and the sizing argument for every band that is not set by
+   numerical noise. Add the closed form to `closed_forms()` in `tests/test_cases.cpp` so the file
+   and the derivation are checked against each other, and raise `--require-pass` in
+   `CMakeLists.txt` by the number of statistics the case adds - that number is what stops the suite
+   from passing with no evidence (section 10).
 4. **Check it runs**: `netlab-validate run <id>`, then
    `netlab-validate determinism <id>`.
-5. **Capture the reference numbers** when the scenario exists on the reference side:
-   `netlab-validate capture-reference <id>` writes `opnet.ref`, which then takes precedence
-   automatically.
+5. **Capture the reference numbers** when the scenario exists on the reference side. Besides
+   `opnet_scenario` the case must say how that run records its statistics - `opnet_probe` (the
+   `.pb.m` probe file as the VM sees it) or `opnet_record_gstats = true` - because the batch runner
+   records nothing without one of them. Then `netlab-validate capture-reference <id>` writes
+   `opnet.ref`, which takes precedence automatically.
 
 A case that cannot run yet is written anyway, with `state = Pending` and a `blocked_by` saying what
 it waits for; it appears in every report as `no-reference` with the reason, and its description must
@@ -325,6 +427,13 @@ out. No case definition, no reference file and no test has to change when that h
 * `--ci <file>` - one tab-separated line per statistic plus `#counts` and `#verdict` lines, for a CI
   job to gate on with `grep`/`awk` and to diff between runs.
 
+Two options turn a report into a gate: `--require-pass <n>` demands at least *n* passing
+comparisons and `--no-reference-is-failure` demands a reference for every statistic of every ready
+case. Both are off by default, so `netlab-validate run` reports rather than gates. Every
+subcommand refuses an option it does not know (and accepts the `--name=value` form), so a mistyped
+`--reference-root` can no longer make `capture-reference` write into the checked-in tree while
+reporting success.
+
 All three renderings are **byte-stable** for a given result - no wall clock, no paths, no container
 iteration order, every number through one formatter - which is what makes the golden-file tests in
 `tests/test_report.cpp` meaningful and lets a reviewer diff two reports. Exit status: 0 everything
@@ -336,10 +445,28 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
+The suite target passes `--require-pass 8`, and that number is load-bearing. A missing reference
+file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
+whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
+`sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
+eight passing comparisons into zero and the test would still exit 0 having compared nothing at all.
+Eight is the total of the ready cases' statistics (2 + 4 + 2); adding a ready case means raising
+it.
+
 ## 11. Known gaps
 
 * No `opnet.ref` exists: nothing is validated against the real simulator yet (section 5).
-* The export parsers are unverified against real converter output (section 5).
+* The export parsers are unverified against real converter output (section 5), and so is the whole
+  command construction: every fact in section 5 comes from the batch tools' own `-help`, not from a
+  run. Three things in particular will be settled by the first real capture, and all three are
+  marked where they live:
+  - the separator of a `<string list>` preference on the command line. The help documents the
+    pattern language but not the separator; `fetch_reference.sh` passes one comma-separated value,
+    which is the likelier of the two forms. If it is wrong, `build_reference` reports "no statistic
+    matches '<pattern>'" for every pattern but one.
+  - the composition of the link and bus statistic names (section 6).
+  - whether the base name handed to `-m` picks up the run's `-DES-<n>` output set as the help says
+    it should.
 * The scalar text layout is guessed: the scalar parser is deliberately loose (name, then a number)
   and is the least trustworthy part of the module. The vector path is the one to rely on. (The
   module originally drove `op_cvos` here; reading the batch tools' help showed that a batch run
@@ -348,6 +475,12 @@ notice a protocol regression, so it is in `ctest` and not only in a human's term
 * The equivalence bands of the two pending cases, and the statistic owners and names they use, are
   placeholders taken from `spec-ip-icmp.md` and `spec-tcp.md` and must be confirmed against those
   modules when they land.
+* The reference side is not reachable at all while the in-VM poller is down, so none of the above
+  can be settled from here. Everything downstream of a capture is exercised against a test double
+  of the scripts and against hand-written staging samples, and the capture path refuses rather than
+  guesses: a case with no statistic selection, a staging file with no seed, a reference with fewer
+  than two runs, a summary export that was not clipped to the case's window, and a pattern that
+  matches nothing or more than one statistic are all errors that name themselves.
 * A case is one scenario at one operating point. Curves (throughput against offered load, delay
   against utilisation) would need a sweep dimension in the case definition; today a curve is several
   cases.
