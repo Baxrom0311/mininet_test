@@ -162,4 +162,9 @@ inline constexpr std::int32_t IPC_INTF_TBL_INDEX_LDP_BIND = -3;
 // "hand the packet back to IP" on an NHLFE.
 inline constexpr std::int32_t kNoOutgoingInterface = -1;
 
+// `IPC_OBSERVER_INTRPT_LIMIT`: the root process treats any interrupt code below this as a
+// failure/recovery notification from the IP observer (spec 3.1). Our ip module's observer codes
+// are -9001..-9004.
+inline constexpr int IPC_OBSERVER_INTRPT_LIMIT = -9000;
+
 }  // namespace netlab::mpls
