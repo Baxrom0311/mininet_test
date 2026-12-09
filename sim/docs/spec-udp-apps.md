@@ -1849,9 +1849,13 @@ UDP
    local_port/Type of Service/interface received/incoming_intf_index set; datagram to an unbound port is
    destroyed and counted only in Traffic Received.
 5. ICI multicast rule: remote port 520 + multicast destination sets multicast_major_port = strm_index
-   and multicast_minor_port = local_minor_port; the same holds for 521, 1985 and 698 (OLSR); 520 to a
-   unicast destination sets neither; remote port 546 sets out_intf_index = strm_index regardless of the
-   destination; any other port sets neither.
+   and multicast_minor_port = local_minor_port; the same holds for 521, 1985 and 698 (OLSR); remote
+   port 546 sets out_intf_index = strm_index regardless of the destination; any other port sets
+   neither. `[corrected]` "Sets neither" means the SEND state does not *write* them - it does not mean
+   the datagram carries no multicast ports: the `inet_encap_req` ICI is created once in `init` and
+   reused for every send, so a port-520 unicast send that follows a port-520 multicast send still
+   carries the multicast ports the earlier send left behind. The test asserts that behaviour, since it
+   is what a 1:1 rebuild has to show.
 6. Determinism: two runs with the same seed produce identical port assignments and statistic streams.
 
 TPAL
