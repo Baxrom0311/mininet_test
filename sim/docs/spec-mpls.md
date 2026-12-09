@@ -675,6 +675,1230 @@ failure and recovery call to flip every mapping of one LSP.
 
 ---
 
+## 6. Static and dynamic LSPs
+
+### 6.1 Where LSPs come from
+
+VERIFIED `[mgr.c]` — an LSP is an OPNET *path object* (`OPC_OBJTYPE_PATH`) of path type
+"MPLS LSP". Each path object carries:
+
+- an ordered hop list (`path_details_lptr`) of `MplsT_Static_Hop_Info` records, each naming a node;
+- a `MplsT_Path_Attrs` attribute block whose members used here are `lsp_type`
+  (`MplsT_Lsp_Type`), `tunnel_type` (`MplsT_Tunnel_Type`) and `lsp_active`.
+
+A node discovers the LSPs that touch it by asking the path-support layer for the paths associated
+with its own hierarchical name, and it discovers the LSPs that *start* at it by counting outgoing
+path associations (section 3.2 step 3). VERIFIED `[mgr.c]`.
+
+### 6.2 Static LSP parsing (`mpls_lsps_from_file_parse`)
+
+VERIFIED `[mgr.c]` (function at line 413). Pseudocode:
+
+```
+parse_static_lsps():
+    paths = paths of type "MPLS LSP" associated with this node's name
+    if paths == null: return false
+    for each path:
+        attrs = path.path_attrs
+        if attrs.lsp_type is neither MplsC_Lsp_Type_Elsp nor MplsC_Lsp_Type_Llsp:
+            continue                     # only static E-LSPs and L-LSPs are parsed here
+        found_any = true
+        name_found = false
+        hops = path.path_details
+        for j, hop in enumerate(hops):
+            if hop.node_name != this node's name: continue
+            name_found = true
+            # unidirectional case (directionality is hard-coded One_Directional)
+            if   j == 0:              build NHLFE as MplsC_Node_Type_Ingress
+            elif j == |hops| - 1:     build NHLFE as MplsC_Node_Type_Egress, then build the ILM
+            else:                     build NHLFE as MplsC_Node_Type_Transit, then build the ILM
+        if not name_found:
+            end the simulation with a fatal configuration error:
+              "Node '<node>' did not find its name in passing LSP '<lsp>'",
+              "Please Check Static MPLS Configuration"
+    return found_any
+```
+
+VERIFIED `[mgr.c]`: the local variable that selects uni- versus bidirectional parsing is
+initialised to `One_Directional` and never assigned, so the bidirectional branch (which treats
+`j == |hops|/2` as a second ingress and `j == |hops|/2 - 1` as a second egress) is **dead code** in
+14.5. Our port should implement only the unidirectional walk and keep the bidirectional rule in
+reserve. Listed in section 23.
+
+VERIFIED `[mgr.c]`: a node that appears in an LSP's hop list but cannot find its own name ends the
+simulation. Our port must raise a configuration error, not silently continue.
+
+### 6.3 Which signalling protocol starts (`mpls_dynamic_lsps_signaling_protocol_invoke`)
+
+VERIFIED `[mgr.c]` (function at line 3466):
+
+```
+invoke_signalling():
+    if no path in the scenario has a dynamic lsp_type: return false
+    for each path in the scenario-wide path list:
+        if MPLS_IS_DYNAMIC_LSP(path.attrs.lsp_type) and not already invoked:
+            proto = simulation-wide "LSP Signaling Protocol" attribute
+            if proto == RSVP and this node's IP module has gateway_status == true:
+                module = module of process "rsvp" in this node
+                if module valid: remote interrupt now, code MplsC_Rsvp_TE_Intrpt (101)
+            else if proto == CR-LDP:
+                module = module of process "ldp" in this node
+                if module valid: remote interrupt now, code MplsC_LDP_Invoke_Intrpt (102)
+                                 and remember cr_ldp_invoked = true
+            invoked = true; break                  # only the first dynamic LSP is examined
+    return cr_ldp_invoked
+```
+
+Three behaviours to copy exactly, all VERIFIED `[mgr.c]`:
+
+- The protocol choice is **scenario-wide**, read once, not per LSP.
+- RSVP is only started on a node whose IP module is a **gateway** (router). A workstation or server
+  never starts RSVP-TE for dynamic LSPs. CR-LDP has no such test.
+- The loop breaks after the first dynamic LSP found, so the decision is made once per node.
+
+### 6.4 Static LSP configuration attributes
+
+VERIFIED `[prm]` (`mpls_mgr`) and `[mgr.c]` (the attribute names it reads): a static LSP's hop list
+is configured through the LSP path object's `Path Details` compound, whose per-row attributes are
+`Node Name`, `Interface In`, `Interface Out`, `Label In`, `Label Out` and `Label Operation`. The
+LSP itself carries `LSP Type`, `LSP Tag`, `LSP Metric`, `Start Time`, `End Time`, `Traffic Mapping
+Configuration`, `Primary LSPs`, `Backup LSPs`, `Configured Paths`, `Explicit Routes`, `Setup
+Parameters`, `Recovery Parameters`, `Traffic Information`, `Traffic Trunk`, `Bandwidth`,
+`Min Bandwidth`, `Max Delay`, `Hop Limit`, `Priority`, `Weight` and `Resource Class Strings`.
+Full table with defaults in section 18.
+
+---
+
+## 7. `mpls_ldp_mgr` — the LDP manager
+
+### 7.1 State table
+
+VERIFIED `[ldpmgr.c]` — four states.
+
+| # | state | kind | enter executive |
+|---|---|---|---|
+| 3 | `init` | forced | initialise state variables |
+| 0 | `init1` | unforced | while fewer than `MPLSC_LOWER_LAYER_INIT_INTRPT_COUNT` = **6** lower-layer-init interrupts have been seen, schedule another self interrupt at delay `0.0` with code `MPLSC_LOWER_LAYER_INIT_WAIT` = -1 and count it (error-exit if the event cannot be scheduled); once the sixth has passed, register LDP in the process registry (once). Then initialise the memory handles, register the record-route callback for the `ldp_pdu` format (once), and **disable** both `OPC_INTRPT_FAIL` and `OPC_INTRPT_RECOVER` |
+| 2 | `init2` | unforced | log a warning if fast reroute is configured with LDP; decide whether this node is an ingress LER; read the scenario's dynamic-LSP signalling protocol; **if the node is not an ingress LER, or the protocol is not CR-LDP, schedule a self interrupt now with code `MPLSC_SELF_INIT2_START` = -3** (otherwise wait for the remote interrupt from `mpls_mgr`) |
+| 1 | `wait` | unforced | (empty) |
+
+| from | to | condition | action |
+|---|---|---|---|
+| `init` | `init1` | default (forced) | — |
+| `init1` | `init2` | `INIT_COMPLETE` | — |
+| `init1` | `init1` | default | — |
+| `init2` | `wait` | `MPLS_MGR_COMPLETE` | — |
+| `init2` | `init2` | default | — |
+| `wait` | `wait` | `OPEN_IND` | `OPEN_PASSIVE` |
+| `wait` | `wait` | `SIM_END` | `END_PROCESS` |
+| `wait` | `wait` | `FAIL_REC` | `CHECK_SOURCE` |
+| `wait` | `wait` | default | — |
+
+Conditions, VERIFIED `[ldpmgr.c]`:
+
+| macro | definition |
+|---|---|
+| `INIT_COMPLETE` | remote interrupt with code `MplsC_LDP_Invoke_Intrpt` (102) |
+| `OPEN_IND` | remote interrupt with code `TPALC_EV_IND_OPEN` |
+| `SIM_END` | interrupt type `OPC_INTRPT_ENDSIM` |
+| `MPLS_MGR_COMPLETE` | remote interrupt with code `MplsC_Ingress_Ler_Intrpt` (100) **or** self interrupt with code `MPLSC_SELF_INIT2_START` (-3) |
+| `FAIL_REC` | interrupt type `OPC_INTRPT_FAIL` or `OPC_INTRPT_RECOVER` |
+| actions | `OPEN_PASSIVE` = `mpls_ldp_mgr_passive_open (session->protocol)`, `END_PROCESS` = `mpls_ldp_mgr_end_of_sim_process ()`, `CHECK_SOURCE` = `mpls_ldp_mgr_failure_recovery (type, code)` |
+
+Other local codes VERIFIED `[ldpmgr.c]`: `MPLSC_SELF_INIT_START` = -2, `MPLSC_LSP_END` = -4,
+`Detect_Immediately` = 0.
+
+### 7.2 `wait` exit executive: the dispatcher
+
+VERIFIED `[ldpmgr.c]`:
+
+```
+on interrupt in wait:
+    refresh the two ODB trace flags ("mpls_lsp", "mpls_hello")
+    switch interrupt type:
+      REMOTE:   session = interrupt ICI."Application ID"
+                if session != null and this is not an OPEN indication:
+                    if session.prohandle is still alive: invoke it with no argument
+      STREAM:   mpls_ldp_mgr_incoming_packet_process ()
+      default:  nothing
+```
+
+So every packet from TPAL arrives as a stream interrupt on `strm_from_tpal`, and every TPAL event
+other than an open indication is relayed to the child process named by the session pointer that
+TPAL echoes back in its `Application ID` ICI field. That ICI field is the LDP manager's handle
+back to its own children — our port needs an equivalent opaque cookie on the transport session.
+
+### 7.3 `init2` exit executive: what the manager sets up, in order
+
+VERIFIED `[ldpmgr.c]`:
+
+1. Initialise state (section 7.4).
+2. If the interrupt was remote (i.e. from `mpls_mgr`), read the `dynamic_lsps` field out of the
+   accompanying ICI — it is the list of `MplsT_LSP_Detail` for every dynamic LSP that starts at
+   this node — destroy that ICI, and start all of those LSPs (`mpls_ldp_mgr_start_lsps`).
+3. Register the LDP service with TPAL twice: once for `"udp"` and once for `"tcp"`, both on port
+   646, with service name `"ldp"` and one instance.
+4. Run LDP discovery initialisation (section 8.1).
+5. Start **one passive session manager** with a null local and remote LDP identifier.
+6. If topology LDP is enabled, the per-interface LDP status array exists and `MPLS_MGR_COMPLETE`
+   holds, spawn the `mpls_ldp_topo` child.
+7. Re-**enable** `OPC_INTRPT_FAIL` and `OPC_INTRPT_RECOVER`.
+
+### 7.4 State the manager owns
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_stat_vars_init2`:
+
+| state | content |
+|---|---|
+| `mpls_ldp_session_hash_table` | string hash table (256 buckets / 50 items) of hello adjacencies, keyed four or five ways (section 8.3) |
+| `mpls_lsp_hash_table` | string hash table (256 / 50) of `MplsT_LSP_Info`, keyed `"<router>:<lsp_id>"` |
+| `local_lsp_id`, `lsp_id_counter` | both initialised to 0 |
+| `node_fail_status` | false |
+| `strm_from_tpal`, `strm_to_tpal` | discovered by looking up the neighbour streams between this module and the TPAL module |
+| `hello_start_time`, `hello_end_time` | from the scenario-wide MPLS discovery start/end time |
+| `lsp_start_time` | from the scenario-wide LSP start time |
+| `retry_timer_value` | from the scenario-wide LSP retry timer |
+| `ip_route_table`, `ip_module_data_ptr` | from the local `ip` process's registry record (fatal error unless **exactly one** IP module is found) |
+| `loc_addr_map` | the TPAL name-to-address map from the local `tpal_map` registry record (fatal error if none) |
+| `cspf_graph_ptr` | the `CSPF Graph` pointer from the local **`ospf`** process's registry record (fatal error unless exactly one is found) |
+| `my_dynamic_lsps_lptr`, `my_dynamic_lsps_details_lptr` | empty lists |
+| `per_iface_ldp_enabled_array` | per-interface LDP status (section 7.5) |
+
+VERIFIED `[ldpmgr.c]` and worth flagging: the manager also *writes* the node attributes
+`failure intrpts` and `recovery intrpts` to `OPC_INTRPT_NETWORK_WIDE`, i.e. LDP opts the whole node
+into network-wide failure notification.
+
+UNVERIFIED but observed `[ldpmgr.c]`: the error text emitted when the CSPF-graph lookup fails names
+the MPLS manager rather than OSPF — a message/condition mismatch in OPNET. Our port should emit a
+message that names the process it actually looked for. Also note the hard dependency: **CR-LDP with
+CSPF requires OSPF on the node**; there is no IS-IS branch in this file.
+
+### 7.5 Per-interface LDP status
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_get_iface_status`: read the node's `LDP Parameters` compound,
+take its row 0, build a per-interface attribute lookup table from it, and for each active IP
+interface read that interface's `Status` into a boolean array indexed by IP interface-table index.
+If **no** interface has LDP enabled, the array is freed and set to null — which is exactly the test
+`init2` uses to decide whether to spawn `mpls_ldp_topo` (section 7.3 step 6).
+
+### 7.6 Incoming packet dispatch
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_incoming_packet_process`: take the packet from
+`strm_from_tpal`, read its `Message Type` field, and dispatch:
+
+| message type | handling |
+|---|---|
+| `MplsC_Ldp_Hello` (0x0100) | `mpls_ldp_mgr_hello_packet_process` (section 8.3) |
+| `MplsC_Ldp_Initialization` (0x0200) | relay to the session manager named by the ICI's `Application ID` |
+| `MplsC_Ldp_KeepAlive` (0x0201) | restart the adjacency keepalive timer, then relay to the session manager |
+| `MplsC_Ldp_Label_Request` (0x0401) | CR-LDP: start a new `mpls_lsp_mgr` if this LSP is unknown; plain LDP: hand to `mpls_ldp_topo` |
+| `MplsC_Ldp_Label_Mapping` (0x0400) | CR-LDP: invoke the LSP's `mpls_lsp_mgr`; plain LDP: hand to `mpls_ldp_topo` |
+| `MplsC_Ldp_Label_Release` (0x0403) | invoke the LSP's `mpls_lsp_mgr` with the release command |
+| `MplsC_Ldp_Notification` (0x0001) | `mpls_ldp_mgr_notification_packet_process` |
+| `MplsC_Ldp_Label_Withdraw` (0x0402) | **packet destroyed, nothing done** |
+| `MplsC_Ldp_Label_Abort_Request` (0x0404) | **packet destroyed, nothing done** |
+| anything else | fatal error `"Unknown LDP message type"` |
+
+VERIFIED `[ldpmgr.c]`: Label Withdraw and Label Abort Request are received and silently discarded.
+Section 23 records this.
+
+### 7.7 CR-LDP versus plain LDP on the wire
+
+VERIFIED `[sup.c]`: every LDP PDU carries an extra `LDP Type` field, `MPLSC_LDP_TYPE_LDP` = **1** or
+`MPLSC_LDP_TYPE_CR_LDP` = **2**, and `mpls_support_ldp_packet_is_cr_ldp` tests it. The two
+flavours share one packet format and one port; the receiving manager routes on this field. This
+field is an OPNET invention with no RFC counterpart (section 23).
+
+### 7.8 Label request arriving at a transit LSR (CR-LDP)
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_label_request_packet_process`:
+
+```
+on Label Request, CR-LDP:
+    ldp_id  = pkt."LDP Identifier"
+    lsp_id  = pkt."Mandatory Parameters"             # MplsT_LSP_Identifier
+    key     = "<lsp_id.router_name>:<lsp_id.lsp_id>"
+    if key already in mpls_lsp_hash_table: do nothing (duplicate request)
+    else:
+        opt = pkt."Optional Parameters"              # { FEC TLV, ER TLV }
+        request_type = |opt.er_tlv.routes| > 0 ? MPLSC_NON_EGRESS_ROUTER_REQUEST (1)
+                                               : MPLSC_EGRESS_ROUTER_REQUEST (2)
+        state = { er_tlv = opt.er_tlv, lsp_id, ldp_id, request_type,
+                  weight = 0, lsp_objid = lsp_id.lsp_objid, end_time = -1,
+                  lsp_name = copy of lsp_id.lsp_name }
+        if the LSP's path attributes say tunnel_type == MplsC_VPN_Tunnel:
+            state.weight = VPNs_LSP (-100)
+        start an mpls_lsp_mgr child with that state, flagged "start from core LSR"
+    destroy the packet
+```
+
+**An empty explicit-route TLV is the signal "you are the egress".** That is how CR-LDP terminates
+in OPNET: each hop pops itself off the ER list before forwarding the request (section 10.3), so the
+last router receives an empty list. VERIFIED `[ldpmgr.c] [lspmgr.c]`.
+
+### 7.9 Active/passive role
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_session_role_determine`: the roles are decided by a plain
+**string comparison of the two TPAL node names**. If the peer's name sorts strictly after ours we
+are *passive*, otherwise we are *active*. (The comment in the file says this ought to be based on
+IP addresses.) Section 23 records the deviation from RFC 5036, which compares transport addresses
+numerically.
+
+```
+role(peer_name) = (strcmp(peer_name, my_name) > 0) ? Passive : Active
+```
+
+Note the tie case: identical names give `Active` for both, which cannot occur with unique node
+names.
+
+### 7.10 Starting a session
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_session_start`: build an `MplsT_LDP_Session_Info` with the
+role, the hello-adjacency hash table, the keepalive interval and hold time, the two TPAL streams
+and command `MplsC_LDP_Mgr_Internal_Init`; create an `mpls_session_mgr` child; then
+
+- **active**: copy the local and remote LDP identifiers into the info block (the child opens the TCP
+  connection itself);
+- **passive**: leave both identifiers null and open a *passive* TCP session on port 646 with a
+  session cookie whose `protocol` is `"tcp"` and whose `prohandle` is the new child, saving the ICI
+  TPAL returns into `request_ici_ptr`.
+
+Finally invoke the child with the info block.
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_passive_open`: when TPAL reports an open indication, the
+manager re-arms the listener — `"udp"` means open another passive UDP session on 646, `"tcp"` means
+start another passive session manager; any other protocol string is a fatal error. So there is
+always exactly one spare passive listener per transport.
+
+### 7.11 Commands the manager sends to its children
+
+VERIFIED `[h.ldp]`, `MplsT_LDP_Mgr_Command`:
+
+| name | value |
+|---|---|
+| `MplsC_LDP_Mgr_Operational` | 0 |
+| `MplsC_LDP_Mgr_Internal_Destroy` | 1 |
+| `MplsC_LDP_Mgr_Incoming_Packet` | 2 |
+| `MplsC_LDP_Mgr_Internal_Init` | 3 |
+| `MplsC_LDP_Mgr_Label_Request` | 4 |
+| `MplsC_LDP_Mgr_Label_Request_Switchover` | 5 |
+| `MplsC_LDP_Mgr_Label_Mapping` | 6 |
+| `MplsC_LDP_Mgr_Label_Release` | 7 |
+| `MplsC_LDP_Mgr_Start_Label_Release` | 8 |
+| `MplsC_LDP_Mgr_Ingress_Notification` | 9 |
+
+and two interrupt codes it uses towards itself or `mpls_mgr`:
+`MPLSC_LDP_SESSION_ESTABLISHED` = -1, `MPLSC_LDP_START_LSPS` = -2.
+
+---
+
+## 8. `mpls_discovery_mgr` — LDP discovery
+
+### 8.1 How many discovery children are created
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_discovery_init`:
+
+```
+discovery_init():
+    if node's "MPLS Parameters" row 0 "Status" is Disabled: return      # nothing at all
+    open a passive UDP session on port 646 with a cookie whose protocol is "udp"
+    row = node's "LDP Parameters" row 0
+
+    # session parameters
+    sess_keepalive_hold_time = row."Session Configuration"[0]."Hold Time/Timeout"
+    if it is exactly 0.0: force it to -1.0                 # a zero would stall the simulation
+    sess_keepalive_interval  = row."Session Configuration"[0]."Keepalive Interval"
+    if it is exactly 0.0: force it to -1.0
+
+    # recovery parameters
+    link_failure_detection = row."Recovery Configuration"[0]."Link Failure Detection"
+    node_failure_detection = row."Recovery Configuration"[0]."Node Failure Detection"
+
+    # discovery parameters
+    local_hello_hold_time = row."Discovery Configuration"[0]."Link Hello Hold Time"
+    if it is <= 0: force it to 1000000.0
+    inter_hello_interval  = row."Discovery Configuration"[0]."Link Hello Message Interval"
+    if it is <= 0: force it to 20.0
+
+    if hello_start_time >= 0:
+        if row."Discovery Configuration"[0]."Link Hellos" is enabled:
+            start one discovery child towards the MPLS broadcast address,
+            mode = MplsC_LDP_No_Targeted_Hellos (-1)
+        for each row of row."Discovery Configuration"[0]."Targeted Hellos":
+            start one discovery child towards that row's "Target LSR Name"
+            with mode = that row's "Hello Mode"
+```
+
+Four clamped values our port must reproduce exactly, all VERIFIED `[ldpmgr.c]`:
+hold time `== 0 -> -1.0`, keepalive interval `== 0 -> -1.0`, hello hold time `<= 0 -> 1000000.0`,
+hello interval `<= 0 -> 20.0`. Note the asymmetry: the session values are only corrected for an
+exact zero, the discovery values for anything non-positive.
+
+VERIFIED `[h.ldp]`, targeted-hello modes: `MplsC_LDP_No_Targeted_Hellos` = -1,
+`MplsC_LDP_Send_Targeted_Hellos` = 0, `MplsC_LDP_Send_And_Rcv_Targeted_Hellos` = 1.
+
+### 8.2 State table
+
+VERIFIED `[disc.c]` — three states.
+
+| # | state | kind | enter executive |
+|---|---|---|---|
+| 0 | `init` | unforced | learn own module and node id and TPAL name; set `common_tlv_index = -1`; read the `MplsT_LDP_Discovery_Info` argument block (interval, hold time, start/end time, mode, both streams, remote address), free it, and schedule a self interrupt at `now + hello_start_time` |
+| 2 | `open` | unforced | build a session cookie whose `prohandle` is this process and whose `protocol` is `"udp"`, and open an **active** UDP session to the remote address on port 646, keeping the ICI TPAL returns |
+| 1 | `wait` | unforced | (empty) |
+
+| from | to | condition | action |
+|---|---|---|---|
+| `init` | `open` | default (forced) | — |
+| `open` | `wait` | `ESTAB` (`session_status == TpalC_Session_Estab`) | — (the `open` exit executive first reads the session status and schedules a self interrupt now with code `Send_Hello_Message` = -1) |
+| `wait` | `wait` | `HELLO_SEND` | `mpls_discovery_mgr_hello_send ()` |
+| `wait` | `wait` | default | — |
+
+`HELLO_SEND` is `self interrupt with code Send_Hello_Message (-1)`. VERIFIED `[disc.c]`.
+
+Note the `init` enter executive schedules an interrupt at `now + hello_start_time` but the
+`init -> open` transition is a *forced* default, so the process reaches `open` immediately and that
+scheduled interrupt is consumed later in `open`. The first hello therefore goes out when TPAL
+reports the session established, not at `hello_start_time`. UNVERIFIED consequence (it depends on
+when TPAL answers); listed in section 26.
+
+### 8.3 Hello send
+
+VERIFIED `[disc.c]`, `mpls_discovery_mgr_hello_send`:
+
+```
+hello_send():
+    pkt = create an "ldp_pdu" with Message Type = MplsC_Ldp_Hello, LDP Type = CR-LDP (2)
+    tlv = new Common Hello Parameters
+    if remote_dest != the MPLS broadcast address:          # targeted hello
+        tlv.T = 1
+        tlv.R = (hello_mode == MplsC_LDP_Send_And_Rcv_Targeted_Hellos) ? 1 : 0
+        set pkt."LDP Identifier" = { router_name = my TPAL name, label_space_id = 0 }
+    else:                                                  # link hello
+        tlv.T = 1
+        tlv.R = 0
+    tlv.hello_hold_time = hold_time
+    set pkt."Mandatory Parameters" = tlv, size 32 bits
+    send pkt on strm_to_tpal
+    t = now + interval_time
+    if t < hello_end_time: schedule a self interrupt at t with code Send_Hello_Message
+```
+
+Three things to note, all VERIFIED `[disc.c]`:
+
+- **`T` is set to 1 for a link hello as well**, although RFC 5036 defines `T = 1` to mean "targeted
+  hello". Our port must either copy this (for bit-level fidelity with OPNET traces) or document the
+  difference; section 23 records it.
+- A targeted hello always advertises `label_space_id = 0` (the code carries a comment that the
+  outgoing interface is not known at this point). Link hellos set no LDP identifier at all in the
+  discovery child — the receiver derives the peer identity from the PDU's LDP Identifier field,
+  which `mpls_support_ldp_packet_create` only fills when a local identifier is passed, and the
+  discovery child passes null for link hellos. UNVERIFIED consequence: a link hello's LDP
+  Identifier field is left unset; listed in section 26.
+- Hellos stop when the *next* send time would be at or after `hello_end_time`, so the last hello is
+  sent strictly before the end time.
+
+### 8.4 Hello reception and the adjacency table
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_hello_packet_process`:
+
+```
+on Hello:
+    rid = pkt."LDP Identifier"
+    session_identifier = "<rid.router_name>:<rid.label_space_id>"
+    tlv = pkt."Mandatory Parameters"
+    resolved_hold = min(local_hello_hold_time, tlv.hello_hold_time)
+    adj = find adjacency by LDP ID (rid)
+    if adj == null:                                        # new adjacency
+        adj = new MplsT_LDP_Hello_Adjacency
+        adj.upstream_lsps = empty list
+        adj.remote_ldp_identifier = copy of rid
+        intf_addr = interrupt ICI."interface received"
+        iface_index = IP interface index of intf_addr
+        adj.local_ldp_identifier = { router_name = my TPAL name,
+                                     label_space_id = iface_index }
+        link_name = name of the link on that interface
+        if link_name == null:                              # /32 address misconfiguration
+            free everything, destroy the packet, return
+        adj.link_name = link_name
+        adj.session_identifier = session_identifier
+        adj.session_ici_ptr = null
+        adj.hello_timer = call mpls_ldp_mgr_timer_expires at now + resolved_hold
+        adj.iface_index = iface_index
+        store adj in the hash table under FIVE keys:
+            by LDP ID            : the identifier record
+            by interface         : iface_index
+            by link name         : link_name
+            by address           : rid.router_name
+            by node and interface: "<rid.router_name>-<iface_index>"
+        if tlv.T == 1 and tlv.R == 1:                      # peer asked us to answer
+            start a discovery child towards rid.router_name,
+            mode = MplsC_LDP_Send_Targeted_Hellos
+        role = role(rid.router_name)                       # section 7.9
+        if role == Active:
+            adj.session_mgr_prohandle = start a session manager (active)
+    else:                                                  # refresh
+        cancel adj.hello_timer if valid
+        adj.hello_timer = call mpls_ldp_mgr_timer_expires at now + resolved_hold
+    destroy the packet
+```
+
+VERIFIED `[h.ldp]`, the five search types: `MplsC_LDP_Search_By_Iface` = 0,
+`MplsC_LDP_Search_By_Address` = 1, `MplsC_LDP_Search_By_LDP_ID` = 2,
+`MplsC_LDP_Search_By_Link_Name` = 3, `MplsC_LDP_Search_By_LDP_ID_String` = 4,
+`MplsC_LDP_Search_By_Node_And_Iface` = 5 — six enumerators; the "by LDP ID string" key is the same
+`"<name>:<space>"` string the LDP ID key is built from, and the "by node and interface" key uses a
+hyphen deliberately so the two key spaces cannot collide.
+
+VERIFIED `[h.ldp]`, the adjacency record:
+
+```
+MplsT_LDP_Hello_Adjacency = { local_ldp_identifier, remote_ldp_identifier,
+                              upstream_lsps_lptr, session_identifier[256],
+                              hello_timer_evhandle, keepalive_timer_evhandle,
+                              session_ici_ptr, session_mgr_prohandle,
+                              link_name[256], iface_index }
+```
+
+VERIFIED `[h.ldp]`: `MplsT_LDP_Identifier` is `{ router_name[256], label_space_id }` — i.e. OPNET's
+LDP identifier is a **node name string plus an integer**, not the RFC's 4-byte router id plus
+2-byte label space id. The label space id is the receiving IP interface index. Section 23.
+
+### 8.5 Keepalive reception restarts the adjacency timer
+
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_keepalive_packet_process`: on a KeepAlive the manager looks the
+adjacency up **by LDP ID string**, and if `sess_keepalive_hold_time >= 0` and a keepalive timer is
+pending it cancels it; then, only if `sess_keepalive_hold_time > 0`, it schedules
+`mpls_ldp_mgr_timer_expires` at `now + sess_keepalive_hold_time`. Then it relays the packet to the
+session manager. Note the asymmetric guards: a hold time of exactly 0 cancels the old timer and
+schedules no new one, so the adjacency is left without a keepalive timeout.
+
+---
+
+## 9. `mpls_session_mgr` — the LDP session
+
+### 9.1 State table
+
+VERIFIED `[sess.c]` — six states, the RFC 5036 session state machine plus an `init`.
+
+| # | state | kind | enter executive |
+|---|---|---|---|
+| 5 | `init` | forced | learn module/node id and node name; `common_tlv_index = -1`; `message_type = -1`; remember the parent (`mpls_ldp_mgr`) prohandle; read the parameters the manager passed |
+| 0 | `nonexist` | unforced | if the role is Active, build a session cookie with `protocol = "tcp"` and open an **active** TCP session to `dest_ldp_identifier.router_name` on port 646. If we arrived here through `ERROR`, abort the TCP session |
+| 1 | `initialized` | unforced | if Active: send an Initialization message and schedule a zero-delay self interrupt (to move on to `opensent`) |
+| 3 | `opensent` | unforced | (empty) |
+| 2 | `openrec` | unforced | (empty) |
+| 4 | `operational` | unforced | (empty) |
+
+| from | to | condition | action |
+|---|---|---|---|
+| `init` | `nonexist` | default (forced) | — |
+| `nonexist` | `initialized` | `SESSION_ESTAB` | — |
+| `nonexist` | `nonexist` | default | — |
+| `initialized` | `nonexist` | `ERROR` | — |
+| `initialized` | `openrec` | `PASSIVE_ROLE` | — |
+| `initialized` | `opensent` | `ACTIVE_ROLE` | — |
+| `openrec` | `operational` | `RCV_KEEPALIVE` | — |
+| `openrec` | `nonexist` | `ERROR` | — |
+| `opensent` | `openrec` | `ACCEPT_INIT` | — |
+| `opensent` | `nonexist` | `ERROR` | — |
+| `operational` | `nonexist` | `ERROR` | — |
+| `operational` | `operational` | `KEEPALIVE` | `SEND_KEEPALIVE` |
+| `operational` | `operational` | default | — |
+
+Conditions, VERIFIED `[sess.c]`:
+
+| macro | definition |
+|---|---|
+| `SESSION_ESTAB` | `session_status == TpalC_Session_Estab` |
+| `SESSION_ABORT` | `session_status == TpalC_Session_Aborted` |
+| `ERROR` | `error_transition == true` **or** the manager's command is `MplsC_LDP_Mgr_Internal_Destroy` |
+| `ACCEPT_INIT` | `accept_init_message == true` |
+| `RCV_KEEPALIVE` | `rcvd_keepalive_message == true` |
+| `PASSIVE_ROLE` | `my_session_role == LDP_Session_Passive` |
+| `ACTIVE_ROLE` | self interrupt **and** `my_session_role == LDP_Session_Active` |
+| `KEEPALIVE` | self interrupt with code `MplsC_Keepalive_Send` (-2) |
+| `SEND_KEEPALIVE` | `mpls_session_mgr_keepalive_schedule ()` |
+
+Local codes: `MplsC_Keepalive_Expire` = -1, `MplsC_Keepalive_Send` = -2, `Return_Packet` = 0,
+`Do_Not_Return_Packet` = 1. VERIFIED `[sess.c]`.
+
+`SESSION_ABORT` is not a transition condition: it is tested in the `nonexist` exit executive, and if
+true the process closes itself (`mpls_session_mgr_close`). VERIFIED `[sess.c]`.
+
+### 9.2 Exchange, the two roles
+
+VERIFIED `[sess.c]`. Both roles go `init -> nonexist`; the TCP connect happens in `nonexist`.
+
+**Active side**
+
+```
+nonexist:  open active TCP to peer:646
+           on TpalC_Session_Estab -> initialized
+initialized (enter): send Initialization; schedule self interrupt now
+            -> ACTIVE_ROLE -> opensent
+opensent (exit): read the message
+           if it is Initialization:  send KeepAlive; accept_init_message = true
+           else:                     error_transition = true
+            -> ACCEPT_INIT -> openrec
+openrec (exit): read the message
+           if it is KeepAlive: rcvd_keepalive_message = true;
+                               publish the session ICI into the hello adjacency;
+                               notify mpls_ldp_topo that the adjacency is up;
+                               schedule the first keepalive
+           else:               error_transition = true
+            -> RCV_KEEPALIVE -> operational
+```
+
+**Passive side**
+
+```
+nonexist:  (no connect; the manager already opened the passive listener)
+           on TpalC_Session_Estab -> initialized
+initialized (exit): read the message
+           if it is Initialization:
+               adj = adjacency whose session identifier matches the PDU's LDP Identifier
+               if adj != null:
+                   adj.session_mgr_prohandle = self
+                   loc_ldp_identifier = copy of adj.local_ldp_identifier
+                   send Initialization
+                   send KeepAlive
+               else: error_transition = true          # no hello adjacency yet
+           else:   error_transition = true
+           destroy the packet
+            -> PASSIVE_ROLE -> openrec
+openrec: as above -> operational
+```
+
+So the handshake is: active Init -> passive Init + KeepAlive -> active KeepAlive -> both
+operational. The **passive side reaches `operational` one message earlier than the active side**
+(it is driven to `openrec` by the Initialization it received, and to `operational` by the active
+side's KeepAlive). VERIFIED `[sess.c]`.
+
+VERIFIED `[sess.c]`: an Initialization is only accepted if the sender already has a hello adjacency
+in this node's table — the single acceptance criterion. There is no version check, no PDU-length
+check, no advertisement-mode negotiation and **no Notification/NAK is ever sent**: the two
+rejection paths print a diagnostic line to standard output and set `error_transition`. Section 23.
+
+### 9.3 The Initialization message contents
+
+VERIFIED `[sess.c]`, `mpls_session_mgr_init_msg_send`: the Common Session Parameters TLV
+(`MplsT_LDP_TLV_Init_Mand` = `{ protocol_version, keep_alive_time, A, D, PVlim, Max_PDU_Length }`)
+is sent with only two members assigned:
+
+- `keep_alive_time` = **100** (a hard-coded constant, *not* the configured hold time);
+- `A` = **1**, i.e. always downstream-on-demand.
+
+`protocol_version`, `D`, `PVlim` and `Max_PDU_Length` are left uninitialised, and the receiver reads
+none of them. The TLV is stored in the `Mandatory Parameters` field with size **72 bits**.
+VERIFIED `[sess.c]`. Section 23 records that no session parameter is actually negotiated.
+
+### 9.4 KeepAlive
+
+VERIFIED `[sess.c]`:
+
+```
+keepalive_msg_send():
+    pkt = ldp_pdu with Message Type = MplsC_Ldp_KeepAlive, local LDP Identifier set,
+          LDP Type = CR-LDP; no TLVs at all
+    send on strm_to_tpal
+
+keepalive_schedule():
+    if my_keepalive_interval >= 0:
+        keepalive_msg_send()
+        schedule a self interrupt at now + my_keepalive_interval, code MplsC_Keepalive_Send
+```
+
+So a negative keepalive interval (which is what a configured 0 is turned into, section 8.1) stops
+keepalives entirely and the session never sends another one. VERIFIED `[sess.c] [ldpmgr.c]`.
+
+### 9.5 Telling the rest of the node the session is up
+
+VERIFIED `[sess.c]`, `mpls_session_mgr_hello_adjacency_update`: look the adjacency up by
+`"<peer>:<label_space>"`, store the TPAL request ICI into `adj.session_ici_ptr` (this is the handle
+every later LDP send uses to pick the right TCP connection), then read the parent's
+`ldp_topo_prohandle` state variable and, if that process exists, invoke it with an
+`MplsT_LDP_Topo_Event` of type `MplsC_LDP_Topo_Ev_Adjacency_Up` carrying the adjacency, clearing the
+shared event record afterwards.
+
+VERIFIED `[sess.c]`: the child reaches into its parent's state variable by name
+(`op_ima_obj_svar_get (self, "ldp_topo_prohandle")`). Our port should pass this through the
+parent-to-child memory block instead; the observable behaviour is identical.
+
+---
+
+## 10. `mpls_lsp_mgr` — per-LSP label distribution (CR-LDP)
+
+One instance per CR-LSP crossing the node.
+
+### 10.1 State table
+
+VERIFIED `[lspmgr.c]` — five states.
+
+| # | state | kind | enter executive |
+|---|---|---|---|
+| 4 | `init` | forced | learn module/node id and node name, get a reference to the IP module data, read the start parameters |
+| 0 | `idle` | unforced | if we got here through `LABEL_RELEASE` or `ERROR`, free everything and self-destruct; otherwise schedule a self interrupt now with code `NEW_TRANSITION` (-1) |
+| 1 | `response` | unforced | (empty) |
+| 2 | `estab` | unforced | see section 10.5 |
+| 3 | `release` | unforced | (empty) |
+
+| from | to | condition | action |
+|---|---|---|---|
+| `init` | `idle` | default (forced) | — |
+| `idle` | `response` | `LDP_REQUEST_1` | — |
+| `idle` | `estab` | `LDP_REQUEST_2` | — |
+| `idle` | `idle` | `ERROR` | — |
+| `response` | `estab` | `LDP_MAPPING` | — |
+| `response` | `release` | `ERROR_1` | — |
+| `response` | `idle` | `ERROR` | — |
+| `response` | `response` | default | — |
+| `estab` | `release` | `LDP_WITHDRAW` | — |
+| `estab` | `idle` | `LABEL_RELEASE \|\| ERROR` | — |
+| `estab` | `estab` | default | `DEFAULT` |
+| `release` | `idle` | `ERROR` (the only arc) | — |
+
+Conditions, VERIFIED `[lspmgr.c]`:
+
+| macro | definition |
+|---|---|
+| `LDP_MAPPING` | `transition == LDP_MAPPING_TRUE (1)` and not `ERROR` |
+| `ERROR` | `transition == LDP_INTERNAL_ERROR (3)` |
+| `LDP_REQUEST_1` | `ldp_request == MPLSC_NON_EGRESS_ROUTER_REQUEST (1)` and not `ERROR` |
+| `LDP_REQUEST_2` | `ldp_request == MPLSC_EGRESS_ROUTER_REQUEST (2)` and not `ERROR` |
+| `LABEL_RELEASE` | `transition == LDP_RELEASE_TRUE (2)` |
+| `ERROR_1` | **literally `0`** — never true |
+| `LDP_WITHDRAW` | **literally `0`** — never true |
+| `DEFAULT` | `transition = LDP_DEFAULT_TRANSITION (4)` |
+
+Transition codes: `NEW_TRANSITION` = -1, `LDP_MAPPING_TRUE` = 1, `LDP_RELEASE_TRUE` = 2,
+`LDP_INTERNAL_ERROR` = 3, `LDP_DEFAULT_TRANSITION` = 4. VERIFIED `[lspmgr.c]`.
+
+So the `release` state and the two arcs into it (`response -> release`, `estab -> release`) are
+**unreachable**: both guards are the constant 0. Label withdrawal is therefore not modelled at this
+layer either. Section 23.
+
+### 10.2 `idle` exit executive
+
+VERIFIED `[lspmgr.c]`:
+
+```
+on interrupt in idle:
+    if next_neighbor_info == null:                    # the downstream adjacency timed out
+        if this node is not the ingress LER:
+            reverse direction: next_neighbor = upstream_neighbor
+            send a Notification upstream with status MplsC_LDP_Label_Request_Aborted
+        transition = LDP_INTERNAL_ERROR               # self-destruct via idle
+    else:
+        if LDP_REQUEST_1:                             # transit or ingress
+            hop = head of explicit_route.routes
+            if hop.hop_address == next_neighbor.remote_ldp_identifier.router_name:
+                remove and free that head hop         # pop ourselves' next hop off the ERO
+                if routes is still non-empty: hop = new head
+            send a Label Request downstream
+        if LDP_REQUEST_2:                             # we are the egress
+            lsp_node_type = MplsC_LDP_Egress_LER
+            send a Label Mapping upstream
+```
+
+### 10.3 Label Request send
+
+VERIFIED `[lspmgr.c]`, `mpls_lsp_mgr_ldp_request_send`:
+
+```
+request_send():
+    out_iface = next_neighbor.local_ldp_identifier.label_space_id
+    if MPLS is not enabled on out_iface: return          # silently, no request at all
+    pkt = ldp_pdu, Message Type = Label Request, LDP Type = CR-LDP,
+          LDP Identifier = next_neighbor.local_ldp_identifier
+          (and the record-route encapsulation flag is set on every Label Request)
+    pkt."Mandatory Parameters" = copy of my LSP identifier      , size  96 bits
+    pkt."Optional Parameters"  = { FEC TLV  = copy of advertised FEC list,
+                                   ER TLV   = copy of explicit_route }   , size 200 bits
+    send on strm_to_tpal
+```
+
+VERIFIED `[sup.c]`: the record-route flag (`OMSC_RR_ENCAP_FLAG_INDEX`) is set on *every* Label
+Request so that the simulator's route-recording machinery can reconstruct the signalled path; the
+callback registered for the `ldp_pdu` format (section 7.1 state `init1`) is what appends to it.
+
+VERIFIED `[lspmgr.c]`: the 200-bit Optional Parameters size is a **fixed constant** and the code
+carries a note that it ought to depend on the number of ER hops. Our port should document the same
+fixed size if it wants byte-identical LDP control traffic (section 23).
+
+### 10.4 Label Mapping send (the label-allocation core)
+
+VERIFIED `[lspmgr.c]`, `mpls_lsp_mgr_ldp_mapping_send`:
+
+```
+mapping_send():
+    pkt = ldp_pdu, Message Type = Label Mapping, LDP Type = CR-LDP,
+          LDP Identifier = next_neighbor.local_ldp_identifier
+    mand = { fec_tlv = copy of advertised FEC list, label_tlv = ? }
+    nhlfe = an NHLFE already installed for the first advertised FEC, or null
+
+    if nhlfe == null:                                   # first time for this FEC here
+        incoming_label = mand.label_tlv = allocate_new_label(local label space)
+        in_iface  = next_neighbor.local_ldp_identifier.label_space_id
+        if NOT LDP_REQUEST_2:                           # we are not the egress
+            out_iface = downstream_neighbor.local_ldp_identifier.label_space_id
+            if downstream_label == MPLSC_NULL_LABEL:    # we are the penultimate hop
+                operation = POP
+                fecs      = null                        # do NOT bind any FEC here
+            else:
+                operation = SWAP
+                fecs      = advertised FEC list
+            nhlfe = create NHLFE(type = MplsC_Lsp_Type_Dyn_Elsp,
+                                 out_label = downstream_label, out_iface, operation,
+                                 bw = LSP constraint bandwidth, lsp objid, lsp name)
+            build the ILM entry (in_iface, incoming_label) -> nhlfe, binding fecs
+            nhlfe.next_hop_address = my LSP identifier's next_hop_addr
+        else:
+            incoming_label = mand.label_tlv = MPLSC_NULL_LABEL     # egress: force PHP upstream
+    else:                                               # rerouting through a node that has the FEC
+        nhlfe.outgoing_label     = downstream_label
+        nhlfe.outgoing_interface = downstream_neighbor...label_space_id
+        in_iface = next_neighbor...label_space_id
+        mand.label_tlv = allocate_new_label(local label space)
+        bind the new label to the existing NHLFE index
+
+    pkt."Mandatory Parameters" = mand                              , size 128 bits
+    opt = copy of my LSP identifier
+    opt.next_hop_addr = the IP address of in_iface                 # so the upstream hop learns it
+    pkt."Optional Parameters"  = opt                               , size  96 bits
+    send on strm_to_tpal
+```
+
+Three rules our port must copy, all VERIFIED `[lspmgr.c]`:
+
+- **The egress advertises label 3 (`MPLSC_NULL_LABEL`) upstream** and allocates nothing. That single
+  line is the whole penultimate-hop-popping mechanism.
+- **The penultimate hop binds no FEC** to its NHLFE (it passes a null FEC list to the ILM build),
+  because the packet leaves the MPLS domain there.
+- Dynamic LSPs signalled by CR-LDP are always created with `lsp_type = MplsC_Lsp_Type_Dyn_Elsp`
+  (0x0010). There is no CR-LDP path that produces `MplsC_Lsp_Type_Dyn_Llsp`. Section 23.
+
+### 10.5 `estab` enter executive
+
+VERIFIED `[lspmgr.c]`:
+
+```
+on entering estab:
+    if transition != LDP_DEFAULT_TRANSITION:
+        write the LSP path information and the setup-time statistic
+    if this node is not the egress LER:
+        append my LSP identifier to downstream_neighbor.upstream_lsps
+    if this instance was created for a switchover:
+        reset every mapping of the *old* LSP name with status MPLSC_LSP_RECOVERY
+        invoke the old LSP's manager with command MplsC_LDP_Mgr_Start_Label_Release
+    if this node is the ingress LER and lsp_end_time >= now:
+        schedule mpls_lsp_mgr_ldp_release_send at lsp_end_time
+    set the process tag (for the debugger / animation)
+```
+
+### 10.6 Admission control (CR-LDP)
+
+VERIFIED `[lspmgr.c]`, `mpls_lsp_mgr_resource_reserve`, called from the `response` exit executive
+before the mapping is processed:
+
+```
+resource_reserve():
+    bw = LSP's constraint_info.bandwidth
+    if bw <= 0.0: return SUCCESS                    # no reservation at all
+    iface = downstream_neighbor.local_ldp_identifier.label_space_id
+    if ip_te_resource_reserve(iface, Bandwidth, bw) == FAILURE:
+        send a Notification with status MplsC_LDP_Label_Request_Aborted
+        transition = LDP_INTERNAL_ERROR
+        return FAILURE
+    return SUCCESS
+```
+
+and the matching release, `mpls_lsp_mgr_resources_free`: free the local label, then, if
+`bw > 0.0`, give the bandwidth back on `downstream_neighbor_iface`.
+
+So CR-LDP admission control is a single scalar bandwidth counter per interface, held by the IP
+module's TE layer, with no priorities and no preemption. Section 23.
+
+### 10.7 Label Release and Notification send
+
+VERIFIED `[lspmgr.c]`:
+
+| message | Mandatory Parameters | bits | Optional Parameters | bits |
+|---|---|---|---|---|
+| Label Release | FEC TLV (copy of the advertised FEC list) | 32 | `{ released_label = downstream_label, lsp_id_ptr = copy of my LSP id }` | 32 |
+| Notification | Status TLV | 112 | copy of my LSP id (only for the three status codes below) | 32 |
+
+VERIFIED `[lspmgr.c]`, the Status TLV the notification carries:
+`U = 0` always; and for `MplsC_LDP_No_Route`, `MplsC_LDP_Route_Recovered` and
+`MplsC_LDP_Label_Request_Aborted` also `F = 1`, `Error_Bit = 1`, `Message_Id = 0`,
+`Message_Type = 0`, plus the LSP identifier in Optional Parameters. For every other status code
+nothing beyond `Status_Data` and `U` is set. The `Forward_Bit` member of the TLV is never written
+(the code has it commented out).
+
+VERIFIED `[lspmgr.c]`: the ingress LER schedules its own Label Release at the LSP's configured end
+time, so an LSP with a finite `End Time` tears itself down from the head.
+
+### 10.8 Trace codes
+
+VERIFIED `[lspmgr.c]`: `mpls_lsp_mgr_trace_print` is called with the codes `Request_Sent`,
+`Mapping_Sent`, `Mapping_Received`, `Release_Sent`, `Label_Released` and `Close`, under the ODB
+trace label `"mpls_lsp"`. These are the events our port's trace should emit for an LSP.
+
+---
+
+## 11. `mpls_ldp_topo` — topology-driven LDP
+
+### 11.1 What it is and is not
+
+VERIFIED `[ldptopo.c]` — the `Init` enter executive carries an explicit statement of scope: this
+process implements plain LDP (RFC 3036) for labels derived from the routing table, while CR-LDP (the
+signalling of user-configured LSPs) is implemented by one `mpls_lsp_mgr` per LSP.
+
+### 11.2 State table
+
+VERIFIED `[ldptopo.c]` — two states.
+
+| # | state | kind | enter executive |
+|---|---|---|---|
+| 0 | `Init` | forced | initialise state; subscribe to IP route redistribution |
+| 1 | `idle` | unforced | (empty) |
+
+The `idle` exit executive first asks **how** it was invoked:
+
+```
+on event in idle:
+    mode = how this process was invoked (direct interrupt vs. indirect/invoke)
+    if mode == DIRECT:   intrpt_type, intrpt_code = the interrupt's own
+    else:                ev = the parent's MplsT_LDP_Topo_Event argument block
+```
+
+| from | to | condition | action |
+|---|---|---|---|
+| `Init` | `idle` | default (forced) | — |
+| `idle` | `idle` | `MESSAGE_RCVD` | `packet_process` |
+| `idle` | `idle` | `REDISTRIBUTION` | `label_refresh` |
+| `idle` | `idle` | `ADJACENCY_UP` | `queued_send` |
+
+Conditions, VERIFIED `[ldptopo.c]`:
+
+| macro | definition |
+|---|---|
+| `MESSAGE_RCVD` | invoked indirectly **and** `ev.ev_type` is neither `None` nor `Adjacency_Up` |
+| `REDISTRIBUTION` | `OPC_INTRPT_PROCESS` with code `IPC_EXT_RTE_REMOTE_INTRPT_CODE` |
+| `ADJACENCY_UP` | invoked indirectly **and** `ev.ev_type == MplsC_LDP_Topo_Ev_Adjacency_Up` |
+| actions | `packet_process` = `mpls_ldp_topo_packet_process ()`, `label_refresh` = `mpls_ldp_topo_redist_info_process ()`, `queued_send` = `mpls_ldp_topo_on_new_adjacency_queued_send ()` |
+
+Note there is **no default arc** out of `idle`: an event that matches none of the three conditions
+is a modelling error in OPNET's FSM semantics. Our engine must reproduce that (section 24).
+
+VERIFIED `[h.ldp]`, the event type: `MplsC_LDP_Topo_Ev_None` = 0, `_Label_Request` = 1,
+`_Label_Release` = 2, `_Label_Mapping` = 3, `_Adjacency_Up` = 4; and the event record
+`MplsT_LDP_Topo_Event = { incoming_packet, ev_type, local_adj_ptr }`, where `local_adj_ptr` is *the
+local end* of the adjacency the packet arrived on.
+
+VERIFIED `[h.ldp]`, the parent-to-child memory:
+`MplsT_LDP_Topo_Info = { mpls_ldp_session_table, ip_module_dptr, per_iface_ldp_array, out_strm, in_strm }`.
+VERIFIED `[ldpmgr.c]`, `mpls_ldp_topo_start`: the manager fills it with
+`in_strm = strm_to_tpal` and `out_strm = strm_from_tpal` — i.e. **the two stream indices are
+swapped** relative to how the discovery and session children are given them. The child then uses
+its own `strm_to_tpal` state variable for sending, so our port must check which of the two it
+actually means rather than trusting the field names. Listed in section 26.
+
+### 11.3 The FEC used by topology LDP
+
+VERIFIED `[ldptopo.c]`, `mpls_ldp_topo_redist_info_process`: the FEC name here is the **IP
+destination of the route**, rendered into a string of at most `IPC_ADDR_STR_LEN` characters by
+`ip_rte_from_ip_dest_fec_get`. It is *not* the seven-tuple of section 5.1. Our implementation must
+therefore keep two FEC-name producers and one FTN keyed by whatever string either produced.
+
+### 11.4 Reacting to route redistribution
+
+VERIFIED `[ldptopo.c]`:
+
+```
+redist_info_process():
+    ici = the interrupt's ICI; if null, return
+    info = ici."redist info"; if null, return
+    route = info.rte_table_entry                      # a *copy* of the IP forwarding entry
+    type  = info.redist_type
+    vpn_flm_entry_needed = (route's destination is a local network of this node)
+    fec = string form of the route's destination
+    if the node's label space is global:
+        ls = label space 0
+        switch type:
+          IPC_REDIST_TYPE_WITHDRAW:      withdraw the FEC's binding from ls
+          IPC_REDIST_TYPE_ADD:           add a binding for the FEC (and a formal FLM entry
+                                         if vpn_flm_entry_needed)
+          IPC_REDIST_TYPE_UPDATE:        update the FEC's binding against the new next-hop list
+          IPC_REDIST_TYPE_UPDATE_DIRECT: do nothing (no FEC for a directly connected route)
+        free the route copy
+    else:
+        write the log message "per-interface label space not supported" and do nothing
+    destroy the ICI
+```
+
+Two hard facts, both VERIFIED `[ldptopo.c]`: **topology-driven LDP only works with a global label
+space** (per-interface label spaces produce a log message and no bindings at all), and **a node's
+own local networks get no label binding** except a formal FLM entry when VPNs need one, so that a
+label request for a local prefix is answered with the null label and the upstream hop pops.
+
+### 11.5 Label Request send and the pending queue
+
+VERIFIED `[ldptopo.c]`, `mpls_ldp_topo_label_request_send`:
+
+```
+label_request_send(adj, out_iface, fec_list):
+    if MPLS is not enabled on out_iface: return
+    pkt = ldp_pdu, Message Type = Label Request, LDP Type = LDP (1),
+          LDP Identifier = adj.local_ldp_identifier,
+          sent on the session ICI stored in adj.session_ici_ptr
+    pkt."Mandatory Parameters" = FEC TLV { fecs = fec_list }     , size 96 bits
+    # no Optional Parameters: Hop Count would go here if loop avoidance were implemented
+    send on strm_to_tpal
+```
+
+VERIFIED `[ldptopo.c]`, `mpls_ldp_topo_on_new_adjacency_queued_send`: requests that could not be
+sent because the adjacency was not up yet are held in a string hash table keyed
+`"<peer_router_name>-<iface_index>"`, each entry a list of
+`{ label_space_handle, fecs_lptr }`. When an adjacency comes up, the queue for that key is drained
+**from the tail** (`op_prg_list_remove (..., TAIL)`), i.e. in last-in-first-out order. Our port must
+reproduce that order, because it determines the order of the label requests on the wire.
+
+### 11.6 Answering a Label Request
+
+VERIFIED `[ldptopo.c]`, `mpls_ldp_topo_label_request_packet_process`:
+
+```
+on Label Request (plain LDP):
+    if LDP is disabled on the arrival interface: drop, no answer at all
+    fec_tlv = pkt."Mandatory Parameters"; if empty: return
+    fec = head of fec_tlv.fecs
+    ls  = label space of local_adj.local_ldp_identifier.label_space_id
+    reply_label = MPLSC_NULL_LABEL                      # the default answer
+    binding = FTN entry for fec in ls
+    if binding != null and binding has at least one NHLFE:
+        reply_label = binding.label
+    send a Label Mapping back on this adjacency with (fec, reply_label)
+```
+
+Two VERIFIED facts: **a request for an unknown FEC is answered with label 3**, not with a
+No-Route notification; and **a FEC is never created because a neighbour asked about it** — the only
+source of FECs on a node is its own IP forwarding table (the code says so explicitly). The loop
+check that would also require the arrival interface to differ from the NHLFE's outgoing interface is
+present only as a comment and is **not implemented**; the file states the assumption that the
+routing protocol is loop-free. Section 23.
+
+### 11.7 Processing a Label Mapping
+
+VERIFIED `[ldptopo.c]`, `mpls_ldp_topo_label_mapping_packet_process`:
+
+```
+on Label Mapping (plain LDP):
+    tlv = pkt."Mandatory Parameters"; if empty: return
+    fec       = head of tlv.fec_tlv.fecs
+    new_label = tlv.label_tlv
+    ls    = label space of local_adj.local_ldp_identifier.label_space_id
+    nhlfe = NHLFE for (local_adj.iface_index, fec) in ls
+    if nhlfe != null: nhlfe.outgoing_label = new_label
+    if new_label == MPLSC_NULL_LABEL:
+        nhlfe.label_operation = POP
+    else:
+        look the FEC's address up in the real IP forwarding table
+        find the next hop whose interface index equals local_adj.iface_index
+        if found:
+            next_hop.port_info.intf_tbl_index = IPC_INTF_TBL_INDEX_LDP_BIND
+            next_hop.port_info.output_info.intf_name = the FEC string
+    free the FEC copy
+```
+
+**This is the hand-off to the data plane.** Marking the IP next hop with
+`IPC_INTF_TBL_INDEX_LDP_BIND` and parking the FEC name in the next hop's interface-name slot is
+exactly how IP later knows to invoke MPLS and what to put in the ICI's `mpls_fec_name` field
+(section 3.3). Our port needs the same two fields on an IP next hop. Note also, VERIFIED
+`[ldptopo.c]`: the marking is **not** done when the label is null, so a penultimate-hop FEC keeps
+plain IP forwarding.
+
+### 11.8 Messages topology LDP does not implement
+
+VERIFIED `[ldptopo.c]`, the comment in `mpls_ldp_topo_packet_process`: Label Withdraw and the other
+LDP messages are deliberately not modelled, because the redistribution interrupt from the IP
+forwarding table already tells LDP about every change; the consequence stated in the file is that
+**the model's LDP converges faster than real LDP** and the time LDP would need to adapt to a routing
+change is not modelled. Our implementation must document the same limitation. Section 23.
+
+---
+
+## 12. The LDP PDU and its TLVs
+
+### 12.1 The packet format `ldp_pdu`
+
+VERIFIED `[pk.ldp]` — exactly eleven fields, in this order, with these declared types and sizes:
+
+| # | field | type | size (bits) | notes |
+|---|---|---|---|---|
+| 0 | `Version` | integer | 16 | default value **1** stored in the format |
+| 1 | `PDU Length` | integer | 16 | never written by any code read; see below |
+| 2 | `LDP Identifier` | structure | 48 | `MplsT_LDP_Identifier` = `{ router_name[256], label_space_id }` |
+| 3 | `U` | integer | 1 | the RFC's unknown-message bit |
+| 4 | `Message Type` | integer | 7 | one of the `MplsC_Ldp_*` codes |
+| 5 | `Message Length` | integer | 16 | never written by any code read |
+| 6 | `Message Id` | floating point | 64 | set to the packet's own simulation packet id |
+| 7 | `Mandatory Parameters` | structure | 0 | size set per message by the sender (table below) |
+| 8 | `LDP Type` | integer | 0 | `MPLSC_LDP_TYPE_LDP` = 1 or `MPLSC_LDP_TYPE_CR_LDP` = 2 |
+| 9 | `Optional Parameters` | structure | 0 | size set per message by the sender |
+| 10 | `prev_hop` | structure | 0 | present in the format; never written by any code read |
+
+Fixed overhead of the format: `16 + 16 + 48 + 1 + 7 + 16 + 64` = **168 bits = 21 bytes**, plus
+whatever the sender gives the three structure fields.
+
+VERIFIED `[sup.c]`, `mpls_support_ldp_packet_create`: on every PDU the creator installs the session
+ICI, creates the `ldp_pdu`, optionally sets `LDP Identifier`, sets `Message Id` to the packet id
+cast to double, sets `Message Type`, sets `LDP Type`, and (only for a Label Request) sets the
+record-route encapsulation flag.
+
+UNVERIFIED: `PDU Length`, `Message Length`, `U` and `prev_hop` are declared in the format but no
+code read ever writes them, so the simulated PDU length is the format's own fixed 168 bits plus the
+sender-declared TLV sizes, not a value carried in a field. Listed in section 26.
+
+### 12.2 Message types
+
+VERIFIED `[h.ldp]`:
+
+| name | value | implemented |
+|---|---|---|
+| `MplsC_Ldp_Notification` | 0x0001 | yes (status codes below) |
+| `MplsC_Ldp_Hello` | 0x0100 | yes |
+| `MplsC_Ldp_Initialization` | 0x0200 | yes |
+| `MplsC_Ldp_KeepAlive` | 0x0201 | yes |
+| `MplsC_Ldp_Address` | 0x0300 | **no** (never sent or handled) |
+| `MplsC_Ldp_Address_Withdraw` | 0x0301 | **no** |
+| `MplsC_Ldp_Label_Mapping` | 0x0400 | yes |
+| `MplsC_Ldp_Label_Request` | 0x0401 | yes |
+| `MplsC_Ldp_Label_Withdraw` | 0x0402 | received and discarded |
+| `MplsC_Ldp_Label_Release` | 0x0403 | yes |
+| `MplsC_Ldp_Label_Abort_Request` | 0x0404 | received and discarded |
+
+### 12.3 TLV type codes
+
+VERIFIED `[h.ldp]` — the full table is declared even though most are never put on the wire:
+
+| name | value | used |
+|---|---|---|
+| `MplsC_Ldp_FEC` | 0x0100 | yes |
+| `MplsC_Ldp_Address_List` | 0x0101 | no |
+| `MplsC_Ldp_Hop_Count` | 0x0103 | no (loop avoidance not implemented) |
+| `MplsC_Ldp_Path_Vector` | 0x0104 | no (loop detection not implemented) |
+| `MplsC_Ldp_Generic_Label` | 0x0200 | yes (as the integer label in the mapping TLV) |
+| `MplsC_Ldp_ATM_Label` | 0x0201 | no |
+| Frame Relay Label | 0x0202 | no |
+| `MplsC_Ldp_Status` | 0x0300 | yes |
+| `MplsC_Ldp_Extended_Status` | 0x0301 | no |
+| `MplsC_Ldp_Returned_PDU` | 0x0302 | no |
+| `MplsC_Ldp_Returned_Message` | 0x0303 | no |
+| `MplsC_Ldp_Common_Hello_Params` | 0x0400 | yes |
+| IPv4 Transport Address | 0x0401 | no |
+| `MplsC_Ldp_Configuration_Sequence_Number` | 0x0402 | no (declared in the optional-hello struct, never set) |
+| IPv6 Transport Address | 0x0403 | no |
+| `MplsC_Ldp_Common_Session_Params` | 0x0500 | yes |
+| `MplsC_Ldp_ATM_Session_Parameters` | 0x0501 | no |
+| `MplsC_Ldp_Frame_Relay_Session_Params` | 0x0502 | no |
+| `MplsC_Ldp_Label_Request_Message_Id` | 0x0600 | no |
+
+Note: the header's identifier for the Frame-Relay label TLV and for the two transport-address TLVs
+contain spaces, so they are not usable C identifiers — they exist only as documentation of the code
+point.
+
+### 12.4 TLV payloads as OPNET models them
+
+VERIFIED `[h.ldp]`:
+
+```
+MplsT_LDP_TLV_Hello_Mand = { hello_hold_time: double, T: int, R: int }
+MplsT_LDP_TLV_Hello_Opt  = { IPv4_address, IPv6_address, config_seq_number }    # never sent
+MplsT_LDP_TLV_Init_Mand  = { protocol_version, keep_alive_time: unsigned,
+                             A, D, PVlim, Max_PDU_Length }
+MplsT_LDP_TLV_Status     = { U, F, Error_Bit, Forward_Bit,
+                             Status_Data: MplsT_Status_Code, Message_Id, Message_Type }
+MplsT_LDP_TLV_FEC        = { fecs_lptr }                      # a list of FEC name strings
+MplsT_LDP_TLV_ER         = { priority, routes_lptr }          # list of MplsT_LDP_TLV_ER_Hop
+MplsT_LDP_TLV_ER_Hop     = { L, hop_address[256], hop_ip_address, link_name, stat_index }
+MplsT_LDP_TLV_Label_Mapping          = { fec_tlv, label_tlv: MplsT_Label }     # plain LDP
+MplsT_CR_LDP_TLV_Label_Mapping_Mand  = { fec_tlv, label_tlv: int }             # CR-LDP
+MplsT_CR_LDP_TLV_Label_Request_Opt   = { fec_tlv, er_tlv }
+MplsT_CR_LDP_TLV_Label_Release_Opt   = { released_label, lsp_id_ptr }
+MplsT_LSP_Identifier = { router_name[256], lsp_id, lsp_name, lsp_objid, next_hop_addr }
+```
+
+The explicit-route hop's `L` flag is the RFC's loose bit:
+`MPLSC_Node_Specification_Strict` = 0, `MPLSC_Node_Specification_Loose` = 1. VERIFIED `[h.ldp]`.
+A hop is identified by a **node name string** (`hop_address`) as well as by an IP address; the LSP
+manager compares the name, not the address (section 10.2). Section 23.
+
+### 12.5 Per-message TLV sizes on the wire
+
+All VERIFIED, from the `op_pk_fd_set` calls in the senders:
+
+| message | sender | Mandatory Parameters | bits | Optional Parameters | bits |
+|---|---|---|---|---|---|
+| Hello | `[disc.c]` | Common Hello Params | **32** | — | — |
+| Initialization | `[sess.c]` | Common Session Params | **72** | — | — |
+| KeepAlive | `[sess.c]` | — | — | — | — |
+| Label Request (CR-LDP) | `[lspmgr.c]` | LSP identifier | **96** | `{ FEC TLV, ER TLV }` | **200** |
+| Label Mapping (CR-LDP) | `[lspmgr.c]` | `{ FEC TLV, label }` | **128** | LSP identifier | **96** |
+| Label Release (CR-LDP) | `[lspmgr.c]` | FEC TLV | **32** | `{ label, LSP id }` | **32** |
+| Notification (CR-LDP) | `[lspmgr.c]` | Status TLV | **112** | LSP id (3 codes only) | **32** |
+| Label Request (plain LDP) | `[ldptopo.c]` | FEC TLV | **96** | — | — |
+| Label Mapping (plain LDP) | `[ldptopo.c]` | `{ FEC TLV, label }` | **96** | — | — |
+
+Every one of these is a **constant**, independent of how many FECs or ER hops the TLV actually
+contains. Total PDU size = 168 bits + the sizes above. Section 23.
+
+### 12.6 Status codes
+
+VERIFIED `[h.ldp]`, `MplsT_Status_Code`, in declaration order so the integer values are fixed:
+
+| value | name |
+|---|---|
+| 0 | `MplsC_LDP_Success` |
+| 1 | `MplsC_LDP_Bad_LDP_Identifier` |
+| 2 | `MplsC_LDP_Bad_Protocol_Version` |
+| 3 | `MplsC_LDP_Bad_PDU_Length` |
+| 4 | `MplsC_LDP_Unknown_Message_Type` |
+| 5 | `MplsC_LDP_Bad_Message_Length` |
+| 6 | `MplsC_LDP_Unknown_TLV` |
+| 7 | `MplsC_LDP_Bad_TLV_Length` |
+| 8 | `MplsC_LDP_Malformed_TLV_Value` |
+| 9 | `MplsC_LDP_MplsC_LDP_Hold_Timer_Expired` |
+| 10 | `MplsC_LDP_Shutdown` |
+| 11 | `MplsC_LDP_Loop_Detected` |
+| 12 | `MplsC_LDP_Unknown_FEC` |
+| 13 | `MplsC_LDP_No_Route` |
+| 14 | `MplsC_LDP_No_Label_Resources` |
+| 15 | `MplsC_LDP_Label_Resources_Available` |
+| 16 | `MplsC_LDP_Session_Rejected_No_Hello` |
+| 17 | `MplsC_LDP_Session_Rejected_Parameters_Advertisement_Mode` |
+| 18 | `MplsC_LDP_Session_Rejected_Parameters_Max_PDU_Length` |
+| 19 | `MplsC_LDP_KeepAlive_Timer_Expired` |
+| 20 | `MplsC_LDP_Label_Request_Aborted` |
+| 21 | `MplsC_LDP_Missing_Message_Parameters` |
+| 22 | `MplsC_LDP_Unsupported_Address_Family` |
+| 23 | `MplsC_LDP_Session_Rejected_Bad_KeepAlive_Time` |
+| 24 | `MplsC_LDP_Internal_Error` |
+| 25 | `MplsC_LDP_Route_Recovered` |
+
+Note that the ninth name is a copy-paste artefact in OPNET's header (the prefix appears twice) and
+that `MplsC_LDP_Route_Recovered` (25) is an OPNET extension with no RFC counterpart. Only
+`MplsC_LDP_No_Route`, `MplsC_LDP_Route_Recovered` and `MplsC_LDP_Label_Request_Aborted` are ever
+sent (section 10.7). Section 23.
+
+### 12.7 Request types
+
+VERIFIED `[h.ldp]`: `MPLSC_NON_EGRESS_ROUTER_REQUEST` = 1,
+`MPLSC_EGRESS_ROUTER_REQUEST` = 2. These are not on the wire; they are the LSP manager's
+classification of a received Label Request, derived from whether the ER TLV is empty.
+
+---
+
 ## 21. The IP forwarding path and the QoS/EXP mapping
 
 ### 21.1 Where MPLS sits
