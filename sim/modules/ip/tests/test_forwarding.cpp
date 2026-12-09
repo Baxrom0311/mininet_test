@@ -686,3 +686,32 @@ TEST_CASE("the harness scripts more than a thousand repetitions without losing o
     CHECK(big == 1500);
     CHECK(small == 1500);
 }
+
+TEST_CASE("an IS-IS PDU is sent out the interface its ICI names") {
+    // The builder's own open issue: ip_encap's IS-IS branch always installs an `ip_rte_req_v4`
+    // ICI (so the PDU can be aimed at one interface) and nothing exercised it. With the ICI now
+    // read, the PDU leaves by the named interface although the destination matches no route.
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    NodeIpConfig peer = router({iface("10.0.2.2", "255.255.255.0")});
+    topo.add("R", r, 0, "isis");
+    topo.add("P", peer, 0, "isis");
+    topo.connect("R", 1, "P", 0, SimTime::from_ms(1));
+
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.9.9";  // no route anywhere
+    s.out_intf = 1;
+    s.payload_bits = 8000;
+    topo.node("R").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+
+    const ModuleData* rd = topo.data("R");
+    const ModuleData* pd = topo.data("P");
+    REQUIRE(rd != nullptr);
+    REQUIRE(pd != nullptr);
+    CHECK(rd->forwarded_packets == 1);
+    CHECK(rd->drops_by_reason.empty());
+    // It reached the peer, which has no route for 10.0.9.9 either and says so.
+    CHECK(pd->drops_by_reason.at(DropReason::NoRouteToDestination) == 1);
+}
