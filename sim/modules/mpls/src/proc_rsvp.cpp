@@ -511,6 +511,17 @@ void Rsvp::act_process_path_msg() {
         me.hop_address = fields_.hop;
         ps.record_route->hops.push_back(me);
     }
+
+    // A Path for a session this node already has state for REFRESHES that state; only a new one
+    // is forwarded on at once, because the node's own refresh pass is what re-sends it
+    // afterwards (spec 15.7). Without that rule a chain would multiply every refresh.
+    auto existing = std::find_if(path_states_.begin(), path_states_.end(),
+                                 [&](const PathState& old) { return old.lsp_name == ps.lsp_name; });
+    if (existing != path_states_.end()) {
+        ps.out_intf_list = existing->out_intf_list;
+        *existing = ps;
+        return;
+    }
     path_states_.insert(path_states_.begin(), ps);
 
     if (ps.explicit_route.hops.empty()) {
@@ -547,6 +558,12 @@ void Rsvp::act_send_label() {
     // The state the Path message just created is at the TAIL of the list in the reference model's
     // ordering; ours inserts at the head, so the newest state is the head.
     PathState& ps = path_states_.front();
+    // The egress answers a session once; a refreshed Path only extends the state.
+    for (ResvState& rs : resv_states_) {
+        if (rs.lsp_name != ps.lsp_name) continue;
+        rs.exp_time = module().now().seconds() + refresh_timer_ * lifetime_multiplier_;
+        return;
+    }
     ResvState rs;
     rs.session = ps.session;
     rs.sender = ps.sender;
@@ -614,6 +631,11 @@ void Rsvp::act_process_resv_msg() {
 
     const bool ingress = ps.previous_hop.is_unspecified();
     PathObject* lsp = nd_->paths != nullptr ? nd_->paths->by_name(ps.lsp_name) : nullptr;
+    for (ResvState& rs : resv_states_) {
+        if (rs.lsp_name != ps.lsp_name) continue;
+        rs.exp_time = module().now().seconds() + refresh_timer_ * lifetime_multiplier_;
+        if (ingress) return;  // the head end installs its forwarding state exactly once
+    }
 
     if (ingress) {
         // The head end: build the push NHLFE and the FTN entries. The outgoing interface is the
@@ -702,9 +724,15 @@ void Rsvp::act_process_resv_msg() {
             }
         }
     } else {
-        for (const ResvState& rs : resv_states_) {
-            if (rs.lsp_name == ps.lsp_name) my_label = rs.lsp_label;
+        // The Resv direction of an LSP state is refreshed implicitly by the expiry reset of the
+        // refresh pass, never by a message (spec 15.7, 23 item 28), so a repeated Resv for a
+        // session this node already answered is absorbed here.
+        for (ResvState& rs : resv_states_) {
+            if (rs.lsp_name != ps.lsp_name) continue;
+            my_label = rs.lsp_label;
+            rs.exp_time = module().now().seconds() + refresh_timer_ * lifetime_multiplier_;
         }
+        return;
     }
 
     // Forward the Resv upstream with our own label.

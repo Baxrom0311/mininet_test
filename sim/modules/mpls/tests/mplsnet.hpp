@@ -151,6 +151,16 @@ public:
 
     LdpShared* ldp_of(const std::string& name) { return ldp_shared_of(router(name).ldp); }
 
+    // The live root process of a module, so a test can read the state a process owns.
+    template <class T>
+    T* process_of(process::ObjId module) {
+        process::ProcessorModule* m = net_.module(module);
+        if (m == nullptr) return nullptr;
+        return dynamic_cast<T*>(m->process(m->root()));
+    }
+    Rsvp* rsvp_of(const std::string& name) { return process_of<Rsvp>(router(name).rsvp); }
+    MplsMgr* mgr_of(const std::string& name) { return process_of<MplsMgr>(router(name).mpls); }
+
     process::KpStatus run(SimTime end, bool final = true) { return net_.run_until(end, final); }
 
 private:

@@ -26,7 +26,8 @@ add_executable(netlab_mpls_tests
     tests/test_forward.cpp
     tests/test_ldp.cpp
     tests/test_rsvp_msg.cpp
-    tests/test_processes.cpp)
+    tests/test_processes.cpp
+    tests/test_rsvp_proc.cpp)
 target_include_directories(netlab_mpls_tests PRIVATE tests)
 target_link_libraries(netlab_mpls_tests PRIVATE netlab_mpls Catch2::Catch2WithMain)
 add_test(NAME netlab_mpls_tests COMMAND netlab_mpls_tests)
