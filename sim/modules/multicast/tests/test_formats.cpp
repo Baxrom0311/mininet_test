@@ -184,8 +184,6 @@ TEST_CASE("acceptance 20: the hello option is {type 1, length 2, value 105}") {
     CHECK(h->option_type == 1);
     CHECK(h->option_len == 2);
     CHECK(h->option_value == 105.0);
-    pim_body_release(pk);
-    CHECK(pim_body_get(pk) == nullptr);
 }
 
 TEST_CASE("acceptance 5 and 6: join/prune sizes") {
@@ -286,7 +284,7 @@ TEST_CASE("acceptance 8: a register costs 64 bits plus the encapsulated datagram
     CHECK(netlab::ip::dgram_get(*inner)->tos == 5);
 }
 
-TEST_CASE("the body store hands out per-module handles and releases them") {
+TEST_CASE("the body store hands out per-module handles") {
     PimBodyStore::instance().clear();
     Env e;
     auto a = e.pim(PimType::Hello);
@@ -297,15 +295,18 @@ TEST_CASE("the body store hands out per-module handles and releases them") {
     CHECK((ha >> 32) == 4u);
     CHECK((hb >> 32) == 9u);
     CHECK(PimBodyStore::instance().size() == 2);
-    // Replacing a body releases the old one.
+    // Replacing the body of a packet still being built releases the old one; the sender is the
+    // only owner, so this is the one place a body may be dropped early.
     pim_body_set(a, 4, RegisterBody{});
     CHECK(PimBodyStore::instance().size() == 2);
-    pim_body_release(a);
-    pim_body_release(b);
+    PimBodyStore::instance().clear();
     CHECK(PimBodyStore::instance().size() == 0);
 }
 
-TEST_CASE("a packet copy shares the body, and the format is unchanged by a copy") {
+// Correction 29.12. Every copy of one multicast control datagram carries the same handle, so a
+// receiver must never take the body away from the other receivers of the same datagram. This is
+// the unit-level half of the regression; the shared-segment half is in test_pim.cpp.
+TEST_CASE("a packet copy shares the body, and reading one copy leaves the others intact") {
     PimBodyStore::instance().clear();
     Env e;
     auto a = e.pim(PimType::JoinPrune);
@@ -313,9 +314,34 @@ TEST_CASE("a packet copy shares the body, and the format is unchanged by a copy"
     b.hold_time = kInfiniteHoldtime;
     pim_body_set(a, 2, b);
     auto copy = a;
+    auto copy2 = a;
     const auto body = pim_body_get(copy);
     REQUIRE(body != nullptr);
     CHECK(std::get_if<JoinPruneBody>(body.get())->hold_time == kInfiniteHoldtime);
-    pim_body_release(a);
-    CHECK(pim_body_get(copy) == nullptr);
+    // The first receiver is done with its copy; the second must still see the message.
+    const auto again = pim_body_get(copy2);
+    REQUIRE(again != nullptr);
+    CHECK(std::get_if<JoinPruneBody>(again.get())->hold_time == kInfiniteHoldtime);
+    CHECK(pim_body_get(a) != nullptr);
+}
+
+// The store is bounded: a sender that nobody listens to cannot grow it without end.
+TEST_CASE("the body store evicts a sender's oldest bodies instead of growing without end") {
+    PimBodyStore::instance().clear();
+    Env e;
+    const std::size_t cap = PimBodyStore::kMaxLiveBodiesPerModule;
+    std::uint64_t first = 0;
+    for (std::size_t i = 0; i < cap + 50; ++i) {
+        auto pk = e.pim(PimType::Hello);
+        const std::uint64_t h = pim_body_set(pk, 11, HelloBody{});
+        if (i == 0) first = h;
+    }
+    CHECK(PimBodyStore::instance().size() == cap);
+    CHECK(PimBodyStore::instance().get(first) == nullptr);
+    // A second sender has its own ring.
+    auto other = e.pim(PimType::Hello);
+    const std::uint64_t h2 = pim_body_set(other, 12, HelloBody{});
+    CHECK(PimBodyStore::instance().size() == cap + 1);
+    CHECK(PimBodyStore::instance().get(h2) != nullptr);
+    PimBodyStore::instance().clear();
 }

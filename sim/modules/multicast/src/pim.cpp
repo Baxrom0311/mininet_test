@@ -599,7 +599,6 @@ void PimSm::hello_msg() {
         node_->log.write(LogKind::PimProtocolWarning, now_time(),
                          "a hello arrived on interface " + std::to_string(pkt_recvd_intf_) +
                              " where PIM-SM is not enabled");
-        pim_body_release(*pim_pk_);
         (void)op_pk_destroy(*pim_pk_);
         pim_pk_.reset();
         if (dgram_.has_value()) (void)op_pk_destroy(*dgram_);
@@ -614,14 +613,24 @@ void PimSm::hello_msg() {
         (void)op_sim_end("ip_pim_sm: no DR information found", node_->setup.node_name);
         return;
     }
-    double holdtime = 105.0;
-    if (const auto body = pim_body_get(*pim_pk_); body != nullptr) {
-        if (const auto* hello = std::get_if<HelloBody>(body.get()); hello != nullptr) {
-            // The option value is a double carrying seconds; the receiver reads it into an int.
-            holdtime = static_cast<double>(static_cast<std::int32_t>(hello->option_value));
-            if (is_infinite(hello->option_value)) holdtime = kInfiniteHoldtime;
-        }
+    // The reference model reads the holdtime option straight out of the body with no fallback,
+    // so a Hello without one is an internal error, not a message with a default holdtime
+    // (correction 29.12). Guessing a holdtime here is what hid the shared-body defect.
+    const auto body = pim_body_get(*pim_pk_);
+    const auto* hello = body != nullptr ? std::get_if<HelloBody>(body.get()) : nullptr;
+    if (hello == nullptr) {
+        node_->log.write(LogKind::PimInternalError, now_time(),
+                         "a PIM Hello arrived on interface " + std::to_string(pkt_recvd_intf_) +
+                             " with no holdtime option: the message body is missing");
+        (void)op_pk_destroy(*pim_pk_);
+        pim_pk_.reset();
+        if (dgram_.has_value()) (void)op_pk_destroy(*dgram_);
+        dgram_.reset();
+        return;
     }
+    // The option value is a double carrying seconds; the receiver reads it into an int.
+    double holdtime = static_cast<double>(static_cast<std::int32_t>(hello->option_value));
+    if (is_infinite(hello->option_value)) holdtime = kInfiniteHoldtime;
     if (NbrEntry* e = nbrs_.find(nbr); e != nullptr) {
         e->last_update_time = now_time();
         e->hold_time = holdtime;
@@ -638,7 +647,6 @@ void PimSm::hello_msg() {
         (void)perform_dr_election(nbrs_, drs_, pkt_recvd_intf_,
                                   node_->iface_addr(pkt_recvd_intf_).value_or(netaddr::Ipv4Address{}), false);
     }
-    pim_body_release(*pim_pk_);
     (void)op_pk_destroy(*pim_pk_);
     pim_pk_.reset();
     if (dgram_.has_value()) (void)op_pk_destroy(*dgram_);
@@ -800,7 +808,6 @@ void PimSm::all_spt_entries_oif_remove(netaddr::Ipv4Address grp, std::int32_t if
 void PimSm::join_prune_msg() {
     const auto cleanup = [this] {
         if (pim_pk_.has_value()) {
-            pim_body_release(*pim_pk_);
             (void)op_pk_destroy(*pim_pk_);
             pim_pk_.reset();
         }
@@ -820,6 +827,11 @@ void PimSm::join_prune_msg() {
     const auto body = pim_body_get(*pim_pk_);
     const auto* m = body != nullptr ? std::get_if<JoinPruneBody>(body.get()) : nullptr;
     if (m == nullptr) {
+        // Not a silent drop: a Join/Prune always carries a body, so a missing one is an internal
+        // error. Swallowing it is what hid the shared-body defect (correction 29.12).
+        node_->log.write(LogKind::PimInternalError, now_time(),
+                         "a PIM Join/Prune arrived on interface " + std::to_string(pkt_recvd_intf_) +
+                             " with no message body");
         cleanup();
         return;
     }
@@ -1444,7 +1456,6 @@ void PimSm::send_register_msg(netaddr::Ipv4Address rp, const packet::Packet& dat
 void PimSm::register_msg() {
     const auto cleanup = [this] {
         if (pim_pk_.has_value()) {
-            pim_body_release(*pim_pk_);
             (void)op_pk_destroy(*pim_pk_);
             pim_pk_.reset();
         }
@@ -1544,7 +1555,6 @@ void PimSm::send_register_stop_msg(netaddr::Ipv4Address src, netaddr::Ipv4Addres
 void PimSm::register_stop_msg() {
     const auto cleanup = [this] {
         if (pim_pk_.has_value()) {
-            pim_body_release(*pim_pk_);
             (void)op_pk_destroy(*pim_pk_);
             pim_pk_.reset();
         }

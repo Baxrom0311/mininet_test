@@ -268,7 +268,8 @@ private:
     void idle_exit() {
         if (intrpt().type == IntrptType::Stream) {
             if (auto pk = op_pk_get(intrpt().strm); pk) {
-                if (is_pim(*pk)) pim_body_release(*pk);
+                // No body release: every copy of one control datagram shares the store entry,
+                // and the sender's ring owns it (correction 29.12).
                 (void)op_pk_destroy(*pk);
             }
             return;

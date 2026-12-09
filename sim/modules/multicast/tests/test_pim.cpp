@@ -771,3 +771,111 @@ TEST_CASE("acceptance 31: the first-hop router registers every datagram until it
     // expressed in terms of its forwards.
     CHECK(p1->routes().at(0).oifs.size() <= 1);
 }
+
+// =================================================================================================
+// correction 29.12: one control datagram, several receivers on one segment
+// =================================================================================================
+namespace {
+
+// A PIM router on a shared segment, with the RP statically configured off-segment.
+McastSetup lan_router(std::string_view addr, std::int32_t hello_holdtime_ms) {
+    McastSetup s = router_setup({{std::string(addr), 24}});
+    s.pim_sim_efficiency = false;
+    s.pim.ifaces[0].hello_holdtime_ms = hello_holdtime_ms;
+    add_static_rp(s, "10.0.0.9");
+    return s;
+}
+
+}  // namespace
+
+TEST_CASE("29.12: every router on a shared segment reads the holdtime its neighbour advertised") {
+    Net net;
+    // R1 advertises 70 s; R2 and R3 leave the attribute at its default (3.5 x hello = 105 s).
+    net.add_node("R1", lan_router("10.0.0.1", 70000));
+    net.add_node("R2", lan_router("10.0.0.2", kAttrDefaultHoldtime));
+    net.add_node("R3", lan_router("10.0.0.3", kAttrDefaultHoldtime));
+    net.add_hub("LAN");
+    net.attach("LAN", 0, "R1", 0);
+    net.attach("LAN", 1, "R2", 0);
+    net.attach("LAN", 2, "R3", 0);
+    net.run(40.0);
+
+    // Whoever the hub serves first used to erase the shared body, leaving the later receivers
+    // with the hard-coded 105 s and so with a wrong DR timeout.
+    for (const char* who : {"R2", "R3"}) {
+        const PimSm* p = net.pim(who);
+        REQUIRE(p != nullptr);
+        const NbrEntry* n = p->neighbours().find(a4("10.0.0.1"));
+        REQUIRE(n != nullptr);
+        INFO(who << " recorded holdtime " << n->hold_time << " for R1");
+        CHECK(n->hold_time == 70.0);
+    }
+    // and a router that left the attribute at its default is recorded as 3.5 x 30 = 105 s
+    const NbrEntry* r2_at_r1 = net.pim("R1")->neighbours().find(a4("10.0.0.2"));
+    REQUIRE(r2_at_r1 != nullptr);
+    CHECK(r2_at_r1->hold_time == 105.0);
+    // No router may report a missing body.
+    for (const char* who : {"R1", "R2", "R3"})
+        CHECK(net.data(who)->log.count(LogKind::PimInternalError) == 0);
+}
+
+TEST_CASE("29.12: a join/prune on a shared segment reaches its addressee, whoever is served first") {
+    // The hub serves its ports in index order, so the two orders put a bystander router and the
+    // addressee first in turn. Both must build the same state.
+    for (const int rp_port : {0, 2}) {
+        Net net;
+        net.add_node("BY", lan_router("10.0.0.1", kAttrDefaultHoldtime));
+        net.add_node("R2", lan_router("10.0.0.2", kAttrDefaultHoldtime));
+        net.add_hub("LAN");
+        net.attach("LAN", rp_port, "R2", 0);
+        net.attach("LAN", rp_port == 0 ? 2 : 0, "BY", 0);
+        // A downstream neighbour on the same segment joins through R2 (the RP is 10.0.0.9).
+        PeerConfig pc;
+        pc.address = a4("10.0.0.9");
+        PeerSend s;
+        s.at = 20.0;
+        s.type = PimType::JoinPrune;
+        s.join_prune.upstream_neighbor_addr = a4("10.0.0.2");
+        s.join_prune.hold_time = 210.0;
+        JoinPruneGroup g;
+        g.grp_addr = a4(kGroup);
+        g.join.push_back(JoinPruneSource{a4("10.0.0.9"), true, true});
+        s.join_prune.groups.push_back(g);
+        pc.sends = {s};
+        const ObjId pnode = *net.net->add_node("P");
+        ModuleAttrs a;
+        a.process_model = std::string(TestPimPeer::kModelName);
+        const ObjId pmod = *net.net->add_module(pnode, "peer", ModuleKind::Processor, a);
+        peer_configs()[pmod] = pc;
+        net.connect(pmod, 0, net.hubs["LAN"], 1);
+        net.run(40.0);
+
+        const PimSm* p2 = net.pim("R2");
+        REQUIRE(p2 != nullptr);
+        INFO("RP on hub port " << rp_port << ", R2 route entries: " << p2->routes().size());
+        REQUIRE(p2->routes().size() == 1);
+        CHECK(classify(p2->routes().at(0)) == EntryType::SharedTree);
+        CHECK(p2->routes().at(0).oifs.size() == 1);
+        // The bystander must not build state from a message addressed to another router.
+        CHECK(net.pim("BY")->routes().size() == 0);
+    }
+}
+
+// The store must not keep one body per control message for the whole run: a Hello reaching a
+// host is destroyed by the membership filter, and nobody releases it.
+TEST_CASE("29.12: the body store stays bounded when nothing consumes the bodies") {
+    Net net;
+    McastSetup r = router_setup({{"10.0.5.1", 24}});
+    r.pim_sim_efficiency = false;
+    add_static_rp(r, "10.0.5.1");
+    net.add_node("R", r);
+    McastSetup h = host_setup({{"10.0.5.2", 24}});
+    net.add_node("H", h);
+    net.link("R", 0, "H", 0);
+    net.run(3000.0);
+    const PimSm* p = net.pim("R");
+    REQUIRE(p != nullptr);
+    CHECK(p->hellos_sent() >= 90);  // one every 30 s
+    INFO("hellos sent: " << p->hellos_sent() << ", bodies retained: " << PimBodyStore::instance().size());
+    CHECK(PimBodyStore::instance().size() <= PimBodyStore::kMaxLiveBodiesPerModule);
+}

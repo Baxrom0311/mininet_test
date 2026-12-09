@@ -19,6 +19,7 @@
 //    and whose payload is the control packet, so the datagram's total size is
 //    160 + (the size the sender computed), which is what OPNET's `original_size` records.
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -142,12 +143,30 @@ struct PimHeader {
 // the bodies live here, shared and immutable. Handles are `(module objid << 32) | counter` with
 // a per-module counter, so a handle never depends on the thread or partition count, and they
 // are never compared, ordered or written to a result -- only looked up.
+//
+// Lifetime (correction 29.12). One control datagram is copied once per receiver -- IP multicast
+// rides Ethernet BROADCAST (spec 5.2), so every station on a segment gets a copy -- and every
+// copy carries the SAME handle, because `op_pk_copy` copies the field value. A receiver must
+// therefore never destroy the entry: doing so empties the message for every other station on the
+// segment. Instead each sending module keeps a bounded ring of its most recent handles and
+// evicts the oldest once it holds more than `kMaxLiveBodiesPerModule`, which is orders of
+// magnitude more than the control messages one module can have in flight. A body that no
+// receiver ever reads (a Hello reaching a host, a Register dropped on the way) is reclaimed by
+// that eviction rather than leaking for the whole run, and `clear()` frees everything between
+// runs. A reader holds a `shared_ptr`, so an eviction can never pull a body out from under it.
 class PimBodyStore {
 public:
+    // Per sending module. One module's in-flight control messages are bounded by its interface
+    // count times the messages of one Join/Prune period, plus one Register per data packet in
+    // transit; 1024 is far above any of that and costs a few tens of kilobytes.
+    static constexpr std::size_t kMaxLiveBodiesPerModule = 1024;
+
     static PimBodyStore& instance();
 
     std::uint64_t put(process::ObjId module, PimBody body);
     std::shared_ptr<const PimBody> get(std::uint64_t handle) const;
+    // Drops one body. Only the sender may do this, and only for a message it has not sent (it is
+    // what `pim_body_set` calls when it replaces the body of a packet it is still building).
     void release(std::uint64_t handle);
     // Drops every stored body (between runs). Handle counters are NOT reset, so a handle is
     // never reused inside one process.
@@ -158,6 +177,8 @@ private:
     mutable std::mutex mu_;
     std::map<std::uint64_t, std::shared_ptr<const PimBody>> bodies_;
     std::map<process::ObjId, std::uint64_t> counters_;
+    // The eviction ring of each sending module, oldest handle first.
+    std::map<process::ObjId, std::deque<std::uint64_t>> live_;
 };
 
 bool is_pim(const packet::Packet& pk);
@@ -168,8 +189,6 @@ bool pim_header_set(packet::Packet& pk, const PimHeader& h);
 // Attaches a body (replacing and releasing any previous one) and returns its handle.
 std::uint64_t pim_body_set(packet::Packet& pk, process::ObjId module, PimBody body);
 std::shared_ptr<const PimBody> pim_body_get(const packet::Packet& pk);
-// Releases the body a packet holds; call it wherever the model destroys the packet.
-void pim_body_release(const packet::Packet& pk);
 // The `data pkt` field of a Register.
 bool pim_data_pkt_set(packet::Packet& pk, const packet::Packet& inner);
 std::optional<packet::Packet> pim_data_pkt_get(const packet::Packet& pk);

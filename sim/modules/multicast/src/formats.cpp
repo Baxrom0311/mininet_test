@@ -154,6 +154,15 @@ std::uint64_t PimBodyStore::put(process::ObjId module, PimBody body) {
     ++counter;
     const std::uint64_t handle = (static_cast<std::uint64_t>(module) << 32) | counter;
     bodies_[handle] = std::make_shared<const PimBody>(std::move(body));
+    // The sender's eviction ring (correction 29.12): a receiver never releases a body, because
+    // every copy of one control datagram shares this entry, so the oldest handles of this module
+    // are what bounds the store.
+    std::deque<std::uint64_t>& ring = live_[module];
+    ring.push_back(handle);
+    while (ring.size() > kMaxLiveBodiesPerModule) {
+        bodies_.erase(ring.front());
+        ring.pop_front();
+    }
     return handle;
 }
 
@@ -171,6 +180,7 @@ void PimBodyStore::release(std::uint64_t handle) {
 void PimBodyStore::clear() {
     const std::lock_guard<std::mutex> lk(mu_);
     bodies_.clear();
+    live_.clear();
 }
 
 std::size_t PimBodyStore::size() const {
@@ -229,12 +239,6 @@ std::shared_ptr<const PimBody> pim_body_get(const packet::Packet& pk) {
     const auto handle = pk.rec().get_uint("message");
     if (!handle || *handle == 0) return nullptr;
     return PimBodyStore::instance().get(*handle);
-}
-
-void pim_body_release(const packet::Packet& pk) {
-    if (!is_pim(pk)) return;
-    const auto handle = pk.rec().get_uint("message");
-    if (handle && *handle != 0) PimBodyStore::instance().release(*handle);
 }
 
 bool pim_data_pkt_set(packet::Packet& pk, const packet::Packet& inner) {
