@@ -26,6 +26,20 @@ Every claim carries one of:
 - **UNVERIFIED** — inferred, or read from a representation whose decoding is not certain. Every
   such claim is also listed in section 26.
 
+This document has since been through an independent fact-check against the same installation by a
+second reader who did not write it. Everything structural — the seven state tables, their
+transition conditions and source/destination states, the constants, the packet and ICI field
+tables, the message-size arithmetic and the acceptance-test numbers — was re-derived from the
+sources rather than taken on trust. The claims that turned out to be wrong have been corrected in
+place: the label free list is FIFO and not LIFO (section 4.2), the LDP session timers default to
+-1.0 rather than 0.0 (section 18.4), `MPLS Parameters.Interface Information.Status` defaults to
+Disabled (section 18.3), `Maximum Reservable BW` defaults to `100%` (section 18.5), the active LDP
+peer reaches `operational` before the passive one (section 9.2), the CSPF-graph error message names
+OSPF correctly (section 7.4), `LSP.Setup Time (seconds)` belongs to the RSVP process
+(section 19.1), and the `Maximum Reservable BW` warning compares a bit rate against 75
+(section 15.6). Five questions the first draft left open were settled from the sources and dropped
+from section 26.
+
 Source tags (all paths relative to `/home/user/opnet_std/std/`):
 
 | tag | file and how it was read |
@@ -55,6 +69,9 @@ Source tags (all paths relative to `/home/user/opnet_std/std/`):
 | `[ici]` | `mpls/mpls_dyn_lsps.ic.m`, `rsvp/rsvp_req.ic.m` (field lists readable as plain `name@type@default@` records) |
 | `[prm]` | the binary `.pr.m` process-model files: attribute trees, enumeration symbol lists and defaults decoded with the same tokenizer |
 | `[nd]` | `mpls/mpls_config.nd.m` (the `MPLS_Config` utility node model) |
+| `[h.ip4]` | `include/ip_addr_v4.h` (the `IpT_Address` representation and its component macros) |
+| `[te.c]` | `ip/ip_te_support.ex.c` (the shared traffic-engineering bandwidth resolver) |
+| `[tpal.c]` | `tpal/tpal_api.ex.c` (`tpal_name_get` and the session primitives) |
 | `inferred` | not directly visible; derived from behaviour. Always also marked UNVERIFIED. |
 
 Table of contents
@@ -470,6 +487,12 @@ TTL rules, all VERIFIED `[mgr.c]`:
 4. The IP TTL is restored from the label only on the pop that empties the stack.
 5. The drop test is `<= 0`, not `== 0`, and it is applied to both the IP TTL and the top label TTL
    after the operation.
+6. **The drop paths leak the label-stack entry pointer.** VERIFIED `[mgr.c]`: on a push or a pop
+   whose decremented entry reaches zero, OPNET frees that entry and breaks out of the switch without
+   clearing the local pointer, so the common post-switch test re-reads freed memory. In practice the
+   freed bytes still hold the zero and the packet is dropped, which is the intended outcome. Our
+   port must set the pointer to null on those paths and reach the same drop decision by construction
+   rather than by luck.
 
 ### 3.5 Forwarding onto the outgoing interface
 
@@ -536,8 +559,16 @@ allocate_new():
 ```
 
 So **the first dynamically allocated label in any label space is 16**, labels are handed out
-strictly increasing while the freed list is empty, and freed labels are reused LIFO (popped from
-the head of the freed list). VERIFIED `[lib.c]`.
+strictly increasing while the freed list is empty, and freed labels are reused **FIFO**: `mpls_label_free`
+appends the freed label at the *tail* of the free list and `mpls_new_label_allocate` takes it from the
+*head*, so the oldest freed label comes back first. VERIFIED `[lib.c]`.
+
+VERIFIED `[lib.c]`, and a trap for anyone who implements label reuse literally: `mpls_label_free`
+also frees the ILM entry's NHLFE-binding list and leaves the pointer null, and the reuse branch of
+`mpls_new_label_allocate` skips entry creation precisely because an entry already exists — so it
+never recreates that list. The next attempt to bind an NHLFE to a reused label therefore operates on
+a null list. Our port must recreate the binding list when it reuses a label; the free list is
+effectively never exercised in the shipped models, which is why the defect is invisible there.
 
 `allocate_static(L)`, used for configured static labels, increments `next_available_max_label` on
 every call and, if `L` is beyond the current end of the ILM vector, appends a *null* placeholder
@@ -548,7 +579,13 @@ per recursion step, so the first dynamic label after static configuration is not
 
 ### 4.3 NHLFE selection: load balancing
 
-VERIFIED `[lib.c]`. Two selectors exist; both take the NHLFE-info list of one FEC or label.
+VERIFIED `[lib.c]`. Two selectors exist, and **which one runs depends on the table, not on
+configuration**: the FTN lookup (`mpls_nhlfe_from_fec_find`, used for an unlabelled arrival at an
+ingress LER) calls the weighted selector, while the ILM lookup (`mpls_nhlfe_from_label_find`, used
+for a labelled arrival) calls the simple one — the weighted call there is present but commented out,
+with a note doubting the renormalisation code. So load balancing happens only at the ingress; a
+transit LSR always takes the tail of its NHLFE list. Both selectors take the NHLFE-info list of one
+FEC or label.
 
 ```
 simple_selection_function(list):
@@ -626,6 +663,11 @@ two addresses as **unsigned 32-bit integers** (the raw IPv4 address value, not a
 null source or destination address range becomes `0.0.0.0` before formatting, i.e. the literal `0`.
 Unspecified integer components are -1 (section 2.2) and an unspecified interface is -1.
 
+VERIFIED `[h.ip4]`: `IpT_Address` is a plain `unsigned int` holding the address as
+`(c0 << 24) | (c1 << 16) | (c2 << 8) | c3` — most significant octet first, as the accessor macro
+`IP_ADDRESS_COMPONENT_GET(addr, i) = (addr >> (24 - 8*i)) & 255` shows. So 10.0.0.1 formats as
+`167772161` and 10.0.1.1 as `167772417`. This settles the only open question acceptance test 4 had.
+
 FEC identity in OPNET is therefore a seven-tuple matched by exact string equality in the FTN hash
 table — there is no longest-prefix match and no mask. That is a large simplification versus
 RFC 5036, where a FEC element is an address prefix; section 23 records it.
@@ -662,8 +704,44 @@ changing that value. `mpls_support_traffic_trunk_info_create (trunk_name, traffi
 mbs, action, remark_value)` is the constructor, and `mpls_support_traffic_trunk_activate` turns a
 trunk definition into a running instance. VERIFIED `[h.mpls]`.
 
-UNVERIFIED: the exact bucket arithmetic of `mpls_support_traffic_conformance_check` — the function
-body was not read in this pass. Listed in section 26.
+VERIFIED `[sup.c]`, `mpls_support_traffic_conformance_check` — the exact arithmetic, which our port
+must reproduce sample for sample:
+
+```
+conformance_check(pkt, inst) -> MplsT_TC_Action:
+    now  = current time
+    prof = inst.trunk.traffic_profile
+    pol  = inst.trunk.policy_action
+    size = total packet size in bits                       # op_pk_total_size_get
+    dt   = now - inst.last_update_time
+    inst.bucket_size      += prof.avg_bit_rate * dt        # committed bucket
+    inst.peak_bucket_size += prof.max_bit_rate * dt        # peak bucket
+    if inst.bucket_size      > prof.max_burst_size:  inst.bucket_size      = prof.max_burst_size
+    if inst.peak_bucket_size > prof.peak_burst_size: inst.peak_bucket_size = prof.peak_burst_size
+    inst.last_update_time = now                            # advanced on EVERY packet, conforming or not
+    if size <= inst.peak_bucket_size and size <= inst.bucket_size:
+        inst.bucket_size      -= size
+        inst.peak_bucket_size -= size
+        inst.last_packet_time = now
+        inst.pkt_traffic_class = inst.trunk.traffic_class
+        return TRANSMIT
+    else:
+        if pol.action == TRANSMIT_REMARKED and pol.remark_value != -1:
+            inst.pkt_traffic_class = pol.remark_value
+        else:
+            inst.pkt_traffic_class = inst.trunk.traffic_class
+        return pol.action
+```
+
+Five details that are easy to get wrong, all VERIFIED `[sup.c]`: the committed bucket fills at
+`avg_bit_rate` and is capped by `max_burst_size` while the peak bucket fills at `max_bit_rate` and is
+capped by `peak_burst_size`; both buckets must have room for the whole packet, so the verdict is the
+**conjunction** of the two tests; a non-conforming packet consumes no tokens from either bucket;
+`last_update_time` advances on every packet while `last_packet_time` advances only on a conforming
+one, and `last_packet_time` is never read by this function; and the remark value is applied only
+when the action is exactly `MplsC_TC_Action_Transmit_Remarked` *and* the remark value is not the
+`MplsC_Default_Remark_Value` sentinel -1, otherwise the trunk's own traffic class is used and the
+configured action is still returned.
 
 ### 5.3 TE bindings
 
@@ -795,7 +873,7 @@ VERIFIED `[ldpmgr.c]` — four states.
 | # | state | kind | enter executive |
 |---|---|---|---|
 | 3 | `init` | forced | initialise state variables |
-| 0 | `init1` | unforced | while fewer than `MPLSC_LOWER_LAYER_INIT_INTRPT_COUNT` = **6** lower-layer-init interrupts have been seen, schedule another self interrupt at delay `0.0` with code `MPLSC_LOWER_LAYER_INIT_WAIT` = -1 and count it (error-exit if the event cannot be scheduled); once the sixth has passed, register LDP in the process registry (once). Then initialise the memory handles, register the record-route callback for the `ldp_pdu` format (once), and **disable** both `OPC_INTRPT_FAIL` and `OPC_INTRPT_RECOVER` |
+| 0 | `init1` | unforced | while fewer than `MPLSC_LOWER_LAYER_INIT_INTRPT_COUNT` = **6** lower-layer-init interrupts have been seen, schedule another self interrupt at **absolute simulation time `0.0`** (not a delay — the call is `op_intrpt_schedule_self (0.0, …)`, which only works because all of this happens at time 0) with code `MPLSC_LOWER_LAYER_INIT_WAIT` = -1, and count it (error-exit if the event cannot be scheduled); the registry registration happens on the activation *after* the sixth, i.e. the seventh run of this executive, and registers LDP in the process registry (once). Then initialise the memory handles, register the record-route callback for the `ldp_pdu` format (once), and **disable** both `OPC_INTRPT_FAIL` and `OPC_INTRPT_RECOVER` |
 | 2 | `init2` | unforced | log a warning if fast reroute is configured with LDP; decide whether this node is an ingress LER; read the scenario's dynamic-LSP signalling protocol; **if the node is not an ingress LER, or the protocol is not CR-LDP, schedule a self interrupt now with code `MPLSC_SELF_INIT2_START` = -3** (otherwise wait for the remote interrupt from `mpls_mgr`) |
 | 1 | `wait` | unforced | (empty) |
 
@@ -885,10 +963,12 @@ VERIFIED `[ldpmgr.c]` and worth flagging: the manager also *writes* the node att
 `failure intrpts` and `recovery intrpts` to `OPC_INTRPT_NETWORK_WIDE`, i.e. LDP opts the whole node
 into network-wide failure notification.
 
-UNVERIFIED but observed `[ldpmgr.c]`: the error text emitted when the CSPF-graph lookup fails names
-the MPLS manager rather than OSPF — a message/condition mismatch in OPNET. Our port should emit a
-message that names the process it actually looked for. Also note the hard dependency: **CR-LDP with
-CSPF requires OSPF on the node**; there is no IS-IS branch in this file.
+VERIFIED `[ldpmgr.c]`: the error text emitted when the CSPF-graph lookup fails does name OSPF (it
+says no OSPF process was found on this node); only the *comment* above the test mentions the MPLS
+manager, a copy-paste leftover with no effect. The hard dependency is real, though: **CR-LDP with
+CSPF requires OSPF on the node**, there is no IS-IS branch in this file, and the test is
+`exactly one` OSPF process record, not `at least one`. The IP lookup is likewise `exactly one`
+while the TPAL-map lookup is `at least one`.
 
 ### 7.5 Per-interface LDP status
 
@@ -956,17 +1036,25 @@ last router receives an empty list. VERIFIED `[ldpmgr.c] [lspmgr.c]`.
 ### 7.9 Active/passive role
 
 VERIFIED `[ldpmgr.c]`, `mpls_ldp_mgr_session_role_determine`: the roles are decided by a plain
-**string comparison of the two TPAL node names**. If the peer's name sorts strictly after ours we
-are *passive*, otherwise we are *active*. (The comment in the file says this ought to be based on
-IP addresses.) Section 23 records the deviation from RFC 5036, which compares transport addresses
+**string comparison of two node names**. If the peer's name sorts strictly after ours we are
+*passive*, otherwise we are *active*. (The comment in the file says this ought to be based on IP
+addresses.) Section 23 records the deviation from RFC 5036, which compares transport addresses
 numerically.
 
 ```
 role(peer_name) = (strcmp(peer_name, my_name) > 0) ? Passive : Active
 ```
 
-Note the tie case: identical names give `Active` for both, which cannot occur with unique node
-names.
+Two details our port must not lose, both VERIFIED `[ldpmgr.c] [tpal.c]`:
+
+- The two strings come from **different sources**. `peer_name` is the `router_name` the peer put in
+  its LDP identifier, which the peer took from `tpal_name_get`, i.e. from its TPAL module's
+  `Address` attribute; `my_name` is this node's hierarchical name from `oms_tan_hname_get`. The two
+  coincide whenever the TPAL address is left at the node name, which is the shipped default, but the
+  comparison is not symmetric if a node's TPAL address is set by hand or if nodes sit at different
+  depths in the subnet hierarchy. Our port should compare the two advertised LDP router names and
+  record this asymmetry as a deliberate difference.
+- The tie case: identical names give `Active` for both, which cannot occur with unique node names.
 
 ### 7.10 Starting a session
 
@@ -1023,9 +1111,9 @@ discovery_init():
 
     # session parameters
     sess_keepalive_hold_time = row."Session Configuration"[0]."Hold Time/Timeout"
-    if it is exactly 0.0: force it to -1.0                 # a zero would stall the simulation
+    if it is exactly 0.0: force it to -1.0                 # see the note under the table
     sess_keepalive_interval  = row."Session Configuration"[0]."Keepalive Interval"
-    if it is exactly 0.0: force it to -1.0
+    if it is exactly 0.0: force it to -1.0                 # same
 
     # recovery parameters
     link_failure_detection = row."Recovery Configuration"[0]."Link Failure Detection"
@@ -1049,7 +1137,11 @@ discovery_init():
 Four clamped values our port must reproduce exactly, all VERIFIED `[ldpmgr.c]`:
 hold time `== 0 -> -1.0`, keepalive interval `== 0 -> -1.0`, hello hold time `<= 0 -> 1000000.0`,
 hello interval `<= 0 -> 20.0`. Note the asymmetry: the session values are only corrected for an
-exact zero, the discovery values for anything non-positive.
+exact zero, the discovery values for anything non-positive. All four clamps exist because a zero
+there would leave a timer that either never fires or fires without advancing time; OPNET's own
+comments say as much. With the shipped defaults only the two discovery clamps can ever matter, and
+even those only if a user types a zero: section 18.4 shows that the two session values already
+arrive as -1.0.
 
 VERIFIED `[h.ldp]`, targeted-hello modes: `MplsC_LDP_No_Targeted_Hellos` = -1,
 `MplsC_LDP_Send_Targeted_Hellos` = 0, `MplsC_LDP_Send_And_Rcv_Targeted_Hellos` = 1.
@@ -1060,7 +1152,7 @@ VERIFIED `[disc.c]` — three states.
 
 | # | state | kind | enter executive |
 |---|---|---|---|
-| 0 | `init` | unforced | learn own module and node id and TPAL name; set `common_tlv_index = -1`; read the `MplsT_LDP_Discovery_Info` argument block (interval, hold time, start/end time, mode, both streams, remote address), free it, and schedule a self interrupt at `now + hello_start_time` |
+| 0 | `init` | **forced** | learn own module and node id and TPAL name; set `common_tlv_index = -1`; read the `MplsT_LDP_Discovery_Info` argument block (interval, hold time, start/end time, mode, both streams, remote address), free it, and schedule a self interrupt at `now + hello_start_time` |
 | 2 | `open` | unforced | build a session cookie whose `prohandle` is this process and whose `protocol` is `"udp"`, and open an **active** UDP session to the remote address on port 646, keeping the ICI TPAL returns |
 | 1 | `wait` | unforced | (empty) |
 
@@ -1073,11 +1165,23 @@ VERIFIED `[disc.c]` — three states.
 
 `HELLO_SEND` is `self interrupt with code Send_Hello_Message (-1)`. VERIFIED `[disc.c]`.
 
-Note the `init` enter executive schedules an interrupt at `now + hello_start_time` but the
-`init -> open` transition is a *forced* default, so the process reaches `open` immediately and that
-scheduled interrupt is consumed later in `open`. The first hello therefore goes out when TPAL
-reports the session established, not at `hello_start_time`. UNVERIFIED consequence (it depends on
-when TPAL answers); listed in section 26.
+The timing of the first hello follows from the split of work between the three executives, and is
+worth spelling out because it is the whole point of the `open` state. VERIFIED `[disc.c]` and from
+the executive slots stored in `mpls_discovery_mgr.pr.m`:
+
+1. `init` is forced, so at process-creation time its enter executive runs, schedules the start
+   interrupt at `now + hello_start_time`, and the process falls straight through to `open`.
+2. `open`'s **enter** executive runs immediately too: the UDP session is opened at creation time,
+   independently of `hello_start_time`. The process then blocks.
+3. At `now + hello_start_time` that interrupt arrives and runs `open`'s **exit** executive, which
+   reads the session status and schedules the `Send_Hello_Message` interrupt at the current time.
+   `ESTAB` then holds and the process moves to `wait`, consuming the start interrupt.
+4. The zero-delay `Send_Hello_Message` interrupt arrives in `wait` and fires `HELLO_SEND`.
+
+So the first hello goes out at **`hello_start_time`** (in the same simulated instant, one event
+later), and every later one at `+ inter_hello_interval`. Note the consequence of step 2: `open` has
+only the `ESTAB` arc, so if TPAL ever reported anything other than an established session at step 3
+the FSM would have no transition to take.
 
 ### 8.3 Hello send
 
@@ -1288,9 +1392,12 @@ openrec: as above -> operational
 ```
 
 So the handshake is: active Init -> passive Init + KeepAlive -> active KeepAlive -> both
-operational. The **passive side reaches `operational` one message earlier than the active side**
-(it is driven to `openrec` by the Initialization it received, and to `operational` by the active
-side's KeepAlive). VERIFIED `[sess.c]`.
+operational. Both sides need exactly two received messages (an Initialization, then a KeepAlive) to
+reach `operational`, but they do **not** get there at the same time: the passive side answers with
+its Initialization and its KeepAlive back to back in one executive, so the active side's two
+messages arrive together and the **active side reaches `operational` first**; the passive side has
+to wait for the active side's KeepAlive, which the active side only sends after processing the
+passive side's Initialization, i.e. one message delay later. VERIFIED `[sess.c]`.
 
 VERIFIED `[sess.c]`: an Initialization is only accepted if the sender already has a hello adjacency
 in this node's table — the single acceptance criterion. There is no version check, no PDU-length
@@ -1616,10 +1723,13 @@ local end* of the adjacency the packet arrived on.
 VERIFIED `[h.ldp]`, the parent-to-child memory:
 `MplsT_LDP_Topo_Info = { mpls_ldp_session_table, ip_module_dptr, per_iface_ldp_array, out_strm, in_strm }`.
 VERIFIED `[ldpmgr.c]`, `mpls_ldp_topo_start`: the manager fills it with
-`in_strm = strm_to_tpal` and `out_strm = strm_from_tpal` — i.e. **the two stream indices are
-swapped** relative to how the discovery and session children are given them. The child then uses
-its own `strm_to_tpal` state variable for sending, so our port must check which of the two it
-actually means rather than trusting the field names. Listed in section 26.
+`in_strm = strm_to_tpal` and `out_strm = strm_from_tpal` — i.e. **the two field names are swapped**
+relative to how the discovery and session children are given them. VERIFIED `[ldptopo.c]`: the
+child's own initialisation then copies `strm_to_tpal = parent.in_strm` and
+`strm_from_tpal = parent.out_strm`, so the second swap undoes the first and the child really does
+send on the manager's `strm_to_tpal`, which is the correct stream towards TPAL. Only the two field
+names in `MplsT_LDP_Topo_Info` are wrong; nothing observable is. Our port should name them
+correctly and keep the same effective wiring.
 
 ### 11.3 The FEC used by topology LDP
 
@@ -2550,10 +2660,10 @@ for each IP interface:
         force this interface's classical RSVP status to DISABLED
         # so that classical RSVP sessions cannot eat the bandwidth the LSPs need
     if RSVP is enabled on the interface:
-        max_res_bw = resolve ("Maximum Reservable BW",
-                              gateway ? iface.user_metrics.bandwidth
-                                      : iface.link_bandwidth)
-        if max_res_bw > 75.0: write the "max reservable bandwidth too high" log message
+        basis = gateway ? iface.user_metrics.bandwidth : iface.link_bandwidth
+        max_res_bw, max_res_bw_percent = resolve ("Maximum Reservable BW", basis)
+        if gateway:                                 # the warning exists only on this branch
+            if max_res_bw > 75.0: write the "max reservable bandwidth too high" log message
         if "Maximum Bandwidth Per Flow" == "-1":
             per-flow limit = the overall limit
         else:
@@ -2561,12 +2671,21 @@ for each IP interface:
         store both as PERCENTAGES in the interface's RSVP info
 ```
 
-Two VERIFIED facts: enabling MPLS on an interface silently **disables classical RSVP on it** when
-RSVP-TE is in use; and both limits are stored as percentages, with a value given in bit/s converted
-to a percentage of the interface bandwidth, so the stored quantity is a fraction of the link rate.
-The comparison `max_res_bw > 75.0` is against the resolved value, which for a percentage-style
-setting is the percentage — a bit/s-style setting therefore trips the warning for any link above
-75 bit/s. UNVERIFIED consequence; listed in section 26.
+The resolver is `ip_te_rsvp_max_reservable_bw_get (bw_str, link_bw, &bw_percent)`,
+VERIFIED `[te.c]`: if the string contains a `%` it strips the sign, reads the number
+as the percentage and returns `percentage * link_bw / 100`; otherwise it reads the number as an
+absolute bit rate and returns it, deriving `bw_percent = bw / link_bw * 100`. **The return value is
+always a bit rate, and the percentage only ever leaves through the out-parameter.**
+
+Three VERIFIED facts to copy: enabling MPLS on an interface silently **disables classical RSVP on
+it** when RSVP-TE is in use; both limits are stored in the interface's RSVP info as *percentages*,
+so the stored quantity is a fraction of the link rate whichever way the user wrote it; and the
+warning test `max_res_bw > 75.0` compares the **absolute bit rate** against the bare number 75, not
+the percentage against 75 %. The test is therefore true for every interface with more than 75 bit/s
+of reservable bandwidth — i.e. for every realistic configuration — so the log message is emitted on
+essentially every RSVP-enabled gateway interface and carries no information. Our port should
+implement the intended comparison (`max_res_bw_percent > 75.0`) and record the difference, because
+copying the defect would mean copying a guaranteed log line into every run.
 
 ### 15.7 Refresh and cleanup
 
@@ -2823,8 +2942,8 @@ configured value.
 | LDP link hello interval | `mpls_discovery_mgr` | 20.0 s | `<= 0` becomes 20.0 | send the next hello; stop if `now + interval >= LDP Discovery End Time` |
 | LDP link hello hold time | `mpls_ldp_mgr` per adjacency | 1000000.0 s | `<= 0` becomes 1000000.0 | `mpls_ldp_mgr_timer_expires`: tear the adjacency down. Restarted on every hello with `min(local, remote)` |
 | LDP targeted hello interval / hold time | `mpls_discovery_mgr` | 0.0 / 0.0 | none | (both defaults are 0 and are documented as not affecting DES performance) |
-| LDP keepalive interval | `mpls_session_mgr` | 0.0, symbol `No Keepalive Messages` | `== 0.0` becomes -1.0, which disables keepalives entirely | send a KeepAlive and reschedule |
-| LDP keepalive hold time | `mpls_ldp_mgr` per adjacency | 0.0, symbol `None` | `== 0.0` becomes -1.0 | `mpls_ldp_mgr_timer_expires`: tear the session down. Restarted on every KeepAlive, but only when the hold time is `> 0` |
+| LDP keepalive interval | `mpls_session_mgr` | **-1.0** (the symbol `No Keepalive Messages`), i.e. keepalives off | `== 0.0` becomes -1.0; never fires at the default | send a KeepAlive and reschedule; a negative interval sends nothing at all |
+| LDP keepalive hold time | `mpls_ldp_mgr` per adjacency | **-1.0** (the symbol `None`), i.e. no session timeout | `== 0.0` becomes -1.0; never fires at the default | `mpls_ldp_mgr_timer_expires`: tear the session down. Restarted on every KeepAlive, but only when the hold time is `> 0` |
 | LDP backoff initial / maximum delay | configuration only | 15 s / 120 s | none | UNVERIFIED: no code read uses them |
 | LDP session protection duration | configuration only | `24 Hrs` | none | UNVERIFIED: no code read uses it |
 | LSP retry timer (CR-LDP) | `mpls_ldp_mgr` | simulation attribute `CSPF Retry Timer`, default 45.0 s | none | retry the LSP with the next configured route |
@@ -2879,6 +2998,12 @@ VERIFIED `[sup.c]` (each is read once, lazily, through `op_ima_sim_attr_exists` 
 | `MPLS Configuration Log Message Limit` | integer | **64** | `[notif.c]` |
 | `MPLS LDP Log Message Limit` | integer | **128** | `[notif.c]` |
 
+VERIFIED `[sup.c]`, and a trap: `LSP Start Time` has a **second** reader,
+`mpls_support_lsp_signaling_start_time_get`, which reads the same attribute with the *integer*
+accessor into a static declared `Boolean` and returns it as an `int`. Nothing in the files read calls
+it, but our port must not reproduce the type confusion: the one authoritative reader is
+`mpls_support_lsp_start_time_get`, which reads it as a double with default 150.0.
+
 ### 18.3 Node attribute `MPLS Parameters`
 
 VERIFIED `[prm]` (`mpls_mgr`) for the names, symbol lists and defaults; VERIFIED `[mgr.c]
@@ -2887,7 +3012,7 @@ VERIFIED `[prm]` (`mpls_mgr`) for the names, symbol lists and defaults; VERIFIED
 | attribute | default | symbols | read |
 |---|---|---|---|
 | `Status` | `Disabled` | Enabled, Disabled | yes (`[ldpmgr.c]`) |
-| `Label Space Allocation` | `Global (GLA)` | `Global`, `Interface Specific` | yes (via the IP module's global-label-space flag) |
+| `Label Space Allocation` | `Global (GLA)` | `Global (GLA)`, `Interface Specific` | yes (via the IP module's global-label-space flag) |
 | `EXP <--> PHB` | `Standard Mappings` | (named maps from `MPLS_Config`) | yes |
 | `EXP <--> Drop Precedence` | `Standard Mappings` | | yes |
 | `Fast Reroute Status` | `Use LSP Configuration` | Enabled, Disabled, `Use LSP Configuration` | yes (`[rsvp.c]`) |
@@ -2911,7 +3036,7 @@ Per-interface rows of `MPLS Parameters.Interface Information`, VERIFIED `[prm]`:
 | attribute | default | symbols |
 |---|---|---|
 | `Name` | (read-only) | |
-| `Status` | `Enabled` | Enabled, Disabled (CLI `disable`) |
+| `Status` | **`Disabled`** | Enabled (= 1), Disabled (= 0) (CLI `disable`) |
 | `TE Link Cost` | `Unspecified` | (CLI `traffic-eng administrative-weight` / `cost`) |
 | `Supported Resource Classes` | `Unspecified` | `None` (CLI `traffic-eng attribute-flags` / `admin-group`) |
 | `Bypass Tunnel Configuration` | `Not Used` | compound with up to 5 rows of `LSP Name` (CLI `traffic-eng backup-path tunnel`) |
@@ -2941,8 +3066,8 @@ VERIFIED `[prm]` (`mpls_ldp_mgr`). Compound, one row; `Default` is the row's pre
 | `.Targeted Hello Receive Filters` | `None` | CLI `accept`, `from` | no |
 | `.Backoff Delay` | `Default` | `Initial Delay` 15 s, `Maximum Delay` 120 s (CLI `discovery`) | no |
 | `Session Configuration` | `Default` (alt. `No Keepalive Messages`) | | yes |
-| `.Keepalive Interval` | **0.0**, symbol `No Keepalive Messages` | CLI `keepalive-interval` | yes |
-| `.Hold Time/Timeout` | **0.0**, symbol `None` | CLI `holdtime`, `keepalive-timeout` | yes |
+| `.Keepalive Interval` | symbol `No Keepalive Messages`, whose stored value is **-1.0** | CLI `keepalive-interval` | yes |
+| `.Hold Time/Timeout` | symbol `None`, whose stored value is **-1.0** | CLI `holdtime`, `keepalive-timeout` | yes |
 | `.Protection` | `Disabled` | `Status` Disabled, `Duration` `24 Hrs` (alt. `Infinite`), `For LDP Peers` `All LDP Peers` | no |
 | `Recovery Configuration` | `Default` | | yes |
 | `.Link Failure Detection` | `Through Loss of Signal` | alt. `Through Keepalives` | yes |
@@ -2957,6 +3082,17 @@ VERIFIED `[prm]` (`mpls_ldp_mgr`). Compound, one row; `Default` is the row's pre
 
 The model's own description string says it is based on RFC 3036 and
 `draft-ietf-mpls-cr-ldp-05.txt`. VERIFIED `[prm]`.
+
+**How a symbolic default is stored, and why the two keepalive defaults are -1.0 and not 0.0.**
+VERIFIED `[prm]`: an attribute's default record holds a numeric slot *and* an optional symbol name.
+When the symbol name is present the symbol's own mapped value is the effective default and the
+numeric slot is unused — `Lifetime Multiplier` pins this beyond doubt, because its numeric slot holds
+`0.0` while its symbolic default `3` maps to `3.0`, and 3 is the documented default. The two LDP
+session timers are the same shape: the numeric slot is `0.0`, the symbolic default is
+`No Keepalive Messages` / `None`, and the symbol map gives both of those the value **-1.0**. The
+consequence for our port: with the shipped configuration both values arrive at the code as -1.0,
+keepalives are off from the start, and the `== 0.0 -> -1.0` clamps of section 8.1 are dead defences
+that only fire when a user types a literal 0.
 
 **A discrepancy our port must decide on.** VERIFIED `[prm]`: in 14.5 the `Targeted Hellos`
 attribute inside `Discovery Configuration` is an **Enabled/Disabled toggle** with no sub-rows.
@@ -2990,8 +3126,18 @@ Per-interface rows, VERIFIED `[prm] [rsup.c]`:
 |---|---|---|---|
 | `Name` | (read-only) | | |
 | `RSVP Status` | **`Disabled`** | Enabled, Disabled (CLI `disable`) | yes |
-| `Maximum Reservable BW` | **`75%`** | `75%`, `100%`; a bit/s value may be given instead | yes |
+| `Maximum Reservable BW` | **`100%`** | `75%`, `100%`; a bit/s value may be given instead (the attribute is a *string*, parsed at run time) | yes |
 | `Maximum Bandwidth Per Flow` | **`-1`**, shown as `Maximum Reservable Bandwidth` | a percentage of `Maximum Reservable BW`, or bit/s | yes |
+
+Note the default: `Maximum Reservable BW` ships as **`100%`**, not the `75%` the attribute's own
+description recommends. VERIFIED `[prm]` — the default record stores the string `100%` and the
+symbol list offers `75%` and `100%`.
+
+VERIFIED `[prm]`, and worth one line because it changes a result: the `Lifetime Multiplier` symbol
+**`4` is stored with the value 3.0**, not 4.0 (the symbols are `1`->1.0, `2`->2.0, `3`->3.0,
+`4`->3.0). A user who selects 4 gets a lifetime multiplier of 3. Our port should expose the same four
+choices with the same mapping if a reference run has to match, and say so in its own attribute
+documentation.
 
 So **RSVP is off on every interface by default**, and the five compounds `Preemption`,
 `Authentication`, `Neighbor Configuration`, `Graceful Restart` and `Prefix Filtering` are
@@ -3021,7 +3167,7 @@ compound whose row 0 holds `Protection Scheme` (an integer taking
 `RsvpC_Frr_Protection_Scheme_None` = 0, `_Onetoone` = 1, `_Manytoone` = 2) and
 `Many-to-one Backup Scheme` (an integer taking `RsvpC_Manytoone_Scheme_NA` = -1, `_None` = 0,
 `_Link` = 1, `_Node` = 2). Both are read with the int32 accessor. Their defaults are UNVERIFIED
-for the reason in section 26 item 6.
+for the reason in section 26 item 5.
 
 ---
 
@@ -3029,8 +3175,21 @@ for the reason in section 26 item 6.
 
 ### 19.1 MPLS object statistics
 
-VERIFIED `[lib.c] [mgr.c] [lspmgr.c]` — all registered with `op_stat_obj_reg`, i.e. they are
-*object* statistics attached to the LSP path object or to the link, not module statistics.
+VERIFIED by enumerating every `op_stat_obj_reg` call in `mpls/` and `rsvp/` — these are *object*
+statistics attached to the LSP path object or to the link, not module statistics. Which file
+registers which matters, because an implementation that builds `mpls` before `rsvp` can only reach
+part of the set:
+
+- `[lib.c]` registers the five `LSP.Traffic *` / `LSP.Delay (seconds)` handles and `LSP.Utilization`;
+- `[mgr.c]` registers all seven `Flows.*` handles;
+- `[lspmgr.c]` registers `LSP.LSP Recovery Time (seconds)` (and re-registers `LSP.Traffic In (bits/sec)`);
+- `[ldpmgr.c]` registers `LSP.Traffic Reroute Time (seconds)`;
+- `[rsvp.c]` registers `LSP.Setup Time (seconds)` and its own copies of
+  `LSP.LSP Recovery Time (seconds)` and `LSP.Traffic Reroute Time (seconds)`.
+
+**`LSP.Setup Time (seconds)` is registered only by the RSVP process**; no file under `mpls/`
+mentions it, so a CR-LDP-only run never produces it. The 16 names below are therefore the union over
+the MPLS *and* RSVP processes, not a set any single process owns.
 
 | name | units | registered on | written when |
 |---|---|---|---|
@@ -3039,7 +3198,7 @@ VERIFIED `[lib.c] [mgr.c] [lspmgr.c]` — all registered with `op_stat_obj_reg`,
 | `LSP.Traffic Out (bits/sec)` | bit/s | the LSP object, at the egress | on every pop |
 | `LSP.Traffic Out (packets/sec)` | packet/s | " | " |
 | `LSP.Delay (seconds)` | s | the LSP object, at the egress | on every pop, as `now - packet."MPLS Info".tx_time` |
-| `LSP.Utilization` | fraction | the LSP object | only for a **dynamic** LSP (the code registers it conditionally) |
+| `LSP.Utilization` | fraction | the LSP object | see the note below the table |
 | `LSP.Setup Time (seconds)` | s | the LSP object | when the LSP reaches the established state, as `now - attrs.estab_start_time` |
 | `LSP.LSP Recovery Time (seconds)` | s | the LSP object | when a failed LSP is re-established |
 | `LSP.Traffic Reroute Time (seconds)` | s | the LSP object | when traffic moves to another LSP |
@@ -3050,6 +3209,15 @@ VERIFIED `[lib.c] [mgr.c] [lspmgr.c]` — all registered with `op_stat_obj_reg`,
 | `Flows.Flow Delay (seconds)` | s | " | egress |
 | `Flows.Flow Utilization` | fraction | " | |
 | `Flows.Throughput (bits/sec)` | bit/s | per flow on an outgoing link | |
+
+VERIFIED `[lib.c]`: the six handles in the first six rows — the four `LSP.Traffic *` rates,
+`LSP.Delay (seconds)` and `LSP.Utilization` — are registered **together**, under the single guard
+that the NHLFE's `lsp_objid` is a valid object id, i.e. that the NHLFE belongs to an LSP that has a
+path object behind it. There is no static/dynamic test and no separate condition for
+`LSP.Utilization`; an NHLFE with no path object (a bypass NHLFE built on the fly, for instance)
+carries none of the six. `LSP.Setup Time (seconds)` has the same guard in `[rsvp.c]`. The writers of
+`LSP.Utilization`, `Flows.Flow Utilization` and `Flows.Throughput (bits/sec)` were not read, so
+their sampling rules fall under item 14 of section 26.
 
 VERIFIED `[lib.c]`: the flow statistics are kept in two per-NHLFE string hash tables
 (`nhlfe_in_flows_hash_table_ptr`, `nhlfe_out_flows_hash_table_ptr`, each created with 20 buckets /
@@ -3414,8 +3582,8 @@ compare.
    that value minus one (section 3.4 rule 2). RFC 3443's uniform model decrements once per hop in
    both directions. Our port copies OPNET; acceptance test 7 pins both halves.
 5. Labels are allocated as a strictly increasing integer from 16 upwards per label space, with a
-   LIFO free list; there is no platform label range and no label block management. VERIFIED
-   `[lib.c]`.
+   FIFO free list; there is no platform label range and no label block management, and the reuse
+   path leaves the recycled label's NHLFE binding list null (section 4.2). VERIFIED `[lib.c]`.
 6. CR-LDP always creates `MplsC_Lsp_Type_Dyn_Elsp`; no code path produces a dynamic L-LSP.
    VERIFIED `[lspmgr.c]`.
 
@@ -3610,7 +3778,7 @@ specification and **unimplemented**:
 
 | KP | why MPLS/LDP/RSVP needs it |
 |---|---|
-| `op_stat_obj_reg` | every one of the 16 MPLS object statistics of section 19.1 is registered against the LSP path object or the link, not against a module. Without it the whole MPLS statistics surface is unreachable. **This is the one blocking gap.** |
+| `op_stat_obj_reg` | every one of the 16 LSP/flow object statistics of section 19.1 is registered against the LSP path object or the link, not against a module. Without it the whole MPLS statistics surface is unreachable. **This is the one blocking gap.** |
 | `op_pk_encap_flag_set`, `op_pk_encap_flag_is_set` | the record-route flag set on every Label Request (section 10.3) and the background-utilisation tracer flag tested on every forwarded packet (section 3.3, 3.4) |
 | `op_ima_obj_svar_get` | `mpls_session_mgr` reads its parent's `ldp_topo_prohandle` state variable by name (section 9.5). Our port can avoid this by passing the handle in the parent-to-child memory, but then the KP stays unimplemented and the coverage table should say so deliberately |
 | `op_prg_pmo_define`, `op_prg_pmo_alloc` | OPNET's pooled-memory allocator, used for every LDP session, LSP-manager and RSVP message-fields block. Our allocators can replace it; the decision should be recorded rather than left as a silent gap |
@@ -3678,18 +3846,16 @@ section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.r
    `16`. Allocate three more: expect `17`, `18`, `19`. (Section 4.2.)
 2. **Reserved labels are pre-created.** After `label_space_create`, the ILM has exactly `16`
    entries (indices 0..15) and `next_available_max_label == 16`. (Section 4.2.)
-3. **Freed labels are reused LIFO.** Allocate 16, 17, 18; free 17 then 18; allocate twice. Expect
-   `18` then `17`, and the next allocation after that is `19`. (Section 4.2.)
+3. **Freed labels are reused FIFO.** Allocate 16, 17, 18; free 17 then 18; allocate twice. Expect
+   `17` then `18`, and the next allocation after that is `19` — the free list is appended at the
+   tail and consumed from the head. Also assert that each reused label comes back with a usable
+   (non-null) NHLFE binding list, which is where OPNET's own reuse path is broken (section 4.2).
 4. **FEC name format.** `fec_compute(tos=-1, protocol=6, src=10.0.0.1, dest=10.0.1.1,
    src_port=-1, dest_port=80, in_iface=2)` returns a seven-field `#`-separated string whose first,
    second, fifth, sixth and seventh fields are exactly `-1`, `6`, `-1`, `80`, `2`, and whose third
-   and fourth fields are the two addresses printed as unsigned 32-bit decimals. With the
-   most-significant-octet-first interpretation that is exactly
-   `"-1#6#167772161#167772417#-1#80#2"`. (Section 5.1. The field order, the separator and the
-   `%u` formatting are VERIFIED; which octet order the stored `IpT_Address` uses is item 26.26, so
-   our implementation fixes one order, asserts it in this test, and the reference comparison of
-   test 38 confirms it — the choice only has to be *consistent*, because the string is never
-   parsed back.)
+   and fourth fields are the two addresses printed as unsigned 32-bit decimals, most significant
+   octet first. Expect exactly `"-1#6#167772161#167772417#-1#80#2"`. (Section 5.1; the field order,
+   the separator, the `%u` formatting and the octet order are all VERIFIED.)
 5. **Null ranges become 0.** The same call with both address ranges null returns
    `"-1#6#0#0#-1#80#2"`.
 
@@ -3745,7 +3911,10 @@ section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.r
     of the intuitive reading.)
 19. **Handshake message count.** Two LDP peers with keepalives disabled exchange exactly `2`
     Initialization messages and `2` KeepAlive messages before both sessions are `operational`, and
-    the passive side reaches `operational` strictly before the active side. (Section 9.2.)
+    the **active** side reaches `operational` strictly before the passive side — the passive side
+    sends its Initialization and its KeepAlive in the same executive, so the active side has both of
+    its two required messages one message delay earlier. (Section 9.2. The test exists because the
+    intuitive reading is the other way round.)
 20. **Initialization contents.** The Initialization message's session-parameters TLV has
     `keep_alive_time == 100` and `A == 1`, whatever the configured keepalive interval, and the
     field's declared size is exactly `72` bits. (Section 9.3.)
@@ -3797,7 +3966,8 @@ section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.r
     immediately in priority order), then at `t0 + 45`, `t0 + 45`, `t0 + 45`, then no further
     attempt — exactly `6` label requests and `max_attempts` decremented exactly twice.
     (Section 15.9.)
-31. **Admission control.** An interface with `Maximum Reservable BW` `75%` of a 10 Mbit/s link
+31. **Admission control.** An interface with `Maximum Reservable BW` set to `75%` (the shipped
+    default is `100%`, section 18.5) of a 10 Mbit/s link
     (7.5 Mbit/s) and three LSPs asking 3 Mbit/s each: the first two succeed, the third fails.
     Expect `RSVP.Number of Successful Requests` to end at `2`, `RSVP.Number of Rejected Requests`
     at `1`, and exactly `1` ResvErr with error code `RsvpC_Err_Admis_Cntrl_Fail` (1) and
@@ -3817,9 +3987,10 @@ section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.r
 
 **Statistics and logs**
 
-35. **Statistic name set.** Our implementation registers exactly the 16 MPLS object-statistic
-    names of section 19.1 and exactly the 15 RSVP statistic names of section 19.3, spelled
-    identically, and no others.
+35. **Statistic name set.** Our implementation registers exactly the 16 LSP/flow object-statistic
+    names of section 19.1 and exactly the 15 RSVP module-statistic names of section 19.3, spelled
+    identically, and no others. Of the 16, exactly `15` are reachable with CR-LDP alone;
+    `LSP.Setup Time (seconds)` appears only when the RSVP process is present (section 19.1).
 36. **State counters.** After a refresh tick with 3 path states, 2 resv states and 0 blockade
     states, the three counters read exactly `3`, `2`, `0`. Before the first tick the path and resv
     counters read `0` and the blockade counter has no sample. (Section 19.3.)
@@ -3862,68 +4033,51 @@ needs the live simulator. Each item says what would settle it.
    it as a compound with `Target LSR Name` and `Hello Mode` rows (section 18.4). Settle it by
    enabling targeted hellos in the GUI and counting `mpls_discovery_mgr` children. The defaults of
    `Target LSR Name` and `Hello Mode` are unknown for the same reason.
-3. **When the first hello is actually sent.** The `init` enter executive schedules an interrupt at
-   `now + hello_start_time`, but `init -> open` is a forced default, so that interrupt is consumed
-   in `open` instead; whether the first hello therefore goes out at the TPAL session-established
-   time or at `hello_start_time` depends on TPAL's timing (section 8.2). Settle it by timestamping
-   the first hello.
-4. **Which simulation attribute backs `rsvp_sim_efficiency`, and its default** (section 15.10).
+3. **Which simulation attribute backs `rsvp_sim_efficiency`, and its default** (section 15.10).
    Settle it by listing the simulation attributes of a scenario containing an RSVP node.
-5. **Which simulation attribute backs `mpls_support_lsp_routing_mode_get`, and its default**
+4. **Which simulation attribute backs `mpls_support_lsp_routing_mode_get`, and its default**
    (section 16.3). The function exists and is exported but is called from nothing in the files
    read.
-6. **The defaults of the LSP path object's own attributes** (section 18.6). A path object's
+5. **The defaults of the LSP path object's own attributes** (section 18.6). A path object's
    attribute definitions are not in any `.pr.m` in the extracted library; they live in the LSP
    object's own model definition. Settle it by creating an MPLS LSP in the GUI and reading the
    attribute dialog, or by dumping the object's definition file.
-7. **The exact bucket arithmetic of `mpls_support_traffic_conformance_check`** (section 5.2). The
-   function body was not read in this pass; the dual-bucket structure is certain from the data
-   types but the token accumulation, the clamp and the peak-bucket interaction are not. Settle it
-   by reading that function in `mpls_support.ex.c`.
-8. **Whether the `Maximum Reservable BW > 75` warning compares a percentage or a bit rate**
-   (section 15.6). The comparison is against the resolved value, which for a percentage-style
-   setting is the percentage, so a bit/s-style setting appears to trip the warning for any link
-   above 75 bit/s. Settle it by reading `ip_te_rsvp_max_reservable_bw_get` in `ip_te_support`.
 
 **Inference from an absence**
 
-9. **`MplsT_Label_Stack_Entry.selector` is the RFC 3032 S bit.** Nothing writes it; the
+6. **`MplsT_Label_Stack_Entry.selector` is the RFC 3032 S bit.** Nothing writes it; the
    identification is by elimination (section 4.4).
-10. **Label retention and control mode** (section 23 item 14). The statement that ordered control
+7. **Label retention and control mode** (section 23 item 14). The statement that ordered control
     is implicit in CR-LDP and independent control in topology LDP is our reading of the two code
     paths, not something either file says.
-11. **The consequence of `allocate_static` for a large configured label** (section 4.2): that it
+8. **The consequence of `allocate_static` for a large configured label** (section 4.2): that it
     both pads the ILM with null entries and advances `next_available_max_label` once per recursion
     step. The recursion is plain in the code; the consequence for the first subsequent dynamic
     label was not tested.
-12. **Whether the `IpT_Address_Range` width of a configured FEC is used anywhere**
+9. **Whether the `IpT_Address_Range` width of a configured FEC is used anywhere**
     (section 5.1). `mpls_fec_compute` uses only the base address; no other reader was found, but
     the MPLS VPN and traffic-mapping code was not read exhaustively.
-13. **Whether a link hello's `LDP Identifier` field is really left unset** (section 8.3). The
+10. **Whether a link hello's `LDP Identifier` field is really left unset** (section 8.3). The
     discovery child passes a null local identifier for the broadcast case and
     `mpls_support_ldp_packet_create` only sets the field when one is given; the receiver, however,
     reads that field unconditionally. Either the field is set elsewhere or link-hello processing
     relies on uninitialised data. This is important enough that an implementer should test it in
     the VM before copying either reading.
-14. **Which of the two stream indices `mpls_ldp_topo` actually sends on** (section 11.2). The
-    parent fills `in_strm` with its own `strm_to_tpal` and `out_strm` with `strm_from_tpal`, i.e.
-    swapped relative to the other children, while the child sends on its own `strm_to_tpal` state
-    variable. The child's initialisation was not read closely enough to say which field it copies
-    into which variable.
-15. **The ingress fast-reroute bit test** (section 22.2 step 4): the ingress tests
+11. **The ingress fast-reroute bit test** (section 22.2 step 4): the ingress tests
     `RSVPC_LABEL_RECORDING_DESIRED` where the transit nodes test
     `RSVPC_LOCAL_PROTECTION_DESIRED`. Read as written this looks like a bug. We reproduce it, but
     a reference run that enables label recording without local protection would confirm the
-    behaviour. Note that `rsvp_fast_reroute_flags_in_session_set` always sets the two bits
-    together (section 22.2), so the difference is unobservable with the shipped configuration —
-    which is presumably why it survived. The same function also reads `Protection Scheme` and
+    behaviour. Note that `rsvp_fast_reroute_flags_in_session_set` always sets `LOCAL_PROTECTION_DESIRED`,
+    `LABEL_RECORDING_DESIRED` and `BANDWIDTH_PROTECTION_DESIRED` **together** (section 22.2), so
+    the difference is unobservable with the shipped configuration — which is presumably why it
+    survived. The same function also reads `Protection Scheme` and
     `Many-to-one Backup Scheme` only when the session has an LSP identifier but tests them
     unconditionally afterwards, so a session without one tests uninitialised values; that path is
     unreachable for RSVP-TE, and our port should initialise both to `None` / `NA` and say so.
 
 **Decoding uncertainty in the binary model files**
 
-16. **The non-string records in the `.pr.m` attribute trees.** The tokenizer recovers names, symbol
+12. **The non-string records in the `.pr.m` attribute trees.** The tokenizer recovers names, symbol
     lists, defaults, units, descriptions and CLI mappings as length-prefixed strings, and the
     doubles for the numeric defaults. The interleaved fixed-width records (attribute kind, flags,
     range limits, symbol-map arity) were not decoded. Consequences: where an attribute's default is
@@ -3933,11 +4087,11 @@ needs the live simulator. Each item says what would settle it.
     description text, not from a decoded range record, and a few attributes whose default is a
     symbol with a hidden integer value (notably `Maximum Bandwidth Per Flow`'s `-1`, shown as
     `Maximum Reservable Bandwidth`) are reported as the symbol rather than the stored number.
-17. **The 48-bit size of the `LDP Identifier` field** in `ldp_pdu` (section 12.1) is what the
+13. **The 48-bit size of the `LDP Identifier` field** in `ldp_pdu` (section 12.1) is what the
     format stores, but the structure it carries is a 256-byte name plus an integer, so the declared
     size is a modelling choice rather than a layout. The same applies to every structure field in
     both formats.
-18. **Statistic registration sites were enumerated by their name strings**, not by reading every
+14. **Statistic registration sites were enumerated by their name strings**, not by reading every
     writer. The "written when" column of section 19.1 is therefore reliable for the ingress/egress
     distinction (which comes from the push/pop code read in full) but not exhaustive for
     `LSP.Utilization`, `Flows.Flow Utilization` and `Flows.Throughput (bits/sec)`, whose writers
@@ -3945,37 +4099,42 @@ needs the live simulator. Each item says what would settle it.
 
 **Not examined at all**
 
-19. **BGP/MPLS VPNs.** `mpls_mgr_vpn_packet_process`, `mpls_mgr_pkt_forward_at_egress_pe`,
+15. **BGP/MPLS VPNs.** `mpls_mgr_vpn_packet_process`, `mpls_mgr_pkt_forward_at_egress_pe`,
     `mpls_support_ilm_build_for_vpn_*`, `rsvp_vrf_table_update` and the whole
     `MplsT_Vpn_Stat_Info` statistics group were read only far enough to know where they attach to
     the forwarding path (sections 3.3, 3.4). A VPN specification is a separate document.
-20. **MPLS over ATM and Frame Relay.** The ATM and Frame-Relay label-range objects
+16. **MPLS over ATM and Frame Relay.** The ATM and Frame-Relay label-range objects
     (`RsvpT_ATM_label`, `RsvpT_FR_label`) and the corresponding LDP session-parameter TLVs are
     declared but unused in the files read; the layer-2 MPLS support (`MplsC_LSP_SIGNALING_*`,
     "MPLS Layer-2 support" comments) was not followed.
-21. **6PE.** The `MPLSC_IPV6_LABEL` bottom-label push (section 3.4) is documented here because it
+17. **6PE.** The `MPLSC_IPV6_LABEL` bottom-label push (section 3.4) is documented here because it
     is on the push path, but nothing else about IPv6 over MPLS was examined.
-22. **`mpls_config`'s own process model.** The utility node's attributes are documented
+18. **`mpls_config`'s own process model.** The utility node's attributes are documented
     (section 18.1) but its process model was not read, so how it parses the FEC specifications, the
     traffic-trunk profiles and the EXP maps, and how the per-node MPLS processes find them, is not
     specified here. `mpls_config.pr.m` has no generated C in the extracted library.
-23. **`ip_te_support`.** The bandwidth reserve/free primitives both signalling protocols depend on
+19. **`ip_te_support`.** The bandwidth reserve/free primitives both signalling protocols depend on
     (sections 10.6, 15.6) live there and were not read; section 24.2 item 4 therefore names the
     interface without pinning its arithmetic.
-24. **The DiffServ-TE class-type machinery.** `dm_mpls_te_diffserv.h` and the `DiffServ TE
+20. **The DiffServ-TE class-type machinery.** `dm_mpls_te_diffserv.h` and the `DiffServ TE
     Parameters` attribute subtree exist; nothing in the data path reads them in the files examined.
-25. **Flow Analysis.** Several attribute descriptions refer to what Flow Analysis optimises; that
+21. **Flow Analysis.** Several attribute descriptions refer to what Flow Analysis optimises; that
     is a separate static-analysis tool, not part of the discrete-event model, and is out of scope.
 
-**One more decoding uncertainty, called out separately because an acceptance test depends on it**
+**Resolved during the fact-check pass and kept here only as a pointer**
 
-26. **Which octet order the integer in a FEC name uses.** `mpls_fec_compute` formats the two
-    addresses with `%u` on an `IpT_Address` (section 5.1). The *format* — seven `#`-separated
-    fields, `%u` for the two addresses — is VERIFIED from the `sprintf` call. What is not verified
-    is whether the stored `IpT_Address` holds 10.0.0.1 as 167772161 (most significant octet first)
-    or as 16777226 (least significant octet first), because `ip_addr_v4.h` was not read. It does
-    not affect behaviour: the string is only ever used as a hash key and is never parsed back, so
-    any consistent choice works. It does affect test 4's literal, and it would affect a
-    byte-for-byte comparison of an exported FEC name against OPNET's. Settle it by reading
-    `ip_address_create` in `ip_addr_v4`, or by printing one FEC name in the VM.
+22. **(resolved)** The octet order of the integer in a FEC name, the first-hello timing, the
+    `mpls_ldp_topo` stream swap, the `Maximum Reservable BW` warning and the token-bucket arithmetic
+    were all open in the first draft and have since been read out of the sources; see sections 5.1,
+    8.2, 11.2, 15.6 and 5.2. The four corresponding items were removed from the lists above for the
+    same reason, which is why this list is shorter than the author's own count of 26.
+
+23. **Which executive slot a state's code lives in was decoded; the forced/unforced flag was not.**
+    The `.pr.m` state record stores the enter executive first and the exit executive second (pinned
+    by `mpls_mgr`, where only the enter-executive reading of `pre_init_wait` makes the two
+    zero-delay self interrupts work), so the "enter executive" columns of the state tables are
+    reliable. The *forced* flag itself was not found in the decoded fields: the "kind" column is
+    inferred from what the FSM must do to function — an initial state whose own executive schedules
+    no event has to be forced, and a state that schedules a self interrupt and then acts on it has
+    to be unforced. Settle it by opening each process model in the GUI.
 
