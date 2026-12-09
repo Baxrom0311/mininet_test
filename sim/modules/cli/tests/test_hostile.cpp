@@ -29,6 +29,15 @@ TEST_CASE("absurd option values are refused, not clamped") {
         {"run", model_path, "--seeds", "1,1"},
         {"run", model_path, "--format", ""},
         {"run", model_path, "--duration"},
+        // An empty statistic selection is as likely a typo (an unset shell variable, a stray
+        // comma) as one that matches nothing, which is warned about.
+        {"run", model_path, "--stats", ""},
+        {"run", model_path, "--stats", ","},
+        {"run", model_path, "--stats", "n1.proc:*,"},
+        // The sweep sets the seed per run, so --seed would be discarded; batch refuses it too.
+        {"run", model_path, "--out", (tmp / "sw").string(), "--seeds", "1,2", "--seed", "9999"},
+        // An empty run directory would read the working directory.
+        {"stats", ""},
     };
     for (const auto& args : bad) {
         const auto r = run_cli(args);

@@ -68,7 +68,7 @@ runs the simulation on the partitioned parallel kernel and writes a results run 
 |---|---|
 | `--scenario NAME` | scenario to run; default the model's first scenario |
 | `--seed N` | random seed (unsigned 64-bit); default the scenario's seed |
-| `--seeds A,B,C` | run once per seed into `<out>/seed-<N>`; same as `netlab batch` (needs `--out`) |
+| `--seeds A,B,C` | run once per seed into `<out>/seed-<N>`; same as `netlab batch` (needs `--out`, refuses `--seed`) |
 | `--duration T` | simulated duration; default the scenario's duration |
 | `--partitions N` | requested partition count, 1..4096 (default 1) |
 | `--threads N` | worker threads, 1..1024 (default 1); never changes results. The kernel creates `min(--threads, partitions)` of them, and that effective count is what the summary and `manifest.json` call `threads` |
@@ -94,7 +94,9 @@ name. Examples: `--stats '*:*'` (everything), `--stats 'n1.proc:*'`, `--stats 'n
 `--stats '*:Traffic Sink.End-to-End Delay (seconds)'`.
 
 The same syntax selects rows in `netlab stats --filter`. A `--stats` selection that matches no
-statistic is reported as a warning on stderr (it is almost always a typo) and the run continues.
+statistic is reported as a warning on stderr (it is almost always a typo) and the run continues;
+an *empty* selection (`--stats ''`, `--stats ','`, a trailing comma) is a usage error for the
+same reason — nothing is silently ignored.
 
 The scenario's own statistic selections (`StatSelection` in the model) are applied first, by
 `netmodel::instantiate` and with netmodel's own exact/`*`/owner-prefix rule; `--stats` adds to
@@ -471,9 +473,9 @@ what we deliberately did differently:
   (usage line and exit-code table on stdout, stderr empty), the top-level help, `version`,
   progress on stderr while the summary stays on stdout, and a full `pack → verify → batch →
   stats --aggregate` workflow.
-* **Hostile input:** fourteen refused option values (negative/overflowing seeds, `0x10`,
-  negative/`nan`/`inf`/`1e300` durations, zero/huge partition and thread counts, duplicate
-  seeds); a 100 000-character option and a 2000-wildcard pattern; directories, `/dev/null`,
+* **Hostile input:** twenty refused option values (negative/overflowing seeds, `0x10`,
+  negative/`nan`/`inf`/`1e300` durations, zero/huge partition and thread counts, duplicate seeds,
+  empty statistic selections, `--seed` together with `--seeds`, an empty run directory); a 100 000-character option and a 2000-wildcard pattern; directories, `/dev/null`,
   empty and truncated files as model files at every entry point; a clobbered `meta.bin` and a
   deleted `scalars.bin`; `--out` pointing at a file; a deep output path; `--force` replacing a
   previous run directory (including its `trace.txt`) but refusing the working directory, an

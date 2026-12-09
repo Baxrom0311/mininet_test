@@ -130,7 +130,13 @@ Result<void> fill_run_options(const ParsedArgs& args, RunOptions& opt) {
         while (pos <= sel.size()) {
             const auto comma = sel.find(',', pos);
             const auto item = sel.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
-            if (!item.empty()) opt.stats.push_back(StatPattern::parse(item));
+            // An empty item (--stats '', a stray comma, an unset shell variable) used to be
+            // dropped without a word, although a selection that matches nothing is deliberately
+            // warned about. Nothing is silently ignored, so this is a usage error - as it already
+            // is in a seed list.
+            if (item.empty())
+                return fail(ExitCode::Usage, "--stats: empty selection in '" + sel + "' (use '*:*' for everything)");
+            opt.stats.push_back(StatPattern::parse(item));
             if (comma == std::string::npos) break;
             pos = comma + 1;
         }
@@ -171,6 +177,13 @@ ExitCode cmd_run(std::span<const std::string_view> argv, const Registry& reg, St
         return r.error().code;
     }
     if (auto v = args->value("out")) opt.out_dir = *v;
+    // --seeds turns this into a sweep, which sets the seed per run, so a --seed given as well
+    // would be discarded - silently, where `netlab batch` refuses the same combination. Checked
+    // before the model is read, like every other usage error.
+    if (args->value("seeds").has_value() && args->value("seed").has_value()) {
+        io.err << "netlab run: --seed cannot be combined with --seeds; the sweep sets the seed per run\n";
+        return ExitCode::Usage;
+    }
 
     auto m = load_model_path(opt.model_path);
     if (!m) {

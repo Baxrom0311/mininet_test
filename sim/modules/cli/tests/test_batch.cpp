@@ -328,3 +328,24 @@ TEST_CASE("sweep.json has exactly the documented fields") {
             cli::ExitCode::Usage);
     CHECK(read_text(tmp / "f" / "sweep.json").find("\"error\": ") != std::string::npos);
 }
+
+// `run --seeds` is a sweep, and a sweep sets the seed per run: an explicitly given --seed used to
+// be accepted and then silently overwritten, while `batch` refuses the same combination.
+TEST_CASE("`run --seeds` refuses --seed, exactly as `batch` does") {
+    TempDir tmp("batch_seed_conflict");
+    const auto model_path = write_model(chain_model(0.1, 1024, 7, 0.1), tmp / "chain.nlm");
+    const auto r = run_cli({"run", model_path, "--out", (tmp / "sw").string(), "--seeds", "1,2", "--seed", "9999"});
+    CAPTURE(r.err);
+    CHECK(r.code == cli::ExitCode::Usage);
+    CHECK(r.out.empty());
+    CHECK(r.err.find("--seed") != std::string::npos);
+    // Nothing was written before the command was refused.
+    CHECK_FALSE(std::filesystem::exists(tmp / "sw"));
+    // The same usage error for a model that does not exist: it is a usage error, not a model one.
+    CHECK(run_cli({"run", (tmp / "nope.nlm").string(), "--out", (tmp / "sw2").string(), "--seeds", "1",
+                   "--seed", "1"})
+              .code == cli::ExitCode::Usage);
+    // Either option alone is of course fine.
+    CHECK(run_cli({"run", model_path, "--out", (tmp / "a").string(), "--seeds", "1,2"}).code == cli::ExitCode::Ok);
+    CHECK(run_cli({"run", model_path, "--out", (tmp / "b").string(), "--seed", "3"}).code == cli::ExitCode::Ok);
+}
