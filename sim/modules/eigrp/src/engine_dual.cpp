@@ -547,8 +547,12 @@ void AsEngine::query_process(std::vector<RouteTlv> tlvs, std::int32_t intf_index
     }
 
     if (!dual.empty()) {
-        const int q = messages_to_neighbors_send(
-            dev_.split_horizon_all_paths ? intf_index : kInvalidIntfIndex, dual, Opcode::Query, &src);
+        // 19.7: the reference excludes only the sender, not the sender's interface, although its
+        // own comment claims otherwise; `query_excludes_sender_only` set to false (or applying
+        // split horizon to every path) excludes the whole interface instead.
+        const bool exclude_interface = !dev_.query_excludes_sender_only || dev_.split_horizon_all_paths;
+        const int q = messages_to_neighbors_send(exclude_interface ? intf_index : kInvalidIntfIndex, dual,
+                                                 Opcode::Query, &src);
         for (const DestId id : dual) {
             const auto index = topo_.index_of(id);
             if (!index.has_value()) continue;

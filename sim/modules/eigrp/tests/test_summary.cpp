@@ -263,6 +263,32 @@ TEST_CASE("21.21 split horizon does not apply to queries", "[eigrp][summary][acc
     CHECK(d->query_neighbor == addr("10.0.1.1"));
 }
 
+TEST_CASE("19.7 excluding the sender's whole interface is the switchable alternative",
+          "[eigrp][summary]") {
+    // What the reference's source comment claims it does: never query back over the receiving
+    // interface. With `query_excludes_sender_only` off, R1b on the sender's interface is spared.
+    Deviations dev;
+    dev.query_excludes_sender_only = false;
+    AsConfig cfg;
+    cfg.auto_summary = false;
+    Fixture f{{iface(0, "10.0.1.2", 24, 10'000'000.0), iface(1, "10.0.2.1", 24, 10'000'000.0)}, cfg,
+              dev};
+    f.start();
+    f.discover(0, "10.0.1.1");
+    f.discover(0, "10.0.1.3");
+    f.discover(1, "10.0.2.2");
+    f.receive(Opcode::Update, 0, "10.0.1.1", {Fixture::tlv("172.16.9.0", 24, "10.0.1.1", 1000.0, 0.0)});
+    const double fd = f.dest("172.16.9.0/24")->fd;
+    f.host.clear_sent();
+    f.receive(Opcode::Query, 0, "10.0.1.1", {Fixture::tlv("172.16.9.0", 24, "10.0.1.1", fd, 0.0)});
+    std::vector<Ipv4Address> queried;
+    for (const OutMessage& m : f.host.sent) {
+        if (m.opcode == Opcode::Query) queried.push_back(m.dest_addr);
+    }
+    CHECK(queried == std::vector<Ipv4Address>{addr("10.0.2.2")});
+    CHECK(f.dest("172.16.9.0/24")->query_count == 1);
+}
+
 TEST_CASE("the delayed reply goes to the querier when DUAL completes", "[eigrp][summary]") {
     AsConfig cfg;
     cfg.auto_summary = false;
