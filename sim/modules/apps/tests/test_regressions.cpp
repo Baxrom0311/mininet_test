@@ -670,3 +670,60 @@ TEST_CASE("a long repeating FTP profile keeps the session and instance stores bo
     CHECK(b.server_sessions <= a.server_sessions + 2);
     CHECK(b.instances <= a.instances + 2);
 }
+
+// ---- the custom application's Duration aborts the manager, not its children ------------------
+
+TEST_CASE("a custom application whose Duration expires mid-task does not dangle",
+          "[custom][regression]") {
+    // `abort` destroys the manager process while its task managers and phase clients keep
+    // running (nothing tears a child down in our engine). Their `TaskMem` / `PhaseMem` blocks
+    // used to live in the manager and in the task manager, so they died with their owner and
+    // every later executive of an orphaned child read freed memory. The blocks now live in the
+    // root process, which outlives every child. Under ASan this case crashes without the fix.
+    auto make_phase = [](const char* name, int requests) {
+        PhaseDef p;
+        p.name = name;
+        p.source = "Originating Source";
+        p.destination = "Custom Server";
+        p.start_after = "Previous Phase";
+        p.src_dest.initialization_time = "constant (0)";
+        p.src_dest.request_count = "constant (" + std::to_string(requests) + ")";
+        p.src_dest.interrequest_time = "constant (1)";
+        p.src_dest.packet_size = "constant (512)";
+        p.src_dest.packets_per = "constant (2)";
+        p.src_dest.interpacket_time = "constant (0.01)";
+        p.dest_src.packet_size = "constant (256)";
+        p.dest_src.packets_per = "constant (1)";
+        p.dest_src.interpacket_time = "constant (0)";
+        p.dest_src.processing_time = "constant (0.01)";
+        return p;
+    };
+    TaskDef t;
+    t.name = "task1";
+    t.phases = {make_phase("ph1", 200), make_phase("ph2", 200)};  // far longer than the duration
+
+    AppDefinition app;
+    app.name = "custom";
+    app.kind = AppKind::Custom;
+    app.symbolic_server = "Custom Server";
+    app.custom.transport = "ddp";
+    app.custom.tasks = {CustomTaskRow{"task1", 10}};
+
+    Options o;
+    o.apps = {app};
+    ProfileDef prof = one_app_profile("P", app.name, "constant (100)", "constant (0)");
+    prof.apps[0].duration = "constant (20)";  // the abort fires while phase 1 still runs
+    o.profiles = {prof};
+    o.client_profiles = {"P"};
+    o.services = {ServiceRow{"All Services", true, 1000000, 0.0}};
+    AppScenario sc(o);
+    const ObjId taskcfg = add_task_config(sc.net());
+    write_tasks(sc.net(), taskcfg, {t});
+    sc.run(400);
+
+    CHECK(sc.net().errors().empty());
+    // the instance really was aborted mid-phase: no task response time was written
+    CHECK(sc.values(sc.client.app, "task1.Task Response Time (seconds)", 0).empty());
+    // and the orphaned phase client kept working on a valid block
+    CHECK_FALSE(sc.values(sc.client.app, "ph1.Request Size (bytes)", 0).empty());
+}
