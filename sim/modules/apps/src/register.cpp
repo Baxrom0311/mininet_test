@@ -4,6 +4,7 @@
 
 #include "netlab/apps/common.hpp"
 #include "netlab/apps/clsvr.hpp"
+#include "netlab/apps/http.hpp"
 #include "netlab/apps/profile.hpp"
 #include "netlab/apps/std_apps.hpp"
 #include "netlab/apps/tpal.hpp"
@@ -38,6 +39,8 @@ void register_models(process::Network& net, EnvPtr env) {
         [] { return std::unique_ptr<process::Process>(std::make_unique<StdClient>(email_cli_table())); });
     add("gna_print_cli",
         [] { return std::unique_ptr<process::Process>(std::make_unique<StdClient>(print_cli_table())); });
+    add("gna_http_mgr", [] { return std::unique_ptr<process::Process>(std::make_unique<HttpMgr>()); });
+    add("gna_http_cli", [] { return std::unique_ptr<process::Process>(std::make_unique<HttpClient>()); });
     add("gna_database_mgr", [] {
         return std::unique_ptr<process::Process>(
             std::make_unique<TransactionMgr>(TransactionMgr::Kind::Database, database_mgr_table()));

@@ -658,7 +658,10 @@ void ClsvrMgr::parse_profiles() {
             s.weight = row_dbl(a, "Selection Weight", 1.0);
             if (!s.name.empty()) servers.push_back(std::move(s));
         }
-        if (!sym.empty() && !servers.empty()) destination_preferences_[sym + "\n" + app] = servers;
+        if (!sym.empty() && !servers.empty()) {
+            destination_preferences_[sym + "\n" + app] = servers;
+            info_.destinations[sym] = servers;
+        }
     }
 
     for (ObjId row : compound_rows(me, "Supported Profiles")) {

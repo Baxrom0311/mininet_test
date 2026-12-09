@@ -5,6 +5,7 @@
 // information block of spec 7.4.
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -78,6 +79,9 @@ struct NodeInfo {
     // here, in the root process, because a manager may still end after its profile manager has
     // destroyed itself.
     InstanceStore<NamAppl> instances;
+    // `Application: Destination Preferences` by symbolic name, for the HTTP page rows whose
+    // `Location` is a symbolic server name of its own (spec 9.6).
+    std::map<std::string, std::vector<tpal::ActualServer>, std::less<>> destinations;
 };
 
 // One application row of a profile, resolved for this node (`GnaT_Nam_Appl`).
