@@ -21,6 +21,11 @@ FormatDef dgram_def() {
         FieldDef::uint_("original_size", 64), FieldDef::uint_("options_field_set", 1),
         FieldDef::int_("icmp_type", 32),  FieldDef::uint_("encap_count", 8),
         FieldDef::uint_("src_hops_module", 32),
+        // MPLS (sim/docs/spec-mpls.md 4.4, 21.1): the label stack is a field of the IP datagram,
+        // four bytes per entry, so its declared size is 32 bits per label; "MPLS Info" carries
+        // the transmit timestamp the egress uses for the LSP delay statistic. Both are unset on
+        // a datagram no MPLS node has touched and contribute nothing to its size.
+        FieldDef::bytes("MPLS Shim Header"), FieldDef::real("MPLS Info"),
     };
     return d;
 }
@@ -150,6 +155,9 @@ std::optional<Dgram> dgram_get(const packet::Packet& pk) {
     if (gi("icmp_type", s)) d.icmp_type = static_cast<std::int32_t>(s);
     if (gu("encap_count", t)) d.encap_count = narrow32(t);
     if (gu("src_hops_module", t)) d.src_hops_module = narrow32(t);
+    if (auto shim = r.get_bytes("MPLS Shim Header")) {
+        d.shim_entries = narrow32(shim->size() / 4);
+    }
     return d;
 }
 
@@ -183,7 +191,7 @@ bool dgram_set(packet::Packet& pk, const Dgram& d) {
 }
 
 std::uint64_t dgram_own_bits(const Dgram& d) {
-    return kIpv4HeaderBits + (d.options_set ? kOptionsBits : 0);
+    return kIpv4HeaderBits + (d.options_set ? kOptionsBits : 0) + kMplsShimEntryBits * d.shim_entries;
 }
 
 std::optional<IcmpEcho> echo_get(const packet::Packet& pk) {

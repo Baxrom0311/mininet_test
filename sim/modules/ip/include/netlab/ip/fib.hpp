@@ -38,6 +38,13 @@ struct NextHop {
     PortInfo port{};
     double metric = 0;
     SimTime insert_time{};
+    // Set when `port.iface` is kIfaceLdpBind: the FEC name whose LSP carries this next hop's
+    // traffic (sim/docs/spec-mpls.md 11.7). It is a label of the hop, not part of its identity,
+    // so it stays out of the comparison. `ldp_bound_iface` keeps the interface index the marker
+    // overwrote: the reference model loses it, which makes the mark irreversible, and the hop's
+    // physical interface is still needed to undo the binding.
+    std::string ldp_fec_name;
+    std::int32_t ldp_bound_iface = kIfaceInvalid;
     bool operator==(const NextHop& o) const { return addr == o.addr && port == o.port; }
 };
 
@@ -216,6 +223,15 @@ public:
     // The entry that matches `dest` (no recursion, no hop choice), or nullptr.
     const RouteEntry* match(netaddr::Ipv4Address dest) const;
     const RouteEntry* find(const netaddr::Ipv4Prefix& prefix) const;
+
+    // ---- the MPLS data-plane hand-off (sim/docs/spec-mpls.md 11.7) ------------------------
+    // Topology-driven LDP marks the next hop of `prefix` that leaves through `iface` as carried
+    // by an LSP: the interface index becomes kIfaceLdpBind and the FEC name is parked beside it,
+    // which is how the forwarding path later knows to invoke MPLS and what FEC to announce.
+    // Returns false when `prefix` has no such next hop. Marking twice is idempotent.
+    bool ldp_bind_set(const netaddr::Ipv4Prefix& prefix, std::int32_t iface, std::string fec_name);
+    // Restores the interface index the mark overwrote. Returns false when nothing was marked.
+    bool ldp_bind_clear(const netaddr::Ipv4Prefix& prefix, std::string_view fec_name);
 
     // ---- defaults -------------------------------------------------------------------------
     const std::optional<NextHop>& gateway_of_last_resort() const { return gateway_; }

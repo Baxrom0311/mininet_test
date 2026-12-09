@@ -13,6 +13,9 @@ namespace netlab::ip {
 inline constexpr std::uint64_t kIpv4HeaderBits = 160;   // 20 bytes
 inline constexpr std::uint64_t kIpv4HeaderBytes = 20;
 inline constexpr std::uint64_t kOptionsBits = 320;      // the record-route option placeholder
+// One MPLS label-stack entry, which the MPLS module writes into the datagram's shim-header
+// field (sim/docs/spec-mpls.md 4.4): the whole field is this many bits per label.
+inline constexpr std::uint64_t kMplsShimEntryBits = 32;
 inline constexpr std::uint64_t kPppHeaderBits = 56;     // added/removed on PPP interfaces
 inline constexpr std::uint64_t kIcmpEchoHeaderBits = 64;
 inline constexpr std::uint64_t kIcmpDestUnreachBits = 288;
@@ -29,6 +32,10 @@ inline constexpr double kInterfaceCongestionThreshold = 0.8;
 inline constexpr std::int32_t kIfaceInvalid = -50;   // IPC_INTF_INDEX_INVALID
 inline constexpr std::int32_t kIfaceNull0 = -10;     // the Null0 pseudo-interface
 inline constexpr std::int32_t kIfaceAll = -1;        // "broadcast on all interfaces"
+// IPC_INTF_TBL_INDEX_LDP_BIND: a next hop whose traffic goes into an LSP. Topology-driven LDP
+// writes it in place of the interface index and parks the FEC name beside it, which is how IP
+// later knows to invoke MPLS (sim/docs/spec-mpls.md 11.7).
+inline constexpr std::int32_t kIfaceLdpBind = -11;
 inline constexpr std::int32_t kPortNumInvalid = -1;  // logical interfaces have no stream
 inline constexpr std::int32_t kMinorPortPhysical = -1;
 inline constexpr std::int32_t kMinorPortInvalid = -50;

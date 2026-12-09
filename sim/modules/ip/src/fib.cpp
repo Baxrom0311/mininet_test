@@ -422,6 +422,37 @@ const RouteEntry* Fib::match(netaddr::Ipv4Address dest) const {
 
 const RouteEntry* Fib::find(const netaddr::Ipv4Prefix& prefix) const { return tree_.find(prefix); }
 
+bool Fib::ldp_bind_set(const netaddr::Ipv4Prefix& prefix, std::int32_t iface, std::string fec_name) {
+    RouteEntry* e = tree_.find(prefix);
+    if (e == nullptr) return false;
+    for (NextHop& h : e->hops) {
+        if (h.port.iface == kIfaceLdpBind && h.ldp_bound_iface == iface) {
+            h.ldp_fec_name = std::move(fec_name);
+            return true;
+        }
+        if (h.port.iface != iface) continue;
+        h.ldp_bound_iface = iface;
+        h.port.iface = kIfaceLdpBind;
+        h.ldp_fec_name = std::move(fec_name);
+        return true;
+    }
+    return false;
+}
+
+bool Fib::ldp_bind_clear(const netaddr::Ipv4Prefix& prefix, std::string_view fec_name) {
+    RouteEntry* e = tree_.find(prefix);
+    if (e == nullptr) return false;
+    bool cleared = false;
+    for (NextHop& h : e->hops) {
+        if (h.port.iface != kIfaceLdpBind || h.ldp_fec_name != fec_name) continue;
+        h.port.iface = h.ldp_bound_iface;
+        h.ldp_bound_iface = kIfaceInvalid;
+        h.ldp_fec_name.clear();
+        cleared = true;
+    }
+    return cleared;
+}
+
 void Fib::choose_hop(const std::vector<NextHop>& hops, const Uniform01& u, NextHop& out) const {
     const std::size_t limit = threshold_ < 0
                                   ? hops.size()
