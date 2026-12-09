@@ -47,11 +47,12 @@ void push_counters(std::vector<std::uint64_t>& out, const ArpCounters& c) {
 }
 
 Outcome run_scenario(std::uint32_t partitions, std::uint32_t threads, std::uint64_t seed = 7,
-                     bool efficiency = false) {
+                     bool efficiency = false, SimTime lookahead = SimTime{}) {
     NetworkConfig cfg;
     cfg.seed = seed;
     cfg.partitions = partitions;
     cfg.threads = threads;
+    cfg.end_lookahead = lookahead;
     Fixture fx(cfg);
     fx.set_sim_efficiency(efficiency);
 
@@ -163,6 +164,31 @@ TEST_CASE("the efficiency mode is deterministic across partitions and threads to
         CHECK(r.up == base.up);
         CHECK(r.counters == base.counters);
         CHECK(r.trace_hash == base.trace_hash);
+    }
+}
+
+TEST_CASE("a non-zero end lookahead changes nothing with the cache",
+          "[arp][determinism]") {
+    // With a run-ahead the partitions no longer execute one simulation instant together, which
+    // is exactly the setting that exposes shared state outside the event order. The cache mode
+    // keeps none: everything ARP decides is in its own process state, so the whole run - frames,
+    // indications, caches, counters and the kernel's own execution trace - is identical to the
+    // lockstep baseline. (The efficiency mode does keep shared state and refuses this
+    // configuration; see test_efficiency.cpp.)
+    const Outcome base = run_scenario(1, 1);
+    REQUIRE(base.ok);
+    for (auto [parts, threads] : {std::pair{2u, 2u}, std::pair{3u, 4u}, std::pair{4u, 8u}}) {
+        for (SimTime lookahead : {us(20), SimTime::from_ms(1)}) {
+            INFO("partitions " << parts << " threads " << threads << " lookahead " << lookahead.ps());
+            const Outcome r = run_scenario(parts, threads, 7, false, lookahead);
+            CHECK(r.ok);
+            CHECK(r.errors == 0);
+            CHECK(r.frames == base.frames);
+            CHECK(r.up == base.up);
+            CHECK(r.cache == base.cache);
+            CHECK(r.counters == base.counters);
+            CHECK(r.trace_hash == base.trace_hash);
+        }
     }
 }
 

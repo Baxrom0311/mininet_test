@@ -212,6 +212,38 @@ TEST_CASE("a broadcast or multicast next hop never touches the cache", "[arp][re
     }
 }
 
+TEST_CASE("the directed broadcast of a secondary range is a broadcast too",
+          "[arp][resolution][acceptance]") {
+    // The interface-broadcast test covers the primary range of the sub-interface *and every one
+    // of its secondaries*, as the reference model's does. Before this was fixed, the broadcast
+    // address of a secondary subnet was ARP-resolved instead: a request went out for an address
+    // nobody can answer and the datagram died after the retry limit.
+    TwoHosts t;
+    t.a->table->interfaces[0].physical.secondary.push_back(IpAddressRange{ip("10.5.0.1"), 24});
+    t.a->table->interfaces[0].physical.secondary.push_back(IpAddressRange{ip("10.6.0.1"), 16});
+    t.fx.script(*t.a, {IpRequest{sec(1.0), ip("10.0.0.255"), 300},    // primary range
+                       IpRequest{sec(2.0), ip("10.5.0.255"), 300},    // first secondary
+                       IpRequest{sec(3.0), ip("10.6.255.255"), 300},  // second secondary, /16
+                       IpRequest{sec(4.0), ip("10.5.0.7"), 300}});    // a host of the secondary
+    // Stops before the sweep at t = 5 s would retry the one unanswered request.
+    REQUIRE(t.fx.run(sec(4.5)));
+    CHECK(t.fx.net().errors().empty());
+    IpArpV4* a = t.fx.arp_of(*t.a);
+    REQUIRE(a);
+    CHECK(a->counters().broadcast_sends == 3);
+    // Only the fourth next hop, a host address inside the secondary subnet, is resolved.
+    CHECK(a->counters().requests_sent == 1);
+    CHECK(a->cache().size() == 1);
+    REQUIRE(t.a->mac_hooks->sent.size() == 4);
+    for (std::size_t i = 0; i < 3; ++i) {
+        INFO("frame " << i);
+        CHECK(t.a->mac_hooks->sent[i].dest_addr == kMacBroadcast);
+        CHECK(t.a->mac_hooks->sent[i].protocol_type == kNetProtIp);
+        CHECK(t.a->mac_hooks->sent[i].format.empty());
+    }
+    CHECK(t.a->mac_hooks->sent[3].format == kFmtArpV2);
+}
+
 TEST_CASE("an ARP frame for somebody else is destroyed, but its sender is still learnt",
           "[arp][resolution][acceptance]") {
     // Acceptance test 20 / RFC 826's merge rule: C broadcasts a request for B. A sees it; it has

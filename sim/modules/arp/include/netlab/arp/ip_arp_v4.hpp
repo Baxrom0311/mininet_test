@@ -65,9 +65,9 @@ public:
     const ArpCache& cache() const { return cache_; }
     const ArpCounters& counters() const { return counters_; }
     bool sim_efficiency() const { return arp_sim_eff_; }
-    bool operational() const { return local_intf_ != nullptr; }
+    bool operational() const { return interface() != nullptr; }
     std::int64_t hardware_address() const { return hardware_addr_; }
-    const Interface* interface() const { return local_intf_; }
+    const Interface* interface() const { return local_intf(); }
     std::int32_t stream_from_ip() const { return instrm_from_ip_; }
     std::int32_t stream_to_ip() const { return outstrm_to_ip_; }
     std::int32_t stream_from_mac() const { return instrm_from_mac_; }
@@ -119,11 +119,18 @@ private:
     void warn(std::string_view msg);
     bool trace_data() const;
 
+    // The interface this ARP serves, resolved from the table on every use. ARP keeps the
+    // *index*, never the address of a vector element: IP owns the table and may append to it
+    // while the simulation runs, which would invalidate any stored element pointer.
+    Interface* local_intf();
+    const Interface* local_intf() const;
+
     // ---- state -------------------------------------------------------------------------------
     process::ObjId my_id_ = process::kInvalidObjId;
     process::ObjId my_node_id_ = process::kInvalidObjId;
     packet::Ici mac_ici_;
-    Interface* local_intf_ = nullptr;
+    packet::Ici ind_ici_;  // ip_arp_ind_v4, built once like mac_ici_
+    std::int32_t local_intf_index_ = -1;
     IpInterfaceTable* ip_table_ = nullptr;
     AddressTable* addr_table_ = nullptr;
     process::ProHandle ipv6_nd_{};
@@ -140,6 +147,12 @@ private:
     bool subinterfaces_configured_ = false;
 
     bool arp_sim_eff_ = true;
+    // The six timer/size attributes passed validation (efficiency off only). A model with a
+    // non-positive `Timer Granularity` would otherwise reschedule the sweep at the current
+    // instant for ever.
+    bool cfg_ok_ = true;
+    bool warned_no_table_ = false;  // the "no address table bound" warning is written once
+    bool warned_contested_ = false;  // ... and so is the "address claimed twice" one
     ArpCache cache_;
     ArpCounters counters_;
     std::int64_t hardware_addr_ = kMacInvalid;

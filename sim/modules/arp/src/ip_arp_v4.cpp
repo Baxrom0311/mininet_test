@@ -1,6 +1,7 @@
 #include "netlab/arp/ip_arp_v4.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -108,9 +109,9 @@ const FsmDef& IpArpV4::table() {
              "registers the process, creates the ICI towards the MAC, reads the attributes"},
             {"WAIT", false, "", "wait_state_exit", "the operational state; every transition returns here"},
             {"arp_table", false, "wait_enter", "arp_table_exit", "last holding state; its exit runs arp_init"},
-            {"wait", false, "wait_enter", "", "holding state 1 of 3"},
-            {"wait_0", false, "wait_enter", "", "holding state 2 of 3"},
-            {"wait_1", false, "wait_enter", "", "holding state 3 of 3"},
+            {"wait", false, "wait_enter", "wait_state_exit", "holding state 1 of 3"},
+            {"wait_0", false, "wait_enter", "wait_state_exit", "holding state 2 of 3"},
+            {"wait_1", false, "wait_enter", "wait_state_exit", "holding state 3 of 3"},
         };
         // Declaration order is evaluation order; the five WAIT self-loops are in the order the
         // real model tests them.
@@ -187,14 +188,19 @@ void IpArpV4::init_enter() {
     // Register in the model-wide registry. No other process may publish protocol = "arp".
     if (auto h = oms_pr_process_register(my_node_id_, my_id_, self(), model); h) {
         (void)oms::oms_pr_attr_set(*h, "protocol", AttrValue{std::string("arp")});
+        // Exactly the two attributes the reference model publishes; it publishes no
+        // "module objid" of its own and nothing in this model reads one.
         (void)oms::oms_pr_attr_set(*h, "location", AttrValue{std::string("mac_if")});
-        (void)oms::oms_pr_attr_set(*h, "module objid", AttrValue{static_cast<std::int64_t>(my_id_)});
     }
     // One self interrupt so that the MACs below and IP above can finish their own initialisation.
     (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
     // The ICI towards the data link layer is created once and reused for every send.
     Network* net = op_kp_network();
-    if (net) mac_ici_ = make_ip_mac_req(net->formats());
+    if (net) {
+        mac_ici_ = make_ip_mac_req(net->formats());
+        // The indication ICI towards IP is built once as well; only its `minor_port` changes.
+        ind_ici_ = make_ip_arp_ind_v4(net->formats());
+    }
     if (!mac_ici_.format()) fatal("the ICI towards the lower layer could not be built");
     hsrp_info_ = 0;
 }
@@ -217,6 +223,29 @@ void IpArpV4::init_exit() {
     cfg.age_timeout = read_dbl_attr(row, "Age Timeout", kDefaultAgeTimeout);
     cfg.maximum_queue_size = read_int_attr(row, "Maximum Queue Size", kDefaultMaximumQueueSize);
     cfg.timer_granularity = read_dbl_attr(row, "Timer Granularity", kDefaultTimerGranularity);
+    // Validation the reference model does not do. A non-positive or non-finite `Timer
+    // Granularity` makes its sweep reschedule itself at the current instant for ever (the run
+    // hangs with no diagnostic), and the other five attributes would silently produce a cache
+    // that can hold nothing or ages backwards. A hang is not an observable simulation result,
+    // so refusing the configuration costs no parity. See spec section 15 item 24.
+    cfg_ok_ = true;
+    auto refuse = [this](std::string_view what) {
+        cfg_ok_ = false;
+        fatal(what);
+    };
+    if (!(cfg.timer_granularity > 0.0) || !std::isfinite(cfg.timer_granularity))
+        refuse("ARP Parameters: Timer Granularity must be a finite value greater than zero");
+    else if (!(cfg.response_wait_time > 0.0) || !std::isfinite(cfg.response_wait_time))
+        refuse("ARP Parameters: Response Wait Time must be a finite value greater than zero");
+    else if (cfg.age_timeout < 0.0 || !std::isfinite(cfg.age_timeout))
+        refuse("ARP Parameters: Age Timeout must be a finite value that is not negative");
+    else if (cfg.cache_size < 0)
+        refuse("ARP Parameters: Cache Size must not be negative");
+    else if (cfg.maximum_queue_size < 0)
+        refuse("ARP Parameters: Maximum Queue Size must not be negative");
+    else if (cfg.request_retry_limit < 0)
+        refuse("ARP Parameters: Request Retry Limit must not be negative");
+    if (!cfg_ok_) return;
     cache_.set_config(cfg);
     cache_.set_drop_handler([](packet::Packet& pk) { (void)op_pk_destroy(pk); });
     cache_.set_request_handler(
@@ -261,15 +290,20 @@ bool IpArpV4::connected_ip_find(IpInterfaceTable** table, ObjId* ip_module) {
     }
     const ProHandle h = (*hs)[0];
     auto objid = oms_pr_attr_get(h, "module objid");
-    auto data = oms_pr_attr_get(h, "module data");
-    if (!objid || !data) return false;
+    if (!objid) return false;
     const auto id = attr_int(*objid);
-    const auto ptr = attr_int(*data);
-    if (!id || !ptr) return false;
+    if (!id) return false;
     *ip_module = static_cast<ObjId>(*id);
     Network* net = op_kp_network();
+    // `ip_module_data` verifies the type tag beside the handle, so a process that publishes
+    // something else as its "module data" is reported instead of being dereferenced.
     *table = net ? ip_module_data(*net, h) : nullptr;
-    return *table != nullptr;
+    if (*table == nullptr) {
+        if (oms_pr_attr_get(h, kRegAttrModuleData))
+            fatal("the ip process of this node publishes a module data record this model does not know");
+        return false;
+    }
+    return true;
 }
 
 bool IpArpV4::connected_mac_find(ObjId* mac_module, ObjId* mac_if, std::int64_t* phys_addr) {
@@ -373,11 +407,6 @@ void IpArpV4::arp_init() {
     std::int64_t phys_addr = kMacInvalid;
     const bool unconnected = connected_mac_find(&mac_module, &mac_if, &phys_addr);
     if (unconnected) return;
-    // The address of the MAC below is kept whether or not the interface turns out to be used,
-    // but an unconnected node never gets one (it leaves the state variable untouched, which in
-    // the real model means 0 and here means "no physical address"; neither is ever observable,
-    // because such an ARP sends nothing).
-    hardware_addr_ = phys_addr;
 
     const StreamPair from_ip = neighbour_streams_find(ip_module, my_id_);
     const StreamPair to_ip = neighbour_streams_find(my_id_, ip_module);
@@ -399,18 +428,27 @@ void IpArpV4::arp_init() {
         if (not_used) return;
     }
 
+    // The address of the MAC below is kept whether or not the interface turns out to be used,
+    // but only past the "Not Used" gate: an ARP whose stream from IP is unused, and an
+    // unconnected node, never reach this assignment and keep the initial value (the reference
+    // model assigns it at the very end of the same block, where nothing before it reads it).
+    hardware_addr_ = phys_addr;
+
     // Find the interface this ARP serves: the one whose port number is IP's outgoing stream
-    // index. Group (aggregate) interfaces match through their member streams; we keep the hook
-    // but have no member table yet, so a group interface matches on its own port number too.
-    Interface* found = nullptr;
-    for (auto& intf : ip_table_->interfaces) {
-        if (intf.port_num == ip_out_stream) {
-            found = &intf;
-            break;
-        }
+    // index. A shut-down interface is not a candidate - the reference model's IP leaves it out
+    // of the table, so its ARP never becomes operational (it answers no request, resolves
+    // nothing, ages nothing and claims none of its addresses). Group (aggregate) interfaces
+    // match through their member streams; we keep the hook but have no member table yet, so a
+    // group interface matches on its own port number too.
+    local_intf_index_ = -1;
+    for (std::size_t i = 0; i < ip_table_->interfaces.size(); ++i) {
+        const Interface& intf = ip_table_->interfaces[i];
+        if (intf.port_num != ip_out_stream || intf.shutdown) continue;
+        local_intf_index_ = static_cast<std::int32_t>(i);
+        break;
     }
+    Interface* found = local_intf();
     if (!found) return;  // an interface that is not connected at the network level: never used
-    local_intf_ = found;
     vlan_tables_create(*found);
 
     // The streams towards the lower layer: either straight to the MAC or through the generic
@@ -423,14 +461,17 @@ void IpArpV4::arp_init() {
         outstrm_to_mac_ = to_below.out_at_from;
     }
 
-    // Spawn the IPv6 neighbour-discovery child when any sub-interface has IPv6 enabled and the
-    // model is registered. `ipv6_nd` belongs to a later wave; without it the hand-off points
-    // simply destroy IPv6 traffic.
-    bool ipv6 = local_intf_->physical.ipv6_active;
-    for (const auto& s : local_intf_->subinterfaces) ipv6 = ipv6 || s.ipv6_active;
-    if (ipv6)
+    // Spawn the IPv6 neighbour-discovery child when the *physical* interface has IPv6 enabled,
+    // which is the one condition the reference model tests (its interface table guarantees the
+    // physical flag whenever a sub-interface has IPv6). The handle is stored in the physical
+    // interface and in every sub-interface, so other models can find the child that serves
+    // them. `ipv6_nd` belongs to a later wave; without it the hand-off points simply destroy
+    // IPv6 traffic.
+    if (found->physical.ipv6_active)
         if (auto child = op_pro_create("ipv6_nd", nullptr)) {
             ipv6_nd_ = *child;
+            found->physical.nd_prohandle = ipv6_nd_;
+            for (auto& s : found->subinterfaces) s.nd_prohandle = ipv6_nd_;
             // The real model invokes the child once right after creating it, handing it the
             // initialisation record (interface, streams, the MAC ICI, the VLAN table). The
             // record's contents belong to the IPv6 wave; the invocation itself is what makes the
@@ -441,24 +482,65 @@ void IpArpV4::arp_init() {
     if (arp_sim_eff_) {
         Network* net = op_kp_network();
         addr_table_ = net ? find_address_table(*net) : nullptr;
-        // An aggregate interface is registered by the link-aggregation protocol, not by ARP.
-        if (addr_table_ && !local_intf_->group) {
-            auto claim = [&](const Subinterface& s) {
-                (void)addr_table_->register_address(s.primary.address, phys_addr, my_node_id_, my_id_);
-                for (const auto& r : s.secondary)
-                    (void)addr_table_->register_address(r.address, phys_addr, my_node_id_, my_id_);
-            };
-            claim(local_intf_->physical);
-            for (const auto& s : local_intf_->subinterfaces) claim(s);
+        // The address table is the one piece of ARP state shared between nodes and it is written
+        // here, at time 0, outside the event order. That is safe only while no partition may run
+        // ahead of another, i.e. while the model's end lookahead is zero; with a run-ahead a
+        // partition can reach its first datagram before another partition has registered, which
+        // would make the result depend on the thread count. Refuse the combination instead.
+        if (net && net->config().end_lookahead > SimTime{}) {
+            fatal("ARP Sim Efficiency needs NetworkConfig::end_lookahead == 0; disable the "
+                  "efficiency mode or run with a zero lookahead");
+            return;
+        }
+        if (!addr_table_ && !warned_no_table_) {
+            warned_no_table_ = true;
+            warn("ARP Sim Efficiency is enabled but no lower layer address table is bound to this "
+                 "network: every unicast datagram handed down will be destroyed");
+        }
+        // An aggregate interface is registered by the link-aggregation protocol, not by ARP, and
+        // the reference model then writes no lower-layer address into the record either.
+        if (!found->group) {
+            found->lower_layer_addr = phys_addr;
+            found->lower_layer_type = kLowerLayerLan;
+            if (addr_table_) {
+                auto claim = [&](const Subinterface& s, std::int32_t index) {
+                    // An IPv4-inactive or unnumbered (sub-)interface has no IPv4 address to
+                    // publish; registering its default 0.0.0.0 would create a live mapping.
+                    if (!s.ipv4_active || s.unnumbered) return;
+                    (void)addr_table_->register_address(s.primary.address, phys_addr, my_node_id_,
+                                                        my_id_, kLowerLayerLan, index);
+                    for (const auto& r : s.secondary)
+                        (void)addr_table_->register_address(r.address, phys_addr, my_node_id_, my_id_,
+                                                            kLowerLayerLan, index);
+                };
+                claim(found->physical, kSubintfPhysIntf);
+                for (std::size_t i = 0; i < found->subinterfaces.size(); ++i)
+                    claim(found->subinterfaces[i], static_cast<std::int32_t>(i));
+            }
         }
         return;
     }
     // Efficiency off: the interface record learns the lower-layer address and the ageing sweep
     // starts now (not one granularity from now), so the sweeps fall on multiples of the
     // granularity from time 0.
-    local_intf_->lower_layer_addr = phys_addr;
-    local_intf_->lower_layer_type = kLowerLayerLan;
+    found->lower_layer_addr = phys_addr;
+    found->lower_layer_type = kLowerLayerLan;
+    if (!cfg_ok_) return;  // refused attributes: no sweep at all
     (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
+}
+
+Interface* IpArpV4::local_intf() {
+    if (!ip_table_ || local_intf_index_ < 0) return nullptr;
+    const auto i = static_cast<std::size_t>(local_intf_index_);
+    if (i >= ip_table_->interfaces.size()) return nullptr;
+    return &ip_table_->interfaces[i];
+}
+
+const Interface* IpArpV4::local_intf() const {
+    if (!ip_table_ || local_intf_index_ < 0) return nullptr;
+    const auto i = static_cast<std::size_t>(local_intf_index_);
+    if (i >= ip_table_->interfaces.size()) return nullptr;
+    return &ip_table_->interfaces[i];
 }
 
 // ---- helpers -----------------------------------------------------------------------------------
@@ -487,8 +569,9 @@ std::int32_t IpArpV4::vid_of_subinterface(std::int32_t index) const {
 }
 
 bool IpArpV4::is_local_address(netaddr::Ipv4Address a) const {
-    if (!local_intf_) return false;
-    return local_intf_->is_local_address(a);
+    const Interface* intf = local_intf();
+    if (!intf) return false;
+    return intf->is_local_address(a);
 }
 
 void IpArpV4::fatal(std::string_view msg) {
@@ -538,8 +621,8 @@ void IpArpV4::request_bcast(netaddr::Ipv4Address target, std::int32_t subintf_in
     }
     init_arp_v2_defaults(*pk);
     (void)op_pk_nfd_set_int64(*pk, fld::src_hw_addr, hardware_addr_);
-    const netaddr::Ipv4Address own =
-        local_intf_ ? local_intf_->physical.primary.address : netaddr::Ipv4Address{};
+    const Interface* intf = local_intf();
+    const netaddr::Ipv4Address own = intf ? intf->physical.primary.address : netaddr::Ipv4Address{};
     (void)op_pk_nfd_set_int64(*pk, fld::src_protocol_addr, static_cast<std::int64_t>(own.value()));
     (void)op_pk_nfd_set_int64(*pk, fld::dest_hw_addr, kMacBroadcast);
     (void)op_pk_nfd_set_int64(*pk, fld::dest_protocol_addr, static_cast<std::int64_t>(target.value()));
@@ -587,9 +670,10 @@ void IpArpV4::ip_packet_handle() {
     }
     ++counters_.from_ip;
     // No interface record means this ARP serves an interface that is not connected at the
-    // network level, so IP is not expected to send anything down here at all. The real model
-    // would dereference the missing record; we destroy the packet and stay idle.
-    if (!local_intf_) {
+    // network level (or is shut down), so IP is not expected to send anything down here at all.
+    // The real model would dereference the missing record; we destroy the packet and stay idle.
+    const Interface* intf = local_intf();
+    if (!intf) {
         (void)op_pk_destroy(pk);
         return;
     }
@@ -633,9 +717,11 @@ void IpArpV4::ip_packet_handle() {
         subintf_index = *mp;
     }
 
-    // A broadcast or multicast next hop goes straight out, without touching the cache.
-    const Subinterface* sub = local_intf_ ? local_intf_->subinterface(subintf_index) : nullptr;
-    const bool is_ifc_broadcast = sub && sub->primary.prefix().broadcast() == next_addr;
+    // A broadcast or multicast next hop goes straight out, without touching the cache. The
+    // directed-broadcast test covers the primary range of the sub-interface the packet came down
+    // on *and* each of its secondary ranges, as the reference model's does.
+    const Subinterface* sub = intf->subinterface(subintf_index);
+    const bool is_ifc_broadcast = sub && is_interface_broadcast(*sub, next_addr);
     if (next_addr.is_limited_broadcast() || next_addr.is_multicast() || is_ifc_broadcast) {
         ++counters_.broadcast_sends;
         packet_send(false, std::move(pk), kMacBroadcast, subintf_index);
@@ -643,14 +729,26 @@ void IpArpV4::ip_packet_handle() {
     }
 
     if (arp_sim_eff_) {
-        std::optional<std::int64_t> phys;
-        if (addr_table_) phys = addr_table_->lookup(next_addr);
-        if (phys) {
-            packet_send(false, std::move(pk), *phys, subintf_index);
+        std::optional<AddressTable::Record> rec;
+        if (addr_table_) rec = addr_table_->record(next_addr);
+        if (rec) {
+            // The reference model writes a one-time log when the table reports the looked-up
+            // address as a duplicate (two interfaces claimed it); so do we.
+            if (rec->contested && !warned_contested_) {
+                warned_contested_ = true;
+                warn("the next hop " + next_addr.to_string() +
+                     " is claimed by more than one interface in this network; the efficiency mode "
+                     "resolves it to one of them");
+            }
+            packet_send(false, std::move(pk), rec->phys_addr, subintf_index);
         } else {
-            // No interface in the network registered that address: the packet is destroyed with
-            // no message at all.
+            // No interface in the network registered that address. The reference model records
+            // the time, the module and the address in its address-error log before destroying
+            // the packet; our equivalent channel is the network log.
             ++counters_.lookup_failures;
+            if (Network* net = op_kp_network())
+                net->log_at(module(), "arp: the next hop " + next_addr.to_string() +
+                                          " maps to no lower-layer address; the datagram is destroyed");
             (void)op_pk_destroy(pk);
         }
         return;
@@ -727,15 +825,16 @@ std::int32_t IpArpV4::mac_pkt_subintf_index_get(packet::Packet& pk, const packet
         if (Network* net = op_kp_network())
             net->log_at(module(), "arp: dropped a frame tagged with VLAN " + std::to_string(vid) +
                                       " that maps to no sub-interface of " +
-                                      (local_intf_ ? local_intf_->name : std::string("?")));
+                                      (local_intf() ? local_intf()->name : std::string("?")));
         (void)op_pk_destroy(pk);
     }
     return subintf_index;
 }
 
 void IpArpV4::ip_packet_from_mac(packet::Packet pk, std::int32_t subintf_index) {
-    // A shut-down interface has no record, so everything arriving from below is destroyed.
-    if (!local_intf_ || local_intf_->shutdown) {
+    // No interface record (not connected at the network level, or shut down and therefore left
+    // out of IP's table): everything arriving from below is destroyed.
+    if (!local_intf()) {
         (void)op_pk_destroy(pk);
         return;
     }
@@ -747,15 +846,9 @@ void IpArpV4::ip_packet_from_mac(packet::Packet pk, std::int32_t subintf_index) 
         (void)op_pk_destroy(pk);
         return;
     }
-    if (subintf_index != kSubintfUndefined) {
-        Network* net = op_kp_network();
-        if (net) {
-            packet::Ici ind = make_ip_arp_ind_v4(net->formats());
-            if (ind.format()) {
-                (void)op_ici_attr_set_int32(ind, ici_attr::minor_port, subintf_index);
-                (void)op_ici_install(std::move(ind));
-            }
-        }
+    if (subintf_index != kSubintfUndefined && ind_ici_.format()) {
+        (void)op_ici_attr_set_int32(ind_ici_, ici_attr::minor_port, subintf_index);
+        (void)op_ici_install(ind_ici_);
     }
     ++counters_.to_ip;
     (void)op_pk_send(std::move(pk), outstrm_to_ip_);
@@ -876,7 +969,15 @@ void IpArpV4::arp_timer_handle() {
     if (op_prg_odb_ltrace_active(kTraceTimer))
         (void)op_prg_odb_print_minor("arp_timer: cache holds " + std::to_string(cache_.size()) + " entries");
     const SimTime now = op_sim_time().value_or(SimTime{});
-    (void)op_intrpt_schedule_self(now + SimTime::from_seconds(cache_.config().timer_granularity), 0);
+    const double granularity = cache_.config().timer_granularity;
+    if (!(granularity > 0.0) || !std::isfinite(granularity)) {
+        // init_exit refuses such a configuration, so this is unreachable unless the cache's
+        // configuration was changed behind our back; stopping the sweep beats spinning on it.
+        fatal("ARP Parameters: Timer Granularity must be a finite value greater than zero");
+        return;
+    }
+    if (!op_intrpt_schedule_self(now + SimTime::from_seconds(granularity), 0))
+        fatal("the ageing sweep could not be rescheduled");
 }
 
 // ---- remaining transition executives -----------------------------------------------------------

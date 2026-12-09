@@ -30,6 +30,13 @@ bool Interface::is_local_address(netaddr::Ipv4Address a) const {
     return false;
 }
 
+bool is_interface_broadcast(const Subinterface& s, netaddr::Ipv4Address a) {
+    if (s.primary.prefix().broadcast() == a) return true;
+    for (const auto& r : s.secondary)
+        if (r.prefix().broadcast() == a) return true;
+    return false;
+}
+
 const Subinterface* Interface::subinterface(std::int32_t index) const {
     if (index == kSubintfPhysIntf || index == kSubintfUndefined) return &physical;
     if (index < 0) return nullptr;
@@ -39,19 +46,28 @@ const Subinterface* Interface::subinterface(std::int32_t index) const {
 }
 
 bool AddressTable::register_address(netaddr::Ipv4Address ip, std::int64_t phys_addr, process::ObjId node,
-                                    process::ObjId module, std::int32_t type) {
+                                    process::ObjId module, std::int32_t type,
+                                    std::int32_t subintf_index) {
     std::lock_guard lk(mu_);
-    const Record rec{phys_addr, node, module, type};
+    Record rec{phys_addr, node, module, type, subintf_index, false};
     auto it = by_ip_.find(ip.value());
     if (it == by_ip_.end()) {
         by_ip_.emplace(ip.value(), rec);
         return true;
     }
+    // The same interface registering the same mapping again (a re-initialised ARP) is not a
+    // clash and must not be counted as one.
+    const Record& have = it->second;
+    if (have.phys_addr == rec.phys_addr && have.node == rec.node && have.module == rec.module &&
+        have.type == rec.type && have.subintf_index == rec.subintf_index)
+        return true;
     ++conflicts_;
-    if (std::tie(rec.node, rec.module) < std::tie(it->second.node, it->second.module)) {
+    if (std::tie(rec.node, rec.module) < std::tie(have.node, have.module)) {
+        rec.contested = true;
         it->second = rec;
         return true;
     }
+    it->second.contested = true;
     return false;
 }
 
@@ -87,9 +103,16 @@ std::size_t AddressTable::conflicts() const {
 
 void install_address_table(process::Network& net, AddressTable& table) {
     net.set_sim_attr(kSimAttrAddressTable, process::AttrValue{to_handle(&table)});
+    net.set_sim_attr(kSimAttrAddressTableKind, process::AttrValue{std::string(kAddressTableKind)});
 }
 
 AddressTable* find_address_table(const process::Network& net) {
+    // The type tag decides: a bare number left under the attribute by anything else is never
+    // dereferenced as a table.
+    auto kind = net.sim_attr(kSimAttrAddressTableKind);
+    if (!kind) return nullptr;
+    const auto* k = std::get_if<std::string>(&*kind);
+    if (!k || *k != kAddressTableKind) return nullptr;
     auto v = net.sim_attr(kSimAttrAddressTable);
     if (!v) return nullptr;
     if (const auto* i = std::get_if<std::int64_t>(&*v)) return static_cast<AddressTable*>(from_handle(*i));
@@ -106,11 +129,19 @@ bool publish_ip_module_data(process::Network& net, process::ProHandle h, process
     }
     if (!reg.set_attr(h, "protocol", process::AttrValue{std::string("ip")})) return false;
     if (!reg.set_attr(h, "module objid", process::AttrValue{static_cast<std::int64_t>(module)})) return false;
-    return reg.set_attr(h, "module data", process::AttrValue{to_handle(&table)});
+    if (!reg.set_attr(h, kRegAttrModuleDataKind, process::AttrValue{std::string(kIpInterfaceTableKind)}))
+        return false;
+    return reg.set_attr(h, kRegAttrModuleData, process::AttrValue{to_handle(&table)});
 }
 
 IpInterfaceTable* ip_module_data(process::Network& net, process::ProHandle h) {
-    auto v = net.registry().get_attr(h, "module data");
+    // As in find_address_table: without the matching type tag the handle is not ours and is not
+    // cast. The real `ip` module publishes its own module-data record under the same key.
+    auto kind = net.registry().get_attr(h, kRegAttrModuleDataKind);
+    if (!kind) return nullptr;
+    const auto* k = std::get_if<std::string>(&*kind);
+    if (!k || *k != kIpInterfaceTableKind) return nullptr;
+    auto v = net.registry().get_attr(h, kRegAttrModuleData);
     if (!v) return nullptr;
     if (const auto* i = std::get_if<std::int64_t>(&*v)) return static_cast<IpInterfaceTable*>(from_handle(*i));
     return nullptr;

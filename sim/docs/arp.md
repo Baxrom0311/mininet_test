@@ -29,11 +29,18 @@ ip (ip_dispatch)  --stream + ip_arp_req_v4 ICI-->  arp (ip_arp_v4)  --stream + i
   the single `protocol = "ip"` process of its node for the interface table, and - restricted to
   its own stream neighbours - a `protocol = "mac"` process, else a `mac_if = "TRUE"` interface
   process with a MAC behind it, else a `protocol = "bridge"` + `location = "mac_if"` process.
-  It publishes `protocol = "arp"`, `location = "mac_if"` and `module objid` itself.
+  It publishes `protocol = "arp"` and `location = "mac_if"` itself - exactly the two attributes
+  the reference model publishes, and nothing else.
 * The interface it serves is the one whose `port_num` equals IP's outgoing stream index towards
-  it, which is how one ARP per interface works in a router.
-* ARP writes its MAC address and the lower-layer type back into the interface record, exactly as
-  the reference model does, so IP can read them.
+  it, which is how one ARP per interface works in a router. A `shutdown` interface is skipped, so
+  its ARP never becomes operational: it answers no request, resolves nothing, ages nothing and
+  claims none of its addresses (spec section 13.3).
+* ARP writes its MAC address and the lower-layer type back into the interface record in **both**
+  modes, exactly as the reference model does, so IP can read them. The one exception is a group
+  (aggregate) interface in efficiency mode, where the reference skips the whole registration.
+* ARP keeps the **index** of its interface in `IpInterfaceTable::interfaces`, never the address
+  of a vector element, so the owner of the table may append to it during a run. It must not
+  erase, insert before or reorder interfaces once the run has started (spec section 13.9).
 
 ## Boundaries with the modules of the other waves
 
@@ -42,8 +49,11 @@ meet and the tests supply minimal stand-ins (`sim/modules/arp/tests/arpnet.hpp`)
 
 1. **The interface table.** `IpInterfaceTable` is the structure the `ip` module will own; it is
    published as the registry pointer attribute `module data` of the IP process, which is what
-   the reference model does (`IpT_Rte_Module_Data*`). `publish_ip_module_data()` registers and
-   publishes it; `ip_module_data()` reads it back. When `ip` lands, its own interface record
+   the reference model does (`IpT_Rte_Module_Data*`), together with the type tag
+   `module data kind = "netlab::arp::IpInterfaceTable/1"`. Without that tag the handle is never
+   cast: an `ip` process that publishes its own module-data record under the same key ends the
+   simulation with a diagnostic instead of being dereferenced. `publish_ip_module_data()`
+   registers and publishes both; `ip_module_data()` verifies the tag and reads the pointer back. When `ip` lands, its own interface record
    either *is* this structure or offers a view of it - the field set is deliberately the subset
    ARP reads (addresses primary and secondary, sub-interfaces with their VIDs, the shutdown and
    group flags, the two lower-layer fields ARP writes).
@@ -56,16 +66,29 @@ meet and the tests supply minimal stand-ins (`sim/modules/arp/tests/arpnet.hpp`)
 
 `ARP Sim Efficiency` defaults to Enabled, which means **no ARP frame is ever built**: every ARP
 registers its interface's addresses in a network-wide table during initialisation and resolution
-becomes a lookup, with an unresolvable next hop destroyed in silence. The reference
-implementation reaches that table through a model-wide function; we hold one `AddressTable` per
-network, bound through the sim attribute `ARP Lower Layer Address Table` (the value is an opaque
-handle that never takes part in a result). The caller owns the table and keeps it alive for the
-run.
+becomes a lookup, with an unresolvable next hop destroyed and one log line written for it (the
+reference writes the same fact to its address-error log). Only a (sub-)interface on which IPv4 is
+active and which is not unnumbered is registered, and every record carries the sub-interface
+index the address belongs to. The reference implementation reaches that table through a
+model-wide function; we hold one `AddressTable` per network, bound through the sim attribute
+`ARP Lower Layer Address Table` plus its type tag `ARP Lower Layer Address Table Type` (the
+handle is an opaque number that never takes part in a result). The caller owns the table and
+keeps it alive for the run; if the mode is on and no table is bound, ARP says so once in the log
+instead of blackholing the run in silence.
 
 Determinism of that table: entries live in an ordered map and are only ever looked up by key,
 never iterated for a result. Registrations all happen at time 0 and may run concurrently in a
 partitioned run, so a conflict (two interfaces claiming one address) is settled by keeping the
-registration with the smaller `(node, module)` pair rather than by arrival order.
+registration with the smaller `(node, module)` pair rather than by arrival order; the kept record
+is marked `contested` either way round and the clash is reported on the first lookup, as the
+reference reports it.
+
+**The mode needs `NetworkConfig::end_lookahead == 0`** and ends the simulation when it does not
+get it. The table is written at time 0 outside the event order and read on the datagram path;
+with a run-ahead one partition can reach its first datagram before another has registered, and
+the frames on the medium would depend on the thread count. The cache mode keeps no shared state
+and is bit-identical for any lookahead (`test_determinism.cpp`). Lifting the restriction needs a
+kernel-level "every partition has finished time 0" barrier.
 
 ## Determinism
 
@@ -77,7 +100,9 @@ registration with the smaller `(node, module)` pair rather than by arrival order
 * `test_determinism.cpp` runs one scenario that exercises retries, the give-up, queue overflow,
   replacement and expiry over 1/2/3/4 partitions and 1/2/4/8 threads and compares the frames on
   the medium, the indications delivered to IP, the final caches, every counter **and** the
-  kernel's own execution-trace hash.
+  kernel's own execution-trace hash. One case repeats that comparison with
+  `NetworkConfig::end_lookahead` set to the scenario's smallest cross-partition stream delay and
+  to 1 ms, which is the setting that would expose shared state outside the event order.
 * One sensitivity is worth knowing: a packet that arrives in the same instant as an ageing sweep
   produces two requests instead of one, because the kernel orders simultaneous events by source
   module rather than by scheduling order. It is deterministic and partition-independent, but it
@@ -99,6 +124,11 @@ below, the node failure/recovery interrupt) and destroys the traffic while no ch
 registered. See spec section 13.7.
 
 ## Tests
+
+A note on the attributes: a `Timer Granularity` that is not greater than zero (and a negative or
+non-finite value of any of the other five `ARP Parameters`) ends the simulation with a
+diagnostic. The reference model would spin on such a value for ever, and a hang is not a
+simulation result (spec section 15 item 24).
 
 `test_formats` (formats and ICI templates), `test_codec` (netaddr bridge, RFC 826 vectors),
 `test_cache` (the cache alone, no kernel), `test_resolution` (round trip and timing),

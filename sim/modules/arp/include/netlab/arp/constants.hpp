@@ -74,6 +74,15 @@ inline constexpr const char* kSimAttrSimEfficiency = "ARP Sim Efficiency";
 // (OPNET reaches its table through a global function; we hold one per network). The value is an
 // opaque handle and never influences a result.
 inline constexpr const char* kSimAttrAddressTable = "ARP Lower Layer Address Table";
+// The hand-off of a pointer through an integer attribute is tagged, so that a publisher of
+// something else under the same key is diagnosed instead of dereferenced: the sim attribute
+// below and the registry attribute `module data kind` must carry the matching type string
+// before the handle beside them is cast. See sim/docs/spec-ethernet-arp.md section 13.9.
+inline constexpr const char* kSimAttrAddressTableKind = "ARP Lower Layer Address Table Type";
+inline constexpr const char* kAddressTableKind = "netlab::arp::AddressTable/1";
+inline constexpr const char* kRegAttrModuleData = "module data";
+inline constexpr const char* kRegAttrModuleDataKind = "module data kind";
+inline constexpr const char* kIpInterfaceTableKind = "netlab::arp::IpInterfaceTable/1";
 inline constexpr const char* kTraceData = "arp";
 inline constexpr const char* kTraceTimer = "arp_timer";
 

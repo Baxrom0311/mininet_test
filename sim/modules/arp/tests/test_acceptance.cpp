@@ -64,6 +64,112 @@ private:
     FsmDef def_;
 };
 
+// An IP process that publishes a "module data" handle ARP cannot recognise - which is exactly
+// what the real `ip` module does, since it publishes its own module-data record under that key.
+class ForeignIp final : public Process {
+public:
+    ForeignIp() {
+        def_.model = "test_foreign_ip";
+        def_.initial = "init";
+        def_.states = {{"init", true, "init", "", ""}, {"idle", false, "", "", ""}};
+        def_.transitions = {{"init", "idle", "default", "", "tr_0"}, {"idle", "idle", "", "", "tr_1"}};
+        def_.intrpts.begsim = true;
+    }
+    const FsmDef& fsm() const override { return def_; }
+    void bind(Binder& b) override { b.exec("init", &ForeignIp::init_enter); }
+
+private:
+    void init_enter() {
+        const ObjId me = kp::op_id_self().value_or(kInvalidObjId);
+        const ObjId node = kp::op_topo_parent(me).value_or(kInvalidObjId);
+        if (auto h = oms::oms_pr_process_register(node, me, self(), "test_foreign_ip"); h) {
+            (void)oms::oms_pr_attr_set(*h, "protocol", AttrValue{std::string("ip")});
+            (void)oms::oms_pr_attr_set(*h, "module objid", AttrValue{static_cast<std::int64_t>(me)});
+            (void)oms::oms_pr_attr_set(*h, kRegAttrModuleData, AttrValue{std::int64_t{0x12345678}});
+        }
+    }
+    FsmDef def_;
+};
+
+// Appends interfaces to IP's table while the simulation runs, which is what an `ip` module does
+// when it learns of further interfaces. Every stored pointer into that vector dies here.
+class TableGrower final : public Process {
+public:
+    TableGrower(IpInterfaceTable* table, SimTime at) : table_(table), at_(at) {
+        def_.model = "test_table_grower";
+        def_.initial = "init";
+        def_.states = {{"init", true, "init", "", ""}, {"idle", false, "", "grow", ""}};
+        def_.transitions = {{"init", "idle", "default", "", "tr_0"}, {"idle", "idle", "", "", "tr_1"}};
+        def_.intrpts.begsim = true;
+    }
+    const FsmDef& fsm() const override { return def_; }
+    void bind(Binder& b) override {
+        b.exec("init", &TableGrower::init_enter);
+        b.exec("grow", &TableGrower::grow);
+    }
+
+private:
+    void init_enter() { (void)kp::op_intrpt_schedule_self(at_, 0); }
+    void grow() {
+        if (intrpt().type != IntrptType::Self) return;
+        for (int i = 0; i < 8; ++i) {  // enough to force the vector to reallocate
+            Interface extra;
+            extra.name = "late" + std::to_string(i);
+            extra.port_num = 50 + i;
+            extra.physical.primary = IpAddressRange{netaddr::Ipv4Address{0x0A630000u + static_cast<std::uint32_t>(i)}, 24};
+            table_->interfaces.push_back(extra);
+        }
+    }
+    IpInterfaceTable* table_;
+    SimTime at_;
+    FsmDef def_;
+};
+
+// What one shut-down-interface scenario produced.
+struct ShutdownOutcome {
+    bool operational = false;
+    std::uint64_t to_ip = 0;
+    std::uint64_t replies_sent = 0;
+    std::uint64_t requests_sent = 0;
+    std::uint64_t sweeps = 0;
+    std::size_t up = 0;
+    std::size_t table_entries = 0;
+};
+
+ShutdownOutcome run_shutdown(bool shutdown, bool efficiency) {
+    Fixture fx;
+    fx.set_sim_efficiency(efficiency);
+    HostSpec sa;
+    sa.name = "A";
+    sa.ip = ip("10.0.0.1");
+    sa.mac = 1;
+    sa.shutdown = shutdown;
+    HostSpec sb;
+    sb.name = "B";
+    sb.ip = ip("10.0.0.2");
+    sb.mac = 2;
+    Host& a = fx.add_host(sa);
+    Host& b = fx.add_host(sb);
+    fx.connect_all(us(20));
+    // B first sends a datagram to the subnet broadcast - the path that carries a plain IP
+    // datagram up to A's ARP - and then asks for A's own address, which only a live A answers.
+    fx.script(b, {IpRequest{sec(1.0), ip("10.0.0.255"), 400}, IpRequest{sec(2.0), ip("10.0.0.1"), 500}});
+    fx.script(a, {});
+    REQUIRE(fx.run(sec(12.0)));
+    CHECK(fx.net().errors().empty());
+    ShutdownOutcome o;
+    IpArpV4* arp = fx.arp_of(a);
+    REQUIRE(arp);
+    o.operational = arp->operational();
+    o.to_ip = arp->counters().to_ip;
+    o.replies_sent = arp->counters().replies_sent;
+    o.requests_sent = arp->counters().requests_sent;
+    o.sweeps = arp->counters().sweeps;
+    o.up = a.ip_hooks->up.size();
+    o.table_entries = fx.address_table().size();
+    return o;
+}
+
 }  // namespace
 
 TEST_CASE("the FSM table is the model's six states and ten transitions", "[arp][acceptance][fsm]") {
@@ -644,8 +750,95 @@ TEST_CASE("a link-aggregation PDU goes straight up to IP", "[arp][acceptance]") 
     CHECK(!ip_hooks->up[0].had_ici);  // no ip_arp_ind_v4 on this path
 }
 
-TEST_CASE("a shut-down interface destroys everything arriving from below",
+TEST_CASE("a shut-down interface is invisible to ARP", "[arp][acceptance]") {
+    // `shutdown` means what it means in the reference model: IP leaves such an interface out of
+    // the table it publishes, so the ARP that serves it never becomes operational. It answers no
+    // request, sends no request, runs no ageing sweep, hands nothing up to IP and (in efficiency
+    // mode) claims none of its addresses. The control case with the flag cleared shows that each
+    // of those assertions can fail - the old version of this test passed either way, because it
+    // only ever drove an ARP frame that was addressed to somebody else.
+    const ShutdownOutcome down = run_shutdown(true, false);
+    CHECK(!down.operational);
+    CHECK(down.to_ip == 0);
+    CHECK(down.up == 0);
+    CHECK(down.replies_sent == 0);
+    CHECK(down.requests_sent == 0);
+    CHECK(down.sweeps == 0);
+
+    const ShutdownOutcome live = run_shutdown(false, false);
+    CHECK(live.operational);
+    CHECK(live.to_ip == 2);  // the broadcast datagram, then the one B sent after resolving A
+    CHECK(live.up == 2);
+    CHECK(live.replies_sent == 1);  // B's request for 10.0.0.1 was answered
+    CHECK(live.sweeps == 3);        // t = 0, 5, 10 s
+
+    // In efficiency mode a shut-down interface must not claim its addresses network-wide either,
+    // or a peer would happily send datagrams to an interface that is down.
+    CHECK(run_shutdown(true, true).table_entries == 1);   // only B's address
+    CHECK(run_shutdown(false, true).table_entries == 2);
+}
+
+TEST_CASE("an unrecognised ip module data record ends the simulation", "[arp][acceptance][errors]") {
+    // The interface table reaches ARP as an opaque handle in a registry attribute. A publisher of
+    // something else under that key (the real `ip` module publishes its own record there) must be
+    // diagnosed, not dereferenced.
+    NetworkConfig cfg;
+    Network net(cfg);
+    register_arp(net);
+    (void)net.models().add("test_foreign_ip", [] { return std::unique_ptr<Process>(std::make_unique<ForeignIp>()); });
+    auto mac_hooks = std::make_shared<MacHooks>();
+    mac_hooks->address = 1;
+    (void)net.models().add("test_mac", [mac_hooks] {
+        return std::unique_ptr<Process>(std::make_unique<MacStub>(mac_hooks));
+    });
+    const ObjId node = *net.add_node("A");
+    ModuleAttrs attrs;
+    attrs.process_model = "test_foreign_ip";
+    const ObjId ipm = *net.add_module(node, "ip", ModuleKind::Processor, attrs);
+    attrs.process_model = kModelName;
+    const ObjId arpm = *net.add_module(node, "arp", ModuleKind::Processor, attrs);
+    attrs.process_model = "test_mac";
+    const ObjId macm = *net.add_module(node, "mac", ModuleKind::Processor, attrs);
+    (void)net.add_stream(ipm, arpm, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Scheduled});
+    (void)net.add_stream(arpm, ipm, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Scheduled});
+    (void)net.add_stream(arpm, macm, StreamAttrs{1, 0, SimTime{}, IntrptMethod::Scheduled});
+    (void)net.add_stream(macm, arpm, StreamAttrs{0, 1, SimTime{}, IntrptMethod::Scheduled});
+    REQUIRE(net.run_until(sec(1.0)));
+    CHECK(net.sim_ended());
+    CHECK(net.end_message().find("module data record") != std::string::npos);
+}
+
+TEST_CASE("a non-positive Timer Granularity ends the simulation instead of hanging",
+          "[arp][acceptance][errors]") {
+    // The reference model would reschedule its sweep at the current instant for ever, so the run
+    // makes no progress and says nothing. A hang is not an observable simulation result, so we
+    // refuse the configuration (spec section 15 item 24).
+    for (double granularity : {0.0, -5.0}) {
+        Fixture fx;
+        fx.set_sim_efficiency(false);
+        CacheConfig p;
+        p.timer_granularity = granularity;
+        HostSpec sa;
+        sa.name = "A";
+        sa.ip = ip("10.0.0.1");
+        sa.mac = 1;
+        sa.arp_params = p;
+        Host& a = fx.add_host(sa);
+        fx.connect_all(us(20));
+        fx.script(a, {IpRequest{sec(0.5), ip("10.0.0.2"), 300}});
+        INFO("granularity " << granularity);
+        REQUIRE(fx.run(sec(10.0)));
+        CHECK(fx.net().sim_ended());
+        CHECK(fx.net().end_message().find("Timer Granularity") != std::string::npos);
+        CHECK(fx.arp_of(a)->counters().sweeps == 0);
+    }
+}
+
+TEST_CASE("ARP survives IP appending to its interface table while the run is going",
           "[arp][acceptance]") {
+    // ARP must not hold the address of an element of IP's `std::vector<Interface>`: one
+    // `push_back` would invalidate it and every later read and write would be a use-after-free
+    // (this scenario fails under ASan when ARP keeps a pointer).
     Fixture fx;
     fx.set_sim_efficiency(false);
     HostSpec sa;
@@ -659,13 +852,66 @@ TEST_CASE("a shut-down interface destroys everything arriving from below",
     Host& a = fx.add_host(sa);
     Host& b = fx.add_host(sb);
     fx.connect_all(us(20));
-    fx.script(b, {IpRequest{sec(1.0), ip("10.0.0.3"), 400}});  // a broadcast request B sends out
-    fx.script(a, {});
-    a.table->interfaces[0].shutdown = true;
+    IpInterfaceTable* table = a.table;
+    (void)fx.net().models().add("test_table_grower", [table] {
+        return std::unique_ptr<Process>(std::make_unique<TableGrower>(table, sec(0.5)));
+    });
+    ModuleAttrs ga;
+    ga.process_model = "test_table_grower";
+    (void)fx.net().add_module(a.node, "grower", ModuleKind::Processor, ga);
+    // One resolution before the table grows and one after it.
+    fx.script(a, {IpRequest{sec(0.2), ip("10.0.0.2"), 300}, IpRequest{sec(0.8), ip("10.0.0.2"), 400}});
+    fx.script(b, {});
     REQUIRE(fx.run(sec(2.0)));
+    CHECK(fx.net().errors().empty());
     IpArpV4* arp = fx.arp_of(a);
     REQUIRE(arp);
-    // The ARP frame is still parsed (it is not an IP datagram) but it is not for us.
-    CHECK(arp->counters().to_ip == 0);
-    CHECK(a.ip_hooks->up.empty());
+    REQUIRE(table->interfaces.size() == 9);
+    // Still the interface it started with, and the record it writes is that one.
+    REQUIRE(arp->interface());
+    CHECK(arp->interface()->name == "A.IF0");
+    CHECK(arp->interface() == &table->interfaces[0]);
+    CHECK(table->interfaces[0].lower_layer_addr == 1);
+    CHECK(arp->counters().requests_sent == 1);
+    CHECK(arp->counters().resolutions == 1);
+    CHECK(arp->counters().sent_to_mac == 3);  // the request and the two datagrams
+    CHECK(b.ip_hooks->up.size() == 2);
+}
+
+TEST_CASE("a packet handed down during initialisation is diagnosed, not silently swallowed",
+          "[arp][acceptance][fsm]") {
+    // The four time-0 holding states leave only on a self interrupt, and each of them re-reads
+    // the interrupt parameters on the way out, exactly as the reference model does. A stream
+    // arrival in one of them therefore matches no transition and is reported - in the reference
+    // simulator this is the fatal "no transition out of unforced state". Before the exit
+    // executives were added, the stale interrupt type made the unconditional transition fire and
+    // ARP advanced a holding state with the packet left sitting in its input stream.
+    Fixture fx;
+    fx.set_sim_efficiency(false);
+    HostSpec sa;
+    sa.name = "A";
+    sa.ip = ip("10.0.0.1");
+    sa.mac = 1;
+    HostSpec sb;
+    sb.name = "B";
+    sb.ip = ip("10.0.0.2");
+    sb.mac = 2;
+    Host& a = fx.add_host(sa);
+    (void)fx.add_host(sb);
+    fx.connect_all(us(20));
+    fx.script(a, {IpRequest{SimTime{}, ip("10.0.0.2"), 300}});
+    REQUIRE(fx.run(sec(1.0)));
+    const auto errors = fx.net().errors();
+    REQUIRE(errors.size() == 1);
+    CHECK(errors[0].message.find("has no transition") != std::string::npos);
+    // One nanosecond later the same hand-down is perfectly normal.
+    Fixture ok;
+    ok.set_sim_efficiency(false);
+    Host& a2 = ok.add_host(sa);
+    (void)ok.add_host(sb);
+    ok.connect_all(us(20));
+    ok.script(a2, {IpRequest{SimTime::from_ps(1000), ip("10.0.0.2"), 300}});
+    REQUIRE(ok.run(sec(1.0)));
+    CHECK(ok.net().errors().empty());
+    CHECK(ok.arp_of(a2)->counters().requests_sent == 1);
 }
