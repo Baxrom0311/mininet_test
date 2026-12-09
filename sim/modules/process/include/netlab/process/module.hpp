@@ -70,6 +70,20 @@ struct NetworkConfig {
     std::uint64_t seed = 1;
     std::uint32_t partitions = 1;
     std::uint32_t threads = 1;
+    // How far the end of the simulation (`op_sim_end`) reaches into the future: interrupts up to
+    // `end_time() + end_lookahead` are still delivered, later ones never are. It is a *model*
+    // constant, not a property of the partitioning, so the delivered set is the same for every
+    // partition and thread count; the kernel enforces the matching run-ahead cap
+    // (`kernel::Config::max_run_ahead`) so no partition can have run past the cutoff before it
+    // learns the end time.
+    //   0 (default)      exact reference semantics: the run stops at the time of the call, and
+    //                    partitions of a parallel run only execute simultaneous events together.
+    //   > 0              interrupts within that much simulation time after the call still run;
+    //                    in exchange partitions may run that far ahead of each other (a value near
+    //                    the model's smallest cross-partition stream delay costs nothing).
+    //   SimTime::max()   `op_sim_end` never drops an interrupt (it only records the end time and
+    //                    message); the run-ahead stays unbounded.
+    SimTime end_lookahead{};
 };
 
 struct Object {
@@ -362,12 +376,20 @@ public:
 
     // errors / messages
     std::vector<RunError> errors() const;  // sorted by (time, module, order)
-    // op_sim_end: the simulation ends at the simulation time of the earliest call. Interrupts
-    // whose event time is later than end_cutoff() are not delivered any more.
+    // op_sim_end: the simulation ends at the simulation time of the earliest call (ties by module
+    // objid). Interrupts whose event time is later than end_cutoff() == end_time() +
+    // NetworkConfig::end_lookahead are not delivered any more; interrupts *at* the cutoff still
+    // are. Both quantities are model constants, so the delivered set does not depend on the
+    // partition or thread count.
     bool sim_ended() const { return end_ps_.load(std::memory_order_relaxed) != SimTime::max().ps(); }
     SimTime end_time() const { return SimTime::from_ps(end_ps_.load(std::memory_order_relaxed)); }
-    SimTime end_cutoff() const;  // end_time() + the cross-partition grace (0 for one partition)
+    SimTime end_cutoff() const;  // end_time() + NetworkConfig::end_lookahead (saturating)
     bool after_end(SimTime event_time) const { return sim_ended() && event_time > end_cutoff(); }
+    // Cross-partition cancellations the kernel refused for coming later than the lookahead allows.
+    // A model whose results must not depend on the partitioning keeps this at 0 (every refusal
+    // would have succeeded with both modules in one partition); see sim/docs/kernel.md.
+    std::uint64_t late_cancels() const { return sim_->late_cancels(); }
+    std::uint64_t remote_cancels() const { return sim_->remote_cancels(); }
     ObjId end_module() const;
     std::string end_message() const;
     void end_simulation(ObjId module, std::string message, SimTime at);
@@ -452,7 +474,6 @@ private:
     std::string end_message_;
     ObjId end_module_ = kInvalidObjId;
     std::atomic<std::int64_t> end_ps_{SimTime::max().ps()};
-    SimTime grace_{};  // set once when the run starts; read without a lock afterwards
     bool started_ = false;
     bool finished_ = false;
 };

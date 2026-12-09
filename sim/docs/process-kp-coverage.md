@@ -41,8 +41,8 @@ Provenance (so that name fidelity is not taken on trust): `kernel name` is yes w
 | intrpt | `op_intrpt_type_register` | unimplemented | yes | 25 |  |
 | intrpt | `op_intrpt_clear_self` | implemented | yes | 1 | cancels the pending self interrupts of the current process |
 | ev | `op_ev_valid` | implemented | yes | 1037 |  |
-| ev | `op_ev_pending` | partial | yes | 329 | cross-partition events: inferred from the event time |
-| ev | `op_ev_cancel` | partial | yes | 631 | cross-partition events cannot be cancelled |
+| ev | `op_ev_pending` | partial | yes | 329 | cross-partition: pending while the kernel can still revoke it |
+| ev | `op_ev_cancel` | partial | yes | 631 | cross-partition: only while a cancellation can overtake the event |
 | ev | `op_ev_cancel_if_pending` | implemented | yes | 95 |  |
 | ev | `op_ev_cancel_if_valid` | implemented | no | 17 | our addition (OPNET has op_ev_cancel_if_pending) |
 | ev | `op_ev_time` | implemented | yes | 19 |  |
@@ -183,7 +183,7 @@ Provenance (so that name fidelity is not taken on trust): `kernel name` is yes w
 | stat | `op_stat_read` | implemented | no | 1 | our addition: last value written to our own statistic |
 | sim | `op_sim_time` | implemented | yes | 3636 | SimTime (picoseconds) |
 | sim | `op_sim_time_sec` | adapted | no | 0 | our addition: seconds as double |
-| sim | `op_sim_end` | implemented | yes | 1367 | remaining events are drained without effect, then endsim |
+| sim | `op_sim_end` | implemented | yes | 1367 | interrupts after end time + end lookahead are dropped, then endsim |
 | sim | `op_sim_message` | implemented | yes | 71 | network log |
 | sim | `op_sim_error` | implemented | yes | 136 | abort ends the simulation; others log/report |
 | sim | `op_sim_debug` | adapted | yes | 336 | always false |

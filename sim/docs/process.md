@@ -154,16 +154,43 @@ reported in `Network::errors()`. A refused forced send leaves the packet with th
 
 **End of the run.** `op_sim_end(lines...)` records the simulation time of the earliest call
 (ties broken by module objid, so the value does not depend on which partition's thread got there
-first) in `Network::end_time()`. An interrupt is delivered unless its event time is later than
-`Network::end_cutoff()`, which is the end time for a single partition and the end time plus the
-smallest cross-partition lookahead otherwise: inside the lookahead window that contains the call,
-other partitions may already have run events past the end time, and allowing the whole window
-keeps the result independent of the thread count. Scheduling is never refused because of the end
-(a refusal would depend on when the announcement became visible); the event is simply not
-delivered. The endsim interrupt then runs at `end_time()`, and `op_sim_time()` reports that time
-during it. With more than one partition the set of events executed between the end time and the
-cutoff depends on the partitioning, so a run that must be bit-identical across partitionings
-should end at a fixed horizon instead of with `op_sim_end`.
+first) in `Network::end_time()`. The reference simulator stops at the current simulation time and
+delivers the end-of-simulation interrupts at that time; we reproduce that as a *simulation-time
+fact*: an interrupt is delivered unless its event time is later than `Network::end_cutoff()` =
+`end_time() + NetworkConfig::end_lookahead`. Interrupts *at* the cutoff are still delivered (the
+end is a time, not a latch), and scheduling is never refused because of the end — a refusal would
+depend on when the announcement became visible; the event is simply not delivered. The endsim
+interrupt runs at `end_time()`, and `op_sim_time()` reports that time during it.
+
+Both quantities are model constants, so **the delivered interrupt set is identical for every
+partition count and every thread count** — the hard determinism rule. What makes the cutoff
+enforceable is the kernel's run-ahead cap (`kernel::Config::max_run_ahead`, set from
+`end_lookahead`): a conservative window otherwise lets a partition that nothing can reach execute
+the whole run in the first window, so it would still be delivering interrupts far past an end time
+another partition declares later. With the cap, no partition has executed an event later than
+`Tmin + end_lookahead <= end_cutoff()` when the end time becomes known, so the cutoff is a fact and
+not a race. `end_lookahead` therefore trades fidelity for window parallelism, exactly like the
+reference simulator's parallel event-execution time window:
+
+| `NetworkConfig::end_lookahead` | `op_sim_end` | parallel windows |
+|---|---|---|
+| `0` (default) | exact: nothing later than the call is delivered | partitions only execute simultaneous events together |
+| `L > 0` | interrupts up to `L` after the call are still delivered | partitions may run `L` of simulation time apart (set `L` to the model's smallest cross-partition stream delay and windows are as large as the old global `Tmin + Lmin` rule gave) |
+| `SimTime::max()` | records the end time and message, drops nothing | unbounded run-ahead |
+
+In the reference model library `op_sim_end` is only ever a *fatal configuration error* exit (RIP
+with zero or several UDP processes attached, an unknown H.323 device role, a missing packet info),
+never a normal stop condition - a normal run ends at the configured duration. The exact default
+therefore costs nothing where it matters, and a model that is known to end at a fixed horizon can
+set `end_lookahead = SimTime::max()` to get the kernel's unbounded run-ahead back.
+
+The earlier design derived the grace from `Simulation::min_cross_lookahead()`, i.e. from a property
+of the *partitioning* (and zero for a single partition), and never capped the run-ahead; the
+delivered set then differed between one and several partitions. Regression tests:
+`op_sim_end delivers the same interrupts for every partition and thread count` and `a positive end
+lookahead widens the cutoff by the same amount for every partitioning` run a four-module chain for
+1/2/4 partitions x 1/2/4/8 threads, built so that the upstream partitions would overrun without the
+cap.
 
 Simultaneous interrupts: kernel key `(time, priority, source, seq)`. The module attribute
 `priority` (higher runs first) maps to the kernel priority `-priority`; `super priority` subtracts
@@ -375,7 +402,8 @@ statistics and arithmetic are the models':
 * Threading: a module's state is touched only by its own partition; shared structures (attribute
   store, process registry, packet attribute table, error/log lists) are mutex-guarded; the results
   are merged in deterministic orders, so the same seed gives bit-identical statistics for any
-  partition count and thread count (tested with 1/2 partitions and 1/2/4 threads).
+  partition count and thread count (tested with 1/2 partitions and 1/2/4 threads; the end-of-run
+  tests of section 3 cover 1/2/4 partitions x 1/2/4/8 threads).
 
 ## 12. Tests
 
@@ -401,18 +429,28 @@ queue timestamps and stream indices, the source's statistics/defaults/rounding, 
 symbols, a packet deposited although its stream interrupt is disabled, and the delay-sample
 weighting of flushed subqueues.
 
+Added when the wave-2 kernel hardening and this module were merged: `op_sim_end` delivering the
+same interrupt set for 1/2/4 partitions x 1/2/4/8 threads (and the same with a positive
+`end_lookahead`), a cross-partition remote interrupt cancelled through `op_ev_cancel` that never
+fires (compared against the one-partition run), and a cross-partition cancellation that comes later
+than the lookahead being refused deterministically while the event still fires.
+
 ## 13. Known limits
 
-* `op_sim_end` with more than one partition: see section 3 (the cutoff includes one lookahead
-  window, so the executed event set depends on the partitioning, never on the thread count).
 * 77 declared KPs return `KpError::Unimplemented` (`op_sar_*`, `op_anim_*`, `op_apptrack_*`,
   radio/route/table/traffic-demand families, colours, mutexes, dimensioned statistics, position
   and state attributes, memory objects); see `process-kp-coverage.md`.
 * `op_dist_load` has no `chi_square`, `extreme`, `laplace`, `logistic`, `power function`,
   `rayleigh` or `scripted` (missing in the `rng` module).
-* Cross-partition `Evhandle`s cannot be cancelled and `op_ev_pending` infers their state from the
-  event time; forced and nested deliveries (`op_pk_send_forced`, `op_strm_access`,
-  `op_intrpt_force_remote`, `op_pro_invoke` across modules) require one partition by design.
+* A cross-partition `Evhandle` is cancellable (`op_ev_cancel` hands the kernel an anti-message),
+  but only while the cancellation can overtake the event: `now + D(sender partition, destination
+  partition) <= event time`, `D` being the kernel's partition distance (see sim/docs/kernel.md).
+  Later, `op_ev_cancel` fails and `op_ev_pending` reports `false` although the event has not fired
+  yet - deterministically, for any thread count, and counted in `Network::late_cancels()`. A model
+  that cancels remote timers at least one link lookahead ahead of their time behaves identically
+  for any partitioning; one that does not keeps `late_cancels() > 0` as the warning sign.
+  Forced and nested deliveries (`op_pk_send_forced`, `op_strm_access`, `op_intrpt_force_remote`,
+  `op_pro_invoke` across modules) require one partition by design.
 * Statistic samples are buffered in memory per module until `Network::write_results`; long runs
   will need streaming into `results::VectorWriter`.
 * An interrupt envelope is one heap allocation (the kernel message payload is a type-erased

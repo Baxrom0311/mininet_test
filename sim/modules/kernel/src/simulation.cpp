@@ -162,6 +162,7 @@ struct Simulation::Impl {
     // Window bookkeeping (caller thread).
     std::uint32_t parity = 0;  // outbox buffer being filled in the current window
     std::vector<std::int64_t> t_eff, bound;
+    std::int64_t run_ahead = 0;  // high-water mark of (highest executed time - Tmin) over windows
 
     SimTime min_cross() const;
     void rebuild_dist();
@@ -546,6 +547,7 @@ Simulation::Simulation(Config cfg) : impl_(std::make_unique<Impl>()) {
     if (cfg.partitions == 0) cfg.partitions = 1;
     if (cfg.threads == 0) cfg.threads = 1;
     cfg.partitions = std::min(cfg.partitions, kRemoteHandleBit - 1);
+    if (cfg.max_run_ahead < SimTime{}) cfg.max_run_ahead = SimTime{};  // a negative cap would stall
     impl_->cfg = cfg;
     for (PartitionId i = 0; i < cfg.partitions; ++i) {
         impl_->parts.push_back(std::make_unique<Partition>(*impl_, i));
@@ -561,6 +563,8 @@ std::uint32_t Simulation::threads() const { return impl_->cfg.threads; }
 std::size_t Simulation::module_count() const { return impl_->modules.size(); }
 PartitionId Simulation::partition_of(ModuleId m) const { return impl_->modules.at(m).part; }
 SimTime Simulation::min_cross_lookahead() const { return impl_->min_cross(); }
+SimTime Simulation::max_run_ahead() const { return impl_->cfg.max_run_ahead; }
+SimTime Simulation::observed_run_ahead() const { return SimTime::from_ps(std::max<std::int64_t>(0, impl_->run_ahead)); }
 
 SimTime Simulation::partition_distance(PartitionId from, PartitionId to) const {
     if (from >= impl_->parts.size() || to >= impl_->parts.size()) return SimTime::max();
@@ -743,6 +747,7 @@ std::expected<void, Error> Simulation::run_loop(SimTime t, bool to_completion) {
     const std::size_t P = I.parts.size();
     const std::int64_t bound_ps = (t == SimTime::max()) ? kInf : t.ps() + 1;  // exclusive
     const std::int64_t t_ps = t.ps();
+    const std::int64_t run_ahead_cap = I.cfg.max_run_ahead.ps();  // kInf == unbounded
     auto& te = I.t_eff;
     auto& bd = I.bound;
     te.assign(P, kInf);
@@ -769,6 +774,11 @@ std::expected<void, Error> Simulation::run_loop(SimTime t, bool to_completion) {
             tmin = std::min(tmin, v);
         }
         if (tmin >= bound_ps) break;
+        {  // run-ahead actually used so far, for the invariant the cap below promises
+            std::int64_t hi = 0;
+            for (std::size_t p = 0; p < P; ++p) hi = std::max(hi, I.parts[p]->sched.now().ps());
+            I.run_ahead = std::max(I.run_ahead, hi - tmin);
+        }
         // B(p) = min_q T(q) + D(q,p): nothing can reach p before that.
         if (!I.any_cross) {
             std::fill(bd.begin(), bd.end(), bound_ps);
@@ -786,6 +796,14 @@ std::expected<void, Error> Simulation::run_loop(SimTime t, bool to_completion) {
                     if (v < bd[p]) bd[p] = v;
                 }
             }
+        }
+        // Run-ahead cap (Config::max_run_ahead): no partition may execute an event later than
+        // Tmin + cap, so a decision taken at any simulation time E >= Tmin is invalidated by at
+        // most `cap` of already-executed events. The partition holding Tmin keeps running (its
+        // events at Tmin are <= the cap), so windows still make progress.
+        if (P > 1 && run_ahead_cap != kInf) {
+            const std::int64_t cap = sat_add_ps(sat_add_ps(tmin, run_ahead_cap), 1);  // exclusive
+            for (std::size_t p = 0; p < P; ++p) bd[p] = std::min(bd[p], cap);
         }
         ++I.window_id;
         I.pool->run(P, [&, cur, prev](std::size_t i) {

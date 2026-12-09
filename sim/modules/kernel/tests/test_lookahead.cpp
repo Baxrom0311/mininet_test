@@ -212,3 +212,100 @@ TEST_CASE("a large partition count costs memory proportional to the links, not t
     CHECK(sim.windows_executed() <= 16);  // the fallback bound is the global Tmin + Lmin rule
     CHECK(sim.remote_batches_live() <= 1);
 }
+
+// ---- run-ahead cap (Config::max_run_ahead) ----------------------------------------------------
+// A conservative window lets a partition that nothing can reach execute the whole run in the first
+// window. That is safe for message passing but not for a decision a *model* takes at a simulation
+// time and that has to hold everywhere (the process module's op_sim_end). The cap bounds how far
+// any partition may run ahead of the earliest event still unexecuted anywhere.
+
+namespace {
+// Partition 0 feeds partition 1 over a 1 ms link and keeps itself busy with a 1 us timer chain;
+// nothing links back, so without a cap partition 0 runs the whole 2 ms in the first window while
+// partition 1 still sits at its first event.
+std::int64_t feed_forward_run_ahead(SimTime cap) {
+    Simulation sim({2, 2, Config{}.max_events_per_window, false, cap});
+    ModuleId b = 0;
+    int got = 0;
+    auto a = *sim.add_module(0, [&](Context& ctx, const Message& m) {
+        if (m.a % 500 == 0) (void)ctx.send(b, SimTime::from_ms(1), msg(1));
+        if (ctx.now() < SimTime::from_ms(2)) (void)ctx.schedule_self(us(1), msg(0, m.a + 1));
+    });
+    b = *sim.add_module(1, [&](Context&, const Message&) { ++got; });
+    REQUIRE(sim.connect(a, b, SimTime::from_ms(1)));
+    REQUIRE(sim.post(a, SimTime{}, msg()));
+    REQUIRE(sim.run_until(SimTime::from_ms(4)));
+    CHECK(got == 5);  // every handed-over message arrived, capped or not
+    return sim.observed_run_ahead().ps();
+}
+}  // namespace
+
+TEST_CASE("the run-ahead cap bounds how far a partition may run ahead of the others") {
+    // Uncapped, partition 0 executes its whole 2 ms timer chain in the first window while
+    // partition 1 is still at 1 ms.
+    CHECK(feed_forward_run_ahead(SimTime::max()) >= SimTime::from_ms(1).ps());
+    CHECK(feed_forward_run_ahead(us(10)) <= us(10).ps());
+    CHECK(feed_forward_run_ahead(SimTime{}) == 0);  // only simultaneous events run together
+}
+
+TEST_CASE("the run-ahead cap does not change results, only the window structure") {
+    RingConfig base;
+    base.modules = 48;
+    base.tokens_per_module = 2;
+    base.end = SimTime::from_ms(1);
+    base.trace = true;
+    const RingResult ref = run_ring(base);
+    REQUIRE(ref.errors == 0);
+    REQUIRE(ref.events > 1000);
+    for (SimTime cap : {SimTime{}, us(5), us(10), us(100), SimTime::max()})
+        for (std::uint32_t parts : {1u, 2u, 6u})
+            for (std::uint32_t threads : {1u, 2u, 4u, 8u}) {
+                RingConfig c = base;
+                c.max_run_ahead = cap;
+                c.partitions = parts;
+                c.threads = threads;
+                INFO("cap " << cap.ps() << " partitions " << parts << " threads " << threads);
+                const RingResult r = run_ring(c);
+                CHECK(r.errors == 0);
+                CHECK(r.hash == ref.hash);
+                CHECK(r.trace_hash == ref.trace_hash);
+                CHECK(r.events == ref.events);
+                if (parts > 1 && cap != SimTime::max()) CHECK(r.run_ahead_ps <= cap.ps());
+            }
+}
+
+TEST_CASE("the run-ahead cap still makes progress when partitions are idle or far apart") {
+    // Partition 1 has a single event at 3 ms, partition 0 one every 1 us until 1 ms: with a cap of
+    // 0 the busy partition still runs (it holds Tmin), and the run terminates.
+    Simulation sim({3, 3, Config{}.max_events_per_window, false, SimTime{}});
+    ModuleId b = 0, c = 0;
+    int na = 0, nb = 0;
+    auto a = *sim.add_module(0, [&](Context& ctx, const Message& m) {
+        ++na;
+        if (ctx.now() < SimTime::from_ms(1)) (void)ctx.schedule_self(us(1), msg(0, m.a + 1));
+    });
+    b = *sim.add_module(1, [&](Context&, const Message&) { ++nb; });
+    c = *sim.add_module(2, [](Context&, const Message&) {});  // never scheduled: fully idle
+    REQUIRE(sim.connect(a, b, us(1)));
+    REQUIRE(sim.connect(b, c, us(1)));
+    REQUIRE(sim.post(a, SimTime{}, msg()));
+    REQUIRE(sim.post(b, SimTime::from_ms(3), msg()));
+    REQUIRE(sim.run_until(SimTime::from_ms(5)));
+    CHECK(na == 1001);
+    CHECK(nb == 1);
+    CHECK(sim.observed_run_ahead() == SimTime{});
+    CHECK(sim.now() == SimTime::from_ms(5));
+}
+
+TEST_CASE("a negative run-ahead cap is clamped to zero instead of stalling") {
+    Simulation sim({2, 2, Config{}.max_events_per_window, false, SimTime::from_ps(-5)});
+    CHECK(sim.max_run_ahead() == SimTime{});
+    int n = 0;
+    auto a = *sim.add_module(0, [&](Context&, const Message&) { ++n; });
+    auto b = *sim.add_module(1, [&](Context&, const Message&) { ++n; });
+    REQUIRE(sim.connect(a, b, us(1)));
+    REQUIRE(sim.post(a, us(1), msg()));
+    REQUIRE(sim.post(b, us(2), msg()));
+    REQUIRE(sim.run_until(us(10)));
+    CHECK(n == 2);
+}

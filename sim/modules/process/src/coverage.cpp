@@ -47,8 +47,8 @@ const std::vector<KpCoverageRow> kRows = {
     {"intrpt", "op_intrpt_clear_self", I, true, 1, "cancels the pending self interrupts of the current process"},
     // ev
     {"ev", "op_ev_valid", I, true, 1037, ""},
-    {"ev", "op_ev_pending", P, true, 329, "cross-partition events: inferred from the event time"},
-    {"ev", "op_ev_cancel", P, true, 631, "cross-partition events cannot be cancelled"},
+    {"ev", "op_ev_pending", P, true, 329, "cross-partition: pending while the kernel can still revoke it"},
+    {"ev", "op_ev_cancel", P, true, 631, "cross-partition: only while a cancellation can overtake the event"},
     {"ev", "op_ev_cancel_if_pending", I, true, 95, ""},
     {"ev", "op_ev_cancel_if_valid", I, false, 17, "our addition (OPNET has op_ev_cancel_if_pending)"},
     {"ev", "op_ev_time", I, true, 19, ""},
@@ -194,7 +194,7 @@ const std::vector<KpCoverageRow> kRows = {
     // sim
     {"sim", "op_sim_time", I, true, 3636, "SimTime (picoseconds)"},
     {"sim", "op_sim_time_sec", A, false, 0, "our addition: seconds as double"},
-    {"sim", "op_sim_end", I, true, 1367, "remaining events are drained without effect, then endsim"},
+    {"sim", "op_sim_end", I, true, 1367, "interrupts after end time + end lookahead are dropped, then endsim"},
     {"sim", "op_sim_message", I, true, 71, "network log"},
     {"sim", "op_sim_error", I, true, 136, "abort ends the simulation; others log/report"},
     {"sim", "op_sim_debug", A, true, 336, "always false"},

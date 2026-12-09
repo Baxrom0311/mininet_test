@@ -279,7 +279,9 @@ KpResult<Evhandle> ProcessorModule::post(ProcessorModule& dest, SimTime at, std:
     h.type = type;
     h.module = self_;
     h.id = ev_ids_;
-    h.cross_partition = !r->valid();
+    // A cross-partition event lives in the kernel's remote-handle table (the sending partition
+    // owns it); its pending/cancel state is answered by the kernel, so it is not tracked here.
+    h.cross_partition = r->remote();
     if (!h.cross_partition) pending_[h.id] = Pending{h.handle, type, target};
     return h;
 }
@@ -322,9 +324,13 @@ KpStatus ProcessorModule::force_remote(int code, ObjId module) {
     return deliver_now(*dest, std::move(in), nullptr, ProHandle{});
 }
 
+// A cross-partition event is pending exactly while the kernel can still revoke it, i.e. while
+// `now + D(sender partition, destination partition) <= event time`: a cancellation travels under
+// the same lookahead as the event. Later the answer is `false` (deterministically, for any thread
+// count) even though the event has not fired yet, and Network::late_cancels() counts the refusal.
 bool ProcessorModule::ev_pending(const Evhandle& h) const {
     if (!h.valid()) return false;
-    if (h.cross_partition) return h.time > now();
+    if (h.cross_partition) return kctx_ && kctx_->pending(h.handle);
     const ProcessorModule* owner = h.module == self_ ? this : net_->module(h.module);
     return owner && owner->pending_.contains(h.id);
 }
@@ -332,10 +338,13 @@ bool ProcessorModule::ev_pending(const Evhandle& h) const {
 KpStatus ProcessorModule::ev_cancel(const Evhandle& h) {
     if (!kctx_) return kp_fail(KpError::NoContext);
     if (!h.valid()) return kp_fail(KpError::InvalidHandle);
-    if (h.cross_partition) return kp_fail(KpError::CrossPartition);
-    if (!kctx_->cancel(h.handle)) return kp_fail(KpError::Kernel);  // already delivered or cancelled
-    ProcessorModule* owner = h.module == self_ ? this : net_->module(h.module);
-    if (owner && owner->part_ == part_) owner->mark_delivered(h.id);
+    // Cross-partition events are cancellable too (the kernel sends an anti-message); the handle is
+    // owned by the scheduling partition, so only a module of that partition can revoke it.
+    if (!kctx_->cancel(h.handle)) return kp_fail(KpError::Kernel);  // delivered, cancelled or too late
+    if (!h.cross_partition) {
+        ProcessorModule* owner = h.module == self_ ? this : net_->module(h.module);
+        if (owner && owner->part_ == part_) owner->mark_delivered(h.id);
+    }
     return {};
 }
 

@@ -136,7 +136,9 @@ struct Evhandle {
     IntrptType type = IntrptType::Invalid;
     ObjId module = kInvalidObjId;  // module that scheduled it (owns the pending-set entry)
     std::uint64_t id = 0;
-    bool cross_partition = false;  // not cancellable; pending state inferred from time only
+    // The event was handed to another partition: the kernel owns it, so op_ev_pending/op_ev_cancel
+    // go through the kernel's remote-handle table and obey the cancellation lookahead.
+    bool cross_partition = false;
     constexpr bool valid() const { return id != 0; }
     constexpr bool operator==(const Evhandle& o) const { return id == o.id && module == o.module; }
 };

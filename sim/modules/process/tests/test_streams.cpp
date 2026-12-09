@@ -2,7 +2,10 @@
 // wires with triggers, self/remote/process/procedure interrupts, ICIs, regular/begsim/endsim/
 // fail/recover, priorities, op_sim_end, FSM errors through the module, partitions.
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "testnet.hpp"
@@ -446,37 +449,75 @@ TEST_CASE("op_sim_end does not refuse interrupts of its own time") {
     CHECK(log[1].time == sec(1));
 }
 
-TEST_CASE("op_sim_end in one partition does not drop earlier events of another") {
-    auto run = [](std::uint32_t parts, std::uint32_t threads) {
-        Network net({.seed = 1, .partitions = parts, .threads = threads});
-        std::vector<Event> log;
-        auto a = add_scripted(net, "a", &log);
-        auto b = add_scripted(net, "b", &log);
-        const ObjId am = add_proc(net, "na", "a", "a", 0);
-        const ObjId bm = add_proc(net, "nb", "b", "b", parts > 1 ? 1 : 0);
-        REQUIRE(net.add_stream(am, bm, StreamAttrs{0, 0, ms(1), IntrptMethod::Scheduled}));
-        a->on_init = [](Process&) { REQUIRE(op_intrpt_schedule_self(sec(2), 1)); };
-        b->on_init = [](Process&) {
-            for (int i : {1, 3, 6, 10}) REQUIRE(op_intrpt_schedule_self(SimTime::from_ms(i * 500), i));
-        };
-        a->on_intrpt = [](Process&, const Interrupt& in) {
-            if (in.code == 1) REQUIRE(op_sim_end("a is done"));
-        };
-        REQUIRE(net.run_until(sec(9)));
-        std::vector<std::pair<std::string, std::int64_t>> out;
-        for (const Event& e : log) out.emplace_back(e.module + ":" + std::to_string(e.code), e.time.ps());
-        CHECK(net.end_time() == sec(2));
-        return out;
-    };
-    const auto one = run(1, 1);
-    // b's 0.5 s and 1.5 s interrupts ran, its 3 s and 5 s ones did not; a ended at 2 s
-    REQUIRE(one.size() == 3);
-    CHECK(one[0].first == "nb.b:1");
-    CHECK(one[1].first == "nb.b:3");
-    CHECK(one[2].first == "na.a:1");
-    CHECK(run(2, 2) == one);
-    CHECK(run(2, 4) == one);
-    CHECK(run(1, 4) == one);
+// The end of the simulation is a simulation-time fact: every module sees the same cutoff
+// (end time + NetworkConfig::end_lookahead, 0 here), whatever the partitioning. The chain below is
+// built so that without the kernel's run-ahead cap the *upstream* partitions would execute their
+// whole event list in the first window - nothing can reach them - and would still be delivering
+// interrupts at 3 s and 5 s although the downstream module ended the run at 2 s.
+namespace {
+std::vector<std::pair<std::string, std::int64_t>> run_end_chain(std::uint32_t parts, std::uint32_t threads,
+                                                                SimTime end_lookahead = SimTime{}) {
+    Network net({.seed = 1, .partitions = parts, .threads = threads, .end_lookahead = end_lookahead});
+    std::vector<Event> log;
+    std::vector<ObjId> mods;
+    Tally t;
+    for (int i = 0; i < 4; ++i) {
+        const std::string name = std::string(1, static_cast<char>('a' + i));
+        auto h = add_scripted(net, name, &log);
+        if (i < 3) {
+            h->on_init = [&t](Process&) {
+                for (int k : {1, 3, 4, 6, 10}) t.expect(op_intrpt_schedule_self(SimTime::from_ms(k * 500), k).has_value());
+            };
+        } else {
+            h->on_init = [&t](Process&) { t.expect(op_intrpt_schedule_self(sec(2), 1).has_value()); };
+            h->on_intrpt = [&t](Process&, const Interrupt& in) {
+                if (in.code == 1) t.expect(op_sim_end("d is done").has_value());
+            };
+        }
+        mods.push_back(add_proc(net, "n" + name, name, name, std::min<std::uint32_t>(static_cast<std::uint32_t>(i), parts - 1)));
+    }
+    for (std::size_t i = 0; i + 1 < mods.size(); ++i)
+        REQUIRE(net.add_stream(mods[i], mods[i + 1], StreamAttrs{0, 0, ms(1), IntrptMethod::Scheduled}));
+    REQUIRE(net.run_until(sec(9)));
+    CHECK(t.fails() == 0);
+    CHECK(net.end_time() == sec(2));
+    CHECK(net.errors().empty());
+    CHECK(net.late_cancels() == 0);
+    canonicalise(log);
+    std::vector<std::pair<std::string, std::int64_t>> out;
+    for (const Event& e : log) out.emplace_back(e.module + ":" + std::to_string(e.code), e.time.ps());
+    return out;
+}
+}  // namespace
+
+TEST_CASE("op_sim_end delivers the same interrupts for every partition and thread count") {
+    const auto one = run_end_chain(1, 1);
+    // a, b and c ran their 0.5 s, 1.5 s and 2 s interrupts; their 3 s and 5 s ones were cut off by
+    // d's end at 2 s, and d's own interrupt of exactly the end time ran.
+    REQUIRE(one.size() == 10);
+    CHECK(one[0] == std::pair{std::string("na.a:1"), ms(500).ps()});
+    CHECK(one[3] == std::pair{std::string("na.a:3"), ms(1500).ps()});
+    CHECK(one[6] == std::pair{std::string("na.a:4"), sec(2).ps()});
+    CHECK(one[9] == std::pair{std::string("nd.d:1"), sec(2).ps()});
+    for (std::uint32_t parts : {1u, 2u, 4u})
+        for (std::uint32_t threads : {1u, 2u, 4u, 8u}) {
+            INFO("partitions " << parts << " threads " << threads);
+            CHECK(run_end_chain(parts, threads) == one);
+        }
+}
+
+TEST_CASE("a positive end lookahead widens the cutoff by the same amount for every partitioning") {
+    // end_lookahead = 1.1 s: the 3 s interrupts now fall inside the cutoff (2 s + 1.1 s), the 5 s
+    // ones still do not - for one partition exactly as for four, which is the point of making the
+    // lookahead a model constant instead of deriving it from the partition graph.
+    const auto one = run_end_chain(1, 1, SimTime::from_ms(1100));
+    REQUIRE(one.size() == 13);
+    CHECK(one[12] == std::pair{std::string("nc.c:6"), sec(3).ps()});
+    for (std::uint32_t parts : {1u, 2u, 4u})
+        for (std::uint32_t threads : {1u, 2u, 4u, 8u}) {
+            INFO("partitions " << parts << " threads " << threads);
+            CHECK(run_end_chain(parts, threads, SimTime::from_ms(1100)) == one);
+        }
 }
 
 TEST_CASE("an FSM error inside a module is reported and the process stops") {
@@ -543,19 +584,22 @@ TEST_CASE("partitions: cross-partition streams need a delay, forced delivery is 
     REQUIRE(!zero);
     CHECK(zero.error() == KpError::CrossPartition);
     REQUIRE(net.add_stream(am, bm, StreamAttrs{.src_index = 0, .dest_index = 0, .delay = ms(1)}));
-    bool forced_refused = false, remote_ok = false, cancel_refused = false;
+    Tally t;
+    bool forced_refused = false, remote_ok = false;
     a->on_init = [&](Process&) {
         auto f = op_pk_send_forced(*op_pk_create(1), 0);
         forced_refused = !f && f.error() == KpError::CrossPartition;
-        REQUIRE(op_pk_send(*op_pk_create(64), 0));
+        t.expect(op_pk_send(*op_pk_create(64), 0).has_value());
         auto h = op_intrpt_schedule_remote(sec(0.5), 11, bm);
+        // The handle is a cross-partition one and the event is pending (and cancellable).
         remote_ok = h.has_value() && h->cross_partition && op_ev_pending(*h).value_or(false);
-        cancel_refused = h && !op_ev_cancel(*h).has_value();
     };
     REQUIRE(net.run_until(sec(1)));
+    CHECK(t.fails() == 0);
     CHECK(forced_refused);
     CHECK(remote_ok);
-    CHECK(cancel_refused);
+    CHECK(net.remote_cancels() == 0);
+    canonicalise(log);
     REQUIRE(log.size() == 2);
     CHECK(log[0].type == IntrptType::Stream);
     CHECK(log[0].time == ms(1));
@@ -563,6 +607,91 @@ TEST_CASE("partitions: cross-partition streams need a delay, forced delivery is 
     CHECK(log[1].type == IntrptType::Remote);
     CHECK(log[1].code == 11);
     CHECK(log[1].time == sec(0.5));
+}
+
+// op_ev_cancel works no matter which partition the event lives in (the kernel revokes a
+// handed-over event with an anti-message). A cancellation respects the same lookahead as the event
+// itself, so a model that cancels at least one link lookahead ahead of the event behaves
+// identically for any partitioning - which is what this test pins down.
+TEST_CASE("a cross-partition interrupt can be cancelled through the KP layer and never fires") {
+    auto run = [](std::uint32_t parts) {
+        Network net({.seed = 1, .partitions = parts, .threads = parts});
+        std::vector<Event> log;
+        auto a = add_scripted(net, "a");
+        add_scripted(net, "b", &log);
+        const ObjId am = add_proc(net, "na", "a", "a", 0);
+        const ObjId bm = add_proc(net, "nb", "b", "b", parts > 1 ? 1 : 0);
+        REQUIRE(net.add_stream(am, bm, StreamAttrs{.src_index = 0, .dest_index = 0, .delay = ms(1)}));
+        Tally t;
+        bool kinds = false, pending_before = false, cancelled = false, pending_after = true,
+             second_pending = false, recancel_refused = false, stale_pending = true;
+        a->on_init = [&](Process&) {
+            auto doomed = op_intrpt_schedule_remote(sec(0.5), 11, bm);
+            auto keeper = op_intrpt_schedule_remote(sec(0.6), 12, bm);
+            t.expect(doomed.has_value() && keeper.has_value());
+            if (!doomed || !keeper) return;
+            kinds = doomed->cross_partition == (parts > 1) && keeper->cross_partition == (parts > 1);
+            pending_before = op_ev_pending(*doomed).value_or(false);
+            cancelled = op_ev_cancel(*doomed).has_value();
+            pending_after = op_ev_pending(*doomed).value_or(false);
+            second_pending = op_ev_pending(*keeper).value_or(false);
+            recancel_refused = !op_ev_cancel(*doomed).has_value();  // stale handle: normal, not fatal
+            stale_pending = op_ev_valid(*doomed) && op_ev_pending(*doomed).value_or(false);
+        };
+        REQUIRE(net.run_until(sec(1)));
+        CHECK(t.fails() == 0);
+        CHECK(kinds);
+        CHECK(pending_before);
+        CHECK(cancelled);
+        CHECK(!pending_after);
+        CHECK(second_pending);
+        CHECK(recancel_refused);
+        CHECK(!stale_pending);
+        CHECK(net.late_cancels() == 0);
+        CHECK(net.errors().empty());
+        canonicalise(log);
+        std::vector<std::pair<int, std::int64_t>> out;
+        for (const Event& e : log) out.emplace_back(e.code, e.time.ps());
+        return out;
+    };
+    const auto one = run(1);
+    // only the uncancelled interrupt arrived
+    REQUIRE(one.size() == 1);
+    CHECK(one[0] == std::pair{12, sec(0.6).ps()});
+    CHECK(run(2) == one);
+}
+
+TEST_CASE("a cross-partition cancellation later than the lookahead is refused, not raced") {
+    Network net({.seed = 1, .partitions = 2, .threads = 2});
+    std::vector<Event> log;
+    auto a = add_scripted(net, "a");
+    add_scripted(net, "b", &log);
+    const ObjId am = add_proc(net, "na", "a", "a", 0);
+    const ObjId bm = add_proc(net, "nb", "b", "b", 1);
+    REQUIRE(net.add_stream(am, bm, StreamAttrs{.src_index = 0, .dest_index = 0, .delay = ms(10)}));
+    Evhandle h;
+    Tally t;
+    bool late_refused = false, late_pending = true;
+    a->on_init = [&](Process&) {
+        t.expect(op_intrpt_schedule_self(ms(95), 1).has_value());
+        auto r = op_intrpt_schedule_remote(ms(100), 11, bm);  // 10 ms lookahead: cancellable to 90 ms
+        t.expect(r.has_value());
+        if (r) h = *r;
+    };
+    a->on_intrpt = [&](Process&, const Interrupt&) {
+        late_pending = op_ev_pending(h).value_or(false);  // 95 ms + 10 ms > 100 ms
+        late_refused = !op_ev_cancel(h).has_value();
+    };
+    REQUIRE(net.run_until(ms(200)));
+    CHECK(t.fails() == 0);
+    CHECK(late_refused);
+    CHECK(!late_pending);
+    CHECK(net.late_cancels() == 1);  // the refused cancel is counted (a pending query is not)
+    CHECK(net.remote_cancels() == 0);
+    canonicalise(log);
+    REQUIRE(log.size() == 1);  // the event the model failed to cancel still fires
+    CHECK(log[0].code == 11);
+    CHECK(log[0].time == ms(100));
 }
 
 TEST_CASE("acb_fifo without a begsim interrupt serves the first arrival (tr_1)") {

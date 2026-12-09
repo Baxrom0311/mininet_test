@@ -121,6 +121,25 @@ propagated to the target, exactly as for `std::function`). It is deliberately in
   (budget 8192) to 1.9x (budget 128) faster than 1 thread instead of slower. The ring benchmark is
   unaffected (433 events per partition and window, so the budget never binds; trace hashes unchanged).
   `max_outbox_events()` reports the high-water mark, so a model can check its own fan-out.
+* **Run-ahead cap.** `Config::max_run_ahead` (default `SimTime::max()` = off) additionally caps
+  every window at `Tmin + max_run_ahead` (inclusive), so no partition executes an event more than
+  that much simulation time ahead of the earliest event still unexecuted anywhere
+  (`observed_run_ahead()` reports the high-water mark actually used). The lookahead bound alone is
+  not enough for a higher layer that takes a *global* decision at a simulation time: a partition no
+  chain of cross-partition links leads into has `B(p)` = end of run, so it can execute the whole
+  simulation in the first window, and a decision another partition takes at time E later can no
+  longer be applied to what it already ran. With the cap, nothing later than `E + max_run_ahead` has
+  been executed when E becomes known, which is what makes the process module's `op_sim_end` a
+  simulation-time fact with the same outcome for every partition count (sim/docs/process.md,
+  section 3). Cutting a window short never changes results - verified by one trace hash for caps
+  off/0/5us/10us/100us x 1/2/6 partitions x 1/2/4/8 threads on the ring workload - and progress is
+  guaranteed because the partition holding `Tmin` always gets to run its events at `Tmin`. The cap
+  is ignored for a single partition (nothing to run ahead of) and a negative value is clamped to 0.
+  With `0` only simultaneous events of different partitions run concurrently - the same shape as
+  the reference simulator's parallel kernels, whose `parallel_sim.event_execution_time_window` is
+  described as the simulation-time window inside which events may run concurrently and is 0 by
+  default (study notes); a value near the model's smallest cross-partition lookahead gives windows
+  the size of the old global `Tmin + Lmin` rule.
 * **One barrier per window.** Outboxes are double-buffered by window parity. Window task of partition `p`:
   (1) clear and re-stamp the buffers it will fill now; (2) merge the previous-parity buffer of every sender
   that has a link to `p` into its own queue; (3) expire stale remote-handle records; (4) `run_before(B(p))`,
@@ -271,7 +290,8 @@ profile comes from a `-pg` build in a scratch directory.
 ## Tests (`netlab_kernel_tests`)
 Ordering/tie-break, cancellation, stale handles, randomized scheduler-vs-reference, lookahead/zero-lookahead
 validation, cross-partition delivery, ring workload hash equality for 1/2/4/8 threads and 50 repeats, partition
-invariance, 512-module stress, `Function` semantics (move-only captures, inline/boxed storage, exactly one
+invariance, the run-ahead cap (feed-forward overrun bounded, one trace hash for every cap and
+partition/thread count, progress with idle and far-apart partitions, negative value clamped), 512-module stress, `Function` semantics (move-only captures, inline/boxed storage, exactly one
 destruction, `std::function` interop, non-void targets in a void signature, calls through a const reference),
 remote cancellation (same window, anti-message, exactly-`L` boundary, between runs, foreign/stale handles,
 expiry, the rule evaluated at cancel time after `connect` raised a lookahead, a shorter chain of links making
@@ -317,6 +337,9 @@ standard error estimated from the replication means, plus an absolute backstop.
   packet layer.
 * Above 512 partitions the exact distance matrix is replaced by the global minimum lookahead (no `P^2`
   matrix is built; the window bound is then the old global `Tmin + Lmin` rule, computed in O(P)).
+* `Config::max_run_ahead` is a global cap (`Tmin + cap`), not a per-partition one. A tighter rule
+  would cap `p` only against the partitions that can actually take the global decision; that needs
+  the higher layer to declare which modules those are, which no model does yet.
 * Exact per-partition bounds cost one `(min,+)` sweep of the distance matrix per window, i.e. O(P x active
   partitions). At P = 512 that is about 40 us of the 189 us window; it is the price of windows that are not
   throttled by the globally tightest link.

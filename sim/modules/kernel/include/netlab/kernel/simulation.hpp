@@ -93,6 +93,25 @@ struct Config {
     // model is partition-invariant by construction, at the cost of one record per link send.
     // Sends to oneself (schedule_self) are never restricted.
     bool strict_link_cancel = false;
+    // Largest amount of simulation time by which a partition may run *ahead* of the earliest
+    // event still unexecuted anywhere: every window is additionally capped at `Tmin + max_run_ahead`
+    // (inclusive), on top of the lookahead bound B(p). SimTime::max() (the default) leaves the
+    // run-ahead unbounded, i.e. only the lookahead bounds a window - that is what makes a
+    // feed-forward source able to execute a whole run in the first window.
+    //
+    // A higher layer needs a finite value when a *global* decision taken at simulation time E by
+    // one partition must take effect in every other partition (the process module's `op_sim_end`:
+    // the run stops at E, so nothing with a time later than E may be delivered anywhere). With
+    // this cap no partition has executed an event later than `E + max_run_ahead` when E becomes
+    // known, which turns such a decision into a simulation-time fact instead of a race. Since the
+    // value is a model constant and not derived from the partitioning, the outcome is the same for
+    // every partition count. Cutting windows short never changes results (only how the work is
+    // split), and progress is guaranteed because the partition holding Tmin always runs its events
+    // at Tmin. Ignored for a single partition, where there is nothing to run ahead of.
+    // Cost: with 0 only simultaneous events of different partitions run concurrently (the reference
+    // simulator's parallel default); a value near the model's smallest link delay recovers windows
+    // of the size the old global `Tmin + Lmin` rule gave.
+    SimTime max_run_ahead = SimTime::max();
 };
 
 class Simulation {
@@ -145,6 +164,11 @@ public:
     std::size_t module_count() const;
     PartitionId partition_of(ModuleId m) const;
     SimTime min_cross_lookahead() const;  // SimTime::max() if there are no cross-partition links
+    SimTime max_run_ahead() const;        // Config::max_run_ahead as it is in force
+    // Largest event time any partition has executed so far minus the earliest event time still
+    // unexecuted anywhere, measured at the last window boundary: 0 while every partition walks the
+    // global time line in lockstep, <= Config::max_run_ahead whenever that cap is finite.
+    SimTime observed_run_ahead() const;
     // Smallest total lookahead of a non-empty chain of cross-partition links from `from` to `to`
     // (for from == to: the shortest cycle). SimTime::max() if unreachable.
     SimTime partition_distance(PartitionId from, PartitionId to) const;

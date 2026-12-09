@@ -1,9 +1,13 @@
 #pragma once
 // Test helpers: a scripted process model whose behaviour is injected through hooks, an event
 // log, and a builder for small networks.
+#include <algorithm>
+#include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -28,6 +32,35 @@ struct Event {
     double ici_value = 0;  // "value" attribute of an attached ICI, if any
     bool had_ici = false;
 };
+
+// Canonical order of a log collected from several partitions: the push order is the execution
+// order, and modules of different partitions may execute simultaneous events concurrently, so a
+// log is compared in simulation order (time, module, type, code, stream) - the same canonicalising
+// the kernel's trace diff and Network::logs() do.
+// Catch2's assertion macros are not thread safe, and a handler of a partitioned run executes on an
+// arbitrary worker thread: handlers count their failed expectations here and the test asserts
+// `fails() == 0` after the run.
+struct Tally {
+    void expect(bool ok) {
+        if (!ok) bad.fetch_add(1, std::memory_order_relaxed);
+    }
+    int fails() const { return bad.load(std::memory_order_relaxed); }
+    std::atomic<int> bad{0};
+};
+
+// One lock for every event log: several models of a test share one log vector, and modules of
+// different partitions append to it from different threads.
+inline std::mutex& log_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+inline void canonicalise(std::vector<Event>& log) {
+    std::stable_sort(log.begin(), log.end(), [](const Event& a, const Event& b) {
+        return std::tie(a.time, a.module, a.type, a.code, a.strm) <
+               std::tie(b.time, b.module, b.type, b.code, b.strm);
+    });
+}
 
 struct Hooks {
     std::function<void(Process&)> on_init;                         // enter executive of `init`
@@ -93,7 +126,10 @@ private:
                     (void)kp::op_pk_destroy(*pk);
                 }
             }
-            hooks_->log->push_back(std::move(e));
+            {
+                std::lock_guard lk(log_mutex());
+                hooks_->log->push_back(std::move(e));
+            }
         }
         if (hooks_->on_intrpt) hooks_->on_intrpt(*this, in);
     }

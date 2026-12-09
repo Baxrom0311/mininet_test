@@ -39,6 +39,7 @@ struct RingConfig {
     std::uint32_t tokens_per_module = 2;
     std::uint64_t max_events_per_window = Config{}.max_events_per_window;
     bool strict_link_cancel = false;
+    SimTime max_run_ahead = Config{}.max_run_ahead;  // window run-ahead cap (off by default)
     SimTime end = SimTime::from_ms(5);
     std::uint64_t seed = 1;
     SimTime lookahead = SimTime::from_us(10);
@@ -64,6 +65,7 @@ struct RingResult {
     std::uint64_t remote_cancels = 0;
     std::uint64_t cancel_failures = 0;
     std::uint64_t cancels = 0;  // successful token cancellations (any partition)
+    std::int64_t run_ahead_ps = 0;  // Simulation::observed_run_ahead()
 };
 
 inline RingResult run_ring(const RingConfig& cfg) {
@@ -79,7 +81,7 @@ inline RingResult run_ring(const RingConfig& cfg) {
     const std::uint32_t M = cfg.modules;
     std::vector<ModState> st(M);
     std::atomic<std::uint32_t> errors{0};
-    Simulation sim({cfg.partitions, cfg.threads, cfg.max_events_per_window, cfg.strict_link_cancel});
+    Simulation sim({cfg.partitions, cfg.threads, cfg.max_events_per_window, cfg.strict_link_cancel, cfg.max_run_ahead});
 
     const SimTime quantum = SimTime::from_us(2);
     for (std::uint32_t i = 0; i < M; ++i) {
@@ -177,6 +179,7 @@ inline RingResult run_ring(const RingConfig& cfg) {
     }
     res.events = sim.events_executed();
     res.windows = sim.windows_executed();
+    res.run_ahead_ps = sim.observed_run_ahead().ps();
     res.errors = errors.load();
     return res;
 }

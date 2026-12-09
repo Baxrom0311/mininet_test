@@ -12,7 +12,16 @@ namespace netlab::process {
 Network::Network(NetworkConfig cfg) : cfg_(cfg) {
     if (cfg_.partitions == 0) cfg_.partitions = 1;
     if (cfg_.threads == 0) cfg_.threads = 1;
-    sim_ = std::make_unique<kernel::Simulation>(kernel::Config{cfg_.partitions, cfg_.threads});
+    if (cfg_.end_lookahead < SimTime{}) cfg_.end_lookahead = SimTime{};
+    // The kernel's run-ahead cap is what makes `op_sim_end` a simulation-time fact rather than a
+    // race: with it, no partition can have executed an event later than end_cutoff() when the end
+    // time becomes known, so the delivered set is the same for every partition count. A model that
+    // lets `op_sim_end` drop nothing (end_lookahead == max) needs no cap.
+    kernel::Config kc;
+    kc.partitions = cfg_.partitions;
+    kc.threads = cfg_.threads;
+    kc.max_run_ahead = cfg_.end_lookahead;
+    sim_ = std::make_unique<kernel::Simulation>(kc);
     attrs_ = std::make_shared<MapAttrStore>();
     objects_.push_back(Object{ObjType::Network, "top", kInvalidObjId, {}});
     for (std::uint32_t p = 0; p < cfg_.partitions; ++p) pk_ids_.emplace_back(static_cast<std::uint16_t>(p + 1));
@@ -312,11 +321,6 @@ KpStatus Network::run_until(SimTime end, bool final) {
     if (end < sim_->now()) return kp_fail(KpError::InvalidArgument);
     if (!started_) {
         started_ = true;
-        // Cross-partition grace for op_sim_end: inside the lookahead window that contains the
-        // call, other partitions may already have run events past the end time. Allowing every
-        // event up to end + Lmin keeps the outcome independent of the thread count (see spec).
-        const SimTime la = sim_->min_cross_lookahead();
-        grace_ = (cfg_.partitions > 1 && la != SimTime::max()) ? la : SimTime{};
         const SimTime t0 = sim_->now();
         for (auto& m : mods_) {
             if (m->disabled_) continue;
@@ -358,7 +362,13 @@ std::vector<RunError> Network::errors() const {
     });
     return out;
 }
-SimTime Network::end_cutoff() const { return end_time() + grace_; }
+// The cutoff is a model constant: the end time plus NetworkConfig::end_lookahead, the same for one
+// partition and for many (the kernel's run-ahead cap makes that enforceable - see the ctor).
+SimTime Network::end_cutoff() const {
+    const SimTime e = end_time();
+    if (e == SimTime::max() || cfg_.end_lookahead.ps() > SimTime::max().ps() - e.ps()) return SimTime::max();
+    return e + cfg_.end_lookahead;
+}
 ObjId Network::end_module() const {
     std::lock_guard lk(mu_);
     return end_module_;
