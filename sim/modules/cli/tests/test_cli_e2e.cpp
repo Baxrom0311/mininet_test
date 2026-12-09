@@ -3,8 +3,11 @@
 // the stdout/stderr split.
 #include <catch2/catch_test_macros.hpp>
 
+#include <sys/wait.h>
+
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
 #include <vector>
 

@@ -150,7 +150,9 @@ summary record `value` is the mean; for a histogram it is `nan` and `count/min/m
 histogram's total and edges. With several run directories a leading `run` column names the
 directory, in command-line order.
 
-`--aggregate` takes the per-run value of each scalar (the last write wins within a run, a summary
+`--aggregate` sorts the given run directories by name before summing (the sum order would
+otherwise show in the last bits of the mean), so the aggregation of one set of runs is
+bit-identical however they were spelled on the command line. It takes the per-run value of each scalar (the last write wins within a run, a summary
 contributes its mean, histograms are skipped), then reports the mean, the unbiased sample standard
 deviation and the Student-t confidence interval `mean ± t_{(1+L)/2, n-1} · s/√n`. A run whose
 `scalars.bin` has a damaged tail makes the aggregation fail unless `--allow-incomplete`, so a
@@ -269,6 +271,21 @@ The CLI itself registers three reference process models so that a model can be r
 before any protocol module exists: `builtin.source` (periodic source; attributes `start time`,
 `interarrival time`, `packet size`, `packet count`), `builtin.forwarder` (attribute
 `out stream`) and `builtin.sink`. They are reference and test models, not protocol models.
+
+### Where an FSM process model plugs in
+
+`netlab run` instantiates a model through `netmodel::instantiate`, which asks the registry for a
+`netmodel::ProcessFactory` per module, i.e. for a `netmodel::ProcessBehaviour`. A protocol model
+written on `netlab::process` (an `FsmDef` driven by `FsmEngine` through the `op_*` KP layer) is
+*not* a `ProcessBehaviour`: it lives in a `process::Network` with its own kernel, objects,
+streams, ICIs and statistics. The adapter that hosts a `process::ProcessorModule` inside a
+`netmodel::ProcessBehaviour` — forwarding stream arrivals, self interrupts and statwires in one
+direction and `op_pk_send` in the other — does not exist yet; it belongs to the
+process/netmodel boundary, not to the CLI. `ProcessModelInfo::factory` is the seam it plugs
+into: once that adapter exists, a protocol module registers
+`factory = [](const ProcessSpec& s) { return make_fsm_behaviour(s, MyModel::table()); }` and
+nothing in the CLI changes. Until then `netlab run` can instantiate only models whose modules
+are registered with a `ProcessBehaviour` factory, and `netlab verify` says so per module.
 
 ## THE REFERENCE TOOL
 

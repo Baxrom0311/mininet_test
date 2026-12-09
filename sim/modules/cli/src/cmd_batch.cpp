@@ -92,6 +92,20 @@ Result<void> prepare_sweep_dir(const std::filesystem::path& dir, bool force) {
     return {};
 }
 
+// A child process exits with one of the documented codes; anything else (a signal turned into
+// an exit code by a wrapper, a code from outside the table) is reported as a plain failure
+// instead of being cast into an enumerator that does not exist.
+ExitCode child_exit_code(int code) {
+    switch (code) {
+        case 1: return ExitCode::Failed;
+        case 2: return ExitCode::Usage;
+        case 3: return ExitCode::BadModel;
+        case 4: return ExitCode::RunError;
+        case 5: return ExitCode::ResultsError;
+        default: return code == 0 ? ExitCode::Ok : ExitCode::Failed;
+    }
+}
+
 RunOptions options_for(const SweepOptions& sw, std::uint64_t seed, std::size_t index) {
     RunOptions opt = sw.base;
     opt.seed = seed;
@@ -123,7 +137,14 @@ std::string sweep_index(const SweepOptions& sw, const model::Model& m, std::span
     j.member("model", sw.base.model_path);
     j.member("model_name", m.name);
     j.member("scenario", sw.base.scenario);
-    j.member("duration_ps", sw.base.duration ? sw.base.duration->ps() : std::int64_t{0});
+    // Only when it was given on the command line: otherwise it comes from the scenario of each
+    // run, and every run's own manifest.json records the value that was used.
+    j.key("duration_ps");
+    if (sw.base.duration) {
+        j.value(sw.base.duration->ps());
+    } else {
+        j.null();
+    }
     j.member("partitions", static_cast<std::uint64_t>(sw.base.partitions));
     j.member("threads", static_cast<std::uint64_t>(sw.base.threads));
     j.begin_array("runs");
@@ -227,9 +248,21 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
         auto reap_one = [&]() {
             int status = 0;
             const pid_t pid = ::waitpid(-1, &status, 0);
-            if (pid <= 0) return;
+            if (pid <= 0 || live.find(pid) == live.end()) {
+                // waitpid failed (no children left to reap, or a signal) or reaped something that
+                // is not one of ours. Either way these runs can no longer be accounted for;
+                // giving up on them keeps the loop finite instead of waiting forever.
+                for (const auto& [lost_pid, idx] : live) {
+                    (void)lost_pid;
+                    runs[idx].ok = false;
+                    runs[idx].message = pid <= 0 ? std::string("lost the child process: ") + std::strerror(errno)
+                                                 : "an unexpected child process was reaped";
+                }
+                if (!live.empty()) note_failure(ExitCode::Failed);
+                live.clear();
+                return;
+            }
             const auto it = live.find(pid);
-            if (it == live.end()) return;
             const std::size_t idx = it->second;
             live.erase(it);
             const bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
@@ -238,7 +271,7 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
                 runs[idx].message = WIFEXITED(status) ? "child exited with code " + fmt_u64(static_cast<unsigned>(
                                                                                        WEXITSTATUS(status)))
                                                       : "child terminated abnormally";
-                note_failure(WIFEXITED(status) ? static_cast<ExitCode>(WEXITSTATUS(status)) : ExitCode::Failed);
+                note_failure(WIFEXITED(status) ? child_exit_code(WEXITSTATUS(status)) : ExitCode::Failed);
             } else {
                 fill_from_meta(runs[idx], opt.base.out_dir / runs[idx].dir);
                 if (!runs[idx].ok) note_failure(ExitCode::ResultsError);

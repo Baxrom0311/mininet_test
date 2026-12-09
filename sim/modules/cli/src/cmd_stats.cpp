@@ -268,9 +268,14 @@ Result<void> print_samples(std::span<const std::string> dirs, std::string_view s
 
 Result<void> print_aggregate(std::span<const std::string> dirs, const Selection& sel, double level,
                              bool allow_incomplete, OutputFormat format, Streams& io) {
+    // Sorted, not in command-line order: the aggregation sums the per-run values, so the order
+    // of the inputs would otherwise show up in the last bits of the mean. Sorting makes the
+    // output of one set of runs independent of how they were spelled on the command line.
+    std::vector<std::string> sorted(dirs.begin(), dirs.end());
+    std::sort(sorted.begin(), sorted.end());
     std::vector<std::filesystem::path> paths;
-    paths.reserve(dirs.size());
-    for (const auto& d : dirs) paths.emplace_back(d);
+    paths.reserve(sorted.size());
+    for (const auto& d : sorted) paths.emplace_back(d);
     results::AggregateOptions ao;
     ao.level = level;
     ao.allow_incomplete = allow_incomplete;

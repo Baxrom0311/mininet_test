@@ -230,6 +230,11 @@ TEST_CASE("aggregation over three runs matches the hand computation") {
     CHECK(std::stod(f[8]) == Approx(1.0));
     CHECK(std::stod(f[9]) == Approx(6.0));
 
+    // The order of the run directories does not change the aggregation.
+    const auto reversed = run_cli({"stats", "--aggregate", "--filter", "owner.a:alpha", "--format", "csv",
+                                   (tmp / "r3").string(), (tmp / "r1").string(), (tmp / "r2").string()});
+    CHECK(reversed.out == r.out);
+
     // A different confidence level widens the interval.
     const auto wide = run_cli({"stats", "--aggregate", "--filter", "owner.a:alpha", "--level", "0.99", "--format",
                                "csv", (tmp / "r1").string(), (tmp / "r2").string(), (tmp / "r3").string()});
