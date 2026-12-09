@@ -426,7 +426,8 @@ what we deliberately did differently:
   100 arrivals, end-to-end delay exactly `1024/10⁶ + 10⁻³ = 2.024 ms` for every packet; the same
   model over 0.5 s gives 100 received packets per second. Plus `--duration`/`--seed` overrides,
   running without `--out`, `--trace` (deterministic file), `--progress` (identical results),
-  `--stats` (exactly the selected vector, 10 samples), `--force`, `--format json`, an unknown
+  `--stats` (exactly the selected vector, 10 samples), `--trace`'s merge order ((time, node, seq),
+  interleaved across nodes, each node's own records in sequence), `--force`, `--format json`, an unknown
   scenario, a missing process model with and without `--allow-missing-processes`, a topology
   netmodel cannot build (exit 3), a statistic owner collision caught in `attach` (exit 4), and
   an unusable `--out` reported in under two seconds for a ten-second run (the output directory is
@@ -504,3 +505,9 @@ what we deliberately did differently:
   format and are not exposed by the CLI yet.
 * `netlab stats --samples` loads one series at a time through the mapped reader; it prints every
   sample, so piping into a pager or a file is the sane use for long runs.
+* `--trace` is written streaming (a k-way merge over the per-node traces into a 64 KiB buffer), so
+  the driver adds nothing of the order of the trace itself. What remains is netmodel's own
+  per-node record vectors, which hold the whole trace in memory until the run directory is
+  written: measured peak RSS is about four times the size of `trace.txt` (it was about ten times
+  when the CLI still materialised the merged vector and the whole document as one string). Making
+  that O(nodes) too needs a streaming trace interface in netmodel.

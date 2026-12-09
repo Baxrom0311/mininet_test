@@ -5,6 +5,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdint>
+#include <limits>
+#include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -138,6 +142,57 @@ TEST_CASE("--trace writes a deterministic trace file") {
     const auto r2 = run_cli({"run", model_path, "--out", (tmp / "r2").string(), "--trace"});
     REQUIRE(r2.code == cli::ExitCode::Ok);
     CHECK(read_text(tmp / "r2" / "trace.txt") == text);
+}
+
+// The trace is merged as it is written (streamed) rather than materialised, so the merge order is
+// now the writer's responsibility: records must come out by (time, node, seq), exactly the total
+// order netmodel's merged_trace() defines. A line model gives several nodes to interleave.
+TEST_CASE("the trace file is in (time, node, seq) order") {
+    TempDir tmp("run_trace_order");
+    const auto model_path = write_model(line_model(6, 0.01, 11, 0.5, 1e-4), tmp / "line.nlm");
+    REQUIRE(run_cli({"run", model_path, "--out", (tmp / "r").string(), "--trace"}).code == cli::ExitCode::Ok);
+    const auto text = read_text(tmp / "r" / "trace.txt");
+    std::istringstream in(text);
+    std::string line;
+    REQUIRE(std::getline(in, line));  // the header
+    std::int64_t prev_time = std::numeric_limits<std::int64_t>::min();
+    long prev_node = -1;
+    std::map<std::string, std::uint64_t> last_seq;
+    std::size_t rows = 0, switches = 0, equal_time_pairs = 0;
+    while (std::getline(in, line)) {
+        if (line.empty()) continue;
+        std::istringstream fields(line);
+        std::string time_s, node, seq_s, what, packet;
+        REQUIRE(std::getline(fields, time_s, '\t'));
+        REQUIRE(std::getline(fields, node, '\t'));
+        REQUIRE(std::getline(fields, seq_s, '\t'));
+        const auto time = std::stoll(time_s);
+        // The node names of a generated line model are n0..n5, so the name carries the node id
+        // the trace order is keyed on.
+        REQUIRE(node.size() > 1);
+        REQUIRE(node[0] == 'n');
+        const long node_id = std::stol(node.substr(1));
+        const auto seq = static_cast<std::uint64_t>(std::stoull(seq_s));
+        CHECK(time >= prev_time);
+        if (time == prev_time && node_id != prev_node) {
+            CHECK(node_id > prev_node);  // the tie-break at equal times is the node id
+            ++equal_time_pairs;
+        }
+        if (rows > 0 && node_id != prev_node) ++switches;
+        if (auto it = last_seq.find(node); it != last_seq.end()) {
+            CHECK(seq > it->second);  // a node's own records keep their order
+            it->second = seq;
+        } else {
+            last_seq.emplace(node, seq);
+        }
+        prev_time = time;
+        prev_node = node_id;
+        ++rows;
+    }
+    CHECK(rows > 100);
+    CHECK(last_seq.size() >= 5);  // several nodes really contributed
+    CHECK(switches > 10);         // ... and the file is interleaved, not node by node
+    CAPTURE(equal_time_pairs);    // the tie-break is checked whenever it occurs
 }
 
 TEST_CASE("--progress reports simulation time on stderr without changing results") {

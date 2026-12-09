@@ -133,21 +133,68 @@ Result<void> check_replaceable(const std::filesystem::path& dir, const std::stri
     return {};
 }
 
-std::string trace_text(const netmodel::Network& net) {
-    std::string out = "# time_ps\tnode\tseq\tevent\tpacket\n";
-    for (const auto& r : net.merged_trace()) {
-        out += fmt_i64(r.time.ps());
-        out += '\t';
-        out += r.node == netmodel::kNone ? std::string("-") : net.node_name(r.node);
-        out += '\t';
-        out += fmt_u64(r.seq);
-        out += '\t';
-        out += r.what;
-        out += '\t';
-        out += fmt_u64(r.packet);
-        out += '\n';
+// Writes the event trace as it is merged, instead of building the whole document first.
+// `merged_trace()` copies every record into one vector, sorts it, and the text was then
+// accumulated in one std::string: about ten times the file size in peak RSS, so a 1 GB trace
+// needed ~10 GB of RAM. The per-node traces are each already ordered by (time, seq), so a k-way
+// merge keyed on (time, node) - node ids ascending, which is the tie-break merged_trace() sorts
+// by - produces exactly the same total order with O(nodes) extra memory.
+Result<void> write_trace_file(const netmodel::Network& net, const std::filesystem::path& p) {
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    if (!f) return fail(ExitCode::ResultsError, p.string() + ": cannot open for writing");
+
+    const std::size_t nodes = net.node_count();
+    std::vector<const std::vector<netmodel::TraceRecord>*> traces(nodes, nullptr);
+    std::vector<std::string> names(nodes);
+    std::vector<std::size_t> at(nodes, 0);
+    struct Head {
+        SimTime time;
+        std::size_t node;
+    };
+    // A max-heap on the reversed key, so top() is the smallest (time, node).
+    const auto later = [](const Head& a, const Head& b) {
+        return a.time != b.time ? a.time > b.time : a.node > b.node;
+    };
+    std::vector<Head> heap;
+    heap.reserve(nodes);
+    for (std::size_t n = 0; n < nodes; ++n) {
+        traces[n] = &net.trace(static_cast<netmodel::NodeIndex>(n));
+        names[n] = net.node_name(static_cast<netmodel::NodeIndex>(n));
+        if (!traces[n]->empty()) heap.push_back(Head{traces[n]->front().time, n});
     }
-    return out;
+    std::make_heap(heap.begin(), heap.end(), later);
+
+    std::string buf = "# time_ps\tnode\tseq\tevent\tpacket\n";
+    buf.reserve(96 * 1024);
+    const auto flush_buf = [&]() {
+        f.write(buf.data(), static_cast<std::streamsize>(buf.size()));
+        buf.clear();
+    };
+    while (!heap.empty()) {
+        std::pop_heap(heap.begin(), heap.end(), later);
+        const std::size_t n = heap.back().node;
+        heap.pop_back();
+        const netmodel::TraceRecord& r = (*traces[n])[at[n]++];
+        buf += fmt_i64(r.time.ps());
+        buf += '\t';
+        buf += r.node == netmodel::kNone ? std::string("-") : names[n];
+        buf += '\t';
+        buf += fmt_u64(r.seq);
+        buf += '\t';
+        buf += r.what;
+        buf += '\t';
+        buf += fmt_u64(r.packet);
+        buf += '\n';
+        if (buf.size() >= 64 * 1024) flush_buf();
+        if (at[n] < traces[n]->size()) {
+            heap.push_back(Head{(*traces[n])[at[n]].time, n});
+            std::push_heap(heap.begin(), heap.end(), later);
+        }
+    }
+    flush_buf();
+    f.flush();
+    if (!f) return fail(ExitCode::ResultsError, p.string() + ": write error");
+    return {};
 }
 
 }  // namespace
@@ -336,8 +383,7 @@ Result<RunOutcome> execute_run(const model::Model& m, const RunOptions& opt, con
         if (auto r = write_text_file(opt.out_dir / "manifest.json", run_manifest(opt, out, m)); !r)
             return std::unexpected(r.error());
         if (opt.trace)
-            if (auto r = write_text_file(opt.out_dir / "trace.txt", trace_text(net)); !r)
-                return std::unexpected(r.error());
+            if (auto r = write_trace_file(net, opt.out_dir / "trace.txt"); !r) return std::unexpected(r.error());
     }
     return out;
 }
