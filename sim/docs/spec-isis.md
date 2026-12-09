@@ -401,3 +401,735 @@ entirely. **VERIFIED** `[sys.ex]`.
 
 Two systems "share an area" if any area id in one list equals any area id in the other
 (`isis_id_area_lists_compare`). That test drives the level-1 adjacency check of §7.3.
+
+---
+
+## 4. `isis` — root process state table
+
+Six states in one FSM. **VERIFIED** `[root.c]` (FSM block read in full), `[attr]` (state and
+transition names).
+
+| # | state | kind | enter executive |
+|---|---|---|---|
+| 0 | `Init` | unforced | on begin-simulation only: registry + protocol registration, disable fail/recover interrupts (§1.1) |
+| 1 | `Wait` | unforced | nothing (waiting out the start time) |
+| 2 | `Idle` | unforced | nothing |
+| 3 | `import_rte_table` | unforced | disable fail and recover interrupts; nothing else |
+| 4 | `NET_check` | **forced** | `isis_status = isis_proc_init()` |
+| 5 | `Stop` | unforced | nothing; no outgoing transition at all |
+
+Exit executives: `Init`, `Wait` and `Idle` each latch `op_intrpt_type()` and `op_intrpt_code()` into
+locals; `Init` additionally destroys any packet that arrived on a stream.
+
+Transition conditions, in evaluation order per state:
+
+| condition | definition |
+|---|---|
+| `IP_NOTIFICATION` | remote interrupt, code 0 |
+| `IMPORT_TABLE` | remote interrupt, the simulation-wide routing-table import/export flag is `IP_RTE_TABLE_IMPORT`, and the code is `IP_IMPORT_TABLE` |
+| `ISIS_START` | self interrupt, code `ISISC_START_CODE` |
+| `ISIS_MESSAGE_RCVD` | any stream interrupt |
+| `ROUTING_TABLE_CALC` | (self **or** process) interrupt with code 1, 2, 40 or 41 |
+| `EXT_ROUTE` | process interrupt, code `IPC_EXT_RTE_REMOTE_INTRPT_CODE` |
+| `SIG_CHANGE` | process interrupt, code `IPTEC_INTRPT_CODE_SIG_CHANGE` |
+| `FAILURE_RECOVERY` | failure **or** recovery interrupt |
+| `LS_CHANGE` | process interrupt with code 4, 5, 6, 7, 8 or 9, **or** self interrupt with code 10 or 11 |
+| `CONFIG_ERROR` | `isis_proc_init()` returned failure |
+
+| from | condition | to | action | label in the model |
+|---|---|---|---|---|
+| `Init` | `IMPORT_TABLE` | `import_rte_table` | — | `tr_10` |
+| `Init` | `IP_NOTIFICATION` | `NET_check` | — | `IP Notification` |
+| `Init` | default | `Init` | — | `default_transition` |
+| `Wait` | `ISIS_START` | `Idle` | `isis_start_processing()` | `Start` |
+| `Wait` | default | `Wait` | `isis_intrpt_info_store(type, code)` — park the interrupt | `default_transition_0` |
+| `Idle` | `ISIS_MESSAGE_RCVD` | `Idle` | `isis_message_receive()` | `message` |
+| `Idle` | `ROUTING_TABLE_CALC` | `Idle` | `isis_routing_table_calc_wrapper(code)` | `Route Calc` |
+| `Idle` | `FAILURE_RECOVERY` | `Idle` | `isis_failure_recovery()` | `Failure Recovery` |
+| `Idle` | `EXT_ROUTE` | `Idle` | `isis_ext_route()` | `External Route` |
+| `Idle` | `SIG_CHANGE` | `Idle` | `isis_sig_change()` | `Significant Change` |
+| `Idle` | `LS_CHANGE` | `Idle` | `isis_ls_change(code)` | `tr_13` |
+| `import_rte_table` | default | `import_rte_table` (forced self-loop) | — | `tr_11` |
+| `NET_check` | `CONFIG_ERROR` | `Stop` | — | `tr_16` |
+| `NET_check` | default | `Wait` | — | `IP Notification_0` |
+| `Stop` | — | — | missing transition | — |
+
+`Idle` is the steady state: every event is a self-loop, so the root process never leaves `Idle` once
+IS-IS has started.
+
+Root state variables worth naming, because they are the damping state a port must keep
+(**VERIFIED** `[root.c]`): `isis_system_ptr`, `isis_start_time`, `isis_intrpt_info_lptr` (parked
+interrupts), `isis_lsp_gen_evh1` / `isis_lsp_gen_evh2` (L1/L2 LSP-generation call handles),
+`isis_rt_calc_evh`, `isis_ls_change_ext_evh`, `isis_ls_change_sig_ip_evh`, `isis_pdu_ici_ptr`,
+`isis_unique_proc_id`, and the two `IsisT_Rte_Wrapper_Call_Code` arrays `L1_WRAPPER_CODE` /
+`L2_WRAPPER_CODE` indexed by topology, initialised to
+{`IsisC_Rte_Calc_L1_IPv4`, `IsisC_Rte_Calc_L1_IPv6`} and
+{`IsisC_Rte_Calc_L2_IPv4`, `IsisC_Rte_Calc_L2_IPv6`}.
+
+### 4.1 `isis_start_processing` — **VERIFIED** `[root.c]` (head and guards read in full)
+
+1. Read the parent node's `condition` attribute. If the node is failed, return at once — IS-IS stays
+   silent and will be started by the later recovery interrupt.
+2. Bring every non-loopback interface whose IP interface is operational up: the per-level interface
+   FSM children are invoked with `ISISC_INTERFACE_UP_CODE`.
+3. Mark the system active (`IsisT_System::isis_active`).
+4. Re-enable failure and recovery interrupts.
+5. Replay every interrupt parked in `Wait` through `isis_pending_interrupts_process`.
+
+The relative order of 2–5 inside the function body is **UNVERIFIED** (I read the node-condition
+guard and the function's head, not every line). What matters for a port — that parked interrupts are
+replayed and that fail/recover becomes enabled only now — is VERIFIED.
+
+### 4.2 `isis_ls_change(code)` — **VERIFIED** `[root.c]`
+
+```
+now = sim_time()
+if ISISC_IS_L1_CHANGE(code) and no L1 LSP-gen call is pending:
+    schedule_call(now + 0.1, IsisC_Level_1, isis_ls_lsp_generate, system)
+if no L2 LSP-gen call is pending:                      # NOTE: unconditional on the code
+    schedule_call(now + 0.1, IsisC_Level_2, isis_ls_lsp_generate, system)
+if code != ISISC_LS_L1_SIG_CHANGE_CODE:
+    if the node supports IPv4 and no IPv4 route-calc event is pending:
+        schedule_self(now + 0.5, ISISC_L1_IPV4_RTE_TABLE_CALC_CODE)
+    if the node supports IPv6 and no IPv6 route-calc event is pending:
+        schedule_self(now + 0.5, ISISC_L1_IPV6_RTE_TABLE_CALC_CODE)
+```
+
+Two constants to reproduce exactly: **0.1 s** LSP-generation damping and **0.5 s**
+route-calculation damping. Note the asymmetry — an L1-only change still schedules an L2 LSP
+generation, which then returns immediately inside `isis_ls_lsp_generate` if the system is not
+level-2.
+
+### 4.3 `isis_routing_table_calc(topology)` — **VERIFIED** `[root.c]`
+
+For each level the system runs, if no calc call is already pending for that (level, topology):
+
+```
+since = now - last_rt_calc_time[level][topology]
+delay = 0                        if since >  rt_calc_time[level][topology]
+      = rt_calc_time - since     otherwise
+last_rt_calc_time[level][topology] = now        # in BOTH branches
+schedule_call(now + delay, wrapper_code[level][topology], rte_table_calc_new, system)
+```
+
+`rt_calc_time` is `SPF Calculation Parameters.Level-N.Minimum Interval` (default 5 s); for a
+level-1-2 system both levels use the *minimum* of the two configured intervals. The initial
+`last_..._time` is minus that interval, so the very first calculation runs with delay 0.
+**VERIFIED** `[root.c]` (`isis_sv_init`, `isis_routing_table_calc`).
+
+A port must decide consciously about the detail that `last_rt_calc_time` is set to `now` even when
+the call is deferred, so the stamp records "when we last decided", not "when we last calculated".
+§23 lists it as an open point; our implementation keeps OPNET's behaviour because it is what the
+reference run will show.
+
+`isis_routing_table_calc_wrapper(code)` maps code 1 → both topologies, 40 → IPv4 only, 41 → IPv6
+only, anything else → fatal error. **VERIFIED** `[root.c]`.
+
+### 4.4 Failure and recovery — **VERIFIED** `[root.c]`
+
+A failure or recovery interrupt is classified by the object id it carries:
+
+* the parent **node** → `isis_system_status_change(objid, new_status)`: walk every physical IP
+  interface (skipping each one's sub-interfaces via `ip_rte_num_subinterfaces_get`) and fail or
+  recover it with `isis_link_fail_recover(index)`, accumulating which circuit types were affected;
+  if the node went down, additionally delete every IS-IS route from the IP common route table
+  (`isis_system_old_routes_delete`);
+* a **connected link** → `isis_connected_link_fail_recover_check(objid)` finds the interface index
+  the link belongs to and `isis_link_fail_recover` is called for that one.
+
+`isis_link_fail_recover(index)` invokes the interface FSM children of that interface with
+`ISISC_INTERFACE_UP_CODE` or `ISISC_INTERFACE_DOWN_CODE` and returns the affected levels; the root
+then posts the matching `ISISC_LS_L*_FAIL_RECOVER_CODE` process interrupt to itself so that §4.2
+runs. **UNVERIFIED** in the last detail: I verified the function names, the interface walk, the
+route deletion and that `LS_CHANGE` accepts codes 4/5 as *process* interrupts, but did not read the
+posting site line by line.
+
+### 4.5 PDU intake — `isis_message_receive` / `isis_message_process` — **VERIFIED** `[root.c]`
+
+```
+pk  = op_pk_get(op_intrpt_strm())
+ici = op_intrpt_ici()
+if op_pk_format(pk) != "isis_pdu":                     destroy pk and ici; return
+pdu = op_pk_nfd_access(pk, "PDU Fields")               # the live IsisT_PDU, not a copy
+if not isis_pdu_header_check(system, pdu->header):     # §9.2
+    isisnl_discard_packet(header, node_name, "PDU Header check failed.")
+    destroy pk and ici; return
+read and free the ICI's src_addr and dest_addr (ip_encap allocated them dynamically)
+intf_addr = ici["interface_received"]                  # an InetT_Address*
+intf = isis_system_intf_ptr_from_ip_addr(system, *intf_addr)
+if intf == nil:                                        destroy pk, ici, intf_addr; return
+if the PDU is any IIH type:
+    accept = isis_interface_iih_pdu_check(intf, pdu, &force_to_L2)        # §7.3
+    if not accept:                                     destroy pk, ici, intf_addr; return
+pdu_level = IsisC_Level_1_2            if the PDU is a P2P ISH
+          = IsisC_Level_2              if force_to_L2
+          = the PDU's own level        otherwise
+if the PDU's level has no interface FSM on this interface:
+    destroy pk, ici, intf_addr; return                 # level mismatch, trace only
+for each level L in {1, 2} with (pdu_level & L) and (intf->circuit_type & L):
+    copy  = isis_pdu_copy(pdu, pdu->pdu_len)
+    data  = IsisT_Level_Packet_Data { pdu_ptr = copy, rcvd_intf_ptr = intf }
+    isis_interface_process_invoke(intf, L, ISISC_MESSAGE_RCVD_CODE, data)   # synchronous
+    destroy data                                       # the child owns `copy`
+destroy pk, ici, intf_addr
+```
+
+Three consequences:
+
+* A PDU arriving on a **level-1-2** circuit is **duplicated** and processed independently at both
+  levels — including an ISH, which is explicitly given `IsisC_Level_1_2`. A single ISH on a
+  level-1-2 point-to-point link therefore creates two neighbour processes, one per level.
+* The receiving interface is found by **IP address**, not by an interface index: the ICI field is
+  `interface_received` and carries the address of the receiving interface. The model's own
+  `isis_pkt_rcvd` ICI (which has an `interface_rcvd` integer) is **not** used on this path.
+* The original packet, and with it the original `IsisT_PDU`, is always destroyed; every level gets
+  its own copy.
+
+---
+
+## 5. `isis_interface_fsm` — interface FSM
+
+Seven states. **VERIFIED** `[intf.c]` (FSM block and every helper read in full).
+
+| # | state | kind | meaning |
+|---|---|---|---|
+| 0 | `Init` | forced, unlabelled | initialise state variables from the invoke argument |
+| 1 | `Down` | unforced | circuit not usable |
+| 2 | `Waiting` | unforced | broadcast circuit waiting out the wait interval before its first DIS election |
+| 3 | `Calc DIS` | **forced** | run the DIS election, then leave in the same event |
+| 4 | `Point-to-Point` | unforced | steady state of a point-to-point circuit |
+| 5 | `DIS` | unforced | steady state of a broadcast circuit on which we are the DIS |
+| 6 | `DIS-Other` | unforced | steady state of a broadcast circuit on which someone else is |
+
+Transition conditions — all of them test `current_event_code`, which the exit executive of every
+unforced state recomputes with `isis_interface_fsm_current_event()`:
+
+| condition | definition |
+|---|---|
+| `INTERFACE_UP` | event code == `ISISC_INTERFACE_UP_CODE` (21) |
+| `INTERFACE_DOWN` | event code == `ISISC_INTERFACE_DOWN_CODE` (20) |
+| `ISIS_MESSAGE_RCVD` | event code == `ISISC_MESSAGE_RCVD_CODE` (3) |
+| `NEIGHBOR_CHANGE` | event code == `ISISC_NEIGHBOR_CHANGE_CODE` (23) |
+| `WAIT_TIMER` | event code == `ISISC_WAIT_TIMER_CODE` (22) |
+| `PT_TO_PT` | the parent interface's type is `IsisC_Intf_Type_P2P` |
+| `DIS` | the FSM's `dis_status` is `IsisC_LAN_DIS` |
+| `DIS_OTHER` | the FSM's `dis_status` is `IsisC_LAN_DIS_Other` |
+
+| from | condition | to | action | label |
+|---|---|---|---|---|
+| `Init` | (forced default) | `Down` | — | `tr_10` |
+| `Down` | `INTERFACE_UP && PT_TO_PT` | `Point-to-Point` | — | `tr_25` |
+| `Down` | `INTERFACE_UP && !PT_TO_PT` | `Waiting` | — | `tr_44` |
+| `Down` | default | `Down` | — | `tr_49` |
+| `Waiting` | `WAIT_TIMER` | `Calc DIS` | — | `tr_27` |
+| `Waiting` | `INTERFACE_DOWN` | `Down` | `isis_interface_fsm_down()` | `tr_43` |
+| `Waiting` | `ISIS_MESSAGE_RCVD` | `Waiting` | — | `tr_63` |
+| `Waiting` | default | `Waiting` | — | `tr_68` |
+| `Calc DIS` | `DIS` | `DIS` | — | `tr_29` |
+| `Calc DIS` | `DIS_OTHER` | `DIS-Other` | — | `tr_36` |
+| `Point-to-Point` | `INTERFACE_DOWN` | `Down` | `isis_interface_fsm_down()` | `tr_26` |
+| `Point-to-Point` | `ISIS_MESSAGE_RCVD` | `Point-to-Point` | — | `tr_66` |
+| `DIS` | `NEIGHBOR_CHANGE` | `Calc DIS` | — | `tr_30` |
+| `DIS` | `INTERFACE_DOWN` | `Down` | `isis_interface_fsm_down()` | `tr_46` |
+| `DIS` | `ISIS_MESSAGE_RCVD` | `DIS` | — | `tr_65` |
+| `DIS-Other` | `NEIGHBOR_CHANGE` | `Calc DIS` | — | `tr_38` |
+| `DIS-Other` | `INTERFACE_DOWN` | `Down` | `isis_interface_fsm_down()` | `tr_39` |
+| `DIS-Other` | `ISIS_MESSAGE_RCVD` | `DIS-Other` | — | `tr_64` |
+
+`Calc DIS`, `Point-to-Point`, `DIS` and `DIS-Other` have **no default transition**: an event matching
+nothing in those states is a missing-transition error in the engine. A port should treat it as a
+hard error, exactly as OPNET does, rather than silently ignoring it. **VERIFIED** `[intf.c]` (the
+generated `FSM_TRANSIT_SWITCH` for those states has no default case).
+
+State variables (**VERIFIED** `[intf.c]`): `isis_intf_ptr`, `isis_intf_fsm_ptr`, `isis_system_ptr`,
+`lan_iih_interval`, `lan_dis_iih_interval`, `isis_prev_dis_sysid_ptr`.
+
+### 5.1 `Init` enter — `isis_interface_fsm_sv_init` — **VERIFIED** `[intf.c]`
+
+Reads the invoke argument (the `IsisT_Intf_FSM*`), caches the parent interface and system pointers,
+and for a **broadcast** interface:
+
+* sets the DIS system id to the placeholder `ISISC_DEFAULT_SYS_ID`;
+* `lan_iih_interval = lan_iih_send_interval` (this level's configured `Hello Interval`);
+* `lan_dis_iih_interval = lan_iih_send_interval / hello_multiplier` — with the defaults
+  10 / 3 = 3.3333… s.
+
+Then clears `psnp_required`. Note the DIS hello interval is derived, not configurable.
+
+### 5.2 `Down` enter and `isis_interface_fsm_down` — **VERIFIED** `[intf.c]`
+
+`Down` enter: if the triggering event was a received PDU, run
+`isis_interface_fsm_down_message_process`, which writes a packet-discard log entry (reason: a PDU
+arrived on an interface in Down state) and destroys the PDU. Then
+`isis_interface_fsm_state_change(IsisC_Intf_State_Down)`.
+
+`isis_interface_fsm_state_change(new_state)` sets the **parent** interface's coarse state to `Down`
+when `new_state == Down` and to `Up` otherwise, saves the FSM's old state into `prev_intf_state` and
+installs the new one. That coarse `Up`/`Down` on the parent interface is what
+`isis_interface_pdu_send` and `isis_ls_lsp_generate` test, and the reason a level-1-2 circuit that is
+up at either level counts as up for both. **VERIFIED** `[intf.c]`, `[intf.ex]`, `[ls.ex]`.
+
+`isis_interface_fsm_down()` — the transition action on every `INTERFACE_DOWN` arc — destroys the DIS
+system-id *buffer* (keeping the `IsisT_Id` shell), cancels the LAN IIH, wait, CSNP and PSNP timers
+(`isis_interface_fsm_timers_cancel`), and kills every neighbour of this (interface, level):
+`isis_interface_fsm_kill_all_neighbors` removes each neighbour from the list and
+`isis_neighbor_destroy`s it, which invokes the child with `ISISC_KILL_NBR_CODE` first.
+**VERIFIED** `[intf.c]`, `[nbr.ex]`.
+
+### 5.3 `Waiting` enter — **VERIFIED** `[intf.c]`
+
+```
+state_change(Waiting)
+if the event was INTERFACE_UP and ip_rte_intf_is_unconnected(this interface) is false:
+    isis_interface_fsm_lan_iih_timer_set(fsm, 0)   # sends an IIH now and arms the periodic timer
+    isis_interface_fsm_wait_timer_set()            # single shot, wait_interval from now
+if the event was a received PDU:
+    isis_interface_fsm_waiting_message_process()   # = the generic LAN handler, §5.7
+```
+
+`wait_timer_set` arms the timer only if no event handle is valid yet (so it really is single-shot per
+visit to `Waiting`) with `op_intrpt_schedule_self(now + wait_interval, ISISC_WAIT_TIMER_CODE)`.
+`wait_interval` = `Hello Interval` × `ISISC_WAIT_MULTIPLIER` = 10 × 1.5 = **15 s** by default.
+**VERIFIED** `[intf.c]`, `[root.c]`.
+
+### 5.4 `Calc DIS` enter — **VERIFIED** `[intf.c]`
+
+```
+state_change(Calc_DIS)
+destroy isis_prev_dis_sysid_ptr
+isis_prev_dis_sysid_ptr = copy(fsm->dis_sysid_ptr)
+fsm->dis_status = isis_interface_dis_elect(fsm)      # §8.1
+```
+
+The state is forced, so the FSM leaves it to `DIS` or `DIS-Other` within the same event.
+
+### 5.5 `Point-to-Point` enter — **VERIFIED** `[intf.c]`
+
+```
+if the event was a received PDU: isis_interface_fsm_p2p_message_process()    # §5.7
+state_change(P2P)
+if the event was INTERFACE_UP and ip_rte_intf_is_unconnected(this interface) is false:
+    isis_interface_fsm_ish_timer_set(intf, 0)   # sends an ISH now, arms the periodic ISH timer
+    schedule_process(root, now, ISISC_LS_L1_INTF_CHANGE_CODE or ISISC_LS_L2_INTF_CHANGE_CODE)
+```
+
+A point-to-point circuit coming up asks the root process for a new LSP at this level immediately
+(code 6 for level-1, 7 for level-2) **at the current time with no delay**; §4.2 then applies the
+0.1 s damping.
+
+### 5.6 `DIS` and `DIS-Other` enter/exit — **VERIFIED** `[intf.c]`
+
+Both begin by processing a received PDU through the generic LAN handler, then
+`state_change(DIS)` / `state_change(DIS_Other)`. The rest only runs when the FSM has just *arrived*
+(`prev_intf_state != the new state`):
+
+`DIS`:
+1. cancel the LAN IIH timer;
+2. `lan_iih_send_interval = lan_dis_iih_interval` (hello interval ÷ hello multiplier);
+3. re-arm the LAN IIH timer, which sends an IIH immediately with the new (local) LAN id;
+4. **generate the pseudonode LSP** for this circuit (`isis_ls_psn_lsp_generate`, §8.2);
+5. if the elected DIS system id differs from `isis_prev_dis_sysid_ptr`, ask the root for a new self
+   LSP at this level (process interrupt, code 6 or 7, at the current time); **otherwise** schedule a
+   route calculation directly, as a process interrupt to the root at `now + 0.5` with code 1 (both
+   families), 40 (IPv4 only) or 41 (IPv6 only), selected from the node's address-family support and
+   from which of the two `rt_calc_evh` handles is still free.
+
+`DIS-Other`: steps 1 and 3 only (the interval is *not* restored here), **no** pseudonode LSP, and
+step 5 without the else branch — no new self LSP and no route calculation when the DIS did not
+change.
+
+The `DIS` **exit** executive restores `lan_iih_send_interval = lan_iih_interval` on every event, so a
+router that stops being DIS is back on the slow hello rate.
+
+### 5.7 PDU dispatch inside the interface FSM — **VERIFIED** `[intf.c]`
+
+* `Down`: discard with a log entry.
+* `Point-to-Point` (`isis_interface_fsm_p2p_message_process`):
+  * `IsisC_PDU_P2P_ISH` → `isis_interface_ish_pdu_rcvd` (§7.1), then destroy the PDU;
+  * `IsisC_PDU_P2P_IIH` → read the IIH's MT TLV; if its address-family support intersects this
+    interface's support the invoke code is `ISISC_IIH_RCVD_CODE`, otherwise `ISISC_KILL_NBR_CODE`.
+    If the interface has **no** neighbour yet the PDU is simply destroyed — a point-to-point IIH
+    never creates a neighbour; only an ISH does. Otherwise the single neighbour at the head of the
+    list is invoked with that code and takes ownership of the PDU;
+  * anything else → `isis_interface_fsm_message_received(pdu)`, which routes the PDU to the
+    neighbour FSM of the sender (LSP/CSNP/PSNP handling, §12).
+* `Waiting`, `DIS`, `DIS-Other` (all three call `isis_interface_fsm_lan_message_process`):
+  * any IIH type → `isis_interface_lan_iih_pdu_rcvd` (§7.2);
+  * anything else → `isis_interface_fsm_message_received(pdu)`.
+
+`isis_interface_fsm_message_received` matches the PDU's source system id against the neighbour list
+and invokes that neighbour with `ISISC_MESSAGE_RCVD_CODE`. **UNVERIFIED** in detail: I read its
+declaration and all of its call sites, and the neighbour FSM's handling of the resulting event
+(§6.2, §6.3), but not its body. The observable behaviour is fixed at both ends: an LSP, CSNP or
+PSNP from a neighbour in `Up` is processed; one from a neighbour in `Initializing` is dropped with a
+log entry; one from an unknown sender cannot be processed at all.
+
+### 5.8 Timers owned by the interface FSM — **VERIFIED** `[intf.c]`, `[intf.ex]`
+
+All of them follow one shape: *if the handle is invalid or has no pending event, do the work now and
+schedule the next call* — so calling the setter with code 0 both fires immediately and starts the
+periodic chain. All use `op_intrpt_schedule_call` (a direct callback) except the wait timer, which
+must drive a transition and is therefore a self interrupt.
+
+| timer | period | work on each firing | guard |
+|---|---|---|---|
+| LAN IIH | `lan_iih_send_interval` (10 s; ÷ hello multiplier while DIS) | `isis_interface_iih_pdu_send` | simulation-efficiency check |
+| ISH (point-to-point) | `ish_send_interval` (10 s) | `isis_interface_ish_pdu_send` | simulation-efficiency check |
+| wait | `wait_interval` (15 s), single shot | self interrupt code 22 | handle must be invalid |
+| CSNP | `csnp_interval` (10 s) | `isis_ls_csnp_pdu_send` | simulation-efficiency check |
+| PSNP | **fixed 1.0 s** | send a PSNP if `psnp_required`; then `retrans_count++`; when `retrans_count >= retrans_interval` run `isis_ls_lsp_retransmit` and reset the counter | none |
+
+The simulation-efficiency check (`isis_ls_sim_efficiency_check(interval)`) returns true if the
+`Isis_Sim_Efficiency` global is disabled, or if it is enabled and `now + interval < Isis_Stop_Time`.
+When it returns false the timer chain simply stops — IS-IS goes quiet towards the end of the run so
+the tail of the simulation is not spent on control traffic. **VERIFIED** `[ls.ex]`.
+
+The PSNP timer is the most surprising piece of the model: a **1-second tick** that doubles as the LSP
+retransmission clock, with `retrans_interval` (the `Retransmit Interval` attribute, a double,
+default 5.0) compared against an **integer tick count**, so it behaves as "retransmit every
+⌈`retrans_interval`⌉ seconds". **VERIFIED** `[intf.ex]`, `[defs.h]` (`retrans_count` is a `short`,
+`retrans_interval` a `double`).
+
+---
+
+## 6. `isis_neighbor_fsm` — neighbour FSM
+
+Four states. **VERIFIED** `[nbrf.c]` (read in full).
+
+| # | state | kind | meaning |
+|---|---|---|---|
+| 0 | `Init` | forced, unlabelled | initialise on the first invocation |
+| 1 | `Down` | unforced | terminal: the process destroys itself on entry |
+| 2 | `Initializing` | unforced | the adjacency is coming up |
+| 3 | `Up` | unforced | the adjacency is usable |
+
+Transition conditions (all on `current_event_code`):
+
+| condition | definition |
+|---|---|
+| `P2P_IIH_RCVD` | `ISISC_IIH_RCVD_CODE` (30) |
+| `LAN_TWO_WAY_RCVD` | `ISISC_LAN_TWO_WAY_CODE` (31) |
+| `LAN_ONE_WAY_RCVD` | `ISISC_LAN_ONE_WAY_CODE` (32) |
+| `ISIS_MESSAGE_RCVD` | `ISISC_MESSAGE_RCVD_CODE` (3) |
+| `P2P_ISH_NOT_MATCH` | `ISISC_ISH_NOT_MATCH_CODE` (33) — defined, never used |
+| `KILL_NBR` | `ISISC_KILL_NBR_CODE` (34) |
+
+| from | condition | to | label |
+|---|---|---|---|
+| `Init` | (forced default) | `Initializing` | `tr_55` |
+| `Initializing` | `P2P_IIH_RCVD` or `LAN_TWO_WAY_RCVD` | `Up` | `tr_49` |
+| `Initializing` | `KILL_NBR` | `Down` | `tr_59` |
+| `Initializing` | `LAN_ONE_WAY_RCVD` or `ISIS_MESSAGE_RCVD` | `Initializing` | `tr_62` |
+| `Up` | `LAN_ONE_WAY_RCVD` | `Initializing` | `tr_51` |
+| `Up` | `KILL_NBR` | `Down` | `tr_56` |
+| `Up` | `P2P_IIH_RCVD` or `LAN_TWO_WAY_RCVD` or `ISIS_MESSAGE_RCVD` | `Up` | `tr_58` |
+| `Down` | — | — | missing transition |
+
+There is **no** transition out of `Down`: the state is only ever entered to die. Neither
+`Initializing` nor `Up` has a default transition.
+
+State variables: `isis_nbr_ptr`, `isis_intf_fsm_ptr`, `isis_intf_ptr`, `isis_system_ptr`.
+**VERIFIED** `[nbrf.c]`.
+
+### 6.1 `Init` enter — **VERIFIED** `[nbrf.c]`
+
+If the current event is `ISISC_INIT_CODE` (−1), run `isis_neighbor_fsm_sv_init`, which caches the
+neighbour, interface-FSM, interface and system pointers from the invoke argument. The state is
+forced, so the FSM reaches `Initializing` in the same invocation.
+
+### 6.2 `Initializing` enter — **VERIFIED** `[nbrf.c]`
+
+```
+if the parent interface is point-to-point:
+    isis_neighbor_fsm_p2p_iih_timer_set(nbr, 0)   # sends a P2P IIH now, arms the periodic timer
+if the event was ISIS_MESSAGE_RCVD:
+    isis_neighbor_fsm_initializing_message_process(log = true)   # discard + packet-discard log
+if the event was LAN_ONE_WAY_RCVD:
+    isis_neighbor_fsm_initializing_message_process(log = false)  # discard, no log
+state_change(Initializing)
+```
+
+So an LSP, CSNP or PSNP from a neighbour that is not yet `Up` is **dropped and logged**, and a
+one-way LAN IIH is dropped silently. The one-way IIH is still what keeps the adjacency alive in
+`Initializing`: the information it carried was already absorbed by the interface-level code before
+the neighbour FSM was invoked (§7.2).
+
+Note the asymmetry a port must keep: on a **point-to-point** circuit the periodic IIH send timer
+lives in the *neighbour* process; on a **broadcast** circuit in the *interface* process. The
+periodic ISH always lives in the interface process. A point-to-point circuit therefore sends ISHs
+from the moment it is up and IIHs only from the moment a neighbour object exists.
+
+### 6.3 `Up` enter — **VERIFIED** `[nbrf.c]`
+
+```
+if the event was P2P_IIH_RCVD or LAN_TWO_WAY_RCVD:
+    isis_neighbor_fsm_up_iih_received()           # §6.5
+if the event was ISIS_MESSAGE_RCVD:
+    isis_neighbor_fsm_up_message_received()       # CSNP/PSNP -> §12.4 ; LSP -> §12.3
+state_change(Up)
+if prev_nbr_state == Initializing:
+    intf_fsm->num_up_neighbors++
+    if num_up_neighbors == 1:
+        isis_interface_csnp_timer_set(intf_fsm, 0)    # first CSNP now, then every csnp_interval
+        isis_interface_psnp_timer_set(intf_fsm, 0)    # the 1 s tick starts
+```
+
+The CSNP and PSNP timers are therefore **per (interface, level)** and start on the *first* adjacency
+of that circuit-level, on broadcast **and** point-to-point circuits alike.
+
+`isis_neighbor_fsm_up_message_received` dispatches on PDU type: L1/L2 CSNP and L1/L2 PSNP go to
+`isis_ls_snp_pdu_rcvd` and the PDU is destroyed afterwards; L1/L2 LSP goes to
+`isis_ls_lsp_pdu_rcvd` and the PDU is **not** destroyed, because the LSP machinery either installs
+it in the database or destroys it itself. Any other type falls through the switch and the PDU is
+destroyed. **VERIFIED** `[nbrf.c]`.
+
+### 6.4 `Up` exit — **VERIFIED** `[nbrf.c]`
+
+On every event recompute `current_event_code`; and if the event is `LAN_ONE_WAY_RCVD` or `KILL_NBR`
+(i.e. the FSM is leaving `Up`):
+
+```
+intf_fsm->num_up_neighbors--
+if num_up_neighbors == 0:
+    cancel the CSNP timer (if the handle is valid)
+    cancel the PSNP timer (if the handle is valid)
+```
+
+### 6.5 `isis_neighbor_fsm_up_iih_received` — **VERIFIED** `[nbrf.c]`
+
+```
+holding_time = the IIH's Holding Time field
+isis_neighbor_hold_timer_reset(nbr, holding_time)
+if the interface is broadcast:
+    nbr->priority       = the IIH's Priority field
+    nbr->nbr_lan_id_ptr = copy of the IIH's LAN ID field        # the old one is destroyed first
+read the MT TLV -> nbr->nbr_ip_ver_support, nbr->nbr_mt_attach_status
+    (a missing MT TLV is read as IPv4-only)
+if the neighbour supports IPv4 and nbr->nbr_address is still invalid:
+    nbr->nbr_address = the first address of the IIH's IP Interface Addresses TLV
+if the neighbour supports IPv6 and nbr->nbr_link_local_addr is still invalid:
+    nbr->nbr_link_local_addr = the IIH's IPv6 Interface Address TLV
+        (absent -> fatal simulation error)
+destroy the PDU
+```
+
+The neighbour's IPv4 address and IPv6 link-local address are latched on **first** sight and never
+updated; its priority and LAN id are refreshed from every IIH.
+
+### 6.6 `Down` enter — **VERIFIED** `[nbrf.c]`
+
+Cancel the hold timer if it is valid **and** pending, `state_change(Down)`, then
+`op_pro_destroy_options(op_pro_self(), OPC_PRO_DESTROY_OPT_NONE)` — the process destroys itself from
+inside its own enter executive. Our engine must allow a process to request its own destruction while
+it is on the invocation stack and defer teardown until the invocation unwinds;
+`sim/docs/process-kp-coverage.md` records exactly that semantics for `op_pro_destroy`.
+
+### 6.7 The hold timer — **VERIFIED** `[nbr.ex]`
+
+`isis_neighbor_hold_timer_reset(nbr, holding_time)`: cancel the old handle if valid, then — subject
+to the same simulation-efficiency test as the hello timers —
+`op_intrpt_schedule_call(now + holding_time, 0, isis_neighbor_hold_timer_expired, nbr)`.
+`holding_time` comes straight from the received IIH and is an **integer number of seconds**.
+
+On expiry `isis_neighbor_hold_timer_expired` calls
+`isis_interface_seek_and_destroy_neighbor(parent_intf_fsm, nbr)`: the *interface* removes the
+neighbour from its list and destroys it. Destruction invokes the child with `ISISC_KILL_NBR_CODE`
+first, so the FSM passes through the `Up` exit executive (decrementing `num_up_neighbors` and
+possibly cancelling the CSNP/PSNP timers) into `Down`.
+
+`isis_neighbor_create(system_id, intf_fsm)` starts the neighbour in
+`IsisC_Neighbor_State_Initializing` with an invalid IPv4 address, a null LAN id and `IsisC_No_IP`
+support, creates the `isis_neighbor_fsm` process and invokes it with `ISISC_INIT_CODE`.
+`isis_neighbor_destroy` invokes with `ISISC_KILL_NBR_CODE`, clears the back pointer, destroys the
+system id, the LAN id and the IPv6 address block, and frees the structure — the process itself is
+left to destroy itself from `Down`. **VERIFIED** `[nbr.ex]`.
+
+### 6.8 Who posts `ISISC_NEIGHBOR_CHANGE_CODE`
+
+The interface FSM re-runs the DIS election on `NEIGHBOR_CHANGE`. I verified the condition, the
+transition and the fact that the election reads only `Up` neighbours (§8.1), but I did **not** find
+and read the call site that posts code 23 to the interface child. **UNVERIFIED**: the exact set of
+events that triggers a re-election. §23 records it as an open point; T-12 of §22 pins the behaviour
+we will implement (re-elect when a neighbour enters or leaves `Up`, and when an `Up` neighbour's
+advertised priority or LAN id changes).
+
+---
+
+## 7. Adjacency formation
+
+### 7.1 Point-to-point: the ISH handshake — **VERIFIED** `[intf.ex]`, `[intf.c]`
+
+OPNET's point-to-point bring-up is a **two-PDU, two-stage** handshake, not the ISO three-way
+handshake (there is no adjacency-state TLV anywhere in the model, §19.3):
+
+1. A point-to-point circuit entering `Point-to-Point` starts sending **ISH** PDUs every
+   `ish_send_interval` (default 10 s). An ISH carries nothing but the sender's system id.
+2. `isis_interface_ish_pdu_rcvd(intf_fsm, pdu)` on the receiving side:
+   * if the interface already has **more than one** neighbour, print a minor diagnostic naming the
+     interface address and return false (the ISH is ignored);
+   * if it has exactly one neighbour whose system id equals the ISH's source, nothing happens;
+   * if it has exactly one neighbour with a *different* system id, that neighbour is removed from
+     the list and destroyed (which sends it `ISISC_KILL_NBR_CODE`), and a new one is created;
+   * if it has none, a new neighbour is created.
+   Creation inserts the neighbour at the **head** of the list and invokes its FSM with
+   `ISISC_INIT_CODE`, which lands in `Initializing` and immediately sends a **P2P IIH**.
+3. The peer's P2P IIH arrives, the interface hands it to the single neighbour with
+   `ISISC_IIH_RCVD_CODE`, and the neighbour FSM goes `Initializing → Up`.
+
+So the adjacency comes up one IIH after the first ISH on each side; the ISH is what *creates* the
+neighbour and the IIH is what *raises* it. A point-to-point IIH that arrives before any ISH is
+discarded (§5.7).
+
+### 7.2 Broadcast: the two-way check — **VERIFIED** `[intf.ex]`
+
+`isis_interface_lan_iih_pdu_rcvd(intf_fsm, pdu)`:
+
+```
+nbr_id = the IIH's Source ID
+code   = ISISC_LAN_TWO_WAY_CODE  if isis_interface_iih_is_two_way(intf, pdu)
+       = ISISC_LAN_ONE_WAY_CODE  otherwise
+search the level's neighbour list for nbr_id (prefix compare over the neighbour's id length)
+if found:
+    invoke that neighbour with `code`, handing it the PDU   (the neighbour FSM frees the PDU)
+else:
+    create a neighbour for nbr_id, insert it at the HEAD of the list   (-> Initializing, §6.2)
+    if code == ISISC_LAN_TWO_WAY_CODE:
+        invoke the new neighbour with that code and the PDU      # straight to Up, no extra cycle
+    else:
+        # absorb the IIH's information here, because the FSM would discard it
+        read the MT TLV -> nbr_ip_ver_support, nbr_mt_attach_status (missing TLV => IPv4 only)
+        if IPv4 and nbr_address invalid:   nbr_address = the IIH's IP Interface Addresses TLV
+        if IPv6 and link-local invalid:    from the IPv6 Interface Address TLV
+                                           (absent -> fatal simulation error)
+        destroy the PDU
+```
+
+Two details worth copying exactly: a brand-new neighbour whose first IIH already lists us goes
+**straight to `Up`** without a hello round trip; and the one-way branch does *not* latch the
+neighbour's priority or LAN id (those are only read in `Up`, §6.5), so a neighbour that has never
+been `Up` has priority 0 and a null LAN id and therefore cannot win a DIS election.
+
+`isis_interface_iih_is_two_way(intf, pdu)`: if the interface supports IPv4, scan the IIH's
+`IsisC_TLV_Type_IS_Neighbors` TLV (there should be exactly one) for an entry whose neighbour id
+matches the local system id over the local system-id length; if that fails and the interface
+supports IPv6, do the same over `IsisC_TLV_Type_IS_IPv6_Neighbors`. Return true on the first match.
+**VERIFIED** `[intf.ex]`.
+
+The IS-Neighbours TLV a node puts in its own IIH lists every neighbour of that (interface, level)
+whose state is `Initializing` **or** `Up` and whose address-family support intersects the TLV's
+family, identified by that neighbour's system id with a zero circuit byte appended. Metric, address
+and interface index are deliberately left unset in an IIH's neighbour entries.
+**VERIFIED** `[intf.ex]` (`isis_interface_iih_nbr_list_get`).
+
+### 7.3 Acceptance checks on a received IIH — **VERIFIED** `[intf.ex]` (`isis_interface_iih_pdu_check`)
+
+Run by the root process before the PDU reaches any FSM (§4.5). Returns accept/reject and sets
+`force_to_L2`:
+
+```
+force_to_L2 = false
+if the PDU is a Level-2 LAN IIH:                       accept, no area check at all
+take the single Area Addresses TLV out of the PDU (not removed from it)
+pdu_circuit_type = the IIH's Circuit Type field
+area_match = any area id of this system equals any area id in the TLV
+if area_match:                                         accept
+else if intf->circuit_type == IsisC_Level_1 or pdu_circuit_type == IsisC_Level_1:
+    reject                                             # a level-1-only circuit needs a common area
+else:
+    force_to_L2 = true; accept                         # usable for level-2 traffic only
+```
+
+`force_to_L2` makes the root deliver the PDU only to the level-2 interface FSM (§4.5), so two
+level-1-2 routers in different areas form a level-2 adjacency only — the behaviour ISO 10589
+requires, implemented here as a one-shot override rather than as adjacency state. A rejection is
+traced but **not** logged as a packet discard.
+
+### 7.4 When an adjacency goes down — **VERIFIED** `[nbrf.c]`, `[nbr.ex]`, `[intf.c]`
+
+| cause | path |
+|---|---|
+| hold timer expiry | callback → `isis_interface_seek_and_destroy_neighbor` → `isis_neighbor_destroy` → `KILL_NBR` → `Down` |
+| LAN IIH that no longer lists us | `LAN_ONE_WAY_RCVD` in `Up` → back to `Initializing`, **not** `Down` |
+| P2P IIH whose MT support does not intersect ours | the interface sends `KILL_NBR` → `Down` |
+| ISH from a different system id on a point-to-point circuit | old neighbour destroyed, new one created |
+| interface goes down (link or node failure) | `isis_interface_fsm_down` kills every neighbour of that level |
+
+There is **no** "adjacency down" notification path other than these; in particular I found nothing
+in the model that sends `ISISC_LS_L1_NBR_CHANGE_CODE` or `ISISC_LS_L2_NBR_CHANGE_CODE` — see §23.
+
+---
+
+## 8. DIS election and pseudonode LSPs
+
+### 8.1 `isis_interface_dis_elect(intf_fsm)` — **VERIFIED** `[intf.ex]`
+
+```
+destroy fsm->dis_sysid_ptr and fsm->lan_id_ptr
+circuit_id = (unsigned char)(intf->intf_index + 1)
+fsm->lan_id_ptr = lan_id(local system id, circuit_id)      # provisional: assume we win
+dis_sys_id   = local system id
+dis_priority = fsm->priority                               # our configured priority for this level
+local_status = IsisC_LAN_DIS
+fsm->dis_nbr_ptr = nil
+for each neighbour n on this (interface, level), in list order:
+    if n->nbr_state != Up:  continue
+    if n->priority > dis_priority
+       or (n->priority == dis_priority and compare(n->system_id, dis_sys_id) > 0):
+        dis_priority = n->priority
+        dis_sys_id   = n->nbr_system_id_ptr
+        dis_lan_id   = n->nbr_lan_id_ptr
+        fsm->dis_nbr_ptr = n
+        local_status = IsisC_LAN_DIS_Other
+fsm->dis_sysid_ptr = copy(dis_sys_id)
+if local_status == IsisC_LAN_DIS_Other:
+    destroy fsm->lan_id_ptr; fsm->lan_id_ptr = copy(dis_lan_id)   # the winner's LAN id
+return local_status
+```
+
+Properties a port must reproduce:
+
+* **Only `Up` neighbours take part.** A neighbour in `Initializing` is invisible to the election, so
+  a LAN converges through "everybody claims to be DIS while alone", then re-elects as adjacencies
+  come up.
+* **Higher priority wins; ties break towards the greater system id** (`isis_id_compare` over the
+  whole id, i.e. a byte-wise comparison of the upper-case hex strings). There is no SNPA/MAC
+  tiebreak, because IS-IS here has no link-layer address of its own.
+* The comparison is a strict improvement test against the current best, evaluated in neighbour-list
+  order, so the result is order-independent for distinct (priority, system id) pairs.
+* The winner's **LAN id** (its system id plus *its* circuit id for this LAN) becomes the local
+  interface's LAN id and is what the local node advertises as the pseudonode in its own LSP.
+* There is **no stickiness, no priority boost and no hold-down**: the `Sticky DR` attribute is read
+  into `ISISC_OPT_STICKY_DR` and never tested (§2.4), so a higher-priority router that comes up
+  later **pre-empts** the sitting DIS as soon as its adjacency reaches `Up` and a re-election runs.
+
+The election itself does not change the interface state; the forced `Calc DIS` state's outgoing
+transitions do (§5.4).
+
+### 8.2 Pseudonode LSP — `isis_ls_psn_lsp_generate`
+
+The pseudonode LSP is generated **only** by the router that has just become DIS on a circuit, in the
+`DIS` enter executive, and only when it arrives there from `Calc DIS` (§5.6). **VERIFIED**
+`[intf.c]` (the only call site), `[ls.h]`, `[defs.h]` (`IsisT_Level_Control::next_psn_seq_num` is a
+counter separate from `next_lsp_seq_num`).
+
+Its shape:
+
+* an LSP whose LSP id is the DIS's system id, with the **circuit id** as the pseudonode number and
+  LSP number 0;
+* numbered from the level's **separate** `next_psn_seq_num` counter;
+* describing the circuit's membership as IS-Neighbours entries, plus an MT TLV for the families the
+  LAN carries;
+* installed in the local LSP database and flooded like any other LSP (SRM set on every interface of
+  that level, §12.1).
+
+**UNVERIFIED** in these details, because I read `isis_ls_psn_lsp_generate` for structure and not line
+by line: the exact metric used for the pseudonode's neighbour entries (ISO 10589 and the SPF code of
+§14.2 both want 0, so that the link cost is charged once, on the router→pseudonode edge), whether the
+DIS lists itself, and the exact TLV set. A reference run must confirm the metric; §23 records this
+and T-13 of §22 pins what we implement.
+
+There is **no** mechanism to **purge** a pseudonode LSP when a router stops being DIS: nothing sets a
+zero sequence number or a zero lifetime, so the old pseudonode LSP stays in every database until
+that router becomes DIS again and overwrites it with a higher sequence number. **VERIFIED** by
+absence — a directory-wide grep for `psn` finds only id construction, the generator and the
+`isis_id_is_psn_*` predicates. §19.5 and T-14 cover the consequence.
