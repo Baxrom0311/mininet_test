@@ -104,8 +104,10 @@ ValidationCase mm1_queue() {
     c.threads = 2;
     c.stats = {
         stat("srv.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean, "sojourn time", "sec",
-             EquivalenceBand{.relative = 0.08}, "...sink.Traffic Sink.End-to-End Delay (seconds)",
-             "W = 1/(mu - lambda) plus the 1 ms source->queue stream delay"),
+             EquivalenceBand{.relative = 0.05}, "...sink.Traffic Sink.End-to-End Delay (seconds)",
+             "W = 1/(mu - lambda) plus the 1 ms source->queue stream delay. Band sized as three standard errors "
+             "(3 x 1.31% at n = 20) plus the residual transient bias (1.02%); see the 'bands' meta line of the "
+             "reference file. It establishes equivalence up to an error of 2.7% and refuses one above 5%."),
         stat("srv.sink", "Traffic Sink.Traffic Received (bits/sec)", Reduction::SumPerTime, "throughput", "bits/sec",
              EquivalenceBand{.relative = 0.03}, "...sink.Traffic Sink.Traffic Received (bits/sec)",
              "lambda * mean packet size"),
@@ -113,11 +115,13 @@ ValidationCase mm1_queue() {
              "packets/sec", EquivalenceBand{.relative = 0.03}, "...sink.Traffic Sink.Traffic Received (packets/sec)",
              "lambda"),
         derived_stat("mm1", "Harness.Mean number in system (packets)", Reduction::TimeAverage,
-                     "mean number in system", "packets", EquivalenceBand{.relative = 0.10},
+                     "mean number in system", "packets", EquivalenceBand{.relative = 0.05},
                      "L = rho/(1-rho), plus lambda * 1 ms in transit on the stream. The runner computes it as the "
                      "time average of (packets sent by the generator) - (packets received by the sink) over the "
                      "measurement window, from those two statistics' own sample series; no single module publishes "
-                     "it, so it is a derived number and has no one-to-one counterpart on the reference side."),
+                     "it, so it is a derived number and has no one-to-one counterpart on the reference side. Band "
+                     "sized as three standard errors (3 x 1.32% at n = 20) plus the residual transient bias "
+                     "(0.81%); it establishes equivalence up to an error of 2.7%."),
     };
     c.opnet_note =
         "Equivalent reference scenario: the standard simple_source -> acb_fifo -> sink example "
