@@ -735,7 +735,7 @@ Two symbolic values are encoded as negative integers [V `include/ip_igmp_support
 | `Startup Query Interval` | seconds | `Auto-Calculate` | `Same as Router-Wide Setting` | `Query Interval / 4` |
 | `Startup Query Count` | — | `Auto-Calculate` | `Same as Router-Wide Setting` | `Robustness Variable` |
 | `Last Member Query Interval` | **milliseconds** | **1000** | `Same as Router-Wide Setting` | — |
-| `Last Member Query Count` | — | `Auto-Calculate` | `Same as Router-Wide Setting` | `Robustness Variable` |
+| `Last Member Query Count` | — | **2** | `Same as Router-Wide Setting` | `Robustness Variable` |
 | `Group Membership Interval` | seconds | `Auto-Calculate` | `Same as Router-Wide Setting` | `Robustness × Query Interval + Query Response Time` |
 
 [V `ip_dispatch.pr.m`: names, units, symbolic values and help texts from `strings`; the numeric
@@ -748,11 +748,13 @@ The binary distinguishes a *literal* default from a *labelled* one, and that is 
 an optional symbolic label, or `0xffffffff` for "no label". `Querier Timeout` (router-wide, at
 offset 0x94353) holds the value `0x78` followed by `0xffffffff`, i.e. a bare 120 with no label,
 exactly like `Query Interval` (`0x3c`), `Query Response Time` (`0x0a`), `Last Member Query Interval`
-(`0x3e8`) and `Robustness Variable` (`0x02`). The three auto-calculated timers instead hold the
-value 0 followed by the label `Auto-Calculate` (`Startup Query Interval` at 0x944f0,
-`Startup Query Count`, `Group Membership Interval` at 0x949d4). So the effective default of
-`Querier Timeout` is the literal **120 s**, not the auto-calculated 125 s. [V the three labelled
-and five unlabelled records read out of `ip_dispatch.pr.m`]
+(`0x3e8`), `Robustness Variable` (`0x02`) and -- the one this table used to get wrong --
+`Last Member Query Count` (`0x02`, at 0x9483d). Only **three** of the nine timers hold the value 0
+followed by the label `Auto-Calculate`: `Startup Query Interval` (0x944f0), `Startup Query Count`
+(0x9462d) and `Group Membership Interval` (0x949d4). So the effective default of `Querier Timeout`
+is the literal **120 s**, not the auto-calculated 125 s, and that of `Last Member Query Count` is
+the literal **2**, not the robustness variable (correction 29.16). [V the three labelled and six
+unlabelled records read out of `ip_dispatch.pr.m`]
 
 One more reading rule, easy to miss: `ip_igmp_read_attributes` resolves the interface row by
 matching `intf_name` against each `Interface Information` row's `Name` and then each of that row's
@@ -768,7 +770,7 @@ With the defaults, the derived values a router actually uses are therefore:
 |---|---|---|
 | Startup Query Interval | **15 s** | `ip_igmp_support.ex.c`: `(1/4) × Query Interval` |
 | Startup Query Count | **2** | `ip_igmp_support.ex.c`: `= Robustness Variable` |
-| Last Member Query Count | **2** | `ip_igmp_support.ex.c`: `= Robustness Variable` |
+| Last Member Query Count | **2** | the literal default; the `Auto-Calculate` rule `= Robustness Variable` applies only when it is selected (29.16) |
 | Group Membership Interval | **130 s** | `ip_igmp_support.ex.c`: `Robustness × Query Interval + Query Response Interval` |
 | Other-querier-present (Querier Timeout, if Auto) | **125 s** | `ip_igmp_support.ex.c`: `Robustness × Query Interval + Query Response Interval / 2` |
 | Last-member group timer (`timer*`) | **2 s** | `ip_igmp_rte_grp.pr.c`: `(Last Member Query Interval / 1000) × Last Member Query Count` |
@@ -4721,18 +4723,35 @@ dropped. Our acceptance test 15 pins that.
 ### 29.4 The invoke-mode naming, which every executive depends on
 
 Sections 10.2, 11.2, 12.2, 15.3 and 15.7 describe the two ways a process is entered as "invoked
-directly by the kernel" and "invoked indirectly (by the parent IP process)". Those words are the
-opposite way round from the constants: `op_pro_invoker` reports `OPC_PROINV_INDIRECT` when the
-Simulation Kernel delivered an interrupt to the process and `OPC_PROINV_DIRECT` when another
-process called `op_pro_invoke` on it. `netlab::process` spells the same two cases
-`InvokeMode::Indirect` and `InvokeMode::Direct`, so:
+directly by the kernel" and "invoked indirectly (by the parent IP process)". Those words match the
+reference constants exactly, and an earlier revision of this correction had them inverted:
+`op_pro_invoker` reports `OPC_PROINV_DIRECT` when the Simulation Kernel delivered the interrupt and
+`OPC_PROINV_INDIRECT` when another process called `op_pro_invoke`. [V five independent places in
+the installation: `ip_igmp_host.pr.c`'s `if (invmode == OPC_PROINV_DIRECT)` carries the comment
+"invoked by the kernel (direct invocation)" and its `else if (invmode == OPC_PROINV_INDIRECT)`
+carries "invoked by the parent (IP) process (indirect invocation)"; `ip_igmp_rte_intf.pr.c` defines
+its start-self-interrupt macro as `(invmode == OPC_PROINV_DIRECT)`; `ip_igmp_rte_grp.pr.c` and
+`ip_pim_sm.pr.c` read the same way; and `ip_dispatch.pr.c`, which a child reaches **through**
+`op_pro_invoke`, defines its child-invocation macro as `(invoke_mode == OPC_PROINV_INDIRECT)`]
 
-| the spec's words | the constant | `netlab::process` |
+The trap is that `netlab::process`'s enumerator names are the reverse of the reference constant
+names: it delivers a kernel interrupt as `InvokeMode::Indirect` and an `op_pro_invoke` as
+`InvokeMode::Direct`.
+
+| the spec's words | the reference constant | `netlab::process` |
 |---|---|---|
-| "invoked directly by the kernel" (a self interrupt, the start interrupt) | `OPC_PROINV_INDIRECT` | `InvokeMode::Indirect` |
-| "invoked indirectly, by the parent" (IP hands over a packet, IGMP notifies PIM) | `OPC_PROINV_DIRECT` | `InvokeMode::Direct` |
+| "invoked directly by the kernel" (a self interrupt, the start interrupt) | `OPC_PROINV_DIRECT` | `InvokeMode::Indirect` |
+| "invoked indirectly, by the parent" (IP hands over a packet, IGMP notifies PIM) | `OPC_PROINV_INDIRECT` | `InvokeMode::Direct` |
 
-`woken_by_kernel()` and `invoked_by_parent()` in `netlab/multicast/igmp.hpp` pin the mapping down.
+`woken_by_kernel()` and `invoked_by_parent()` in `netlab/multicast/igmp.hpp` are written against
+`netlab::process`'s own enumerators, which is why this module behaves correctly either way; the
+spec's table is what was wrong. The KP-layer aliases in
+`sim/modules/process/include/netlab/process/kp.hpp`, `OPC_PROINV_DIRECT = InvokeMode::Direct` and
+`OPC_PROINV_INDIRECT = InvokeMode::Indirect`, therefore give the OPNET-named constants the opposite
+meaning to OPNET's, so a model written in the OPNET idiom is silently backwards. That is a defect
+of the `process` module, not of this one, and is raised there rather than worked around here (see
+the open items of `sim/docs/multicast.md`); once the aliases are swapped, `woken_by_kernel()`
+becomes `invoke_mode() == OPC_PROINV_DIRECT`.
 
 ### 29.5 Where the code lives, and the root process
 
@@ -4886,3 +4905,18 @@ and a `PIM-SM Config Warning` naming the attribute is written. Datagrams are sti
 the rate measurement, and with it the rate-driven SPT switchover, is off. `Infinity` for
 `PIM-SM Source Threshold` needs no special case: no finite measured rate exceeds it, which is how
 the attribute's own help text says "never switch" is expressed.
+
+### 29.16 `Last Member Query Count`'s router-wide default is the literal 2
+
+Section 9.4's table said `Auto-Calculate` while its own verification paragraph counted "three
+labelled and five unlabelled records", i.e. eight of the nine timers, and the one it left out was
+this attribute. The binary settles it: the record at 0x9483d holds the default triple
+(type = int, value = 2, label = nil), byte for byte the shape of `Robustness Variable`,
+`Query Interval`, `Query Response Time`, `Querier Timeout` and `Last Member Query Interval`, while
+the three that really default to the symbol hold (type = int, value = 0, label = `Auto-Calculate`).
+
+The implementation followed the table, so with a router-wide `Robustness Variable` of 3 and every
+other IGMP timer at its default it resolved the count to 3 and ran a 3 s last-member procedure with
+three group-specific queries, where the reference keeps the count at 2, `timer*` at
+(1000/1000) x 2 = 2 s and puts two queries on the wire. The `Auto-Calculate` resolution is kept for
+when a user selects it explicitly.

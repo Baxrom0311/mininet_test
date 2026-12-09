@@ -502,3 +502,42 @@ TEST_CASE("an IGMP datagram arriving before the start time is dropped with one l
     REQUIRE(intf != nullptr);
     CHECK(intf->children().empty());
 }
+
+// Correction 29.16: `Last Member Query Count`'s router-wide default is the literal 2, so raising
+// the robustness variable alone does not lengthen the last-member procedure.
+TEST_CASE("29.16: a robustness of 3 still puts exactly two group-specific queries on the wire") {
+    Net net;
+    net.add_hub("seg");
+    McastSetup rs = router_setup({{"10.0.0.1", 24}});
+    rs.igmp_sim_efficiency = false;
+    rs.igmp_router.router_wide.robustness = 3;  // every other IGMP timer stays at its default
+    add_static_rp(rs, "10.0.0.1");
+    net.add_node("R", rs);
+    net.attach("seg", 0, "R", 0);
+    McastSetup hs = host_setup({{"10.0.0.10", 24}});
+    net.add_node("H1", hs);
+    net.attach("seg", 1, "H1", 0);
+    AppConfig c;
+    c.src_addr = a4("10.0.0.10");
+    c.requests = {AppRequest{40.0, a4("225.1.1.1"), 0, 1000, false},
+                  AppRequest{100.0, a4("225.1.1.1"), 0, 1000, true}};
+    net.add_app("H1", std::move(c));
+    net.run(150.0);
+
+    const IgmpRouterIface* intf = net.igmp_iface("R", 0);
+    REQUIRE(intf != nullptr);
+    CHECK(intf->timers().robustness == 3);
+    CHECK(intf->timers().last_member_query_count == 2);
+    CHECK(intf->timers().timer_star() == 2.0);
+    // timer* = (1000/1000) x 2 = 2 s, so the queries are at t = 100 and t = 101 and the group is
+    // gone at 102 -- not three queries and a 3 s window.
+    McastNode* r = net.data("R");
+    REQUIRE(r != nullptr);
+    const std::vector<SimTime> gs = gs_queries(*r, a4("225.1.1.1"));
+    REQUIRE(gs.size() == 2);
+    CHECK(gs[0] == SimTime::from_seconds(100.0));
+    CHECK(gs[1] == SimTime::from_seconds(101.0));
+    CHECK(intf->children().empty());
+    // The startup count DOES follow the robustness variable: 3 startup queries, then the period.
+    CHECK(general_queries(*r).size() >= 3);
+}

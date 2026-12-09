@@ -7,13 +7,16 @@
 //   ip_igmp_rte_intf  one per IP interface with IGMP enabled, on a multicast router
 //   ip_igmp_rte_grp   one per (interface, group) a report has been seen for
 //
-// A naming note that matters for every executive here. OPNET's `op_pro_invoker` reports
-// `OPC_PROINV_INDIRECT` when the Simulation Kernel delivered an interrupt to the process and
-// `OPC_PROINV_DIRECT` when another process called `op_pro_invoke`; the spec describes the first
-// as "invoked directly by the kernel" and the second as "invoked indirectly (by the parent IP
-// process)". `netlab::process` spells the same two cases `InvokeMode::Indirect` and
-// `InvokeMode::Direct`. The helpers `woken_by_kernel()` and `invoked_by_parent()` below pin the
-// mapping down so no executive has to think about it again.
+// A naming note that matters for every executive here (spec correction 29.4). The reference
+// `op_pro_invoker` reports `OPC_PROINV_DIRECT` when the Simulation Kernel delivered the interrupt
+// -- "invoked DIRECTLY by the kernel" -- and `OPC_PROINV_INDIRECT` when another process called
+// `op_pro_invoke` -- "invoked INDIRECTLY, by the parent IP process". `netlab::process`'s
+// enumerator names are the reverse of those constant names: it delivers a kernel interrupt as
+// `InvokeMode::Indirect` and an `op_pro_invoke` as `InvokeMode::Direct`, and its KP aliases
+// `OPC_PROINV_DIRECT`/`OPC_PROINV_INDIRECT` follow its own enumerators, not the reference's
+// meaning. The helpers `woken_by_kernel()` and `invoked_by_parent()` below are therefore written
+// against `netlab::process`'s enumerators and are what every executive uses, so no executive has
+// to think about either naming again.
 #include <cstdint>
 #include <string>
 #include <string_view>

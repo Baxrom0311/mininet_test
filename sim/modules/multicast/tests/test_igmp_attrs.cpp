@@ -32,7 +32,9 @@ TEST_CASE("the router-wide defaults are the literals the binary records hold") {
     CHECK(a.startup_query_interval == kIgmpAutoCalculate);
     CHECK(a.startup_query_count == kIgmpAutoCalculate);
     CHECK(a.last_member_query_interval == 1000);
-    CHECK(a.last_member_query_count == kIgmpAutoCalculate);
+    // A LITERAL 2 as well: three of the nine records are labelled `Auto-Calculate`, and this is
+    // not one of them (correction 29.16).
+    CHECK(a.last_member_query_count == 2);
     CHECK(a.group_membership_interval == kIgmpAutoCalculate);
 }
 
@@ -113,8 +115,21 @@ TEST_CASE("the robustness variable resolves -2 like every other timer (deviation
     const IgmpTimers t = resolve_igmp_timers(rw, &row);
     CHECK(t.robustness == 3);
     CHECK(t.startup_query_count == 3);
-    CHECK(t.last_member_query_count == 3);
+    // `Last Member Query Count` does NOT follow the robustness variable unless it is explicitly
+    // set to `Auto-Calculate`: its default is the literal 2 (correction 29.16).
+    CHECK(t.last_member_query_count == 2);
+    CHECK(t.timer_star() == 2.0);
     CHECK(t.group_membership_interval == 190);  // 3 * 60 + 10
+}
+
+TEST_CASE("Last Member Query Count follows the robustness variable only when asked to") {
+    IgmpTimerAttrs rw = IgmpTimerAttrs::router_wide_defaults();
+    rw.robustness = 3;
+    rw.last_member_query_count = kIgmpAutoCalculate;
+    IgmpIfaceRow row;
+    row.name = "IF0";
+    const IgmpTimers t = resolve_igmp_timers(rw, &row);
+    CHECK(t.last_member_query_count == 3);
     CHECK(t.timer_star() == 3.0);
 }
 

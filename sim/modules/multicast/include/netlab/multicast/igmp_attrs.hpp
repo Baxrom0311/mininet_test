@@ -37,7 +37,11 @@ struct IgmpTimerAttrs {
     std::int32_t startup_query_interval = kIgmpAutoCalculate;  // seconds
     std::int32_t startup_query_count = kIgmpAutoCalculate;     // --
     std::int32_t last_member_query_interval = 1000;            // MILLISECONDS
-    std::int32_t last_member_query_count = kIgmpAutoCalculate;  // --
+    // A LITERAL 2, like `Robustness Variable` and `Querier Timeout`: its binary record holds the
+    // value 2 with no symbolic label, so the router-wide default is not `Auto-Calculate`
+    // (correction 29.16). `kIgmpAutoCalculate` still resolves to the robustness variable when a
+    // user selects it.
+    std::int32_t last_member_query_count = 2;  // --
     std::int32_t group_membership_interval = kIgmpAutoCalculate;  // seconds
 
     static IgmpTimerAttrs router_wide_defaults() { return {}; }
