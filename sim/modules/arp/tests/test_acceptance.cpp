@@ -458,6 +458,192 @@ TEST_CASE("an IPv6 next hop is handed off, and dropped while there is no child m
     CHECK(!fx.net().sim_ended());
 }
 
+TEST_CASE("a packet on any other stream is destroyed", "[arp][acceptance][fsm]") {
+    // The UNKNOWN_PACKET transition: a stream that is neither the one from IP nor the one from
+    // the lower layer. Here a second IP-like module is wired into ARP's input stream 2.
+    Fixture fx;
+    fx.set_sim_efficiency(false);
+    HostSpec sa;
+    sa.name = "A";
+    sa.ip = ip("10.0.0.1");
+    sa.mac = 1;
+    Host& a = fx.add_host(sa);
+    auto stray = std::make_shared<IpHooks>();
+    stray->script = {IpRequest{sec(1.0), ip("10.0.0.2"), 123}};
+    (void)fx.net().models().add("test_stray", [stray] {
+        return std::unique_ptr<Process>(std::make_unique<IpStub>(stray));
+    });
+    ModuleAttrs ma;
+    ma.process_model = "test_stray";
+    const ObjId other = *fx.net().add_module(a.node, "stray", ModuleKind::Processor, ma);
+    (void)fx.net().add_stream(other, a.arp, StreamAttrs{0, 2, SimTime{}, IntrptMethod::Scheduled});
+    fx.connect_all(us(20));
+    fx.script(a, {});
+    REQUIRE(fx.run(sec(2.0)));
+    CHECK(fx.net().errors().empty());
+    IpArpV4* arp = fx.arp_of(a);
+    REQUIRE(arp);
+    CHECK(arp->counters().unknown_stream_drops == 1);
+    CHECK(arp->counters().from_ip == 0);
+    CHECK(arp->cache().empty());
+    CHECK(a.mac_hooks->sent.empty());
+}
+
+TEST_CASE("a node failure or recovery interrupt reaches the neighbour-discovery child",
+          "[arp][acceptance][fsm][ipv6]") {
+    // The NODE_FAILREC transition. A stub registered under the name `ipv6_nd` stands in for the
+    // real child model: ARP spawns it because the interface has IPv6 enabled, and hands it the
+    // remote interrupt.
+    class NdStub final : public Process {
+    public:
+        explicit NdStub(std::shared_ptr<int> n) : invocations_(std::move(n)) {
+            def_.model = "ipv6_nd";
+            def_.initial = "idle";
+            def_.states = {{"idle", false, "", "handle", ""}};
+            def_.transitions = {{"idle", "idle", "", "", "tr_0"}};
+        }
+        const FsmDef& fsm() const override { return def_; }
+        void bind(Binder& b) override { b.exec("handle", &NdStub::handle); }
+
+    private:
+        void handle() { ++*invocations_; }
+        std::shared_ptr<int> invocations_;
+        FsmDef def_;
+    };
+
+    auto invocations = std::make_shared<int>(0);
+    Fixture fx;
+    fx.set_sim_efficiency(false);
+    (void)fx.net().models().add("ipv6_nd", [invocations] {
+        return std::unique_ptr<Process>(std::make_unique<NdStub>(invocations));
+    });
+    HostSpec sa;
+    sa.name = "A";
+    sa.ip = ip("10.0.0.1");
+    sa.mac = 1;
+    sa.ipv6 = true;
+    Host& a = fx.add_host(sa);
+    fx.connect_all(us(20));
+    // An IPv6 next hop and a remote interrupt both go to the child.
+    IpRequest r;
+    r.at = sec(1.0);
+    r.next_hop = ip("10.0.0.2");
+    r.size_bits = 300;
+    r.family = kAddrFamilyV6;
+    fx.script(a, {r});
+    REQUIRE(fx.net().post_remote(a.arp, sec(2.0), 17));
+    REQUIRE(fx.run(sec(3.0)));
+    CHECK(fx.net().errors().empty());
+    IpArpV4* arp = fx.arp_of(a);
+    REQUIRE(arp);
+    CHECK(arp->counters().ipv6_handoffs == 2);  // the next hop and the failure interrupt
+    CHECK(arp->counters().ipv6_dropped == 0);
+    // The child's first invocation is the one ARP makes right after creating it (its own
+    // initialisation, which enters the initial state and blocks); the two hand-offs then each
+    // run its exit executive.
+    CHECK(*invocations == 2);
+}
+
+TEST_CASE("a link-aggregation PDU goes straight up to IP", "[arp][acceptance]") {
+    // The first thing the lower-layer handler does is let an `lac_pdu` past without any ARP
+    // processing at all: no VLAN classification, no format check, no indication ICI.
+    // The lower layer here is a module that publishes itself as the MAC and sends one lac_pdu.
+    class LacpMac final : public Process {
+    public:
+        LacpMac() {
+            def_.model = "test_lacp_mac";
+            def_.initial = "init";
+            def_.states = {{"init", true, "init", "", ""}, {"idle", false, "", "handle", ""}};
+            def_.transitions = {{"init", "idle", "default", "", "tr_0"}, {"idle", "idle", "", "", "tr_1"}};
+            def_.intrpts.begsim = true;
+        }
+        const FsmDef& fsm() const override { return def_; }
+        void bind(Binder& b) override {
+            b.exec("init", &LacpMac::init_enter);
+            b.exec("handle", &LacpMac::handle);
+        }
+
+    private:
+        void init_enter() {
+            const ObjId me = kp::op_id_self().value_or(kInvalidObjId);
+            const ObjId node = kp::op_topo_parent(me).value_or(kInvalidObjId);
+            if (auto h = oms::oms_pr_process_register(node, me, self(), "test_lacp_mac"); h) {
+                (void)oms::oms_pr_attr_set(*h, "protocol", AttrValue{std::string("mac")});
+                (void)oms::oms_pr_attr_set(*h, "module objid", AttrValue{static_cast<std::int64_t>(me)});
+                (void)oms::oms_pr_attr_set(*h, "address", AttrValue{std::int64_t{5}});
+            }
+            (void)kp::op_intrpt_schedule_self(sec(1.0), 0);
+        }
+        void handle() {
+            const Interrupt& in = intrpt();
+            if (in.type == IntrptType::Stream) {
+                auto pk = kp::op_pk_get(in.strm);
+                if (pk) (void)kp::op_pk_destroy(*pk);
+                return;
+            }
+            if (in.type != IntrptType::Self) return;
+            auto pk = kp::op_pk_create_fmt("lac_pdu");
+            Network* net = kp::op_kp_network();
+            if (!pk || !net) return;
+            packet::Ici ici = make_eth_mac_ind(net->formats());
+            (void)kp::op_ici_attr_set_int64(ici, ici_attr::dest_addr, 5);
+            (void)kp::op_ici_attr_set_int64(ici, ici_attr::src_addr, 9);
+            (void)kp::op_ici_install(std::move(ici));
+            (void)kp::op_pk_send(std::move(*pk), 0);
+            (void)kp::op_ici_install(std::nullopt);
+        }
+        FsmDef def_;
+    };
+
+    Network net(NetworkConfig{});
+    register_arp(net);
+    (void)net.formats().add(packet::FormatDef{"lac_pdu", {packet::FieldDef::uint_("subtype", 24)}});
+    net.set_sim_attr(kSimAttrSimEfficiency, AttrValue{std::string("Disabled")});
+    auto ip_hooks = std::make_shared<IpHooks>();
+    (void)net.models().add("test_ip", [ip_hooks] {
+        return std::unique_ptr<Process>(std::make_unique<IpStub>(ip_hooks));
+    });
+    (void)net.models().add("test_lacp_mac", [] { return std::unique_ptr<Process>(std::make_unique<LacpMac>()); });
+    IpInterfaceTable table;
+    Interface intf;
+    intf.port_num = 0;
+    intf.physical.primary = IpAddressRange{ip("10.0.0.1"), 24};
+    // A VLAN sub-interface, so that the VLAN classification would have had something to say if
+    // the lac_pdu were not let past before it.
+    Subinterface s;
+    s.primary = IpAddressRange{ip("10.1.0.1"), 24};
+    s.vid = 10;
+    intf.subinterfaces.push_back(s);
+    table.interfaces.push_back(intf);
+    ip_hooks->table = &table;
+    const ObjId node = *net.add_node("A");
+    ModuleAttrs attrs;
+    attrs.process_model = "test_ip";
+    const ObjId ipm = *net.add_module(node, "ip", ModuleKind::Processor, attrs);
+    attrs.process_model = kModelName;
+    const ObjId arpm = *net.add_module(node, "arp", ModuleKind::Processor, attrs);
+    attrs.process_model = "test_lacp_mac";
+    const ObjId lacpm = *net.add_module(node, "mac", ModuleKind::Processor, attrs);
+    (void)net.add_stream(ipm, arpm, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Scheduled});
+    (void)net.add_stream(arpm, ipm, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Scheduled});
+    (void)net.add_stream(arpm, lacpm, StreamAttrs{1, 0, SimTime{}, IntrptMethod::Scheduled});
+    (void)net.add_stream(lacpm, arpm, StreamAttrs{0, 1, SimTime{}, IntrptMethod::Scheduled});
+    REQUIRE(net.run_until(sec(2.0)));
+    CHECK(net.errors().empty());
+    ProcessorModule* m = net.module(arpm);
+    REQUIRE(m);
+    auto* arp = dynamic_cast<IpArpV4*>(m->process(m->root()));
+    REQUIRE(arp);
+    CHECK(arp->operational());
+    CHECK(arp->supported_vlan_count() == 1);
+    CHECK(arp->counters().to_ip == 1);
+    CHECK(arp->counters().requests_sent == 0);
+    CHECK(arp->counters().vlan_drops == 0);
+    REQUIRE(ip_hooks->up.size() == 1);
+    CHECK(ip_hooks->up[0].size_bits == 24);
+    CHECK(!ip_hooks->up[0].had_ici);  // no ip_arp_ind_v4 on this path
+}
+
 TEST_CASE("a shut-down interface destroys everything arriving from below",
           "[arp][acceptance]") {
     Fixture fx;

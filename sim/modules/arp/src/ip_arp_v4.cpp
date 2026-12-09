@@ -429,7 +429,14 @@ void IpArpV4::arp_init() {
     bool ipv6 = local_intf_->physical.ipv6_active;
     for (const auto& s : local_intf_->subinterfaces) ipv6 = ipv6 || s.ipv6_active;
     if (ipv6)
-        if (auto child = op_pro_create("ipv6_nd", nullptr)) ipv6_nd_ = *child;
+        if (auto child = op_pro_create("ipv6_nd", nullptr)) {
+            ipv6_nd_ = *child;
+            // The real model invokes the child once right after creating it, handing it the
+            // initialisation record (interface, streams, the MAC ICI, the VLAN table). The
+            // record's contents belong to the IPv6 wave; the invocation itself is what makes the
+            // child's first invocation its own initialisation rather than a hand-off.
+            (void)op_pro_invoke(ipv6_nd_, nullptr);
+        }
 
     if (arp_sim_eff_) {
         Network* net = op_kp_network();
