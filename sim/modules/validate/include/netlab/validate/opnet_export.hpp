@@ -89,6 +89,13 @@ struct VectorHeaderRow {
 struct VectorSeries {
     std::string hierarchical, object, statistic;
     std::vector<Sample> samples;
+    // A probe-collected (bucketed) vector is a grid of bucket times rather than a list of events.
+    // MEASURED 2026-12-10: its last grid point carries the word `Vector end` instead of a value
+    // (recorded here as the end of the series, never as a sample), and a bucket that received no
+    // data carries `Undefined` (counted here, never reduced as a 0 - the converter's own summary
+    // columns ignore those buckets too). The declared element count covers all three kinds of row.
+    std::optional<SimTime> end_time;
+    std::size_t undefined = 0;
 };
 
 struct ScalarRow {
@@ -122,6 +129,12 @@ struct StatMapping {
 // item, a leading or trailing '...' matches any number of items (this is the pattern language of
 // the converter's own statistic filter, so a case can hand the same pattern to both sides).
 bool hierarchical_match(std::string_view pattern, std::string_view name);
+
+// True when `pattern` matches every statistic: after the optional leading and trailing '...',
+// nothing but '*' items is left. `op_cvov -vector_data` was measured to abort ("Invalid Memory
+// Access") when it is asked for every vector, so such a pattern may not reach it - a case
+// declaring one is refused by ValidationCase::validate() and by the capture script.
+bool pattern_selects_everything(std::string_view pattern);
 
 // Folds a set of staging documents (one per seed) into a reference set.
 //

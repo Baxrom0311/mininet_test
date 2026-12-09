@@ -67,7 +67,22 @@ Result<SeriesSummary> summarize(std::span<const double> values, double level) {
         sum += x;
     }
     s.mean = sum / static_cast<double>(s.n);
-    if (s.n >= 2) {
+    // A sample with no spread has to be *recognised* as having no spread, and that cannot be left
+    // to the two-pass formula below. The mean of n identical values x is fl(n*x)/n, which is x
+    // itself only when n*x is exactly representable: for x = 1.2105e-4 and n = 3 it is one unit in
+    // the last place away, and the formula then reports a standard deviation of 1.66e-20 for three
+    // bit-identical numbers. That is not a rounding curiosity - it decides a verdict. A non-zero
+    // standard error makes the equivalence test "defined", so a deterministic quantity takes the
+    // statistical branch of the verdict rule (a Welch/TOST pair on two degrees of freedom whose
+    // p-values mean nothing here) instead of the exact check |d| <= band that section 2 of
+    // sim/docs/validation.md promises for it. Found by the coax-Ethernet case, which is
+    // deterministic by construction and was being reported with a t-statistic.
+    const bool constant_sample = std::all_of(values.begin(), values.end(), [&](double x) { return x == values[0]; });
+    if (constant_sample) {
+        s.mean = values[0];  // exact, and the only value the sample contains
+        s.stddev = 0;
+        s.stderr_mean = 0;
+    } else if (s.n >= 2) {
         double ss = 0;
         for (double x : values) ss += (x - s.mean) * (x - s.mean);
         s.stddev = std::sqrt(ss / static_cast<double>(s.n - 1));

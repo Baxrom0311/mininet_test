@@ -8,6 +8,10 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
+#include "netlab/results/reader.hpp"
+#include "netlab/validate/opnet_export.hpp"
 #include "netlab/validate/report.hpp"
 #include "netlab/validate/runner.hpp"
 #include "netlab/validate/vm.hpp"
@@ -34,6 +38,10 @@ int usage() {
         "  capture-reference <case>        run the reference scenario in the VM and store its numbers\n"
         "  parse-export --case <id> --out <file> <staging file>...\n"
         "                                  turn staging files into a reference file\n"
+        "  parse-export --map '<pattern>=<owner>|<name>|<reduction>' --window <a>:<b> --out <file> <file>...\n"
+        "                                  the same, for staging files that have no case yet\n"
+        "  inspect-export <staging file>...  what a staging file holds (statistics, counts, window)\n"
+        "  run-stats <case> [--seed <n>]   run one seed and list every statistic it recorded\n"
         "\n"
         "options for run:\n"
         "  --reference-root <dir>   checked-in reference numbers (default: the build-time path)\n"
@@ -83,6 +91,8 @@ bool write_file(const fs::path& p, const std::string& text) {
 class Options {
 public:
     void value(const char* name, std::string* dst) { values_[name] = dst; }
+    // An option that may be given several times, each occurrence appending.
+    void repeated(const char* name, std::vector<std::string>* dst) { repeated_[name] = dst; }
     void flag(const char* name, bool* dst) { flags_[name] = dst; }
     const std::vector<std::string>& positional() const { return positional_; }
 
@@ -111,6 +121,17 @@ public:
                 }
                 continue;
             }
+            if (const auto it = repeated_.find(name); it != repeated_.end()) {
+                if (has_inline) {
+                    it->second->push_back(inline_value);
+                } else if (i + 1 >= args.size()) {
+                    std::fprintf(stderr, "netlab-validate: %s needs a value\n", name.c_str());
+                    return false;
+                } else {
+                    it->second->push_back(args[++i]);
+                }
+                continue;
+            }
             if (const auto it = flags_.find(name); it != flags_.end()) {
                 if (has_inline) {
                     std::fprintf(stderr, "netlab-validate: %s takes no value\n", name.c_str());
@@ -128,6 +149,7 @@ public:
 private:
     std::map<std::string, std::string*> values_;
     std::map<std::string, bool*> flags_;
+    std::map<std::string, std::vector<std::string>*> repeated_;
     std::vector<std::string> positional_;
 };
 
@@ -269,12 +291,15 @@ int cmd_determinism(const CaseCatalogue& cat, const std::vector<std::string>& ar
     if (!work.empty()) opt.work_dir = work;
     if (!reference_root.empty()) opt.reference_root = reference_root;
     const std::vector<DeterminismConfig> configs{{1, 1}, {1, 2}, {2, 1}, {2, 2}, {2, 4}, {4, 4}, {4, 8}};
-    if (auto r = check_determinism(*c, builtin_runners(), opt, configs); !r) {
+    auto r = check_determinism(*c, builtin_runners(), opt, configs);
+    if (!r) {
         std::fprintf(stderr, "netlab-validate: %s is NOT deterministic: %s\n", c->id.c_str(), r.error().message.c_str());
         return 1;
     }
-    std::printf("%s: identical numbers for 1/2/4 partitions and 1/2/4/8 threads (%zu configurations)\n",
-                c->id.c_str(), configs.size());
+    // The coverage printed here is what the runs reported, not what the list above asked for: a
+    // model that cannot be cut (a shared medium and its taps) runs single-partition however many
+    // partitions are requested, and claiming otherwise was a real defect of this gate.
+    std::printf("%s: identical numbers over %s\n", c->id.c_str(), r->summary().c_str());
     return 0;
 }
 
@@ -313,31 +338,190 @@ int cmd_capture(const CaseCatalogue& cat, const std::vector<std::string>& args) 
     return 0;
 }
 
+// What our own side recorded, for one seed of one case. Writing a case means naming statistics
+// that exist on both sides; this prints the ones that exist on ours.
+int cmd_run_stats(const CaseCatalogue& cat, const std::vector<std::string>& args) {
+    std::string seed_arg, work_arg;
+    Options o;
+    o.value("--seed", &seed_arg);
+    o.value("--work-dir", &work_arg);
+    if (!o.parse(args)) return 64;
+    if (o.positional().size() != 1) return usage();
+    const ValidationCase* c = cat.find(o.positional()[0]);
+    if (!c) {
+        std::fprintf(stderr, "netlab-validate: no case '%s'\n", o.positional()[0].c_str());
+        return 64;
+    }
+    if (c->seeds.empty()) {
+        std::fprintf(stderr, "netlab-validate: case '%s' has no seeds\n", c->id.c_str());
+        return 1;
+    }
+    const std::uint64_t seed = seed_arg.empty() ? c->seeds.front() : std::strtoull(seed_arg.c_str(), nullptr, 10);
+    const RunnerRegistry runners = builtin_runners();
+    const CaseRunner* runner = runners.find(c->model.builder);
+    if (!runner) {
+        std::fprintf(stderr, "netlab-validate: no runner '%s'\n", c->model.builder.c_str());
+        return 1;
+    }
+    std::error_code ec;
+    const fs::path work = work_arg.empty()
+                              ? fs::temp_directory_path(ec) / ("netlab-run-stats-" + std::to_string(::getpid()))
+                              : fs::path(work_arg);
+    fs::create_directories(work, ec);
+    RunRequest rq;
+    rq.kase = c;
+    rq.seed = seed;
+    rq.partitions = c->partitions;
+    rq.threads = c->threads;
+    rq.out_dir = work / ("seed-" + std::to_string(seed));
+    auto outcome = (*runner)(rq);
+    if (!outcome) return die(outcome.error());
+    auto reader = netlab::results::RunReader::open(outcome->dir);
+    if (!reader) {
+        std::fprintf(stderr, "netlab-validate: cannot open %s\n", outcome->dir.string().c_str());
+        return 1;
+    }
+    std::printf("case %s  seed %llu  %llu events  window [%.9g, %.9g) s\n", c->id.c_str(),
+                static_cast<unsigned long long>(seed), static_cast<unsigned long long>(outcome->events),
+                c->warmup_s, c->duration_s);
+    const Window w = c->window();
+    for (const auto& v : reader->vectors()) {
+        auto vec = reader->open_vector(v.owner, v.name);
+        std::vector<Sample> samples;
+        if (vec)
+            vec->for_each([&](std::int64_t t_ps, double value) {
+                samples.push_back(Sample{netlab::SimTime::from_ps(t_ps), value});
+            });
+        std::printf("  %-28s %-46s %6zu samples", v.owner.c_str(), v.name.c_str(), samples.size());
+        if (!samples.empty())
+            std::printf("  t [%.12g, %.12g] s", samples.front().time.seconds(), samples.back().time.seconds());
+        std::printf("\n");
+        for (const Reduction r : {Reduction::Mean, Reduction::SumPerTime, Reduction::Sum, Reduction::Count}) {
+            auto red = reduce(r, samples, w);
+            if (red) std::printf("      %-14s %.17g\n", std::string(to_string(r)).c_str(), *red);
+        }
+    }
+    std::error_code rm;
+    if (work_arg.empty()) fs::remove_all(work, rm);
+    return 0;
+}
+
+// What a staging file holds, before any case exists for it. This is the step that makes the next
+// case cheap: it prints the hierarchical names the export actually carries, so a case's
+// `opnet_pattern` can be written against observed names instead of guessed ones.
+int cmd_inspect_export(const std::vector<std::string>& args) {
+    Options o;
+    if (!o.parse(args)) return 64;
+    if (o.positional().empty()) return usage();
+    int status = 0;
+    for (const auto& f : o.positional()) {
+        auto d = load_export(f);
+        if (!d) {
+            status = die(d.error());
+            continue;
+        }
+        std::printf("%s\n", f.c_str());
+        std::printf("  tool %s  mode %s  format %s\n", d->header.tool.c_str(),
+                    std::string(to_string(d->header.mode)).c_str(), d->header.format.c_str());
+        std::printf("  net_name %s  seed %s  selection %s\n", d->header.net_name.c_str(),
+                    d->header.has_seed ? std::to_string(d->header.seed).c_str() : "(none)",
+                    d->header.selection.empty() ? "(none)" : d->header.selection.c_str());
+        if (d->header.has_window)
+            std::printf("  export clipped to [%.9g, %.9g] s\n", d->header.window_start, d->header.window_end);
+        for (const auto& s : d->series) {
+            std::printf("  series  %-60s  %zu samples", s.hierarchical.c_str(), s.samples.size());
+            if (!s.samples.empty())
+                std::printf("  t [%.12g, %.12g] s", s.samples.front().time.seconds(), s.samples.back().time.seconds());
+            // A bucketed (probe-collected) vector looks nothing like an event-driven one, and the
+            // difference changes what a reduction of it means, so it is shown rather than hidden.
+            if (s.undefined) std::printf("  + %zu undefined bucket(s)", s.undefined);
+            if (s.end_time) std::printf("  vector end at %.12g s", s.end_time->seconds());
+            std::printf("\n");
+        }
+        for (const auto& r : d->rows) {
+            std::printf("  summary %-60s  # %s", r.hierarchical.c_str(),
+                        r.count ? std::to_string(static_cast<long long>(*r.count)).c_str() : "-");
+            if (r.t_min && r.t_max) std::printf("  t [%.12g, %.12g] s", *r.t_min, *r.t_max);
+            if (r.mean) std::printf("  mean %.12g", *r.mean);
+            if (r.stddev) std::printf("  sd %.12g", *r.stddev);
+            std::printf("\n");
+        }
+        for (const auto& s : d->scalars) std::printf("  scalar  %-60s  %.12g\n", s.name.c_str(), s.value);
+    }
+    return status;
+}
+
+// '<pattern>=<owner>|<name>|<reduction>'
+Result<StatMapping> parse_mapping(const std::string& spec) {
+    const std::size_t eq = spec.find('=');
+    if (eq == std::string::npos || eq == 0 || eq + 1 >= spec.size())
+        return fail(Errc::InvalidArgument, "--map needs '<pattern>=<owner>|<name>|<reduction>', got '" + spec + "'");
+    auto key = stat_key_from_string(spec.substr(eq + 1));
+    if (!key) return std::unexpected(key.error());
+    return StatMapping{spec.substr(0, eq), *key};
+}
+
 int cmd_parse_export(const std::vector<std::string>& args) {
-    std::string case_id, out_arg;
+    std::string case_id, out_arg, window_arg;
+    std::vector<std::string> map_specs;
     std::vector<fs::path> files;
     const CaseCatalogue cat = builtin_cases();
     Options o;
     o.value("--case", &case_id);
     o.value("--out", &out_arg);
+    o.value("--window", &window_arg);
+    o.repeated("--map", &map_specs);
     if (!o.parse(args)) return 64;
     fs::path out = out_arg;
     for (const auto& f : o.positional()) files.emplace_back(f);
-    if (case_id.empty() || files.empty()) return usage();
-    const ValidationCase* c = cat.find(case_id);
-    if (!c) {
-        std::fprintf(stderr, "netlab-validate: no case '%s'\n", case_id.c_str());
+    if (files.empty()) return usage();
+    if (case_id.empty() == map_specs.empty()) {
+        std::fprintf(stderr, "netlab-validate: parse-export needs either --case or one or more --map\n");
         return 64;
     }
     std::vector<StatMapping> mappings;
-    for (const auto& t : c->stats) {
-        if (t.opnet_pattern.empty()) continue;
-        mappings.push_back(StatMapping{t.opnet_pattern, t.key});
-    }
-    if (mappings.empty()) {
-        std::fprintf(stderr, "netlab-validate: case '%s' declares no reference-side statistic patterns\n",
-                     case_id.c_str());
-        return 1;
+    const ValidationCase* c = nullptr;
+    Window window{};
+    std::string out_case = case_id;
+    if (!case_id.empty()) {
+        c = cat.find(case_id);
+        if (!c) {
+            std::fprintf(stderr, "netlab-validate: no case '%s'\n", case_id.c_str());
+            return 64;
+        }
+        if (!window_arg.empty()) {
+            std::fprintf(stderr, "netlab-validate: --window belongs to --map; a case carries its own window\n");
+            return 64;
+        }
+        for (const auto& t : c->stats) {
+            if (t.opnet_pattern.empty()) continue;
+            mappings.push_back(StatMapping{t.opnet_pattern, t.key});
+        }
+        if (mappings.empty()) {
+            std::fprintf(stderr, "netlab-validate: case '%s' declares no reference-side statistic patterns\n",
+                         case_id.c_str());
+            return 1;
+        }
+        window = c->window();
+    } else {
+        double a = 0, b = 0;
+        const std::size_t colon = window_arg.find(':');
+        if (colon == std::string::npos ||
+            std::sscanf(window_arg.c_str(), "%lf:%lf", &a, &b) != 2 || !(b > a)) {
+            std::fprintf(stderr, "netlab-validate: --map needs --window <start>:<end> in seconds, with end > start\n");
+            return 64;
+        }
+        window = Window{netlab::SimTime::from_seconds(a), netlab::SimTime::from_seconds(b)};
+        for (const auto& spec : map_specs) {
+            auto m = parse_mapping(spec);
+            if (!m) return die(m.error());
+            mappings.push_back(*m);
+        }
+        out_case = "(no case)";
+        if (out.empty()) {
+            std::fprintf(stderr, "netlab-validate: --map needs --out, there is no case directory to write into\n");
+            return 64;
+        }
     }
     std::vector<ExportDocument> docs;
     for (const auto& f : files) {
@@ -345,7 +529,7 @@ int cmd_parse_export(const std::vector<std::string>& args) {
         if (!d) return die(d.error());
         docs.push_back(std::move(*d));
     }
-    auto ref = build_reference(case_id, docs, mappings, c->window());
+    auto ref = build_reference(out_case, docs, mappings, window);
     if (!ref) return die(ref.error());
     if (out.empty()) out = reference_file(default_reference_root(), case_id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, out); !r) return die(r.error());
@@ -372,6 +556,8 @@ int main(int argc, char** argv) {
     if (cmd == "probe-vm") return cmd_probe();
     if (cmd == "capture-reference") return cmd_capture(cat, rest);
     if (cmd == "parse-export") return cmd_parse_export(rest);
+    if (cmd == "inspect-export") return cmd_inspect_export(rest);
+    if (cmd == "run-stats") return rest.empty() ? usage() : cmd_run_stats(cat, rest);
     if (cmd == "-h" || cmd == "--help" || cmd == "help") {
         usage();
         return 0;

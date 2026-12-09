@@ -7,8 +7,13 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <set>
+#include <span>
 #include <system_error>
 
+#include "netlab/ethernet/builder.hpp"
+#include "netlab/ethernet/constants.hpp"
+#include "netlab/ethernet/shared.hpp"
 #include "netlab/kernel/simulation.hpp"
 #include "netlab/model/io.hpp"
 #include "netlab/netmodel/behaviours.hpp"
@@ -24,6 +29,15 @@ namespace netlab::validate {
 namespace {
 
 namespace fs = std::filesystem;
+
+// How many partitions a placement really occupies. The requested count is an upper bound only:
+// the netmodel partitioner returns k <= partitions groups, and a model whose objects must share a
+// partition occupies exactly one. RunOutcome::partitions carries this so a determinism gate
+// cannot report coverage it did not run.
+std::uint32_t distinct_partitions(std::span<const kernel::PartitionId> assignment) {
+    std::set<kernel::PartitionId> ids(assignment.begin(), assignment.end());
+    return ids.empty() ? 1u : static_cast<std::uint32_t>(ids.size());
+}
 
 // Stable 64-bit digest of the run configuration (FNV-1a over a canonical string). std::hash is
 // deliberately not used: its value is implementation defined and would land in meta.bin.
@@ -106,6 +120,8 @@ Result<RunOutcome> finish_netmodel_run(netmodel::Network& net, const RunRequest&
     out.seed = rq.seed;
     out.dir = rq.out_dir;
     out.events = sim.events_executed();
+    out.partitions = distinct_partitions(parts);
+    out.threads = rq.threads == 0 ? 1u : rq.threads;
     return out;
 }
 
@@ -278,11 +294,18 @@ Result<RunOutcome> run_mm1(const RunRequest& rq) {
     // partition stream (whose 1 ms delay is the lookahead the partitioner needs). For one chain
     // this is the original placement - src on 0, srv on 1 when there is more than one partition.
     const std::uint32_t parts = rq.partitions == 0 ? 1u : rq.partitions;
+    // Which partitions the placement below actually reaches: with one chain and four requested
+    // partitions only two of them get a module, and the outcome must say two and not four.
+    std::vector<kernel::PartitionId> placed;
     std::vector<process::ObjId> srcs, sinks;
     for (std::uint32_t i = 0; i < chains; ++i) {
         const std::string suffix = chains == 1 ? std::string{} : std::to_string(i + 1);
-        auto n_src = net.add_node("src" + suffix, static_cast<kernel::PartitionId>((2 * i) % parts));
-        auto n_srv = net.add_node("srv" + suffix, static_cast<kernel::PartitionId>((2 * i + 1) % parts));
+        const auto p_src = static_cast<kernel::PartitionId>((2 * i) % parts);
+        const auto p_srv = static_cast<kernel::PartitionId>((2 * i + 1) % parts);
+        placed.push_back(p_src);
+        placed.push_back(p_srv);
+        auto n_src = net.add_node("src" + suffix, p_src);
+        auto n_srv = net.add_node("srv" + suffix, p_srv);
         if (!n_src || !n_srv) return fail(Errc::Run, "cannot create the M/M/1 nodes");
         auto src = net.add_module(*n_src, "gen", process::ModuleKind::Processor, sa);
         auto q = net.add_module(*n_srv, "queue", process::ModuleKind::Queue, qa);
@@ -318,6 +341,8 @@ Result<RunOutcome> run_mm1(const RunRequest& rq) {
     out.seed = rq.seed;
     out.dir = rq.out_dir;
     out.events = net.sim().events_executed();
+    out.partitions = distinct_partitions(placed);
+    out.threads = rq.threads == 0 ? 1u : rq.threads;
 
     // The mean number in the system is not a statistic of any one module: it is the difference of
     // two counting processes that live in different modules. The runner builds it from their own
@@ -422,6 +447,100 @@ Result<RunOutcome> run_aloha_bus(const RunRequest& rq) {
     return out;
 }
 
+// ---- case 4: a shared coaxial Ethernet segment (CSMA/CD) --------------------------------------
+// N stations tapped onto one 10Base2 coax segment, built from the ethernet module's own process
+// models (`ethernet_mac_v2` on a bus, `eth_defer_v2`, `eth_bus_tx/rx`, `eth_bus_medium`) through
+// `EthBuilder`, i.e. exactly the node model a reference `ethcoax_station` is assembled from.
+//
+// The operating point is deliberately *schedule-collision-free*: every station offers a periodic
+// stream and the streams are staggered by interval/N, which is far more than one frame time plus
+// the propagation span, so no two transmissions ever overlap on the medium. That makes all three
+// compared numbers exact rather than statistical, which is what a first comparison needs: a
+// disagreement with the reference simulator is then a modelling difference and not noise. The
+// collision regime of the same scenario has no closed form and is the operating point to compare
+// once the reference side exists (see the case's description).
+Result<RunOutcome> run_eth_coax_bus(const RunRequest& rq) {
+    const ValidationCase& c = *rq.kase;
+    const double stations_d = param_or(c.model.params, "stations", 4);
+    if (!(stations_d >= 2 && stations_d <= 256))
+        return fail(Errc::InvalidArgument, "parameter 'stations' must be in [2, 256]");
+    const auto stations = static_cast<int>(stations_d);
+    const double rate = param_or(c.model.params, "data_rate_bps", ethernet::kRate10M);
+    const double tap_delay = param_or(c.model.params, "tap_delay_s", 2.5e-7);
+    const double payload = param_or(c.model.params, "payload_bits", 1000);
+    const double interval = param_or(c.model.params, "interval_s", 0.01);
+    const double start = param_or(c.model.params, "start_s", 0.1);
+    if (!(rate > 0 && tap_delay >= 0 && payload > 0 && interval > 0))
+        return fail(Errc::InvalidArgument,
+                    "the coax case needs positive data_rate_bps, payload_bits and interval_s and a non-negative "
+                    "tap_delay_s");
+    // The stagger has to keep the periodic streams apart: one frame on the wire, plus the whole
+    // propagation span of the segment, plus one interframe gap, must fit into interval/N.
+    const double frame_s = (payload + static_cast<double>(ethernet::kMacHeaderSize)) / rate;
+    const double span_s = tap_delay * static_cast<double>(stations - 1);
+    const double ifs_s = static_cast<double>(ethernet::kIfsSize) / rate;
+    const double slot_s = interval / static_cast<double>(stations);
+    if (!(slot_s > frame_s + span_s + ifs_s))
+        return fail(Errc::InvalidArgument,
+                    "this operating point is not collision-free by construction: interval/stations must exceed one "
+                    "frame time plus the propagation span plus one interframe gap");
+
+    // The medium and every tap must share a partition (the lookahead between two taps is the tap
+    // distance), so this model runs on ONE partition whatever rq.partitions asks for. That is
+    // recorded in the outcome below instead of being silently dropped: the determinism gate labels
+    // its configurations with the effective count, so it can never report partition coverage that
+    // this case cannot have.
+    const std::uint32_t eff_partitions = 1;
+    process::Network net({.seed = rq.seed, .partitions = eff_partitions, .threads = rq.threads});
+    ethernet::EthShared shared;
+    ethernet::EthBuilder b(net, shared);
+    // The medium and every tap must share a partition: the lookahead between taps is the tap
+    // distance, which is microseconds at most, so the partitioner keeps them together anyway.
+    auto bus = b.add_bus("coax", stations, rate, 0);
+    std::vector<ethernet::CoaxStation> st;
+    st.reserve(static_cast<std::size_t>(stations));
+    for (int i = 0; i < stations; ++i) {
+        b.set_tap_offset(bus, i, SimTime::from_seconds(tap_delay * static_cast<double>(i)));
+        ethernet::StationOptions opt;
+        opt.address = 10 + i;  // explicit, so a destination can be named instead of guessed
+        opt.with_traffic_stack = true;
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "constant (%.17g)", interval);
+        opt.interarrival = buf;
+        std::snprintf(buf, sizeof buf, "constant (%.17g)", payload);
+        opt.packet_size = buf;
+        // Station i starts one slot after station i-1, which is what keeps the streams apart.
+        opt.start_time = start + slot_s * static_cast<double>(i);
+        st.push_back(b.add_coax_station("s" + std::to_string(i), bus, i, opt, 0));
+    }
+    // Every station sends to its right-hand neighbour, the last one to its left-hand neighbour, so
+    // every frame travels exactly one tap spacing and the propagation term of the delay is the same
+    // for all of them. Pinning both ends of the destination range to one address removes the
+    // random destination choice of the generic LLC.
+    for (int i = 0; i < stations; ++i) {
+        const std::int64_t dest = 10 + (i + 1 < stations ? i + 1 : i - 1);
+        net.set_attr(st[static_cast<std::size_t>(i)].mac_if, "low dest address", process::AttrValue{dest});
+        net.set_attr(st[static_cast<std::size_t>(i)].mac_if, "high dest address", process::AttrValue{dest});
+    }
+
+    if (auto r = net.run_until(SimTime::from_seconds(c.duration_s)); !r)
+        return fail(Errc::Run, "the coax bus run was refused by the engine");
+    const auto errors = net.errors();
+    if (!errors.empty()) return fail(Errc::Run, "the coax bus run reported an error: " + errors.front().message);
+
+    auto w = make_writer(rq);
+    if (!w) return std::unexpected(w.error());
+    if (auto r = net.write_results(*w); !r) return fail(Errc::Io, "writing results failed: " + r.error().message);
+    if (auto r = w->close(); !r) return fail(Errc::Io, "closing the run directory failed: " + r.error().message);
+    RunOutcome out;
+    out.seed = rq.seed;
+    out.dir = rq.out_dir;
+    out.events = net.sim().events_executed();
+    out.partitions = eff_partitions;
+    out.threads = rq.threads == 0 ? 1u : rq.threads;
+    return out;
+}
+
 }  // namespace
 
 void RunnerRegistry::add(std::string name, CaseRunner r) { runners_[std::move(name)] = std::move(r); }
@@ -443,6 +562,7 @@ RunnerRegistry builtin_runners() {
     r.add("ptp-link", run_ptp_link);
     r.add("mm1-queue", run_mm1);
     r.add("aloha-bus", run_aloha_bus);
+    r.add("eth-coax-bus", run_eth_coax_bus);
     r.add("nlm", run_nlm_file);
     return r;
 }
@@ -699,19 +819,38 @@ SuiteResult summarize_suite(std::vector<CaseResult> cases) {
     return s;
 }
 
-Result<void> check_determinism(const ValidationCase& c, const RunnerRegistry& runners, const RunOptions& opt,
-                               const std::vector<DeterminismConfig>& configs) {
-    if (auto r = c.validate(); !r) return r;
+std::string DeterminismReport::summary() const {
+    std::string s = std::to_string(configurations.size()) + " effective configuration" +
+                    (configurations.size() == 1 ? "" : "s") + " (";
+    for (std::size_t i = 0; i < configurations.size(); ++i) {
+        if (i) s += ", ";
+        s += configurations[i];
+    }
+    s += ")";
+    if (duplicates)
+        s += ", " + std::to_string(duplicates) + " of the " + std::to_string(requested) +
+             " requested repeated one of them because the model cannot use that many partitions";
+    return s;
+}
+
+Result<DeterminismReport> check_determinism(const ValidationCase& c, const RunnerRegistry& runners,
+                                            const RunOptions& opt, const std::vector<DeterminismConfig>& configs) {
+    if (auto r = c.validate(); !r) return std::unexpected(r.error());
     if (c.state == CaseState::Pending) return fail(Errc::InvalidArgument, "case '" + c.id + "' is pending");
     if (configs.size() < 2) return fail(Errc::InvalidArgument, "a determinism check needs at least two configurations");
     const CaseRunner* runner = c.model.kind == ModelKind::Nlm ? runners.find("nlm") : runners.find(c.model.builder);
     if (!runner) return fail(Errc::NotFound, "case '" + c.id + "': no runner");
     const fs::path work = case_work_dir(opt, c.id) / "determinism";
 
+    DeterminismReport report;
+    report.requested = configs.size();
     std::map<std::string, std::vector<double>> baseline;
     std::string baseline_name;
+    std::set<std::string> seen;
     for (const auto& cfg : configs) {
-        const std::string name = std::to_string(cfg.partitions) + "p/" + std::to_string(cfg.threads) + "t";
+        // The label is the configuration the RUNS reported, not the one requested: see
+        // DeterminismReport. It is only known after the first run of this configuration.
+        std::string name;
         std::map<std::string, std::vector<double>> here;
         for (std::uint64_t seed : c.seeds) {
             RunRequest rq;
@@ -725,10 +864,27 @@ Result<void> check_determinism(const ValidationCase& c, const RunnerRegistry& ru
             fs::remove_all(rq.out_dir, ec);
             auto out = (*runner)(rq);
             if (!out) return std::unexpected(out.error());
+            const std::string eff = std::to_string(out->partitions) + "p/" + std::to_string(out->threads) + "t";
+            if (name.empty()) {
+                name = eff;
+                report.max_partitions = std::max(report.max_partitions, out->partitions);
+                report.max_threads = std::max(report.max_threads, out->threads);
+            } else if (name != eff) {
+                // Two seeds of one configuration landing on different partition counts would make
+                // the label meaningless, and would itself be a determinism defect.
+                return fail(Errc::Run, "case '" + c.id + "': seed " + std::to_string(seed) + " ran as " + eff +
+                                           " while an earlier seed of the same requested configuration ran as " +
+                                           name);
+            }
             auto vals = measure_run(c, *out);
             if (!vals) return std::unexpected(vals.error());
             for (const auto& [k, v] : *vals) here[k].push_back(v);
             fs::remove_all(rq.out_dir, ec);
+        }
+        if (seen.insert(name).second) {
+            report.configurations.push_back(name);
+        } else {
+            ++report.duplicates;
         }
         if (baseline.empty()) {
             baseline = std::move(here);
@@ -753,7 +909,7 @@ Result<void> check_determinism(const ValidationCase& c, const RunnerRegistry& ru
     }
     std::error_code ec;
     fs::remove_all(work, ec);
-    return {};
+    return report;
 }
 
 }  // namespace netlab::validate

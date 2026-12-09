@@ -5,25 +5,33 @@
 #@net_name demo-mm1
 #@seed     1002
 #@date     2026-12-09T00:00:00Z
-#@command  op_cvov -m demo-mm1-s1002.ov -vector_data -vector_data_format HOS# -output_file_path demo.txt
+#@selection gstats
+#@command  op_cvov -m demo-mm1-s1002 -vector_data -vector_data_format HOS# -vector_patterns "...sink.Traffic Sink..." -output_file_path demo.txt
 # Synthetic sample written by hand for the parser tests (sim/modules/validate/tests).
 # It is NOT output of the reference simulator: no file of that simulator may enter this
-# repository. It follows the layout the pinned column-format string describes, which is what the
-# export scripts in sim/tools/opnet ask the converter for.
-top.srv.sink.Traffic Sink.End-to-End Delay (seconds)
-sink
-Traffic Sink.End-to-End Delay (seconds)
-3
+# repository. It follows the layout a real export was measured to have on 2026-12-09
+# (sim/docs/validation.md section 12): a labelled preamble, one line per letter of the
+# declared column format, then the 'Sim time'/'Value' column header, then the samples.
+
+Hierarchical name	top.srv.sink.Traffic Sink.End-to-End Delay (seconds)
+Object	sink
+Statistic	Traffic Sink.End-to-End Delay (seconds)
+Number of values	3
+Sim time	Value
 300	0.41
 1000	0.41
 1900	0.41
-top.srv.sink.Traffic Sink.Traffic Received (bits/sec)
-sink
-Traffic Sink.Traffic Received (bits/sec)
-1
+
+Hierarchical name	top.srv.sink.Traffic Sink.Traffic Received (bits/sec)
+Object	sink
+Statistic	Traffic Sink.Traffic Received (bits/sec)
+Number of values	1
+Sim time	Value
 1000	12780000
-top.srv.sink.Traffic Sink.Traffic Received (packets/sec)
-sink
-Traffic Sink.Traffic Received (packets/sec)
-1
-1000	12600
+
+Hierarchical name	top.srv.sink.Traffic Sink.Traffic Received (packets/sec)
+Object	sink
+Statistic	Traffic Sink.Traffic Received (packets/sec)
+Number of values	1
+Sim time	Value
+1000	12480.75

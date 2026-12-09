@@ -12,11 +12,18 @@
 #   patterns    hierarchical statistic patterns, separated by ';'
 #   out_file    where the staging file is written (on this machine)
 #   timeout_s   how long the VM may take for the run (default 1800)
-#   selection   how the run records statistics: 'probe=<.pb.m file in the VM>' or 'gstats'.
+#   selection   how the run records statistics: 'probe=<probe-file NAME>' or 'gstats'.
 #               Required: the batch runner collects vectors only for the probes of a probe file
 #               ('probe' defaults to "") or for every global statistic ('record_gstats' defaults
 #               to FALSE), so a run without either produces an empty result container and the
 #               conversion step would fail after a full-length simulation.
+#               MEASURED 2026-12-10: `-probe` is a result-set NAME resolved against the model
+#               directory (mod_dirs), exactly like `-ov_file`, so it carries no directory, no
+#               drive letter and no `.pb.m` extension. Given a path the run does not fail - it
+#               prints "Recoverable Error - Unable to read result collection file (<path>)",
+#               completes, and records nothing - which is the expensive failure this script
+#               refuses up front. The probe route reaches the LOCAL statistics that
+#               `-record_gstats TRUE` cannot see.
 #   window      '<start>:<end>' in simulated seconds. A summary export (vector_header) and a
 #               scalar export carry whole-file numbers, so they are clipped to this interval
 #               (-vector_min_time/-vector_max_time) and the interval is recorded in the staging
@@ -30,7 +37,11 @@
 # The three steps are: run the scenario, convert its result container to text inside the VM (the
 # converters write into the shared folder), then prepend our provenance block. Nothing binary ever
 # leaves the VM and nothing of the simulator's own files enters the repository.
-set -u
+# -f (noglob) is load-bearing: the statistic patterns are split on ';' by word splitting,
+# which also triggers pathname expansion. A pattern of '*' or '...*.*...' - exactly the
+# patterns that must be refused - would otherwise expand to the file names in the current
+# directory and be handed to the converter as a comma-separated list of them.
+set -uf
 dir=$(cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=lib.sh
 . "$dir/lib.sh"
@@ -47,10 +58,19 @@ selection="${8:-}"
 window="${9:-}"
 
 case "$selection" in
-  probe=?*) probe_file=${selection#probe=}; record_gstats="" ;;
-  gstats)   probe_file=""; record_gstats=TRUE ;;
-  "")       nl_die "no statistic selection: pass 'probe=<file.pb.m>' or 'gstats' (a batch run records no vectors at all without one, so the export would be empty)" 64 ;;
-  *)        nl_die "unknown selection '$selection' (probe=<file.pb.m> | gstats)" 64 ;;
+  probe=?*)
+    # MEASURED 2026-12-10: `-probe` takes a result-set NAME, not a path (see the usage note). A
+    # path is accepted by the command line and then silently collects nothing, so the shapes that
+    # can only be a path are refused here - before a simulation is paid for.
+    probe_file=${selection#probe=}
+    case "$probe_file" in
+      *\\*|*/*)   nl_die "probe '$probe_file' contains a directory separator: -probe is a result-set name resolved against the model directory ($NETLAB_OPNET_MODEL_DIR), not a path; pass the bare name" 64 ;;
+      ?:*)        nl_die "probe '$probe_file' starts with a drive letter: -probe is a result-set name, not a path" 64 ;;
+      *.pb.m)     nl_die "probe '$probe_file' carries the .pb.m extension: -probe is a result-set name, so pass '${probe_file%.pb.m}'" 64 ;;
+    esac ;;
+  gstats)   probe_file="" ;;
+  "")       nl_die "no statistic selection: pass 'probe=<probe-file name>' or 'gstats' (a batch run records no vectors at all without one, so the export would be empty)" 64 ;;
+  *)        nl_die "unknown selection '$selection' (probe=<probe-file name> | gstats)" 64 ;;
 esac
 
 win_start=""
@@ -63,6 +83,45 @@ if [ -n "$window" ]; then
   [ -n "$win_start" ] && [ -n "$win_end" ] || nl_die "window must be '<start>:<end>' in seconds, got '$window'" 64
 fi
 
+# MEASURED 2026-12-09: `op_cvov -vector_data` aborts the same way ("Invalid Memory Access") when
+# it is asked for every vector, and works only when -vector_patterns narrows the selection. So a
+# series export without a pattern, or with a pattern that selects everything, is refused here -
+# before a simulation is paid for - instead of crashing the converter at the end.
+nl_selects_everything() {
+  # Mirrors hierarchical_match(): a pattern is "everything" when, after the optional leading and
+  # trailing '...', nothing but '*' items is left.
+  local p="$1"
+  p=${p# }
+  p=${p% }
+  case "$p" in ...*) p=${p#...} ;; esac
+  case "$p" in *...) p=${p%...} ;; esac
+  while :; do
+    case "$p" in .*) p=${p#.} ;; *.) p=${p%.} ;; *) break ;; esac
+  done
+  [ -z "$p" ] && return 0
+  local old_ifs="$IFS" item
+  IFS='.'
+  for item in $p; do
+    if [ "$item" != "*" ]; then IFS="$old_ifs"; return 1; fi
+  done
+  IFS="$old_ifs"
+  return 0
+}
+
+if [ "$mode" = "vector_data" ]; then
+  [ -n "$patterns" ] || nl_die "a vector_data export needs at least one -vector_patterns value: the converter was measured to abort when asked for every vector" 64
+  old_ifs="$IFS"
+  IFS=';'
+  for p in $patterns; do
+    [ -n "$p" ] || continue
+    if nl_selects_everything "$p"; then
+      IFS="$old_ifs"
+      nl_die "pattern '$p' selects every statistic, which was measured to abort the converter; name the statistic (a case may not fall back to '*')" 64
+    fi
+  done
+  IFS="$old_ifs"
+fi
+
 case "$mode" in
   vector_data) format="$NETLAB_FORMAT_VECTOR_DATA" ;;
   vector_header) format="$NETLAB_FORMAT_VECTOR_HEADER" ;;
@@ -72,22 +131,30 @@ esac
 
 # One result set per (scenario, seed) so concurrent captures cannot collide.
 tag="${net_name}-s${seed}"
-vm_ov="$NETLAB_STAGE_UNC\\$tag.ov"
-# The converter's `m` preference is a *base name*, not a file name: "names without -DES-<run#>
-# refer to all matching files", so the extension must not be there (and the base name also picks up
-# the -DES-<n> suffix the runner appends to its output set).
-vm_ov_base="$NETLAB_STAGE_UNC\\$tag"
+# MEASURED: `-ov_file` is a result-set NAME resolved against the model directory, not a path. With a
+# UNC path the run completes and writes no container at all, and the conversion fails afterwards
+# with "Unable to find .ov file" - after a full-length simulation has been paid for. The same holds
+# for the converter's `m` preference, which is in addition a *base* name: "names without
+# -DES-<run#> refer to all matching files", so it carries neither a directory nor the extension and
+# still picks up the -DES-<n> suffix the runner appends. Only the converter's -output_file_path
+# takes a real path, and a UNC path into the shared folder works there.
+vm_cd="cd /d \"$NETLAB_OPNET_MODEL_DIR\" &&"
 vm_txt="$NETLAB_STAGE_UNC\\$tag.txt"
-vm_log="$NETLAB_STAGE_UNC\\$tag.log"
 
 # --- step 1: the run -----------------------------------------------------------------------------
-run_cmd="$(nl_exe op_runsim) -net_name \"$net_name\" -duration $duration -seed $seed"
-run_cmd="$run_cmd -kernel_type optimized -ov_file \"$vm_ov\" -log_file \"$vm_log\" -noprompt"
-# Without one of these the run records nothing we could export.
+run_cmd="$vm_cd $(nl_exe op_runsim) -net_name \"$net_name\" -duration $duration -seed $seed"
+run_cmd="$run_cmd -kernel_type optimized -ov_file \"$tag\" -log_file \"$tag\" -noprompt"
+# Without one of these the run records nothing we could export: MEASURED 2026-12-09, a run with
+# neither produced an output-vector container with no vectors at all (700 events, an export whose
+# only line was the column header). `-record_gstats TRUE` records every global statistic
+# regardless of probes and is the deliberate default of this harness: it costs one container per
+# run and needs no probe file in the model directory. `-probe <name>` is the other route and the
+# only one that reaches a LOCAL statistic (MEASURED 2026-12-10: a probe-collected container holds
+# rows named <network>.<node>.<group>.<statistic>, which -record_gstats TRUE never produces).
 if [ -n "$probe_file" ]; then
   run_cmd="$run_cmd -probe \"$probe_file\""
 else
-  run_cmd="$run_cmd -record_gstats $record_gstats"
+  run_cmd="$run_cmd -record_gstats TRUE"
 fi
 
 # --- step 2: the conversion ----------------------------------------------------------------------
@@ -126,13 +193,13 @@ case "$mode" in
   vector_data)
     # Not clipped on purpose (see the usage note): the harness reduces the series itself.
     conv_tool=op_cvov
-    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov_base\" -vector_data -vector_data_format $format"
+    conv_cmd="$vm_cd $(nl_exe op_cvov) -m \"$tag\" -vector_data -vector_data_format $format"
     conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$pat_args"
     stage_window=""
     ;;
   vector_header)
     conv_tool=op_cvov
-    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov_base\" -vector_header -vector_header_format $format"
+    conv_cmd="$vm_cd $(nl_exe op_cvov) -m \"$tag\" -vector_header -vector_header_format $format"
     conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$clip_args$pat_args"
     if [ -n "$win_start" ]; then stage_window="$win_start $win_end"; else stage_window=""; fi
     ;;
@@ -142,16 +209,25 @@ case "$mode" in
     # route to scalars is op_cvov -scalar, not op_cvos: that converter reads the separate .os
     # container, which only the GUI's scalar collection produces. See sim/docs/validation.md.
     conv_tool=op_cvov
-    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov_base\" -scalar -output_file_path \"$vm_txt\""
+    conv_cmd="$vm_cd $(nl_exe op_cvov) -m \"$tag\" -scalar -output_file_path \"$vm_txt\""
     conv_cmd="$conv_cmd -data_precision 17$clip_args$pat_args"
     if [ -n "$win_start" ]; then stage_window="$win_start $win_end"; else stage_window=""; fi
     ;;
 esac
 
+# A run leaves its container, its log and its tables in the model directory - the only directory
+# the simulator looks in. A capture over a seed list would fill it up, so each seed cleans up after
+# its own text has been written. `del` is given each pattern separately: one missing file must not
+# stop the others.
+clean_cmd="$vm_cd (del /q \"$tag.ov\" 2>nul & del /q \"$tag-DES-*.ov\" 2>nul"
+clean_cmd="$clean_cmd & del /q \"$tag.log\" 2>nul & del /q \"$tag*.ot\" 2>nul"
+clean_cmd="$clean_cmd & rmdir /s /q \"$tag.olf.dir\" 2>nul) & echo CLEANED"
+
 if [ "$NETLAB_DRY_RUN" = "1" ]; then
   nl_vm "mkdir \"$NETLAB_STAGE_UNC\" 2>nul" 10
   nl_vm "$run_cmd" "$timeout"
   nl_vm "$conv_cmd" 300
+  nl_vm "$clean_cmd" 60
   printf 'OUT> %s\n' "$out_file"
   printf 'HEADER>\n'
   nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window"
@@ -191,4 +267,5 @@ mkdir -p "$(dirname -- "$out_file")" || nl_die "cannot create the output directo
 } > "$out_file" || nl_die "cannot write $out_file"
 
 rm -f "$NETLAB_STAGE_LINUX/$tag.txt"
+nl_vm "$clean_cmd" 120 >/dev/null
 printf 'wrote %s\n' "$out_file"

@@ -1,0 +1,15 @@
+#!netlab-opnet-export 1
+#@tool     op_cvov
+#@mode     vector_header
+#@format   HOSF#tT-vsmM
+#@net_name demo-mm1
+#@seed     1001
+#@date     2026-12-09T00:00:00Z
+#@selection gstats
+#@command  op_cvov -m demo-mm1-s1001 -vector_header -vector_header_format HOSF#tT-vsmM -output_file_path demo.txt
+# Synthetic sample written by hand for the parser tests (sim/modules/validate/tests).
+# It is NOT output of the reference simulator: no file of that simulator may enter this
+# repository. It follows the layout a real export was measured to have on 2026-12-09
+# (sim/docs/validation.md section 12): a row naming the columns, then one row per
+# statistic. Note the attested quirk that the object column is labelled 'Annotation'.
+Hierarchical Name	Annotation	Statistic	File	# elements	Min Time	Max Time	Sample Mean	Variance	Standard Deviation	Min Val	Max Val

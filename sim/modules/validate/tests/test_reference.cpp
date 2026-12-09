@@ -164,7 +164,7 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Analytic);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(analytic_files == 3);
+    CHECK(analytic_files == 4);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

@@ -345,7 +345,7 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
     }
     SECTION("a probe file and record-every-global-statistic are mutually exclusive") {
         ValidationCase both = c;
-        both.opnet_probe = "\\\\vm\\share\\demo.pb.m";
+        both.opnet_probe = "demo";  // a result-set NAME, which is what -probe takes
         auto r = capture_reference(both, reference_root, o);
         REQUIRE_FALSE(r.has_value());
         INFO(r.error().message);
@@ -419,12 +419,19 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     // runner collects no vectors at all and the export would be empty.
     CHECK(fetch->output.find("-record_gstats TRUE") != std::string::npos);
     CHECK(fetch->output.find("#@selection gstats") != std::string::npos);
-    // The converter's `m` preference is a base name, not a file name - no extension.
-    CHECK(fetch->output.find("-m \"\\\\172.30.0.1\\Data\\validate\\proj-mm1-s1001\"") != std::string::npos);
-    CHECK(fetch->output.find("-m \"\\\\172.30.0.1\\Data\\validate\\proj-mm1-s1001.ov\"") == std::string::npos);
-    // ... while -ov_file, which really is a file name, keeps the extension.
-    CHECK(fetch->output.find("-ov_file \"\\\\172.30.0.1\\Data\\validate\\proj-mm1-s1001.ov\"") !=
-          std::string::npos);
+    // MEASURED 2026-12-09: both `-ov_file` and the converter's `m` preference are result-set
+    // *names* resolved against the model directory, not paths. Given a path the run completes and
+    // writes no container at all, so the conversion fails after the simulation has been paid for.
+    // Neither carries a directory or the .ov extension, and both tools run with the current
+    // directory set to the model directory.
+    CHECK(fetch->output.find("cd /d \"C:\\Users\\Docker\\op_models\"") != std::string::npos);
+    CHECK(fetch->output.find("-ov_file \"proj-mm1-s1001\"") != std::string::npos);
+    CHECK(fetch->output.find("-m \"proj-mm1-s1001\"") != std::string::npos);
+    CHECK(fetch->output.find("-ov_file \"proj-mm1-s1001.ov\"") == std::string::npos);
+    CHECK(fetch->output.find("-m \"proj-mm1-s1001.ov\"") == std::string::npos);
+    // Each seed cleans up its own result set: the model directory is the only directory the
+    // simulator looks in, so a seed list would fill it with one container per seed.
+    CHECK(fetch->output.find("del /q \"proj-mm1-s1001.ov\"") != std::string::npos);
     // A string-list preference takes one comma-separated value; repeating the flag would be a
     // second assignment and only the last pattern would survive.
     CHECK(fetch->output.find("-vector_patterns \"...sink.Traffic Sink.End-to-End Delay (seconds),...sink.Traffic "
@@ -435,15 +442,45 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     // the sample before the window start for a time average.
     CHECK(fetch->output.find("-vector_min_time") == std::string::npos);
 
-    auto probe_mode = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", "...", "/dev/null", "900",
-                                   "probe=\\\\vm\\share\\proj-mm1.pb.m", "0:10"},
+    // MEASURED 2026-12-09: a series export of *every* vector aborted the converter. That is
+    // refused with a usage status before anything is run.
+    for (const char* pat : {"", "*", "...", "...*.*..."}) {
+        auto bad = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", pat, "/dev/null", "900", "gstats"}, 30);
+        REQUIRE(bad.has_value());
+        INFO(std::string("pattern '") + pat + "': " + bad->output);
+        CHECK(bad->exit_code == 64);
+    }
+
+    // MEASURED 2026-12-10: `-probe` is a result-set NAME resolved against the model directory,
+    // exactly like `-ov_file`, and it is the only route that reaches a LOCAL statistic. The
+    // branch previously recorded that it "aborted the run" and refused the route entirely; the
+    // run does not abort, it prints a recoverable error, completes, and records nothing. So the
+    // name form is the supported one and every shape that can only be a path is refused up front,
+    // before a simulation is paid for.
+    for (const char* bad_name : {"\\\\vm\\share\\proj-mm1.pb.m", "C:\\models\\proj-mm1",
+                                 "/home/user/proj-mm1.pb.m", "proj-mm1.pb.m"}) {
+        auto refused = run_command(
+            {fetch_sh, "proj-mm1", "7", "10", "vector_data", "a.b", "/dev/null", "900",
+             std::string("probe=") + bad_name, "0:10"},
+            30);
+        REQUIRE(refused.has_value());
+        INFO(std::string("probe '") + bad_name + "': " + refused->output);
+        CHECK(refused->exit_code == 64);
+        CHECK(refused->output.find("result-set name") != std::string::npos);
+    }
+
+    auto probe_mode = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", "a.b", "/dev/null", "900",
+                                   "probe=proj-mm1", "0:10"},
                                   30);
     REQUIRE(probe_mode.has_value());
     CHECK(probe_mode->exit_code == 0);
     INFO(probe_mode->output);
-    CHECK(probe_mode->output.find("-probe \"\\\\vm\\share\\proj-mm1.pb.m\"") != std::string::npos);
+    CHECK(probe_mode->output.find("-probe \"proj-mm1\"") != std::string::npos);
     CHECK(probe_mode->output.find("-record_gstats") == std::string::npos);
-    CHECK(probe_mode->output.find("#@selection probe=\\\\vm\\share\\proj-mm1.pb.m") != std::string::npos);
+    CHECK(probe_mode->output.find("#@selection probe=proj-mm1") != std::string::npos);
+    // The run still happens with the current directory set to the model directory, which is what
+    // makes a bare name resolve at all.
+    CHECK(probe_mode->output.find("cd /d \"C:\\Users\\Docker\\op_models\"") != std::string::npos);
 
     auto header_mode = run_command({fetch_sh, "proj-mm1", "7", "2000", "vector_header", "...", "/dev/null", "900",
                                     "gstats", "200:2000"},

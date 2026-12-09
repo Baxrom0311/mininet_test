@@ -34,6 +34,12 @@ StatTarget derived_stat(std::string owner, std::string name, Reduction red, std:
     return t;
 }
 
+// `StatTarget::opnet_unreachable` stays in the case API - a statistic the reference simulator does
+// not register at all is a real possibility, and a case has to be able to say so - but no shipped
+// case needs it any more: the three coax-MAC statistics that used to carry it were marked
+// unreachable only because `-probe` was thought to crash, and it does not (see case 4). So there is
+// deliberately no helper for it: setting the flag should be a conscious act with a measured reason.
+
 // ---- 1. point-to-point link -------------------------------------------------------------------
 ValidationCase ptp_link() {
     ValidationCase c;
@@ -172,7 +178,123 @@ ValidationCase aloha_bus() {
     return c;
 }
 
-// ---- 4. pending: IP forwarding chain ----------------------------------------------------------
+// ---- 4. shared coaxial Ethernet (CSMA/CD) ------------------------------------------------------
+ValidationCase eth_coax_bus() {
+    ValidationCase c;
+    c.id = "eth-coax-bus-csmacd";
+    c.title = "Shared coaxial Ethernet: frame delay, carried load and attempts per frame";
+    c.description =
+        "Four stations tapped onto one 10Base2 coaxial segment, built from the ethernet module's "
+        "own process models through EthBuilder - the MAC on a bus, the deference process, the bus "
+        "transceivers and the bus medium - which is the module graph a reference `ethcoax_station` "
+        "node is assembled from. Each station offers a periodic stream of 1000-bit payloads to its "
+        "neighbour; the streams are staggered by interval/stations, which is 2.5 ms against a frame "
+        "time of 120.8 us, so no two transmissions ever overlap. That is deliberate: at this "
+        "operating point all four numbers are exact rather than statistical, so a disagreement "
+        "with the reference simulator is a modelling difference and not noise. It checks the frame "
+        "geometry (payload + 208 bits on the wire, preamble included), the bus propagation between "
+        "two taps, that the MAC delay is measured from the instant the frame is built at the "
+        "sending MAC to the instant it is decapsulated at the receiving one, that nothing is lost "
+        "or duplicated, and that a collision-free medium costs exactly one transmission attempt "
+        "per frame. The *loaded* operating point of the same scenario - where the backoff, the "
+        "collision and the jam mechanisms do work - has no closed form and is what the reference "
+        "simulator is needed for; raise `interval_s` towards one frame time per station to reach "
+        "it, and see sim/docs/ethernet.md for what blocks capturing it today.";
+    c.model.kind = ModelKind::Builtin;
+    c.model.builder = "eth-coax-bus";
+    // Every parameter and why it has this value:
+    //  stations 4       - enough for a station that receives from two sides (s2) and one that
+    //                     receives from none (s0), which is what catches a reception filter that
+    //                     accepts everything; still small enough to run in a second.
+    //  data_rate_bps 1e7- 10Base2 is a 10 Mbit/s medium; the coax MAC has no other rate.
+    //  tap_delay_s 2.5e-7 - propagation between two adjacent taps. 250 ns is about 58 m of coax at
+    //                     0.77c, so the four taps span ~173 m, just inside the 185 m a 10Base2
+    //                     segment allows. Non-zero on purpose: with zero the delay would not show
+    //                     whether propagation is in the statistic at all.
+    //  payload_bits 1000- above the 512-bit minimum frame, so no padding is involved and the
+    //                     frame size on the wire is exactly payload + 208.
+    //  interval_s 0.01  - 100 packets/s per station, 400 frames/s on the segment: 4.8 % of the
+    //                     medium, and interval/stations = 2.5 ms per slot against 120.8 us of
+    //                     frame plus 0.75 us of span plus 9.6 us of interframe gap. Collision-free
+    //                     by construction, not by luck.
+    //  start_s 0.1      - the first frame leaves after the model has settled; station i starts one
+    //                     slot later, which is what staggers the streams.
+    c.model.params = {{"stations", 4.0},
+                      {"data_rate_bps", 1e7},
+                      {"tap_delay_s", 2.5e-7},
+                      {"payload_bits", 1000.0},
+                      {"interval_s", 0.01},
+                      {"start_s", 0.1}};
+    // Deterministic at this operating point: three seeds, and the suite checks they agree
+    // bit for bit (the same reason the point-to-point case uses three).
+    c.seeds = seed_range(5001, 3);
+    c.duration_s = 100.0;
+    c.warmup_s = 10.0;
+    // The medium and every tap must share a partition - the lookahead between two taps is the tap
+    // distance - so this case is single-partition by construction, like the other bus case.
+    c.partitions = 1;
+    c.threads = 1;
+    c.stats = {
+        // The one statistic the reference side can actually supply today. MEASURED: the ethcoax MAC
+        // of the installed library registers exactly one global statistic, `Ethcoax.Delay (sec)`,
+        // and a real `-record_gstats TRUE` export carries it under the hierarchical name
+        // "Ethcoax.Delay (sec)" with no node path. That pattern is attested, not guessed.
+        stat("(global)", "Ethcoax.Delay (sec)", Reduction::Mean, "frame delay", "sec",
+             EquivalenceBand{.absolute = 1e-15, .relative = 1e-12}, "Ethcoax.Delay (sec)",
+             "exact: (payload + 208)/rate + one tap spacing = 120.8 us + 0.25 us. The 208 bits are the MAC header "
+             "including the 64-bit preamble; the delay is measured from the instant the frame is built at the "
+             "sending MAC to the instant it is decapsulated at the receiving one, so it contains the whole "
+             "transmission time and exactly one tap-to-tap propagation."),
+        // MEASURED 2026-12-10: these three ARE capturable on the reference side. The first version
+        // of this case marked them `opnet_unreachable` because `-probe` was believed to abort the
+        // run; it does not - it takes a result-set NAME, and a probe-collected container holds
+        // local statistics under the hierarchical name <network>.<node>.<group>.<statistic>, which
+        // is where the patterns below come from (the annotation column reads "<node> of
+        // <network>"). What they still need is the scenario itself plus a probe file that selects
+        // them, which is part of building it. One caveat IS still open and is written into each
+        // comment: the one probe-collected vector we read came out as a 101-point bucket grid (a
+        // value every 3 s, empty buckets printed as "Undefined"), not as the raw sample series, so
+        // whether these reductions apply unchanged to the reference side depends on the probe's
+        // capture mode - a setting on the probe, not a tooling limit.
+        stat("s1.mac", "Ethcoax.Traffic Received (bits/sec)", Reduction::SumPerTime, "carried load", "bits/sec",
+             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s1.Ethcoax.Traffic Received (bits/sec)",
+             "exact: payload/interval = 100 kbit/s. s1 receives from s0 alone, and the statistic counts the "
+             "decapsulated payload, so this is the offered load arriving unchanged - nothing lost, nothing "
+             "duplicated. On the reference side this is an OPC_STAT_LOCAL statistic of the ethcoax MAC, so it needs "
+             "the probe route (-probe <name>) and a probe that captures every sample rather than a bucket grid."),
+        stat("s0.mac", "Ethcoax.Load (bits/sec)", Reduction::SumPerTime, "offered load", "bits/sec",
+             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s0.Ethcoax.Load (bits/sec)",
+             "exact: payload/interval = 100 kbit/s. The offered load the MAC was handed, which must equal the load "
+             "that arrives at s1 above. Local on the reference side, so same route and same caveat."),
+        stat("s0.mac", "Ethcoax.Transmission Attempts", Reduction::Mean, "attempts per frame", "attempts",
+             EquivalenceBand{.absolute = 1e-12}, "...s0.Ethcoax.Transmission Attempts",
+             "exact: 1. This is what makes the operating point's claim checkable rather than assumed - if the "
+             "schedule ever let two transmissions overlap, a frame would cost more than one attempt and this number "
+             "would rise. Local on the reference side, so same route and same caveat."),
+    };
+    c.opnet_scenario = "";  // the scenario does not exist on the reference side yet
+    c.opnet_record_gstats = true;
+    c.opnet_note =
+        "Reference scenario to build: one coaxial Ethernet segment ('Eth_Coax' bus link) with four "
+        "`ethcoax_station` nodes at equal spacing, the bus link's per-length delay set so that two "
+        "adjacent taps are 250 ns apart, each station's traffic generation set to a constant 0.01 s "
+        "interarrival of constant 1000-bit packets with the start times staggered by 2.5 ms, and "
+        "each station's destination address range pinned to its neighbour. Run it with "
+        "-record_gstats TRUE for `Ethcoax.Delay (sec)` and with a probe file (-probe <name>) for "
+        "the three local statistics, whose hierarchical names are <network>.<node>.Ethcoax.<stat>. "
+        "None of the simulator's shipped example scenarios can stand in for this. MEASURED "
+        "2026-12-10: the example_networks directory holds 398 <project>-<scenario>.nt.m files, and "
+        "not one of them uses `ethcoax_station` or `bursty_source`; the only one that uses the coax "
+        "station models at all (`ethcoax_wkstn`/`ethcoax_server`) drives them from the "
+        "application/profile framework. Eight scenarios do drive plain `ethernet_station`/"
+        "`ethernet_station_adv` nodes from the raw traffic generator, but over hubs and switches "
+        "rather than a coax bus, and the nearest of them mixes self-similar and exponential "
+        "generators in one network, so its single global Ethernet delay statistic would merge the "
+        "two arms.";
+    return c;
+}
+
+// ---- 5. pending: IP forwarding chain ----------------------------------------------------------
 ValidationCase ip_forward_chain() {
     ValidationCase c;
     c.id = "ip-forward-chain";
@@ -206,7 +328,7 @@ ValidationCase ip_forward_chain() {
     return c;
 }
 
-// ---- 5. pending: TCP transfer ------------------------------------------------------------------
+// ---- 6. pending: TCP transfer ------------------------------------------------------------------
 ValidationCase tcp_transfer() {
     ValidationCase c;
     c.id = "tcp-transfer";
@@ -247,6 +369,7 @@ CaseCatalogue builtin_cases() {
     (void)cat.add(ptp_link());
     (void)cat.add(mm1_queue());
     (void)cat.add(aloha_bus());
+    (void)cat.add(eth_coax_bus());
     (void)cat.add(ip_forward_chain());
     (void)cat.add(tcp_transfer());
     return cat;

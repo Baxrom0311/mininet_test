@@ -34,6 +34,20 @@ struct RunOutcome {
     std::uint64_t seed = 0;
     std::filesystem::path dir;
     std::uint64_t events = 0;
+    // What the run really used, which is NOT always what RunRequest asked for: a model whose
+    // objects must share a partition (a shared medium and its taps, a hub and its clients) runs on
+    // one partition however many were requested, and the netmodel partitioner itself returns
+    // k <= partitions groups. A determinism gate that labelled its configurations with the
+    // *requested* counts would claim partition coverage it never exercised, so every runner
+    // reports the effective numbers here and check_determinism() labels and de-duplicates by them.
+    //
+    // Precisely: `partitions` is the number of partitions the model's objects OCCUPY. A runner that
+    // configures the engine with the requested count (run_mm1 does) may leave further partitions
+    // empty, and the engine really does run them - that path is exercised, it is just not coverage
+    // of the model being cut, so it is not claimed as such. The direction of the error is therefore
+    // always conservative: the gate can under-state what it ran, never over-state it.
+    std::uint32_t partitions = 1;
+    std::uint32_t threads = 1;
     // Optional: a runner may expose a derived quantity that is not a statistic of the model (for
     // instance the offered load actually put on a shared medium, which an analytic reference needs
     // as an input). Keyed by StatKey::to_string(); taken in preference to the run directory.
@@ -104,7 +118,23 @@ struct DeterminismConfig {
     std::uint32_t partitions = 1;
     std::uint32_t threads = 1;
 };
-Result<void> check_determinism(const ValidationCase& c, const RunnerRegistry& runners, const RunOptions& opt,
-                               const std::vector<DeterminismConfig>& configs);
+
+// What a determinism check actually exercised, as opposed to what it was asked for. The requested
+// partition count is an upper bound (a shared medium and its taps must share a partition, and the
+// partitioner may return fewer groups than asked), so two requested configurations can be the
+// same run twice. The report names the EFFECTIVE configurations, in the order they were first
+// reached, and says how many requested configurations collapsed onto one of them - so a gate can
+// print the coverage it ran and nothing more.
+struct DeterminismReport {
+    std::vector<std::string> configurations;  // "<p>p/<t>t", effective and de-duplicated
+    std::size_t requested = 0;
+    std::size_t duplicates = 0;  // requested configurations that repeated an effective one
+    std::uint32_t max_partitions = 1;
+    std::uint32_t max_threads = 1;
+    std::string summary() const;  // one line, e.g. "4 configurations (1p/1t, 1p/2t, ...)"
+};
+
+Result<DeterminismReport> check_determinism(const ValidationCase& c, const RunnerRegistry& runners,
+                                            const RunOptions& opt, const std::vector<DeterminismConfig>& configs);
 
 }  // namespace netlab::validate

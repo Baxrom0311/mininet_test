@@ -1,0 +1,22 @@
+# Case notes
+
+A validation case *is* `sim/modules/validate/src/cases.cpp`: the harness reads a `ValidationCase`
+value and nothing else, and `tests/test_cases.cpp` recomputes every checked-in analytic number from
+the case's own parameters. Nothing here is read by any program.
+
+This directory holds the long form of a case's justification, for cases whose argument does not fit
+in a comment: why each parameter has the value it has, why the operating point was chosen, how to
+reach a different one, and the recipe for building the matching scenario inside the reference
+simulator. One file per case, named after its id.
+
+| file | case |
+|---|---|
+| `eth-coax-bus-csmacd.md` | shared coaxial Ethernet segment, four stations, collision-free operating point |
+
+The other cases' arguments live in their `description`, `comment` and `opnet_note` fields and in
+the `meta` lines of their reference file, which is enough for them; a case only needs a file here
+once its justification is longer than that.
+
+**Clean-room rule**, as everywhere under `sim/`: a note here may describe the reference
+simulator's behaviour in our own words and quote numbers we measured, with their provenance. It may
+not contain its model files, its project files or its documentation text.

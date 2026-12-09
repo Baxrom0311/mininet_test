@@ -75,6 +75,68 @@ bool is_known_format_letter(char c, ExportMode mode) {
     return letters.find(c) != std::string_view::npos;
 }
 
+// The converter labels every column of a summary export and every preamble line of a series
+// export in its own words. The labels below were read off real exports (sim/docs/validation.md
+// section 12, measured 2026-12-09) and the parsers check them, so a staging file whose body does
+// not match its declared `#@format` is a parse error with a line number instead of a silently
+// mis-assigned column. Two attested quirks: the object column of a *summary* export is labelled
+// "Annotation", while the same letter in a *series* export is labelled "Object"; and the sample
+// count is "# elements" in a summary and "Number of values" in a series.
+//
+// An empty label means "not attested on a real export": that cell is accepted unchecked rather
+// than compared against a guess. Every letter our own export scripts pin (HOS#, HOSF#tT-vsmM) is
+// attested, so in practice every column is checked.
+struct FormatLabel {
+    char letter;
+    std::string_view data_label;
+    std::string_view header_label;
+};
+constexpr FormatLabel kFormatLabels[] = {
+    {'H', "Hierarchical name", "Hierarchical Name"},
+    {'O', "Object", "Annotation"},
+    {'S', "Statistic", "Statistic"},
+    {'R', "Report", ""},
+    {'F', "File", "File"},
+    {'d', "Start date", ""},
+    {'h', "Start time", ""},
+    {'a', "Annotation", ""},
+    {'#', "Number of values", "# elements"},
+    {'t', "", "Min Time"},
+    {'T', "", "Max Time"},
+    {'m', "", "Min Val"},
+    {'n', "", ""},
+    {'M', "", "Max Val"},
+    {'[', "", ""},
+    {']', "", ""},
+    {'e', "", ""},
+    {'-', "", "Sample Mean"},
+    {'v', "", "Variance"},
+    {'s', "", "Standard Deviation"},
+    {' ', "", ""},
+};
+
+std::string_view label_for(char letter, ExportMode mode) {
+    for (const auto& l : kFormatLabels)
+        if (l.letter == letter) return mode == ExportMode::VectorData ? l.data_label : l.header_label;
+    return {};
+}
+
+// The series export writes its own two-column header above the samples.
+constexpr std::string_view kSampleTimeLabel = "Sim time";
+constexpr std::string_view kSampleValueLabel = "Value";
+// MEASURED 2026-12-10: a probe-collected (bucketed) vector is a fixed grid of bucket times, and
+// two of its rows carry a word where a number would be. The last grid point prints
+// `<time><TAB>Vector end` instead of a value - it is the terminator, not a sample - and a bucket
+// that received no data in its interval prints `<time><TAB>Undefined`. Both count towards the
+// declared "Number of values", and the converter's own summary columns ignore the undefined
+// buckets: the Sample Mean of the measured example equals the mean of its defined buckets alone to
+// all 17 printed digits. Treating either word as a sample (or as the start of the next statistic)
+// would corrupt every reduction, so they are recognised by name.
+constexpr std::string_view kVectorEndValue = "Vector end";
+constexpr std::string_view kUndefinedValue = "Undefined";
+
+std::string quoted_text(std::string_view s) { return "'" + std::string(s) + "'"; }
+
 // The help text qualifies F as "file name, required to display the following elements", so a
 // header format that asks for numeric columns without F is one the converter would not honour.
 bool header_format_has_numbers_without_file(std::string_view format) {
@@ -148,6 +210,18 @@ bool hierarchical_match(std::string_view pattern, std::string_view name) {
     if (any_prefix)
         return items_match(pat, std::span<const std::string_view>(nm).subspan(nm.size() - pat.size(), pat.size()));
     return items_match(pat, std::span<const std::string_view>(nm).subspan(0, pat.size()));
+}
+
+bool pattern_selects_everything(std::string_view pattern) {
+    std::string_view core = trim(pattern);
+    if (core.starts_with("...")) core.remove_prefix(3);
+    if (core.ends_with("...")) core.remove_suffix(3);
+    while (!core.empty() && core.front() == '.') core.remove_prefix(1);
+    while (!core.empty() && core.back() == '.') core.remove_suffix(1);
+    if (core.empty()) return true;
+    for (std::string_view item : split_items(core))
+        if (item != "*") return false;
+    return true;
 }
 
 Result<ExportHeader> parse_export_header(std::string_view text) {
@@ -274,17 +348,35 @@ Result<void> assign_header_column(VectorHeaderRow& row, char letter, std::string
 
 Result<void> parse_vector_header_body(const ExportHeader& h, const std::vector<std::string_view>& lines,
                                       std::size_t body_start, ExportDocument& doc) {
-    // H, O and S are only printed for the first file of a multi-file export, so an empty cell
-    // repeats the previous row's value.
+    // The real layout (measured, section 12 of sim/docs/validation.md): one row naming the
+    // columns, then one row per statistic, separated and followed by empty lines. H, O and S are
+    // only printed for the first file of a multi-file export, so an empty cell repeats the
+    // previous row's value.
     std::string last_h, last_o, last_s;
+    bool seen_columns = false;
     for (std::size_t i = body_start; i < lines.size(); ++i) {
         const std::string_view line = lines[i];
         if (trim(line).empty()) continue;
-        if (trim(line).front() == '#') continue;
+        if (trim(line).front() == '#' && !seen_columns) continue;
         const auto cells = split_tabs(line);
         if (cells.size() != h.format.size())
             return perr(i + 1, "row has " + std::to_string(cells.size()) + " columns, the declared format '" + h.format +
                                    "' describes " + std::to_string(h.format.size()));
+        if (!seen_columns) {
+            // The converter names its columns. Checking that row against the declared format is
+            // what turns a format/layout mismatch into a named error at line 1 of the body rather
+            // than into numbers read out of the wrong columns.
+            for (std::size_t c = 0; c < cells.size(); ++c) {
+                const std::string_view want = label_for(h.format[c], ExportMode::VectorHeader);
+                if (want.empty()) continue;
+                if (trim(cells[c]) != want)
+                    return perr(i + 1, "column " + std::to_string(c + 1) + " of the column-header row is " +
+                                           quoted_text(trim(cells[c])) + ", but letter '" + h.format[c] +
+                                           "' of the declared format '" + h.format + "' labels it " + quoted_text(want));
+            }
+            seen_columns = true;
+            continue;
+        }
         VectorHeaderRow row;
         for (std::size_t c = 0; c < cells.size(); ++c)
             if (auto r = assign_header_column(row, h.format[c], cells[c], i + 1); !r) return r;
@@ -297,75 +389,144 @@ Result<void> parse_vector_header_body(const ExportHeader& h, const std::vector<s
         if (row.hierarchical.empty()) return perr(i + 1, "row has no hierarchical statistic name");
         doc.rows.push_back(std::move(row));
     }
+    if (!seen_columns)
+        return fail(Errc::Parse,
+                    "summary export has no column-header row: the converter always names its columns first, so "
+                    "either the export is empty (the run recorded nothing - pass -record_gstats TRUE) or this is "
+                    "not a -vector_header export");
     return {};
 }
 
 Result<void> parse_vector_data_body(const ExportHeader& h, const std::vector<std::string_view>& lines,
                                     std::size_t body_start, ExportDocument& doc) {
-    // Convention enforced by sim/tools/opnet/export_vectors.sh: the per-statistic preamble has
-    // exactly one line per letter of the declared format, in that order; the time/value samples
-    // follow as two tab-separated numeric columns.
-    std::vector<std::string> preamble;
-    VectorSeries cur;
-    bool in_samples = false;
-    std::optional<double> declared_count;
-    const auto flush = [&]() -> Result<void> {
-        if (!in_samples) return Result<void>{};
-        if (declared_count && static_cast<std::size_t>(*declared_count) != cur.samples.size())
+    // The real layout (measured, section 12 of sim/docs/validation.md), per statistic: one empty
+    // line, then exactly one "<label><TAB><value>" line per letter of the declared format in that
+    // order, then the sample column header "Sim time<TAB>Value", then one "<time><TAB><value>" row
+    // per sample. The block is self-delimiting, so a statistic with no samples parses as one with
+    // no samples instead of swallowing the next statistic's preamble.
+    std::size_t i = body_start;
+    const auto skip_blank = [&]() {
+        while (i < lines.size() && trim(lines[i]).empty()) ++i;
+        return i < lines.size();
+    };
+    while (skip_blank()) {
+        if (trim(lines[i]).front() == '#') {
+            ++i;
+            continue;
+        }
+        VectorSeries cur;
+        std::optional<double> declared_count;
+        for (std::size_t c = 0; c < h.format.size(); ++c) {
+            if (!skip_blank())
+                return fail(Errc::Parse, "the export ends inside a statistic's preamble: the declared format '" +
+                                             h.format + "' describes " + std::to_string(h.format.size()) + " lines");
+            const std::size_t lineno = i + 1;
+            const auto cells = split_tabs(lines[i]);
+            ++i;
+            const std::string_view got = trim(cells.front());
+            const std::string_view want = label_for(h.format[c], ExportMode::VectorData);
+            if (!want.empty() && got != want)
+                return perr(lineno, "preamble line " + std::to_string(c + 1) + " is labelled " + quoted_text(got) +
+                                        ", but letter '" + h.format[c] + "' of the declared format '" + h.format +
+                                        "' labels it " + quoted_text(want));
+            if (cells.size() < 2)
+                return perr(lineno, "preamble line " + quoted_text(got) + " carries no tab-separated value");
+            const std::string value(trim(cells.back()));
+            switch (h.format[c]) {
+                case 'H': cur.hierarchical = value; break;
+                case 'O': cur.object = value; break;
+                case 'S': cur.statistic = value; break;
+                case '#': {
+                    const auto v = to_double(value);
+                    if (!v || *v < 0) return perr(lineno, "element count " + quoted_text(value) + " is not a count");
+                    declared_count = *v;
+                    break;
+                }
+                default: break;  // report, file, date, time of day, annotation: recorded, not used
+            }
+        }
+        if (cur.hierarchical.empty())
+            return perr(i, "statistic preamble has no hierarchical name (the declared format '" + h.format +
+                               "' does not ask for 'H')");
+        if (!skip_blank())
+            return fail(Errc::Parse, "statistic '" + cur.hierarchical +
+                                         "': the export ends before the sample column header");
+        {
+            const std::size_t lineno = i + 1;
+            const auto cells = split_tabs(lines[i]);
+            if (cells.size() != 2 || trim(cells[0]) != kSampleTimeLabel || trim(cells[1]) != kSampleValueLabel)
+                return perr(lineno, "statistic '" + cur.hierarchical + "': expected the sample column header '" +
+                                        std::string(kSampleTimeLabel) + "<TAB>" + std::string(kSampleValueLabel) +
+                                        "', got " + quoted_text(trim(lines[i])));
+            ++i;
+        }
+        std::size_t undefined = 0;
+        std::optional<SimTime> last_time;
+        while (i < lines.size()) {
+            const std::string_view line = lines[i];
+            if (trim(line).empty()) break;  // the empty line that separates two statistics
+            const auto cells = split_tabs(line);
+            const auto t = cells.size() == 2 ? to_double(cells[0]) : std::nullopt;
+            const std::string_view word = cells.size() == 2 ? trim(cells[1]) : std::string_view{};
+            if (t && (word == kVectorEndValue || word == kUndefinedValue)) {
+                const SimTime when = SimTime::from_seconds(*t);
+                if (last_time && when < *last_time)
+                    return perr(i + 1, "statistic '" + cur.hierarchical + "': samples are not in time order");
+                last_time = when;
+                ++i;
+                if (word == kUndefinedValue) {
+                    ++undefined;
+                    continue;
+                }
+                // The terminator closes the block: anything after it belongs to no sample series.
+                cur.end_time = when;
+                if (i < lines.size() && !trim(lines[i]).empty()) {
+                    const auto next = split_tabs(lines[i]);
+                    const bool starts_next =
+                        !h.format.empty() && trim(next.front()) == label_for(h.format[0], ExportMode::VectorData);
+                    if (!starts_next)
+                        return perr(i + 1, "statistic '" + cur.hierarchical + "': " + quoted_text(trim(lines[i])) +
+                                               " follows the '" + std::string(kVectorEndValue) +
+                                               "' terminator, which ends the series");
+                }
+                break;
+            }
+            const auto v = cells.size() == 2 ? to_double(cells[1]) : std::nullopt;
+            if (!t || !v) {
+                // The layout is declared, so a line that is neither a sample nor a separator is an
+                // error. Treating it as the start of the next statistic - which the first version
+                // of this parser did - turns a mis-declared format into silently missing samples.
+                if (!h.format.empty() && trim(cells.front()) == label_for(h.format[0], ExportMode::VectorData)) break;
+                return perr(i + 1, "statistic '" + cur.hierarchical + "': " + quoted_text(trim(line)) +
+                                       " is neither a '<time><TAB><value>' sample row nor the start of the next "
+                                       "statistic");
+            }
+            const SimTime when = SimTime::from_seconds(*t);
+            if (last_time && when < *last_time)
+                return perr(i + 1, "statistic '" + cur.hierarchical + "': samples are not in time order");
+            last_time = when;
+            cur.samples.push_back(Sample{when, *v});
+            ++i;
+        }
+        cur.undefined = undefined;
+        // The declared count is the number of rows the converter wrote, which for a bucketed
+        // vector is the grid size: defined buckets, undefined ones and the terminator together.
+        const std::size_t rows = cur.samples.size() + undefined + (cur.end_time ? 1u : 0u);
+        if (declared_count && static_cast<std::size_t>(*declared_count) != rows) {
+            std::string detail = std::to_string(cur.samples.size()) + " were parsed";
+            if (undefined || cur.end_time)
+                detail += " (" + std::to_string(cur.samples.size()) + " samples + " + std::to_string(undefined) +
+                          " undefined bucket(s)" + (cur.end_time ? " + the 'Vector end' terminator" : "") + ")";
             return fail(Errc::Parse, "statistic '" + cur.hierarchical + "': the export declares " +
                                          std::to_string(static_cast<std::uint64_t>(*declared_count)) +
-                                         " elements but " + std::to_string(cur.samples.size()) + " were parsed");
-        doc.series.push_back(std::move(cur));
-        cur = VectorSeries{};
-        declared_count.reset();
-        in_samples = false;
-        return Result<void>{};
-    };
-
-    for (std::size_t i = body_start; i < lines.size(); ++i) {
-        const std::string_view line = lines[i];
-        if (trim(line).empty()) continue;
-        if (trim(line).front() == '#') continue;
-        const auto cells = split_tabs(line);
-        const bool sample = cells.size() == 2 && to_double(cells[0]) && to_double(cells[1]);
-        if (sample) {
-            if (!in_samples) {
-                if (preamble.size() != h.format.size())
-                    return perr(i + 1, "statistic preamble has " + std::to_string(preamble.size()) +
-                                           " lines, the declared format '" + h.format + "' describes " +
-                                           std::to_string(h.format.size()));
-                for (std::size_t c = 0; c < preamble.size(); ++c) {
-                    switch (h.format[c]) {
-                        case 'H': cur.hierarchical = preamble[c]; break;
-                        case 'O': cur.object = preamble[c]; break;
-                        case 'S': cur.statistic = preamble[c]; break;
-                        case '#': {
-                            const auto v = to_double(preamble[c]);
-                            if (!v) return perr(i + 1, "element count '" + preamble[c] + "' is not a number");
-                            declared_count = *v;
-                            break;
-                        }
-                        default: break;  // date, annotation, report, ... are not used
-                    }
-                }
-                if (cur.hierarchical.empty()) return perr(i + 1, "statistic preamble has no hierarchical name");
-                preamble.clear();
-                in_samples = true;
-            }
-            cur.samples.push_back(Sample{SimTime::from_seconds(*to_double(cells[0])), *to_double(cells[1])});
-        } else {
-            if (auto r = flush(); !r) return r;
-            // A preamble line may be "label<TAB>value"; the value is the last column.
-            preamble.emplace_back(trim(cells.back()));
+                                         " elements but " + detail);
         }
+        doc.series.push_back(std::move(cur));
     }
-    if (auto r = flush(); !r) return r;
-    if (!preamble.empty())
-        return fail(Errc::Parse, "export ends with a statistic preamble that has no samples");
-    for (const auto& s : doc.series)
-        for (std::size_t i = 1; i < s.samples.size(); ++i)
-            if (s.samples[i].time < s.samples[i - 1].time)
-                return fail(Errc::Parse, "statistic '" + s.hierarchical + "': samples are not in time order");
+    if (doc.series.empty())
+        return fail(Errc::Parse,
+                    "series export holds no statistic: either the run recorded nothing (pass -record_gstats TRUE) "
+                    "or -vector_patterns matched nothing");
     return {};
 }
 
@@ -481,6 +642,30 @@ Result<void> check_export_window(const ExportHeader& h, const Window& w) {
     return {};
 }
 
+// A summary export has a row for every statistic the model *registered*, including the ones the
+// run never wrote. MEASURED on real exports, such a row comes in three shapes, and `# elements` is
+// the only column that may carry anything:
+//   * `# elements` = the number of objects that registered the statistic, 0 in every other column
+//     (seen with 11 objects in a `-record_gstats TRUE` export);
+//   * `# elements` = 1 and every other column EMPTY (seen in the same export);
+//   * every column empty, the count included (seen in a probe-collected export, 60 of its 315
+//     rows).
+// Reducing any of them would hand the comparison a confident 0 for a quantity that was never
+// measured, so all three are refused by name. The count itself is deliberately not part of the test: a single
+// object is the common case (one server, one router), and a summary export cannot distinguish
+// "never written" from "one sample of value 0 at t = 0" - only the series export can, where no
+// samples and one sample are different documents.
+//
+// A bucketed vector whose every bucket really is 0 is NOT caught by this, because its Max Time is
+// the end of the grid and not 0 (measured: `# elements` 101, Min Time 0, Max Time 300, zeros in
+// the value columns).
+bool row_is_unwritten(const VectorHeaderRow& row) {
+    const auto zero = [](const std::optional<double>& v) { return !v.has_value() || *v == 0.0; };
+    return zero(row.t_min) && zero(row.t_max) && zero(row.mean) && zero(row.variance) &&
+           zero(row.stddev) && zero(row.v_min) && zero(row.v_max) && zero(row.first) && zero(row.last) &&
+           zero(row.expected);
+}
+
 Result<double> header_value(const VectorHeaderRow& row, Reduction r, const std::string& pattern) {
     const auto need = [&](const std::optional<double>& v, const char* column) -> Result<double> {
         if (!v) return fail(Errc::Parse, "statistic '" + pattern + "': the export has no " + column + " column");
@@ -569,6 +754,19 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                 for (const auto& row : doc.rows) {
                     if (!hierarchical_match(m.opnet_pattern, row.hierarchical)) continue;
                     ++matches;
+                    if (row_is_unwritten(row))
+                        return fail(Errc::NotFound,
+                                    "seed " + std::to_string(doc.header.seed) + ": statistic '" + row.hierarchical +
+                                        "' carries no measurement in this summary export" +
+                                        (row.count ? " (registered by " +
+                                                         std::to_string(static_cast<std::uint64_t>(*row.count)) +
+                                                         " object(s), every other column 0 or empty)"
+                                                   : " (every column is empty)") +
+                                        ": a summary export cannot tell \"registered but never written\" apart from "
+                                        "\"one sample of value 0 at t = 0\", so this statistic has to come from the "
+                                        "sample series (mode vector_data), where the two are different documents - "
+                                        "and check the scenario's traffic and that the run was told to record "
+                                        "statistics");
                     auto v = header_value(row, m.key.reduction, m.opnet_pattern);
                     if (!v) return std::unexpected(v.error());
                     value = *v;

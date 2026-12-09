@@ -49,6 +49,16 @@ struct StatTarget {
     // quantity spanning two modules, say. Such a number has no single counterpart on the reference
     // side either, so the capture step skips it and `comment` must say how it is built.
     bool derived = false;
+    // True when the reference simulator does have this statistic but no capture route we trust can
+    // export it. Such a target keeps its analytic reference, is skipped by the capture step, and
+    // must say in `comment` what makes it unreachable and what would make it reachable.
+    // `opnet_pattern` must be empty: there is nothing to match.
+    // NOTE: being registered `OPC_STAT_LOCAL` is NOT a reason. The three coax-MAC statistics that
+    // used to carry this flag carried it because `-probe` was believed to abort the run, and it
+    // does not: it takes a result-set name and reaches local statistics (measured 2026-12-10,
+    // sim/docs/validation.md section 12). No shipped case needs the flag today, so there is
+    // deliberately no helper for it in cases.cpp.
+    bool opnet_unreachable = false;
     std::string comment;
 };
 
@@ -82,8 +92,14 @@ struct ValidationCase {
     // How the reference run is told to record the statistics at all. Its batch runner collects
     // vectors only for the probes of a probe file, or - if asked - for every global statistic;
     // with neither, a full-length run produces an empty result container and there is nothing to
-    // export. So a case with a scenario needs one of the two: the path of its probe file (.pb.m)
-    // as the VM sees it, or `opnet_record_gstats = true`.
+    // export. So a case with a scenario needs one of the two: the NAME of its probe file, or
+    // `opnet_record_gstats = true`.
+    // MEASURED 2026-12-10: `-probe` takes a result-set name resolved against the model directory,
+    // exactly like `-ov_file` - no directory, no drive letter, no `.pb.m` extension. Given a path
+    // the run does not fail, it reports a recoverable error, completes and records nothing. The
+    // probe route is also the ONLY route to a statistic the model registers locally: a
+    // probe-collected container holds rows named <network>.<node>.<group>.<statistic>, which
+    // `-record_gstats TRUE` never produces.
     std::string opnet_probe;
     bool opnet_record_gstats = false;
     std::string opnet_note;

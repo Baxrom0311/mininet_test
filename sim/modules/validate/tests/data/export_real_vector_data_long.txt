@@ -1,0 +1,40 @@
+#!netlab-opnet-export 1
+#@tool     op_cvov
+#@mode     vector_data
+#@format   HOSRFdha#
+#@net_name reference-coax-lan
+#@seed     1003
+#@date     2026-12-09T22:06:00Z
+#@selection gstats
+#@command  op_cvov -m run3 -vector_data -vector_patterns "Ethcoax.Delay (sec)" -output_file_path run3_d3.txt
+# Numbers measured from the reference simulator on 2026-12-09 and nothing else: this is an
+# EXCERPT of a real export, kept as a parser fixture because the layout below is the one the
+# converter really writes. Provenance: one 300 s batch run of one of the simulator's own
+# example scenarios (a shared coaxial Ethernet LAN) with -record_gstats TRUE, converted with
+# op_cvov. The full raw exports are kept outside this repository in
+# ~/netlab-oracles/opnet/first-capture/ (run3_hdr.txt, run3_d3.txt, run3_d4.txt).
+# The element count is adjusted to the excerpt: the real series has 1674 samples over
+# [105.479653860246, 288.600057677434] s with a sample mean of 0.002580822527 s.
+# The scenario itself is NOT reproducible with our modules (see sim/docs/validation.md),
+# so these numbers are a layout fixture, never a reference value.
+# This is the default column format (no -vector_data_format): the preamble is five lines
+# longer and the date and time of day print as 'unspecified'.
+
+Hierarchical name	Ethcoax.Delay (sec)
+Object	Ethcoax
+Statistic	Delay (sec)
+Report	
+File	run3
+Start date	unspecified
+Start time	unspecified
+Annotation	
+Number of values	8
+Sim time	Value
+105.479653860246	0.000057644723
+105.479721104968	0.000067244723
+105.479788349691	0.000067244723
+105.480650749691	0.000929644723
+105.482114212778	0.000462444723
+105.482183012778	0.000531244723
+105.482263102224	0.000611334168
+105.482330346946	0.000147334168

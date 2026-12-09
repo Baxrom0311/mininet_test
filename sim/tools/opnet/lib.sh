@@ -11,6 +11,9 @@
 #   NETLAB_WIN_SHARE     the shared folder, Linux side        (default $HOME/windows_share)
 #   NETLAB_VM_SHARE_UNC  the same folder as the VM sees it    (default \\172.30.0.1\Data)
 #   NETLAB_OPNET_BIN     the simulator's bin directory in the VM
+#   NETLAB_OPNET_MODEL_DIR  the VM directory the simulator looks for scenarios in, and the
+#                        directory a run's result container is written to (its `mod_dirs`
+#                        preference; a scenario outside it cannot be run at all)
 #   NETLAB_DRY_RUN       1 = print the batch commands instead of running them
 
 set -o pipefail
@@ -19,6 +22,7 @@ set -o pipefail
 : "${NETLAB_WIN_SHARE:=$HOME/windows_share}"
 : "${NETLAB_VM_SHARE_UNC:=\\\\172.30.0.1\\Data}"
 : "${NETLAB_OPNET_BIN:=C:\\Program Files\\OPNET\\14.5.A\\sys\\pc_intel_win32\\bin}"
+: "${NETLAB_OPNET_MODEL_DIR:=C:\\Users\\Docker\\op_models}"
 : "${NETLAB_DRY_RUN:=0}"
 
 # The staging directory inside the share, on both sides.
