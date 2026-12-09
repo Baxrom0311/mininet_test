@@ -3255,14 +3255,16 @@ interface comes up.
 address with metric **10** regardless of any configured metric, no interface FSM is created for it,
 and no IIH is ever sent on it.
 
-**T-33 Simulation efficiency.** With `Isis_Sim_Efficiency` enabled and `Isis_Stop_Time = 100`: on
-a **point-to-point** circuit the last ISH and the last IIH are sent at **90.000** (the next would
-be at 100.000, which is not `< 100`), the last CSNP likewise, and the PSNP tick keeps running to
-the end because it has no efficiency guard. **CORRECTED while implementing:** on a **LAN** the
-90.000 prediction does not hold, because entering `DIS` or `DIS-Other` cancels and re-arms the LAN
-IIH timer (§5.6): a DIS-Other router's chain is 10, 20, 25, 35, … 95, so its last IIH is at
-**95.000**, and the DIS's chain, re-armed at 25.000 and once at the fast rate, ends at
-**88.3333…**. What holds in every case is that no PDU goes out at or after the stop time.
+**T-33 Simulation efficiency.** With `Isis_Sim_Efficiency` enabled and `Isis_Stop_Time = 100`:
+**CORRECTED twice while implementing.** The efficiency check is the **outer** condition of each
+periodic chain — `if (check(interval)) { if (handle free) { send; re-arm; } }` — so when it fails
+the PDU is **not sent either**, and the chain stops one whole interval before the stop time, not
+at it. On a **point-to-point** circuit the last ISH, the last IIH and the last CSNP therefore go
+out at **80.000**, not 90.000. On a **LAN** the phase is different as well, because entering
+`DIS` or `DIS-Other` cancels and re-arms the LAN IIH timer (§5.6): a DIS-Other router's chain is
+10, 20, 25, 35, … 85 and ends at **85.000**. The PSNP tick keeps running to the end of the run in
+every case, because it has no efficiency guard at all. What holds in general is that nothing goes
+out within one interval of the stop time.
 
 **T-34 Determinism.** Every test above produces bit-identical statistics, route tables and PDU
 traces for 1, 2, 4 and 8 threads and for 1, 2 and 4 partitions with the same seed. IS-IS draws no
@@ -3459,6 +3461,11 @@ said, what the model really does, and what our port does.
 13. **`isis_ls_sim_efficiency_check` takes an `int`**, so the interval in `now + interval <
    Isis_Stop_Time` is truncated. It matters for the DIS's hello interval of 10/3, which is
    compared as 3.
-14. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
+14. **The simulation-efficiency check gates the send, not only the re-arming.** All three
+   periodic chains are written as `if (isis_ls_sim_efficiency_check (interval)) { if (handle is
+   free) { send the PDU; schedule the next call; } }`, so a chain whose next firing would fall at
+   or after `Isis_Stop_Time` sends nothing at the current firing either. The last PDU of a chain
+   is therefore one interval before the stop time; T-33 is rewritten above.
+15. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
    OPNET. Our port gives `Stop` a default self loop that destroys an arriving PDU, so one
    misconfigured node cannot end a whole simulation run; the node stays as dead as the model's.

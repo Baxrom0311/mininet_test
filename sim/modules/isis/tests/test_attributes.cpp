@@ -345,18 +345,19 @@ TEST_CASE("T-33: the simulation-efficiency guard stops the periodic timers befor
         REQUIRE(t.run(sec(120.0)));
         CHECK(t.system("A")->sim.sim_efficiency);
         CHECK(t.system("A")->sim.stop_time == 100.0);
-        // The last ISH and the last point-to-point IIH go out at 90.000: the next would be at
-        // 100.000, which is not < 100.
+        // The last ISH and the last point-to-point IIH go out at 80.000, not at 90.000: the
+        // check gates the send as well as the re-arming, so the chain stops one interval before
+        // the stop time (correction 24.13).
         const auto ishs = t.sent_times("A", PduType::P2PIsh);
         REQUIRE(!ishs.empty());
-        CHECK_THAT(ishs.back(), Catch::Matchers::WithinAbs(90.0, 1e-9));
+        CHECK_THAT(ishs.back(), Catch::Matchers::WithinAbs(80.0, 1e-9));
         const auto iihs = t.sent_times("A", PduType::P2PIih);
         REQUIRE(!iihs.empty());
-        CHECK_THAT(iihs.back(), Catch::Matchers::WithinAbs(90.0, 1e-9));
+        CHECK_THAT(iihs.back(), Catch::Matchers::WithinAbs(80.0, 1e-9));
         // The CSNP chain started at 10.000 with the first adjacency, so it stops the same way.
         const auto csnps = t.sent_times("A", PduType::L1Csnp);
         REQUIRE(!csnps.empty());
-        CHECK(csnps.back() <= 90.0);
+        CHECK_THAT(csnps.back(), Catch::Matchers::WithinAbs(80.0, 1e-9));
         // The PSNP tick has no guard at all, so it is still armed at the end of the run.
         CHECK(netlab::process::kp::op_ev_valid(t.fsm("A", 0, Level::L1)->psnp_timer));
         CHECK(t.errors().empty());
@@ -369,15 +370,15 @@ TEST_CASE("T-33: the simulation-efficiency guard stops the periodic timers befor
         t.add("B", router("2222.2222.2222", {bcast("10.0.0.2")}, Level::L1));
         t.lan({{"A", 0}, {"B", 0}});
         REQUIRE(t.run(sec(120.0)));
-        // T-33 predicts a last IIH at 90.000, which is right only for a chain nobody touches.
+        // T-33 predicts a last IIH at 90.000, which is right for neither circuit type.
         // Entering DIS or DIS-Other cancels and re-arms the LAN IIH timer (spec 5.6), so the
-        // DIS-Other router's chain is 10, 20, 25, 35, ... 95 and its last IIH is at 95.000 --
-        // after which `now + 10` is 105 and the chain stops. sim/docs/spec-isis.md records the
-        // correction.
+        // DIS-Other router's chain is 10, 20, 25, 35, ... 85, and the check -- which gates the
+        // send too -- stops it there, because at 95.000 `now + 10` is past the stop time.
+        // sim/docs/spec-isis.md records both corrections.
         CHECK(t.fsm("A", 0, Level::L1)->state == IntfState::DisOther);
         const auto iihs = t.sent_times("A", PduType::L1LanIih);
         REQUIRE(!iihs.empty());
-        CHECK_THAT(iihs.back(), Catch::Matchers::WithinAbs(95.0, 1e-9));
+        CHECK_THAT(iihs.back(), Catch::Matchers::WithinAbs(85.0, 1e-9));
         // Whatever the phase, no PDU goes out at or after the stop time.
         for (const double at : iihs) CHECK(at < 100.0);
         for (const double at : t.sent_times("A", PduType::L1Csnp)) CHECK(at < 100.0);

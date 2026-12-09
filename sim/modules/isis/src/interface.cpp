@@ -277,21 +277,23 @@ void ish_trampoline(void* arg) {
 }  // namespace
 
 void lan_iih_timer_set(IntfFsm& fsm) {
-    if (timer_armed(fsm.lan_iih_timer)) return;
     System& sys = *fsm.system;
-    interface_iih_pdu_send(sys, fsm);
     const double interval = fsm.lan_iih_send_interval;
+    // The efficiency check gates the send as well as the re-arming, so the last IIH of a run
+    // goes out one interval BEFORE the stop time, not at it.
     if (!sim_efficiency_check(sys, interval)) return;
+    if (timer_armed(fsm.lan_iih_timer)) return;
+    interface_iih_pdu_send(sys, fsm);
     const SimTime at = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(interval);
     auto ev = op_intrpt_schedule_call(at, 0, lan_iih_trampoline, &fsm);
     if (ev) fsm.lan_iih_timer = *ev;
 }
 
 void ish_timer_set(Interface& intf, System& sys) {
-    if (timer_armed(intf.ish_timer)) return;
-    interface_ish_pdu_send(sys, intf);
     const double interval = intf.ish_send_interval;
     if (!sim_efficiency_check(sys, interval)) return;
+    if (timer_armed(intf.ish_timer)) return;
+    interface_ish_pdu_send(sys, intf);
     const SimTime at = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(interval);
     auto ev = op_intrpt_schedule_call(at, 0, ish_trampoline, &intf);
     if (ev) intf.ish_timer = *ev;
@@ -310,11 +312,11 @@ void p2p_iih_timer_set(IntfFsm& fsm) {
     Interface& intf = *fsm.intf;
     // The interval and the handle live on the shared parent interface, so whichever level's
     // child arms the chain first wins and the other finds it pending (spec 6.2).
-    if (timer_armed(intf.p2p_iih_timer)) return;
     System& sys = *fsm.system;
-    interface_iih_pdu_send(sys, fsm);
     const double interval = intf.p2p_iih_send_interval;
     if (!sim_efficiency_check(sys, interval)) return;
+    if (timer_armed(intf.p2p_iih_timer)) return;
+    interface_iih_pdu_send(sys, fsm);
     const SimTime at = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(interval);
     auto ev = op_intrpt_schedule_call(at, 0, p2p_iih_trampoline, &fsm);
     if (ev) intf.p2p_iih_timer = *ev;
@@ -329,11 +331,11 @@ void wait_timer_set(IntfFsm& fsm) {
 }
 
 void csnp_timer_set(IntfFsm& fsm) {
-    if (timer_armed(fsm.csnp_timer)) return;
     System& sys = *fsm.system;
-    ls_csnp_pdu_send(sys, fsm);
     const double interval = fsm.csnp_interval;
     if (!sim_efficiency_check(sys, interval)) return;
+    if (timer_armed(fsm.csnp_timer)) return;
+    ls_csnp_pdu_send(sys, fsm);
     const SimTime at = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(interval);
     auto ev = op_intrpt_schedule_call(at, 0, csnp_trampoline, &fsm);
     if (ev) fsm.csnp_timer = *ev;
