@@ -1,0 +1,18 @@
+add_library(netlab_bgp
+    src/constants.cpp
+    src/attrs.cpp
+    src/formats.cpp
+    src/rib.cpp
+    src/decision.cpp)
+target_include_directories(netlab_bgp PUBLIC include)
+target_link_libraries(netlab_bgp PUBLIC netlab_core netlab_kernel netlab_packet netlab_netaddr netlab_process
+    netlab_rng netlab_results netlab_ip netlab_tcp netlab_rtesupport netlab_warnings)
+
+add_executable(netlab_bgp_tests
+    tests/test_attrs.cpp
+    tests/test_formats.cpp
+    tests/test_rib.cpp
+    tests/test_decision.cpp)
+target_include_directories(netlab_bgp_tests PRIVATE tests)
+target_link_libraries(netlab_bgp_tests PRIVATE netlab_bgp Catch2::Catch2WithMain)
+add_test(NAME netlab_bgp_tests COMMAND netlab_bgp_tests)
