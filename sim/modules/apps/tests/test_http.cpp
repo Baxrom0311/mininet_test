@@ -2,6 +2,7 @@
 // abandonment and server repeats - acceptance tests 22 to 25 of spec 19.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <vector>
 
 #include "appnet.hpp"
 
@@ -181,4 +182,18 @@ TEST_CASE("HTTP 1.1 pipelining requests only N objects at a time", "[http]") {
     // one connection only (HTTP 1.1 reuse)
     const auto load = sc.values(sc.server.app, "Server Performance.Load (tasks/sec)");
     for (double v : load) CHECK(v <= 1);
+    // The batching itself: the 350-byte requests leave in groups, a batch only once the
+    // previous one is back, so the groups are separated by a round trip. Without this the
+    // assertions above are identical whether the limit is honoured or ignored.
+    std::vector<double> request_times;
+    for (const auto& s : sc.stat(sc.client.app, "Client Http.Traffic Sent (bytes/sec)", 0))
+        if (s.value == 350) request_times.push_back(s.time.seconds());
+    std::vector<int> groups;
+    for (std::size_t i = 0; i < request_times.size(); ++i) {
+        if (i == 0 || request_times[i] - request_times[i - 1] > 1e-6)
+            groups.push_back(1);
+        else
+            ++groups.back();
+    }
+    CHECK(groups == std::vector<int>{1, 2, 2, 1});  // header, then 2 + 2 + 1
 }
