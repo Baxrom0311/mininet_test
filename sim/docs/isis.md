@@ -108,16 +108,20 @@ Neither is ever read for a decision.
 
 ## Tests
 
-`netlab_isis_tests`, 100 cases. Unit tests for the identifier comparisons and NET parsing, every
+`netlab_isis_tests`, 107 cases, 1291 assertions. Unit tests for the identifier comparisons and NET parsing, every
 TLV length formula and the whole T-17 size table, the header check, the serialisation round trip,
 and the graph package (simplex edges, equal-cost sets, zero-weight pseudonode merging, the
 consider callback, insertion-order independence). Integration tests on real topologies, each with
 hand-computed event times and costs: T-1 to T-3, T-5 to T-10, T-12, T-12b, T-13 to T-20, T-21 to
-T-27, T-28 to T-33 and the determinism test T-34 over 1/2/4 partitions and 1/2/4/8 threads.
+T-27, T-28 to T-33 and the determinism test T-34 over 1/2/4 partitions and 1/2/4/8 threads,
+plus the administrative weight with its per-prefix override, a redistribution interrupt that
+arrives before the start time, and a four-router diamond whose route table, failure time
+(60.000 + 0.1 + 0.5) and recovery are all hand-computed.
 
 Where a prediction in §22 turned out to be wrong, the test asserts the behaviour that the
 reference sources show and §24 records the correction: T-6 (the DIS's hello rate and holding
-time), T-15 (three CSNPs, not four) and T-33 (95.000 on a LAN).
+time), T-15 (three CSNPs, not four) and T-33 (the last PDU at 80.000 on a point-to-point circuit and
+85.000 on a LAN, not 90.000).
 
 ## Open items
 
