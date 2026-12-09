@@ -1,5 +1,6 @@
 #include "netlab/process/attributes.hpp"
 
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -70,6 +71,22 @@ std::optional<double> attr_as_double(const AttrValue& v) {
         case 3: return static_cast<double>(std::get<3>(v));
     }
     return std::nullopt;
+}
+
+std::optional<bool> attr_as_toggle(const AttrValue& v) {
+    if (v.index() == 2) {
+        std::string s = std::get<2>(v);
+        std::size_t b = s.find_first_not_of(" \t");
+        std::size_t e = s.find_last_not_of(" \t");
+        s = b == std::string::npos ? std::string{} : s.substr(b, e - b + 1);
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (s == "enabled" || s == "true" || s == "yes" || s == "on" || s == "1") return true;
+        if (s == "disabled" || s == "false" || s == "no" || s == "off" || s == "0") return false;
+        return std::nullopt;
+    }
+    auto i = attr_as_int(v);
+    if (!i) return std::nullopt;
+    return *i != 0;
 }
 
 std::optional<std::string> attr_as_string(const AttrValue& v) { return attr_to_string(v); }

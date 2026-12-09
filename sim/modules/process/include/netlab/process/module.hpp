@@ -35,15 +35,19 @@ struct StreamAttrs {
     IntrptMethod method = IntrptMethod::Scheduled;  // Forced: destination invoked at once on op_pk_send
 };
 
+// Statistic-wire triggers, named after the wire's OPNET attributes ("rising edge trigger",
+// "falling edge trigger", "repeated value trigger", "zero crossing trigger", "low threshold
+// trigger", "high threshold trigger"). A threshold is enabled by holding a value other than
+// the disabled sentinel -1e100, which is what the shipped node models store for an unset one.
 struct StatwireTriggers {
     bool rising = true;
     bool falling = true;
     bool repeated = false;
     bool zero_crossing = false;
-    bool low_threshold = false;
-    bool high_threshold = false;
-    double low = 0;
-    double high = 0;
+    double low = kDisabledDouble;
+    double high = kDisabledDouble;
+    bool low_enabled() const { return low != kDisabledDouble; }
+    bool high_enabled() const { return high != kDisabledDouble; }
 };
 
 struct StatwireAttrs {
@@ -319,6 +323,8 @@ public:
     KpResult<ObjId> add_row(ObjId compound);
 
     // attributes
+    // Writing an attribute of a stream or statistic wire updates the live object (its triggers,
+    // thresholds, delay or interrupt method), the way a model rewrites them at run time.
     void set_attr(ObjId obj, std::string_view name, AttrValue v);
     std::optional<AttrValue> attr(ObjId obj, std::string_view name) const;
     bool attr_exists(ObjId obj, std::string_view name) const;
@@ -401,6 +407,8 @@ private:
     KpStatus connect_kernel(ProcessorModule& a, ProcessorModule& b, SimTime delay);
     KpStatus post_type(ProcessorModule& m, SimTime at, IntrptType t, int code, ObjId source, kernel::Priority prio);
     KpStatus post_failure(ObjId obj, SimTime at, bool recover);
+    void apply_statwire_attr(ObjId wire, std::string_view name, const AttrValue& v);
+    void apply_stream_attr(ObjId stream, std::string_view name, const AttrValue& v);
 
     NetworkConfig cfg_;
     std::unique_ptr<kernel::Simulation> sim_;

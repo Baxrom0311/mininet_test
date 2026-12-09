@@ -38,6 +38,8 @@ std::optional<std::int64_t> attr_as_int(const AttrValue& v);
 std::optional<double> attr_as_double(const AttrValue& v);
 std::optional<std::string> attr_as_string(const AttrValue& v);
 std::optional<ObjId> attr_as_objid(const AttrValue& v);
+// enabled/disabled, true/false, yes/no, on/off or a number (0 = off).
+std::optional<bool> attr_as_toggle(const AttrValue& v);
 std::string attr_to_string(const AttrValue& v);
 
 }  // namespace netlab::process

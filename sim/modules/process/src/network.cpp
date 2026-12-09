@@ -115,6 +115,11 @@ KpResult<ObjId> Network::add_stream(ObjId from, ObjId to, StreamAttrs attrs) {
         return kp_fail(r.error());
     if (auto r = b->add_in_stream(attrs.dest_index, id, from, attrs.src_index); !r) return kp_fail(r.error());
     streams_[id] = StreamRec{from, to, attrs};
+    attrs_->set(id, "src stream", AttrValue{static_cast<std::int64_t>(attrs.src_index)});
+    attrs_->set(id, "dest stream", AttrValue{static_cast<std::int64_t>(attrs.dest_index)});
+    attrs_->set(id, "delay", AttrValue{attrs.delay.seconds()});
+    attrs_->set(id, "interrupt method",
+                AttrValue{std::string(attrs.method == IntrptMethod::Forced ? "forced" : "scheduled")});
     if (auto r = connect_kernel(*a, *b, attrs.delay); !r) return kp_fail(r.error());
     return id;
 }
@@ -136,6 +141,18 @@ KpResult<ObjId> Network::add_statwire(ObjId from, ObjId to, StatwireAttrs attrs)
         return kp_fail(r.error());
     if (auto r = b->add_in_statwire(attrs.dest_index, id, from); !r) return kp_fail(r.error());
     wires_[id] = WireRec{from, to, attrs};
+    const auto toggle = [](bool on) { return AttrValue{std::string(on ? "enabled" : "disabled")}; };
+    attrs_->set(id, "src stat", AttrValue{attrs.src_stat});
+    attrs_->set(id, "dest stat", AttrValue{"instat [" + std::to_string(attrs.dest_index) + "]"});
+    attrs_->set(id, "delay", AttrValue{attrs.delay.seconds()});
+    attrs_->set(id, "interrupt method",
+                AttrValue{std::string(attrs.method == IntrptMethod::Forced ? "forced" : "scheduled")});
+    attrs_->set(id, "rising edge trigger", toggle(attrs.triggers.rising));
+    attrs_->set(id, "falling edge trigger", toggle(attrs.triggers.falling));
+    attrs_->set(id, "repeated value trigger", toggle(attrs.triggers.repeated));
+    attrs_->set(id, "zero crossing trigger", toggle(attrs.triggers.zero_crossing));
+    attrs_->set(id, "low threshold trigger", AttrValue{attrs.triggers.low});
+    attrs_->set(id, "high threshold trigger", AttrValue{attrs.triggers.high});
     if (auto r = connect_kernel(*a, *b, attrs.delay); !r) return kp_fail(r.error());
     return id;
 }
@@ -157,7 +174,64 @@ KpResult<ObjId> Network::add_row(ObjId compound) {
 
 // ---- attributes ------------------------------------------------------------------------------
 
-void Network::set_attr(ObjId obj, std::string_view name, AttrValue v) { attrs_->set(obj, name, std::move(v)); }
+void Network::set_attr(ObjId obj, std::string_view name, AttrValue v) {
+    attrs_->set(obj, name, v);
+    if (!valid(obj)) return;
+    if (objects_[obj].type == ObjType::Statwire) apply_statwire_attr(obj, name, v);
+    if (objects_[obj].type == ObjType::Stream) apply_stream_attr(obj, name, v);
+}
+
+// Statistic-wire attributes a model may read or rewrite at run time (the WLAN and Ethernet MAC
+// models do both). The wire object holds them; this keeps the owning module's copy in step.
+void Network::apply_statwire_attr(ObjId wire, std::string_view name, const AttrValue& v) {
+    auto it = wires_.find(wire);
+    if (it == wires_.end()) return;
+    ProcessorModule* src = module(it->second.from);
+    if (!src) return;
+    for (auto& w : src->wires_out_) {
+        if (w.wire != wire) continue;
+        StatwireTriggers& t = w.trig;
+        if (name == "rising edge trigger") {
+            if (auto b = attr_as_toggle(v)) t.rising = *b;
+        } else if (name == "falling edge trigger") {
+            if (auto b = attr_as_toggle(v)) t.falling = *b;
+        } else if (name == "repeated value trigger") {
+            if (auto b = attr_as_toggle(v)) t.repeated = *b;
+        } else if (name == "zero crossing trigger") {
+            if (auto b = attr_as_toggle(v)) t.zero_crossing = *b;
+        } else if (name == "low threshold trigger") {
+            if (auto d = attr_as_double(v)) t.low = *d;
+        } else if (name == "high threshold trigger") {
+            if (auto d = attr_as_double(v)) t.high = *d;
+        } else if (name == "delay") {
+            if (auto d = attr_as_double(v); d && *d >= 0) w.delay = SimTime::from_seconds(*d);
+        } else if (name == "interrupt method") {
+            if (auto str = attr_as_string(v))
+                w.method = *str == "forced" ? IntrptMethod::Forced : IntrptMethod::Scheduled;
+        }
+        it->second.attrs.triggers = w.trig;
+        it->second.attrs.delay = w.delay;
+        it->second.attrs.method = w.method;
+    }
+}
+
+void Network::apply_stream_attr(ObjId stream_id, std::string_view name, const AttrValue& v) {
+    auto it = streams_.find(stream_id);
+    if (it == streams_.end()) return;
+    ProcessorModule* src = module(it->second.from);
+    if (!src) return;
+    for (auto& o : src->out_) {
+        if (o.stream != stream_id) continue;
+        if (name == "delay") {
+            if (auto d = attr_as_double(v); d && *d >= 0) o.delay = SimTime::from_seconds(*d);
+        } else if (name == "interrupt method") {
+            if (auto str = attr_as_string(v))
+                o.method = *str == "forced" ? IntrptMethod::Forced : IntrptMethod::Scheduled;
+        }
+        it->second.attrs.delay = o.delay;
+        it->second.attrs.method = o.method;
+    }
+}
 std::optional<AttrValue> Network::attr(ObjId obj, std::string_view name) const { return attrs_->get(obj, name); }
 bool Network::attr_exists(ObjId obj, std::string_view name) const { return attrs_->exists(obj, name); }
 void Network::set_sim_attr(std::string_view name, AttrValue v) { sim_attrs_[std::string(name)] = std::move(v); }

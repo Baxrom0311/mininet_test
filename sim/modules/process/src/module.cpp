@@ -695,8 +695,8 @@ void ProcessorModule::stat_wires_evaluate(int stat_index, double old_v, double n
         const bool fire = (t.rising && new_v > old_v) || (t.falling && new_v < old_v) ||
                           (t.repeated && new_v == old_v) ||
                           (t.zero_crossing && ((old_v < 0 && new_v >= 0) || (old_v > 0 && new_v <= 0))) ||
-                          (t.low_threshold && old_v >= t.low && new_v < t.low) ||
-                          (t.high_threshold && old_v <= t.high && new_v > t.high);
+                          (t.low_enabled() && old_v > t.low && new_v <= t.low) ||
+                          (t.high_enabled() && old_v < t.high && new_v >= t.high);
         if (!fire) continue;
         ProcessorModule* dest = net_->module(w.dest_module);
         if (!dest) continue;

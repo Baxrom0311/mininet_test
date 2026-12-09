@@ -191,11 +191,19 @@ TEST_CASE("statistic wires evaluate triggers against the previous value (initial
     StatwireTriggers zero{.rising = false, .falling = false, .zero_crossing = true};
     CHECK(run_statwire(zero, {}, IntrptMethod::Scheduled, false) == std::vector<double>{0.0, 0.0});
 
-    StatwireTriggers high{.rising = false, .falling = false, .high_threshold = true, .high = 3.0};
+    StatwireTriggers high{.rising = false, .falling = false, .high = 3.0};
     CHECK(run_statwire(high, {}, IntrptMethod::Forced, false) == std::vector<double>{5.0});
 
-    StatwireTriggers low{.rising = false, .falling = false, .low_threshold = true, .low = 3.0};
+    StatwireTriggers low{.rising = false, .falling = false, .low = 3.0};
     CHECK(run_statwire(low, {}, IntrptMethod::Forced, false) == std::vector<double>{2.0});
+
+    // The threshold is crossed when the new value *reaches* it: the Ethernet MAC reads a boolean
+    // collision statistic through a wire whose high threshold trigger is 1.0, and the only
+    // transition there is 0 -> 1, so the boundary has to count (sequence 0,1,1,0,-1,0,5,2).
+    StatwireTriggers bool_high{.rising = false, .falling = false, .high = 1.0};
+    CHECK(run_statwire(bool_high, {}, IntrptMethod::Forced, false) == std::vector<double>{1.0, 5.0});
+    StatwireTriggers bool_low{.rising = false, .falling = false, .low = 0.0};
+    CHECK(run_statwire(bool_low, {}, IntrptMethod::Forced, false) == std::vector<double>{0.0});
 
     StatwireTriggers none{.rising = false, .falling = false};
     CHECK(run_statwire(none, {}, IntrptMethod::Scheduled, false).empty());
@@ -641,4 +649,44 @@ TEST_CASE("module interrupt settings are readable as attributes") {
     CHECK(*net.attr(bm, "intrpt interval") == AttrValue{kDisabledDouble});
     CHECK(*net.attr(bm, "begsim intrpt") == AttrValue{std::int64_t{0}});
     (void)b;
+}
+
+TEST_CASE("statistic-wire triggers are attributes of the wire and can be rewritten at run time") {
+    Network net({.seed = 1});
+    std::vector<Event> log;
+    auto s = add_scripted(net, "s");
+    auto d = add_scripted(net, "d", &log);
+    const ObjId sm = add_proc(net, "n", "s", "s");
+    const ObjId dm = add_proc(net, "n", "d", "d");
+    // defaults: rising + falling on, the rest off, both thresholds at the disabled sentinel
+    const ObjId wire = *net.add_statwire(sm, dm, StatwireAttrs{.src_stat = "Test.Level", .dest_index = 1});
+    CHECK(*net.attr(wire, "rising edge trigger") == AttrValue{std::string("enabled")});
+    CHECK(*net.attr(wire, "repeated value trigger") == AttrValue{std::string("disabled")});
+    CHECK(*net.attr(wire, "low threshold trigger") == AttrValue{kDisabledDouble});
+    CHECK(*net.attr(wire, "high threshold trigger") == AttrValue{kDisabledDouble});
+    CHECK(*net.attr(wire, "src stat") == AttrValue{std::string("Test.Level")});
+    CHECK(*net.attr(wire, "dest stat") == AttrValue{std::string("instat [1]")});
+
+    Stathandle h;
+    s->on_init = [&](Process&) {
+        h = *op_stat_reg("Test.Level", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL);
+        // the destination configures the wire it reads, as the WLAN and Ethernet MACs do
+        double before = 0;
+        REQUIRE(op_ima_obj_attr_get(wire, "high threshold trigger", before));
+        CHECK(before == OPC_DBL_INVALID);
+        REQUIRE(op_ima_obj_attr_set_str(wire, "rising edge trigger", "disabled"));
+        REQUIRE(op_ima_obj_attr_set_str(wire, "falling edge trigger", "disabled"));
+        REQUIRE(op_ima_obj_attr_set_dbl(wire, "high threshold trigger", 1.0));
+        REQUIRE(op_intrpt_schedule_self(ms(100), 0));
+    };
+    s->on_intrpt = [&](Process&, const Interrupt&) {
+        for (double v : {0.0, 1.0, 1.0, 0.0}) REQUIRE(op_stat_write(h, v));
+    };
+    REQUIRE(net.run_until(sec(1)));
+    REQUIRE(net.errors().empty());
+    std::vector<double> vals;
+    for (const Event& e : log)
+        if (e.type == IntrptType::Stat) vals.push_back(e.stat_value);
+    CHECK(vals == std::vector<double>{1.0});  // exactly one crossing of the boolean threshold
+    CHECK(*net.attr(wire, "high threshold trigger") == AttrValue{1.0});
 }
