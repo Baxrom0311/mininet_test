@@ -8,6 +8,26 @@ Never copy or transliterate them. Study behaviour (public docs, observable resul
 then implement independently. No OPNET file may be added to this repo. Reference notes live
 outside the repo (docs/opnet-study, untracked). Do not paste long excerpts of them into code/comments.
 
+## Third-party and open-source code (non-negotiable)
+Other simulators and stacks are mature and tempting. The rule is: **study and test against them,
+never copy from them.**
+- **Never** take code, model code or documentation text from ns-3 (GPLv2), OMNeT++ (Academic
+  Public License, commercial use needs OMNEST), INET (LGPL), FRR/BIRD/Quagga, the Linux kernel or
+  any other copyleft project. Copying would force this product to be released under their licence
+  or make it unlicensable. Reading them for understanding carries the same clean-room discipline
+  as OPNET: facts yes, expression no.
+- Permissively licensed sources (BSD, ISC, MIT, Apache-2: FreeBSD's stack, lwIP, OpenBGPD,
+  Open vSwitch) may be used ONLY as isolated files under `sim/third_party/<name>/` with the
+  upstream licence text kept verbatim, listed in the module's docs, and never merged into our own
+  model code. Even then, prefer our own implementation wherever OPNET parity constrains the
+  behaviour: their code is correct for the real world, not identical to OPNET's model.
+- What IS free to take from anywhere: protocol facts from RFCs and IEEE/ITU standards, known-answer
+  test vectors, and the *knowledge* of edge cases their bug trackers document. Turn those into our
+  own tests.
+- Open simulators are valuable as an independent oracle: running ns-3 or OMNeT++/INET on the server
+  and comparing aggregate numbers is allowed and encouraged (see sim/docs/validation.md). Running
+  them is not copying them.
+
 ## Layout
 `sim/modules/<name>/{CMakeLists.txt, include/netlab/<name>/, src/, tests/}`.
 Root CMake auto-adds every module. Each module defines library `netlab_<name>` and tests
