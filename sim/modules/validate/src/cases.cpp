@@ -26,6 +26,14 @@ StatTarget stat(std::string owner, std::string name, Reduction red, std::string 
     return t;
 }
 
+StatTarget derived_stat(std::string owner, std::string name, Reduction red, std::string title, std::string unit,
+                        EquivalenceBand band, std::string comment) {
+    StatTarget t = stat(std::move(owner), std::move(name), red, std::move(title), std::move(unit), band, {},
+                        std::move(comment));
+    t.derived = true;
+    return t;
+}
+
 // ---- 1. point-to-point link -------------------------------------------------------------------
 ValidationCase ptp_link() {
     ValidationCase c;
@@ -90,6 +98,12 @@ ValidationCase mm1_queue() {
         stat("srv.sink", "Traffic Sink.Traffic Received (packets/sec)", Reduction::SumPerTime, "packet rate",
              "packets/sec", EquivalenceBand{.relative = 0.03}, "...sink.Traffic Sink.Traffic Received (packets/sec)",
              "lambda"),
+        derived_stat("mm1", "Harness.Mean number in system (packets)", Reduction::TimeAverage,
+                     "mean number in system", "packets", EquivalenceBand{.relative = 0.10},
+                     "L = rho/(1-rho), plus lambda * 1 ms in transit on the stream. The runner computes it as the "
+                     "time average of (packets sent by the generator) - (packets received by the sink) over the "
+                     "measurement window, from those two statistics' own sample series; no single module publishes "
+                     "it, so it is a derived number and has no one-to-one counterpart on the reference side."),
     };
     c.opnet_note =
         "Equivalent reference scenario: the standard simple_source -> acb_fifo -> sink example "
@@ -110,7 +124,7 @@ ValidationCase aloha_bus() {
         "period is two packet times and the medium behaves as unslotted ALOHA. Closed form with "
         "offered load G (in packets per packet time): useful throughput S = G exp(-2G) and loss "
         "ratio 1 - exp(-2G). This is the collision-detection case we can run before a CSMA/CD MAC "
-        "exists; see the pending ethernet case for the real thing.";
+        "exists; a CSMA/CD case belongs here once the ethernet module lands.";
     c.model.kind = ModelKind::Builtin;
     c.model.builder = "aloha-bus";
     c.model.params = {

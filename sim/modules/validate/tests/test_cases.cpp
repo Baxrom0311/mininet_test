@@ -36,6 +36,11 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = 1.0 / (mu - lambda) + p.at("stream_delay_s");
         out["srv.sink|Traffic Sink.Traffic Received (bits/sec)|sum-per-time"] = lambda * size;
         out["srv.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time"] = lambda;
+        // Little's law: the mean number in the system is lambda times the mean time spent in it,
+        // and the time in the system here includes the 1 ms stream, exactly as the delay reference
+        // does. For M/M/1 that is rho/(1-rho) plus lambda * the stream delay.
+        out["mm1|Harness.Mean number in system (packets)|time-average"] =
+            lambda * (1.0 / (mu - lambda) + p.at("stream_delay_s"));
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -81,8 +86,12 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(t.unit.empty());
             CHECK(t.band.declared());
             // Every statistic must name its counterpart on the reference side, otherwise the
-            // OPNET capture cannot be reproduced later.
-            CHECK_FALSE(t.opnet_pattern.empty());
+            // OPNET capture cannot be reproduced later - unless it is a number the harness derives
+            // from several statistics, which has no single counterpart and must say so.
+            if (t.derived)
+                CHECK_FALSE(t.comment.empty());
+            else
+                CHECK_FALSE(t.opnet_pattern.empty());
         }
         if (c.state == CaseState::Pending) {
             ++pending;
@@ -142,7 +151,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 7);
+    CHECK(checked == 8);
 }
 
 TEST_CASE("a case definition that cannot be compared is refused", "[validate][cases]") {

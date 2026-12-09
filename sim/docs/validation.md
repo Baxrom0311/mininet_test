@@ -118,6 +118,13 @@ that turns the sample series into one number over the measurement window:
 A statistic key is written `owner|name|reduction`, e.g.
 `srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean`.
 
+Most numbers come straight out of the run directory. A few cannot: the mean number of packets in
+the system, for instance, is the difference of two counting processes that live in different
+modules, so no single statistic carries it. A runner may compute such a quantity itself and hand it
+over in `RunOutcome::derived`, keyed by the same statistic key; the case marks that statistic
+`derived` and its `comment` must say how it is built. A derived number keeps its analytic reference
+and is skipped by the capture step, because it has no one-to-one counterpart to export.
+
 Reductions are the bridge to the reference simulator: its own analysis tool can produce the same
 quantities for the same window, so our number and its number mean the same thing. A reduction that
 has nothing to work with (`mean` of an empty window) is an **error**, never a silent zero -
@@ -227,7 +234,7 @@ in hand.
 | case | what it checks | reference | verdict today |
 |---|---|---|---|
 | `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: link throughput and end-to-end delay. Also covers the `.nlm` path (the model is written, read back and instantiated). | analytic, **exact** (100000 bits/s; 1 ms transmission + 2 ms propagation) | pass |
-| `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, throughput = λ) | pass |
+| `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |

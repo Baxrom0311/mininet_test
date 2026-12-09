@@ -231,7 +231,15 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
     CHECK(ref->meta_value("net_name") == "demo-mm1");
     CHECK_FALSE(ref->meta_value("command").empty());  // provenance: exactly what was run
     CHECK_FALSE(ref->meta_value("captured-by").empty());
-    REQUIRE(ref->entries.size() == c.stats.size());
+    // Harness-derived numbers are skipped: they have no single counterpart to export and keep
+    // their analytic reference.
+    std::size_t capturable = 0;
+    for (const auto& t : c.stats)
+        if (!t.derived) ++capturable;
+    CHECK(capturable + 1 == c.stats.size());
+    REQUIRE(ref->entries.size() == capturable);
+    for (const auto& t : c.stats)
+        if (t.derived) CHECK(ref->find(t.key.to_string()) == nullptr);
 
     // The numbers the double produced, reduced over the case's measurement window.
     const ReferenceEntry* delay = ref->find("srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean");
@@ -258,6 +266,14 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
         REQUIRE_FALSE(r.has_value());
         INFO(r.error().message);
         CHECK(r.error().message.find("reference scenario") != std::string::npos);
+    }
+    SECTION("a case with nothing but derived statistics has nothing to capture") {
+        ValidationCase all_derived = c;
+        for (auto& t : all_derived.stats) t.derived = true;
+        auto r = capture_reference(all_derived, reference_root, o);
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("nothing to capture") != std::string::npos);
     }
     SECTION("a statistic without a reference-side pattern cannot be captured") {
         ValidationCase no_pattern = c;

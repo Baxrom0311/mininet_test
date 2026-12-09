@@ -222,11 +222,17 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
                                                "scenario in the reference simulator first");
     std::vector<StatMapping> mappings;
     for (const auto& t : c.stats) {
+        // A derived number is built by our runner out of several statistics and has no single
+        // counterpart to export; it keeps its analytic reference.
+        if (t.derived) continue;
         if (t.opnet_pattern.empty())
             return fail(Errc::InvalidArgument,
                         "case '" + c.id + "': statistic '" + t.key.to_string() + "' has no reference-side pattern");
         mappings.push_back(StatMapping{t.opnet_pattern, t.key});
     }
+    if (mappings.empty())
+        return fail(Errc::InvalidArgument,
+                    "case '" + c.id + "': every statistic is harness-derived, there is nothing to capture");
     FetchRequest req;
     req.scenario = c.opnet_scenario;
     req.seeds = c.seeds;

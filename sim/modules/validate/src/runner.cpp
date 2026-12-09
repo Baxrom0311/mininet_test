@@ -297,6 +297,49 @@ Result<RunOutcome> run_mm1(const RunRequest& rq) {
     out.seed = rq.seed;
     out.dir = rq.out_dir;
     out.events = net.sim().events_executed();
+
+    // The mean number in the system is not a statistic of any one module: it is the difference of
+    // two counting processes that live in different modules. The runner builds it from their own
+    // sample series, time-averaged over the measurement window, and hands it over as a derived
+    // number (see the case's comment on that statistic).
+    const Window win = c.window();
+    std::vector<SimTime> arrivals, departures;
+    if (const auto* a = net.local_stat(*src, "Generator.Traffic Sent (packets/sec)"))
+        for (const auto& s : *a)
+            if (s.value == 1.0) arrivals.push_back(s.time);  // the source writes 1 then 0 per packet
+    if (const auto* d = net.local_stat(*sink, "Traffic Sink.Traffic Received (packets)"))
+        for (const auto& s : *d) departures.push_back(s.time);
+    if (!arrivals.empty() && !departures.empty()) {
+        std::size_t ia = 0, id = 0;
+        std::int64_t n = 0;
+        while (ia < arrivals.size() && arrivals[ia] < win.start) {
+            ++ia;
+            ++n;
+        }
+        while (id < departures.size() && departures[id] < win.start) {
+            ++id;
+            --n;
+        }
+        double area = 0;
+        SimTime last = win.start;
+        while (ia < arrivals.size() || id < departures.size()) {
+            const bool take_arrival =
+                id >= departures.size() || (ia < arrivals.size() && arrivals[ia] <= departures[id]);
+            const SimTime t = take_arrival ? arrivals[ia] : departures[id];
+            if (t > win.end) break;
+            area += static_cast<double>(n) * (t - last).seconds();
+            last = t;
+            if (take_arrival) {
+                ++n;
+                ++ia;
+            } else {
+                --n;
+                ++id;
+            }
+        }
+        area += static_cast<double>(n) * (win.end - last).seconds();
+        out.derived["mm1|Harness.Mean number in system (packets)|time-average"] = area / win.length_s();
+    }
     return out;
 }
 
@@ -384,7 +427,7 @@ RunnerRegistry builtin_runners() {
 Result<std::map<std::string, double>> measure_run(const ValidationCase& c, const RunOutcome& o) {
     auto reader = results::RunReader::open(o.dir);
     if (!reader) return fail(Errc::Io, "cannot open run directory " + o.dir.string() + ": " + reader.error().message);
-    const Window w = c.window();
+    const Window win = c.window();
     std::map<std::string, double> out;
     for (const auto& t : c.stats) {
         const std::string key = t.key.to_string();
@@ -402,7 +445,7 @@ Result<std::map<std::string, double>> measure_run(const ValidationCase& c, const
         std::vector<Sample> samples;
         samples.reserve(static_cast<std::size_t>(v->size()));
         v->for_each([&](std::int64_t t_ps, double value) { samples.push_back(Sample{SimTime::from_ps(t_ps), value}); });
-        auto value = reduce(t.key.reduction, samples, w);
+        auto value = reduce(t.key.reduction, samples, win);
         if (!value) return fail(value.error().code, "run " + std::to_string(o.seed) + ", '" + key + "': " + value.error().message);
         out[key] = *value;
     }

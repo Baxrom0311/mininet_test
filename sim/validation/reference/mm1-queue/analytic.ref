@@ -7,9 +7,12 @@ source analytic
 meta derivation Closed form for M/M/1 in steady state. Arrivals are Poisson with rate lambda = 7.03125 /s; packet sizes are exponential with mean S = 1024 bits and the server works at R = 9600 bit/s, so service times are exponential with mean S/R and mu = R/S = 9.375 /s. rho = lambda/mu = 0.75 < 1.
 meta sojourn W = 1/(mu - lambda) = 32/75 s = 0.426666... s. The compared statistic is measured at the sink, behind the 1 ms source-to-queue stream, so the reference is W + 0.001 s.
 meta throughput In steady state everything that arrives departs: lambda * S = 7200 bits/s and lambda = 7.03125 packets/s. Packets still in the system at the end of the window are not counted, a deficit of about E[L] = 3 packets in 1800 s (0.02%), far inside the band.
+meta occupancy Little's law: the mean number in the system is lambda times the mean time spent in it, so L = rho/(1-rho) + lambda * 0.001 s = 3.00703. Our number is the time average of (packets sent by the generator) - (packets received by the sink) over the window, so it counts the packet in transit on the 1 ms stream as well, which is why the stream delay appears here too.
 meta caveat The estimators are unbiased only asymptotically; the 200 s warm-up and the 1800 s window leave a residual transient bias well below the declared bands.
 meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes all three numbers from the case parameters.
 meta author netlab validate module, 2026-12-09
+
+value "mm1|Harness.Mean number in system (packets)|time-average" 3.0070312500000003
 
 value "srv.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 0.42766666666666669
 

@@ -44,6 +44,11 @@ struct StatTarget {
     // Hierarchical statistic pattern for the reference simulator's vector export, so the OPNET
     // side knows which statistic produces this number. Empty while the case has no OPNET side.
     std::string opnet_pattern;
+    // True when the runner computes this number itself (RunOutcome::derived) instead of reading it
+    // out of the run directory, because it is not a statistic any single module publishes - a
+    // quantity spanning two modules, say. Such a number has no single counterpart on the reference
+    // side either, so the capture step skips it and `comment` must say how it is built.
+    bool derived = false;
     std::string comment;
 };
 
