@@ -179,6 +179,40 @@ TEST_CASE("a second passive session on a bound port is marked bound and binds UD
     CHECK(tpal_globals(net).service_count() == 2);
 }
 
+TEST_CASE("the statistic names are exactly the fourteen of the spec, case included") {
+    // Acceptance test 33: the names must match byte for byte. The UDP module's four have
+    // capitals ("Packets/Sec"), TPAL's ten do not ("packets/sec").
+    NetworkConfig cfg;
+    Network net(cfg);
+    REQUIRE(register_udp(net));
+    auto hooks = std::make_shared<AppHooks>();
+    register_test_models(net, "app", hooks);
+    auto n = add_node(net, "host", "10.0.0.1", "app", 0, false);
+    REQUIRE(net.run_until(SimTime::from_seconds(1)));
+
+    const auto names_of = [&net](ObjId module) {
+        std::vector<std::string> out;
+        const auto* m = net.module(module);
+        REQUIRE(m != nullptr);
+        for (const auto& s : m->stats()) {
+            CHECK(s.scope == StatScope::Local);  // every statistic of these two layers is local
+            CHECK(s.dim_index == kStatIndexNone);
+            out.push_back(s.name);
+        }
+        return out;
+    };
+
+    CHECK(names_of(n.udp) == std::vector<std::string>{
+                                 "UDP.Traffic Sent (Packets/Sec)", "UDP.Traffic Sent (Bytes/Sec)",
+                                 "UDP.Traffic Received (Packets/Sec)", "UDP.Traffic Received (Bytes/Sec)"});
+    CHECK(names_of(n.tpal) == std::vector<std::string>{
+                                  "UDP.Number of Sessions over UDP", "UDP.Session Send Rate (packets)",
+                                  "UDP.Session Send Rate (bytes)", "UDP.Session Send Rate (packets/sec)",
+                                  "UDP.Session Send Rate (bytes/sec)", "UDP.Session Receive Rate (packets)",
+                                  "UDP.Session Receive Rate (bytes)", "UDP.Session Receive Rate (packets/sec)",
+                                  "UDP.Session Receive Rate (bytes/sec)", "UDP.Session Delay (sec)"});
+}
+
 TEST_CASE("register_udp gives each network its own tables") {
     // The simulation-wide tables are per network, and a network built at a reused address must
     // not inherit the previous one's services or addresses.
