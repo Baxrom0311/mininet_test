@@ -24,6 +24,9 @@ using netaddr::Ipv4Address;
 inline SimTime sec(double s) { return SimTime::from_seconds(s); }
 
 inline constexpr std::string_view kPduFormat = "udp_test_pdu";
+// The "inet" form of the encapsulation request: the same fields `ip_encap` reads, with the two
+// addresses as canonical text. This is the shape the transport layer installs.
+inline constexpr std::string_view kInetReqFormat = "inet_encap_req_test";
 
 // Interrupt-code stride between two scripted transmissions: code = spec index * stride +
 // repetition. A `count` at or above the stride is rejected rather than silently folded.
@@ -44,6 +47,10 @@ struct SendSpec {
     int count = 1;
     double interval = 0;
     std::int32_t protocol_override = proto::unspecified;  // ICI is built for the app's protocol
+    // Install the request ICI in the "inet" form, whose addresses are canonical text rather than
+    // int32 (the form the transport layer fills for a protocol that may carry either address
+    // family). `ip_encap` must accept both.
+    bool inet_addresses = false;
 };
 
 struct Rx {
@@ -140,18 +147,23 @@ private:
         (void)pdu->set_uint("src_port", s.src_port);
         (void)pdu->set_uint("dest_port", s.dest_port);
         pdu->set_abstract_size(s.payload_bits);
-        auto ici = op_ici_create(fmt_name::encap_req_v4);
+        auto ici = op_ici_create(s.inet_addresses ? kInetReqFormat : fmt_name::encap_req_v4);
         if (!ici) {
             (void)op_pk_destroy(*pdu);
             return;
         }
         auto dest = Ipv4Address::parse(s.dest).value_or(Ipv4Address{});
-        (void)op_ici_attr_set_int64(*ici, "dest_addr", static_cast<std::int64_t>(dest.value()));
-        if (s.src.empty()) {
-            (void)op_ici_attr_set_int64(*ici, "src_addr", -16843010);
+        if (s.inet_addresses) {
+            (void)op_ici_attr_set_str(*ici, "dest_addr", dest.to_string());
+            (void)op_ici_attr_set_str(*ici, "src_addr", s.src);
         } else {
-            auto src = Ipv4Address::parse(s.src).value_or(Ipv4Address{});
-            (void)op_ici_attr_set_int64(*ici, "src_addr", static_cast<std::int64_t>(src.value()));
+            (void)op_ici_attr_set_int64(*ici, "dest_addr", static_cast<std::int64_t>(dest.value()));
+            if (s.src.empty()) {
+                (void)op_ici_attr_set_int64(*ici, "src_addr", -16843010);
+            } else {
+                auto src = Ipv4Address::parse(s.src).value_or(Ipv4Address{});
+                (void)op_ici_attr_set_int64(*ici, "src_addr", static_cast<std::int64_t>(src.value()));
+            }
         }
         (void)op_ici_attr_set_int32(*ici, "Type of Service", static_cast<std::int32_t>(s.tos));
         (void)op_ici_attr_set_int32(*ici, "TTL", s.ttl);
@@ -190,6 +202,14 @@ public:
         d.name = std::string(kPduFormat);
         d.fields = {packet::FieldDef::uint_("src_port", 16), packet::FieldDef::uint_("dest_port", 16)};
         (void)net_.formats().add(std::move(d));
+        packet::FormatDef r;
+        r.name = std::string(kInetReqFormat);
+        r.fields = {packet::FieldDef::string("dest_addr"),        packet::FieldDef::string("src_addr"),
+                    packet::FieldDef::int_("Type of Service", 32), packet::FieldDef::int_("TTL", 32),
+                    packet::FieldDef::int_("ECN", 32),            packet::FieldDef::int_("DF", 32),
+                    packet::FieldDef::int_("out_intf_index", 32), packet::FieldDef::int_("connection_class", 32),
+                    packet::FieldDef::int_("version", 32)};
+        (void)net_.formats().add(std::move(r));
     }
 
     Network& net() { return net_; }

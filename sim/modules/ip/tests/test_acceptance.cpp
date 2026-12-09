@@ -209,6 +209,35 @@ TEST_CASE("IP publishes `routing information` so that a backup's owner can be fo
     CHECK(promoted->hops.front().metric == 1);
 }
 
+TEST_CASE("ip_encap accepts an encapsulation request whose addresses are text") {
+    // The transport layer fills the "inet" form of the request, whose addresses are canonical
+    // text rather than int32, because it may carry either address family. Both forms must reach
+    // the same datagram, or a transport and IP of one node cannot talk at all.
+    Topology topo;
+    NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    NodeIpConfig b = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.2.2";
+    s.src = "10.0.1.2";
+    s.payload_bits = 800;
+    s.inet_addresses = true;
+    a.interfaces.front().routing_protocols = 0;
+    Node& na = topo.add("A", a);
+    na.hooks->sends.push_back(s);
+    topo.add("R", r);
+    topo.add("B", b);
+    topo.connect("A", 0, "R", 0, SimTime::from_ms(1));
+    topo.connect("R", 1, "B", 0, SimTime::from_ms(1));
+    REQUIRE(topo.run(sec(3)).has_value());
+    const AppHooks& dest = *topo.node("B").hooks;
+    REQUIRE(dest.rx.size() == 1);
+    CHECK(dest.rx.front().src == netaddr::Ipv4Address::parse("10.0.1.2").value());
+    CHECK(dest.rx.front().dest == netaddr::Ipv4Address::parse("10.0.2.2").value());
+    CHECK(dest.rx.front().bits == 800);
+}
+
 TEST_CASE("the routing interface reports Passive RIP Routing") {
     // A routing protocol needs it because IP wakes its process on such a host too, and RIP's own
     // gateway test is "gateway or passive RIP" (sim/docs/spec-rip.md 4.6).
