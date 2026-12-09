@@ -1119,7 +1119,9 @@ earlier draft of this section got wrong and an implementation must get right:
   match target alive while it sits in the backup list;
 * supplying a valid new next hop first **collapses the hop list down to the named old hop** and
   only then rewrites it, so an entry with several hops loses all but one. The helper that does it
-  raises a *recoverable* simulation error naming the update operation if that leaves the list empty.
+  raises a *recoverable* simulation error naming the update operation if that leaves the list empty
+  — and then leaves the empty entry in the tree, which is deviation 22.22: our implementation
+  leaves the hop list untouched instead and returns FAILURE.
   VERIFIED [ip_cmn_rte_table.ex.c, the next-hop-list-update function];
 * the redistribution type is **always** `UPDATE`, never `UPDATE_DIRECT` — the file's own comment
   says a connected route's next hop never changes, so the case is not handled. A connected entry
@@ -3030,6 +3032,18 @@ and calls a protocol's install procedure entirely unlocked. VERIFIED [ip_cmn_rte
 four acquire sites]. A partitioned implementation can keep each node's table inside its own
 partition instead and needs no lock at all, which is what ours does — and which also removes this
 gap rather than reproducing it.
+
+22.22 **An in-place update naming an absent next hop blackholes the prefix.** `entry_update` with a
+valid new next hop collapses the hop list down to the named old hop by removing every hop and
+re-inserting only the one that matches. If no hop matches, the list is left EMPTY, the helper
+raises a recoverable simulation error, and the caller gets FAILURE — but the empty entry stays in
+the tree with its owner, its administrative distance and the entry counter unchanged, and no
+WITHDRAW is issued. It then wins longest-prefix match for the whole prefix, so the covering
+supernet and the gateway of last resort are both unreachable for it until some protocol happens to
+re-add the prefix. VERIFIED [ip_cmn_rte_table.ex.c, the next-hop-list-update helper: the recoverable
+error is its only reaction to an empty list, and the caller's `changed == 0` path only releases the
+lock]. Our implementation leaves the entry untouched and fails the call
+(`Deviations::fix_empty_update_hop_list`).
 
 22.21 **A failed backup promotion leaves a poisoned entry in the table forever.** If the backup
 owner's registry record or its `routing information` attribute cannot be found, or if a classful

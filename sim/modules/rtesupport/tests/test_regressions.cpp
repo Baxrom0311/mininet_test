@@ -98,4 +98,45 @@ TEST_CASE("regression: the exported gateway block and the candidate-default mark
     }
 }
 
+TEST_CASE("regression: an in-place update naming a next hop the entry does not hold") {
+    // The real model collapses the hop list down to the named old hop and, when that hop is
+    // absent, empties the list and only raises a recoverable error -- leaving an empty entry in
+    // the tree that wins longest-prefix match and blackholes the whole prefix (deviation 22.22).
+    auto build = [](bool fixed) {
+        Fixture f;
+        f.add_local(1, "10.0.0.0", 24);
+        f.table().deviations().fix_empty_update_hop_list = fixed;
+        REQUIRE(f.install(p4("172.16.0.0", 12), h4("10.0.0.2"), RouteProto::Rip, 120, 2).ok);
+        REQUIRE(f.install(p4("172.16.5.0", 24), h4("10.0.0.3"), RouteProto::Ospf, 110, 1).ok);
+        return f;
+    };
+
+    SECTION("fixed: the entry keeps its next hop and the covering route still answers") {
+        Fixture f = build(true);
+        f.clear_records();
+        CHECK_FALSE(f.table().entry_update(p4("172.16.5.0", 24), h4("10.0.0.99"),
+                                           routeproc_id(RouteProto::Ospf), h4("10.0.0.4"),
+                                           PortInfo{1, 0}, 5, nullptr));
+        CHECK(f.errors().size() == 1);
+        const RouteEntry* e = f.table().find(p4("172.16.5.0", 24));
+        REQUIRE(e != nullptr);
+        CHECK(e->next_hop_list.size() == 1);
+        CHECK(e->next_hop_list.front().next_hop == h4("10.0.0.3"));
+        const LookupResult r = f.table().lookup(h4("172.16.5.7"), Fixture::fixed(0.0));
+        CHECK(r.found);
+        CHECK(r.next_hop == h4("10.0.0.3"));
+    }
+
+    SECTION("flag off: the real model's empty entry, which blackholes the prefix") {
+        Fixture f = build(false);
+        CHECK_FALSE(f.table().entry_update(p4("172.16.5.0", 24), h4("10.0.0.99"),
+                                           routeproc_id(RouteProto::Ospf), h4("10.0.0.4"),
+                                           PortInfo{1, 0}, 5, nullptr));
+        const RouteEntry* e = f.table().find(p4("172.16.5.0", 24));
+        REQUIRE(e != nullptr);
+        CHECK(e->next_hop_list.empty());
+        CHECK_FALSE(f.table().lookup(h4("172.16.5.7"), Fixture::fixed(0.0)).found);
+    }
+}
+
 }  // namespace netlab::rtesupport::testing

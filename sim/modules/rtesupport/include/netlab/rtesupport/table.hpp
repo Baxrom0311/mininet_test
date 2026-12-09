@@ -278,6 +278,10 @@ struct Deviations {
     // 22.14: redistributing the whole table leaves the function instead of skipping an absent
     // address family, so an IPv6-only node redistributes nothing.
     bool whole_table_skips_absent_family = true;
+    // 22.22: an in-place update naming a next hop the entry does not hold empties the entry's
+    // whole next-hop list and leaves the empty entry in the tree, where it wins longest-prefix
+    // match and blackholes the prefix. We leave the hop list untouched and fail the call.
+    bool fix_empty_update_hop_list = true;
 };
 
 // Spec 6.2: the IPv4 tree exists iff IPv4 is active on the node (it has an IPv4 loopback

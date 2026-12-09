@@ -587,8 +587,13 @@ bool CommonRouteTable::entry_update(const Prefix& prefix, const Address& old_nex
         const auto keep = std::find_if(e->next_hop_list.begin(), e->next_hop_list.end(),
                                        [&old_next_hop](const NextHop& h) { return h.next_hop == old_next_hop; });
         if (keep == e->next_hop_list.end()) {
+            // Deviation 22.22: the real model drops every hop and raises only a recoverable
+            // error, leaving an empty entry that still wins longest-prefix match. We leave the
+            // entry exactly as it was; the caller already learns of the failure from the result.
+            error(std::format("{}: route update for {} names next hop {}, which it does not hold",
+                              cfg_.node_name, prefix.to_string(), old_next_hop.to_string()));
+            if (dev_.fix_empty_update_hop_list) return false;
             e->next_hop_list.clear();
-            error(std::format("{}: route update for {} left no next hop", cfg_.node_name, prefix.to_string()));
         } else {
             const NextHop kept = *keep;
             e->next_hop_list.assign(1, kept);
