@@ -106,9 +106,14 @@ struct ConnInfo {
     std::optional<std::vector<MpPrefix>> unreachable_rte_list;
     int peer_id = BGPC_INITIAL_PEER_ID;
     ConnState bgp_connection_state = ConnState::Idle;
-    ErrorCode error_code = ErrorCode::Cease;
+    // The reference allocates the record zero-filled, so an untorn-down connection reports
+    // `Message_Header` (0) -- a value no teardown ever writes (7.5.1).
+    ErrorCode error_code = ErrorCode::MessageHeader;
     process::ProHandle bgp_connection_prohandle{};
     int tcp_connection_id = -1;  // TCPC_CONN_ID_UNSPEC
+    // The second half of our TCP module's connection handle; the reference's single
+    // `tcp_intf_handle` carries the same information.
+    int tcp_local_key = -1;
     std::uint32_t flags = 0;
     bool locally_initiated = false;
     bool fast_external_fallover = true;

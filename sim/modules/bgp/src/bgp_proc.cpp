@@ -1,0 +1,838 @@
+// spec-bgp.md section 3, 6.1, 12.4 and 12.5: the speaker's executives.
+#include <algorithm>
+#include <format>
+
+#include "netlab/bgp/processes.hpp"
+#include "netlab/process/kp.hpp"
+
+namespace netlab::bgp {
+
+using namespace netlab::process;
+using namespace netlab::process::kp;
+
+namespace detail {
+std::optional<BgpSetup> take_setup(ObjId module);
+void publish_runtime(ObjId module, SpeakerRuntime* rt);
+}  // namespace detail
+
+namespace {
+
+// The TCP status/data ICI fields (6.2). The open indication spells the connection id with a
+// space; the data and status indications use an underscore.
+constexpr std::string_view kIciConnId = "conn_id";
+constexpr std::string_view kIciOpenConnId = "conn id";
+constexpr std::string_view kIciStatus = "status";
+constexpr std::string_view kIciRemAddr = "rem addr";
+constexpr std::string_view kIciAcceptStatus = "accept status";
+constexpr std::string_view kIciPacketCount = "packet count";
+
+TcpConnStatus status_from_ici(const packet::Ici& ici) {
+    const auto v = ici.get_int(kIciStatus);
+    if (!v) return TcpConnStatus::None;
+    switch (static_cast<int>(*v)) {
+        case tcp::TCPC_IND_SEG_FWD: return TcpConnStatus::OpenRequested;
+        case tcp::TCPC_IND_ESTAB: return TcpConnStatus::Established;
+        case tcp::TCPC_IND_CLOSED: return TcpConnStatus::Closed;
+        case tcp::TCPC_IND_ABORTED: return TcpConnStatus::Aborted;
+        case tcp::TCPC_IND_FIN_RECEIVED: return TcpConnStatus::FinReceived;
+        default: return TcpConnStatus::None;
+    }
+}
+
+}  // namespace
+
+Bgp::~Bgp() {
+    *alive_ = false;
+    detail::publish_runtime(module_, nullptr);
+}
+
+// ---- conditions ---------------------------------------------------------------------------------
+
+bool Bgp::is_disabled() const { return rt_ != nullptr && rt_->disabled; }
+
+bool Bgp::import_table() const {
+    if (rt_ == nullptr || rt_->disabled) return false;
+    // A remote interrupt with the import code, and the simulation-wide flag says "import".
+    return op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Remote &&
+           op_intrpt_code().value_or(-1) == IP_IMPORT_TABLE && rt_->local.sim.import_rte_table;
+}
+
+bool Bgp::enabled() const { return rt_ != nullptr && !rt_->disabled && !import_table(); }
+
+bool Bgp::bgp_start() const {
+    const IntrptType t = op_intrpt_type().value_or(IntrptType::Invalid);
+    if (t == IntrptType::Self && op_intrpt_code().value_or(0) == BGPC_PROCESS_START) return true;
+    if (t != IntrptType::Recover) return false;
+    const double start = rt_ != nullptr ? rt_->local.router.start_time : 0.0;
+    return op_sim_time_sec().value_or(0.0) >= start && op_intrpt_source().value_or(kInvalidObjId) == node_;
+}
+
+bool Bgp::ip_rte_ind() const {
+    const IntrptType t = op_intrpt_type().value_or(IntrptType::Invalid);
+    if (t != IntrptType::Process && t != IntrptType::Remote) return false;
+    if (op_intrpt_code().value_or(0) != IPC_EXT_RTE_REMOTE_INTRPT_CODE) return false;
+    return rt_ == nullptr || !rt_->local.sim.import_rte_table;
+}
+
+bool Bgp::bgp_child_ind() const {
+    return op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Process &&
+           op_intrpt_code().value_or(0) != IPC_EXT_RTE_REMOTE_INTRPT_CODE;
+}
+
+bool Bgp::tcp_open_ind() const {
+    return op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Remote &&
+           op_intrpt_code().value_or(-1) == tcp::TCPC_IND_CONNECT_REQUEST;
+}
+
+bool Bgp::tcp_intrpt() const {
+    return op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Remote &&
+           op_intrpt_code().value_or(-1) == tcp::TCPC_IND_NONE;
+}
+
+bool Bgp::tcp_pk_rcvd() const {
+    return op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Stream;
+}
+
+bool Bgp::bgp_message() const {
+    return num_pkts_ != 0 && shared_intrpt_info_.msg_type != PacketType::Update;
+}
+
+bool Bgp::update_rcvd() const {
+    return num_pkts_ != 0 && shared_intrpt_info_.msg_type == PacketType::Update;
+}
+
+bool Bgp::processing_done() const { return num_pkts_ == 0; }
+
+bool Bgp::node_failure() const { return op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Fail; }
+
+bool Bgp::restart() const {
+    return op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Self &&
+           op_intrpt_code().value_or(0) == BGPC_RECOVERY_WAIT_EXPIRY;
+}
+
+bool Bgp::fast_external_fallover() const {
+    return op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Remote &&
+           op_intrpt_code().value_or(0) < IPC_OBSERVER_INTRPT_LIMIT;
+}
+
+// ---- Init ---------------------------------------------------------------------------------------
+
+void Bgp::init_enter() {
+    module_ = op_id_self().value_or(kInvalidObjId);
+    node_ = op_id_parent(module_).value_or(kInvalidObjId);
+    rt_ = std::make_unique<SpeakerRuntime>();
+    if (auto s = detail::take_setup(module_)) rt_->setup = std::move(*s);
+    const BgpConfig& cfg = rt_->setup.config;
+    LocalSystemInfo& local = rt_->local;
+    local.as_number = rt_->setup.as_number;
+    local.my_bgp_identifier = rt_->setup.router_id;
+    local.confed_id = cfg.router.confed_id;
+    local.confed_peers = cfg.router.confed_peers;
+    local.cluster_id = cfg.router.cluster_id;
+    local.router = cfg.router;
+    local.sim = cfg.sim;
+    local.deviations = cfg.deviations;
+    local.community_lists = cfg.community_lists;
+    local.path_lists = cfg.path_lists;
+    local.mpls_enabled = rt_->setup.mpls_enabled;
+    if (const AddrFamilyConfig* af = cfg.family_of(AddrFamily::Ipv4); af != nullptr) {
+        local.admin_distance = af->admin_weight_ebgp;
+        local.ibgp_admin_distance = af->admin_weight_ibgp;
+    }
+    local.loc_rib.owner_as_number = local.as_number;
+    local.loc_rib.ibgp_admin = local.ibgp_admin_distance;
+    local.policy_engine = &rt_->policy;
+    register_policy_callbacks(rt_->policy, local.policy_context());
+    local.stats = &rt_->stats;
+    local.clock = [] { return op_sim_time().value_or(SimTime{}); };
+    // 19.6: both jitters draw from this process's own RNG stream, in a fixed order, so the draw
+    // sequence does not depend on which thread ran.
+    Process* self_proc = this;
+    local.uniform = [self_proc](double limit) { return self_proc->rng().uniform01() * limit; };
+    const std::vector<netaddr::Ipv4Prefix> ifaces = rt_->setup.interfaces;
+    local.is_local_interface = [ifaces](const MpPrefix& p) {
+        if (p.family != AddrFamily::Ipv4) return false;
+        return std::any_of(ifaces.begin(), ifaces.end(),
+                           [&p](const netaddr::Ipv4Prefix& n) { return n.contains(p.v4); });
+    };
+    SpeakerRuntime* rt = rt_.get();
+    local.convergence_hook = [rt] { ++rt->convergence_events; };
+    local.loc_rib.set_convergence_hook([rt] { ++rt->convergence_events; });
+    local.install_into_ip = [this](const LocalSystemInfo::IpUpdate& u) { install_route(u); };
+
+    (void)rt_->stats.register_all();
+    // 3.2: `disabled` comes only from the router-id / interface-count test, never from the
+    // `Status` attribute.
+    rt_->disabled = rt_->setup.router_id.is_unspecified() || rt_->setup.interface_count == 0;
+    detail::publish_runtime(module_, rt_.get());
+    // The node's protocol registry record, which `ip_dispatch` looks up.
+    (void)oms::oms_pr_process_register(node_, module_, self(), "bgp");
+    (void)oms::oms_pr_attr_set(self(), "protocol", AttrValue{std::string("bgp")});
+    // Until Create_Connection runs, a node failure must not reach BGP (3).
+    (void)op_intrpt_disable(OPC_INTRPT_FAIL, -1);
+    (void)op_intrpt_disable(OPC_INTRPT_RECOVER, -1);
+    if (!rt_->disabled) {
+        (void)op_intrpt_schedule_self(SimTime::from_seconds(local.router.start_time), BGPC_PROCESS_START);
+    }
+}
+
+void Bgp::init_exit() {
+    if (rt_ == nullptr || rt_->disabled) return;
+    // 6: the application registration, which keeps the handle for every later TCP call.
+    (void)rt_->tcp.attach();
+    if (rt_->setup.use_route_api) {
+        rt_->route_api = ip::RouteApi::attach(node_);
+        if (rt_->route_api.attached()) {
+            SpeakerRuntime* rt = rt_.get();
+            // 14.5: eBGP and iBGP routes are distinct route sources in IP's table.
+            (void)rt_->route_api.register_routing_process(ip::RouteProto::Bgp, rt->local.as_number);
+            (void)rt_->route_api.register_routing_process(ip::RouteProto::Ibgp, rt->local.as_number);
+            rt->local.igp.lookup = [rt](netaddr::Ipv4Address a) {
+                IgpMetricQuery::Entry e;
+                const ip::RouteEntry* r = rt->route_api.fib().match(a);
+                if (r == nullptr) return e;
+                e.found = true;
+                e.least_cost = r->hops.empty() ? 0 : r->hops.front().metric;
+                e.source_is_bgp = r->proto == ip::RouteProto::Bgp || r->proto == ip::RouteProto::Ibgp;
+                if (!r->hops.empty()) e.first_hop = r->hops.front().addr;
+                return e;
+            };
+            rt->local.next_hop_reachable = [rt](const Addr& a) {
+                if (!a.is_valid) return false;
+                const netaddr::Ipv4Address v4 = a.family == AddrFamily::Ipv6 ? a.embedded_v4() : a.v4;
+                return rt->route_api.fib().match(v4) != nullptr;
+            };
+            rt_->route_api.subscribe_events(module_);
+        }
+    }
+}
+
+void Bgp::rtr_id_log() {
+    if (rt_ != nullptr) rt_->local.log(LogKind::NoRtrId, "BGP cannot start: the node has no router id");
+}
+
+void Bgp::disabled_enter() {}
+
+void Bgp::install_route(const LocalSystemInfo::IpUpdate& u) {
+    if (rt_ == nullptr || !rt_->route_api.attached()) return;
+    const auto proto_of = [this](const RteEntryPtr& e) {
+        return e->advertising_rtr_as_number == rt_->local.as_number ? ip::RouteProto::Ibgp : ip::RouteProto::Bgp;
+    };
+    if (u.del && u.old_rte) {
+        (void)rt_->route_api.withdraw(u.old_rte->dest_prefix.as_v4(), proto_of(u.old_rte),
+                                      rt_->local.as_number);
+    }
+    if ((u.add || u.update) && u.new_rte) {
+        ip::RouteSpec spec;
+        spec.prefix = u.new_rte->dest_prefix.as_v4();
+        const Addr& nh = u.new_rte->attrs().next_hop;
+        spec.next_hop = nh.family == AddrFamily::Ipv6 ? nh.embedded_v4() : nh.v4;
+        spec.metric = static_cast<double>(u.new_rte->attrs().multi_exit_disc);
+        spec.proto = proto_of(u.new_rte);
+        spec.source_id = rt_->local.as_number;
+        spec.admin_distance = static_cast<std::uint32_t>(u.new_rte->admin);
+        spec.indirect_next_hop = true;
+        (void)rt_->route_api.install(spec);
+    }
+}
+
+// ---- Create_Connection --------------------------------------------------------------------------
+
+void Bgp::create_connection_enter() {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    (void)external_networks_read(local, rt_->setup.config);
+    arm_periodic_scan();
+    passive_transport_conn_open();
+    create_children();
+    // Last, so NODE_FAILURE and RECOVERY cannot fire before BGP has started (3).
+    (void)op_intrpt_enable(OPC_INTRPT_FAIL, -1);
+    (void)op_intrpt_enable(OPC_INTRPT_RECOVER, -1);
+    rt_->state = SpeakerState::Active;
+}
+
+void Bgp::passive_transport_conn_open() {
+    if (rt_ == nullptr || !rt_->tcp.attached()) return;
+    tcp::TcpApi::OpenOptions o;
+    o.local_port = BGPC_TCP_RESERVED_PORT;
+    o.rem_port = tcp::TCPC_PORT_UNSPEC;
+    if (auto c = rt_->tcp.open(/*active=*/false, o)) rt_->passive = *c;
+    ++rt_->passive_rearms;
+}
+
+void Bgp::arm_periodic_scan() {
+    if (rt_ == nullptr) return;
+    // 12.4: disabled entirely in simulation-efficiency mode.
+    if (rt_->local.sim.sim_efficiency_enabled) return;
+    const double period = rt_->local.router.scan_time;
+    if (period <= 0) return;
+    SpeakerRuntime* rt = rt_.get();
+    auto alive = alive_;
+    Bgp* self_ptr = this;
+    auto cb = [rt, alive, self_ptr, period](void*) {
+        if (!*alive) return;
+        ++rt->scan_passes;
+        const ScanResult r = periodic_scan(rt->local, /*fib_changed_recently=*/true);
+        for (int peer_id : r.peers_up_again) {
+            ConnInfo* c = rt->local.conn_by_peer_id(peer_id);
+            if (c == nullptr || !c->bgp_connection_prohandle.valid()) continue;
+            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
+                                             BGPC_SCAN_NEIGHBOR_DOWN);
+        }
+        // It reschedules itself every period, unconditionally.
+        self_ptr->rearm_scan(period);
+    };
+    scan_event_ = op_intrpt_schedule_call(op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(period),
+                                          BGPC_SCAN_NEIGHBOR_DOWN, cb, nullptr)
+                      .value_or(Evhandle{});
+}
+
+void Bgp::create_children() {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    const BgpConfig& cfg = rt_->setup.config;
+    int next_peer_id = BGPC_INITIAL_PEER_ID;
+    for (std::size_t row = 0; row < cfg.neighbors.size(); ++row) {
+        const NeighborConfig& nbr = cfg.neighbors[row];
+        if (nbr.address.is_unspecified()) {
+            local.log(LogKind::AttemptToCreateBadConnection, std::format("row {}", row));
+            continue;
+        }
+        if (local.conn_by_address(Addr::v4_of(nbr.address)) != nullptr) {
+            local.log(LogKind::AttemptToCreateDuplicateConnection,
+                      std::format("{} row {}", nbr.address.to_string(), row));
+            continue;
+        }
+        auto conn = std::make_shared<ConnInfo>();
+        conn->local_info = &local;
+        conn->adj_local_rib = &local.loc_rib;
+        conn->config_row = row;
+        conn->neighbor_ip_address = Addr::v4_of(nbr.address);
+        conn->neighbor_as_number =
+            nbr.remote_as == BGPC_AS_NUM_UNASSIGNED ? BGPC_DEFAULT_AS_NUMBER : nbr.remote_as;
+        if (nbr.remote_as == BGPC_AS_NUM_UNASSIGNED) local.log(LogKind::UnassignedRemoteAsNumber);
+        conn->bgp_connection_type = connection_type_set(local, conn->neighbor_as_number);
+        conn->hold_timer_value = effective_hold_timer(local.router, nbr);
+        conn->keepalive_timer_sec = effective_keepalive_timer(local.router, nbr);
+        conn->connect_retry_timer_value = local.router.connect_retry_timer;
+        conn->fast_external_fallover = local.router.fast_external_fallover;
+        conn->peer_id = next_peer_id++;
+        conn->locally_initiated = true;
+        if (nbr.allow_own_as_number) conn->flags |= BGPC_CONN_FLAG_ALLOW_AS_IN;
+        if (nbr.as_override) conn->flags |= BGPC_CONN_FLAG_AS_OVERRIDE;
+        if (!update_source_unset(nbr.update_source)) {
+            if (auto a = netaddr::Ipv4Address::parse(nbr.update_source)) {
+                conn->update_source_addr = Addr::v4_of(*a);
+            } else {
+                local.log(LogKind::InvalidUpdateSource, nbr.update_source);
+            }
+        }
+        if (nbr.route_file != kRouteFileNotUsed) {
+            conn->route_file_name = nbr.route_file;
+            local.external_as_node = true;
+        }
+        conn->neighbor_site_vrf_name = nbr.routing_instance;
+        for (const NeighborAfConfig& af_cfg : nbr.families) {
+            auto af = std::make_unique<ConnAddrFamilyInfo>();
+            af->family = af_cfg.family;
+            af->weight = af_cfg.weight;
+            af->filters = af_cfg.filters;
+            af->default_originate_policy = af_cfg.default_originate_policy;
+            af->mrai_timer_value = effective_mrai(local.router, &af_cfg, conn->bgp_connection_type);
+            af->flags = send_community_flags(af_cfg.send_community == SendCommunity::NotConfigured
+                                                 ? local.router.send_community
+                                                 : af_cfg.send_community);
+            if (next_hop_self_enabled(local.router, &af_cfg)) af->flags |= BGPC_CONN_AF_FLAG_NHS;
+            if (af_cfg.rr_client) af->flags |= BGPC_CONN_AF_FLAG_RR_CLIENT;
+            if (af_cfg.client_to_client_reflection && local.router.client_to_client_reflection) {
+                af->flags |= BGPC_CONN_AF_FLAG_CLI_TO_CLI_REFL;
+            }
+            if (af_cfg.default_originate) af->flags |= BGPC_CONN_AF_FLAG_DIO;
+            conn->af_info_array[static_cast<std::size_t>(af_cfg.family)] = std::move(af);
+        }
+        if (conn->af(AddrFamily::Ipv4) == nullptr) {
+            // 15.2: an IPv4 family is required; the reference logs and carries on.
+            local.log(LogKind::NoIpv4AddrFamily, nbr.address.to_string());
+            auto af = std::make_unique<ConnAddrFamilyInfo>();
+            af->family = AddrFamily::Ipv4;
+            af->mrai_timer_value = effective_mrai(local.router, nullptr, conn->bgp_connection_type);
+            af->flags = send_community_flags(local.router.send_community);
+            if (local.router.client_to_client_reflection) af->flags |= BGPC_CONN_AF_FLAG_CLI_TO_CLI_REFL;
+            conn->af_info_array[static_cast<std::size_t>(AddrFamily::Ipv4)] = std::move(af);
+        }
+        ConnInfo* raw = conn.get();
+        raw->ensure_mrai_event = [raw](SimTime at) {
+            if (!raw->bgp_connection_prohandle.valid()) return;
+            (void)op_intrpt_schedule_process(raw->bgp_connection_prohandle, at, BGPC_SCAN_NEIGHBOR_DOWN);
+        };
+        if (local.is_route_reflector() && !std::any_of(nbr.families.begin(), nbr.families.end(),
+                                                       [](const NeighborAfConfig& a) { return a.rr_client; })) {
+            // One warning per reflector with no client is enough; the log is bounded anyway.
+        }
+        auto h = op_pro_create(BgpConn::kModelName, raw);
+        if (h) {
+            conn->bgp_connection_prohandle = *h;
+            local.conn_list.push_back(conn);
+            ++rt_->children_created;
+            // Invoke it once with no argument memory so it runs its Init state.
+            (void)op_pro_invoke(*h, nullptr);
+        }
+    }
+    if (local.is_route_reflector()) {
+        const bool any_client = std::any_of(local.conn_list.begin(), local.conn_list.end(),
+                                            [](const ConnInfoPtr& c) { return c->is_rr_client(AddrFamily::Ipv4); });
+        if (!any_client) local.log(LogKind::ClientListEmpty);
+    }
+}
+
+void Bgp::rearm_scan(double period) {
+    if (rt_ == nullptr) return;
+    SpeakerRuntime* rt = rt_.get();
+    auto alive = alive_;
+    Bgp* self_ptr = this;
+    auto cb = [rt, alive, self_ptr, period](void*) {
+        if (!*alive) return;
+        ++rt->scan_passes;
+        const ScanResult r = periodic_scan(rt->local, true);
+        for (int peer_id : r.peers_up_again) {
+            ConnInfo* c = rt->local.conn_by_peer_id(peer_id);
+            if (c == nullptr || !c->bgp_connection_prohandle.valid()) continue;
+            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
+                                             BGPC_SCAN_NEIGHBOR_DOWN);
+        }
+        self_ptr->rearm_scan(period);
+    };
+    scan_event_ = op_intrpt_schedule_call(op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(period),
+                                          BGPC_SCAN_NEIGHBOR_DOWN, cb, nullptr)
+                      .value_or(Evhandle{});
+}
+
+// ---- Active -------------------------------------------------------------------------------------
+
+void Bgp::active_enter() {}
+
+void Bgp::active_exit() {
+    // A stream interrupt means TCP handed data up: remember the transport ICI and the packet
+    // count, which is what drives the Receive loop (3.3).
+    if (op_intrpt_type().value_or(IntrptType::Invalid) != IntrptType::Stream) return;
+    const packet::Ici* ici = op_intrpt_ici().value_or(nullptr);
+    if (ici == nullptr) {
+        num_pkts_ = 0;
+        return;
+    }
+    transport_ici_ = *ici;
+    num_pkts_ = static_cast<int>(ici->get_int(kIciPacketCount).value_or(1));
+    if (num_pkts_ < 1) num_pkts_ = 1;
+}
+
+void Bgp::dec_num_pkts() {
+    if (num_pkts_ > 0) --num_pkts_;
+}
+
+// ---- Receive ------------------------------------------------------------------------------------
+
+void Bgp::receive_enter() {
+    if (num_pkts_ <= 0) {
+        // The saved transport ICI is destroyed when the loop finishes.
+        transport_ici_.reset();
+        return;
+    }
+    const int strm = op_intrpt_strm().value_or(0);
+    auto pk = op_pk_get(strm);
+    if (!pk) {
+        num_pkts_ = 0;
+        transport_ici_.reset();
+        return;
+    }
+    cur_pk_ = std::move(*pk);
+    shared_intrpt_info_.msg_pkptr = &cur_pk_;
+    shared_intrpt_info_.msg_type = packet_type_of(cur_pk_).value_or(PacketType::None);
+}
+
+// ---- Data Arrival -------------------------------------------------------------------------------
+
+void Bgp::data_arrival_enter() {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    const int conn_id =
+        transport_ici_ ? static_cast<int>(transport_ici_->get_int(kIciConnId).value_or(-1)) : -1;
+    ConnInfo* conn = local.conn_by_tcp_id(conn_id);
+    bool continue_processing = true;
+    if (conn == nullptr) {
+        // 6.5: a half-closed TCP connection can still deliver data after the child died. Drop
+        // the packet; do NOT abort the simulation.
+        continue_processing = false;
+        ++rt_->half_closed_drops;
+    } else {
+        rt_->stats.traffic_received(cur_pk_.size_bits(), shared_intrpt_info_.msg_type);
+        ++rt_->messages_received;
+        if (shared_intrpt_info_.msg_type == PacketType::Open) {
+            const auto fields = open_fields_of(cur_pk_);
+            const netaddr::Ipv4Address remote_bgp_id = fields ? fields->bgp_id : netaddr::Ipv4Address{};
+            ConnInfo* dup = duplicate_connection_find(remote_bgp_id, conn->locally_initiated);
+            if (dup != nullptr) continue_processing = collision_clear(*conn, *dup);
+        }
+    }
+    if (!continue_processing) {
+        message_destroy(cur_pk_);
+        return;
+    }
+    (void)op_pro_invoke(conn->bgp_connection_prohandle, &shared_intrpt_info_);
+    collect_child_withdrawals(*conn);
+}
+
+// 3.5
+ConnInfo* Bgp::duplicate_connection_find(netaddr::Ipv4Address remote_bgp_id, bool locally_initiated) {
+    if (rt_ == nullptr || remote_bgp_id.is_unspecified()) return nullptr;
+    for (const ConnInfoPtr& c : rt_->local.conn_list) {
+        if (!(c->neighbor_bgp_id == remote_bgp_id)) continue;
+        if (c->locally_initiated == locally_initiated) continue;
+        return c.get();
+    }
+    return nullptr;
+}
+
+bool Bgp::collision_clear(ConnInfo& neu, ConnInfo& dup) {
+    if (rt_ == nullptr) return true;
+    const netaddr::Ipv4Address my_id = rt_->local.my_bgp_identifier;
+    if (dup.bgp_connection_state == ConnState::OpenConfirm) {
+        // Strictly greater: on an exact tie the local identifier wins and the peer-initiated
+        // connection is closed (3.5).
+        if (dup.neighbor_bgp_id > my_id) {
+            if (neu.locally_initiated) {
+                if (dup.neighbor_as_number == 0) dup.neighbor_as_number = neu.neighbor_as_number;
+                dup.neighbor_ip_address = neu.neighbor_ip_address;
+                neighbor_connection_close(neu);
+                return false;
+            }
+            if (neu.neighbor_as_number == 0) neu.neighbor_as_number = dup.neighbor_as_number;
+            neu.neighbor_ip_address = dup.neighbor_ip_address;
+            neighbor_connection_close(dup);
+            return true;
+        }
+        if (neu.locally_initiated) {
+            neighbor_connection_close(dup);
+            return true;
+        }
+        neighbor_connection_close(neu);
+        return false;
+    }
+    if (dup.bgp_connection_state == ConnState::Established) {
+        // The newer connection always loses against an established one.
+        if (neu.locally_initiated) {
+            if (dup.neighbor_as_number == 0) dup.neighbor_as_number = neu.neighbor_as_number;
+            dup.neighbor_ip_address = neu.neighbor_ip_address;
+        }
+        neighbor_connection_close(neu);
+        return false;
+    }
+    // Any other state: not a real collision. RFC 4271 would also resolve one in OpenSent.
+    return true;
+}
+
+void Bgp::neighbor_connection_close(ConnInfo& conn) {
+    if (!conn.bgp_connection_prohandle.valid()) return;
+    (void)op_intrpt_schedule_process(conn.bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
+                                     BGPC_DUPLICATE_CONN_CLOSE);
+}
+
+void Bgp::neighbor_connection_delete(int tcp_conn_id) {
+    if (rt_ == nullptr) return;
+    auto& list = rt_->local.conn_list;
+    for (auto it = list.begin(); it != list.end(); ++it) {
+        if ((*it)->tcp_connection_id != tcp_conn_id) continue;
+        if ((*it)->bgp_connection_prohandle.valid()) {
+            (void)op_pro_destroy((*it)->bgp_connection_prohandle);
+            ++rt_->children_destroyed;
+        }
+        list.erase(it);
+        return;
+    }
+}
+
+// The withdrawals a child parked in the shared record, and the propagation that follows (3.4).
+void Bgp::collect_child_withdrawals(ConnInfo& conn) {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    std::vector<MpPrefix> withdrawn;
+    bool had_withdrawals = false;
+    if (conn.unreachable_rte_exists && conn.unreachable_rte_list) {
+        withdrawn = *conn.unreachable_rte_list;
+        had_withdrawals = true;
+        (void)unfeasible_routes_process(local, withdrawn, conn.peer_id);
+        conn.unreachable_rte_exists = false;
+        conn.unreachable_rte_list.reset();
+    }
+    propagate_after_child(conn, had_withdrawals ? &withdrawn : nullptr);
+}
+
+void Bgp::propagate_after_child(ConnInfo& conn, std::vector<MpPrefix>* withdrawn) {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    (void)absorb_new_routes(local, conn);
+    const std::size_t n = local.new_rte_list.size();
+    const bool anything = n > 0 || (withdrawn != nullptr && !withdrawn->empty());
+    if (!anything) return;
+    // 14.3: an external-AS stub never propagates received routes onward.
+    if (!local.external_as_node) {
+        (void)new_routes_propagate(local, withdrawn, n, conn.peer_id);
+        for (const ConnInfoPtr& c : local.conn_list) {
+            if (c->peer_id == conn.peer_id) continue;
+            if (c->bgp_connection_state != ConnState::Established) continue;
+            if (c->adj_rib_out.num_new_routes == 0 && !c->unreachable_rte_exists) continue;
+            if (!c->bgp_connection_prohandle.valid()) continue;
+            (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
+                                             c->peer_id);
+        }
+    }
+    // The entries stay referenced by the route tables, so only the list is drained.
+    local.new_rte_list.erase(local.new_rte_list.begin(),
+                             local.new_rte_list.begin() + static_cast<std::ptrdiff_t>(n));
+}
+
+// ---- Update Message -----------------------------------------------------------------------------
+
+void Bgp::update_message_enter() {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    const int conn_id =
+        transport_ici_ ? static_cast<int>(transport_ici_->get_int(kIciConnId).value_or(-1)) : -1;
+    ConnInfo* conn = local.conn_by_tcp_id(conn_id);
+    if (conn == nullptr) {
+        // The same tolerance as 6.5.
+        ++rt_->half_closed_drops;
+        message_destroy(cur_pk_);
+        return;
+    }
+    rt_->stats.traffic_received(cur_pk_.size_bits(), PacketType::Update);
+    ++rt_->messages_received;
+    (void)op_pro_invoke(conn->bgp_connection_prohandle, &shared_intrpt_info_);
+    collect_child_withdrawals(*conn);
+}
+
+// ---- Open Indication ----------------------------------------------------------------------------
+
+void Bgp::open_indication_enter() {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    packet::Ici* ici = op_intrpt_ici_mut().value_or(nullptr);
+    if (ici == nullptr) return;  // the reference treats a missing ICI as fatal
+    const auto rem_raw = ici->get_uint(kIciRemAddr);
+    const int conn_id = static_cast<int>(ici->get_int(kIciOpenConnId).value_or(-1));
+    if (!rem_raw) return;
+    const Addr remote = Addr::v4_of(netaddr::Ipv4Address{static_cast<std::uint32_t>(*rem_raw)});
+    if (local.conn_by_tcp_id(conn_id) != nullptr) return;  // already known
+    ConnInfo* dup = local.conn_by_address(remote);
+    if (dup == nullptr) {
+        // An inbound session is accepted only from an address already configured as a
+        // neighbour; there is no "listen to anybody" mode (3.6).
+        (void)ici->rec_shared_mut().set_int(kIciAcceptStatus, tcp::TCPC_IND_CONNXN_REJECT);
+        local.log(LogKind::UnmatchedConnectionRequestReceived, remote.to_string());
+        ++rt_->open_indications_rejected;
+        return;
+    }
+    auto conn = std::make_shared<ConnInfo>();
+    conn->local_info = &local;
+    conn->adj_local_rib = &local.loc_rib;
+    conn->config_row = dup->config_row;
+    conn->neighbor_ip_address = remote;
+    conn->neighbor_as_number = dup->neighbor_as_number;
+    conn->bgp_connection_type = dup->bgp_connection_type;
+    conn->hold_timer_value = dup->hold_timer_value;
+    conn->keepalive_timer_sec = dup->keepalive_timer_sec;
+    conn->connect_retry_timer_value = dup->connect_retry_timer_value;
+    conn->fast_external_fallover = dup->fast_external_fallover;
+    conn->flags = dup->flags;
+    conn->route_file_name = dup->route_file_name;
+    conn->neighbor_site_vrf_name = dup->neighbor_site_vrf_name;
+    conn->update_source_addr = dup->update_source_addr;
+    // `bgp_neighbor_policy_info_copy`: the configured neighbour's policy, send-community,
+    // next-hop-self and filter settings (3.6, 11.6).
+    for (std::size_t f = 0; f < BgpC_Addr_Family_Count; ++f) {
+        if (!dup->af_info_array[f]) continue;
+        auto af = std::make_unique<ConnAddrFamilyInfo>();
+        af->family = dup->af_info_array[f]->family;
+        af->flags = dup->af_info_array[f]->flags;
+        af->mrai_timer_value = dup->af_info_array[f]->mrai_timer_value;
+        af->weight = dup->af_info_array[f]->weight;
+        af->filters = dup->af_info_array[f]->filters;
+        af->default_originate_policy = dup->af_info_array[f]->default_originate_policy;
+        conn->af_info_array[f] = std::move(af);
+    }
+    conn->peer_id = dup->peer_id;
+    if (dup->bgp_connection_state == ConnState::Idle) {
+        // Otherwise the periodic scan would keep re-awakening IDLE duplicates (3.6).
+        const int dup_tcp_id = dup->tcp_connection_id;
+        conn->peer_id = dup->peer_id;
+        neighbor_connection_delete(dup_tcp_id);
+    } else {
+        conn->peer_id = static_cast<int>(local.conn_list.size());
+    }
+    conn->tcp_connection_id = conn_id;
+    // The accepted connection is the listening TCB, so it carries the passive open's key; the
+    // open indication itself only names the connection id (6.2).
+    conn->tcp_local_key = rt_->passive.local_key;
+    conn->locally_initiated = false;
+    ConnInfo* raw = conn.get();
+    raw->ensure_mrai_event = [raw](SimTime at) {
+        if (!raw->bgp_connection_prohandle.valid()) return;
+        (void)op_intrpt_schedule_process(raw->bgp_connection_prohandle, at, BGPC_SCAN_NEIGHBOR_DOWN);
+    };
+    auto h = op_pro_create(BgpConn::kModelName, raw);
+    if (!h) {
+        (void)ici->rec_shared_mut().set_int(kIciAcceptStatus, tcp::TCPC_IND_CONNXN_REJECT);
+        return;
+    }
+    conn->bgp_connection_prohandle = *h;
+    local.conn_list.push_back(conn);
+    ++rt_->children_created;
+    (void)op_pro_invoke(*h, nullptr);
+    // 6.1: the passive listen is single-shot; re-arm it with a procedure call at the current
+    // simulated time, so at most one inbound connection can be accepted per instant.
+    auto alive = alive_;
+    Bgp* self_ptr = this;
+    (void)op_intrpt_schedule_call(op_sim_time().value_or(SimTime{}), 0,
+                                  [alive, self_ptr](void*) {
+                                      if (!*alive) return;
+                                      self_ptr->passive_transport_conn_open();
+                                  },
+                                  nullptr);
+    (void)ici->rec_shared_mut().set_int(kIciAcceptStatus, tcp::TCPC_IND_CONNXN_ACCEPT);
+}
+
+// ---- Open Confirm -------------------------------------------------------------------------------
+
+void Bgp::open_confirm_enter() {
+    if (rt_ == nullptr) return;
+    LocalSystemInfo& local = rt_->local;
+    const packet::Ici* ici = op_intrpt_ici().value_or(nullptr);
+    if (ici == nullptr) return;
+    const int conn_id = static_cast<int>(ici->get_int(kIciConnId).value_or(-1));
+    const TcpConnStatus st = status_from_ici(*ici);
+    ConnInfo* conn = local.conn_by_tcp_id(conn_id);
+    if (conn == nullptr) {
+        // A failed link or node can leave TCP sending indications for connections BGP no longer
+        // has; the superseded fatal-error call is deliberately not reproduced (3.7).
+        transport_ici_.reset();
+        return;
+    }
+    if (st == TcpConnStatus::Closed || st == TcpConnStatus::Aborted) {
+        if (conn->bgp_connection_state != ConnState::Idle) {
+            (void)op_pro_invoke(conn->bgp_connection_prohandle, nullptr);
+            collect_child_withdrawals(*conn);
+        }
+        // The ONLY place a child is ever destroyed, and only when it is already IDLE and its
+        // recorded error code is Cease (3.7).
+        if (conn->bgp_connection_state == ConnState::Idle && conn->error_code == ErrorCode::Cease) {
+            neighbor_connection_delete(conn_id);
+        }
+    } else if (st == TcpConnStatus::FinReceived) {
+        // Swallowed here, so a peer's half-close never reaches the child (3.7).
+    } else {
+        (void)op_pro_invoke(conn->bgp_connection_prohandle, nullptr);
+        collect_child_withdrawals(*conn);
+    }
+    transport_ici_.reset();
+}
+
+// ---- Node failure / recovery --------------------------------------------------------------------
+
+void Bgp::node_failure_enter() {
+    if (rt_ == nullptr) return;
+    const IntrptType t = op_intrpt_type().value_or(IntrptType::Invalid);
+    if (t == IntrptType::Fail) {
+        failure_time_ = op_sim_time().value_or(SimTime{});
+        rt_->state = SpeakerState::NodeFailure;
+        // Every child sees the ambient failure interrupt and tears its session down (4.2).
+        for (const ConnInfoPtr& c : rt_->local.conn_list) {
+            if (c->bgp_connection_prohandle.valid()) (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+        }
+        return;
+    }
+    if (t != IntrptType::Recover) return;
+    if (op_intrpt_source().value_or(kInvalidObjId) != node_) return;
+    // NEED_TO_WAIT: the dwell is the elapsed time since the failure compared with the router
+    // hold time.
+    const SimTime now = op_sim_time().value_or(SimTime{});
+    const SimTime hold = SimTime::from_seconds(rt_->local.router.hold_timer);
+    const SimTime at = now - failure_time_ <= hold ? failure_time_ + hold : now;
+    (void)op_intrpt_schedule_self(at < now ? now : at, BGPC_RECOVERY_WAIT_EXPIRY);
+}
+
+void Bgp::node_recovery_handle() {
+    if (rt_ == nullptr) return;
+    rt_->state = SpeakerState::Active;
+    passive_transport_conn_open();
+    for (const ConnInfoPtr& c : rt_->local.conn_list) {
+        if (!c->bgp_connection_prohandle.valid()) continue;
+        (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
+                                         BGPC_RECOVERY_WAIT_EXPIRY);
+    }
+}
+
+// ---- 12.5 fast external fallover ----------------------------------------------------------------
+
+void Bgp::fast_fail_notify() {
+    if (rt_ == nullptr) return;
+    // Recovery notifications are ignored.
+    if (op_intrpt_code().value_or(0) != IPC_INTRPT_TYPE_LINK_FAIL) return;
+    const ip::FailRecEvent* ev = rt_->route_api.attached() ? &rt_->route_api.last_event() : nullptr;
+    for (const ConnInfoPtr& c : rt_->local.conn_list) {
+        if (!c->fast_external_fallover) continue;
+        // It affects exactly one connection per observer event: the one whose next hop went
+        // away. A connection that is not Established is not touched at all.
+        if (c->bgp_connection_state != ConnState::Established) continue;
+        if (ev != nullptr && rt_->route_api.attached()) {
+            const netaddr::Ipv4Address peer = c->neighbor_ip_address.v4;
+            if (rt_->route_api.fib().match(peer) != nullptr) continue;
+        }
+        // Invoked INSIDE the interrupt currently being handled, so the child's own
+        // op_intrpt_type() is still Remote and its code is still the link-failure code.
+        (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
+        collect_child_withdrawals(*c);
+        break;
+    }
+}
+
+// ---- the IP route indication --------------------------------------------------------------------
+
+void Bgp::ext_rte_ind_active() {
+    if (rt_ == nullptr) return;
+    ip::RedistInfo* info = ip::RouteApi::redist_info_of_current_interrupt();
+    if (info == nullptr) return;
+    RedistRoute r;
+    r.prefix = MpPrefix::of(info->rte_table_entry.prefix);
+    r.metric = info->rte_table_entry.hops.empty() ? 0 : info->rte_table_entry.hops.front().metric;
+    switch (info->redist_type) {
+        case ip::RedistAction::Withdraw: r.action = RedistAction::Withdraw; break;
+        case ip::RedistAction::Update:
+        case ip::RedistAction::UpdateDirect: r.action = RedistAction::Update; break;
+        case ip::RedistAction::Add: r.action = RedistAction::Add; break;
+    }
+    ip::Fib::redist_info_destroy(info);
+    if (ext_rte_ind_handle(rt_->local, r)) {
+        const std::size_t n = rt_->local.new_rte_list.size();
+        if (n > 0) {
+            (void)new_routes_propagate(rt_->local, nullptr, n, BGPC_REDIST_ROUTE_PEER_ID);
+            for (const ConnInfoPtr& c : rt_->local.conn_list) {
+                if (c->bgp_connection_state != ConnState::Established) continue;
+                if (c->adj_rib_out.num_new_routes == 0) continue;
+                if (!c->bgp_connection_prohandle.valid()) continue;
+                (void)op_intrpt_schedule_process(c->bgp_connection_prohandle,
+                                                 op_sim_time().value_or(SimTime{}), c->peer_id);
+            }
+            rt_->local.new_rte_list.erase(rt_->local.new_rte_list.begin(),
+                                          rt_->local.new_rte_list.begin() + static_cast<std::ptrdiff_t>(n));
+        }
+    }
+}
+
+void Bgp::ext_rte_ind_init_too() {
+    // Before the speaker has started, an IGP route indication is absorbed: the payload is freed
+    // and nothing else happens (3.2, state Init_too).
+    ip::RedistInfo* info = ip::RouteApi::redist_info_of_current_interrupt();
+    if (info != nullptr) ip::Fib::redist_info_destroy(info);
+    if (rt_ != nullptr) rt_->state = SpeakerState::InitToo;
+}
+
+}  // namespace netlab::bgp

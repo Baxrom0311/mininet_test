@@ -1,0 +1,222 @@
+// spec-bgp.md 20.4 and 20.10: session establishment and teardown on the real FSMs over real TCP.
+#include <catch2/catch_test_macros.hpp>
+
+#include "bgpnet.hpp"
+
+using netlab::SimTime;
+
+using namespace netlab::bgp;
+using namespace netlab::bgp::testing;
+
+namespace {
+
+// Two routers in two ASes, each configured with the other as its only neighbour. The start time
+// is brought down so a test does not have to run for 70 seconds of simulated time.
+struct TwoRouters {
+    BgpNet net;
+    explicit TwoRouters(double start = 1.0, std::vector<std::string> a_networks = {},
+                        std::vector<std::string> b_networks = {}) {
+        BgpSetup a = speaker_setup(65001, std::move(a_networks));
+        a.config.router.start_time = start;
+        a.config.neighbors.push_back(peer_row("10.0.0.2", 65002));
+        BgpSetup b = speaker_setup(65002, std::move(b_networks));
+        b.config.router.start_time = start;
+        b.config.neighbors.push_back(peer_row("10.0.0.1", 65001));
+        net.add("r1", "10.0.0.1", std::move(a));
+        net.add("r2", "10.0.0.2", std::move(b));
+        net.link("r1", "r2", SimTime::from_ms(10));
+        net.wake_all();
+    }
+};
+
+}  // namespace
+
+TEST_CASE("20.4 test 24 two routers both open, the collision is resolved and one session survives") {
+    TwoRouters t;
+    REQUIRE(t.net.run(60.0));
+    SpeakerRuntime* r1 = t.net.speaker("r1");
+    SpeakerRuntime* r2 = t.net.speaker("r2");
+    REQUIRE(r1 != nullptr);
+    REQUIRE(r2 != nullptr);
+    // Exactly one session is established at each end.
+    CHECK(t.net.established("r1") == 1);
+    CHECK(t.net.established("r2") == 1);
+    // Both ends saw messages.
+    CHECK(r1->messages_received > 0);
+    CHECK(r2->messages_received > 0);
+    // Every payload the run allocated was freed.
+    CHECK(update_payload_live_count() == 0);
+    CHECK(t.net.net().errors().empty());
+}
+
+TEST_CASE("20.4 test 28 the initial dump is one UPDATE per prefix") {
+    // r1 originates three networks; r2 none.
+    TwoRouters t(1.0, {"192.168.0.0/16", "172.16.0.0/16", "10.9.0.0/16"});
+    REQUIRE(t.net.run(60.0));
+    CHECK(t.net.established("r1") == 1);
+    LocalSystemInfo* l1 = t.net.local("r1");
+    REQUIRE(l1 != nullptr);
+    CHECK(l1->loc_rib.size() == 3);
+    // One OPEN, one KEEPALIVE on entering OPEN_CONFIRM and then one UPDATE per prefix.
+    CHECK(t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES) == 3);
+    // r2 received them all.
+    CHECK(t.net.stat_events("r2", "BGP.Traffic Received (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES) == 3);
+    LocalSystemInfo* l2 = t.net.local("r2");
+    REQUIRE(l2 != nullptr);
+    // The three prefixes reached r2's Adj-RIB-In; its Loc-RIB needs a resolvable next hop, which
+    // this harness has no FIB for, so the next-hop gate is what decides there.
+    REQUIRE(l2->conn_list.size() == 1);
+    CHECK(l2->conn_list.front()->adj_rib_in.size() == 3);
+    CHECK(update_payload_live_count() == 0);
+}
+
+TEST_CASE("20.4 test 26 an AS mismatch sends one NOTIFICATION with error code 8 and ends in IDLE") {
+    BgpNet net;
+    BgpSetup a = speaker_setup(65001);
+    a.config.router.start_time = 1.0;
+    // r1 expects AS 200 from the peer, which actually announces 65002.
+    a.config.neighbors.push_back(peer_row("10.0.0.2", 200));
+    BgpSetup b = speaker_setup(65002);
+    b.config.router.start_time = 1.0;
+    b.config.neighbors.push_back(peer_row("10.0.0.1", 65001));
+    net.add("r1", "10.0.0.1", std::move(a));
+    net.add("r2", "10.0.0.2", std::move(b));
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(40.0));
+    LocalSystemInfo* l1 = net.local("r1");
+    REQUIRE(l1 != nullptr);
+    CHECK(net.established("r1") == 0);
+    CHECK(l1->count_log(LogKind::AsNumberMismatchError) >= 1);
+    // The NOTIFICATION carries error code 8 (Cease), not an OPEN-message error.
+    CHECK(net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS) >= 1);
+    // An AS mismatch is terminal: the teardown falls through to the catch-all branch, which
+    // records `Cease`, and the speaker reaps a child that is IDLE with that error code -- so the
+    // connection record is gone, not merely idle (3.7, 4.4; a correction to 3.7's note that only
+    // collision resolution produces `Cease`).
+    CHECK(l1->conn_list.empty());
+    CHECK(update_payload_live_count() == 0);
+}
+
+TEST_CASE("20.4 test 25 an inbound session from an unconfigured address is rejected") {
+    BgpNet net;
+    BgpSetup a = speaker_setup(65001);
+    a.config.router.start_time = 1.0;
+    // r1 knows nobody, so it never opens and rejects whatever arrives.
+    BgpSetup b = speaker_setup(65002);
+    b.config.router.start_time = 1.0;
+    b.config.neighbors.push_back(peer_row("10.0.0.1", 65001));
+    net.add("r1", "10.0.0.1", std::move(a));
+    net.add("r2", "10.0.0.2", std::move(b));
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(40.0));
+    SpeakerRuntime* r1 = net.speaker("r1");
+    REQUIRE(r1 != nullptr);
+    CHECK(r1->open_indications_rejected >= 1);
+    CHECK(r1->children_created == 0);
+    CHECK(r1->local.count_log(LogKind::UnmatchedConnectionRequestReceived) >= 1);
+    CHECK(net.established("r1") == 0);
+    CHECK(net.established("r2") == 0);
+}
+
+TEST_CASE("20.3 test 19 a peer that never answers gives up after four active opens") {
+    BgpNet net;
+    BgpSetup a = speaker_setup(65001);
+    a.config.router.start_time = 1.0;
+    a.config.router.connect_retry_timer = 120.0;
+    a.config.neighbors.push_back(peer_row("10.0.0.9", 65002));
+    net.add("r1", "10.0.0.1", std::move(a));
+    // 10.0.0.9 has no route in the relay, so every open is dropped.
+    net.wake_all();
+    // The give-up happens when the fourth open's transport gives up, i.e. after three
+    // ConnectRetry periods plus the transport's own abort delay. The spec's "t, t+120, t+240,
+    // t+360, IDLE at t+480" assumes the transport never answers at all; with a transport that
+    // reports an abort the cap is crossed on that abort instead.
+    REQUIRE(net.run(560.0, /*final=*/false));
+    LocalSystemInfo* l = net.local("r1");
+    REQUIRE(l != nullptr);
+    REQUIRE(l->conn_list.size() == 1);
+    // Exactly one "max connect retry count reached" log entry, written by CONNECT's exit
+    // executives when the counter passes the cap of 3.
+    CHECK(l->count_log(LogKind::MaxConnectRetryCountReached) == 1);
+    // Four active opens before the give-up: the entry into CONNECT plus three ConnectRetry
+    // rounds.
+    BgpConn* child = net.child("r1", "10.0.0.9");
+    REQUIRE(child != nullptr);
+    CHECK(child->active_opens() == 4);
+    CHECK(l->conn_list.front()->bgp_connection_state == ConnState::Idle);
+    // `connect_retry_count = 0` is the FIRST statement of IDLE's enter executives, which makes
+    // the MAX_RETRY_COUNT_REACHED branch there unreachable: the teardown falls through to the
+    // TCP-abort branch, records `Tcp_Abort` rather than `Max_Retries`, and therefore DOES arm
+    // the Restart timer on the side that opened actively. Verified against the reference model;
+    // a correction to 4.4, 7.5.1 and 18.3 row 20.
+    CHECK(l->conn_list.front()->error_code == ErrorCode::TcpAbort);
+
+    // So the session does not stay in IDLE: the Restart timer puts it back into CONNECT 60 s
+    // later and the whole cycle repeats.
+    REQUIRE(net.run(700.0));
+    CHECK(l->conn_list.front()->bgp_connection_state != ConnState::Idle);
+    CHECK(child->active_opens() == 5);
+    CHECK(l->count_log(LogKind::TransportOpenUnsuccessful) == 4);
+}
+
+TEST_CASE("20.3 test 23 simulation-efficiency mode suppresses the keepalives and the scan") {
+    BgpNet net;
+    for (const auto& [name, addr, as, peer, peer_as] :
+         std::vector<std::tuple<std::string, std::string, AsNumber, std::string, AsNumber>>{
+             {"r1", "10.0.0.1", 65001, "10.0.0.2", 65002},
+             {"r2", "10.0.0.2", 65002, "10.0.0.1", 65001}}) {
+        BgpSetup s = speaker_setup(as);
+        s.config.router.start_time = 1.0;
+        s.config.sim.sim_efficiency_enabled = true;
+        s.config.neighbors.push_back(peer_row(peer, peer_as));
+        net.add(name, addr, std::move(s));
+    }
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(600.0));
+    CHECK(net.established("r1") == 1);
+    // 0 KEEPALIVEs beyond the one that OPEN_CONFIRM sends, and the scan never ran.
+    SpeakerRuntime* r1 = net.speaker("r1");
+    REQUIRE(r1 != nullptr);
+    CHECK(r1->scan_passes == 0);
+    // The one KEEPALIVE of OPEN_CONFIRM is sent through the send procedure, which in efficiency
+    // mode does not re-arm the timer, so exactly one is sent in 600 s.
+    CHECK(net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_KEEPALIVES) == 1);
+}
+
+TEST_CASE("5 with the default keepalive a 600 s session exchanges many keepalives") {
+    TwoRouters t;
+    REQUIRE(t.net.run(600.0));
+    CHECK(t.net.established("r1") == 1);
+    // keepalive 60 s with the (0.75, 1.0] jitter: at least 600/60 = 10 and at most 600/45 = 13.
+    const std::size_t sent =
+        t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_KEEPALIVES);
+    CHECK(sent >= 10);
+    CHECK(sent <= 14);
+    // And the hold timer never expired, so the session is still up.
+    LocalSystemInfo* l = t.net.local("r1");
+    REQUIRE(l != nullptr);
+    CHECK(l->count_log(LogKind::HoldTimerValueChanged) == 0);  // both ends configured 180
+}
+
+TEST_CASE("16 the statistics a live session writes") {
+    TwoRouters t(1.0, {"192.168.0.0/16"});
+    REQUIRE(t.net.run(60.0));
+    // The bits/sec statistic got the OPEN, the KEEPALIVE and the UPDATE.
+    CHECK(t.net.stat_events("r1", "BGP.Traffic Sent (bits/sec)") >= 3);
+    CHECK(t.net.stat_events("r1", "BGP.Traffic Received (bits/sec)") >= 2);
+    // The global statistic merges both nodes.
+    CHECK(t.net.net().global_stat("BGP.Traffic Sent (bits/sec)").size() >= 6);
+    // The total packet index counts every message; the OPEN has no per-type index.
+    const std::size_t total =
+        t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_TOTAL);
+    const std::size_t updates =
+        t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES);
+    const std::size_t keepalives =
+        t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_KEEPALIVES);
+    const std::size_t notifs =
+        t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS);
+    CHECK(total > updates + keepalives + notifs);  // the difference is the OPENs
+}
