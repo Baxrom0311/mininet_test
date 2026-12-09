@@ -2527,7 +2527,12 @@ EIGRP Parameters
 │           │   ├── K3                      default 1
 │           │   ├── K4                      default 0
 │           │   └── K5                      default 0
-│           ├── Neighbors                   default "None"   (does NOT affect sim)
+│           ├── Neighbors                   default "None"   (table; does NOT affect sim)
+│           │   ├── IP Address              default "Specify..."
+│           │   ├── Interface               default "Specify..."
+│           │   └── Stub                    default "Enabled"  (does NOT affect sim)
+│           ├── Stub                        default "Disabled" (does NOT affect sim; §19.25)
+│           ├── Default Information         default "Not Configured"
 │           ├── Redistribution              default "Disabled"  (§12.5)
 │           ├── Administrative Weight (Internal)  default 90
 │           ├── Administrative Weight (External)  default 170
@@ -2744,3 +2749,554 @@ Two further labels appear outside that family **VERIFIED** `[as.c]`, `[root.c]`:
 
 `eigrp_pkt_print_debug(tlvs, msg_type)` prints a header naming the message type followed by one line
 per TLV. **VERIFIED** `[log.c]`.
+
+---
+
+## 19. Deliberate simplifications versus Cisco EIGRP / RFC 7868
+
+Numbered so tests and code comments can cite them. Each says what OPNET does, what the protocol
+says, and what our port should do.
+
+**19.1 The K5 ≠ 0 metric branch is mis-parenthesised.** OPNET: `K3·delay` sits in the denominator of
+the K2 term. RFC/Cisco: it is a separate additive term. Dead code under the defaults.
+*Port:* implement the correct formula and keep OPNET's expression behind a switch
+(`opnet_k5_formula`, default off), because no shipped scenario reaches it. **VERIFIED** `[met.c]`.
+
+**19.2 The "all Ks zero ⇒ metric 1" test omits K1.** OPNET returns 1.0 whenever
+`K2 = K3 = K4 = K5 = 0`, even with `K1 = 1`. *Port:* include K1 in the test. **VERIFIED** `[met.c]`.
+
+**19.3 The feasibility condition is inconsistent on exact ties.** Acceptance uses `RD >= FD` ⇒
+reject; two pruning sites use `RD > FD` ⇒ keep. *Port:* use `RD >= FD` everywhere (the RFC's strict
+condition). **VERIFIED** `[as.c]`, `[red.c]`.
+
+**19.4 The update handler does not re-sort the destination lists** although it can insert
+destinations; the query handler does. *Port:* sort in both, or keep an ordered container.
+**VERIFIED** `[as.c]`.
+
+**19.5 Going active keeps the infeasible successor installed in the FIB** (the entry is *updated* to
+the new, worse metric rather than withdrawn) and does not reset FD. The RFC leaves this to the
+implementation; Cisco also keeps forwarding. *Port:* keep OPNET's behaviour; it is the better one.
+**VERIFIED** `[as.c]`.
+
+**19.6 `port_info` is used uninitialised** on three FIB-update paths
+(`eigrp_route_from_tlv_update`'s go-active branch, `eigrp_successors_update`'s Balanced branch,
+`eigrp_down_interface_process`'s go-active branch). *Port:* resolve it with the equivalent of
+`eigrp_ip_port_info_get(next_hop)` before every call. **VERIFIED** `[as.c]`.
+
+**19.7 A query triggered by another query excludes only the sender, not the sender's interface**,
+despite the source comment claiming the opposite. *Port:* match the code (exclude the neighbour),
+and note it in the test. **VERIFIED** `[as.c]`.
+
+**19.8 `successor_count` is not reset before `eigrp_successors_update` runs at DUAL completion**, so
+the result can depend on the pre-DUAL successor count. *Port:* set it to 1 first.
+**VERIFIED** `[as.c]`.
+
+**19.9 `query_neighbor` is never cleared after the delayed reply is sent.** Only the SIA path clears
+it. A destination that goes active a second time overwrites it, so nothing visible breaks, but the
+field is stale. *Port:* clear it when the reply goes out. **VERIFIED** `[as.c]`.
+
+**19.10 There is no stuck-in-active timer.** `Active Time` is inert. A neighbour that neither replies
+nor fails leaves the destination active forever. *Port:* reproduce by default; offer a real SIA timer
+as an opt-in switch (`sia_timer`, default off) so tests can exercise both.
+**VERIFIED** `[attr]`, `[as.c]`.
+
+**19.11 Split horizon is applied on one path only** — the update triggered by a received update.
+Queries, replies, and updates triggered by failure, recovery, redistribution or DUAL completion all
+go out on every interface. Cisco applies split horizon to updates *and* queries. *Port:* reproduce
+OPNET; document the switch. **VERIFIED** `[as.c]`.
+
+**19.12 `Auto Summary` is a per-AS attribute stored in module-wide memory**, so with several ASes the
+last one read wins. *Port:* store it per AS. **VERIFIED** `[root.c]`.
+
+**19.13 A redistributed destination is inserted at the head of both lists**, breaking the sorted
+invariant that every binary search depends on, and the redistribution path does not sort.
+*Port:* insert in sorted position. **VERIFIED** `[as.c]`.
+
+**19.14 TLV lists leak** when a message arrives from an unknown neighbour (the list is extracted from
+the packet, then the FSM takes the default edge), and infinite-metric replies dropped in
+`eigrp_dual_computation_complete` are removed from the list but never destroyed. *Port:* owning
+containers, no leaks. **VERIFIED** `[as.c]`.
+
+**19.15 Route-table entries alias the topology-table route objects.** *Port:* hold successors as
+indices into the topology entry. **VERIFIED** `[as.c]`.
+
+**19.16 There is no external-route TLV.** External routes travel as type `0x0102` with the standard
+224-bit length and the external data attached out of band, contributing nothing to the packet size.
+Real EIGRP uses type `0x0103` with a longer TLV carrying the originating router, originating AS,
+arbitrary tag, external metric, external protocol id and flags. *Port:* keep OPNET's sizes so the
+traffic statistics match, and expose the real TLV behind a switch. **VERIFIED** `[msg.c]`, `[as.h]`.
+
+**19.17 Redistribution with explicitly configured metrics hard-codes reliability to 255** and ignores
+the configured value. Invisible under the default K values. *Port:* honour the configured value.
+**VERIFIED** `[as.c]`.
+
+**19.18 Network recovery installs the FIB entry with metric 0** instead of the recomputed cost.
+*Port:* install the real cost. **VERIFIED** `[as.c]`.
+
+**19.19 The Parameters TLV carries only the hold time.** K1..K5 are not exchanged, so there is no
+K-value mismatch check and two routers configured differently will peer and compute different
+metrics. Real EIGRP refuses the adjacency. *Port:* reproduce by default; log a warning when a
+neighbour's computed metric is inconsistent is **not** possible without the K values, so the check
+simply does not exist. **VERIFIED** `[eigrp.h]`, `[msg.c]`.
+
+**19.20 `eigrp_message_send`'s destination-list branch never advances `i`,** so the loop guard rests
+on `j` alone. Harmless but confusing. *Port:* one clean loop. **VERIFIED** `[as.c]`.
+
+**19.21 `unreach_tlvs` can be appended to a list belonging to no packet** when the preceding
+destinations exactly filled the last message. *Port:* build the unreachable TLVs first, or allocate a
+packet for them. **VERIFIED** `[as.c]`.
+
+**19.22 No RTP at all** (§6.5): no sequence numbers, no acks, no retransmissions, no multicast for
+Update/Query/Reply, no Init flag, no conditional receive. One unicast datagram per neighbour. This is
+the single largest behavioural difference and it changes the packet counts, the traffic volume and
+the convergence time. *Port:* reproduce OPNET as the default so comparison runs match, and keep a
+`reliable_transport` switch for a future RFC-faithful mode. **VERIFIED** `[as.c]`, `[msg.h]`, `[pk]`.
+
+**19.23 No per-interface bandwidth limit on EIGRP traffic.** `Bandwidth Percent` is inert.
+**VERIFIED** `[attr]`.
+
+**19.24 No holddown, no maximum hop count, no maximum-paths limit, no authentication, no graceful
+restart, no route tag, no IPv6, no IPX/AppleTalk.** `Holddown`, `Maximum Hops`,
+`Multipath Routes Threshold`, `Type of Service`, `Bandwidth Percent`, `Active Time`, `Neighbors` and
+`Stub` are all attributes whose own help text says they do not affect simulation behaviour; the rest
+have no attribute at all. A `grep` of the whole EIGRP suite for `authent`, `md5` and `key chain`
+returns zero hits, and the only TLV type constants that exist are `0x0001` and `0x0102` (§14.2).
+**VERIFIED** `[attr]`, and `grep` over `~/opnet_std/std/eigrp/` and
+`~/opnet_std/std/include/eigrp*.h`. *Port:* leave them out; `Stub` is deviation 19.25 below.
+
+**19.25 Stub routing is configurable but completely inert.** Two attributes exist, and both say so in
+their own help text:
+
+- `Address Family Parameters → Stub`, default **Disabled**, with the symbols `Disabled` /
+  `disabled`, `Default` and `connected, summary`, and help text naming the four Cisco modes
+  (`receive-only`, `connected`, `static`, `summary`), the rule that `receive-only` excludes the
+  other three and that the other three combine freely, and the CLI mapping `eigrp stub`. The help
+  ends with the model's standard marker that the attribute does not affect simulation behaviour.
+- `Address Family Parameters → Neighbors → Stub`, default **Enabled** (`Enabled` / `Disabled`),
+  "whether this neighbour is a stub router", CLI mapping `neighbor`. The whole `Neighbors` table is
+  itself marked as not affecting simulation behaviour.
+
+There is **no** stub flag anywhere in the code: no stub field in `EigrpT_AS_Params`, no stub TLV, no
+query suppression towards a stub neighbour, and no route filtering by stub mode. A `grep` of
+`~/opnet_std/std/eigrp/*.c`, `*.h` and `~/opnet_std/std/include/eigrp*.h` for `stub` returns
+**zero** hits; the only occurrences in the whole suite are the two attribute records inside
+`eigrp.pr.m`. **VERIFIED** `[attr]` (byte offsets 14478 and 14732 and their help text) and that
+`grep`.
+
+*Port:* read and store both attributes so a configuration round-trips, and leave them inert by
+default so runs match OPNET. If real stub behaviour is wanted later it must be designed from
+RFC 7868 §5.6 — the Stub TLV (type `0x0005`) carrying the
+connected/static/summary/redistributed/receive-only flags, and the rule that a stub neighbour is
+never sent a Query — and it will not be comparable against OPNET.
+
+**19.26 Dynamic re-costing of a connected network is not implemented.**
+`EIGRPC_CONNECTED_NETWORK_METRIC_UPDATE` is a compile-time `OPC_FALSE` and
+`eigrp_metric_connected_network_update` is an empty shell whose own comment says it marks where the
+feature would go. The interface metric is still recomputed on every received packet, and the result
+is discarded. *Port:* keep the metric static; the recomputation side effect on
+`curr_metric_elements` must still happen because the per-TLV accumulation reads it.
+**VERIFIED** `[met.h]`, `[met.c]`.
+
+**19.27 EIGRP goes silent at `EIGRP Stop Time` by default** (365 s, raised to
+`latest_start_time + 125` if lower). See §16.3. *Port:* same switch, same default.
+**VERIFIED** `[root.c]`.
+
+---
+
+## 20. How this plugs into the existing NetLab modules
+
+### 20.1 Where the module sits
+
+A new module `sim/modules/eigrp/`, library `netlab_eigrp`, namespace `netlab::eigrp`, tests
+`netlab_eigrp_tests`, plus `sim/docs/eigrp.md` describing the code. It depends on the public headers
+of `core`, `netaddr`, `packet`, `process`, `netmodel` and `ip` — and on nothing else.
+
+Two process models, registered by `netlab::eigrp::register_models(Network&)`:
+
+| model name | class | spec |
+|---|---|---|
+| `eigrp` | `Eigrp` | §3 |
+| `eigrp_as` | `EigrpAs` | §4 |
+
+plus the packet format `eigrp_message` (§14.1). No ICI format of our own: we reuse IP's
+`ip_encap_req_v4` and `ip_encap_ind_v4` (§15).
+
+### 20.2 Node layout (`sim/docs/ip.md`)
+
+The node carries the usual transport / `ip_encap` / `ip` stack plus one `eigrp` processor module.
+`ip_encap` discovers it through the process registry — the root must register `protocol` = `"eigrp"`
+exactly as `[root.c]` does, because that is the key `ip_encap` maps to a stream index. The stream
+between `eigrp` and `ip_encap` uses stream 0 in both directions (`EIGRPC_INSTRM` /
+`EIGRPC_OUTSTRM`).
+
+### 20.3 The routing API (`routing_api.hpp`, `sim/docs/ip.md` §"What the wave-4 routing protocols use")
+
+Everything EIGRP needs from IP is already there; the mapping is one to one:
+
+| OPNET | NetLab |
+|---|---|
+| the `IP_NOTIF` remote interrupt with code 0 | `ip_dispatch`'s remote interrupt with code 0, sent to the process registered as `eigrp` for any interface whose `Routing Protocol(s)` sets the EIGRP bit |
+| the `IMPORT_TABLE` remote interrupt | the same interrupt with code 1 ("the table will be imported, stall") → our `IMPORT` state |
+| `oms_pr_process_discover(node, protocol="ip", gateway node="gateway")` | `RouteApi::attach(node)`, which does exactly that discovery |
+| `module_memory.ip_module_data_ptr` | the `RouteApi` wrapper over IP's shared module data |
+| the EIGRP interface table indexed by IP interface index | `RouteApi::interfaces()`, same indices |
+| `Eigrp_Support_Cmn_Rte_Table_Entry_Add` | `RouteApi::install(RouteSpec)` |
+| `Ip_Cmn_Rte_Table_Entry_Delete(prefix, next_hop, proto)` | `RouteApi::withdraw_next_hop(prefix, proto, source_id, next_hop)` |
+| `Ip_Cmn_Rte_Table_Route_Delete(prefix, proto)` | `RouteApi::withdraw(prefix, proto, source_id)` |
+| `Ip_Cmn_Rte_Table_Install_Routing_Proc` | `RouteApi::set_install_hook(proto, source_id, hook)` |
+| `IPC_EXT_RTE_REMOTE_INTRPT_CODE` + the `redist info` ICI | `RouteApi::set_redistribution_sink(proto, source_id, sink)`, which delivers every ADD/UPDATE/WITHDRAW |
+| failure / recovery interrupts demultiplexed by `op_id_to_type` | `RouteApi::subscribe_events(module)` and the observer codes −9001…−9004, plus `last_event()` naming the code, the interface index and the time |
+| `multicast_major_port` / `out_intf_index` on the request ICI | the same two fields; `out_intf_index` makes IP bypass the lookup, which is what a Hello needs |
+| `IPC_DYN_RTE_EIGRP` / `IPC_DYN_RTE_EXT_EIGRP` combined with the AS id | two protocol ids with `source_id` = AS number, so internal and external EIGRP are separate owners in the FIB, and two ASes do not take each other's routes |
+| per-prefix administrative weights | the per-prefix distance array IP already parses |
+
+The one thing to be careful about: `RouteApi::subscribe_events` reports an interface going up or
+down, while OPNET's root receives a *link* or *node* object id and resolves it to an interface by
+scanning `conn_link_objid`. Our root therefore receives the already-resolved interface index, which
+is what OPNET's child wanted anyway (`EigrpT_Event.intf_index`). A node-level failure must be
+synthesised as "every interface down" or reported by its own observer code; §3.4's two branches must
+both be reachable.
+
+### 20.4 `netmodel` (`sim/docs/netmodel.md`)
+
+EIGRP needs nothing from `netmodel` directly. It needs, indirectly:
+
+- the link data rate, to pick the delay from the table of §7.5 — reached through the IP interface's
+  physical interface record, not through `netmodel`;
+- the duplex-link object identity, so that a link failure maps to an interface — in our port this is
+  already resolved for us (§20.3);
+- `op_sim_debug()` and the ODB trace labels of §18.3, which `process` provides.
+
+### 20.5 `process` (`sim/docs/process.md`) — and the `op_*` KPs that are missing
+
+Both FSMs fit the engine as it is: unforced states only, `FSM_INIT_COND` / `FSM_TEST_COND` /
+`FSM_DFLT_COND` ordering, enter and exit executives, `op_pro_create` / `op_pro_invoke` /
+`op_pro_invoker` / `op_pro_argmem_access` / `op_pro_parmem_access` / `op_pro_modmem_install` /
+`op_pro_modmem_access` / `op_pro_tag_set` — all implemented (`sim/docs/process-kp-coverage.md`).
+
+The KPs EIGRP uses that the process module **does not have yet**, from
+`sim/docs/process-kp-coverage.md`:
+
+| KP | status today | why EIGRP needs it | suggested resolution |
+|---|---|---|---|
+| `op_prg_gdf_read` | unimplemented | reads `eigrp_metric_compute_support.gdf`, the data-rate → delay table of §7.5 | implement it: a GDF file is a list of text lines with `#` comments; the one EIGRP uses is two integer columns. Pair it with `op_prg_str_decomp`, which is already implemented |
+| `op_stat_dim_size_get` | unimplemented | guards per-AS statistic registration, so an AS index beyond the declared dimension registers nothing and every write is skipped | implement it; without it we cannot reproduce the "statistic silently absent for AS 4" behaviour |
+| `op_stat_rename` | unimplemented | renames each per-AS handle to `"<base> [AS <id>]"`, which is what appears in the results | implement it as a per-handle display name on the statistic sink |
+| `op_pk_format_print_proc_set` | unimplemented | registers the three print procedures for `Opcode`, `Parameters TLV` and `Route TLVs` | needed only for ODB/packet tracing; may stay unimplemented if our tracing prints fields generically, but then §18.3's `eigrp_msg` output will not match |
+| `op_prg_pmo_define` / `op_prg_pmo_alloc` | unimplemented | the `"EIGRP TLV"` pool (50 objects per block) that every route TLV is allocated from | our port should allocate TLVs from the packet pool or a `std::pmr` arena instead and leave these two unimplemented; record that as a deliberate substitution |
+
+Support packages EIGRP uses that are **not** `op_*` KPs and have no equivalent yet:
+
+| package | what EIGRP uses it for | NetLab equivalent |
+|---|---|---|
+| `oms_pr_*` | process registry: register with `protocol` = `"eigrp"`, discover the IP process, fetch its `module data` pointer | `op_pro_registry_*` (adapted) + `RouteApi::attach` — **covered** |
+| `oms_dist_load_from_string` / `oms_dist_outcome` | sampling the `Start Time` distribution string | `op_dist_load_from_string` / `op_dist_outcome` — **covered** |
+| `oms_routing_convergence_register` / `_event_trigger` | the four convergence statistics of §17.3 | **nothing yet.** This is shared by OSPF, RIP, BGP and EIGRP, so it belongs in `ip` (or a small `oms` module), not in `eigrp`. Define it before the first wave-4 protocol lands |
+| `Ip_Acl_Filter_Read` / `Ip_Acl_Apply_Route` | the inbound/outbound route filters and the offset lists' access lists | **nothing yet.** `sim/docs/ip.md` lists ACL/policy routing as a known gap (deviation 20.31). Until it exists, `Route Filters` and `Offset Lists` must be no-ops, and the spec's filter branches must be marked unreachable in the tests |
+| `ip_rte_support_per_prefix_admin_weights_parse` | the per-prefix administrative distance array | the array already exists in our `Fib`; the parser does not — small addition |
+| `ip_rte_support_dci_iface_info_get` | per-media default MTU / delay / bandwidth during redistribution (§12.4) | **nothing yet**; a small table keyed by interface type |
+| `ip_default_smask_create`, `ip_smask_length_count`, `ip_smask_from_length_create`, `ip_address_mask` | the classful mask for auto-summary (§11.4) and prefix/mask conversion everywhere | `netaddr` has all of these; only `ip_default_smask_create` (the A/B/C boundary) may need adding |
+| `ip_rte_proto_intf_attr_objid_table_build` / `_lookup` | mapping an IP interface to its row under `EIGRP Parameters` on node recovery (§13.2) | our configuration reader can keep the map; no KP needed |
+
+### 20.6 Packet-format note
+
+Our `packet` module's field kinds are UInt/Int/Double/String/Bytes/nested Packet
+(`sim/docs/packet.md`); there is no "structure field holding a pointer to a list with a copy
+constructor", which is how OPNET carries both TLV fields. The port must therefore encode the TLVs
+explicitly. Two shapes work:
+
+1. a repeated nested `eigrp_route_tlv` packet per TLV, with the parent's bulk size set to
+   `tlv_count × 224` so the total size still matches §14.1 exactly; or
+2. one variable-length `Bytes` field holding a serialised TLV vector, again with the bulk size set
+   explicitly.
+
+Shape 1 keeps the ODB-style field printing honest and is the recommendation. Either way the
+**declared** sizes must stay 8 / 32 / 120 / 0 / 0 bits and the real payload must be carried by the
+bulk size, or the traffic statistics will not match OPNET.
+
+### 20.7 Determinism
+
+The rules of `sim/docs/ip.md` apply unchanged. EIGRP's own sources of order are all deterministic
+already and must stay that way:
+
+- the AS array is in attribute-row order; interfaces are in IP interface index order; neighbours are
+  in discovery order (tail-appended); destinations are sorted by (address, prefix length); routes are
+  sorted by cost with insertion-order stability for ties;
+- the **only** randomness is `op_dist_uniform(EIGRPC_START_TIME_JITTER)` added to the start time and
+  whatever the `Start Time` distribution itself draws. Both come from the process's own stream;
+- `eigrp_messages_to_neighbors_send` iterates interfaces then neighbours, both in index order, so the
+  per-neighbour unicasts leave in a fixed order within one event;
+- no unordered container may hold anything that reaches a result; the summary `out_ifaces_lptr` is an
+  ordered integer list with duplicates allowed (§11.3) and must stay so, because its *contents*
+  affect advertisement decisions.
+
+---
+
+## 21. Acceptance tests
+
+Each test states the topology, the configuration, and the **exact** number to assert. All numbers
+below are derived from the verified constants of §2, §7 and §14; the derivation is shown so a
+failure can be localised. Unless stated otherwise: defaults everywhere, `K1 = K3 = 1`,
+`K2 = K4 = K5 = 0`, `Variance = 1`, `Traffic Share = Balanced`, `Auto Summary = Enabled`,
+`Split Horizon = Enabled`, `Hello Interval = 5 s`, `Hold Time = 15 s`,
+`Start Time = constant(5)`, `EIGRP Sim Efficiency` **disabled** (so the run does not go silent at
+365 s).
+
+**21.1 Metric of a connected 10 Mbit/s Ethernet.** One router, one 10 Mbit/s Ethernet interface,
+interface delay `Default`.
+Expect the topology and route entry for that network to have `cost = 281600`.
+*Derivation:* inverse bandwidth `floor(1e7 / 10000) = 1000`; delay from the table at 10 000 000
+bit/s = 100; `(1000 + 100) × 256 = 281600`.
+
+**21.2 Metric of a connected 100 Mbit/s Ethernet.** Expect `cost = 28160`.
+*Derivation:* `floor(1e7/100000) = 100`; delay 10; `110 × 256 = 28160`.
+
+**21.3 Metric of a connected 1.544 Mbit/s serial link.** Expect `cost = 2169856`.
+*Derivation:* `floor(1e7/1544) = 6476`; delay 2000; `8476 × 256 = 2169856`.
+
+**21.4 Metric of a loopback interface.** Expect `cost = 128256`.
+*Derivation:* `floor(1e7/8000000) = floor(1.25) = 1`; delay 500; `501 × 256 = 128256`.
+
+**21.5 Three-router chain, metric accumulation.** `R1 —10M— R2 —10M— R3 —10M— LAN`.
+Expect, after convergence: R3's own entry for LAN `cost = 281600`; R2's entry for LAN
+`cost = 307200` with `advertised_cost = 281600`, `delay = 200`, `bandwidth = 1000`; R1's entry for
+LAN `cost = 332800` with `advertised_cost = 307200`, `delay = 300`, `bandwidth = 1000`,
+`hopcount = 2`.
+*Derivation:* delay accumulates 100 per hop, bandwidth is the max of the inverses (all 1000), so
+`(1000+200)×256 = 307200` and `(1000+300)×256 = 332800`.
+
+**21.6 Hello packet size and period.** One router, two EIGRP interfaces.
+Expect: the first Hello on each interface at `t = 5 + u` with `0 ≤ u < 1e-5` (the same `u` for both
+interfaces, because the jitter is drawn once per AS at scheduling time — assert the two times are
+equal); every Hello's total size exactly **256 bits**; the inter-Hello interval exactly 5 s; the
+destination address `224.0.0.10`; the `multicast_major_port` ICI field equal to the interface index
+and `out_intf_index` left at `IPC_INTF_INDEX_INVALID`.
+
+**21.7 Neighbour discovery exchange.** Two routers on one 10M Ethernet, `Start Time = constant(5)`
+on both. Expect, in order: both multicast Hellos at ≈5 s; each router then sends **one unicast
+Hello** (size 256 bits) and **one unicast Update** to the other; the Update carries exactly the
+destinations in that router's route table that pass the advertise check; both routers end with
+exactly **1** neighbour on that interface, `hold_time = 15.0`.
+
+**21.8 Hold timer expiry.** Two routers as in 21.7. At `t = 60 s` stop R2's process (or fail its
+interface so no Hello leaves). Expect R1 to declare the neighbour down at exactly
+`t_last_hello + 15.0` s, the neighbour list to become empty, and the route to R2's far network to
+disappear from R1's FIB.
+
+**21.9 Update message size with *n* TLVs.** Build a router with 10 destinations that all pass the
+advertise check and force a full update (bring up a new neighbour). Expect one Update of total size
+`160 + 224 × 10 = 2400` bits = 300 bytes.
+
+**21.10 MTU-driven message splitting.** Interface MTU 1500 bytes, 60 advertisable destinations, a
+new neighbour comes up. Expect exactly **2** Update messages: the first with 51 TLVs
+(`160 + 224×51 = 11584` bits), the second with 9 (`160 + 224×9 = 2176` bits).
+*Derivation:* capacity `floor((1500×8 − 32×8 − 160) / 224) = floor(11584/224) = 51`, and the
+emit test fires as soon as there is no room for one more.
+
+**21.11 Feasibility condition accepts and rejects.** `R1` has two neighbours `A` and `B` to the same
+destination `D`. `A` advertises `RD = 100000`, giving R1 `cost = 150000`, so `FD = 150000`.
+Then `B` advertises `RD = 150000`: expect it to be **rejected** (`route_count` stays 1), because
+`150000 >= 150000`. Then `B` advertises `RD = 149999`: expect it to be **accepted**
+(`route_count = 2`) and, if its computed cost exceeds `best_cost × 1`, to be a feasible successor
+and **not** appear in the FIB (`successor_count = 1`).
+
+**21.12 Local computation, no query.** With the 21.11 state (one successor, one feasible successor),
+fail the link to `A`. Expect: **zero** Query messages sent; the destination stays `'P'`;
+`B` becomes the successor; exactly one triggered Update is sent to every remaining neighbour.
+
+**21.13 Going active and the query/reply cycle.** `R1` has exactly one route to `D` through `A`, and
+two other neighbours `B` and `C`. Fail the link to `A`. Expect: the destination becomes `'A'`;
+`query_count = 2`; exactly **2** Query messages leave (one unicast to `B`, one to `C`); when both
+replies arrive the destination returns to `'P'` and exactly **2** triggered Updates leave (one per
+remaining neighbour).
+
+**21.14 Stuck in active, with no timer.** Same as 21.13 but `C` never replies and never fails. Expect
+the destination to still be `'A'` at the end of the run, `query_count = 1`, and the FIB entry still
+pointing at the stale next hop with the stale metric. Assert that **no** SIA timer fires and that no
+log entry is produced (this is deviation 19.10; the test pins OPNET's behaviour).
+
+**21.15 SIA resolved by a failure.** Same as 21.14, then fail the link to `C` at `t = 100 s`. Expect
+`query_count` to reach 0 at that instant, the destination to become `'P'`, and — if `C`'s synthetic
+infinite reply was the only remaining one — the destination to be deleted and advertised with an
+infinite-metric TLV.
+
+**21.16 Query for an unknown prefix.** Send `R1` a Query for a prefix it has never heard of. Expect
+exactly one Reply, carrying exactly one TLV with `cost = 4294967295`, `load = 256.0`,
+`reliability = 0.0`, `delay = 0.0`, `bandwidth = 0.0`, `mtu = 0.0`, `hopcount = 0`,
+`next_hop` = the replying interface's address.
+
+**21.17 Query while already active.** Drive `D` active on `R1` (21.13), then have `B` send a Query
+for `D` before the replies arrive. Expect `R1` to answer immediately with its stale information,
+`query_count` **unchanged**, and the destination still `'A'`.
+
+**21.18 Variance 1 versus 2.** `R1` has two routes to `D` with costs 281600 and 332800.
+With `Variance = 1`: `successor_count = 1`, exactly **1** FIB entry.
+With `Variance = 2`: `332800 <= 281600 × 2 = 563200`, so `successor_count = 2` and exactly **2** FIB
+entries, with metrics 281600 and 332800.
+
+**21.19 Traffic share Minimum versus Balanced.** The 21.18 `Variance = 2` state.
+`Balanced`: **2** FIB entries. `Minimum`: **1** FIB entry (only the cost-281600 route), while the
+EIGRP route table still holds **2** successors.
+
+**21.20 Split horizon on and off.** `R1 —R2— R3` with R2 in the middle. Send R2 an Update from R1
+that changes R2's best cost. With `Split Horizon = Enabled` on R2's interface to R1: expect R2 to
+send exactly **1** triggered Update, to R3 only. With it disabled: exactly **2**, one to R3 and one
+back to R1.
+
+**21.21 Split horizon does not apply to queries.** Same topology; drive a destination active on R2
+by an Update from R1. Expect R2's Query to go to **R3 only** — not because of split horizon but
+because R1 is excluded as the triggering *neighbour* (deviation 19.7). Then add a second neighbour
+`R1b` on the same interface as R1 and repeat: expect the Query to go to **R3 and R1b**, proving the
+whole interface is not excluded.
+
+**21.22 Auto summary at a class boundary.** `R1` has connected networks `10.1.1.0/24` and
+`172.16.1.0/24`. Expect auto-summarisation to produce **2** summary addresses, `10.0.0.0/8` and
+`172.16.0.0/16`, each tagged `EigrpC_Summary_Auto_Addr` with administrative distance 5.
+
+**21.23 Auto summary suppressed inside one class.** `R1` has only `10.1.1.0/24` and `10.2.2.0/24`.
+Expect `eigrp_summary_auto_addr_find` to return **nothing** (one subnet address, no already-classful
+network), so **0** summary destinations exist.
+
+**21.24 Auto summary with a classful network present.** `R1` has `10.1.1.0/24` and `192.168.5.0/24`
+(already classful). Expect **1** summary address, `10.0.0.0/8`: the subnet list has one entry but
+`other_network_found` is true.
+
+**21.25 Summary advertisement direction.** The 21.22 state, with `10.1.1.0/24` reached through
+interface 0 and `172.16.1.0/24` through interface 1. Expect the `10.0.0.0/8` summary to be
+advertised on interface 1 and **not** on interface 0, and `10.1.1.0/24` (tagged
+`EigrpC_Summarized_Addr`) to be advertised on interface 0 and **not** on interface 1.
+
+**21.26 Manual summary that summarises nothing is not advertised.** Configure a manual summary
+`10.0.0.0/8` on an interface of a router with no `10.x` destinations. Expect it to exist in the
+tables with `route_count == 1` and to appear in **0** Updates.
+
+**21.27 Internal beats external.** Redistribute `10.5.0.0/16` into EIGRP on `R1` so `R2` learns it
+as external with some cost `c_ext`. Then let `R2` also learn `10.5.0.0/16` as an internal EIGRP route
+with a **worse** cost `c_int > c_ext`. Expect `R2` to keep only the internal route
+(`route_count == 1`, `ext_data == nil`, `cost == c_int`) and its FIB entry to move from
+administrative distance 170 to 90.
+
+**21.28 External route fields survive one hop.** Redistribute a static route into EIGRP on `R1` with
+`ext_prot_id = EigrpC_Ext_Protocol_Static_Route` (3) and `orig_router = R1's router id`. Expect
+`R2`'s route to carry exactly those two values, `ext_prot_metric` unchanged, and the TLV that
+carried it to have had type `0x0102` and total contribution `224` bits (deviation 19.16).
+
+**21.29 Redistributed route is recognised by its next hop.** Expect every redistributed route in the
+topology table to have `successor_addr == 0.0.0.0`, and expect a later DUAL completion on that
+destination to make **no** FIB call at all (the `update_ip_table` guard of §9.6).
+
+**21.30 Node failure clears everything but the summaries.** The 21.22 state plus 3 learned
+destinations. Fail the node. Expect: `topology_table->num_destinations == 2` (the two summaries,
+with empty route lists), `route_table->num_destinations == 2`, **0** neighbours on every interface,
+**0** EIGRP packets sent, and every EIGRP-owned FIB entry gone.
+
+**21.31 Node recovery restarts cleanly.** Recover the 21.30 node. Expect: one Hello on each
+EIGRP-enabled interface immediately; every connected network reinstalled with the metric of 21.1–21.4;
+the summaries rebuilt; both destination lists sorted; and the peers' next Hellos to produce one full
+Update each.
+
+**21.32 Link recovery sends one Hello and does not re-arm the chain.** Fail then recover one
+interface. Expect exactly **1** extra Hello at the recovery instant and the periodic Hello to still
+land on the original 5 s grid (the recovery Hello passes `schedule_next = false`).
+
+**21.33 Simulation efficiency stop time.** Leave `EIGRP Sim Efficiency` at its default and set
+`EIGRP Stop Time` to 50 s with `Start Time = constant(5)`. Expect the stop time to be raised to
+`5 + 125 = 130` s with a log entry, the root to be in `SHUTDOWN` from `t = 130`, **0** EIGRP packets
+sent after 130 s, and any packet arriving after 130 s to be destroyed rather than queued.
+
+**21.34 K-value modulo 256.** Configure `K1 = 257`. Expect the stored value to be 1 and the metric
+of 21.1 to come out as 281600 unchanged.
+
+**21.35 All-zero-K special case.** Configure `K1 = 0, K2 = 0, K3 = 0, K4 = 0, K5 = 0`. Expect every
+metric to be exactly `floor(1.0 × 256) = 256`.
+*Note:* with `K1 = 1` and the rest 0 OPNET also returns 1.0 before scaling, i.e. 256 — that is
+deviation 19.2. The test should assert OPNET's answer (256) and reference the deviation.
+
+**21.36 Load 256 is infinity.** Feed a TLV with `load = 256`. Expect the computed cost to be exactly
+`4294967295`, and the route to be dropped as unreachable rather than installed.
+
+**21.37 Offset list applied inbound.** Configure an inbound offset of 512 for a prefix on an
+interface. Expect the received TLV's `cost` to rise by exactly 512 and its `delay` by exactly
+`512/256 = 2`, and the recomputed route cost to be consistent with the new delay.
+
+**21.38 Offset list precedence.** Configure an offset of 256 on the interface and 512 on the process
+for the same prefix. Expect exactly **256** to be applied (the interface table is searched first and
+the first match wins).
+
+**21.39 Statistics bookkeeping.** One router, one neighbour, a 60 s run with efficiency disabled.
+Expect `EIGRP.Traffic Sent (packets/sec)` to integrate to exactly the number of packets sent;
+`EIGRP AS.Traffic Sent (bits/sec)` to integrate to the sum of their total sizes; and — for a packet
+arriving on a non-EIGRP interface — the node-level `EIGRP.Traffic Received (packets/sec)` to count it
+while `EIGRP AS.Traffic Received (packets/sec)` does **not** (§4.1).
+
+**21.40 Convergence statistic trigger sites.** Expect `EIGRP.Router Convergence Activity` to be
+triggered exactly once per `eigrp_neighbor_add` and once per `eigrp_messages_to_neighbors_send` call,
+and **not** at all for a table change that produces no message.
+
+**21.41 Determinism.** The 21.5 chain with a link failure at 60 s and a recovery at 90 s: assert a
+byte-identical results digest across 1/2/4 partitions and 1/2/4/8 threads, and across two runs with
+the same seed.
+
+**21.42 Analytic cross-check against the FIB.** For a mesh of 6 routers with all-10M links, compute
+the expected per-destination metric with Dijkstra over the additive quantity
+`delay_total` (bandwidth is constant, so the metric is monotone in delay) and assert every router's
+FIB metric equals `(1000 + 100·hops_to_destination_network) × 256`.
+
+---
+
+## 22. What I could not verify, and why
+
+1. **`EIGRPC_OPCODE_IPXSAP` (6).** Defined in `[msg.h]` and never used. I verified that no code path
+   produces or consumes it, but not what it would mean.
+2. **`ip_default_smask_create`'s exact boundaries.** The auto-summary class boundary (§11.4) depends
+   on it. The name, the `ip_smask_length_count` call and the classful comment make /8, /16, /24
+   certain in intent, but I did not read `ip_addr_v4`'s implementation, so the behaviour for class D
+   and E addresses is unverified.
+3. **The `ip_ext_route.ic.m` field list.** I verified that EIGRP reads exactly one attribute,
+   `redist info`, and what it contains, but not the rest of the ICI's fields (§15.3).
+4. **`eigrp_redist_get_best_route`'s route-map handling.** I read its call site and its contract
+   (returns nil for a withdrawal or when nothing passes the maps) but not its body
+   (`[as.c]` 5933–6386), so I cannot state exactly how a route map's `set metric` interacts with
+   `Default Metric` and with the per-protocol `Metric`.
+5. **`eigrp_summary_dest_update` and `eigrp_summary_dest_route_insert` bodies.** I verified their
+   contracts from the call sites, the header and the two functions I did read in full
+   (`eigrp_summary_dest_advertise`, `eigrp_summary_auto_addr_find`,
+   `eigrp_summary_auto_ifaces_list_set`, `eigrp_summary_init_complete`,
+   `eigrp_summary_dest_route_update_dest_deleted`), but not the exact cost arithmetic a summary
+   inherits from its components on every update path.
+6. **`eigrp_delayed_replies_send`'s grouping order.** I verified that it groups destinations by
+   `query_neighbor` and sends one Reply per neighbour, but not the iteration order over interfaces
+   and neighbours, which matters for packet ordering within one event.
+7. **`eigrp_table_support.ex.c` in full.** I read the header and the functions the DUAL paths call,
+   but 1918 lines of table and printing code were read selectively; in particular
+   `eigrp_topo_table_dest_insert_sorted`'s tie-breaking between equal addresses with different
+   prefix lengths, and `eigrp_dest_delete`'s exact handling of a list of indices while the list
+   shifts, are stated from their call sites rather than from their bodies.
+8. **IGRP beyond its packet format and its shared metric.** The task asked for IGRP "where it shares
+   code"; what it shares is the metric algebra (§7.7), which is verified. IGRP's own FSM, its three
+   timers, holddown, poison reverse and periodic updates are **not** covered here and would need
+   their own pass over `igrp/igrp.pr.c` (6540 lines).
+9. **Whether the per-AS statistic dimension sizes actually differ.** §17.2 notes that the packets
+   handle's dimension is queried from the bits statistic's name. Whether the two declared dimensions
+   are ever different depends on the statistic declarations in the `.pr.m` attribute interface, which
+   I did not decode for the statistic section.
+10. **OPNET's IP multipath weighting for EIGRP routes.** §10.2 asserts that the traffic split is IP's
+    job; that EIGRP only installs one FIB entry per successor with its own metric is verified, but
+    the weighting IP then applies is a property of IP's own model, which this document does not
+    cover.
+11. **Stub routing.** Verified *configurable but inert* (§19.25): two attributes exist in
+    `eigrp.pr.m`, both marked as not affecting simulation behaviour, and no code reads them. The
+    negative half of that — that no code reads them — rests on a `grep` for `stub` over the EIGRP
+    sources and headers returning zero hits, which is a negative result: I can say the shipped EIGRP
+    model implements no stub behaviour, not that OPNET 14.5 has none anywhere.
+12. **The behaviour of the root's cross-AS link-failure scan** (§3.4). I verified the code: the
+    "found" flag is not reset between ASes, so later ASes are invoked with their own index `i` after
+    the first match. I did **not** observe the consequence in a live run, so whether it is reachable
+    in a realistic multi-AS configuration is unverified.
+13. **The exact set of `.nd.m` node models that instantiate an `eigrp` module**, and therefore which
+    standard router models support EIGRP out of the box. I read the process models and their
+    attribute interface, not the node models.
+14. **Everything about the live simulator's numbers.** No scenario was run. Every number in §21 is
+    derived from the verified constants and formulas, not measured. The first job after implementing
+    is to run 4–5 of these against the real OPNET on the Windows VM with 20–30 seeds and compare
+    aggregates, as `sim/CONTRACT.md` requires.
