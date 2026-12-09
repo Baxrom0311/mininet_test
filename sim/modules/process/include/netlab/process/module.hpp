@@ -89,29 +89,6 @@ struct ScalarRecord {
 
 class Network;
 
-// Per-packet attributes that OPNET keeps inside the packet (priority, stamp, creator). Keyed by
-// packet id; mutex-guarded because packets cross partitions.
-class PacketAttrTable {
-public:
-    struct Attrs {
-        double priority = 0;
-        SimTime stamp_time{};
-        ObjId stamp_module = kInvalidObjId;
-        ObjId creator = kInvalidObjId;
-    };
-    void set_priority(packet::PacketId id, double p);
-    double priority(packet::PacketId id) const;
-    void stamp(packet::PacketId id, SimTime t, ObjId module);
-    void set_creator(packet::PacketId id, ObjId module);
-    std::optional<Attrs> get(packet::PacketId id) const;
-    void erase(packet::PacketId id);
-    std::size_t size() const;
-
-private:
-    mutable std::mutex mu_;
-    std::map<packet::PacketId, Attrs> m_;
-};
-
 // One per processor/queue module. Public for the KP layer and for tests.
 class ProcessorModule {
 public:
@@ -328,7 +305,6 @@ public:
     packet::FormatRegistry& formats() { return formats_; }
     const packet::FormatRegistry& formats() const { return formats_; }
     ProcessRegistry& registry() { return registry_; }
-    PacketAttrTable& packet_attrs() { return pk_attrs_; }
     kernel::Simulation& sim() { return *sim_; }
 
     // topology (before the first run)
@@ -430,7 +406,6 @@ private:
     ProcessModelRegistry models_;
     packet::FormatRegistry formats_;
     ProcessRegistry registry_;
-    PacketAttrTable pk_attrs_;
     std::shared_ptr<AttrStore> attrs_;
     std::map<std::string, AttrValue, std::less<>> sim_attrs_;
     std::vector<Object> objects_;

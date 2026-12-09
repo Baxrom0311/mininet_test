@@ -336,7 +336,7 @@ KpResult<std::string> op_ev_id_str_get(const Evhandle& h) {
 KpResult<packet::Packet> op_pk_create(std::uint64_t size_bits) {
     NETLAB_KP_CTX(m);
     auto pk = packet::Packet::abstract(m->network().packet_ids(m->partition()), m->now(), size_bits);
-    m->network().packet_attrs().set_creator(pk.id(), m->objid());
+    pk.attrs_mut().creator = m->objid();
     return pk;
 }
 KpResult<packet::Packet> op_pk_create_fmt(std::string_view format) {
@@ -344,25 +344,18 @@ KpResult<packet::Packet> op_pk_create_fmt(std::string_view format) {
     auto fmt = m->network().formats().find(format);
     if (!fmt) return kp_fail(KpError::InvalidFormat);
     auto pk = packet::Packet::create(m->network().packet_ids(m->partition()), m->now(), fmt);
-    m->network().packet_attrs().set_creator(pk.id(), m->objid());
+    pk.attrs_mut().creator = m->objid();
     return pk;
 }
 KpStatus op_pk_destroy(packet::Packet& pk) {
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    if (ProcessorModule* m = cur()) m->network().packet_attrs().erase(pk.id());
-    pk = packet::Packet{};
+    pk = packet::Packet{};  // the body (fields, payload, ICI, attributes) is freed with it
     return {};
 }
 KpResult<packet::Packet> op_pk_copy(const packet::Packet& pk) {
     NETLAB_KP_CTX(m);
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    auto c = pk.clone(m->network().packet_ids(m->partition()));
-    if (auto a = m->network().packet_attrs().get(pk.id())) {
-        m->network().packet_attrs().set_priority(c.id(), a->priority);
-        if (a->stamp_module != kInvalidObjId) m->network().packet_attrs().stamp(c.id(), a->stamp_time, a->stamp_module);
-        if (a->creator != kInvalidObjId) m->network().packet_attrs().set_creator(c.id(), a->creator);
-    }
-    return c;
+    return pk.clone(m->network().packet_ids(m->partition()));  // attributes travel with the body
 }
 KpResult<packet::PacketId> op_pk_id(const packet::Packet& pk) {
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
@@ -381,11 +374,10 @@ KpResult<SimTime> op_pk_creation_time_get(const packet::Packet& pk) {
     return pk.creation_time();
 }
 KpResult<ObjId> op_pk_creation_mod_get(const packet::Packet& pk) {
-    NETLAB_KP_CTX(m);
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    auto a = m->network().packet_attrs().get(pk.id());
-    if (!a || a->creator == kInvalidObjId) return kp_fail(KpError::NotFound);
-    return a->creator;
+    const std::uint64_t c = pk.attrs().creator;
+    if (c == packet::kNoOwner) return kp_fail(KpError::NotFound);
+    return static_cast<ObjId>(c);
 }
 KpResult<std::uint64_t> op_pk_total_size_get(const packet::Packet& pk) {
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
@@ -600,36 +592,32 @@ KpResult<const packet::Ici*> op_pk_ici_get(const packet::Packet& pk) {
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
     return pk.ici();
 }
-KpStatus op_pk_priority_set(const packet::Packet& pk, double priority) {
-    NETLAB_KP_CTX(m);
+KpStatus op_pk_priority_set(packet::Packet& pk, double priority) {
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    m->network().packet_attrs().set_priority(pk.id(), priority);
+    pk.attrs_mut().priority = priority;
     return {};
 }
 KpResult<double> op_pk_priority_get(const packet::Packet& pk) {
-    NETLAB_KP_CTX(m);
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    return m->network().packet_attrs().priority(pk.id());
+    return pk.attrs().priority;
 }
-KpStatus op_pk_stamp(const packet::Packet& pk) {
+KpStatus op_pk_stamp(packet::Packet& pk) {
     NETLAB_KP_CTX(m);
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    m->network().packet_attrs().stamp(pk.id(), m->now(), m->objid());
+    packet::Attrs& a = pk.attrs_mut();
+    a.stamp_time = m->now();
+    a.stamp_owner = m->objid();
     return {};
 }
 KpResult<SimTime> op_pk_stamp_time_get(const packet::Packet& pk) {
-    NETLAB_KP_CTX(m);
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    auto a = m->network().packet_attrs().get(pk.id());
-    if (!a || a->stamp_module == kInvalidObjId) return kp_fail(KpError::NotFound);
-    return a->stamp_time;
+    if (pk.attrs().stamp_owner == packet::kNoOwner) return kp_fail(KpError::NotFound);
+    return pk.attrs().stamp_time;
 }
 KpResult<ObjId> op_pk_stamp_mod_get(const packet::Packet& pk) {
-    NETLAB_KP_CTX(m);
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    auto a = m->network().packet_attrs().get(pk.id());
-    if (!a || a->stamp_module == kInvalidObjId) return kp_fail(KpError::NotFound);
-    return a->stamp_module;
+    if (pk.attrs().stamp_owner == packet::kNoOwner) return kp_fail(KpError::NotFound);
+    return static_cast<ObjId>(pk.attrs().stamp_owner);
 }
 
 KpStatus op_pk_send(packet::Packet pk, int outstrm) {
@@ -1487,12 +1475,8 @@ KpResult<QIns> op_subq_pk_insert(int subq, packet::Packet pk, std::int32_t pos) 
     auto q = subq_of(m, subq);
     if (!q) return kp_fail(q.error());
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    const double prio = pos == OPC_QPOS_PRIO ? m->network().packet_attrs().priority(pk.id()) : 0.0;
-    const packet::PacketId id = pk.id();
-    const QIns r = (*q)->insert(std::move(pk), pos, prio, m->now());
-    // the packet is passed by value: on failure it is gone, so its attributes go too
-    if (r == QIns::Fail) m->network().packet_attrs().erase(id);
-    return r;
+    const double prio = pos == OPC_QPOS_PRIO ? pk.attrs().priority : 0.0;
+    return (*q)->insert(std::move(pk), pos, prio, m->now());
 }
 KpResult<packet::Packet> op_subq_pk_remove(int subq, std::int32_t pos) {
     NETLAB_KP_CTX(m);

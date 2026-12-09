@@ -453,40 +453,4 @@ KpResult<std::string> Network::model_json(std::string_view model) const {
     return fsm_to_json(p->fsm());
 }
 
-// ---- packet attribute table -------------------------------------------------------------------
-
-void PacketAttrTable::set_priority(packet::PacketId id, double p) {
-    std::lock_guard lk(mu_);
-    m_[id].priority = p;
-}
-double PacketAttrTable::priority(packet::PacketId id) const {
-    std::lock_guard lk(mu_);
-    auto it = m_.find(id);
-    return it == m_.end() ? 0.0 : it->second.priority;
-}
-void PacketAttrTable::stamp(packet::PacketId id, SimTime t, ObjId module_id) {
-    std::lock_guard lk(mu_);
-    auto& a = m_[id];
-    a.stamp_time = t;
-    a.stamp_module = module_id;
-}
-void PacketAttrTable::set_creator(packet::PacketId id, ObjId module_id) {
-    std::lock_guard lk(mu_);
-    m_[id].creator = module_id;
-}
-std::optional<PacketAttrTable::Attrs> PacketAttrTable::get(packet::PacketId id) const {
-    std::lock_guard lk(mu_);
-    auto it = m_.find(id);
-    if (it == m_.end()) return std::nullopt;
-    return it->second;
-}
-void PacketAttrTable::erase(packet::PacketId id) {
-    std::lock_guard lk(mu_);
-    m_.erase(id);
-}
-std::size_t PacketAttrTable::size() const {
-    std::lock_guard lk(mu_);
-    return m_.size();
-}
-
 }  // namespace netlab::process

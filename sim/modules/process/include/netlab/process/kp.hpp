@@ -202,9 +202,9 @@ KpResult<bool> op_pk_encap_flag_is_set();  // Unimplemented
 // ICI, priority, stamp
 KpStatus op_pk_ici_set(packet::Packet& pk, packet::Ici ici);
 KpResult<const packet::Ici*> op_pk_ici_get(const packet::Packet& pk);  // nullptr if none
-KpStatus op_pk_priority_set(const packet::Packet& pk, double priority);
+KpStatus op_pk_priority_set(packet::Packet& pk, double priority);
 KpResult<double> op_pk_priority_get(const packet::Packet& pk);
-KpStatus op_pk_stamp(const packet::Packet& pk);
+KpStatus op_pk_stamp(packet::Packet& pk);
 KpResult<SimTime> op_pk_stamp_time_get(const packet::Packet& pk);
 KpResult<ObjId> op_pk_stamp_mod_get(const packet::Packet& pk);
 // streams

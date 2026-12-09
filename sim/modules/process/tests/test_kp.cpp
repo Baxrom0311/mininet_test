@@ -293,6 +293,12 @@ TEST_CASE("packet field KPs, encapsulation, priority and stamps") {
         check(op_pk_ici_set(outer, ici).has_value() && *op_pk_ici_get(outer) != nullptr && *op_pk_ici_get(back) == nullptr);
         check(op_pk_print(outer).has_value());
         check(op_pk_destroy(outer).has_value() && !outer.valid() && !op_pk_destroy(outer).has_value());
+        // attributes belong to the packet body, so destroying a packet takes them with it and a
+        // new packet starts from the defaults (no network-wide table that could keep them alive)
+        auto fresh = *op_pk_create(8);
+        check(*op_pk_priority_get(fresh) == 0.0 && !op_pk_stamp_mod_get(fresh).has_value() &&
+              *op_pk_creation_mod_get(fresh) == am);
+        (void)op_pk_destroy(fresh);
         check(op_pk_create_fmt("missing").error() == KpError::InvalidFormat);
         (void)op_pk_destroy(pk);
         (void)op_pk_destroy(cp);

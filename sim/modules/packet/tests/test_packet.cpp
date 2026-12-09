@@ -179,3 +179,39 @@ TEST_CASE("nested packet field") {
     CHECK(w.get_packet("inner").error().code == Errc::invalid_argument);
     CHECK(in.size_bits() == 100);  // the removed packet is unaffected
 }
+
+TEST_CASE("simulator attributes live in the packet body") {
+    PacketIdGenerator ids;
+    auto p = Packet::create(ids, SimTime::from_us(1), hdr());
+    CHECK(p.attrs().priority == 0.0);
+    CHECK(p.attrs().creator == kNoOwner);
+    CHECK(p.attrs().stamp_owner == kNoOwner);
+    p.attrs_mut().priority = 3.5;
+    p.attrs_mut().creator = 7;
+
+    // a copy is the same logical packet: shared body, shared attributes
+    Packet c = p;
+    CHECK(c.shares_storage_with(p));
+    CHECK(c.attrs().priority == 3.5);
+    c.attrs_mut().priority = 9.0;  // detaches
+    CHECK_FALSE(c.shares_storage_with(p));
+    CHECK(p.attrs().priority == 3.5);
+    CHECK(c.attrs().creator == 7);
+
+    // clone: new identity, attributes carried over
+    Packet k = p.clone(ids);
+    CHECK(k.id() != p.id());
+    CHECK(k.attrs().priority == 3.5);
+    CHECK(k.attrs().creator == 7);
+    k.attrs_mut().stamp_time = SimTime::from_ms(2);
+    k.attrs_mut().stamp_owner = 11;
+    CHECK(p.attrs().stamp_owner == kNoOwner);
+
+    // attributes of an encapsulated packet are kept with it and come back on decapsulation
+    auto outer = Packet::abstract(ids, SimTime::from_us(2), 64);
+    outer.encapsulate(k);
+    auto inner = outer.decapsulate();
+    REQUIRE(inner);
+    CHECK(inner->attrs().stamp_owner == 11);
+    CHECK(inner->attrs().priority == 3.5);
+}
