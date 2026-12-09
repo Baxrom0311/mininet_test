@@ -2798,3 +2798,544 @@ section.
 30. **`ospf_notif_log_handles_init` reads the results and low-level log limits under the
     configuration limit's name.** §12.1 — this one is a plain bug; our port should read the right
     names and say so.
+
+---
+
+## 17. How this plugs into the existing NetLab modules
+
+### 17.1 Module layout
+
+A new module `sim/modules/ospf/` producing library `netlab_ospf`, namespace `netlab::ospf`, tests
+`netlab_ospf_tests`. It depends on the public headers of `core`, `kernel`, `rng`, `results`,
+`packet`, `process`, `netaddr`, `netmodel` and `ip` only — never on their internals (contract
+§Layout). The behaviour contract is this file; the code description belongs in a new
+`sim/docs/ospf.md`.
+
+### 17.2 Process models to register (`netlab::process`)
+
+Four FSM tables, matching §3–§6 one for one, plus the virtual-interface one:
+
+| model name | class | states | kind of states | spec |
+|---|---|---|---|---|
+| `ospf_v2` | `OspfRoot` | 3 | all unforced | §3 |
+| `ospf_process` | `OspfProcess` | 2 | all unforced | §4 |
+| `ospf_interface_v2` | `OspfInterface` | 8 | `Calc DR` and `Init` forced | §5 |
+| `ospf_neighbor_v2` | `OspfNeighbor` | 10 | `DetAdj` and `Init` forced | §6 |
+| `ospf_virtual_interface_v2` | `OspfVirtualInterface` | 3 | `Init` forced | §10.8 |
+
+`sim/docs/process.md` §"Forced state" and the 1,000,000-step forced-loop bound already give exactly
+the semantics these tables need: `Calc DR` and `DetAdj` are forced states whose outgoing conditions
+are evaluated immediately after their enter executives, which is how OPNET expresses "decide and
+move on". One caution from `process.md`: our engine treats "no true condition and no default" as an
+FSM error, while OPNET silently stays put. Both `ospf_v2`'s `Idle` and `ospf_neighbor_v2`'s states
+rely on that silence (e.g. a second `OSPFC_START` in `Idle`, §4; a `Hello_Rcvd` in `Full`, §6.4), so
+**every state of all five models needs an explicit self-arc default transition** that does nothing.
+Without it our engine will fail runs that OPNET completes.
+
+### 17.3 Node layout and wiring
+
+The protocol lives in its own processor module of the node, exactly as `sim/docs/ip.md` §"What the
+wave-4 routing protocols use" describes:
+
+1. the module registers one process in the process registry under `protocol = "ospf"`, so that
+   `ip_dispatch` can find it and `ip_encap` can map a stream to it;
+2. the single input stream from IP is index 0 (`OSPF_INSTRM`, §1.3); the output stream index to IP
+   is discovered at init from the stream's `src stream` attribute and cached in
+   `OspfT_Router.ip_outstrm`;
+3. `ip_dispatch` wakes the module with a **remote interrupt, code 0** ("operate") or **code 1**
+   ("the table will be imported, stall"). Code 0 maps to `IP_NOTIFICATION` and code 1 to
+   `IMPORT_TABLE` in §3's table — note that our `ip` module's code 1 and OPNET's
+   `IP_IMPORT_TABLE` serve the same purpose, so the root FSM's two arcs out of `Init` are wired to
+   those two codes;
+4. `RouteApi::attach(node)` gives the interface table and the route installation; routes are
+   installed with `install(RouteSpec)` carrying `proto = ospf`, `source_id =` the OSPF process
+   index (so two OSPF processes in one node do not take each other's routes, which is exactly what
+   §1.2's per-tag `IpT_Rte_Info` does), `distance =` `admin_intra_area` / `admin_inter_area` /
+   `admin_external` by path type, and one `RouteSpec` next hop per equal-cost path (§9.8);
+5. `set_install_hook(ospf, source_id, hook)` replaces OPNET's `inet_install_proc`
+   (`ospf_route_install`, §1.2);
+6. `set_redistribution_sink(...)` replaces the `IPC_EXT_RTE_REMOTE_INTRPT_CODE` redistribution
+   interrupt of §4 and §10.7; the "cache redistributions that arrive before `Start Time`" rule of
+   §4 must be implemented on top of it, because our sink fires immediately;
+7. `subscribe_events(module)` with the observer codes −9001…−9004 replaces
+   `OPC_INTRPT_FAIL`/`OPC_INTRPT_RECOVER` for per-interface link state; the node-level fail/recover
+   interrupts stay as they are (§3, §4, §11.2);
+8. Hellos, LS Updates and LS Acks are sent by setting `out_intf_index` in the `ip_encap_req_v4` ICI
+   — which is what `sim/docs/ip.md` describes as the "leave by one named interface" path — in place
+   of OPNET's `inet_encap_req` with `multicast_major_port` (§6.14, §8.15). Unicast DD and
+   LS-Request packets set `out_intf_index` and the neighbour's address as the destination.
+
+### 17.4 Determinism obligations
+
+`sim/CONTRACT.md` forbids anything that makes results depend on thread count or container hashing.
+Three OSPF-specific hazards:
+
+1. **The global LSA sequence counter** (§8.3) is a single mutable integer touched by every router.
+   In a partitioned run it must not be shared. Our port keeps it **per `OspfT_Router`** and makes
+   the initial value a function of `(node objid, process index)` so that it is reproducible, then
+   records the deviation in `sim/docs/ospf.md`. A run that must match an OPNET capture LSA-number
+   for LSA-number can instead be run single-partition with a truly global counter behind the kernel's
+   ordered-event guarantee; that is a test-only mode.
+2. **Every list walk must stay in insertion order** — the DR election (§5.9), the Hello neighbour
+   list (§7.2), the network-LSA attached-router list (§8.8), `dbase_summary_list` (§6.6), the
+   flood lists (§8.15) and the Dijkstra vertex vector (§9.8) are all order-sensitive and all are
+   plain singly linked lists in OPNET. No `unordered_*` may appear in any of them.
+3. **Randomness** only through the calling process's own stream (`op_dist_uniform`), at exactly the
+   points §13 lists and in exactly that order; a single extra or missing draw desynchronises every
+   later timer in that process.
+
+### 17.5 `op_*` KPs the `process` module does not have yet
+
+From `sim/docs/process-kp-coverage.md`. "Blocking" means OSPF cannot be written without it.
+
+| KP | current status | why OSPF needs it |
+|---|---|---|
+| `op_pk_nfd_size_set` | **unimplemented** ("field widths are fixed by the format") | **blocking.** Every OSPF packet overrides a structure field's width at runtime: `LSA_header_list` → `n*96` (LS Request), `n*160` (DD, LS Ack), `LSA_list` → the running LSA total, and the v3 `header info`/`fields` resizes. Without it no OSPF packet has the right size and every MTU-fit test is wrong. §6.7, §7, §8.15, §8.16 |
+| `op_stat_dim_size_get` | unimplemented | **blocking** for the per-process statistics: OPNET registers them only while `process_index < dim_size` (§14.2) |
+| `op_stat_rename` | unimplemented | needed for the `"<base> [Process (<tag>)]"` names of §14.2 |
+| `op_prg_pmo_define`, `op_prg_pmo_alloc` | unimplemented | OSPF pool-allocates LSA headers, LSA bodies, router-link entries, invoke-info structures and the MANET TLVs. A C++ port can use ordinary allocation, but then the KP names stay unimplemented and that must be stated in the coverage note rather than silently skipped |
+| `op_prg_cmo_define`, `op_prg_cmo_alloc`, `op_prg_cmo_dealloc` | unimplemented | MANET interface internals only (§19) |
+| `op_prg_odb_ltrace_active` | adapted — **always false** | every trace line of §15.4 is therefore dead in our engine. Since the acceptance tests in §18 match on trace text, the module needs a real trace predicate (an `ospf` trace-tag set on the network) or the tests must read the equivalent facts from statistics instead |
+| `op_ev_state`, `op_ev_ici`, `op_ev_src_id` | unimplemented | not needed by OSPF (checked: no call sites in `ospf/*.c`) |
+
+KPs OSPF needs that **are** already available, so no work is required: `op_pro_create`,
+`op_pro_invoke`, `op_pro_invoker` (direct/indirect, which is the whole of §1.1),
+`op_pro_argmem_access`, `op_pro_parmem_access`, `op_pro_modmem_install/access`, `op_pro_tag_set`,
+`op_intrpt_schedule_self/process/call/remote`, `op_intrpt_type/code/ici`, `op_ev_valid/pending/
+cancel/cancel_if_pending`, `op_pk_create_fmt`, `op_pk_nfd_set/get/access`, `op_pk_fd_set/get/
+access_ptr`, `op_pk_copy`, `op_pk_total_size_get`, `op_pk_send_forced`, `op_ici_create/install/
+attr_set*/attr_get*`, `op_stat_reg/write/valid`, `op_ima_obj_attr_get*`, `op_ima_sim_attr_get/
+exists`, `op_prg_list_*`, `op_prg_mem_alloc/free`, `op_prg_log_handle_create`,
+`op_prg_log_entry_write`, `op_dist_uniform`, `op_dist_load_from_string`, `op_dist_outcome`,
+`op_topo_parent/child/child_count`, `op_id_self`, `op_sim_time`, `op_sim_error`, `op_sim_end`.
+
+### 17.6 Non-`op_*` support packages the module needs
+
+These are OPNET *packages*, not kernel procedures, so they are outside
+`process-kp-coverage.md` and must be provided by the `ospf` module itself or by a shared one:
+
+| package | OPNET names | what to do in our port |
+|---|---|---|
+| directed graph | `prg_graph_create/destroy`, `prg_graph_edge_insert`, `prg_graph_edge_exists`, `prg_graph_vertex_all_get`, `prg_graph_edge_all_get`, `prg_vertex_client_state_get/set`, `prg_edge_client_state_get/set`, `prg_graph_client_state_set` | a small deterministic graph type inside `netlab::ospf` (vertices and edges in insertion order, client-state slots keyed by an integer) |
+| Dijkstra | `prg_djk_graph_init`, `prg_djk_edge_weight_set`, `prg_djk_consider_proc_register`, `prg_djk_graph_cache_enable`, `prg_djk_single_source_compute`, `prg_djk_next_hops_get`, `prg_djk_path_cost_get`, `prg_djk_path_get_options` | our own Dijkstra with (a) a *consider* hook (§9.5), (b) a **vector of equal-cost first-hop edges** per destination, (c) a deterministic tie-break — see §19 |
+| binary hash table | `prg_bin_hash_table_create/destroy`, the (type, router-id) key | a flat map ordered by key; the hash is only an index, it must not reach a result |
+| vector | `prg_vector_create/size/access/destroy` | `std::vector` |
+| prefix tree | `oms_ptree_*` | reuse `netaddr::Ipv4PrefixTable`, which `ip`'s `Fib` already uses |
+| process registry | `oms_pr_process_register/discover`, `oms_pr_attr_set/get` | the `op_pro_registry_*` adaptations already in the KP layer |
+| dimensioned statistics | `Oms_Dim_Stat_Reg/Write/Annotate/Handle_Is_Valid` | a thin wrapper over `op_stat_reg` + `op_stat_write` that takes (group, name, annotation, scope); needed by most of §14 |
+| convergence statistics | `OmsC_Protocol_OSPF` and the convergence handles | the four names in §14.5 |
+| distributions by string | `oms_dist_load_from_string`, `oms_dist_outcome` | already `op_dist_load_from_string` / `op_dist_outcome` |
+| IP multicast group membership | `Ip_Address_Multicast_Register/Deregister` | **missing from `ip`**: `sim/docs/ip.md` lists multicast as a known gap and drops multicast datagrams with "Routing Blackhole". OSPF cannot receive `224.0.0.5`/`224.0.0.6` without it. The minimum addition is a per-interface set of accepted group addresses consulted by the local-delivery test, which is far less than full multicast routing |
+| IP interface metrics | `ip_rte_intf_user_metrics_get` (`bandwidth` in kbit/s, `delay` in units of 10 µs), `inet_rte_intf_mtu_get`, `ip_rte_intf_unnumbered`, `ip_rte_intf_is_unconnected`, `ip_rte_intf_conn_link_objid_get`, `ip_rte_intf_addr_get`, `inet_rte_v4intf_mask_get`, the secondary-address list, the loopback list, and `ip_module_data.router_id` and `.vendor_name` | all of these must be reachable through `RouteApi::interfaces()`; `bandwidth` and `delay` drive the auto cost (§9.10), `mtu` drives every packet-fitting rule, `vendor_name` drives the loopback cost |
+| MPLS / TE | `mpls_lsp_exists`, `mpls_path_list_for_lsps_exists`, `ip_te_significant_change_notify_register/deregister`, `cspf_djk_graphs_build`, `cspf_rte_compute` | out of scope for wave 4; the hooks are stubbed and the `SIG_CHANGE` arc of §6.4 is never taken |
+
+### 17.7 Where this sits relative to the other specs
+
+- `sim/docs/spec-ip-routing-core.md` already describes the route-installation interface; this spec
+  consumes it and adds nothing to it except the multicast-membership requirement above.
+- `sim/docs/netmodel.md` supplies the link bandwidths that feed the auto cost, and the
+  failure/recovery events that feed §3 and §11.2.
+- `sim/docs/packet.md` supplies the structure-field packets of §7; the one capability it must grow
+  is a runtime field-size override (`op_pk_nfd_size_set`, §17.5).
+- `sim/docs/results.md` supplies the statistic sinks for §14, including the "value then 0.0" rate
+  convention the `ip` module already follows.
+
+---
+
+## 18. Acceptance tests
+
+Each test states the expected number, not a direction. Numbers derived purely from the sources are
+marked **[derived]**; numbers that would need a real OPNET run to confirm are marked
+**[needs capture]** and belong to the validate module's reference-capture work, not to the unit
+tests.
+
+### Packet and LSA sizing
+
+1. **Hello, no neighbours.** Build a Hello on an interface with any configuration. Expected total
+   size **352 bits (44 bytes)** = 8 (`type`) + 160 (`fields`) + 184 (`header info`). **[derived,
+   §7.2]**
+2. **Hello, three listed neighbours.** Three neighbours in state `Init` or higher ⇒
+   **352 + 3·32 = 448 bits (56 bytes)**; a fourth neighbour in `Down` or `Attempt` must not change
+   that number. **[derived, §7.2]**
+3. **LS Request, 7 entries.** Expected **192 + 7·96 = 864 bits (108 bytes)**, where 192 =
+   `ospf_message_lsr_header_size(v2)` and `fields` contributes 0. **[derived, §7.4]**
+4. **LS Ack, 5 headers.** Expected **184 + 5·160 = 984 bits** for the model's own MTU accounting,
+   and **192 + 5·160 = 992 bits (124 bytes)** as the packet's total size (the 8-bit `type` is
+   excluded from `ospf_message_lsack_header_size` but present in the packet). Both numbers must
+   appear in the implementation, used in the two different places. **[derived, §7.1, §7.6]**
+5. **LS Update carrying one router-LSA with 3 links.** LSA body `4 + 3·12 = 40` bytes, plus the
+   20-byte header ⇒ **60 bytes = 480 bits**; packet total
+   **8 + 32 + 184 + 480 = 704 bits (88 bytes)**. **[derived, §7.5, §8.7]**
+6. **LS Update carrying one network-LSA with 4 attached routers.** LSA = `4 + 4·4 + 20 = 40`
+   bytes; packet total **8 + 32 + 184 + 320 = 544 bits (68 bytes)**. **[derived, §7.5, §8.8]**
+7. **Summary and external LSA sizes.** A type-3 or type-4 LSA is always **28 bytes**; a type-5 LSA
+   is always **36 bytes**, independent of mask length, forwarding address or metric type.
+   **[derived, §7.5]**
+8. **LS-Request fill on a 1500-byte MTU.** `max_lsr_headers = (1500·8 − 192)/96 = 11808/96 = **123**`.
+   With 200 entries on the request list, the first LS Request must carry exactly 123 entries and
+   `pending_req` must hold exactly 123. **[derived, §6.7]**
+9. **LS-Ack batching on a 1500-byte MTU.** `max_lsack_headers = (12000 − 184)/160 = **73**`. With
+   150 delayed acks queued, the timer handler must send exactly **3** packets, carrying 73, 73 and
+   4 headers in that order. **[derived, §8.16]**
+10. **DD header batching on a 1500-byte MTU.** When the master still has summaries to send and they
+    do not all fit, `last_dd_lsa_header_index = (12000 − 256)/160 = **73**` and the M bit is set;
+    when they do all fit, the index is the list size and the M bit is clear. **[derived, §6, DD
+    reply logic]**
+
+### Interface cost
+
+11. **Auto cost table**, with `Reference Bandwidth` = 100 Mbps: bandwidth 10 Mbit/s → cost **10**;
+    100 Mbit/s → **1**; 1 Gbit/s → **1** (floor is 0, clamped up); 1.544 Mbit/s → **64**;
+    64 kbit/s → **1562**; 56 kbit/s → **1785**. **[derived, §9.10]**
+12. **Auto cost clamp.** `Reference Bandwidth` = 1000 Mbps on a 9.6 kbit/s link gives
+    `floor(1e9/9600) = 104166`, clamped to **65535**. An explicitly configured `Cost` of 100000 is
+    **not** clamped and stays 100000. **[derived, §5.11]**
+13. **Loopback cost.** Default vendor ⇒ the loopback stub link in the router-LSA has cost **1**;
+    with IP's `vendor_name` set to exactly `"Juniper Networks"` ⇒ cost **0**. **[derived, §8.7]**
+
+### DR/BDR election
+
+14. **Three-router broadcast segment, priorities 1/1/1, router IDs 1.1.1.1, 2.2.2.2, 3.3.3.3, all
+    in 2-Way.** After the wait timer fires on all three, DR = **3.3.3.3**, BDR = **2.2.2.2**,
+    and 1.1.1.1 ends in FSM state `DR Other`. **[derived, §5.9]**
+15. **Priority dominates the router ID.** Same segment with priorities 10 (1.1.1.1), 1 (2.2.2.2),
+    1 (3.3.3.3): DR = **1.1.1.1**, BDR = **3.3.3.3**. **[derived, §5.9]**
+16. **Priority 0 is never elected.** Priorities 0/1/1: DR = 3.3.3.3, BDR = 2.2.2.2, and the
+    priority-0 router goes `Down → DR Other` **without ever entering `Waiting`**, so its wait timer
+    is never armed. **[derived, §5.4, §5.9]**
+17. **Election abandoned.** A segment where every router has priority 0: the election returns
+    without writing anything, so `dr_id` and `backup_dr_id` stay `0.0.0.0` and every interface stays
+    in `DR Other`. No neighbour reaches `Full` (because `adj_eval` finds neither end is DR or BDR),
+    so the final neighbour state on all of them is exactly **`2-Way`**. **[derived, §5.9, §6.3]**
+18. **DR = BDR collapse.** On a segment of one DR-eligible router, after the election
+    `dr_id = own router id` and `backup_dr_id = 0.0.0.0` with `backup_dr_intf_id = −1`.
+    **[derived, §5.9]**
+19. **Adj_OK fan-out.** When the election changes either the DR or the BDR, every neighbour whose
+    state is ≥ `2-Way` is invoked with `Adj_OK` exactly **once**; when neither changed, **zero**
+    invocations. **[derived, §5.9]**
+20. **`Start` on NBMA priority-0 neighbours.** On a `Non-Broadcast` interface with 4 configured
+    neighbours of which 2 have priority 0, each election invokes `Start` exactly **twice**.
+    **[derived, §5.9]**
+
+### Neighbour FSM and database exchange
+
+21. **Point-to-point bring-up, transition sequence.** Two routers, p2p, default timers. Each
+    neighbour FSM must pass through exactly
+    `Down → Init → DetAdj → ExStart → Exchng → Full` (6 state entries, `Loading` **skipped**
+    because the request list is empty once both databases are identical) or
+    `… → Exchng → Loading → Full` (7) when they are not. The interface FSM must pass through
+    `Init → Down → Point-to-Point` and never enter `Waiting` or `Calc DR`. **[derived, §5.4, §6.4]**
+22. **Master/slave.** With router IDs 1.1.1.1 and 2.2.2.2, after `Neg_Done` the router 2.2.2.2 is
+    **master** (`master_status = true`) and 1.1.1.1 is **slave**; the slave's `sequence_num` equals
+    the master's. The initial DD from each side carries flags `INIT|MORE|MASTER` (value **7**),
+    because `master_status` is set to true in `ExStart` before the packet is built.
+    **[derived, §6.5, DD handler]**
+23. **Sequence-number arithmetic.** In `Exchange`, the master accepts a DD whose sequence number
+    equals `nbr_seq_num`, silently drops one equal to `nbr_seq_num − 1`, and raises
+    `Seq_Num_Mismatch` for anything else. The slave accepts `nbr_seq_num + 1`, repeats its last DD
+    for `nbr_seq_num`, and raises `Seq_Num_Mismatch` otherwise. Four assertions, exact.
+    **[derived, §6, DD handler]**
+24. **Slave holds its last DD for `RouterDeadInterval`.** After `Exchg_Done` on the slave, a
+    duplicate DD arriving at `t + 39.9 s` is answered with a repeat; one arriving at `t + 40.1 s`
+    raises `Seq_Num_Mismatch`. **[derived, §6, `ospf_neighbor_dbase_sum_free`]**
+25. **Init-bit in Exchange.** A DD with the I bit set arriving in `Exchange` raises
+    `Seq_Num_Mismatch` and the neighbour returns to `ExStart`, incrementing `sequence_num` by
+    exactly **1**. **[derived, §6.2, §6.5]**
+26. **`Bad_Ls_Req` truncates the update.** An LS Update whose 2nd of 5 LSAs is still on the
+    neighbour's LS-request list must cause `Bad_Ls_Req` and leave LSAs 3, 4 and 5 **unprocessed**
+    (database unchanged for them). **[derived, §8.12 case C]**
+27. **MinLSArrival drop is silent.** Install an LSA at `t`, then deliver a strictly newer instance
+    at `t + 0.5 s`: the database copy is unchanged and **no** LS Ack of any kind is sent. At
+    `t + 1.5 s` the same delivery installs and floods. **[derived, §8.12 case B]**
+28. **Implied acknowledgement.** On a broadcast segment where this router is `Backup` and the LSA
+    came from the DR, a duplicate LSA already on the retransmission list produces exactly **one
+    delayed** ack and removes the LSA from the list. If this router is `DR Other`, the same
+    duplicate produces exactly **one direct** ack and the retransmission list is untouched.
+    **[derived, §8.12 case D]**
+29. **No ack at all.** A `Backup` interface receiving an LSA from a neighbour that is neither DR nor
+    BDR sends **zero** acknowledgements and floods nothing. **[derived, §8.15]**
+
+### LSA content
+
+30. **Router-LSA on a two-router p2p link, 10 Mbit/s, auto cost.** Each router-LSA has exactly
+    **2** link entries: one `Point_To_Point` (`link_id` = peer router ID, `link_data` = own
+    interface address, cost **10**) and one `Stub_Net` (`link_id` = the masked interface address,
+    `link_data` = the mask, cost **10**). Total modelled LSA size **48 bytes**. **[derived, §8.7]**
+31. **Point-to-multipoint stub entry.** On a `Point To Multipoint` interface the extra stub entry
+    has `link_id` = **own** interface address, `link_data` = **255.255.255.255** and cost **0** —
+    not the masked network and not the interface cost. **[derived, §8.7]**
+32. **Transit link.** On a broadcast segment with at least one `Full` neighbour, the entry is
+    `Transit_Net` with `link_id` = **the DR's interface address** and `link_data` = own interface
+    address. With no `Full` neighbour it is a `Stub_Net` with the masked network, identical to the
+    `Waiting`-state entry. **[derived, §8.7]**
+33. **Network-LSA ordering.** The DR's network-LSA lists its `Full` neighbours in neighbour-list
+    order and **its own router ID last**; `link_state_id` is the DR's **interface address**, not its
+    router ID. For 3 `Full` neighbours the attached-router list has exactly **4** entries and the
+    LSA is **36 bytes**. **[derived, §8.8]**
+34. **Network-LSA preconditions.** A `Backup` or `DR Other` interface, or a `DR` interface with no
+    `Full` neighbour, originates **no** network-LSA (the create function returns nothing).
+    **[derived, §8.8]**
+35. **Router-LSA option bits.** B is set iff the router is an ABR; E iff it is an ASBR **and** the
+    area is neither Stub nor Totally Stub; V iff a virtual link through the area has a `Full`
+    neighbour. An ASBR in a Stub area produces `router_options` with the E bit **clear**.
+    **[derived, §8.7]**
+36. **MinLSInterval suppression.** Two router-LSA origination requests 2 s apart produce exactly
+    **one** LSA; the second sets `replace = true` and schedules a regeneration at
+    `first_install_time + 5 s`, where exactly **one** further LSA appears. Net count over the
+    10-second window: **2**. **[derived, §8.7]**
+37. **No ageing.** Install an LSA at `t = 10` and run to `t = 4000` with no topology change: the
+    stored `age` is still **0** (or whatever hop count it accumulated), never 3600, and the LSA is
+    never re-originated. A conforming implementation must produce **zero** refresh LSAs.
+    **[derived, §8.4]**
+38. **Flood ageing.** An LSA flooded across a 4-hop chain with `TransmitDelay` = 1 s on every
+    interface arrives at the 4th router with `age` = exactly **4**. With `TransmitDelay` = 1.9 s
+    the increment is `(int)1.9 = 1` per hop, so the age is still exactly **4**.
+    **[derived, §8.4, §8.15]**
+39. **MaxAge flush and purge.** `ospf_lsa_flush` sets the age to **3600** and re-floods; the LSA
+    leaves the database only when its `rxmt_count` is 0 **and** no neighbour of the router is in
+    `Exchange` or `Loading`. Construct a case with one neighbour in `Loading`: the MaxAge LSA must
+    still be in the database after the flood, and must disappear on the zero-delay purge that
+    follows that neighbour reaching `Full`. **[derived, §8.14, §6.9]**
+40. **LSA comparison.** `compare` must return: +1 for a higher sequence number regardless of age;
+    +1 when sequence numbers are equal and only the first is at MaxAge; −1 when the first is 1000 s
+    older (>900); **0** when the ages differ by 900 exactly, by 899, or not at all. Five
+    assertions, and the checksum must never be consulted. **[derived, §8.6]**
+
+### SPF
+
+41. **SPF schedule, LSA-driven, Delay 5 / Hold 10.** With `last_calc_time = 0`, an LSA installed at
+    `t = 100` schedules SPF at exactly **105.0**. A second LSA at `t = 106` (after the 105
+    calculation) schedules at `105 + 10 = ` exactly **115.0**, not 111. A third at `t = 120`
+    schedules at exactly **125.0**. **[derived, §9.6]**
+42. **SPF schedule, periodic, Hold 10.** The calculations land at `start + 10k` for integer `k`,
+    i.e. the period **is** `Hold Time` and `Delay` is ignored. **[derived, §9.6]**
+43. **No SPF when clean.** Calling the calculation with `dirty_flag == false` must touch nothing —
+    zero route installs, zero graph builds. **[derived, §9.7]**
+44. **Bidirectionality.** A router-LSA from R2 that does **not** list R1, while R1's lists R2:
+    R1's SPF must not use the R1→R2 edge, so R2 and everything behind it is unreachable and R1
+    installs **0** routes through it. Adding the reverse link makes the routes appear in the next
+    calculation. **[derived, §9.5]**
+45. **Equal-cost multipath.** A diamond R1→{A,B}→R2 with all four links cost 10: R1's entry for the
+    network behind R2 must carry exactly **2** paths, with the two different next hops and the same
+    cost **20**. With one link raised to 11 it carries exactly **1** path with cost **20**.
+    **[derived, §9.8]**
+46. **Only networks, ABRs and ASBRs.** In a single-area 5-router chain with no ABR and no ASBR, the
+    OSPF routing table contains entries only for the **4** link subnets and **0** host routes to
+    router IDs. **[derived, §9.8]**
+47. **ABR host route.** Make R3 an ABR: R1's table gains exactly **one** more entry, `R3-router-id/32`,
+    with `route_dest_type = ABR`. If R3 is also an ASBR the same entry carries
+    `additional_route_dest_type = ASBR` — there is still only one entry.
+    **[derived, §9.8]**
+48. **Unreachable next hop keeps the entry.** A destination whose first-hop edge yields no next-hop
+    address must be installed with cost `OPC_INT_INFINITY`, not dropped, and must then be removed by
+    the "clear invalid entries" pass if no transit-area path improves it. **[derived, §9.8, §9.7]**
+
+### Areas, summaries, externals
+
+49. **Inter-area cost.** ABR entry cost 10 and a type-3 LSA with `network_cost` 25 ⇒ the inter-area
+    route cost is exactly **35**, path type `Inter_Area`, administrative distance **110**.
+    **[derived, §10.5]**
+50. **E1 vs E2.** With the ASBR 30 away and an AS-external LSA of metric 100: as **Type 1** the
+    route cost is **130**; as **Type 2** it is **100**. Changing only the metric type must change
+    only that number. **[derived, §10.6]**
+51. **Forwarding address.** The same LSA with a non-zero forwarding address F, where the route to F
+    costs 7: the E1 cost becomes **107** and the E2 cost stays **100**. **[derived, §10.6]**
+52. **Own LSAs ignored.** An AS-external LSA whose advertising router is this router contributes
+    **0** routes. **[derived, §10.6]**
+53. **Stub area.** A Stub area receives exactly **one** type-3 LSA for 0.0.0.0/0 with
+    `network_cost` = the area's `Default Route Information.Metric` (default **1**), plus the normal
+    inter-area type-3 summaries. A Totally Stub area receives exactly **one** type-3 LSA in total.
+    **[derived, §10.2, §10.4]**
+54. **Stub E-bit policing.** A Hello with the E bit set, arriving on a Stub-area interface, is
+    dropped and the neighbour count stays **0**; so is a Hello with the E bit clear on a
+    Normal-area interface. Two assertions. **[derived, §10.2]**
+55. **ASBR bit suppressed in a stub area.** An ASBR whose interface is in a Stub area originates a
+    router-LSA whose E bit is **0**. **[derived, §8.7]**
+56. **Never summarise an area into itself.** An ABR in areas 0 and 1 originates type-3 LSAs for
+    area-1 prefixes into area 0 and for area-0 prefixes into area 1, and **zero** type-3 LSAs whose
+    `entry.area_id` equals the destination area's id. **[derived, §10.4]**
+57. **Inter-area routes come from the backbone only.** An ABR attached to areas 1 and 2 but **not**
+    to area 0 installs exactly **0** inter-area routes. **[derived, §10.5]**
+58. **Default route origination.** With `Default Route Information.Status = Originate` and a default
+    route present in the table, **0** type-5 LSAs are originated. With `Originate Always`, exactly
+    **1** is, with the configured metric and `External Type 2`, flooded into every connected area,
+    and the router's router-LSA is re-originated once with the E bit set.
+    **[derived, §10.7]**
+
+### Virtual links
+
+59. **Virtual link comes up.** With a virtual link configured through transit area 1 to the ABR
+    R4, the virtual interface stays in `Down` until R4 appears as an ABR entry in the SPF; then it
+    is invoked with `Intf_Up`, goes to `Point to Point`, `virtual_interface_up` becomes true, and
+    its `cost` equals the intra-area path cost to R4 exactly. **[derived, §10.8]**
+60. **V bit.** Once the virtual neighbour is `Full`, the router-LSA in **both** the backbone and the
+    transit area carries the V bit, and a neighbour state change on the virtual link originates a
+    router-LSA in the transit area too. **[derived, §8.7, §6.10, §10.8]**
+61. **Virtual-link Hello has no jitter.** Over 100 Hellos on a virtual interface the inter-packet
+    time is exactly `HelloInterval` every time (variance **0**), unlike the physical interface.
+    **[derived, §13]**
+62. **Backbone packets on a non-backbone interface.** A packet whose area id is 0.0.0.0 arriving on
+    an interface in area 1 is accepted only when the router has ≥ 2 areas; a router with 1 area
+    writes the header-mismatch log and drops it. Two assertions. **[derived, §10.8]**
+
+### Timers and jitter
+
+63. **Hello period distribution.** Over 10 000 Hellos with `HelloInterval` = 10 s the mean
+    inter-Hello time must be **10.5 s ± 0.05** and the minimum ≥ 10.0, maximum < 11.0.
+    **[derived, §5.7]**
+64. **First Hello.** The first Hello after an interface leaves `Down` is sent in **[0, 0.1) s**;
+    over 10 000 runs the mean is **0.05 ± 0.002**. **[derived, §5.6]**
+65. **Wait timer.** With `RouterDeadInterval` = 40 s the wait timer fires in **[40, 41) s**, mean
+    **40.5**. **[derived, §5.8]**
+66. **Inactivity timer has no jitter.** With the last Hello at `t` the neighbour goes `Down` at
+    exactly `t + 40.0`, every time. **[derived, §6.8]**
+67. **Silent mode.** An interface with `Silent Mode = Enabled` sends exactly **0** Hellos and still
+    reaches FSM state `Point-to-Point` (or `DR Other`). **[derived, §5.6]**
+68. **Sim efficiency.** With `OSPF Sim Efficiency` enabled and `OSPF Stop Time` = 300, the Hello
+    count after `t = 300` is exactly **0**, the inactivity timer is not re-armed, and the
+    routing-table calculation is skipped. **[derived, §11.4]**
+
+### Statistics
+
+69. **Rate pairs.** Every statistic of §14 is written as `(value, 0.0)` at the same time; a run
+    that sends 10 Hellos produces exactly **20** samples on `OSPF Process.Hello Traffic Sent
+    (pkts/sec)`, alternating 1.0 and 0.0. **[derived, §14]**
+70. **Nothing at t = 0.** A packet sent at exactly `t = 0.0` updates the accumulators but writes
+    **0** statistic samples. **[derived, §6.14]**
+71. **Unicast vs multicast split.** A DD exchange produces samples only on the
+    `Database Description …` statistics and on `Link State Update (Unicast) …` for the
+    LS-Request-driven updates; a flooded LS Update produces samples only on
+    `Link State Update (Multicast) …`. **[derived, §14.2]**
+
+### End-to-end convergence
+
+72. **Four-node chain convergence.** R1–R2–R3–R4, all p2p, 10 Mbit/s, single area 0, default
+    timers, `Start Time` fixed at 5.0 s for all four. Every neighbour pair must reach `Full` and
+    R1's OSPF table must hold exactly **3** network entries with costs **10, 20, 30**. The time at
+    which R1's last route appears is **[needs capture]** against the real simulator; the route
+    costs and count are **[derived]**.
+73. **Broadcast segment convergence.** Five routers on one broadcast LAN, priorities 1, router IDs
+    1…5.5.5.5. Exactly **1** network-LSA exists in the area (originated by 5.5.5.5), the DR has
+    **4** `Full` neighbours, the BDR has **4**, and each `DR Other` has exactly **2** `Full`
+    neighbours (the DR and the BDR) and **2** neighbours stuck in `2-Way`.
+    **[derived, §6.3, §8.8]**
+74. **Link failure.** Fail the R2–R3 link in test 72 at `t = 200`. R1 must lose its route to the
+    R3–R4 subnet, R2 and R3 must each originate exactly **1** new router-LSA (one link entry fewer),
+    and R1's SPF must run at `max(now + 5, last_calc + 10)` per §9.6. The resulting route count at
+    R1 is exactly **1**. **[derived]**
+75. **Determinism.** The whole of test 72 and test 73 run with 1, 2, 4 and 8 threads and 1, 2 and 4
+    partitions must produce **bit-identical** scalar and vector outputs, as `sim/CONTRACT.md`
+    requires. This is the test that the per-router LSA sequence counter of §17.4 exists to make
+    possible.
+
+---
+
+## 19. What I could not verify, and why
+
+### 19.1 Not in the extracted library at all
+
+1. **The `prg_djk` tie-break.** `prg_djk_single_source_compute` and `prg_djk_next_hops_get` are
+   kernel/package code, not model code; `~/opnet_std/std` contains only the headers' *users*, not
+   `prg_djk.c`. So I know the *interface* (weights, a consider hook, a vector of equal-cost
+   first-hop edges, a path cost) but **not**: how ties between two paths of identical cost are
+   ordered inside the returned vector, whether the vector is capped, whether the cache
+   (`prg_djk_graph_cache_enable`) changes the result, or what `prg_djk_path_cost_get` returns for an
+   unreachable vertex other than that the model tests it against `−1`. Our implementation must pick
+   a documented order (I recommend: edges in graph insertion order) and this must be checked against
+   a real run before any multipath comparison is trusted.
+2. **`prg_graph`, `prg_bin_hash`, `prg_vector` iteration orders.** `prg_graph_vertex_all_get` and
+   `prg_graph_edge_all_get` return vectors whose order decides the order of route installation and
+   of edge weighting. I assumed insertion order; **unverified**.
+3. **Whether `op_pk_total_size_get` counts an unset structure field's declared size.** This decides
+   whether a non-MANET Database Description packet is 352 bits (including the 96-bit `MDR_TLV`
+   field) or 256 bits. OPNET's own MTU arithmetic uses 256
+   (`ospf_message_dd_header_size`), which suggests the unset field does not count, but the two
+   numbers are used in different places and I could not confirm the kernel's rule from the
+   extracted files. Acceptance test 10 uses the 256-bit figure, which is the one the model itself
+   relies on.
+4. **`oms_dist_load_from_string` / `oms_dist_outcome` semantics** beyond "parses the standard
+   distribution strings"; in particular whether the `Start Time` draw comes from a per-process or a
+   shared RNG stream. That decides whether two OSPF processes in one node get correlated start
+   times.
+5. **`Oms_Dim_Stat_Reg`'s grouping rules** — how the `(group, name, annotation)` triple becomes a
+   result-file statistic name, and what `Oms_Dim_Stat_Annotate` adds on top. The names in §14 are
+   the strings passed in, which is what our port should expose, but the exact rendered name in a
+   results file is unverified.
+6. **`ip_rte_intf_user_metrics_get`'s `bandwidth` units** are stated by the code's own comment
+   ("configured in Kbps", multiplied by 1000) and `delay` by "10s of micro-seconds"; I did not
+   confirm these against the IP attribute definitions.
+
+### 19.2 Simulation attributes whose defaults I could not read
+
+`OSPF Sim Efficiency`, `OSPF Stop Time`, `IP Routing Table Export/Import`,
+`LSP Routing Protocol` and the four log-message limits live in the simulation-attribute set, not in
+`ospf_v2.pr.m`, so §12.1 lists their names and effects but **not their defaults**. The behavioural
+default I inferred (efficiency off) comes from the code structure, not from a declared value.
+
+### 19.3 Deliberately out of scope
+
+7. **OSPFv3.** Every v2/v3 switch is noted where it occurs, but the v3 LSA types (6–10), the
+   `ospf_v3_support.ex.c` / `ospf_lsa_v3.ex.c` / `ospf_v3_ot_support.ex.c` paths, the 120-bit v3
+   header and the link-local Link-LSA scope are **not specified here**.
+8. **MANET / MDR.** `ospf_interface_mdr_elect`, the BFS-based MDR/BMDR selection, the LLS TLV
+   block, differential Hellos, the per-neighbour ack list and the MANET flooding rules occupy about
+   1500 lines of `ospf_interface_v2.pr.c` and large parts of the Hello and DD handlers. I read
+   enough of them to state where they branch and that a v2 process rewrites a MANET interface to
+   point-to-point (§12.4), but the algorithm itself is **not specified**. It is also OSPFv3-only in
+   practice.
+9. **MPLS / CSPF / traffic engineering.** `cspf_support.ex.c` (1665 lines), the TE metric, the
+   resource classes, the IGP-shortcut route path
+   (`ospf_rte_table_node_entries_w_igp_scuts_add`), `ip_te_significant_change_notify_*` and the
+   `SIG_CHANGE` arc of §6.4 are named but not specified.
+10. **`ospf_ot_support.ex.c` / `ospf_v3_ot_support.ex.c`** (the OPNET "object tree"/GUI inspection
+    support, 1205 + 1181 lines) and `ospf_rte_map_support.ex.c` (route maps, 330 lines). Route maps
+    are reachable from `Route Map / Route Policy` attributes, so a redistribution policy configured
+    through them is **unspecified** here.
+11. **`ospf_v3_support.ex.c`'s `ospf_v3_inter_area_link_state_id_get`** is used on the v2 default-route
+    path too (`ospf_default_route_lsa_create` calls it unconditionally before the comment says v2
+    sets the link state id elsewhere). What that does to a v2 default-route LSA's
+    `link_state_id` is **unverified** and worth a focused read before implementing §10.7.
+
+### 19.4 Read but not exhaustively
+
+12. **`ospf_rte_table_v2.ex.c` is 7225 lines** and I read roughly 1500 of them: the main
+    calculation, the node-entry pass, the inter-area and external cost arithmetic, the summary
+    generation and the structure definitions. **Not** read line by line: `ospf_rte_paths_corroborate`
+    (387 lines) and `ospf_rte_paths_incremental_add` (328 lines), which decide exactly which
+    add/delete reaches IP's forwarding table and in what order; `ospf_rte_ptree_and_ip_rte_update`
+    (409 lines); `ospf_rte_table_stale_entries_clear`; `ospf_rte_table_transit_area_rtes_add`
+    (190 lines, §10.5 states only its purpose and when it runs). An implementation that must match
+    OPNET's *incremental* forwarding-table updates — rather than its final table — needs those
+    four functions read.
+13. **`ospf_process.pr.c`'s `ospf_ext_route`** (redistribution processing, ~150 lines) and
+    `ospf_failure_recovery` (~300 lines): I verified where they are called from and what interrupt
+    drives them, not their bodies. The exact set of LSAs a node re-originates on recovery is
+    therefore **unverified**.
+14. **`ospf_area_v2.ex.c`'s `ospf_area_lsa_install`** (~480 lines): I verified what it does
+    (replace, timestamp, statistic, purge from retransmission lists, mark dirty, schedule SPF) from
+    its call sites and its surroundings, but not every branch — in particular which list a type-5
+    LSA lands on when the originating area differs from the receiving one.
+15. **`ospf_pkt_sup.ex.c`** (623 lines of field-structure create/copy/destroy/print): read only for
+    the structure layouts in §7.
+16. **`ospf_sup.ex.c`** (147 lines) and `ospf_error.ex.c` (37 lines): skimmed.
+17. **The live simulator.** Nothing in this document was checked against a running OPNET: no
+    scenario was built, no `op_runsim` executed, no `.ov`/`.os` output parsed. Every number marked
+    **[needs capture]** in §18, and every absolute convergence time, is therefore a prediction from
+    the sources only. The reference-capture work described in `sim/HANDOFF.md` ("Next steps", item
+    1) is the right place to settle them.
+
+### 19.5 Claims that rest on a grep rather than on reading every line
+
+These are negative facts, and a negative fact from a grep is only as good as the pattern. Each was
+checked with a case-insensitive grep over all of `~/opnet_std/std/ospf/` and
+`~/opnet_std/std/include/ospf*.h`:
+
+- authentication: pattern `authenticat|auth_type|md5` → one comment line (§11.1);
+- graceful restart: pattern `graceful|hitless|\bnsf\b` → nothing (§11.2);
+- NSSA: pattern `nssa` → two comment lines in `ospf_defs.h` (§10.3);
+- LSA refresh: pattern `OSPFC_LS_REFRESH_TIME` → the `#define` only (§8.4);
+- external route tag: pattern `ROUTE_TAG|route_tag` → the `#define` only (§8.10);
+- OSPF ICI formats: `find ~/opnet_std/std -name 'ospf*.ic.m'` → nothing (§1, §7.7).
+
+If any of these patterns misses a synonym the corresponding "not modelled" claim is wrong, so they
+are listed here rather than presented as settled.
