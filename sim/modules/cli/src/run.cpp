@@ -282,12 +282,24 @@ Result<RunOutcome> execute_run(const model::Model& m, const RunOptions& opt, con
     SimTime interval{};
     if (opt.progress) interval = SimTime::from_ps(std::max<std::int64_t>(1, out.duration.ps() / 100));
     const double total_s = out.duration.seconds();
+    // One line, one insertion, one write(2): the children of a parallel sweep share this file
+    // descriptor, and std::cerr has unitbuf set, so inserting the pieces separately let their
+    // fragments interleave mid-token - even inside the seed tag that is there to tell them apart.
     auto report = [&](SimTime t) {
         const double pct = total_s > 0 ? 100.0 * t.seconds() / total_s : 100.0;
-        io.err << "netlab: ";
-        if (!opt.progress_tag.empty()) io.err << opt.progress_tag << ' ';
-        io.err << "t=" << fmt_seconds(t) << "s " << fmt_fixed(std::min(pct, 100.0), 1)
-               << "% events=" << fmt_u64(sim.events_executed()) << "\n";
+        std::string line = "netlab: ";
+        if (!opt.progress_tag.empty()) {
+            line += opt.progress_tag;
+            line += ' ';
+        }
+        line += "t=";
+        line += fmt_seconds(t);
+        line += "s ";
+        line += fmt_fixed(std::min(pct, 100.0), 1);
+        line += "% events=";
+        line += fmt_u64(sim.events_executed());
+        line += '\n';
+        io.err << line;
         io.err.flush();
     };
 

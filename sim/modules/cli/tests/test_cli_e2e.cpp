@@ -8,6 +8,8 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+#include <regex>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -140,4 +142,32 @@ TEST_CASE("a full workflow through the binary: pack, verify, batch, stats") {
     CHECK(stats.code == 0);
     CHECK(stats.out.find("\"runs\": 4") != std::string::npos);
     CHECK(stats.out.find("End-to-End Delay") != std::string::npos);
+}
+
+// Four children share one stderr. Each progress line is composed in full and written with a
+// single insertion, so it reaches the terminal as one write(2) and cannot be cut in half by a
+// sibling - which is what the seed tag is for in the first place.
+TEST_CASE("progress lines of a parallel sweep are whole lines") {
+    TempDir tmp("e2e_progress_par");
+    const auto model_path = write_model(chain_model(0.005, 1024, 7, 0.2), tmp / "chain.nlm");
+    const auto r = exec_netlab({"batch", model_path, "--out", (tmp / "s").string(), "--seed-count", "4",
+                                "--jobs", "4", "--progress"},
+                               tmp);
+    CAPTURE(r.err.substr(0, 2000));
+    REQUIRE(r.code == 0);
+    const std::regex grammar(R"(^netlab: seed=[0-9]+ t=[0-9][0-9.eE+-]*s [0-9]+\.[0-9]% events=[0-9]+$)");
+    std::size_t lines = 0, bad = 0;
+    std::string first_bad;
+    std::istringstream in(r.err);
+    for (std::string line; std::getline(in, line);) {
+        if (line.empty()) continue;
+        ++lines;
+        if (!std::regex_match(line, grammar)) {
+            ++bad;
+            if (first_bad.empty()) first_bad = line;
+        }
+    }
+    CAPTURE(first_bad);
+    CHECK(lines > 300);  // ~100 lines per seed
+    CHECK(bad == 0);
 }
