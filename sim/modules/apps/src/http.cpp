@@ -318,6 +318,7 @@ std::string HttpMgr::pick_server(std::size_t row) {
 }
 
 HttpMgr::Conn* HttpMgr::connection_for(const std::string& server, bool force_new) {
+    if (!appl_) return nullptr;
     if (!force_new)
         for (Conn& c : conns_)
             if (c.open && c.server == server && !c.busy) {
@@ -546,6 +547,7 @@ void HttpMgr::client_closed_enter() {
 
 // Frees the instance block of a connection that is gone.
 void HttpMgr::release_conn(int key) {
+    if (!appl_) return;  // the manager already ended and freed every block
     for (auto it = conn_mems_.begin(); it != conn_mems_.end(); ++it)
         if ((*it)->key == key) {
             appl_->node->release((*it)->appl);
@@ -558,6 +560,7 @@ void HttpMgr::release_conn(int key) {
 // The real model's `close manager` state frees its memory and destroys the process; ours waits
 // until its connection processes are gone, because they own blocks of this store (spec 9.6).
 void HttpMgr::end_manager() {
+    if (!appl_) return;
     for (HttpConnMem* m : conn_mems_) {
         appl_->node->release(m->appl);
         mem_.release(m);

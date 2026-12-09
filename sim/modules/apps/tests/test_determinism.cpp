@@ -165,6 +165,7 @@ struct Placement {
     // parallel window as the server's initialisation.
     bool reversed = false;
     const char* start_time = "constant (100)";
+    double duration = 400;
 };
 
 Digest run_scenario(std::uint64_t seed, std::uint32_t partitions, std::uint32_t threads, Placement pl = {}) {
@@ -181,11 +182,11 @@ Digest run_scenario(std::uint64_t seed, std::uint32_t partitions, std::uint32_t 
         o.client_partition = 0;
         o.server_partition = 1;
     }
-    o.sim_duration = 400;
+    o.sim_duration = pl.duration;
     AppScenario sc(o);
     const ObjId taskcfg = add_task_config(sc.net());
     write_tasks(sc.net(), taskcfg, the_task());
-    sc.run(400);
+    sc.run(pl.duration);
 
     Digest d;
     auto take = [&](ObjId mod, const char* name, int dim) {
@@ -311,17 +312,19 @@ TEST_CASE("a profile that starts at t = 0 is reproducible across partitions", "[
     // partition was already reading them: 50 runs of the identical configuration then produced
     // two different results. With both registries derived by load_configuration before the run
     // there is nothing left to race.
-    const Placement pl{/*reversed=*/true, "constant (0)"};
-    const Digest base = run_scenario(99, 2, 4, pl);
-    REQUIRE(sample_count(base) > 1000);
+    // A short run: the race was in the first parallel window, so nothing is gained by
+    // simulating 400 s of it 20 times over.
+    const Placement pl{/*reversed=*/true, "constant (0)", /*duration=*/60};
+    const Digest base = run_scenario(99, 4, 8, pl);
+    REQUIRE(sample_count(base) > 200);
     CHECK(digest_errors(base) == 0);
     CHECK(digest_bad_log(base).empty());
     for (int i = 0; i < 20; ++i) {
-        const Digest r = run_scenario(99, 2, 4, pl);
+        const Digest r = run_scenario(99, 4, 8, pl);
         INFO("repeat " << i << ": " << first_difference(base, r));
         CHECK(r == base);
     }
-    for (auto [p, t] : {std::pair{1u, 1u}, std::pair{2u, 8u}, std::pair{4u, 8u}}) {
+    for (auto [p, t] : {std::pair{1u, 1u}, std::pair{2u, 1u}, std::pair{2u, 8u}, std::pair{4u, 2u}}) {
         INFO("partitions " << p << " threads " << t);
         const Digest r = run_scenario(99, p, t, pl);
         INFO(first_difference(base, r));
