@@ -1,0 +1,91 @@
+# tcp module (netlab::tcp) — implementation notes
+
+Library `netlab_tcp`. Depends on `core`, `kernel`, `packet`, `netaddr`, `process`, `results`.
+The behaviour this module implements is specified in `sim/docs/spec-tcp.md` (OPNET Modeler 14.5
+`tcp_manager_v3` / `tcp_conn_v3`); that document is the contract and carries the corrections the
+implementation found, marked `(port)`. This file records how the module is put together, what it
+deliberately leaves out, and where it differs from the reference.
+
+## Shape
+
+Everything is a process model on `netlab::process`, driven by the `op_*` KP layer — no code path
+talks to the kernel directly.
+
+| file | contents |
+|---|---|
+| `include/netlab/tcp/constants.hpp` | the model's vocabulary: command codes, status indications, internal event codes, header flags, option/ECN bit masks, attribute enumerations, numeric constants |
+| `params.hpp/.cpp` | the `TCP Parameters` compound: typed defaults, the per-row symbol maps, the 15 node presets with their override counts, the flavour derivation, `apply_tcp_attr` |
+| `formats.hpp/.cpp` | packet format `tcp_seg_v2` and the ICI formats of §9; `SegFields` (the header as a value), the per-option size accounting, the application-packet chain, and the conversion to `netaddr::TcpHeader` for RFC wire encoding |
+| `seq.hpp` | 32-bit sequence arithmetic (`a < b` iff `0 < b - a < 2^31`) |
+| `tcb.hpp` | the TCB, the node-wide shared structure (parameters, node statistics, next port, node-failed flag), the event record and the child's parent memory |
+| `api.hpp/.cpp` | `netlab::tcp::TcpApi`: the application side of §9.1 (forced command interrupts with the command ICI installed, forced packet send for SEND, ports from the manager's next-available-port) |
+| `manager.hpp/.cpp` | `tcp_manager_v3`: 9 states, TCB list and dispatch table, connection ids, ephemeral ports, the four TCB lookups, command handling, segment demultiplexing, RSTs for unmatched segments, node and per-connection statistics |
+| `conn.hpp/.cpp` | `tcp_conn_v3`: the 12-state RFC 793 machine with the model's state names and 36 arcs, plus the whole data path |
+| `tcp.hpp/.cpp` | `register_tcp(Network&)`: formats plus both process models |
+
+`register_tcp` is idempotent about formats: a format another protocol module already registered
+(`inet_encap_req`, `inet_encap_ind`) is kept, so the `ip` module can own them later.
+
+## What is implemented
+
+The send store (application packets with their sequence ranges), the reassembly buffer with the
+out-of-order list, window management including scaling, Nagle (RFC and per-send), both
+silly-window rules, the delayed-ACK grid and the segment/clock scheme, the Jacobson RTT estimator
+with timer granularity, Karn and the timestamp (echo-based) variant, the retransmission timer with
+attempt- and interval-based limits, the max-retransmission RST, Basic/Tahoe/Reno/New Reno
+congestion control, the SACK scoreboard with hole retransmission and the Fall-Floyd pipe
+accounting, ECN negotiation and reaction, the persist timer, MSS negotiation and auto-assignment,
+PUSH/urgent, the close paths including TIME_WAIT with its restart, passive reset, and every
+statistic of §10.1/§10.2.
+
+## Deviations and gaps (also listed in spec-tcp.md §15)
+
+1. `tcp_conn_tao_v3` (T/TCP, §6) is not ported. `Acceleration.Accelerated Open = Enabled` logs a
+   diagnostic and uses `tcp_conn_v3`.
+2. TPAL and the UDP module (§12) belong to the `apps` / `udp` modules. This module exposes the
+   TCP API of §9.1 (`TcpApi`), which is what a TPAL interface child would use; the test
+   application in `tests/test_helpers.*` plays that role, together with a minimal IP relay that
+   carries segments between nodes and can drop or CE-mark them on a script.
+3. IPv4 only: `inet_support` and `routing instance` travel in the ICIs but IPv6 addresses and VRF
+   lookups are not implemented.
+4. MSS auto-assignment reads the node attribute `first interface mtu` (1500 if absent) instead of
+   asking an IP module, which does not exist yet.
+5. `Connection Information = Print` writes the connection table to the network log rather than to
+   stdout, and the end-of-run "low receive window" diagnostics are logged the same way.
+6. The per-connection statistic annotation names the peer by its dotted address; the reference
+   resolves the address to a node name through its address map.
+7. Our FSM engine refuses a re-entrant invocation. The model does not need one (status
+   indications are scheduled, not forced), but an application must issue a follow-up command
+   from its own event rather than from inside an indication.
+8. `tcp_seg_v2` carries an extra `set_options` mask and the application packets travel in a
+   `tcp_data_v1` chain; both are invisible on the wire (spec §8.1).
+
+## Determinism
+
+The module draws no random numbers. All timers are integer picosecond times: the slow-timer
+quantisation and the delayed-ACK grid are computed with integer division on `SimTime`, never with
+doubles, and the only doubles are the attribute values and the RTT estimator state (per
+connection, so their evaluation order is fixed). Nothing iterates an unordered container, and no
+decision depends on a pointer value, on wall-clock time or on the partitioning. `tests/
+test_determinism.cpp` runs two connections over four nodes with a deterministic loss pattern for
+1/2/4 partitions × 1/2/4/8 threads and compares every statistic sample, application event and
+segment byte-for-byte.
+
+## Tests
+
+`netlab_tcp_tests` (Catch2), 59 cases:
+
+| file | what it pins |
+|---|---|
+| `test_params.cpp` | attribute defaults, symbol maps, all presets and their override counts, the flavour derivation, raw values outside a symbol map, unknown symbols (T-32, T-40) |
+| `test_segments.cpp` | on-wire sizes with and without options, the `netaddr` header round trip, the delayed-ACK grid, Nagle, both silly-window rules, window advertisement, window scaling, timestamps, MSS auto-assignment and buffer adjustment, PUSH/urgent, segmentation (T-01, T-04..T-08, T-18, T-19, T-31, T-32) |
+| `test_handshake.cpp` | handshake and teardown timing in picoseconds, ISS, RST paths, TIME_WAIT restart, passive reset, connection threshold, port allocation, connect/data limits, FIN in SYN_RCVD (T-02, T-03, T-22..T-28, T-34, T-39) |
+| `test_rtt.cpp` | the estimator against hand-computed values, timer-granularity quantisation, Karn, the RTO back-off sequence (T-11, T-12, T-13) |
+| `test_cc.cpp` | slow start, congestion avoidance, timeout recovery, Tahoe/Reno/New Reno trajectories, the idle restart, the persist probe, ECN (T-09, T-10, T-14..T-16, T-20, T-21, T-33) |
+| `test_sack.cpp` | option negotiation, block lists, hole-only retransmission, scoreboard clearing (T-17) |
+| `test_throughput.cpp` | the bandwidth-delay-product limit, the AIMD square-root law, SACK vs Reno ordering |
+| `test_stats.cpp` | every write point of a ten-packet transfer, the per-connection dimension and annotation (T-29, T-30) |
+| `test_determinism.cpp` | T-37 |
+
+Not covered here: T-35/T-36 (TPAL and UDP sessions — other modules) and T-38 (the multi-seed
+comparison against a real OPNET run, which needs the validation harness).
