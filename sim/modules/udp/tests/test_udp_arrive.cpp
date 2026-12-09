@@ -42,7 +42,8 @@ int bind_port(ObjId udp_module, int port, bool inet) {
 // Hands one datagram up to udp the way ip_encap does: the datagram on the stream from IP with
 // an inet_encap_ind (or ip_encap_ind_v4) ICI installed.
 void deliver_up(ObjId udp_module, int instrm, int src_port, int dest_port, std::uint64_t payload_bits,
-                const std::string& src, const std::string& iface, int tos, int intf_index, bool inet = true) {
+                const std::string& src, const std::string& iface, int tos, int intf_index, bool inet = true,
+                std::int64_t checksum = 0, std::int64_t length_override = -1) {
     auto ind = op_ici_create(inet ? formats::inet_encap_ind_name : formats::ip_encap_ind_v4_name);
     if (!ind) return;
     if (inet) {
@@ -66,8 +67,9 @@ void deliver_up(ObjId udp_module, int instrm, int src_port, int dest_port, std::
     (void)op_pk_nfd_set_int64(*dgram, formats::fd_src_port, src_port);
     (void)op_pk_nfd_set_int64(*dgram, formats::fd_dest_port, dest_port);
     (void)op_pk_nfd_set_int64(*dgram, formats::fd_length,
-                              static_cast<std::int64_t>(8 + payload_bits / 8));
-    (void)op_pk_nfd_set_int64(*dgram, formats::fd_checksum, 0);
+                              length_override >= 0 ? length_override
+                                                   : static_cast<std::int64_t>(8 + payload_bits / 8));
+    (void)op_pk_nfd_set_int64(*dgram, formats::fd_checksum, checksum);
     (void)op_pk_nfd_set_pkt(*dgram, formats::fd_data, std::move(*payload));
     (void)op_ici_install(*ind);
     (void)op_pk_deliver_forced(std::move(*dgram), udp_module, instrm);
@@ -239,6 +241,36 @@ TEST_CASE("a datagram is demultiplexed to the port's owner with a filled ICI") {
     CHECK(bytes[0].value == 1008.0);  // header included
     CHECK(bytes[1].value == 0.0);
     CHECK(bytes[2].value == 108.0);
+}
+
+TEST_CASE("the checksum is never verified and the length field is never used") {
+    // RFC 768 allows a zero checksum to mean "none"; this model goes further and neither
+    // computes nor checks one, so a datagram with a wrong checksum is delivered unchanged. The
+    // length field is likewise carried but never read on receipt: the payload's own size is
+    // what counts.
+    Fixture f;
+    f.hooks->wake_at = SimTime::from_seconds(1);
+    ObjId udp_mod = kInvalidObjId;
+    f.hooks->on_wake = [&](Process&) { CHECK(bind_port(udp_mod, 5000, true) == UDPC_IND_SUCCESS); };
+    *f.job = [](ObjId udp) {
+        // A checksum that could not be right for this payload, and a length field that disagrees
+        // with the payload by a long way.
+        deliver_up(udp, 1, 6000, 5000, 8000, "192.0.2.9", "10.0.0.1", 0, 0, true, 0xFFFF, 1);
+        deliver_up(udp, 1, 6000, 5000, 800, "192.0.2.9", "10.0.0.1", 0, 0, true, 0x1234, 60000);
+    };
+    f.build();
+    udp_mod = f.n.udp;
+    REQUIRE(f.net.run_until(SimTime::from_seconds(3)));
+
+    REQUIRE(f.got.size() == 2);
+    CHECK(f.got[0].bits == 8000);
+    CHECK(f.got[1].bits == 800);
+    // Both were counted by their real size, not by the length field.
+    auto bytes = stat(f.net, f.n.udp, "UDP.Traffic Received (Bytes/Sec)");
+    REQUIRE(bytes.size() == 4);
+    CHECK(bytes[0].value == 1008.0);
+    CHECK(bytes[2].value == 108.0);
+    CHECK(f.net.errors().empty());
 }
 
 TEST_CASE("a datagram for an unbound port is counted and then dropped") {
