@@ -87,7 +87,9 @@ const FsmDef& TcpConn::table() {
             {"CLOSE_WAIT", "CLOSE_WAIT", "default", "", "tr_32"},
             {"LAST_ACK", "CLOSED", "RCV_ACK_OF_FIN", "", "tr_33"},
             {"LAST_ACK", "LAST_ACK", "default", "", "tr_34"},
-            {"CLOSED", "CLOSED", "default", "", "tr_35"},
+            // `CLOSED` is terminal: its enter executive destroys the process, so it declares no
+            // outgoing arc (the reference model marks the transition as missing there). The table
+            // therefore holds exactly the reference's 35 arcs.
         };
         d.doc = "OPNET-style TCP connection: RFC 793 state machine plus the data-transfer logic";
         return d;
@@ -168,6 +170,40 @@ void TcpConn::write_cwnd() {
 
 // ---- init --------------------------------------------------------------------------------------
 
+// The initial sequence number: either the attribute or the model's 250 kHz clock.
+Seq TcpConn::choose_iss() const {
+    if (p_.initial_seq_num != TCPC_ISS_AUTO_COMPUTE)
+        return static_cast<Seq>(static_cast<std::uint32_t>(p_.initial_seq_num));
+    return static_cast<Seq>(static_cast<std::uint64_t>(std::fmod(now().seconds() * 250000.0, 4294967296.0)));
+}
+
+// Every variable that lives in the send sequence space is rebased on the ISS. They must not be
+// left at 0: all of them are compared with modulo-2^32 sequence tests, so a 0 that is not a real
+// sequence number reads as "about 2^31 bytes behind" for any ISS above 2^31 and makes urgent
+// data, Karn's algorithm and SACK recovery fire on a connection that has sent nothing.
+void TcpConn::reset_snd_seq_state(Seq iss) {
+    snd_seq_valid_ = true;
+    iss_ = iss;
+    snd_una_ = iss;
+    snd_nxt_ = snd_max_ = snd_end_ = iss + 1;
+    snd_recover_ = iss;
+    snd_up_ = iss;
+    snd_wl2_ = iss;
+    // `max_retrans_seq_` = ISS, so `rtt_seq <= max_retrans_seq` (Karn's "the timed segment was
+    // retransmitted") is false for every byte of the connection until something is resent.
+    max_retrans_seq_ = iss;
+    recovery_end_ = iss;
+    last_retran_end_ = iss;
+    rtt_seq_ = iss;
+}
+
+// The same for the receive sequence space, rebased on the IRS.
+void TcpConn::reset_rcv_seq_state(Seq irs) {
+    irs_ = irs;
+    rcv_nxt_ = rcv_buf_seq_ = last_ack_sent_ = irs + 1;
+    rcv_up_ = irs + 1;
+}
+
 void TcpConn::init_enter() {
     auto* mem = static_cast<TcpChildMem*>(parmem());
     if (!mem || !mem->tcb || !mem->shared) {
@@ -203,12 +239,7 @@ void TcpConn::init_enter() {
 
     if (ev_.event == ev::OPEN_ACTIVE) {
         if (p_.mss == TCPC_MSS_AUTO_ASSIGNED) mss_auto_assign();
-        iss_ = p_.initial_seq_num == TCPC_ISS_AUTO_COMPUTE
-                   ? static_cast<Seq>(static_cast<std::uint64_t>(std::fmod(now().seconds() * 250000.0, 4294967296.0)))
-                   : static_cast<Seq>(static_cast<std::uint32_t>(p_.initial_seq_num));
-        snd_una_ = iss_;
-        snd_nxt_ = snd_max_ = snd_end_ = iss_ + 1;
-        snd_recover_ = iss_;
+        reset_snd_seq_state(choose_iss());
         rcv_wnd_ = rcv_buff_;
     }
 }
@@ -413,15 +444,19 @@ void TcpConn::arc_send_syn_ack() { send_syn(true); }
 
 void TcpConn::arc_rsnd_syn_ack() {
     // A SYN resend that does not count as a retransmission attempt and does not back the RTO off.
+    if (flavour_ != Flavour::new_reno) snd_recover_ = snd_max_;
     ssthresh_ = std::max<std::uint32_t>(unack_bytes() / 2, 2 * snd_mss_);
     cwnd_ = snd_mss_;
     write_cwnd();
+    // A measurement covering the resent range is abandoned (always, with Karn's algorithm).
+    if ((rtt_active_ && seq_geq(rtt_seq_, snd_una_)) || p_.karn) rtt_active_ = false;
     if (shared_) {
         stat_write(shared_->stats.retrans, 1);
         stat_write(shared_->stats.g_retrans, 1);
     }
     if (cs()) stat_write(cs()->retrans, 1);
     send_syn(syn_rcvd_flag_);
+    max_retrans_seq_ = snd_nxt_ - 1;
 }
 
 // The arc action only *schedules* an acknowledgement; `ack_needed` is set by the segment
@@ -469,6 +504,29 @@ void TcpConn::state_exit() {
 
     const std::string state = tcb_->state_name;
     if (state == "TIME_WAIT" && ev_.event != ev::TIMEOUT_TIME_WAIT) (void)op_ev_cancel_if_pending(time_wait_evh_);
+
+    // Both arcs that leave LISTEN for SYN_SENT (a SEND or an active OPEN on a listening
+    // connection id) send a SYN, which needs a remote address and port. The arc action runs
+    // before the destination state's enter executive, so the check cannot live in
+    // `syn_sent_enter`: turn the event into ABORT_NO_RST here, so the LISTEN self loop aborts
+    // the connection and nothing leaves the node.
+    if (state == "LISTEN" && (ev_.event == ev::SEND || ev_.event == ev::OPEN_ACTIVE) &&
+        (tcb_->rem_port == TCPC_PORT_UNSPEC || tcb_->rem_addr.is_unspecified())) {
+        log("send or active open on a listening connection without a full address pair");
+        if (ev_.pk) {
+            (void)op_pk_destroy(*ev_.pk);
+            ev_.pk.reset();
+        }
+        ev_.event = ev::ABORT_NO_RST;
+        return;
+    }
+    // The address pair is there, so the connection is about to become an active one: seed the
+    // send sequence space before the SEND below appends to it, so the queued bytes land above
+    // the ISS and not at sequence number 0.
+    if (state == "LISTEN" && (ev_.event == ev::SEND || ev_.event == ev::OPEN_ACTIVE) && !snd_seq_valid_) {
+        if (p_.mss == TCPC_MSS_AUTO_ASSIGNED) mss_auto_assign();
+        reset_snd_seq_state(choose_iss());
+    }
 
     switch (ev_.event) {
         case ev::RECEIVE:
@@ -535,12 +593,7 @@ void TcpConn::state_exit() {
             ev_.event = ev::NONE;
             return;
         }
-        iss_ = p_.initial_seq_num == TCPC_ISS_AUTO_COMPUTE
-                   ? static_cast<Seq>(static_cast<std::uint64_t>(std::fmod(now().seconds() * 250000.0, 4294967296.0)))
-                   : static_cast<Seq>(static_cast<std::uint32_t>(p_.initial_seq_num));
-        snd_una_ = iss_;
-        snd_nxt_ = snd_max_ = snd_end_ = iss_ + 1;
-        snd_recover_ = iss_;
+        reset_snd_seq_state(choose_iss());
         if (p_.mss == TCPC_MSS_AUTO_ASSIGNED) mss_auto_assign();
         syn_options_process(f, true);
         if (ev_.event == ev::NONE) {  // the application rejected the connection
@@ -881,7 +934,9 @@ bool TcpConn::ack_check(SegFields& f) {
     }
 
     // Window update.
-    if (seq_lt(snd_wl1_, f.seq) || (snd_wl1_ == f.seq && seq_leq(snd_wl2_, f.ack)) || snd_wnd_ == 0) {
+    // RFC 793's rule for ignoring an old window advertisement; a zero window is re-opened by
+    // the next in-order segment, which the persist probe elicits.
+    if (seq_lt(snd_wl1_, f.seq) || (snd_wl1_ == f.seq && seq_leq(snd_wl2_, f.ack))) {
         snd_wnd_ = snd_wnd_new;
         snd_wl1_ = f.seq;
         snd_wl2_ = f.ack;
@@ -893,10 +948,8 @@ bool TcpConn::ack_check(SegFields& f) {
 }
 
 void TcpConn::syn_options_process(const SegFields& f, bool listener) {
-    irs_ = f.seq;
-    rcv_nxt_ = rcv_buf_seq_ = irs_ + 1;
+    reset_rcv_seq_state(f.seq);
     syn_rcvd_flag_ = true;
-    last_ack_sent_ = rcv_nxt_;
 
     // ECN negotiation.
     if (listener) {
@@ -948,9 +1001,15 @@ void TcpConn::syn_options_process(const SegFields& f, bool listener) {
         rcv_buff_ = kMaxWindowScaled;
     }
     if (scale_active_) {
-        std::uint32_t s = 0;
-        while (s < kMaxWindowScale && (static_cast<std::uint64_t>(kMaxWindowUnscaled) << s) < rcv_buff_) ++s;
-        rcv_scale_ = s;
+        // The shift we advertised, not a fresh computation: `rcv_buff_` may still be adjusted
+        // below (Windows/Solaris rounding), and the peer decodes our window with the shift it
+        // was told.
+        if (!scale_sent_) {
+            std::uint32_t s = 0;
+            while (s < kMaxWindowScale && (static_cast<std::uint64_t>(kMaxWindowUnscaled) << s) < rcv_buff_) ++s;
+            requested_rcv_scale_ = s;
+        }
+        rcv_scale_ = requested_rcv_scale_;
     }
     ssthresh_ = scale_active_ ? kMaxWindowScaled : kMaxWindowUnscaled;
 
@@ -1008,6 +1067,76 @@ void TcpConn::syn_options_process(const SegFields& f, bool listener) {
 
 // ---- receive path -------------------------------------------------------------------------------
 
+// Appends the application packets a segment carries to the reassembly buffer, dropping every
+// packet whose last byte is at or below `covered`: that packet was complete before this segment
+// arrived, so it is already queued here or already with the application. This is the clipping of
+// the already-received prefix that section 5.4 requires of an overlapping retransmission.
+void TcpConn::reassembly_append(std::vector<DataPiece>& pieces, Seq covered) {
+    const std::size_t first = rcv_msgs_.size();
+    for (DataPiece& d : pieces) {
+        if (!d.pk.valid()) continue;
+        if (seq_leq(d.end_seq, covered)) {
+            (void)op_pk_destroy(d.pk);
+            continue;
+        }
+        RcvMsg m;
+        m.end_seq = d.end_seq;
+        m.len = static_cast<std::uint32_t>((d.pk.size_bits() + 7) / 8);
+        m.pk = std::move(d.pk);
+        rcv_msgs_.push_back(std::move(m));
+    }
+    // The appended packets are in increasing `end_seq` order and start above everything already
+    // in the buffer, so the buffer stays sorted; merge only if that ever stops holding.
+    if (first == 0 || first == rcv_msgs_.size()) return;
+    bool ordered = true;
+    for (std::size_t i = first; i < rcv_msgs_.size(); ++i)
+        if (seq_lt(rcv_msgs_[i].end_seq, rcv_msgs_[i - 1].end_seq)) ordered = false;
+    if (!ordered)
+        std::inplace_merge(rcv_msgs_.begin(), rcv_msgs_.begin() + static_cast<std::ptrdiff_t>(first),
+                           rcv_msgs_.end(),
+                           [](const RcvMsg& a, const RcvMsg& b) { return seq_lt(a.end_seq, b.end_seq); });
+}
+
+// Stores an out-of-order segment in the sorted list. A record already covering the whole range is
+// kept and the new one dropped; otherwise the application packets the stored records already hold
+// are dropped from the new one, so no packet can be reassembled twice.
+void TcpConn::ooo_insert(Seq seq, std::uint32_t len, std::vector<DataPiece> pieces) {
+    const Seq end = seq + len;
+    auto pos = std::lower_bound(ooo_.begin(), ooo_.end(), seq,
+                                [una = rcv_nxt_](const OooRec& r, Seq v) {
+                                    return seq_len(r.seq, una) < seq_len(v, una);
+                                });
+    // Fully covered by the record at or before the insertion point?
+    for (auto it = ooo_.begin(); it != ooo_.end(); ++it) {
+        if (seq_leq(it->seq, seq) && seq_geq(it->seq + it->len, end)) {
+            for (DataPiece& d : pieces)
+                if (d.pk.valid()) (void)op_pk_destroy(d.pk);
+            return;
+        }
+    }
+    // Drop the packets an overlapping record already holds.
+    for (DataPiece& d : pieces) {
+        if (!d.pk.valid()) continue;
+        bool known = seq_leq(d.end_seq, rcv_nxt_);
+        for (const OooRec& r : ooo_) {
+            if (known) break;
+            for (const DataPiece& have : r.data)
+                if (have.end_seq == d.end_seq) {
+                    known = true;
+                    break;
+                }
+        }
+        if (known) (void)op_pk_destroy(d.pk);
+    }
+    std::erase_if(pieces, [](const DataPiece& d) { return !d.pk.valid(); });
+    OooRec rec;
+    rec.seq = seq;
+    rec.len = len;
+    rec.data = std::move(pieces);
+    ooo_.insert(pos, std::move(rec));
+    if (sack_active_) sack_list_add(seq, end);
+}
+
 void TcpConn::segment_receive(SegFields& f, packet::Packet& pk) {
     if (f.has(flag::urg)) {
         const Seq up = f.seq + f.urgent_pointer;
@@ -1027,17 +1156,14 @@ void TcpConn::segment_receive(SegFields& f, packet::Packet& pk) {
         if (seq_geq(seq + len, rcv_nxt_)) {
             rcv_nxt_ = seq + len;
         } else {
+            for (DataPiece& d : pieces)
+                if (d.pk.valid()) (void)op_pk_destroy(d.pk);
             send_pure_ack();  // fully redundant data
             return;
         }
-        for (DataPiece& d : pieces) {
-            if (!d.pk.valid()) continue;
-            RcvMsg m;
-            m.end_seq = d.end_seq;
-            m.len = static_cast<std::uint32_t>((d.pk.size_bits() + 7) / 8);
-            m.pk = std::move(d.pk);
-            rcv_msgs_.push_back(std::move(m));
-        }
+        // Everything up to `old_nxt` was received before, so only the packets ending above it are
+        // new (`seq < old_nxt` is an overlapping retransmission).
+        reassembly_append(pieces, old_nxt);
         // Drain the out-of-order list.
         bool filled = false;
         bool progress = true;
@@ -1045,19 +1171,15 @@ void TcpConn::segment_receive(SegFields& f, packet::Packet& pk) {
             progress = false;
             for (auto it = ooo_.begin(); it != ooo_.end();) {
                 if (seq_leq(it->seq + it->len, rcv_nxt_)) {
+                    for (DataPiece& d : it->data)
+                        if (d.pk.valid()) (void)op_pk_destroy(d.pk);
                     it = ooo_.erase(it);
                     continue;
                 }
                 if (seq_leq(it->seq, rcv_nxt_)) {
-                    rcv_nxt_ = it->seq + it->len;
-                    for (DataPiece& d : it->data) {
-                        if (!d.pk.valid()) continue;
-                        RcvMsg m;
-                        m.end_seq = d.end_seq;
-                        m.len = static_cast<std::uint32_t>((d.pk.size_bits() + 7) / 8);
-                        m.pk = std::move(d.pk);
-                        rcv_msgs_.push_back(std::move(m));
-                    }
+                    const Seq covered = rcv_nxt_;
+                    rcv_nxt_ = seq_max(rcv_nxt_, it->seq + it->len);
+                    reassembly_append(it->data, covered);
                     it = ooo_.erase(it);
                     filled = true;
                     progress = true;
@@ -1066,28 +1188,13 @@ void TcpConn::segment_receive(SegFields& f, packet::Packet& pk) {
                 ++it;
             }
         }
-        std::stable_sort(rcv_msgs_.begin(), rcv_msgs_.end(),
-                         [](const RcvMsg& a, const RcvMsg& b) { return seq_lt(a.end_seq, b.end_seq); });
         if (sack_active_) sack_list_trim();
         if (filled && seq_gt(rcv_nxt_, old_nxt + len)) {
             ack_needed_ = true;
             send_pure_ack();
         }
     } else {
-        // Out of order.
-        bool duplicate = false;
-        for (const OooRec& r : ooo_)
-            if (r.seq == seq) duplicate = true;
-        if (!duplicate) {
-            OooRec rec;
-            rec.seq = seq;
-            rec.len = len;
-            rec.data = std::move(pieces);
-            ooo_.push_back(std::move(rec));
-            std::stable_sort(ooo_.begin(), ooo_.end(),
-                             [](const OooRec& a, const OooRec& b) { return seq_lt(a.seq, b.seq); });
-            if (sack_active_) sack_list_add(seq, seq + len);
-        }
+        ooo_insert(seq, len, std::move(pieces));
         ack_needed_ = true;
         send_pure_ack();
         return;
@@ -1129,7 +1236,7 @@ void TcpConn::deliver_received_data() {
         const bool urgent_pending = seq_geq(rcv_up_, rcv_buf_seq_) && rcv_up_ != rcv_buf_seq_;
         if (num_pks_req_ <= 0 && !urgent_pending) break;
         RcvMsg m = std::move(rcv_msgs_.front());
-        rcv_msgs_.erase(rcv_msgs_.begin());
+        rcv_msgs_.pop_front();
         const double delay = (now() - m.pk.attrs().stamp_time).seconds();
         if (shared_) {
             stat_write(shared_->stats.delay, delay);
@@ -1169,6 +1276,10 @@ void TcpConn::deliver_received_data() {
         }
     }
     if (status) (void)op_ici_destroy(*status);
+    // Invariant: the application has been handed exactly the bytes below RCV.NXT, so the
+    // reassembly occupancy `seq_len(rcv_nxt_, rcv_buf_seq_)` is a real byte count and not an
+    // unsigned wrap-around.
+    if (seq_gt(rcv_buf_seq_, rcv_nxt_)) log("internal: delivered data passed RCV.NXT");
     // With the frozen-right-edge threshold (-1) the delivered bytes re-open the window, which is
     // what recomputing it from the reassembly occupancy does.
     window_update_after_data();
@@ -1222,11 +1333,24 @@ std::uint32_t TcpConn::next_seg_size() const {
     return size;
 }
 
+// The send store is append-ordered, i.e. sorted by sequence number relative to SND.UNA, so the
+// packets a segment carries are a contiguous run: find its first element instead of rescanning
+// the whole store for every segment (which made the send path quadratic in the queue depth).
 void TcpConn::collect_data(Seq start, std::uint32_t len, std::vector<DataPiece>& out) const {
+    if (snd_msgs_.empty()) return;
     const Seq end = start + len;
-    for (const SndMsg& m : snd_msgs_) {
-        const Seq msg_end = m.start + m.len;
-        if (seq_gt(msg_end, start) && seq_leq(msg_end, end)) out.push_back(DataPiece{msg_end, m.pk});
+    // Offsets are taken from the oldest queued packet, which is at or below every sequence
+    // number the store covers, so they increase monotonically along the store.
+    const Seq base = snd_msgs_.front().start;
+    const std::uint32_t start_off = seq_lt(start, base) ? 0u : seq_len(start, base);
+    auto it = std::lower_bound(snd_msgs_.begin(), snd_msgs_.end(), start_off,
+                               [base](const SndMsg& m, std::uint32_t off) {
+                                   return seq_len(m.start + m.len, base) <= off;
+                               });
+    for (; it != snd_msgs_.end(); ++it) {
+        const Seq msg_end = it->start + it->len;
+        if (!seq_leq(msg_end, end)) break;
+        out.push_back(DataPiece{msg_end, it->pk});
     }
 }
 
@@ -1286,8 +1410,8 @@ void TcpConn::send_segment(SegFields& f, std::vector<DataPiece> data, bool is_re
     }
 }
 
-std::uint32_t TcpConn::send_data(Seq start, std::uint32_t len, bool new_data, bool is_retransmission,
-                                bool with_fin) {
+std::uint32_t TcpConn::send_data(Seq start, std::uint32_t len, SendKind kind, bool with_fin) {
+    const bool new_data = kind == SendKind::new_data;
     SegFields f;
     f.seq = start;
     f.flags = flag::ack;
@@ -1306,6 +1430,8 @@ std::uint32_t TcpConn::send_data(Seq start, std::uint32_t len, bool new_data, bo
     }
     std::vector<DataPiece> data;
     collect_data(start, len, data);
+    // The timed byte is the first byte of this segment (the reference starts the measurement
+    // before it advances the send sequence variables).
     rtt_start_if_idle(start);
     if (new_data) {
         // Idle restart (RFC 2581 section 4.1).
@@ -1319,11 +1445,11 @@ std::uint32_t TcpConn::send_data(Seq start, std::uint32_t len, bool new_data, bo
         snd_max_ = seq_max(snd_max_, start + consumed);
         snd_nxt_ = start + consumed;
         if (sack_active_ && in_sack_recovery()) pipe_ += len;
-    } else if (!is_retransmission) {
+    } else {
         snd_nxt_ = seq_max(snd_nxt_, start + len);
     }
     last_snd_time_ = now();
-    send_segment(f, std::move(data), is_retransmission);
+    send_segment(f, std::move(data), !new_data);
     write_flight();
     return len;
 }
@@ -1359,6 +1485,13 @@ void TcpConn::send_pure_ack() {
 void TcpConn::send_syn(bool with_ack) {
     if (!tcb_) return;
     if (p_.mss == TCPC_MSS_AUTO_ASSIGNED && snd_mss_ == 0) mss_auto_assign();
+    // A connection opened passively has no send sequence space yet: `init_enter` only chooses an
+    // ISS for an active open. The arcs LISTEN -> SYN_SENT (SEND / OPEN_ACTIVE) get here first,
+    // so choose it now instead of sending a SYN at sequence number 0.
+    if (!with_ack && !snd_seq_valid_) {
+        if (p_.mss == TCPC_MSS_AUTO_ASSIGNED) mss_auto_assign();
+        reset_snd_seq_state(choose_iss());
+    }
     SegFields f;
     f.seq = iss_;
     f.flags = flag::syn | (with_ack ? flag::ack : 0u);
@@ -1371,6 +1504,7 @@ void TcpConn::send_syn(bool with_ack) {
     if (scale_offer) {
         std::uint32_t s = 0;
         while (s < kMaxWindowScale && (static_cast<std::uint64_t>(kMaxWindowUnscaled) << s) < rcv_buff_) ++s;
+        requested_rcv_scale_ = s;
         f.set_option(opt::window_scale);
         f.window_scale = s;
         scale_sent_ = true;
@@ -1462,7 +1596,7 @@ void TcpConn::process_send_buffers() {
             std::uint32_t len = std::min<std::uint32_t>(seq_len(limit, snd_nxt_), snd_mss_);
             len = std::min<std::uint32_t>(len, seq_len(snd_max_, snd_nxt_));
             if (len == 0) break;
-            send_data(snd_nxt_, len, false, false);
+            send_data(snd_nxt_, len, SendKind::resend);
             sent = true;
         }
     }
@@ -1471,7 +1605,7 @@ void TcpConn::process_send_buffers() {
         while ((size = next_seg_size()) > 0) {
             const bool piggyback_fin = p_.send_fin_with_data && snd_fin_valid_ && !fin_sent_ &&
                                        snd_max_ + size == snd_fin_seq_;
-            send_data(snd_max_, size, true, false, piggyback_fin);
+            send_data(snd_max_, size, SendKind::new_data, piggyback_fin);
             sent = true;
             if (piggyback_fin) break;
         }
@@ -1630,7 +1764,7 @@ void TcpConn::on_ack_timeout() {
 void TcpConn::on_persist_timeout() {
     if (shared_ && shared_->node_failed) return;
     if (unsent_bytes() > 0) {
-        send_data(snd_max_, 1, true, false);
+        send_data(snd_max_, 1, SendKind::new_data);
         arm_retrans_timer();
     } else if (!fin_sent_ && snd_wnd_ == 0) {
         start_persist_timer();
@@ -1650,11 +1784,8 @@ void TcpConn::on_retrans_timeout() {
     last_snd_time_ = now();
     dup_ack_cnt_ = 0;
     if (sack_active_) {
-        board_.clear();
-        recovery_end_ = snd_una_;
-        more_retran_ = false;
+        scoreboard_clear();
         pipe_ = 0;
-        write_sacked_stat();
     }
     if (shared_) {
         stat_write(shared_->stats.retrans, 1);
@@ -1734,21 +1865,23 @@ void TcpConn::ts_process(const SegFields& f) {
 }
 
 void TcpConn::rtt_update(const SegFields& f) {
-    double rtt = -1;
+    if (!rtt_active_ || !seq_lt(rtt_seq_, f.ack)) return;
     const bool timestamped = ts_active_ && f.option(opt::timestamps);
+    // Both measurement sources differ only in *when* the measurement started: the time the
+    // segment was sent, or the clock value the peer echoed back. The elapsed time itself is
+    // always taken with the slow-timer granularity, so a timestamped sample is a multiple of the
+    // granularity too.
+    SimTime start = rtt_base_;
     if (timestamped) {
-        // Timestamps: the measurement starts at the echoed clock value, every acknowledgement of
-        // new data is measured (the measurement is never switched off) and Karn does not apply.
-        if (!(rtt_active_ && seq_lt(rtt_seq_, f.ack))) return;
+        // Timestamps: every acknowledgement of new data is measured (the measurement is never
+        // switched off) and Karn does not apply.
         const double tick = p_.timestamp_clock_tick_ms / 1000.0;
-        const double start = static_cast<double>(f.ts_echo) * tick + conn_start_.seconds();
-        rtt = now().seconds() - start;
-        if (rtt < 0) rtt = 0;
-    } else if (rtt_active_ && seq_gt(f.ack, rtt_seq_)) {
-        const int ticks = slow_ticks(rtt_base_, now());
-        rtt = ticks < 0 ? (now() - rtt_base_).seconds() : static_cast<double>(ticks) * p_.timer_granularity;
+        const double start_s = static_cast<double>(f.ts_echo) * tick + conn_start_.seconds();
+        start = SimTime::from_seconds(start_s);
     }
-    if (rtt < 0) return;
+    const int ticks = slow_ticks(start, now());
+    double rtt = ticks < 0 ? (now() - start).seconds() : static_cast<double>(ticks) * p_.timer_granularity;
+    if (rtt < 0) rtt = 0;
     if (!timestamped) rtt_active_ = false;
     const double err = rtt - srtt_;
     srtt_ += p_.rtt_gain * err;
@@ -1767,33 +1900,27 @@ void TcpConn::rtt_update(const SegFields& f) {
 }
 
 void TcpConn::cwnd_update(std::uint32_t acked, bool ece, Seq ack) {
+    // Only the New Reno partial-window deflation ends the update; every other adjustment below
+    // falls through to the slow-start / congestion-avoidance increment of this same ACK.
     if (flavour_ == Flavour::new_reno && seq_lt(snd_una_, snd_recover_)) {
-        // Partial-window deflation during recovery.
         cwnd_ = cwnd_ > acked ? cwnd_ - acked + snd_mss_ : snd_mss_;
         write_cwnd();
         return;
     }
-    if (flavour_ == Flavour::new_reno && seq_geq(snd_una_, snd_recover_) && snd_recover_ != iss_ &&
-        dup_ack_cnt_ >= static_cast<std::uint32_t>(p_.dup_ack_threshold)) {
+    // Leaving New Reno recovery: the ACK that crossed `snd_recover` (and only that one).
+    if (flavour_ == Flavour::new_reno && seq_geq(snd_una_, snd_recover_) &&
+        seq_lt(snd_una_ - acked, snd_recover_))
         cwnd_ = std::min(ssthresh_, unack_bytes() + snd_mss_);
-        snd_recover_ = snd_una_;
-        write_cwnd();
-        return;
-    }
-    if (flavour_ == Flavour::reno && dup_ack_cnt_ >= static_cast<std::uint32_t>(p_.dup_ack_threshold)) {
+    // Reno: the first new ACK after a fast retransmit ends fast recovery.
+    if (flavour_ == Flavour::reno && dup_ack_cnt_ >= static_cast<std::uint32_t>(p_.dup_ack_threshold))
         cwnd_ = ssthresh_;
-        write_cwnd();
-        return;
-    }
-    if (ece) {
-        write_cwnd();
-        return;
-    }
-    if (cwnd_ < ssthresh_) {
-        cwnd_ = std::min(cwnd_ + snd_mss_, ssthresh_);
-    } else if (!(sack_active_ && seq_gt(recovery_end_, ack))) {
-        const std::uint32_t inc = (snd_mss_ * snd_mss_) / (cwnd_ > 0 ? cwnd_ : 1);
-        cwnd_ += inc > 0 ? inc : 1;
+    if (!ece) {
+        if (cwnd_ < ssthresh_) {
+            cwnd_ = std::min(cwnd_ + snd_mss_, ssthresh_);
+        } else if (!(sack_active_ && seq_gt(recovery_end_, ack))) {
+            const std::uint32_t inc = (snd_mss_ * snd_mss_) / (cwnd_ > 0 ? cwnd_ : 1);
+            cwnd_ += inc > 0 ? inc : 1;
+        }
     }
     write_cwnd();
 }
@@ -1801,16 +1928,19 @@ void TcpConn::cwnd_update(std::uint32_t acked, bool ece, Seq ack) {
 void TcpConn::ecn_ack_process(const SegFields& f) {
     if (!tcb_) return;
     if ((tcb_->ecn_status & ecn::supported) == 0) return;
-    if (f.has(flag::cwr)) tcb_->ecn_status &= ~ecn::send_ece;
-    if (!f.has(flag::ece)) return;
-    tcb_->ecn_status |= ecn::ece_rcvd;
-    if (seq_gt(snd_una_, snd_recover_)) {
-        snd_recover_ = snd_max_;
-        cwnd_ = std::max<std::uint32_t>(cwnd_ / 2, snd_mss_);
-        ssthresh_ = std::max<std::uint32_t>(unack_bytes() / 2, 2 * snd_mss_);
-        tcb_->ecn_status |= ecn::send_cwr;
-        write_cwnd();
+    if (f.has(flag::ece)) {
+        tcb_->ecn_status |= ecn::ece_rcvd;
+        if (seq_gt(snd_una_, snd_recover_)) {
+            snd_recover_ = snd_max_;
+            cwnd_ = std::max<std::uint32_t>(cwnd_ / 2, snd_mss_);
+            ssthresh_ = std::max<std::uint32_t>(unack_bytes() / 2, 2 * snd_mss_);
+            tcb_->ecn_status |= ecn::send_cwr;
+            write_cwnd();
+        }
     }
+    // The reference model *toggles* Send_ECE here rather than clearing it, so a CWR that arrives
+    // while the flag is already clear turns ECE back on. Kept verbatim (spec section 5.9).
+    if (f.has(flag::cwr)) tcb_->ecn_status ^= ecn::send_ece;
 }
 
 void TcpConn::fast_retransmit() {
@@ -1828,15 +1958,31 @@ void TcpConn::fast_retransmit() {
         ssthresh = std::max<std::uint32_t>((ssthresh / snd_mss_) * snd_mss_, 2 * snd_mss_);
     ssthresh_ = ssthresh;
     if (sack_active_ && in_sack_recovery()) {
-        std::int64_t pipe = static_cast<std::int64_t>(seq_len(snd_nxt_, snd_una_)) -
-                            static_cast<std::int64_t>(sacked_bytes()) - static_cast<std::int64_t>(snd_mss_);
+        const std::int64_t flight = static_cast<std::int64_t>(seq_len(snd_nxt_, snd_una_));
+        std::int64_t pipe = 0;
+        if (p_.segment_send_threshold == SendThreshold::mss_boundary) {
+            // With `MSS Boundary` the duplicate ACKs themselves count the segments that left the
+            // pipe, one MSS each, plus the segment presumed lost.
+            pipe = flight - static_cast<std::int64_t>(snd_mss_) * static_cast<std::int64_t>(dup_ack_cnt_) -
+                   static_cast<std::int64_t>(snd_mss_);
+        } else {
+            // With `Byte Boundary` the SACKed bytes count them, and the presumed-lost segment is
+            // one MSS, or the gap in front of the first SACK block when that is smaller.
+            std::int64_t lost = snd_mss_;
+            if (!board_.empty()) {
+                const std::uint32_t gap = seq_len(board_.front().start, snd_una_);
+                if (gap < snd_mss_) lost = gap;
+            }
+            pipe = flight - static_cast<std::int64_t>(sacked_bytes()) - lost;
+        }
         pipe_ = std::max<std::int64_t>(pipe, 0);
     }
     const Seq saved_nxt = snd_nxt_;
-    const std::uint32_t saved_cwnd = cwnd_;
-    (void)saved_cwnd;
     snd_nxt_ = snd_una_;
     cwnd_ = snd_mss_;
+    // The sequence number of the last byte sent so far, cached for the ECN reaction's
+    // once-per-window rule; every flavour needs it, New Reno has already set it above.
+    snd_recover_ = snd_max_;
     const std::uint32_t pending = fin_sent_ ? seq_len(snd_fin_seq_, snd_una_) : unack_bytes();
     const std::uint32_t len = std::min<std::uint32_t>(pending, snd_mss_);
     if (len > 0) {
@@ -1912,10 +2058,25 @@ void TcpConn::write_sacked_stat() {
     if (cs()) stat_write(cs()->sacked, static_cast<double>(sacked_bytes()));
 }
 
+// Everything the scoreboard holds, plus the two recovery marks, goes back to SND.UNA.
+void TcpConn::scoreboard_clear() {
+    board_.clear();
+    recovery_end_ = snd_una_;
+    last_retran_end_ = snd_una_;
+    more_retran_ = false;
+    write_sacked_stat();
+}
+
 void TcpConn::sack_option_process(const SegFields& f, std::uint32_t acked, Seq old_una) {
     (void)acked;
     (void)old_una;
-    if (!sack_active_ || !f.option(opt::sack)) return;
+    if (!sack_active_) return;
+    // Keep `recovery_end_` from falling arbitrarily far behind SND.UNA while no recovery is in
+    // progress: after the sequence space wraps, `snd_una < recovery_end` would otherwise read as
+    // true and start SACK recovery with an empty scoreboard. This runs whether or not the
+    // segment carries a SACK option.
+    if (seq_lt(recovery_end_, f.ack)) recovery_end_ = f.ack;
+    if (!f.option(opt::sack)) return;
     for (const SackBlock& b : f.sack) {
         if (!seq_lt(b.left, b.right)) continue;
         if (seq_leq(b.right, snd_una_)) continue;
@@ -1956,36 +2117,48 @@ void TcpConn::sack_option_process(const SegFields& f, std::uint32_t acked, Seq o
 
 void TcpConn::sack_cumulative_ack(Seq ack, std::uint32_t acked, Seq old_una) {
     if (!sack_active_) return;
+    // Everything outstanding when the retransmission happened is acknowledged: recovery is over.
     if (dup_ack_cnt_ > static_cast<std::uint32_t>(p_.dup_ack_threshold) && seq_geq(ack, recovery_end_)) {
-        board_.clear();
-        recovery_end_ = ack;
-        more_retran_ = false;
+        scoreboard_clear();
         pipe_ = 0;
-        write_sacked_stat();
         return;
     }
-    if (seq_lt(old_una, recovery_end_)) {
-        if (seq_leq(ack, last_retran_end_))
-            pipe_ -= 2 * static_cast<std::int64_t>(acked);
-        else
-            pipe_ -= static_cast<std::int64_t>(acked) +
-                     static_cast<std::int64_t>(seq_lt(old_una, last_retran_end_) ? seq_len(last_retran_end_, old_una)
-                                                                                : 0);
-        if (pipe_ < 0) pipe_ = 0;
-    }
+    // A partial ACK. The pipe loses the acknowledged bytes, and a second time the bytes that
+    // were retransmitted as well (both copies left the network - Fall & Floyd). The SACKed bytes
+    // inside the acknowledged range were already taken out of the pipe when they were SACKed, so
+    // they are credited back below when their scoreboard entry is removed; without that credit
+    // the pipe estimate sinks below the real flight size and the sender over-injects.
+    if (seq_leq(ack, last_retran_end_))
+        pipe_ -= 2 * static_cast<std::int64_t>(acked);
+    else
+        pipe_ -= static_cast<std::int64_t>(acked) +
+                 static_cast<std::int64_t>(seq_lt(old_una, last_retran_end_) ? seq_len(last_retran_end_, old_una)
+                                                                            : 0);
+    bool removed_to_retran_end = false;
     for (auto it = board_.begin(); it != board_.end();) {
-        if (seq_leq(it->end, ack)) {
-            it = board_.erase(it);
-            continue;
-        }
-        if (seq_lt(it->start, ack) && seq_lt(ack, it->end)) {
-            // The receiver reneged on a block it had reported.
-            board_.clear();
-            more_retran_ = false;
+        if (!seq_geq(ack, it->start)) {
+            // The first block the ACK does not reach: it tells us how much of the hole in front
+            // of it has been delivered after all.
+            if (seq_gt(ack, it->retran_end)) it->retran_end = ack;
             break;
         }
-        ++it;
+        if (seq_lt(ack, it->end)) {
+            // The receiver reneged on a block it had reported.
+            scoreboard_clear();
+            pipe_ = std::max<std::int64_t>(pipe_, 0);
+            return;
+        }
+        const std::int64_t size = static_cast<std::int64_t>(seq_len(it->end, it->start));
+        pipe_ += size;                                            // it was taken out when SACKed
+        if (seq_geq(last_retran_end_, it->end)) pipe_ += size;     // and once more if resent
+        if (seq_geq(ack, last_retran_end_)) {
+            last_retran_end_ = ack;
+            removed_to_retran_end = true;
+        }
+        it = board_.erase(it);
     }
+    if (!board_.empty() && removed_to_retran_end) more_retran_ = true;
+    if (pipe_ < 0) pipe_ = 0;
     write_sacked_stat();
 }
 
@@ -2015,7 +2188,7 @@ void TcpConn::sack_retransmit_loop() {
                     }
                     if (cs()) stat_write(cs()->retrans, 1);
                     e.retran_end = from + len;
-                    last_retran_end_ = seq_max(last_retran_end_, from + len);
+                    last_retran_end_ = from + len;
                     pipe_ += len;
                     found = true;
                     break;
@@ -2114,7 +2287,10 @@ void TcpConn::conn_terminate(int app_status) {
 
 void TcpConn::passive_reset() {
     if (!tcb_ || !shared_) return;
-    stat_write(shared_->stats.active_conns, -1);
+    if (tcb_->counted) {
+        stat_write(shared_->stats.active_conns, -1);
+        tcb_->counted = false;
+    }
     tcb_->rem_addr = tcb_->spec_rem_addr;
     tcb_->rem_port = tcb_->spec_rem_port;
     tcb_->strm_index = -1;
@@ -2125,8 +2301,28 @@ void TcpConn::passive_reset() {
     board_.clear();
     sack_list_.clear();
     cancel_timers();
-    snd_una_ = snd_nxt_ = snd_max_ = snd_end_ = 0;
-    rcv_nxt_ = rcv_buf_seq_ = 0;
+    // The whole sequence space goes back to its uninitialised value; the next SYN re-seeds it
+    // through reset_snd_seq_state / reset_rcv_seq_state, so nothing from the previous
+    // incarnation (a stale recovery epoch, a retransmitted range, an urgent pointer) survives.
+    reset_snd_seq_state(0);
+    snd_seq_valid_ = false;  // the next SYN chooses a fresh ISS
+    reset_rcv_seq_state(static_cast<Seq>(0xFFFFFFFFu));
+    snd_wl1_ = 0;
+    snd_fin_seq_ = rcv_fin_seq_ = 0;
+    pipe_ = 0;
+    more_retran_ = false;
+    rtt_active_ = false;
+    segs_since_ack_ = 0;
+    ts_recent_ = 0;
+    fast_retrans_this_event_ = false;
+    syn_rcvd_flag_ = false;
+    ack_needed_ = false;
+    last_snd_time_ = SimTime{};
+    nagle_watch_ = cwnd_watch_ = rcvwnd_watch_ = SimTime::max();
+    scale_sent_ = scale_rcvd_ = false;
+    sack_permit_sent_ = sack_permit_rcvd_ = false;
+    ts_sent_ = ts_rcvd_ = false;
+    requested_rcv_scale_ = 0;
     fin_sent_ = fin_acked_ = snd_fin_valid_ = rcv_fin_valid_ = false;
     estab_notified_ = app_closed_notified_ = fin_received_notified_ = false;
     conn_estab_ = false;

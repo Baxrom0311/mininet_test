@@ -58,6 +58,10 @@ struct TcpTcb {
     int local_key = kInvalidKey;
     int remote_key = kInvalidKey;
     std::shared_ptr<ConnStats> stats;
+    // Whether this connection has been counted in `TCP.Active Connection Count`. Only an active
+    // open and an incoming SYN matched to a listener are counted, so the -1 the teardown writes
+    // must be suppressed for a listener that never saw one.
+    bool counted = false;
     int routing_instance = -1;
     SimTime start_time{};
     SimTime end_time{};

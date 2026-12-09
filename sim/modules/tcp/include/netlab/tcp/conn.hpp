@@ -55,6 +55,10 @@ private:
     struct Gate {
         TcpConn* self = nullptr;
     };
+    // What a `send_data` call does to the sequence space and to the ECN request: new data moves
+    // SND.MAX and may request ECT, a resend of already-sent bytes (go-back-N after a timeout)
+    // moves only SND.NXT and must request non-ECT (RFC 3168 section 6.1.5).
+    enum class SendKind { new_data, resend };
 
     // ---- states
     void init_enter();
@@ -101,18 +105,22 @@ private:
     bool syn_check(SegFields& f);
     bool ack_check(SegFields& f);
     void syn_options_process(const SegFields& f, bool listener);
+    Seq choose_iss() const;
+    void reset_snd_seq_state(Seq iss);
+    void reset_rcv_seq_state(Seq irs);
     void mss_auto_assign();
     void recompute_buffers();
 
     // ---- data path
     void segment_receive(SegFields& f, packet::Packet& pk);
+    void reassembly_append(std::vector<DataPiece>& pieces, Seq covered);
+    void ooo_insert(Seq seq, std::uint32_t len, std::vector<DataPiece> pieces);
     void deliver_received_data();
     void window_update_after_data();
     void process_send_buffers();
     std::uint32_t next_seg_size() const;
     std::uint32_t option_bytes_data() const;
-    std::uint32_t send_data(Seq start, std::uint32_t len, bool new_data, bool retransmission,
-                            bool with_fin = false);
+    std::uint32_t send_data(Seq start, std::uint32_t len, SendKind kind, bool with_fin = false);
     void send_fin_segment();
     void send_pure_ack();
     void send_syn(bool with_ack);
@@ -152,6 +160,7 @@ private:
     void sack_mark_retransmitted(Seq from, std::uint32_t len);
     void sack_list_add(Seq start, Seq end);
     void sack_list_trim();
+    void scoreboard_clear();
     std::uint32_t sacked_bytes() const;
     void write_sacked_stat();
 
@@ -185,6 +194,9 @@ private:
     std::shared_ptr<Gate> gate_ = std::make_shared<Gate>();
 
     bool passive_ = false;
+    // Whether the send sequence space has been seeded from an ISS. A passively opened connection
+    // has no ISS until it either receives a SYN or is turned into an active open by a SEND.
+    bool snd_seq_valid_ = false;
     bool syn_rcvd_flag_ = false;
     bool syn_acked_ = false;
     bool conn_estab_ = false;
@@ -210,6 +222,10 @@ private:
     std::uint32_t cwnd_ = 0, ssthresh_ = 0;
     std::uint32_t dup_ack_cnt_ = 0;
     std::uint32_t snd_scale_ = 0, rcv_scale_ = 0;
+    // The receive scale offered in our SYN/SYN-ACK. It is computed once, when that segment is
+    // built, and becomes `rcv_scale_` when the peer's option confirms scaling, so the advertised
+    // shift and the shift the window field is encoded with can never disagree.
+    std::uint32_t requested_rcv_scale_ = 0;
     bool scale_sent_ = false, scale_rcvd_ = false, scale_active_ = false;
     bool sack_permit_sent_ = false, sack_permit_rcvd_ = false, sack_active_ = false;
     bool ts_sent_ = false, ts_rcvd_ = false, ts_active_ = false;
@@ -226,6 +242,9 @@ private:
     Seq rtt_seq_ = 0;
     SimTime rtt_base_{};
     double srtt_ = 0, rttvar_ = 0, current_rto_ = 0;
+    // The reference model keeps a backoff counter beside `current_rto_` and resets it on a new
+    // ACK, but never reads it: the doubled RTO stays in use until the next round-trip sample
+    // replaces it (RFC 6298 section 5.7). Kept for parity of the connection dump.
     int backoff_ = 1;
     int attempts_ = 0;
     SimTime trans_start_ = SimTime::max();
@@ -244,7 +263,7 @@ private:
 
     // buffers
     std::deque<SndMsg> snd_msgs_;
-    std::vector<RcvMsg> rcv_msgs_;
+    std::deque<RcvMsg> rcv_msgs_;
     std::vector<OooRec> ooo_;
 
     // timers

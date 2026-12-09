@@ -485,6 +485,9 @@ void TcpManager::do_open() {
             if (TcpTcb* listener = tcb_listen_from_addrs(local_port, rem_addr, rem_port)) {
                 // Re-bind a listener left behind by a passive reset: new connection id, same TCB.
                 listener->conn_id = conn_id_new_++;
+                // The per-connection statistic handles belong to the previous incarnation's id;
+                // drop them so the next SYN registers a fresh set under the new id.
+                listener->stats.reset();
                 listener->strm_index = strm_index;
                 listener->routing_instance = vrf;
                 listener->app_objid = in.source;
@@ -515,6 +518,7 @@ void TcpManager::do_open() {
         advance_next_port(local_port);
         if (active) {
             stat_write(shared_->stats.active_conns, 1);
+            fresh->counted = true;
             register_conn_stats(*fresh, false);
         }
         tcbs_.push_back(fresh);
@@ -734,6 +738,7 @@ void TcpManager::do_seg_rcv() {
                 listener->type_of_service = ici_int(*in.ici, "Type of Service", 0);
             if (!listener->stats) register_conn_stats(*listener, true);
             stat_write(shared_->stats.active_conns, 1);
+            listener->counted = true;
             event_.event = ev::SEG_ARRIVAL;
             event_.congestion_experienced = congestion != 0;
             event_.pk = std::move(*pk);
@@ -766,7 +771,9 @@ void TcpManager::do_status() {
             break;
         }
     if (!found) return;
-    stat_write(shared_->stats.active_conns, -1);
+    // A passive open that no peer ever reached was never counted (and a passive reset already
+    // wrote its -1), so the statistic must not be decremented for it.
+    if (found->counted) stat_write(shared_->stats.active_conns, -1);
     ProcessorModule* m = op_kp_module();
     const_cast<TcpTcb*>(found)->end_time = m ? m->now() : SimTime{};
     drop_tcb(found);
