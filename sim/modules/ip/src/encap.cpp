@@ -201,6 +201,7 @@ void IpEncap::encap_enter() {
     if (auto v = ici->get_int("connection_class")) d.connection_class = static_cast<std::uint32_t>(*v);
     if (auto v = ici->get_int("TTL")) d.ttl = static_cast<std::int32_t>(*v);
     if (auto v = ici->get_int("ECN")) d.ect = *v != 0;
+    if (auto v = ici->get_int("DF")) d.df = *v != 0;
     std::int32_t out_intf = kIfaceInvalid;
     if (auto v = ici->get_int("out_intf_index")) out_intf = static_cast<std::int32_t>(*v);
 

@@ -344,7 +344,10 @@ ArrivalResult packet_arrival(ModuleData& md, packet::Packet& pk, std::int32_t in
         }
     } else {
         const Iface& f = md.ifaces.at(in_iface);
-        if (f.status == IfaceStatus::Shutdown) {
+        // A shutdown interface, or one whose link has failed, accepts nothing. OPNET relies on
+        // the kernel not delivering over a failed link; our streams have no link object, so the
+        // check lives here (deviation 20.25).
+        if (f.status == IfaceStatus::Shutdown || !f.link_up) {
             (void)dgram_set(pk, d);
             discard(md, pk, DropReason::ShutdownInterface);
             return ArrivalResult::Dropped;

@@ -74,7 +74,10 @@ void register_formats(packet::FormatRegistry& reg) {
              FieldDef::int_("multicast_major_port", 32), FieldDef::int_("Type of Service", 32),
              FieldDef::int_("src_addr", 64), FieldDef::int_("multicast_minor_port", 32), FieldDef::int_("TTL", 32),
              FieldDef::int_("ECN", 32), FieldDef::int_("out_intf_index", 32), FieldDef::int_("version", 32),
-             FieldDef::int_("src_mac_addr", 64), FieldDef::int_("vrf_index", 32)}));
+             FieldDef::int_("src_mac_addr", 64), FieldDef::int_("vrf_index", 32),
+             // Our addition (spec 20.29): no standard OPNET transport can ask for "do not
+             // fragment", so the flag is unreachable there; this attribute makes it reachable.
+             FieldDef::int_("DF", 32)}));
     add(ici(fmt_name::encap_ind_v4,
             {FieldDef::int_("src_addr", 64), FieldDef::int_("dest_addr", 64),
              FieldDef::int_("interface_received", 64), FieldDef::int_("iface_mtu", 32),

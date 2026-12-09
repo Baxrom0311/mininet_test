@@ -145,6 +145,7 @@ private:
         (void)op_ici_attr_set_int32(*ici, "ECN", 0);
         (void)op_ici_attr_set_int32(*ici, "out_intf_index", s.out_intf);
         (void)op_ici_attr_set_int32(*ici, "version", 4);
+        (void)op_ici_attr_set_int32(*ici, "DF", s.df ? 1 : 0);
         (void)op_ici_install(std::move(*ici));
         ++hooks_->sent;
         (void)op_pk_send(std::move(*pdu), 0);
@@ -232,7 +233,7 @@ public:
     Node& node(const std::string& name) { return nodes_.at(name); }
     const Node& node(const std::string& name) const { return nodes_.at(name); }
 
-    KpStatus run(SimTime until) { return net_.run_until(until); }
+    KpStatus run(SimTime until, bool final = true) { return net_.run_until(until, final); }
 
     // Samples of a local statistic of a node's ip module.
     std::vector<Sample> stat(const std::string& name, std::string_view stat_name_,
