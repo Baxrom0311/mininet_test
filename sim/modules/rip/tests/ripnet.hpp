@@ -23,6 +23,7 @@
 #include "netlab/process/kp.hpp"
 #include "netlab/process/module.hpp"
 #include "netlab/rip/rip_v3.hpp"
+#include "netlab/udp/formats.hpp"
 #include "netlab/udp/constants.hpp"
 #include "netlab/udp/udp.hpp"
 
@@ -110,6 +111,146 @@ inline RipConfig rip_cfg(std::size_t n, const std::string& start_time = "constan
     return c;
 }
 
+// ---- a scripted RIP neighbour -------------------------------------------------------------------
+
+// What one scripted transmission carries. The peer builds a `rip_message2` out of `updates`,
+// writes `version` into every entry and hands it to its own udp module with the same ICI RIP
+// fills, so the receiving router sees an ordinary RIP datagram from UDP port 520.
+struct PeerSend {
+    double at = 10.0;
+    std::string dest;  // dotted: the subnet broadcast of the link, or the router's own address
+    RteUpdateSet updates;
+    int command = RIPC_COMMAND_RESPONSE;
+    int version = static_cast<int>(VersionMode::RIPv1);
+    int repeat = 1;
+    double interval = 0;
+};
+
+struct PeerHooks {
+    std::vector<PeerSend> sends;
+    std::int32_t iface = 0;  // the outgoing IP interface index (the ICI's `strm_index`)
+    std::string src;         // the address the datagram is sourced from
+    std::uint64_t sent = 0;
+    std::uint64_t received = 0;
+};
+
+// The interrupt-code stride between two scripted transmissions: code = spec index * stride +
+// repetition.
+inline constexpr int kPeerCodeStride = 1000;
+
+class RipPeer final : public Process {
+public:
+    explicit RipPeer(std::shared_ptr<PeerHooks> h) : hooks_(std::move(h)) {}
+    static const FsmDef& table() {
+        static const FsmDef def = [] {
+            FsmDef d;
+            d.model = "rip_test_peer";
+            d.initial = "init";
+            d.states = {{"init", false, "init_enter", "", "binds UDP port 520 and schedules the script"},
+                        {"wait", false, "", "wait_exit", "sends one scripted message per self interrupt"}};
+            d.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "default", "", "tr_1"}};
+            d.intrpts.begsim = true;
+            return d;
+        }();
+        return def;
+    }
+    const FsmDef& fsm() const override { return table(); }
+    void bind(Binder& b) override {
+        b.exec("init_enter", &RipPeer::init_enter);
+        b.exec("wait_exit", &RipPeer::wait_exit);
+    }
+
+private:
+    void init_enter() {
+        using namespace kp;
+        module_ = op_id_self().value_or(kInvalidObjId);
+        node_ = op_topo_parent(module_).value_or(kInvalidObjId);
+        (void)oms::oms_pr_process_register(node_, module_, self(), std::string("rip"));
+        (void)oms::oms_pr_attr_set(self(), "protocol", AttrValue{std::string("rip")});
+        for (std::size_t k = 0; k < hooks_->sends.size(); ++k) {
+            const PeerSend& p = hooks_->sends[k];
+            for (int i = 0; i < p.repeat; ++i) {
+                const double at = p.at + static_cast<double>(i) * p.interval;
+                (void)op_intrpt_schedule_self(SimTime::from_seconds(at),
+                                              static_cast<int>(k) * kPeerCodeStride + i);
+            }
+        }
+    }
+
+    void wait_exit() {
+        using namespace kp;
+        const IntrptType type = op_intrpt_type().value_or(IntrptType::Invalid);
+        if (type == IntrptType::Stream) {
+            const int strm = op_intrpt_strm().value_or(0);
+            if (auto pk = op_pk_get(strm)) {
+                ++hooks_->received;
+                (void)op_pk_destroy(*pk);
+            }
+            return;
+        }
+        if (type == IntrptType::Remote) {
+            // The first wake-up from IP is when the UDP port is created: the udp module has
+            // registered by then and the interface table exists.
+            bind_port();
+            return;
+        }
+        if (type != IntrptType::Self) return;
+        bind_port();
+        const int code = op_intrpt_code().value_or(0);
+        const auto index = static_cast<std::size_t>(code / kPeerCodeStride);
+        if (index >= hooks_->sends.size()) return;
+        send(hooks_->sends[index]);
+    }
+
+    void bind_port() {
+        using namespace kp;
+        if (bound_) return;
+        auto handles = oms::oms_pr_process_discover(node_, "", {{"protocol", AttrValue{std::string("udp")}}});
+        if (!handles || handles->empty()) return;
+        auto entry = op_kp_network()->registry().entry(handles->front());
+        if (!entry) return;
+        udp_module_ = entry->module;
+        auto ici = udp::formats::create_ici(udp::formats::udp_command_v3_name);
+        if (!ici) return;
+        (void)op_ici_attr_set_int64(*ici, "local_port", RIPC_PORT_NUMBER);
+        (void)op_ici_attr_set_int64(*ici, "strm_index", udp::UDPC_STRM_INDEX_UNSPEC);
+        (void)op_ici_install(std::move(*ici));
+        (void)op_intrpt_force_remote(udp::UDPC_COMMAND_CREATE_PORT, udp_module_);
+        (void)op_ici_install(std::nullopt);
+        bound_ = true;
+    }
+
+    void send(const PeerSend& spec) {
+        using namespace kp;
+        RteUpdateSet set = spec.updates;
+        for (RteUpdate& u : set) u.update_version = spec.version;
+        auto pk = make_response(set);
+        if (!pk) return;
+        (void)op_pk_nfd_set_int32(*pk, fd_command, spec.command);
+        auto ici = udp::formats::create_ici(udp::formats::udp_command_v3_name);
+        if (!ici) {
+            (void)op_pk_destroy(*pk);
+            return;
+        }
+        (void)op_ici_attr_set_int64(*ici, "local_port", RIPC_PORT_NUMBER);
+        (void)op_ici_attr_set_int64(*ici, "rem_port", RIPC_PORT_NUMBER);
+        (void)op_ici_attr_set_int32(*ici, "rem_addr", static_cast<std::int32_t>(a4(spec.dest).value()));
+        (void)op_ici_attr_set_int32(*ici, "src_addr", static_cast<std::int32_t>(a4(hooks_->src).value()));
+        (void)op_ici_attr_set_int64(*ici, "strm_index", hooks_->iface);
+        (void)op_ici_attr_set_int64(*ici, "connection_class", CONNECTION_CLASS_1);
+        (void)op_ici_install(std::move(*ici));
+        ++hooks_->sent;
+        (void)op_pk_send_forced(std::move(*pk), 0);
+        (void)op_ici_install(std::nullopt);
+    }
+
+    std::shared_ptr<PeerHooks> hooks_;
+    ObjId module_ = kInvalidObjId;
+    ObjId node_ = kInvalidObjId;
+    ObjId udp_module_ = kInvalidObjId;
+    bool bound_ = false;
+};
+
 // ---- the topology builder ----------------------------------------------------------------------
 
 class Topology {
@@ -161,6 +302,28 @@ public:
     // rather than Unconnected. It runs no RIP process.
     RipNode& add_host(const std::string& name, const ip::NodeIpConfig& ipcfg, kernel::PartitionId part = 0) {
         return add(name, ipcfg, RipConfig{}, part, RipHooks{}, false);
+    }
+
+    // A scripted RIP neighbour: a node whose `rip` module is the test peer, so a test can inject
+    // exactly the updates it wants, with the metrics, masks, versions and timing it chooses.
+    RipNode& add_peer(const std::string& name, const ip::NodeIpConfig& ipcfg, std::shared_ptr<PeerHooks> hooks,
+                      kernel::PartitionId part = 0) {
+        const std::string model = "rip_test_peer_" + name;
+        (void)net_.models().add(model, [hooks] { return std::unique_ptr<Process>(std::make_unique<RipPeer>(hooks)); });
+        RipNode n;
+        n.name = name;
+        n.node = *net_.add_node(name, part);
+        n.rip = module(n.node, "rip", model);
+        n.udp = module(n.node, "udp", std::string(udp::kUdpModel));
+        n.encap = module(n.node, "ip_encap", std::string(ip::kModelEncap));
+        n.ip = module(n.node, "ip", std::string(ip::kModelDispatch));
+        join(n.rip, n.udp, 0, 0, 0, 0);
+        join(n.udp, n.encap, 1, 0, 0, 1);
+        join(n.encap, n.ip, 1, 0, 0, 1);
+        n.interfaces = ipcfg.interfaces.size();
+        ip::apply_config(net_, n.ip, ipcfg);
+        nodes_[name] = n;
+        return nodes_[name];
     }
 
     // Wakes a node's RIP process the way `ip_dispatch` does (a remote interrupt with code 0).
