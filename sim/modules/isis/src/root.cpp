@@ -279,43 +279,60 @@ bool Isis::net_list_parse() {
         isisnl_no_net_configured(sys.log, sys.node_name);
         return false;
     }
-    bool have_system_id = false;
-    std::string first_net;
-    bool error = false;
-    std::size_t accepted = 0;
-    for (const std::string& row : rows) {
-        const auto parsed = net_parse(row, sys.system_id_len);
-        if (!parsed) {
-            isisnl_invalid_net(sys.log, sys.node_name, row);
-            error = true;
-            continue;
-        }
-        ++accepted;
-        if (accepted > sys.max_area_addrs) continue;  // only the first `max` are used
-        if (!have_system_id) {
-            sys.system_id = parsed->system;
-            have_system_id = true;
-            first_net = row;
-        } else if (Id::compare_with_length(sys.system_id, parsed->system) != 0) {
-            // The system id of the FIRST NET wins (spec 3.2).
-            isisnl_nets_with_different_system_id(sys.log, sys.node_name, first_net, row,
-                                                 sys.system_id_len * 2);
-            error = true;
-            continue;
-        }
+    // More rows than `Maximum Area Addresses`: a warning, and the surplus rows are not read at
+    // all (spec 3.2).
+    std::size_t count = rows.size();
+    if (count > sys.max_area_addrs) {
+        isisnl_too_many_nets(sys.log, sys.node_name, count, sys.max_area_addrs);
+        count = sys.max_area_addrs;
+    }
+    const auto add_area = [&](const Id& area) {
         const bool known = std::any_of(sys.areas.begin(), sys.areas.end(),
-                                       [&](const Id& a) { return Id::compare_with_length(a, parsed->area) == 0; });
-        if (!known) sys.areas.push_back(parsed->area);
+                                       [&](const Id& a) { return Id::compare_with_length(a, area) == 0; });
+        if (!known) sys.areas.push_back(area);
+    };
+    // The first valid NET decides the system id; an unset row is skipped silently and an
+    // unparsable one is logged and skipped.
+    std::size_t index = 0;
+    bool found = false;
+    std::string first_net;
+    while (!found && index < count) {
+        const std::string& row = rows[index];
+        ++index;
+        if (row == "Specify...") continue;
+        const auto parsed = net_parse(row, sys.system_id_len);
+        if (parsed) {
+            sys.system_id = parsed->system;
+            add_area(parsed->area);
+            first_net = row;
+            found = true;
+            break;
+        }
+        if (parsed.error() == NetError::BadNet) isisnl_invalid_net(sys.log, sys.node_name, row);
     }
-    if (accepted > sys.max_area_addrs) {
-        isisnl_too_many_nets(sys.log, sys.node_name, accepted, sys.max_area_addrs);
-    }
-    if (!have_system_id) {
-        if (!error) isisnl_no_net_configured(sys.log, sys.node_name);
+    // IS-IS needs one valid NET to run at all; without one `isis_sv_init` fails and the node
+    // ends in `Stop` (spec 1.1, 3.2).
+    if (!found) {
+        isisnl_no_net_configured(sys.log, sys.node_name);
         return false;
     }
-    // A configuration ERROR leaves IS-IS dead on this node (spec 3.2, 1.1).
-    return !error;
+    for (; index < count; ++index) {
+        const std::string& row = rows[index];
+        if (row == "Specify...") continue;
+        const auto parsed = net_parse(row, sys.system_id_len);
+        if (!parsed) {
+            if (parsed.error() == NetError::BadNet) isisnl_invalid_net(sys.log, sys.node_name, row);
+            continue;
+        }
+        if (Id::compare_with_length(sys.system_id, parsed->system) != 0) {
+            // The system id of the FIRST NET wins and this row is ignored (spec 3.2).
+            isisnl_nets_with_different_system_id(sys.log, sys.node_name, first_net, row,
+                                                 sys.system_id_len * 2);
+            continue;
+        }
+        add_area(parsed->area);
+    }
+    return true;
 }
 
 void Isis::intf_info_parse() {

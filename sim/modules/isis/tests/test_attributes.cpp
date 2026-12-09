@@ -176,14 +176,26 @@ TEST_CASE("the NET rules of spec 3.2 decide whether IS-IS runs at all") {
         CHECK(t.counters("A").pdus_sent == 0);
         CHECK(t.errors().empty());
     }
-    SECTION("an unparsable NET is an error and that row is ignored") {
+    SECTION("an unparsable NET is logged and that row is ignored, but IS-IS still runs") {
         IsisNet t;
         RouterSpec a = router("1111.1111.1111", {p2p("10.0.0.1")}, Level::L1);
         a.extra_nets.push_back("49.0001.1111.1111.1111.01");  // the selector is not 00
         t.add("A", a);
         REQUIRE(t.run(sec(20.0)));
         CHECK(t.system("A")->log.count(LogKind::InvalidNet) == 1);
-        // A configuration ERROR leaves IS-IS dead on the node (spec 1.1, 3.2).
+        // One valid NET is enough to run: only zero rows, or no valid row at all, stop IS-IS.
+        CHECK(t.system("A")->isis_active);
+        CHECK(t.system("A")->areas.size() == 1);
+        CHECK(t.errors().empty());
+    }
+    SECTION("no valid NET at all leaves IS-IS dead on the node") {
+        IsisNet t;
+        RouterSpec a = router("", {p2p("10.0.0.1")}, Level::L1);
+        a.extra_nets = {"49.0001.1111.1111.1111.01", "nonsense"};
+        t.add("A", a);
+        REQUIRE(t.run(sec(20.0)));
+        CHECK(t.system("A")->log.count(LogKind::InvalidNet) == 2);
+        CHECK(t.system("A")->log.count(LogKind::NoNetConfigured) == 1);
         CHECK(!t.system("A")->isis_active);
         CHECK(t.errors().empty());
     }
@@ -199,7 +211,7 @@ TEST_CASE("the NET rules of spec 3.2 decide whether IS-IS runs at all") {
         CHECK(t.system("A")->isis_active);  // a warning, so IS-IS runs
         CHECK(t.errors().empty());
     }
-    SECTION("two NETs with different system ids is an error and the first id wins") {
+    SECTION("two NETs with different system ids: the first id wins and the other row is dropped") {
         IsisNet t;
         RouterSpec a = router("1111.1111.1111", {p2p("10.0.0.1")}, Level::L1);
         a.extra_nets.push_back("49.0002.2222.2222.2222.00");
@@ -207,8 +219,20 @@ TEST_CASE("the NET rules of spec 3.2 decide whether IS-IS runs at all") {
         REQUIRE(t.run(sec(20.0)));
         CHECK(t.system("A")->log.count(LogKind::NetsWithDifferentSystemId) == 1);
         CHECK(t.system("A")->system_id.hex() == "111111111111");
-        CHECK(!t.system("A")->isis_active);
+        CHECK(t.system("A")->isis_active);
+        // The rejected row's area is not added either.
+        REQUIRE(t.system("A")->areas.size() == 1);
+        CHECK(t.system("A")->areas.front().hex() == "490001");
         CHECK(t.errors().empty());
+    }
+    SECTION("an unset row is skipped silently") {
+        IsisNet t;
+        RouterSpec a = router("1111.1111.1111", {p2p("10.0.0.1")}, Level::L1);
+        a.extra_nets.push_back("Specify...");
+        t.add("A", a);
+        REQUIRE(t.run(sec(20.0)));
+        CHECK(t.system("A")->log.entries().empty());
+        CHECK(t.system("A")->isis_active);
     }
 }
 
@@ -392,7 +416,10 @@ TEST_CASE("the log limits of spec 16.3 cap the entries per category") {
     t.net().set_sim_attr("ISISC_CONF_LOG_LIMIT", netlab::process::AttrValue{std::int64_t{2}});
     t.net().set_sim_attr("ISISC_RESULTS_LOG_LIMIT", netlab::process::AttrValue{std::int64_t{99}});
     RouterSpec a = router("1111.1111.1111", {p2p("10.0.0.1")}, Level::L1);
-    // Four NET rows that all fail to parse: four configuration errors, capped at two.
+    // Five NET rows, four of which fail to parse. `Maximum Area Addresses` is 3, so only the
+    // first three rows are read at all: that is one `too many NETs` warning plus two
+    // `invalid NET` errors, three configuration entries in all, of which the limit of two keeps
+    // two and suppresses one.
     a.extra_nets = {"49.0001.1111.1111.1111.01", "49.0001.1111.1111.1111.02",
                     "49.0001.1111.1111.1111.03", "49.0001.1111.1111.1111.04"};
     t.add("A", a);
@@ -402,6 +429,10 @@ TEST_CASE("the log limits of spec 16.3 cap the entries per category") {
     // present, which is the copy-paste defect of spec 16.3.
     CHECK(t.system("A")->sim.results_log_limit == 2);
     CHECK(t.system("A")->log.entries().size() == 2);
-    CHECK(t.system("A")->log.suppressed() >= 2);
+    CHECK(t.system("A")->log.count(LogKind::TooManyNets) == 1);
+    CHECK(t.system("A")->log.count(LogKind::InvalidNet) == 1);
+    CHECK(t.system("A")->log.suppressed() == 1);
+    // And the node still runs, on the one valid NET.
+    CHECK(t.system("A")->isis_active);
     CHECK(t.errors().empty());
 }
