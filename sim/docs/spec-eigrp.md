@@ -2214,3 +2214,533 @@ recovery inserts destinations. **VERIFIED** `[as.c]`.
 | node recovery | none (Hellos sent on every EIGRP interface) | reinstalled | start from empty | Hellos only; peers' Hellos then trigger full updates |
 
 **VERIFIED** `[as.c]`, all rows, from the functions above.
+
+---
+
+## 14. Packet formats, field by field
+
+### 14.1 `eigrp_message` — the one and only EIGRP packet format
+
+Five fields, in this order. Sizes are what the format file declares; the two `structure` fields are
+declared as **0 bits** and the real payload size is carried by the packet's *bulk size* instead.
+**VERIFIED** `[pk]` (`eigrp/eigrp_message.pk.m`, decoded field by field with `strings -t d` and
+`xxd`).
+
+| # | field name | type | size (bits) | set on | contents |
+|---|---|---|---|---|---|
+| 1 | `Opcode` | integer, signed, big endian | **8** | every message | 1 Update, 3 Query, 4 Reply, 5 Hello |
+| 2 | `AS` | integer, signed, big endian | **32** | every message | the AS number of the sending process |
+| 3 | `header` | information, signed, big endian | **120** | never read or written | stands in for the EIGRP header fields the model does not simulate: flags (32), sequence (32), ack (32), version (8), checksum (16) = 120 bits exactly |
+| 4 | `Parameters TLV` | structure | **0** | Hello only | one `EigrpT_Parameters_Tlv`; the packet's bulk size is set to 96 |
+| 5 | `Route TLVs` | structure | **0** | Update / Query / Reply | a `List*` of `EigrpT_Route_Tlv`; the bulk size is set to `tlv_count × 224` |
+
+Header total = 8 + 32 + 120 = **160 bits = 20 bytes** = `EIGRPC_PACKET_HEADER_SIZE`, which matches
+the real EIGRP header length. **VERIFIED** `[pk]` + `[as.h]`.
+
+Resulting packet sizes **VERIFIED** `[msg.c]`, `[as.c]`:
+
+| message | total size |
+|---|---|
+| Hello | 160 + 96 = **256 bits = 32 bytes** |
+| Update / Query / Reply with *n* route TLVs | 160 + 224·*n* bits = 20 + 28·*n* bytes |
+
+An IP header of up to `EIGRPC_MAX_IP_HEADER_SIZE` = 32 bytes is assumed on top when the sender
+decides how many TLVs fit (§14.4).
+
+The `Opcode` field has a registered print procedure (`eigrp_pkt_field_opcode_print`) that renders
+1/3/4/5 as `Update` / `Query` / `Reply` / `Hello`, and the two structure fields have print procedures
+registered at log-init time (`eigrp_pkt_parameter_tlv_print`, `eigrp_pkt_route_tlvs_print`).
+**VERIFIED** `[log.c]`.
+
+### 14.2 The TLVs
+
+`EigrpT_Parameters_Tlv` — type `0x0001`, declared length **96 bits**. **VERIFIED** `[eigrp.h]`,
+`[msg.c]`:
+
+| field | type | meaning |
+|---|---|---|
+| `type` | `int` | always 0x0001 |
+| `length` | `int` | always 96 |
+| `value` | `double` | the sending interface's `hold_time`, in seconds |
+
+That is the whole TLV: **K1..K5 are not carried**, because the model treats them as a global
+per-process configuration rather than a negotiated parameter, so there is no K-value mismatch check
+and two routers with different K values will happily peer and compute different metrics. The model
+says so in the header comment. **VERIFIED** `[eigrp.h]`, `[msg.c]`. Deviation 19.19.
+
+`EigrpT_Route_Tlv` — type `0x0102`, declared length **224 bits** (28 bytes), used for internal *and*
+external routes. **VERIFIED** `[eigrp.h]`, `[msg.c]`:
+
+| field | type | on the wire? | meaning |
+|---|---|---|---|
+| `type` | `int` | yes | always 0x0102 |
+| `length` | `int` | yes | always 224 |
+| `hopcount` | `int` | yes | hops to the destination from the sender |
+| `prefix_length` | `int` | yes | the destination's prefix length, **not** a mask |
+| `delay` | `double` | yes | accumulated delay, units of 10 µs |
+| `bandwidth` | `double` | yes | **inverse** normalised bandwidth (`1e7 / kbit_per_s`), see §7 |
+| `mtu` | `double` | yes | minimum MTU along the path |
+| `reliability` | `double` | yes | minimum reliability, 0…255 |
+| `load` | `double` | yes | maximum load, 0…255 (256 = infinite) |
+| `next_hop` | `IpT_Address` | yes | **the sending interface's own address** (never 0.0.0.0) |
+| `destination` | `IpT_Address` | yes | the destination network |
+| `cost` | `double` | **no** (modelling shortcut) | the sender's own composite metric, so the receiver need not recompute it; the model states this field does not exist in the real TLV and does not change the TLV's size |
+| `ext_data_ptr` | `EigrpT_External_Data*` | **no** (modelling shortcut) | nil for an internal route; §12.2 |
+
+`eigrp_internal_route_tlv_create(rte_dest, route, intf_address)` fills it **VERIFIED** `[msg.c]`:
+`next_hop` = the outgoing interface's address; `delay`, `bandwidth`, `mtu`, `hopcount`,
+`reliability`, `load` copied straight from the route; `prefix_length` and `destination` from the
+route-table destination; `cost` = the route's own `cost`; `ext_data` attached only when the route has
+it **and** the destination is not a manual summary.
+
+The infinite-metric reply TLV, built by `eigrp_msg_reply_unreach_dest_tlv_add` **VERIFIED**
+`[msg.c]`:
+
+| field | value |
+|---|---|
+| `type` / `length` | 0x0102 / 224 |
+| `next_hop` | the replying interface's address |
+| `delay`, `bandwidth`, `mtu`, `reliability` | 0.0 |
+| `hopcount` | 0 |
+| `load` | **256.0** (the infinity marker, §7.1) |
+| `prefix_length`, `destination` | copied from the query's TLV |
+| `cost` | `EIGRPC_INFINITE_METRIC` |
+| `ext_data_ptr` | nil |
+
+The same shape is used for the "route withdrawn" TLV produced inside `eigrp_message_send` when a
+destination has an empty route list and the message is an Update or a Reply, except that it is built
+from a temporary `EigrpT_Route` with `successor_addr = IPC_ADDR_INVALID`,
+`cost = advertised_cost = EIGRPC_INFINITE_METRIC`, `load = 256`, `reliability = 0` and
+`connected = false`. **VERIFIED** `[as.c]`.
+
+TLV lifetime: `op_pk_nfd_set(pkt, "Route TLVs", list, eigrp_tlvs_lptr_copy_create,
+eigrp_tlvs_lptr_destroy, size)` installs the list with a deep copy constructor and a destructor, so
+each packet carries its own copy of every TLV. The TLVs themselves come from a pool-memory
+allocator (`op_prg_pmo_define("EIGRP TLV", sizeof(EigrpT_Route_Tlv), 50)`). **VERIFIED** `[msg.c]`.
+
+### 14.3 `igrp_message` (for completeness)
+
+Three fields. **VERIFIED** `[igrp]` (`igrp/igrp_message.pk.m`, decoded the same way):
+
+| # | field | type | size (bits) | contents |
+|---|---|---|---|---|
+| 1 | `command` | integer, signed, big endian | **4** | update / request opcode |
+| 2 | `header` | information | **92** | the IGRP header fields not modelled |
+| 3 | `routing information` | structure | **0** | a list of `IgrpT_Rte_Update` |
+
+Total header = 4 + 92 = **96 bits = 12 bytes**, which is the real IGRP header length.
+`IgrpT_Rte_Update` carries `dest_net_addr`, `delay`, `bandwidth`, `mtu`, `reliability`, `load`,
+`hopcount` — the same five metric components plus hop count, with the same accumulation semantics as
+EIGRP's TLV and **no** ×256 scaling. **VERIFIED** `[igrp]`, `[met.c]`.
+
+### 14.4 Message assembly and fragmentation across MTU
+
+`eigrp_message_send(neighbour, intf_info, intf_index, dests, unreach_tlvs, type, all_routes)`
+**VERIFIED** `[as.c]`, read in full:
+
+```
+pkt = new "eigrp_message" ; pkt["Opcode"] = type ; pkt["AS"] = as_id
+tlvs = [] ; tlv_count = 0
+available = intf_info->mtu*8 - EIGRPC_MAX_IP_HEADER_SIZE*8 - EIGRPC_PACKET_HEADER_SIZE
+#          = mtu*8 - 256 - 160 bits
+
+i = 0 ; j = 0 ; size = len(dests) if dests else 0
+while i < route_table->num_destinations and (j < size or all_routes):
+    if all_routes:
+        if i >= len(route_table->dest_lptr): i++ ; continue
+        dest = route_table->dest_lptr[i] ; i++
+    else:
+        dest = route_table->dest_lptr[ dests[j] ] ; j++        # note: i is NOT advanced here
+
+    if an OUTBOUND filter (interface pre_filter_out, then process pre_filter_out) rejects it:
+        log under eigrp_acl ; continue
+    if type == UPDATE and not eigrp_summary_dest_advertise(as, module, dest, intf_info->intf_addr):
+        continue
+    if dests was given and dest has no routes and type in {REPLY, UPDATE}:
+        send_infinite_route = true
+
+    pick the route: the HEAD of dest->route_lptr, which is an EigrpT_Route for a
+        Summary_None / Summarized_Addr destination and an EigrpT_Summary_Route otherwise
+        (then its .route_ptr is used)
+    tlv = eigrp_internal_route_tlv_create(dest, route, intf_info->intf_addr)
+    eigrp_offsets_apply(tlv, intf_info, Out)
+    append tlv to tlvs ; tlv_count++ ; available -= 224
+
+    if available - 224 < 0:                 # no room for one more TLV
+        pkt["Route TLVs"] = tlvs ; op_pk_bulk_size_set(pkt, tlv_count*224)
+        send pkt unicast to neighbour->address out of intf_index ; num_msg_sent++
+        if more destinations remain: start a new pkt and a new tlvs list
+        else:                              pkt = nil
+        tlv_count = 0 ; available = mtu*8 - 256 - 160
+
+if unreach_tlvs given:
+    eigrp_msg_reply_unreach_dest_tlv_add(unreach_tlvs, tlvs, intf_info->intf_addr)
+    tlv_count += len(unreach_tlvs)
+
+if tlv_count != 0:
+    pkt["Route TLVs"] = tlvs ; op_pk_bulk_size_set(pkt, tlv_count*224)
+    send pkt unicast ; num_msg_sent++
+elif pkt != nil:
+    destroy pkt
+return num_msg_sent
+```
+
+Two bugs an implementation should not copy:
+
+- in the `dests`-driven branch the loop counter `i` is never advanced, so the `while` condition
+  depends on `j` alone. That is harmless only because `j` always advances. **VERIFIED** `[as.c]`.
+  Deviation 19.20.
+- when a continuation packet is **not** created (the last destination exactly filled a packet), the
+  trailing `unreach_tlvs` block can append TLVs to a freshly-created-but-unassigned `tlvs` list and
+  then set them on a nil packet. **VERIFIED** `[as.c]` by inspection of the two branches.
+  Deviation 19.21. In practice `unreach_tlvs` is only passed on the reply path, which carries few
+  TLVs.
+
+With the usual Ethernet MTU of 1500 bytes the per-packet TLV capacity is
+`floor((1500·8 − 256 − 160) / 224) = floor(11584 / 224) = 51` TLVs — and because the test is
+"is there room for one *more*", a message is emitted as soon as the 51st TLV has been added.
+**VERIFIED** by arithmetic on the verified constants.
+
+### 14.5 Sending — `eigrp_pk_send`
+
+**VERIFIED** `[as.c]`:
+
+```
+pk_size = op_pk_total_size_get(pkt)
+write EIGRP AS.Traffic Sent (bits/sec)    = pk_size, then 0        (if the handle is valid)
+write EIGRP AS.Traffic Sent (packets/sec) = 1,       then 0        (if the handle is valid)
+write EIGRP.Traffic Sent (bits/sec)       = pk_size, then 0        (always)
+write EIGRP.Traffic Sent (packets/sec)    = 1,       then 0        (always)
+write global EIGRP.Traffic Sent (bits/sec)= pk_size, then 0        (always)
+
+net_ici["dest_addr"] = rem_addr
+if multicast: net_ici["multicast_major_port"] = intf_index
+else:         net_ici["out_intf_index"]       = intf_index
+op_ici_install(net_ici)
+op_pk_send_forced(pkt, EIGRPC_OUTSTRM = 0)
+net_ici["multicast_major_port"] = IPC_INTF_INDEX_INVALID
+net_ici["out_intf_index"]       = IPC_INTF_INDEX_INVALID
+```
+
+Note `op_pk_send_forced`: EIGRP hands the packet to IP **synchronously**, within the same event, and
+the single ICI is reused for every packet, which is why the two interface fields are reset after each
+send. **VERIFIED** `[as.c]`.
+
+---
+
+## 15. ICIs
+
+EIGRP defines **no ICI format of its own**: `find ~/opnet_std/std -name 'eigrp*.ic.m'` returns
+nothing. It uses two of IP's and one of the common route table's. **VERIFIED** directory listing of
+`~/opnet_std/std/eigrp/`, `[as.c]`, `[root.c]`.
+
+### 15.1 `ip_encap_req_v4` — EIGRP → IP (created once in `INIT`, reused)
+
+Fields EIGRP sets **VERIFIED** `[as.c]`; the full field list is **VERIFIED** `ip/ip_encap_req_v4.ic.m`:
+
+| field | type | default | EIGRP sets it to |
+|---|---|---|---|
+| `connection_class` | integer | 0 | `CONNECTION_CLASS_1` = 1, once, in `INIT` |
+| `dest_addr` | integer | — | `224.0.0.10` for a Hello, the neighbour's address otherwise |
+| `multicast_major_port` | integer | — | the outgoing interface index, **multicast only**; reset to `IPC_INTF_INDEX_INVALID` after each send |
+| `out_intf_index` | integer | −50 | the outgoing interface index, **unicast only**; reset to `IPC_INTF_INDEX_INVALID` after each send |
+| `Type of Service` | integer | 0 | not set |
+| `src_addr` | integer | −16843010 | not set |
+| `RSVP Packet Route Info` | structure | `OPC_NIL` | not set |
+| `multicast_minor_port` | integer | 0 | not set |
+| `TTL` | integer | 32 | not set |
+| `ECN` | integer | 0 | not set |
+| `version` | integer | 4 | not set |
+| `src_mac_addr` | integer | −1 | not set |
+| `vrf_index` | integer | −1 | not set |
+
+### 15.2 `ip_encap_ind_v4` — IP → EIGRP (arrives with every received packet)
+
+Full field list **VERIFIED** `ip/ip_encap_ind_v4.ic.m`; the ones EIGRP reads are marked.
+
+| field | type | default | EIGRP reads it? |
+|---|---|---|---|
+| `src_addr` | integer | — | **yes** — the neighbour's address |
+| `interface_received` | integer | — | **yes** — resolved to the EIGRP interface index |
+| `iface_mtu` | integer | — | **yes** — into `curr_metric_elements.interface_mtu` |
+| `iface_reliability` | double | — | **yes** — ×255 into `curr_metric_elements.interface_reliability` |
+| `iface_load` | double | — | **yes** — `floor(load/iface_speed × 255)` into `curr_metric_elements.interface_load` |
+| `iface_speed` | double | — | **yes** — the divisor for the load scaling |
+| `Type of Service` | integer | 0 | no |
+| `dest_addr` | integer | — | no |
+| `major_port_received` | integer | — | no |
+| `minor_port_received` | integer | — | no |
+| `congestion_experienced` | integer | 0 | no |
+| `incoming_intf_index` | integer | −50 | no |
+| `vrf_index` | integer | −1 | no |
+
+The ICI is destroyed by the child after the metric update, except on the two error paths where the
+packet is discarded (there the root or the child destroys it). **VERIFIED** `[as.c]`, `[root.c]`.
+
+### 15.3 The redistribution ICI
+
+A process interrupt with code `IPC_EXT_RTE_REMOTE_INTRPT_CODE` carries an ICI with one attribute
+EIGRP reads, `redist info`, a pointer to an `IpT_Redist_Ici_Info` holding the common-route-table
+entry and the redistribution type. The ICI format itself belongs to IP (`ip/ip_ext_route.ic.m`).
+**VERIFIED** `[as.c]`; **UNVERIFIED** the exact field list of `ip_ext_route.ic.m`, which I did not
+decode.
+
+### 15.4 `igrp_timer` (for completeness)
+
+IGRP's only ICI, two integer fields, both defaulting to −1: `dest_index`, `route_index`.
+**VERIFIED** `[igrp]` (`igrp/igrp_timer.ic.m` is small enough to read as plain text).
+
+---
+
+## 16. Attributes and defaults
+
+### 16.1 The attribute tree
+
+The `eigrp` module carries one compound attribute, promoted into the node model as
+`IP Routing Protocols → EIGRP Parameters`. Structure **VERIFIED** `[attr]`, `[root.c]`:
+
+```
+EIGRP Parameters
+├── Process Parameters                      (table, one row per EIGRP process)
+│   ├── Process ID                          default 1
+│   └── Process Parameters                  (table, one row per address family)
+│       ├── Address Family                  default "IPv4 - Any"; also "IPv4 - Unicast"
+│       ├── VRF Name                        default "None"
+│       └── Address Family Parameters       (one row)
+│           ├── Network Information         default "None"   (table; does NOT affect simulation)
+│           │   └── Network                 "<addr> <mask>", mask optional
+│           ├── Router ID                   default "Auto Assigned"
+│           ├── Start Time                  default "constant (5)" secs
+│           ├── Autonomous System           default "Same as Process ID"  (sentinel −1)
+│           ├── Auto Summary                default "Enabled"
+│           ├── Active Time                 default "Disabled", unit Minutes (does NOT affect sim)
+│           ├── Variance                    default 1; symbols 1, 2, 3
+│           ├── Traffic Share               default "Balanced"; also "Minimum"
+│           ├── Passive Interfaces           default "None"   (table of Interface Name)
+│           ├── Multipath Routes Threshold  default "Unlimited" (does NOT affect sim)
+│           ├── Metric Parameters           default "Default"  (one row)
+│           │   ├── Holddown                default "Disabled" (does NOT affect sim)
+│           │   ├── Maximum Hops            (does NOT affect sim)
+│           │   ├── Type of Service         (does NOT affect sim; Cisco requires 0)
+│           │   ├── K1                      default 1
+│           │   ├── K2                      default 0
+│           │   ├── K3                      default 1
+│           │   ├── K4                      default 0
+│           │   └── K5                      default 0
+│           ├── Neighbors                   default "None"   (does NOT affect sim)
+│           ├── Redistribution              default "Disabled"  (§12.5)
+│           ├── Administrative Weight (Internal)  default 90
+│           ├── Administrative Weight (External)  default 170
+│           ├── Administrative Weight (Prefix)    default "None"
+│           ├── Route Filters               default "None"
+│           └── Offset Lists                default "None"
+│               └── per row: Access List, Direction, Offset
+└── Interface Information                   (table, one row per interface; also Loopback
+    │                                        Interfaces and Tunnel Interfaces)
+    ├── Hello Interval                      per-AS table; default 5.0 s
+    ├── Hold Time                           per-AS table; default "3 Hello Times" (sentinel −1)
+    ├── Bandwidth Percent                   per-AS table (does NOT affect sim)
+    ├── Split Horizon                       per-AS table; default "Enabled"
+    ├── Summary Addresses                   default "None"; per row AS, Address, Mask
+    ├── Route Filters                       default "None"
+    └── Offset Lists                        default "None"
+```
+
+Every default above is **VERIFIED** `[attr]`: the string defaults are readable with `strings`, and
+`Hello Interval`'s numeric default was decoded by hand as the IEEE-754 big-endian double
+`0x4014000000000000` = 5.0 alongside its display string `5.0`. The "does NOT affect simulation
+behaviour" notes are the attributes' own help text, also **VERIFIED** `[attr]`.
+
+### 16.2 How the per-AS interface attributes are resolved
+
+`Hello Interval`, `Hold Time`, `Bandwidth Percent` and `Split Horizon` are each a *table indexed by
+AS number*, so one interface can serve several ASes with different timers.
+`eigrp_row_for_as_get(compound, as_id)` finds the row whose `AS` matches. **VERIFIED** `[root.c]`.
+
+Fallbacks, in `eigrp_intf_info_read` **VERIFIED** `[root.c]`:
+
+| situation | result |
+|---|---|
+| the whole `Interface Information` row is missing (`OPC_OBJID_INVALID`) | `hello_period` = 5, `hold_time` = 15, `split_hor_flag` = true, empty filter and offset tables, and the "interface table attribute" log is written |
+| the row exists but has no sub-row for this AS (`Hello Interval`) | `hello_period` = 5, and the "no configuration for this AS" log is written with `EigrpC_Attr_Hello_Int` |
+| the row exists but has no sub-row for this AS (`Hold Time`) | `hold_time` = 3 × `hello_period`, and the same log is written — **also with `EigrpC_Attr_Hello_Int`, not `EigrpC_Attr_Hold_Time`** (a copy-paste defect; `EigrpC_Attr_Hold_Time` is never used) |
+| `Hold Time` is the symbol `3 Hello Times` (value −1) | `hold_time` = 3 × `hello_period` |
+| `hello_period >= hold_time` | the "hello interval is not smaller than the hold time" log is written; **the values are not corrected** |
+| the row exists but has no sub-row for this AS (`Split Horizon`) | `split_hor_flag` = true, and the "no configuration for this AS" log is written with `EigrpC_Attr_Split_Hor` |
+| a loopback interface | `eigrp_used` = false and `delay` = `EIGRPC_LOOPBACK_IFACE_DELAY` = 500, before any of the above |
+
+**VERIFIED** `[root.c]`, `[log.c]` (the enum `EigrpT_Attr` has all three values but only two are
+ever passed).
+
+Interface **delay** is not an EIGRP attribute at all: it is read from the IP interface's
+`user_metrics->delay`, and when that is `-1.0` ("Default") it comes from the delay table of §7.5.
+**VERIFIED** `[root.c]`.
+
+Passive interfaces: `eigrp_passive_ifaces_read` walks `Passive Interfaces` and, for each named
+interface it can resolve, sets `hello_period = EIGRP_PASSIVE_IFACE`. An unresolvable name produces
+the "invalid passive interface name" log with the row number. **VERIFIED** `[root.c]`, `[log.c]`.
+
+### 16.3 Simulation attributes
+
+**VERIFIED** `[root.c]`, `[met.c]`, `[log.c]`:
+
+| simulation attribute | type | default when absent | effect |
+|---|---|---|---|
+| `EIGRP Sim Efficiency` | integer | **1 (enabled)** | 0 disables it and sets the stop time to `+inf`; anything else enables it |
+| `EIGRP Stop Time` | double | **365 s** | when efficiency is enabled, all EIGRP activity ceases at this time; forced up to `latest_start_time + 125` if lower, with a log entry |
+| `EIGRP Metric Component Specification File` | string | `eigrp_metric_compute_support` | the GDF file of §7.5 |
+| `EIGRP Configuration Log Message Limit` | integer | 64 | cap on configuration-category log entries |
+| `EIGRP Protocol Log Message Limit` | integer | 128 | read but never used for a handle |
+| `EIGRP Results Log Message Limit` | integer | 128 | cap on results-category log entries |
+| `EIGRP Low-Level Log Message Limit` | integer | 32 | read but never used for a handle |
+| `IP Routing Table Export/Import` | — (IP's) | — | `Import` sends the root to the `IMPORT` state |
+
+Two defects in the limit handling, **VERIFIED** `[log.c]`: the results, protocol and low-level
+limits are all read from `EIGRPC_CONF_LOG_LIMIT`'s *name* in three of the four `op_ima_sim_attr_get`
+calls, so only the configuration limit is ever honoured; and the protocol and low-level limits are
+never passed to a log handle at all.
+
+**The single most important default for anyone comparing against OPNET**: with simulation efficiency
+left at its default, **EIGRP goes completely silent at t = 365 s** (or at `latest_start_time + 125`,
+whichever is later). A run longer than that has no EIGRP traffic after that point and no reaction to
+any later failure. Our port must expose the same switch and the same default, or every traffic
+statistic will diverge. **VERIFIED** `[root.c]`.
+
+---
+
+## 17. Statistics
+
+All names are **VERIFIED** `[root.c]` (six `op_stat_reg` calls) and `[root.c]`
+`eigrp_as_stat_register` (five more). Rate statistics are written as a sample followed by a zero at
+the same simulation time, which is OPNET's convention for a rate collector.
+
+### 17.1 Node-level and global (registered by the root)
+
+| name | scope | units | written when |
+|---|---|---|---|
+| `EIGRP.Traffic Sent (bits/sec)` | local (per node) | bits | every packet the node sends, in `eigrp_pk_send` |
+| `EIGRP.Traffic Sent (packets/sec)` | local | packets | same |
+| `EIGRP.Traffic Sent (bits/sec)` | **global** | bits | same |
+| `EIGRP.Traffic Received (bits/sec)` | local | bits | every EIGRP packet the node receives, in `eigrp_pkt_to_as_process_forward`, **including packets for an unsupported AS** |
+| `EIGRP.Traffic Received (packets/sec)` | local | packets | same |
+| `EIGRP.Traffic Received (bits/sec)` | **global** | bits | same |
+
+### 17.2 Per-AS (registered by the root, written by the child)
+
+Each is registered with the AS's array index as the statistic index, and renamed with
+`op_stat_rename` to `"<base> [AS <as_id>]"`. Registration is skipped when the index is outside the
+statistic's declared dimension size (queried with `op_stat_dim_size_get`), which is why every write
+is guarded by `op_stat_valid`.
+
+| name | index | units | written when |
+|---|---|---|---|
+| `EIGRP AS.Traffic Sent (bits/sec)` | AS index | bits | every packet this AS sends |
+| `EIGRP AS.Traffic Sent (packets/sec)` | AS index | packets | same |
+| `EIGRP AS.Traffic Received (bits/sec)` | AS index | bits | every packet accepted on an EIGRP interface of this AS |
+| `EIGRP AS.Traffic Received (packets/sec)` | AS index | packets | same |
+| `EIGRP AS.Routing Table Size` | AS index | routes | at the end of `eigrp_as_update_process`, `_query_process`, `_reply_process`, `_neighbor_down_process`, `_link_fail_rec`, `_node_recover`, `_down_node_process` — **only if the statistic is being collected**, because `eigrp_route_table_size_get` is expensive |
+
+Note the AS receive dimension is queried twice from the *bits* statistic
+(`op_stat_dim_size_get("EIGRP AS.Traffic Received (bits/sec)")` is used for both the bits and the
+packets handle). **VERIFIED** `[root.c]`. Harmless unless the two dimensions differ.
+
+`eigrp_route_table_size_get(route_table)` counts the routes, not the destinations. **VERIFIED**
+`[tbl.h]` (the name and its single use as a route-table size).
+
+### 17.3 Convergence statistics
+
+Registered through `oms_routing_convergence_register(OmsC_Protocol_EIGRP, node, …)` with two name
+sets **VERIFIED** `[root.c]`:
+
+| name | scope |
+|---|---|
+| `EIGRP.Router Convergence Duration` | per node |
+| `EIGRP.Router Convergence Activity` | per node |
+| `EIGRP.Network Convergence Duration` | parent / network-wide |
+| `EIGRP.Network Convergence Activity` | parent / network-wide |
+
+`oms_routing_convergence_event_trigger(OmsC_Protocol_EIGRP, handle, now, nil)` is called from exactly
+two places, both of which mean "the route table is about to change": `eigrp_neighbor_add` (a new
+neighbour was discovered) and `eigrp_messages_to_neighbors_send` (we are about to send triggered
+updates or queries, which only happens after a table change). EIGRP passes no convergence *reason*.
+**VERIFIED** `[as.c]`.
+
+That the trigger sits inside `eigrp_messages_to_neighbors_send` means a **query** burst also counts
+as convergence activity, and a change that produces no message at all does not. Reproduce the call
+sites exactly or the convergence curves will not match. **VERIFIED** `[as.c]`.
+
+### 17.4 Simulation-report (OT) export
+
+`eigrp_ot_rte_table_export(route_table, iprmd, node_name, code, as_number)` writes the EIGRP route
+table into the simulation report when that is configured, and `eigrp_rte_table_to_ot_export` schedules
+the calls. The route-table print functions (`eigrp_route_table_print`,
+`eigrp_route_table_entry_print`, `eigrp_topology_table_print`, `eigrp_neighbors_print`) exist for ODB
+and for the report. **VERIFIED** `[ot.h]`, `[tbl.h]`, `[root.c]`. **UNVERIFIED** in detail — this is
+a reporting feature our port replaces with its own results files.
+
+---
+
+## 18. Log messages, traces and ODB
+
+### 18.1 Log handles
+
+`eigrp_notification_log_init()` creates four handles, once per simulation. **VERIFIED** `[log.c]`:
+
+| handle | category | class | subclass | limit |
+|---|---|---|---|---|
+| `eigrp_attr_setting_log_handle` | Configuration | `EIGRP` | `Attribute Settings` | `EIGRP Configuration Log Message Limit`, default 64 |
+| `eigrp_conf_log_handle` | Configuration | `EIGRP` | `Neighbor Modules` | same |
+| `eigrp_results_log_handle` | Results | `EIGRP` | `Performance` | `EIGRP Results Log Message Limit`, default 128 |
+| `eigrp_route_import_log_handle` | Configuration | `EIGRP` | `Routing Table` | configuration limit |
+
+The same function registers the three packet print procedures (§14.1). **VERIFIED** `[log.c]`.
+
+### 18.2 The log writers
+
+Every one of them is `static`-guarded by a `log_displayed` flag, so **each message appears at most
+once per simulation**, not once per occurrence. **VERIFIED** `[log.c]` (the pattern is in every
+writer).
+
+| writer | handle | what it reports |
+|---|---|---|
+| `eigrp_sim_eff_log_write(stop_time)` | results | EIGRP will be silent after the stop time; names the `EIGRP Sim Efficiency` and `EIGRP Stop Time` attributes |
+| `eigrp_stop_time_change_log_write(start, old, new)` | attribute settings | the configured stop time was too early and has been moved to `start + 125` |
+| `eigrp_ip_conf_err_log_write()` | neighbour modules | more than one IP process was found in this node (followed by `op_sim_end`) |
+| `eigrp_intf_table_attr_log_write()` | attribute settings | an interface has no row under `EIGRP Parameters → Interface Information`, so defaults were used |
+| `eigrp_no_conf_for_as_log_write(attr, intf, as)` | attribute settings | an interface row has no sub-row for this AS; `attr` names which attribute |
+| `eigrp_hello_greater_than_hold_int_log_write(hello, hold, intf)` | attribute settings | the hello interval is not smaller than the hold time |
+| `eigrp_invalid_passive_interface_name_log_write(name, row)` | attribute settings | a `Passive Interfaces` row names an interface that does not exist |
+| `eigrp_neg_start_time_log_write(bad)` | attribute settings | the sampled start time was ≤ 0 and has been replaced by 5 s |
+| `eigrp_pkt_from_unsupp_as_rcvd(intf, as, objid)` | attribute settings | a packet arrived for an AS this node does not run |
+| `eigrp_as_intf_mismatch_log_write(addr, as, node, iprmd)` | attribute settings | a packet arrived on an interface that is not in this AS's interface table |
+| `eigrp_msg_rcvd_from_unknown_neighbor_log_write(type, intf, src)` | results | an Update / Query / Reply arrived from a node with which no adjacency exists, most likely because a Hello was lost; names the opcode as `an Update` / `a Query` / `a Reply` / `an Unknown` |
+| `eigrp_route_table_import_line_error_log_write(line, entry, column)` | routing table | a malformed line in an imported route table |
+| `eigrp_route_table_import_diff_ntwrk_log_write()` | routing table | the imported table belongs to a different network |
+| `eigrp_internal_error_write(msg1, msg2)` | — | a model invariant broke; ends the simulation |
+| `eigrp_error_write(msg)` | — | a model error |
+
+**VERIFIED** `[log.c]`, `[eigrp_notif_log_support.h]`.
+
+### 18.3 ODB trace labels
+
+Five labels, each additionally gated by `op_sim_debug()` and by the module's `debug_mode`.
+`eigrp_all` enables every one of them. **VERIFIED** `[as.c]`:
+
+| label | what it prints |
+|---|---|
+| `eigrp` | general: the neighbour-down trace |
+| `eigrp_hello` | each Hello sent (multicast and unicast), each Hello received, each first-time neighbour |
+| `eigrp_failure_recovery` | node failure, node recovery, link failure, link recovery, first-time neighbours |
+| `eigrp_msg` | the contents of every Update / Query / Reply, sent and received, via `eigrp_pkt_print_debug` |
+| `eigrp_offsets` | offset-list application |
+| `eigrp_all` | all of the above |
+
+Two further labels appear outside that family **VERIFIED** `[as.c]`, `[root.c]`:
+
+| label | what it prints |
+|---|---|
+| `eigrp_acl` | every route dropped by an inbound or outbound filter, with the prefix |
+| `per_prefix_distance` | the parsing of per-prefix administrative weights |
+
+`eigrp_pkt_print_debug(tlvs, msg_type)` prints a header naming the message type followed by one line
+per TLV. **VERIFIED** `[log.c]`.
