@@ -198,3 +198,83 @@ TEST_CASE("ring workload with cancellations: identical for 1/2/4/8 threads and a
         CHECK(r.cancel_failures == 0);
     }
 }
+
+TEST_CASE("the cancellation rule is evaluated at cancel time, not frozen at send time") {
+    // connect() may raise a link's lookahead between runs. The window bound then uses the new,
+    // larger distance, so a deadline frozen at send time would let cancel() report success for an
+    // event the destination has already been allowed to execute (remote_cancel_failures() > 0).
+    for (std::uint32_t threads : {1u, 2u}) {
+        Simulation sim({2, threads});
+        int got = 0;
+        EventHandle h;
+        ModuleId b = 0;
+        auto a = *sim.add_module(0, [&](Context& ctx, const Message& m) {
+            if (m.kind == 0) h = *ctx.send(b, us(100), msg(1));
+        });
+        b = *sim.add_module(1, [&](Context&, const Message&) { ++got; });
+        REQUIRE(sim.connect(a, b, us(10)));
+        REQUIRE(sim.post(a, us(0), msg()));
+        REQUIRE(sim.run_until(us(20)));  // event at 100us, sent with L = 10us
+        REQUIRE(h.remote());
+        CHECK(sim.partition_distance(0, 1) == us(10));
+        REQUIRE(sim.connect(a, b, us(500)));  // same link, much larger lookahead
+        CHECK(sim.partition_distance(0, 1) == us(500));
+        CHECK_FALSE(sim.pending(h));  // 20us + 500us > 100us: a cancellation cannot overtake it
+        CHECK_FALSE(sim.cancel(h));
+        REQUIRE(sim.run_until(us(200)));
+        CHECK(got == 1);
+        CHECK(sim.remote_cancel_failures() == 0);
+    }
+}
+
+TEST_CASE("a cancel from a handler also uses the current distance, not the one at send time") {
+    Simulation sim({2, 2});
+    int got = 0;
+    bool cancelled = true, pending = true;
+    EventHandle h;
+    ModuleId b = 0;
+    auto a = *sim.add_module(0, [&](Context& ctx, const Message& m) {
+        if (m.kind == 0) {
+            h = *ctx.send(b, us(100), msg(1));
+        } else if (m.kind == 2) {
+            pending = ctx.pending(h);
+            cancelled = ctx.cancel(h);
+        }
+    });
+    b = *sim.add_module(1, [&](Context&, const Message&) { ++got; });
+    REQUIRE(sim.connect(a, b, us(10)));
+    REQUIRE(sim.post(a, us(0), msg()));
+    REQUIRE(sim.run_until(us(20)));
+    REQUIRE(sim.connect(a, b, us(500)));
+    REQUIRE(sim.post(a, us(50), msg(2)));  // tries to cancel the event at 100us
+    REQUIRE(sim.run_until(us(200)));
+    CHECK_FALSE(pending);
+    CHECK_FALSE(cancelled);
+    CHECK(got == 1);
+    CHECK(sim.remote_cancel_failures() == 0);
+}
+
+TEST_CASE("a shorter chain of links makes a remote event cancellable later than its own link allows") {
+    // a -> b is a 100us link, but a -> c -> b exists with 1us + 1us, so the destination's window
+    // bound is T(a) + 2us, not T(a) + 100us: the exact rule is the partition distance.
+    Simulation sim({3, 3});
+    int got = 0;
+    EventHandle h;
+    ModuleId b = 0, c = 0;
+    auto a = *sim.add_module(0, [&](Context& ctx, const Message& m) {
+        if (m.kind == 0) h = *ctx.send(b, us(100), msg(1));
+    });
+    b = *sim.add_module(1, [&](Context&, const Message&) { ++got; });
+    c = *sim.add_module(2, [&](Context&, const Message&) {});
+    REQUIRE(sim.connect(a, b, us(100)));
+    REQUIRE(sim.connect(a, c, us(1)));
+    REQUIRE(sim.connect(c, b, us(1)));
+    REQUIRE(sim.post(a, us(0), msg()));
+    REQUIRE(sim.run_until(us(50)));
+    CHECK(sim.partition_distance(0, 1) == us(2));
+    CHECK(sim.pending(h));  // 50 + 2 <= 100, although 50 + 100 > 100
+    CHECK(sim.cancel(h));
+    REQUIRE(sim.run_until(us(200)));
+    CHECK(got == 0);
+    CHECK(sim.remote_cancel_failures() == 0);
+}

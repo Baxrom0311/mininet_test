@@ -75,14 +75,14 @@ struct OutBuf {
 // Sender-side record behind a remote EventHandle.
 struct RemoteRec {
     PartitionId dp = 0;
-    SimTime deadline{};        // event time - link lookahead; cancellable while now <= deadline
+    SimTime time{};            // event time; cancellable while now + D(sender, dp) <= time
     std::uint64_t batch = 0;   // per-destination batch the event was handed over in
     std::uint32_t index = 0;   // position inside that batch
     std::uint32_t gen = 1;
     bool live = false;
 };
 struct RemoteExpiry {
-    SimTime deadline;
+    SimTime time;
     std::uint32_t slot;
     std::uint32_t gen;
 };
@@ -120,7 +120,10 @@ struct Simulation::Impl {
 
     SimTime min_cross() const;
     void rebuild_dist();
-    std::int64_t dist_at(PartitionId q, PartitionId p) const { return dist[q * parts.size() + p]; }
+    std::int64_t dist_at(PartitionId q, PartitionId p) const {
+        const std::size_t i = q * parts.size() + p;
+        return i < dist.size() ? dist[i] : kInf;
+    }
     void flush_trace();
 };
 
@@ -139,6 +142,7 @@ struct Partition {
     std::uint64_t traced = 0;
     std::uint64_t remote_cancels = 0;
     std::uint64_t anti_failures = 0;
+    std::uint64_t late_cancels = 0;
 
     Partition(Simulation::Impl& i, PartitionId pid, std::size_t nparts)
         : impl(i), id(pid), out(nparts), batch_no(nparts, 0), batches(nparts), batch_in(nparts, 0) {}
@@ -159,7 +163,7 @@ struct Partition {
     }
 
     // ---- sender side: remote handles -------------------------------------------------------
-    EventHandle add_remote(PartitionId dp, SimTime deadline, std::uint32_t index) {
+    EventHandle add_remote(PartitionId dp, SimTime at, std::uint32_t index) {
         std::uint32_t s;
         if (!rfree.empty()) {
             s = rfree.back();
@@ -170,12 +174,12 @@ struct Partition {
         }
         RemoteRec& r = rrecs[s];
         r.dp = dp;
-        r.deadline = deadline;
+        r.time = at;
         r.batch = batch_no[dp];
         r.index = index;
         r.live = true;
-        rexp.push_back(RemoteExpiry{deadline, s, r.gen});
-        std::push_heap(rexp.begin(), rexp.end(), [](const RemoteExpiry& a, const RemoteExpiry& b) { return a.deadline > b.deadline; });
+        rexp.push_back(RemoteExpiry{at, s, r.gen});
+        std::push_heap(rexp.begin(), rexp.end(), [](const RemoteExpiry& a, const RemoteExpiry& b) { return a.time > b.time; });
         return EventHandle{s, r.gen, id | kRemoteHandleBit};
     }
     void release_remote(std::uint32_t s) {
@@ -189,14 +193,27 @@ struct Partition {
         const RemoteRec& r = rrecs[h.slot];
         return (r.live && r.gen == h.gen) ? &r : nullptr;
     }
+    // A cancellation travels like the event itself and is merged by the destination only at the
+    // next window boundary, while the destination may already have run up to
+    // B(dest) <= T(sender) + D(sender, dest) <= now + D(sender, dest). The event is therefore
+    // provably still pending exactly while now + D <= event time. D is the *current* partition
+    // distance (connect() may have changed a lookahead between runs), which is the same quantity
+    // the window bound uses - a value frozen at send time would not be safe.
+    bool cancellable(const RemoteRec& r, SimTime now) const {
+        return sat_add_ps(now.ps(), impl.dist_at(id, r.dp)) <= r.time.ps();
+    }
     bool remote_pending(EventHandle h, SimTime now) const {
         const RemoteRec* r = find_remote(h);
-        return r && now <= r->deadline;
+        return r && cancellable(*r, now);
     }
     // in_run: called from a handler (outboxes active); otherwise between runs (outboxes drained).
     bool cancel_remote(EventHandle h, SimTime now, bool in_run) {
         const RemoteRec* r = find_remote(h);
-        if (!r || now > r->deadline) return false;  // too late: a cancellation cannot overtake the event
+        if (!r) return false;
+        if (!cancellable(*r, now)) {  // too late: a cancellation cannot overtake the event
+            ++late_cancels;
+            return false;
+        }
         if (in_run && r->batch == batch_no[r->dp]) {
             out[r->dp][impl.parity].events[r->index].dead = true;  // still in our open outbox
         } else if (in_run) {
@@ -209,10 +226,11 @@ struct Partition {
         ++remote_cancels;
         return true;
     }
-    // Records whose deadline lies before any time at which this partition could still cancel.
+    // Records of events that lie before any time at which this partition could still cancel
+    // (cancelling needs now + D <= event time with D > 0, so event time < now is hopeless).
     void expire_remote(std::int64_t threshold_ps) {
-        auto later = [](const RemoteExpiry& a, const RemoteExpiry& b) { return a.deadline > b.deadline; };
-        while (!rexp.empty() && rexp.front().deadline.ps() < threshold_ps) {
+        auto later = [](const RemoteExpiry& a, const RemoteExpiry& b) { return a.time > b.time; };
+        while (!rexp.empty() && rexp.front().time.ps() < threshold_ps) {
             const RemoteExpiry e = rexp.front();
             std::pop_heap(rexp.begin(), rexp.end(), later);
             rexp.pop_back();
@@ -357,7 +375,7 @@ std::expected<EventHandle, Error> Context::send(ModuleId to, SimTime delay, Mess
     const auto index = static_cast<std::uint32_t>(buf.events.size());
     buf.events.push_back(Outgoing{EventKey{at, prio, self_, me.seq++}, to, std::move(msg), false});
     if (at < buf.min_time) buf.min_time = at;
-    return p.add_remote(dp, at - it->lookahead, index);
+    return p.add_remote(dp, at, index);
 }
 
 // ---- Simulation -----------------------------------------------------------------------
@@ -404,6 +422,12 @@ std::uint64_t Simulation::remote_cancels() const {
 std::uint64_t Simulation::remote_cancel_failures() const {
     std::uint64_t n = 0;
     for (const auto& p : impl_->parts) n += p->anti_failures;
+    return n;
+}
+
+std::uint64_t Simulation::late_cancels() const {
+    std::uint64_t n = 0;
+    for (const auto& p : impl_->parts) n += p->late_cancels;
     return n;
 }
 
@@ -462,8 +486,22 @@ bool Simulation::cancel(EventHandle h) {
     if (impl_->running || !h.valid()) return false;
     const std::uint32_t owner = h.owner_partition();
     if (owner >= impl_->parts.size()) return false;
-    if (h.remote()) return impl_->parts[owner]->cancel_remote(h, now_, false);
+    if (h.remote()) {
+        if (impl_->dist_dirty) impl_->rebuild_dist();
+        return impl_->parts[owner]->cancel_remote(h, now_, false);
+    }
     return impl_->parts[owner]->sched.cancel(h);
+}
+
+bool Simulation::pending(EventHandle h) const {
+    if (impl_->running || !h.valid()) return false;
+    const std::uint32_t owner = h.owner_partition();
+    if (owner >= impl_->parts.size()) return false;
+    if (h.remote()) {
+        if (impl_->dist_dirty) impl_->rebuild_dist();
+        return impl_->parts[owner]->remote_pending(h, now_);
+    }
+    return impl_->parts[owner]->sched.pending(h);
 }
 
 std::expected<void, Error> Simulation::set_trace(TraceConfig cfg) {

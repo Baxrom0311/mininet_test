@@ -116,27 +116,34 @@ propagated to the target, exactly as for `std::function`). It is deliberately in
 
 ## Cross-partition cancellation
 A cancellation is a message from the sender's partition to the destination's and is bound by the same
-lookahead as the event itself: a remote handle can be cancelled while `now + L <= event time` (`L` = the
-link's lookahead at send time). This is exact, not a heuristic. During a window the destination executes
-only events `< B(dest) <= T(sender) + L <= now_sender + L <= event time`, so when the anti-message is merged
-at the start of the next window the event is still pending. If the rule is violated `cancel`/`pending` return
-`false` deterministically, from any thread count; the destination is never consulted, so a *late* cancel
-cannot produce a result that depends on the window structure. Within one partition the old rule stays (any
+lookahead as the event itself: a remote handle can be cancelled while `now + D(sender, dest) <= event time`,
+where `D` is the partition distance used by the window bound (so `D <= L` of the link the event took - a
+shorter chain of links makes an event cancellable *later* than its own link would allow). This is exact, not
+a heuristic. During a window the destination executes only events
+`< B(dest) <= T(sender) + D <= now_sender + D <= event time`, so when the anti-message is merged at the start
+of the next window the event is still pending. The rule is evaluated at *cancel* time against the current
+distances, never frozen at send time: `connect()` may raise a lookahead between runs, which widens the
+destination's window, and a frozen deadline would then report a successful cancellation for an event the
+destination had already been allowed to execute. If the rule is violated `cancel`/`pending` return `false`
+deterministically, from any thread count, and `late_cancels()` counts the refusal; the destination is never
+consulted, so a *late* cancel cannot produce a result that depends on the window structure. Within one partition the old rule stays (any
 pending event, any time), so a model that cancels remote timers "late" sees different results only when the
 two modules are split across partitions; a model that respects the rule (cancel at least `L` ahead) is
 partition-invariant, which the ring workload with held-and-cancelled tokens verifies for 1..12 partitions.
 
-Mechanics: the sender keeps a record per outstanding remote event (`{dest, deadline = time - L, batch,
-index}`; the handle is `{record slot, generation, sender | kRemoteHandleBit}`). Each (sender, destination)
+Mechanics: the sender keeps a record per outstanding remote event (`{dest, event time, batch, index}`; the handle is `{record slot, generation, sender | kRemoteHandleBit}`). Each (sender, destination)
 pair numbers its non-empty outbox buffers consecutively (*batches*); the destination keeps, per sender, a
 deque of batches with the queue handles it obtained at merge time, pruned once all events of a batch lie in
 the past. Cancelling an event that is still in the open buffer marks it dead; otherwise an `AntiMessage{batch,
 index}` travels in the next buffer and resolves at the destination in O(1) to a local `Scheduler::cancel`.
-Records expire (a min-heap by deadline) once the owning partition's time has passed their deadline, so
+Records expire (a min-heap by event time) once the owning partition's time has passed the event time, so
 memory is bounded by the number of events in flight; expired or released handles fail by generation.
-`Simulation::cancel` works between runs for remote handles too (outboxes are drained, so it acts on the
-destination directly under the same rule). `remote_cancels()` counts successful ones;
-`remote_cancel_failures()` must stay 0 (an anti-message that finds nothing would be a kernel bug).
+`Simulation::cancel`/`Simulation::pending` work between runs for remote handles too (outboxes are drained, so
+they act on the destination directly under the same rule - the rule is uniform, so `pending(h)` means one
+thing inside and outside a handler). `remote_cancels()` counts successful ones; `remote_cancel_failures()`
+must stay 0 (an anti-message that finds nothing would be a kernel bug), and `late_cancels()` counts
+cancellations refused for being late - a model that needs partition-independent results can assert it is 0,
+since each one would have succeeded had the two modules shared a partition.
 
 ## Run control
 * `run_until(t)` runs every event with `time <= t`, then `now() == t`. `t == SimTime::max()` runs everything

@@ -51,8 +51,9 @@ public:
     // Deliver to module `to` after `delay`. Same partition: any delay >= 0, cancellable.
     // Other partition: needs a declared link self->to and delay >= its lookahead L. The returned
     // handle is a *remote* handle (EventHandle::remote()) owned by this partition. It can be
-    // cancelled from this partition while now + L <= event time, i.e. a cancellation is itself
-    // subject to the link lookahead; later cancel() returns false, deterministically.
+    // cancelled from this partition while now + D <= event time, where D is the partition distance
+    // (<= L): a cancellation is itself subject to the lookahead. Later cancel()/pending() return
+    // false, deterministically, and count in Simulation::late_cancels().
     std::expected<EventHandle, Error> send(ModuleId to, SimTime delay, Message msg, Priority prio = 0);
     bool cancel(EventHandle h);         // only events (or remote handles) of this partition
     bool pending(EventHandle h) const;  // true iff cancel(h) would succeed now
@@ -89,8 +90,11 @@ public:
     // Inject an event from outside (before/between runs). Any partition, any time >= now().
     std::expected<EventHandle, Error> post(ModuleId to, SimTime at, Message msg, Priority prio = 0);
     // Cancel an event returned by post() or a handle kept from a handler (between runs).
-    // True iff it was still pending (remote handles: and now + L <= event time).
+    // True iff it was still pending (remote handles: and now + D <= event time, D = partition
+    // distance, evaluated against the links as they stand now). pending() answers the same
+    // question without cancelling. Both return false while running.
     bool cancel(EventHandle h);
+    bool pending(EventHandle h) const;
 
     // Runs every event with time <= t, then now() == t. t == SimTime::max() runs every event
     // with time < max (an event at exactly SimTime::max() means "never" and is unreachable).
@@ -122,6 +126,10 @@ public:
     std::uint64_t windows_executed() const { return windows_; }
     std::uint64_t remote_cancels() const;          // cross-partition cancellations performed
     std::uint64_t remote_cancel_failures() const;  // anti-messages that found no pending event (kernel bug if > 0)
+    // Cancellations of remote handles refused because they came too late (now + D > event time).
+    // A model whose results must not depend on the partitioning can assert this stays 0: every
+    // refusal here is a cancellation that would have succeeded had both modules shared a partition.
+    std::uint64_t late_cancels() const;
 
 private:
     friend class Context;
