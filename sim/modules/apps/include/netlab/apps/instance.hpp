@@ -62,6 +62,7 @@ private:
 };
 
 struct NamAppl;
+struct PhaseMem;
 
 // The node-wide information block (spec 7.4 step 2): what every application instance of this
 // node needs. Owned by the ClsvrMgr, handed down by pointer.
@@ -82,6 +83,7 @@ struct NodeInfo {
     // `Application: Destination Preferences` by symbolic name, for the HTTP page rows whose
     // `Location` is a symbolic server name of its own (spec 9.6).
     std::map<std::string, std::vector<tpal::ActualServer>, std::less<>> destinations;
+    InstanceStore<PhaseMem> phase_instances;
 };
 
 // One application row of a profile, resolved for this node (`GnaT_Nam_Appl`).
@@ -107,6 +109,28 @@ struct NamProfile {
     std::shared_ptr<const ProfileDef> def;
     std::vector<NamAppl> apps;
     int index = 0;
+};
+
+// What a custom-application task manager is created with (spec 11).
+struct TaskMem {
+    NamAppl* appl = nullptr;
+    std::shared_ptr<const TaskDef> task;
+    ProHandle manager{};
+    int index = 0;
+};
+
+// What one phase client is created with. `phase` is null for the standing passive responder the
+// client/server manager creates for a custom service: everything it needs travels in the
+// request packets.
+struct PhaseMem {
+    NamAppl* appl = nullptr;
+    std::shared_ptr<const TaskDef> task;  // keeps `phase` alive
+    const PhaseDef* phase = nullptr;
+    ProHandle task_mgr{};
+    std::string task_name;
+    int task_index = 0;
+    int phase_index = 0;
+    bool destination = false;
 };
 
 // What a profile manager is created with (spec 7.5 `gna_profile_spawn`).

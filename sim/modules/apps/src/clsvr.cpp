@@ -321,7 +321,12 @@ void ClsvrMgr::register_services() {
         // Only one passive session per distinct (protocol, port), even when several application
         // names map to it (spec 7.3). Port 103 (custom) is skipped: the custom application opens
         // its own connections.
-        if (s.port == kPortCustom) continue;
+        if (s.kind == AppKind::Custom) {
+            // the custom application has no generic server session: a passive phase client
+            // answers its requests instead (spec 7.3, 11)
+            spawn_passive_phase(s.name);
+            continue;
+        }
         if (s.kind == AppKind::Voice || s.kind == AppKind::Video) {
             // voice and video have no standing server session: a passive called-party client
             // waits for the call instead (spec 7.1, 10.1)
@@ -365,6 +370,26 @@ std::vector<ClsvrMgr::ServiceInfo> ClsvrMgr::server_services() const {
     std::vector<ServiceInfo> v;
     for (const ServerService& s : services_) v.push_back(ServiceInfo{s.name, s.protocol, s.port, s.popularity});
     return v;
+}
+
+void ClsvrMgr::spawn_passive_phase(const std::string& app_name) {
+    auto def = env_->application(app_name);
+    if (!def) return;
+    NamAppl a;
+    a.app_name = app_name;
+    a.def = def;
+    a.protocol = transport_.count(AppKind::Custom) ? transport_[AppKind::Custom] : "tcp";
+    a.node = &info_;
+    a.stat_dim = 0;
+    a.application_duration = -1;
+    NamAppl* inst = info_.instances.add(a);
+    PhaseMem* pm = info_.phase_instances.add(PhaseMem{inst, nullptr, nullptr, ProHandle{}, {}, 0, 0, true});
+    auto child = kp::op_pro_create("gna_phase_cli", pm);
+    if (!child) {
+        (void)kp::op_sim_error(process::SimErrorKind::Warning, "cannot create a passive phase client", app_name);
+        return;
+    }
+    (void)kp::op_pro_invoke(*child, nullptr);
 }
 
 void ClsvrMgr::spawn_passive_media(AppKind kind, const std::string& app_name) {

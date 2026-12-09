@@ -4,6 +4,7 @@
 
 #include "netlab/apps/common.hpp"
 #include "netlab/apps/clsvr.hpp"
+#include "netlab/apps/custom.hpp"
 #include "netlab/apps/http.hpp"
 #include "netlab/apps/media.hpp"
 #include "netlab/apps/profile.hpp"
@@ -55,6 +56,9 @@ void register_models(process::Network& net, EnvPtr env) {
     add("gna_video_called_mgr", [] {
         return std::unique_ptr<process::Process>(std::make_unique<VideoMgr>(true, video_called_table()));
     });
+    add("gna_custom_app_mgr", [] { return std::unique_ptr<process::Process>(std::make_unique<CustomAppMgr>()); });
+    add("gna_task_mgr", [] { return std::unique_ptr<process::Process>(std::make_unique<TaskMgr>()); });
+    add("gna_phase_cli", [] { return std::unique_ptr<process::Process>(std::make_unique<PhaseCli>()); });
     add("simple_source", [] { return std::unique_ptr<process::Process>(std::make_unique<SimpleSource>()); });
     add("bursty_source", [] { return std::unique_ptr<process::Process>(std::make_unique<BurstySource>()); });
     add("gna_database_mgr", [] {

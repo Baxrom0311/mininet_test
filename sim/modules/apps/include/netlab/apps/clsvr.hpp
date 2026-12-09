@@ -43,6 +43,8 @@ public:
     // A standing passive voice or video client: one is created per enabled Voice / Video
     // service, and the called party asks for a fresh one when a call connects (spec 7.6, 10.1).
     void spawn_passive_media(AppKind kind, const std::string& app_name);
+    // The standing passive phase client of a custom application service (spec 11).
+    void spawn_passive_phase(const std::string& app_name);
 
     // test/inspection
     std::size_t server_sessions() const { return sessions_.size(); }
