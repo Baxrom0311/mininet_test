@@ -643,14 +643,15 @@ Result<void> check_export_window(const ExportHeader& h, const Window& w) {
 }
 
 // A summary export has a row for every statistic the model *registered*, including the ones the
-// run never wrote. MEASURED on real exports, such a row comes in two shapes, and `# elements` is
+// run never wrote. MEASURED on real exports, such a row comes in three shapes, and `# elements` is
 // the only column that may carry anything:
 //   * `# elements` = the number of objects that registered the statistic, 0 in every other column
 //     (seen with 11 objects in a `-record_gstats TRUE` export);
-//   * `# elements` = 1 and every other column EMPTY (seen in the same export), or every column
-//     including the count empty (seen in a probe-collected export, 60 of its 315 rows).
-// Reducing either would hand the comparison a confident 0 for a quantity that was never measured,
-// so both are refused by name. The count itself is deliberately not part of the test: a single
+//   * `# elements` = 1 and every other column EMPTY (seen in the same export);
+//   * every column empty, the count included (seen in a probe-collected export, 60 of its 315
+//     rows).
+// Reducing any of them would hand the comparison a confident 0 for a quantity that was never
+// measured, so all three are refused by name. The count itself is deliberately not part of the test: a single
 // object is the common case (one server, one router), and a summary export cannot distinguish
 // "never written" from "one sample of value 0 at t = 0" - only the series export can, where no
 // samples and one sample are different documents.
