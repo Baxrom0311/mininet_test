@@ -222,6 +222,34 @@ struct RteTable {
     const RteEntry* find(const netaddr::Ipv4Prefix& p) const;
 };
 
+// Diagnostics the tests read. They are never used for a decision, so nothing about them can
+// reach a result; the counters are unconditional and bounded, the trace is only kept when the
+// module attribute `isis record history` is on (the same arrangement the routing core uses).
+struct Counters {
+    std::uint64_t pdus_sent = 0;
+    std::uint64_t pdus_received = 0;
+    std::uint64_t ish_sent = 0;
+    std::uint64_t iih_sent = 0;
+    std::uint64_t lsp_sent = 0;
+    std::uint64_t csnp_sent = 0;
+    std::uint64_t psnp_sent = 0;
+    std::uint64_t lsp_generated = 0;
+    std::uint64_t psn_lsp_generated = 0;
+    std::uint64_t lsp_installed = 0;
+    std::uint64_t lsp_retransmitted = 0;
+    std::uint64_t spf_runs = 0;
+    std::uint64_t elections = 0;
+};
+
+struct PduTraceEntry {
+    SimTime time{};
+    PduType type = PduType::Invalid;
+    std::int32_t iface = kIntfIndexInvalid;
+    std::uint64_t bits = 0;
+    bool sent = false;
+    std::uint32_t sequence_num = 0;  // LSPs and SNP entries only
+};
+
 // The argument of a scheduled route-calculation callback: one per (level, topology) pair, held
 // in the system so that the callback carries no global state.
 struct RteCalcArg {
@@ -258,6 +286,8 @@ struct System {
 
     IsisConfig cfg;
     SimAttrs sim;
+    Counters counters;
+    std::vector<PduTraceEntry> pdu_trace;
     Logger log;
     Stats stats;
     ip::RouteApi ip{};

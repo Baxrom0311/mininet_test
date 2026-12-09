@@ -156,6 +156,7 @@ void IsisInterfaceFsm::calc_dis_enter() {
     state_change(IntfState::CalcDis);
     fsm_->prev_dis_sysid = fsm_->dis_sysid;
     fsm_->dis_status = dis_elect(*fsm_);
+    ++sys_->counters.elections;
 }
 
 void IsisInterfaceFsm::p2p_enter() {

@@ -141,6 +141,7 @@ CalcResult route_table_calc(System& sys, Level level, Topology topo) {
     const std::size_t root = g->find_is(sys.own_lsp_id());
     if (root == graph::kNoVertex) return result;  // our own LSP is not in the database yet
     result.ran = true;
+    ++sys.counters.spf_runs;
     graph::Spf spf;
     spf.compute(*g, root);
 

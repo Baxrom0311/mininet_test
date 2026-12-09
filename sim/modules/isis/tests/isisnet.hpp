@@ -256,6 +256,7 @@ struct RouterSpec {
     std::string start_time = "constant (0.0)";
     double spf_min_interval = kDefaultSpfMinInterval;
     bool write_traffic_stats = false;
+    bool record_history = true;  // the tests read the per-PDU trace
     std::int64_t admin_weight = kDefaultAdminWeight;
     RedistConfig redist{};
     bool node_up = true;                   // the node's `condition` attribute
@@ -343,6 +344,7 @@ public:
         // ---- the IS-IS configuration ----
         IsisConfig icfg;
         icfg.write_traffic_stats = spec.write_traffic_stats;
+        icfg.record_history = spec.record_history;
         icfg.process.nets.push_back(spec.area + "." + spec.system_id + ".00");
         for (const std::string& n : spec.extra_nets) icfg.process.nets.push_back(n);
         icfg.process.system_type = spec.system_type;
@@ -481,6 +483,48 @@ public:
     }
     void fail_node(const std::string& name, SimTime at) { (void)net_.fail(routers_.at(name).node, at); }
     void recover_node(const std::string& name, SimTime at) { (void)net_.recover(routers_.at(name).node, at); }
+
+    // ---- the PDU trace -----------------------------------------------------------------------
+    const std::vector<PduTraceEntry>& trace(const std::string& name) const {
+        static const std::vector<PduTraceEntry> empty;
+        const System* s = system(name);
+        return s == nullptr ? empty : s->pdu_trace;
+    }
+    // PDUs of `type` this node SENT in [from, to) seconds.
+    std::size_t count_sent(const std::string& name, PduType type, double from = 0,
+                           double to = 1e18) const {
+        std::size_t n = 0;
+        for (const PduTraceEntry& e : trace(name)) {
+            if (!e.sent || e.type != type) continue;
+            const double at = secs(e.time);
+            if (at < from || at >= to) continue;
+            ++n;
+        }
+        return n;
+    }
+    std::size_t count_received(const std::string& name, PduType type, double from = 0,
+                               double to = 1e18) const {
+        std::size_t n = 0;
+        for (const PduTraceEntry& e : trace(name)) {
+            if (e.sent || e.type != type) continue;
+            const double at = secs(e.time);
+            if (at < from || at >= to) continue;
+            ++n;
+        }
+        return n;
+    }
+    std::vector<double> sent_times(const std::string& name, PduType type) const {
+        std::vector<double> out;
+        for (const PduTraceEntry& e : trace(name)) {
+            if (e.sent && e.type == type) out.push_back(secs(e.time));
+        }
+        return out;
+    }
+    const Counters& counters(const std::string& name) const {
+        static const Counters empty;
+        const System* s = system(name);
+        return s == nullptr ? empty : s->counters;
+    }
 
     std::vector<Sample> stat(const std::string& name, std::string_view stat, int index = kStatIndexNone) const {
         const auto* s = net_.local_stat(routers_.at(name).isis, stat, index);

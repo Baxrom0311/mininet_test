@@ -142,6 +142,7 @@ void write_redist(Network& net, ObjId params, const RedistConfig& r) {
 
 void apply_config(Network& net, ObjId isis_module, const IsisConfig& cfg) {
     net.set_attr(isis_module, "write isis traffic stats", AttrValue{to_i(cfg.write_traffic_stats)});
+    net.set_attr(isis_module, "isis record history", AttrValue{to_i(cfg.record_history)});
     auto top = net.add_compound(isis_module, "IS-IS Parameters");
     if (!top) return;
     auto processes = net.add_compound(*top, "Processes");
@@ -280,6 +281,7 @@ RedistConfig read_redist(ObjId params) {
 IsisConfig read_config(ObjId isis_module) {
     IsisConfig cfg;
     cfg.write_traffic_stats = get_int(isis_module, "write isis traffic stats", 0) != 0;
+    cfg.record_history = get_int(isis_module, "isis record history", 0) != 0;
     auto top = op_ima_obj_attr_get_objid(isis_module, "IS-IS Parameters");
     if (!top) return cfg;
     // The model reads row 0 of `Processes` only: several IS-IS processes are not supported

@@ -137,6 +137,7 @@ std::unique_ptr<Pdu> lsp_install(System& sys, Level level, std::unique_ptr<Pdu> 
     for (std::size_t t = 0; t < kNumTopology; ++t) {
         if (supports(support, support_of(static_cast<Topology>(t)))) db->last_update[t] = now;
     }
+    ++sys.counters.lsp_installed;
     // Spec 18.2 trigger 2: "something disturbed the database", with no time of its own.
     if (seq > 0) sys.stats.convergence_trigger(std::nullopt);
     return old;

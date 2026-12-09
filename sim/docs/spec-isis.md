@@ -3124,9 +3124,12 @@ the next election. C's old pseudonode LSP stays in every database: the level-1 d
 **not** go down, every subsequent CSNP still lists it, and no LSP with a zero sequence number or a
 zero lifetime is ever sent. Routes are nevertheless computed through A's pseudonode only.
 
-**T-15 Everyone sends CSNPs.** On the LAN of T-4, count CSNPs in the window [20.000, 60.000]:
-**4 per router**, i.e. **12** in total (at 20, 30, 40, 50 — the one at 60.000 falls on the boundary;
-use [20.000, 59.999] to avoid the edge). A DIS-only implementation would produce 4.
+**T-15 Everyone sends CSNPs.** On the LAN of T-4, count CSNPs in the window [20.000, 60.000):
+**3 per router**, i.e. **9** in total, at 30, 40 and 50. **CORRECTED while implementing:** the
+timer does fire at 20.000, but at that moment no router has generated an LSP yet — on a LAN the
+first generation is driven by the DIS election at 25.000 — so the entry list is empty and
+`isis_ls_snp_pdu_send` sends no PDU at all (§12.5). The chain re-arms either way, so the later
+ticks do send. A DIS-only implementation would produce 3 in total.
 
 **T-16 PSNP tick and retransmission.** On the link of T-2, drop every PSNP. A's LSP is generated at
 10.100 with SRM set on the point-to-point interface; the PSNP ticks at 10.000 (count 1), 11.000 (2),
@@ -3424,6 +3427,17 @@ said, what the model really does, and what our port does.
    sizes are the same in all three readings, and only a reference capture can settle it; T-17
    asserts the modelled `pdu_len` field by field, which is the part that is certain, plus our
    `pdu_len * 8`.
-9. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
+9. **The first CSNP of a LAN carries nothing (T-15).** The CSNP timer starts when the first
+   adjacency reaches `Up`, which on the LAN of T-4 is 20.000, but the first LSP is not generated
+   until the DIS election at 25.000, so the tick at 20.000 finds an empty database and sends no
+   PDU. T-15's count is three per router, not four.
+10. **The point-to-point IIH chain carries a freed pointer in the model.**
+   `isis_neighbor_fsm_p2p_iih_timer_set` is scheduled with the neighbour as its argument, but the
+   event handle lives on the shared interface and is cancelled only when the interface goes down
+   (§5.2), so a neighbour that dies of a hold-timer expiry leaves the chain armed with a pointer
+   into freed memory. Our port schedules the chain with the interface FSM instead, which produces
+   the same IIH (the PDU is built from the level FSM) and keeps the chain running until the
+   interface goes down.
+11. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
    OPNET. Our port gives `Stop` a default self loop that destroys an arriving PDU, so one
    misconfigured node cannot end a whole simulation run; the node stays as dead as the model's.

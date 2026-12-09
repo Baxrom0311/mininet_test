@@ -51,7 +51,8 @@ void neighbor_absorb_iih(Neighbor& nbr, const Pdu& pdu);
 // ---- timers (spec 5.8) ------------------------------------------------------------------------
 void lan_iih_timer_set(IntfFsm& fsm);
 void ish_timer_set(Interface& intf, System& sys);
-void p2p_iih_timer_set(Neighbor& nbr);
+// Takes the interface FSM, not the neighbour: see the note in interface.cpp.
+void p2p_iih_timer_set(IntfFsm& fsm);
 void wait_timer_set(IntfFsm& fsm);
 void csnp_timer_set(IntfFsm& fsm);
 void psnp_timer_set(IntfFsm& fsm);

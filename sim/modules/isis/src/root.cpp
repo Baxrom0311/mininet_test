@@ -513,6 +513,11 @@ void Isis::message_receive() {
         return;
     }
     sys.stats.count_received(pk->size_bits());
+    ++sys.counters.pdus_received;
+    if (sys.cfg.record_history) {
+        sys.pdu_trace.push_back(PduTraceEntry{op_sim_time().value_or(SimTime{}), pdu->header.pdu_type, ev_iface_,
+                                              pk->size_bits(), false, pdu->sequence_num});
+    }
     (void)op_pk_destroy(*pk);
     message_process(ev_iface_, std::move(*pdu));
 }

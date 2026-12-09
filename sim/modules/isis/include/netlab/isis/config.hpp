@@ -138,6 +138,8 @@ struct IsisConfig {
     // Our own module attribute (spec 18.3): the four traffic statistics are written only when
     // this is on, so that a default run matches a reference capture sample for sample.
     bool write_traffic_stats = false;
+    // Test-only: keep a per-PDU history in the system. Off for a simulation run.
+    bool record_history = false;
 };
 
 // ---- simulation-wide attributes (spec 16.3) ---------------------------------------------------

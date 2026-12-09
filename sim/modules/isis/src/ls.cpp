@@ -298,6 +298,7 @@ std::size_t ls_lsp_retransmit(System& sys, IntfFsm& fsm) {
     for (Pdu* lsp : area_lsp_all(sys, fsm.isis_level())) {
         if (!lsp->flag(LspFlag::Srm, ix)) continue;
         interface_pdu_send(sys, *fsm.intf, *lsp);
+        ++sys.counters.lsp_retransmitted;
         ++sent;
     }
     return sent;
@@ -436,6 +437,7 @@ bool ls_lsp_generate(System& sys, Level level) {
     }
     lsp.append(TlvType::TeRid, te_router_id(sys));
 
+    ++sys.counters.lsp_generated;
     const Id id = lsp.lsp_id;
     auto old = lsp_install(sys, level, std::make_unique<Pdu>(std::move(lsp)));
     old.reset();
@@ -491,6 +493,7 @@ bool ls_psn_lsp_generate(System& sys, IntfFsm& fsm) {
     lsp.append(TlvType::LspMt, MtInfo{mt, IpSupport::None});
     if (supports(mt, IpSupport::Ipv4)) lsp.append(TlvType::IsNeighbors, std::move(v4));
 
+    ++sys.counters.psn_lsp_generated;
     auto old = lsp_install(sys, level, std::make_unique<Pdu>(std::move(lsp)));
     old.reset();
     Pdu* installed = lsp_lookup(sys, level, lsp_id);

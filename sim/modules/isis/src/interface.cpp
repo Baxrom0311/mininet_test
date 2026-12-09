@@ -48,6 +48,25 @@ void interface_pdu_send(System& sys, Interface& intf, const Pdu& pdu) {
     if (!intf.is_up()) return;  // the coarse Up/Down test of spec 9.1
     auto pk = pdu_to_packet(pdu);
     if (!pk) return;
+    const std::uint64_t bits = pk->size_bits();
+    ++sys.counters.pdus_sent;
+    switch (pdu.header.pdu_type) {
+        case PduType::P2PIsh: ++sys.counters.ish_sent; break;
+        case PduType::L1LanIih:
+        case PduType::L2LanIih:
+        case PduType::P2PIih: ++sys.counters.iih_sent; break;
+        case PduType::L1Lsp:
+        case PduType::L2Lsp: ++sys.counters.lsp_sent; break;
+        case PduType::L1Csnp:
+        case PduType::L2Csnp: ++sys.counters.csnp_sent; break;
+        case PduType::L1Psnp:
+        case PduType::L2Psnp: ++sys.counters.psnp_sent; break;
+        default: break;
+    }
+    if (sys.cfg.record_history) {
+        sys.pdu_trace.push_back(PduTraceEntry{op_sim_time().value_or(SimTime{}), pdu.header.pdu_type, intf.index,
+                                              bits, true, pdu.sequence_num});
+    }
     send_over_ip(sys, intf, std::move(*pk));
 }
 
@@ -246,7 +265,7 @@ bool timer_armed(const Evhandle& h) { return op_ev_valid(h) && op_ev_pending(h).
 void lan_iih_trampoline(void* arg) { lan_iih_timer_set(*static_cast<IntfFsm*>(arg)); }
 void csnp_trampoline(void* arg) { csnp_timer_set(*static_cast<IntfFsm*>(arg)); }
 void psnp_trampoline(void* arg) { psnp_timer_set(*static_cast<IntfFsm*>(arg)); }
-void p2p_iih_trampoline(void* arg) { p2p_iih_timer_set(*static_cast<Neighbor*>(arg)); }
+void p2p_iih_trampoline(void* arg) { p2p_iih_timer_set(*static_cast<IntfFsm*>(arg)); }
 
 void ish_trampoline(void* arg) {
     auto* intf = static_cast<Interface*>(arg);
@@ -276,18 +295,26 @@ void ish_timer_set(Interface& intf, System& sys) {
     if (ev) intf.ish_timer = *ev;
 }
 
-void p2p_iih_timer_set(Neighbor& nbr) {
-    if (nbr.fsm == nullptr || nbr.fsm->intf == nullptr || nbr.fsm->system == nullptr) return;
-    Interface& intf = *nbr.fsm->intf;
+// The chain is started from a neighbour process entering `Initializing` (spec 6.2), but its
+// argument is the interface FSM: the model passes the neighbour, whose memory
+// `isis_neighbor_destroy` frees while the chain is still armed -- the handle lives on the
+// interface and is only cancelled when the interface goes down -- so the reference model reads
+// freed memory there. Carrying the FSM reproduces the IIH content exactly (the PDU is built from
+// the level FSM, not from the neighbour) without the dangling pointer, at the cost of one
+// documented difference: after the last neighbour of a point-to-point circuit dies, our chain
+// keeps sending IIHs until the interface goes down (sim/docs/isis.md).
+void p2p_iih_timer_set(IntfFsm& fsm) {
+    if (fsm.intf == nullptr || fsm.system == nullptr) return;
+    Interface& intf = *fsm.intf;
     // The interval and the handle live on the shared parent interface, so whichever level's
     // child arms the chain first wins and the other finds it pending (spec 6.2).
     if (timer_armed(intf.p2p_iih_timer)) return;
-    System& sys = *nbr.fsm->system;
-    interface_iih_pdu_send(sys, *nbr.fsm);
+    System& sys = *fsm.system;
+    interface_iih_pdu_send(sys, fsm);
     const double interval = intf.p2p_iih_send_interval;
     if (!sim_efficiency_check(sys, interval)) return;
     const SimTime at = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(interval);
-    auto ev = op_intrpt_schedule_call(at, 0, p2p_iih_trampoline, &nbr);
+    auto ev = op_intrpt_schedule_call(at, 0, p2p_iih_trampoline, &fsm);
     if (ev) intf.p2p_iih_timer = *ev;
 }
 

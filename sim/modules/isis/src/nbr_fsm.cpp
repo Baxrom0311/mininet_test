@@ -101,9 +101,9 @@ void IsisNeighborFsm::init_enter() {
 
 void IsisNeighborFsm::initializing_enter() {
     if (nbr_ == nullptr) return;
-    if (intf_ != nullptr && intf_->type == IntfType::P2P) {
+    if (intf_ != nullptr && intf_->type == IntfType::P2P && fsm_ != nullptr) {
         // On a point-to-point circuit the periodic IIH chain is driven from here (spec 6.2).
-        p2p_iih_timer_set(*nbr_);
+        p2p_iih_timer_set(*fsm_);
     }
     if (event_code_ == code::kMessageRcvd) {
         initializing_message_process(true);  // dead code: LSPs never reach a neighbour process
