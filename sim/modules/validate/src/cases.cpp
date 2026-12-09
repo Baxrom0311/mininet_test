@@ -273,7 +273,11 @@ ValidationCase eth_coax_bus() {
              EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s0.mac.Ethcoax.Load (bits/sec)",
              "exact: payload/interval = 100 kbit/s. The offered load the MAC was handed, which must equal the load "
              "that arrives at s1 above. Local on the reference side, so the same probe route. Measured: 100000 on "
-             "both sides, bit-identical over ten seeds."),
+             "both sides, bit-identical over ten seeds. The reduction is sum-per-time deliberately and must stay "
+             "so until ethernet issue E-V5 is fixed: the reference writes this statistic's falling edge at the end "
+             "of the frame's transmission and we write it at the accept instant, so sum, count, mean and "
+             "sum-per-time agree exactly while a time-average does not (12.08 bits/s against 0). Adding a "
+             "time-average of this statistic belongs with the fix, not with a wider band."),
         stat("s0.mac", "Ethcoax.Transmission Attempts", Reduction::Mean, "attempts per frame", "attempts",
              EquivalenceBand{.absolute = 1e-12}, "...s0.mac.Ethcoax.Transmission Attempts",
              "exact: 1. This is what makes the operating point's claim checkable rather than assumed - if the "
