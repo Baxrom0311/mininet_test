@@ -39,7 +39,7 @@ show). Unmarked rows of a table inherit the marking stated for that table.
 | `[pdu.ex]` | `isis/isis_pdu_support.ex.c` (59 321 bytes) | `isis_pdu_header_create`, `isis_pdu_header_check`, the TLV-append length arithmetic read in full |
 | `[tlv.ex]` | `isis/isis_tlv_support.ex.c` (64 097 bytes) | every `*_value_set` (the functions that fix the modelled TLV length) read in full; print procedures scanned |
 | `[nbr.ex]` | `isis/isis_neighbor_support.ex.c` (6 537 bytes) | read in full |
-| `[log.ex]` | `isis/isis_notif_log_support.ex.c` (17 130 bytes) | handle creation and all seven writers read |
+| `[log.ex]` | `isis/isis_notif_log_support.ex.c` (17 130 bytes) | handle creation and all eight writers read |
 | `[pk]` | `isis/isis_pdu.pk.m` (3 387 bytes, binary) | decoded with `strings`/`xxd`: 3 fields |
 | `[ici]` | `isis/isis_pkt_rcvd.ic.m` (537 bytes, binary) | decoded: 1 field |
 | `[attr]` | `isis/isis.pr.m` (395 121 bytes, binary) | attribute interface decoded with `strings -n 1`/`-n 2` in file order plus targeted `xxd`; symbolic defaults, integer ranges and IEEE-754 big-endian doubles decoded by hand. The file holds **no** statistic interface — see §18.1 |
@@ -698,11 +698,21 @@ installs the new one. That coarse `Up`/`Down` on the parent interface is what
 up at either level counts as up for both. **VERIFIED** `[intf.c]`, `[intf.ex]`, `[ls.ex]`.
 
 `isis_interface_fsm_down()` — the transition action on every `INTERFACE_DOWN` arc — destroys the DIS
-system-id *buffer* (keeping the `IsisT_Id` shell), cancels the LAN IIH, wait, CSNP and PSNP timers
-(`isis_interface_fsm_timers_cancel`), and kills every neighbour of this (interface, level):
+system-id *buffer* (keeping the `IsisT_Id` shell), cancels timers through
+`isis_interface_fsm_timers_cancel`, and kills every neighbour of this (interface, level):
 `isis_interface_fsm_kill_all_neighbors` removes each neighbour from the list and
 `isis_neighbor_destroy`s it, which invokes the child with `ISISC_KILL_NBR_CODE` first.
 **VERIFIED** `[intf.c]`, `[nbr.ex]`.
+
+`isis_interface_fsm_timers_cancel` cancels **six** handles, not four: this level's LAN IIH, wait,
+CSNP and PSNP handles on the `IsisT_Intf_FSM`, **and** the ISH and point-to-point IIH handles on the
+shared parent `IsisT_Interface`. The last two are per-interface, not per-level, so on a level-1-2
+point-to-point circuit **either** level going down silences the ISH and IIH chains for **both**.
+That is the mechanism, not an accident of ownership: the handles live on `IsisT_Interface`
+(**VERIFIED** `[defs.h]`), one `op_pro_invoke`-driven chain serves both levels because a
+point-to-point IIH is level-agnostic, and whichever level's child enters `Point-to-Point` or
+`Initializing` first starts it while the second finds the handle valid and pending and does nothing.
+**VERIFIED** `[intf.c]` (`timers_cancel`), `[intf.c]`/`[nbrf.c]` (both `..._timer_set` guards).
 
 ### 5.3 `Waiting` enter — **VERIFIED** `[intf.c]`
 
@@ -933,10 +943,20 @@ The information a one-way IIH carries is absorbed by the interface-level code on
 neighbour is **created** by it (§7.2); a one-way IIH to an existing neighbour updates nothing — not
 the MT support, not the address, not the priority, not the LAN id.
 
-Note the asymmetry a port must keep: on a **point-to-point** circuit the periodic IIH send timer
-lives in the *neighbour* process; on a **broadcast** circuit in the *interface* process. The
-periodic ISH always lives in the interface process. A point-to-point circuit therefore sends ISHs
-from the moment it is up and IIHs only from the moment a neighbour object exists.
+Note the asymmetry a port must keep: on a **point-to-point** circuit the periodic IIH send timer is
+*driven from* the neighbour process (`isis_neighbor_fsm_p2p_iih_timer_set` is the callback); on a
+**broadcast** circuit from the interface process. The periodic ISH is always driven from the
+interface process. A point-to-point circuit therefore sends ISHs from the moment it is up and IIHs
+only from the moment a neighbour object exists.
+
+The *state* behind the point-to-point chain, however, lives on the shared `IsisT_Interface`, not on
+the neighbour and not on the per-level FSM: both the interval (`p2p_iih_send_interval`) and the
+event handle (`p2p_iih_send_timer_handle`) are interface-wide, and the ISH pair is too. So on a
+level-1-2 point-to-point circuit there is exactly **one** IIH chain and **one** ISH chain for both
+levels — whichever level's child arms it first wins, the other finds the handle valid and pending
+and returns — and the interval is `min(L1 Hello Interval, L2 Hello Interval)` (§16.2). The IIH the
+chain sends is built from *that* neighbour's level FSM, which is also where the advertised Holding
+Time comes from (§9.3). **VERIFIED** `[defs.h]`, `[nbrf.c]`, `[root.c]`.
 
 ### 6.3 `Up` enter — **VERIFIED** `[nbrf.c]`
 
@@ -2731,12 +2751,14 @@ Seven handles, created once, each `(category, "IS-IS", subclass, limit)`:
 
 Of the seven, only **three** are ever written to: configuration error, configuration warning and
 packet discards. (`isis_prot_error_loghndl`, `isis_prot_warning_loghndl`, `isis_kp_error_loghndl`
-and `isis_results_warn_loghndl` are created and never used.) **VERIFIED** `[log.ex]` — the eight
-`op_prg_log_entry_write` call sites use
-`isis_config_error_loghndl` ×3, `isis_config_warning_loghndl` ×3 and
-`isis_packet_discard_loghndl` ×1, plus one direct write to the configuration-warning handle.
+and `isis_results_warn_loghndl` are created and never used.) **VERIFIED** `[log.ex]` — there are
+**eight** `op_prg_log_entry_write` call sites, one per writer function of §20.2, and they use
+`isis_config_error_loghndl` ×3 (`no_net_configured`, `invalid_net`,
+`nets_with_different_system_id`), `isis_config_warning_loghndl` ×4 (`too_many_nets`,
+`misconfigured_interface`, `missing_interface_attr_row`, `intf_metric_too_large`) and
+`isis_packet_discard_loghndl` ×1 (`discard_packet`).
 
-### 20.2 The seven writers — **VERIFIED** `[log.ex]`, `[root.c]`
+### 20.2 The eight writers — **VERIFIED** `[log.ex]`, `[root.c]`
 
 | function | handle | fired when | the message tells the user |
 |---|---|---|---|
@@ -2749,7 +2771,7 @@ and `isis_results_warn_loghndl` are created and never used.) **VERIFIED** `[log.
 | `isisnl_intf_metric_too_large(idx, level, configured, max)` | config **warning** | a configured interface metric exceeds the level's link limit | the interface, the level, the configured and the maximum metric (the level-2 call site passes level 1's values — §14.3) |
 | `isisnl_discard_packet(header, node_name, reason)` | **packet discard** | the PDU header check fails (§9.2), or a PDU arrives on an interface in `Down` (§5.2). A third call site, "a PDU arrived from a neighbour in `Initializing`", is unreachable (§5.7) | the node, the decoded PDU header and the reason string |
 
-Our port keeps the same seven messages, the same categories and subclasses, and the same default
+Our port keeps the same eight messages, the same categories and subclasses, and the same default
 limit of 25 per category, writing them through `op_prg_log_entry_write` into the network log.
 
 ### 20.3 Unconditional diagnostics a port should **not** copy — **VERIFIED** `[ls.ex]`, `[root.c]`
@@ -2758,11 +2780,15 @@ limit of 25 per category, writing them through `op_prg_log_entry_write` into the
   the function is dead (§13.6), so they never run.
 * `dummyfunc` / `intfdummyfunc` exist in `isis.pr.c` and `isis_interface_fsm.pr.c` and print state
   to stdout; they are never called.
-* `isis_interface_ish_pdu_rcvd` calls `op_prg_odb_print_minor` **unconditionally** (not behind
-  `LTRACE_*`) when it finds more than one neighbour on a point-to-point interface, and
-  `isis_message_process` / `isis_ls_lsp_pdu_rcvd` call `op_prg_odb_print_major` unconditionally for
-  the "no self-generated LSP" and level-mismatch cases. Those three are real and reachable; our port
-  routes them to the network log at the same severities.
+* Exactly **two** diagnostics in the live code are unconditional, i.e. not behind any `LTRACE_*`
+  guard, and both are reachable: `isis_interface_ish_pdu_rcvd`'s `op_prg_odb_print_minor` when it
+  finds more than one neighbour on a point-to-point interface (§7.1), and `isis_ls_lsp_pdu_rcvd`'s
+  `op_prg_odb_print_major` for "we received our own LSP but have no copy of it" (§12.3, case A).
+  Our port routes those two to the network log at the same severities.
+* `isis_message_process`'s two `op_prg_odb_print_major` calls — the IIH area/level rejection and the
+  PDU-level-versus-interface-level mismatch — are **not** unconditional: both sit inside
+  `if (LTRACE_ISIS_LEVEL_1 || LTRACE_ISIS_LEVEL_2)`. An earlier draft of this section listed the
+  level-mismatch one as unconditional; it is not. **VERIFIED** `[root.c]`.
 
 ### 20.4 Trace keys — **VERIFIED** `[const.h]`
 
