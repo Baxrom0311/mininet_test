@@ -1504,3 +1504,1552 @@ Three logging/notification helpers exist for the protocols to announce what they
 (add / withdraw / update), in both a classful and a prefix form, each taking (destination
 routeproc, source routeproc, prefix, next hop, metric). VERIFIED [ip_cmn_rte_table.h, the six
 `redist_proto_*_message` declarations].
+
+---------------------------------------------------------------------------------------------------
+
+## 14. Metric translation per protocol pair and the redistribution filters
+
+The metric a redistributed route gets is **not** computed by the routing core. The core only
+*stores* it, per (source process, target process, address family), and hands it back to the target
+protocol on request. Everything in this section is read from the configuration side.
+
+### 14.1 The configuration shape every protocol shares
+
+Each routing protocol has a `Route Redistribution` sub-tree with this shape (read off OSPF's,
+which is the richest; RIP, IGRP, EIGRP, BGP and IS-IS have the same skeleton):
+
+| Attribute | Default | Values |
+|---|---|---|
+| `Route Redistribution` | **Disabled** | Disabled, Enabled (and an "edit" compound) |
+| ` Default Metric` | **Not Configured** | an integer, or Not Configured |
+| ` Routing Protocols` | **None** (and in the per-row form `All w/ Default Metric`) | a compound with one row per source protocol |
+| ` Redistribution Limit` | **None** | an integer cap |
+
+and one row per source protocol — `Directly Connected`, `Static`, `IGRP`, `EIGRP`, `IS-IS`, `BGP`,
+`RIP`, `RIPng` and (for non-OSPF protocols) `OSPF` — whose value is one of
+
+| Row value | Meaning |
+|---|---|
+| **`No Redistribution`** (the default for every row) | do not accept routes from that protocol |
+| `Redistribute w/ Default` | accept them and use this protocol's `Default Metric` |
+| *(edit)* | a compound with the per-pair settings below |
+
+and the per-pair compound:
+
+| Sub-attribute | Default | Meaning |
+|---|---|---|
+| `Redistribution` | Enabled (inside an edited row; the enclosing tree's own default is Disabled) | per-pair on/off |
+| `Metric` | **`Use Default Metric`** | the metric to stamp on routes from this pair |
+| `Route Filter` | **None** | the prefix list applied to this pair — the model's equivalent of a "distribute-list out" |
+| `Route Map / Route Policy` | **None** | the route map applied to this pair |
+| `Subnet Redistribution` | **Enabled** | when disabled, only non-subnetted (classful) prefixes are redistributed |
+| `Metric Type` | **`External Type-2`** | OSPF only: External Type-1 or External Type-2 |
+| `Process Tag` | — | OSPF only: which OSPF process is the source |
+| `AS Number` | — | EIGRP only: which EIGRP process is the source |
+| `Redistribution Type` | — | BGP as the *source* only: EBGP only, or IBGP and EBGP |
+
+VERIFIED [ospf_v2.pr.m, the recovered attribute tree with these names, defaults and symbol
+labels; rip_v3.pr.c reads exactly `Redistribution`, `Process Tag`, `AS Number`, `Metric`,
+`Redistribution Type` and `Route Map / Route Policy` from the per-pair row]. The GUI help text of
+OSPF's `Route Redistribution` says "Enabled" applies an OSPF metric of 20; UNVERIFIED where that
+20 comes from in code — it is not the header constant of 14.4.
+
+### 14.2 The algorithm a protocol runs once per source protocol
+
+```
+redist_set(ip_route_table, my_proc_id, source_protocol, redist_subtree, my_default_metric):
+    src_name = name of source_protocol in the configuration tree
+                 # "Directly Connected", "Static", "BGP", "OSPF", "EIGRP", "IGRP", "IS-IS"
+    if source_protocol == my own protocol and my protocol has one process only: return
+    if source_protocol is Custom:
+        install_matrix_entry(table, to = my_proc_id,
+                             from = (Custom, AS 0), metric = my_default_metric,
+                             bgp_type = NOT_BGP)
+        return                                   # custom protocols are accepted unconditionally
+
+    row_set   = attribute(redist_subtree, src_name)
+    num_rows  = child_count(row_set)
+    if num_rows > 1 and source_protocol not in {EIGRP, OSPF}: num_rows = 1
+    for i in 0 .. num_rows - 1:
+        row = child(row_set, i)
+        if not row.Redistribution: continue
+        if source_protocol == OSPF:  as_number = process_index(row."Process Tag")
+        elif source_protocol == EIGRP: as_number = row."AS Number"
+        else: as_number = 0
+        from_id = (source_protocol << 32) | as_number
+        if from_id == my_proc_id: continue        # a process never redistributes itself
+        metric = row."Metric"
+        if metric == NOT_CONFIGURED:
+            if my_default_metric == NOT_CONFIGURED:
+                my_default_metric = vendor_default_metric(source_protocol, my_protocol,
+                                                          vendor, os_version)      # 14.3
+                interpret(my_protocol, &my_default_metric, &enabled)               # 14.4
+                if not enabled: continue
+            metric = my_default_metric
+        if source_protocol == BGP:
+            bgp_type = is_vrf(table) ? IBGP_AND_EBGP : row."Redistribution Type"
+        else:
+            bgp_type = NOT_BGP
+        route_map = (row."Route Map / Route Policy" != "None")
+                      ? route_map_by_label(module_data.rte_map_table, that label) : nil
+        if metric == INVALID (-7):
+            if route_map is nil: continue
+            if route_map has no "set metric" statement: continue
+        install_matrix_entry(table, to = my_proc_id, from = from_id, metric = copy of metric,
+                             bgp_type = bgp_type, family = IPv4, route_map = route_map)
+```
+
+VERIFIED [rip_v3.pr.c, the per-source redistribution-configuration function, read end to end].
+BGP and RIPng do the same with the address-family-aware installer. VERIFIED [bgp.pr.c, rip_ng.pr.c,
+the same installer calls].
+
+Five rules an implementation must carry over:
+
+1. **A process never redistributes into itself**, and a protocol with a single process skips its own
+   row entirely.
+2. **A metric of "not configured" at both levels falls back to a vendor/OS table** (14.3) and the
+   fallback can turn redistribution *off*.
+3. **A route map with a `set metric` statement substitutes for a missing metric**; without it an
+   invalid metric means the pair is simply not installed. There is no "redistribute with metric 0".
+4. **Multiple source processes are only honoured for OSPF and EIGRP**; for every other source
+   protocol only the first configuration row is read, even if the GUI shows more.
+5. `Directly Connected` is a source protocol like any other and is configured in the same table.
+
+### 14.3 The vendor/OS default-metric matrix
+
+When no metric is configured anywhere, the model consults a shared table indexed by
+(source protocol, target protocol, vendor, OS version). Its shape:
+
+| Property | Value |
+|---|---|
+| source protocols | 8: BGP(0), EIGRP(1), IGRP(2), IS-IS(3), OSPF(4), RIP(5), Connected(6), Static(7) |
+| target protocols | 6 |
+| per vendor | a list of (minimum OS version, maximum OS version, 8×6 integer matrix) |
+| unknown vendor | treated as Cisco |
+| where the numbers live | a data file loaded at start-up, not in the model library |
+| "infinity" | 1.0 × 10²⁰ |
+
+VERIFIED [dci_redistribution.h, the protocol and interface-type enumerations, the matrix
+dimensions and the infinity constant; ip_rte_support.ex.c, the wrapper that maps the route-table
+protocol codes onto those enumerations and defaults the vendor to "unknown" = Cisco].
+**UNVERIFIED: the numbers themselves.** They are read from an external data file that is not part
+of the extracted standard-model library, so I could not read a single cell of the matrix.
+
+### 14.4 The metric sentinels and how each protocol interprets them
+
+The matrix may return a *code* instead of a number:
+
+| Code | Name |
+|---:|---|
+| −1 | no redistribution |
+| −2 | use the IGP metric |
+| −3 | native metric |
+| −4 | use the redistributed protocol's metric |
+| −5 | use the interface information (bandwidth/delay/…) |
+| −6 | use the route map |
+| −7 | error |
+
+VERIFIED [dci_redistribution.h]. The route table's own metric-code enumeration, which is what the
+protocols store, is a *different* set with overlapping values:
+
+| Code | Name |
+|---:|---|
+| −7 | invalid metric |
+| −6 | no default metric |
+| −5 | use interface-info metric |
+| −4 | use native metric |
+| −3 | use the redistributed protocol's metric |
+| −2 | use the IGP metric |
+
+VERIFIED [ip_rte_support.h, the default-metric-code enumeration]. The translation between the two
+is a per-target-protocol switch:
+
+| Target | −1 no redist | −2 use IGP | −3 native | −4 use redist proto | −5 use iface info | −6 use route map | −7 error |
+|---|---|---|---|---|---|---|---|
+| BGP | off | use IGP metric (−2) | off | use IGP metric (−2) | off | invalid (−7) | off |
+| OSPF | off | use redist-proto metric (−3) | off | use redist-proto metric (−3) | off | invalid (−7) | off |
+| EIGRP | off | off | use iface-info metric (−5) | off | use iface-info metric (−5) | invalid (−7) | off |
+| IGRP | off | off | use iface-info metric (−5) | off | use iface-info metric (−5) | invalid (−7) | off |
+| IS-IS | off | use redist-proto metric (−3) | off | use redist-proto metric (−3) | off | invalid (−7) | off |
+| RIP, RIPng | off | use redist-proto metric (−3) | off | use redist-proto metric (−3) | off | invalid (−7) | off |
+| Directly Connected, Static | *(no translation; the code is passed through)* | | | | | | |
+
+VERIFIED [ip_rte_support.ex.c, the metric-interpretation switch, every case read]. Note the
+commented-out "native metric" handling for EIGRP and IGRP: the model deliberately substitutes the
+interface-info metric because native metric configuration is not implemented. VERIFIED (the
+commented line is right there next to the substitution).
+
+### 14.5 The legacy per-protocol default metrics
+
+The header also declares five fixed redistribution metrics and the OSPF external metric types:
+
+| Constant | Value |
+|---|---:|
+| RIP external route metric | 0 |
+| IGRP external route metric | 1 000 000 000 |
+| EIGRP external route metric | 1 000 000 000 |
+| BGP external route metric | 0 |
+| OSPF external route metric | 100 |
+| OSPF external metric type: unused / type 1 / type 2 | −1 / 1 / 2 |
+| OSPF external metric type default | 2 (External Type-2) |
+
+VERIFIED [ip_cmn_rte_table.h]. **But**: a grep over every `.c` and `.h` of the extracted library
+finds no reader for the five metric constants — only the two metric-type constants are used (by
+OSPF, to turn the configured type into its AS-external LSA link type). So the five numbers are
+dead configuration in 14.5 and must not be implemented as live behaviour; the live path is 14.2.
+VERIFIED (the grep).
+
+### 14.6 The two filters applied to a redistributed route
+
+| Filter | Where it lives | What it does |
+|---|---|---|
+| `Route Filter` (a prefix list) | per (source, target) pair | drops prefixes the list denies; for a link-state protocol it is the only filter that can be applied, and it applies to redistributed routes only |
+| `Route Map / Route Policy` | per (source, target) pair, stored in the matrix entry | matches and *alters* the route (section 15) |
+
+VERIFIED [ospf_v2.pr.m, the two attributes and their help text; ip_cmn_rte_table.h, the matrix
+entry stores the route-map pointer]. The prefix list is **not** stored in the matrix entry — only
+the route map is. UNVERIFIED where the prefix list is applied; I did not find its application site
+in the route-table code, which suggests each protocol applies it itself.
+
+There is also a *global* warning: when redistribution is enabled with the default metric and the
+default metric was left at 0, the model writes a one-off log entry naming the source protocol, the
+target protocol and the node, and says the default metric should be set. VERIFIED
+[ip_notif_log_support.ex.c, the redistribution-default warning, guarded by a static flag so it is
+written at most once per simulation; eigrp.pr.c is one caller].
+
+---------------------------------------------------------------------------------------------------
+
+## 15. Route maps, prefix lists, access lists, policy routing
+
+### 15.1 The three policy flavours
+
+| Type | Used for |
+|---|---|
+| route map | the classic IOS route-map: match/set terms applied to routes and to packets |
+| firewall filter | the Juniper-style filter |
+| RPL | the IOS-XR routing policy language |
+
+VERIFIED [ip_rte_map_support.h, the policy-type enumeration]. A policy handle is a tagged union of
+a route-map entry and an RPL entry. VERIFIED [same header].
+
+### 15.2 Structure of a route map
+
+```
+RouteMapTable = string hash: label -> RouteMapEntry
+RouteMapEntry { label, term_array[], term_count, next_label }
+RouteMapTerm  { term_name, match_info[], set_info[], action, match_count, set_count }
+MatchInfo     { match_property, match_condition, union{int, string, value array} }
+SetInfo       { set_attr, set_oper, value* }
+ValueArray    { count, union{ filter entries (name + list ptr), (except, address range) pairs,
+                              numeric ranges } }
+```
+
+VERIFIED [ip_rte_map_support.h, the five structures].
+
+Term actions:
+
+| Value | Action |
+|---:|---|
+| −1 | no action (the term did not match) |
+| 0 | permit |
+| 1 | deny |
+| 2 | go to the next term |
+| 3 | go to the next map (the entry's `next_label`) |
+| 5 | accept |
+| 6 | discard |
+| 7 | reject |
+
+VERIFIED [ip_rte_map_support.h, the action enumeration — note that 4 is not used].
+
+Set operations: set-as, add-to, subtract-from, prepend. VERIFIED [same header].
+
+### 15.3 Match properties
+
+| Value | Property | | Value | Property |
+|---:|---|---|---:|---|
+| 0 | none | | 20 | IP precedence |
+| 1 | IP address | | 21 | neighbour |
+| 2 | AS path | | 22 | interface |
+| 3 | community | | 30 | destination MAC |
+| 4 | AS-path length | | 31 | DSCP |
+| 5 | MED | | 32 | fragment offset |
+| 6 | next hop | | 33 | ICMP code |
+| 7 | origin | | 34 | ICMP type |
+| 8 | route type | | 35 | IP protocol |
+| 9 | redistribution source protocol | | 36 | fragment flags |
+| 10 | route tag | | 37 | IP options |
+| 11 | metric | | 38 | TCP flags |
+| 12 | LSA type | | 39 | keyword |
+| 13 | packet length | | 40 | port |
+| 14 | source IP address | | 41 | source MAC |
+| 15 | destination IP address | | | |
+| 16 | not applicable | | | |
+| 17 | source port | | | |
+| 18 | destination port | | | |
+| 19 | ToS | | | |
+
+VERIFIED [ip_rte_map_support.h, the match-property enumeration, every value read].
+
+Match conditions:
+
+| Value | Condition |
+|---:|---|
+| 0 | equals |
+| 1 | contains |
+| 2 | starts with |
+| 3 | ends with |
+| 4 | is one of |
+| 5 | is not one of |
+| 6 | extended ACL |
+| 7 | AS-path list |
+| 8 | community list |
+| 9 | prefix list |
+| 10 | less than |
+| 11 | greater than |
+| 12 | not equals |
+| 13 | prefix list or access list |
+
+VERIFIED [ip_rte_map_support.h].
+
+### 15.4 Set attributes
+
+| Value | Attribute | | Value | Attribute |
+|---:|---|---|---:|---|
+| 0 | none | | 16 | metric type |
+| 1 | local preference | | 17 | AS path |
+| 2 | MED | | 18 | IGRP/EIGRP composite metric |
+| 3 | metric | | 19 | default next hop |
+| 4 | community | | 20 | default interface |
+| 5 | next hop | | 21 | DSCP |
+| 6 | origin | | 30 | forwarding class |
+| 7 | weight | | 31 | loss priority |
+| 8 | route tag | | 32 | policer |
+| 9 | interface | | 33 | IPsec SA |
+| 10 | IP precedence | | 34 | syslog |
+| 11 | IP ToS | | 35 | sample |
+| 12 | IP source | | 36 | count |
+| 13 | IP destination | | 37 | log |
+| 14 | IP source port | | | |
+| 15 | IP destination port | | | |
+
+VERIFIED [ip_rte_map_support.h, the set-attribute enumeration].
+
+### 15.5 Evaluating a route map against a route
+
+```
+apply_to_route(table, map_entry, orig, new, redist, as_path_lists, comm_lists, ext_acls,
+               prefix_lists, src_proto, dest_proto, out is_edited) -> action:
+    match_proc = per-protocol match callback registered for src_proto
+    alter_proc = per-protocol alter callback registered for dest_proto
+    if map_entry is nil: return "pass"                  # an unknown map passes everything
+    action = NO_ACTION
+    for each term in map_entry.term_array (in order):
+        override = NONE
+        match = term_match(term, orig, ..., match_proc, &override)   # 15.6
+        action = (override == NONE) ? term.action : (action) override
+        if match:
+            if action != DENY:
+                target = (redist or new != nil) ? new : orig
+                is_edited = term_set(term, target, alter_proc)       # applies every set clause
+            if action == NEXT_TERM: continue
+            else: break
+        else:
+            action = NO_ACTION
+            continue
+    if action == NEXT_MAP:
+        action = apply_to_route(table, map_by_label(table, map_entry.next_label), ...)
+    return action
+```
+
+and the Boolean wrapper returns true exactly for `permit` and `accept`. VERIFIED
+[ip_rte_map_support.ex.c, the apply-core function and its wrapper].
+
+Three behaviours to copy exactly:
+
+* **a term with no match statements matches by default** — VERIFIED [ip_rte_map_support.ex.c, the
+  term-match function returns true immediately when the match array is empty or nil];
+* **the match statements of one term are ANDed**, and evaluation stops at the first false;
+* **`set` clauses are applied even on a term whose action is `next term`**, and they are applied to
+  the *new* route when redistributing (or when the caller passed a copy), otherwise in place on the
+  original route — which is the peer-to-peer advertising case.
+
+The override mechanism is subtle: a prefix-list entry can carry an *override* action
+(none −1, permit 0, deny 1, next term 2, next map 3) and that override **replaces the term's own
+action**. VERIFIED [ip_acl_support.h, the override enumeration; ip_rte_map_support.ex.c, the
+assignment of the override to the action].
+
+### 15.6 Prefix lists and access lists
+
+| List type | Code | Entry |
+|---|---:|---|
+| extended ACL | 0 | {action, fragments flag, protocol, source address pair, destination address pair, ToS, precedence, DSCP, source port, destination port} |
+| IPv6 extended | 1 | as above, IPv6 |
+| PIX extended | 2 | as above, PIX semantics |
+| prefix list | 3 | {network, action, prefix length, ge value, le value, override} |
+| IPv6 prefix list | 4 | as above, IPv6 |
+| AS-path list | 5 | AS-path terms |
+| community list | 6 | standard(0) / expanded(1) community groups |
+| standard ACL | 7 | {action, address pair} |
+| firewall filter | 8 | — |
+
+VERIFIED [ip_acl_support.h, the list-type enumeration and the entry structures]. An ACL match
+returns deny(0), permit(1) or no-match(2). VERIFIED [same header].
+
+Extended-ACL port opcodes: none −1, not-equal 0, equal 1, greater-than 2, less-than 3. Port
+specifications are a range, an object group, or invalid. Address information can name an object
+group or an interface name. Object groups come in three kinds: network, protocol, service.
+VERIFIED [ip_acl_support.h].
+
+The prefix-list entry's `ge`/`le` pair is the `ge`/`le` of the IOS `ip prefix-list` command; an
+entry therefore matches a prefix whose network part equals `network` masked to `net_length` and
+whose own length lies in [`ge`, `le`]. UNVERIFIED in that exact form — I read the fields, not the
+comparison.
+
+### 15.7 Policy routing on packets
+
+A packet-side route map is applied through a separate entry point that takes the module data, the
+map's name, the packet, a packet-match callback, a packet-alter callback, and three out-parameters:
+the next hop, the output interface and a **route-table-lookup mode**:
+
+| Mode | Value | Meaning |
+|---|---:|---|
+| normal lookup | 0 | do the ordinary FIB lookup |
+| bypass the lookup | 1 | the map set an output interface or next hop; no lookup is needed |
+| lookup without defaults | 2 | the map set a *default* interface or next hop: do the lookup, and if it misses or returns a default route, use the map's values instead |
+
+VERIFIED [ip_acl_support.h, the lookup-mode enumeration with its explanatory comment;
+ip_rte_map_support.h, the packet-apply signature]. The map's name comes from the receiving
+interface's `Policy Routing` attribute, which is held per interface as `policy_routing_name`.
+VERIFIED [ip_rte_v4.h].
+
+### 15.8 Per-protocol callbacks
+
+The policy engine is protocol-agnostic: each protocol registers three callbacks, indexed by
+protocol code — an *access* procedure (fetch a property from a route object), a *match* procedure
+and an *alter* procedure — plus a *print* procedure. The route table registers the ones for
+Directly Connected at table-creation time, and the static table registers its own. VERIFIED
+[ip_rte_map_support.h, the callback typedefs and the registration functions;
+ip_cmn_rte_table.ex.c, the registration of the directly-connected match, the IOS-XR match and the
+print procedure; ip_cmn_rte_table.h declares the static-route access, match and print entry
+points].
+
+Because matching uses the *source* protocol's callback and altering uses the *target* protocol's,
+a redistribution route map matches on the source protocol's own route object and writes into the
+target protocol's route object. VERIFIED [ip_rte_map_support.ex.c, the two array lookups at the
+top of the apply-core function].
+
+Configuration-error logs the policy parser can write (all protocol-warning category): an invalid
+match property, an invalid match condition, an invalid property/condition combination, and an
+invalid filter named inside a match statement. VERIFIED [ip_notif_log_support.ex.c, the four
+route-map log writers].
+
+---------------------------------------------------------------------------------------------------
+
+## 16. Forwarding-table export and import
+
+### 16.1 The simulation attributes
+
+| Attribute | Default | Values |
+|---|---|---|
+| `IP Routing Table Export/Import` | Not Used | Not Used (0), Export (1), Import (2) |
+| `IP Routing Table Source` | Flow Analysis | Flow Analysis (2), DES (1) |
+
+VERIFIED [ip_rte_v4.h, the three export/import constants; ip_ot_support.ex.c reads the source
+attribute and compares it against 1 and 2; spec-ip-icmp 16.7 for the defaults].
+
+### 16.2 Export
+
+Export is per node, driven by a table-export time list rather than by the route table:
+
+```
+export_tick(code):
+    if first call:
+        times = export times configured for this module's "IP Forwarding Table"
+        if reachability-analysis export is on, or the simulation attribute says Export:
+            ensure "end of simulation" is in `times`
+        else if times is empty: return
+        open the OT file
+        schedule the next export interrupt from `times`
+        return
+    write the table now (16.3)
+    if `times` is now empty: close the OT file; return
+    schedule the next export interrupt from `times`
+```
+
+VERIFIED [ip_dispatch.pr.c, the export driver]. It is started once at the end of initialisation,
+and only on a router or a MANET-enabled node. VERIFIED [ip_dispatch.pr.c, the guarded call].
+
+### 16.3 The exported table
+
+One table per address family per export time, named
+
+* `Performance.IP Forwarding Table at End of Simulation` — at the end of the run,
+* `Performance.IP Forwarding Table at <n> seconds` — otherwise, with *n* the simulation time
+  truncated to a whole second,
+* `Performance.IPv6 Forwarding Table at <n> seconds` — the IPv6 table (no end-of-simulation form).
+
+VERIFIED [ip_ot_support.ex.c, the three format strings]. Nine columns, in this order:
+
+| # | Column tag | Column title |
+|---:|---|---|
+| 0 | `DestAddr` | Destination |
+| 1 | `SrcProto` | Source Protocol |
+| 2 | `AdminDist` | Route Preference |
+| 3 | `RouteMetric` | Metric |
+| 4 | `NextHopAddr` | Next Hop Address |
+| 5 | `NextHopNode` | Next Hop Node |
+| 6 | `OutgoingIfc` | Outgoing Interface |
+| 7 | `NextHopLsp` | Outgoing LSP |
+| 8 | `InsertTime` | Insertion Time (secs) |
+
+VERIFIED [ip_ot_support.ex.c, the two parallel arrays and the index enumeration]. Entries carrying
+the "don't display" flag (the `Local` /32 routes on a non-Juniper node) are left out.
+
+Two extra rows are produced for the gateway of last resort: the destination cell reads
+"Gateway of last resort is" and the protocol cell either names the gateway and the network it
+points at, or says it is not set. VERIFIED [ip_ot_support.ex.c, the import side parses exactly
+those two shapes back].
+
+### 16.4 Import
+
+```
+import(module_data):
+    if this node is neither a gateway nor MANET-enabled: return SUCCESS
+    source = simulation attribute "IP Routing Table Source"
+    table_name = (source == DES)  ? "Performance.IP Forwarding Table at End of Simulation"
+               : (source == FLAN) ? "Performance.IPv4 Forwarding Table"
+    locate the output-table file named "ot_import_bk" among the scenario's out-tables
+    if not found, or it cannot be opened, or it holds no table of that name for this node:
+        write a warning and return FAILURE                      # the simulation continues
+    parse the table (16.5) and close the file
+```
+
+VERIFIED [ip_ot_support.ex.c, the import entry point, including the file name and both table
+names]. Note that **the Flow Analysis table name has no time suffix while the DES one does** —
+these are two different producers.
+
+### 16.5 Parsing one exported row back into the table
+
+```
+for each row:
+    col 0 (Destination):      must contain "/"; split into network and prefix length
+                              (a trailing "*" marker on the length is cut off);
+                              network "0.0.0.0" sets a "0/0 is present" flag
+                              a row with no "/" has an invalid prefix but may still be a
+                              further next hop of the previous row
+    col 1 (Source Protocol):  if it contains "to network", this is the gateway-of-last-resort
+                              row: unless a 0/0 route was already seen, take the text after the
+                              last space as a default network and add it (10.4), then skip
+                              otherwise map the text to a routeproc id (16.6)
+    col 2 (Route Preference): an integer in [0, 65535]; a parse error *together with* an invalid
+                              destination prefix makes the row invalid and it is skipped
+    col 3 (Metric):           an integer in [0, infinity]
+    col 4 (Next Hop Address): "LSP" -> interface index -20 and the default address;
+                              "N/A" -> leave the address unset; otherwise parse the address
+    col 5 (Next Hop Node):    ignored
+    col 6 (Outgoing Iface):   "Unresolved" -> port info with interface index -50;
+                              "Null0"      -> port info with index -10 and the Null0 next hop;
+                              otherwise look the name up in this node's interfaces, and if the
+                              index exceeds the interface count the row is invalid
+    col 7 (Outgoing LSP):     only read when the interface index is -20
+    then: add(table, nil, prefix, next_hop, port_info, metric, proto, route_preference)
+```
+
+VERIFIED [ip_ot_support.ex.c, the row/column parser]. The sentence "a parse error *together with*
+an invalid destination prefix" is the model's own trick for multi-next-hop routes: the exported
+table repeats a route's extra next hops in rows whose destination cell is blank, and those rows are
+added as further next hops of the same prefix because the prefix variable still holds the previous
+row's value.
+
+### 16.6 Protocol names on the wire of the export
+
+The protocol column holds the protocol's printed name (section 2.4). On import, the text is
+matched against the name array; a plain match yields a routeproc id with AS number 0, the special
+case `EBGP` maps to BGP (because the Flow Analysis engine writes EBGP where DES writes BGP), and
+anything else is parsed as `<protocol> <process number>`. VERIFIED [ip_ot_support.ex.c, the
+name-to-routeproc-id function].
+
+### 16.7 What import switches off
+
+While the global flag says Import:
+
+* `redistribute()` returns immediately — **no redistribution interrupt is ever sent**. VERIFIED
+  [ip_cmn_rte_table.ex.c, the first test in the redistribute function];
+* the routing protocols are woken with code **1** instead of 0, which tells them to stall instead
+  of operating. VERIFIED [ip_dispatch.pr.c: the invoke helper is called with the "stall" selector
+  when the flag is Import, and that selector schedules the remote interrupt with code 1];
+* the import itself runs in the phase after the protocols were woken, just before the ICMP child is
+  created. VERIFIED [ip_dispatch.pr.c].
+
+### 16.8 The unused import ICI
+
+An ICI format `ip_rte_table_import` exists with two integer attributes, `Start Marker` and
+`End Marker`, both without a default. VERIFIED [ip_rte_table_import.ic.m, extracted; the format
+holds exactly those two attributes]. **No `.c` file in the extracted library references the format
+name**, so it is dead. VERIFIED (the grep). Our implementation should not provide it.
+
+---------------------------------------------------------------------------------------------------
+
+## 17. The routing CPUs
+
+The three CPU process models belong to the *data* plane: they model forwarding delay. They are in
+scope here only because the choice between them changes which process owns an interface's stream,
+and because the routing protocols' own packets pass through them. Their state tables are in
+`spec-ip-icmp.md` 12.1 and 12.2 and are not repeated; what follows is the part that matters to a
+control-plane implementer, with the attributes and statistic names at full precision.
+
+### 17.1 Which model runs
+
+| `Processing Scheme` | Children created |
+|---|---|
+| Central Processing (the default) | one `ip_rte_central_cpu` |
+| Slot Based Processing | one `ip_rte_distrib_cpu`, plus one `ip_rte_slot` per slot that has at least one connected interface |
+
+VERIFIED [ip_dispatch.pr.m: the attribute's recorded default is `Central Processing`;
+spec-ip-icmp 12.1/12.2 for the creation].
+
+### 17.2 Attributes, exact names and defaults
+
+`ip processing information`, row 0:
+
+| Attribute | Default | Units / symbols |
+|---|---|---|
+| `Processing Scheme` | `Central Processing` | Central Processing, Slot Based Processing |
+| `Datagram Forwarding Rate` | **100,000** | in `Forwarding Rate Units`; the symbol `Infinity` is the value −1 and means Efficiency Mode |
+| `Forwarding Rate Units` | **packets/second** | packets/second, bits/second |
+| `Datagram Switching Rate` | **500,000** | packets/sec; used only for labelled (MPLS) packets |
+| `Memory Size` | **16 MB** | bytes |
+| `Backplane Transfer Rate` | **Not Used** | bits/second |
+
+VERIFIED [ip_dispatch.pr.m, each attribute's recorded default; ip_rte_central_cpu.pr.c and
+ip_rte_distrib_cpu.pr.c read exactly these names in this order, the distributed one additionally
+reading the backplane rate]. The node model `ethernet4_slip8_gtwy_adv` overrides the forwarding
+rate to 50,000 (VERIFIED in spec-ip-icmp 16.4).
+
+`ip slot information`: one row per slot with that slot's own forwarding rate, rate units and memory
+size; every physical interface must map to a slot or the model raises a configuration error, and
+logical interfaces are assigned to the loopback slot. VERIFIED [spec-ip-icmp 12.2;
+ip_rte_distrib_cpu.pr.c reads the attribute by that name].
+
+### 17.3 Efficiency mode
+
+When `Datagram Forwarding Rate` is the Infinity symbol (−1), the central CPU:
+
+* sets an "infinite rate" flag and **creates no buffer at all**,
+* writes a one-off log entry saying CPU statistics will not be recorded,
+* forwards every arriving packet immediately,
+* registers **none** of the `IP Processor.*` statistics.
+
+VERIFIED [ip_rte_central_cpu.pr.c, the early return from the processor-info initialiser before the
+buffer pool and the statistic registration, and the one-shot log flag].
+
+### 17.4 Statistics of the CPU buffer
+
+Both CPU models register the same seven statistics from the same nine-slot name array (two slots
+are deliberately empty and the corresponding statistics are marked unused):
+
+| Statistic | Note |
+|---|---|
+| `IP Processor.Forwarding Memory Overflows` | |
+| `IP Processor.Forwarding Memory Free Size (bytes)` | |
+| *(slot 2 empty — "free size in packets", suppressed because the buffer has no packet limit)* | |
+| `IP Processor.Forwarding Memory Queue Size (bytes)` | |
+| `IP Processor.Forwarding Memory Queue Size (packets)` | |
+| `IP Processor.Forwarding Memory Queue Size (incoming bytes)` | |
+| `IP Processor.Forwarding Memory Queue Size (incoming packets)` | |
+| `IP Processor.Forwarding Memory Queuing Delay` | |
+| *(slot 8 empty — delay variation, ignored)* | |
+
+VERIFIED [ip_rte_central_cpu.pr.c and ip_rte_distrib_cpu.pr.c, the identical name arrays and the
+loop that skips the empty names]. The buffer pool is created with the byte capacity from
+`Memory Size` and an **unlimited** packet count, named "Routing Processor Pool"; a failure to
+create it ends the simulation with one of three distinct messages (invalid byte size, invalid
+packet size, allocation failure). VERIFIED [both files].
+
+### 17.5 The one ICI the slot model uses
+
+`ip_rte_slot` carries exactly one attribute, `packet`, of type structure, default nil. VERIFIED
+[ip_rte_slot.ic.m, extracted]. It is how a line-card slot hands an already-processed packet to the
+backplane CPU as a process interrupt.
+
+### 17.6 What this means for the control plane
+
+* a routing protocol's own packets are subject to the same CPU delay as transit traffic, so
+  convergence times depend on `Datagram Forwarding Rate` — a point our validation scenarios must
+  control for;
+* with Efficiency Mode the delay is zero and no CPU statistics exist, which is the configuration to
+  use when a test wants to isolate protocol timing;
+* the routing core itself never reads any of these attributes.
+
+---------------------------------------------------------------------------------------------------
+
+## 18. Attribute trees of the routing core
+
+Everything in this section is the attribute name as the model reads it, with the default as the
+model file records it. Where `spec-ip-icmp.md` 16 already lists an attribute, this section repeats
+it only when it adds a value, a symbol map or a correction.
+
+### 18.1 `ip router parameters` — the control-plane subset
+
+| Attribute | Default | Notes |
+|---|---|---|
+| `Router ID` | **`Auto Assigned`** | a string attribute; the literal `Auto Assigned` triggers the computation of 18.2 |
+| `Autonomous System Number` | **`Auto Assigned`** (the integer −1) | auto means "allocate one" |
+| `Static Routing Table` | **`None`** | columns in 18.3 |
+| `Default Network(s)` | **`None`** | classful networks that become default candidates (10.4) |
+| `Default Gateway` | — | present but **not supported**; a warning is logged if it is set |
+| `Multipath Routes Threshold` | **`Unlimited`** = −1 | symbol map: Unlimited = **−1**, `1` = 1, `2` = 2, `3` = 3 |
+| `Load Balancing Options` | **`Destination-Based`** | symbol map: `Packet-Based` = **0**, `Destination-Based` = **1** |
+| `Administrative Weights` | a per-protocol table | 18.4 |
+| `Extended ACL Configuration` | `None` | |
+| `Prefix Filter Configuration` | `None` | |
+| `Route Map Configuration` | `None` | |
+| `Interface Information` | one row per physical interface | the routing-relevant columns in 18.5 |
+| `Loopback Interfaces` | one row named `Loopback` | also carries `Static Routing Table`, `Extended ACL Configuration`, `Prefix Filter Configuration` |
+
+VERIFIED [ip_dispatch.pr.m, each default recovered from the model file; the two symbol maps
+recovered as (label, value) pairs from the attribute's binary symbol table;
+ip_dispatch.pr.c reads `Multipath Routes Threshold` and `Load Balancing Options` into the route
+table **only on a gateway node**].
+
+**Correction worth flagging:** the attribute default for load balancing is *Destination-Based*,
+while the table is *created* with per-packet load balancing (6.2). A host therefore load-balances
+per packet and a router per destination, from the same code. VERIFIED (the two sites).
+
+### 18.2 Router ID
+
+```
+if the attribute text is exactly "Auto Assigned": router_id = computed from the interfaces
+else: router_id = the dotted-quad parsed from the text
+```
+VERIFIED [ip_dispatch.pr.c; the literal is the string `Auto Assigned`, declared in ip_addr_v4.h].
+The AS number uses the parallel constant −1 for auto-assignment and is then allocated by a
+network-wide helper. VERIFIED [ip_addr_v4.h, ip_dispatch.pr.c]. Both are read **only on a router**.
+VERIFIED [ip_dispatch.pr.c, inside the gateway-only block].
+
+There is a second, odd path: when *every* interface of the node is unnumbered and runs OSPF or
+OSPFv3, IP discovers the node's OSPF process in the registry, reads its `process count` and then,
+for each process *i*, reads the registry attribute whose name is the literal `"router id i"`
+(**quotes included in the name**) as a pointer to the router id, and registers each router id as a
+local address of the node. VERIFIED [ip_dispatch.pr.c, the whole function]. This is the strongest
+evidence for the quoting convention of section 3.2, and it also settles it: OSPF really does
+publish quoted per-process attribute names.
+
+### 18.3 `Static Routing Table` columns, with defaults
+
+| Column | Default | Notes |
+|---|---|---|
+| `Destination Address` | `Specify ...` (and the underlying value `0.0.0.0`) | must be an address or network that exists in the model |
+| `Subnet Mask` | **`Class Based`** | `Class Based` = the natural mask of the destination's class |
+| `Next Hop` | `Specify ...` (underlying `0.0.0.0`) | an address, an interface name, or `Null0` |
+| `Administrative Weight` | **10** | symbol choices 10 and 20 |
+| `VRF Name` | `None` | IPv4 only |
+
+VERIFIED [ip_dispatch.pr.m, the recovered column defaults; the administrative-weight default is the
+integer **10** with a two-entry symbol map (10, 20)].
+
+**This corrects `spec-ip-icmp.md` 13.1/13.4 and our implementation**, both of which use 1 as the
+default administrative distance of a static route. The configured column default is 10. The
+*constant* 1 that does appear is the **metric** a static route gets when it is re-installed through
+the install procedure (versus metric 0 at parse time) — a different field. Recorded as correction
+23.3.
+
+The IPv6 form (`V6 Static Routing Table`) has `Destination Address`, `Prefix Length`, `Next Hop`,
+`Administrative Weight`. VERIFIED [ip_dispatch.pr.m].
+
+### 18.4 `Administrative Weights` — the per-protocol defaults
+
+The administrative distance of a route is not a constant of the route table: every protocol reads
+its own attribute and passes the value in. The names and the recorded defaults:
+
+| Protocol | Attribute | Default |
+|---|---|---:|
+| Directly Connected | *(none — a header constant)* | **0** |
+| Local (/32 host route of an interface) | *(none)* | **0** |
+| Static | `Administrative Weight` column of `Static Routing Table` | **10** |
+| OSPF intra-area | `Administrative Weight (Intra-Area)` | **110** |
+| OSPF inter-area | `Administrative Weight (Inter-Area)` | **110** |
+| OSPF external | `Administrative Weight (External)` | **110** |
+| RIP | `Administrative Weight` | **120** |
+| RIPng | `Administrative Weight` (RIP's module) | **120** |
+| IGRP | `Administrative Weight` | **100** |
+| EIGRP internal | `Administrative Weight (Internal)` | **90** |
+| EIGRP external | `Administrative Weight (External)` | **170** |
+| IS-IS | `Administrative Weight` | **115** |
+| BGP, EBGP routes | `Administrative Weight (EBGP)` | **20** |
+| BGP, IBGP routes | `Administrative Weight (IBGP)` | **200** |
+| BGP, locally originated | `Administrative Weight (Local)` | **200** |
+| EIGRP summary routes | *(a header constant of the EIGRP package)* | **5** |
+
+VERIFIED: the connected weight is the header constant in ip_cmn_rte_table.h; the EIGRP summary
+weight is the header constant in eigrp_summary_support.h; every other default was recovered from
+the owning protocol's own `.pr.m` model file (ospf_v2.pr.m, rip_v3.pr.m, igrp.pr.m, eigrp.pr.m,
+isis.pr.m, bgp.pr.m) at the attribute of the stated name. The symbol map offered on the OSPF and
+EIGRP weights is {20, 90, 100, 110, 115, 120, 170, 220}; VERIFIED (recovered as (label, value)
+pairs). The attribute names and the fact that IP compares them are also stated in the attributes'
+own help text, which says the protocol with the lower weight wins the primary route.
+
+Every protocol additionally has an `Administrative Weight (Prefix)` table whose default is `None`:
+a per-prefix override of the protocol's administrative weight. VERIFIED [the same `.pr.m` files;
+ip_rte_support.h declares the parser `…per_prefix_admin_weights_parse(process params, module data,
+out array size)` and a lookup that returns an administrative distance for a prefix]. UNVERIFIED:
+its column names and the lookup's exact matching rule.
+
+### 18.5 Per-interface routing attributes
+
+| Column of `Interface Information` | Default | Notes |
+|---|---|---|
+| `Routing Protocol(s)` | **`None`** at the attribute's top level | a multi-select over None, RIP, IGRP, OSPF, BGP, EIGRP, IS-IS, RIPng; the per-row form inside a node model defaults to `RIP` |
+| `Metric Information` | compound | `Bandwidth` (kbps, default "Link Bandwidth"), `Delay` (units of 10 µs, default "Default"), `Reliability` 255, `Load` 255 |
+| `Policy Routing` | `None` | names a route map; held as the interface's policy-routing name |
+| `Packet Filter` | `None` | inbound/outbound ACLs |
+| `Routing Instance` | `None` | VRF membership |
+| `Status` | `Active` | `Shutdown` suppresses the connected route entirely |
+| `Operational Status` | `Infer` | Infer / Up / Down |
+| `Address`, `Subnet Mask` | `Auto Assigned` | the connected route's prefix |
+
+VERIFIED [ip_dispatch.pr.m, the recovered defaults for `Routing Protocol(s)`, with its symbol
+labels None, RIP, IGRP, OSPF, BGP, EIGRP, IS-IS; the rest from spec-ip-icmp 16.2a, re-checked].
+UNVERIFIED: the numeric symbol values of `Routing Protocol(s)` — the labels are stored as strings
+but the values are binary and did not decode cleanly; the enumeration of section 5.2 is the one the
+code uses.
+
+### 18.6 Host-side
+
+| Attribute | Default |
+|---|---|
+| `Default Route` | **`Auto Assigned`** |
+| `IPv6 Default Route` | **`Auto Assigned`** |
+| `Passive RIP Routing` | **`Disabled`** |
+| `Static Routing Table` (host) | **`None`** — read only on a MANET host |
+| `Multicast Mode` | `Disabled` |
+
+VERIFIED [ip_dispatch.pr.m, the recovered defaults].
+
+### 18.7 Simulation attributes the routing core reads
+
+| Attribute | Default | Read by |
+|---|---|---|
+| `IP Routing Table Export/Import` | Not Used | the IP root, once, into a file-global flag |
+| `IP Routing Table Source` | Flow Analysis | the import parser |
+| `IP Dynamic Routing Protocol` | Default | overrides every interface's routing protocol network-wide |
+| `Routing Activity Idle Timer` | 20 s (choices 20/50/100/200/500) | the convergence package |
+
+VERIFIED [spec-ip-icmp 16.7, re-checked; ip_dispatch.pr.c reads the export/import attribute into a
+single global and re-reads it only when it is still the "not determined" sentinel].
+
+---------------------------------------------------------------------------------------------------
+
+## 19. Statistics of the routing core
+
+Six statistics, all registered by the route table at creation time, all **local** (per node) and
+all un-dimensioned:
+
+| # | Statistic name | Units | Written when |
+|---:|---|---|---|
+| 1 | `Route Table.Total Number of Updates` | events | on every change: a new entry, a replacement of an entry's owner, a next-hop addition or removal, a route deletion, a default-route addition. Not for the creation of a `Local` route |
+| 2 | `Route Table.Number of Route Additions` | events | a new tree entry was created, except for a `Local` route |
+| 3 | `Route Table.Number of Route Deletions` | events | a tree entry was removed — **including** a `Local` route |
+| 4 | `Route Table.Number of Next Hop Updates` | events | a next hop was added to or removed from an existing entry, or a next hop's address/metric/port changed |
+| 5 | `Route Table.Size (number of entries)` | entries | after every addition (not `Local`) and every deletion (including `Local`); the value is the table's own entry counter, which counts both address families and counts `Local` routes |
+| 6 | `Route Table.Time Between Updates (sec)` | seconds | on every stamp of the last-update time: the sample is `now − previous last-update time` |
+
+VERIFIED [ip_cmn_rte_table.ex.c, the six registrations in the create function with exactly these
+names, `OPC_STAT_INDEX_NONE` and `OPC_STAT_LOCAL`; the write sites in the add, delete, next-hop and
+default-route paths]. The time-between-updates statistic is written **first** inside the
+last-update-time setter, before the stored time is overwritten, so the very first sample is
+`now − table creation time`. VERIFIED [ip_cmn_rte_table.ex.c, the setter].
+
+### 19.1 Convergence statistics
+
+The table registers with the shared routing-convergence package as a *forwarding table* object and
+hands it two statistic-name pairs: its own and its parent's.
+
+| Pair | Names |
+|---|---|
+| this object | `Route Table.Forwarding Table Convergence Duration`, `Route Table.Forwarding Table Convergence Activity` |
+| parent (network-wide) | `IP.Network Convergence Duration (sec)`, `IP.Network Convergence Activity` |
+
+VERIFIED [ip_dispatch.pr.c, the two name arrays and the registration call]. The convergence object
+types the package knows are IP forwarding table (0), OSPF, RIP, BGP, IS-IS, IGRP, EIGRP, PIM-SM,
+IKE, GDC, HAIPE-LEPT, HAIPE-PEPT, Custom, in that order, and a status check returns either
+"in progress" (0) or "reached" (1). VERIFIED [oms_routing_convergence.h].
+
+Every stamp of the last-update time triggers a convergence event for this table, with the stamped
+time and a **reason string**; and the *reason* is only built when the table's convergence status
+says "reached" — in other words, only a change *after* the network has converged carries a human
+reason. VERIFIED [ip_cmn_rte_table.ex.c, the setter, and the `status_check == Reached` guard at
+every call site]. The reason strings the routing core produces (the only place where the word
+`Direct` is replaced by `Local`):
+
+| Event | Reason text pattern |
+|---|---|
+| another next hop from the same owner | `Added <proto> route to destination <prefix>.` (with a full stop) |
+| the owner changed to a better protocol | `Added <proto> route to destination <prefix>` (no full stop) |
+| a new entry | `Added <proto> route to destination <prefix>` |
+| an entry removed | `Deleted <proto> route to destination <prefix>` |
+| a default candidate added | `Updated <proto> route to destination <prefix>` |
+
+VERIFIED [ip_cmn_rte_table.ex.c, the five `sprintf` sites; the trailing full stop really is
+present in the first case only].
+
+### 19.2 What the routing core does **not** have
+
+There is no statistic for the number of backup routes, none for redistribution events, none per
+protocol and none per prefix. Any such number our implementation reports must be marked as our
+addition.
+
+---------------------------------------------------------------------------------------------------
+
+## 20. Simulation-log messages of the routing core
+
+The IP model creates eleven log handles at start-up; four of them carry routing-core entries:
+
+| Handle | Category | Subject | Name |
+|---|---|---|---|
+| protocol error | Protocol | `IP` | `Protocol_Error` |
+| protocol warning | Protocol | `IP` | `Protocol_Warning` |
+| configuration error | Configuration | `IP` | `Model_Configuration_Error` (severity: error) |
+| configuration warning | Configuration | `IP` | `Model_Configuration_Warning` (severity: warning) |
+
+VERIFIED [ip_notif_log_support.ex.c, the handle creations with these three arguments each, and the
+two severity assignments]. The other seven are address mapping (low level,
+`Address_Mapping_via_NATO`), KP invocation error (low level), unexpected results (results,
+`Unexpected_Results`), packet drop (protocol, `Packet Drop`), two wireless-assignment warnings and
+a general results handle (`Results`). VERIFIED [same file]. Each handle has a per-category entry
+limit read from a simulation attribute.
+
+The routing-core entries, described in my own words (the real texts are multi-paragraph
+SYMPTOM/REASON/CAUSE/SUGGESTION forms and are not reproduced):
+
+| Trigger | Handle | What the entry reports |
+|---|---|---|
+| a protocol installs a route whose named output interface cannot reach the next hop | protocol warning | the protocol's name, the destination prefix, the next hop, the named interface; and that the port info will be corrected if the next hop turns out to be directly connected |
+| a protocol installs a route with no output interface although the next hop *is* directly connected | protocol warning | the protocol's name, the destination, the next hop, and the interface index that will be filled in |
+| a recursive lookup met a loop | protocol error | the destination address that could not be resolved, and that a loop was found while resolving the next hop |
+| the table lost its route to a prefix and a backup from another protocol exists | protocol warning | the prefix, the protocol that lost it, and whether a backup exists. VERIFIED that this is written **only** on the branch that has a non-empty backup list, and always with "does have a backup" = true [ip_cmn_rte_table.ex.c, the single call site] |
+| redistribution is configured with the default metric but the default metric is 0 | protocol warning | the source protocol, the target protocol and the node name; written **at most once per simulation** (a static flag) |
+| the wake-up scan found zero or several processes registered under a protocol's name | protocol warning | the protocol's name. BGP is exempt: no entry is written when the missing protocol is BGP |
+| a custom protocol's wake-up scan found zero or several processes | *(none — this ends the simulation)* | the protocol label |
+| an interface's configured routing protocols are inconsistent with those of other interfaces on the same network | configuration error | the interfaces concerned |
+| several routing protocols are configured where only one is allowed | configuration error | — |
+| the host's `Default Route` is not directly connected | configuration warning | the configured address |
+| the host's `Default Route` string is invalid | configuration error | the string and the address family |
+| `Default Gateway` is configured | configuration warning | that the attribute is ignored |
+| a default router was picked automatically for a host | configuration (info) | the host and the chosen router |
+| a multi-homed non-routing node | configuration warning | the number of interfaces |
+| the forwarding table was read from a file | *(its own writer)* | that the table came from an external file |
+| in slot-based processing, an interface maps to no slot / to several slots | configuration error / warning | the interface list, or the interface and the two slot numbers |
+| the CPU rate is infinite so CPU statistics are not recorded | *(one-shot)* | — |
+| an OSPF route is not redistributed | configuration warning | the destination |
+
+VERIFIED [ip_notif_log_support.ex.c, each named writer; the call-site facts stated in the table
+were checked individually]. Two entries that look like routing-core entries but belong to the data
+plane are "no route to destination (RIP/OSPF)" and "no route to destination (static)". VERIFIED
+[same file].
+
+Debug trace tags the routing core uses (our implementation may map them to trace channels; the
+engine has no interactive debugger, so they are inert): `ip_cmn_rte_table` (adds, replacements,
+deletions, invalid entries), `ip_redist` (every redistribution decision, including the pruned
+protocol list and the message type), `ip_golr` (every gateway-of-last-resort re-evaluation),
+`redist_metric` (the vendor default-metric lookup), `ip_ot` (export file open/write/close),
+`mpls_port_info`. VERIFIED [the respective `.ex.c` files].
+
+---------------------------------------------------------------------------------------------------
+
+## 21. Constants, timers and formulas — one table
+
+| Name | Value | Where |
+|---|---:|---|
+| directly connected administrative weight | 0 | ip_cmn_rte_table.h |
+| EIGRP summary administrative weight | 5 | eigrp_summary_support.h |
+| static route administrative weight (attribute default) | 10 | ip_dispatch.pr.m |
+| administrative distance defaults | see 18.4 | per protocol `.pr.m` |
+| administrative distance "poison" value | integer infinity | ip_cmn_rte_table.ex.c |
+| custom protocol id base | 100 | ip_cmn_rte_table.h |
+| number of address families | 2 | ip_cmn_rte_table.h |
+| IPv4 Patricia tree key width | 32 bits | ip_cmn_rte_table.ex.c |
+| IPv6 Patricia tree key width | 128 bits | ip_cmn_rte_table.ex.c |
+| redistribution interrupt code | **−100** | ip_cmn_rte_table.h |
+| protocol wake-up interrupt code, operate | **0** | ip_dispatch.pr.c |
+| protocol wake-up interrupt code, stall for import | **1** | ip_rte_v4.h, ip_dispatch.pr.c |
+| observer codes link fail / recover / node fail / recover | −9001 / −9002 / −9003 / −9004 | ip_observer.h |
+| redistribution types ADD / WITHDRAW / UPDATE / UPDATE_DIRECT | 0 / 1 / 2 / **4** | ip_cmn_rte_table.h |
+| BGP redistribution types EBGP-only / IBGP+EBGP / not-BGP | 0 / 1 / −1 | ip_cmn_rte_table.h |
+| add options: none / indirect next hop | 0x00 / 0x01 | ip_cmn_rte_table.h |
+| "ignore multiple processes" AS number | 0 | ip_cmn_rte_table.h |
+| routeproc id composition | `(protocol << 32) \| as_number` | ip_cmn_rte_table.h |
+| multipath threshold, unlimited | −1 | ip_dispatch.pr.m symbol map |
+| multipath threshold at table creation | 1 | ip_cmn_rte_table.ex.c |
+| load balancing per packet / per destination | 0 / 1 | ip_dispatch.pr.m symbol map |
+| next-hop probability | `(1/metric_i) / Σ_j (1/metric_j)` over the first `min(threshold, n)` hops | ip_cmn_rte_table.ex.c |
+| recursive resolution limit | 15 steps (lookup index ≤ 14) | spec-ip-icmp 13.3 |
+| interface pseudo-indices | Null0 −10, LSP −20, LDP bind −30, MPLS6PE −35, MPLS −40, invalid −50, all major ports −60 | ip_rte_support.h |
+| static route metric at parse / on re-install | 0 / 1 | ip_rte_table_v4.ex.c |
+| connected route metric | 0 | ip_dispatch.pr.c |
+| routing-protocol bits | RIP 1<<0 … OLSR 1<<11 | ip_rte_v4.h |
+| route-entry flags | default 1<<0, default network 1<<1, static 1<<2, candidate default 1<<3, don't display 1<<4 | ip_cmn_rte_table.h |
+| redistribution address-family flags | `1 << family` | ip_cmn_rte_table.h |
+| route-table statistic count | 6 | ip_cmn_rte_table.ex.c |
+| route-table pool-memory block sizes | 256 objects each, for entries, next hops and cache entries | ip_cmn_rte_table.ex.c |
+| metric sentinels (configuration side) | −1 … −7 | dci_redistribution.h |
+| metric sentinels (route-table side) | −2 … −7 | ip_rte_support.h |
+| redistribution "infinity" | 1.0 × 10²⁰ | dci_redistribution.h |
+| legacy external route metrics | RIP 0, IGRP 10⁹, EIGRP 10⁹, BGP 0, OSPF 100 | ip_cmn_rte_table.h (unused) |
+| OSPF external metric type default | 2 | ip_cmn_rte_table.h |
+| router id / AS number auto-assignment literals | `Auto Assigned` / −1 | ip_addr_v4.h |
+| export/import flag values | not used 0, export 1, import 2 | ip_rte_v4.h |
+| import backup file name | `ot_import_bk` | ip_ot_support.ex.c |
+| exported table columns | 9 (section 16.3) | ip_ot_support.ex.c |
+| default `Datagram Forwarding Rate` | 100 000 packets/s | ip_dispatch.pr.m |
+| default `Datagram Switching Rate` | 500 000 packets/s | ip_dispatch.pr.m |
+| default `Memory Size` | 16 MB | ip_dispatch.pr.m |
+| routing activity idle timer | 20 s | simulation attribute |
+
+There are **no timers in the routing core**. Every operation is synchronous with the call that
+caused it, and the only scheduled event the core produces is the redistribution process interrupt,
+which is scheduled at the *current* simulation time. That is a strong and useful property: the
+routing core adds no delay of its own, so all convergence delay in a scenario comes from the
+protocols, the CPU models and the links. VERIFIED [the whole of ip_cmn_rte_table.ex.c contains one
+scheduling call, and its time argument is the current time].
+
+---------------------------------------------------------------------------------------------------
+
+## 22. Deliberate simplifications and defects versus the RFCs and versus Cisco
+
+22.1 **A metric of 0 with several next hops divides by zero.** The multipath selection sums
+`1/metric`. Connected routes and freshly parsed static routes have metric 0. Reachable whenever one
+prefix has two such hops. Our implementation treats a non-positive metric as weight 1.
+
+22.2 **Unequal-cost load sharing is unconditional.** Cisco needs `variance` (EIGRP) or explicit
+configuration; here *any* two next hops of one owner at one administrative distance share load, in
+inverse proportion to their metrics. A protocol that does not want that must not install the second
+path.
+
+22.3 **The multipath threshold truncates by insertion order, not by metric.** With the threshold set
+to *n*, the *first n* hops installed are used and a later, much better hop is ignored. Cisco's
+`maximum-paths` keeps the best paths.
+
+22.4 **Replacement leaks surplus next hops.** The replacement loop iterates the capped hop count
+(section 7.3). With a finite threshold and more hops than the threshold, the surplus hops survive
+under the new owner. Our implementation deletes the whole list and records this as a deliberate fix.
+
+22.5 **A protocol holds at most one backup per prefix, and a second offer is dropped, not
+compared.** If a protocol later has a *better* route for a prefix it already backs up, the better
+route is lost until the backup is promoted or deleted.
+
+22.6 **The destination cache stores its creation time as a 32-bit float**, so the staleness test
+against the table's double last-update time loses resolution at long simulation times. At a
+simulation time of 10⁶ s the float granularity is about 0.0625 s, so a route change can go unnoticed
+by a cached flow for that long.
+
+22.7 **No per-prefix administrative distance is applied by the table.** The per-protocol
+`Administrative Weight (Prefix)` table exists and has a parser, but the distance the table stores is
+whatever the protocol passes in; the table has no notion of a prefix-specific override.
+
+22.8 **Route summarisation/aggregation is not a routing-core feature at all.** There is no
+aggregation step in the common route table: no "install a summary and suppress its components", no
+automatic classful summarisation. Each protocol summarises in its own tables and installs the
+summary as an ordinary route — EIGRP, for example, with its own administrative weight of 5. The
+routing core only ever sees the summary as one more prefix. (Longest-prefix match then does the
+rest: a /16 summary and a /24 component coexist and the /24 wins for its own addresses.)
+
+22.9 **No route ageing or withdrawal timer in the core.** The table never expires a route. A route
+disappears only because its owner calls a delete, or because a link/interface event deletes a
+connected route. RIP's 180 s expiry, OSPF's MaxAge and BGP's hold timer all live in their
+protocols.
+
+22.10 **The default route is not in the tree**, so a 0/0 route cannot be found by longest-prefix
+match, cannot resolve a static route's or another default's next hop, and (for IPv6) does not exist
+at all.
+
+22.11 **Equal administrative distance from two different protocols is resolved first-come,
+first-served**, with no tie-break on metric, protocol code or prefix. Two protocols configured to
+the same weight therefore give an order-dependent FIB.
+
+22.12 **Only OSPF and EIGRP support multiple processes** as redistribution sources; for every other
+source protocol only the first configuration row is read.
+
+22.13 **The IBGP/EBGP redistribution filter is applied only on the non-direct path.** A connected
+prefix redistributed through the UPDATE_DIRECT path never consults the BGP sub-selector.
+
+22.14 **Redistributing the whole table exits instead of skipping an absent address family.** The
+loop over the two trees leaves the function when a tree is nil. An IPv4-only node is unaffected
+(IPv4 is index 0); an IPv6-only node redistributes nothing at all at start-up.
+
+22.15 **The `Local` /32 route is counted but silent on add and loud on delete.** Its creation writes
+no statistic; its removal writes three. A run that brings interfaces up and down therefore reports
+more deletions than additions.
+
+22.16 **`Default Gateway` is accepted by the configuration and ignored by the model.**
+
+22.17 **The five legacy external-route metric constants are dead.** Anything that implements them as
+behaviour will diverge.
+
+22.18 **The vendor/OS default-metric matrix lives outside the model library.** Without the data file
+the fallback path cannot be reproduced; our implementation must therefore require an explicit
+metric and treat "not configured on both levels" as "do not redistribute", which is what the
+interpretation switch does for most pairs anyway.
+
+22.19 **No authentication, no route tagging enforcement, no graceful restart** anywhere in the core.
+
+22.20 **The spinlock is the only concurrency control**, and it serialises the whole add/delete
+operation per table. A partitioned implementation can keep each node's table inside its own
+partition instead and needs no lock at all, which is what ours does.
+
+---------------------------------------------------------------------------------------------------
+
+## 23. Corrections and sharpenings relative to `spec-ip-icmp.md`
+
+23.1 **Section 3.2's open question is closed.** OSPF and EIGRP really do publish their per-process
+registry attribute with the quote characters inside the name: OSPF writes `"routing information
+<process tag>"` and also a plain `routing information` for its first process; EIGRP writes
+`"routing information <AS id>"`. VERIFIED [ospf_v2.pr.c, eigrp.pr.c, the format strings]. The same
+convention appears for `"router id <n>"`. VERIFIED [ip_dispatch.pr.c].
+
+23.2 **spec-ip-icmp 13.2's "better (smaller or equal with different protocol)" wording is loose.**
+The code's test is `current.admin_distance > new.admin_distance` for the replace branch, so *equal*
+distance from a different protocol falls to the backup branch. The present spec's section 7.4 is
+the precise table.
+
+23.3 **The default administrative weight of a static route is 10, not 1.** spec-ip-icmp 13.1 says
+"static route metric 0 at parse time (1 when re-installed from a backup)", which is right about the
+*metric* but was then read as the distance. The *attribute* default of the `Administrative Weight`
+column of `Static Routing Table` is the integer 10, with symbol choices 10 and 20. VERIFIED
+[ip_dispatch.pr.m]. `sim/modules/ip` currently uses 1; see 24.3.
+
+23.4 **spec-ip-icmp 13.7 calls redistribution "out of scope"; it is now fully specified** (sections
+13 and 14 here), including the ICI's single attribute name and payload, the four types, the
+three-case UPDATE_DIRECT algorithm and the backup-list pruning.
+
+23.5 **spec-ip-icmp 13.5's remark that "the gateway of last resort is chosen among [several next
+hops] by the same 1/metric weighting" conflates two steps.** The gateway of last resort is *one*
+candidate entry, chosen by the four-rule comparison of 10.3; the `1/metric` weighting then picks
+one next hop *inside* that entry, exactly as for any other entry. Both statements are true but they
+are different selections.
+
+23.6 **The load-balancing default is Destination-Based at the attribute and per-packet at table
+creation** (18.1). spec-ip-icmp 13.1 records the creation value and 16.2 the attribute value
+without connecting them; the consequence (hosts load-balance per packet, routers per destination)
+is new here.
+
+23.7 **spec-ip-icmp 13.3's "lookup index above 14" is the cache key's third component**, not a
+separate counter: the recursion level *is* the lookup index, which is why each level gets its own
+cache entry (9.2).
+
+---------------------------------------------------------------------------------------------------
+
+## 24. How this plugs into our modules, and what `sim/modules/ip` must gain
+
+### 24.1 What already exists and matches
+
+`sim/modules/ip` (see [`ip.md`](ip.md)) already has, and I checked each against the sources for this
+spec:
+
+* `Fib` on `netaddr::Ipv4PrefixTable` — the Patricia tree of 6.1, one per node;
+* the entry shape of 6.3 with prefix, protocol, `source_id` (the AS/process number of the routeproc
+  id), administrative distance, insertion time, hop vector and backup vector;
+* the four insertion cases of section 7 as `AddOutcome::{Created, HopAdded, Replaced, Backed,
+  DefaultStored}`, and `AddOptions::only_if_absent` for the custom-protocol rule;
+* the `indirect_next_hop` option of 6.5;
+* `PortResolver` as the port-info verification of 7.1;
+* the backup list with per-protocol install hooks (`InstallHook`), promoted on withdrawal — the
+  mechanism of 8.3, with the registry lookup replaced by a registered callback;
+* `1/metric`-weighted next-hop choice drawn from the caller's stream (9.3, 9.4);
+* default candidates held apart with one gateway of last resort (10.1);
+* recursive resolution with a loop check and the 15-step limit (9.5);
+* the six `Route Table.*` statistics through a `StatSink` (19);
+* the interface table, interface up/down through `set_link_state` and the observer codes
+  −9001…−9004 (5.5);
+* `RouteApi` as the protocol-facing facade, with `attach`, `interfaces`, `install`, `withdraw`,
+  `withdraw_next_hop`, `set_install_hook`, `subscribe_events` (3.5, 4);
+* `kCodeRedistribute = -100` and the `ip_ext_route` ICI format name, both already declared.
+
+### 24.2 The two items the wave-3 reviewers left open, and exactly what to do
+
+**(a) Redistribution must become a process interrupt carrying an ICI, not a C++ callback.**
+
+Today: `Fib::set_redist_sink(proto, source_id, RedistSink)` with
+`RedistSink = std::function<void(RedistAction, const RouteEntry&)>` and three actions
+(Add / Update / Withdraw); `Fib::announce` calls the sinks directly, in `(protocol, source_id)`
+order, inside the add/delete path.
+
+Required:
+
+1. a fourth action, `UpdateDirect`, with the value **4** (keep 0/1/2 for Add/Withdraw/Update so the
+   numbers match section 13.2, and leave 3 unused);
+2. a **redistribution matrix** on the FIB, exactly the shape of 13.1: a vector of rows keyed by the
+   source routeproc id, each row a list of
+   `{target routeproc id, metric, bgp_redist_type, address-family flags, route map}`, kept in
+   ascending-source order; plus the routing-process vector of 3.4, `{routeproc id, process handle}`
+   sorted ascending, which is what the UPDATE_DIRECT path iterates;
+3. `install_redist_matrix_entry(target, source, metric, bgp_type, family, route_map)`,
+   `redist_metric(target, source, family)`, `redist_route_map(target, source, family)` and
+   `process_redistributes_direct(routeproc, family)` on the FIB;
+4. `announce` replaced by the algorithm of 13.3 — including the per-target entry **copy**, the
+   normalisation of 2.2 inside the copy, the backup-list pruning of 13.5, the three UPDATE_DIRECT
+   cases, the combined target list of 13.4 with its `non_withdraw_count` split, and the IBGP/EBGP
+   filter;
+5. delivery as `op_intrpt_schedule_process(handle, op_sim_time(), kCodeRedistribute)` with an
+   installed `ip_ext_route` ICI whose single attribute is named `redist info` and carries
+   `{entry copy, redist type, table}` — the format already exists in `formats.hpp` and is unused;
+6. the suppression of 16.7: no interrupt at all while the forwarding table is being imported;
+7. `RouteApi`: replace `set_redistribution_sink` / `clear_redistribution_sink` with
+   `install_redistribution(target, source, metric, …)` plus the protocol-side handling of interrupt
+   code −100, and add the six "I redistributed this" notification helpers of 13.7 if the protocols
+   want them.
+
+The C++ sink must go, not merely be wrapped: a callback runs *inside* the installer's call, while a
+process interrupt runs as a separate event at the same simulation time, after the installer
+returned. Two protocols in one node therefore see different interleavings in the two designs, and
+the real model's one is observable in event order.
+
+**(b) The `routing information` registry attribute must be published.**
+
+Today `sim/modules/ip` publishes the registry record of spec-ip-icmp 6.6 but not
+`routing information`. Required: after the static table has been parsed, publish on IP's own
+registry record the attribute `routing information` as a pointer to the record of 3.3
+(`{table handle = the static table, install proc, inet install proc}`), so that the promotion path
+of 8.3.1 can find the static install procedure the way the real model does — and so that a wave-4
+protocol can publish its own record under the same name (and under the quoted per-process name for
+OSPF and EIGRP, 23.1). The FIB's existing `InstallHook` registry then becomes the *implementation*
+of that record rather than a parallel mechanism, and the lookup goes through
+`op_pro_registry_attr_get`.
+
+### 24.3 The other changes this spec requires in `sim/modules/ip`
+
+| # | Change | Section |
+|---:|---|---|
+| 24.3.1 | `default_admin_distance(Static)` → **10**, not 1; and the per-row `Administrative Weight` of the static table defaults to 10 | 18.3, 23.3 |
+| 24.3.2 | static route metric: 0 at parse time, **1** when re-installed through the install hook | 11.3 |
+| 24.3.3 | a `Default` (code 10) route source and the classful `Default Network(s)` attribute, with the four-rule candidate comparison of 10.3 including rules 2–4 (currently absent — spec-ip-icmp deviation 20.33) | 10.3, 10.4 |
+| 24.3.4 | the resolved/unresolved **static** route lists and the re-check on every new entry; today only default candidates carry a `resolved` flag | 10.5, 11 |
+| 24.3.5 | the entry flags of 6.4 as a flag word: our `resolves_default`, `resolves_static`, `hidden` cover three of the five; `candidate default` and `default network` are missing | 6.4 |
+| 24.3.6 | a per-destination load-balancing cache keyed by (source, destination, lookup index) and invalidated by the table's last-update time, plus the `load_type` attribute; today every lookup is per packet | 9.2, 18.1 |
+| 24.3.7 | `usage_threshold` with the creation value **1** and the router-only overwrite from `Multipath Routes Threshold`; and `hop_count` capping | 6.2, 9.3 |
+| 24.3.8 | custom-protocol registration (label → id from 100 upwards) and the restricted semantics of 2.3 | 2.3 |
+| 24.3.9 | the normalisation of 2.2 (External EIGRP → EIGRP, IBGP → BGP, ≥100 → Custom) as a function used by the redistribution engine and by the promotion switch | 2.2 |
+| 24.3.10 | the convergence hook: a last-update stamp that carries a reason string only once the table has converged, and the four convergence statistic names of 19.1 | 19.1 |
+| 24.3.11 | route maps, prefix lists and ACLs (section 15) — entirely absent today; at minimum the route-map table, the term/match/set model, the evaluation of 15.5 and the three lookup modes of 15.7, because the wave-4 protocols reference route maps from their redistribution configuration | 15 |
+| 24.3.12 | forwarding-table export with the nine columns of 16.3 and import with the parser of 16.5; the export is also how a validation run captures a reference FIB from the real simulator | 16 |
+| 24.3.13 | a deliberate, documented fix for 22.4 (replacement must clear the whole hop list) and 22.1 (metric 0 as weight 1) | 22 |
+| 24.3.14 | `Route Table.Size` must count `Local` routes and both families, and the add path must suppress only the three writes (already correct per spec-ip-icmp 13.8 — re-assert it with a test) | 7, 19 |
+
+### 24.4 Where it sits in our module graph
+
+* **`sim/modules/ip`** keeps the FIB, the static table, the policy tables, the redistribution matrix
+  and the registry publication. Nothing new is needed from `netmodel` beyond what `ip` already uses:
+  nodes, processor modules, streams and the objid space of [`netmodel.md`](netmodel.md) §4.
+* **`sim/modules/process`** supplies the FSM engine and the `op_*` layer
+  ([`process.md`](process.md), [`process-kp-coverage.md`](process-kp-coverage.md)). The routing core
+  is not a process, so it needs no new FSM; it needs KPs (24.5).
+* **`netaddr`** supplies `Ipv4Prefix`, `Ipv4Address` and `Ipv4PrefixTable` — the longest-prefix match
+  of 9.1 and the address-range arithmetic the prefix comparison of 10.3 rule 4 needs.
+* **`results`** receives the six statistics of section 19 and the two convergence pairs of 19.1.
+* The **wave-4 protocol modules** depend on `ip` only through `RouteApi` plus, after 24.2, the
+  `ip_ext_route` ICI and the `routing information` registry attribute.
+
+### 24.5 `op_*` KPs the routing core needs that the process module does not have
+
+Checked against [`process-kp-coverage.md`](process-kp-coverage.md) (327 procedures).
+
+Already present and sufficient: `op_ici_create`, `op_ici_attr_set`, `op_ici_attr_get`,
+`op_ici_install`, `op_intrpt_schedule_process`, `op_intrpt_schedule_remote`,
+`op_intrpt_force_remote`, `op_intrpt_code`, `op_intrpt_ici`, `op_pro_valid`, `op_dist_uniform`,
+`op_stat_reg`, `op_stat_write`, `op_sim_time`, `op_sim_error`, `op_prg_log_handle_create`,
+`op_prg_log_entry_write`, `op_prg_list_*` (including `insert_sorted`), `op_prg_mem_alloc`,
+`op_prg_mem_free`, `op_prg_mem_copy_create`, `op_ima_obj_attr_get`, `op_ima_sim_attr_get`,
+`op_topo_child`, `op_topo_child_count`, `op_id_self`, `op_pro_id`, and the registry under our own
+names `op_pro_registry_register` / `_attr_set` / `_attr_get` / `_discover`.
+
+**Missing, needed by this module:**
+
+| KP family | What the routing core uses it for | Status today |
+|---|---|---|
+| `op_prg_vector_create` / `_access` / `_insert` / `_size` / `_destroy` | the routing-process vector (3.4) and the redistribution matrix (13.1) are both `PrgT_Vector` | **absent from the coverage table entirely** |
+| `op_prg_bin_hash_table_create` / `_insert` / `_get` / `_destroy` | the per-destination load-balancing cache (9.2), keyed by a small integer array | **absent** |
+| `op_prg_string_hash_table_create` / `_insert` / `_get` / `_destroy` | the route-map table (15.2), the custom-protocol label table (2.3) and IS-IS's process-id string→int map (2.1) | **absent** |
+| `op_sim_at_end` | the export path chooses the "at End of Simulation" table name (16.3) | **unimplemented** |
+| `op_intrpt_type_register` | steering FAIL/RECOVER interrupts to the observer child (5.5) | **unimplemented** (already a gap for `ip`) |
+| `op_prg_pmo_define` | the three pool-memory object classes of the route table | **unimplemented**; an implementation detail we can simply not have |
+| `op_prg_log_entry_write_options` | not used by the routing core | unimplemented, not needed |
+
+**Needed but not `op_*` at all** — these are OPNET *packages*, not kernel procedures, and we supply
+our own:
+
+| Package | Our equivalent |
+|---|---|
+| `oms_ptree_*` (Patricia tree with "keep existing" insert, index access, size, clear with a free procedure) | `netaddr::Ipv4PrefixTable`; it must grow an *insert-keeping-the-existing-entry* operation that returns the existing entry, which is what section 7 relies on, and an index-ordered traversal for the export of 16.3 |
+| `oms_routing_convergence_*` (register, event trigger with a reason, status check) | new; four statistic names in 19.1 and the 13-value object-type enumeration |
+| `oms_pr_*` (process registry) | present as `op_pro_registry_*`; needs **quoted attribute names** to work (23.1) and an ordering guarantee on discovery, which the coverage table already states ("ordered by handle") |
+| `oms_buffer_bgutil_*` (the CPU memory pool) | already modelled inside `ip` for the central CPU |
+| `Oma_Ot_*` (output-table reader/writer) | new, only for 16.3/16.5; our `results` module writes binary scalars and vectors, so the OT text form is needed only to read the reference simulator's export |
+
+---------------------------------------------------------------------------------------------------
+
+## 25. Acceptance tests an implementation must pass
+
+Each test states the expected number. Unless said otherwise the topology is built with
+`sim/modules/ip/tests/ipnet.hpp` and every interface is /24.
+
+**Identity and registry**
+
+1. `routeproc_id(OSPF, 7)` equals `(1 << 32) | 7` = 4 294 967 303; `protocol_of` returns 1 and
+   `as_of` returns 7. `routeproc_id(RIP, 0)` = 8 589 934 592.
+2. Normalisation: External EIGRP(8) → 5, IBGP(9) → 4, 100 → 17, 137 → 17, every other code *c* → *c*
+   for *c* in 0…19. AS numbers survive: normalise `(8 << 32) | 65000` = `(5 << 32) | 65000`.
+3. Custom registration: registering the labels `"foo"`, `"bar"`, `"foo"` returns 100, 101, 100.
+4. A node with one `ip` module publishes a registry record with `protocol` = `ip`; a protocol's
+   discovery of `{protocol: "ip"}` in that node returns exactly **1** record. A router also
+   publishes `gateway node`; a host publishes **0** such attributes.
+5. After the static table is parsed, `routing information` is readable from IP's own record and the
+   record's install procedure re-installs a static route (this is the 24.2(b) gap).
+
+**Table creation**
+
+6. A freshly created table on an IPv4-only node has: IPv4 tree present, IPv6 tree absent,
+   `num_entries` = 0, `usage_threshold` = **1**, `load_type` = per-packet,
+   `gateway_of_last_resort` = none, `last_update_time` = the creation time, and exactly **6**
+   registered statistics with the names of section 19.
+7. On a router, after initialisation, `usage_threshold` = **−1** (the `Multipath Routes Threshold`
+   default `Unlimited`) and `load_type` = **1** (per destination). On a host both keep their creation
+   values.
+
+**Connected and local routes**
+
+8. A router with four /24 interfaces, no protocols: `Route Table.Size` reports **8**;
+   `Number of Route Additions` has been written **4** times and `Total Number of Updates` **4**
+   times (the four `Local` routes write nothing).
+9. Failing the link of one of those interfaces: `Number of Route Deletions` is written **2** times
+   and the new `Size` is **6**. Recovering it: `Size` is **8** again but only **1** more addition is
+   counted.
+10. A shutdown interface contributes **0** entries. An unnumbered interface contributes **0**.
+11. A /32 interface address contributes exactly **1** entry (no `Local` route).
+
+**Insertion**
+
+12. Free prefix: one `ADD` redistribution, outcome `Created`, hop count 1.
+13. Same owner, same distance, second hop: outcome `HopAdded`, hop count **2**, one `UPDATE`,
+    `Number of Next Hop Updates` **not** written (only the add path's `Total Number of Updates`).
+14. OSPF (110) then RIP (120) for one prefix: the entry's owner is OSPF, its backup list has
+    **1** element with distance 120, and **0** redistributions are issued for the RIP add (the owner
+    is not connected).
+15. RIP (120) then OSPF (110): the owner becomes OSPF, the backup list has **1** element with
+    distance 120, one `UPDATE` is issued whose removed protocol is RIP.
+16. Equal distance, different protocols (both configured to 110): the **first** installer keeps the
+    entry; the second is a backup. Reversing the installation order reverses the result — the test
+    asserts both.
+17. Backup ordering: install owners at distances 110, 90, 200, 120 for one prefix (the 90 one wins).
+    The backup list is then `[110, 120, 200]` in that order. Adding a second route at distance 120
+    from a *different* protocol puts it **after** the existing 120 entry; from the *same* protocol it
+    is dropped and the list length stays **3**.
+18. Directly connected (0) plus an OSPF route for the same prefix: owner stays connected, the OSPF
+    route is in the backup list, and exactly **one** `UPDATE_DIRECT` is issued.
+19. A connected route is never a backup: install OSPF first, then the connected route. Owner becomes
+    connected, the backup list has **1** element (OSPF), and the connected route itself never appears
+    in any backup list.
+20. Custom protocol (id 100) into a free prefix succeeds; into a taken prefix returns failure and
+    changes **nothing** (hop count unchanged, no redistribution, no statistic write). A second hop
+    from the same custom protocol also fails.
+
+**Withdrawal and promotion**
+
+21. Owner withdraws one of two hops: hop count **1**, `Number of Next Hop Updates` and
+    `Total Number of Updates` each written once, one `UPDATE`.
+22. Owner withdraws its only hop with an empty backup list: the entry is gone, `Size` decreases by 1,
+    `Number of Route Deletions` and `Total Number of Updates` each written once, one `WITHDRAW`.
+23. Owner withdraws with a backup present: the install hook of the head backup is called **exactly
+    once** with that prefix; after it re-installs, the entry's owner is the backup protocol, its
+    distance is the backup's, the backup list is shorter by one, and the "route loss" log entry was
+    written once. `Number of Route Deletions` is **not** written.
+24. A non-owner calls withdraw-route: its backup entry is removed, the owner is untouched, the entry
+    survives, and `Number of Route Deletions` is **not** written. A non-owner calling
+    withdraw-next-hop changes nothing at all and returns success.
+25. A missing install hook on promotion: a recoverable error is reported and the entry disappears.
+
+**Lookup and multipath**
+
+26. Longest prefix match against a brute-force reference over 10 000 random prefixes and 10 000
+    random addresses: **0** mismatches.
+27. Two hops with metrics 1 and 1, threshold unlimited, 100 000 lookups from a fixed seed: each hop
+    is chosen 50 000 ± 500 times (the test asserts the exact count for the fixed seed as a golden
+    number, and the ±500 bound as the statistical check).
+28. Two hops with metrics 1 and 3: the shares are 0.75 and 0.25 (weights 1 and 1/3 out of 4/3), so in
+    100 000 draws 75 000 ± 600 and 25 000 ± 600.
+29. Threshold 1 with hops of metrics 5 then 1: the metric-5 hop is returned **100 %** of the time
+    (insertion order decides — test 22.3).
+30. `least_cost` over hops 7, 3, 9 is **3** even with threshold 1. `cost_get(entry, 1)` is 3;
+    `cost_get(entry, 99)` is 0.
+31. A route whose next hop is invalid (a tunnel) returns the **destination address** as the next hop.
+32. Recursion: a /32 route via a next hop that is itself reached through another route resolves in
+    **2** steps; a two-route cycle fails with `loop = true` and writes one "invalid routing table"
+    log entry; a 16-step chain fails, a 15-step chain succeeds.
+
+**Defaults**
+
+33. Two 0/0 routes at distances 110 and 1: the gateway of last resort is the distance-1 one,
+    `best_default_route` is the same entry, `Size` stays **unchanged** (defaults never enter the
+    tree), `Number of Route Additions` is **not** written and `Total Number of Updates` is written
+    **twice** (once per candidate).
+34. One owner announcing two 0/0 next hops: **1** candidate with **2** hops, one `ADD` then one
+    `UPDATE`.
+35. A 0/0 route whose next hop is unreachable goes to the unresolved list and is **not** the gateway
+    of last resort; adding a route that resolves the next hop promotes it, sets the resolving route's
+    *default* flag and makes it the gateway of last resort — all without a further `Route Additions`
+    write.
+36. A lookup that misses the tree returns the gateway of last resort, with `via_default = true`; with
+    no gateway it fails. For IPv6 it always fails.
+37. Default-network comparison: a default-network candidate and a 0/0 candidate at equal distance and
+    equal metric → the **default network** wins (rule 3); at metrics 5 and 3 → the 0/0 one wins (rule
+    2); two default networks 10.0.0.0 and 192.168.0.0 at equal distance → **10.0.0.0** wins (rule 4).
+38. Two 0/0 candidates at the same distance: the one added **first** stays the gateway of last resort.
+
+**Static routes**
+
+39. A static row with next hop on a connected network installs immediately: owner Static, distance
+    **10**, metric **0**.
+40. A static row whose next hop needs another route stays unresolved; it is installed when that route
+    appears, and the resolving route carries the *static* flag. Deleting the resolving route returns
+    the static route to the unresolved list.
+41. A static route resolved only by a 0/0 route stays **unresolved** (a default cannot resolve).
+42. A `/0` static row becomes a default candidate with distance 10, and `Size` is unchanged.
+43. A static route re-installed through the promotion path of 8.3 gets metric **1**.
+44. A static next hop that is an interface name or `Null0` installs with **no** resolution lookup;
+    the Null0 one has interface index **−10**.
+
+**Redistribution**
+
+45. With no matrix row for the source protocol, a non-direct add produces **0** interrupts.
+46. One matrix row RIP→OSPF: a RIP add produces exactly **1** interrupt, with code **−100**, carrying
+    an `ip_ext_route` ICI whose `redist info` holds type **0** (ADD) and a *copy* of the entry (the
+    copy's address differs from the table entry's).
+47. The same row, the RIP route then replaced by an OSPF route (better distance): the interrupt type
+    is **2** (UPDATE) and the removed protocol in the engine's input is RIP. With the matrix instead
+    holding only OSPF→RIP, the RIP process receives a **WITHDRAW** (type 1) whose copy's source
+    protocol is RIP.
+48. Address families: a matrix entry whose flags request IPv6 only receives **0** interrupts for an
+    IPv4 route.
+49. IBGP filter: an IBGP route (code 9) with a target configured for EBGP-only receives **0**
+    interrupts; with IBGP+EBGP it receives **1**, and the copy's source protocol is **4** (BGP, after
+    normalisation).
+50. UPDATE_DIRECT: node has a connected /24, plus RIP and OSPF processes, with the matrix row
+    RIP→OSPF only. The RIP route for that /24 enters the connected entry's backup list and OSPF
+    receives exactly **1** interrupt of type **4**, whose copy's backup list has exactly **1**
+    element (RIP). The same route with the matrix row IGRP→OSPF instead gives OSPF **0** interrupts.
+51. UPDATE_DIRECT case 2: with a matrix row Connected→OSPF and no backups, OSPF receives **1**
+    interrupt of type 4.
+52. UPDATE_DIRECT case 3: with the RIP→OSPF row, after RIP's backup is deleted, OSPF receives **1**
+    interrupt of type **1** (WITHDRAW) whose copy's source protocol is RIP.
+53. Order: a node with processes registered as OSPF-1, RIP, EIGRP-5 receives UPDATE_DIRECT interrupts
+    in ascending routeproc-id order — OSPF `(1<<32)|…`, RIP `(2<<32)|…`, EIGRP `(5<<32)|…`.
+54. A target process that does not exist yet is skipped: **0** interrupts and no error.
+55. With the import flag set, **0** redistribution interrupts are produced by any operation.
+56. The whole-table redistribute entry point on an IPv4-only router with *n* entries produces exactly
+    *n* UPDATE_DIRECT rounds; on an IPv6-only node it produces **0** (defect 22.14 — our
+    implementation fixes it and the test asserts *n* with a note).
+
+**Metric configuration**
+
+57. A matrix row installed with metric 7 for (OSPF→RIP, IPv4): `redist_metric` returns 7 for that
+    triple and *nothing* for (OSPF→RIP, IPv6) or (RIP→OSPF, IPv4).
+58. A pair whose metric is "invalid" (−7) and whose route map has no `set metric` statement is **not**
+    installed; with such a statement it is.
+59. A process never installs a matrix row to itself: configuring RIP→RIP yields **0** rows.
+
+**Route maps**
+
+60. A term with no match statements matches; its `set` clauses are applied; the action is the term's.
+61. A map with terms `[deny if prefix in list A, permit]` denies a prefix in A and permits one not in
+    A. Matching stops at the first term whose match succeeds unless its action is "next term".
+62. A term with action "next term" applies its sets and continues; a term with action "next map"
+    recurses into the named map, and a map naming a missing map passes the route.
+63. A prefix-list entry carrying the override "deny" overrides a term whose action is "permit".
+64. Policy routing: a map setting an output interface returns lookup mode **1** (bypass); one setting
+    a *default* interface returns mode **2**; no such set returns mode **0**.
+
+**Export/import**
+
+65. Exporting a table with 3 entries and one gateway of last resort writes **9** columns in the order
+    of 16.3, one row per next hop, plus the gateway row; `Local` entries are omitted.
+66. Re-importing that export reproduces the same entries: same prefixes, protocols, distances,
+    metrics and interface indices; a row with a blank destination becomes an extra next hop of the
+    previous prefix.
+67. An import whose file is missing writes **1** warning and the simulation continues with an empty
+    table.
+
+**Determinism**
+
+68. A 20-node scenario with two protocols per node and redistribution configured both ways produces a
+    byte-identical result digest for 1/2/4 partitions and 1/2/4/8 threads.
+69. The next-hop draw comes from the calling process's stream: forwarding the same packet sequence
+    through the same node gives the same hop sequence regardless of what other nodes did first.
+
+---------------------------------------------------------------------------------------------------
+
+## 26. What I could not verify, and why
+
+26.1 **The vendor/OS default redistribution metric matrix.** Its dimensions, its protocol
+enumeration and its sentinel codes are verified, but every actual number lives in a data file loaded
+at run time that is not part of the extracted standard-model library. I read none of the 8 × 6
+cells. Section 14.3.
+
+26.2 **`Routing Protocol(s)` numeric symbol values.** The labels decode cleanly from the model file
+but the numeric values are stored in binary that did not decode reliably at that attribute. The
+enumeration in section 5.2 is the one the *code* uses and is verified from the header, so an
+implementation is safe; what is unverified is only the mapping the GUI writes.
+
+26.3 **`Administrative Weight (Prefix)`.** The attribute exists on every protocol with default
+`None`, and the header declares both a parser and a per-prefix lookup. I did not read the parser's
+body, so the column names and the matching rule (longest prefix? exact? with ge/le?) are unknown.
+Section 18.4.
+
+26.4 **Where the per-pair `Route Filter` prefix list is applied.** It is configured per (source,
+target) pair but it is *not* stored in the redistribution-matrix entry, and I did not find its
+application site. My reading is that each protocol applies it itself when it processes the
+redistribution interrupt, but that is inference. Section 14.6.
+
+26.5 **The OSPF "metric of 20" in the help text** of `Route Redistribution` = Enabled. No code path
+I read produces 20, and the header constant for OSPF external routes is 100 (and dead). Section
+14.1/14.5.
+
+26.6 **The prefix-list matching rule.** I read the entry fields (network, action, length, ge, le,
+override) but not the comparison function, so the exact semantics of ge/le and of an entry whose
+ge/le are unset are inferred from IOS. Section 15.6.
+
+26.7 **The bulk "redistribute from all protocols" configurator.** Declared in the header and called
+from the VRF code; I did not read its body, so the order in which it installs the rows and whether
+it includes the connected source by default are unverified. Section 13.1.
+
+26.8 **Whether a wake-up interrupt or a connected-route insertion reaches a protocol first.** Both
+happen at simulation time 0, in different initialisation phases of the IP root; the wake-up is
+*scheduled* in the earlier phase and the connected routes are inserted in the later one, so the
+kernel's event ordering decides. Our implementation fixes the order (connected routes first) and
+test 2 of section 25 pins it down. Carried over from section 4.
+
+26.9 **The classful "fast address" conversion** used by the classful install procedures (RIP, IGRP).
+I verified the guard around it — an unconvertible destination means nothing is re-installed, with
+IS-IS and EIGRP exempt — but not the conversion itself, so I cannot say exactly which destinations
+are convertible. Section 8.3.2.
+
+26.10 **The Patricia-tree package's own behaviour** beyond the four operations the route table uses
+(add-keeping-existing returning the existing entry, address lookup = longest prefix match, access by
+index, remove by index, size, clear with a free procedure). In particular I did not verify that
+index order equals prefix order; the route table's comment claims entries are "stored in decreasing
+order of prefix length", which is a statement about the *lookup*, not necessarily about the index
+order the export of 16.3 walks.
+
+26.11 **IPv6 specifics.** Everything here is the IPv4 path. The IPv6 tree exists, the add/delete
+paths are family-generic, and the differences I verified are: no gateway of last resort, no default
+candidate lists, 128-bit keys, and the whole-table redistribute defect of 22.14. Anything else about
+IPv6 in the routing core is unverified.
+
+26.12 **VRF behaviour.** Every function in the route table has a VRF branch and I read the branch
+conditions (a VRF table short-circuits the resolved-routes check; a /0 route in a VRF *does* enter
+the tree; a VRF forces IBGP+EBGP redistribution from BGP) but not the VRF package. Out of scope and
+unverified.
+
+26.13 **Nothing in this document was executed.** The live simulator was reachable during this
+session but I did not build a scenario against it, so every number here comes from reading, not from
+observation. The acceptance tests of section 25 are therefore specifications of what our
+implementation must do, derived from the sources — not measurements of what the reference simulator
+did.
