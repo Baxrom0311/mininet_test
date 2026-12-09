@@ -1,0 +1,268 @@
+// ARRIVE: demultiplexing to the owning application, the application ICI, the receive
+// statistics and the silent drop of a datagram for an unbound port.
+// Acceptance test 4 of sim/docs/spec-udp-apps.md section 19.
+#include <catch2/catch_test_macros.hpp>
+
+#include <string>
+#include <vector>
+
+#include "harness.hpp"
+#include "netlab/udp/formats.hpp"
+
+using namespace netlab;
+using namespace netlab::udp;
+using namespace netlab::udp::testing;
+using namespace netlab::process;
+using namespace netlab::process::kp;
+
+namespace {
+// What an application saw of one delivered payload.
+struct Received {
+    std::uint64_t bits = 0;
+    std::string rem_addr, iface;
+    std::int64_t rem_port = 0, local_port = 0, tos = 0, intf_index = -999;
+    std::int64_t rem_addr_v4 = 0, iface_v4 = 0;
+    bool inet = false;
+};
+
+// Issues a CREATE_PORT, so that one application stub can bind several ports.
+int bind_port(ObjId udp_module, int port, bool inet) {
+    auto ici = op_ici_create(inet ? formats::udp_command_inet_name : formats::udp_command_v3_name);
+    if (!ici) return UDPC_IND_NONE;
+    (void)op_ici_attr_set_int64(*ici, "local_port", port);
+    (void)op_ici_attr_set_int64(*ici, "strm_index", UDPC_STRM_INDEX_UNSPEC);
+    (void)op_ici_attr_set_int64(*ici, "inet_support", inet ? 1 : 0);
+    (void)op_ici_attr_set_int64(*ici, "status", UDPC_IND_NONE);
+    (void)op_ici_install(*ici);
+    if (!op_intrpt_force_remote(UDPC_COMMAND_CREATE_PORT, udp_module)) return UDPC_IND_NONE;
+    const auto& a = op_kp_module()->installed_ici();
+    return a ? static_cast<int>(op_ici_attr_get_int64(*a, "status").value_or(UDPC_IND_NONE)) : UDPC_IND_NONE;
+}
+
+// Hands one datagram up to udp the way ip_encap does: the datagram on the stream from IP with
+// an inet_encap_ind (or ip_encap_ind_v4) ICI installed.
+void deliver_up(ObjId udp_module, int instrm, int src_port, int dest_port, std::uint64_t payload_bits,
+                const std::string& src, const std::string& iface, int tos, int intf_index, bool inet = true) {
+    auto ind = op_ici_create(inet ? formats::inet_encap_ind_name : formats::ip_encap_ind_v4_name);
+    if (!ind) return;
+    if (inet) {
+        (void)op_ici_attr_set_str(*ind, "src_addr", src);
+        (void)op_ici_attr_set_str(*ind, "interface_received", iface);
+        (void)op_ici_attr_set_str(*ind, "dest_addr", iface);
+    } else {
+        const auto a = InetAddress::parse(src).value_or(InetAddress::invalid());
+        const auto b = InetAddress::parse(iface).value_or(InetAddress::invalid());
+        (void)op_ici_attr_set_int64(*ind, "src_addr", a.to_ipv4_int());
+        (void)op_ici_attr_set_int64(*ind, "interface_received", b.to_ipv4_int());
+        (void)op_ici_attr_set_int64(*ind, "dest_addr", b.to_ipv4_int());
+    }
+    (void)op_ici_attr_set_int64(*ind, "Type of Service", tos);
+    (void)op_ici_attr_set_int64(*ind, "incoming_intf_index", intf_index);
+
+    auto payload = op_pk_create(payload_bits);
+    if (!payload) return;
+    auto dgram = op_pk_create_fmt(formats::udp_dgram_v2_name);
+    if (!dgram) return;
+    (void)op_pk_nfd_set_int64(*dgram, formats::fd_src_port, src_port);
+    (void)op_pk_nfd_set_int64(*dgram, formats::fd_dest_port, dest_port);
+    (void)op_pk_nfd_set_int64(*dgram, formats::fd_length,
+                              static_cast<std::int64_t>(8 + payload_bits / 8));
+    (void)op_pk_nfd_set_int64(*dgram, formats::fd_checksum, 0);
+    (void)op_pk_nfd_set_pkt(*dgram, formats::fd_data, std::move(*payload));
+    (void)op_ici_install(*ind);
+    (void)op_pk_deliver_forced(std::move(*dgram), udp_module, instrm);
+}
+
+// A node whose udp module is fed from a driver module standing in for ip_encap.
+class Driver final : public Process {
+public:
+    using Job = std::function<void(ObjId udp_module)>;
+    explicit Driver(std::shared_ptr<Job> job) : job_(std::move(job)) {}
+    static const FsmDef& table() {
+        static const FsmDef def = [] {
+            FsmDef d;
+            d.model = "driver";
+            d.initial = "init";
+            d.states = {{"init", false, "init", "init_exit", ""}, {"wait", false, "", "wait", ""}};
+            d.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "", "", "tr_1"}};
+            d.intrpts.begsim = true;
+            return d;
+        }();
+        return def;
+    }
+    const FsmDef& fsm() const override { return table(); }
+    void bind(Binder& b) override {
+        b.exec("init", &Driver::init_enter);
+        b.exec("init_exit", &Driver::init_exit);
+        b.exec("wait", &Driver::wait_exit);
+    }
+
+private:
+    void init_enter() {
+        const ObjId self = op_id_self().value_or(kInvalidObjId);
+        const ObjId node = op_topo_parent(self).value_or(kInvalidObjId);
+        (void)op_pro_registry_register("driver");
+        if (auto h = op_pro_self()) {
+            (void)op_pro_registry_attr_set(*h, "protocol", AttrValue{std::string(kProtocolIpEncap)});
+            (void)op_pro_registry_attr_set(*h, "node objid", AttrValue{static_cast<std::int64_t>(node)});
+            (void)op_pro_registry_attr_set(*h, "module objid", AttrValue{static_cast<std::int64_t>(self)});
+            (void)op_pro_registry_attr_set(*h, "primary address", AttrValue{std::string("10.0.0.1")});
+        }
+        (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
+    }
+    void init_exit() { (void)op_intrpt_schedule_self(SimTime::from_seconds(2), 1); }
+    void wait_exit() {
+        if (op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Self &&
+            op_intrpt_code().value_or(0) == 1) {
+            const ObjId self = op_id_self().value_or(kInvalidObjId);
+            const ObjId node = op_topo_parent(self).value_or(kInvalidObjId);
+            auto found =
+                oms::oms_pr_process_discover(node, "", {{"protocol", AttrValue{std::string(kProtocolUdp)}}});
+            if (found && !found->empty())
+                if (auto e = op_kp_network()->registry().entry(found->front())) (*job_)(e->module);
+            return;
+        }
+        if (op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Stream)
+            if (auto pk = op_pk_get(op_intrpt_strm().value_or(-1))) (void)op_pk_destroy(*pk);
+    }
+    std::shared_ptr<Job> job_;
+};
+
+struct Fixture {
+    NetworkConfig cfg{};
+    Network net{cfg};
+    std::vector<Received> got;
+    std::shared_ptr<AppHooks> hooks = std::make_shared<AppHooks>();
+    std::shared_ptr<Driver::Job> job = std::make_shared<Driver::Job>();
+    NodeModules n;
+
+    Fixture() {
+        (void)register_udp(net);
+        auto j = job;
+        (void)net.models().add("driver", [j] { return std::unique_ptr<Process>(std::make_unique<Driver>(j)); });
+        // Record every payload the application receives, with the ICI udp installed.
+        auto* out = &got;
+        hooks->take_packets = false;
+        hooks->on_intrpt = [out](Process&, const Interrupt& in) {
+            if (in.type != IntrptType::Stream) return;
+            Received r;
+            if (auto pk = op_pk_get(in.strm)) {
+                r.bits = pk->size_bits();
+                (void)op_pk_destroy(*pk);
+            }
+            if (auto ici = op_intrpt_ici(); ici && *ici) {
+                const packet::Ici& i = **ici;
+                r.inet = op_ici_format(i).value_or(std::string{}) == formats::udp_command_inet_name;
+                if (r.inet) {
+                    r.rem_addr = op_ici_attr_get_str(i, "rem_addr").value_or(std::string{});
+                    r.iface = op_ici_attr_get_str(i, "interface received").value_or(std::string{});
+                } else {
+                    r.rem_addr_v4 = op_ici_attr_get_int64(i, "rem_addr").value_or(0);
+                    r.iface_v4 = op_ici_attr_get_int64(i, "interface received").value_or(0);
+                }
+                r.rem_port = op_ici_attr_get_int64(i, "rem_port").value_or(0);
+                r.local_port = op_ici_attr_get_int64(i, "local_port").value_or(0);
+                r.tos = op_ici_attr_get_int64(i, "Type of Service").value_or(0);
+                r.intf_index = op_ici_attr_get_int64(i, "incoming_intf_index").value_or(-999);
+            }
+            std::lock_guard lk(log_mutex());
+            out->push_back(std::move(r));
+        };
+    }
+    void build() {
+        register_test_models(net, "app", hooks);
+        n.node = *net.add_node("host", 0);
+        net.set_attr(n.node, "Primary IP Address", AttrValue{std::string("10.0.0.1")});
+        ModuleAttrs a;
+        a.process_model = "app";
+        n.app = *net.add_module(n.node, "application", ModuleKind::Processor, a);
+        a.process_model = std::string(kUdpModel);
+        n.udp = *net.add_module(n.node, "udp", ModuleKind::Processor, a);
+        a.process_model = "driver";
+        n.ip = *net.add_module(n.node, "ip_encap", ModuleKind::Processor, a);
+        StreamAttrs s;
+        s.src_index = 0;
+        s.dest_index = 0;
+        (void)net.add_stream(n.app, n.udp, s);
+        (void)net.add_stream(n.udp, n.app, s);
+        s.src_index = 1;
+        s.dest_index = 0;
+        (void)net.add_stream(n.udp, n.ip, s);
+        s.src_index = 0;
+        s.dest_index = 1;
+        (void)net.add_stream(n.ip, n.udp, s);
+    }
+};
+}  // namespace
+
+TEST_CASE("a datagram is demultiplexed to the port's owner with a filled ICI") {
+    Fixture f;
+    f.hooks->wake_at = SimTime::from_seconds(1);
+    ObjId udp_mod = kInvalidObjId;
+    f.hooks->on_wake = [&](Process&) {
+        CHECK(bind_port(udp_mod, 5000, true) == UDPC_IND_SUCCESS);
+        CHECK(bind_port(udp_mod, 5001, false) == UDPC_IND_SUCCESS);
+    };
+    *f.job = [](ObjId udp) {
+        deliver_up(udp, 1, 6000, 5000, 8000, "192.0.2.9", "10.0.0.1", 4, 2);
+        deliver_up(udp, 1, 6001, 5001, 800, "192.0.2.10", "10.0.0.1", 5, 3, /*inet=*/false);
+    };
+    f.build();
+    udp_mod = f.n.udp;
+    REQUIRE(f.net.run_until(SimTime::from_seconds(3)));
+
+    REQUIRE(f.got.size() == 2);
+    const Received& a = f.got[0];
+    CHECK(a.inet);
+    CHECK(a.bits == 8000);  // the payload alone; the UDP header was thrown away
+    CHECK(a.rem_addr == "192.0.2.9");
+    CHECK(a.iface == "10.0.0.1");
+    CHECK(a.rem_port == 6000);
+    CHECK(a.local_port == 5000);
+    CHECK(a.tos == 4);
+    CHECK(a.intf_index == 2);
+
+    // The second block asked for the IPv4-integer form, so it gets integers.
+    const Received& b = f.got[1];
+    CHECK_FALSE(b.inet);
+    CHECK(b.rem_addr_v4 == InetAddress{netaddr::Ipv4Address{192, 0, 2, 10}}.to_ipv4_int());
+    CHECK(b.iface_v4 == InetAddress{netaddr::Ipv4Address{10, 0, 0, 1}}.to_ipv4_int());
+    CHECK(b.local_port == 5001);
+    CHECK(b.tos == 5);
+
+    auto pkts = stat(f.net, f.n.udp, "UDP.Traffic Received (Packets/Sec)");
+    auto bytes = stat(f.net, f.n.udp, "UDP.Traffic Received (Bytes/Sec)");
+    REQUIRE(pkts.size() == 4);
+    CHECK(pkts[0].value == 1.0);
+    CHECK(pkts[1].value == 0.0);
+    REQUIRE(bytes.size() == 4);
+    CHECK(bytes[0].value == 1008.0);  // header included
+    CHECK(bytes[1].value == 0.0);
+    CHECK(bytes[2].value == 108.0);
+}
+
+TEST_CASE("a datagram for an unbound port is counted and then dropped") {
+    Fixture f;
+    f.hooks->wake_at = SimTime::from_seconds(1);
+    ObjId udp_mod = kInvalidObjId;
+    f.hooks->on_wake = [&](Process&) { CHECK(bind_port(udp_mod, 5000, true) == UDPC_IND_SUCCESS); };
+    *f.job = [](ObjId udp) {
+        deliver_up(udp, 1, 6000, 7777, 8000, "192.0.2.9", "10.0.0.1", 0, 0);  // nothing bound
+        deliver_up(udp, 1, 6000, 5000, 800, "192.0.2.9", "10.0.0.1", 0, 0);   // bound
+    };
+    f.build();
+    udp_mod = f.n.udp;
+    REQUIRE(f.net.run_until(SimTime::from_seconds(3)));
+
+    // Only the second datagram reached the application; both were counted as received.
+    REQUIRE(f.got.size() == 1);
+    CHECK(f.got[0].local_port == 5000);
+    CHECK(stat(f.net, f.n.udp, "UDP.Traffic Received (Packets/Sec)").size() == 4);
+
+    // The drop is silent apart from the log entry: no ICMP port unreachable exists in this model.
+    bool logged = false;
+    for (const auto& line : f.net.logs())
+        if (line.find("no application bound to local port 7777") != std::string::npos) logged = true;
+    CHECK(logged);
+    CHECK(f.net.errors().empty());
+}
