@@ -1,0 +1,9 @@
+#schema	netlab-validation-ci/1
+#columns	case	statistic	source	n	mean	stddev	reference	difference	rel_diff	band	p_diff	p_equiv	verdict
+demo-ready	l1|link.throughput (bits/sec)|sum-per-time	analytic	5	100	0.395285	100	0	0	5	1	4.64869e-06	pass
+demo-ready	h2.sink|Sink.Delay (sec)|mean	opnet	5	0.3	0.00790569	0.3004	-0.0004	-0.00133156	0.03004	0.929465	0.000106465	pass
+demo-ready	h2.sink|Sink.Broken (sec)|mean	analytic	5	5	0.0790569	1	4	4	0.05	3.6602e-08	1	fail
+demo-exact	l1|link.throughput (bits/sec)|sum-per-time	analytic	2	1000	0	1000	0	0	1e-09	na	na	pass
+demo-pending	x.y|Some.Statistic (sec)|mean	none	0	0	0	0	0	0	0	na	na	no-reference
+#counts	pass=3	fail=1	inconclusive=0	no_reference=1	error=0
+#verdict	fail

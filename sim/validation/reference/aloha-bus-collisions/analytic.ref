@@ -1,0 +1,17 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case aloha-bus-collisions
+source analytic
+meta derivation Unslotted (pure) ALOHA. All taps sit at the same bus position, so a reception is destroyed exactly when another transmission overlaps it and the vulnerability period is two packet times. With offered load G in packets per packet time, the probability that a tagged transmission survives is exp(-2G): useful throughput S = G exp(-2G) and loss ratio 1 - exp(-2G).
+meta parameters 120 stations, 1024-bit packets at 1 Mbit/s (packet time T = 1.024 ms), G = 0.4, so each station offers G/(N*T) = 3.2552 packets/s and is busy 0.33% of the time.
+meta throughput S/T = 0.4 * exp(-0.8) / 0.001024 = 175.519 packets/s accepted at the monitor.
+meta loss 1 - exp(-0.8) = 0.550671.
+meta caveat The closed form assumes a Poisson offered process. The real offered process is the superposition of 120 renewal processes whose gaps are at least one packet time, which collides slightly less often than Poisson; the resulting bias is below 1% at G = 0.4 (throughput high, loss low) and in the same direction for every seed. The equivalence bands (3% and 2%) are sized for it, so this case tests the collision mechanism and the vulnerability period rather than the ALOHA formula to high precision.
+meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes both numbers from the case parameters.
+meta author netlab validate module, 2026-12-09
+
+value "mon.rx.channel [0]|bus receiver.packet loss ratio|mean" 0.55067103588277844
+
+value "mon.rx.channel [0]|bus receiver.throughput (packets/sec)|sum-per-time" 175.51912660828967

@@ -1,0 +1,45 @@
+netlab validation report
+========================
+
+method: per-seed replications, Welch/one-sample t-test for a difference plus TOST for
+        equivalence inside the declared band (see sim/docs/validation.md)
+
+case demo-ready  [FAIL]
+  A case with both kinds of reference
+  seeds 5   window 10 .. 100 s   partitions 2   threads 4   level 0.95
+
+  statistic                                               source         reference          ours    rel.diff      band  verdict
+  l1|link.throughput (bits/sec)|sum-per-time              analytic             100           100          0%         5  pass
+      note: equivalent within the band
+      ours: n=5 sd=0.395285 ci=[99.5092, 100.491] min/median/max=99.5/100/100.5
+      tests: difference p=1  equivalence p=4.64869e-06  alpha=0.05
+  h2.sink|Sink.Delay (sec)|mean                           opnet             0.3004           0.3  -0.133156%   0.03004  pass
+      note: equivalent within the band
+      ours: n=5 sd=0.00790569 ci=[0.290184, 0.309816] min/median/max=0.29/0.3/0.31
+      ref:  n=5 sd=0.00572713 ci=[0.293289, 0.307511]
+      tests: difference p=0.929465  equivalence p=0.000106465  alpha=0.05
+  h2.sink|Sink.Broken (sec)|mean                          analytic               1             5        400%      0.05  fail
+      note: means differ significantly and the point estimate is outside the band
+      ours: n=5 sd=0.0790569 ci=[4.90184, 5.09816] min/median/max=4.9/5/5.1
+      tests: difference p=3.6602e-08  equivalence p=1  alpha=0.05
+  ! l1|link.throughput (bits/sec)|sum-per-time: compared against analytic ground truth
+
+case demo-exact  [PASS]
+  A deterministic case
+  seeds 2   window 0 .. 10 s   partitions 1   threads 1   level 0.95
+
+  statistic                                               source         reference          ours    rel.diff      band  verdict
+  l1|link.throughput (bits/sec)|sum-per-time              analytic            1000          1000          0%     1e-09  pass
+      note: deterministic quantity (zero variance on every side): exact comparison against the band
+      ours: n=2 sd=0 ci=[1000, 1000] min/median/max=1000/1000/1000
+
+case demo-pending  [NO-REFERENCE]
+  A case waiting for a module
+  pending: the fictional module is not available yet
+
+  statistic                                               source         reference          ours    rel.diff      band  verdict
+  x.y|Some.Statistic (sec)|mean                           none                   -             -           -         -  no-reference
+      note: case is pending: the fictional module is not available yet
+
+summary: 3 pass, 1 fail, 0 inconclusive, 1 without reference, 0 error
+verdict: FAIL

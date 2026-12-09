@@ -1,0 +1,136 @@
+#pragma once
+// Parsers for the text that the reference simulator's batch tools produce.
+//
+// The reference simulator writes its results into binary containers and ships converters that turn
+// them into tab-separated text. We never read the binary containers (and never store them): the
+// scripts under sim/tools/opnet/ run the converter inside the VM and write its *text* output into
+// a staging file, prefixed with a provenance block of our own. That block records the exact
+// converter invocation and - crucially - the column-format string the converter was told to use,
+// so the parser never has to guess a column layout:
+//
+//   #!netlab-opnet-export 1
+//   #@tool     op_cvov
+//   #@mode     vector_header
+//   #@format   HOSF#tT-vs
+//   #@net_name <project>-<scenario>-DES-1
+//   #@seed     128
+//   #@date     2026-12-09T12:34:56Z
+//   #@selection probe=C:\\...\\mm1.pb.m        (or: gstats)
+//   #@window   200 2000
+//   #@command  <the converter command line, verbatim>
+//   <tab-separated rows exactly as the converter printed them>
+//
+// `#@selection` records how the run was told to record vectors at all (a probe file, or "record
+// every global statistic"); `#@window` records the simulated interval the export was clipped to,
+// in seconds, and is what lets a summary export stand for a measurement window.
+//
+// Column letters are the converter's own vocabulary (read off its built-in preference help on the
+// real installation, see sim/docs/validation.md). The two format strings do *not* share a
+// vocabulary, and the parser checks each against its own set:
+//   * the data format accepts H hierarchical name, O object name, S statistic name, R report,
+//     F file name, d date, h time of day, a annotation, # element count - one preamble line each;
+//   * the header format accepts those plus the numeric columns t min time, T max time, m (also
+//     printed as n) min value, M max value, [ first value, ] last value, e expected value,
+//     - sample mean, v variance, s standard deviation, and a space meaning "one filler column".
+//     The tool's help says F is required before any of the numeric columns is printed.
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "netlab/validate/error.hpp"
+#include "netlab/validate/reduction.hpp"
+#include "netlab/validate/reference.hpp"
+
+namespace netlab::validate {
+
+inline constexpr int kExportFormatVersion = 1;
+
+enum class ExportMode : std::uint8_t {
+    VectorHeader,  // one summary row per statistic (op_cvov -vector_header)
+    VectorData,    // the sample series themselves (op_cvov -vector_data)
+    ScalarText,    // the scalar container converted to text (op_cvos -to_text)
+};
+
+std::string_view to_string(ExportMode m);
+Result<ExportMode> export_mode_from_string(std::string_view s);
+
+struct ExportHeader {
+    int version = kExportFormatVersion;
+    std::string tool;
+    ExportMode mode = ExportMode::VectorHeader;
+    std::string format;  // column-format string the converter was given (VectorHeader only)
+    std::string net_name;
+    std::string command;
+    std::string date;
+    std::uint64_t seed = 0;
+    bool has_seed = false;
+    // How the run was told to record the statistics ("probe=<file>" or "gstats"): a batch run
+    // records no vectors at all unless one of the two was asked for, so a staging file that does
+    // not say which was used cannot be audited.
+    std::string selection;
+    // The simulated interval the export was clipped to, in seconds. A summary export (one row per
+    // statistic) carries whole-*file* numbers, so it can only stand for a measurement window if
+    // the export itself was clipped to that window; this is where that is recorded.
+    double window_start = 0, window_end = 0;
+    bool has_window = false;
+    std::vector<std::pair<std::string, std::string>> extra;
+};
+
+// One summary row of a statistic.
+struct VectorHeaderRow {
+    std::string hierarchical, object, statistic, report, file, date, time_of_day, annotation;
+    std::optional<double> count, t_min, t_max, v_min, v_max, first, last, expected, mean, variance, stddev;
+};
+
+// One sample series.
+struct VectorSeries {
+    std::string hierarchical, object, statistic;
+    std::vector<Sample> samples;
+};
+
+struct ScalarRow {
+    std::string name;
+    double value = 0;
+};
+
+struct ExportDocument {
+    ExportHeader header;
+    std::vector<VectorHeaderRow> rows;     // VectorHeader
+    std::vector<VectorSeries> series;      // VectorData
+    std::vector<ScalarRow> scalars;        // ScalarText
+};
+
+// Parses the provenance block alone (used to validate a staging file before the heavy work).
+Result<ExportHeader> parse_export_header(std::string_view text);
+
+// Parses a complete staging file; the mode in the provenance block selects the body parser.
+// Strict: a row whose column count differs from the declared format, a non-numeric value in a
+// numeric column or a missing provenance field is Errc::Parse with the line number.
+Result<ExportDocument> parse_export(std::string_view text);
+Result<ExportDocument> load_export(const std::filesystem::path& file);
+
+// Maps a statistic of the reference simulator onto one of our numbers.
+struct StatMapping {
+    std::string opnet_pattern;  // hierarchical pattern: '*' = any one item, '...' = any prefix/suffix
+    StatKey key;
+};
+
+// True when `pattern` matches the dot-separated hierarchical `name`. '*' matches exactly one
+// item, a leading or trailing '...' matches any number of items (this is the pattern language of
+// the converter's own statistic filter, so a case can hand the same pattern to both sides).
+bool hierarchical_match(std::string_view pattern, std::string_view name);
+
+// Folds a set of staging documents (one per seed) into a reference set.
+//
+// VectorData documents are reduced with our own reduce() over `w`, so the reference number and our
+// number are produced by identical arithmetic. VectorHeader documents can only serve the
+// reductions that the converter's summary columns express directly (Mean, Count, Min, Max, Last
+// and Sum = mean * count); anything else is refused with a message naming the statistic, because
+// the summary columns cover the whole file and not the measurement window.
+Result<ReferenceSet> build_reference(const std::string& case_id, const std::vector<ExportDocument>& docs,
+                                     const std::vector<StatMapping>& mappings, const Window& w);
+
+}  // namespace netlab::validate

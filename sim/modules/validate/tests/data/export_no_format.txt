@@ -1,0 +1,10 @@
+#!netlab-opnet-export 1
+#@tool     op_cvov
+#@mode     vector_data
+#@net_name demo
+#@seed     1
+top.a.b
+b
+b
+1
+1	1

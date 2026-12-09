@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Run one scenario of the reference simulator for one seed and export the chosen statistics as
+# text, into a staging file our parser understands.
+#
+# usage: fetch_reference.sh <net_name> <seed> <duration_s> <mode> <patterns> <out_file> \
+#                           [timeout_s] [selection] [window]
+#
+#   net_name    the scenario identifier the batch runner takes (<project>-<scenario>)
+#   seed        the seed to run
+#   duration_s  simulated seconds
+#   mode        vector_data | vector_header | scalar_text
+#   patterns    hierarchical statistic patterns, separated by ';'
+#   out_file    where the staging file is written (on this machine)
+#   timeout_s   how long the VM may take for the run (default 1800)
+#   selection   how the run records statistics: 'probe=<.pb.m file in the VM>' or 'gstats'.
+#               Required: the batch runner collects vectors only for the probes of a probe file
+#               ('probe' defaults to "") or for every global statistic ('record_gstats' defaults
+#               to FALSE), so a run without either produces an empty result container and the
+#               conversion step would fail after a full-length simulation.
+#   window      '<start>:<end>' in simulated seconds. A summary export (vector_header) and a
+#               scalar export carry whole-file numbers, so they are clipped to this interval
+#               (-vector_min_time/-vector_max_time) and the interval is recorded in the staging
+#               header. The series export is deliberately *not* clipped: the harness reduces it
+#               over the window itself and needs the sample before the window start for a
+#               time average.
+#
+# NETLAB_DRY_RUN=1 prints the batch commands instead of running them, which is how the command
+# construction is tested without a VM.
+#
+# The three steps are: run the scenario, convert its result container to text inside the VM (the
+# converters write into the shared folder), then prepend our provenance block. Nothing binary ever
+# leaves the VM and nothing of the simulator's own files enters the repository.
+set -u
+dir=$(cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=lib.sh
+. "$dir/lib.sh"
+
+[ "$#" -ge 6 ] || nl_die "usage: fetch_reference.sh <net_name> <seed> <duration_s> <mode> <patterns> <out_file> [timeout_s]" 64
+net_name="$1"
+seed="$2"
+duration="$3"
+mode="$4"
+patterns="$5"
+out_file="$6"
+timeout="${7:-1800}"
+selection="${8:-}"
+window="${9:-}"
+
+case "$selection" in
+  probe=?*) probe_file=${selection#probe=}; record_gstats="" ;;
+  gstats)   probe_file=""; record_gstats=TRUE ;;
+  "")       nl_die "no statistic selection: pass 'probe=<file.pb.m>' or 'gstats' (a batch run records no vectors at all without one, so the export would be empty)" 64 ;;
+  *)        nl_die "unknown selection '$selection' (probe=<file.pb.m> | gstats)" 64 ;;
+esac
+
+win_start=""
+win_end=""
+if [ -n "$window" ]; then
+  case "$window" in
+    *:*) win_start=${window%%:*}; win_end=${window##*:} ;;
+    *)   nl_die "window must be '<start>:<end>' in seconds, got '$window'" 64 ;;
+  esac
+  [ -n "$win_start" ] && [ -n "$win_end" ] || nl_die "window must be '<start>:<end>' in seconds, got '$window'" 64
+fi
+
+case "$mode" in
+  vector_data) format="$NETLAB_FORMAT_VECTOR_DATA" ;;
+  vector_header) format="$NETLAB_FORMAT_VECTOR_HEADER" ;;
+  scalar_text) format="" ;;
+  *) nl_die "unknown mode '$mode' (vector_data|vector_header|scalar_text)" 64 ;;
+esac
+
+# One result set per (scenario, seed) so concurrent captures cannot collide.
+tag="${net_name}-s${seed}"
+vm_ov="$NETLAB_STAGE_UNC\\$tag.ov"
+# The converter's `m` preference is a *base name*, not a file name: "names without -DES-<run#>
+# refer to all matching files", so the extension must not be there (and the base name also picks up
+# the -DES-<n> suffix the runner appends to its output set).
+vm_ov_base="$NETLAB_STAGE_UNC\\$tag"
+vm_txt="$NETLAB_STAGE_UNC\\$tag.txt"
+vm_log="$NETLAB_STAGE_UNC\\$tag.log"
+
+# --- step 1: the run -----------------------------------------------------------------------------
+run_cmd="$(nl_exe op_runsim) -net_name \"$net_name\" -duration $duration -seed $seed"
+run_cmd="$run_cmd -kernel_type optimized -ov_file \"$vm_ov\" -log_file \"$vm_log\" -noprompt"
+# Without one of these the run records nothing we could export.
+if [ -n "$probe_file" ]; then
+  run_cmd="$run_cmd -probe \"$probe_file\""
+else
+  run_cmd="$run_cmd -record_gstats $record_gstats"
+fi
+
+# --- step 2: the conversion ----------------------------------------------------------------------
+pat_args=""
+if [ -n "$patterns" ]; then
+  # `vector_patterns` is a <string list> preference, and a list preference takes ONE
+  # comma-separated value on the command line: a repeated '-vector_patterns p' pair is a second
+  # assignment of the same preference, so only the last pattern would survive and every other
+  # statistic would come back missing. (The help documents the pattern language but not the list
+  # separator, so this is the likelier of the two forms rather than a verified fact - the staging
+  # header records the exact argument, and build_reference() refuses an export in which a mapping
+  # matches nothing, so a wrong guess shows up as a named error and not as silent data loss.)
+  pat_list=""
+  old_ifs="$IFS"
+  IFS=';'
+  for p in $patterns; do
+    [ -n "$p" ] || continue
+    case "$p" in
+      *,*) IFS="$old_ifs"; nl_die "pattern '$p' contains a comma, which separates the items of the converter's string list" 64 ;;
+    esac
+    if [ -z "$pat_list" ]; then pat_list="$p"; else pat_list="$pat_list,$p"; fi
+  done
+  IFS="$old_ifs"
+  [ -n "$pat_list" ] && pat_args=" -vector_patterns \"$pat_list\""
+fi
+
+# A summary or scalar export has to be clipped to the measurement window: its columns describe the
+# whole file, so an unclipped export would answer with whole-run numbers that still contain the
+# warm-up the case discards.
+clip_args=""
+if [ -n "$win_start" ]; then
+  clip_args=" -vector_min_time $win_start -vector_max_time $win_end"
+fi
+
+case "$mode" in
+  vector_data)
+    # Not clipped on purpose (see the usage note): the harness reduces the series itself.
+    conv_tool=op_cvov
+    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov_base\" -vector_data -vector_data_format $format"
+    conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$pat_args"
+    stage_window=""
+    ;;
+  vector_header)
+    conv_tool=op_cvov
+    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov_base\" -vector_header -vector_header_format $format"
+    conv_cmd="$conv_cmd -output_file_path \"$vm_txt\" -time_precision 17 -data_precision 17$clip_args$pat_args"
+    if [ -n "$win_start" ]; then stage_window="$win_start $win_end"; else stage_window=""; fi
+    ;;
+  *)
+    # Scalars live *in the output-vector container* - no batch tool has an os_file/scalar_file
+    # preference, and op_runsim's own help says it records scalars "in the .ov file". So the batch
+    # route to scalars is op_cvov -scalar, not op_cvos: that converter reads the separate .os
+    # container, which only the GUI's scalar collection produces. See sim/docs/validation.md.
+    conv_tool=op_cvov
+    conv_cmd="$(nl_exe op_cvov) -m \"$vm_ov_base\" -scalar -output_file_path \"$vm_txt\""
+    conv_cmd="$conv_cmd -data_precision 17$clip_args$pat_args"
+    if [ -n "$win_start" ]; then stage_window="$win_start $win_end"; else stage_window=""; fi
+    ;;
+esac
+
+if [ "$NETLAB_DRY_RUN" = "1" ]; then
+  nl_vm "mkdir \"$NETLAB_STAGE_UNC\" 2>nul" 10
+  nl_vm "$run_cmd" "$timeout"
+  nl_vm "$conv_cmd" 300
+  printf 'OUT> %s\n' "$out_file"
+  printf 'HEADER>\n'
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window"
+  exit 0
+fi
+
+nl_need_winrun
+mkdir -p "$NETLAB_STAGE_LINUX" || nl_die "cannot create the staging directory $NETLAB_STAGE_LINUX"
+rm -f "$NETLAB_STAGE_LINUX/$tag.txt"
+
+nl_vm "mkdir \"$NETLAB_STAGE_UNC\" 2>nul" 20 >/dev/null
+
+run_out=$(nl_vm "$run_cmd" "$timeout")
+case "$run_out" in
+  *"not set"*|*rror*|*ERROR*|*Abort*)
+    printf 'netlab-opnet: the run of %s (seed %s) failed:\n%s\n' "$net_name" "$seed" "$run_out" >&2
+    exit 4
+    ;;
+esac
+if [ -z "$run_out" ]; then
+  printf 'netlab-opnet: the VM produced no output for the run of %s (seed %s); is the poller still alive?\n' \
+    "$net_name" "$seed" >&2
+  exit 3
+fi
+
+conv_out=$(nl_vm "$conv_cmd" 300)
+if [ ! -s "$NETLAB_STAGE_LINUX/$tag.txt" ]; then
+  printf 'netlab-opnet: the converter produced no text for %s (seed %s):\n%s\n' "$net_name" "$seed" "$conv_out" >&2
+  exit 5
+fi
+
+mkdir -p "$(dirname -- "$out_file")" || nl_die "cannot create the output directory for $out_file"
+{
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window"
+  # Strip the carriage returns the VM adds; keep everything else byte for byte.
+  tr -d '\r' < "$NETLAB_STAGE_LINUX/$tag.txt"
+} > "$out_file" || nl_die "cannot write $out_file"
+
+rm -f "$NETLAB_STAGE_LINUX/$tag.txt"
+printf 'wrote %s\n' "$out_file"
