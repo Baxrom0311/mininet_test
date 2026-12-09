@@ -191,7 +191,7 @@ const std::vector<KpCoverageRow> kRows = {
     {"stat", "op_stat_obj_reg", U, true, 109, ""},
     {"stat", "op_stat_dim_size_get", U, true, 111, ""},
     {"stat", "op_stat_obj_dim_size_get", U, true, 3, ""},
-    {"stat", "op_stat_rename", U, true, 82, ""},
+    {"stat", "op_stat_rename", I, true, 82, "sets a display name; the registration name stays the series key"},
     {"stat", "op_stat_read", I, false, 1, "our addition: last value written to our own statistic"},
     // sim
     {"sim", "op_sim_time", I, true, 3636, "SimTime (picoseconds)"},

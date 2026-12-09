@@ -141,12 +141,18 @@ public:
     };
     struct StatRec {
         std::string name;
+        // The display name a model gave the statistic with op_stat_rename. Empty means "use
+        // `name`". The registration name stays the series key, so an already-written series is
+        // never orphaned by a rename; BGP registers two names with four indices each and renames
+        // the per-message-type indices (sim/docs/spec-bgp.md 16.1).
+        std::string display_name;
         StatScope scope = StatScope::Local;
         int dim_index = kStatIndexNone;
         std::vector<Sample> samples;
         double last = 0;
         bool written = false;
         std::string annotation;
+        const std::string& shown_name() const { return display_name.empty() ? name : display_name; }
     };
     struct LogHandle {
         std::string category, subcategory;
@@ -239,6 +245,8 @@ public:
     KpStatus stat_write(const Stathandle& h, double v, SimTime t);
     bool stat_valid(const Stathandle& h) const;
     KpStatus stat_annotate(const Stathandle& h, std::string_view text);
+    // op_stat_rename: gives the statistic a display name without changing its series key.
+    KpStatus stat_rename(const Stathandle& h, std::string_view display_name);
     const std::vector<StatRec>& stats() const { return stats_; }
     const StatRec* find_stat(std::string_view name, int index = kStatIndexNone,
                              StatScope scope = StatScope::Local) const;

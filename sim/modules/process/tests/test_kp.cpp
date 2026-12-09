@@ -460,6 +460,45 @@ TEST_CASE("statistics: local/global merge, scalars, annotation, results written 
     std::filesystem::remove_all(dir);
 }
 
+TEST_CASE("op_stat_rename gives a display name without changing the series key") {
+    // The pattern BGP needs (sim/docs/spec-bgp.md 16.1): one registered name with several
+    // indices, each index renamed to its own display name.
+    Network net({.seed = 1});
+    auto a = add_scripted(net, "a");
+    const ObjId m = add_proc(net, "n1", "a", "a");
+    std::vector<int> failed;
+    a->on_init = [&](Process&) {
+        auto total = *op_stat_reg("BGP.Traffic Sent (packets/sec)", 0, OPC_STAT_LOCAL);
+        auto updates = *op_stat_reg("BGP.Traffic Sent (packets/sec)", 1, OPC_STAT_LOCAL);
+        if (!op_stat_rename(total, "Traffic Sent (packets/sec)")) failed.push_back(__LINE__);
+        if (!op_stat_rename(updates, "Updates Sent (packets/sec)")) failed.push_back(__LINE__);
+        if (!op_stat_write(updates, 1.0)) failed.push_back(__LINE__);
+        if (!op_stat_write(updates, 0.0)) failed.push_back(__LINE__);
+        // An invalid handle and an empty name are refused.
+        if (op_stat_rename(Stathandle{}, "x")) failed.push_back(__LINE__);
+        if (op_stat_rename(total, "")) failed.push_back(__LINE__);
+    };
+    REQUIRE(net.run_until(sec(1)));
+    INFO("failed check lines: " << [&] { std::string t; for (int l : failed) t += std::to_string(l) + " "; return t; }());
+    CHECK(failed.empty());
+    const ProcessorModule* mod = net.module(m);
+    REQUIRE(mod != nullptr);
+    const auto* t0 = mod->find_stat("BGP.Traffic Sent (packets/sec)", 0);
+    const auto* t1 = mod->find_stat("BGP.Traffic Sent (packets/sec)", 1);
+    REQUIRE(t0 != nullptr);
+    REQUIRE(t1 != nullptr);
+    CHECK(t0->display_name == "Traffic Sent (packets/sec)");
+    CHECK(t0->shown_name() == "Traffic Sent (packets/sec)");
+    CHECK(t1->shown_name() == "Updates Sent (packets/sec)");
+    // The registration name is still the key, so the already-written series is not orphaned.
+    CHECK(t1->name == "BGP.Traffic Sent (packets/sec)");
+    REQUIRE(net.local_stat(m, "BGP.Traffic Sent (packets/sec)", 1));
+    CHECK(net.local_stat(m, "BGP.Traffic Sent (packets/sec)", 1)->size() == 2);
+    // A statistic that was never renamed shows its registration name.
+    const auto* plain = mod->find_stat("BGP.Traffic Sent (packets/sec)", 0);
+    CHECK(plain->name == "BGP.Traffic Sent (packets/sec)");
+}
+
 TEST_CASE("typed indexed-field KPs, queue timestamps, stream indices and the new scalars") {
     Network net({.seed = 1});
     auto a = add_scripted(net, "a");
