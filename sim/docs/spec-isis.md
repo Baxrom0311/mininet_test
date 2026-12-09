@@ -42,7 +42,7 @@ show). Unmarked rows of a table inherit the marking stated for that table.
 | `[log.ex]` | `isis/isis_notif_log_support.ex.c` (17 130 bytes) | handle creation and all seven writers read |
 | `[pk]` | `isis/isis_pdu.pk.m` (3 387 bytes, binary) | decoded with `strings`/`xxd`: 3 fields |
 | `[ici]` | `isis/isis_pkt_rcvd.ic.m` (537 bytes, binary) | decoded: 1 field |
-| `[attr]` | `isis/isis.pr.m` (395 121 bytes, binary) | attribute interface and statistic declarations decoded with `strings -n 2` in file order plus targeted `xxd`; symbolic defaults, integer ranges and IEEE-754 big-endian doubles decoded by hand |
+| `[attr]` | `isis/isis.pr.m` (395 121 bytes, binary) | attribute interface decoded with `strings -n 1`/`-n 2` in file order plus targeted `xxd`; symbolic defaults, integer ranges and IEEE-754 big-endian doubles decoded by hand. The file holds **no** statistic interface — see §18.1 |
 | `[vm]` | live install, `~/bin/winrun` into the Windows 7 VM | directory listings of `models/std/isis` and `models/std`, one NetDoctor rule file |
 | `inferred` | not in the files | marked UNVERIFIED wherever it appears |
 
@@ -2499,34 +2499,45 @@ triggers; nothing uses a stat wire or an interrupt port. **VERIFIED** throughout
 
 ## 18. Statistics
 
-### 18.1 What the process model declares — **VERIFIED** `[attr]`
+### 18.1 Where the statistic names come from — **VERIFIED** `[attr]`, `[root.c]`, node model
 
-| statistic | group | mode | draw style | written by the model? |
-|---|---|---|---|---|
-| `Router Convergence Activity` | `ISIS` | local, normal | square-wave | **yes**, by the OMS convergence package |
-| `Router Convergence Duration` | `ISIS` | local, normal | discrete | **yes**, same |
-| `Traffic Received (bits/sec)` | `ISIS` | local, bucket/default total/sum_time | linear | **no** |
-| `Traffic Sent (bits/sec)` | `ISIS` | local, bucket/default total/sum_time | linear | **no** |
-| `Traffic Received (bits/sec)` | `ISIS Process` | local, bucket/default total/sum_time | linear | **no** |
-| `Traffic Sent (bits/sec)` | `ISIS Process` | local, bucket/default total/sum_time | linear | **no** |
-| `Network Convergence Activity` | `ISIS` | **global**, normal | square-wave | **yes**, by the package |
-| `Network Convergence Duration (sec)` | `ISIS` | **global**, normal | discrete | **yes**, same |
-| `Traffic Sent (bits/sec)` | `ISIS` | **global**, bucket/default total/sum_time | linear | **no** |
+The `isis` process model declares **no statistics of its own**. Its statistic interface in
+`isis.pr.m` is empty: a `strings` pass over the whole 395 KB file finds no statistic name anywhere
+outside the embedded C code block — no `Traffic Sent (bits/sec)`, no `Traffic Received (bits/sec)`,
+no `Convergence`. And the code registers none: there is no `op_stat_reg`, `op_stat_write` or
+`Stathandle` in any of the fourteen `.ex.c` files or three `.pr.c` files of the IS-IS directory.
+**VERIFIED** `[attr]` (`strings -n 2` over the whole file) and a grep over
+`~/opnet_std/std/isis/*.c` (zero hits for all three identifiers).
 
-The four traffic statistics are declared and **never written**: there is no `op_stat_reg`,
-`op_stat_write` or `Stathandle` anywhere in the fourteen `.ex.c` files and three `.pr.c` files of the
-IS-IS directory, and no other model writes a statistic whose name starts with `ISIS.`.
-**VERIFIED** by a grep over `~/opnet_std/std/isis/*.c` (zero hits for all three names) and over
-`~/opnet_std/std` for the full statistic names (zero hits).
+So IS-IS has exactly two sources of statistics, and neither is the process model's own interface:
 
-Node models promote them as (**VERIFIED** `ethcoax/ethcoax2_slip8_gtwy_adv.nd.m`):
+1. **The OMS convergence package**, which IS-IS hands four statistic names to when it registers
+   (§18.2). The package owns the registration and the writing; the names are
+   `ISIS.Router Convergence Duration` and `ISIS.Router Convergence Activity` (per router) and
+   `ISIS.Network Convergence Duration (sec)` and `ISIS.Network Convergence Activity` (global).
+   **VERIFIED** `[root.c]` (`convergence_stat_names` / `parent_convergence_stat_names`), and a grep
+   for `ISIS.Network Convergence` over the whole standard library finds only `isis.pr.c`.
+2. **The node model's statistic promotion**, which names six module statistics on the `isis` module
+   and supplies every display property. These are the rows a results file will show. **VERIFIED**
+   `ethcoax/ethcoax2_slip8_gtwy_adv.nd.m`:
 
-| promoted name | displayed as | group |
-|---|---|---|
-| `isis.Router Convergence Activity` | `Router Convergence Activity` | `ISIS` |
-| `isis.Router Convergence Duration` | `Router Convergence Duration (sec)` | `ISIS` |
-| `isis.Traffic Received (bits/sec)` | `Traffic Received (bits/sec)` | `ISIS` and `ISIS Process` |
-| `isis.Traffic Sent (bits/sec)` | `Traffic Sent (bits/sec)` | `ISIS` and `ISIS Process` |
+| promoted name | displayed as | group | mode | draw style | written? |
+|---|---|---|---|---|---|
+| `isis.Traffic Received (bits/sec)` | `Traffic Received (bits/sec)` | `ISIS Process` | bucket/default total/sum_time | linear | **no** |
+| `isis.Traffic Sent (bits/sec)` | `Traffic Sent (bits/sec)` | `ISIS Process` | bucket/default total/sum_time | linear | **no** |
+| `isis.Router Convergence Activity` | `Router Convergence Activity` | `ISIS` | normal | square-wave | **yes**, by the package |
+| `isis.Router Convergence Duration` | `Router Convergence Duration (sec)` | `ISIS` | normal | discrete | **yes**, same |
+| `isis.Traffic Received (bits/sec)` | `Traffic Received (bits/sec)` | `ISIS` | bucket/default total/sum_time | linear | **no** |
+| `isis.Traffic Sent (bits/sec)` | `Traffic Sent (bits/sec)` | `ISIS` | bucket/default total/sum_time | linear | **no** |
+
+The **four traffic statistics are promoted but never written** — the module they are promoted from
+registers no statistic handle at all, so they produce zero samples in every run. There is no global
+`ISIS.Traffic Sent (bits/sec)`: I found no declaration of one anywhere, and an earlier draft of this
+section listed one in error.
+
+The mode and draw-style columns are properties of the **node model's** promotion, not of the process
+model, which is where a port has to put them too: in our tree the equivalent properties belong to the
+`results` module's statistic registration, not to `netlab::isis`.
 
 plus the non-statistic report `isis.IS-IS Routing Table` and the attribute `isis.IS-IS Parameters`.
 
@@ -3148,7 +3159,7 @@ Still open:
    `TE Metrics.Level-N`'s `IGP Metric` symbol (I read the label and the companion value 10 but not
    which one the loader resolves) and `Nonstop Forwarding.Interface Expires`'s `3 resends` symbol.
    Neither affects the simulation.
-8. **Whether any router node model promotes IS-IS statistics under names other than the four of
+8. **Whether any router node model promotes IS-IS statistics under names other than the six of
    §18.1.** I checked one gateway node model in full. The library has 384 node models and the
    router models live outside the extracted tree (`[vm]` shows them under `models/vendor_models`),
    so a vendor model could promote more.
