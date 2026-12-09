@@ -969,7 +969,7 @@ void IpArpV4::arp_timer_handle() {
     ++counters_.sweeps;
     counters_.entries_expired += r.resolved_expired;
     counters_.entries_failed += r.pending_failed;
-    // The "can not be reached" warning is written only while the `arp` trace label is active,
+    // The give-up warning is written only while the `arp` trace label is active,
     // the way the real model gates it.
     if (trace_data())
         for (const auto& a : r.failed) warn("no reply for " + a.to_string() + ": giving up on that next hop");

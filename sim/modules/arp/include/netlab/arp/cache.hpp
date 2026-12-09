@@ -67,7 +67,7 @@ public:
         std::size_t pending_failed = 0;    // pending entries removed after the last retry
         std::size_t packets_dropped = 0;   // queued packets destroyed with those entries
         // Addresses of the pending entries that were given up, in sweep order, so the caller can
-        // name them in the "can not be reached" message.
+        // name them in the give-up warning.
         std::vector<netaddr::Ipv4Address> failed;
     };
 

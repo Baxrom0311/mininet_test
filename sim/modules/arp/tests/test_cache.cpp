@@ -171,7 +171,7 @@ TEST_CASE("a pending entry is retried up to the limit and then given up", "[arp]
     CHECK(last.pending_retried == 0);
     CHECK(last.pending_failed == 1);
     CHECK(last.packets_dropped == 1);
-    // The address is reported so the caller can name it in the "can not be reached" message.
+    // The address is reported so the caller can name it in the give-up warning.
     REQUIRE(last.failed.size() == 1);
     CHECK(last.failed[0] == ip("10.0.0.9"));
     CHECK(h.dropped == 1);
