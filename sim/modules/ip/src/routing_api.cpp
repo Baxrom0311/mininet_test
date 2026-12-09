@@ -46,11 +46,12 @@ void RouteApi::set_install_hook(RouteProto proto, std::int64_t source_id, Instal
     md_->fib.register_install_hook(proto, source_id, std::move(hook));
 }
 
-bool RouteApi::register_routing_process(RouteProto proto, std::int64_t source_id) {
+bool RouteApi::register_routing_process(RouteProto proto, std::int64_t source_id,
+                                       std::vector<RouteProto> redist_sources) {
     if (md_ == nullptr) return false;
     auto self = process::kp::op_pro_self();
     if (!self) return false;
-    md_->fib.register_routing_process(proto, source_id, *self);
+    md_->fib.register_routing_process(proto, source_id, *self, std::move(redist_sources));
     return true;
 }
 

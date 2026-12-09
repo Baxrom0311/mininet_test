@@ -72,7 +72,11 @@ public:
     // A callback would run inside the installing protocol's own call; the interrupt runs as a
     // separate event at the same simulation time, after the installer returned, and that
     // difference is observable in the event order.
-    bool register_routing_process(RouteProto proto, std::int64_t source_id);
+    // `redist_sources` names the source protocols this process redistributes from. A process
+    // registered without any is never interrupted for a route change, which is the state of a
+    // protocol that has not configured redistribution.
+    bool register_routing_process(RouteProto proto, std::int64_t source_id,
+                                  std::vector<RouteProto> redist_sources = {});
     void unregister_routing_process(RouteProto proto, std::int64_t source_id);
     // The payload of the interrupt currently being handled, or nullptr. The caller owns it and
     // frees it with `Fib::redist_info_destroy`.

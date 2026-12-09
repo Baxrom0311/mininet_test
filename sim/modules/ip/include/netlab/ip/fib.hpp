@@ -5,6 +5,7 @@
 //
 // This is also the interface the wave-4 routing protocols use. See `RouteApi` in routing_api.hpp
 // for the documented facade; everything a protocol needs is here.
+#include <algorithm>
 #include <cstdint>
 #include <deque>
 #include <functional>
@@ -136,6 +137,18 @@ struct RoutingProcess {
     RouteProto proto = RouteProto::Static;
     std::int64_t source_id = 0;
     process::ProHandle handle{};
+    // The source protocols this process redistributes FROM, ascending and deduplicated. A change
+    // to a route of any other protocol is not delivered to it at all -- no ICI, no interrupt,
+    // no event. Empty means "redistributes from nothing", which is the state of a protocol that
+    // has not configured redistribution, and it is the default.
+    //
+    // The full engine in `netlab_rtesupport` gets this from the redistribution matrix and drops
+    // a route whose source protocol has no matrix row; this list is the same filter, which the
+    // standalone FIB has no matrix to compute.
+    std::vector<RouteProto> redist_sources;
+    bool redistributes_from(RouteProto source) const {
+        return std::find(redist_sources.begin(), redist_sources.end(), source) != redist_sources.end();
+    }
 };
 
 // The payload of the `ip_ext_route` ICI's single `redist info` attribute (spec 13.6). The table
@@ -163,7 +176,10 @@ public:
     // table, and a change is delivered to each one as a separate process interrupt carrying an
     // `ip_ext_route` ICI -- not as a callback inside the installer's own call. The processes are
     // kept in ascending (protocol, source_id) order, which is the order they are walked in.
-    void register_routing_process(RouteProto p, std::int64_t source_id, process::ProHandle handle);
+    // `redist_sources` names the source protocols this process redistributes from; a process
+    // registered without any receives no redistribution interrupt at all.
+    void register_routing_process(RouteProto p, std::int64_t source_id, process::ProHandle handle,
+                                  std::vector<RouteProto> redist_sources = {});
     void unregister_routing_process(RouteProto p, std::int64_t source_id);
     const std::vector<RoutingProcess>& routing_processes() const { return procs_; }
     void set_redist_delivery(RedistDelivery d) { deliver_ = std::move(d); }
@@ -241,6 +257,10 @@ private:
         const RedistAction action =
             a == RedistAction::Update && is_connected_proto(e.proto) ? RedistAction::UpdateDirect : a;
         for (const RoutingProcess& p : procs_) {
+            // The matrix filter: a target that does not redistribute this route's source
+            // protocol is not told about it, so no payload is built, no ICI is created and no
+            // event is scheduled for it.
+            if (!p.redistributes_from(e.proto)) continue;
             auto info = std::make_unique<RedistInfo>();
             info->rte_table_entry = e;
             info->redist_type = action;

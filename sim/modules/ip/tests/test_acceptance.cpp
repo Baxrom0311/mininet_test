@@ -289,9 +289,12 @@ TEST_CASE("the routing interface installs, withdraws and learns link events") {
                             info->rte_table_entry.prefix.to_string()});
         Fib::redist_info_destroy(info.release());
     });
-    // Registered out of order: the walk is in ascending (protocol, source_id) order.
-    api.fib().register_routing_process(RouteProto::Rip, 0, netlab::process::ProHandle{0, 0, 1});
-    api.fib().register_routing_process(RouteProto::Ospf, 1, netlab::process::ProHandle{0, 1, 1});
+    // Registered out of order: the walk is in ascending (protocol, source_id) order. Each one
+    // names the source protocols it redistributes FROM; a process that names none is never
+    // interrupted at all.
+    const std::vector<RouteProto> both = {RouteProto::Ospf, RouteProto::Rip, RouteProto::DirectlyConnected};
+    api.fib().register_routing_process(RouteProto::Rip, 0, netlab::process::ProHandle{0, 0, 1}, both);
+    api.fib().register_routing_process(RouteProto::Ospf, 1, netlab::process::ProHandle{0, 1, 1}, both);
     REQUIRE(api.fib().routing_processes().size() == 2);
     CHECK(api.fib().routing_processes()[0].proto == RouteProto::Ospf);
     CHECK(api.fib().routing_processes()[1].proto == RouteProto::Rip);
@@ -325,6 +328,25 @@ TEST_CASE("the routing interface installs, withdraws and learns link events") {
     seen.clear();
     api.fib().unregister_routing_process(RouteProto::Rip, 0);
     (void)api.install(more);
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0].proto == RouteProto::Ospf);
+    // A process registered without any redistribution source receives nothing: no payload is
+    // built, so no ICI is created and no interrupt is scheduled for it.
+    seen.clear();
+    api.fib().register_routing_process(RouteProto::Isis, 0, netlab::process::ProHandle{0, 2, 1});
+    CHECK(api.fib().routing_processes().size() == 2);
+    RouteSpec third = spec;
+    third.prefix = netaddr::Ipv4Prefix::parse("198.51.100.0/24").value();
+    (void)api.install(third);
+    REQUIRE(seen.size() == 1);
+    CHECK(seen[0].proto == RouteProto::Ospf);
+    // And a process that redistributes only from Static is not told about an OSPF route.
+    seen.clear();
+    api.fib().register_routing_process(RouteProto::Isis, 0, netlab::process::ProHandle{0, 2, 1},
+                                       {RouteProto::Static});
+    RouteSpec fourth = spec;
+    fourth.prefix = netaddr::Ipv4Prefix::parse("203.0.113.0/24").value();
+    (void)api.install(fourth);
     REQUIRE(seen.size() == 1);
     CHECK(seen[0].proto == RouteProto::Ospf);
 }

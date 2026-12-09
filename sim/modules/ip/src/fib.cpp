@@ -18,11 +18,17 @@ void Fib::register_install_hook(RouteProto p, std::int64_t source_id, InstallHoo
     hooks_[{p, source_id}] = std::move(h);
 }
 
-void Fib::register_routing_process(RouteProto p, std::int64_t source_id, process::ProHandle handle) {
+void Fib::register_routing_process(RouteProto p, std::int64_t source_id, process::ProHandle handle,
+                                   std::vector<RouteProto> redist_sources) {
+    // Sorted and deduplicated, so the stored filter is a pure function of the configuration and
+    // not of the order the configuration was read in.
+    std::sort(redist_sources.begin(), redist_sources.end());
+    redist_sources.erase(std::unique(redist_sources.begin(), redist_sources.end()), redist_sources.end());
     const auto key = std::pair<RouteProto, std::int64_t>{p, source_id};
     for (RoutingProcess& r : procs_) {
         if (std::pair<RouteProto, std::int64_t>{r.proto, r.source_id} == key) {
             r.handle = handle;
+            r.redist_sources = std::move(redist_sources);
             return;
         }
     }
@@ -31,7 +37,7 @@ void Fib::register_routing_process(RouteProto p, std::int64_t source_id, process
     const auto at = std::find_if(procs_.begin(), procs_.end(), [&key](const RoutingProcess& r) {
         return std::pair<RouteProto, std::int64_t>{r.proto, r.source_id} > key;
     });
-    procs_.insert(at, RoutingProcess{p, source_id, handle});
+    procs_.insert(at, RoutingProcess{p, source_id, handle, std::move(redist_sources)});
 }
 
 void Fib::unregister_routing_process(RouteProto p, std::int64_t source_id) {
