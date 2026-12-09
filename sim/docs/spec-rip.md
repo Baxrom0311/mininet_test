@@ -746,3 +746,1232 @@ default arc returns to `idle`. **VERIFIED** `[v3.c]`.
 
 A RIP packet that reaches a node parked in `idle` is dequeued and leaked (it is neither processed
 nor destroyed). **VERIFIED** `[v3.c]`; our port should destroy it.
+
+---
+
+## 5. `rip_udp_v3` — state table and the UDP binding
+
+5 states. **VERIFIED** `[udp.c]` (FSM block read in full).
+
+| # | state | kind |
+|---|---|---|
+| 0 | `init` | unforced |
+| 1 | `idle` | unforced |
+| 2 | `CREATE` | forced |
+| 3 | `SEND` | forced |
+| 4 | `ARRIVE` | forced |
+
+Conditions **VERIFIED** `[udp.c]`:
+
+| macro | condition |
+|---|---|
+| `CREATE` | remote interrupt with code 1 (`UDPC_COMMAND_CREATE_PORT`) |
+| `SEND` | stream interrupt on any stream **other than** `input_strm` (i.e. from a higher layer) |
+| `DGRAM_ARRIVAL` | stream interrupt on `input_strm` (i.e. from `ip_encap`) |
+
+| from | order | condition | to | arc |
+|---|---|---|---|---|
+| `init` | — | forced, unconditional | `idle` | `tr_1` |
+| `idle` | 0 | `CREATE` | `CREATE` | `tr_4` |
+| `idle` | 1 | `SEND` | `SEND` | `tr_6` |
+| `idle` | 2 | `DGRAM_ARRIVAL` | `ARRIVE` | `tr_16` |
+| `CREATE` | — | forced, unconditional | `idle` | `tr_5` |
+| `SEND` | — | forced, unconditional | `idle` | `tr_7` |
+| `ARRIVE` | — | forced, unconditional | `idle` | `tr_17` |
+
+There is **no default arc out of `idle`**: an interrupt that is neither of the three (a self
+interrupt, a failure) reports a missing transition. **VERIFIED** `[udp.c]`.
+
+### 5.1 `init` enter and exit
+
+Enter: initialise the notification log; create the TCB list; create and keep three ICIs
+(`inet_encap_req` for the network side, `udp_command_v3` and `udp_command_inet` for the
+application side); set the next free dynamically assigned port to **255**; store own module, node
+and prohandle; read own `process model`; register in the process registry with registry attribute
+`protocol` = `udp`; register the higher-layer protocol label `udp` with IP's protocol number for
+UDP; initialise the LAN-model fields; schedule a self interrupt at the current time with code 0
+(so that `ip_encap` has registered by the time the exit executive runs); register the four UDP
+statistics of §15.2; set the ICI print procedure for the `rem_addr` field of `udp_command_inet`.
+
+Exit: discover the `ip_encap` module through the registry and resolve `input_strm` /
+`output_strm`. **VERIFIED** `[udp.c]`.
+
+### 5.2 `idle` exit
+
+Read the ODB trace flag, the interrupt type, then either the stream index (for a stream
+interrupt) or the interrupt code, and take a handle on the installed ICI. **VERIFIED** `[udp.c]`.
+
+### 5.3 `CREATE` — how RIP binds port 520
+
+RIP side (`rip_create_udp_rcv_port`, **VERIFIED** `[v3.c]`):
+
+```
+command_ici_ptr = op_ici_create("udp_command_v3")
+set its "local_port" = 520
+op_ici_install(command_ici_ptr)
+op_intrpt_force_remote(UDPC_COMMAND_CREATE_PORT, udp_objid)   # synchronous
+status = command_ici_ptr's "status"      # written by UDP during the forced interrupt
+```
+
+Two details our port must reproduce: the ICI is created **once** and then reused for the whole
+simulation (every send overwrites its fields), and the status comes back *through the same ICI*
+because `op_intrpt_force_remote` runs the UDP process nested inside RIP's event.
+
+UDP side (**VERIFIED** `[udp.c]`): read `strm_index`, `local_port` and `inet_support` from the
+ICI; if a TCB with that port already exists, write `status` = `UDPC_IND_EADDRINUSE`; otherwise
+allocate a TCB holding the application module objid, the stream index to send datagrams back on,
+the port, and whether the application wants `InetT_Address` form, append it to the TCB list, and
+write `status` = `UDPC_IND_SUCCESS`. An unspecified port is assigned from the free-port counter.
+
+RIP's `inet_support` is never set, so it stays at the ICI default 0 and RIP is served with
+`udp_command_v3` (IPv4 `IpT_Address` form) everywhere. **VERIFIED** `[ici] [udp.c]`.
+
+### 5.4 `SEND`
+
+```
+pk = op_pk_get(intrpt_strm)
+payload_bits = op_pk_total_size_get(pk)
+if payload_bits > UDPC_MAX_PAYLOAD (524216):
+    write the "payload too large" log; destroy pk; return
+
+read from the application ICI:
+    rem_addr, src_addr        (IpT_Address, converted to InetT_Address)
+    rem_port, local_port, local_minor_port
+    connection_class, "Type of Service", src_mac_addr, "routing instance", strm_index
+dgram = op_pk_create_fmt("udp_dgram_v2")
+dgram's "data"   = pk
+fields           = { src_port = local_port, src_minor_port = local_minor_port,
+                     dest_port = rem_port, length = 8 + payload_bits/8, checksum = 0 }
+dgram's "fields" = fields
+write UDP.Traffic Sent (Packets/Sec) = 1, then 0
+write UDP.Traffic Sent (Bytes/Sec)   = fields.length, then 0
+fill the inet_encap_req ICI: dest_addr, src_addr, connection_class, Type of Service,
+                             src_mac_addr, and vrf_index when the instance is not -1
+if rem_port in {520, 521, 1985, 698} and rem_addr is multicast:
+    set multicast_major_port = strm_index, multicast_minor_port = local_minor_port
+else if rem_port == 546:
+    set out_intf_index = strm_index
+op_ici_install(inet ici); op_pk_send_forced(dgram, output_strm)
+```
+
+**VERIFIED** `[udp.c]`. The multicast-port branch is exactly why RIP puts the outgoing interface
+index into the `strm_index` field of the command ICI (§7.1): for a RIPv2 multicast to 224.0.0.9 it
+is the only way to tell IP which interface to transmit on.
+
+### 5.5 `ARRIVE`
+
+```
+pk   = op_pk_get(input_strm)
+bits = op_pk_total_size_get(pk)
+write UDP.Traffic Received (Packets/Sec) = 1, then 0
+write UDP.Traffic Received (Bytes/Sec)   = bits/8, then 0
+destroy the ICI's dest_addr (unused); take src_addr, Type of Service,
+     "interface_received", "incoming_intf_index"; destroy the network ICI
+fields    = read-only access to the datagram's "fields"
+rem_port  = fields.src_port ; local_port = fields.dest_port
+tcb = TCB with that local port
+if none:
+    write the "datagram discarded" log; destroy pk; free the addresses
+else:
+    app ici = udp_command_inet if tcb wants inet form, else udp_command_v3
+    set rem_addr, "interface received", "Type of Service", rem_port,
+        local_port, incoming_intf_index
+    op_ici_install(app ici)
+    op_pk_send_forced(datagram's "data", tcb->strm_index)
+    destroy the UDP header packet
+```
+
+**VERIFIED** `[udp.c]`. Note the field name asymmetry that will bite a port: the *network* ICI
+field is `interface_received` (underscore) while the *application* ICI field is
+`interface received` (space). Both names appear in `[udp.c]`; the application-side name matches
+`[ici]`.
+
+---
+
+## 6. Packet formats
+
+### 6.1 `rip_message2`
+
+**VERIFIED** `[pk]` — three fields, decoded from the binary format file; the bit sizes are the
+strings `8`, `24` and `0` in the size slot of each field record.
+
+| # | field | OPNET type | size (bits) | default | written by |
+|---|---|---|---|---|---|
+| 0 | `command` | integer | 8 | unset | `rip_rte_message_create` always writes 2 (Response) |
+| 1 | `header` | information | 24 | set | **never written by any RIP code** |
+| 2 | `routing information` | structure | 0 | unset | the `RipT_Rte_Update_Set` for the message |
+
+Message size: the three declared fields total **32 bits = 4 bytes**, and the payload is charged
+separately by `op_pk_bulk_size_set(pk, n * 160)` where `n` is the number of route entries actually
+placed in the message. A RIP response with `n` entries is therefore **4 + 20n bytes** on the wire.
+**VERIFIED** `[v3.c] [pk]`. The receive path inverts exactly this:
+`n = (total_bytes - 4) / 20`, integer division. **VERIFIED** `[v3.c]` (`response` enter).
+
+The 24-bit `header` field is the model's stand-in for the RFC's version byte plus the two unused
+bytes. It is never written and never read, so **the version is not on the wire**: it travels in
+the `update_version` member of every route entry (§6.2). An implementation must keep the
+`header` field so that the sizes match, and must carry the version per entry.
+
+### 6.2 Route entry (`RipT_Rte_Update`), as modelled
+
+Each entry is charged 160 bits (20 bytes), which is exactly the RFC 2453 route-table-entry size,
+but the members are carried as a C structure rather than bit-encoded. **VERIFIED** `[rip.h] [v3.c]`.
+
+| member | type | role | RFC 2453 counterpart |
+|---|---|---|---|
+| `dest_net_addr` | `IpT_Address` | destination network | IP Address, bytes 4..7 |
+| `dest_net_smask` | `IpT_Address` | mask; 0.0.0.0 for a RIPv1 entry | Subnet Mask, bytes 8..11 |
+| `next_hop` | `IpT_Address` | next hop, or `IPC_ADDR_INVALID` for "use the sender" | Next Hop, bytes 12..15 |
+| `metric` | `int` | 0..16 | Metric, bytes 16..19 |
+| `route_tag` | `int` | 0 for RIPv1, 1 for RIPv2 (§18.6) | Route Tag, bytes 2..3 |
+| `update_version` | `int` | 1 or 2 — **not an RFC field** | (the header's version byte) |
+
+What the RFC has and the model does **not**: the Address Family Identifier (bytes 0..1 of each
+entry), and therefore the AFI value 0xFFFF that marks a RIPv2 authentication entry. **VERIFIED**
+by absence in `[rip.h] [pk] [v3.c]`.
+
+For an implementation that wants a byte-exact wire format while keeping OPNET's sizes, the mapping
+is: header = command(1) + version(1) + unused(2); entry = AFI(2) + route tag(2) + address(4) +
+mask(4) + next hop(4) + metric(4). That reproduces 4 + 20n bytes with every field in its RFC
+place; set AFI to 2 (IP) and version to `update_version`. **UNVERIFIED** (`inferred`: the model
+does not encode AFI or version at all, so this is our choice, not OPNET's).
+
+### 6.3 `udp_dgram_v2`
+
+**VERIFIED** `[pk] [dgram.c]`.
+
+| # | field | OPNET type | size (bits) |
+|---|---|---|---|
+| 0 | `fields` | structure | 64 |
+| 1 | `data` | packet | inherited |
+
+`UdpT_Dgram_Fields` = `{ src_port, src_minor_port, dest_port, length, checksum }`, all `int`;
+created with every member −1 except `length` = 0 and `checksum` = 0, and allocated from a pooled
+memory object sized 1000. `length` is written as **8 + payload bytes**, i.e. the RFC length
+including the header; `checksum` is never computed. So the UDP header costs exactly 8 bytes and
+the source minor port is an OPNET extension with no wire counterpart. **VERIFIED** `[dgram.c]
+[udp.c] [pk]`.
+
+A RIP response with `n` entries therefore costs `8 + 4 + 20n` bytes of UDP datagram, and
+`28 + 20n` bytes of IP datagram with a 20-byte IPv4 header.
+
+### 6.4 `ripng_message2`
+
+Same three fields as `rip_message2` with the same stale structure comment; the per-entry structure
+is RIPng's (`[ng.h]`). Out of scope here (§17). **VERIFIED** `[pk]`.
+
+---
+
+## 7. ICIs
+
+### 7.1 `udp_command_v3` — RIP to UDP and UDP to RIP
+
+**VERIFIED** `[ici]` for the names, types and defaults; **VERIFIED** `[v3.c] [udp.c]` for who
+writes what.
+
+| field | type | default | used by RIP as |
+|---|---|---|---|
+| `strm_index` | integer | 0 | **the outgoing IP interface index** on a send; the application's receive stream on CREATE_PORT |
+| `rem_addr` | integer | (none) | destination: 224.0.0.9 or the subnet broadcast address |
+| `rem_port` | integer | -1 | 520 |
+| `local_port` | integer | -1 | 520 |
+| `status` | integer | 0 | written by UDP, read by RIP after the forced interrupt |
+| `connection_class` | integer | 0 | RIP writes 1 |
+| `Type of Service` | integer | 0 | never written by RIP |
+| `interface received` | integer | (none) | written by UDP on delivery; RIP ignores it |
+| `local_minor_port` | integer | (none) | never written by RIP |
+| `src_addr` | integer | -16843010 | the outgoing interface's address (primary or secondary) |
+| `inet_support` | integer | 0 | never written by RIP, so RIP always gets the IPv4 form |
+| `src_mac_addr` | integer | -1 | never written by RIP |
+| `incoming_intf_index` | integer | (none) | written by UDP; RIP ignores it |
+| `routing instance` | integer | -1 | the VRF index of the outgoing interface |
+
+The default -16843010 for `src_addr` is the model's `IPC_ADDR_INVALID` encoding, and it means
+"let IP pick the primary address of the outgoing interface". **VERIFIED** `[ici]` (the field
+comment states the value and the meaning).
+
+`udp_command_inet` is the same ICI with `rem_addr`, `interface received` and `src_addr` as
+structures and `inet_support` defaulting to 1; RIP never uses it. **VERIFIED** `[ici]`.
+
+### 7.2 `ip_ext_route` — IP to RIP, redistribution
+
+**VERIFIED** `[ici]`: a single field `redist info`, of type structure. It carries IP's
+redistribution-information record, whose members RIP reads are `route_table_ptr`,
+`rte_table_entry` and `redist_type`. **VERIFIED** `[v3.c]` (the `ExtRoute` executive).
+
+### 7.3 `inet_encap_req` — UDP to IP
+
+Not RIP's, but RIP's behaviour depends on three of its fields, which `rip_udp_v3` fills:
+`dest_addr`, `src_addr`, `connection_class`, `Type of Service`, `src_mac_addr`, `vrf_index`, and
+for a multicast RIP/RIPng/HSRP/OSPF-style port `multicast_major_port` and
+`multicast_minor_port`. **VERIFIED** `[udp.c]`.
+
+---
+
+## 8. The RIP route table, metric handling and route preference
+
+### 8.1 Lookup
+
+`Rip_Rte_Table_Lookup(table, dest, mask, best_match)` **VERIFIED** `[sup.c]`:
+
+- `best_match` true: longest-prefix-match lookup of `dest` alone, mask ignored;
+- `best_match` false: exact (address, mask-length) lookup.
+
+Every call site passes `best_match = (VERSION == RipC_RIPv1)`. **VERIFIED** `[v3.c]` (the
+`response` and `ExtRoute` executives, and `rip_route_install`). So a **RIPv1 router does
+longest-prefix matching inside its own RIP table** and a RIPv2 router does exact-prefix matching.
+The practical effect: on a RIPv1 router an update for 10.1.2.0 can land on the existing entry for
+10.0.0.0/8 and update *that* entry instead of creating a new one.
+
+### 8.2 Metric arithmetic
+
+**VERIFIED** `[v3.c]` (`response` enter).
+
+```
+metric = min(advertised_metric + cost(receiving interface), 16)
+```
+
+`cost` is the per-interface `Cost` attribute, default 1. There is **no** separate "hop" constant:
+a cost of 3 on the receiving interface makes every route learned there 3 more expensive. Note the
+asymmetry versus Cisco: the cost is applied on **receive**, by the receiver, not on send.
+
+`16` is both the infinity value and the clamp. A route-map `set metric` is clamped to 16 as well.
+**VERIFIED** `[sup.c]`.
+
+### 8.3 Equal-cost routes
+
+RIP keeps **one** entry per prefix and installs **one** next hop. There is no equal-cost
+multipath inside RIP. **VERIFIED** `[sup.c] [v3.c]` (the prefix tree holds one source object per
+(address, mask length); no call site ever adds a second next hop).
+
+The only thing the model does with an equal metric from a different gateway is the RFC 1058
+optional heuristic (§11.4): if more than half of the route-invalid timer has already elapsed, the
+next hop is **replaced** by the new gateway. Otherwise the update is ignored entirely — the timer
+is not even refreshed, because the refresh only happens on the "same gateway" branch.
+
+(IP's own FIB can still have several next hops for one prefix when *different* protocols install
+them; that is `sim/docs/spec-ip-icmp.md` §13, not RIP.)
+
+### 8.4 Preference between candidate RIP entries
+
+`rip_new_rte_entry_is_better(existing, new)` — used only on the redistribution path (§12.2).
+**VERIFIED** `[v3.c]` (the function's own ordered comment list and its branch sequence agree).
+
+Order of preference, most preferred first:
+
+1. a route to a directly connected network (metric 0 and a valid next hop);
+2. a redistributed route (next hop `IPC_ADDR_INVALID` and metric below 16);
+3. a finite-metric route learned from a neighbour;
+4. a valid route with infinite metric;
+5. an invalid route;
+6. no route.
+
+Tie-breaks: two redistributed routes — prefer the newer; two neighbour-learned routes — prefer
+the lower metric; otherwise keep the existing route.
+
+The implemented branch sequence is exactly:
+
+```
+new == nil                       -> keep existing
+existing == nil                  -> take new
+existing is directly connected   -> keep existing
+new is directly connected        -> take new
+new is redistributed             -> take new
+existing is redistributed        -> keep existing
+new->metric < existing->metric   -> take new
+otherwise                        -> keep existing
+```
+
+### 8.5 What "redistributed" means
+
+`rip_rte_entry_is_redistributed(e)` is `e->next_addr == IPC_ADDR_INVALID && e->metric < 16`.
+**VERIFIED** `[v3.c]`. Consequences:
+
+- a redistributed route is **never aged** (`rip_rte_timer_initialize` skips it);
+- a redistributed route whose metric reaches 16 stops counting as redistributed, which is how the
+  withdrawal path in §12.2 can set the metric to 16, start the flush timer and have the entry
+  behave like an ordinary dying route;
+- `rip_rte_new_entry_add` does **not** add a redistributed route to the IP common route table
+  (the guard is the interrupt code being the redistribution code), because IP already owns that
+  route under the originating protocol.
+
+### 8.6 Adding an entry — `rip_rte_new_entry_add`
+
+**VERIFIED** `[v3.c]`.
+
+```
+entry = zeroed RipT_Rte_Entry
+if not FIRST_UPDATE: trigger a convergence-statistics event
+entry.intf_rcvd      = table_index
+entry.dest_net_addr  = copy(dest)
+entry.next_addr      = copy(next_hop)
+entry.metric         = metric
+entry.permanent      = permanent
+entry.dest_net_smask = copy(mask)
+entry.timer          = op_ev_current()        # the current event, i.e. "not a real timer"
+if iface != nil: entry.intf_name = iface->full_name
+entry.route_tag = (update_version == RIPv1) ? 0 : 1
+
+if routing_table_import_export_flag != IMPORT:
+    entry.route_change_flag = true
+    if metric != 0 and interrupt code != redistribution code and not permanent:
+        rip_rte_timer_initialize(entry)        # starts the route-invalid timer
+    if metric == 0:
+        rip_rte_timer_kill(entry)
+
+insert into the prefix tree by (dest, mask length)
+
+if interrupt code != redistribution code:
+    port_info = rip_ip_rte_port_info_create(table_index, name, next_hop, ip table)
+    Rip_Support_Cmn_Rte_Table_Entry_Add(ip table, entry, dest, mask, next_hop,
+        port_info, metric, rip proc id, table->admin,
+        per-prefix distances, per-prefix count)
+```
+
+Three traps:
+
+- the `route_tag` argument is **ignored** (it is marked unused); the tag is derived from
+  `update_version`;
+- `entry.timer` is initialised to the *current event handle*, so `op_ev_pending(entry.timer)` is
+  false for a fresh metric-0 entry but the handle is not a null sentinel. Our port should use an
+  explicit "no timer" value;
+- the convergence statistic is suppressed while `FIRST_UPDATE` is true, which is what keeps the
+  initial load of connected routes out of the convergence measurement.
+
+`Rip_Support_Cmn_Rte_Table_Entry_Add` (**VERIFIED** `[sup.c]`) first applies the per-prefix
+administrative-distance table, if configured, and only then calls IP's entry-add with the
+resulting distance; if the per-prefix lookup fails the route is **not** installed in IP at all
+(it stays in the RIP table).
+
+### 8.7 Updating an entry — `rip_rte_entry_update`
+
+Called when the metric and/or the next hop of an existing destination changes, so that IP sees
+**one** update event rather than a withdraw followed by an add. **VERIFIED** `[v3.c]`.
+
+```
+intf_index = index of the receiving interface
+new_mask = (update version is RIPv1) ? rip_smask_select(iface, advertised dest)
+                                     : copy(advertised mask)
+
+should_add = (entry->metric == 16) and the IP table has no entry for
+             (advertised dest, current mask) at RIP's admin distance
+
+if current mask == new_mask and not should_add:
+    trigger a convergence event
+    (VRF only: rebuild port info so a label is allocated)
+    Ip_Cmn_Rte_Table_Entry_Update(ip table, dest, current mask, current next hop,
+        rip proc id, new next hop, port info, new metric, entry)
+    entry.intf_rcvd = intf_index
+    entry.next_addr = copy(new next hop)
+    entry.metric    = new metric
+    entry.permanent = permanent
+    entry.intf_name = iface->full_name
+    if new metric != 0:
+        entry.route_change_flag = true
+        if not permanent: rip_rte_timer_initialize(entry)
+    if new metric == 0: rip_rte_timer_kill(entry)
+else:
+    Ip_Cmn_Rte_Table_Route_Delete(ip table, dest, current mask, rip proc id)
+    delete the RIP entry for (dest, current mask)
+    rip_rte_new_entry_add(... dest, new_mask, new next hop, new metric,
+                          tag, permanent, update version, intf_index)
+```
+
+The `should_add` term is the fix for a route that a link or node failure already removed from IP's
+table while leaving it (poisoned) in RIP's table: without it the update would try to update a
+non-existent IP entry.
+
+### 8.8 Mask selection for a RIPv1 update — `rip_smask_select`
+
+**VERIFIED** `[v3.c]`.
+
+```
+if no interface:                        return the classful default mask of dest
+if classful(dest) == classful(interface primary address):
+                                        return the interface's primary mask
+for each secondary address range:
+    if classful(dest) == classful(secondary address):
+                                        return that secondary mask
+return the classful default mask of dest
+```
+
+`rip_net_address(a)` is `a` masked with its own classful default mask. **VERIFIED** `[v3.c]`.
+
+This is the classic RIPv1 rule: a subnet of the receiving interface's own major network inherits
+the interface's mask; anything else gets its natural class mask. There is no VLSM and no
+host-route case.
+
+### 8.9 The route-install callback IP calls back into
+
+`rip_route_install(fast_index, params_array, cmn_rte_table, dest, mask)` is registered in RIP's
+process record so IP can ask RIP to re-install its route when the current owner of a prefix
+withdraws. **VERIFIED** `[v3.c]`.
+
+```
+table, index = the RIP table matching cmn_rte_table
+entry = Rip_Rte_Table_Lookup(table, dest, mask, params[index]->version == RIPv1)
+port_info = rip_ip_rte_port_info_create(entry->intf_rcvd, entry->intf_name,
+                                        entry->next_addr, cmn_rte_table)
+Rip_Support_Cmn_Rte_Table_Entry_Add(cmn_rte_table, entry, entry->dest_net_addr,
+    classful_default_mask(entry->dest_net_addr), entry->next_addr, port_info,
+    entry->metric, table->routeproc_id, table->admin, per-prefix...)
+return SUCCESS
+```
+
+Note the defect to reproduce or to fix deliberately: the mask handed to IP is the **classful
+default mask of the destination**, not `mask` and not `entry->dest_net_smask`. On a RIPv2 router
+with subnetted networks, a route re-installed through this callback is installed with the wrong
+prefix length. The function also dereferences `entry` without a null check, so a callback for a
+prefix RIP no longer has crashes the real model. **VERIFIED** `[v3.c]`. Our port must null-check
+and should use `entry->dest_net_smask`; §18.12 records the deviation.
+
+The function is also explicitly documented in the source as "may be invoked by other processes",
+and it touches no state variable — only the parameter array it was given. Our port must keep that
+property, because it is called from inside IP's event, not RIP's.
+
+---
+
+## 9. Timers
+
+RIP has exactly four kinds of timer. All are self interrupts on the RIP process; three of them
+share the interrupt code 10002 and are told apart by the event state and the entry's
+`garbage_collection_started` flag.
+
+| timer | code | interval | per | cancels |
+|---|---|---|---|---|
+| regular update | 10000 | `UPDATE_INTERVAL` (default 30 s), **no jitter** | routing instance | a pending triggered update, when it fires |
+| triggered update | 10001 | uniform(1, 5) s | routing instance | — |
+| route invalid | 10002 | `TIMEOUT_VAL` (default 180 s) | route entry | replaced by the flush timer |
+| flush (garbage collection) | 10002 | `GAR_COLL_VAL` = `Flush` − `Route Invalid` (default 240 − 180 = **60 s**) | route entry | — |
+
+**VERIFIED** `[v3.c]` for the mechanics, `[attr]` for the defaults.
+
+The default garbage-collection interval is **60 s**, not the 120 s of RFC 1058, because OPNET
+exposes the absolute `Flush` time (240 s) rather than the interval and subtracts. The source
+comments still say 120 s; the attribute defaults say 240 and 180. **VERIFIED** `[attr]` (`Flush`
+default decoded as the IEEE-754 double 240.0, `Route Invalid` as 180.0).
+
+### 9.1 `rip_regular_update_schedule`
+
+**VERIFIED** `[v3.c]`.
+
+```
+next = now + UPDATE_INTERVAL
+if SILENT_PROCESS is disabled and
+   (simulation efficiency is disabled or next < update_stop_time):
+       REGULAR_UPDATE_TIMER = schedule self(next, 10000) with event state {instance, nil}
+```
+
+So: a silent process never schedules a regular update at all, and under simulation efficiency the
+chain of regular updates simply stops once the next one would fall past the stop time.
+
+There is **no randomisation of the regular interval**. Routers are de-synchronised only by their
+random `Start Time` (§14.1). **VERIFIED** `[v3.c]` (the only distribution loaded is the
+triggered-update one).
+
+### 9.2 `rip_triggered_update_schedule`
+
+**VERIFIED** `[v3.c]`. Returns SUCCESS only when it actually scheduled an event.
+
+```
+if SILENT_PROCESS is disabled and FIRST_UPDATE is false:
+    if no triggered update is pending:
+        t = now + outcome(uniform(1,5))
+        if simulation efficiency is disabled or t < update_stop_time:
+            TRIGGERED_UPDATE_TIMER = schedule self(t, 10001) with state {instance, nil}
+            return SUCCESS
+return FAILURE
+```
+
+This is the whole of the model's "holddown" for triggered updates: a 1-to-5-second random delay,
+and **at most one pending triggered update per routing instance**, so any number of changes inside
+that window coalesce into one message. The `Holddown` attribute (§14.1) is unrelated and has no
+effect on the simulation.
+
+`FIRST_UPDATE` suppresses triggered updates until the first regular update has gone out, so
+nothing is advertised before the configured start time.
+
+### 9.3 Route timers
+
+`rip_rte_timeout_schedule(entry, t)` schedules a self interrupt at `now + t` with code 10002 and
+event state `{instance, entry}`, **unless** `t` is `RIPC_TIMER_INFINITY` (1e100), in which case it
+schedules nothing — which is how simulation-efficiency mode disables ageing. **VERIFIED**
+`[v3.c]`.
+
+`rip_rte_timer_initialize(entry)` — refresh:
+
+```
+if entry->timer is pending:
+    cancel it
+    entry->garbage_collection_started = false
+if entry is not a redistributed route:
+    rip_rte_timeout_schedule(entry, TIMEOUT_VAL)
+```
+
+Note the order: the garbage-collection flag is cleared **only** when a timer was actually pending.
+An entry whose flush timer has already been cancelled elsewhere keeps the flag. **VERIFIED**
+`[v3.c]`.
+
+`rip_rte_timer_kill(entry)` cancels the pending timer and leaves the flag alone.
+
+`rip_rte_deletion_process_start(table, entry)` — start garbage collection:
+
+```
+if entry->timer is pending: cancel it
+rip_rte_timeout_schedule(entry, GAR_COLL_VAL)
+entry->garbage_collection_started = true
+entry->metric = 16
+port_info = rip_ip_rte_port_info_create(entry->intf_rcvd, nil, IPC_ADDR_INVALID, ip table)
+Ip_Cmn_Rte_Table_Entry_Update(ip table, entry->dest_net_addr, entry->dest_net_smask,
+    entry->next_addr, rip proc id, IPC_ADDR_INVALID, port_info, 16, entry)
+trigger a convergence event
+entry->route_change_flag = true
+```
+
+The entry stays in both tables, with metric 16 and an invalid next hop in IP's table, until the
+flush timer fires. **VERIFIED** `[v3.c]`.
+
+### 9.4 Simulation-efficiency mode
+
+Two simulation attributes, read once per simulation: `RIP Sim Efficiency` (integer; 0 disabled)
+and `RIP Stop Time` (double). When enabled:
+
+- `TIMEOUT_VAL` and `GAR_COLL_VAL` become 1e100, so **no route ever ages out**;
+- regular and triggered updates are only scheduled while their firing time is before the stop
+  time, so all RIP traffic ceases after it;
+- if `UPDATE_INTERVAL >= update_stop_time`, the stop time is raised to `2 * UPDATE_INTERVAL + 5`
+  and a log entry is written, so that at least a couple of updates happen;
+- a redistribution event that arrives after the stop time writes the "redistributed route will
+  not be propagated" log.
+
+**VERIFIED** `[v3.c]`.
+
+---
+
+## 10. Output processing
+
+### 10.1 `rip_rte_message_broadcast(table, update_code)`
+
+**VERIFIED** `[v3.c]`.
+
+```
+for i in 0 .. number of IP interfaces - 1:
+    rip_intf = RIP interface record i
+    ip_intf  = IP interface record i
+    if rip_intf.operational_mode != Active: continue        # silent or disabled
+    if the table is a VRF table and interface i is not in that VRF: continue
+    if update_code == TRIGGERED or rip_intf.triggered_mode == false
+                                or FIRST_UPDATE == true:
+        primary = ip_intf's primary address range
+        if rip_intf.send_version != None:
+            rip_rte_message_send(update_code, primary, i, table)
+        for each secondary address range s of ip_intf:
+            if rip_intf.advertise_mode is Split Horizon or SH+PR,
+               and classful(primary.address) == classful(s.address):
+                   continue                 # do not source a second update
+            if rip_intf.send_version != None:
+                rip_rte_message_send(update_code, s, i, table)
+
+for every entry in the table: entry.route_change_flag = false
+FIRST_UPDATE = false
+```
+
+Four consequences:
+
+- one message **per address range**, not per interface: an interface with a primary and two
+  secondary addresses in different major networks sends three messages per update;
+- a `Triggered Extension` interface is silent on **regular** updates after the first one — the
+  first update is always sent so that neighbours learn the table once;
+- the change flags are cleared after the broadcast over *all* interfaces, so one triggered update
+  serves every interface;
+- `FIRST_UPDATE` is cleared by the first broadcast of either kind.
+
+### 10.2 `rip_rte_message_send(update_code, addr_range, intf_index, table)`
+
+**VERIFIED** `[v3.c]`.
+
+Destination and version selection first:
+
+```
+dest = (send_version == RIPv2) ? 224.0.0.9
+                               : node_broadcast(addr_range.address, addr_range.mask)
+update_version = (send_version == RIPv1&2) ? RIPv2 : send_version
+send_compatibility = (send_version == RIPv1&2) and (COMPATIBILITY == RipC_Both)
+```
+
+So the four send modes are:
+
+| `Send Version` | `Send Style` | destination | entry version | second packet |
+|---|---|---|---|---|
+| `Version1` | any | subnet broadcast | 1 | no |
+| `Version2` | any | 224.0.0.9 | 2 | no |
+| `Version1&2` | `Broadcast` | subnet broadcast | 2 | no |
+| `Version1&2` | `Broadcast & Multicast` | subnet broadcast | 2 | yes — a RIPv1 broadcast copy (§10.5) |
+| `None` | any | — | — | no message at all |
+
+Note that `Version1&2` with `Broadcast` sends **RIPv2-format entries to the broadcast address**,
+which is RFC 2453's "RIP-1 compatibility: broadcast" switch, and that even with
+`Broadcast & Multicast` the first packet goes to the **broadcast** address, not to 224.0.0.9,
+because the destination test is `send_version == RIPv2` and `Version1&2` is a different value.
+**VERIFIED** `[v3.c]`.
+
+Then the entry loop, for every entry of the table in prefix-tree order:
+
+```
+if update_code == TRIGGERED and entry.route_change_flag == false: continue
+switch advertise_mode:
+  case RipC_Actual:                           emit(entry, metric = entry.metric)
+  case RipC_Split_Horizon:
+      suppress = (entry.dest_net_addr != entry.next_addr)
+                 and (entry.intf_rcvd == intf_index)
+      if not suppress:                        emit(entry, metric = entry.metric)
+  case RipC_Split_Horizon_With_Poison_Reverse:
+      poison = (entry.dest_net_addr != entry.next_addr)
+               and (entry.intf_rcvd == intf_index)
+      emit(entry, metric = poison ? 16 : entry.metric)
+  default: end the simulation with an "unknown advertisement mode" error
+```
+
+`emit` fills one slot of the pending update set (§10.3), applies the outgoing route filter, and
+advances the slot index only when the filter passes — a filtered route is simply overwritten by
+the next one.
+
+Packet assembly:
+
+```
+if slot index reaches 25:
+    (if send_compatibility: snapshot the 25 entries for the RIPv1 copy)
+    attach the update set to the packet; op_pk_bulk_size_set(pk, 25 * 160)
+    rip_send(pk, 520, 520, addr_range.address, dest, intf_index)
+    (if send_compatibility: rip_compatibility_send(...))
+    create a new packet only if entries remain; slot index = 0
+after the loop, if slot index != 0:
+    copy the used slots into a right-sized update set
+    (if send_compatibility: snapshot it)
+    attach it; op_pk_bulk_size_set(pk, slot index * 160)
+    rip_send(...); (compatibility copy)
+else if a packet exists:
+    destroy it (a message with no entries is never sent)
+```
+
+**VERIFIED** `[v3.c]`. So: a table of 60 advertisable entries produces 3 messages per address
+range (25, 25, 10), and a triggered update with no changed entries produces **no** message.
+
+### 10.3 What goes in each entry slot
+
+**VERIFIED** `[v3.c]` — identical in all three advertisement modes.
+
+| slot member | value |
+|---|---|
+| `metric` | the entry's metric, or 16 under poison reverse |
+| `update_version` | the resolved update version (1 or 2) |
+| `route_tag` | the entry's `route_tag` (0 or 1) |
+| `next_hop` | the entry's next hop **only when** the update version is RIPv2 **and** that next hop falls inside the outgoing address range; otherwise `IPC_ADDR_INVALID` |
+| `dest_net_smask` | 0.0.0.0 for a RIPv1 update; the entry's mask for RIPv2; the classful default mask when auto-summary rewrote the address |
+| `dest_net_addr` | see auto-summary below |
+
+Auto-summary rule:
+
+```
+if send_version == RIPv2 and AUTO_SUMMARY == false:
+    dest_net_addr = entry.dest_net_addr                       # advertise as stored
+else:
+    if classful(addr_range.address) != classful(entry.dest_net_addr):
+        dest_net_addr = classful(entry.dest_net_addr)          # summarise
+        if update_version == RIPv2:
+            dest_net_smask = classful_default_mask(entry.dest_net_addr)
+    else:
+        dest_net_addr = entry.dest_net_addr
+```
+
+In words: a subnet is advertised with its real prefix only when the outgoing interface is in the
+**same major network**; crossing a major-network boundary collapses it to the classful network.
+Turning `Auto Summary` off is only honoured when the interface is sending pure RIPv2 — with
+`Version1&2` the summary still happens. **VERIFIED** `[v3.c]`.
+
+### 10.4 `rip_send`
+
+**VERIFIED** `[v3.c]`.
+
+```
+write RIP.Traffic Sent (bits/sec)     = op_pk_total_size_get(pk), then 0
+write RIP.Traffic Sent (packets/sec)  = 1, then 0
+write the global RIP.Traffic Sent (bits/sec) = size, then 0
+fill the reused udp_command_v3 ICI:
+    local_port = 520, rem_port = 520, rem_addr = dest, src_addr = source address,
+    strm_index = outgoing interface index,
+    "routing instance" = the VRF index of that interface,
+    connection_class = 1
+op_ici_install(ici); op_pk_send_forced(pk, output_strm)
+status = the ICI's "status"            # written by UDP during the nested call
+```
+
+`op_pk_send_forced` means UDP (and through it IP) runs **nested inside** RIP's event, so the
+packet has left the node before `rip_send` returns. Our port must keep that: the forced send is
+observable in event ordering.
+
+### 10.5 `rip_compatibility_send`
+
+**VERIFIED** `[v3.c]`. Takes the snapshot of the update set that was just sent as RIPv2, rewrites
+every slot to `update_version` = 1, mask = `IPC_ADDR_INVALID`, `route_tag` = 0, re-applies the
+auto-summary rewrite of the destination, attaches it to a fresh `rip_message2`, charges
+`update_size * 160` bits, and sends it to the **subnet broadcast** address on the same interface
+with the same ports.
+
+So `Send Version` = `Version1&2` with `Send Style` = `Broadcast & Multicast` produces **two**
+packets per address range per update, both to the broadcast address: one carrying version-2
+entries and one carrying version-1 entries. The name of the attribute suggests the first is
+multicast; the code sends it to the broadcast address. **VERIFIED** `[v3.c]` (the destination is
+computed before the compatibility branch and depends only on `send_version == RipC_RIPv2`).
+
+### 10.6 Route filters on output
+
+If the interface has a filter record, the destination address of the slot (after the auto-summary
+rewrite) and the entry's stored mask are passed to IP's ACL route-apply for the *outbound*
+pre-filter; a route that fails is not advertised. **VERIFIED** `[v3.c]`. Interface filters fall
+back to the router-wide `Route Filters` when the interface row leaves them unset (§4.8).
+
+---
+
+## 11. Input processing
+
+### 11.1 `rip_receive`
+
+**VERIFIED** `[v3.c]`. Runs in the `wait` (or `idle`) exit executive.
+
+```
+pk  = op_pk_get(input_strm)
+ici = op_intrpt_ici()
+if ici == nil:  src_port = -1 ; src_addr = 0.0.0.0
+else:
+    src_port = ici's "rem_port"
+    if src_port != 521: src_addr = ici's "rem_addr"
+write RIP.Traffic Received (bits/sec)    = op_pk_total_size_get(pk), then 0
+write RIP.Traffic Received (packets/sec) = 1, then 0
+write the global RIP.Traffic Received (bits/sec) = size, then 0
+return pk
+```
+
+Every RIP packet that reaches the module is counted, including Requests, packets that will be
+rejected by the version filter, and packets a non-gateway will throw away. **VERIFIED** `[v3.c]`.
+
+### 11.2 `response` — the acceptance gate
+
+**VERIFIED** `[v3.c]`.
+
+```
+if gateway_status == false:
+    destroy pk; ignore
+else:
+    locate the receiving interface from src_addr (IP's local-network lookup)
+    if no interface found
+       or src_addr is one of our own addresses
+       or src_port != 520:
+           destroy pk; ignore
+    else:
+        intf_index = IP interface index for the port info
+        current_routing_instance = VRF of that interface, else the global instance
+        if no RIP process for that instance:
+            destroy pk; ignore          # RIP configured across the link but not here
+        else:
+            rip_intf = RIP interface record intf_index
+            ip_rte_table = the instance's IP table
+```
+
+The self-address test is what keeps a node from processing its own broadcast.
+
+### 11.3 Version filtering
+
+**VERIFIED** `[v3.c]`.
+
+```
+total_bytes       = op_pk_total_size_get(pk) / 8
+num_route_updates = (total_bytes - 4) / 20
+update_set        = pk's "routing information"
+update_ver        = update_set.update_array[0].update_version     # entry 0 only
+
+ignore the whole packet if
+    (rec_version == RIPv2 and update_ver == RIPv1) or
+    (rec_version == RIPv1 and update_ver == RIPv2) or
+    (rec_version == None)
+```
+
+Note: only entry 0's version is examined — the model assumes all entries of a message share a
+version, and the comment in the source says so. `rec_version` values `RIPv1_2` (3) and the
+unresolved `RIP_default` (4) accept both. **VERIFIED** `[v3.c]`.
+
+An ignored packet is still destroyed, and the update set is still freed, because the destroy and
+free happen after the entry loop regardless. **VERIFIED** `[v3.c]`.
+
+### 11.4 The entry loop
+
+**VERIFIED** `[v3.c]`. Pseudocode in our own words, in exactly the model's order:
+
+```
+trigger_update_signal = false
+for i in 0 .. num_route_updates - 1:
+    u = update_set.update_array[i]
+
+    dest_mask = (update_ver == RIPv1) ? rip_smask_select(receiving iface, u.dest_net_addr)
+                                      : u.dest_net_smask
+
+    if the interface has a filter and the inbound pre-filter rejects
+            (u.dest_net_addr, dest_mask):
+        continue
+
+    metric = min(u.metric + cost(rip_intf), 16)
+
+    next_hop = (u.next_hop == IPC_ADDR_INVALID) ? src_addr : u.next_hop
+
+    entry = Rip_Rte_Table_Lookup(table, u.dest_net_addr, dest_mask,
+                                 VERSION == RIPv1)
+
+    # ---- case A: no such route ------------------------------------------
+    if entry == nil:
+        if metric != 16:
+            rip_rte_new_entry_add(table, iface, u.dest_net_addr, dest_mask,
+                next_hop, metric, u.route_tag,
+                rip_intf.triggered_mode,        # -> permanent
+                u.update_version, intf_index)
+            trigger_update_signal = true
+        continue
+
+    # ---- case B: the existing route is a redistributed one ---------------
+    if entry is redistributed:
+        if entry.metric < u.metric: continue        # note: u.metric, not metric
+        mask2 = (update_ver == RIPv1) ? rip_smask_select(iface_ptr, entry.dest_net_addr)
+                                      : entry.dest_net_smask
+        if the IP table has an entry for (entry.dest_net_addr, mask2):
+            if that entry's admin distance >= RIP's admin distance:
+                rip_rte_new_entry_add(table, iface, u.dest_net_addr, mask2,
+                    next_hop, metric, u.route_tag,
+                    rip_intf.triggered_mode, u.update_version, intf_index)
+                trigger_update_signal = true
+        continue
+
+    # ---- case C: ordinary route ------------------------------------------
+    next_gateway_same = (entry.next_addr == src_addr)
+    if next_gateway_same and entry.metric != 16
+                         and not entry.garbage_collection_started:
+        rip_rte_timer_initialize(entry)             # refresh the invalid timer
+
+    if (next_gateway_same and entry.metric != metric) or (metric < entry.metric):
+        rip_rte_entry_update(table, entry, entry.next_addr, entry.dest_net_smask,
+            next_hop, metric, port_info, iface, u, rip_intf.triggered_mode)
+        if metric == 16:
+            rip_rte_deletion_process_start(table, entry)
+        trigger_update_signal = true
+
+    else if (not next_gateway_same) and entry.metric == metric
+            and entry.metric != 16 and not entry.garbage_collection_started:
+        # RFC 1058 optional heuristic
+        if entry.timer is pending and
+           (op_ev_time(entry.timer) - now) < TIMEOUT_VAL / 2:
+                rip_rte_entry_update(table, entry, entry.next_addr,
+                    entry.dest_net_smask, next_hop, metric, port_info, iface, u,
+                    rip_intf.triggered_mode)
+        # note: no trigger_update_signal here
+
+destroy pk
+free the update set
+if trigger_update_signal: rip_triggered_update_schedule()
+```
+
+Behavioural points that an implementation gets wrong if it follows the RFC instead of the model:
+
+1. **The timer is refreshed before the metric comparison**, and only when the update came from the
+   current next hop. An update from a *different* gateway with an equal metric never refreshes the
+   timer, so a route whose own gateway goes quiet still times out even though the network is
+   reachable through a second neighbour, until the half-timeout heuristic kicks in.
+2. **A route is adopted when the metric merely differs**, not only when it improves — but only
+   from the same gateway (`next_gateway_same and entry.metric != metric`). A *worse* metric from
+   the current next hop is accepted immediately, which is the correct RIP behaviour.
+3. **Metric 16 from the current gateway** both updates the entry (through
+   `rip_rte_entry_update`) and starts the deletion process, so the entry ends with metric 16, the
+   flush timer running and the change flag set.
+4. **Metric 16 for an unknown destination is discarded** (case A requires `metric != 16`), so a
+   poisoned route for a prefix this router does not know creates nothing.
+5. **The heuristic does not trigger an update.** Changing the next hop with an unchanged metric
+   produces no triggered update, and the route-change flag is still set inside
+   `rip_rte_entry_update`, so the change goes out with the next *regular* update.
+6. The heuristic condition is "remaining time to the invalid timer is less than half of
+   `TIMEOUT_VAL`", i.e. more than half the invalid timer has already elapsed.
+7. In case B the comparison uses the **raw advertised** metric `u.metric`, not the
+   interface-adjusted `metric`, which makes a redistributed route slightly harder to displace than
+   the arithmetic elsewhere would suggest. **VERIFIED** `[v3.c]`; this looks like an oversight but
+   it is what the model does.
+8. In case B the RIPv1 mask is computed from a variable (`iface_ptr`) that the `response`
+   executive never assigns, so the real model reads an uninitialised pointer on that path.
+   **VERIFIED** `[v3.c]` (no assignment to that local exists in the state's block). Our port must
+   use the receiving interface; §18.12 records it.
+
+### 11.5 Requests
+
+RIP **never generates a Request**: no code path writes `command` = 1. `rip_rte_message_create`
+always writes 2. A received Request is counted by `rip_receive` and then dropped by the empty
+`request` state. **VERIFIED** `[v3.c]`.
+
+---
+
+## 12. Redistribution
+
+### 12.1 Redistribution into RIP — configuration
+
+`rip_redist_init(params, ip_table, rip_table)` **VERIFIED** `[v3.c]`:
+
+```
+redist = child 0 of params' "Redistribution"
+default_metric = redist's "Default Metric"
+protos = child 0 of redist's "Routing Protocols"
+for every dynamic-protocol id p:
+    rip_redist_set(ip_table, rip_table, p, protos, default_metric)
+register the route-map callbacks for RIP:
+    match  -> rip_support_rte_entry_match
+    alter  -> rip_support_rte_entry_alter
+register the route-entry print procedure for RIP
+```
+
+`rip_redist_set` **VERIFIED** `[v3.c]`:
+
+- maps the protocol id to the attribute name used under `Routing Protocols`:
+  `Directly Connected`, `Static`, `BGP`, `OSPF`, `EIGRP`, `IGRP`, `IS-IS`;
+- **RIP itself is skipped outright**, with the stated reason that RIP supports only one process
+  per node, so it can never redistribute another RIP process;
+- a custom routing protocol is accepted with the default metric and no further configuration;
+- for each row of the named protocol's compound attribute (more than one row is only honoured for
+  EIGRP and OSPF; for every other protocol the row count is forced to 1):
+  - read `Redistribution`; skip the row when disabled;
+  - read the process selector: OSPF uses the string `Process Tag`, EIGRP uses the integer
+    `AS Number`, everything else has no selector;
+  - skip the row if the resulting routing-process id equals RIP's own;
+  - read `Metric`; if it is "not configured" (-1), fall back to `Default Metric`; if that is also
+    not configured, ask IP's support package for a vendor- and OS-specific default and interpret
+    it — the interpretation may itself say "redistribution disabled", in which case the row is
+    skipped;
+  - for BGP read `Redistribution Type` (and force "IBGP and EBGP" for a VRF table);
+  - read `Route Map / Route Policy`; `None` means no map;
+  - if the metric is still invalid and there is no route map with a metric-setting statement, skip
+    the row;
+  - install a redistribution-matrix entry in IP: (to = RIP's process id, from = that protocol's
+    process id, metric, BGP type, IPv4 family, route map).
+
+`rip_support_rte_entry_alter` supports exactly one set operation: assign the metric, clamped to 16.
+Anything else writes an "invalid set" log entry and fails. **VERIFIED** `[sup.c]`.
+
+`rip_support_rte_entry_match` supports the match properties: none (always matches), IP address
+(prefix match on destination and mask), next hop (prefix match on the next hop with an invalid
+mask), metric (integer equality), route type (RIP routes are always reported as *internal*), and
+redistribution protocol (the match list must contain RIP). Anything else writes an "invalid
+match" log entry and returns false. **VERIFIED** `[sup.c]`.
+
+### 12.2 Redistribution into RIP — the `ExtRoute` executive
+
+**VERIFIED** `[v3.c]`. Entered by a process interrupt with code -100 carrying an `ip_ext_route`
+ICI.
+
+```
+ici         = op_intrpt_ici()
+redist_info = ici's "redist info"
+ip_table    = redist_info.route_table_ptr
+current_routing_instance = VRF index of ip_table, else the global instance
+ip_route    = redist_info.rte_table_entry
+redist_type = redist_info.redist_type
+dest        = ip_route's destination ; mask = ip_route's mask
+ignore_route = false
+
+entry = Rip_Rte_Table_Lookup(RIP table, dest, mask, VERSION == RIPv1)
+
+if entry == nil:
+    best = rip_redist_get_best_route(...)      # nil for a withdrawal or if all filtered
+    if best != nil:
+        rip_rte_new_entry_add(RIP table, nil, best.dest, best.mask, best.next_addr,
+            best.metric, RIPC_VAL_TAG, permanent=false, VERSION, table_index=-1)
+    else:
+        ignore_route = true
+else:
+    best = rip_redist_get_best_route(...)
+    if best == nil and entry is redistributed:
+        # withdraw
+        trigger a convergence event
+        entry.metric = 16
+        entry.route_change_flag = true
+        entry.garbage_collection_started = true     # NOTE: no timer is scheduled
+    else if best != nil:
+        if entry.timer is pending: cancel it
+        delete the IP entry for (entry.dest, entry.mask, rip proc id)
+        delete the RIP entry for (entry.dest, entry.mask)
+        rip_rte_new_entry_add(RIP table, nil, best.dest, best.mask, best.next_addr,
+            best.metric, RIPC_VAL_TAG, permanent=false, VERSION, table_index=-1)
+    else:
+        ignore_route = true          # a withdrawal of a route RIP owns internally
+
+if not ignore_route: rip_triggered_update_schedule()
+if simulation efficiency is enabled and now > update_stop_time:
+    write the "redistributed route will not be propagated" log
+destroy best (if any); destroy the redistribution info; destroy the ICI
+```
+
+The withdrawal path is worth singling out: it sets `garbage_collection_started` to true but
+**schedules no flush timer** (the source comment says the timer is needed, but
+`rip_rte_timeout_schedule` is never called). The poisoned entry therefore stays in the RIP table
+forever, advertised with metric 16 in every update, and IP's entry is not updated either.
+**VERIFIED** `[v3.c]` (the branch contains no scheduling call and no IP-table call). Our port
+should schedule the flush timer and update IP; §18.12 records it.
+
+Also note `table_index = -1` for every redistributed entry, so `entry.intf_rcvd` is -1: split
+horizon can never suppress a redistributed route (no interface index equals -1), and poison
+reverse never poisons one.
+
+`rip_redist_get_best_route` **VERIFIED** `[v3.c]` (read to the end of the directly-connected
+branch; the remaining branches follow the same shape):
+
+- a withdrawal type returns nil after recording the source protocol;
+- a "direct" update builds a candidate with next hop `IPC_ADDR_INVALID` and metric taken from the
+  redistribution matrix for (RIP, source protocol); the sentinels "use IGP metric" and "use the
+  redistributed protocol's metric" are replaced by the IP next hop's own metric;
+- the route map, if any, is applied and may rewrite the metric; an invalid metric after that
+  rejects the candidate;
+- the candidate is accepted only if `rip_new_rte_entry_is_better(existing, candidate)` (§8.4);
+- otherwise the IP entry's backup list is walked in administrative-distance order and the first
+  candidate that passes its route map is returned.
+
+### 12.3 Redistribution out of RIP
+
+RIP does not push its routes to other protocols itself. It installs them in IP's common route
+table with its own process id and administrative distance (§8.6), registers itself as a routing
+process in that table, and sets the RIP bit in the table's "protocols initialised" mask so that
+IP does not start the initial redistribution before every protocol of the node is up. IP's
+redistribution machinery then delivers RIP's routes to whichever protocol asked for them, running
+RIP's own match and alter callbacks for route maps. **VERIFIED** `[v3.c] [sup.c]`.
+
+For our port that means: install through `RouteApi::install` with `proto = rip`, and register a
+`set_redistribution_sink` only if RIP needs to *see* other protocols' changes (it does not — IP
+pushes them as the -100 interrupt instead; §19.2).
+
+---
+
+## 13. Failure and recovery
+
+Failure and recovery interrupts are disabled in `init` and enabled when `init_rte_table` runs, so
+they only matter once RIP is up. In `import_rte_table` they are disabled again. **VERIFIED**
+`[v3.c]`.
+
+The `wait` exit executive classifies the interrupt source (§4.11) into "this node" or "a duplex
+link attached to an interface that runs RIP"; anything else sets neither flag and the FSM takes
+the default arc back to `wait`.
+
+### 13.1 Node failure — `rip_node_fail`
+
+**VERIFIED** `[v3.c]`. Runs for **every** routing instance.
+
+```
+for every routing instance:
+    if CLEAR_ROUTES (Failure Impact == "Clear Route Table"):
+        for every entry:
+            mask = entry.dest_net_smask, or rip_smask_select(iface(entry.intf_rcvd), dest)
+                   when the stored mask is invalid
+            delete the IP entry for (dest, mask, rip proc id)
+            cancel the entry's timer if pending
+        clear the whole RIP table (frees every entry)
+    else:                      # "Retain Route Table"
+        for every entry:
+            entry.garbage_collection_started = false
+            cancel the entry's timer if pending
+    cancel the pending triggered update
+    cancel the pending regular update
+```
+
+So a failed node keeps no timers in either mode; the difference is only whether the tables are
+emptied. In the retain mode the garbage-collection flags are cleared, so a route that was dying
+when the node failed comes back as a live route.
+
+### 13.2 Node recovery — `rip_node_recover`
+
+**VERIFIED** `[v3.c]`.
+
+```
+for every routing instance:
+    if CLEAR_ROUTES:
+        for i in 0 .. ip_iface_table_size - 1:
+            if RIP interface i is Disabled: continue
+            if interface i is a loopback or has no connected link:
+                link is up; clear interface i's triggered mode
+            else:
+                link is up iff the connected link's "condition" attribute is enabled
+            if the link is not up: continue
+            add a metric-0 route for interface i's primary address range
+    else:
+        set route_change_flag on every entry
+    if rip_triggered_update_schedule() failed:
+        write the "route table cleared, no updates" log
+    rip_regular_update_schedule()
+```
+
+Two asymmetries versus initialisation: only the **primary** address range is restored (secondary
+addresses are not), and the `update_version` argument is the interface's **receive** version
+rather than the router version, which only affects the derived `route_tag`. **VERIFIED** `[v3.c]`.
+
+A recovered node schedules its next regular update at `now + UPDATE_INTERVAL`, so the first
+post-recovery regular update is one full interval away; the triggered update (1–5 s) is what gets
+the tables out quickly.
+
+### 13.3 Link failure — `rip_link_fail(intf_index, ...)`
+
+**VERIFIED** `[v3.c]`. The failed interface index came from the `wait` exit executive. The
+function walks the failed physical interface and all of its subinterfaces (it starts at
+`intf_index` and stops at the next physical interface), and for each one scans the whole route
+table:
+
+```
+for counter from intf_index while counter is a subinterface of it:
+    for every entry in the table:
+        if entry.intf_rcvd != counter: continue
+        mask = entry.dest_net_smask, or rip_smask_select(iface, dest) if invalid
+        delete the IP entry for (dest, mask, rip proc id)
+        cancel the entry's timer if pending
+        if entry.metric != 0:
+            rip_rte_timeout_schedule(entry, GAR_COLL_VAL)      # start the flush timer
+        entry.metric = 16
+        entry.permanent = false            # so a triggered-ext route can now die
+        entry.route_change_flag = true
+        entry.garbage_collection_started = true
+return true
+```
+
+Always returns true, so `link_fail_rec` always schedules a triggered update. Note that a
+**metric-0 (connected) route on the failed interface is poisoned but gets no flush timer**, so it
+stays in the RIP table with metric 16 until the link recovers (recovery re-adds it with metric 0).
+**VERIFIED** `[v3.c]`.
+
+### 13.4 Link recovery — `rip_link_recover(intf_index, ...)`
+
+**VERIFIED** `[v3.c]`.
+
+```
+table = the RIP table of intf_index's routing instance
+if RIP is not enabled on the physical interface or any subinterface: return false
+check every node attached to the connected link; if any has "condition" disabled:
+    write the ODB trace "link recovered but the connected node is down"; return false
+for i from intf_index to intf_index + number of subinterfaces:
+    if RIP interface i is Disabled: continue
+    for j from -1 to number of secondary addresses - 1:     # -1 means the primary
+        range = address range j of interface i
+        add a metric-0 route for (mask(range.address, range.mask), range.mask,
+                                  range.address) with
+            permanent = interface i's triggered mode
+            update_version = interface i's receive version
+return true
+```
+
+Only when this returns true does `link_fail_rec` schedule a triggered update. So a link that comes
+back while the neighbour node is still down produces no RIP traffic and no route change.
+
+### 13.5 The `link_fail_rec` and `node_fail_rec` executives
+
+`link_fail_rec`: set `current_routing_instance` from the interface's VRF (global if none), take
+the instance's IP table, call `rip_link_fail` or `rip_link_recover` depending on the interrupt
+type, and if it returned true call `rip_triggered_update_schedule`. **VERIFIED** `[v3.c]`.
+
+`node_fail_rec`: call `rip_node_fail` or `rip_node_recover`. It does **not** set
+`current_routing_instance` itself — both functions loop over all instances and set it as the loop
+variable. **VERIFIED** `[v3.c]`.
