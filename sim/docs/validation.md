@@ -755,12 +755,17 @@ asked for every vector (item 3 above), which does reproduce.
 | `-record_gstats TRUE` | 37 | `<group>.<statistic>` only: `Ethcoax.Delay (sec)`, `TCP.Segment Delay (sec)`, `Ftp.Upload Response Time (sec)`, `IP.Number of Hops`, ... - no node path anywhere, not one per-module name |
 | `-probe <name>` | 315 | the above plus **local** ones: `<network>.<node>.<group>.<statistic>`, e.g. `<network>.<node>.Ethcoax.Deference Time (sec)` (mean 0.45951314253055198), `<network>.<node>.Ethcoax.Collision Count`, `<network>.<node>.Ethcoax.Transmission Attempts`, and link statistics `<network>.<link>.bus.utilization` (mean 0.38155741993813314) and `<network>.<link>.bus.throughput (bits/sec)` (38050.933333333327) |
 
-So a local statistic **does** have a capture route, and the composition of its hierarchical name is
-measured rather than guessed: `<network>.<node>.<group>.<statistic>`, with the Annotation column
-reading `<node> of <network>`. What is **not** measured is whether a probe can be configured to
-record every sample instead of a bucket grid; the one probe-collected vector read end to end was a
-grid (above). Until that is measured, a local statistic captured this way cannot be reduced with
-the same arithmetic as our own sample series.
+So a local statistic **does** have a capture route. Two refinements of this paragraph came later
+the same day (section 13), both from running a scenario of our own rather than a shipped one:
+
+* the name composition above is what a probe file that names **no module** produces. Ours names
+  one, and then the name is `<subnet>.<node>.<module>.<group>.<statistic>` with the annotation
+  `<module> of <subnet>.<node>`.
+* "what is not measured is whether a probe can be configured to record every sample instead of a
+  bucket grid" - it can. `capture mode` is an attribute of each probe and `"normal"` records every
+  sample; the grid came from the shipped probe file's own `bucket/default total/time average`. So a
+  local statistic reduces with exactly the same arithmetic as our own sample series, and the three
+  local statistics of `eth-coax-bus-csmacd` are captured that way.
 
 Reading the installed coax MAC shows it registers twelve statistics `OPC_STAT_LOCAL` and exactly
 one of them, `Ethcoax.Delay (sec)`, a second time `OPC_STAT_GLOBAL`. Our module makes the same
