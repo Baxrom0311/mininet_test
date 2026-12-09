@@ -42,7 +42,7 @@ RxChannelAttrs rx_attrs(double rate = 1e6, double fmin = 2.4e9, double bw = 20e6
 RadioNode add_radio(Network& net, const std::string& name, Position pos, std::unique_ptr<ProcessBehaviour> source, TxChannelAttrs ta,
                     RxChannelAttrs ra, Trajectory traj = {}) {
     RadioNode r{};
-    r.node = net.add_node(name, pos, std::move(traj));
+    r.node = *net.add_node(name, pos, std::move(traj));
     r.src = *net.add_processor(r.node, "src", std::move(source));
     r.tx = *net.add_transmitter(r.node, "tx", LinkKind::Radio, {ta});
     r.rx = *net.add_receiver(r.node, "rx", LinkKind::Radio, {ra});
@@ -64,7 +64,7 @@ TEST_CASE("radio two-node link budget equals Friis; SNR from thermal noise", "[r
     // the default rxgroup includes the transmitting node's own receiver: exclude it here
     RadioDefaults rd;
     rd.include_same_node = false;
-    net.set_radio_pipeline(default_radio_pipeline(rd));
+    REQUIRE(net.set_radio_pipeline(default_radio_pipeline(rd)));
     REQUIRE(run_network(net, SimTime::from_seconds(1)));
 
     const double centre = 2.4e9 + 10e6;
@@ -74,12 +74,14 @@ TEST_CASE("radio two-node link budget equals Friis; SNR from thermal noise", "[r
     REQUIRE(pw != nullptr);
     REQUIRE(pw->count() == 5);
     REQUIRE_THAT(pw->samples().mean(), WithinRel(expect, 1e-12));
-    const double noise = 1e-26 * 20e6;  // noise figure 1: ambient only
+    const double noise = 290.0 * 1.379e-23 * 20e6 + 1e-26 * 20e6;  // noise figure 1: thermal floor k T0 B plus ambient
     auto* snr = net.stats().find("B.rx.channel [0]", "radio receiver.signal/noise ratio (dB)");
     REQUIRE(snr != nullptr);
     REQUIRE(snr->count() >= 5);
     REQUIRE_THAT(snr->samples().mean(), WithinRel(10 * std::log10(expect / noise), 1e-9));
-    // SNR ~ 90 dB -> BPSK BER 0 -> everything accepted; A's own receiver hears nothing.
+    REQUIRE(snr->samples().mean() > 20.0);
+    REQUIRE(snr->samples().mean() < 22.0);  // ~20.9 dB with the real thermal floor (not ~77 dB without it)
+    // SNR ~ 21 dB -> BPSK BER ~ 1e-54 -> everything accepted; A's own receiver hears nothing.
     REQUIRE(net.rx_channel(b.node, b.rx, 0).packets_accepted == 5);
     REQUIRE(net.rx_channel(a.node, a.rx, 0).packets_received == 0);
     REQUIRE(b.rec->arrivals.size() == 5);
@@ -96,18 +98,20 @@ TEST_CASE("radio two-node link budget equals Friis; SNR from thermal noise", "[r
 TEST_CASE("radio: low SNR produces bit errors via the modulation curve", "[radio]") {
     // Choose a noise figure so that SNR lands near 4 dB: BPSK BER ~ 1.25e-2 -> 8000-bit packets are rejected.
     Network net(32);
-    const double pt = 1e-3, d = 1000.0;
+    const double pt = 1e-2, d = 1000.0;
     const double centre = 2.41e9, lambda = kSpeedOfLight / centre;
     const double prx = pt * std::pow(lambda / (4 * std::numbers::pi * d), 2);
     const double target_snr_lin = std::pow(10.0, 0.4);
     const double noise_w = prx / target_snr_lin;
-    const double nf = 1.0 + (noise_w - 1e-26 * 20e6) / (290.0 * 1.379e-23 * 20e6);
+    // noise = nf * k T0 B + ambient  =>  nf = (noise - ambient) / (k T0 B); must come out >= 1
+    const double nf = (noise_w - 1e-26 * 20e6) / (290.0 * 1.379e-23 * 20e6);
+    REQUIRE(nf > 1.0);
     auto a = add_radio(net, "A", {0, 0, 0}, std::make_unique<PeriodicSource>(SimTime{}, SimTime::from_ms(10), 8000, 100), tx_attrs(pt),
                        rx_attrs());
     auto b = add_radio(net, "B", {d, 0, 0}, std::make_unique<Sink>(), tx_attrs(pt), rx_attrs(1e6, 2.4e9, 20e6, "bpsk", nf));
     RadioDefaults rd;
     rd.include_same_node = false;
-    net.set_radio_pipeline(default_radio_pipeline(rd));
+    REQUIRE(net.set_radio_pipeline(default_radio_pipeline(rd)));
     REQUIRE(run_network(net, SimTime::from_seconds(2)));
     const auto& rx = net.rx_channel(b.node, b.rx, 0);
     REQUIRE(rx.packets_received == 100);
@@ -132,7 +136,7 @@ TEST_CASE("radio: interference lowers SNR of overlapping receptions (segments)",
         }
         RadioDefaults rd;
         rd.include_same_node = false;
-        net.set_radio_pipeline(default_radio_pipeline(rd));
+        REQUIRE(net.set_radio_pipeline(default_radio_pipeline(rd)));
         REQUIRE(run_network(net, SimTime::from_seconds(1)));
         auto* snr = net.stats().find("C.rx.channel [0]", "radio receiver.signal/noise ratio (dB)");
         REQUIRE(snr != nullptr);
@@ -143,7 +147,12 @@ TEST_CASE("radio: interference lowers SNR of overlapping receptions (segments)",
     auto [noisy_min, noisy_n] = run(true);
     REQUIRE(clean_n == 1);
     REQUIRE(noisy_n == 2);
-    REQUIRE(noisy_min < clean_min - 30.0);  // interferer power dominates the thermal floor
+    // A and B are both 500 m from C: equal received powers, so the interfered segment sits at
+    // SINR = P / (P + N) just below 0 dB, while the clean reception is ~27 dB above the thermal floor.
+    REQUIRE(clean_min > 25.0);
+    REQUIRE(noisy_min < 0.0);
+    REQUIRE(noisy_min > -0.1);
+    REQUIRE(noisy_min < clean_min - 20.0);
 }
 
 TEST_CASE("radio: closure range, chanmatch ignore and mobility-aware propagation", "[radio]") {
@@ -158,7 +167,7 @@ TEST_CASE("radio: closure range, chanmatch ignore and mobility-aware propagation
     RadioDefaults rd;
     rd.include_same_node = false;
     rd.max_range_m = 2000.0;
-    net.set_radio_pipeline(default_radio_pipeline(rd));
+    REQUIRE(net.set_radio_pipeline(default_radio_pipeline(rd)));
     REQUIRE(run_network(net, SimTime::from_seconds(1)));
     REQUIRE(net.rx_channel(b.node, b.rx, 0).packets_received == 0);
     REQUIRE(net.rx_channel(c.node, c.rx, 0).packets_received == 0);

@@ -16,19 +16,25 @@ using behaviours::Sink;
 namespace {
 std::vector<std::string> expected_names() {
     std::vector<std::string> v;
+    // Per direction on duplex links (kernel string table): throughput, utilization, queuing delay, busy.
     auto link_dir = [&](const std::string& link, const std::string& k, const std::string& sfx) {
         v.push_back(link + "|" + k + ".throughput (bits/sec)" + sfx);
         v.push_back(link + "|" + k + ".throughput (packets/sec)" + sfx);
         v.push_back(link + "|" + k + ".utilization" + sfx);
         v.push_back(link + "|" + k + ".queuing delay (sec)" + sfx);
-        v.push_back(link + "|low-level " + k + ".bit error rate" + sfx);
-        v.push_back(link + "|low-level " + k + ".bit errors per packet" + sfx);
-        v.push_back(link + "|low-level " + k + ".packet loss ratio" + sfx);
         v.push_back(link + "|low-level " + k + ".busy" + sfx);
+    };
+    // Once per link, no direction suffix: the low-level reception statistics.
+    auto low_level = [&](const std::string& link, const std::string& k) {
+        v.push_back(link + "|low-level " + k + ".bit error rate");
+        v.push_back(link + "|low-level " + k + ".bit errors per packet");
+        v.push_back(link + "|low-level " + k + ".packet loss ratio");
     };
     link_dir("l", "point-to-point", " -->");
     link_dir("l", "point-to-point", " <--");
+    low_level("l", "point-to-point");
     link_dir("bus", "bus", "");
+    low_level("bus", "bus");
     v.push_back("bus|low-level bus.collision status");
     auto tx = [&](const std::string& owner, const std::string& k) {
         for (const char* n : {"busy", "throughput (bits/sec)", "throughput (packets/sec)", "utilization", "queue size (bits)", "queue size (packets)",
@@ -78,14 +84,14 @@ TEST_CASE("registered statistic names match the specification table", "[statisti
     la.data_rate_bps = 1e6;
     la.delay = SimTime::from_us(1);
     REQUIRE(net.add_ptp_link("l", Endpoint{a.node, a.tx, a.rx}, Endpoint{b.node, b.tx, b.rx}, la));
-    auto s = net.add_node("S");
+    auto s = *net.add_node("S");
     TxChannelAttrs bt;
     bt.data_rate_bps = 1e6;
     auto btx = *net.add_transmitter(s, "btx", LinkKind::Bus, {bt, bt});
     auto brx = *net.add_receiver(s, "brx", LinkKind::Bus, {RxChannelAttrs{}, RxChannelAttrs{}});
     auto bus = *net.add_bus("bus", LinkAttrs{});
     REQUIRE(net.add_bus_tap(bus, Endpoint{s, btx, brx}));
-    auto r = net.add_node("R");
+    auto r = *net.add_node("R");
     TxChannelAttrs rt;
     rt.data_rate_bps = 1e6;
     rt.power_w = 0.1;

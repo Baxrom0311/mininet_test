@@ -110,7 +110,7 @@ TEST_CASE("BER error stage statistics match the binomial expectation", "[ptp][be
     REQUIRE(rx.packets_accepted == 200);  // threshold 1.0 accepts everything
     const double expected = 2000.0, sigma = std::sqrt(2e6 * 1e-3 * (1 - 1e-3));
     REQUIRE(std::abs(static_cast<double>(rx.bit_errors) - expected) < 4 * sigma);
-    auto* ber = net.stats().find("l", "low-level point-to-point.bit error rate -->");
+    auto* ber = net.stats().find("l", "low-level point-to-point.bit error rate");  // no direction suffix (kernel naming)
     REQUIRE(ber != nullptr);
     REQUIRE(ber->count() == 200);
     REQUIRE_THAT(ber->samples().mean(), WithinRel(static_cast<double>(rx.bit_errors) / 2e6, 1e-9));
@@ -133,7 +133,7 @@ TEST_CASE("ecc threshold 0 rejects errored packets; loss ratio statistic", "[ptp
     // P(no error) = (1-1e-3)^10000 = 4.5e-5: essentially everything is rejected.
     REQUIRE(rx.packets_rejected >= 195);
     REQUIRE(rx.packets_accepted + rx.packets_rejected == 200);
-    auto* loss = net.stats().find("l", "low-level point-to-point.packet loss ratio -->");
+    auto* loss = net.stats().find("l", "low-level point-to-point.packet loss ratio");
     REQUIRE(loss != nullptr);
     REQUIRE_THAT(loss->samples().mean(), WithinRel(static_cast<double>(rx.packets_rejected) / 200.0, 1e-12));
     // no errors with BER 0
@@ -149,7 +149,7 @@ TEST_CASE("ecc threshold 0 rejects errored packets; loss ratio statistic", "[ptp
 
 TEST_CASE("multiple channels per transmitter are independent", "[ptp]") {
     Network net(9);
-    const auto na = net.add_node("A");
+    const auto na = *net.add_node("A");
     auto s0 = *net.add_processor(na, "s0", std::make_unique<PeriodicSource>(SimTime{}, SimTime::from_ms(1), 8000, 2));
     auto s1 = *net.add_processor(na, "s1", std::make_unique<PeriodicSource>(SimTime{}, SimTime::from_ms(1), 8000, 2));
     TxChannelAttrs ta;
@@ -158,7 +158,7 @@ TEST_CASE("multiple channels per transmitter are independent", "[ptp]") {
     auto rxa = *net.add_receiver(na, "rx", LinkKind::PointToPoint, {RxChannelAttrs{}, RxChannelAttrs{}});
     REQUIRE(net.add_stream(na, StreamSpec{s0, 0, tx, 0}));
     REQUIRE(net.add_stream(na, StreamSpec{s1, 0, tx, 1}));
-    const auto nb = net.add_node("B");
+    const auto nb = *net.add_node("B");
     auto txb = *net.add_transmitter(nb, "tx", LinkKind::PointToPoint, {ta, ta});
     auto rxb = *net.add_receiver(nb, "rx", LinkKind::PointToPoint, {RxChannelAttrs{}, RxChannelAttrs{}});
     auto rec0 = std::make_unique<Recorder>();
@@ -180,8 +180,8 @@ TEST_CASE("multiple channels per transmitter are independent", "[ptp]") {
     REQUIRE(r0->arrivals[1] == SimTime::from_ms(17));
     // channel count mismatch is rejected
     Network bad(1);
-    auto n1 = bad.add_node("x");
-    auto n2 = bad.add_node("y");
+    auto n1 = *bad.add_node("x");
+    auto n2 = *bad.add_node("y");
     auto t1 = *bad.add_transmitter(n1, "tx", LinkKind::PointToPoint, {ta, ta});
     auto r2 = *bad.add_receiver(n2, "rx", LinkKind::PointToPoint, {RxChannelAttrs{}});
     REQUIRE_FALSE(bad.add_ptp_link("l", Endpoint{n1, t1, kNone}, Endpoint{n2, kNone, r2}, la, false));
@@ -192,7 +192,7 @@ TEST_CASE("transmitter drops packets whose format the channel or link does not s
     auto fx = *reg.add(packet::FormatDef{"fx", {}});
     auto fy = *reg.add(packet::FormatDef{"fy", {}});
     Network net(4);
-    const auto na = net.add_node("A");
+    const auto na = *net.add_node("A");
     auto sx = *net.add_processor(na, "sx", std::make_unique<BurstSource>(SimTime{}, std::vector<std::uint64_t>{100, 200}, fx));
     auto sy = *net.add_processor(na, "sy", std::make_unique<BurstSource>(SimTime::from_ms(1), std::vector<std::uint64_t>{300}, fy));
     auto fwd = *net.add_processor(na, "mux", std::make_unique<behaviours::Forwarder>(0));
@@ -203,7 +203,7 @@ TEST_CASE("transmitter drops packets whose format the channel or link does not s
     REQUIRE(net.add_stream(na, StreamSpec{sx, 0, fwd, 0}));
     REQUIRE(net.add_stream(na, StreamSpec{sy, 0, fwd, 1}));
     REQUIRE(net.add_stream(na, StreamSpec{fwd, 0, tx, 0}));
-    const auto nb = net.add_node("B");
+    const auto nb = *net.add_node("B");
     auto rx = *net.add_receiver(nb, "rx", LinkKind::PointToPoint, {RxChannelAttrs{}});
     auto rec = std::make_unique<Recorder>();
     auto* rp = rec.get();
@@ -220,7 +220,7 @@ TEST_CASE("transmitter drops packets whose format the channel or link does not s
 
 TEST_CASE("statwires deliver transmitter busy transitions to a processor", "[ptp][statwire]") {
     Network net(11);
-    const auto na = net.add_node("A");
+    const auto na = *net.add_node("A");
     auto src = *net.add_processor(na, "src", std::make_unique<PeriodicSource>(SimTime::from_ms(1), SimTime::from_ms(5), 1000, 2));
     auto rec = std::make_unique<Recorder>();
     auto* rp = rec.get();
@@ -238,7 +238,7 @@ TEST_CASE("statwires deliver transmitter busy transitions to a processor", "[ptp
     StatWireSpec w2 = w;
     w2.dst_index = 7;
     REQUIRE(net.add_statwire(na, w2));
-    const auto nb = net.add_node("B");
+    const auto nb = *net.add_node("B");
     auto rx = *net.add_receiver(nb, "rx", LinkKind::PointToPoint, {RxChannelAttrs{}});
     LinkAttrs la;
     la.delay = SimTime::from_us(10);
@@ -263,8 +263,8 @@ TEST_CASE("statwires deliver transmitter busy transitions to a processor", "[ptp
 
 TEST_CASE("topology validation errors", "[ptp]") {
     Network net(1);
-    const auto na = net.add_node("A");
-    const auto nb = net.add_node("B");
+    const auto na = *net.add_node("A");
+    const auto nb = *net.add_node("B");
     TxChannelAttrs ta;
     auto tx = *net.add_transmitter(na, "tx", LinkKind::PointToPoint, {ta});
     auto rx = *net.add_receiver(nb, "rx", LinkKind::Bus, {RxChannelAttrs{}});

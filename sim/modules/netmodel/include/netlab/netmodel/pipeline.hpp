@@ -38,7 +38,7 @@ struct TxChannelAttrs {
     double min_frequency_hz = 0.0;
     std::int64_t spreading_code = kNoSpreadingCode;
     double power_w = 0.0;
-    std::string modulation;
+    std::string modulation = "bpsk";  // curve name; the kernel's built-in default is bpsk
     bool operator==(const TxChannelAttrs&) const = default;
 };
 
@@ -51,8 +51,8 @@ struct RxChannelAttrs {
     double min_frequency_hz = 0.0;
     std::int64_t spreading_code = kNoSpreadingCode;
     double processing_gain_db = 0.0;
-    std::string modulation;
-    double noise_figure = 1.0;
+    std::string modulation = "bpsk";  // must name a curve of the network's ModulationTable (checked at attach)
+    double noise_figure = 1.0;        // linear ratio, >= 1 (1 = ideal receiver: thermal floor only)
     bool operator==(const RxChannelAttrs&) const = default;
 };
 
@@ -185,7 +185,8 @@ namespace stages {
 SimTime transmission_delay(std::uint64_t size_bits, double rate_bps);
 // Binomial number of bit errors (0 for ber <= 0, all bits for ber >= 1).
 std::int64_t sample_bit_errors(rng::Rng& r, std::uint64_t bits, double ber);
-// Thermal + ambient background noise in W.
+// Background noise in W: noise_figure * k_B * 290 K * B (thermal floor k T0 B scaled by the
+// receiver's noise figure, i.e. (NF - 1) T0 of receiver noise plus T0 of background) + 1e-26 W/Hz * B ambient.
 double background_noise_w(double noise_figure, double bandwidth_hz);
 // Fraction of [tx_min, tx_min+tx_bw) lying inside [rx_min, rx_min+rx_bw); 1 when tx_bw == 0 and inside.
 double band_overlap(double tx_min, double tx_bw, double rx_min, double rx_bw);

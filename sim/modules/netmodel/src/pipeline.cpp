@@ -134,7 +134,9 @@ double background_noise_w(double noise_figure, double bandwidth_hz) {
     constexpr double bkg_temp_k = 290.0;
     constexpr double ambient_w_per_hz = 1.0e-26;
     const double nf = std::max(noise_figure, 1.0);
-    return (nf - 1.0) * bkg_temp_k * k_boltzmann * bandwidth_hz + ambient_w_per_hz * bandwidth_hz;
+    // Receiver noise (nf - 1) * T0 plus the background itself at T0: the thermal floor k T0 B is
+    // always present (an ideal receiver with nf == 1 still sees k T0 B), then the ambient term.
+    return nf * bkg_temp_k * k_boltzmann * bandwidth_hz + ambient_w_per_hz * bandwidth_hz;
 }
 
 double band_overlap(double tx_min, double tx_bw, double rx_min, double rx_bw) {
@@ -341,7 +343,7 @@ Stage radio_ber() {
         const ModulationCurve* curve = nullptr;
         if (c.modulations && td.rx_attrs) curve = c.modulations->find(td.rx_attrs->modulation);
         if (!curve) {
-            td.ber = 0.0;  // unknown modulation: error free (documented)
+            td.ber = 0.0;  // Network::attach refuses receivers whose modulation names no curve; defensive only
             return;
         }
         td.ber = curve->ber(eff);

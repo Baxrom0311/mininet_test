@@ -5,7 +5,7 @@ namespace nmtest {
 PtpHost add_ptp_host(Network& net, const std::string& name, std::unique_ptr<ProcessBehaviour> source,
                      std::unique_ptr<ProcessBehaviour> sink, Position pos, double tx_rate_bps, double ecc_threshold, Trajectory traj) {
     PtpHost h;
-    h.node = net.add_node(name, pos, std::move(traj));
+    h.node = *net.add_node(name, pos, std::move(traj));
     h.src = *net.add_processor(h.node, "src", std::move(source));
     TxChannelAttrs ta;
     ta.data_rate_bps = tx_rate_bps;

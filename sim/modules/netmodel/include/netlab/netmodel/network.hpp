@@ -148,7 +148,8 @@ public:
     Network& operator=(const Network&) = delete;
 
     // ---- construction (before attach) ---------------------------------------------------------
-    NodeIndex add_node(std::string name, Position pos = {}, Trajectory trajectory = {});
+    // Node names must be unique (statistic owners are built from them).
+    Result<NodeIndex> add_node(std::string name, Position pos = {}, Trajectory trajectory = {});
     Result<ModuleIndex> add_processor(NodeIndex n, std::string name, std::unique_ptr<ProcessBehaviour> b);
     Result<ModuleIndex> add_transmitter(NodeIndex n, std::string name, LinkKind kind, std::vector<TxChannelAttrs> channels);
     Result<ModuleIndex> add_receiver(NodeIndex n, std::string name, LinkKind kind, std::vector<RxChannelAttrs> channels);
@@ -161,10 +162,14 @@ public:
     Result<LinkIndex> add_bus(std::string name, LinkAttrs attrs);
     Result<void> add_bus_tap(LinkIndex bus, Endpoint tap);
 
-    void set_ptp_pipeline(LinkIndex l, PtpPipeline p);
-    void set_bus_pipeline(LinkIndex l, BusPipeline p);
+    // Pipelines must be installed before attach() (attach derives partition constraints and radio
+    // receiver groups from them). Every stage must be set (rxgroup may be empty = all receivers);
+    // an empty stage is refused with Errc::InvalidArgument, a bad link index with Errc::UnknownName,
+    // a link of the wrong kind with Errc::Topology.
+    Result<void> set_ptp_pipeline(LinkIndex l, PtpPipeline p);
+    Result<void> set_bus_pipeline(LinkIndex l, BusPipeline p);
     // Default radio pipeline for every radio transceiver without an explicit one.
-    void set_radio_pipeline(RadioPipeline p);
+    Result<void> set_radio_pipeline(RadioPipeline p);
     Result<void> set_module_radio_pipeline(NodeIndex n, ModuleIndex m, RadioPipeline p);
     ModulationTable& modulations();
     void enable_trace(bool on);
@@ -173,6 +178,9 @@ public:
     void request_vectors(std::string owner_pattern, std::string name_pattern);
 
     // ---- lookups --------------------------------------------------------------------------------
+    // Precondition for every index-taking lookup: the index was returned by this Network (or is
+    // < the matching count). Violations are asserted in debug builds; no exception is thrown.
+    // Use find_node/find_module/find_link to resolve names safely.
     std::size_t node_count() const;
     const std::string& node_name(NodeIndex n) const;
     std::optional<NodeIndex> find_node(std::string_view name) const;
@@ -198,10 +206,15 @@ public:
 
     // ---- kernel binding ------------------------------------------------------------------------
     // Registers one kernel module per node in node_partition[node] (size node_count()) and declares
-    // the links with their lookaheads. Calls ProcessBehaviour::setup.
+    // the links with their lookaheads (the smallest constraint of each node pair). Validates radio
+    // receiver modulations against modulations() and refuses statistic owner collisions
+    // (Errc::Duplicate). Calls ProcessBehaviour::setup.
     Result<void> attach(kernel::Simulation& sim, std::span<const kernel::PartitionId> node_partition);
     // Posts the begin interrupts, runs the kernel until `until`, then calls end() on all processes.
-    // Fails if a handler hit an error during the run (first error reported).
+    // Fails if a handler hit an error during the run: the error of the lowest-indexed node that
+    // recorded one is returned (independent of thread timing). May be called once per Network
+    // (it folds the per-direction low-level link statistics into the published ones); a second
+    // call is refused with Errc::InvalidArgument.
     Result<void> run(kernel::Simulation& sim, SimTime until);
     SimTime run_start() const;
     SimTime run_end() const;

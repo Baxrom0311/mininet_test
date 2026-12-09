@@ -76,9 +76,13 @@ TEST_CASE("band overlap and Friis helper", "[pipeline]") {
     REQUIRE_THAT(stages::friis_power_w(pt, 0, 0, f, d), WithinRel(expect, 1e-12));
     REQUIRE_THAT(stages::friis_power_w(pt, 3.0, 3.0, f, d), WithinRel(expect * std::pow(10.0, 0.6), 1e-12));
     REQUIRE(stages::friis_power_w(pt, 0, 0, f, 0.0) == pt);
-    // background noise: (NF-1) * 290 * k * B + 1e-26 * B
-    REQUIRE_THAT(stages::background_noise_w(1.0, 1e6), WithinRel(1e-20, 1e-12));
-    REQUIRE_THAT(stages::background_noise_w(2.0, 1e6), WithinRel(290 * 1.379e-23 * 1e6 + 1e-20, 1e-12));
+    // background noise: NF * k * 290 K * B + 1e-26 W/Hz * B. The thermal floor k T0 B is present
+    // for an ideal receiver (NF 1); NF 2 doubles it (+3 dB).
+    const double kT0B = 290 * 1.379e-23 * 1e6;
+    REQUIRE_THAT(stages::background_noise_w(1.0, 1e6), WithinRel(kT0B + 1e-20, 1e-12));
+    REQUIRE_THAT(stages::background_noise_w(2.0, 1e6), WithinRel(2 * kT0B + 1e-20, 1e-12));
+    REQUIRE(stages::background_noise_w(1.0, 1e6) > 1e3 * 1e-20);  // not just the ambient term
+    REQUIRE(stages::background_noise_w(0.5, 1e6) == stages::background_noise_w(1.0, 1e6));  // NF clamped to >= 1
 }
 
 TEST_CASE("trajectory interpolation", "[geometry]") {

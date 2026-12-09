@@ -16,7 +16,7 @@ struct Station {
 
 Station add_station(Network& net, const std::string& name, double x, std::unique_ptr<ProcessBehaviour> source) {
     Station s{};
-    s.node = net.add_node(name, Position{x, 0, 0});
+    s.node = *net.add_node(name, Position{x, 0, 0});
     s.src = *net.add_processor(s.node, "src", std::move(source));
     TxChannelAttrs ta;
     ta.data_rate_bps = 1e6;  // 1000 bits = 1 ms

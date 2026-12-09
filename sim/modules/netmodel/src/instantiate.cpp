@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
+#include <map>
 #include <set>
 
 namespace netlab::netmodel {
@@ -26,7 +28,11 @@ std::optional<double> as_double(const Value& v) {
 }
 std::optional<std::int64_t> as_int(const Value& v) {
     if (v.kind == ValueKind::Int) return v.i;
-    if (v.kind == ValueKind::Double && v.d == static_cast<double>(static_cast<std::int64_t>(v.d))) return static_cast<std::int64_t>(v.d);
+    if (v.kind == ValueKind::Double) {
+        // Range-check before converting: casting an out-of-range double to int64 is undefined.
+        if (!std::isfinite(v.d) || v.d < -9.2e18 || v.d > 9.2e18 || v.d != std::trunc(v.d)) return std::nullopt;
+        return static_cast<std::int64_t>(v.d);
+    }
     if (v.kind == ValueKind::Bool) return v.b ? 1 : 0;
     return std::nullopt;
 }
@@ -78,11 +84,6 @@ const model::NodeModel* find_node_model(const model::Model& m, std::string_view 
 const model::LinkModel* find_link_model(const model::Model& m, std::string_view name) {
     for (const auto& lm : m.link_models)
         if (lm.name == name) return &lm;
-    return nullptr;
-}
-const model::ProcessModel* find_process_model(const model::Model& m, std::string_view name) {
-    for (const auto& pm : m.process_models)
-        if (pm.name == name) return &pm;
     return nullptr;
 }
 const model::Scenario* find_scenario(const model::Model& m, std::string_view name) {
@@ -153,12 +154,33 @@ std::string kind_key(model::ModuleKind k) {
     return "Other";
 }
 
+// Kinds of the links touching one node, from a single pass over the model's links.
+struct NodeLinks {
+    std::map<std::string, LinkKind, std::less<>> by_module;  // module named as a link endpoint -> link kind
+    std::optional<LinkKind> common;                           // kind shared by all links at the node
+    bool mixed = false;
+};
+
 struct Ctx {
     const model::Model& m;
     const model::Scenario* sc;
     Network& net;
     std::set<std::pair<NodeIndex, ModuleIndex>> used;  // transceiver modules already connected
     std::set<std::pair<LinkIndex, NodeIndex>> tapped;   // (bus, node) pairs already tapped
+    std::map<std::string_view, NodeIndex> node_index;   // built as nodes are created
+    std::map<std::string_view, NodeLinks> node_links;   // node name -> link kinds (built once)
+    std::map<std::string_view, const model::LinkModel*> link_models;
+    std::map<std::string_view, const model::NodeModel*> node_models;
+    std::map<std::string_view, const model::ProcessModel*> process_models;
+
+    std::optional<NodeIndex> find_node(std::string_view name) const {
+        auto it = node_index.find(name);
+        return it == node_index.end() ? std::nullopt : std::optional<NodeIndex>(it->second);
+    }
+    const model::LinkModel* link_model(std::string_view name) const {
+        auto it = link_models.find(name);
+        return it == link_models.end() ? nullptr : it->second;
+    }
 };
 
 }  // namespace
@@ -217,47 +239,56 @@ LinkKind transceiver_kind(const Ctx& c, const model::Node& node, const model::Mo
     if (auto v = effective_module_attr(c.m, node, mod, c.sc, "transceiver"))
         if (auto s = as_string(*v))
             if (auto k = parse_kind(*s)) return *k;
-    std::optional<LinkKind> common;
-    bool mixed = false;
-    for (const auto& l : c.m.links) {
-        const bool at_a = l.a == node.name, at_b = l.b == node.name;
-        if (!at_a && !at_b) continue;
-        const auto* lm = find_link_model(c.m, l.link_model);
-        if (!lm) continue;
-        const LinkKind k = to_kind(lm->kind);
-        if ((at_a && l.a_module == mod.name) || (at_b && l.b_module == mod.name)) return k;
-        if (common && *common != k) mixed = true;
-        common = k;
-    }
-    if (common && !mixed) return *common;
+    auto it = c.node_links.find(node.name);
+    if (it == c.node_links.end()) return LinkKind::PointToPoint;
+    const NodeLinks& nl = it->second;
+    if (auto bm = nl.by_module.find(mod.name); bm != nl.by_module.end()) return bm->second;
+    if (nl.common && !nl.mixed) return *nl.common;
     return LinkKind::PointToPoint;
 }
 
+// Reads a module-level scalar attribute (OPNET keeps these on the receiver module, not per channel).
+Result<double> module_scalar(const std::optional<Value>& v, double def, const model::Node& node, const model::Module& mod, std::string_view attr) {
+    if (!v) return def;
+    if (v->kind == ValueKind::List || v->kind == ValueKind::Compound)
+        return fail(Errc::Model, "node '" + node.name + "' module '" + mod.name + "': '" + std::string(attr) + "' is a module attribute and must be a single number");
+    if (auto d = as_double(*v)) return *d;
+    return fail(Errc::Model, "node '" + node.name + "' module '" + mod.name + "': '" + std::string(attr) + "' must be numeric");
+}
+
 Result<void> build_node(Ctx& c, const model::Node& node, const ProcessRegistry& processes, const InstantiateOptions& opt) {
-    const auto* nm = find_node_model(c.m, node.node_model);
+    auto nmi = c.node_models.find(node.node_model);
+    const auto* nm = nmi == c.node_models.end() ? nullptr : nmi->second;
     if (!nm) return fail(Errc::Model, "node '" + node.name + "': unknown node model '" + node.node_model + "'");
     Position pos{node.x, node.y, 0.0};
     if (auto v = effective_node_attr(c.m, node, c.sc, "altitude"))
         if (auto d = as_double(*v)) pos.altitude = *d;
     auto traj = read_trajectory(effective_node_attr(c.m, node, c.sc, "trajectory"));
     if (!traj) return fail(Errc::Model, "node '" + node.name + "': " + traj.error().message);
-    const NodeIndex n = c.net.add_node(node.name, pos, std::move(*traj));
+    auto added = c.net.add_node(node.name, pos, std::move(*traj));
+    if (!added) return fail(Errc::Model, "node '" + node.name + "': " + added.error().message);
+    const NodeIndex n = *added;
+    c.node_index.emplace(std::string_view(node.name), n);  // views the model string (stable during instantiate)
 
     for (const auto& mod : nm->modules) {
         auto attr = [&](std::string_view a) { return effective_module_attr(c.m, node, mod, c.sc, a); };
         if (mod.kind == model::ModuleKind::Transmitter || mod.kind == model::ModuleKind::Receiver) {
             const LinkKind kind = transceiver_kind(c, node, mod);
             std::uint32_t count = 1;
-            if (auto v = attr("channel count"))
-                if (auto i = as_int(*v)) count = static_cast<std::uint32_t>(std::max<std::int64_t>(*i, 1));
+            if (auto v = attr("channel count")) {
+                auto i = as_int(*v);
+                if (!i || *i < 1 || *i > 0xFFFFFFFFll)
+                    return fail(Errc::Model, "node '" + node.name + "' module '" + mod.name + "': 'channel count' must be a positive integer");
+                count = static_cast<std::uint32_t>(*i);
+            }
             auto dbl = [&](std::string_view a, std::uint32_t ch, double def) {
                 auto v = channel_value(attr(a), ch);
                 if (!v) return def;
                 return as_double(*v).value_or(def);
             };
-            auto str = [&](std::string_view a, std::uint32_t ch) {
+            auto str = [&](std::string_view a, std::uint32_t ch, const char* def) {
                 auto v = channel_value(attr(a), ch);
-                return v ? as_string(*v).value_or("") : std::string();
+                return v ? as_string(*v).value_or(def) : std::string(def);
             };
             auto code = [&](std::uint32_t ch) -> std::int64_t {
                 auto v = channel_value(attr("spreading code"), ch);
@@ -279,23 +310,28 @@ Result<void> build_node(Ctx& c, const model::Node& node, const ProcessRegistry& 
                     a.min_frequency_hz = dbl("min frequency", ch, 0.0);
                     a.spreading_code = code(ch);
                     a.power_w = dbl("power", ch, 0.0);
-                    a.modulation = str("modulation", ch);
+                    a.modulation = str("modulation", ch, "bpsk");
                     chans.push_back(std::move(a));
                 }
                 if (auto r = c.net.add_transmitter(n, mod.name, kind, std::move(chans)); !r) return std::unexpected(r.error());
             } else {
+                // "ecc threshold" and "noise figure" are receiver-module attributes: one value for all channels.
+                auto ecc = module_scalar(attr("ecc threshold"), 0.0, node, mod, "ecc threshold");
+                if (!ecc) return std::unexpected(ecc.error());
+                auto nf = module_scalar(attr("noise figure"), 1.0, node, mod, "noise figure");
+                if (!nf) return std::unexpected(nf.error());
                 std::vector<RxChannelAttrs> chans;
                 for (std::uint32_t ch = 0; ch < count; ++ch) {
                     RxChannelAttrs a;
                     a.data_rate_bps = dbl("data rate", ch, 0.0);
                     a.packet_formats = formats(ch);
-                    a.ecc_threshold = dbl("ecc threshold", ch, 0.0);
+                    a.ecc_threshold = *ecc;
                     a.bandwidth_hz = dbl("bandwidth", ch, 0.0);
                     a.min_frequency_hz = dbl("min frequency", ch, 0.0);
                     a.spreading_code = code(ch);
                     a.processing_gain_db = dbl("processing gain", ch, 0.0);
-                    a.modulation = str("modulation", ch);
-                    a.noise_figure = dbl("noise figure", ch, 1.0);
+                    a.modulation = str("modulation", ch, "bpsk");
+                    a.noise_figure = *nf;
                     chans.push_back(std::move(a));
                 }
                 if (auto r = c.net.add_receiver(n, mod.name, kind, std::move(chans)); !r) return std::unexpected(r.error());
@@ -308,7 +344,8 @@ Result<void> build_node(Ctx& c, const model::Node& node, const ProcessRegistry& 
         spec.node = node.name;
         spec.module = mod.name;
         spec.kind = mod.kind;
-        spec.definition = mod.process_model.empty() ? nullptr : find_process_model(c.m, mod.process_model);
+        if (!mod.process_model.empty())
+            if (auto pm = c.process_models.find(mod.process_model); pm != c.process_models.end()) spec.definition = pm->second;
         for (const auto& nv : mod.attrs) {
             auto v = effective_module_attr(c.m, node, mod, c.sc, nv.name);
             spec.attrs.push_back(model::NamedValue{nv.name, v ? *v : nv.value});
@@ -363,7 +400,7 @@ std::optional<ModuleIndex> free_module(Ctx& c, NodeIndex n, ModuleType type, Lin
 
 Result<Endpoint> resolve_endpoint(Ctx& c, const model::Link& link, const std::string& node_name, const std::string& module_name, LinkKind kind,
                                   bool need_tx, bool need_rx) {
-    auto n = c.net.find_node(node_name);
+    auto n = c.find_node(node_name);
     if (!n) return fail(Errc::Model, "link '" + link.name + "': unknown node '" + node_name + "'");
     Endpoint e;
     e.node = *n;
@@ -389,8 +426,13 @@ Result<Endpoint> resolve_endpoint(Ctx& c, const model::Link& link, const std::st
     return e;
 }
 
+// Largest |seconds| that fits SimTime (int64 picoseconds).
+constexpr double kMaxSimSeconds = 9.2e6;
+// OPNET encodes "Distance Based" in the numeric delay as 1e15 seconds.
+constexpr double kDistanceBasedSentinel = 1e15;
+
 Result<void> build_link(Ctx& c, const model::Link& link) {
-    const auto* lm = find_link_model(c.m, link.link_model);
+    const auto* lm = c.link_model(link.link_model);
     if (!lm) return fail(Errc::Model, "link '" + link.name + "': unknown link model '" + link.link_model + "'");
     const LinkKind kind = to_kind(lm->kind);
     auto attr = [&](std::string_view a) { return effective_link_attr(c.m, link, c.sc, a); };
@@ -403,8 +445,14 @@ Result<void> build_link(Ctx& c, const model::Link& link) {
     attrs.bus_delay_s_per_m = lm->delay.seconds();
     if (auto v = attr("delay")) {
         if (auto d = as_double(*v)) {
-            attrs.delay = SimTime::from_seconds(*d);
-            attrs.bus_delay_s_per_m = *d;
+            if (*d >= kDistanceBasedSentinel) {
+                attrs.distance_based = true;  // numeric sentinel
+            } else if (!std::isfinite(*d) || *d < 0.0 || *d > kMaxSimSeconds) {
+                return fail(Errc::Model, "link '" + link.name + "': delay " + std::to_string(*d) + " s does not fit the simulation clock");
+            } else {
+                attrs.delay = SimTime::from_seconds(*d);
+                attrs.bus_delay_s_per_m = *d;
+            }
         } else if (auto s = as_string(*v)) {
             const auto l = lower(*s);
             if (l == "distance based" || l == "distance_based") attrs.distance_based = true;
@@ -416,7 +464,7 @@ Result<void> build_link(Ctx& c, const model::Link& link) {
     attrs.ber = lm->error_kind == model::ErrorKind::BitErrorRate ? lm->error_rate : 0.0;
     if (auto v = attr("ber"))
         if (auto d = as_double(*v)) attrs.ber = *d;
-    for (const char* name : {"propagation speed", "propagation_speed"})
+    for (const char* name : {"Propagation Speed", "propagation speed", "propagation_speed"})
         if (auto v = attr(name))
             if (auto d = as_double(*v); d && *d > 0.0) attrs.propagation_speed_mps = *d;
     if (auto v = attr("packet formats")) attrs.packet_formats = as_string_list(*v);
@@ -447,7 +495,7 @@ Result<void> build_link(Ctx& c, const model::Link& link) {
                 bus = *r;
             }
             for (const auto& [node_name, mod_name] : {std::pair{link.a, link.a_module}, std::pair{link.b, link.b_module}}) {
-                auto n = c.net.find_node(node_name);
+                auto n = c.find_node(node_name);
                 if (!n) return fail(Errc::Model, "link '" + link.name + "': unknown node '" + node_name + "'");
                 if (!c.tapped.insert({bus, *n}).second) continue;
                 auto e = resolve_endpoint(c, link, node_name, mod_name, kind, true, true);
@@ -476,7 +524,24 @@ Result<Instance> instantiate(const model::Model& m, const ProcessRegistry& proce
     inst.duration = sc ? sc->duration : SimTime{};
     inst.scenario = sc ? sc->name : std::string();
     inst.network = std::make_unique<Network>(inst.seed);
-    Ctx c{m, sc, *inst.network, {}, {}};
+    Ctx c{m, sc, *inst.network, {}, {}, {}, {}, {}, {}, {}};
+    for (const auto& lm : m.link_models) c.link_models.emplace(lm.name, &lm);
+    for (const auto& nm : m.node_models) c.node_models.emplace(nm.name, &nm);
+    for (const auto& pm : m.process_models) c.process_models.emplace(pm.name, &pm);
+    // One pass over the links: which kind touches which node / which module (used by transceiver_kind).
+    for (const auto& l : m.links) {
+        const auto* lm = c.link_model(l.link_model);
+        if (!lm) continue;
+        const LinkKind k = to_kind(lm->kind);
+        auto note = [&](const std::string& node, const std::string& module) {
+            NodeLinks& nl = c.node_links[node];
+            if (!module.empty()) nl.by_module.emplace(module, k);
+            if (nl.common && *nl.common != k) nl.mixed = true;
+            nl.common = k;
+        };
+        note(l.a, l.a_module);
+        note(l.b, l.b_module);
+    }
 
     for (const auto& node : m.nodes)
         if (auto r = build_node(c, node, processes, opt); !r) return std::unexpected(r.error());

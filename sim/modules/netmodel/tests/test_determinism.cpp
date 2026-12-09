@@ -59,7 +59,7 @@ RunResult run_chain(std::uint32_t partitions, std::uint32_t threads, std::size_t
     std::vector<ModuleIndex> txr, rxr, txl, rxl;
     for (std::size_t i = 0; i < n_nodes; ++i) {
         const bool left = i > 0, right = i + 1 < n_nodes;
-        auto n = net.add_node("n" + std::to_string(i), Position{static_cast<double>(i) * 1000.0, 0, 0});
+        auto n = *net.add_node("n" + std::to_string(i), Position{static_cast<double>(i) * 1000.0, 0, 0});
         auto hop = *net.add_processor(n, "hop", std::make_unique<ChainHop>(left, right, SimTime::from_us(700 + 37 * static_cast<std::int64_t>(i))));
         TxChannelAttrs ta;
         ta.data_rate_bps = 1e7;

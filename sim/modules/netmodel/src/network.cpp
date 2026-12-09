@@ -4,9 +4,10 @@
 
 #include <algorithm>
 #include <bit>
+#include <cassert>
 #include <deque>
+#include <initializer_list>
 #include <map>
-#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -89,6 +90,7 @@ struct TxChannel {
     bool busy = false;
     std::uint64_t cur_bits = 0;
     std::vector<ChannelRef> rx_group;  // radio candidates
+    std::vector<std::size_t> busy_wires;  // statwires fed by "channel [i] <kind> transmitter.busy" (resolved at attach)
     TxStats st;
     LinkDirStats* lst = nullptr;
 };
@@ -103,6 +105,7 @@ struct RxChannel {
     std::vector<Reception> active;
     std::uint64_t next_id = 1;
     rng::Rng rng;
+    std::vector<std::size_t> busy_wires, coll_wires, power_wires;  // statwires per published channel statistic (resolved at attach)
     RxStats st;
     LinkDirStats* lst = nullptr;
 };
@@ -131,6 +134,7 @@ struct NodeState {
     rng::Rng rng;
     std::vector<TraceRecord> trace;
     std::uint64_t trace_seq = 0;
+    std::optional<Error> error;  // first error hit by this node's handler (written only by that node)
 };
 
 struct LinkState {
@@ -143,6 +147,11 @@ struct LinkState {
     std::shared_ptr<const PtpPipeline> ptp;
     std::shared_ptr<const BusPipeline> bus;
     LinkDirStats dir_stats[2];
+    // Duplex links publish one "low-level ... bit error rate / bit errors per packet / packet loss
+    // ratio" (no direction suffix, as the kernel does); each direction records into its own
+    // shadow statistic here (single writer) and run() merges them into the published one.
+    std::vector<std::unique_ptr<Statistic>> shadows;
+    Statistic *merged_ber = nullptr, *merged_bit_errors = nullptr, *merged_loss = nullptr;
 };
 
 struct Network::Impl {
@@ -157,17 +166,50 @@ struct Network::Impl {
     std::vector<std::pair<std::string, std::string>> vector_requests;
     bool tracing = false;
     bool attached = false;
+    bool ran = false;  // run() is one-shot (it posts the begin interrupts and folds the duplex statistics)
+    std::optional<Error> setup_error;  // owner collision seen by ModuleSetup::stat during attach
     std::vector<kernel::PartitionId> partition;
     SimTime run_start, run_end;
-    std::mutex err_mutex;
-    std::optional<Error> first_error;
+    // Name -> index, so add_* and the public find_* lookups stay O(log n) on large networks.
+    // Keys are owned copies: NodeState/LinkState live in vectors that reallocate, so a view into
+    // their names would dangle for short (SSO) strings.
+    std::map<std::string, NodeIndex, std::less<>> node_by_name;
+    std::map<std::string, LinkIndex, std::less<>> link_by_name;
 
     // ---- helpers -----------------------------------------------------------------------------
     Position position(NodeIndex n, SimTime t) const { return nodes[n].traj.at(t, nodes[n].pos); }
 
-    void set_error(Errc c, std::string m) {
-        std::lock_guard<std::mutex> g(err_mutex);
-        if (!first_error) first_error = Error{c, std::move(m)};
+    // Index lookups with asserted preconditions (see network.hpp).
+    const NodeState& node(NodeIndex n) const {
+        assert(n < nodes.size() && "NodeIndex out of range");
+        return nodes[n];
+    }
+    const ModuleState& module(NodeIndex n, ModuleIndex m) const {
+        const auto& ns = node(n);
+        assert(m < ns.modules.size() && "ModuleIndex out of range");
+        return ns.modules[m];
+    }
+    const LinkState& link(LinkIndex l) const {
+        assert(l < links.size() && "LinkIndex out of range");
+        return links[l];
+    }
+
+    // Recorded by the handler of node n only: no shared state, and run() reports the error of the
+    // lowest node index, so the diagnostic does not depend on thread timing.
+    void set_error(NodeIndex n, Errc c, std::string m) {
+        if (!nodes[n].error) nodes[n].error = Error{c, std::move(m)};
+    }
+
+    // Deliver `v` on the given statwires of node n (same simulation time, new events).
+    void fire_wires(kernel::Context& c, NodeIndex n, const std::vector<std::size_t>& wires, double v) {
+        for (std::size_t w : wires) {
+            const auto& wire = nodes[n].wires[w];
+            kernel::Message msg;
+            msg.kind = kStatwire;
+            msg.a = pack(wire.dst, wire.dst_index);
+            msg.b = std::bit_cast<std::uint64_t>(v);
+            (void)c.schedule_self(SimTime{}, std::move(msg));
+        }
     }
 
     void trace(NodeIndex n, SimTime t, std::string what, packet::PacketId id) {
@@ -191,16 +233,7 @@ struct Network::Impl {
         const SimTime now = c ? c->now() : run_end;
         if (auto it = ms.local_stats.find(name); it != ms.local_stats.end()) it->second->record(now, v);
         if (!c) return;
-        if (auto it = ms.wires_by_stat.find(name); it != ms.wires_by_stat.end()) {
-            for (std::size_t w : it->second) {
-                const auto& wire = ns.wires[w];
-                kernel::Message msg;
-                msg.kind = kStatwire;
-                msg.a = pack(wire.dst, wire.dst_index);
-                msg.b = std::bit_cast<std::uint64_t>(v);
-                (void)c->schedule_self(SimTime{}, std::move(msg));
-            }
-        }
+        if (auto it = ms.wires_by_stat.find(name); it != ms.wires_by_stat.end()) fire_wires(*c, n, it->second, v);
     }
 
     // ---- kernel handler ----------------------------------------------------------------------
@@ -214,7 +247,9 @@ struct Network::Impl {
     void rx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, std::uint64_t id, kernel::Context& c);
     void close_segment(NodeIndex n, ModuleIndex m, RxChannel& r, Reception& rc, SimTime now);
     void recompute_noise(RxChannel& r);
-    void register_statistics();
+    Result<void> register_statistics();
+    void resolve_wires();
+    void merge_duplex_stats();
 };
 
 // ---- handler ------------------------------------------------------------------------------------
@@ -315,7 +350,11 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
 
     switch (ms.kind) {
         case LinkKind::PointToPoint: {
-            if (td.link == kNone) return;  // unconnected transmitter: packet vanishes
+            if (td.link == kNone) {  // unconnected transmitter: counted and traced as a drop
+                ++t.info.packets_dropped;
+                if (tracing) trace(n, now, "tx drop (unconnected) " + ms.name + "[" + std::to_string(ch) + "]", pk.id());
+                return;
+            }
             const auto& pipe = ptp_pipeline(td.link);
             pipe.txdel(td, sc);
             td.end_tx = now + td.tx_delay;
@@ -332,7 +371,11 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
             break;
         }
         case LinkKind::Bus: {
-            if (td.link == kNone) return;
+            if (td.link == kNone) {
+                ++t.info.packets_dropped;
+                if (tracing) trace(n, now, "tx drop (unconnected) " + ms.name + "[" + std::to_string(ch) + "]", pk.id());
+                return;
+            }
             const auto& pipe = bus_pipeline(td.link);
             pipe.txdel(td, sc);
             td.end_tx = now + td.tx_delay;
@@ -386,16 +429,19 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
                 if (d.end_rx < d.start_rx) d.end_rx = d.start_rx;
                 send_transmission(n, d, pk, enqueued, c);
             }
+            // "% passing closure" is relative to the receiver group; the channel-match percentages
+            // are relative to the channels that passed closure (only those reach chanmatch).
             const double total = static_cast<double>(t.rx_group.size());
-            rec(t.st.closure_n, now, static_cast<double>(n_closure));
+            const double closed = static_cast<double>(n_closure);
+            rec(t.st.closure_n, now, closed);
             rec(t.st.valid_n, now, static_cast<double>(n_valid));
             rec(t.st.noise_n, now, static_cast<double>(n_noise));
             rec(t.st.ignore_n, now, static_cast<double>(n_ignore));
-            if (total > 0.0) {
-                rec(t.st.closure_pct, now, 100.0 * static_cast<double>(n_closure) / total);
-                rec(t.st.valid_pct, now, 100.0 * static_cast<double>(n_valid) / total);
-                rec(t.st.noise_pct, now, 100.0 * static_cast<double>(n_noise) / total);
-                rec(t.st.ignore_pct, now, 100.0 * static_cast<double>(n_ignore) / total);
+            if (total > 0.0) rec(t.st.closure_pct, now, 100.0 * closed / total);
+            if (n_closure > 0) {
+                rec(t.st.valid_pct, now, 100.0 * static_cast<double>(n_valid) / closed);
+                rec(t.st.noise_pct, now, 100.0 * static_cast<double>(n_noise) / closed);
+                rec(t.st.ignore_pct, now, 100.0 * static_cast<double>(n_ignore) / closed);
             }
             break;
         }
@@ -412,7 +458,7 @@ void Network::Impl::start_tx(NodeIndex n, ModuleIndex m, std::uint32_t ch, packe
         rec(t.lst->util, now, 100.0);
         rec(t.lst->qdelay, now, qd);
     }
-    stat_write(&c, n, m, "channel [" + std::to_string(ch) + "] " + std::string(to_string(ms.kind)) + " transmitter.busy", 1.0);
+    fire_wires(c, n, t.busy_wires, 1.0);
     kernel::Message msg;
     msg.kind = kTxEnd;
     msg.a = pack(m, ch);
@@ -430,7 +476,7 @@ void Network::Impl::send_transmission(NodeIndex n, const TransmissionData& td, p
     msg.payload = std::shared_ptr<const void>(std::move(tr));
     auto r = c.send(nodes[td.rx.node].kid, td.prop_delay, std::move(msg));
     if (!r) {
-        set_error(Errc::Kernel, "send " + nodes[n].name + " -> " + nodes[td.rx.node].name + ": " + std::string(kernel::to_string(r.error())));
+        set_error(n, Errc::Kernel, "send " + nodes[n].name + " -> " + nodes[td.rx.node].name + ": " + std::string(kernel::to_string(r.error())));
     }
 }
 
@@ -463,16 +509,14 @@ void Network::Impl::tx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, kernel:
         rec(t.lst->busy, now, 0.0);
         rec(t.lst->util, now, 0.0);
     }
-    stat_write(&c, n, m, "channel [" + std::to_string(ch) + "] " + std::string(to_string(ms.kind)) + " transmitter.busy", 0.0);
+    fire_wires(c, n, t.busy_wires, 0.0);
 }
 
 void Network::Impl::recompute_noise(RxChannel& r) {
-    for (std::size_t i = 0; i < r.active.size(); ++i) {
-        double sum = 0.0;
-        for (std::size_t j = 0; j < r.active.size(); ++j)
-            if (j != i) sum += r.active[j].t->td.rcvd_power_w;
-        r.active[i].t->td.noise_accum_w = sum;
-    }
+    // O(k): total in active-vector order (single writer, fixed order => deterministic), minus own power.
+    double total = 0.0;
+    for (const auto& a : r.active) total += a.t->td.rcvd_power_w;
+    for (auto& a : r.active) a.t->td.noise_accum_w = std::max(total - a.t->td.rcvd_power_w, 0.0);
 }
 
 void Network::Impl::close_segment(NodeIndex n, ModuleIndex m, RxChannel& r, Reception& rc, SimTime now) {
@@ -506,7 +550,6 @@ void Network::Impl::rx_start(NodeIndex n, kernel::Context& c, const kernel::Mess
     td.rx_attrs = &r.info.attrs;
     td.link_attrs = td.link != kNone ? &links[td.link].attrs : nullptr;
     StageContext sc{now, &r.rng, &tr->pk, &modulations};
-    const std::string chname = "channel [" + std::to_string(ch) + "] " + std::string(to_string(ms.kind)) + " receiver.";
 
     if (tracing) trace(n, now, "rx start " + ms.name + "[" + std::to_string(ch) + "]", tr->pk.id());
 
@@ -523,7 +566,7 @@ void Network::Impl::rx_start(NodeIndex n, kernel::Context& c, const kernel::Mess
             }
             if (collided) {
                 ++r.info.collisions;
-                stat_write(&c, n, mod, chname + "collision status", 1.0);
+                fire_wires(c, n, r.coll_wires, 1.0);
             }
             break;
         }
@@ -535,7 +578,7 @@ void Network::Impl::rx_start(NodeIndex n, kernel::Context& c, const kernel::Mess
             for (auto& a : r.active) close_segment(n, mod, r, a, now);
             if (td.match == MatchStatus::Valid) {
                 rec(r.st.power, now, td.rcvd_power_w);
-                stat_write(&c, n, mod, chname + "received power (W)", td.rcvd_power_w);
+                fire_wires(c, n, r.power_wires, td.rcvd_power_w);
             }
             break;
         }
@@ -547,7 +590,7 @@ void Network::Impl::rx_start(NodeIndex n, kernel::Context& c, const kernel::Mess
     if (r.active.size() == 1) {
         rec(r.st.busy, now, 1.0);
         rec(r.st.util, now, 100.0);
-        stat_write(&c, n, mod, chname + "busy", 1.0);
+        fire_wires(c, n, r.busy_wires, 1.0);
     }
     kernel::Message msg;
     msg.kind = kRxEnd;
@@ -570,7 +613,6 @@ void Network::Impl::rx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, std::ui
     const SimTime now = c.now();
     auto& td = rc.t->td;
     StageContext sc{now, &r.rng, &rc.t->pk, &modulations};
-    const std::string chname = "channel [" + std::to_string(ch) + "] " + std::string(to_string(ms.kind)) + " receiver.";
 
     switch (ms.kind) {
         case LinkKind::PointToPoint: {
@@ -606,8 +648,10 @@ void Network::Impl::rx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, std::ui
         ++r.info.packets_received;
         r.info.bit_errors += static_cast<std::uint64_t>(std::max<std::int64_t>(td.num_errors, 0));
         const double ber = td.size_bits ? static_cast<double>(td.num_errors) / static_cast<double>(td.size_bits) : 0.0;
-        rec(r.st.thr_bits, now, static_cast<double>(td.size_bits));
-        rec(r.st.thr_pkts, now, 1.0);
+        if (td.accept) {  // receiver throughput = successfully received (kernel definition)
+            rec(r.st.thr_bits, now, static_cast<double>(td.size_bits));
+            rec(r.st.thr_pkts, now, 1.0);
+        }
         rec(r.st.ber, now, ber);
         rec(r.st.bit_errors, now, static_cast<double>(td.num_errors));
         rec(r.st.loss, now, td.accept ? 0.0 : 1.0);
@@ -624,8 +668,8 @@ void Network::Impl::rx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, std::ui
     if (r.active.empty()) {
         rec(r.st.busy, now, 0.0);
         rec(r.st.util, now, 0.0);
-        stat_write(&c, n, m, chname + "busy", 0.0);
-        if (ms.kind == LinkKind::Bus) stat_write(&c, n, m, chname + "collision status", 0.0);
+        fire_wires(c, n, r.busy_wires, 0.0);
+        if (ms.kind == LinkKind::Bus) fire_wires(c, n, r.coll_wires, 0.0);
     }
 
     if (!valid) {
@@ -652,26 +696,61 @@ void Network::Impl::rx_end(NodeIndex n, ModuleIndex m, std::uint32_t ch, std::ui
 
 // ---- statistic registration ----------------------------------------------------------------------
 
-void Network::Impl::register_statistics() {
+Result<void> Network::Impl::register_statistics() {
+    // Every standard statistic must be new: an existing (owner, name) means two nodes/modules/
+    // channels render to the same owner string (duplicate names are rejected earlier; dotted names
+    // can still collide), and two writers on one Statistic would race in a partitioned run.
+    std::optional<Error> err;
+    auto add = [&](const std::string& owner, std::string name, StatKind kind) -> Statistic* {
+        if (stats.find(owner, name)) {
+            if (!err) err = Error{Errc::Duplicate, "statistic owner collision: '" + owner + "' / '" + name + "' is registered twice"};
+            return nullptr;
+        }
+        return &stats.add(owner, std::move(name), kind);
+    };
     // Links.
     for (auto& l : links) {
         const std::string k(to_string(l.kind));
         auto reg_dir = [&](LinkDirStats& d, const std::string& sfx) {
-            d.thr_bits = &stats.add(l.name, k + ".throughput (bits/sec)" + sfx, StatKind::SumPerTime);
-            d.thr_pkts = &stats.add(l.name, k + ".throughput (packets/sec)" + sfx, StatKind::SumPerTime);
-            d.util = &stats.add(l.name, k + ".utilization" + sfx, StatKind::TimeAverage);
-            d.qdelay = &stats.add(l.name, k + ".queuing delay (sec)" + sfx, StatKind::Sample);
-            d.ber = &stats.add(l.name, "low-level " + k + ".bit error rate" + sfx, StatKind::Sample);
-            d.bit_errors = &stats.add(l.name, "low-level " + k + ".bit errors per packet" + sfx, StatKind::Sample);
-            d.loss = &stats.add(l.name, "low-level " + k + ".packet loss ratio" + sfx, StatKind::Sample);
-            d.busy = &stats.add(l.name, "low-level " + k + ".busy" + sfx, StatKind::TimeAverage);
-            if (l.kind == LinkKind::Bus) d.coll = &stats.add(l.name, "low-level bus.collision status", StatKind::Sample);
+            d.thr_bits = add(l.name, k + ".throughput (bits/sec)" + sfx, StatKind::SumPerTime);
+            d.thr_pkts = add(l.name, k + ".throughput (packets/sec)" + sfx, StatKind::SumPerTime);
+            d.util = add(l.name, k + ".utilization" + sfx, StatKind::TimeAverage);
+            d.qdelay = add(l.name, k + ".queuing delay (sec)" + sfx, StatKind::Sample);
+            d.busy = add(l.name, "low-level " + k + ".busy" + sfx, StatKind::TimeAverage);
+            if (l.kind == LinkKind::Bus) d.coll = add(l.name, "low-level bus.collision status", StatKind::Sample);
+        };
+        // The three low-level reception statistics carry no direction suffix (kernel naming): a
+        // duplex link publishes one of each and both directions feed it through shadows.
+        auto reg_lowlevel = [&](LinkDirStats& d) {
+            d.ber = add(l.name, "low-level " + k + ".bit error rate", StatKind::Sample);
+            d.bit_errors = add(l.name, "low-level " + k + ".bit errors per packet", StatKind::Sample);
+            d.loss = add(l.name, "low-level " + k + ".packet loss ratio", StatKind::Sample);
         };
         if (l.kind == LinkKind::PointToPoint) {
             reg_dir(l.dir_stats[0], dir_suffix(l.duplex, 0));
-            if (l.duplex) reg_dir(l.dir_stats[1], dir_suffix(l.duplex, 1));
+            if (!l.duplex) {
+                reg_lowlevel(l.dir_stats[0]);
+            } else {
+                reg_dir(l.dir_stats[1], dir_suffix(l.duplex, 1));
+                LinkDirStats merged;
+                reg_lowlevel(merged);
+                l.merged_ber = merged.ber;
+                l.merged_bit_errors = merged.bit_errors;
+                l.merged_loss = merged.loss;
+                for (unsigned d = 0; d < 2; ++d) {
+                    auto shadow = [&](Statistic*& slot, const Statistic* published) {
+                        if (!published) return;
+                        l.shadows.push_back(std::make_unique<Statistic>(published->owner(), published->name() + dir_suffix(true, d), StatKind::Sample));
+                        slot = l.shadows.back().get();
+                    };
+                    shadow(l.dir_stats[d].ber, l.merged_ber);
+                    shadow(l.dir_stats[d].bit_errors, l.merged_bit_errors);
+                    shadow(l.dir_stats[d].loss, l.merged_loss);
+                }
+            }
         } else if (l.kind == LinkKind::Bus) {
             reg_dir(l.dir_stats[0], "");
+            reg_lowlevel(l.dir_stats[0]);
         }
     }
     // Channels.
@@ -684,22 +763,22 @@ void Network::Impl::register_statistics() {
                 auto& t = ms.tx[ch];
                 const std::string o = channel_owner(n, m, ch);
                 const std::string p = k + " transmitter.";
-                t.st.busy = &stats.add(o, p + "busy", StatKind::TimeAverage);
-                t.st.thr_bits = &stats.add(o, p + "throughput (bits/sec)", StatKind::SumPerTime);
-                t.st.thr_pkts = &stats.add(o, p + "throughput (packets/sec)", StatKind::SumPerTime);
-                t.st.util = &stats.add(o, p + "utilization", StatKind::TimeAverage);
-                t.st.qsize_bits = &stats.add(o, p + "queue size (bits)", StatKind::TimeAverage);
-                t.st.qsize_pkts = &stats.add(o, p + "queue size (packets)", StatKind::TimeAverage);
-                t.st.qdelay = &stats.add(o, p + "queuing delay (sec)", StatKind::Sample);
+                t.st.busy = add(o, p + "busy", StatKind::TimeAverage);
+                t.st.thr_bits = add(o, p + "throughput (bits/sec)", StatKind::SumPerTime);
+                t.st.thr_pkts = add(o, p + "throughput (packets/sec)", StatKind::SumPerTime);
+                t.st.util = add(o, p + "utilization", StatKind::TimeAverage);
+                t.st.qsize_bits = add(o, p + "queue size (bits)", StatKind::TimeAverage);
+                t.st.qsize_pkts = add(o, p + "queue size (packets)", StatKind::TimeAverage);
+                t.st.qdelay = add(o, p + "queuing delay (sec)", StatKind::Sample);
                 if (ms.kind == LinkKind::Radio) {
-                    t.st.closure_n = &stats.add(o, p + "# of receiver channels passing closure stage", StatKind::Sample);
-                    t.st.closure_pct = &stats.add(o, p + "% of receiver channels passing closure stage", StatKind::Sample);
-                    t.st.valid_n = &stats.add(o, p + "# of receiver channels marked \"valid\" by channel match stage", StatKind::Sample);
-                    t.st.valid_pct = &stats.add(o, p + "% of receiver channels marked \"valid\" by channel match stage", StatKind::Sample);
-                    t.st.noise_n = &stats.add(o, p + "# of receiver channels marked \"noise\" by channel match stage", StatKind::Sample);
-                    t.st.noise_pct = &stats.add(o, p + "% of receiver channels marked \"noise\" by channel match stage", StatKind::Sample);
-                    t.st.ignore_n = &stats.add(o, p + "# of receiver channels marked \"ignore\" by channel match stage", StatKind::Sample);
-                    t.st.ignore_pct = &stats.add(o, p + "% of receiver channels marked \"ignore\" by channel match stage", StatKind::Sample);
+                    t.st.closure_n = add(o, p + "# of receiver channels passing closure stage", StatKind::Sample);
+                    t.st.closure_pct = add(o, p + "% of receiver channels passing closure stage", StatKind::Sample);
+                    t.st.valid_n = add(o, p + "# of receiver channels marked \"valid\" by channel match stage", StatKind::Sample);
+                    t.st.valid_pct = add(o, p + "% of receiver channels marked \"valid\" by channel match stage", StatKind::Sample);
+                    t.st.noise_n = add(o, p + "# of receiver channels marked \"noise\" by channel match stage", StatKind::Sample);
+                    t.st.noise_pct = add(o, p + "% of receiver channels marked \"noise\" by channel match stage", StatKind::Sample);
+                    t.st.ignore_n = add(o, p + "# of receiver channels marked \"ignore\" by channel match stage", StatKind::Sample);
+                    t.st.ignore_pct = add(o, p + "% of receiver channels marked \"ignore\" by channel match stage", StatKind::Sample);
                 }
                 if (t.info.link != kNone) t.lst = &links[t.info.link].dir_stats[ms.kind == LinkKind::PointToPoint ? t.dir : 0];
             }
@@ -707,17 +786,17 @@ void Network::Impl::register_statistics() {
                 auto& r = ms.rx[ch];
                 const std::string o = channel_owner(n, m, ch);
                 const std::string p = k + " receiver.";
-                r.st.busy = &stats.add(o, p + "busy", StatKind::TimeAverage);
-                r.st.thr_bits = &stats.add(o, p + "throughput (bits/sec)", StatKind::SumPerTime);
-                r.st.thr_pkts = &stats.add(o, p + "throughput (packets/sec)", StatKind::SumPerTime);
-                r.st.util = &stats.add(o, p + "utilization", StatKind::TimeAverage);
-                r.st.ber = &stats.add(o, p + "bit error rate", StatKind::Sample);
-                r.st.bit_errors = &stats.add(o, p + "bit errors per packet", StatKind::Sample);
-                r.st.loss = &stats.add(o, p + "packet loss ratio", StatKind::Sample);
-                if (ms.kind == LinkKind::Bus) r.st.coll = &stats.add(o, p + "collision status", StatKind::Sample);
+                r.st.busy = add(o, p + "busy", StatKind::TimeAverage);
+                r.st.thr_bits = add(o, p + "throughput (bits/sec)", StatKind::SumPerTime);
+                r.st.thr_pkts = add(o, p + "throughput (packets/sec)", StatKind::SumPerTime);
+                r.st.util = add(o, p + "utilization", StatKind::TimeAverage);
+                r.st.ber = add(o, p + "bit error rate", StatKind::Sample);
+                r.st.bit_errors = add(o, p + "bit errors per packet", StatKind::Sample);
+                r.st.loss = add(o, p + "packet loss ratio", StatKind::Sample);
+                if (ms.kind == LinkKind::Bus) r.st.coll = add(o, p + "collision status", StatKind::Sample);
                 if (ms.kind == LinkKind::Radio) {
-                    r.st.power = &stats.add(o, p + "received power (W)", StatKind::Sample);
-                    r.st.snr = &stats.add(o, p + "signal/noise ratio (dB)", StatKind::Sample);
+                    r.st.power = add(o, p + "received power (W)", StatKind::Sample);
+                    r.st.snr = add(o, p + "signal/noise ratio (dB)", StatKind::Sample);
                 }
                 if (r.info.link != kNone) {
                     unsigned dir = 0;
@@ -730,6 +809,43 @@ void Network::Impl::register_statistics() {
             }
         }
     }
+    if (err) return std::unexpected(*err);
+    return {};
+}
+
+// Statwire fan-out of the transceiver-published channel statistics, resolved once so the hot
+// path never builds names or searches maps.
+void Network::Impl::resolve_wires() {
+    for (auto& ns : nodes)
+        for (auto& ms : ns.modules) {
+            if (ms.type == ModuleType::Processor) continue;
+            const std::string k(to_string(ms.kind));
+            auto wires_of = [&](const std::string& name) {
+                auto it = ms.wires_by_stat.find(name);
+                return it == ms.wires_by_stat.end() ? std::vector<std::size_t>{} : it->second;
+            };
+            for (std::uint32_t ch = 0; ch < ms.tx.size(); ++ch) {
+                const std::string pfx = "channel [" + std::to_string(ch) + "] " + k + " transmitter.";
+                ms.tx[ch].busy_wires = wires_of(pfx + "busy");
+            }
+            for (std::uint32_t ch = 0; ch < ms.rx.size(); ++ch) {
+                const std::string pfx = "channel [" + std::to_string(ch) + "] " + k + " receiver.";
+                ms.rx[ch].busy_wires = wires_of(pfx + "busy");
+                ms.rx[ch].coll_wires = wires_of(pfx + "collision status");
+                ms.rx[ch].power_wires = wires_of(pfx + "received power (W)");
+            }
+        }
+}
+
+void Network::Impl::merge_duplex_stats() {
+    for (auto& l : links) {
+        if (l.kind != LinkKind::PointToPoint || !l.duplex) continue;
+        for (unsigned d = 0; d < 2; ++d) {  // fixed order: independent of the partitioning
+            if (l.merged_ber && l.dir_stats[d].ber) l.merged_ber->merge_from(*l.dir_stats[d].ber);
+            if (l.merged_bit_errors && l.dir_stats[d].bit_errors) l.merged_bit_errors->merge_from(*l.dir_stats[d].bit_errors);
+            if (l.merged_loss && l.dir_stats[d].loss) l.merged_loss->merge_from(*l.dir_stats[d].loss);
+        }
+    }
 }
 
 // ---- ModuleSetup / ModuleContext -----------------------------------------------------------------
@@ -737,7 +853,15 @@ void Network::Impl::register_statistics() {
 Statistic& ModuleSetup::stat(std::string name, StatKind kind) {
     auto& impl = *net_->impl_;
     auto& ms = impl.nodes[node_].modules[module_];
-    Statistic& s = impl.stats.add(impl.nodes[node_].name + "." + ms.name, name, kind);
+    const std::string owner = impl.nodes[node_].name + "." + ms.name;
+    if (Statistic* existing = impl.stats.find(owner, name)) {
+        // Re-registration by this module is fine; another module rendering to the same owner is not
+        // (two writers on one Statistic would race across partitions). attach() reports it.
+        auto it = ms.local_stats.find(name);
+        if ((it == ms.local_stats.end() || it->second != existing) && !impl.setup_error)
+            impl.setup_error = Error{Errc::Duplicate, "statistic owner collision: '" + owner + "' / '" + name + "' is registered by two modules"};
+    }
+    Statistic& s = impl.stats.add(owner, name, kind);
     ms.local_stats[std::move(name)] = &s;
     return s;
 }
@@ -791,9 +915,13 @@ void ModuleContext::stat_write(std::string_view local_stat, double value) {
 Network::Network(std::uint64_t seed) : impl_(std::make_unique<Impl>()) { impl_->seed = seed; }
 Network::~Network() = default;
 
-NodeIndex Network::add_node(std::string name, Position pos, Trajectory trajectory) {
+Result<NodeIndex> Network::add_node(std::string name, Position pos, Trajectory trajectory) {
     auto& I = *impl_;
+    if (I.attached) return fail(Errc::InvalidArgument, "network already attached");
+    if (name.empty()) return fail(Errc::InvalidArgument, "node name must not be empty");
+    if (I.node_by_name.contains(name)) return fail(Errc::Duplicate, "node '" + name + "' already exists");
     const auto idx = static_cast<NodeIndex>(I.nodes.size());
+    I.node_by_name.emplace(name, idx);
     NodeState ns;
     ns.name = std::move(name);
     ns.pos = pos;
@@ -918,8 +1046,7 @@ Result<void> check_rx(const std::vector<NodeState>& nodes, NodeIndex n, ModuleIn
 Result<LinkIndex> Network::add_ptp_link(std::string name, Endpoint a, Endpoint b, LinkAttrs attrs, bool duplex) {
     auto& I = *impl_;
     if (I.attached) return fail(Errc::InvalidArgument, "network already attached");
-    for (const auto& l : I.links)
-        if (l.name == name) return fail(Errc::Duplicate, "link '" + name + "' already exists");
+    if (I.link_by_name.contains(name)) return fail(Errc::Duplicate, "link '" + name + "' already exists");
     if (a.node == b.node) return fail(Errc::Topology, "link endpoints must be different nodes");
     if (auto r = check_tx(I.nodes, a.node, a.tx, LinkKind::PointToPoint, "endpoint a"); !r) return std::unexpected(r.error());
     if (auto r = check_rx(I.nodes, b.node, b.rx, LinkKind::PointToPoint, "endpoint b"); !r) return std::unexpected(r.error());
@@ -939,6 +1066,7 @@ Result<LinkIndex> Network::add_ptp_link(std::string name, Endpoint a, Endpoint b
     if (attrs.delay.ps() < 0) return fail(Errc::InvalidArgument, "delay must be >= 0");
 
     const auto idx = static_cast<LinkIndex>(I.links.size());
+    I.link_by_name.emplace(name, idx);
     LinkState ls;
     ls.name = std::move(name);
     ls.kind = LinkKind::PointToPoint;
@@ -966,10 +1094,10 @@ Result<LinkIndex> Network::add_ptp_link(std::string name, Endpoint a, Endpoint b
 Result<LinkIndex> Network::add_bus(std::string name, LinkAttrs attrs) {
     auto& I = *impl_;
     if (I.attached) return fail(Errc::InvalidArgument, "network already attached");
-    for (const auto& l : I.links)
-        if (l.name == name) return fail(Errc::Duplicate, "link '" + name + "' already exists");
+    if (I.link_by_name.contains(name)) return fail(Errc::Duplicate, "link '" + name + "' already exists");
     if (attrs.ber < 0.0 || attrs.ber > 1.0) return fail(Errc::InvalidArgument, "ber must be in [0,1]");
     if (attrs.bus_delay_s_per_m < 0.0) return fail(Errc::InvalidArgument, "bus delay must be >= 0");
+    I.link_by_name.emplace(name, static_cast<LinkIndex>(I.links.size()));
     LinkState ls;
     ls.name = std::move(name);
     ls.kind = LinkKind::Bus;
@@ -999,16 +1127,58 @@ Result<void> Network::add_bus_tap(LinkIndex bus, Endpoint tap) {
     return {};
 }
 
-void Network::set_ptp_pipeline(LinkIndex l, PtpPipeline p) {
-    if (l < impl_->links.size()) impl_->links[l].ptp = std::make_shared<PtpPipeline>(std::move(p));
+namespace {
+// Every stage is a std::function: an empty one would throw std::bad_function_call out of a kernel
+// handler, so pipelines are validated when installed.
+Result<void> check_stages(std::initializer_list<std::pair<const char*, bool>> stages) {
+    for (const auto& [name, set] : stages)
+        if (!set) return fail(Errc::InvalidArgument, std::string("pipeline stage '") + name + "' is empty");
+    return {};
 }
-void Network::set_bus_pipeline(LinkIndex l, BusPipeline p) {
-    if (l < impl_->links.size()) impl_->links[l].bus = std::make_shared<BusPipeline>(std::move(p));
+Result<void> check_ptp(const PtpPipeline& p) {
+    return check_stages({{"txdel", bool(p.txdel)}, {"propdel", bool(p.propdel)}, {"error", bool(p.error)}, {"ecc", bool(p.ecc)}});
 }
-void Network::set_radio_pipeline(RadioPipeline p) { impl_->radio_default = std::make_shared<RadioPipeline>(std::move(p)); }
+Result<void> check_bus(const BusPipeline& p) {
+    return check_stages({{"txdel", bool(p.txdel)}, {"closure", bool(p.closure)}, {"propdel", bool(p.propdel)}, {"coll", bool(p.coll)},
+                         {"error", bool(p.error)}, {"ecc", bool(p.ecc)}});
+}
+Result<void> check_radio(const RadioPipeline& p) {  // rxgroup may be empty (= every radio receiver)
+    return check_stages({{"txdel", bool(p.txdel)}, {"closure", bool(p.closure)}, {"chanmatch", bool(p.chanmatch)}, {"tagain", bool(p.tagain)},
+                         {"propdel", bool(p.propdel)}, {"ragain", bool(p.ragain)}, {"power", bool(p.power)}, {"bkgnoise", bool(p.bkgnoise)},
+                         {"inoise", bool(p.inoise)}, {"snr", bool(p.snr)}, {"ber", bool(p.ber)}, {"error", bool(p.error)}, {"ecc", bool(p.ecc)}});
+}
+}  // namespace
+
+Result<void> Network::set_ptp_pipeline(LinkIndex l, PtpPipeline p) {
+    auto& I = *impl_;
+    if (I.attached) return fail(Errc::InvalidArgument, "network already attached: pipelines must be installed before attach()");
+    if (l >= I.links.size()) return fail(Errc::UnknownName, "no such link");
+    if (I.links[l].kind != LinkKind::PointToPoint) return fail(Errc::Topology, "link '" + I.links[l].name + "' is not point-to-point");
+    if (auto r = check_ptp(p); !r) return r;
+    I.links[l].ptp = std::make_shared<PtpPipeline>(std::move(p));
+    return {};
+}
+Result<void> Network::set_bus_pipeline(LinkIndex l, BusPipeline p) {
+    auto& I = *impl_;
+    if (I.attached) return fail(Errc::InvalidArgument, "network already attached: pipelines must be installed before attach()");
+    if (l >= I.links.size()) return fail(Errc::UnknownName, "no such link");
+    if (I.links[l].kind != LinkKind::Bus) return fail(Errc::Topology, "link '" + I.links[l].name + "' is not a bus");
+    if (auto r = check_bus(p); !r) return r;
+    I.links[l].bus = std::make_shared<BusPipeline>(std::move(p));
+    return {};
+}
+Result<void> Network::set_radio_pipeline(RadioPipeline p) {
+    if (impl_->attached) return fail(Errc::InvalidArgument, "network already attached: pipelines must be installed before attach()");
+    if (auto r = check_radio(p); !r) return r;
+    impl_->radio_default = std::make_shared<RadioPipeline>(std::move(p));
+    return {};
+}
 Result<void> Network::set_module_radio_pipeline(NodeIndex n, ModuleIndex m, RadioPipeline p) {
+    if (impl_->attached) return fail(Errc::InvalidArgument, "network already attached: pipelines must be installed before attach()");
     if (n >= impl_->nodes.size() || m >= impl_->nodes[n].modules.size()) return fail(Errc::UnknownName, "no such module");
-    if (impl_->nodes[n].modules[m].kind != LinkKind::Radio) return fail(Errc::Topology, "module is not a radio transceiver");
+    if (impl_->nodes[n].modules[m].kind != LinkKind::Radio || impl_->nodes[n].modules[m].type == ModuleType::Processor)
+        return fail(Errc::Topology, "module is not a radio transceiver");
+    if (auto r = check_radio(p); !r) return r;
     impl_->nodes[n].modules[m].radio = std::make_shared<RadioPipeline>(std::move(p));
     return {};
 }
@@ -1022,16 +1192,15 @@ void Network::request_vectors(std::string owner_pattern, std::string name_patter
 // ---- lookups --------------------------------------------------------------------------------------
 
 std::size_t Network::node_count() const { return impl_->nodes.size(); }
-const std::string& Network::node_name(NodeIndex n) const { return impl_->nodes.at(n).name; }
+const std::string& Network::node_name(NodeIndex n) const { return impl_->node(n).name; }
 std::optional<NodeIndex> Network::find_node(std::string_view name) const {
-    for (NodeIndex i = 0; i < impl_->nodes.size(); ++i)
-        if (impl_->nodes[i].name == name) return i;
-    return std::nullopt;
+    auto it = impl_->node_by_name.find(name);
+    return it == impl_->node_by_name.end() ? std::nullopt : std::optional<NodeIndex>(it->second);
 }
-std::size_t Network::module_count(NodeIndex n) const { return impl_->nodes.at(n).modules.size(); }
-const std::string& Network::module_name(NodeIndex n, ModuleIndex m) const { return impl_->nodes.at(n).modules.at(m).name; }
-ModuleType Network::module_type(NodeIndex n, ModuleIndex m) const { return impl_->nodes.at(n).modules.at(m).type; }
-LinkKind Network::module_kind(NodeIndex n, ModuleIndex m) const { return impl_->nodes.at(n).modules.at(m).kind; }
+std::size_t Network::module_count(NodeIndex n) const { return impl_->node(n).modules.size(); }
+const std::string& Network::module_name(NodeIndex n, ModuleIndex m) const { return impl_->module(n, m).name; }
+ModuleType Network::module_type(NodeIndex n, ModuleIndex m) const { return impl_->module(n, m).type; }
+LinkKind Network::module_kind(NodeIndex n, ModuleIndex m) const { return impl_->module(n, m).kind; }
 std::optional<ModuleIndex> Network::find_module(NodeIndex n, std::string_view name) const {
     if (n >= impl_->nodes.size()) return std::nullopt;
     const auto& mods = impl_->nodes[n].modules;
@@ -1040,23 +1209,29 @@ std::optional<ModuleIndex> Network::find_module(NodeIndex n, std::string_view na
     return std::nullopt;
 }
 std::size_t Network::link_count() const { return impl_->links.size(); }
-const std::string& Network::link_name(LinkIndex l) const { return impl_->links.at(l).name; }
-LinkKind Network::link_kind(LinkIndex l) const { return impl_->links.at(l).kind; }
-const LinkAttrs& Network::link_attrs(LinkIndex l) const { return impl_->links.at(l).attrs; }
+const std::string& Network::link_name(LinkIndex l) const { return impl_->link(l).name; }
+LinkKind Network::link_kind(LinkIndex l) const { return impl_->link(l).kind; }
+const LinkAttrs& Network::link_attrs(LinkIndex l) const { return impl_->link(l).attrs; }
 std::optional<LinkIndex> Network::find_link(std::string_view name) const {
-    for (LinkIndex i = 0; i < impl_->links.size(); ++i)
-        if (impl_->links[i].name == name) return i;
-    return std::nullopt;
+    auto it = impl_->link_by_name.find(name);
+    return it == impl_->link_by_name.end() ? std::nullopt : std::optional<LinkIndex>(it->second);
 }
-Position Network::position(NodeIndex n, SimTime t) const { return impl_->position(n, t); }
+Position Network::position(NodeIndex n, SimTime t) const {
+    (void)impl_->node(n);
+    return impl_->position(n, t);
+}
 const TxChannelInfo& Network::tx_channel(NodeIndex n, ModuleIndex m, std::uint32_t ch) const {
-    return impl_->nodes.at(n).modules.at(m).tx.at(ch).info;
+    const auto& ms = impl_->module(n, m);
+    assert(ch < ms.tx.size() && "tx channel out of range");
+    return ms.tx[ch].info;
 }
 const RxChannelInfo& Network::rx_channel(NodeIndex n, ModuleIndex m, std::uint32_t ch) const {
-    return impl_->nodes.at(n).modules.at(m).rx.at(ch).info;
+    const auto& ms = impl_->module(n, m);
+    assert(ch < ms.rx.size() && "rx channel out of range");
+    return ms.rx[ch].info;
 }
 std::uint32_t Network::channel_count(NodeIndex n, ModuleIndex m) const {
-    const auto& ms = impl_->nodes.at(n).modules.at(m);
+    const auto& ms = impl_->module(n, m);
     return static_cast<std::uint32_t>(ms.type == ModuleType::Transmitter ? ms.tx.size() : ms.rx.size());
 }
 std::uint64_t Network::seed() const { return impl_->seed; }
@@ -1121,11 +1296,29 @@ Result<void> Network::attach(kernel::Simulation& sim, std::span<const kernel::Pa
         if (!r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
         I.nodes[n].kid = *r;
     }
+    // Several constraints may join the same node pair (parallel links): the kernel keeps one
+    // lookahead per directed pair, so declare the smallest delay of the pair.
+    std::map<std::pair<NodeIndex, NodeIndex>, SimTime> pair_min;
     for (const auto& c : constraints) {
         if (node_partition[c.a] == node_partition[c.b]) continue;
-        if (auto r = sim.connect(I.nodes[c.a].kid, I.nodes[c.b].kid, c.min_delay); !r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
-        if (auto r = sim.connect(I.nodes[c.b].kid, I.nodes[c.a].kid, c.min_delay); !r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
+        const auto key = std::pair{std::min(c.a, c.b), std::max(c.a, c.b)};
+        auto [it, inserted] = pair_min.try_emplace(key, c.min_delay);
+        if (!inserted && c.min_delay < it->second) it->second = c.min_delay;
     }
+    for (const auto& [pr, d] : pair_min) {
+        if (auto r = sim.connect(I.nodes[pr.first].kid, I.nodes[pr.second].kid, d); !r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
+        if (auto r = sim.connect(I.nodes[pr.second].kid, I.nodes[pr.first].kid, d); !r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
+    }
+
+    // Radio receivers must name a modulation curve: the default ber stage would otherwise be error free.
+    for (const auto& ns : I.nodes)
+        for (const auto& ms : ns.modules) {
+            if (ms.type != ModuleType::Receiver || ms.kind != LinkKind::Radio) continue;
+            for (std::uint32_t ch = 0; ch < ms.rx.size(); ++ch)
+                if (!I.modulations.find(ms.rx[ch].info.attrs.modulation))
+                    return fail(Errc::InvalidArgument, "radio receiver " + ns.name + "." + ms.name + " channel " + std::to_string(ch) +
+                                                           ": unknown modulation '" + ms.rx[ch].info.attrs.modulation + "'");
+        }
 
     // Radio receiver groups: every radio receiver channel of the network, in (node, module, channel) order.
     std::vector<ChannelRef> all_rx;
@@ -1147,7 +1340,8 @@ Result<void> Network::attach(kernel::Simulation& sim, std::span<const kernel::Pa
             }
         }
 
-    I.register_statistics();
+    if (auto r = I.register_statistics(); !r) return r;
+    I.resolve_wires();
     I.attached = true;
     for (NodeIndex n = 0; n < I.nodes.size(); ++n)
         for (ModuleIndex m = 0; m < I.nodes[n].modules.size(); ++m)
@@ -1155,6 +1349,7 @@ Result<void> Network::attach(kernel::Simulation& sim, std::span<const kernel::Pa
                 ModuleSetup s = make_setup(n, m);
                 I.nodes[n].modules[m].proc->setup(s);
             }
+    if (I.setup_error) return std::unexpected(*I.setup_error);
     for (const auto& [o, nm] : I.vector_requests) I.stats.enable_vectors(o, nm, true);
     return {};
 }
@@ -1162,6 +1357,10 @@ Result<void> Network::attach(kernel::Simulation& sim, std::span<const kernel::Pa
 Result<void> Network::run(kernel::Simulation& sim, SimTime until) {
     auto& I = *impl_;
     if (!I.attached) return fail(Errc::InvalidArgument, "attach() first");
+    // One-shot: a second run would post the begin interrupts again and fold the per-direction
+    // low-level statistics into the published ones twice.
+    if (I.ran) return fail(Errc::InvalidArgument, "run() has already been called on this network");
+    I.ran = true;
     I.run_start = sim.now();
     I.run_end = until;
     for (const auto& s : I.stats.all()) s->start(I.run_start);
@@ -1170,6 +1369,12 @@ Result<void> Network::run(kernel::Simulation& sim, SimTime until) {
         msg.kind = kBegin;
         if (auto r = sim.post(ns.kid, I.run_start, std::move(msg)); !r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
     }
+    for (auto& l : I.links)  // shadows of a vector-enabled merged statistic keep their series too
+        for (auto& d : l.dir_stats) {
+            if (l.merged_ber && d.ber != l.merged_ber) d.ber->enable_vector(l.merged_ber->vector_enabled());
+            if (l.merged_bit_errors && d.bit_errors != l.merged_bit_errors) d.bit_errors->enable_vector(l.merged_bit_errors->vector_enabled());
+            if (l.merged_loss && d.loss != l.merged_loss) d.loss->enable_vector(l.merged_loss->vector_enabled());
+        }
     if (auto r = sim.run_until(until); !r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
     for (NodeIndex n = 0; n < I.nodes.size(); ++n)
         for (ModuleIndex m = 0; m < I.nodes[n].modules.size(); ++m)
@@ -1177,14 +1382,15 @@ Result<void> Network::run(kernel::Simulation& sim, SimTime until) {
                 ModuleContext ctx = make_context(nullptr, n, m);
                 I.nodes[n].modules[m].proc->end(ctx);
             }
-    std::lock_guard<std::mutex> g(I.err_mutex);
-    if (I.first_error) return std::unexpected(*I.first_error);
+    I.merge_duplex_stats();
+    for (const auto& ns : I.nodes)
+        if (ns.error) return std::unexpected(*ns.error);
     return {};
 }
 
 Result<void> Network::write_results(results::RunWriter& w) const { return impl_->stats.write(w, impl_->run_start, impl_->run_end); }
 
-const std::vector<TraceRecord>& Network::trace(NodeIndex n) const { return impl_->nodes.at(n).trace; }
+const std::vector<TraceRecord>& Network::trace(NodeIndex n) const { return impl_->node(n).trace; }
 
 std::vector<TraceRecord> Network::merged_trace() const {
     std::vector<TraceRecord> out;
