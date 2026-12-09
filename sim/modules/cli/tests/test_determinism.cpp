@@ -79,6 +79,10 @@ TEST_CASE("results are independent of the partition count and the thread count")
                                     threads, "--stats", "*:*"});
             CAPTURE(partitions, threads, r.err);
             REQUIRE(r.code == cli::ExitCode::Ok);
+            // The run really was split and really used that many threads - otherwise this test
+            // would compare sixteen identical sequential runs.
+            CHECK(r.out.find(std::string("partitions: ") + partitions + "\n") != std::string::npos);
+            CHECK(r.out.find(std::string("threads: ") + threads + "\n") != std::string::npos);
             // Everything but the manifest - scalars, every vector and even meta.bin with its
             // configuration hash - must be bit-identical; only the manifest records how the run
             // was scheduled.
