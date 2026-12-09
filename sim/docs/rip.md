@@ -130,7 +130,7 @@ Three further divergences are ours, not fixes of a defect:
 
 ## Tests
 
-`netlab_rip_tests`, 82 cases. The acceptance tests of spec 20 are named after their numbers.
+`netlab_rip_tests`, 84 cases. The acceptance tests of spec 20 are named after their numbers.
 
 | File | Covers |
 |---|---|
@@ -138,10 +138,10 @@ Three further divergences are ours, not fixes of a defect:
 | `test_table.cpp` | every pure decision rule (29-31, 40-44, 54's preference order) |
 | `test_attributes.cpp` | the attributes and the initialisation paths (0-6, 9, 68, 69) |
 | `test_timers.cpp` | the four timers (15-21, 64, 65) |
-| `test_output.cpp` | output processing (12, 13, 29-38, 47-51) |
+| `test_output.cpp` | output processing (12, 13, 29-38, 47-51 including 49, the unconnected interface) |
 | `test_input.cpp` | input processing (25-28, 39, 44-46) |
 | `test_redist.cpp` | redistribution (52-55, 66) |
-| `test_failure.cpp` | failure and recovery (56-59) |
+| `test_failure.cpp` | failure and recovery (56-59) and the install hook of spec 8.9 |
 | `test_convergence.cpp` | the real topologies S1 and S2 (22, 23, 24) |
 | `test_determinism.cpp` | the determinism digest (67) |
 | `test_acceptance.cpp` | the rest (7, 8, 10, 11, 14, 60-63, the log handles) |
