@@ -399,7 +399,7 @@ TEST_CASE("a node with no IP process ends the simulation", "[arp][acceptance][er
     (void)net.add_module(node, "arp", ModuleKind::Processor, a);
     REQUIRE(net.run_until(sec(1.0)));
     CHECK(net.sim_ended());
-    CHECK(net.end_message().find("ip processes") != std::string::npos);
+    CHECK(net.end_message().find("exactly one ip process") != std::string::npos);
 }
 
 TEST_CASE("two MAC processes below one ARP end the simulation", "[arp][acceptance][errors]") {
@@ -424,7 +424,7 @@ TEST_CASE("two MAC processes below one ARP end the simulation", "[arp][acceptanc
     fx.script(a, {});
     REQUIRE(fx.run(sec(1.0)));
     CHECK(fx.net().sim_ended());
-    CHECK(fx.net().end_message().find("several mac layer processes") != std::string::npos);
+    CHECK(fx.net().end_message().find("more than one mac process") != std::string::npos);
 }
 
 TEST_CASE("an IPv6 next hop is handed off, and dropped while there is no child model",

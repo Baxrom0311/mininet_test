@@ -195,7 +195,7 @@ void IpArpV4::init_enter() {
     // The ICI towards the data link layer is created once and reused for every send.
     Network* net = op_kp_network();
     if (net) mac_ici_ = make_ip_mac_req(net->formats());
-    if (!mac_ici_.format()) fatal("Unable to create ICI to communicate with data link layer.");
+    if (!mac_ici_.format()) fatal("the ICI towards the lower layer could not be built");
     hsrp_info_ = 0;
 }
 
@@ -256,7 +256,7 @@ bool IpArpV4::connected_ip_find(IpInterfaceTable** table, ObjId* ip_module) {
     // Node-scoped (the real search passes no neighbour restriction for IP).
     auto hs = oms_pr_process_discover(my_node_id_, "", {{"protocol", AttrValue{std::string("ip")}}});
     if (!hs || hs->size() != 1) {
-        fatal("Error: either zero or several ip processes found in the local node");
+        fatal("this node does not hold exactly one ip process");
         return false;
     }
     const ProHandle h = (*hs)[0];
@@ -300,7 +300,7 @@ bool IpArpV4::connected_mac_find(ObjId* mac_module, ObjId* mac_if, std::int64_t*
     // 1. a MAC process right below us.
     auto macs = discover(my_id_, {{"protocol", AttrValue{std::string("mac")}}});
     if (macs.size() > 1) {
-        fatal("Error: several mac layer processes connected to a single arp process.");
+        fatal("more than one mac process is adjacent to this arp process");
         return false;
     }
     if (macs.size() == 1) {
@@ -311,7 +311,7 @@ bool IpArpV4::connected_mac_find(ObjId* mac_module, ObjId* mac_if, std::int64_t*
     //    more MAC processes below it (only the first MAC's address is read).
     auto ifs = discover(my_id_, {{"mac_if", AttrValue{std::string("TRUE")}}});
     if (ifs.size() > 1) {
-        fatal("Error: several mac layer processes connected to a single arp process.");
+        fatal("more than one mac process is adjacent to this arp process");
         return false;
     }
     if (ifs.size() == 1) {
@@ -327,7 +327,7 @@ bool IpArpV4::connected_mac_find(ObjId* mac_module, ObjId* mac_if, std::int64_t*
     auto bridges = discover(my_id_, {{"protocol", AttrValue{std::string("bridge")}},
                                      {"location", AttrValue{std::string("mac_if")}}});
     if (bridges.size() > 1) {
-        fatal("Error: several bridge processes connected to a single arp process.");
+        fatal("more than one bridge process is adjacent to this arp process");
         return false;
     }
     if (bridges.size() == 1) {
@@ -492,11 +492,11 @@ bool IpArpV4::is_local_address(netaddr::Ipv4Address a) const {
 }
 
 void IpArpV4::fatal(std::string_view msg) {
-    (void)op_sim_end("Error in IP ARP process model (ip_arp_v4):", msg);
+    (void)op_sim_end("netlab arp (ip_arp_v4) error:", msg);
 }
 
 void IpArpV4::warn(std::string_view msg) {
-    (void)op_sim_message("Warning from IP ARP process model (ip_arp_v4):", msg);
+    (void)op_sim_message("netlab arp (ip_arp_v4) warning:", msg);
 }
 
 bool IpArpV4::trace_data() const { return op_prg_odb_ltrace_active(kTraceData); }
@@ -506,9 +506,9 @@ bool IpArpV4::trace_data() const { return op_prg_odb_ltrace_active(kTraceData); 
 void IpArpV4::packet_send(bool is_arp, packet::Packet pk, std::int64_t dest_phys_addr,
                           std::int32_t subintf_index) {
     (void)op_ici_attr_set_int64(mac_ici_, ici_attr::dest_addr, dest_phys_addr);
-    // Captured from a real trace: an ARP packet carries protocol type IP inside, while the
-    // Ethernet frame around it carries protocol type ARP. The hardware type is fixed at 1
-    // (Ethernet) by the model; another MAC technology would need its own value.
+    // An ARP frame leaves with Ethertype 0x0806 on the frame while the `protocol type` field
+    // inside the arp_v2 packet holds 0x0800; `hardware type` is 1 for Ethernet. Another MAC
+    // technology would need its own hardware-type value.
     if (is_arp) {
         (void)op_ici_attr_set_int32(mac_ici_, ici_attr::protocol_type, kNetProtArp);
         (void)op_pk_nfd_set_int32(pk, fld::protocol_type, kNetProtIp);
@@ -533,7 +533,7 @@ void IpArpV4::packet_send(bool is_arp, packet::Packet pk, std::int64_t dest_phys
 void IpArpV4::request_bcast(netaddr::Ipv4Address target, std::int32_t subintf_index) {
     auto pk = op_pk_create_fmt(kFmtArpV2);
     if (!pk) {
-        fatal("Unable to create an ARP request packet.");
+        fatal("an arp request packet could not be created");
         return;
     }
     init_arp_v2_defaults(*pk);
@@ -575,13 +575,13 @@ void IpArpV4::enq_pkt_send(std::size_t index) {
 void IpArpV4::ip_packet_handle() {
     auto got = op_pk_get(intrpt_strm_);
     if (!got) {
-        fatal("Unable to get packet from input stream.");
+        fatal("no packet waiting on the stream from ip");
         return;
     }
     packet::Packet pk = std::move(*got);
     const packet::Ici* ici = op_intrpt_ici().value_or(nullptr);
     if (!ici) {
-        fatal("Unable to get ICI accompanying received packet.");
+        fatal("the packet from ip arrived without an ICI");
         (void)op_pk_destroy(pk);
         return;
     }
@@ -609,7 +609,7 @@ void IpArpV4::ip_packet_handle() {
     }
     auto next = op_ici_attr_get_int64(*ici, ici_attr::next_addr_v4);
     if (!next) {
-        fatal("Unable to get IP address of next hop from ICI.");
+        fatal("the ip ICI carries no next-hop address");
         (void)op_pk_destroy(pk);
         return;
     }
@@ -626,7 +626,7 @@ void IpArpV4::ip_packet_handle() {
     if (subinterfaces_configured_) {
         auto mp = op_ici_attr_get_int32(*ici, ici_attr::minor_port);
         if (!mp) {
-            fatal("Unable to get minor port from ICI.");
+            fatal("the ip ICI carries no minor port");
             (void)op_pk_destroy(pk);
             return;
         }
@@ -686,7 +686,7 @@ void IpArpV4::ip_packet_handle() {
 
     auto idx = cache_.create();
     if (!idx) {
-        fatal("Unable to find the pending or resolved entry to be deleted.");
+        fatal("the cache is full and holds no entry that may be replaced");
         (void)op_pk_destroy(pk);
         return;
     }
@@ -765,7 +765,7 @@ void IpArpV4::ip_packet_from_mac(packet::Packet pk, std::int32_t subintf_index) 
 void IpArpV4::mac_packet_handle() {
     auto got = op_pk_get(intrpt_strm_);
     if (!got) {
-        fatal("Unable to get packet from lower layer input stream.");
+        fatal("no packet waiting on the stream from the lower layer");
         return;
     }
     packet::Packet pk = std::move(*got);
@@ -841,7 +841,7 @@ void IpArpV4::mac_packet_handle() {
     } else {
         auto created = cache_.create();
         if (!created) {
-            fatal("Unable to find the pending or resolved entry to be deleted.");
+            fatal("the cache is full and holds no entry that may be replaced");
             (void)op_pk_destroy(pk);
             return;
         }
@@ -872,7 +872,7 @@ void IpArpV4::arp_timer_handle() {
     // The "can not be reached" warning is written only while the `arp` trace label is active,
     // the way the real model gates it.
     if (trace_data())
-        for (const auto& a : r.failed) warn("IP address (" + a.to_string() + ") can not be reached.");
+        for (const auto& a : r.failed) warn("no reply for " + a.to_string() + ": giving up on that next hop");
     if (op_prg_odb_ltrace_active(kTraceTimer))
         (void)op_prg_odb_print_minor("arp_timer: cache holds " + std::to_string(cache_.size()) + " entries");
     const SimTime now = op_sim_time().value_or(SimTime{});
