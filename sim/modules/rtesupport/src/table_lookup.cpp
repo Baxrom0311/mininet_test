@@ -198,7 +198,8 @@ LookupResult CommonRouteTable::lookup_recursive(const Address& dest, const Unifo
         seen.push_back(hit.next_hop);
         target = hit.next_hop;
     }
-    log(LogKind::InvalidRoutingTable,
+    // The same log kind as the loop exit: the real model has one writer for both (spec 20).
+    log(LogKind::RecursiveLookupLoop,
         std::format("{}: the next hop of {} could not be resolved in {} steps", cfg_.node_name, dest.to_string(),
                     kRecursiveLookupLimit));
     r.found = false;

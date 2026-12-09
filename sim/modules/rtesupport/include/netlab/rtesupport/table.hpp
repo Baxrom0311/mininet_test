@@ -102,11 +102,13 @@ enum class LogCategory : std::uint8_t { ProtocolError, ProtocolWarning, ConfigEr
 enum class LogKind : std::uint8_t {
     InvalidPortInfo,            // the named output interface cannot reach the next hop
     PortInfoNotSpecified,       // no output interface although the next hop is directly connected
-    RecursiveLookupLoop,        // a loop while resolving a next hop
+    // One kind for BOTH exits of the recursive lookup -- the loop and the step limit -- because
+    // the real model has a single log writer for both (spec 20). It is NOT written for a rejected
+    // insertion: an invalid prefix or an inactive address family produces no log entry at all.
+    RecursiveLookupLoop,
     RouteLostBackupExists,      // the owner lost the prefix and a backup from another protocol exists
     RedistDefaultMetricZero,    // redistribution with a default metric of 0 (written at most once)
     MissingRoutingProcess,      // zero or several processes registered under a protocol's name
-    InvalidRoutingTable,        // the recursion limit was exceeded
     ForwardingTableFromFile,    // the forwarding table was imported
     ImportFileMissing,          // the import file or table could not be read
     DefaultGatewayIgnored,      // `Default Gateway` is configured and ignored

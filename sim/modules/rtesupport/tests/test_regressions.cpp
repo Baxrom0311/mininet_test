@@ -741,4 +741,31 @@ TEST_CASE("regression: a lookup without defaults is never answered from the cach
     CHECK(f.table().hop_cache_size() == 1);
 }
 
+TEST_CASE("regression: a rejected insertion writes no simulation-log entry") {
+    // The real verifier writes a debug trace and the caller just returns failure, so a protocol
+    // that offers an IPv6 prefix to an IPv4-only node produced a flood of protocol errors the
+    // reference simulator never emits -- and it spent the recursive-lookup log kind on it, which
+    // the real model has one single writer for (spec 7, 20).
+    Fixture f(/*ipv4=*/true, /*ipv6=*/false);
+    f.add_local(0, "10.0.0.0", 24);
+    for (int i = 0; i < 5; ++i) {
+        AddRequest req;
+        req.prefix = p6("2001:db8::", 32);
+        req.next_hop = h6("2001:db8::1");
+        req.proto = routeproc_id(RouteProto::Ripng);
+        req.admin_distance = 120;
+        req.opt.indirect_next_hop = true;
+        req.port = PortInfo{0, 0};
+        CHECK(f.table().add(req).outcome == AddOutcome::Rejected);
+    }
+    CHECK(f.logs().empty());
+    // An invalid prefix is just as quiet.
+    AddRequest bad;
+    bad.prefix = Prefix::v4_raw(a4("10.0.0.0"), 33);
+    bad.next_hop = h4("10.0.0.1");
+    bad.proto = routeproc_id(RouteProto::Rip);
+    CHECK(f.table().add(bad).outcome == AddOutcome::Rejected);
+    CHECK(f.logs().empty());
+}
+
 }  // namespace netlab::rtesupport::testing

@@ -42,8 +42,7 @@ std::string_view convergence_stat_name(std::size_t index) {
 
 LogCategory category_of(LogKind k) {
     switch (k) {
-        case LogKind::RecursiveLookupLoop:
-        case LogKind::InvalidRoutingTable: return LogCategory::ProtocolError;
+        case LogKind::RecursiveLookupLoop: return LogCategory::ProtocolError;
         case LogKind::InvalidPortInfo:
         case LogKind::PortInfoNotSpecified:
         case LogKind::RouteLostBackupExists:
@@ -65,7 +64,6 @@ std::string_view log_name(LogKind k) {
         case LogKind::RouteLostBackupExists: return "route lost, backup exists";
         case LogKind::RedistDefaultMetricZero: return "redistribution default metric is zero";
         case LogKind::MissingRoutingProcess: return "no single routing process registered";
-        case LogKind::InvalidRoutingTable: return "invalid routing table";
         case LogKind::ForwardingTableFromFile: return "forwarding table read from file";
         case LogKind::ImportFileMissing: return "forwarding table import failed";
         case LogKind::DefaultGatewayIgnored: return "Default Gateway is ignored";
@@ -377,9 +375,10 @@ void CommonRouteTable::cache_clear() const {
 AddResult CommonRouteTable::add(const AddRequest& req_in) {
     AddRequest req = req_in;
     if (!req.prefix.valid() || !family_active(req.prefix.family)) {
-        log(LogKind::InvalidRoutingTable,
-            std::format("{}: route to {} rejected: invalid prefix or inactive address family", cfg_.node_name,
-                        req.prefix.to_string()));
+        // No simulation-log entry: the real verifier writes only a debug trace and the caller
+        // just returns failure (spec 7, 20). A protocol offering an IPv6 prefix to an IPv4-only
+        // node would otherwise flood the protocol-error log with entries the reference simulator
+        // never emits.
         return {AddOutcome::Rejected, false};
     }
     if (!req.opt.indirect_next_hop) {

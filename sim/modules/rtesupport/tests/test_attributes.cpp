@@ -217,7 +217,6 @@ TEST_CASE("spec 14.1: the Redistribution sub-tree is named Redistribution, not R
 
 TEST_CASE("spec 20: the log categories of the routing core") {
     REQUIRE(category_of(LogKind::RecursiveLookupLoop) == LogCategory::ProtocolError);
-    REQUIRE(category_of(LogKind::InvalidRoutingTable) == LogCategory::ProtocolError);
     REQUIRE(category_of(LogKind::InvalidPortInfo) == LogCategory::ProtocolWarning);
     REQUIRE(category_of(LogKind::PortInfoNotSpecified) == LogCategory::ProtocolWarning);
     REQUIRE(category_of(LogKind::RouteLostBackupExists) == LogCategory::ProtocolWarning);

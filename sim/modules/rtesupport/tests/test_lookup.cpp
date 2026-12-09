@@ -242,7 +242,8 @@ TEST_CASE("acceptance 32: recursive resolution, loops and the 15-step limit") {
         const auto bad = sixteen->table().lookup_recursive(h4("192.0.2.15"), Fixture::fixed(0.5));
         REQUIRE_FALSE(bad.found);
         REQUIRE(bad.steps == kRecursiveLookupLimit);
-        REQUIRE(sixteen->count_log(LogKind::InvalidRoutingTable) == 1);
+        // The step limit writes the SAME log kind as the loop: one writer for both (spec 20).
+        REQUIRE(sixteen->count_log(LogKind::RecursiveLookupLoop) == 1);
     }
 }
 
