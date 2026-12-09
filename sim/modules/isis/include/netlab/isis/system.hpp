@@ -78,7 +78,9 @@ void hold_timer_reset(Neighbor& nbr, std::uint32_t holding_time);
 void hold_timer_expired(void* arg);
 
 // `isis_ls_sim_efficiency_check` (spec 5.8): true when the global is off, or when it is on and
-// `now + interval < Isis_Stop_Time`.
+// `now + interval < Isis_Stop_Time`. The model's parameter is an `int`, so a fractional interval
+// -- the DIS's hello interval of 10/3, or a hold time that is already integral -- is truncated
+// before the comparison; we truncate too.
 bool sim_efficiency_check(const System& sys, double interval);
 
 // The interface a PDU arrived on, found by the receiving interface index (spec 21.4: our IP

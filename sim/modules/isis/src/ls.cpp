@@ -382,9 +382,11 @@ bool ls_lsp_generate(System& sys, Level level) {
             if (supports(usable, IpSupport::Ipv4)) {
                 SystemNeighbor e;
                 // The pseudonode: our own LAN id when we are the DIS, the DIS's otherwise.
-                e.nbr_id = fsm->dis_status == DisStatus::Dis
-                               ? fsm->lan_id
-                               : (fsm->dis_nbr != nullptr ? fsm->dis_nbr->lan_id : fsm->lan_id);
+                // The model tests the interface STATE, not the election result, so a circuit that
+                // is not (yet) in DIS-Other advertises its own LAN id.
+                e.nbr_id = fsm->state == IntfState::DisOther && fsm->dis_nbr != nullptr
+                               ? fsm->dis_nbr->lan_id
+                               : fsm->lan_id;
                 e.metric = fsm->metric;
                 e.intf_index = intf->index;
                 e.nbr_addr = intf->prefix.network();

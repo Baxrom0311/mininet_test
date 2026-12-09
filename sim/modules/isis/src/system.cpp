@@ -432,7 +432,8 @@ void hold_timer_expired(void* arg) {
 bool sim_efficiency_check(const System& sys, double interval) {
     if (!sys.sim.sim_efficiency) return true;
     const double now = op_sim_time_sec().value_or(0.0);
-    return now + interval < sys.sim.stop_time;
+    // The model's parameter is an int, so the interval is truncated.
+    return now + static_cast<double>(static_cast<int>(interval)) < sys.sim.stop_time;
 }
 
 Interface* intf_from_index(System& sys, std::int32_t index) { return sys.interface(index); }

@@ -3443,6 +3443,22 @@ said, what the model really does, and what our port does.
    into freed memory. Our port schedules the chain with the interface FSM instead, which produces
    the same IIH (the PDU is built from the level FSM) and keeps the chain running until the
    interface goes down.
-11. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
+11. **The next hop of a directly attached prefix is the local interface's own address.** When
+   the shortest path's first edge ends at an ES vertex, `isis_system_nh_entries_add` installs
+   `intf_ptr->ip_address` -- the local interface's address, not an unspecified one -- with the
+   interface index the reachability entry carries. The same function takes the next-hop address
+   from the *second* edge's neighbour entry when a pseudonode edge was resolved, and from the
+   first edge's otherwise, which is what §14.2 describes. Its duplicate check compares the
+   candidate against the *local interface's* address rather than against the address being
+   installed, so it almost never fires; ours compares the (address, interface) pair it is about
+   to install, which is the check that was meant.
+12. **`isis_ls_lsp_generate` tests the interface STATE, not the election result**, when it picks
+   the pseudonode id for a broadcast circuit: `intf_state == IsisC_Intf_State_DIS_Other` selects
+   the DIS neighbour's LAN id and everything else selects the circuit's own `lan_id_ptr`. A
+   circuit that is still in `Waiting` therefore advertises its own LAN id.
+13. **`isis_ls_sim_efficiency_check` takes an `int`**, so the interval in `now + interval <
+   Isis_Stop_Time` is truncated. It matters for the DIS's hello interval of 10/3, which is
+   compared as 3.
+14. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
    OPNET. Our port gives `Stop` a default self loop that destroys an arriving PDU, so one
    misconfigured node cannot end a whole simulation run; the node stays as dead as the model's.
