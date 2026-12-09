@@ -276,9 +276,9 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
         // A derived number is built by our runner out of several statistics and has no single
         // counterpart to export; it keeps its analytic reference.
         if (t.derived) continue;
-        // The reference simulator registers this one locally and the only route to a local
-        // statistic (a probe file) aborts the run; the case says so and keeps its analytic
-        // reference. See StatTarget::opnet_unreachable.
+        // The reference simulator does not register this one at all, so there is nothing to
+        // capture; the case says why and keeps its analytic reference. See
+        // StatTarget::opnet_unreachable.
         if (t.opnet_unreachable) continue;
         if (t.opnet_pattern.empty())
             return fail(Errc::InvalidArgument,

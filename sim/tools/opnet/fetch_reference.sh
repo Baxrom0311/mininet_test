@@ -12,11 +12,18 @@
 #   patterns    hierarchical statistic patterns, separated by ';'
 #   out_file    where the staging file is written (on this machine)
 #   timeout_s   how long the VM may take for the run (default 1800)
-#   selection   how the run records statistics: 'probe=<.pb.m file in the VM>' or 'gstats'.
+#   selection   how the run records statistics: 'probe=<probe-file NAME>' or 'gstats'.
 #               Required: the batch runner collects vectors only for the probes of a probe file
 #               ('probe' defaults to "") or for every global statistic ('record_gstats' defaults
 #               to FALSE), so a run without either produces an empty result container and the
 #               conversion step would fail after a full-length simulation.
+#               MEASURED 2026-12-10: `-probe` is a result-set NAME resolved against the model
+#               directory (mod_dirs), exactly like `-ov_file`, so it carries no directory, no
+#               drive letter and no `.pb.m` extension. Given a path the run does not fail - it
+#               prints "Recoverable Error - Unable to read result collection file (<path>)",
+#               completes, and records nothing - which is the expensive failure this script
+#               refuses up front. The probe route reaches the LOCAL statistics that
+#               `-record_gstats TRUE` cannot see.
 #   window      '<start>:<end>' in simulated seconds. A summary export (vector_header) and a
 #               scalar export carry whole-file numbers, so they are clipped to this interval
 #               (-vector_min_time/-vector_max_time) and the interval is recorded in the staging
@@ -52,17 +59,18 @@ window="${9:-}"
 
 case "$selection" in
   probe=?*)
-    # MEASURED 2026-12-09: `-probe <file>` aborted the run itself ("program abort -- Invalid
-    # Memory Access", package Vos) on a scenario's own shipped probe file, after the simulation
-    # had already been paid for. Global statistics cover everything we compare, so this route is
-    # closed until somebody debugs it; NETLAB_OPNET_ALLOW_PROBE=1 reopens it for that work.
-    if [ "${NETLAB_OPNET_ALLOW_PROBE:-0}" != "1" ]; then
-      nl_die "selection 'probe=...' is refused: passing -probe was measured to abort the run (Invalid Memory Access). Use 'gstats' (-record_gstats TRUE), or set NETLAB_OPNET_ALLOW_PROBE=1 to try it anyway" 64
-    fi
-    probe_file=${selection#probe=} ;;
+    # MEASURED 2026-12-10: `-probe` takes a result-set NAME, not a path (see the usage note). A
+    # path is accepted by the command line and then silently collects nothing, so the shapes that
+    # can only be a path are refused here - before a simulation is paid for.
+    probe_file=${selection#probe=}
+    case "$probe_file" in
+      *\\*|*/*)   nl_die "probe '$probe_file' contains a directory separator: -probe is a result-set name resolved against the model directory ($NETLAB_OPNET_MODEL_DIR), not a path; pass the bare name" 64 ;;
+      ?:*)        nl_die "probe '$probe_file' starts with a drive letter: -probe is a result-set name, not a path" 64 ;;
+      *.pb.m)     nl_die "probe '$probe_file' carries the .pb.m extension: -probe is a result-set name, so pass '${probe_file%.pb.m}'" 64 ;;
+    esac ;;
   gstats)   probe_file="" ;;
-  "")       nl_die "no statistic selection: pass 'probe=<file.pb.m>' or 'gstats' (a batch run records no vectors at all without one, so the export would be empty)" 64 ;;
-  *)        nl_die "unknown selection '$selection' (probe=<file.pb.m> | gstats)" 64 ;;
+  "")       nl_die "no statistic selection: pass 'probe=<probe-file name>' or 'gstats' (a batch run records no vectors at all without one, so the export would be empty)" 64 ;;
+  *)        nl_die "unknown selection '$selection' (probe=<probe-file name> | gstats)" 64 ;;
 esac
 
 win_start=""
@@ -140,7 +148,9 @@ run_cmd="$run_cmd -kernel_type optimized -ov_file \"$tag\" -log_file \"$tag\" -n
 # neither produced an output-vector container with no vectors at all (700 events, an export whose
 # only line was the column header). `-record_gstats TRUE` records every global statistic
 # regardless of probes and is the deliberate default of this harness: it costs one container per
-# run and removes the probe file - and the crash above - from the picture entirely.
+# run and needs no probe file in the model directory. `-probe <name>` is the other route and the
+# only one that reaches a LOCAL statistic (MEASURED 2026-12-10: a probe-collected container holds
+# rows named <network>.<node>.<group>.<statistic>, which -record_gstats TRUE never produces).
 if [ -n "$probe_file" ]; then
   run_cmd="$run_cmd -probe \"$probe_file\""
 else

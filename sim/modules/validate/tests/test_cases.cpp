@@ -103,8 +103,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             // from several statistics, which has no single counterpart and must say so.
             // Every statistic must either name its counterpart on the reference side or say why it
             // has none: it is a number the harness derives from several statistics, or the
-            // reference simulator registers it locally and the only route to a local statistic
-            // (a probe file) aborts the run.
+            // reference simulator does not register it at all.
             if (t.derived || t.opnet_unreachable) {
                 CHECK_FALSE(t.comment.empty());
                 CHECK(t.opnet_pattern.empty());
@@ -326,9 +325,10 @@ TEST_CASE("a reference-side pattern that selects everything is refused", "[valid
 }
 
 TEST_CASE("a statistic with no reachable reference counterpart must say so", "[validate][cases]") {
-    // The batch runner records global statistics only and the probe route aborts the run, so a
-    // local statistic of the reference model cannot be captured at all. A case may still compare
-    // it against theory, but it has to declare that rather than leave the pattern empty silently.
+    // A statistic the reference simulator does not register at all cannot be captured. A case may
+    // still compare it against theory, but it has to declare that rather than leave the pattern
+    // empty silently. (Being an OPC_STAT_LOCAL statistic is not such a case: the probe route
+    // reaches those. No shipped case uses this flag any more; the rule is still enforced.)
     ValidationCase c = minimal();
     c.stats[0].opnet_pattern.clear();
     c.stats[0].opnet_unreachable = true;
@@ -337,7 +337,7 @@ TEST_CASE("a statistic with no reachable reference counterpart must say so", "[v
     INFO(no_reason.error().message);
     CHECK(no_reason.error().message.find("without saying") != std::string::npos);
 
-    c.stats[0].comment = "registered OPC_STAT_LOCAL in the reference model; no capture route";
+    c.stats[0].comment = "the reference model does not register this statistic at all";
     CHECK(c.validate().has_value());
 
     c.stats[0].opnet_pattern = "a.b";

@@ -345,7 +345,7 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
     }
     SECTION("a probe file and record-every-global-statistic are mutually exclusive") {
         ValidationCase both = c;
-        both.opnet_probe = "\\\\vm\\share\\demo.pb.m";
+        both.opnet_probe = "demo";  // a result-set NAME, which is what -probe takes
         auto r = capture_reference(both, reference_root, o);
         REQUIRE_FALSE(r.has_value());
         INFO(r.error().message);
@@ -442,32 +442,45 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     // the sample before the window start for a time average.
     CHECK(fetch->output.find("-vector_min_time") == std::string::npos);
 
-    // MEASURED 2026-12-09: a series export of *every* vector aborted the converter, and `-probe`
-    // aborted the run. Both are refused with a usage status before anything is run.
+    // MEASURED 2026-12-09: a series export of *every* vector aborted the converter. That is
+    // refused with a usage status before anything is run.
     for (const char* pat : {"", "*", "...", "...*.*..."}) {
         auto bad = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", pat, "/dev/null", "900", "gstats"}, 30);
         REQUIRE(bad.has_value());
         INFO(std::string("pattern '") + pat + "': " + bad->output);
         CHECK(bad->exit_code == 64);
     }
-    auto probe_refused = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", "a.b", "/dev/null", "900",
-                                      "probe=\\\\vm\\share\\proj-mm1.pb.m", "0:10"},
-                                     30);
-    REQUIRE(probe_refused.has_value());
-    INFO(probe_refused->output);
-    CHECK(probe_refused->exit_code == 64);
 
-    // The probe route still builds the command it always did, for whoever debugs that crash.
-    EnvGuard allow_probe("NETLAB_OPNET_ALLOW_PROBE", "1");
+    // MEASURED 2026-12-10: `-probe` is a result-set NAME resolved against the model directory,
+    // exactly like `-ov_file`, and it is the only route that reaches a LOCAL statistic. The
+    // branch previously recorded that it "aborted the run" and refused the route entirely; the
+    // run does not abort, it prints a recoverable error, completes, and records nothing. So the
+    // name form is the supported one and every shape that can only be a path is refused up front,
+    // before a simulation is paid for.
+    for (const char* bad_name : {"\\\\vm\\share\\proj-mm1.pb.m", "C:\\models\\proj-mm1",
+                                 "/home/user/proj-mm1.pb.m", "proj-mm1.pb.m"}) {
+        auto refused = run_command(
+            {fetch_sh, "proj-mm1", "7", "10", "vector_data", "a.b", "/dev/null", "900",
+             std::string("probe=") + bad_name, "0:10"},
+            30);
+        REQUIRE(refused.has_value());
+        INFO(std::string("probe '") + bad_name + "': " + refused->output);
+        CHECK(refused->exit_code == 64);
+        CHECK(refused->output.find("result-set name") != std::string::npos);
+    }
+
     auto probe_mode = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", "a.b", "/dev/null", "900",
-                                   "probe=\\\\vm\\share\\proj-mm1.pb.m", "0:10"},
+                                   "probe=proj-mm1", "0:10"},
                                   30);
     REQUIRE(probe_mode.has_value());
     CHECK(probe_mode->exit_code == 0);
     INFO(probe_mode->output);
-    CHECK(probe_mode->output.find("-probe \"\\\\vm\\share\\proj-mm1.pb.m\"") != std::string::npos);
+    CHECK(probe_mode->output.find("-probe \"proj-mm1\"") != std::string::npos);
     CHECK(probe_mode->output.find("-record_gstats") == std::string::npos);
-    CHECK(probe_mode->output.find("#@selection probe=\\\\vm\\share\\proj-mm1.pb.m") != std::string::npos);
+    CHECK(probe_mode->output.find("#@selection probe=proj-mm1") != std::string::npos);
+    // The run still happens with the current directory set to the model directory, which is what
+    // makes a bare name resolve at all.
+    CHECK(probe_mode->output.find("cd /d \"C:\\Users\\Docker\\op_models\"") != std::string::npos);
 
     auto header_mode = run_command({fetch_sh, "proj-mm1", "7", "2000", "vector_header", "...", "/dev/null", "900",
                                     "gstats", "200:2000"},

@@ -34,13 +34,11 @@ StatTarget derived_stat(std::string owner, std::string name, Reduction red, std:
     return t;
 }
 
-StatTarget unreachable_stat(std::string owner, std::string name, Reduction red, std::string title, std::string unit,
-                            EquivalenceBand band, std::string comment) {
-    StatTarget s = stat(std::move(owner), std::move(name), red, std::move(title), std::move(unit), band, {},
-                        std::move(comment));
-    s.opnet_unreachable = true;
-    return s;
-}
+// `StatTarget::opnet_unreachable` stays in the case API - a statistic the reference simulator does
+// not register at all is a real possibility, and a case has to be able to say so - but no shipped
+// case needs it any more: the three coax-MAC statistics that used to carry it were marked
+// unreachable only because `-probe` was thought to crash, and it does not (see case 4). So there is
+// deliberately no helper for it: setting the flag should be a conscious act with a measured reason.
 
 // ---- 1. point-to-point link -------------------------------------------------------------------
 ValidationCase ptp_link() {
@@ -247,23 +245,32 @@ ValidationCase eth_coax_bus() {
              "including the 64-bit preamble; the delay is measured from the instant the frame is built at the "
              "sending MAC to the instant it is decapsulated at the receiving one, so it contains the whole "
              "transmission time and exactly one tap-to-tap propagation."),
-        unreachable_stat("s1.mac", "Ethcoax.Traffic Received (bits/sec)", Reduction::SumPerTime, "carried load",
-                         "bits/sec", EquivalenceBand{.absolute = 1e-9, .relative = 1e-12},
-                         "exact: payload/interval = 100 kbit/s. s1 receives from s0 alone, and the statistic counts "
-                         "the decapsulated payload, so this is the offered load arriving unchanged - nothing lost, "
-                         "nothing duplicated. UNREACHABLE on the reference side: the installed ethcoax MAC registers "
-                         "this one OPC_STAT_LOCAL, the batch runner records only global statistics unless it is given "
-                         "a probe file, and passing a probe file was measured to abort the run. Reachable again once "
-                         "that crash is understood (sim/docs/ethernet.md)."),
-        unreachable_stat("s0.mac", "Ethcoax.Load (bits/sec)", Reduction::SumPerTime, "offered load", "bits/sec",
-                         EquivalenceBand{.absolute = 1e-9, .relative = 1e-12},
-                         "exact: payload/interval = 100 kbit/s. The offered load the MAC was handed, which must equal "
-                         "the load that arrives at s1 above. UNREACHABLE for the same reason as that one."),
-        unreachable_stat("s0.mac", "Ethcoax.Transmission Attempts", Reduction::Mean, "attempts per frame", "attempts",
-                         EquivalenceBand{.absolute = 1e-12},
-                         "exact: 1. This is what makes the operating point's claim checkable rather than assumed - if "
-                         "the schedule ever let two transmissions overlap, a frame would cost more than one attempt "
-                         "and this number would rise. UNREACHABLE for the same reason as the two above."),
+        // MEASURED 2026-12-10: these three ARE capturable on the reference side. The first version
+        // of this case marked them `opnet_unreachable` because `-probe` was believed to abort the
+        // run; it does not - it takes a result-set NAME, and a probe-collected container holds
+        // local statistics under the hierarchical name <network>.<node>.<group>.<statistic>, which
+        // is where the patterns below come from (the annotation column reads "<node> of
+        // <network>"). What they still need is the scenario itself plus a probe file that selects
+        // them, which is part of building it. One caveat IS still open and is written into each
+        // comment: the one probe-collected vector we read came out as a 101-point bucket grid (a
+        // value every 3 s, empty buckets printed as "Undefined"), not as the raw sample series, so
+        // whether these reductions apply unchanged to the reference side depends on the probe's
+        // capture mode - a setting on the probe, not a tooling limit.
+        stat("s1.mac", "Ethcoax.Traffic Received (bits/sec)", Reduction::SumPerTime, "carried load", "bits/sec",
+             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s1.Ethcoax.Traffic Received (bits/sec)",
+             "exact: payload/interval = 100 kbit/s. s1 receives from s0 alone, and the statistic counts the "
+             "decapsulated payload, so this is the offered load arriving unchanged - nothing lost, nothing "
+             "duplicated. On the reference side this is an OPC_STAT_LOCAL statistic of the ethcoax MAC, so it needs "
+             "the probe route (-probe <name>) and a probe that captures every sample rather than a bucket grid."),
+        stat("s0.mac", "Ethcoax.Load (bits/sec)", Reduction::SumPerTime, "offered load", "bits/sec",
+             EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s0.Ethcoax.Load (bits/sec)",
+             "exact: payload/interval = 100 kbit/s. The offered load the MAC was handed, which must equal the load "
+             "that arrives at s1 above. Local on the reference side, so same route and same caveat."),
+        stat("s0.mac", "Ethcoax.Transmission Attempts", Reduction::Mean, "attempts per frame", "attempts",
+             EquivalenceBand{.absolute = 1e-12}, "...s0.Ethcoax.Transmission Attempts",
+             "exact: 1. This is what makes the operating point's claim checkable rather than assumed - if the "
+             "schedule ever let two transmissions overlap, a frame would cost more than one attempt and this number "
+             "would rise. Local on the reference side, so same route and same caveat."),
     };
     c.opnet_scenario = "";  // the scenario does not exist on the reference side yet
     c.opnet_record_gstats = true;
@@ -273,12 +280,17 @@ ValidationCase eth_coax_bus() {
         "adjacent taps are 250 ns apart, each station's traffic generation set to a constant 0.01 s "
         "interarrival of constant 1000-bit packets with the start times staggered by 2.5 ms, and "
         "each station's destination address range pinned to its neighbour. Run it with "
-        "-record_gstats TRUE and capture `Ethcoax.Delay (sec)`; the other three numbers are local "
-        "statistics and cannot be captured until the probe route works. None of the simulator's "
-        "~45 shipped example scenarios can stand in for this: every one of them drives its traffic "
-        "from the application/profile framework or from a self-similar raw generator, and none uses "
-        "`ethcoax_station` or `bursty_source` at all (checked by searching the whole "
-        "example_networks directory).";
+        "-record_gstats TRUE for `Ethcoax.Delay (sec)` and with a probe file (-probe <name>) for "
+        "the three local statistics, whose hierarchical names are <network>.<node>.Ethcoax.<stat>. "
+        "None of the simulator's shipped example scenarios can stand in for this. MEASURED "
+        "2026-12-10: the example_networks directory holds 398 <project>-<scenario>.nt.m files, and "
+        "not one of them uses `ethcoax_station` or `bursty_source`; the only one that uses the coax "
+        "station models at all (`ethcoax_wkstn`/`ethcoax_server`) drives them from the "
+        "application/profile framework. Eight scenarios do drive plain `ethernet_station`/"
+        "`ethernet_station_adv` nodes from the raw traffic generator, but over hubs and switches "
+        "rather than a coax bus, and the nearest of them mixes self-similar and exponential "
+        "generators in one network, so its single global Ethernet delay statistic would merge the "
+        "two arms.";
     return c;
 }
 
