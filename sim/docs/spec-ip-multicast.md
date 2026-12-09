@@ -518,10 +518,20 @@ joined/pruned sources" encoded in bits** — the group mask field of the real pr
 ### 6.5 Message sizes on the wire
 
 Because the body is a zero-size structure, a PIM control message costs only the bits the sender
-sets explicitly. [U — I did not finish tracing every `op_pk_total_size_set` / `bulk_size_set` call
-in `ip_pim_sm.pr.c`, so the exact simulated size of each PIM message is listed as unverified in
-section 28. What is certain is that the fixed header is 32 bits and that a Register carries the
-full encapsulated datagram's bits.]
+adds explicitly when it hands the packet to `ip_pim_sm_send_pkt`. All four senders do add bits;
+the exact arithmetic is in section 19.7, and the resulting sizes are:
+
+| Message | Simulated size |
+|---|---|
+| Hello | 32 + 16 + 16 + 32 = **96 bits (12 bytes)** |
+| Join/Prune | 32 + 32 + 32 + per group (64 + 32) + 64 per source record = **96 + 96·G + 64·S bits** |
+| Register | 32 + 1 + 1 + 30 = 64 bits **plus the whole encapsulated datagram's bits** |
+| Register-Stop | 32 + 32 + 32 = **96 bits (12 bytes)** |
+
+[V `ip_pim_sm.pr.c`: the four `… = op_pk_total_size_get (pkptr) + …` expressions in
+`ip_pim_sm_send_hello_msg`, `ip_pim_sm_create_and_send_join_prune_msg`,
+`ip_pim_sm_send_register_msg` and `ip_pim_sm_send_register_stop_msg`; `op_pk_total_size_get` of a
+freshly created `ip_pim_sm` packet is 32 because the two payload fields are declared size 0]
 
 ---------------------------------------------------------------------------------------------------
 
@@ -1416,6 +1426,3 @@ tracing). [V the `LTRACE_IGMP` macro in all three models]
 
 ---------------------------------------------------------------------------------------------------
 
-*(Sections 14 to 28 follow: PIM-SM, the custom multicast hook, the complete attribute and
-statistic tables, the integration notes, the deviations, the acceptance tests and the
-unverified list.)*
