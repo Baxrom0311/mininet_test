@@ -2040,6 +2040,35 @@ VERIFIED [rip_v3.pr.c, the per-source redistribution-configuration function, rea
 BGP and RIPng do the same with the address-family-aware installer. VERIFIED [bgp.pr.c, rip_ng.pr.c,
 the same installer calls].
 
+`install_matrix_entry` itself is deliberately dumb, and an implementation that makes it clever
+changes observable behaviour:
+
+```
+install_matrix_entry(table, to, from, metric, bgp_type, family, route_map):
+    if metric is nil: return                        # "not configured" never reaches the matrix
+    row = matrix_row_search(table, from)
+    if row is nil: row = matrix_row_create(from); insert it in ascending `from` order
+    info = redist_info_create(to, metric, bgp_type) # ALWAYS a fresh record
+    set exactly the one `family` flag on info
+    info.rte_map_entry = route_map
+    append info at the TAIL of row.redist_routeproc_lptr
+```
+
+VERIFIED [ip_cmn_rte_table.ex.c, the installer: the nil-metric early return, the search for the
+SOURCE row only, the unconditional record creation, the single family set and the tail insert].
+There is **no** search for an existing (source, target) pair and **no** "a process never
+redistributes into itself" test — rule 1 below is the protocol-side algorithm's, applied before
+the call. Three observable consequences:
+
+* configuring one pair for IPv4 and then for IPv6 leaves **two** one-family records, not one
+  two-family record. The row's record count is what the owner-change withdrawal split of 13.4
+  counts, so folding them shifts the index at which the target list turns into withdrawals;
+* configuring one pair and family twice leaves two matching records, so the target protocol
+  receives **two** interrupts per route change;
+* "metric not configured" is represented by a nil pointer in the real signature and is rejected
+  here. Our `install_redist_matrix_entry` takes the metric by value, so that state cannot reach
+  the core at all; `configure_redistribution` is where it is handled (rule 3 below).
+
 Five rules an implementation must carry over:
 
 1. **A process never redistributes into itself**, and a protocol with a single process skips its own
@@ -3548,7 +3577,8 @@ Each test states the expected number. Unless said otherwise the topology is buil
     triple and *nothing* for (OSPF→RIP, IPv6) or (RIP→OSPF, IPv4).
 58. A pair whose metric is "invalid" (−7) and whose route map has no `set metric` statement is **not**
     installed; with such a statement it is.
-59. A process never installs a matrix row to itself: configuring RIP→RIP yields **0** rows.
+59. A process never installs a matrix row to itself: configuring RIP→RIP through the protocol-side
+    algorithm of 14.2 yields **0** rows (the core's installer has no such test; see 14.2).
 
 **Route maps**
 

@@ -26,17 +26,16 @@ RedistMatrixRow& RedistMatrix::row_for(RouteProcId source) {
 
 bool RedistMatrix::install(RouteProcId target, RouteProcId source, double metric, std::int8_t bgp_redist_type,
                            Family family, const void* route_map) {
-    // A process never redistributes into itself (spec 14.2 rule 1).
-    if (target == source) return false;
+    // The installer does NOT look for an existing (source, target) pair: it finds or creates the
+    // source row and then appends a fresh record at the tail, carrying exactly ONE address-family
+    // flag. Two consequences that are observable and must be kept: configuring the same pair for
+    // IPv4 and then for IPv6 leaves two one-family records, which is what the row's size -- and
+    // therefore the owner-change withdrawal split of 13.4 -- counts; and configuring the same
+    // pair and family twice makes the target receive two interrupts per route change.
+    //
+    // It also has no "a process never redistributes into itself" test: rule 1 of 14.2 belongs to
+    // the protocol-side configuration algorithm, which applies it before calling in here.
     RedistMatrixRow& row = row_for(source);
-    for (RedistInfoEntry& e : row.targets) {
-        if (e.routeproc_id != target) continue;
-        e.redist_metric = metric;
-        e.bgp_redist_type = bgp_redist_type;
-        e.flags = static_cast<std::uint8_t>(e.flags | family_flag(family));
-        e.rte_map_entry = route_map;
-        return true;
-    }
     RedistInfoEntry e;
     e.routeproc_id = target;
     e.redist_metric = metric;

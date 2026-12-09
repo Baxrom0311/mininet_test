@@ -660,4 +660,39 @@ TEST_CASE("regression: a 0/0 candidate is always 0.0.0.0/0, whatever address the
     CHECK(t.rows[t.rows.size() - 2].cells[1] == "10.0.0.9 to network 0.0.0.0");
 }
 
+TEST_CASE("regression: the matrix installer appends, it does not update in place") {
+    // The real installer finds (or creates) the SOURCE row and then appends a fresh record with
+    // exactly one address-family flag, with no search for an existing (source, target) pair.
+    Fixture f;
+    f.add_local(0, "10.0.0.0", 24);
+    f.add_process(RouteProto::Ospf, 0, 1);
+
+    SECTION("the same pair and family twice makes the target receive two interrupts") {
+        f.add_matrix(RouteProto::Ospf, RouteProto::Rip, 5);
+        f.add_matrix(RouteProto::Ospf, RouteProto::Rip, 9);
+        const auto* row = f.table().redist_matrix().row(routeproc_id(RouteProto::Rip));
+        REQUIRE(row != nullptr);
+        CHECK(row->targets.size() == 2);
+        REQUIRE(f.install(p4("172.16.0.0", 16), h4("10.0.0.9"), RouteProto::Rip, 120).outcome ==
+                AddOutcome::Created);
+        CHECK(f.count_type(RedistType::Add) == 2);
+    }
+
+    SECTION("IPv4 then IPv6 for one pair leaves two one-family records") {
+        f.add_matrix(RouteProto::Ospf, RouteProto::Rip, 5, 0, 0, Family::Ipv4);
+        f.add_matrix(RouteProto::Ospf, RouteProto::Rip, 5, 0, 0, Family::Ipv6);
+        const auto* row = f.table().redist_matrix().row(routeproc_id(RouteProto::Rip));
+        REQUIRE(row != nullptr);
+        REQUIRE(row->targets.size() == 2);
+        CHECK(family_is_set(row->targets[0], Family::Ipv4));
+        CHECK_FALSE(family_is_set(row->targets[0], Family::Ipv6));
+        CHECK(family_is_set(row->targets[1], Family::Ipv6));
+        CHECK_FALSE(family_is_set(row->targets[1], Family::Ipv4));
+        // Only the IPv4 record matches an IPv4 route, so one interrupt, not two.
+        REQUIRE(f.install(p4("172.16.0.0", 16), h4("10.0.0.9"), RouteProto::Rip, 120).outcome ==
+                AddOutcome::Created);
+        CHECK(f.count_type(RedistType::Add) == 1);
+    }
+}
+
 }  // namespace netlab::rtesupport::testing

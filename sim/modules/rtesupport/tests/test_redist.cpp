@@ -2,6 +2,7 @@
 // list, the IBGP filter, the metric sentinels (spec sections 13 and 14; acceptance tests 45-59).
 #include <catch2/catch_test_macros.hpp>
 
+#include "netlab/rtesupport/redist_config.hpp"
 #include "rtefix.hpp"
 
 using namespace netlab::rtesupport;
@@ -317,15 +318,30 @@ TEST_CASE("acceptance 57: the matrix answers per (target, source, family)") {
 }
 
 TEST_CASE("acceptance 59: a process never installs a matrix row to itself") {
+    // Rule 1 of spec 14.2 belongs to the PROTOCOL-side configuration algorithm, not to the
+    // core's installer: the real installer has no such test at all.
     Fixture f = redist_router();
-    REQUIRE_FALSE(f.table().install_redist_matrix_entry(routeproc_id(RouteProto::Rip), routeproc_id(RouteProto::Rip),
-                                                        1, kBgpNotBgp, Family::Ipv4, nullptr));
+    PolicyEngine policy;
+    RedistConfig cfg;
+    cfg.enabled = true;
+    cfg.default_metric = 1;
+    RedistPairConfig row;
+    cfg.rows[RouteProto::Rip].push_back(row);
+    REQUIRE(configure_redistribution(f.table(), policy, routeproc_id(RouteProto::Rip), cfg) == 0);
+    REQUIRE(f.table().redist_matrix().size() == 0);
+    // ...with `single_process` off the row is still skipped, by the from_id test.
+    cfg.single_process = false;
+    REQUIRE(configure_redistribution(f.table(), policy, routeproc_id(RouteProto::Rip), cfg) == 0);
     REQUIRE(f.table().redist_matrix().size() == 0);
     // Two processes of the same protocol are different owners, so that pair IS installed.
-    REQUIRE(f.table().install_redist_matrix_entry(routeproc_id(RouteProto::Ospf, 1),
-                                                  routeproc_id(RouteProto::Ospf, 2), 1, kBgpNotBgp, Family::Ipv4,
-                                                  nullptr));
+    cfg.rows.clear();
+    cfg.rows[RouteProto::Ospf].push_back(RedistPairConfig{});
+    cfg.rows[RouteProto::Ospf].front().process_tag = 2;
+    REQUIRE(configure_redistribution(f.table(), policy, routeproc_id(RouteProto::Ospf, 1), cfg) == 1);
     REQUIRE(f.table().redist_matrix().size() == 1);
+    // The core's installer itself does not second-guess the caller.
+    REQUIRE(f.table().install_redist_matrix_entry(routeproc_id(RouteProto::Rip), routeproc_id(RouteProto::Rip), 1,
+                                                  kBgpNotBgp, Family::Ipv4, nullptr));
 }
 
 TEST_CASE("spec 13.5: the backup list is pruned per target") {
