@@ -256,8 +256,8 @@ believe the values, not the comment. **VERIFIED** `[pdu.h]` (the enum body).
 | `ISISC_METRIC_STYLE_NARROW` | 1 | |
 | `ISISC_METRIC_STYLE_WIDE` | 2 | |
 | `ISISC_METRIC_STYLE_BOTH` | 3 | |
-| `ISISC_MAX_LINK_METRIC_NARROW` | 63 | 6-bit link metric |
-| `ISISC_MAX_PATH_METRIC_NARROW` | 1023 | 10-bit path metric |
+| `ISISC_MAX_LINK_METRIC_NARROW` | 63 | the largest value that fits a link metric 6 bits wide |
+| `ISISC_MAX_PATH_METRIC_NARROW` | 1023 | the largest value that fits a path metric 10 bits wide |
 | `ISISC_MAX_LINK_METRIC_WIDE` | 16 777 215 | 24-bit link metric |
 | `ISISC_MAX_PATH_METRIC_WIDE` | 4 261 412 864 | 2^32 − 2^25 |
 | `ISISC_INVALID_METRIC` | 4 294 967 295 | 2^32 − 1 |
@@ -2330,8 +2330,9 @@ A node that **fails** has every IS-IS route deleted from the IP table immediatel
 
 The model's level interaction is exactly four mechanisms:
 
-1. **Circuit type consistency.** `isis_intf_info_parse` rejects a level-2 circuit on a level-1-only
-   system and a level-1 circuit on a level-2-only system, logging
+1. **Circuit type consistency.** `isis_intf_info_parse` rejects any interface whose configured
+   circuit type names a single level that the system itself does not run — i.e. the two crossed
+   combinations of a single-level circuit on the other single-level system type — logging
    `isisnl_misconfigured_interface` (configuration warning) and skipping the interface. A
    level-1-2 circuit on a single-level system is silently narrowed to that system's level.
 2. **Level-1 prefixes into level 2.** A level-1-2 router's level-2 LSP carries one IP Internal
@@ -2791,7 +2792,7 @@ and `isis_results_warn_loghndl` are created and never used.) **VERIFIED** `[log.
 | `isisnl_invalid_net(net_str)` | config **error** | a NET fails to parse | the offending string, the node name, that the NET is ignored, and the format rules |
 | `isisnl_too_many_nets(num, max)` | config **warning** | more NETs than `Maximum Area Addresses` | the node, both counts, that only the first `max` are used, and the two ways to fix it |
 | `isisnl_nets_with_different_system_id(net1, net2, len)` | config **error** | two NETs disagree on the system id | the node, both NETs, the system-id length in hex characters, and that the first NET's id is used |
-| `isisnl_misconfigured_interface(iprmd, idx, circuit_type, system_type)` | config **warning** | a level-1 circuit on a level-2-only system, or the reverse | the interface and the two incompatible levels |
+| `isisnl_misconfigured_interface(iprmd, idx, circuit_type, system_type)` | config **warning** | an interface whose single-level circuit type is the level the single-level system does not run (either crossed combination, §15.1) | the interface and the two incompatible levels |
 | `isisnl_missing_interface_attr_row(iprmd, idx)` | config **warning** | an interface runs IS-IS but has no `Interface Information` row | the interface |
 | `isisnl_intf_metric_too_large(idx, level, configured, max)` | config **warning** | a configured interface metric exceeds the level's link limit | the interface, the level, the configured and the maximum metric (the level-2 call site passes level 1's values — §14.3) |
 | `isisnl_discard_packet(header, node_name, reason)` | **packet discard** | the PDU header check fails (§9.2), or a PDU arrives on an interface in `Down` (§5.2). A third call site, "a PDU arrived from a neighbour in `Initializing`", is unreachable (§5.7) | the node, the decoded PDU header and the reason string |
