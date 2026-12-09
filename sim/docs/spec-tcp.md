@@ -32,6 +32,11 @@ timer formula and preset value quoted below was re-checked against the files nam
 length-prefixed tokenizer over the binary `.pr.m`; the doubles in the preset tables were decoded from their IEEE-754 big-endian
 words. Corrections made in that pass are marked `(corrected)`.
 
+Implementation pass (2026-12-09, `sim/modules/tcp`): every mechanism below was ported to
+`netlab::tcp` (`tcp_manager_v3`, `tcp_conn_v3`) on the process-model engine and covered by tests.
+Corrections the port found are marked `(port)`; the module's own notes, its deviations from this
+document and what it leaves out are in `sim/docs/tcp.md`.
+
 Independent fact-check (2026-12-08, third author): FSM state lists and counts (9 / 12 / 19 states; 11+7 / 35 / 76 transition
 conditions), every arc target and arc action of `tcp_conn_v3`, all `TCPC_*`/`TPALC_*`/`UDPC_*` codes, the timer and RTO formulas,
 the ISS clock, cwnd/ssthresh update sites, SACK block limits, statistic registrations, ICI field lists and defaults, packet field widths,
@@ -223,7 +228,7 @@ TCB record (`TcpT_Tcb`) `[tcp_v3.h]`: `conn_id`, `app_objid` (interrupt source o
    - `local_port == -1` → fail (log "local port must be specified").
    - `local_port > 1024` and `local_port <` next-available-port and ports have not wrapped and the port is held by an existing TCB → fail ("port already in use"). (Ports below the running counter are therefore checked against the TCB list; ports at or above it are assumed free.)
    - active open with an unspecified remote port whose 4-tuple matches an existing TCB → fail ("duplicate specification").
-   - otherwise, for a passive open (`rem_port == -1`): if a TCB in state `LISTEN` with the same `(local_port, rem_addr, rem_port)` exists (left over from a passive reset), re-bind it: assign a fresh `conn_id`, return `conn_id` and `local_key` in the ICI, set its stream index and routing instance, and do **not** invoke the child.
+   - otherwise, for a passive open (`rem_port == -1`): if a TCB in state `LISTEN` with the same `(local_port, rem_addr, rem_port)` exists (left over from a passive reset), re-bind it: assign a fresh `conn_id`, return `conn_id` and `local_key` in the ICI, set its stream index and routing instance, and do **not** invoke the child. The per-connection statistic handles of the previous incarnation are released at the same time, so the next SYN registers a fresh set under the new id — otherwise every sample of the new connection lands on the old index and keeps the old annotation `(port)`.
    - otherwise create a TCB: `state_name = "OPEN"`, `conn_id = conn_id_new++`, insert into the dispatch table (→ `local_key`), `remote_key` undefined, ECN not supported, LAN info, then update the shared next-available-port: while not wrapped, if `local_port >= 1024` and `local_port >=` next → next = `local_port + 1`; if next reaches INT_MAX−1 set wrapped; once wrapped, next = lowest port ≥ 1024 not used by any TCB (linear scan; 0 if none). Fill ports/addresses/ToS/inet flag/VRF. For an active open write `TCP.Active Connection Count` +1 and register the per-connection statistics (3.5). `app_objid` = interrupt source; append the TCB; return `conn_id` and `local_key`; record diag start time.
 4. If `conn_id` is non-zero: look the TCB up by id (log "open of existing connection").
 5. If no TCB resulted: log, return `conn_id = -1`. Else fill still-unspecified `rem_port`/`rem_addr` from the ICI, set the event to OPEN_ACTIVE or OPEN_PASSIVE, reject an active open without a valid remote address, create the child (`tcp_conn_tao_v3` if `Acceleration.Accelerated Open` is Enabled, else `tcp_conn_v3`) with parent-to-child memory {TCB pointer, parameters pointer} and invoke it with the event. On any failure the just-appended TCB is removed and freed.
@@ -247,7 +252,7 @@ TCB record (`TcpT_Tcb`) `[tcp_v3.h]`: `conn_id`, `app_objid` (interrupt source o
 
 Manager RST segments: `tcp_seg_v2` with `src_port = local_port`, `dest_port = rem_port`, RST (plus ACK/ack number when requested), `data_len = 0`, keys copied from the received segment, addresses installed in the shared `inet_encap_req` ICI, sent with a forced send on stream 0 (forced because the ICI is reused). `[mgr.c]`
 
-**STATUS (from a child)**. ICI `tcp_status_ind` with `conn_id`, `status`. For CLOSED or ABORTED: write `TCP.Active Connection Count` −1, remove and free the TCB, record diag end time, destroy the ICI. Any other status: log "unknown indication".
+**STATUS (from a child)**. ICI `tcp_status_ind` with `conn_id`, `status`. For CLOSED or ABORTED: write `TCP.Active Connection Count` −1 **if this TCB was ever counted** (see §5.10), remove and free the TCB, record diag end time, destroy the ICI. Any other status: log "unknown indication".
 
 ### 3.4 TCB lookup rules `[sup.c]`
 
@@ -258,7 +263,7 @@ Manager RST segments: `tcp_seg_v2` with `src_port = local_port`, `dest_port = re
 
 ### 3.5 Manager statistics
 
-Registered at init (local scope): `TCP.Load (bytes)`, `TCP.Load (packets)`, `TCP.Load (bytes/sec)`, `TCP.Load (packets/sec)`, `TCP.Connection Aborts`, `TCP.Active Connection Count`, `TCP.Blocked Connection Count`, `TCP.Connection Aborts (RST Sent)`, `TCP.Connection Aborts (RST Rcvd)` (the last three handles are placed in the shared parameter structure so children can write them). Per connection (dimensioned by `conn_id`, only when `conn_id < 32`): `TCP Connection.Load (bytes|packets|bytes/sec|packets/sec)`, annotated with `Conn <id> [<app>]: (Port <local>) <-> <remote node> (Port <remote>)`, where `<app>` is derived from the port number (active side: remote port; passive side: local port) by the table Ftp→"Ftp", Email→"E-mail", Rlogin→"Telnet", Http→"HTTP", Video→"Video Conf", Database→"Database", Print→"Print", Cust_App→"Custom Application", Voice→"Voice Application", else "Unknown". `[mgr.c] [api.c]`
+Registered at init (local scope): `TCP.Load (bytes)`, `TCP.Load (packets)`, `TCP.Load (bytes/sec)`, `TCP.Load (packets/sec)`, `TCP.Connection Aborts`, `TCP.Active Connection Count`, `TCP.Blocked Connection Count`, `TCP.Connection Aborts (RST Sent)`, `TCP.Connection Aborts (RST Rcvd)` (the last three handles are placed in the shared parameter structure so children can write them). Per connection (dimensioned by `conn_id`, only when `conn_id < 32`): `TCP Connection.Load (bytes|packets|bytes/sec|packets/sec)`, annotated with `Conn <id> [<app>]: (Port <local>) <-> <remote node> (Port <remote>)`, where `<app>` is derived from the port number (active side: remote port; passive side: local port) by the table Ftp (port 20)→"Ftp", Rlogin (23)→"Telnet", Email (25)→"E-mail", Http (80)→"HTTP", Video (100)→"Video Conf", Database (101)→"Database", Print (102)→"Print", Cust_App (103)→"Custom Application", Voice (104)→"Voice Application", else "Unknown" (the port numbers are the application ports of `include/gna_api.h`, which start at 100 for the non-IANA applications; added while porting). `[mgr.c] [api.c]`
 
 ---
 
@@ -288,6 +293,10 @@ The child is never driven by stream interrupts directly: the manager invokes it 
 12 states (11 named RFC states + `init`). The `default` self-transition of every unforced state is where all data/ACK processing happens (exit executive) — the FSM diagram only tracks connection state.
 
 ### 4.3 Transitions (35), in evaluation order per state
+
+`CLOSED` is terminal and declares no outgoing arc (the generated model marks the transition as
+missing and the state's enter executive destroys the process), so the table below is the complete
+arc set: 35 arcs over 12 states. Our port's FSM table holds exactly these 35 `(port)`.
 
 | from | to | condition (event after exit-executive processing) | action on the arc |
 |---|---|---|---|
@@ -334,11 +343,24 @@ Arc actions:
 | SEND_SYN | `tcp_syn_send(no flags)`: resolve auto MSS (5.1), send a SYN at `ISS` with options, (re)start the retransmission timer |
 | SEND_SYN_ACK | same with the ACK flag (ECE set on the SYN-ACK when ECN was negotiated) |
 | RSND_SYN_ACK | resend the SYN (with ACK if a SYN was received): halves `ssthresh` to max(flight/2, 2·MSS), `cwnd = MSS`, counts as a retransmission in statistics but does **not** increment the attempt counter or back off the RTO; used when a SYN arrives in SYN_SENT (simultaneous open) or a FIN arrives in SYN_RCVD |
-| SEND_ACK | `ack_needed = true` then schedule an ACK by the configured delayed-ACK scheme (5.4) |
+| SEND_ACK | schedule an ACK by the configured delayed-ACK scheme (5.4) — **only if `ack_needed` is already set**; the arc action does not set it itself `(port)`. `ack_needed` comes from the segment processing (data that advanced RCV.NXT, a FIN, an unacceptable segment, an ACK of unsent data), so a pure ACK of a SYN never comes from this arc and the three-way handshake stays at three segments |
 | SEND_FIN | mark the FIN (`snd_fin_valid`, `snd_fin_seq = SND.MAX + unsent bytes`), set `max_ack_delay = 0` for the rest of the connection, and if both unsent and unacknowledged buffers are empty send the FIN segment now (cancelling a pending delayed ACK so it rides along) |
 | RSND_SYN_FIN | mark the FIN as above, then RSND_SYN_ACK |
 
 Events that never cause a transition but are handled in place (self loop + enter executive): ABORT (application abort or RST-with-valid-ACK in SYN_SENT), ABORT_NO_RST (RST or unexpected SYN received in a synchronised state), RECEIVE, SEND in synchronised states, SEG_ARRIVAL that carries only data/ACK.
+
+**SYN_RCVD does not use the generic ACK test** `(port)`. Its exit executive runs the sequence
+test, then its own RST handling (passive → PASSIVE_RESET with the full re-initialisation of
+§5.10, active → ABORT), the SYN test, queues any data, and then handles the ACK itself: finish
+the window-scaling/SACK/timestamp set-up, update the send window and write `Remote Receive
+Window Size`, and if `SND.UNA ≤ SEG.ACK ≤ SND.NXT` **cancel the retransmission and
+max-retransmission timers**, set `SND.UNA = SEG.ACK`, send the application the `ESTAB`
+indication, set `conn_estab` and make the event RCV_ACK_OF_SYN (RCV_FIN_ACK_OF_SYN when the same
+segment also carries the FIN); an unacceptable ACK is answered with a RST and the state is kept.
+Running the generic ACK test instead would leave the SYN-ACK's retransmission timer armed,
+because the handshake-completing ACK is a pure duplicate for that test (SND.MAX = SND.UNA after
+the SYN is acknowledged), and a passive connection that never sends data would then retransmit
+its SYN-ACK until the attempt limit aborted it.
 
 ### 4.4 Variable initialisation (from `TCP Parameters`) `[conn.c]`
 
@@ -370,7 +392,7 @@ If SACK ends up negotiated and the flavour is Basic or Tahoe, the flavour is for
 
 For a SEG_ARRIVAL in SYN_RCVD, ESTAB, FINWAIT1/2, CLOSING, CLOSE_WAIT, LAST_ACK, TIME_WAIT the exit executive applies, in order, the sequence test, the RST test, the SYN test, the ACK test; only if all pass is data queued and FIN processed.
 
-**Sequence test** (also writes `Received Segment Sequence Number`, `Segment Delay` statistics and clears the "fast retransmit happened" flag): if SYN is present, pretend it is not (seq+1, len−1). Acceptable when: SEG.SEQ in [RCV.NXT, RCV.NXT+RCV.WND); or len = 0, RCV.WND = 0 and SEG.SEQ = RCV.NXT; or len > 0 and the last byte is inside the window; or len = 1 and SEG.SEQ = RCV.NXT (window probe); or our FIN is pending and RCV.NXT = SEG.SEQ + len; or our FIN is pending and RCV.NXT = SEG.SEQ + 1. Otherwise: schedule an ACK (duplicate ACK), and — when RCV.WND = 0 and SEG.SEQ = RCV.NXT — still run the RST, SYN and ACK tests so that control information in a window probe is honoured; return "reject". Note the window right edge test uses `RCV.NXT + RCV.WND` with RCV.WND as last advertised (not shrunk by scaling).
+**Sequence test** (also writes `Received Segment Sequence Number`, `Segment Delay` statistics and clears the "fast retransmit happened" flag): if SYN is present, pretend it is not (seq+1, len−1). Acceptable when: SEG.SEQ in [RCV.NXT, RCV.NXT+RCV.WND); or len = 0, RCV.WND = 0 and SEG.SEQ = RCV.NXT; or len > 0 and the last byte is inside the window; or len = 1 and SEG.SEQ = RCV.NXT (window probe); or our FIN is pending and RCV.NXT = SEG.SEQ + len; or our FIN is pending and RCV.NXT = SEG.SEQ + 1. Otherwise: schedule an ACK (duplicate ACK), and — when RCV.WND = 0 and SEG.SEQ = RCV.NXT — still run the RST, SYN and ACK tests so that control information in a window probe is honoured; return "reject". Note the window right edge test uses `RCV.NXT + RCV.WND` with RCV.WND as last advertised (not shrunk by scaling). The send-window update that follows the ACK test has exactly the two RFC 793 clauses (`SND.WL1 < SEG.SEQ`, or `SND.WL1 = SEG.SEQ` and `SND.WL2 ≤ SEG.ACK`) and no "accept anything while SND.WND is 0" escape: a zero window is re-opened by the next in-order segment, which the persist probe elicits `(port)`.
 
 **RST test**: RST set → event ABORT_NO_RST, write `TCP.Connection Aborts (RST Rcvd)` +1, stop.
 
@@ -379,7 +401,12 @@ For a SEG_ARRIVAL in SYN_RCVD, ESTAB, FINWAIT1/2, CLOSING, CLOSE_WAIT, LAST_ACK,
 **ACK test** (also used from SYN_SENT after a SYN-ACK): no ACK bit → reject. Record `Received Segment Ack Number`. Run ECN processing (5.9). Then:
 
 - SEG.ACK < SND.UNA (old duplicate): reset `dup_ack_cnt` unless fast retransmit already fired; accept the segment only if it carries data.
-- SEG.ACK = SND.UNA: if the segment carries data and timestamps are on, process the timestamp. If it carries data or a changed window (`SEG.WND << snd_scale ≠ SND.WND`): process any SACK option, reset `dup_ack_cnt` (unless FR already fired) — not counted as a duplicate. Otherwise (pure duplicate) if SND.MAX > SND.UNA: `dup_ack_cnt++`, process SACK option, run fast-retransmit/recovery (5.8), accept; else reject.
+- SEG.ACK = SND.UNA: if the segment carries data and timestamps are on, process the timestamp. If it carries data or a changed window (`SEG.WND << snd_scale ≠ SND.WND`): process any SACK option, reset `dup_ack_cnt` (unless FR already fired) — not counted as a duplicate.
+  "Carries data" here is `data_len > 0` in **sequence space** (payload plus the FIN; the SYN has
+  already been stripped by the SYN test), so a FIN-only segment takes this branch and is accepted
+  `(port)`. Treating it as a payload-byte count instead makes a receiver drop the peer's FIN as a
+  pure duplicate ACK, so the FIN is never acknowledged and the peer retransmits it until its
+  attempt limit. Otherwise (pure duplicate) if SND.MAX > SND.UNA: `dup_ack_cnt++`, process SACK option, run fast-retransmit/recovery (5.8), accept; else reject.
 - SEG.ACK > max(SND.NXT, SND.MAX): schedule an ACK, log, reject.
 - SEG.ACK > SND.UNA (new data acknowledged): flush acknowledged bytes from the unacknowledged buffer (detecting ACK of our FIN: if `fin_sent` and SEG.ACK > `snd_fin_seq`, the event becomes RCV_ACK_OF_FIN and `fin_acked` is set), `SND.UNA = SEG.ACK`, pull `SND.NXT` up to `SND.UNA` if it fell behind, if everything is acknowledged set `SND.NXT = SND.MAX`, clear the urgent pointer when passed, write `Flight Size`; New Reno partial-ACK retransmission (5.8) if in recovery; RTT update (timestamps or Karn rules, 5.5); SACK option processing and scoreboard update (5.8); `cwnd` update (5.7); `dup_ack_cnt = 0`; retransmission timer reset (5.6).
 - Window update when SND.WL1 < SEG.SEQ, or SND.WL1 = SEG.SEQ and SND.WL2 ≤ SEG.ACK: `SND.WND = SEG.WND << snd_scale`, WL1/WL2 updated, `Remote Receive Window Size` written, pending persist timer cancelled.
@@ -432,8 +459,8 @@ The aggregate variant used for retransmission sizing (`total sendable`) computes
 
 `segment receive` (states LISTEN/SYN_SENT/SYN_RCVD/ESTAB/FINWAIT1/FINWAIT2; CLOSING, CLOSE_WAIT, LAST_ACK, TIME_WAIT ignore payload): URG updates `RCV.UP`; FIN: `len−1`, remember `rcv_fin_seq = SEG.SEQ + len`. Data:
 
-- In sequence (SEG.SEQ ≤ RCV.NXT): PSH marks a packet boundary. Overlap (SEG.SEQ < RCV.NXT) is clipped through a scratch resegmentation buffer; fully redundant data triggers an immediate pure ACK. New bytes are inserted into the reassembly buffer; `RCV.NXT = rcv_buf_seq + bytes in reassembly buffer`. Then the out-of-order list (sorted by sequence) is drained: records now entirely below RCV.NXT are destroyed, partially overlapping ones clipped and appended. If draining advanced RCV.NXT beyond what the in-sequence segment alone gave (a hole was filled), an immediate ACK is sent (RFC 2581 §4.2). If SACK is in use, blocks now covered by RCV.NXT are dropped from the SACK list (a block only partly covered means the local side reneged — it is dropped too).
-- Out of order: stored in the sorted list unless a record with the same sequence number already exists (then dropped); a SACK block [SEG.SEQ, SEG.SEQ+len) is pushed at the head of the SACK list, merging any overlapping/touching older blocks; an immediate pure ACK is sent (RFC 2001 fast-retransmit trigger).
+- In sequence (SEG.SEQ ≤ RCV.NXT): PSH marks a packet boundary. Overlap (SEG.SEQ < RCV.NXT) is clipped through a scratch resegmentation buffer; fully redundant data triggers an immediate pure ACK. The clip is what keeps the delivered prefix below RCV.NXT: an application packet whose last byte lies at or below the old RCV.NXT was complete before this segment arrived and must not enter the reassembly buffer a second time, or it is handed to the application twice and the reassembly occupancy (an unsigned sequence difference) underflows `(port)`. New bytes are inserted into the reassembly buffer; `RCV.NXT = rcv_buf_seq + bytes in reassembly buffer`. Then the out-of-order list (sorted by sequence) is drained: records now entirely below RCV.NXT are destroyed, partially overlapping ones clipped and appended. If draining advanced RCV.NXT beyond what the in-sequence segment alone gave (a hole was filled), an immediate ACK is sent (RFC 2581 §4.2). If SACK is in use, blocks now covered by RCV.NXT are dropped from the SACK list (a block only partly covered means the local side reneged — it is dropped too).
+- Out of order: stored in the sorted list unless an existing record already covers the whole range (then dropped); an overlapping record keeps the application packets it already holds, so no packet is reassembled twice `(port)`; a SACK block [SEG.SEQ, SEG.SEQ+len) is pushed at the head of the SACK list, merging any overlapping/touching older blocks; an immediate pure ACK is sent (RFC 2001 fast-retransmit trigger).
 - Window advertisement after data arrival (`Receive Buffer Usage Threshold` = T): T = 0 → `RCV.WND = rcv_buff` (constant window; data is assumed consumed instantly). T = −1 → window right edge frozen: `RCV.WND −= (RCV.NXT − old RCV.NXT)`, floor 0 (not reachable from the GUI symbol map; keep for parity). Otherwise (receiver SWS avoidance, RFC 1122): with `used` = bytes in the reassembly buffer and `limit = floor(rcv_buff · T)`: if `rcv_buff > used`, `free = rcv_buff − (used mod limit)`; `RCV.WND = free` if `free ≥ min(rcv_buff/2, MSS)` else 0; if the buffer is full but holds no complete packet `RCV.WND = MSS`; else 0.
 - If RCV.NXT advanced, `ack_needed = true`.
 
@@ -451,7 +478,11 @@ ACK scheduling (`ack_needed` must be set, then cleared):
 
 ### 5.5 RTT and RTO estimation (Jacobson/Karn)
 
-A measurement is started (`rtt_active`, `rtt_seq`, `rtt_base_time`) when a segment is sent and no measurement is running (new data or retransmission). When an ACK with SEG.ACK > `rtt_seq` arrives: measured RTT = `now − rtt_base_time` if `Timer Granularity` is Not Used, else `ticks · G` where ticks = number of slow-timer ticks between `ceil(base/G)` and `floor(now/G)` inclusive (0 if none elapsed, 1 if equal, else difference+1). Then
+A measurement is started (`rtt_active`, `rtt_seq`, `rtt_base_time`) by the **data-send path** when
+a segment is built and no measurement is running; `rtt_seq` is the segment's first byte (the
+measurement is set up before the send advances the sequence variables). The retransmission-timeout
+path does not start one, so after a timeout the next measurement begins with the next segment the
+send path builds `(port)`. When an ACK with SEG.ACK > `rtt_seq` arrives: measured RTT = `now − rtt_base_time` if `Timer Granularity` is Not Used, else `ticks · G` where ticks = number of slow-timer ticks between `ceil(base/G)` and `floor(now/G)` inclusive (0 if none elapsed, 1 if equal, else difference+1). Then
 
 ```
 err      = rtt − srtt
@@ -460,9 +491,26 @@ rttvar  += g_dev · (|err| − rttvar)          (Deviation Gain)
 rto      = clamp(srtt + k · rttvar, RTO_min, RTO_max)   (RTT Deviation Coefficient)
 ```
 
-`srtt` is initialised to `Initial RTO / 2`, `rttvar` to 0, `current_rto` to `Initial RTO`. The new `rto` becomes `current_rto` unless Karn's algorithm is enabled (and timestamps are off) and `rtt_seq ≤ max_retrans_seq` (the timed segment was retransmitted) — then the smoothed estimators are still updated but the RTO in use is not. Statistics: `Retransmission Timeout (seconds)` (when `current_rto` changes), `Segment Round Trip Time (sec)` = `srtt`, `Segment Round Trip Time Deviation` = `rttvar`.
+`srtt` is initialised to `Initial RTO / 2`, `rttvar` to 0, `current_rto` to `Initial RTO`. The new `rto` becomes `current_rto` unless Karn's algorithm is enabled (and timestamps are off) and `rtt_seq ≤ max_retrans_seq` (the timed segment was retransmitted) — then the smoothed estimators are still updated but the RTO in use is not.
 
-Timestamps (RFC 1323 with the Stevens vol. 2 fix): `ts_recent` is updated from a data segment whose timestamp ≥ `ts_recent` and whose SEG.SEQ ≤ last ACK sent; RTT measured from the echoed value: `start = echo · (ClockTick/1000) + conn_start_time`; our timestamp value = `floor((now − conn_start_time) / (ClockTick/1000))`; every ACK is RTT-measured (no Karn skip). The initial SYN carries timestamp value `(unsigned) conn_start_time` and echo 0.
+Two corrections `(port)`: **a SYN is never timed** (`tcp_syn_send` arms the retransmission timer
+but starts no measurement), so the first sample of a connection comes from the first data
+segment; and the Karn RTO-skip above is **unreachable** in this model, which makes
+`Karn's Algorithm` observationally inert: every retransmission path stops a running measurement
+(`rtt_active` is cleared when `rtt_seq ≥ SND.UNA`, which always holds for an outstanding timed
+segment, *or* when Karn is enabled), and the measurement a go-back-N retransmission restarts is
+timed from `SND.NXT` *after* the resent segment, i.e. from `max_retrans_seq + 1`. The attribute's
+only observable role is therefore the unconditional stop, which the `rtt_seq ≥ SND.UNA` test
+already performs. Statistics: `Retransmission Timeout (seconds)` (when `current_rto` changes), `Segment Round Trip Time (sec)` = `srtt`, `Segment Round Trip Time Deviation` = `rttvar`.
+
+Timestamps (RFC 1323 with the Stevens vol. 2 fix): `ts_recent` is updated from a data segment whose timestamp ≥ `ts_recent` and whose SEG.SEQ ≤ last ACK sent; RTT measured from the echoed value: `start = echo · (ClockTick/1000) + conn_start_time`; our timestamp value = `floor((now − conn_start_time) / (ClockTick/1000))`; every ACK is RTT-measured (no Karn skip, and `rtt_active` is not cleared by a measurement). The initial SYN carries timestamp value `(unsigned) conn_start_time` and echo 0.
+There is exactly **one** measurement function, and it quantises every sample: the timestamp
+branch only supplies a different *start* time (`echo · tick + conn_start_time` instead of the
+send time), after which the elapsed time is counted in slow-timer ticks exactly as above. A
+timestamped sample is therefore `ticks(echo · tick + conn_start_time, arrival) · G` and **is** a
+multiple of the Timer Granularity `G`; only with `Timer Granularity = Not Used` is it the raw
+difference, i.e. the true round trip plus the part of the send time the clock tick rounded away
+`(corrected in the review pass; the implementation pass had claimed the opposite)`.
 
 Deviation from RFC 6298: no `rto = srtt + max(G, 4·rttvar)` form, no first-sample special case (`srtt = R/2`), gains and coefficient are attributes; defaults 1/8, 1/4, 4 match Jacobson.
 
@@ -474,8 +522,13 @@ Deviation from RFC 6298: no `rto = srtt + max(G, 4·rttvar)` form, no first-samp
 | max-retransmission (`max_retrans`) | instead of the next retransmission timer when the next attempt would exceed `Maximum Connect/Data Attempts` (attempt+1 > max) or, in interval mode, when the next timeout time minus the first-transmission time would exceed `Maximum Connect/Data Interval` (then scheduled exactly at start + interval) | log, `TCP.Connection Aborts (RST Sent)` +1, send RST (seq = SND.MAX), abort (application `ABORTED`, process destroyed) |
 | delayed ACK (`ack`) | 5.4 | send a pure ACK at SND.NXT (SYN re-sent if still unacknowledged) |
 | persist | when SND.UNA = SND.MAX and SND.WND = 0 (on ACK processing and on persist expiry) | if unsent data exists: send one byte of new data (URG if applicable), copy it to the unacknowledged buffer, advance SND.MAX, start a retransmission timer; else if no FIN sent and still zero window: re-arm the persist timer. The persist interval is the constant `Persistence Timeout` (no exponential backoff) quantised to the slow timer |
-| TIME_WAIT | entering TIME_WAIT, and re-entering it through the default self-loop | event TIMEOUT → CLOSED. Any other FSM event in TIME_WAIT (a segment, a RECEIVE, …) cancels the pending timer in the exit executive and the enter executive of the self-loop schedules a fresh one at `now + 10 s`, so the 2MSL wait is **restarted** by every event, as RFC 793 §3.9 prescribes for a retransmitted FIN. The timer is therefore never left unarmed; only the ABORT* events skip the re-arm because they destroy the process `(fact-check)` |
+| TIME_WAIT | entering TIME_WAIT, and re-entering it through the default self-loop | event TIMEOUT → CLOSED. Any other FSM event in TIME_WAIT (a segment, a RECEIVE, …) cancels the pending timer in the exit executive and the enter executive of the self-loop schedules a fresh one at `now + 10 s`, so the 2MSL wait is **restarted** by every event, as RFC 793 §3.9 prescribes for a retransmitted FIN. The timer is therefore never left unarmed; only the ABORT* events skip the re-arm because they destroy the process `(fact-check)`. A segment that passes all four tests in TIME_WAIT sets `ack_needed` and schedules an ACK — that is how the retransmitted FIN is answered `(port)` |
 | all | cancelled in the termination block and on abort | |
+
+There is **no keepalive timer** in this model: `tcp_conn_v3` has a retransmission, a
+max-retransmission, a delayed-ACK, a persist and a TIME_WAIT timer and nothing else (no
+occurrence of a keepalive attribute, variable or constant exists in the TCP directory or its
+headers) `(port)`.
 
 Slow-timer quantisation (`Timer Granularity` G ≠ Not Used): a timeout of length `T` requested at `now` fires at `ceil((ceil(now/G)·G + T)/G) · G`. With G = Not Used it fires at `now + T`. All timers except the delayed ACK use this; the delayed ACK uses the fast-timer grid of §5.4. `[timer.c]`
 
@@ -489,8 +542,11 @@ On retransmission-timer expiry (if the node is up): `last_snd_time = now`, `dup_
 
 Congestion window update on an ACK that advances SND.UNA (`acked` bytes):
 
-1. New Reno in recovery (SND.UNA < `snd_recover`): `cwnd = cwnd − acked + MSS` (partial-window deflation), write statistic, done. New Reno leaving recovery (first ACK ≥ `snd_recover`): `cwnd = min(ssthresh, SND.MAX − SND.UNA + MSS)`.
+1. New Reno in recovery (SND.UNA < `snd_recover`): `cwnd = cwnd − acked + MSS` (partial-window deflation), write statistic, **done** — this is the only early exit. New Reno leaving recovery, i.e. the one ACK that crossed `snd_recover` (`SND.UNA ≥ snd_recover` and `SND.UNA − acked < snd_recover`): `cwnd = min(ssthresh, SND.MAX − SND.UNA + MSS)`, and `snd_recover` is *not* moved.
 2. Reno with `dup_ack_cnt ≥ threshold` (first new ACK after fast retransmit): `cwnd = ssthresh`.
+   Steps 1 (second half) and 2 **fall through** to step 3, so the same ACK still earns its
+   slow-start or congestion-avoidance increment: after a Reno recovery exit the window is
+   `ssthresh + MSS²/ssthresh`, not `ssthresh` `(port)`.
 3. If the ACK carries ECE: no increase (RFC 3168). Otherwise: slow start if `cwnd < ssthresh`: `cwnd = min(cwnd + MSS, ssthresh)` (note the clamp to ssthresh, one increment per ACK regardless of `acked`); else congestion avoidance (unless SACK recovery has not ended, i.e. `recovery_end > SEG.ACK`): `cwnd += MSS·MSS / cwnd` (integer), and if that added nothing, `cwnd += 1` byte (RFC 2581 note).
 4. Write `Congestion Window Size (bytes)`.
 
@@ -503,22 +559,24 @@ On the `n`-th consecutive pure duplicate ACK with `n = Duplicate ACK Threshold` 
 
 On duplicate ACKs beyond the threshold with Reno/New Reno and not in SACK recovery: `cwnd += MSS` (window inflation). Statistic written each time.
 
-Fast retransmission: New Reno sets `snd_recover = SND.MAX`; log + `Retransmission Count`; stop RTT timing; `ssthresh = max((SND.MAX − SND.UNA)/2, 2·MSS)`, rounded down to a multiple of MSS when `Segment Send Threshold = MSS Boundary`; in SACK recovery initialise `pipe` = `(SND.NXT − SND.UNA) − SACKed bytes − size of the presumed-lost segment` (MSS, or the gap before the first SACK block if smaller; with `MSS Boundary`: `(SND.NXT − SND.UNA) − MSS·dup_ack_cnt − MSS`), floor 0; temporarily `SND.NXT = SND.UNA`, `cwnd = MSS`, `snd_recover = SND.MAX`; retransmit one segment from the unacknowledged buffer (5.2 step 2 machinery, exactly one MSS); then Reno/New Reno: restore `SND.NXT = max(SND.NXT, old SND.NXT)`, `cwnd = ssthresh`, and if not in SACK recovery `cwnd += dup_ack_cnt · MSS`; Tahoe: `cwnd = MSS` (slow start restarts, SND.NXT stays at the retransmitted point → go-back-N). Reset the retransmission timer; `max_retrans_seq = SND.UNA + len − 1`; write send-delay statistics.
+Fast retransmission: New Reno sets `snd_recover = SND.MAX` on entry, and **every** flavour sets `snd_recover = SND.MAX` again just before the retransmission, because `snd_recover` doubles as the cache of "the last byte sent" for the ECN once-per-window rule of §5.9 `(port)`; log + `Retransmission Count`; stop RTT timing; `ssthresh = max((SND.MAX − SND.UNA)/2, 2·MSS)`, rounded down to a multiple of MSS when `Segment Send Threshold = MSS Boundary`; in SACK recovery initialise `pipe` from the `Segment Send Threshold` attribute (base default `MSS Boundary`, so this is the branch a default SACK node takes): `MSS Boundary` → `(SND.NXT − SND.UNA) − MSS·dup_ack_cnt − MSS`; `Byte Boundary` → `(SND.NXT − SND.UNA) − SACKed bytes − size of the presumed-lost segment`, where that size is MSS, or the gap `first SACK block start − SND.UNA` when that gap is smaller than MSS (and MSS again when the scoreboard is empty); floor 0; temporarily `SND.NXT = SND.UNA`, `cwnd = MSS`, `snd_recover = SND.MAX`; retransmit one segment from the unacknowledged buffer (5.2 step 2 machinery, exactly one MSS); then Reno/New Reno: restore `SND.NXT = max(SND.NXT, old SND.NXT)`, `cwnd = ssthresh`, and if not in SACK recovery `cwnd += dup_ack_cnt · MSS`; Tahoe: `cwnd = MSS` (slow start restarts, SND.NXT stays at the retransmitted point → go-back-N). Reset the retransmission timer; `max_retrans_seq = SND.UNA + len − 1`; write send-delay statistics.
 
 New Reno partial ACK (ACK advancing SND.UNA while SND.UNA < `snd_recover`): retransmit exactly the first unacknowledged segment (temporarily `SND.NXT = SND.UNA`, `cwnd = MSS`, then restore both), `dup_ack_cnt = 0`, stop RTT timing, update `max_retrans_seq`.
 
-SACK sender side (scoreboard): entries {start, end, retran_end} sorted by sequence; `recovery_end`, `last_retran_end`, `more_retran`. A received SACK option (up to 4 blocks) adds new blocks (ignoring invalid ranges and anything ≤ SND.UNA), merges overlaps, and — while in recovery (SND.UNA < `recovery_end`) — decrements `pipe` by newly SACKed bytes. A new cumulative ACK: if `dup_ack_cnt > threshold` and SEG.ACK ≥ `recovery_end` the scoreboard is cleared (recovery over); else `pipe` is decremented by `2·acked` if the ACK is within the retransmitted range (both the original and the retransmission left the pipe), otherwise by `acked + (last_retran_end − old SND.UNA)`; entries fully covered are removed (pipe credited back for their size, twice if they were also retransmitted); an ACK ending inside a block means the receiver reneged → scoreboard cleared. Retransmission selection: the first hole `[entry.retran_end, entry.start)` not yet retransmitted, limited to the sendable size; `pipe += retransmitted bytes`; `more_retran` cleared when the last hole before `recovery_end` has been sent. Data retransmitted via the scoreboard is sent at the hole's sequence number without moving SND.NXT; SACK recovery also pulls new data from the unsent buffer when `cwnd − pipe` allows (5.3). `Selectively ACKed Data (bytes)` = sum of scoreboard block sizes, written on every SACK/ACK update and set to 0 on a timeout. SACK receiver side: the SACK list holds up to any number of blocks, most recent first; at most 4 (3 with timestamps) are placed in a segment, and the segment's size is increased by 8 bytes per block.
+SACK sender side (scoreboard): entries {start, end, retran_end} sorted by sequence; `recovery_end`, `last_retran_end`, `more_retran`. A received SACK option (up to 4 blocks) adds new blocks (ignoring invalid ranges and anything ≤ SND.UNA), merges overlaps, and — while in recovery (SND.UNA < `recovery_end`) — decrements `pipe` by newly SACKed bytes. A new cumulative ACK: if `dup_ack_cnt > threshold` and SEG.ACK ≥ `recovery_end` the scoreboard is cleared (recovery over); else `pipe` is decremented by `2·acked` if the ACK is within the retransmitted range (`last_retran_end ≥ SEG.ACK`: both the original and the retransmission left the pipe), otherwise by `acked + (last_retran_end − old SND.UNA)`; then every entry the ACK fully covers is removed and `pipe` is **credited back** its size, and a second time if `last_retran_end ≥ entry.end` — without that credit the SACKed bytes are taken out of the pipe twice and the estimate sinks below the real flight size `(port)`; while removing entries, `last_retran_end` is advanced to SEG.ACK whenever the ACK reaches it, and `more_retran` is set again if entries remain; the first entry the ACK does not reach has its `retran_end` raised to SEG.ACK; an ACK ending inside a block means the receiver reneged → scoreboard cleared. A scoreboard clear (timeout, reneging, recovery over) resets `recovery_end` and `last_retran_end` to SND.UNA and clears `more_retran`. Retransmission selection: the first hole `[entry.retran_end, entry.start)` not yet retransmitted, limited to the sendable size; `last_retran_end` is **set** to that hole's end (not raised to the maximum); `pipe += retransmitted bytes`; `more_retran` cleared when the last hole before `recovery_end` has been sent. Independently of any SACK option, every segment processed while SACK is permitted raises `recovery_end` to SEG.ACK if it is below it; this keeps `recovery_end` from falling 2^31 behind SND.UNA, which after a sequence wrap would read as "SACK recovery in progress" with an empty scoreboard `(port)`. Data retransmitted via the scoreboard is sent at the hole's sequence number without moving SND.NXT; SACK recovery also pulls new data from the unsent buffer when `cwnd − pipe` allows (5.3). `Selectively ACKed Data (bytes)` = sum of scoreboard block sizes, written on every SACK/ACK update and set to 0 on a timeout. SACK receiver side: the SACK list holds up to any number of blocks, most recent first; at most 4 (3 with timestamps) are placed in a segment, and the segment's size is increased by 8 bytes per block.
 
 ### 5.9 ECN (RFC 3168 subset)
 
-Negotiation: active side with `ECN Capability = Enabled` sets ECE+CWR on its SYN and marks "supported"; the SYN-ACK carries ECE only if the passive side accepted. Data segments are sent with a request to IP to mark ECT (`inet_encap_req.ECN = 1`); pure ACKs and retransmissions request non-ECT (`ECN = 0`). IP reports a CE-marked arrival through `congestion_experienced` in the indication ICI → status bit `Send_ECE` → every outgoing segment carries ECE until a segment with CWR arrives (which clears the bit). Receiving ECE on an ACK: if SND.UNA > `snd_recover` (no reaction in this window yet): `snd_recover = SND.MAX`, `cwnd = max(cwnd/2, MSS)`, `ssthresh = max((SND.MAX − SND.UNA)/2, 2·MSS)`, set `Send_CWR` so the next data segment carries CWR (cleared once sent); otherwise ignored. An ACK with ECE never grows `cwnd`.
+Negotiation: active side with `ECN Capability = Enabled` sets ECE+CWR on its SYN and marks "supported"; the SYN-ACK carries ECE only if the passive side accepted. Data segments are sent with a request to IP to mark ECT (`inet_encap_req.ECN = 1`); pure ACKs and **every** resend of already-sent bytes request non-ECT (`ECN = 0`) — the go-back-N sweep after a timeout included, since a CE mark on a resent segment cannot be told apart from a mark on the original (RFC 3168 §6.1.5) `(port)`. IP reports a CE-marked arrival through `congestion_experienced` in the indication ICI → status bit `Send_ECE` → every outgoing segment carries ECE until a segment with CWR arrives. A CWR does not *clear* `Send_ECE`, it **toggles** it (so a CWR arriving while the bit is already clear would turn ECE on); the ECE reaction is applied before the CWR toggle. Kept verbatim, quirk included — the difference from a plain clear is unreachable, because the ECN processing sits inside the ACK test and a segment carrying a redundant CWR is rejected by the sequence test before it gets there `(port)`. Receiving ECE on an ACK: if SND.UNA > `snd_recover` (no reaction in this window yet): `snd_recover = SND.MAX`, `cwnd = max(cwnd/2, MSS)`, `ssthresh = max((SND.MAX − SND.UNA)/2, 2·MSS)`, set `Send_CWR` so the next data segment carries CWR (cleared once sent); otherwise ignored. An ACK with ECE never grows `cwnd`.
 
 ### 5.10 Close, abort, passive reset, destruction
 
 - CLOSE in ESTAB/CLOSE_WAIT → FIN scheduled (SEND_FIN); in SYN_RCVD → FIN scheduled and SYN-ACK resent (RSND_SYN_FIN); in LISTEN/SYN_SENT → CLOSED directly (application still receives `CLOSED` from the termination block). The FIN is sent when both buffers drain; it consumes one sequence number; `Send FIN with Data` (piggyback) allows the FIN flag on the last data segment, otherwise it is always a separate segment. A FIN resent after a timeout reuses the retransmission path.
 - ACK of our FIN: `fin_acked`; FINWAIT1 → FINWAIT2 (retransmission timer cancelled on entry).
 - TIME_WAIT lasts 10 s measured from the last event processed in TIME_WAIT; a retransmitted peer FIN in TIME_WAIT is ACKed and restarts the 10 s wait `(fact-check)`.
-- Passive reset: a RST received in SYN_RCVD on a passive connection does not destroy the process: `TCP.Active Connection Count` −1, remote address/port restored to the originally specified (usually wildcard) values, dispatch key re-inserted, all buffers and the out-of-order list recreated, timers cancelled, flavour and variables re-initialised, `state_name = "LISTEN"`, `strm_index = −1` (uninitialised until the application re-opens), `cwnd`, `ssthresh`, RTT variables reset; the application gets `ABORTED` (so TPAL destroys its session and the application re-opens, which re-binds this TCB — §3.3). A RST in SYN_RCVD on an active connection, or in any synchronised state, aborts (ABORT_NO_RST).
+- Sequence-space initialisation: every variable that lives in the send sequence space — SND.UNA/NXT/MAX/END, `snd_recover`, `snd_up`, `snd_wl2`, `max_retrans_seq`, `recovery_end`, `last_retran_end`, `rtt_seq` — is rebased on the ISS wherever an ISS is chosen (`init` for an active open, the LISTEN SEG_ARRIVAL path, the first SYN a passively opened TCB sends, and a passive reset), and the receive-side ones — RCV.NXT, the delivered-prefix pointer, `last_ack_sent`, RCV.UP — on the IRS. None of them may be left at 0: they are all read with modulo-2^32 comparisons, so a 0 that is not a real sequence number reads as "≈2^31 behind" for any ISS above 2^31 and makes urgent data, Karn's algorithm and SACK recovery fire on a connection that has sent nothing `(port)`.
+- The two arcs LISTEN → SYN_SENT (`SEND` and `OPEN_ACTIVE`) therefore choose the ISS when the SYN is built. They also need a full address pair: the check lives in the exit executive (it turns the event into ABORT_NO_RST), because the arc action runs before the destination state's enter executive `(port)`. `OPEN_ACTIVE` on an existing connection id does not actually reach the arc — the manager creates a fresh connection process for it (§3.3) — so only the `SEND` arc is reachable.
+- Passive reset: a RST received in SYN_RCVD on a passive connection does not destroy the process: `TCP.Active Connection Count` −1 (and the TCB is marked "not counted", so the teardown does not decrement it again — only an active open and a SYN matched to a listener are ever counted, so a listener that never saw a SYN must not produce a lone −1) `(port)`, remote address/port restored to the originally specified (usually wildcard) values, dispatch key re-inserted, all buffers and the out-of-order list recreated, timers cancelled, flavour and variables re-initialised, `state_name = "LISTEN"`, `strm_index = −1` (uninitialised until the application re-opens), `cwnd`, `ssthresh`, RTT variables reset; the application gets `ABORTED` (so TPAL destroys its session and the application re-opens, which re-binds this TCB — §3.3). A RST in SYN_RCVD on an active connection, or in any synchronised state, aborts (ABORT_NO_RST).
 - Application ABORT: RST sent in SYN_RCVD/ESTAB/FINWAIT1/FINWAIT2/CLOSE_WAIT (seq = SND.NXT); no RST in LISTEN/SYN_SENT/CLOSING/LAST_ACK/TIME_WAIT.
 - Abort/termination: application notified once (`ABORTED` or `CLOSED`); manager notified with `tcp_status_ind` by remote interrupt code 10 (so it removes the TCB); dispatch slot freed; buffers, out-of-order records, SACK memory freed; all timers cancelled; LAN session record freed.
 
@@ -574,6 +632,13 @@ All attributes live under the compound `TCP Parameters` (one row). Types: int, d
 | Connection Information | toggle | Do Not Print | Print, Do Not Print | end-of-run table of connections to stdout |
 | Acceleration | compound | Disabled | rows: Accelerated Open {Disabled=0, Enabled=1}, Send Data with SYN, Send FIN with Data {Disabled=0, Enabled=1}, Early ESTAB Indication (only `Accelerated Open` and `Send FIN with Data` are read by the code) | T/TCP |
 | Version/Flavor | string, read-only | Unspecified | — | label only; no behavioural effect |
+
+A compound attribute's value is a **complete row set**: selecting a `Retransmission Thresholds`
+preset starts from that compound's base defaults (Attempts Based, 3/6 attempts, 180/480 s
+intervals) and then applies the preset's own rows — it does not merge with the row set that was
+there before `(port)`. Otherwise `Time Based` applied after the `Default` preset (which blanks
+both intervals) would leave the attempt counts *and* the intervals blank, and such a connection
+would retransmit for ever.
 
 Attribute read failures abort the simulation with "Unable to get … attribute". A node whose `rcv_buff · (1 − T) < MSS` (with explicit MSS) gets a "possible slow data transfer" log entry at init. `[mgr.c]`
 
@@ -637,6 +702,15 @@ So a pure ACK is 20 bytes, a plain SYN 24 bytes, a SYN with window scaling, SACK
 
 Segment delay statistics use the packet creation stamp (`op_pk_stamp`) set by the sending TCP; the application-level delay uses the stamp placed on the application packet when TCP received it.
 
+Two representation notes for our port (`sim/modules/tcp/src/formats.cpp`): our packet module
+sizes a packet from its *format* rather than from which fields were written, so `tcp_seg_v2`
+carries an extra `set_options` bitmask naming the option fields that are set and the segment's
+own size is written explicitly as (20 + options + data) bytes; and the application packets whose
+last byte a segment carries travel in a chain of `tcp_data_v1` records hanging off the `data`
+field (each record holds the packet and the sequence number just past it), which is how the
+receiver can hand the original packet — with its creation stamp — to its application after
+reassembly. Neither is visible on the wire or in a statistic.
+
 ### 8.2 `udp_dgram_v2` `[pk] [udp.c]`
 
 | field | kind | size (bits) | content |
@@ -671,6 +745,11 @@ API wrapper behaviour (`[api.c]`): registration discovers the TCP module of the 
 ### 9.2 TCP → application
 
 - `tcp_status_ind` {`conn_id` (0), `status` (0), `urgent` (0), `ICI type` (2), `packet count` (1)}: installed on data packets sent on the application stream (status 1 = SEG_FWD) and on remote interrupts with code 0 for ESTAB/CLOSED/ABORTED/FIN_RECEIVED. The receiver destroys it. The same ICI format with remote-interrupt code 10 goes from a child to the manager.
+  Both of these remote interrupts are **scheduled at the current simulation time**
+  (`op_intrpt_schedule_remote (op_sim_time (), …)`), not forced `(port)`: the application and the
+  manager see them as their own events. Only the connect request (`tcp_open_ind`, code 5) is a
+  forced interrupt, because the connection process reads the application's `accept status` back
+  from the ICI.
 - `tcp_open_ind` {`conn id`, `rem addr` (int IPv4), `local port`, `accept status` (default 1), `rem port`, `ICI type` (1)} and `tcp_open_ind_inet` (same, `rem addr` as a structure): installed on a **forced** remote interrupt with code 5 to the application when a SYN reaches a listener; the application may set `accept status = 6` to reject. TCP destroys this ICI afterwards.
 
 ### 9.3 TCP/UDP ↔ IP
@@ -711,7 +790,7 @@ Capture modes are the OPNET defaults declared in the models (`bucket/default tot
 | `TCP.Connection Aborts` | every application ABORT command (even for unknown connections) | 1 | sum |
 | `TCP.Connection Aborts (RST Sent)` | retransmission limit reached | 1 | sum |
 | `TCP.Connection Aborts (RST Rcvd)` | RST received in a synchronised state | 1 | sum |
-| `TCP.Active Connection Count` | active OPEN accepted (+1), SYN matched to a listener (+1), connection CLOSED/ABORTED (−1), passive reset (−1) | ±1 | sum, no reset |
+| `TCP.Active Connection Count` | active OPEN accepted (+1), SYN matched to a listener (+1), connection CLOSED/ABORTED (−1, only if it was counted), passive reset (−1) | ±1 | sum, no reset |
 | `TCP.Blocked Connection Count` | OPEN refused by the threshold | 1 | sum, no reset |
 
 Global scope (whole network): `TCP.Delay (sec)`, `TCP.Segment Delay (sec)`, `TCP.Retransmission Count` (same write points).
@@ -872,7 +951,7 @@ Analytic tests assume the node parameters stated; "OPNET" tests compare against 
 
 T-01 **Segment on-wire size** (analytic, §8.1): with all options Disabled, a 1000-byte application packet produces one 1020-byte segment and the pure ACK answering it is 20 bytes; the SYN is 24 bytes (MSS option) and the SYN-ACK 24 bytes. With `Window Scaling`, `Selective ACK (SACK)` and `Timestamp` all Enabled on both sides: SYN and SYN-ACK are 44 bytes, every later segment carries 12 extra bytes, and an ACK holding two SACK blocks is 20 + 12 + 2 + 16 = 50 bytes. The IP datagram adds 20 bytes. Check via the link-layer byte counters and `IP.Traffic Sent (bytes/sec)`.
 
-T-02 **Three-way handshake timing**: client active open at t0 over a link with one-way delay d; the server's `ESTAB` indication is at t0 + 2d (SYN → SYN-ACK → ACK; the client's ACK of the SYN-ACK is scheduled on the delayed-ACK timer *at the current time*, i.e. no added delay), the client's at t0 + 2d. Exactly 3 segments; the SYN carries `MSS Option`; `Active Connection Count` is 1 on both nodes.
+T-02 **Three-way handshake timing**: client active open at t0 over a link with one-way delay d; the client's `ESTAB` indication is at t0 + 2d (the SYN-ACK arrives) and the server's at t0 + 3d (the client's ACK arrives) `(port: the earlier text claimed t0 + 2d for the server, which is before its ACK can arrive)`. The client's ACK of the SYN-ACK is scheduled on the delayed-ACK timer *at the current time*, i.e. it adds no delay, and the server's open indication to its application is at t0 + d. Exactly 3 segments; the SYN carries `MSS Option`; `Active Connection Count` is 1 on both nodes.
 
 T-03 **ISS auto**: with `Initial Sequence Number = Auto Compute`, a connection opened at t = 1.0 s has ISS = 250000; at t = 0 ISS = 0. SND.NXT after the SYN = ISS + 1.
 
@@ -904,9 +983,9 @@ T-16 **New Reno**: two losses in one window: exactly one fast retransmit per win
 
 T-17 **SACK**: `Selective ACK Enabled` both sides: SYN and SYN-ACK carry `SACK-Permitted Option`; a receiver holding out-of-order data attaches a SACK option (first block = most recent segment), segment size grows by 8 bytes per block, ≤ 4 blocks; with two losses the sender retransmits only the two holes (no go-back-N), `Selectively ACKed Data (bytes)` equals the sum of SACKed bytes, 0 after a timeout.
 
-T-18 **Window scaling**: Receive Buffer 1 000 000, `Window Scaling Enabled` on both: requested shift is the smallest s with 65535 << s ≥ 1 000 000 (s = 4); the window field carries `RCV.WND >> 4`; with scaling Disabled the buffer is truncated to 65535 (log). With one side Passive and the other Enabled the option is negotiated; with Passive on the active side it is disabled.
+T-18 **Window scaling** (the requested shift is computed once, when the SYN/SYN-ACK is built, and is what the connection later encodes `RCV.WND` with — recomputing it from `rcv_buff` after the Windows/Solaris receive-buffer adjustment can give a different shift than the one advertised `(port)`): Receive Buffer 1 000 000, `Window Scaling Enabled` on both: requested shift is the smallest s with 65535 << s ≥ 1 000 000 (s = 4); the window field carries `RCV.WND >> 4`; with scaling Disabled the buffer is truncated to 65535 (log). With one side Passive and the other Enabled the option is negotiated; with Passive on the active side it is disabled.
 
-T-19 **Timestamps**: both Enabled, Clock Tick 500 ms: every segment with ACK carries a timestamp = floor((now − start)/0.5) and echoes the peer's; RTT samples are quantised to 0.5 s multiples; data-space MSS − 12.
+T-19 **Timestamps**: both Enabled, Clock Tick 500 ms: every segment with ACK carries a timestamp = floor((now − start)/0.5) and echoes the peer's; the measurement starts at `echo·0.5 + conn_start` and the sample is `ticks(start, arrival) · G` with `G` the Timer Granularity, like every other sample `(corrected)`. With `Timer Granularity = Not Used` the sample is the raw `(arrival − conn_start) − floor((send − conn_start)/0.5)·0.5`, i.e. the true round trip plus the rounded-away part of the send time. Data-space MSS − 12.
 
 T-20 **ECN**: both Enabled: SYN carries ECE+CWR, SYN-ACK carries ECE; data requests ECT, pure ACKs do not; a CE-marked arrival makes the receiver set ECE on all ACKs until a CWR data segment arrives; the sender halves `cwnd` once per window and sets CWR on the next data segment.
 
@@ -962,3 +1041,16 @@ Still open:
 2. Behaviour of `op_pk_send` vs `op_pk_send_forced` ordering between TCP's data stream and the installed ICI is kernel-level (see `sim/docs/kernel.md`); the TCP model relies on forced sends whenever an ICI is reused.
 3. The `Full-Featured` preset stores the label `As Specified` for `Receive Buffer Adjustment`. The integer stored beside a symbolic preset value is always 0 (it is 0 beside `Solaris Based` too), so it does **not** tell us what OPNET resolves this label to `(fact-check)`. Candidates: OPNET's attribute loader rejects the unknown symbol and keeps the base default `None` (the most likely reading of "as specified", i.e. "use the buffer size as configured"), or it logs a warning and leaves the integer 0 (= `None`); both give `None`, but this must be confirmed by a VM run of the `Full-Featured` preset with `Receive Buffer 10000` and MSS 1460 (`None` → advertised 10000; `Windows Based` → 11680; `Solaris Based` → 10220, see T-32). Our loader must at least accept a symbol absent from the enum map without aborting and must log it.
 4. The multi-seed comparison runs of T-38 have not been executed yet; they need the validation harness (HANDOFF step 2).
+5. From the implementation pass: `tcp_conn_tao_v3` (§6) is not ported — a node with
+   `Acceleration.Accelerated Open = Enabled` logs a diagnostic and uses `tcp_conn_v3`. The TPAL
+   layer and the UDP module (§12) belong to the `apps`/`udp` modules, so §9.1's TCP API is what
+   our `tcp` module exposes (`netlab::tcp::TcpApi`); a test application in
+   `sim/modules/tcp/tests` plays the TPAL role. IPv6 (`inet_support`) is accepted in the ICIs but
+   only IPv4 addresses are implemented, and the VRF index is carried without being interpreted.
+6. Our FSM engine refuses a re-entrant invocation of a process that is already on the invocation
+   stack, where the reference kernel allows it. The model only needs it in one place — an
+   application answering a *forced* status indication with a new command — and the model itself
+   schedules those indications at the current time instead of forcing them (§9.2), so the
+   difference is invisible in simulation time; an application built on our engine must issue the
+   command from its own event (a zero-delay self interrupt) rather than from inside the
+   indication.
