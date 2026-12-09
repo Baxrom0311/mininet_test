@@ -28,7 +28,7 @@ struct Run {
 };
 
 // Four nodes, two client/server pairs; node i lives in partition i % partitions.
-std::unique_ptr<Run> build(std::uint32_t partitions, std::uint32_t threads, bool sack) {
+std::unique_ptr<Run> build(std::uint32_t partitions, std::uint32_t threads, bool sack, bool same_iss = false) {
     auto r = std::make_unique<Run>();
     r->b = std::make_unique<NetBuilder>(
         NetworkConfig{.seed = 7, .partitions = partitions, .threads = threads, .end_lookahead = {}});
@@ -41,6 +41,11 @@ std::unique_ptr<Run> build(std::uint32_t partitions, std::uint32_t threads, bool
         {"TCP Parameters.Fast Retransmit", AttrValue{std::string("Enabled")}},
         {"TCP Parameters.Fast Recovery", AttrValue{std::string("New Reno")}},
         {"TCP Parameters.Selective ACK (SACK)", AttrValue{std::string(sack ? "Enabled" : "Disabled")}}};
+    // With a fixed initial sequence number both pairs produce exactly the same (local port,
+    // sequence number) keys, so a drop filter that keyed on those alone would let the two
+    // partitions race for the same entry.
+    std::vector<std::pair<std::string, AttrValue>> attrs_v = attrs;
+    if (same_iss) attrs_v.push_back({"TCP Parameters.Initial Sequence Number", AttrValue{std::int64_t{1000}}});
 
     for (int pair = 0; pair < 2; ++pair) {
         AppScript client;
@@ -62,10 +67,10 @@ std::unique_ptr<Run> build(std::uint32_t partitions, std::uint32_t threads, bool
         };
         const int c = r->b->add_node("c" + std::to_string(pair),
                                      netaddr::Ipv4Address{static_cast<std::uint32_t>(0x0A000001 + 2 * pair)},
-                                     std::move(client), "Default", attrs, part(static_cast<std::uint32_t>(2 * pair)));
+                                     std::move(client), "Default", attrs_v, part(static_cast<std::uint32_t>(2 * pair)));
         const int s = r->b->add_node("s" + std::to_string(pair),
                                      netaddr::Ipv4Address{static_cast<std::uint32_t>(0x0A000002 + 2 * pair)},
-                                     std::move(server), "Default", attrs,
+                                     std::move(server), "Default", attrs_v,
                                      part(static_cast<std::uint32_t>(2 * pair + 1)));
         r->b->link(c, s, ms(50));
         r->clients.push_back(c);
@@ -74,19 +79,22 @@ std::unique_ptr<Run> build(std::uint32_t partitions, std::uint32_t threads, bool
     // A loss pattern that depends only on the segment itself, never on the order in which the
     // partitions happen to execute: every seventeenth 1000-byte block of each stream is dropped
     // the first time it is sent (a retransmission of it gets through).
+    // The key carries the sending IP module, so two streams that happen to use the same local
+    // port and the same sequence numbers cannot race for the same entry: the decision must not
+    // depend on the order in which the partitions execute.
     struct DropOnce {
         std::mutex mu;
-        std::set<std::pair<int, Seq>> seen;
+        std::set<std::tuple<ObjId, int, Seq>> seen;
     };
     auto once = std::make_shared<DropOnce>();
-    r->b->ip()->drop = [once](ObjId, const SegFields& f) {
+    r->b->ip()->drop = [once](ObjId from, const SegFields& f) {
         std::uint32_t len = f.data_len;
         if ((f.flags & flag::syn) != 0 && len > 0) --len;
         if ((f.flags & flag::fin) != 0 && len > 0) --len;
         if (len == 0) return false;
         if ((f.seq / 1000) % 17 != 16) return false;
         std::lock_guard lk(once->mu);
-        return once->seen.insert({f.src_port, f.seq}).second;
+        return once->seen.insert({from, f.src_port, f.seq}).second;
     };
     return r;
 }
@@ -177,5 +185,26 @@ TEST_CASE("T-37: the non-SACK flavour is deterministic too") {
         REQUIRE(run->b->run(sec(30)));
         CHECK(run->b->net().errors().empty());
         CHECK(snapshot(*run) == expected);
+    }
+}
+
+// The drop decision must be a pure function of the segment and its sender, never of the order in
+// which the partitions happen to run. Both pairs use the same initial sequence number here, so
+// the two streams' segments are indistinguishable except by the sending node.
+TEST_CASE("T-37: determinism when two streams carry identical port and sequence numbers") {
+    auto reference = build(1, 1, true, true);
+    REQUIRE(reference->b->run(sec(30)));
+    CHECK(reference->b->net().errors().empty());
+    const std::string expected = snapshot(*reference);
+    CHECK(reference->b->ip()->dropped.load() > 5);
+    for (std::uint32_t partitions : {2u, 4u}) {
+        for (std::uint32_t threads : {4u, 8u}) {
+            for (int rep = 0; rep < 3; ++rep) {
+                auto run = build(partitions, threads, true, true);
+                REQUIRE(run->b->run(sec(30)));
+                CHECK(run->b->net().errors().empty());
+                CHECK(snapshot(*run) == expected);
+            }
+        }
     }
 }

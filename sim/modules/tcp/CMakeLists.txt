@@ -20,7 +20,8 @@ add_executable(netlab_tcp_tests
   tests/test_sack.cpp
   tests/test_throughput.cpp
   tests/test_stats.cpp
-  tests/test_determinism.cpp)
+  tests/test_determinism.cpp
+  tests/test_regress.cpp)
 target_include_directories(netlab_tcp_tests PRIVATE tests)
 target_link_libraries(netlab_tcp_tests PRIVATE netlab_tcp Catch2::Catch2WithMain)
 add_test(NAME netlab_tcp_tests COMMAND netlab_tcp_tests)

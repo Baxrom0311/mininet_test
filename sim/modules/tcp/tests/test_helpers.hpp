@@ -98,6 +98,9 @@ struct SegRecord {
     std::uint32_t flags = 0, data_len = 0, win = 0;
     std::uint64_t bytes = 0;  // on-wire size of the segment
     bool dropped = false;
+    // What TCP asked IP for in `inet_encap_req.ECN` (1 = mark the datagram ECT); -1 if the
+    // request ICI was missing.
+    int ecn_request = -1;
 };
 
 struct IpScript {
@@ -106,6 +109,9 @@ struct IpScript {
     std::function<bool(process::ObjId from, const SegFields&)> drop;
     // Called for every segment leaving an IP module; true marks it congestion-experienced.
     std::function<bool(process::ObjId from, const SegFields&)> mark_ce;
+    // Extra delay on top of the link delay, per segment: a non-zero value reorders this segment
+    // behind the ones that follow it.
+    std::function<SimTime(process::ObjId from, const SegFields&)> extra_delay;
     std::vector<SegRecord>* trace = nullptr;
     std::atomic<int> dropped{0};
 };

@@ -52,7 +52,10 @@ void TestApp::do_action(const AppAction& a) {
         case AppAction::Kind::listen: {
             TcpApi::OpenOptions o;
             o.local_port = script_->local_port;
-            o.rem_port = TCPC_PORT_UNSPEC;
+            // `flags != 0`: a passive open that names the peer, so a later SEND can turn the
+            // connection into an active one (the arc LISTEN -> SYN_SENT on SEND).
+            o.rem_port = a.flags != 0 ? script_->rem_port : TCPC_PORT_UNSPEC;
+            if (a.flags != 0) o.rem_addr = script_->rem_addr;
             o.local_addr = script_->local_addr;
             if (auto c = api_.open(false, o)) {
                 conn_ = *c;
@@ -197,6 +200,7 @@ void TestIp::event_exit() {
             r.win = f.rcv_win;
             r.bytes = (pk->size_bits() + 7) / 8;
             r.dropped = drop;
+            if (in.ici) r.ecn_request = static_cast<int>(in.ici->get_int("ECN").value_or(-1));
             std::lock_guard lk(log_mutex());
             script_->trace->push_back(r);
         }
@@ -223,7 +227,11 @@ void TestIp::event_exit() {
         (void)ind->set_int("Type of Service", 0);
         (void)ind->set_int("vrf_index", -1);
         (void)op_ici_install(*ind);
-        (void)op_pk_send(std::move(*pk), out_peer_);
+        const SimTime extra = script_->extra_delay ? script_->extra_delay(module().objid(), f) : SimTime{};
+        if (extra > SimTime{})
+            (void)op_pk_send_delayed(std::move(*pk), out_peer_, extra);
+        else
+            (void)op_pk_send(std::move(*pk), out_peer_);
         (void)op_ici_install(std::nullopt);
         (void)op_ici_destroy(*ind);
         return;

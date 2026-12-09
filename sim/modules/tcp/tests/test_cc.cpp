@@ -189,10 +189,13 @@ TEST_CASE("T-15: Reno inflates the window during fast recovery and deflates on t
     auto cwnd = values(s->b->stat(s->client, "TCP Connection.Congestion Window Size (bytes)", 1));
     // Flight size when the third duplicate arrives is 8 segments, so
     // ssthresh = max(8000/2, 2000) = 4000 and the window becomes ssthresh + 3*MSS = 7000.
+    // On the first new acknowledgement the window drops back to ssthresh and that same ACK is
+    // then still counted by the congestion-avoidance increment (the reference model falls through
+    // to it instead of returning), so the sample is 4000 + 1000*1000/4000 = 4250.
     bool saw_inflated = false, saw_deflated = false;
     for (std::size_t i = 0; i + 1 < cwnd.size(); ++i) {
         if (cwnd[i] == 7000) saw_inflated = true;
-        if (saw_inflated && cwnd[i] == 4000) saw_deflated = true;
+        if (saw_inflated && cwnd[i] == 4250) saw_deflated = true;
     }
     CHECK(saw_inflated);
     CHECK(saw_deflated);

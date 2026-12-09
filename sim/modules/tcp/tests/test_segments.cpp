@@ -340,42 +340,84 @@ TEST_CASE("T-06: sender silly-window avoidance") {
     CHECK(data[2].data_len == 80);
 }
 
+// The number of slow-timer ticks the reference counts between two times (section 5.5).
+int ticks_between(double base, double now_s, double g) {
+    const int next_after_base = static_cast<int>(std::ceil(base / g));
+    const int prev_before_now = static_cast<int>(std::floor(now_s / g));
+    if (next_after_base - prev_before_now > 0) return 0;
+    if (prev_before_now == next_after_base) return 1;
+    return prev_before_now - next_after_base + 1;
+}
+
 TEST_CASE("T-19: timestamps carry the peer's clock and quantise the RTT samples") {
-    // Clock tick 500 ms on both sides: the sender's timestamp value is floor((now - start)/0.5)
-    // and the receiver echoes it, so a measured round trip is a multiple of 0.5 s.
-    ScenarioOpts o;
-    o.delay = ms(50);
-    o.client_actions = {{ms(10), AppAction::Kind::open},
-                        {sec(1.2), AppAction::Kind::send, 100, 0, 1},
-                        {sec(2.2), AppAction::Kind::send, 100, 0, 1}};
-    o.server_actions = {{ms(1), AppAction::Kind::listen}};
+    // Clock tick 500 ms on both sides: the sender's timestamp value is floor((now - start)/0.5),
+    // the receiver echoes it, and the measurement starts at `echo * tick + connection start`.
+    const double start = 0.01, tick = 0.5;
     const std::vector<std::pair<std::string, AttrValue>> attrs{
         {"TCP Parameters.Timestamp.Status", AttrValue{std::string("Enabled")}},
         {"TCP Parameters.Timestamp.Clock Tick (ms)", AttrValue{std::int64_t{500}}},
         {"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1000}}}};
-    o.client_attrs = attrs;
-    o.server_attrs = attrs;
-    o.server_attrs.push_back({"TCP Parameters.Maximum ACK Delay", AttrValue{0.0}});
-    auto s = make_scenario(o);
-    REQUIRE(s->b->run(sec(5)));
-    CHECK(s->b->net().errors().empty());
-    auto srtt = s->b->stat(s->client, "TCP Connection.Segment Round Trip Time (sec)", 1);
-    REQUIRE(srtt.size() == 2);
-    // The measurement starts at the *echoed* clock value, so the sample is
-    //   (ack arrival - connection start) - floor((send time - connection start)/tick) * tick,
-    // i.e. the true round trip plus the part of the send time the clock tick rounded away - it
-    // is not itself a multiple of the tick (see the correction to T-19 in sim/docs/spec-tcp.md).
-    const double start = 0.01, tick = 0.5;
-    const double rtt1 = (1.3 - start) - std::floor((1.2 - start) / tick) * tick;
-    const double rtt2 = (2.3 - start) - std::floor((2.2 - start) / tick) * tick;
-    const double e1 = 1.5 + 0.125 * (rtt1 - 1.5);
-    const double e2 = e1 + 0.125 * (rtt2 - e1);
-    CHECK(std::abs(srtt[0].value - e1) < 1e-9);
-    CHECK(std::abs(srtt[1].value - e2) < 1e-9);
-    // Both segments carry the timestamp option (12 bytes on top of the 20-byte header).
-    auto data = data_segs_from(*s, true);
-    REQUIRE(data.size() == 2);
-    CHECK(data[0].bytes == 20 + 12 + 100);
+
+    SECTION("Timer Granularity = Not Used: the sample is the raw difference from the echoed start") {
+        // This pins the echo arithmetic alone: the sample is the true round trip plus the part of
+        // the send time the clock tick rounded away.
+        ScenarioOpts o;
+        o.delay = ms(50);
+        o.client_actions = {{ms(10), AppAction::Kind::open},
+                            {sec(1.2), AppAction::Kind::send, 100, 0, 1},
+                            {sec(2.2), AppAction::Kind::send, 100, 0, 1}};
+        o.server_actions = {{ms(1), AppAction::Kind::listen}};
+        o.client_attrs = attrs;
+        o.client_attrs.push_back({"TCP Parameters.Timer Granularity", AttrValue{std::string("Not Used")}});
+        o.server_attrs = attrs;
+        o.server_attrs.push_back({"TCP Parameters.Maximum ACK Delay", AttrValue{0.0}});
+        auto s = make_scenario(o);
+        REQUIRE(s->b->run(sec(5)));
+        CHECK(s->b->net().errors().empty());
+        auto srtt = s->b->stat(s->client, "TCP Connection.Segment Round Trip Time (sec)", 1);
+        REQUIRE(srtt.size() == 2);
+        const double rtt1 = (1.3 - start) - std::floor((1.2 - start) / tick) * tick;
+        const double rtt2 = (2.3 - start) - std::floor((2.2 - start) / tick) * tick;
+        const double e1 = 1.5 + 0.125 * (rtt1 - 1.5);
+        const double e2 = e1 + 0.125 * (rtt2 - e1);
+        CHECK(std::abs(srtt[0].value - e1) < 1e-9);
+        CHECK(std::abs(srtt[1].value - e2) < 1e-9);
+        auto data = data_segs_from(*s, true);
+        REQUIRE(data.size() == 2);
+        CHECK(data[0].bytes == 20 + 12 + 100);
+    }
+
+    SECTION("Timer Granularity in use: a timestamped sample is quantised like every other") {
+        // The reference model has a single measurement function: the elapsed time between the
+        // measurement start (here the echoed clock value) and the arrival is always counted in
+        // slow-timer ticks, so the sample is a multiple of the granularity.
+        const double g = 0.5;
+        ScenarioOpts o;
+        o.delay = ms(550);
+        o.client_actions = {{ms(10), AppAction::Kind::open},
+                            {sec(1.2), AppAction::Kind::send, 100, 0, 1},
+                            {sec(2.4), AppAction::Kind::send, 100, 0, 1}};
+        o.server_actions = {{ms(1), AppAction::Kind::listen}};
+        o.client_attrs = attrs;
+        o.client_attrs.push_back({"TCP Parameters.Timer Granularity", AttrValue{g}});
+        o.server_attrs = attrs;
+        o.server_attrs.push_back({"TCP Parameters.Maximum ACK Delay", AttrValue{0.0}});
+        auto s = make_scenario(o);
+        REQUIRE(s->b->run(sec(8)));
+        CHECK(s->b->net().errors().empty());
+        auto srtt = s->b->stat(s->client, "TCP Connection.Segment Round Trip Time (sec)", 1);
+        REQUIRE(srtt.size() == 2);
+        // Send 1.2 -> echo 2 -> start 1.01, arrival 2.3: 2 ticks -> 1.0 s.
+        // Send 2.4 -> echo 4 -> start 2.01, arrival 3.5: 3 ticks -> 1.5 s.
+        const double rtt1 = ticks_between(2 * tick + start, 2.3, g) * g;
+        const double rtt2 = ticks_between(4 * tick + start, 3.5, g) * g;
+        CHECK(rtt1 == 1.0);
+        CHECK(rtt2 == 1.5);
+        const double e1 = 1.5 + 0.125 * (rtt1 - 1.5);
+        const double e2 = e1 + 0.125 * (rtt2 - e1);
+        CHECK(std::abs(srtt[0].value - e1) < 1e-9);
+        CHECK(std::abs(srtt[1].value - e2) < 1e-9);
+    }
 }
 
 TEST_CASE("PUSH marks an application packet boundary and URG sets the urgent pointer") {

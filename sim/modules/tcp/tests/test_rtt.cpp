@@ -98,11 +98,15 @@ TEST_CASE("T-12: a measurement inside one tick yields a zero RTT sample") {
     CHECK_THAT(srtt[0].value, WithinAbs(1.5 + 0.125 * (0.0 - 1.5), 1e-9));
 }
 
-TEST_CASE("T-13: Karn's algorithm keeps the RTO of a retransmitted segment out of the estimate") {
-    // A bulk transfer without fast retransmit: one lost segment forces a timeout and the
-    // following go-back-N retransmissions re-time a segment inside the retransmitted range. With
-    // Karn enabled the smoothed estimators are still updated from that sample but the RTO in use
-    // is not; with Karn disabled the RTO follows the estimate again.
+TEST_CASE("T-13: Karn's algorithm has no observable effect on the RTO in this model") {
+    // Karn's RTO-skip branch (`rtt_seq <= max_retrans_seq`) is unreachable here, because every
+    // retransmission path abandons the running measurement and the next measurement is timed from
+    // the first byte the retransmission did *not* cover. What the attribute is observed to do is
+    // therefore nothing: the RTO trajectories with and without it are identical. This case pins
+    // that, including that the smoothed estimators follow the same path - see the correction in
+    // sim/docs/spec-tcp.md section 5.5. A bulk transfer without fast retransmit, one lost
+    // segment, a timeout and go-back-N is the scenario in which the branch would fire if it
+    // could.
     const SimTime d = ms(50);
     const auto run = [d](bool karn) {
         auto o = rtt_opts(d, {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::send, 1000, 0, 12}});
