@@ -7,7 +7,6 @@
 
 using namespace netlab::bgp;
 using namespace netlab::bgp::testing;
-namespace process = netlab::process;
 
 namespace {
 

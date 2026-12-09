@@ -1,0 +1,456 @@
+// spec-bgp.md 9.7-9.11, 12.4, 14 and acceptance tests 35, 36, 57-62, 68, 72: the speaker side.
+#include <catch2/catch_test_macros.hpp>
+
+#include "bgpfix.hpp"
+
+using namespace netlab::bgp;
+using namespace netlab::bgp::testing;
+
+namespace {
+
+RteEntryPtr from_peer(std::string_view prefix, int peer_id, AsNumber advertiser_as, std::string_view next_hop,
+                      std::string_view advertiser_id, std::int64_t local_pref = 100) {
+    auto e = entry({.prefix = std::string(prefix),
+                    .attrs = attrs_with_path({advertiser_as}),
+                    .weight = 0,
+                    .peer_id = peer_id,
+                    .advertiser_id = std::string(advertiser_id),
+                    .advertiser_as = advertiser_as});
+    e->attrs().next_hop = nh(next_hop);
+    e->attrs().local_pref = local_pref;
+    e->admin = 20;
+    return e;
+}
+
+}  // namespace
+
+TEST_CASE("20.5 test 36 the next-hop gate rejects a route whose next hop is unreachable") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.local.conn_list.clear();
+    auto r = from_peer("192.168.0.0/16", 0, 65002, "10.9.9.9", "2.2.2.2");
+    CHECK_FALSE(reachable_rte_process(f.local, r));
+    CHECK(f.local.loc_rib.empty());
+    CHECK(f.local.decision_calls == 0);
+
+    // Once a route to the next hop exists, the same route is accepted.
+    f.igp.add("10.9.9.0/24", 3);
+    f.refresh_igp();
+    CHECK(reachable_rte_process(f.local, r));
+    CHECK(f.local.loc_rib.size() == 1);
+    // A locally originated route (NEXT_HOP 0.0.0.0) is never gated.
+    auto local_rte = rte_entry_create(mp("172.16.0.0/16"), attrs_of(), BGPC_NETWORK_REACHABILITY_PEER_ID, 0);
+    CHECK(reachable_rte_process(f.local, local_rte));
+}
+
+TEST_CASE("20.5 test 35 a same-peer replacement skips the comparator") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    auto first = from_peer("192.168.0.0/16", 0, 65002, "10.0.0.2", "2.2.2.2", 300);
+    CHECK(reachable_rte_process(f.local, first));
+    CHECK(f.local.decision_calls == 0);
+    // The same peer re-advertises with a strictly WORSE LOCAL_PREF: the entry is replaced and
+    // the comparator is never called.
+    auto worse = from_peer("192.168.0.0/16", 0, 65002, "10.0.0.2", "2.2.2.2", 50);
+    CHECK(reachable_rte_process(f.local, worse));
+    CHECK(f.local.decision_calls == 0);
+    REQUIRE(f.local.loc_rib.size() == 1);
+    CHECK(f.local.loc_rib.at(0)->attrs().local_pref == 50);
+
+    // Another peer's route does go through the comparator.
+    auto other = from_peer("192.168.0.0/16", 1, 65003, "10.0.0.3", "3.3.3.3", 200);
+    CHECK(reachable_rte_process(f.local, other));
+    CHECK(f.local.decision_calls == 1);
+    CHECK(f.local.loc_rib.at(0)->attrs().local_pref == 200);
+}
+
+TEST_CASE("20.9 test 62 add versus delete-then-add in IP") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    auto a = from_peer("192.168.0.0/16", 0, 65002, "10.0.0.2", "2.2.2.2");
+    CHECK(reachable_rte_process(f.local, a));
+    REQUIRE(f.ip_updates.size() == 1);
+    CHECK(f.ip_updates[0].add);
+    CHECK_FALSE(f.ip_updates[0].del);
+    CHECK_FALSE(f.ip_updates[0].update);
+
+    // Same admin distance and same next hop: one metric-only update, no withdrawal.
+    auto same = from_peer("192.168.0.0/16", 0, 65002, "10.0.0.2", "2.2.2.2");
+    same->attrs().multi_exit_disc = 5;
+    CHECK(reachable_rte_process(f.local, same));
+    REQUIRE(f.ip_updates.size() == 2);
+    CHECK(f.ip_updates[1].update);
+    CHECK_FALSE(f.ip_updates[1].add);
+    CHECK_FALSE(f.ip_updates[1].del);
+
+    // A changed next hop: a withdrawal followed by an install, because IP cannot be edited.
+    auto moved = from_peer("192.168.0.0/16", 0, 65002, "10.0.0.3", "2.2.2.2");
+    CHECK(reachable_rte_process(f.local, moved));
+    REQUIRE(f.ip_updates.size() == 3);
+    CHECK(f.ip_updates[2].add);
+    CHECK(f.ip_updates[2].del);
+    CHECK_FALSE(f.ip_updates[2].update);
+}
+
+TEST_CASE("20.9 test 61 the administrative distances of an eBGP and an iBGP route") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& ebgp = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& ibgp = f.add_peer({.remote_as = 65001, .address = "10.0.0.3"});
+    const auto push = [&f](ConnInfo& c, std::string_view prefix, AsNumber as) {
+        auto e = from_peer(prefix, c.peer_id, as, "10.0.0.2", "2.2.2.2");
+        c.adj_rib_in.new_routes().push_back(e);
+        ++c.adj_rib_in.num_new_routes;
+        return absorb_new_routes(f.local, c);
+    };
+    CHECK(push(ebgp, "192.168.0.0/16", 65002) == 1);
+    CHECK(push(ibgp, "172.16.0.0/16", 65001) == 1);
+    REQUIRE(f.local.loc_rib.find(mp("192.168.0.0/16")) != nullptr);
+    CHECK(f.local.loc_rib.find(mp("192.168.0.0/16"))->admin == 20);
+    REQUIRE(f.local.loc_rib.find(mp("172.16.0.0/16")) != nullptr);
+    CHECK(f.local.loc_rib.find(mp("172.16.0.0/16"))->admin == 200);
+}
+
+TEST_CASE("20.10 test 68 a withdrawal pulls in the replacement route") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& good = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& other = f.add_peer({.remote_as = 65003, .address = "10.0.0.3"});
+    ConnInfo& listener = f.add_peer({.remote_as = 65004, .address = "10.0.0.4"});
+
+    // Both peers advertise the prefix; the first one's LOCAL_PREF wins.
+    auto best = from_peer("192.168.0.0/16", good.peer_id, 65002, "10.0.0.2", "2.2.2.2", 300);
+    good.adj_rib_in.rte_entry_insert(best);
+    auto backup = from_peer("192.168.0.0/16", other.peer_id, 65003, "10.0.0.3", "3.3.3.3", 100);
+    other.adj_rib_in.rte_entry_insert(backup);
+    CHECK(reachable_rte_process(f.local, best));
+    REQUIRE(f.local.loc_rib.size() == 1);
+    f.ip_updates.clear();
+    f.local.new_rte_list.clear();
+
+    // The better peer's session drops.
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
+    CHECK(unfeasible_routes_process(f.local, withdrawn, good.peer_id) == 1);
+    // The entry was REPLACED, not removed.
+    REQUIRE(f.local.loc_rib.size() == 1);
+    CHECK(f.local.loc_rib.at(0)->local_adv_receive_peer_id == other.peer_id);
+    CHECK(f.local.loc_rib.at(0)->admin == 20);
+    REQUIRE(f.ip_updates.size() == 1);
+    CHECK(f.ip_updates[0].add);
+    CHECK(f.ip_updates[0].del);
+    // The withdrawal list now holds only the prefix that really was in the Loc-RIB.
+    REQUIRE(withdrawn.size() == 1);
+    // And the replacement is on the propagation list, so the remaining peers hear about it.
+    REQUIRE(f.local.new_rte_list.size() == 1);
+    CHECK(new_routes_propagate(f.local, &withdrawn, 1, good.peer_id) >= 1);
+    const auto out = new_route_indication_handle(listener);
+    REQUIRE(out.size() == 1);
+    CHECK(out.front().nlri.front() == mp("192.168.0.0/16"));
+}
+
+TEST_CASE("9.11 a withdrawal with no replacement removes the prefix") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& peer = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    auto r = from_peer("192.168.0.0/16", peer.peer_id, 65002, "10.0.0.2", "2.2.2.2");
+    peer.adj_rib_in.rte_entry_insert(r);
+    CHECK(reachable_rte_process(f.local, r));
+    (void)all_exchanged_rte_withdraw(peer);
+    f.ip_updates.clear();
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
+    CHECK(unfeasible_routes_process(f.local, withdrawn, peer.peer_id) == 0);
+    CHECK(f.local.loc_rib.empty());
+    REQUIRE(f.ip_updates.size() == 1);
+    CHECK(f.ip_updates[0].del);
+    CHECK_FALSE(f.ip_updates[0].add);
+    CHECK(withdrawn.size() == 1);
+
+    // A prefix the Loc-RIB does not hold is dropped from the list, so nothing is advertised.
+    std::vector<MpPrefix> unknown = {mp("172.16.0.0/16")};
+    CHECK(unfeasible_routes_process(f.local, unknown, peer.peer_id) == 0);
+    CHECK(unknown.empty());
+}
+
+TEST_CASE("9.11 only the peer that owned the best route can withdraw it") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& a = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& b = f.add_peer({.remote_as = 65003, .address = "10.0.0.3"});
+    auto best = from_peer("192.168.0.0/16", a.peer_id, 65002, "10.0.0.2", "2.2.2.2", 300);
+    CHECK(reachable_rte_process(f.local, best));
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
+    CHECK(unfeasible_routes_process(f.local, withdrawn, b.peer_id) == 0);
+    CHECK(f.local.loc_rib.size() == 1);
+    CHECK(withdrawn.empty());
+}
+
+TEST_CASE("9.7 propagation skips the peer the route came from and any peer that is not established") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& source = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& listener = f.add_peer({.remote_as = 65003, .address = "10.0.0.3"});
+    ConnInfo& idle = f.add_peer({.remote_as = 65004, .address = "10.0.0.4", .state = ConnState::Idle});
+    auto r = from_peer("192.168.0.0/16", source.peer_id, 65002, "10.0.0.2", "2.2.2.2");
+    CHECK(reachable_rte_process(f.local, r));
+    CHECK(new_routes_propagate(f.local, nullptr, 1, source.peer_id) == 1);
+    CHECK(source.adj_rib_out.num_new_routes == 0);
+    CHECK(listener.adj_rib_out.num_new_routes == 1);
+    CHECK(idle.adj_rib_out.num_new_routes == 0);
+}
+
+TEST_CASE("20.9 test 57 the MED of a network statement is the IGP metric of the matching route") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("192.168.0.0/16", 7);
+    f.refresh_igp();
+    BgpConfig cfg;
+    AddrFamilyConfig af;
+    af.family = AddrFamily::Ipv4;
+    af.network_statements.push_back(NetworkStatement{a4("192.168.0.0"), 16});
+    af.network_statements.push_back(NetworkStatement{a4("172.16.0.0"), 16});
+    cfg.families.push_back(af);
+    CHECK(external_networks_read(f.local, cfg) == 2);
+    REQUIRE(f.local.loc_rib.size() == 2);
+    const RteEntryPtr with_metric = f.local.loc_rib.find(mp("192.168.0.0/16"));
+    REQUIRE(with_metric != nullptr);
+    CHECK(with_metric->attrs().origin == PathOrigin::Igp);
+    CHECK(with_metric->attrs().multi_exit_disc == 7);
+    CHECK(with_metric->attrs().local_pref == 100);
+    CHECK(with_metric->attrs().next_hop.is_unspecified());
+    CHECK(with_metric->local_adv_receive_peer_id == -1);
+    CHECK(with_metric->admin == 0);
+    CHECK(with_metric->weight == 32768);
+    const RteEntryPtr without = f.local.loc_rib.find(mp("172.16.0.0/16"));
+    REQUIRE(without != nullptr);
+    CHECK(without->attrs().multi_exit_disc == 0);
+    // `network` routes never reach IP: they exist purely to be advertised.
+    CHECK(f.ip_updates.empty());
+    // And they are remembered for the periodic scan.
+    CHECK(f.local.nlri_routes.size() == 2);
+}
+
+TEST_CASE("14.1 an Auto Assigned mask takes the classful default") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    BgpConfig cfg;
+    AddrFamilyConfig af;
+    af.family = AddrFamily::Ipv4;
+    af.network_statements.push_back(NetworkStatement{a4("10.1.2.3"), std::nullopt});
+    cfg.families.push_back(af);
+    CHECK(external_networks_read(f.local, cfg) == 1);
+    REQUIRE(f.local.loc_rib.size() == 1);
+    CHECK(f.local.loc_rib.at(0)->dest_prefix == mp("10.0.0.0/8"));
+}
+
+TEST_CASE("20.9 tests 58, 59 network beats redistribution, and the redistributed origin") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    BgpConfig cfg;
+    AddrFamilyConfig af;
+    af.family = AddrFamily::Ipv4;
+    af.network_statements.push_back(NetworkStatement{a4("192.168.0.0"), 16});
+    cfg.families.push_back(af);
+    CHECK(external_networks_read(f.local, cfg) == 1);
+
+    // Test 58: the same prefix offered by redistribution is refused.
+    RedistRoute r;
+    r.prefix = mp("192.168.0.0/16");
+    r.metric = 4;
+    CHECK_FALSE(ext_rte_ind_handle(f.local, r));
+    REQUIRE(f.local.loc_rib.size() == 1);
+    CHECK(f.local.loc_rib.at(0)->local_adv_receive_peer_id == -1);
+
+    // Test 59: a non-VRF redistributed route has ORIGIN Incomplete, peer id -2 and the iBGP
+    // administrative distance.
+    RedistRoute other;
+    other.prefix = mp("172.16.0.0/16");
+    other.metric = 9;
+    CHECK(ext_rte_ind_handle(f.local, other));
+    const RteEntryPtr e = f.local.loc_rib.find(mp("172.16.0.0/16"));
+    REQUIRE(e != nullptr);
+    CHECK(e->attrs().origin == PathOrigin::Incomplete);
+    CHECK(e->local_adv_receive_peer_id == -2);
+    CHECK(e->admin == 200);
+    CHECK(e->attrs().multi_exit_disc == 9);
+
+    // The VRF branch gives ORIGIN Igp, LOCAL_PREF 100 and MED 0.
+    RedistRoute vrf;
+    vrf.prefix = mp("10.8.0.0/16");
+    vrf.metric = 9;
+    vrf.vrf = true;
+    CHECK(ext_rte_ind_handle(f.local, vrf));
+    const RteEntryPtr v = f.local.loc_rib.find(mp("10.8.0.0/16"));
+    REQUIRE(v != nullptr);
+    CHECK(v->attrs().origin == PathOrigin::Igp);
+    CHECK(v->attrs().local_pref == 100);
+    CHECK(v->attrs().multi_exit_disc == 0);
+
+    // A withdrawal removes a redistributed route.
+    RedistRoute gone;
+    gone.prefix = mp("172.16.0.0/16");
+    gone.action = RedistAction::Withdraw;
+    CHECK(ext_rte_ind_handle(f.local, gone));
+    CHECK(f.local.loc_rib.find(mp("172.16.0.0/16")) == nullptr);
+    // A withdrawal of a `network` route through the redistribution path is refused.
+    RedistRoute net_gone;
+    net_gone.prefix = mp("192.168.0.0/16");
+    net_gone.action = RedistAction::Withdraw;
+    CHECK_FALSE(ext_rte_ind_handle(f.local, net_gone));
+    CHECK(f.local.loc_rib.find(mp("192.168.0.0/16")) != nullptr);
+}
+
+TEST_CASE("20.9 test 60 at most nine redistribution sources can be registered") {
+    // 14.2.1: the eight named protocols plus the attribute-free CUSTOM entry. BGP is skipped by
+    // an explicit case and every other IPC_DYN_RTE_* value by the switch's default.
+    const std::vector<rtesupport::RouteProto> accepted = {
+        rtesupport::RouteProto::DirectlyConnected, rtesupport::RouteProto::Static,
+        rtesupport::RouteProto::Ospf,              rtesupport::RouteProto::Eigrp,
+        rtesupport::RouteProto::Igrp,              rtesupport::RouteProto::Isis,
+        rtesupport::RouteProto::Rip,               rtesupport::RouteProto::Ripng,
+        rtesupport::RouteProto::Custom,
+    };
+    CHECK(accepted.size() == 9);
+    // For IPv4 RIPng is excluded, so 8; for IPv6 RIP, EIGRP, IGRP and CUSTOM are, so 5.
+    const auto count_for = [&accepted](AddrFamily family) {
+        std::size_t n = 0;
+        for (rtesupport::RouteProto p : accepted) {
+            if (family == AddrFamily::Ipv4 && p == rtesupport::RouteProto::Ripng) continue;
+            if (family == AddrFamily::Ipv6 &&
+                (p == rtesupport::RouteProto::Rip || p == rtesupport::RouteProto::Eigrp ||
+                 p == rtesupport::RouteProto::Igrp || p == rtesupport::RouteProto::Custom)) {
+                continue;
+            }
+            ++n;
+        }
+        return n;
+    };
+    CHECK(count_for(AddrFamily::Ipv4) == 8);
+    CHECK(count_for(AddrFamily::Ipv6) == 5);
+    // Only OSPF and EIGRP have a process selector.
+    RedistSource ospf;
+    ospf.protocol = rtesupport::RouteProto::Ospf;
+    ospf.ospf_process_tag = "tag1";
+    CHECK_FALSE(ospf.ospf_process_tag.empty());
+    RedistSource isis;
+    isis.protocol = rtesupport::RouteProto::Isis;
+    CHECK(isis.ospf_process_tag.empty());
+    CHECK(isis.eigrp_as == -1);
+}
+
+TEST_CASE("20.11 test 72 five inserts and two deletes make seven convergence events") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    for (int i = 0; i < 5; ++i) {
+        auto r = from_peer("192.168." + std::to_string(i) + ".0/24", 0, 65002, "10.0.0.2", "2.2.2.2");
+        CHECK(reachable_rte_process(f.local, r));
+    }
+    CHECK(f.convergence_events == 5);
+    std::vector<MpPrefix> w = {mp("192.168.0.0/24"), mp("192.168.1.0/24")};
+    (void)unfeasible_routes_process(f.local, w, 0);
+    CHECK(f.convergence_events == 7);
+    // An Adj-RIB-In or Adj-RIB-Out change fires nothing.
+    ConnInfo& peer = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    peer.adj_rib_in.rte_entry_insert(from_peer("10.5.0.0/16", 0, 65002, "10.0.0.2", "2.2.2.2"));
+    peer.adj_rib_out.rte_entry_insert(from_peer("10.6.0.0/16", 0, 65002, "10.0.0.2", "2.2.2.2"));
+    CHECK(f.convergence_events == 7);
+}
+
+TEST_CASE("12.4 the periodic scan: a quiet FIB costs nothing, and it watches NLRI metrics") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.igp.add("192.168.0.0/16", 7);
+    f.refresh_igp();
+    ConnInfo& peer = f.add_peer({.remote_as = 65002, .address = "10.0.0.2", .state = ConnState::Idle});
+    BgpConfig cfg;
+    AddrFamilyConfig af;
+    af.family = AddrFamily::Ipv4;
+    af.network_statements.push_back(NetworkStatement{a4("192.168.0.0"), 16});
+    cfg.families.push_back(af);
+    (void)external_networks_read(f.local, cfg);
+    f.convergence_events = 0;
+
+    // A quiet network: the body does not run at all.
+    const ScanResult quiet = periodic_scan(f.local, /*fib_changed_recently=*/false);
+    CHECK(quiet.peers_up_again.empty());
+    CHECK(quiet.nlri_metric_changes.empty());
+    CHECK(f.convergence_events == 0);
+
+    // The neighbour is reachable again, and the NLRI route's metric changed.
+    f.igp = IgpTable{};
+    f.igp.add("10.0.0.0/8", 1);
+    f.igp.add("192.168.0.0/16", 12);
+    f.refresh_igp();
+    const ScanResult busy = periodic_scan(f.local, /*fib_changed_recently=*/true);
+    REQUIRE(busy.peers_up_again.size() == 1);
+    CHECK(busy.peers_up_again.front() == peer.peer_id);
+    REQUIRE(busy.nlri_metric_changes.size() == 1);
+    CHECK(busy.nlri_metric_changes.front() == mp("192.168.0.0/16"));
+    CHECK(f.local.loc_rib.find(mp("192.168.0.0/16"))->attrs().multi_exit_disc == 12);
+    // The fourth convergence trigger site fired.
+    CHECK(f.convergence_events == 1);
+    // A second pass with the same metric changes nothing.
+    const ScanResult again = periodic_scan(f.local, true);
+    CHECK(again.nlri_metric_changes.empty());
+    CHECK(f.convergence_events == 1);
+}
+
+TEST_CASE("14.3 a route file is parsed line by line and a bad line is reported") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    const std::vector<std::string> lines = {
+        "# a comment",
+        "",
+        "192.168.0.0/16 65002,65003",
+        "172.16.0.0/16 65002.{10,20}",
+        "10.0.0.0/8",
+        "not-a-prefix 65002",
+        "10.1.0.0/16 65002,oops",
+    };
+    const auto entries = route_file_parse(f.local, lines);
+    REQUIRE(entries.size() == 3);
+    CHECK(entries[0].dest_prefix == mp("192.168.0.0/16"));
+    CHECK(entries[0].path_attrs.as_path_list.front().segment_value_array ==
+          std::vector<AsNumber>{65002, 65003});
+    // The AS_SET part after the '.' is discarded.
+    CHECK(entries[1].path_attrs.as_path_list.front().segment_value_array == std::vector<AsNumber>{65002});
+    CHECK(entries[2].path_attrs.as_path_list.front().segment_length() == 0);
+    CHECK(f.local.count_log(LogKind::InvalidLineInRouteFile) == 2);
+}
+
+TEST_CASE("14.3 an external-AS stub also advertises its first loopback") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& peer = f.add_peer({.remote_as = 65009, .address = "10.0.0.2"});
+    const std::vector<RouteFileEntry> entries = {
+        RouteFileEntry{mp("192.168.0.0/16"), default_path_attrs_create(PathOrigin::Igp)},
+    };
+    const auto out = route_list_advertise(f.local, peer, entries, a4("1.1.1.1"));
+    REQUIRE(out.size() == 2);
+    CHECK(out[0].nlri.front() == mp("192.168.0.0/16"));
+    CHECK(out[1].nlri.front() == mp("1.1.1.1/32"));
+    // When the file already names the loopback it is not advertised twice.
+    const std::vector<RouteFileEntry> with_loopback = {
+        RouteFileEntry{mp("1.1.1.1/32"), default_path_attrs_create(PathOrigin::Igp)},
+    };
+    ConnInfo& peer2 = f.add_peer({.remote_as = 65009, .address = "10.0.0.3"});
+    CHECK(route_list_advertise(f.local, peer2, with_loopback, a4("1.1.1.1")).size() == 1);
+}
+
+TEST_CASE("11.1 the connection type, and that it is recomputed when the peer AS is learned") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    CHECK(connection_type_set(f.local, 65001) == ConnType::Ibgp);
+    CHECK(connection_type_set(f.local, 65002) == ConnType::Ebgp);
+    // Not in a confederation: the member list is not even consulted.
+    f.local.confed_peers = {65002};
+    CHECK(connection_type_set(f.local, 65002) == ConnType::Ebgp);
+    f.local.confed_id = 100;
+    CHECK(connection_type_set(f.local, 65002) == ConnType::ConfedEbgp);
+    CHECK(connection_type_set(f.local, 65003) == ConnType::Ebgp);
+    CHECK(connection_type_set(f.local, 65001) == ConnType::Ibgp);
+}

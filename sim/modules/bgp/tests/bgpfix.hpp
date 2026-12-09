@@ -13,7 +13,9 @@
 #include "netlab/bgp/attrs.hpp"
 #include "netlab/bgp/decision.hpp"
 #include "netlab/bgp/formats.hpp"
+#include "netlab/bgp/pipeline.hpp"
 #include "netlab/bgp/rib.hpp"
+#include "netlab/bgp/stats.hpp"
 #include "netlab/process/kp.hpp"
 #include "netlab/process/module.hpp"
 #include "netlab/process/process.hpp"
@@ -21,6 +23,8 @@
 namespace netlab::bgp::testing {
 
 namespace netaddr = netlab::netaddr;
+namespace rtesupport = netlab::rtesupport;
+namespace process = netlab::process;
 using netaddr::Ipv4Address;
 using netaddr::Ipv4Prefix;
 
@@ -100,6 +104,96 @@ public:
 
 private:
     std::vector<Row> rows_;
+};
+
+// ---- a speaker with peers, for the route pipelines ----------------------------------------------
+// A LocalSystemInfo wired to a scripted IGP view, recording sinks and a settable clock. The
+// hooks capture `this`, so the fixture is deliberately neither copyable nor movable.
+class SpeakerFixture {
+public:
+    LocalSystemInfo local;
+    rtesupport::PolicyEngine engine;
+    IgpTable igp;
+    Stats stats;
+    SimTime clock{};
+    std::vector<LocalSystemInfo::IpUpdate> ip_updates;
+    std::vector<Ipv4Prefix> local_interfaces;
+    std::vector<SimTime> mrai_events;
+    std::size_t convergence_events = 0;
+
+    SpeakerFixture(AsNumber as, std::string_view bgp_id) {
+        local.as_number = as;
+        local.my_bgp_identifier = a4(bgp_id);
+        local.policy_engine = &engine;
+        register_policy_callbacks(engine, local.policy_context());
+        local.clock = [this] { return clock; };
+        local.igp = igp.query();
+        local.install_into_ip = [this](const LocalSystemInfo::IpUpdate& u) { ip_updates.push_back(u); };
+        local.next_hop_reachable = [this](const Addr& a) {
+            if (!a.is_valid) return false;
+            return igp.query().at(a.family == AddrFamily::Ipv6 ? a.embedded_v4() : a.v4).found;
+        };
+        local.is_local_interface = [this](const MpPrefix& p) {
+            if (p.family != AddrFamily::Ipv4) return false;
+            for (const Ipv4Prefix& iface : local_interfaces) {
+                if (iface.contains(p.v4)) return true;
+            }
+            return false;
+        };
+        local.convergence_hook = [this] { ++convergence_events; };
+        local.loc_rib.set_convergence_hook([this] { ++convergence_events; });
+    }
+    SpeakerFixture(const SpeakerFixture&) = delete;
+    SpeakerFixture& operator=(const SpeakerFixture&) = delete;
+
+    // Re-reads the scripted IGP table into the query the speaker holds. Call it after add().
+    void refresh_igp() {
+        local.igp = igp.query();
+        local.next_hop_reachable = [this](const Addr& a) {
+            if (!a.is_valid) return false;
+            return igp.query().at(a.family == AddrFamily::Ipv6 ? a.embedded_v4() : a.v4).found;
+        };
+    }
+
+    struct PeerOpts {
+        AsNumber remote_as = 65002;
+        std::string address = "10.0.0.2";
+        std::string update_source = "10.0.0.1";
+        ConnState state = ConnState::Established;
+        bool rr_client = false;
+        bool cli_to_cli = true;
+        bool next_hop_self = false;
+        SendCommunity send_community = SendCommunity::None;
+        double mrai = 30.0;
+        int weight = 0;
+    };
+
+    ConnInfo& add_peer(const PeerOpts& o) {
+        auto conn = std::make_shared<ConnInfo>();
+        conn->local_info = &local;
+        conn->adj_local_rib = &local.loc_rib;
+        conn->neighbor_ip_address = nh(o.address);
+        conn->neighbor_as_number = o.remote_as;
+        conn->neighbor_bgp_id = a4(o.address);
+        conn->bgp_connection_type = connection_type_set(local, o.remote_as);
+        conn->update_source_addr = nh(o.update_source);
+        conn->bgp_connection_state = o.state;
+        conn->peer_id = static_cast<int>(local.conn_list.size());
+        auto af = std::make_unique<ConnAddrFamilyInfo>();
+        af->family = AddrFamily::Ipv4;
+        af->mrai_timer_value = o.mrai;
+        af->weight = o.weight;
+        af->flags = send_community_flags(o.send_community);
+        if (o.rr_client) af->flags |= BGPC_CONN_AF_FLAG_RR_CLIENT;
+        if (o.cli_to_cli) af->flags |= BGPC_CONN_AF_FLAG_CLI_TO_CLI_REFL;
+        if (o.next_hop_self) af->flags |= BGPC_CONN_AF_FLAG_NHS;
+        conn->af_info_array[static_cast<std::size_t>(AddrFamily::Ipv4)] = std::move(af);
+        conn->ensure_mrai_event = [this](SimTime at) { mrai_events.push_back(at); };
+        local.conn_list.push_back(conn);
+        return *conn;
+    }
+
+    void advance(double seconds) { clock = clock + sec(seconds); }
 };
 
 // ---- the one-module KP harness ------------------------------------------------------------------

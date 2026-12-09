@@ -93,7 +93,7 @@ TEST_CASE("8.1 the path-attribute block is shared, and a copy is deep") {
     CHECK(c->weight == a->weight);
 }
 
-TEST_CASE("20.4 test 29 the initial dump walks the Loc-RIB backwards") {
+TEST_CASE("9.2 the Loc-RIB order a backwards walk sees (20.4 test 29, table level)") {
     RteTable loc(RteTableType::LocRib);
     loc.rte_entry_insert(entry({.prefix = "10.0.0.0/8"}));
     loc.rte_entry_insert(entry({.prefix = "10.0.1.0/24"}));
