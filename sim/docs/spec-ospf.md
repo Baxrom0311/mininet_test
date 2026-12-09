@@ -1751,3 +1751,611 @@ network-LSA when the interface is DR) and floods them in one pass, so that sever
 in the same instant produce **one** router-LSA. Pending events are cancelled and rescheduled, so the
 origination always happens at most once per `(interface, instant)`.
 **VERIFIED** `[intf.c] [nbr.c]` (the scheduling sites) and the declaration in `[lsa.h]`.
+
+---
+
+## 9. Link-state database and SPF
+
+### 9.1 Where the database lives
+
+**VERIFIED** `[defs.h]`. There is no single LSDB object; the database is a set of plain lists:
+
+| list | owner | holds |
+|---|---|---|
+| `OspfT_Area.router_lsa_list_ptr` | area | type 1 |
+| `OspfT_Area.network_lsa_list_ptr` | area | type 2 |
+| `OspfT_Area.summary_lsa_list_ptr` | area | type 3 |
+| `OspfT_Area.asbr_summary_lsa_list_ptr` | area | type 4 |
+| `OspfT_Router.as_external_lsa_list_ptr` | router | type 5, received |
+| `OspfT_Router.static_as_external_lsa_list_ptr` | router | type 5, originated from `External Route Information` |
+| `OspfT_Router.remove_lsa_list_ptr` | router | the LSA garbage collector, emptied at the end of each routing-table calculation (`ospf_empty_lsa_garbage_collector`) |
+| `OspfT_Area.intra_area_prefix_lsa_list_ptr`, `inter_area_prefix_lsa_list_ptr`, `inter_area_router_lsa_list_ptr`, `OspfT_Interface.link_lsa_list_ptr` | — | OSPFv3 only |
+
+Lookup is linear by (Link State ID, Advertising Router, type) — `ospf_lsa_area_lookup` /
+`ospf_lsa_lookup`. There is no hash index on the database; only the Dijkstra graph builds one.
+**VERIFIED** `[lsa.h] [lsa.ex] [djk.ex]`.
+
+### 9.2 The routing table (`OspfT_Rte_Table`)
+
+**VERIFIED** `[defs.h] [rte.h]`.
+
+| field | meaning |
+|---|---|
+| `ptree_ptr_array` | one prefix tree per address family (v4, v6); each node carries an `OspfT_Ptree_Info` that is either a single route or a *list* of routes for that prefix |
+| `admin_intra_area`, `admin_inter_area`, `admin_external` | administrative distances, from the three `Administrative Weight (...)` attributes, default **110** each (§12) |
+| `routeproc_id` | the IP routing-process id this OSPF process owns |
+| `dirty_flag` | the table needs recalculation |
+| `last_calc_time`, `next_sched_time` | SPF scheduling (§9.6) |
+| `ip_rte_table_ptr` | the IP forwarding table or VRF this OSPF table feeds |
+| `ospf_per_prefix_distance_array_pptr` / `_size` | the per-prefix `Administrative Weight (Prefix)` overrides |
+
+`OspfT_Rte_Entry` (**VERIFIED** `[rte.h]`): `route_dest_type`
+(`Network` / `ABR` / `ASBR` / `Invalid`), `additional_route_dest_type` (so one entry can be both
+ABR and ASBR), `dest_prefix`, `area_id`, `path_type`
+(`Intra_Area` / `Inter_Area` / `Type_1_External` / `Type_2_External`), `cost`, `path_list_ptr`
+(the equal-cost paths), and `new_rte_entry_ptr`.
+
+`OspfT_Rte_Path`: `next_hop`, `adv_router`, `link_name` (an MPLS LSP name when the path is an IGP
+shortcut), `out_intf_index`.
+
+**The two-version trick.** Every route entry keeps a *current* version and a *new* version
+(`new_rte_entry_ptr`). An SPF run writes the new version only; afterwards
+`ospf_rte_ptree_and_ip_rte_update` "corroborates" the new version against the current one and
+pushes only the **difference** into the IP forwarding table, then resets the new version to nil.
+That is how OPNET makes route installation incremental. **VERIFIED** `[rte.ex]`
+`ospf_rte_table_calc` (the long comment and the call sequence), `ospf_rte_paths_corroborate`,
+`ospf_rte_table_stale_entries_clear`.
+
+### 9.3 Graph construction (`ospf_djk_area_graph_build`)
+
+**VERIFIED** `[djk.ex]` lines 260–660, read in full.
+
+Node kinds (`OspfT_Djk_Node_Type`, **VERIFIED** `[djk.h]`): `Router` = 1, `Transit_Net` = 2,
+`Stub_Net` = 3, `All` = 4.
+
+```
+build(area):
+    g := new PRG graph
+    hash table size := ceil(log2(2*|router_lsa_list| + |network_lsa_list| + 1)) + 1   # power of two
+    for each router-LSA in area.router_lsa_list (list order):
+        add a Router vertex keyed by (Router, lsa.link_state_id)
+        if the LSA has the V bit set: area.transit_capability := true
+    for each network-LSA in area.network_lsa_list (list order):
+        add a Transit_Net vertex keyed by (Transit_Net, lsa.link_state_id)
+    add_edges(g, area)                # also creates the Stub_Net vertices
+    store area as the graph's client state
+```
+
+`add_edges` walks every vertex in the graph's vertex vector and, for each **Router** vertex, calls
+`router_edges_add`:
+
+```
+router_edges_add(g, router_vertex, router_lsa):
+    for each link entry in the LSA's link list (list order):
+        if link.link_id == INVALID: continue                   # "ignore invalid links"
+        case link.link_type:
+          Point_To_Point, Virtual_Link:
+                dest := lookup(Router, link.link_id)
+          Transit_Net:
+                net := lookup(Transit_Net, link.link_id)
+                if net exists:
+                    # OPNET turns the transit network into a full mesh of point-to-point edges
+                    for each router R listed in the network-LSA of net, excluding this router:
+                        rv := lookup(Router, R)
+                        if rv: add a SIMPLEX edge router_vertex -> rv with this link entry
+                               as client state
+                dest := net
+          Stub_Net (default):
+                dest := lookup(Stub_Net, link.link_id)
+                if dest does not exist:
+                    build a FAKE network-LSA with link_state_id = this router's router id,
+                       network_mask = link.link_data, and add a Stub_Net vertex for it
+        if dest == nil: continue
+        add a SIMPLEX edge router_vertex -> dest, client state = this link entry
+```
+
+Three points:
+
+- The "point-to-multipoint" mesh edges exist **in addition to** the router→network edge, so that
+  the next hop can be read straight off one edge. **VERIFIED** `[djk.ex]` (and the comment says
+  exactly that).
+- Stub networks get vertices lazily, from the router-LSA's link entries, and their "network-LSA"
+  is synthetic. Note that creating that synthetic header **consumes a global LSA sequence number**
+  (`ospf_lsa_header_create`), so an SPF run advances `OspfI_Lsa_Seq_Num`. Our port must either
+  reproduce that or decouple the counter (§17).
+- `ospf_djk_graph_network_edges_add` exists but `add_edges` never calls it for a `Transit_Net`
+  vertex (the loop only dispatches on `Router`); network→router reachability comes from the mesh
+  edges instead. **VERIFIED** `[djk.ex]`.
+
+### 9.4 Edge weights
+
+**VERIFIED** `[djk.ex]` `ospf_djk_graph_edge_weights_set`:
+
+```
+for each edge:
+    if the SOURCE vertex is a Router:
+        weight := (double) link_entry.link_cost          # from the router-LSA link entry
+        (0.0 when the edge has no link entry as client state)
+    else:
+        weight := 0.0                                    # network -> router costs nothing
+```
+
+### 9.5 Dijkstra and the "consider" rule
+
+OPNET does not hand-roll Dijkstra; it uses the generic `prg_djk_*` package:
+`prg_djk_graph_init`, then the weights, then a registered "consider" callback, then
+`prg_djk_graph_cache_enable`, then `prg_djk_single_source_compute(root_vertex)`. Afterwards it
+reads `prg_djk_next_hops_get(root, v)` (a **vector of first-hop edges**, which is where equal-cost
+multipath comes from) and `prg_djk_path_cost_get(root, v)`.
+**VERIFIED** `[djk.ex] [rte.ex]`.
+
+The OSPF-specific part is the consider callback, which is the bidirectionality check RFC 2328 §16.1
+describes. **VERIFIED** `[djk.ex]` `ospf_djk_shorter_path_consider_proc`, read in full:
+
+```
+consider(from, to, edge, old, new):
+    if from.node_type != Router:        return IGNORE      # cannot route through a network
+    if to.node_type   != Router:        return ACCEPT      # stub/transit nets need no reverse edge
+    if a simplex edge to -> from exists: return ACCEPT     # both are routers: need bidirectionality
+    return IGNORE
+```
+
+Our port must supply the same hook to its own Dijkstra, and must break ties the same way
+`prg_djk` does. What `prg_djk` does on an exact tie is **UNVERIFIED** (the package is kernel code,
+not model code, and is not in `~/opnet_std/std`); see §19.
+
+### 9.6 SPF scheduling — delay, hold time, periodic vs LSA-driven
+
+Two styles, from the attribute `SPF Calculation Parameters.Style`
+(default **"LSA Driven"**, the other value is "Periodic"). **VERIFIED** `[v2.c]` lines 473–495,
+`[attr]`.
+
+```
+read:  style := Style
+       if style == LSA Driven:  router.spf_calc_delay := Delay        # attribute, default 5 s
+       else:                    router.spf_calc_delay := -1           # the "periodic" marker
+       router.spf_hold_time := Hold Time                              # attribute, default 10 s
+```
+
+So `spf_calc_delay == -1` *means* "periodic". **VERIFIED** `[v2.c] [proc.c] [lsa.ex]`.
+
+**LSA-driven** (`ospf_lsa_spf_calc_schedule`, **VERIFIED** `[lsa.ex]` lines 2625–2677):
+
+```
+if router.spf_calc_delay == -1: return                               # periodic: nothing to do
+now := sim_time()
+if rte_table.next_sched_time <= now:                                 # none pending
+    next := now + spf_calc_delay
+    elapsed := now - rte_table.last_calc_time
+    if spf_hold_time > elapsed + 0.001:                              # 1 ms slack, deliberate
+        next := rte_table.last_calc_time + spf_hold_time
+    schedule a PROCESS interrupt to router.proc_handle at `next` with code OSPFC_SPF_CALC_CODE (60)
+    rte_table.next_sched_time := next
+```
+
+Callers: `ospf_area_lsa_install`, `ospf_lsa_max_age_purge`, and the root process on an MPLS
+interrupt. The `+0.001` slack is a deliberate guard against platform floating-point differences and
+must be reproduced, or hold-time boundaries will land differently.
+
+**Periodic** (**VERIFIED** `[proc.c]` `ospf_routing_table_calc`): after each calculation, the
+process schedules a **self** interrupt at `now + spf_hold_time` with code 60 and sets
+`next_sched_time` accordingly. So in periodic style the SPF period *is* `Hold Time`.
+
+In both styles `ospf_routing_table_calc` does nothing at all when `OSPF Sim Efficiency` is enabled
+and `now > OSPF Stop Time`. **VERIFIED** `[proc.c]`.
+
+### 9.7 Full SPF, not incremental
+
+`ospf_rte_table_calc` is the only SPF entry point and it always rebuilds the whole graph for
+**every** area the router is in. It returns immediately when `rte_table.dirty_flag` is false.
+There is no incremental Dijkstra. **VERIFIED** `[rte.ex]` lines 129–420, read in full.
+
+What *is* incremental is (a) the push into IP's forwarding table (§9.2) and (b) the
+reaction to a single arriving summary or AS-external LSA, which can add routes without a full SPF:
+`ospf_rte_table_inter_area_rtes_add` and `ospf_rte_table_inter_area_external_rtes_add` both take a
+`dest_id` and process one LSA only when it is set. **VERIFIED** `[rte.ex]` (the
+`processing_one_lsa_only` flag).
+
+Order of the whole calculation (**VERIFIED** `[rte.ex]` `ospf_rte_table_calc`, read in full):
+
+```
+if not dirty_flag: return
+last_calc_time := now
+deactivate all configured area address ranges
+if MPLS LSPs originate here: collect them -> use_igp_shortcuts
+for each area of the router, in area-list order:
+    free the previous CSPF graphs
+    graph := build(area)
+    if CSPF is enabled and this is the FIRST area: keep the graph, build the CSPF cost/delay graphs
+    setup_for_djk(graph)                                   # init, weights, consider proc, cache
+    root := lookup(Router, this router's router id)
+    if single_source_compute(root) fails: warn, next area
+    node_entries_add(root, ...)                            # §9.8  (or the IGP-shortcut variant)
+    corroborate the intra-area routes into the ptree and IP
+    empty the temporary intra-area list
+    destroy the graph unless CSPF kept it; destroy the hash table
+activate the area address ranges that now have routes
+inter_area_rtes_add(ASBR-Summary)   ; corroborate                     # type 4 first
+inter_area_rtes_add(Network-Summary); corroborate                     # then type 3
+transit_area_rtes_add(Network-Summary)                                # §10.5
+transit_area_rtes_add(ASBR-Summary)
+clear route entries with no valid next hop
+inter_area_external_rtes_add()      ; corroborate                     # type 5
+clear stale entries (v4 then v6)
+dirty_flag := false
+flush summary LSAs whose destinations are gone
+if this router is an ABR: generate the summary LSAs                   # §10.4
+```
+
+The ordering is load-bearing: type-4 routes must exist before type-5 LSAs can be costed, and the
+external pass must come after the "clear invalid entries" pass.
+
+### 9.8 Turning the shortest-path tree into routes (`ospf_rte_table_node_entries_add`)
+
+**VERIFIED** `[rte.ex]` lines 429–700, read in full.
+
+```
+for each vertex v in the graph's vertex vector (vector order):
+    lsa := v's LSA
+    if lsa.type is neither Network_Links nor Router_Links: continue
+    is_abr  := router-LSA B bit        # 0 for a network-LSA
+    is_asbr := router-LSA E bit
+    if lsa.type == Router_Links and not is_abr and not is_asbr: continue   # plain routers skipped
+    if v == root and not is_asbr: continue                                 # self skipped
+    if the LSA is a stub network of a LOCAL point-to-multipoint interface: continue
+    hops := next_hops(root, v)
+    if hops is empty: continue
+    cost := (int) path_cost(root, v)
+    if cost == -1: continue
+    case:
+      network-LSA:   dest := lsa.link_state_id masked with lsa.network_mask
+                     mask := lsa.network_mask
+                     dest_type := Network
+      router-LSA, is_abr:  dest := lsa.link_state_id (the router id)
+                           mask := /32
+                           dest_type := ABR ; if also is_asbr: additional := ASBR
+      router-LSA, is_asbr: dest := lsa.link_state_id ; mask := /32 ; dest_type := ASBR
+    nh, out_if := next_hop_of(hops[0])
+    if nh is INVALID: cost := OPC_INT_INFINITY        # keep the entry, let transit areas fix it
+    entry := entry_add(..., dest, mask, area_id, nh, out_if, path_type = Intra_Area, cost,
+                       adv_router = lsa.router_id)
+    add entry to the corroboration list unless an entry for the same (dest, mask, type) is there
+    admin := admin_intra_area / admin_inter_area / admin_external by entry.path_type
+    for i in 1 .. |hops|-1:                       # the remaining equal-cost paths
+        nh, out_if := next_hop_of(hops[i])
+        path_insert(entry, nh, out_if, adv_router, admin)
+    if dest_type == ABR and a virtual link to lsa.router_id exists through this area:
+        set the virtual interface's own and neighbour addresses from the first path
+        virtual interface cost := cost                 # inherited from the intra-area cost
+        if the virtual interface is not up: invoke it with Intf_Up
+```
+
+Consequences to copy:
+
+- **Only networks, ABRs and ASBRs get routing-table entries from the SPF tree.** A plain
+  intra-area router is a transit vertex, never a destination. Host routes to router IDs exist only
+  for ABRs and ASBRs.
+- **Equal-cost multipath** comes entirely from `prg_djk_next_hops_get` returning more than one
+  first-hop edge; OPNET imposes no maximum and does not sort the paths. The IP layer then picks a
+  next hop among them (in our port, with probability proportional to `1/metric`, see
+  `sim/docs/ip.md`).
+- The `/32` mask for ABR/ASBR entries is built with `inet_smask_from_length_create(IPC_ADDR_STR_LEN)`
+  and `IPC_ADDR_STR_LEN` is **32** — a string-length constant used as a prefix length. The result
+  is the intended /32, but only by coincidence. **VERIFIED** `[rte.ex]`,
+  `include/ip_addr_v4.h:32`.
+- An unreachable next hop does not delete the entry; the cost is set to `OPC_INT_INFINITY` so the
+  transit-area pass can still improve it.
+
+### 9.9 Next hop from an edge (`ospf_rte_table_node_next_hop_get`)
+
+**VERIFIED** `[rte.ex]` line 705 onwards (read). It takes the edge's far vertex, and from the
+router-LSA link entry stored as the edge's client state derives the neighbour's interface address
+and the local outgoing interface index. For a transit-net link the mesh edge created in §9.3 is what
+makes the far end a router, so the next hop is that router's interface address on the transit
+network.
+
+### 9.10 Cost formula and reference bandwidth (summary)
+
+```
+interface cost = configured Cost, if not "Auto Calculate"
+               = clamp(1, 65535, floor(Reference Bandwidth[bit/s] / interface bandwidth[bit/s]))
+```
+
+with `Reference Bandwidth` default **100 Mbps = 1e8 bit/s** and the interface bandwidth taken from
+IP's per-interface `bandwidth` user metric, which is configured in **kbit/s** and multiplied by
+1000. **VERIFIED** `[intf.c] [attr]`. Worked values: 10 Mbit/s → 10, 100 Mbit/s → 1,
+1 Gbit/s → 1 (clamped up from 0), 1.544 Mbit/s → 64, 64 kbit/s → 1562.
+
+Loopback links cost **1**, or **0** when IP's `vendor_name` is the literal string
+`"Juniper Networks"`. **VERIFIED** `[area.ex]`.
+
+### 9.11 LSDB export
+
+Two debug paths, both producing the same text through `ospf_lsa_print`:
+`ospf_lsdb_ltrace_print` (trace tag `ospf_ls_database`, a 256 KiB buffer, line by line) and
+`ospf_lsdb_export_print` → `ospf_lsdb_export_log_write` (notification log category Protocol,
+subcategory `LSDB_Export`, buffer cap `OSPFC_MAX_LSDB_LEN` = 1 MiB). The per-LSA line is
+`LSA Type: <name>, Link State ID: <a>, Adv Router ID: <b> Sequence Number: <n>, LSA Age: <n|MaxAge>`
+followed by the type-specific body and a blank line. **VERIFIED** `[lsa.ex]`.
+
+---
+
+## 10. Areas, summarisation, external routes, virtual links
+
+### 10.1 The area object
+
+An area is a C structure, not a process (§1). **VERIFIED** `[defs.h]`. Beyond the LSA lists
+(§9.1) it holds: `area_id`, `area_index` (a contiguous index for the per-area statistics, mapped
+through `global_ospf_area_table`), `area_type`, `default_cost`, `interface_list_ptr`,
+`virtual_link_list_ptr`, `address_list_ptr` (the advertised ranges), `hidden_addr_list_ptr` (the
+ranges *not* advertised), `loopback_intf_list_ptr`, `transit_capability`, `parent_router_ptr`,
+`cost_graph_ptr`, and the two MinLSInterval regeneration event handles.
+
+`OspfT_Area_Range` is `{ InetT_Address_Range* addr_range_ptr; Boolean active; }`; `active` is
+recomputed every SPF run by `ospf_rte_table_areas_deactivate` / `..._activate`, which mark a range
+active iff the routing table has at least one entry inside it. Only active ranges are summarised.
+**VERIFIED** `[defs.h] [rte.ex]`.
+
+### 10.2 Area types actually implemented
+
+`OspfT_Area_Type` has exactly three values: `Normal` = 0, `Stub` = 1, `Totally_Stub` = 2.
+**VERIFIED** `[defs.h]`, whose comment says in so many words that the NSSA and NSSA-Totally-Stub
+enumerants are deliberately absent because those area types are not supported, and that the enum
+values match the attribute's symbol values.
+
+| behaviour | Normal | Stub | Totally Stub |
+|---|---|---|---|
+| E bit set in Hello and DD `options` | yes | no | no |
+| router-LSA E (ASBR) bit may be set | yes | **never** | **never** |
+| ABR injects a default Summary-LSA (type 3, 0.0.0.0/0, cost = the area's `default_cost`) | no | **yes** | **yes** |
+| other type-3 summaries flooded in | yes | yes | **no** |
+| type-5 AS-external LSAs flooded in | yes | no (not modelled as a filter — see below) | no |
+
+**VERIFIED** `[area.ex]` (the ASBR-bit suppression), `[rte.ex]` `ospf_rte_table_summary_lsa_generate`
+(the default summary and the `continue` that skips all other summaries in a Totally Stub area),
+`[proc.c]` (the Hello E-bit consistency check).
+
+The Hello/DD E-bit check is strict in both directions: a Hello whose E bit is set arriving on an
+interface in a Stub or Totally Stub area is **dropped with a warning**, and so is a Hello whose E
+bit is clear arriving on an interface in a Normal area. **VERIFIED** `[proc.c]`
+`ospf_hello_message_rcvd`. In `Exchange`, `Loading` and `Full`, a DD whose `options` differ from
+the value recorded for the neighbour raises `Seq_Num_Mismatch`. **VERIFIED** `[proc.c]`.
+
+### 10.3 NSSA: configurable in the GUI, absent from the model
+
+The `Area Type` attribute offers five symbols — `Normal`, `Stub Area`, `Totally Stub Area`,
+`Not-So-Stubby-Area (NSSA)`, `NSSA Totally Stub Area` — with per-symbol help text describing
+type-7 LSAs. **VERIFIED** `[attr]`. But:
+
+- `OspfT_Area_Type` stops at 2, so selecting NSSA yields an `area_type` of 3 or 4 that matches
+  **none** of the model's comparisons: such an area behaves like a Normal area everywhere except
+  that `area_type != OspfC_Area_Type_Normal` suppresses the E bit, which makes every Hello it
+  sends be rejected by Normal-area neighbours and vice versa;
+- there is no type-7 LSA: `OspfT_Lsa_Type` value 7 is the v3 `Inter_Area_Router` LSA, and
+  `ospf_lsa_create` fatal-errors on any type outside 1–5 for v2;
+- `grep -rin nssa` over the whole OSPF source finds **only the two comment lines in
+  `ospf_defs.h`** — no translation code, no `Redistribute into NSSA` handling.
+
+**VERIFIED** `[defs.h] [lsa.h] [lsa.ex]`, directory-wide grep. Our port should refuse an NSSA
+configuration outright rather than reproduce this.
+
+### 10.4 Summarisation and summary-LSA origination
+
+`ospf_rte_table_summary_lsa_generate(router, family)`, run at the end of every SPF **only when the
+router is an ABR**. **VERIFIED** `[rte.ex]` lines 5934–6080 (read) and the call site in
+`ospf_rte_table_calc`.
+
+```
+for each area of the router (area-list order):
+    if area.type in {Stub, Totally_Stub}:
+        build a type-3 LSA: link_state_id = 0.0.0.0, network_mask = 0.0.0.0,
+                            network_cost = area.default_cost
+        install it, flood it into the area
+        if area.type == Totally_Stub: continue        # nothing else is summarised into it
+    candidates := ospf_area_summary_lsa_generate(area_list, area.area_id, router_id)
+    for each routing-table entry (prefix-tree order; a prefix with several routes is walked
+            from the end of its route list backwards):
+        originate a type-3 summary into THIS area iff
+            entry.route_dest_type == Network
+            and entry.area_id != area.area_id          # never summarise an area into itself
+            and entry.path_type is neither Type_1_External nor Type_2_External
+        inter-area entries are always summarised;
+        intra-area entries are summarised according to the area's configured address ranges
+    ... and type-4 (ASBR-Summary) LSAs for entries whose dest type is ASBR
+```
+
+`ospf_rte_table_summary_lsa_flush(router, version)` runs **before** the generation pass and
+MaxAge-flushes summary LSAs this router originated whose destination is no longer reachable.
+**VERIFIED** `[rte.ex]` line 5800 onwards.
+
+The configuration side is the `Area Summarization` table: per area a list of ranges with
+`Address`, `Subnet Mask/Prefix Length` and `Status`, where `Status` decides whether the range goes
+on `address_list_ptr` (advertise the aggregate) or `hidden_addr_list_ptr` (advertise nothing).
+**VERIFIED** `[v2.c]` lines 1584–1650, `[attr]`.
+
+### 10.5 Inter-area routes
+
+`ospf_rte_table_inter_area_rtes_add(router, …, summary_lsa_type, …)`. **VERIFIED** `[rte.ex]` lines
+1008–1760 (header, area selection and the cost arithmetic read).
+
+- **Which area's summaries are read**: if the router is an ABR, **only the backbone area's**;
+  otherwise the single active area's. If the router is an ABR with no backbone attachment, no
+  inter-area routes are added at all. **VERIFIED** `[rte.ex]`.
+- **Cost**: `inter_area_cost = cost(ABR entry) + summary_lsa.network_cost`, where the ABR entry is
+  the routing-table entry for the LSA's advertising router. When no such entry exists the cost is
+  set to `OPC_INT_INFINITY` so that the transit-area pass can still fix it.
+  **VERIFIED** `[rte.ex]`.
+- Entries get `path_type = Inter_Area` and therefore administrative distance
+  `admin_inter_area` (default 110).
+
+`ospf_rte_table_transit_area_rtes_add(router, cmn_table, summary_lsa_type)` is RFC 2328 §16.3: for
+each **transit** area attached to this router (an area whose `transit_capability` was set because a
+router-LSA in it had the V bit), look for a shorter path to an already-known inter-area destination
+through that area and replace the entry if one exists. Run twice, for type-3 then type-4.
+**VERIFIED** `[rte.ex]` line 1760 onwards and the call sites in `ospf_rte_table_calc`.
+
+### 10.6 External routes and the E1/E2 metric types
+
+`ospf_rte_table_inter_area_external_rtes_add`. **VERIFIED** `[rte.ex]` lines 1950–2140, read.
+
+```
+for each AS-external LSA on the router-wide list (list order):
+    if lsa.router_id == our router id: continue                 # never use our own
+    fwd := lsa.forwarding_address
+    if fwd is 0.0.0.0:
+        base := the routing-table entry for the ADVERTISING ASBR (exact /32 match)
+    else:
+        base := the routing-table entry for the FORWARDING ADDRESS
+    if base does not exist: continue                             # ASBR unreachable
+    if metric type is Type_1 (E1):
+        cost      := base.cost + lsa.network_cost                # intra-AS cost IS added
+        path_type := Type_1_External
+    else                 (E2):
+        cost      := lsa.network_cost                            # intra-AS cost is NOT added
+        path_type := Type_2_External
+    add/replace the routing-table entry with that cost, next hops taken from `base`'s paths
+```
+
+Both external path types get administrative distance `admin_external` (default 110). The route tag
+is not modelled (§8.10), so OPNET cannot filter on it. **VERIFIED** `[rte.ex] [lsa.h]`.
+
+### 10.7 Origination of external routes
+
+Three sources, all producing type-5 LSAs:
+
+1. **`External Route Information`** rows: `Destination Address`, `Destination Mask`, `Cost`,
+   `Metric Type` (default `Type 2`), `Forwarding Address` (default `None` = 0.0.0.0). Read at init,
+   kept on `static_as_external_lsa_list_ptr`. **VERIFIED** `[v2.c]` lines 1253–1290, `[attr]`.
+2. **Redistribution** from other routing protocols, through the per-process `Redistribution`
+   attribute tree: `Default Metric` (default **"Not Configured"**, help text says the "Enabled"
+   shorthand applies metric **20**), per-protocol rows for Directly Connected, Static, IGRP, EIGRP,
+   IS-IS, BGP, RIP (each default `Redistribute w/ Default`), `Metric`, `Metric Type`,
+   `Route Map / Route Policy`, and `Redistribution Limit`. The redistribution interrupt is
+   `IPC_EXT_RTE_REMOTE_INTRPT_CODE` and is cached when it arrives before `Start Time` (§4).
+   **VERIFIED** `[v2.c]` lines 992–1215, `[proc.c]`, `[attr]`.
+3. **Default route origination**, per process: `Default Route Information.Status` with symbols
+   `Do not Originate` (default), `Originate` and `Originate Always`, plus `Metric` (default 1,
+   symbol 20 offered) and `Metric Type` (default `External Type 2`). The attribute's own help text
+   states: **"Only 'Originate Always' is supported in Discrete Event Simulation (DES). LSAs will
+   not be originated if the status is set to 'Originate'."** — i.e. the conditional form is a
+   no-op. **VERIFIED** `[attr]`, and `[v2.c]` reads `Status`, `Metric`, `Metric Type` with the
+   constants `OSPFC_DEFAULT_ROUTE_DO_NOT_ORIGINATE/_ORIGINATE/_ORIGINATE_ALWAYS` = 0/1/2.
+
+`ospf_default_route_lsa_originate` (**VERIFIED** `[proc.c]` lines 4756–4860): first
+`ospf_asbr_announcement_originate` — which re-originates the router-LSA with the ASBR bit into
+every connected area, **once per node**, guarded by
+`router.options & OSPFC_MSG_ROUTER_LINKS_ASBR_SET` — then one type-5 LSA for 0.0.0.0/0 with
+mask length 0, forwarding address 0.0.0.0, the configured metric and metric type; it is installed
+**once** (the list is router-wide) and then flooded into **every** connected area in turn.
+
+### 10.8 Virtual links
+
+Configuration: the per-process `Virtual Links` table, read at init. Attributes per row:
+`Transit Area`, `Neighbor Router ID`, `Retransmission Interval`, `Hello Interval`,
+`Router Dead Interval`. **VERIFIED** `[v2.c]` lines 1707–1770, and the defaults in `[attr]`
+(the virtual-link timer defaults appear at the same offsets as the interface ones:
+Hello 10 s, Dead 40 s, Retransmission 5 s).
+
+Data: `OspfT_Virtual_Link_Info { neighbor_router_id; transit_area_ptr; virtual_ospf_intf_ptr;
+virtual_interface_up; }`. **VERIFIED** `[defs.h]`.
+
+Lifecycle (**VERIFIED** `[vl.ex] [vintf.c] [rte.ex]`):
+
+1. At init, for each configured row a **virtual `OspfT_Interface`** is created with
+   `interface_type = Virtual_Link`, put on the **backbone** area's interface list, and given a
+   process of model `ospf_virtual_interface_v2`. The process is first invoked with `Intf_Down`, so
+   it initialises and sits in `Down`.
+2. During each SPF, when an **ABR entry** is added whose router id matches a configured virtual
+   link's `Neighbor Router ID` *through the transit area*, OPNET reads the first Dijkstra path to
+   that ABR, calls `ospf_virtual_link_intf_addresses_set` to fill in the virtual interface's own
+   address and the virtual neighbour's address, sets the **virtual interface's cost to the
+   intra-area path cost**, and — if the link was not up — invokes the virtual interface with
+   `Intf_Up`.
+3. `ospf_virtual_link_endpoint_check(area)` returns true iff some virtual link through that area is
+   up **and** its single neighbour is in `Full`; that is what sets the V bit in the router-LSA.
+
+The `ospf_virtual_interface_v2` FSM has **3 states**. **VERIFIED** `[vintf.c]`:
+
+| # | state | kind | entry actions | transitions |
+|---|---|---|---|---|
+| 0 | `Down` | unforced | `oper_state := Down`; `virtual_link.virtual_interface_up := false`; cancel the hello timer; if the event was `Intf_Down`, invoke the single neighbour with `Kill_Nbr`. **Exit executive**: arm the hello timer at `now + hello_interval` (**no jitter**) | `INTERFACE_UP` → `Point to Point` (tr_0) |
+| 1 | `Point to Point` | unforced | `oper_state := Pt_To_Pt`; `virtual_link.virtual_interface_up := true` | `INTERFACE_DOWN` → `Down` (tr_63) |
+| 2 | `Init` | forced, no label | read the invoke-info, initialise | forced default → `Down` (tr_61) |
+
+Note the virtual interface's hello timer has **no jitter at all**, unlike the physical one (§5.6,
+§5.7). **VERIFIED** `[vintf.c]`.
+
+Packets for a virtual link are recognised by `ospf_rcvd_pkt_header_check`: when the packet's area
+id is the **backbone** while the receiving interface belongs to another area, and the router has at
+least two areas, the packet is accepted for the virtual interface; a router with fewer than two
+areas writes the header-mismatch log and drops it. **VERIFIED** `[proc.c]` lines 4038–4130.
+
+An adjacency over a virtual link is always formed (`adj_eval` returns true for
+`Virtual_Link`, §6.3), the router-LSA carries it as a type-4 `Virtual_Link` entry with
+`link_id` = the neighbour's router ID and `link_data` = the virtual interface's address (§8.7), and
+when such a neighbour changes to/from `Full` a router-LSA is also originated in the **transit
+area** (§6.10).
+
+---
+
+## 11. Authentication, graceful restart, demand circuits
+
+### 11.1 Authentication: not modelled at all
+
+**VERIFIED** by exhaustive grep. `grep -ril 'authenticat\|auth_type\|md5'` over
+`~/opnet_std/std/ospf/` and `~/opnet_std/std/include/ospf*.h` matches exactly **one** file,
+`include/ospf_pkt_sup.h`, and exactly **one** line in it — a comment stating that the packet-field
+structures model only the fields the model actually uses and that authentication information is
+therefore not included.
+
+Consequences:
+
+- no `AuType` and no 64-bit authentication field in any packet structure; the 184-bit
+  `header info` field silently accounts for those bytes;
+- no `Authentication` attribute anywhere in the OSPF attribute tree (the attribute dump in `[attr]`
+  contains no such name);
+- no per-area or per-interface authentication configuration, no key ids, no MD5 sequence numbers,
+  and no "authentication failure" drop path.
+
+An implementation that adds authentication will diverge from OPNET only in packet size, so our port
+should model the bytes (they are already inside the 24-byte header) and treat authentication as a
+documented non-feature.
+
+### 11.2 Graceful restart / NSF: not modelled
+
+**VERIFIED** by grep: `grep -in 'graceful\|hitless\|\bnsf\b'` over `ospf/*.c` and
+`include/ospf*.h` returns nothing. There are no grace LSAs, no restart signalling and no
+"restart in progress" state. What OPNET does have instead is a **failure/recovery** path:
+
+- the root process takes `OPC_INTRPT_FAIL` / `OPC_INTRPT_RECOVER` and calls `ospf_fail_recover()`
+  (§3); the per-process FSM has its own `FAILURE_OR_RECOVERY` arc into
+  `ospf_failure_recovery()` (§4). **VERIFIED** `[v2.c] [proc.c]`;
+- the `Import_rte_table` state explicitly **disables** both interrupt types, so a node whose
+  routing table is imported from a file never reacts to failure or recovery.
+  **VERIFIED** `[v2.c]`.
+
+### 11.3 Demand circuits: a GUI attribute with no behaviour
+
+The per-area attribute tree contains `Demand Circuit` with symbols `Not Configured` (default),
+`Disabled`, `Enabled` and Cisco-style help text. **VERIFIED** `[attr]`. But the string
+`"Demand Circuit"` does not appear in any `op_ima_obj_attr_get` call in `[v2.c]` or `[proc.c]`
+(the full list of attribute names actually read is in §12), there is no DoNotAge handling, and
+since LSAs never age at all (§8.4) the feature would have nothing to suppress. Treat it as
+unimplemented. Likewise `MPLS LDP Sync` (`Not Configured` / `Disabled` / `Enabled`) is present in
+the attribute tree and not read by the v2 code paths.
+
+### 11.4 What *is* modelled instead of these features
+
+- **`OSPF Sim Efficiency`** (simulation attribute, boolean) together with **`OSPF Stop Time`**
+  (simulation attribute, seconds): once `now` passes the stop time, Hellos, the hello timer
+  reschedule, the inactivity timer, the message and LSA retransmission timers and the routing-table
+  calculation all stop, and packets handed to `ospf_neighbor_message_send` are destroyed instead of
+  sent. A notification log entry (`ospfnl_sim_eff_enabled`) explains this. **VERIFIED** `[intf.c]
+  [nbr.c] [nbr.ex] [proc.c] [log.ex]`.
+- **`IP Routing Table Export/Import`** (simulation attribute, read once by the root process): when
+  it says IMPORT, the root process enters `Import_rte_table` and OSPF is inert for the whole run.
+  **VERIFIED** `[v2.c]`.
+- **`LSP Routing Protocol`** (simulation attribute) and the CSPF/MPLS hooks
+  (`cspf_rte_compute`, `"CSPF Graph"`, the TE metric and resource classes in the router-LSA link
+  entries, `ip_te_significant_change_notify_register` with factor 10.0). **VERIFIED** `[v2.c]
+  [nbr.c] [cspf.ex]`.
