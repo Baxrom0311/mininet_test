@@ -1350,7 +1350,7 @@ void load_tpal_addresses(const Network& net, AppsEnv& env) {
     }
 }
 
-void load_tpal_services(const Network& net, AppsEnv& env) {
+void load_tpal_services(Network& net, AppsEnv& env) {
     for (const auto& m : net.modules()) {
         if (m->attrs().process_model != "gna_clsvr_mgr") continue;
         const ObjId app = m->objid();
@@ -1372,9 +1372,8 @@ void load_tpal_services(const Network& net, AppsEnv& env) {
         // Skip a service whose transport no interface child implements, exactly as the
         // run-time SERV_REG handler does.
         const tpal::TpalRoot* root = nullptr;
-        if (const process::ProcessorModule* tm = net.module(tpal))
-            root = dynamic_cast<const tpal::TpalRoot*>(
-                const_cast<process::ProcessorModule*>(tm)->process(tm->root()));
+        if (process::ProcessorModule* tm = net.module(tpal))
+            root = dynamic_cast<const tpal::TpalRoot*>(tm->process(tm->root()));
 
         for (ObjId row : rows(net, app, "Services")) {
             const std::string name = rstr(net, row, "Name");
