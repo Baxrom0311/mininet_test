@@ -73,8 +73,8 @@ Model make_model() {
     s.overrides.push_back(Override{TargetKind::Link, "l1", "delay", Value::real(0.005)});
     s.overrides.push_back(Override{TargetKind::Node, "h1", "src.count", Value::integer(3)});
     s.statistics.push_back(StatSelection{"*", "point-to-point.throughput (bits/sec) -->", StatMode::Normal, true});
-    s.statistics.push_back(StatSelection{"h2", "Traffic Sink.End-to-End Delay (sec)", StatMode::Normal, true});
-    s.statistics.push_back(StatSelection{"h1", "Traffic Sink.End-to-End Delay (sec)", StatMode::Disabled, true});
+    s.statistics.push_back(StatSelection{"h2", "Traffic Sink.End-to-End Delay (seconds)", StatMode::Normal, true});
+    s.statistics.push_back(StatSelection{"h1", "Traffic Sink.End-to-End Delay (seconds)", StatMode::Disabled, true});
     b.scenario(s);
     auto m = b.build();
     if (!m) FAIL(m.error().to_string());
@@ -161,9 +161,9 @@ TEST_CASE("instantiate: round trip through .nlm bytes, attribute lookup, promoti
     REQUIRE_THAT(thr->scalar(net.run_start(), net.run_end()), WithinRel(24000.0, 1e-12));
     auto* back = net.stats().find("l1", "point-to-point.throughput (bits/sec) <--");
     REQUIRE_FALSE(back->vector_enabled());
-    REQUIRE(net.stats().find("h2.sink", "Traffic Sink.End-to-End Delay (sec)")->vector_enabled());
-    REQUIRE_FALSE(net.stats().find("h1.sink", "Traffic Sink.End-to-End Delay (sec)")->vector_enabled());
-    REQUIRE_THAT(net.stats().find("h2.sink", "Traffic Sink.End-to-End Delay (sec)")->samples().mean(), WithinRel(0.013, 1e-9));
+    REQUIRE(net.stats().find("h2.sink", "Traffic Sink.End-to-End Delay (seconds)")->vector_enabled());
+    REQUIRE_FALSE(net.stats().find("h1.sink", "Traffic Sink.End-to-End Delay (seconds)")->vector_enabled());
+    REQUIRE_THAT(net.stats().find("h2.sink", "Traffic Sink.End-to-End Delay (seconds)")->samples().mean(), WithinRel(0.013, 1e-9));
 }
 
 TEST_CASE("instantiate: options and errors", "[instantiate]") {

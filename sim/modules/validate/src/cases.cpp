@@ -53,10 +53,13 @@ ValidationCase ptp_link() {
     c.warmup_s = 10.0;
     c.stats = {
         stat("l1", "point-to-point.throughput (bits/sec) -->", Reduction::SumPerTime, "link throughput", "bits/sec",
-             EquivalenceBand{.absolute = 1e-6, .relative = 1e-9}, "...l1.point-to-point.throughput (bits/sec) -->",
-             "exact: 9000 packets of 1000 bits in the 90 s window"),
-        stat("r1.sink", "Traffic Sink.End-to-End Delay (sec)", Reduction::Mean, "end-to-end delay", "sec",
-             EquivalenceBand{.absolute = 1e-9}, "...r1.sink.Traffic Sink.End-to-End Delay (sec)",
+             EquivalenceBand{.absolute = 1e-6, .relative = 1e-9}, "...l1.point-to-point.throughput (bits/sec)->",
+             "exact: 9000 packets of 1000 bits in the 90 s window. The reference-side pattern is "
+             "UNVERIFIED: the direction suffix is spelled '->' (appended, no space) everywhere it is registered in "
+             "the installed standard models, while ' --> ' appears only in the human-readable annotation beside it; "
+             "the first real export settles which one the export carries, and re-parsing the staged file is cheap."),
+        stat("r1.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean, "end-to-end delay", "sec",
+             EquivalenceBand{.absolute = 1e-9}, "...r1.sink.Traffic Sink.End-to-End Delay (seconds)",
              "exact: 1 ms transmission + 2 ms propagation"),
     };
     c.opnet_scenario = "";
@@ -135,10 +138,17 @@ ValidationCase aloha_bus() {
     c.stats = {
         stat("mon.rx.channel [0]", "bus receiver.throughput (packets/sec)", Reduction::SumPerTime,
              "useful throughput", "packets/sec", EquivalenceBand{.relative = 0.03},
-             "...mon.rx.channel [0].bus receiver.throughput (packets/sec)", "G exp(-2G) / packet time"),
+             "...mon.rx.channel [0].throughput (packets/sec)",
+             "G exp(-2G) / packet time. The reference-side pattern is UNVERIFIED: the owner "
+             "'channel [0]' and the statistic 'throughput (packets/sec)' are both attested in the installed standard "
+             "models, but the composition is not - a promoted channel statistic is named "
+             "'<module>.channel [0].<statistic>' there with the model group ('point-to-point receiver', 'bus "
+             "receiver') kept as a separate field, so the alternative candidate is "
+             "'...mon.rx.channel [0].bus receiver.throughput (packets/sec)'."),
         stat("mon.rx.channel [0]", "bus receiver.packet loss ratio", Reduction::Mean, "loss ratio", "fraction",
-             EquivalenceBand{.relative = 0.02}, "...mon.rx.channel [0].bus receiver.packet loss ratio",
-             "1 - exp(-2G)"),
+             EquivalenceBand{.relative = 0.02}, "...mon.rx.channel [0].packet loss ratio",
+             "1 - exp(-2G). The reference-side pattern is UNVERIFIED for the same reason as the throughput above; "
+             "the alternative candidate is '...mon.rx.channel [0].bus receiver.packet loss ratio'."),
     };
     c.opnet_note =
         "Equivalent reference scenario: a bus link with N transmit-only stations and one "

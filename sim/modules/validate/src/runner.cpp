@@ -181,7 +181,7 @@ model::Model build_ptp_model(const Params& p, double duration_s) {
         sc.statistics.push_back(
             model::StatSelection{l_name, "point-to-point.throughput (bits/sec) -->", model::StatMode::Normal, true});
         sc.statistics.push_back(
-            model::StatSelection{r_name, "Traffic Sink.End-to-End Delay (sec)", model::StatMode::Normal, true});
+            model::StatSelection{r_name, "Traffic Sink.End-to-End Delay (seconds)", model::StatMode::Normal, true});
     }
     b.scenario(sc);
     auto m = b.build();

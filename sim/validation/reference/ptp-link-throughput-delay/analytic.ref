@@ -13,4 +13,4 @@ meta author netlab validate module, 2026-12-09
 
 value "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 100000
 
-value "r1.sink|Traffic Sink.End-to-End Delay (sec)|mean" 0.0030000000000000001
+value "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 0.0030000000000000001

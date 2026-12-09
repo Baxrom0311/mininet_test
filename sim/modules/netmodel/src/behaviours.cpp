@@ -25,7 +25,7 @@ void Forwarder::on_packet(ModuleContext& c, unsigned, packet::Packet p) {
 
 void Sink::setup(ModuleSetup& s) {
     pk_stat_ = &s.stat("Traffic Sink.Traffic Received (packets/sec)", StatKind::SumPerTime);
-    delay_stat_ = &s.stat("Traffic Sink.End-to-End Delay (sec)", StatKind::Sample);
+    delay_stat_ = &s.stat("Traffic Sink.End-to-End Delay (seconds)", StatKind::Sample);
 }
 
 void Sink::on_packet(ModuleContext& c, unsigned, packet::Packet p) {

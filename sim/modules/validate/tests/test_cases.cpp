@@ -3,10 +3,12 @@
 // computed from each case's own parameters.
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/reference.hpp"
@@ -28,7 +30,7 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
     if (c.id == "ptp-link-throughput-delay") {
         const double bits = p.at("packet_bits");
         out["l1|point-to-point.throughput (bits/sec) -->|sum-per-time"] = bits / p.at("interval_s");
-        out["r1.sink|Traffic Sink.End-to-End Delay (sec)|mean"] = bits / p.at("link_rate_bps") + p.at("prop_delay_s");
+        out["r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = bits / p.at("link_rate_bps") + p.at("prop_delay_s");
     } else if (c.id == "mm1-queue") {
         const double lambda = p.at("lambda");
         const double size = p.at("mean_size_bits");
@@ -232,4 +234,52 @@ TEST_CASE("a case definition that cannot be compared is refused", "[validate][ca
         REQUIRE_FALSE(missing.has_value());
         CHECK(missing.error().message.find("'b'") != std::string::npos);
     }
+}
+
+TEST_CASE("the statistic names we compare are the attested spellings", "[validate][cases]") {
+    // The whole point of using the reference simulator's own spellings is that a captured export
+    // lines up with our owners and names without a translation table. A near miss - "(sec)" where
+    // the standard sink registers "(seconds)" - would make the pattern match nothing in a real
+    // export and the first capture abort with NotFound, and it would publish one statistic of ours
+    // under two names. These are the spellings read off the installed standard models (read-only,
+    // ~/opnet_std/std: base/sink.pr.c registers the five sink statistics local and global,
+    // traf_gen/simple_source.pr.m the two generator ones), so a new case cannot reintroduce one.
+    const std::vector<std::string> attested{
+        "Traffic Sink.Traffic Received (bits)",
+        "Traffic Sink.Traffic Received (bits/sec)",
+        "Traffic Sink.Traffic Received (packets)",
+        "Traffic Sink.Traffic Received (packets/sec)",
+        "Traffic Sink.End-to-End Delay (seconds)",
+        "Generator.Traffic Sent (bits)",
+        "Generator.Traffic Sent (bits/sec)",
+        "Generator.Traffic Sent (packets)",
+        "Generator.Traffic Sent (packets/sec)",
+    };
+    const auto is_attested = [&](const std::string& name) {
+        return std::find(attested.begin(), attested.end(), name) != attested.end();
+    };
+    const auto guarded = [](const std::string& name) {
+        return name.starts_with("Traffic Sink.") || name.starts_with("Generator.");
+    };
+
+    std::size_t checked = 0;
+    for (const auto& c : builtin_cases().all())
+        for (const auto& t : c.stats) {
+            if (guarded(t.key.name)) {
+                INFO(c.id << " / " << t.key.to_string());
+                CHECK(is_attested(t.key.name));
+                ++checked;
+            }
+            // The same for the reference-side pattern: its last items are owner-qualified, so
+            // check the tail that starts at the guarded prefix.
+            for (const char* prefix : {"Traffic Sink.", "Generator."}) {
+                const std::size_t at = t.opnet_pattern.find(prefix);
+                if (at == std::string::npos) continue;
+                const std::string tail = t.opnet_pattern.substr(at);
+                INFO(c.id << " / pattern " << t.opnet_pattern);
+                CHECK(is_attested(tail));
+                ++checked;
+            }
+        }
+    CHECK(checked >= 6);  // the ready cases alone contribute this many
 }

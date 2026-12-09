@@ -69,10 +69,10 @@ std::vector<std::string> expected_names() {
     // processor-local statistics of the behaviours used
     v.push_back("A.src|Traffic Source.Traffic Sent (packets/sec)");
     v.push_back("A.sink|Traffic Sink.Traffic Received (packets/sec)");
-    v.push_back("A.sink|Traffic Sink.End-to-End Delay (sec)");
+    v.push_back("A.sink|Traffic Sink.End-to-End Delay (seconds)");
     v.push_back("B.src|Traffic Source.Traffic Sent (packets/sec)");
     v.push_back("B.sink|Traffic Sink.Traffic Received (packets/sec)");
-    v.push_back("B.sink|Traffic Sink.End-to-End Delay (sec)");
+    v.push_back("B.sink|Traffic Sink.End-to-End Delay (seconds)");
     return v;
 }
 }  // namespace
@@ -119,11 +119,11 @@ TEST_CASE("statistics kinds, vectors and results writing", "[statistics]") {
     la.data_rate_bps = 1e6;
     la.delay = SimTime::from_ms(1);
     REQUIRE(net.add_ptp_link("l", Endpoint{a.node, a.tx, a.rx}, Endpoint{b.node, b.tx, b.rx}, la));
-    net.request_vectors("B", "Traffic Sink.End-to-End Delay (sec)");  // node pattern matches "B.sink"
+    net.request_vectors("B", "Traffic Sink.End-to-End Delay (seconds)");  // node pattern matches "B.sink"
     net.request_vectors("l", "point-to-point.utilization -->");
     REQUIRE(run_network(net, SimTime::from_ms(100)));
 
-    auto* delay = net.stats().find("B.sink", "Traffic Sink.End-to-End Delay (sec)");
+    auto* delay = net.stats().find("B.sink", "Traffic Sink.End-to-End Delay (seconds)");
     REQUIRE(delay != nullptr);
     REQUIRE(delay->kind() == StatKind::Sample);
     REQUIRE(delay->vector_enabled());
@@ -155,12 +155,12 @@ TEST_CASE("statistics kinds, vectors and results writing", "[statistics]") {
     const auto* sc = rr->scalars().find("l", "point-to-point.throughput (bits/sec) -->");
     REQUIRE(sc != nullptr);
     REQUIRE_THAT(sc->value, WithinRel(400000.0, 1e-12));
-    const auto* ds = rr->scalars().find("B.sink", "Traffic Sink.End-to-End Delay (sec)");
+    const auto* ds = rr->scalars().find("B.sink", "Traffic Sink.End-to-End Delay (seconds)");
     REQUIRE(ds != nullptr);
     REQUIRE(ds->stat.has_value());
     REQUIRE(ds->stat->count() == 5);
     REQUIRE(rr->scalars().find("l", "point-to-point.throughput (bits/sec) <--") == nullptr);  // never written: no samples
-    auto vec = rr->open_vector("B.sink", "Traffic Sink.End-to-End Delay (sec)");
+    auto vec = rr->open_vector("B.sink", "Traffic Sink.End-to-End Delay (seconds)");
     REQUIRE(vec.has_value());
     REQUIRE(vec->size() == 5);
     REQUIRE(vec->at(0).first == SimTime::from_ms(9).ps());
@@ -223,6 +223,6 @@ TEST_CASE("statistic registration scales to thousands of nodes", "[statistics][p
     REQUIRE(net.attach(sim, part));
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     REQUIRE(net.stats().size() > 80000);
-    REQUIRE(net.stats().find("h1999.sink", "Traffic Sink.End-to-End Delay (sec)") != nullptr);
+    REQUIRE(net.stats().find("h1999.sink", "Traffic Sink.End-to-End Delay (seconds)") != nullptr);
     REQUIRE(secs < 20.0);  // generous for sanitizer builds on a loaded machine; quadratic registration takes minutes
 }
