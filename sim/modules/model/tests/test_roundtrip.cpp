@@ -3,6 +3,9 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <string>
+
+#include <unistd.h>
 
 #include "test_helpers.hpp"
 
@@ -70,7 +73,13 @@ TEST_CASE("empty model round-trips", "[model][roundtrip]") {
 
 TEST_CASE("file helpers and unaligned buffers", "[model][roundtrip]") {
     const Model m = nlmtest::make_sample_model();
-    const auto path = (std::filesystem::temp_directory_path() / "netlab_model_test.nlm").string();
+    // One file per process: this test writes it, deletes it and then expects an I/O error, so a
+    // sibling test binary sharing the path (the GCC and the Clang build of this suite, say)
+    // would make either run fail. The netmodel and process suites key their temporary paths on
+    // the pid the same way.
+    const auto path = (std::filesystem::temp_directory_path() /
+                       ("netlab_model_test_" + std::to_string(static_cast<long>(::getpid())) + ".nlm"))
+                          .string();
     REQUIRE(write_file(m, path).has_value());
     auto back = load_file(path);
     REQUIRE(back.has_value());
