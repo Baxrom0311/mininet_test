@@ -263,6 +263,16 @@ struct Fixture {
         eng->hello_process(r.src_addr, r.intf_index, *rx.params);
     }
 
+    // Lets a neighbour's hold timer expire and runs the hold-timeout handler, which is how a
+    // neighbour is lost without the interface going down (spec 6.4).
+    void expire_neighbour(std::int32_t intf, std::string_view address) {
+        const Interface& f = eng->interfaces().at(intf);
+        const auto i = f.neighbour_index(addr(address));
+        if (!i.has_value()) return;
+        host.fire(f.neighbours[*i].hold_timer.id);
+        eng->neighbor_down_process(eng->hold_code(intf));
+    }
+
     // A route TLV as a neighbour would advertise it.
     static RouteTlv tlv(std::string_view dest, unsigned length, std::string_view next_hop, double cost,
                         double delay = 0, double bandwidth = 0, int hops = 0) {
