@@ -1137,10 +1137,12 @@ void BridgeProtocolEntity::port_state_and_role_selection(bool skip_roles) {
             p.recent_root_set = false;
         }
         if (pi->state != PortState::Forwarding && !p.sync && (p.agreed || p.oper_edge)) {
-            // An agreed (or edge) port transitions rapidly, as soon as no recent root port can
-            // still be forwarding.
-            if (recent_root_while(p.port_no, now) <= kPrecisionRecovery || designated_root_ == bridge_id_ ||
-                root_forwards) {
+            // An agreed (or edge) port transitions rapidly, as soon as its own recent-root timer
+            // has expired (or we are the root bridge, or the root port already forwards).
+            const bool own_expired =
+                !p.recent_root_set ||
+                p.recent_root_time + fd <= now + SimTime::from_seconds(kPrecisionRecovery);
+            if (own_expired || designated_root_ == bridge_id_ || root_forwards) {
                 stop_timer(fd_code(p.port_no));
                 p.fd_running = false;
                 stop_timer(desig_fwd_code(p.port_no));
