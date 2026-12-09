@@ -501,4 +501,43 @@ TEST_CASE("regression: invalidating one prefix leaves the other prefixes' flows 
     }
 }
 
+TEST_CASE("regression: a locally installed routing-information record beats the registry lookup") {
+    // The registry-backed lookup walks every process in the network under a network-wide mutex,
+    // so the table's own record -- which phase 3 installs for every protocol it can resolve -- is
+    // consulted first and the registry is not reached at all (spec 8.3.1).
+    Fixture f;
+    f.add_local(0, "10.0.0.0", 24);
+    f.add_local(1, "10.0.1.0", 24);
+    std::size_t registry_calls = 0;
+    f.table().set_route_info_lookup([&registry_calls](RouteProcId) -> const RouteInfo* {
+        ++registry_calls;
+        return nullptr;
+    });
+    RouteInfo local;
+    local.inet_install_proc = [](void*, CommonRouteTable& t, const Prefix& prefix) {
+        AddRequest req;
+        req.prefix = prefix;
+        req.next_hop = h4("10.0.1.9");
+        req.port = PortInfo{1, 0};
+        req.proto = routeproc_id(RouteProto::Bgp);
+        req.admin_distance = 170;
+        return t.add(req).ok;
+    };
+    f.table().set_route_info(routeproc_id(RouteProto::Bgp), local);
+    const Prefix p = p4("172.16.0.0", 16);
+    REQUIRE(f.install(p, h4("10.0.0.1"), RouteProto::Rip, 120).outcome == AddOutcome::Created);
+    REQUIRE(f.install(p, h4("10.0.1.1"), RouteProto::Bgp, 170).outcome == AddOutcome::Backed);
+    REQUIRE(f.table().route_delete(p, routeproc_id(RouteProto::Rip)));
+    CHECK(registry_calls == 0);
+    REQUIRE(f.table().find(p) != nullptr);
+    CHECK(f.table().find(p)->admin_distance == 170);
+
+    // A protocol with no local record does fall back to the registry, exactly once.
+    const Prefix q = p4("192.0.2.0", 24);
+    REQUIRE(f.install(q, h4("10.0.0.1"), RouteProto::Rip, 120).outcome == AddOutcome::Created);
+    REQUIRE(f.install(q, h4("10.0.1.1"), RouteProto::Isis, 200).outcome == AddOutcome::Backed);
+    REQUIRE(f.table().route_delete(q, routeproc_id(RouteProto::Rip)));
+    CHECK(registry_calls == 1);
+}
+
 }  // namespace netlab::rtesupport::testing

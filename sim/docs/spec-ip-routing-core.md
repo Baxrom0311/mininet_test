@@ -1069,6 +1069,15 @@ is filled per protocol while waking them, and IP's own record handle is stored a
 handle]. The quoted form for OSPF and EIGRP is VERIFIED on the *lookup* side only; UNVERIFIED on
 the publication side.
 
+Note what the handle struct buys: the registry **discovery** runs once per protocol per node, while
+the protocols are woken, and a promotion then only reads an attribute off a handle it already
+holds. A discovery walks every process registered in the whole simulation under one network-wide
+lock, so an implementation that discovers per promotion pays O(processes in the simulation) for
+every withdrawal that has a backup — which is what a convergence storm consists of. Our
+implementation installs the record it can resolve locally in phase 3 and consults that first, and
+memoises a successful registry discovery per protocol; a *failed* one is not memoised, because the
+owner's process may simply not have reached its own phase 3 yet.
+
 #### 8.3.2 Which install procedure is called
 
 | Owner | Form | Arguments |

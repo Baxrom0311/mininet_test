@@ -560,12 +560,12 @@ void CommonRouteTable::rte_list_entry_delete(RouteEntry& e, RouteProcId proto) {
             std::format("{}: {} lost its route to {}; a backup from {} does exist", cfg_.node_name,
                         proto_name(code_of(proto)), e.dest_prefix.to_string(), proto_name(code_of(b.route_proto))));
 
+        // The table's own record is consulted first: the registry lookup behind `route_info_`
+        // walks every process in the network under a network-wide mutex, and phase 3 already
+        // installs the records it can resolve locally (spec 8.3.1).
         const RouteInfo* info = nullptr;
-        if (route_info_) info = route_info_(b.route_proto);
-        if (info == nullptr) {
-            const auto it = route_infos_.find(b.route_proto);
-            if (it != route_infos_.end()) info = &it->second;
-        }
+        if (const auto it = route_infos_.find(b.route_proto); it != route_infos_.end()) info = &it->second;
+        if (info == nullptr && route_info_) info = route_info_(b.route_proto);
         const Prefix prefix = e.dest_prefix;
         if (info == nullptr) {
             error(std::format("{}: no routing-information record for {}; route to {} cannot be reinstalled",

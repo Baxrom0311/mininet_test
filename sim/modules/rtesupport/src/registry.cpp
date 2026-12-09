@@ -1,5 +1,7 @@
 #include "netlab/rtesupport/registry.hpp"
 
+#include <map>
+#include <memory>
 #include <utility>
 
 namespace netlab::rtesupport {
@@ -94,7 +96,15 @@ bool publish_static_routing_information(ProHandle self, ObjId node, RouteInfo in
 }
 
 RouteInfoLookup make_registry_route_info_lookup(ObjId node) {
-    return [node](RouteProcId id) -> const RouteInfo* {
+    // The discovery walks every process registered in the whole network under one network-wide
+    // mutex, so it costs O(processes in the simulation) per call -- and a convergence storm is
+    // exactly a run of promotions. The record is published once during phase 3 and never changes
+    // afterwards (spec 3.2, 8.3.1), so a hit is memoised and the discovery runs at most once per
+    // protocol per node. A miss is NOT memoised: the owner's process may simply not have reached
+    // phase 3 yet. The cache belongs to one node's table, which lives in one partition (22.20).
+    auto seen = std::make_shared<std::map<RouteProcId, const RouteInfo*>>();
+    return [node, seen](RouteProcId id) -> const RouteInfo* {
+        if (const auto hit = seen->find(id); hit != seen->end()) return hit->second;
         const std::string attr = routing_information_attr_name(id);
         const std::string_view name = protocol_registry_name(protocol_of(id));
         if (name.empty()) return nullptr;
@@ -103,7 +113,10 @@ RouteInfoLookup make_registry_route_info_lookup(ObjId node) {
         if (!handles || handles->size() != 1) return nullptr;
         auto value = oms::oms_pr_attr_get(handles->front(), attr);
         if (!value) return nullptr;
-        return route_info_store().get(node, attr);
+        const RouteInfo* info = route_info_store().get(node, attr);
+        // The store overwrites a record in place, so the pointer survives a re-publication.
+        if (info != nullptr) seen->emplace(id, info);
+        return info;
     };
 }
 
