@@ -34,8 +34,11 @@ struct Sample {
     double value = 0;
 };
 
-// Measurement window [start, end]. `start` discards the transient (warm-up); reductions that
-// divide by time divide by (end - start).
+// Measurement window [start, end). `start` discards the transient (warm-up); reductions that
+// divide by time divide by (end - start). The window is half-open at the top: a sample at exactly
+// `end` belongs to the next window, so a series aligned to the window edge is not counted once too
+// often (`last` and `time-average` are about the signal's level at the closing instant and do look
+// at a sample sitting exactly on `end`).
 struct Window {
     SimTime start;
     SimTime end;

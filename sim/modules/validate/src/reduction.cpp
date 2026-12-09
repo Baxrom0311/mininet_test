@@ -64,10 +64,22 @@ Result<double> reduce(Reduction r, const std::vector<Sample>& samples, const Win
         return fail(Errc::InvalidArgument, std::string(to_string(r)) + " needs a measurement window of positive length");
 
     // The series is sorted by time (every writer in this project appends in time order).
+    //
+    // The sample set of the window is half-open, [start, end): a sample at exactly `end` belongs
+    // to the next window. Closed at both ends it would hold one sample too many over a window
+    // whose length is end - start, and every reduction that divides by that length would come out
+    // high by 1/n whenever the series happens to be aligned to a window edge - a periodic source
+    // with warmup_s a multiple of its interval, say. The reference simulator's series is reduced
+    // by the same function, so both sides count the same set.
     const auto first = std::lower_bound(samples.begin(), samples.end(), w.start,
                                         [](const Sample& s, SimTime t) { return s.time < t; });
-    const auto last = std::upper_bound(samples.begin(), samples.end(), w.end,
-                                       [](SimTime t, const Sample& s) { return t < s.time; });
+    const auto last = std::lower_bound(samples.begin(), samples.end(), w.end,
+                                       [](const Sample& s, SimTime t) { return s.time < t; });
+    // `last` and `time-average` are about the *level* of the signal rather than about the sample
+    // set, and a signal is defined at the closing instant of the window, so they use the closed
+    // end. (For the time average the two agree anyway: a sample at `end` contributes no area.)
+    const auto last_closed = std::upper_bound(samples.begin(), samples.end(), w.end,
+                                              [](SimTime t, const Sample& s) { return t < s.time; });
     const std::size_t n = static_cast<std::size_t>(last - first);
 
     switch (r) {
@@ -93,19 +105,20 @@ Result<double> reduce(Reduction r, const std::vector<Sample>& samples, const Win
             return v;
         }
         case Reduction::Last: {
-            if (last == samples.begin()) return fail(Errc::Statistic, "no sample at or before the end of the window");
-            return (last - 1)->value;
+            if (last_closed == samples.begin())
+                return fail(Errc::Statistic, "no sample at or before the end of the window");
+            return (last_closed - 1)->value;
         }
         case Reduction::TimeAverage: {
             // Piecewise-constant signal. Its level at the window start is the value of the last
             // sample at or before the start, and 0 when there is none (the same convention the
             // netmodel statistics use: the signal is 0 until its first sample).
-            if (last == samples.begin())
+            if (last_closed == samples.begin())
                 return fail(Errc::Statistic, "no sample at or before the end of the window: time average undefined");
             double level = (first == samples.begin()) ? 0.0 : (first - 1)->value;
             double area = 0;
             SimTime t = w.start;
-            for (auto it = first; it != last; ++it) {
+            for (auto it = first; it != last_closed; ++it) {
                 area += level * (it->time - t).seconds();
                 level = it->value;
                 t = it->time;

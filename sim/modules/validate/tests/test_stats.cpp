@@ -44,16 +44,24 @@ TEST_CASE("reduce: every reduction on a hand-checked series", "[validate][reduce
     // A step signal: 0 until t=1, then 2 for one second, then 4 for two seconds, then 1.
     const auto s = series({{1.0, 2.0}, {2.0, 4.0}, {4.0, 1.0}, {5.0, 3.0}});
 
-    CHECK(*reduce(Reduction::Count, s, win(0, 5)) == 4.0);
-    CHECK(*reduce(Reduction::Count, s, win(2, 4)) == 2.0);  // the window is closed on both ends
-    CHECK(*reduce(Reduction::Sum, s, win(0, 5)) == 10.0);
-    CHECK(*reduce(Reduction::Mean, s, win(0, 5)) == 2.5);
+    // The sample set of a window is half-open, [start, end): the sample at t = 5 belongs to the
+    // next window, the one at t = 2 to this one.
+    CHECK(*reduce(Reduction::Count, s, win(0, 5)) == 3.0);
+    CHECK(*reduce(Reduction::Count, s, win(0, 6)) == 4.0);
+    CHECK(*reduce(Reduction::Count, s, win(2, 4)) == 1.0);
+    CHECK(*reduce(Reduction::Count, s, win(2, 5)) == 2.0);
+    CHECK(*reduce(Reduction::Sum, s, win(0, 5)) == 7.0);
+    CHECK(*reduce(Reduction::Sum, s, win(0, 6)) == 10.0);
+    CHECK_THAT(*reduce(Reduction::Mean, s, win(0, 5)), WithinRel(7.0 / 3.0, 1e-12));
+    CHECK(*reduce(Reduction::Mean, s, win(0, 6)) == 2.5);
     CHECK(*reduce(Reduction::Min, s, win(0, 5)) == 1.0);
     CHECK(*reduce(Reduction::Max, s, win(0, 5)) == 4.0);
+    // `last` is the signal's level at the closing instant, so it does see a sample sitting on the
+    // end of the window.
     CHECK(*reduce(Reduction::Last, s, win(0, 5)) == 3.0);
     CHECK(*reduce(Reduction::Last, s, win(0, 3)) == 4.0);
-    CHECK_THAT(*reduce(Reduction::SumPerTime, s, win(0, 5)), WithinRel(2.0, 1e-12));     // 10 / 5 s
-    CHECK_THAT(*reduce(Reduction::CountPerTime, s, win(0, 5)), WithinRel(0.8, 1e-12));   // 4 / 5 s
+    CHECK_THAT(*reduce(Reduction::SumPerTime, s, win(0, 5)), WithinRel(1.4, 1e-12));     // 7 / 5 s
+    CHECK_THAT(*reduce(Reduction::CountPerTime, s, win(0, 5)), WithinRel(0.6, 1e-12));   // 3 / 5 s
     // Time average over [0,5]: 0 for 1 s, 2 for 1 s, 4 for 2 s, 1 for 1 s -> 11/5.
     CHECK_THAT(*reduce(Reduction::TimeAverage, s, win(0, 5)), WithinRel(2.2, 1e-12));
     // Over [2,5] the level at the window start is the sample at t=2: 4 for 2 s, 1 for 1 s -> 3.
@@ -77,7 +85,9 @@ TEST_CASE("reduce: every reduction on a hand-checked series", "[validate][reduce
     SECTION("a window of zero length cannot carry a rate") {
         CHECK_FALSE(reduce(Reduction::SumPerTime, s, win(1, 1)).has_value());
         CHECK_FALSE(reduce(Reduction::TimeAverage, s, win(1, 1)).has_value());
-        CHECK(*reduce(Reduction::Mean, s, win(1, 1)) == 2.0);  // but a mean can
+        // A window of zero length holds no samples either, since it is half-open.
+        CHECK_FALSE(reduce(Reduction::Mean, s, win(1, 1)).has_value());
+        CHECK(*reduce(Reduction::Count, s, win(1, 1)) == 0.0);
         CHECK_FALSE(reduce(Reduction::Mean, s, win(3, 2)).has_value());  // inverted window
     }
 }
@@ -183,6 +193,23 @@ TEST_CASE("the equivalence band and TOST", "[validate][stats]") {
         CHECK_FALSE(one_sample_tost(a, 3.0, 0.0).defined);
         CHECK_FALSE(welch_tost(a, a, 0.0).defined);
     }
+}
+
+TEST_CASE("a rate reduction of an edge-aligned series is unbiased", "[validate][reduce]") {
+    // One sample per second at t = 1 .. 100 s, a 90 s window [10, 100). The true rate is exactly
+    // 1 per second. With a window closed at both ends this counted 91 samples over 90 s and every
+    // count-per-time and sum-per-time came out 1.1% high - a systematic +1/n on every rate whose
+    // series lines up with a window edge, which is exactly what a periodic source does when the
+    // warm-up is a multiple of its interval.
+    std::vector<Sample> s;
+    for (int i = 1; i <= 100; ++i) s.push_back(Sample{SimTime::from_seconds(i), 1.0});
+    const Window w = win(10, 100);
+    CHECK(*reduce(Reduction::Count, s, w) == 90.0);
+    CHECK_THAT(*reduce(Reduction::CountPerTime, s, w), WithinAbs(1.0, 1e-12));
+    CHECK_THAT(*reduce(Reduction::SumPerTime, s, w), WithinAbs(1.0, 1e-12));
+    // The sample on the closing edge is counted by the *next* window and by no other, so a
+    // partition of the time line counts every sample exactly once.
+    CHECK(*reduce(Reduction::Count, s, win(10, 55)) + *reduce(Reduction::Count, s, win(55, 100)) == 90.0);
 }
 
 TEST_CASE("the verdict rule", "[validate][stats]") {
