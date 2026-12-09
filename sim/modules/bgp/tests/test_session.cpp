@@ -237,6 +237,52 @@ TEST_CASE("16 the statistics a live session writes") {
     CHECK(total > updates + keepalives + notifs);  // the difference is the OPENs
 }
 
+TEST_CASE("3.2 a node with no usable router id or interface goes to Disabled and stays there") {
+    BgpNet net;
+    BgpSetup a = speaker_setup(65001);
+    a.config.router.start_time = 1.0;
+    a.config.neighbors.push_back(peer_row("10.0.0.2", 65002));
+    // `Status` is never read: `disabled` comes only from the router-id / interface-count test.
+    a.interface_count = 0;
+    net.add("r1", "10.0.0.1", std::move(a));
+    net.wake_all();
+    REQUIRE(net.run(40.0));
+    SpeakerRuntime* r1 = net.speaker("r1");
+    REQUIRE(r1 != nullptr);
+    CHECK(r1->disabled);
+    // The `rtr_id_log` transition action ran, and nothing else happened: no children, no passive
+    // listen, no statistics written.
+    CHECK(r1->local.count_log(LogKind::NoRtrId) == 1);
+    CHECK(r1->children_created == 0);
+    CHECK(r1->passive_rearms == 0);
+    CHECK(r1->local.conn_list.empty());
+    CHECK(net.stat_events("r1", "BGP.Traffic Sent (bits/sec)") == 0);
+    // The statistics are still registered, as the reference registers them in Init.
+    const netlab::process::ProcessorModule* m = net.net().module(net.node("r1").bgp);
+    REQUIRE(m != nullptr);
+    CHECK(m->find_stat("BGP.Traffic Sent (bits/sec)") != nullptr);
+}
+
+TEST_CASE("3.2 the import-routing-table mode is a self-loop that never starts BGP") {
+    BgpNet net;
+    BgpSetup a = speaker_setup(65001, {"192.168.0.0/16"});
+    a.config.router.start_time = 1.0;
+    a.config.sim.import_rte_table = true;
+    a.config.neighbors.push_back(peer_row("10.0.0.2", 65002));
+    net.add("r1", "10.0.0.1", std::move(a));
+    // Woken with the import code rather than the operate code.
+    net.wake("r1", 0.001, IP_IMPORT_TABLE);
+    REQUIRE(net.run(40.0));
+    SpeakerRuntime* r1 = net.speaker("r1");
+    REQUIRE(r1 != nullptr);
+    CHECK_FALSE(r1->disabled);
+    // `Import_rte_table` never leaves, so Create_Connection never runs.
+    CHECK(r1->children_created == 0);
+    CHECK(r1->passive_rearms == 0);
+    CHECK(r1->local.loc_rib.empty());  // the `network` statements are read in Create_Connection
+    CHECK(r1->local.count_log(LogKind::NoRtrId) == 0);
+}
+
 TEST_CASE("20.3 test 18 the KeepAlive jitter multiplier lies in (0.75, 1.0] with mean 0.875") {
     // The expression the timer uses, driven over 10 000 draws from one RNG stream.
     netlab::rng::Rng r(12345);

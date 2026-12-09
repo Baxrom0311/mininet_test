@@ -449,6 +449,57 @@ TEST_CASE("11.5 a confederation hides its member ASes and shows the confederatio
     CHECK(update_payload_live_count() == 0);
 }
 
+TEST_CASE("13.2 an outbound prefix list on a live session suppresses one prefix of two") {
+    BgpNet net;
+    BgpSetup s1 = speaker_setup(65001, {"192.168.0.0/16", "172.16.0.0/16"});
+    // The start time is pushed out so the filter tables can be installed before the session
+    // comes up: they live in the speaker's own policy engine, which exists once `Init` has run.
+    s1.config.router.start_time = 5.0;
+    NeighborConfig row = peer_row("10.0.0.2", 65002);
+    // Outbound the prefix list comes FIRST, so it decides even though a route map is configured
+    // too (13.2). It permits 192.168/16 and denies everything else by having no other entry.
+    row.families.front().filters.pre_filter_out = "only_192";
+    row.families.front().filters.outgoing_update_pib = "permit_all";
+    s1.config.neighbors.push_back(row);
+    rtesupport::PrefixList only_192;
+    only_192.name = "only_192";
+    only_192.entries.push_back(rtesupport::PrefixListEntry{a4("192.168.0.0"), 16,
+                                                           rtesupport::AclMatch::Permit, {}, {},
+                                                           rtesupport::OverrideAction::None});
+    BgpSetup s2 = speaker_setup(65002);
+    s2.config.router.start_time = 5.0;
+    s2.config.neighbors.push_back(peer_row("10.0.0.1", 65001));
+    net.add("r1", "10.0.0.1", std::move(s1));
+    net.add("r2", "10.0.0.2", std::move(s2));
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(1.0, /*final=*/false));
+    SpeakerRuntime* r1 = net.speaker("r1");
+    REQUIRE(r1 != nullptr);
+    r1->policy.filters().prefix_lists["only_192"] = std::move(only_192);
+    rtesupport::RouteMapEntry permit_all;
+    permit_all.label = "permit_all";
+    rtesupport::RouteMapTerm term;
+    term.term_name = "1";
+    term.match_info.push_back(rtesupport::MatchInfo{rtesupport::MatchProperty::None,
+                                                    rtesupport::MatchCondition::Equals, 0, "", {}, {}});
+    term.action = rtesupport::TermAction::Permit;
+    permit_all.term_array.push_back(std::move(term));
+    r1->policy.maps().add(std::move(permit_all));
+
+    REQUIRE(net.run(90.0));
+    CHECK(net.established("r1") == 1);
+    LocalSystemInfo* l2 = net.local("r2");
+    REQUIRE(l2 != nullptr);
+    // Only the permitted prefix arrived, and the suppressed one was counted as a policy discard.
+    CHECK(find(*l2, "192.168.0.0/16") != nullptr);
+    CHECK(find(*l2, "172.16.0.0/16") == nullptr);
+    CHECK(l2->loc_rib.size() == 1);
+    CHECK(net.stat_events("r1", "BGP.Policy Discards") >= 1);
+    CHECK(net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES) == 1);
+    CHECK(update_payload_live_count() == 0);
+}
+
 TEST_CASE("3.8 a node failure takes every session down and a recovery brings them back") {
     BgpNet net;
     for (const auto& row : std::vector<std::tuple<std::string, std::string, AsNumber, std::string, AsNumber,
