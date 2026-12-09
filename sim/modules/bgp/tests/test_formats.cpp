@@ -55,6 +55,9 @@ TEST_CASE("7.3 the OPEN field list, with the model's own typo and no capability 
     CHECK(f->fields()[3].bits == 16);
     CHECK(f->fields()[4].name == "My Autonomous System");
     CHECK(f->fields()[4].bits == 16);
+    // Unsigned at the reference's width, so an AS above 32767 round-trips (7.3).
+    CHECK(f->fields()[4].kind == FieldKind::UInt);
+    CHECK(f->fields()[6].kind == FieldKind::UInt);
     CHECK(f->fields()[5].name == "Hold Time");
     CHECK(f->fields()[5].kind == FieldKind::Double);
     CHECK(f->fields()[5].bits == 16);
@@ -110,13 +113,18 @@ TEST_CASE("20.2 test 13 the wire type codes, which are not the RFC's") {
         } else {
             CHECK(false);
         }
-        if (auto op = open_packet_create(65001, 180.0, a4("1.1.1.1")); op) {
+        // An AS number above 32767 and an identifier above 127.255.255.255 round-trip, which is
+        // why those two fields are declared unsigned (7.3).
+        if (auto op = open_packet_create(65001, 180.0, a4("200.1.2.3")); op) {
             CHECK(packet_type_of(*op).value_or(PacketType::None) == PacketType::Open);
             CHECK(op->size_bits() == kOpenBits);
-            CHECK(op_pk_nfd_get_int32(*op, fields::kMyAutonomousSystem).value_or(-1) == 65001);
-            CHECK(op_pk_nfd_get_dbl(*op, fields::kHoldTime).value_or(-1) == 180.0);
-            CHECK(static_cast<std::uint32_t>(op_pk_nfd_get_int32(*op, fields::kBgpIdentifier).value_or(0)) ==
-                  a4("1.1.1.1").value());
+            const auto f = open_fields_of(*op);
+            CHECK(f.has_value());
+            if (f) {
+                CHECK(f->my_as == 65001);
+                CHECK(f->hold_time == 180.0);
+                CHECK(f->bgp_id == a4("200.1.2.3"));
+            }
             // Version is never written.
             CHECK(op_pk_nfd_get_int32(*op, fields::kVersion).value_or(-1) == 0);
             message_destroy(*op);
@@ -127,6 +135,7 @@ TEST_CASE("20.2 test 13 the wire type codes, which are not the RFC's") {
             CHECK(packet_type_of(*nt).value_or(PacketType::None) == PacketType::Notification);
             CHECK(nt->size_bits() == kNotificationBits);
             CHECK(op_pk_nfd_get_int32(*nt, fields::kErrorCode).value_or(-1) == 3);
+            CHECK(notification_error_of(*nt).value_or(ErrorCode::Cease) == ErrorCode::HoldTimeExpiry);
             // The subcode is never written, so it stays 0 (20.4 test 26).
             CHECK(op_pk_nfd_get_int32(*nt, fields::kErrorSubcode).value_or(-1) == 0);
             message_destroy(*nt);

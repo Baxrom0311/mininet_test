@@ -95,9 +95,18 @@ UpdatePayload* update_payload_take(packet::Packet& pk);
 // and the two optional-parameter fields keep the format's initial value.
 process::KpResult<packet::Packet> open_packet_create(AsNumber my_as, double hold_time,
                                                      netaddr::Ipv4Address bgp_id);
+// The three OPEN fields read back, which is exactly what `OPEN_SENT`'s exit executives need
+// (4.11).
+struct OpenFields {
+    AsNumber my_as = 0;
+    double hold_time = 0;
+    netaddr::Ipv4Address bgp_id{};
+};
+process::KpResult<OpenFields> open_fields_of(const packet::Packet& pk);
 process::KpResult<packet::Packet> keepalive_packet_create();
 // 7.5: only `Error Code` is written. `Error Subcode` and `Data` keep their initial values.
 process::KpResult<packet::Packet> notification_packet_create(ErrorCode code);
+process::KpResult<ErrorCode> notification_error_of(const packet::Packet& pk);
 // 7.4: builds the UPDATE, attaches the payload and sets the total size to
 // `kUpdateFixedBits + update_size_bits(...)`.
 //

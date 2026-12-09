@@ -2,6 +2,7 @@
 // Shared test helpers for the bgp module: address and prefix shorthands, path-attribute and
 // route-entry builders, and a one-module harness that runs a lambda inside a real process
 // invocation so the KP-based builders of `formats.hpp` can be driven without a topology.
+#include <cstdlib>
 #include <functional>
 #include <memory>
 #include <string>
@@ -108,16 +109,26 @@ class BodyProcess final : public process::Process {
 public:
     explicit BodyProcess(std::shared_ptr<std::function<void()>> body) : body_(std::move(body)) {
         def_.model = "bgp_test_body";
-        def_.initial = "init";
-        def_.states = {{"init", false, "", "run", ""}};
-        def_.transitions = {{"init", "init", "", "", "tr_0"}};
+        def_.initial = "run";
+        // A FORCED state, so the body runs on the first invocation. An unforced state's exit
+        // executive would only run when a second interrupt arrived, and every CHECK inside the
+        // body would be silently skipped.
+        def_.states = {{"run", true, "body", "", ""}, {"idle", false, "", "", ""}};
+        def_.transitions = {{"run", "idle", "", "", "tr_0"}, {"idle", "idle", "", "", "tr_1"}};
         def_.intrpts.begsim = true;
     }
     const process::FsmDef& fsm() const override { return def_; }
-    void bind(process::Binder& b) override { b.exec("run", &BodyProcess::run); }
+    void bind(process::Binder& b) override { b.exec("body", &BodyProcess::run); }
+
+    // How many bodies have run, so a harness can prove the body was entered.
+    static std::size_t& runs() {
+        static std::size_t n = 0;
+        return n;
+    }
 
 private:
     void run() {
+        ++runs();
         if (body_ && *body_) (*body_)();
     }
     std::shared_ptr<std::function<void()>> body_;
@@ -135,7 +146,10 @@ inline void in_process(const std::function<void()>& body) {
     process::ModuleAttrs attrs;
     attrs.process_model = "bgp_test_body";
     (void)net.add_module(node, "bgp", process::ModuleKind::Processor, attrs);
+    const std::size_t before = BodyProcess::runs();
     (void)net.run_until(sec(1));
+    // If the body never ran, every CHECK inside it was skipped and the test proved nothing.
+    if (BodyProcess::runs() == before) std::abort();
 }
 
 }  // namespace netlab::bgp::testing

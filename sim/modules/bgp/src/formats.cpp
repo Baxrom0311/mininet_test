@@ -1,6 +1,8 @@
 #include "netlab/bgp/formats.hpp"
 
 #include <atomic>
+#include <utility>
+#include <variant>
 
 #include "netlab/process/kp.hpp"
 
@@ -26,6 +28,19 @@ void push_header(std::vector<FieldDef>& f) {
     f.push_back(FieldDef::int_(std::string(fields::kType), 8));
 }
 
+// The two unsigned OPEN fields go through the generic setter, because the KP layer's typed
+// helpers are all signed.
+KpStatus set_uint(packet::Packet& pk, std::string_view field, std::uint64_t v) {
+    return op_pk_nfd_set(pk, field, packet::Value{std::in_place_index<0>, v});
+}
+KpResult<std::uint64_t> get_uint(const packet::Packet& pk, std::string_view field) {
+    auto v = op_pk_nfd_get(pk, field);
+    if (!v) return kp_fail(v.error());
+    const std::uint64_t* u = std::get_if<0>(&*v);
+    if (u == nullptr) return kp_fail(KpError::TypeMismatch);
+    return *u;
+}
+
 std::atomic<std::size_t>& live_payloads() {
     static std::atomic<std::size_t> n{0};
     return n;
@@ -46,9 +61,15 @@ std::vector<FormatDef> format_defs() {
         d.name = std::string(BGPC_OPEN_PACKET);
         push_header(d.fields);
         d.fields.push_back(FieldDef::int_(std::string(fields::kVersion), 16));
-        d.fields.push_back(FieldDef::int_(std::string(fields::kMyAutonomousSystem), 16));
+        // `My Autonomous System` and `BGP Identifier` carry UNSIGNED quantities: an AS number up
+        // to 65535 and a whole IPv4 address. The reference decodes both slots as "signed, big
+        // endian", which cannot represent either value -- an AS above 32767 and any identifier
+        // above 127.255.255.255 wrap there. We declare them unsigned at the same widths so the
+        // value round-trips; nothing in either model ever reads these fields as negative
+        // (sim/docs/bgp.md).
+        d.fields.push_back(FieldDef::uint_(std::string(fields::kMyAutonomousSystem), 16));
         d.fields.push_back(narrow_real(std::string(fields::kHoldTime), 16));
-        d.fields.push_back(FieldDef::int_(std::string(fields::kBgpIdentifier), 32));
+        d.fields.push_back(FieldDef::uint_(std::string(fields::kBgpIdentifier), 32));
         // Both optional-parameter fields are 0 bits: optional parameters, and therefore
         // capability negotiation, are not modelled at all (18.1 row 4).
         d.fields.push_back(FieldDef::uint_(std::string(fields::kOptionalPrameterLength), 0));
@@ -145,12 +166,32 @@ KpResult<packet::Packet> create_typed(std::string_view format, PacketType type) 
 KpResult<packet::Packet> open_packet_create(AsNumber my_as, double hold_time, netaddr::Ipv4Address bgp_id) {
     auto pk = create_typed(BGPC_OPEN_PACKET, PacketType::Open);
     if (!pk) return pk;
-    if (auto r = op_pk_nfd_set_int32(*pk, fields::kMyAutonomousSystem, my_as); !r) return kp_fail(r.error());
+    const auto as_bits = static_cast<std::uint64_t>(static_cast<std::uint16_t>(my_as));
+    if (auto r = set_uint(*pk, fields::kMyAutonomousSystem, as_bits); !r) return kp_fail(r.error());
     if (auto r = op_pk_nfd_set_dbl(*pk, fields::kHoldTime, hold_time); !r) return kp_fail(r.error());
-    if (auto r = op_pk_nfd_set_int32(*pk, fields::kBgpIdentifier, static_cast<std::int32_t>(bgp_id.value())); !r) {
-        return kp_fail(r.error());
-    }
+    if (auto r = set_uint(*pk, fields::kBgpIdentifier, bgp_id.value()); !r) return kp_fail(r.error());
     return pk;
+}
+
+KpResult<OpenFields> open_fields_of(const packet::Packet& pk) {
+    OpenFields out;
+    auto as = get_uint(pk, fields::kMyAutonomousSystem);
+    if (!as) return kp_fail(as.error());
+    out.my_as = static_cast<AsNumber>(*as);
+    auto hold = op_pk_nfd_get_dbl(pk, fields::kHoldTime);
+    if (!hold) return kp_fail(hold.error());
+    out.hold_time = *hold;
+    auto id = get_uint(pk, fields::kBgpIdentifier);
+    if (!id) return kp_fail(id.error());
+    out.bgp_id = netaddr::Ipv4Address{static_cast<std::uint32_t>(*id)};
+    return out;
+}
+
+KpResult<ErrorCode> notification_error_of(const packet::Packet& pk) {
+    auto v = op_pk_nfd_get_int32(pk, fields::kErrorCode);
+    if (!v) return kp_fail(v.error());
+    if (*v < 0 || *v > static_cast<std::int32_t>(ErrorCode::Cease)) return kp_fail(KpError::InvalidArgument);
+    return static_cast<ErrorCode>(*v);
 }
 
 KpResult<packet::Packet> keepalive_packet_create() {
