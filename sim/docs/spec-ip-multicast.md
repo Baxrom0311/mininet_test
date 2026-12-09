@@ -1426,3 +1426,718 @@ tracing). [V the `LTRACE_IGMP` macro in all three models]
 
 ---------------------------------------------------------------------------------------------------
 
+---------------------------------------------------------------------------------------------------
+
+## 14. PIM-SM: the data model
+
+Everything PIM-SM knows lives in the state of the single `ip_pim_sm` process. There is no
+per-interface and no per-group child process: one process, five containers.
+
+### 14.1 The five containers
+
+| Container | Type | Contents |
+|---|---|---|
+| multicast route table | ordered list | route entries, **(S,G) at the head, (\*,G) at the tail** |
+| neighbour list | unordered list (tail insert) | one record per PIM neighbour heard from, on any interface |
+| DR array | array indexed by IP interface index | one record per PIM-SM-enabled interface, `null` for the rest |
+| interface array | array indexed by IP interface index | per-interface PIM status, hello period/holdtime, statistic handles |
+| merged RP list + RP hash table | list + string-keyed hash table | group-to-RP configuration and its memoised answers |
+
+[V `ip_pim_sm.pr.c` state-variable block, read in full: `mcast_rte_table_lptr`, `nbr_lptr`,
+`dr_array`, `intf_array`, `rp_lptr` + `rp_hash_table_ptr`]
+
+The route table is **registered in the node's process registry** under the attribute name
+`"multicast route table"` and the DR array under `"multicast dr list"`, both as raw pointers, so
+RSVP and the observer can read them. The merged RP list and the RP hash table are registered as
+`"Group to RP Table"` and `"RP Hash Table"`. [V `ip_pim_sm_sv_init`, the four `oms_pr_attr_set`
+calls] Our implementation needs the same four published handles if we ever add RSVP.
+
+### 14.2 The route entry
+
+[V `include/ip_pim_sm_support.h` `IpT_Pim_Sm_Rte_Entry`, every field; defaults from
+`ip_pim_sm_support.ex.c` `ip_pim_sm_rte_entry_alloc`]
+
+| Field | Type | Initial value | Meaning |
+|---|---|---|---|
+| `src_addr` | IPv4 | invalid | the source S, **or the RP's address** for a (\*,G) entry |
+| `grp_addr` | IPv4 | invalid | the group G |
+| `wc_flag` | bool | false | WC bit: "this entry matches any source" |
+| `rpt_flag` | bool | false | RPT bit: "this entry is on the RP tree" |
+| `spt_flag` | bool | false | SPT bit: "this entry is on the source tree" |
+| `in_intf` | int | `OPC_INT_UNDEF` | the RPF (incoming) interface index |
+| `in_intf_addr` | IPv4 | invalid | the RPF **next-hop address** (not the local interface address) |
+| `out_intf_table_lptr` | list | empty list | the oif list, section 14.3 |
+| `pkt_count_lptr` | list | **null** | per-source byte counters; created lazily, only on (\*,G) entries |
+| `send_register_msgs` | bool | **true** | false while a register-suppression timer runs |
+| `send_reg_stop_msgs` | bool | **true** | false while a register-stop-suppression timer runs |
+| `data_timeout_evhandle` | event | — | the (S,G) inactivity timer |
+| `send_reg_stop_evhandle` | event | — | the register-stop rate limiter |
+| `send_reg_evhandle` | event | — | the register-suppression timer |
+
+Note `in_intf_addr` holds the **upstream neighbour's** address, which is what a Join/Prune is
+addressed to; the name is misleading. [V every assignment to it: either `next_hop_addr` from
+`ip_pim_sm_rpf_intf_calc`, or the source address when the source is directly attached]
+
+Only four combinations of the three flags are legal, and the model classifies every entry into
+exactly one of them [V `ip_pim_sm.pr.c` `IpT_Pim_Sm_Rte_Entry_Type` and
+`ip_pim_sm_determine_entry_type`]:
+
+| Type name used here | WC | RPT | SPT | Meaning |
+|---|---|---|---|---|
+| **ST** — shared tree | 1 | 1 | 0 | the (\*,G) entry; `src_addr` = RP |
+| **SG-RPT** | 0 | 1 | 0 | (S,G) entry still pointing at the RP; used to carry a (S,G)RPT prune |
+| **SG-SPT** | 0 | 0 | 1 | (S,G) entry on the source tree |
+| **SG** | 0 | 0 | 0 | (S,G) entry created but not yet switched to the source tree |
+
+Any other combination is a fatal error (`"Route Entry classification failed."`). [V the `default:`
+arm of the switch calls `ip_pim_sm_error`]
+
+### 14.3 The oif (outgoing interface) entry
+
+[V `IpT_Pim_Sm_Out_Intf_Table_Entry`; defaults from `ip_pim_sm_out_intf_table_entry_alloc`]
+
+| Field | Type | Initial value | Meaning |
+|---|---|---|---|
+| `out_intf` | int | `OPC_INT_UNDEF` | the interface index, or `-5` meaning "deliver locally" (a statically configured group) |
+| `local_entry` | bool | false | there are group members on this interface's own LAN (learned from IGMP) |
+| `downstream_entry` | bool | false | a downstream router has joined through this interface |
+| `out_intf_addr` | IPv4 | invalid | the address of the downstream router that joined |
+| `hold_time` | double, seconds | **210.0** | the holdtime the downstream router asked for |
+| `last_update_time` | double | now | when the last Join/Prune for this oif arrived |
+| `timeout_evhandle` | event | — | the oif expiry event |
+
+The expiry time of an oif is `last_update_time + hold_time`. [V the macro
+`ip_pim_sm_expire_time_get`] The initial `210.0` is never used in practice because every creation
+path passes a holdtime explicitly; it matters only if our implementation reuses the default.
+
+**The two flags are the whole of the local-vs-downstream bookkeeping**, and they are what makes a
+leave safe: an oif is only removed when *both* are clear. The oif expiry timer only runs for the
+downstream case; a `local_entry` oif has `hold_time` = infinite (`0xffff`) and so never times out.
+[V `ip_pim_sm_oif_table_add`: the `local_member_joined == TRUE` arm sets only `local_entry` and
+schedules nothing; the `rte_plus` call site passes `IPC_PIM_INFINITE_HOLDTIME`]
+
+### 14.4 The neighbour entry
+
+[V `IpT_Pim_Sm_Nbr_Entry`; defaults from `ip_pim_sm_nbr_entry_alloc`]
+
+| Field | Type | Initial value | Meaning |
+|---|---|---|---|
+| `nbr_ip_addr` | IPv4 | invalid | the neighbour's interface address (the source address of its Hello) |
+| `intf_num` | int | `OPC_INT_UNDEF` | the interface the Hello arrived on |
+| `dr_flag` | bool | false | this neighbour is the DR on that interface |
+| `hold_time` | double, seconds | **105.0** | the holdtime the neighbour advertised |
+| `last_update_time` | double | now | when its last Hello arrived |
+
+Expiry is again `last_update_time + hold_time`. The default `105.0` equals 3.5 x the default hello
+period of 30 s and is never used (a Hello always carries a holdtime).
+
+**There is no per-neighbour timeout event.** Only the DR has one. Non-DR neighbours are garbage
+collected lazily, during a DR election, by walking the list and dropping every entry whose expiry
+time has passed. A neighbour that goes silent therefore stays in the list, indefinitely, until
+something triggers an election on *its* interface. [V `ip_pim_sm_perform_dr_election`, the sweep
+at the top of its loop, and the comment that says this is deliberate]
+
+### 14.5 The DR entry
+
+[V `IpT_Pim_Sm_Dr_Entry`]
+
+| Field | Type | Meaning |
+|---|---|---|
+| `dr_ip_addr` | IPv4 | the DR's address on this interface |
+| `i_am_dr_flag` | bool | this router is the DR |
+| `nbr_entry_ptr` | pointer | the neighbour record of the DR, `null` when `i_am_dr_flag` |
+| `timeout_evhandle` | event | the DR's hold-time expiry, only scheduled when the DR is a neighbour |
+
+### 14.6 The per-interface record
+
+[V `ip_pim_sm.pr.c` `IpT_Pim_Intf`]
+
+| Field | Meaning |
+|---|---|
+| `pim_sm_status` | PIM-SM is enabled on this interface (section 16.0) |
+| `hello_period` | seconds, from the `Hello Interval` attribute |
+| `hello_holdtime` | seconds, from `Hello Holdtime`, or `0xffff` for infinite |
+| `stat_handle_ptr` | the four per-interface multicast statistic handles plus background-traffic state |
+| `hello_evhandle` | the periodic hello event for this interface |
+
+### 14.7 The node-wide timer record
+
+[V `IpT_Pim_Sm_Timer_Info`]
+
+| Field | Unit | Meaning |
+|---|---|---|
+| `join_prune_period` | seconds | periodic Join/Prune interval |
+| `join_prune_holdtime` | seconds, or `0xffff` | holdtime placed in Join/Prune messages |
+| `data_timeout` | seconds, or `0xffff` | (S,G) inactivity timeout |
+| `rpf_update_period` | seconds, or `0xffff` | periodic RPF re-check interval |
+| `join_prune_evhandle`, `rpf_update_evhandle`, `data_rate_timer_evhandle` | — | the three node-wide self interrupts |
+
+`0xffff` (65535) is the sentinel "infinite" used everywhere in PIM-SM — in holdtimes on the wire,
+in the oif and neighbour records, and in these timer fields. A timer whose period is `0xffff` is
+**not scheduled at all**; it is not scheduled 65535 s later. [V `IPC_PIM_INFINITE_HOLDTIME` in
+`include/ip_pim_sm_support.h` and every `!= IPC_PIM_INFINITE_HOLDTIME` guard before an
+`op_intrpt_schedule_*`]
+
+### 14.8 Route-entry lookup — three different functions
+
+This is the single most error-prone part of the model and an implementation must reproduce all
+three.
+
+**(a) `exact(G, A, wc)`** — "give me the entry with this group, this address and this WC bit",
+ignoring the incoming interface. Because the table is ordered with (S,G) at the head and (\*,G) at
+the tail, the search is one-sided: for `wc = true` it walks **from the tail** and stops at the
+first non-WC entry; for `wc = false` it walks **from the head** and stops at the first WC entry.
+[V `ip_pim_sm_mcast_rte_entry_get`] For a (\*,G) entry, `A` must be the RP's address, because the
+RP's address is what is stored in `src_addr`.
+
+**(b) `forward(G, S, iif)`** — "give me the entry to forward this datagram with", the one used for
+data and for decapsulated Register payloads. It walks **from the head** (so (S,G) first, (\*,G)
+only afterwards) and applies the RPF check:
+
+```
+for each entry e in table, head to tail:
+    if e.grp_addr != G:  continue
+    if e is an (S,G) entry:                       # wc_flag == false
+        if e.src_addr != S: continue
+        if e.in_intf == UNDEF or iif == UNDEF: return e      # "I am the RP", or caller says don't check
+        if e.in_intf == iif: return e                        # RPF check passed
+        if e.spt_flag:      return NOT_FOUND                 # RPF check failed on an SPT entry: DROP
+        # otherwise fall through and keep looking (the (*,G) entry may still match)
+    else:                                          # (*,G) entry
+        if e.in_intf == UNDEF or iif == UNDEF: return e
+        if e.in_intf == iif: return e
+return NOT_FOUND
+```
+
+[V `ip_pim_sm_support.ex.c` `ip_pim_sm_support_mcast_rte_entry_get`, read in full]
+
+Three things to copy exactly: an `in_intf` of `OPC_INT_UNDEF` means "this router is the RP, accept
+from anywhere"; an `iif` of `OPC_INT_UNDEF` from the caller means "do not RPF-check" (RSVP uses
+this); and **a failed RPF check on an SPT entry aborts the whole search and drops the packet**,
+whereas a failed RPF check on a non-SPT (S,G) entry lets the (\*,G) entry be used instead.
+
+**(c) the directly-attached test** — `ip_rte_dest_local_network(addr)`, which answers "is this
+address on one of my own subnets, and on which interface". This is what decides "am I the first-hop
+router for this source". [V the macro `ip_pim_sm_addr_directly_attached`]
+
+### 14.9 Insertion order is load-bearing
+
+`add(entry, wc)` inserts at the **tail** when `wc` is true and at the **head** when it is false.
+[V `ip_pim_sm_mcast_rte_entry_add`] Three algorithms depend on it: lookup (a), lookup (b), and the
+data-rate timer sweep, which walks from the tail and stops at the first non-WC entry because only
+(\*,G) entries carry byte counters. An implementation that uses a hash map must keep two separate
+ordered views, or re-derive the order.
+
+---------------------------------------------------------------------------------------------------
+
+## 15. Process `ip_pim_sm`: state table and event decoding
+
+### 15.1 State table
+
+Three states; one line of real work and thirteen self-loops. [V `ip_pim_sm.pr.c`, FSM block read
+in full]
+
+| # | State | Kind | Enter executive |
+|---|---|---|---|
+| 0 | `INIT` | forced | (empty) |
+| 1 | `IDLE` | unforced (blocking) | (empty) |
+| 2 | `START` | unforced (blocking) | (empty) |
+
+| From | To | Condition | Action |
+|---|---|---|---|
+| `INIT` | `START` | default | `ip_pim_sm_do_init()` — section 15.2 |
+| `START` | `IDLE` | the process was invoked **directly** (the start self interrupt) | — (the work is in the `START` exit executive) |
+| `START` | `START` | default (any indirect invocation) | — (the packet is destroyed; see 15.3) |
+| `IDLE` | `IDLE` | `RTE_PLUS` | `rte_plus()` — a local member joined (18.1) |
+| `IDLE` | `IDLE` | `JOIN_PRUNE_MSG` | `join_prune_msg()` (18.4) |
+| `IDLE` | `IDLE` | `DATA_PKT` | `data_pkt()` (19.1) |
+| `IDLE` | `IDLE` | `REGISTER_MSG` | `register_msg()` (19.4) |
+| `IDLE` | `IDLE` | `HELLO_MSG` | `hello_msg()` (16.2) |
+| `IDLE` | `IDLE` | `RTE_MINUS` | `rte_minus()` (18.2) |
+| `IDLE` | `IDLE` | `DATA_RATE_TIMER_EXPD` | `data_rate_timer_expired()` (19.8) |
+| `IDLE` | `IDLE` | `REGISTER_STOP_MSG` | `register_stop_msg()` (19.5) |
+| `IDLE` | `IDLE` | `RPF_UPDATE` | `rpf_update()` (20.2) |
+| `IDLE` | `IDLE` | `DR_TIMEOUT` | `dr_timeout()` (16.4) |
+| `IDLE` | `IDLE` | `SEND_JOIN_PRUNE_MSG` | `send_periodic_join_prune_msg()` (18.6) |
+| `IDLE` | `IDLE` | `SEND_HELLO_MSG` | `send_hello_msg(COMPUTE_INTERFACE)` (16.1) |
+| `IDLE` | `IDLE` | `FAILURE_RECOVERY` | `fail_recover()` (20.1) |
+
+OPNET evaluates transition conditions in declaration order and takes the first true one. Here they
+are mutually exclusive (one transition code per event), so order does not matter — but our FSM
+table must still be a first-match table, because the IGMP processes (sections 11, 12) do have
+overlapping conditions. The declared order is: `RTE_PLUS, JOIN_PRUNE_MSG, DATA_PKT, REGISTER_MSG,
+HELLO_MSG, RTE_MINUS, DATA_RATE_TIMER_EXPD, REGISTER_STOP_MSG, RPF_UPDATE, DR_TIMEOUT,
+SEND_JOIN_PRUNE_MSG, SEND_HELLO_MSG, FAILURE_RECOVERY`. [V the `FSM_INIT_COND`/`FSM_TEST_COND`
+sequence]
+
+The `IDLE` **exit** executive decodes the event once, into a `transition_code`, and calls
+`ip_pim_sm_error` (which ends the simulation, message "An invalid event has occured") if the code
+is invalid. [V the `IDLE` exit block]
+
+### 15.2 `do_init()`
+
+```
+sv_init()                                     # section 15.4
+determine_efficiency_status()                 # section 15.5
+register with the failure/recovery observer for ALL failure/recovery interrupt types
+register the higher-layer protocol name "pim" with protocol number IpC_Protocol_Pim
+read the module attribute "IP Multicast Group-to-RP Table" (boolean)
+    if set: open the OT (report) output file
+schedule a DIRECT self interrupt at now + start_time, code IPC_PIM_SM_START = 2
+if join_prune_holdtime != INFINITE:
+    schedule self at now + start_time + join_prune_period, code IPC_PIM_SM_SEND_JOIN_PRUNE_MSG = 4
+if rpf_update_period != INFINITE:
+    schedule self at now + start_time + 50.0, code IPC_PIM_SM_RPF_UPDATE = 3
+```
+
+[V `ip_pim_sm_do_init`, read in full]
+
+Two oddities worth copying: the first periodic Join/Prune is gated on the **holdtime** being
+finite, not on the period; and the first RPF update is scheduled at a hard-coded constant offset of
+`IPC_PIM_SM_RPF_TIMER_OFFSET = 50` seconds after the start time, not at one RPF period.
+[V `#define IPC_PIM_SM_RPF_TIMER_OFFSET 50` and both schedule calls]
+
+`start_time` comes from the argument memory the parent `ip_dispatch` passed — the same value IGMP
+uses, computed once per node. [V `start_time_ptr = (double*) op_pro_argmem_access ()` in
+`ip_pim_sm_sv_init`; section 3 of this document for how `ip_dispatch` computes it]
+
+### 15.3 `START`: the packet-dropping window and the deferred RP-list merge
+
+Between `do_init()` and the start-time self interrupt the process sits in `START`. Its exit
+executive distinguishes the two ways it can be woken:
+
+```
+if invoked INDIRECTLY (by IP, or by the IGMP router process):
+    arg_mem = argument memory
+    if arg_mem == null:                       # it was IP, so there is a packet
+        destroy the datagram in the shared memory
+        if not yet logged:  write the "packet dropped in START" log entry; set the flag
+    # if arg_mem != null it was IGMP: the notification is silently discarded,
+    #   and the argument memory is leaked
+    stay in START
+else (invoked DIRECTLY — this is the start interrupt):
+    if auto_rp_support and auto_rp_agent_found:   merge the auto-RP list into the RP list
+    if not auto_rp_agent_found and auto_rp_list exists:  log "no mapping agent configured"
+    send_hello_msg(ALL_INTERFACES)
+    if bootstrap_support and bootstrap_rp_list exists:   merge the bootstrap list into the RP list
+    elif not bootstrap_support and bootstrap_rp_list exists: log "no preferred BSR"
+    if the end-of-simulation log callback is not yet scheduled:
+        schedule ipnl_protwarn_mcast_endsim_log_write at ENDSIM; set the (file-static) flag
+    schedule the group-to-RP table export if configured
+    export the multicast group table if configured
+    go to IDLE
+```
+
+[V the `START` exit executive, read in full]
+
+Three implementation-relevant facts:
+
+1. **Any datagram IP hands to PIM-SM before `start_time` is destroyed**, and exactly one log entry
+   is written about it per process (a per-process flag, not a global one).
+2. An IGMP join notification that arrives before `start_time` is **silently lost** and its
+   argument memory leaked. Because `ip_dispatch` gives IGMP and PIM-SM the same `start_time`, and
+   IGMP also sits in its own start state until then, this is normally unreachable — but it becomes
+   reachable if an application joins at exactly `start_time` and the IGMP process runs first in the
+   event order.
+3. The auto-RP and bootstrap RP lists are **merged at start time, not at init time**, because they
+   are file-static globals shared by every PIM-SM process in the image: every router must have
+   published its candidacies before anyone merges. This is a simulation-wide shortcut that replaces
+   the real Auto-RP and Bootstrap protocols; see section 17.
+
+### 15.4 `sv_init()`
+
+In order [V `ip_pim_sm_sv_init`, read in full]:
+
+```
+create the (empty) multicast route table
+create the PIM-SM simulation log handles (section 20.5)
+own_ph, own_process_id, parent_ph = IP's process handle
+ip_ptc_mem_ptr = the parent-to-child shared memory (section 8.1)
+all_pim_rte_mcast_addr = address("224.0.0.13")
+data_rate_timer_flag = false
+read "PIM Parameters" -> child 0 -> "SPT Threshold Configuration":
+    if it has 0 rows:   source_threshold = 0.0 ; interval = 1
+    else: for each row (!!): source_threshold = row."PIM-SM Source Threshold"
+                             interval         = row."PIM-SM Interval"
+                             if source_threshold != -1: source_threshold *= 1000   # kbps -> bps
+read "Source DR Configuration" -> child 0 -> "Register Suppression Timeout"  -> register_supp_interval
+read "Local RP Configuration"  -> child 0 -> "Register-Stop Suppression Timeout" -> reg_stop_supp_interval
+start_time = *(double*) argument memory
+discover the node's one "ip" process in the process registry (fatal if not exactly one)
+    get pointer "ip route table"  -> unicast route table
+    get pointer "module data"     -> IP interface table / module data
+rp_info_table_lptr = the network-wide data-definition entry
+                     ("IP Multicast Information", "RP Information Table")
+register self in the process registry, protocol = "pim", publish "multicast route table"
+intf_init()                     # section 16.0 - also sets pim_sm_status per interface
+read_timer_attrs()              # section 15.6
+dr_array_init()                 # section 16.0
+create the neighbour list ; publish "multicast dr list"
+register 8 local statistics; if not yet done in this image, register the same 8 as global
+pkt_destroyed_in_start_logged = false
+static_rp_list = read the static RP configuration
+create the merged RP list
+merge rp_info_table (the IP-configuration-object list) into it, then merge static_rp_list
+read the auto-RP configuration ; read the bootstrap configuration
+create the RP hash table ; publish "Group to RP Table" and "RP Hash Table"
+rp_table_export_time_lptr = group_table_export_time_lptr = null
+zero the 20-entry routing-convergence handle array
+```
+
+**The SPT-threshold loop is a bug not to reproduce**: it iterates over every row of
+`SPT Threshold Configuration` and overwrites the same two scalars, so **only the last row takes
+effect and the per-row `Group Filter ACL` is never applied**. [V the `for (index = 0; index <
+num_thresholds; index++)` body assigns to the state variables `source_threshold` and `interval`
+unconditionally] Our implementation should keep one threshold per router (matching the observable
+behaviour with 0 or 1 rows) and document that ACL-scoped thresholds are not modelled.
+
+The RP hash table is created with 20 buckets; it is a **memo cache**, not protocol state — see
+17.4.
+
+### 15.5 `PIM-SM Sim Efficiency`
+
+One simulation attribute, read once per image into a file-static (so all PIM-SM processes agree).
+[V `ip_pim_sm_determine_efficiency_status`, the `static int ip_pim_sm_efficiency_mode = -1` guard
+and the `op_ima_sim_attr_get (OPC_IMA_TOGGLE, "PIM-SM Sim Efficiency", …)` call]
+
+When it is enabled, the function **rewrites the configuration** rather than branching at every
+site: for every interface `hello_holdtime = 0xffff`, and `join_prune_holdtime = 0xffff`,
+`rpf_update_period = 0xffff`, `data_timeout = 0xffff`. It then writes a log entry saying the full
+protocol dynamics will not be exercised.
+
+The consequences follow mechanically from the `!= 0xffff` guards:
+
+| Site | Effect when efficiency is ON |
+|---|---|
+| `send_hello_msg` | one Hello per interface at start time, then **no periodic Hello** |
+| Hello holdtime on the wire | `0xffff`, so receivers never time the sender out and never schedule a DR timeout |
+| `do_init` | **no periodic Join/Prune timer** (it is guarded on the holdtime) |
+| Join/Prune holdtime on the wire | `0xffff`, so the receiver's oif entries get an infinite holdtime and never expire |
+| `do_init` | **no RPF update timer** |
+| `reset_data_timer` | returns immediately, so **(S,G) entries never expire from inactivity** |
+| `node_recover` | restarts neither the Join/Prune nor the RPF timer |
+
+Note what is **not** disabled: `join_prune_period` itself, the data-rate timer (gated on
+`data_rate_timer_flag`, not on efficiency) and the register / register-stop suppression timers. So
+**SPT switchover still happens with efficiency enabled.** [V
+`ip_pim_sm_determine_efficiency_status` sets only the four fields listed; `interval` is untouched]
+
+I could not read the default of the `PIM-SM Sim Efficiency` simulation attribute (it is not
+declared in `ip_pim_sm.pr.m`; see 28.4). The IGMP equivalent defaults to `Enabled`, and the PIM-SM
+log text recommends enabling the attribute to speed runs up, which suggests `Enabled` here too —
+but that is an inference. [U]
+
+### 15.6 `read_timer_attrs()`
+
+```
+t = "PIM Parameters" -> child 0 -> "Timers" -> child 0
+join_prune_period_ms   = t."Join/Prune Interval"     (int32, milliseconds)
+join_prune_holdtime_ms = t."Join/Prune Holdtime"     (int32, milliseconds, or -1 / -2)
+data_timeout_ms        = t."Data Timeout"            (int32, milliseconds, or -1)
+
+join_prune_period = join_prune_period_ms / 1000.0
+
+data_timeout = (data_timeout_ms == -1) ? 0xffff : data_timeout_ms / 1000.0
+
+join_prune_holdtime = (join_prune_holdtime_ms == -1) ? 0xffff
+                    : (join_prune_holdtime_ms == -2) ? 3.5 * join_prune_period
+                    : join_prune_holdtime_ms / 1000.0
+
+r = own module -> "ip multicast information" -> child 0 -> "RPF Timers" -> child 0
+                    -> "RPF Interval Configuration"
+if r has 0 rows:  rpf_update_period = 0xffff
+else:             rpf_update_period = (int) r[0]."Interval" / 1000       # integer division
+```
+
+[V `ip_pim_sm_read_timer_attrs`, read in full]
+
+The two sentinels are `IPC_PIM_INFINITE_HOLDTIME_ATTR_VALUE = -1` ("Infinite") and
+`IPC_PIM_DEFAULT_HOLDTIME_ATTR_VALUE = -2` ("3.5 x Interval"). [V `include/ip_pim_sm_support.h`]
+
+`rpf_update_period` is computed with **integer** division (the local is an `int`), so an RPF
+interval of 10500 ms becomes 10 s, and anything under 1000 ms becomes 0 — which would schedule a
+zero-delay self interrupt in an unbounded loop. [V the local declaration `int rpf_update_period;`
+and the expression `rpf_update_period / 1000`]
+
+### 15.7 Event decoding (`transition_code_get`)
+
+This is the one function an implementation must get exactly right, because it also writes the
+received-traffic statistics.
+
+```
+if the process was invoked DIRECTLY (a self interrupt):
+    ip_dgram_pkptr = null
+    c = interrupt code
+    c == 1  (DATA_RATE_TIMER)       -> Data_Rate_Timer_Expd
+    c == 3  (RPF_UPDATE)            -> RPF_Update
+    c == 4  (SEND_JOIN_PRUNE_MSG)   -> Send_Join_Prune_Msg
+    1000 <= c < 2000                -> Dr_Timeout           , interface = c - 1000
+    c >= 2000                       -> Send_Hello_Msg       , interface = c - 2000
+    # note: c == 2 (START) falls through and leaves trans_code uninitialised; see below
+else (invoked INDIRECTLY):
+    if the interrupt code is one of the four failure/recovery codes:
+        trans_code = Failure_Recovery
+        observer_client_info_ptr = argument memory
+    else:
+        arg_mem = argument memory
+        if arg_mem != null:                       # the IGMP router process called us
+            type 0 -> Rte_Plus ; type 1 -> Rte_Minus
+            ip_grp_addr = arg_mem.grp_addr ; ip_intf_num = arg_mem.intf_num
+            free the argument memory
+        else:                                     # IP called us
+            ip_dgram_fdptr  = read-only pointer to the datagram's "fields"
+            ip_dgram_pkptr  = the datagram
+            pkt_recvd_intf  = shared_mem.mcast.major_port
+            pkt_size        = the datagram's BULK size (bits)
+            if fields.protocol == PIM:
+                pimsm_pkptr = the nested "data" packet
+                pim_type    = pimsm_pkptr."type"
+                if pim_type != Register:  write the four PIM-SM-control-received statistics
+                else:                     write the four Register-received statistics
+                Hello -> Hello_Msg_Recvd ; Join/Prune -> Join_Prune_Msg_Recvd
+                Register -> Register_Msg_Recvd ; Register-Stop -> Register_Stop_Msg_Recvd
+                anything else -> Invalid
+            else:
+                trans_code = Data_Pkt_Recvd
+                if pkt_recvd_intf == INVALID: return immediately (no statistic)
+                if the interface is PIM-SM enabled:
+                    write the per-interface multicast-received statistics
+return trans_code
+```
+
+[V `ip_pim_sm_transition_code_get`, read in full]
+
+Points to copy exactly:
+
+- The **interrupt-code encoding is arithmetic, not a tag**: `1000 + interface` is a DR timeout and
+  `2000 + interface` is a hello send. A node with more than 1000 IP interfaces would alias.
+  [V `IPC_PIM_SM_DR_TIMEOUT_OFFSET 1000`, `IPC_PIM_SM_SEND_HELLO_MSG_OFFSET 2000`]
+- The received **bits** statistic uses the datagram's *bulk* size, i.e. the payload bits only, not
+  the total size. [V `op_pk_bulk_size_get (ip_dgram_pkptr)`]
+- A Register message is counted in its own pair of statistics and **not** in the general PIM-SM
+  control statistics.
+- `trans_code` is an uninitialised local on the direct-invocation path. The `START` code (2) is
+  only delivered in the `START` state, which does not call this function, so the uninitialised
+  value is in practice unreachable — but initialising it to `Invalid` is the right implementation,
+  and the model's own invalid check would then fire.
+
+---------------------------------------------------------------------------------------------------
+
+## 16. PIM-SM: hello, neighbour liveness and DR election
+
+### 16.0 Which interfaces run PIM-SM
+
+`intf_init()` builds the per-interface array and decides `pim_sm_status` for every IP interface:
+
+```
+if there are 0 IP interfaces: return (intf_array stays null)
+allocate intf_array[num_interfaces]           # zeroed
+pim_router_status   = module."PIM Parameters" -> child 0 -> "Status"            (boolean)
+pim_name_table      = hash(interface name -> that interface's PIM Parameters row objid)
+mcast_router_status = module."ip multicast information" -> child 0 -> "Multicast Routing"
+mcast_name_table    = hash(interface name -> that interface's IP Multicasting row objid)
+
+for each interface i:
+    if mcast_router_status and pim_router_status:
+        if this is a HOST node (gateway_status == false):
+            status = IP Host Parameters."Multicast Mode"            # both tables bypassed
+        else:
+            if the interface is not in mcast_name_table:        status = false
+            elif that row's "Status" is false:                   status = false
+            elif the interface is not in pim_name_table:         status = false
+            else:  read the row's "Mode", "Hello Interval", "Hello Holdtime"
+                   hello_period   = Hello Interval / 1000
+                   hello_holdtime = (==-1) ? 0xffff : (==-2) ? 3.5*period : value/1000
+                   status = (Mode == Sparse or Mode == Sparse-Dense)
+    else:
+        status = false
+    intf_array[i].pim_sm_status = status
+    ip_rte_intf_mcast_enabled_set (interface i, status)          # !! writes back into IP
+    allocate and register the 4 per-interface multicast statistics;
+        rename each one with " on <interface name>" appended
+if background utilisation is on: schedule the end-of-simulation statistic flush
+```
+
+[V `ip_pim_sm_intf_init`, `ip_pim_sm_routing_iface_enabled`, `ip_pim_sm_mcast_iface_enabled`, all
+read in full]
+
+Four things matter here:
+
+1. **PIM-SM sets the IP interface's multicast-enabled bit**, overwriting whatever `ip_dispatch`
+   put there. An interface that is multicast-enabled in `IP Multicasting` but whose PIM mode is
+   `Dense` or `Disabled` ends up with the IP multicast flag **cleared**, so the IP forwarding core
+   refuses to send multicast out of it (section 5.1). [V the
+   `ip_rte_intf_mcast_enabled_set (intf_info_ptr, (Boolean) pim_status)` call]
+2. The hello period and holdtime are read **only on the path that reaches the `Mode` lookup**. On a
+   host node, or when either table lacks the interface, they are left at the zeroed value **0**.
+   Those interfaces also have `pim_sm_status == false`, so no Hello is ever sent out of them and
+   the zero is harmless in OPNET; our implementation should still initialise them.
+3. `Sparse-Dense` is treated exactly like `Sparse`; `Dense` is treated as disabled.
+4. On a host node PIM-SM status follows the single `IP Host Parameters -> Multicast Mode` flag for
+   every interface.
+
+`dr_array_init()` then allocates the DR array and, for every interface with
+`pim_sm_status == true`, creates a DR entry with `dr_ip_addr` = that interface's own address and
+`i_am_dr_flag = true`. Interfaces without PIM-SM get a null slot. **Every lookup of the DR array
+checks for null and ends the simulation if it is null** (log entry "no DR information found" plus
+`ip_pim_sm_error`), so an implementation must keep the array and the status flag in step.
+[V `ip_pim_sm_dr_array_init`; the five `dr_entry_ptr == OPC_NIL` sites]
+
+### 16.1 Sending Hello
+
+```
+send_hello_msg(arg):
+    if arg == ALL_INTERFACES (-1):     first = 0 ; last = num_interfaces - 1
+    elif arg == COMPUTE_INTERFACE (-2):
+        i = interrupt code - 2000 ;    first = last = i
+    else:                              # a specific physical interface (link recovery)
+        first = arg ; last = arg + num_subinterfaces(arg)
+    for i in first..last:
+        if intf_array[i].pim_sm_status and interface i is not a loopback:
+            body = { option_type = 1, option_len = 2, option_value = intf_array[i].hello_holdtime }
+            pk = new ip_pim_sm ; pk.type = 0 (Hello) ; pk.message = { Hello, body }
+            size = 32 + 16 + 16 + 32 = 96 bits
+            send_pkt (pk, size, ttl = 1, dest = 224.0.0.13, out_intf = i, tos = 0,
+                      register_message = false)
+            if intf_array[i].hello_holdtime != 0xffff:
+                schedule self at now + hello_period, code 2000 + i
+```
+
+[V `ip_pim_sm_send_hello_msg`, read in full]
+
+The option is the RFC 2362 Holdtime option: type 1, length 2 bytes. It is the **only** option ever
+sent — no generation ID, no DR priority, no LAN prune delay. The `option_value` is a `double`
+carrying seconds, and the receiver reads it into an `int`. [V the three assignments and
+`nbr_holdtime = hello_msg_ds_ptr->option_value;` in `hello_msg()`]
+
+The 96-bit size is `header(32) + 16 + 16 + 32`. The three addends are not commented in the source;
+they correspond to a 16-bit option type, a 16-bit option length and a 32-bit option value, which
+is 2 bytes more than RFC 2362's 16-bit holdtime value. Our implementation should use 96 bits to
+match. [U — the intent of the three addends is my reading; the arithmetic is verified.]
+
+Loopback interfaces are skipped even when PIM-SM is enabled on them. [V the
+`ip_rte_intf_is_loopback (…) == OPC_FALSE` guard]
+
+### 16.2 Receiving Hello
+
+```
+hello_msg():
+    if not intf_array[pkt_recvd_intf].pim_sm_status:
+        log "hello on unsupported PIM interface"; discard the PIM packet and the datagram; return
+    nbr = source address of the datagram
+    dr  = dr_array[pkt_recvd_intf]        # fatal if null
+    holdtime = (int) message.option_value
+    e = neighbour list entry with address nbr      # searched by address ONLY, not (address, intf)
+    if e exists:
+        e.last_update_time = now
+        e.hold_time        = holdtime
+        if e.dr_flag:
+            cancel dr.timeout_evhandle (if pending)
+            if holdtime != 0xffff:
+                dr.timeout_evhandle = schedule self at e.last_update_time + e.hold_time,
+                                               code 1000 + pkt_recvd_intf
+        # NOTE: no DR election is run on a refresh
+    else:
+        e = new neighbour entry { nbr, intf_num = pkt_recvd_intf, last_update_time = now,
+                                  hold_time = holdtime }
+        append e to the neighbour list
+        perform_dr_election (pkt_recvd_intf, dr_timed_out = false)
+    destroy the PIM packet and the datagram
+```
+
+[V `ip_pim_sm_hello_msg`, read in full]
+
+Three behaviours to copy:
+
+- The neighbour lookup is **by address only**. A neighbour that moves to another interface keeps
+  its original `intf_num` for ever, because the refresh path never updates it. [V
+  `ip_pim_sm_nbr_entry_get (nbr_lptr, nbr_ip_addr)` compares only the address]
+- A **refresh** never re-runs the election; only a **new** neighbour does. So after a DR times out
+  and the role moves, the old DR cannot take the role back merely by resuming Hellos; it has to be
+  re-learned as a new neighbour, which only happens after it is swept out of the list.
+- The DR's timeout is rescheduled on every Hello from the DR, at the absolute time
+  `last_update_time + hold_time`.
+
+### 16.3 DR election
+
+```
+perform_dr_election (intf, dr_timed_out):
+    dr = dr_array[intf]                      # fatal if null
+    if dr_timed_out:
+        dr_address = my own address on interface intf
+        dr_nbr     = null
+        changed    = true                    # a timeout ALWAYS changes the DR
+    else:
+        dr_address = dr.dr_ip_addr
+        dr_nbr     = dr.nbr_entry_ptr
+        changed    = false
+    now_eps = now + 1e-9                     # 1 ns of slack, deliberate
+    pos = 0
+    for each of the (snapshot) number of neighbours:
+        e = neighbour at position pos
+        if e.hold_time != 0xffff and e.last_update_time + e.hold_time <= now_eps:
+            remove e from the list; free it; continue          # lazy expiry; no event was pending
+        pos += 1
+        if e.intf_num != intf:  continue
+        if e.nbr_ip_addr > dr_address:                          # numeric IPv4 comparison
+            dr_address = e.nbr_ip_addr
+            dr_nbr     = e
+            changed    = true
+            if not dr.i_am_dr_flag:  dr.nbr_entry_ptr.dr_flag = false
+    if changed:
+        dr.nbr_entry_ptr = dr_nbr
+        dr.dr_ip_addr    = dr_address
+        if dr_nbr == null:
+            dr.i_am_dr_flag = true
+        else:
+            dr.i_am_dr_flag = false
+            dr_nbr.dr_flag  = true
+            if dr_nbr.hold_time != 0xffff:
+                dr.timeout_evhandle = schedule self at dr_nbr.last_update_time + dr_nbr.hold_time,
+                                               code 1000 + intf
+```
+
+[V `ip_pim_sm_perform_dr_election`, read in full]
+
+- **The tie-break is "highest IP address wins", full stop.** The GUI offers a per-interface PIM
+  `Priority` attribute for DR election and it carries the "does not affect simulation behavior"
+  marker; the code never reads it. [V `ip_dispatch.pr.m` strings for `Priority` under PIM
+  Parameters -> Interface Information; V the only `"Priority"` reads in `ip_pim_sm.pr.c` are the
+  bootstrap candidate-RP and candidate-BSR priorities]
+- The 1 ns slack in the expiry comparison is deliberate ("build in some error so that the timeout
+  calculations don't have to be exact"). Our int64-picosecond clock does not need it, but
+  reproducing OPNET's numbers does: a neighbour whose expiry is exactly `now` **is** expired here.
+- This neighbour sweep is where **all** non-DR neighbour expiry happens. There is no other sweep.
+- The old DR's `dr_flag` is cleared using `dr.nbr_entry_ptr`, which still holds the value from
+  before the loop. With three or more neighbours on one interface, if the best changes twice in one
+  sweep, this clears the flag on the wrong record. [V the
+  `dr_entry_ptr->nbr_entry_ptr->dr_flag = OPC_FALSE;` line sits inside the loop while
+  `dr_entry_ptr->nbr_entry_ptr` is only written after it] Our implementation should clear the flag
+  on the record actually being displaced; see deviation 26.4.
+
+### 16.4 DR timeout
+
+```
+dr_timeout():
+    intf = interrupt code - 1000
+    perform_dr_election (intf, dr_timed_out = true)
+```
+
+[V `ip_pim_sm_dr_timeout`] A DR timeout first makes this router the DR again and then lets the
+surviving neighbours (after the expiry sweep) take the role back if any of them has a higher
+address. The timed-out neighbour itself is removed by the sweep, because its expiry time is now.
+
+### 16.5 What the DR flag controls
+
+`i_am_dr_flag` is tested in exactly four places [V the four `i_am_dr_flag` comparison sites]:
+
+| Site | Effect when this router is **not** the DR |
+|---|---|
+| `rte_plus` (a local member joined) | the join notification is ignored entirely |
+| `rte_minus` (the last local member left) | the leave notification is ignored entirely |
+| `data_pkt`, source directly attached | the datagram is discarded, reason `"Router is not the DR"` |
+| `register_stop_msg` | the Register-Stop is ignored |
+
+Not gated on the DR flag: sending Hellos, processing Join/Prune, forwarding data for a
+non-attached source, and sending Register messages (which is only reached through the DR-gated
+`data_pkt` path anyway).
