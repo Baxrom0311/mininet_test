@@ -322,7 +322,7 @@ ones and the parsers now check their own column labels against the declared form
 | `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: link throughput and end-to-end delay. Also covers the `.nlm` path (the model is written, read back and instantiated). | analytic, **exact** (100000 bits/s; 1 ms transmission + 2 ms propagation) | pass |
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
-| `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | analytic, **exact** (121.05 us; 100 kbit/s in and out; 1 attempt) | pass |
+| `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
@@ -353,20 +353,47 @@ after a pattern fix is cheap (`netlab-validate parse-export`), and `build_refere
 export in which a mapping matches nothing, so a wrong guess is a named error rather than silent
 data loss.
 
-**Nothing is validated against the real reference simulator yet.** Every passing comparison above is
-against closed-form theory, which is a strong check of our arithmetic and of the mechanisms
-(transmission and propagation delay, queueing, collision detection, the random streams) but says
-nothing about *fidelity to OPNET's choices* where OPNET had a choice. The reports state this on
-every line.
+**One case is now validated against the real reference simulator** (2026-12-10), and it is the
+first in the project: `eth-coax-bus-csmacd`. Its reference numbers come from ten runs of a
+scenario that exists on the reference side, built by an EMA program rather than by hand
+(section 13). The other three cases are still checked against closed-form theory only, which is a
+strong check of our arithmetic and of the mechanisms (transmission and propagation delay, queueing,
+collision detection, the random streams) but says nothing about *fidelity to OPNET's choices* where
+OPNET had a choice. The reports say which of the two each line rests on.
 
-That sentence now has a measured reason behind it rather than "the VM is down" (section 12): the
-reference simulator runs, ten seeds of one of its own scenarios have been captured through this
-harness end to end, and the blocker is that **no shipped scenario can be reproduced with today's
-modules and no scenario of ours exists on its side yet**. Of the three obstacles written up on 2026-12-09, **two did not exist**: E-V2 (only global
-statistics can be captured) and E-V3 (the probe route aborts the run) are withdrawn as of
-2026-12-10 - the probe route takes a name rather than a path and does reach local statistics.
-E-V1 (no comparable scenario, so one has to be built in the GUI) stands, with a corrected
-justification. See `sim/docs/ethernet.md` section 7.
+### The first simulator-vs-simulator comparison
+
+Ten seeds on each side (1, 9001, 17001, ..., 73001 - the same list, so the samples are paired),
+window [10, 100) s, our side through `EthBuilder`, the reference side through
+`-probe NETLAB-ethcoax4`:
+
+| statistic | reduction | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `(global)` `Ethcoax.Delay (sec)` | mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.92e-16 s, -5.7e-12 relative | 1e-15 s | pass |
+| `s0.mac` `Ethcoax.Load (bits/sec)` | sum/time | 100000 | 100000 | 0, bit-identical | 1e-7 | pass |
+| `s1.mac` `Ethcoax.Traffic Received (bits/sec)` | sum/time | 100000 | 100000 | 0, bit-identical | 1e-7 | pass |
+| `s0.mac` `Ethcoax.Transmission Attempts` | mean | 1 | 1 | 0, bit-identical | 1e-12 | pass |
+
+Both sides are deterministic here - all ten runs of each give the same number to the last bit - so
+the verdict takes the exact branch of section 2's rule (`|d| <= Delta`) and no t-test is involved.
+That is the strongest statement this harness can make, and it is available only because the
+operating point was chosen to be collision-free.
+
+**There is no disagreement to report.** The one non-zero difference is the frame delay, 6.9e-16 s
+on 1.2105e-4 s, which is the floating-point accumulation of ~36000 additions of the same value:
+the reference's mean sits 6.6e-16 s above the exact `(1000 + 208)/1e7 + 2.5e-7` and ours 3e-17 s
+below it. Three of the four statistics are bit-identical across the two simulators.
+
+What it establishes, and what it does not, is in `sim/docs/ethernet.md` section 7. The short form:
+it pins the frame geometry (a 192- or 224-bit MAC header would have shown as a 3 us difference),
+the span of the delay statistic, the tap-to-tap propagation, the two load statistics' definitions,
+losslessness across a bus and the reception filter - and it exercises none of the contention
+machinery, because at this operating point there are no collisions. The loaded point is the next
+case and needs no new tooling: the scenario builder takes the interarrival as an argument.
+
+Of the three obstacles written up on 2026-12-09, **none remains**. E-V2 (only global statistics can
+be captured) and E-V3 (the probe route aborts the run) were withdrawn on 2026-12-10, and E-V1 (no
+comparable scenario) is closed by section 13: the scenario was written as a program.
 
 Caveats recorded in the reference files themselves:
 
@@ -510,16 +537,25 @@ it.
 
 ## 11. Known gaps
 
-* No `opnet.ref` exists **under `sim/validation/reference/`**: no *case* is validated against the
-  real simulator yet. The machinery is no longer the reason - ten seeds of a real scenario have
-  been captured, parsed and folded into a reference file (section 12) - the reason is that no
-  comparable scenario exists on the reference side (`sim/docs/ethernet.md`, issue E-V1).
+* Three of the four ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd` is validated
+  against the reference simulator, `ptp-link-throughput-delay`, `mm1-queue` and
+  `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case - the scenario
+  builder route of section 13 applies to all three - but each needs its own scenario written, and
+  the point-to-point and M/M/1 cases need the reference-side statistic names confirmed first
+  (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
+* **The coax comparison covers one operating point only**, and it is the collision-free one. No
+  contention mechanism (backoff, jam, the collision counter, the deference timer) has been compared
+  with the reference simulator yet.
 * The export parsers and the command construction **have** now been run against the real tools
   (section 12), and were wrong in four places, all fixed: both body layouts, the meaning of
   `-ov_file`, the need for a narrowing pattern, and the probe route. Three of the open questions
   listed here before are settled:
-  - a `<string list>` preference does take one comma-separated value on the command line: the
-    ten-seed capture passed its pattern that way and matched exactly one statistic each time.
+  - ~~a `<string list>` preference does take one comma-separated value on the command line~~
+    **WRONG, measured 2026-12-10 against a container holding four statistics** (section 13):
+    `-vector_patterns` takes exactly ONE pattern per invocation, a comma-separated value exports
+    nothing at all and says nothing about it, and so does a pattern with both a leading and a
+    trailing `...`. The 2026-12-09 capture passed a single pattern, which is why it worked and why
+    the wrong conclusion survived. A multi-statistic capture is now one conversion per pattern.
   - the base name handed to `-m` does pick up the run's `-DES-<n>` output set, as the help said.
   - the composition of a *global* statistic's hierarchical name is `<group>.<statistic>` with no
     node path - measured. So is the composition of a *local* one, as of 2026-12-10:
@@ -534,7 +570,8 @@ it.
   placeholders taken from `spec-ip-icmp.md` and `spec-tcp.md` and must be confirmed against those
   modules when they land.
 * The reference side is not reachable at all while the in-VM poller is down, so none of the above
-  can be settled from here. Everything downstream of a capture is exercised against a test double
+  can be settled from here (it was up throughout 2026-12-10; a ten-seed capture of the coax case
+  is about eight minutes of wall clock, most of it the poller's one-second polling interval). Everything downstream of a capture is exercised against a test double
   of the scripts and against hand-written staging samples, and the capture path refuses rather than
   guesses: a case with no statistic selection, a staging file with no seed, a reference with fewer
   than two runs, a summary export that was not clipped to the case's window, and a pattern that
@@ -816,8 +853,8 @@ the standard application/profile framework plus H.323 call signalling - so there
 ours to put beside those ten. It is kept as an oracle of the reference simulator's behaviour and as
 the end-to-end proof that the capture path works; it is deliberately **not** checked in under
 `sim/validation/reference/`, where it would look like a case's reference. The scenario that *can*
-be compared is described in `eth-coax-bus-csmacd`'s `opnet_note` and has to be built on the
-reference side first (`sim/docs/ethernet.md`, issue E-V1).
+be compared is described in `eth-coax-bus-csmacd`'s `opnet_note`; it was written as an EMA program
+later the same day and captured, which is section 13.
 
 ### The parsers, afterwards
 
