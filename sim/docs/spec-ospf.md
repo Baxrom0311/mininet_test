@@ -5,7 +5,10 @@ OPNET 14.5 standard model library on this machine (`~/opnet_std/std/ospf/`, `~/o
 Everything below is a paraphrase in our own words; no OPNET text, code, comment or model file is
 reproduced. Identifier names (states, events, attributes, statistics, packet fields, constants) are
 kept verbatim, because our implementation must expose the same names — that is a fact about the
-interface we have to reproduce, not copied prose.
+interface we have to reproduce, not copied prose. The same applies to the short literal strings of
+the log, trace and error messages in §15: they are observable outputs an acceptance test may match
+on, so they are recorded as data. Descriptive prose from OPNET's comments and attribute help text is
+**always** paraphrased, never quoted.
 
 The reader is an engineer who will implement OSPFv2 in C++23 on the NetLab process/FSM engine
 (`sim/docs/process.md`) without ever looking at OPNET.
@@ -2575,9 +2578,9 @@ Three sources, all producing type-5 LSAs:
 3. **Default route origination**, per process: `Default Route Information.Status` with symbols
    `Do not Originate` (default), `Originate` and `Originate Always`, plus `Metric` (default 1,
    symbol 20 offered) and `Metric Type` (default `External Type 2`). The attribute's own help text
-   states: **"Only 'Originate Always' is supported in Discrete Event Simulation (DES). LSAs will
-   not be originated if the status is set to 'Originate'."** — i.e. the conditional form is a
-   no-op. **VERIFIED** `[attr]`, and `[v2.c]` reads `Status`, `Metric`, `Metric Type` with the
+   says, in effect, that **only `Originate Always` has any effect in a discrete-event run and that
+   nothing is originated when the status is `Originate`** — i.e. the conditional form is a
+   documented no-op. **VERIFIED** `[attr]`, and `[v2.c]` reads `Status`, `Metric`, `Metric Type` with the
    constants `OSPFC_DEFAULT_ROUTE_DO_NOT_ORIGINATE/_ORIGINATE/_ORIGINATE_ALWAYS` = 0/1/2.
 
 `ospf_default_route_lsa_originate` (**VERIFIED** `[proc.c]` lines 4756–4860): first
@@ -2763,7 +2766,7 @@ simulation aborts with a fatal error. Its children:
 | `Redistribution` | — | `Disabled` | `Disabled`, `Enabled`, edit | `[v2.c]` 992 |
 | `Redistribution.Default Metric` | — | **`Not Configured`** (the `Enabled` shorthand means metric **20**) | `Not Configured`, 0, 20 | `[v2.c]` 997 |
 | `Redistribution.Routing Protocols` | — | `None` / `All w/ Default Metric` | rows: Directly Connected, Static, IGRP, EIGRP, IS-IS, BGP, RIP, each default `Redistribute w/ Default`; per row `Redistribution`, `Process Tag`, `AS Number`, `Metric`, `Metric Type`, `Redistribution Type`, `Route Map / Route Policy` | `[v2.c]` 999–1210 |
-| `Network Information` | — | `None` | table of `Network` entries | **GUI only** — its own help text says "NOTE: This attribute DOES NOT affect simulation behavior" |
+| `Network Information` | — | `None` | table of `Network` entries | **GUI only** — its own help text states that the attribute does not affect simulation behaviour |
 
 `Router ID` = `Auto Assigned` means OSPF takes IP's already-computed router id
 (`ip_module_data.router_id`, which IP derives from the first loopback or the first IP interface
