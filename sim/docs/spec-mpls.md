@@ -102,6 +102,7 @@ Table of contents
 24. How this plugs into our modules, and the `op_*` KPs we still need
 25. Acceptance tests
 26. What could not be verified
+27. Implementation notes (wave 4, the `mpls` module)
 
 ---
 
@@ -3866,6 +3867,13 @@ section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.r
    Perform one POP at a node whose NHLFE has a valid outgoing interface. Expect the new top
    entry's TTL to be exactly `9`, the entry below it still `12`, and the IP TTL still `64`.
    (Section 3.4 rule 2.)
+
+   **Clarification (wave 4, mpls builder).** The reason the second entry's own TTL of 11 never
+   appears is worth stating, because it is what the test is really about: the pop takes the
+   *popped* entry's undecremented TTL (10), writes it into the new top and decrements that once,
+   so whatever the new top held before is overwritten, and the entries below the new top are
+   never touched at all. A pop therefore lowers the observable label TTL by exactly one however
+   deep the stack is, and the per-entry TTLs below the top are dead data.
 7. **The emptying pop does not decrement, but still drops at 1.** A packet with IP TTL 64 and a
    single label of TTL 10 is popped: expect IP TTL exactly `10` — not 9 — and no shim-header field
    on the packet. The same packet with the single label's TTL set to `1`: expect it dropped with
@@ -3963,9 +3971,17 @@ section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.r
     `16` and exactly one FTN entry per bound interface. (Sections 15.4, 15.5.)
 30. **Retry policy.** An LSP with three configured routes, `retry_timer` 45 and `max_attempts` 2,
     all three routes unroutable: expect attempts at `t0`, `t0`, `t0` (routes 1, 2, 3 tried
-    immediately in priority order), then at `t0 + 45`, `t0 + 45`, `t0 + 45`, then no further
-    attempt — exactly `6` label requests and `max_attempts` decremented exactly twice.
-    (Section 15.9.)
+    immediately in priority order), then at `t0 + 45`, `t0 + 45`, `t0 + 45`, then one last attempt
+    at `t0 + 90` and no further one — exactly `7` setup attempts, `max_attempts` decremented
+    exactly twice, and `0` Path messages sent. (Section 15.9.)
+
+    **Correction (wave 4, mpls builder).** The first draft of this test said six attempts. Section
+    15.9's own order gives seven: the switchover *schedules* the next attempt and only then
+    decrements the attempt count, so the third attempt of the second round — which runs with
+    `max_attempts` still 1 — schedules a seventh before the count reaches zero, and that seventh
+    attempt finds the count exhausted and stops. Counting the rounds (3 + 3) misses it. The
+    implementation follows section 15.9 and `test_rsvp_proc.cpp` pins all seven, with the three
+    immediate attempts at the start time, three at `+45` and the last at `+90`.
 31. **Admission control.** An interface with `Maximum Reservable BW` set to `75%` (the shipped
     default is `100%`, section 18.5) of a 10 Mbit/s link
     (7.5 Mbit/s) and three LSPs asking 3 Mbit/s each: the first two succeed, the third fails.
@@ -4138,3 +4154,56 @@ needs the live simulator. Each item says what would settle it.
     no event has to be forced, and a state that schedules a self interrupt and then acts on it has
     to be unforced. Settle it by opening each process model in the GUI.
 
+
+---
+
+## 27. Implementation notes (wave 4, the `mpls` module)
+
+What the implementation had to decide where this document is silent, and what it substituted
+where a dependency does not exist yet. The module's own documentation
+([`mpls.md`](mpls.md)) carries the same list as its open items; it is repeated here so that the
+contract and the code do not drift apart.
+
+1. **The three structure fields of `ldp_pdu` and the two of `rsvp` carry an encoded key/value
+   string, not a pointer.** The reference model stores a C structure pointer in the field
+   (section 12.1, 14.1). Our port must not: CONTRACT.md forbids a pointer value from influencing
+   a result, and a packet may cross a partition. The field's declared **size** still comes from
+   the per-message constant tables of 12.5 and 14.4, so the encoding is invisible to the
+   simulated bit count and to every size assertion in section 25.
+2. **`Message Type` and `LDP Identifier` keep their declared widths and gain a carrier each.**
+   The format declares seven bits for a message type whose codes run to 0x0404 and 48 bits for an
+   identifier that is a 256-byte name plus an integer (section 26.13). Both are size declarations
+   rather than layouts, so our port keeps the declared widths and carries the full values in two
+   pseudo fields that add nothing to the packet size.
+3. **LDP speaks on streams, not through TPAL.** Section 1.3 has the LDP children talking to the
+   transport-adaptation layer, which owns the UDP and TCP connections on port 646. Our port sends
+   every PDU with an ordinary stream send towards the peer's LDP module and receives every PDU as
+   an ordinary stream interrupt; the adjacency's interface is the handle that picks the
+   connection, which is what `adj.session_ici_ptr` picks in the reference. The protocol's shape
+   is unchanged and no transport delay, flow control or connection failure is modelled. The
+   passive side's "TPAL reports the session established, then the Initialization arrives" split
+   is reproduced with a zero-delay self interrupt, so the message counts and the order in which
+   the two sides reach `operational` (section 9.2) are the reference's.
+4. **The TE bandwidth counter lives in the `mpls` module.** Section 24.2 item 4 puts it in `ip`
+   because `ip_dispatch` also reads the available bandwidth. Until a caller in `ip` needs it,
+   `netlab::mpls::TeResources` is the whole of it: a scalar per interface plus the two configured
+   limits of section 15.6, with the resolver of `ip_te_rsvp_max_reservable_bw_get`.
+5. **The CSPF graph lives in the `mpls` module.** Section 16.3 reads it out of the OSPF process's
+   registry record, and section 24.6 says the wave order forces OSPF first. There is no `ospf`
+   module yet, so `netlab::mpls::CspfGraph` owns it, and a node whose graph is empty behaves
+   exactly like the node with neither OSPF nor IS-IS that section 16.3 describes.
+6. **`op_stat_obj_reg` now exists.** Section 24.4 calls it the one blocking gap. It is
+   implemented in the process module: a statistic registered against a topology object carries
+   its samples under that object's hierarchical name instead of the registering module's, which
+   is what the sixteen LSP and flow statistics of section 19.1 need.
+7. **The LSP path object is the `mpls` module's, not `netmodel`'s.** Section 24.3 lists what
+   `netmodel` must gain. `netlab::mpls::PathList` provides it — the ordered hop list, the
+   attribute block, the two association queries, the scenario-wide list and the per-path mutable
+   state — with a stable identifier per path. A scenario that wants per-LSP statistics gives the
+   path a real topology object id, which is the guard section 19.1 describes.
+8. **Fast reroute is modelled at the data plane only.** The point of local repair, the bypass
+   NHLFE and the label rewrite of section 22.3 are implemented and tested;
+   `rsvp_handle_local_protection_request` (walking the record-route object, picking a configured
+   bypass, checking its bandwidth and its egress's label space) is not, so a bypass must be
+   configured onto the NHLFE rather than discovered. The six log messages its failed checks write
+   exist and are tested.
