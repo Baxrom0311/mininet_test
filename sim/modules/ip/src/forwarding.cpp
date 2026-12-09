@@ -127,6 +127,11 @@ SimTime cpu_service_time(const ModuleData& md, const packet::Packet& pk, bool la
     return SimTime::from_seconds(static_cast<double>(pk.size_bits()) / pi.forwarding_rate);
 }
 
+bool link_transmits(const ModuleData& md, std::int32_t iface) {
+    if (!md.ifaces.valid(iface)) return true;  // logical/pseudo interfaces have no link
+    return md.ifaces.at(iface).link_up;
+}
+
 // ---- destination resolution (spec 9) ----------------------------------------------------------
 
 namespace {
@@ -629,6 +634,13 @@ void frag_send(ModuleData& md, packet::Packet pk) {
     }
 
     detach_record(md, pk, false);
+    if (!link_transmits(md, out_iface)) {
+        // The link is down: its transmitter destroys the datagram. `IP.Traffic Sent` has already
+        // counted it and no drop statistic is written (deviation 20.25).
+        ++md.link_lost_packets;
+        (void)op_pk_destroy(pk);
+        return;
+    }
     if (smart) {
         auto ici = op_ici_create(fmt_name::arp_req_v4);
         if (ici) {

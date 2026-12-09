@@ -6,6 +6,7 @@
 // This is also the interface the wave-4 routing protocols use. See `RouteApi` in routing_api.hpp
 // for the documented facade; everything a protocol needs is here.
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <optional>
@@ -60,12 +61,13 @@ struct RouteEntry {
 // A /0 route (or a classful "default network") candidate. Default routes never enter the tree;
 // the best resolved candidate becomes the gateway of last resort (spec 13.5).
 struct DefaultCandidate {
-    netaddr::Ipv4Prefix prefix{};  // /0 for a real default route
+    netaddr::Ipv4Prefix prefix{};  // /0: this model keeps no classful "default network" (20.33)
     RouteProto proto = RouteProto::Static;
     std::int64_t source_id = 0;
     std::uint32_t admin_distance = 255;
-    NextHop hop{};
-    bool is_default_network = false;
+    // Every next hop the owner announced for /0. A protocol with two equal-cost gateways
+    // (two ABRs, two eBGP peers) installs them one by one and they all stay.
+    std::vector<NextHop> hops;
     bool resolved = false;
 };
 
@@ -134,7 +136,10 @@ public:
 
     void set_port_resolver(PortResolver r) { resolve_port_ = std::move(r); }
     void set_stat_sink(StatSink s) { stats_ = std::move(s); }
-    void set_redist_sink(RedistSink s) { redist_ = std::move(s); }
+    // Redistribution sinks (spec 13.7): one per subscribing protocol instance, announced in
+    // (protocol, source_id) order. An empty sink removes the subscription.
+    void set_redist_sink(RouteProto p, std::int64_t source_id, RedistSink s);
+    void clear_redist_sink(RouteProto p, std::int64_t source_id);
     void set_clock(std::function<SimTime()> c) { clock_ = std::move(c); }
     // `Multipath Routes Threshold`: how many next hops of an entry may be used. -1 = unlimited.
     // The table is created with 1 so a passive-RIP host uses a single hop (spec 13.1).
@@ -173,12 +178,17 @@ public:
     const std::vector<DefaultCandidate>& default_candidates() const { return defaults_; }
 
     // ---- bookkeeping ----------------------------------------------------------------------
-    // Entries that count towards `Route Table.Size`: everything except hidden `Local` routes.
-    std::size_t size() const { return counted_; }
+    // Entries that `Route Table.Size (number of entries)` reports: every tree entry (hidden
+    // `Local` /32 routes included) plus every default candidate. Adding a `Local` route writes
+    // no statistic sample, but it does raise this count (correction 20.34).
+    std::size_t size() const { return entries_; }
     std::size_t entry_count() const { return tree_.size(); }
     SimTime last_update() const { return last_update_; }
     // Routes whose next hop could not be resolved yet (static routes, spec 13.4).
     std::size_t unresolved_count() const { return unresolved_.size(); }
+    // Flows remembered by the destination-based load-balancing cache (bounded, cleared on every
+    // table update).
+    std::size_t hop_cache_size() const { return hop_cache_.size(); }
     // Every entry in (network, length) order: a pure function of the contents.
     std::vector<RouteEntry> entries() const;
 
@@ -196,43 +206,57 @@ private:
         if (stats_) stats_(s, v);
     }
     void announce(RedistAction a, const RouteEntry& e) const {
-        if (redist_) redist_(a, e);
+        for (const auto& [key, sink] : redist_) {
+            if (sink) sink(a, e);
+        }
     }
     SimTime now() const { return clock_ ? clock_() : SimTime{}; }
     void touch();
     AddResult add_default(const netaddr::Ipv4Prefix& prefix, const NextHop& hop, RouteProto proto,
                           std::uint32_t admin_distance, std::int64_t source_id);
-    bool delete_default(const netaddr::Ipv4Prefix& prefix, RouteProto proto, std::int64_t source_id);
+    // `next_hop == nullptr` erases the whole candidate; otherwise only that one hop, and the
+    // candidate only when it was its last.
+    bool delete_default(const netaddr::Ipv4Prefix& prefix, RouteProto proto, std::int64_t source_id,
+                        const netaddr::Ipv4Address* next_hop);
     void recompute_gateway();
     bool resolvable_without_default(netaddr::Ipv4Address a) const;
-    void recheck_unresolved();
+    // Queues a re-check of the pending static routes and, unless a re-check is already running,
+    // runs it. `trigger` limits the work to the routes whose next hop falls inside that prefix;
+    // nullopt re-checks every pending route. The queue keeps the recursion depth at one, so a
+    // chain of N recursive static routes costs N resolutions, not N stack frames (20.35).
+    void queue_recheck(std::optional<netaddr::Ipv4Prefix> trigger);
+    void run_recheck();
     // Erases the entry and promotes the head backup, if any.
     void remove_entry(const netaddr::Ipv4Prefix& prefix);
-    void choose_hop(const RouteEntry& e, const Uniform01& u, NextHop& out) const;
+    void choose_hop(const std::vector<NextHop>& hops, const Uniform01& u, NextHop& out) const;
 
     netaddr::Ipv4PrefixTable<RouteEntry> tree_{};
     std::vector<DefaultCandidate> defaults_;
-    std::optional<NextHop> gateway_;
-    std::vector<Unresolved> unresolved_;
+    std::optional<NextHop> gateway_;        // the first hop of the winning candidate
+    std::vector<NextHop> gateway_hops_;     // all its hops, for the equal-cost choice
+    // Static routes whose next hop is not resolvable yet, keyed by that next hop's address so
+    // that inserting a prefix only re-checks the routes it can actually resolve (spec 13.4).
+    std::multimap<std::uint32_t, Unresolved> unresolved_;
+    std::deque<std::optional<netaddr::Ipv4Prefix>> recheck_queue_;
     std::map<std::pair<RouteProto, std::int64_t>, InstallHook> hooks_;
     PortResolver resolve_port_{};
     StatSink stats_{};
-    RedistSink redist_{};
+    std::map<std::pair<RouteProto, std::int64_t>, RedistSink> redist_;
     std::function<SimTime()> clock_{};
-    // Destination-based load balancing cache: (source, destination) -> the hop that was chosen,
-    // valid while `stamp` is not older than the table's last update (spec 13.3). An ordered map,
-    // so nothing about the iteration can reach a result.
-    struct CacheEntry {
-        NextHop hop{};
-        SimTime stamp{};
-    };
-    mutable std::map<std::pair<std::uint32_t, std::uint32_t>, CacheEntry> hop_cache_;
+    // Destination-based load balancing cache: (source, destination) -> the hop that was chosen.
+    // Every table update clears it, so it never holds a stale hop and never grows beyond the
+    // flows seen between two updates; `kHopCacheLimit` flows drop the whole map at once, which
+    // keeps the contents a pure function of the packet order (spec 13.3). An ordered map, so
+    // nothing about the iteration can reach a result.
+    static constexpr std::size_t kHopCacheLimit = 100000;
+    mutable std::map<std::pair<std::uint32_t, std::uint32_t>, NextHop> hop_cache_;
     std::int32_t threshold_ = 1;
     int load_type_ = 1;
-    std::size_t counted_ = 0;
+    std::size_t entries_ = 0;
     SimTime last_update_{};
     bool have_last_update_ = false;
-    bool promoting_ = false;  // guards against install-hook recursion
+    bool promoting_ = false;    // guards against install-hook recursion
+    bool rechecking_ = false;   // guards against recheck/add re-entry
 };
 
 }  // namespace netlab::ip

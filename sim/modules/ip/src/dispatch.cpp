@@ -381,7 +381,10 @@ void IpDispatch::remove_connected_routes(std::int32_t index) {
     const Iface& f = md.ifaces.at(index);
     if (!f.has_address) return;
     auto drop = [&](const AddressRange& r) {
-        (void)md.fib.route_delete(r.prefix, RouteProto::DirectlyConnected, 0);
+        // The connected entry of a prefix can carry one next hop per interface in that subnet
+        // (`Fib::add` merges them), so only this interface's hop is withdrawn; `entry_delete`
+        // removes the entry itself once it was the last hop (spec 13.6).
+        (void)md.fib.entry_delete(r.prefix, r.addr, RouteProto::DirectlyConnected, 0);
         if (r.prefix.length() != 32) (void)md.fib.route_delete(netaddr::Ipv4Prefix::host(r.addr), RouteProto::Local, 0);
     };
     drop(f.primary);

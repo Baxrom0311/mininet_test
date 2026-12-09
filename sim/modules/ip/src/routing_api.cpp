@@ -46,9 +46,14 @@ void RouteApi::set_install_hook(RouteProto proto, std::int64_t source_id, Instal
     md_->fib.register_install_hook(proto, source_id, std::move(hook));
 }
 
-void RouteApi::set_redistribution_sink(RedistSink sink) {
+void RouteApi::set_redistribution_sink(RouteProto proto, std::int64_t source_id, RedistSink sink) {
     if (md_ == nullptr) return;
-    md_->fib.set_redist_sink(std::move(sink));
+    md_->fib.set_redist_sink(proto, source_id, std::move(sink));
+}
+
+void RouteApi::clear_redistribution_sink(RouteProto proto, std::int64_t source_id) {
+    if (md_ == nullptr) return;
+    md_->fib.clear_redist_sink(proto, source_id);
 }
 
 void RouteApi::set_link_state(std::int32_t iface, bool up) {
@@ -62,7 +67,9 @@ void RouteApi::set_link_state(std::int32_t iface, bool up) {
     };
     if (!up) {
         each_range([&](const AddressRange& r) {
-            (void)md_->fib.route_delete(r.prefix, RouteProto::DirectlyConnected, 0);
+            // Only this interface's own next hop goes: two interfaces in one subnet share the
+            // connected entry, and the survivor must keep forwarding (spec 13.6).
+            (void)md_->fib.entry_delete(r.prefix, r.addr, RouteProto::DirectlyConnected, 0);
             if (r.prefix.length() != 32) {
                 (void)md_->fib.route_delete(netaddr::Ipv4Prefix::host(r.addr), RouteProto::Local, 0);
             }

@@ -86,8 +86,12 @@ public:
     std::int32_t by_out_stream(std::int32_t strm) const;
     // The interface whose address (primary or secondary) equals `a`, or kIfaceInvalid.
     std::int32_t by_address(netaddr::Ipv4Address a) const;
-    // The first usable interface one of whose ranges contains `a`, or kIfaceInvalid. Loopback
-    // interfaces are considered last so that a real interface wins.
+    // The first interface with an address and not Shutdown one of whose ranges contains `a`, or
+    // kIfaceInvalid. Loopback interfaces are considered last so that a real interface wins.
+    // A failed link does NOT hide an interface here: the real model never consults the link
+    // state when it resolves a next hop or an on-link destination (`link_status` is read only
+    // where the connected routes are inserted), and a failed link loses the datagram in its
+    // own transmission pipeline instead (deviation 20.25).
     std::int32_t containing(netaddr::Ipv4Address a) const;
     // The range of interface `index` that contains `a`, if any.
     const AddressRange* range_containing(std::int32_t index, netaddr::Ipv4Address a) const;

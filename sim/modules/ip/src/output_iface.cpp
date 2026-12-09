@@ -220,6 +220,13 @@ void IpOutputIface::send_now(QueuedPacket qp) {
         (void)op_pk_destroy(pk);
         return;
     }
+    if (!fwd::link_transmits(*md_, iface_)) {
+        // The link failed while the datagram was queued: its transmitter destroys it, with no
+        // drop statistic, exactly as the real link object does (deviation 20.25).
+        ++md_->link_lost_packets;
+        (void)op_pk_destroy(pk);
+        return;
+    }
     const Iface* f = md_->ifaces.valid(iface_) ? &md_->ifaces.at(iface_) : nullptr;
     if (f != nullptr && f->type == IfaceType::Smart) {
         if (auto ici = op_ici_create(fmt_name::arp_req_v4)) {

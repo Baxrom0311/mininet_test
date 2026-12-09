@@ -235,6 +235,10 @@ struct ModuleData {
     std::uint64_t forwarded_packets = 0;
     std::uint64_t delivered_packets = 0;
     std::uint64_t icmp_errors_sent = 0;
+    // Datagrams IP handed to an interface whose link had failed. The real model has a link
+    // object whose transmission pipeline destroys them; `IP.Traffic Sent` has already counted
+    // them and no drop statistic is written (deviation 20.25).
+    std::uint64_t link_lost_packets = 0;
 };
 
 }  // namespace netlab::ip

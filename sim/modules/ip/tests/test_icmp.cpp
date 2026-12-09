@@ -201,3 +201,40 @@ TEST_CASE("an echo reply carries TTL 32 and the echoed identifier and sequence")
     // would have selected no specification and written nothing.
     CHECK(net.topo.stat("H1", stat_name::ping_response_time, 0).size() == 5);
 }
+
+TEST_CASE("two echo requests delivered in the same instant are both answered") {
+    // Regression: the pending reply used to be a single slot, so the second request delivered in
+    // the same instant overwrote the first reply (destroying the packet outside op_pk_destroy)
+    // and one ping session never got an answer. Spec 15.4: every delivered request is answered.
+    Topology topo;
+    PingPatternConfig pattern;  // the "Default" pattern: 1 s interval, 5 requests
+    auto pinger = [&pattern](const char* addr, const char* gw) {
+        NodeIpConfig h = host({iface(addr, "255.255.255.0")}, gw);
+        PingDemandConfig demand;
+        demand.pattern = pattern.name;
+        demand.start_time = 1.0;
+        demand.destination = "10.0.9.9";
+        demand.max_repetitions = 1;
+        demand.destination_node = "H2";
+        h.ping_demands = {demand};
+        h.ping_patterns = {pattern};
+        return h;
+    };
+    // H2 answers on two interfaces; 10.0.9.9 is its loopback-like address on IF0.
+    NodeIpConfig h2 = router({iface("10.0.9.9", "255.255.255.0"), iface("10.0.3.1", "255.255.255.0")});
+    topo.add("H1", pinger("10.0.9.1", "10.0.9.9"));
+    topo.add("H3", pinger("10.0.3.2", "10.0.3.1"));
+    topo.add("H2", h2);
+    topo.connect("H1", 0, "H2", 0, SimTime::from_ms(1));
+    topo.connect("H3", 0, "H2", 1, SimTime::from_ms(1));
+    REQUIRE(topo.run(sec(10)).has_value());
+
+    const ModuleData* h2d = topo.data("H2");
+    REQUIRE(h2d != nullptr);
+    // Both sessions send five requests; every one of the ten deliveries is answered.
+    CHECK(h2d->delivered_packets == 10);
+    CHECK(topo.stat_count("H2", stat_name::traffic_sent) == 10);
+    CHECK(h2d->dropped_packets == 0);
+    CHECK(topo.stat("H1", stat_name::ping_replies_received, 0).size() == 5);
+    CHECK(topo.stat("H3", stat_name::ping_replies_received, 0).size() == 5);
+}

@@ -468,3 +468,71 @@ TEST_CASE("ip_encap drops a routing-protocol datagram arriving at a host") {
     CHECK(hd->delivered_packets == 1);
     CHECK(topo.node("H").hooks->rx.empty());
 }
+
+TEST_CASE("a link failure withdraws only the failing interface's connected next hop") {
+    // Regression: two interfaces in the same subnet share one Directly-Connected entry with two
+    // next hops, and the failure of one used to delete the whole prefix, so the surviving
+    // interface stopped forwarding for good. Spec 13.6: a failure deletes the routes that
+    // interface contributed.
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0"),
+                             iface("10.0.2.3", "255.255.255.0")});
+    NodeIpConfig h1 = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    NodeIpConfig h3 = host({iface("10.0.2.4", "255.255.255.0")}, "10.0.2.3");
+    topo.add("H1", h1);
+    topo.add("R", r);
+    topo.add("H3", h3);
+    topo.connect("H1", 0, "R", 0, SimTime::from_ms(1));
+    topo.connect("R", 2, "H3", 0, SimTime::from_ms(1));
+    // IF1 (10.0.2.1) has no peer at all; its link fails at t = 10 s. IF2 is untouched.
+    REQUIRE(post_iface_event(topo.net(), topo.node("R").ip, 1, true, sec(10)).has_value());
+    SendSpec s;
+    s.at = 20.0;  // while IF1 is down
+    s.dest = "10.0.2.4";
+    topo.node("H1").hooks->sends = {s};
+    REQUIRE(topo.run(sec(30)).has_value());
+
+    const ModuleData* rd = topo.data("R");
+    REQUIRE(rd != nullptr);
+    const auto subnet = netaddr::Ipv4Prefix::parse("10.0.2.0/24").value();
+    const RouteEntry* entry = rd->fib.find(subnet);
+    REQUIRE(entry != nullptr);                      // the prefix survived the failure
+    REQUIRE(entry->hops.size() == 1);               // only IF1's next hop went
+    CHECK(entry->hops[0].addr == netaddr::Ipv4Address::parse("10.0.2.3").value());
+    CHECK(entry->hops[0].port.iface == 2);
+    // IF1's own /32 Local route is gone, IF2's is not.
+    CHECK(rd->fib.find(netaddr::Ipv4Prefix::parse("10.0.2.1/32").value()) == nullptr);
+    CHECK(rd->fib.find(netaddr::Ipv4Prefix::parse("10.0.2.3/32").value()) != nullptr);
+    // And the surviving interface still forwards.
+    REQUIRE(topo.node("H3").hooks->rx.size() == 1);
+    CHECK(topo.node("H3").hooks->rx[0].time == sec(20) + SimTime::from_ms(2));
+}
+
+TEST_CASE("a failed link loses what is transmitted into it") {
+    // Regression: a static route whose next hop sits on a failed interface kept its resolved
+    // port, so the datagram was transmitted and the far end (whose own link object our streams
+    // do not have) delivered it. The real model counts `IP.Traffic Sent` and then loses the
+    // packet in the link's transmission pipeline; nothing arrives (deviation 20.25).
+    Chain c;
+    SendSpec s;
+    s.at = 20.0;
+    s.dest = "10.0.3.2";
+    c.topo.node("H1").hooks->sends = {s};
+    REQUIRE(post_iface_event(c.topo.net(), c.topo.node("R1").ip, 1, true, sec(10)).has_value());
+    REQUIRE(c.topo.run(sec(30)).has_value());
+
+    const ModuleData* r1 = c.topo.data("R1");
+    const ModuleData* r2 = c.topo.data("R2");
+    REQUIRE(r1 != nullptr);
+    REQUIRE(r2 != nullptr);
+    // R1 routed it the way the real model does: the static route is unchanged and `Traffic Sent`
+    // counts the datagram...
+    CHECK(r1->forwarded_packets == 1);
+    CHECK(c.topo.stat_count("R1", stat_name::traffic_sent) == 1);
+    // ...but the failed link ate it, with no drop statistic of its own.
+    CHECK(r1->link_lost_packets == 1);
+    CHECK(r1->drops_by_reason.empty());
+    CHECK(r2->delivered_packets == 0);
+    CHECK(c.topo.stat_count("R2", stat_name::traffic_received) == 0);
+    CHECK(c.topo.node("H2").hooks->rx.empty());
+}

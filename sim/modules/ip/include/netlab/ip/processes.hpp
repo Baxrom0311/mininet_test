@@ -169,7 +169,10 @@ private:
     std::vector<Spec> specs_;
     std::int32_t current_ = -1;
     std::optional<packet::Packet> pending_;   // the packet handed in by the parent
-    std::optional<packet::Packet> reply_;     // a reply waiting for its hand-over event
+    // Replies waiting for their hand-over event. OPNET schedules one procedure interrupt per
+    // answered request, so several requests delivered in the same instant each keep their reply;
+    // FIFO order is the order the hand-over interrupts run in.
+    std::deque<packet::Packet> replies_;
     std::optional<IcmpEcho> echo_;
 };
 

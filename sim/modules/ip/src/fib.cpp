@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <utility>
+#include <vector>
 
 namespace netlab::ip {
 
@@ -17,11 +18,24 @@ void Fib::register_install_hook(RouteProto p, std::int64_t source_id, InstallHoo
     hooks_[{p, source_id}] = std::move(h);
 }
 
+void Fib::set_redist_sink(RouteProto p, std::int64_t source_id, RedistSink s) {
+    if (!s) {
+        clear_redist_sink(p, source_id);
+        return;
+    }
+    redist_[{p, source_id}] = std::move(s);
+}
+
+void Fib::clear_redist_sink(RouteProto p, std::int64_t source_id) { redist_.erase({p, source_id}); }
+
 void Fib::touch() {
     const SimTime t = now();
     if (have_last_update_) stat(FibStat::TimeBetweenUpdates, (t - last_update_).seconds());
     last_update_ = t;
     have_last_update_ = true;
+    // Every change invalidates the per-flow hop cache: clearing it here is the same condition
+    // the lookup used to test, and it bounds the cache instead of letting stale entries pile up.
+    hop_cache_.clear();
 }
 
 bool Fib::resolvable_without_default(netaddr::Ipv4Address a) const {
@@ -45,7 +59,8 @@ AddResult Fib::add(const netaddr::Ipv4Prefix& prefix, const NextHop& hop, RouteP
     if (!opt.indirect_next_hop && !h.port.defined() && !h.addr.is_unspecified()) {
         // Keep it for later: a static route whose next hop is not yet resolvable (spec 13.4).
         if (proto == RouteProto::Static) {
-            unresolved_.push_back(Unresolved{prefix, hop, proto, admin_distance, source_id, opt});
+            unresolved_.emplace(hop.addr.value(),
+                                Unresolved{prefix, hop, proto, admin_distance, source_id, opt});
         }
         return res;
     }
@@ -63,17 +78,19 @@ AddResult Fib::add(const netaddr::Ipv4Prefix& prefix, const NextHop& hop, RouteP
         e.hops.push_back(h);
         e.hidden = proto == RouteProto::Local;
         tree_.insert(prefix, e);
+        // The entry count always grows; only the statistic writes are suppressed for a hidden
+        // `Local` route (spec 13.8, correction 20.34).
+        ++entries_;
         if (!e.hidden) {
-            ++counted_;
             stat(FibStat::RouteAdditions, 1.0);
             stat(FibStat::TotalUpdates, 1.0);
-            stat(FibStat::Size, static_cast<double>(counted_));
+            stat(FibStat::Size, static_cast<double>(entries_));
         }
         touch();
         announce(RedistAction::Add, *tree_.find(prefix));
         res.outcome = AddOutcome::Created;
         res.changed_forwarding = true;
-        recheck_unresolved();
+        queue_recheck(prefix);
         return res;
     }
 
@@ -117,7 +134,7 @@ AddResult Fib::add(const netaddr::Ipv4Prefix& prefix, const NextHop& hop, RouteP
         announce(RedistAction::Update, *tree_.find(prefix));
         res.outcome = AddOutcome::Replaced;
         res.changed_forwarding = true;
-        recheck_unresolved();
+        queue_recheck(prefix);
         return res;
     }
 
@@ -145,123 +162,168 @@ AddResult Fib::add_default(const netaddr::Ipv4Prefix& prefix, const NextHop& hop
     auto it = std::find_if(defaults_.begin(), defaults_.end(), [&](const DefaultCandidate& c) {
         return c.prefix == prefix && c.proto == proto && c.source_id == source_id;
     });
-    DefaultCandidate c;
-    c.prefix = prefix;
-    c.proto = proto;
-    c.source_id = source_id;
-    c.admin_distance = admin_distance;
-    c.hop = hop;
-    c.is_default_network = !prefix.is_default();
     if (it == defaults_.end()) {
+        DefaultCandidate c;
+        c.prefix = prefix;
+        c.proto = proto;
+        c.source_id = source_id;
+        c.admin_distance = admin_distance;
+        c.hops.push_back(hop);
         defaults_.push_back(c);
         stat(FibStat::RouteAdditions, 1.0);
         stat(FibStat::TotalUpdates, 1.0);
-        ++counted_;
-        stat(FibStat::Size, static_cast<double>(counted_));
+        ++entries_;
+        stat(FibStat::Size, static_cast<double>(entries_));
     } else {
-        *it = c;
+        // The owner announced another gateway for the same prefix: an equal-cost default route,
+        // exactly as a second next hop of any other prefix (multipath, spec 13.2/13.5).
+        it->admin_distance = admin_distance;
+        auto h = std::find(it->hops.begin(), it->hops.end(), hop);
+        if (h != it->hops.end()) {
+            h->metric = hop.metric;
+        } else {
+            it->hops.push_back(hop);
+        }
         stat(FibStat::TotalUpdates, 1.0);
     }
     touch();
     recompute_gateway();
     res.changed_forwarding = true;
-    recheck_unresolved();
+    queue_recheck(std::nullopt);
     return res;
 }
 
-bool Fib::delete_default(const netaddr::Ipv4Prefix& prefix, RouteProto proto, std::int64_t source_id) {
+bool Fib::delete_default(const netaddr::Ipv4Prefix& prefix, RouteProto proto, std::int64_t source_id,
+                         const netaddr::Ipv4Address* next_hop) {
     auto it = std::find_if(defaults_.begin(), defaults_.end(), [&](const DefaultCandidate& c) {
         return c.prefix == prefix && c.proto == proto && c.source_id == source_id;
     });
     if (it == defaults_.end()) return false;
+    if (next_hop != nullptr) {
+        auto h = std::find_if(it->hops.begin(), it->hops.end(),
+                              [&](const NextHop& x) { return x.addr == *next_hop; });
+        if (h == it->hops.end()) return false;
+        it->hops.erase(h);
+        stat(FibStat::NextHopUpdates, 1.0);
+        stat(FibStat::TotalUpdates, 1.0);
+        if (!it->hops.empty()) {
+            touch();
+            recompute_gateway();
+            return true;
+        }
+    }
     defaults_.erase(it);
-    if (counted_ > 0) --counted_;
+    if (entries_ > 0) --entries_;
     stat(FibStat::RouteDeletions, 1.0);
     stat(FibStat::TotalUpdates, 1.0);
-    stat(FibStat::Size, static_cast<double>(counted_));
+    stat(FibStat::Size, static_cast<double>(entries_));
     touch();
     recompute_gateway();
     return true;
 }
 
 void Fib::recompute_gateway() {
-    // Resolution: a candidate is usable when its next hop is directly reachable or resolvable
-    // through a non-default route (spec 13.5).
+    // Resolution: a candidate is usable when at least one of its next hops is directly reachable
+    // or resolvable through a non-default route (spec 13.5).
     const DefaultCandidate* best = nullptr;
     for (DefaultCandidate& c : defaults_) {
-        c.resolved = c.hop.port.is_real() || resolvable_without_default(c.hop.addr);
+        c.resolved = std::any_of(c.hops.begin(), c.hops.end(), [this](const NextHop& h) {
+            return h.port.is_real() || resolvable_without_default(h.addr);
+        });
         if (!c.resolved) continue;
         if (best == nullptr) {
             best = &c;
             continue;
         }
-        // (1) lower administrative distance wins.
-        if (c.admin_distance != best->admin_distance) {
-            if (c.admin_distance < best->admin_distance) best = &c;
-            continue;
-        }
-        // (2)/(3) a default network and a 0/0 route: lower metric, then prefer 0/0.
-        if (c.is_default_network != best->is_default_network) {
-            if (c.hop.metric != best->hop.metric) {
-                if (c.hop.metric < best->hop.metric) best = &c;
-            } else if (!c.is_default_network) {
-                best = &c;
-            }
-            continue;
-        }
-        // (4) two default networks: the numerically lower prefix.
-        if (c.is_default_network && c.prefix.network() < best->prefix.network()) best = &c;
-        // (5) two equal 0/0 routes are equivalent: keep the first.
+        // (1) lower administrative distance wins; (5) two equal 0/0 routes are equivalent, so
+        // the first one installed keeps the gateway. Rules (2) to (4) of spec 13.5 concern
+        // classful "default networks", which this model does not keep (deviation 20.33).
+        if (c.admin_distance < best->admin_distance) best = &c;
     }
+    gateway_hops_.clear();
     if (best == nullptr) {
         gateway_.reset();
-    } else {
-        gateway_ = best->hop;
+        return;
     }
+    for (const NextHop& h : best->hops) {
+        if (h.port.is_real() || resolvable_without_default(h.addr)) gateway_hops_.push_back(h);
+    }
+    if (gateway_hops_.empty()) {
+        gateway_.reset();
+        return;
+    }
+    gateway_ = gateway_hops_.front();
 }
 
-void Fib::recheck_unresolved() {
-    if (unresolved_.empty()) return;
-    std::vector<Unresolved> pending;
-    pending.swap(unresolved_);
-    for (const Unresolved& un : pending) {
-        PortInfo p = un.hop.port;
-        if (!p.is_real() && resolve_port_) p = resolve_port_(un.hop.addr);
-        bool ok = p.is_real();
-        if (!ok) {
-            // A static route's next hop must be resolvable by a non-default route (spec 13.4).
-            const auto m = tree_.lookup(un.hop.addr);
-            if (m) {
-                ok = true;
-                p = m->value->hops.empty() ? PortInfo{} : m->value->hops.front().port;
-                // Flag the resolving route.
-                if (RouteEntry* e = tree_.find(m->prefix)) e->resolves_static = true;
+void Fib::queue_recheck(std::optional<netaddr::Ipv4Prefix> trigger) {
+    if (unresolved_.empty() && recheck_queue_.empty()) return;
+    recheck_queue_.push_back(trigger);
+    if (rechecking_) return;  // the running loop picks it up; the stack does not grow
+    run_recheck();
+}
+
+void Fib::run_recheck() {
+    rechecking_ = true;
+    while (!recheck_queue_.empty()) {
+        const std::optional<netaddr::Ipv4Prefix> trigger = recheck_queue_.front();
+        recheck_queue_.pop_front();
+        if (unresolved_.empty()) continue;
+        // Only the pending routes whose next hop falls inside the prefix that was just inserted
+        // can have become resolvable; nullopt means "re-check everything".
+        auto first = unresolved_.begin();
+        auto last = unresolved_.end();
+        if (trigger.has_value()) {
+            first = unresolved_.lower_bound(trigger->network().value());
+            last = unresolved_.upper_bound(trigger->broadcast().value());
+        }
+        std::vector<Unresolved> ready;
+        for (auto it = first; it != last;) {
+            const Unresolved& un = it->second;
+            PortInfo p = un.hop.port;
+            if (!p.is_real() && resolve_port_) p = resolve_port_(un.hop.addr);
+            bool ok = p.is_real();
+            if (!ok) {
+                // A static route's next hop must be resolvable by a non-default route (13.4).
+                const auto m = tree_.lookup(un.hop.addr);
+                if (m) {
+                    ok = true;
+                    p = m->value->hops.empty() ? PortInfo{} : m->value->hops.front().port;
+                    if (RouteEntry* e = tree_.find(m->prefix)) e->resolves_static = true;
+                }
             }
+            if (!ok) {
+                ++it;
+                continue;
+            }
+            Unresolved resolved = un;
+            resolved.hop.port = p;
+            ready.push_back(resolved);
+            it = unresolved_.erase(it);
         }
-        if (!ok) {
-            unresolved_.push_back(un);
-            continue;
+        for (const Unresolved& un : ready) {
+            AddOptions o = un.opt;
+            o.indirect_next_hop = true;
+            // A nested add() only appends to `recheck_queue_`, so this loop stays flat.
+            (void)add(un.prefix, un.hop, un.proto, un.admin_distance, un.source_id, o);
         }
-        NextHop h = un.hop;
-        h.port = p;
-        AddOptions o = un.opt;
-        o.indirect_next_hop = true;
-        (void)add(un.prefix, h, un.proto, un.admin_distance, un.source_id, o);
     }
+    rechecking_ = false;
 }
 
 bool Fib::route_delete(const netaddr::Ipv4Prefix& prefix, RouteProto proto, std::int64_t source_id) {
-    if (prefix.is_default()) return delete_default(prefix, proto, source_id);
+    if (prefix.is_default()) return delete_default(prefix, proto, source_id, nullptr);
     RouteEntry* e = tree_.find(prefix);
     if (e == nullptr) {
         // Also drop any pending unresolved static route for this prefix.
         const std::size_t before = unresolved_.size();
-        unresolved_.erase(std::remove_if(unresolved_.begin(), unresolved_.end(),
-                                         [&](const Unresolved& u) {
-                                             return u.prefix == prefix && u.proto == proto &&
-                                                    u.source_id == source_id;
-                                         }),
-                          unresolved_.end());
+        for (auto it = unresolved_.begin(); it != unresolved_.end();) {
+            const Unresolved& u = it->second;
+            if (u.prefix == prefix && u.proto == proto && u.source_id == source_id) {
+                it = unresolved_.erase(it);
+            } else {
+                ++it;
+            }
+        }
         return unresolved_.size() != before;
     }
     if (!same_owner(*e, proto, source_id)) {
@@ -278,7 +340,7 @@ bool Fib::route_delete(const netaddr::Ipv4Prefix& prefix, RouteProto proto, std:
 
 bool Fib::entry_delete(const netaddr::Ipv4Prefix& prefix, netaddr::Ipv4Address next_hop, RouteProto proto,
                        std::int64_t source_id) {
-    if (prefix.is_default()) return delete_default(prefix, proto, source_id);
+    if (prefix.is_default()) return delete_default(prefix, proto, source_id, &next_hop);
     RouteEntry* e = tree_.find(prefix);
     if (e == nullptr) return false;
     if (!same_owner(*e, proto, source_id)) return true;  // silent success (spec 13.2)
@@ -303,7 +365,7 @@ void Fib::remove_entry(const netaddr::Ipv4Prefix& prefix) {
     // Poison the distance so a re-add through the hook does not see the dying entry as better.
     std::vector<Backup> backups = copy.backups;
     tree_.erase(prefix);
-    if (!copy.hidden && counted_ > 0) --counted_;
+    if (entries_ > 0) --entries_;
 
     if (!backups.empty() && !promoting_) {
         const Backup b = backups.front();
@@ -322,11 +384,10 @@ void Fib::remove_entry(const netaddr::Ipv4Prefix& prefix) {
             }
         }
     }
-    if (!copy.hidden) {
-        stat(FibStat::RouteDeletions, 1.0);
-        stat(FibStat::TotalUpdates, 1.0);
-        stat(FibStat::Size, static_cast<double>(counted_));
-    }
+    // A deletion always writes, hidden `Local` routes included (correction 20.34).
+    stat(FibStat::RouteDeletions, 1.0);
+    stat(FibStat::TotalUpdates, 1.0);
+    stat(FibStat::Size, static_cast<double>(entries_));
     touch();
     announce(RedistAction::Withdraw, copy);
     recompute_gateway();
@@ -340,32 +401,32 @@ const RouteEntry* Fib::match(netaddr::Ipv4Address dest) const {
 
 const RouteEntry* Fib::find(const netaddr::Ipv4Prefix& prefix) const { return tree_.find(prefix); }
 
-void Fib::choose_hop(const RouteEntry& e, const Uniform01& u, NextHop& out) const {
+void Fib::choose_hop(const std::vector<NextHop>& hops, const Uniform01& u, NextHop& out) const {
     const std::size_t limit = threshold_ < 0
-                                  ? e.hops.size()
-                                  : std::min(e.hops.size(), static_cast<std::size_t>(threshold_));
+                                  ? hops.size()
+                                  : std::min(hops.size(), static_cast<std::size_t>(threshold_));
     if (limit == 0) return;
     if (limit == 1) {
-        out = e.hops.front();
+        out = hops.front();
         return;
     }
     // Weight 1/metric; a zero metric counts as 1 so equal-cost hops spread uniformly.
     double total = 0;
     for (std::size_t k = 0; k < limit; ++k) {
-        const double m = e.hops[k].metric > 0 ? e.hops[k].metric : 1.0;
+        const double m = hops[k].metric > 0 ? hops[k].metric : 1.0;
         total += 1.0 / m;
     }
     const double draw = (u ? u() : 0.0) * total;
     double acc = 0;
     for (std::size_t k = 0; k < limit; ++k) {
-        const double m = e.hops[k].metric > 0 ? e.hops[k].metric : 1.0;
+        const double m = hops[k].metric > 0 ? hops[k].metric : 1.0;
         acc += 1.0 / m;
         if (draw < acc) {
-            out = e.hops[k];
+            out = hops[k];
             return;
         }
     }
-    out = e.hops[limit - 1];
+    out = hops[limit - 1];
 }
 
 LookupResult Fib::lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ignore_defaults,
@@ -385,7 +446,7 @@ LookupResult Fib::lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ign
                 r.steps = step;
                 return r;
             }
-            hop = *gateway_;
+            choose_hop(gateway_hops_, u, hop);
             used_default = true;
             r.via_default = true;
             r.matched = netaddr::Ipv4Prefix::default_route();
@@ -396,8 +457,8 @@ LookupResult Fib::lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ign
             bool from_cache = false;
             if (cacheable && step == 0 && e->hops.size() > 1) {
                 const auto it = hop_cache_.find(key);
-                if (it != hop_cache_.end() && !(it->second.stamp < last_update_)) {
-                    const auto found = std::find(e->hops.begin(), e->hops.end(), it->second.hop);
+                if (it != hop_cache_.end()) {
+                    const auto found = std::find(e->hops.begin(), e->hops.end(), it->second);
                     if (found != e->hops.end()) {
                         hop = *found;
                         from_cache = true;
@@ -405,9 +466,10 @@ LookupResult Fib::lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ign
                 }
             }
             if (!from_cache) {
-                choose_hop(*e, u, hop);
+                choose_hop(e->hops, u, hop);
                 if (cacheable && step == 0 && e->hops.size() > 1) {
-                    hop_cache_[key] = CacheEntry{hop, now()};
+                    if (hop_cache_.size() >= kHopCacheLimit) hop_cache_.clear();
+                    hop_cache_[key] = hop;
                 }
             }
             // A Null0 route is a terminal decision, not an unresolved next hop.

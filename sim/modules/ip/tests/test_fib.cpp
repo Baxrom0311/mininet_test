@@ -304,14 +304,20 @@ TEST_CASE("Route Table statistics count additions, deletions and the table size"
     (void)fib.add(p("12.0.0.0/8"), hop("1.1.1.1", 1), RouteProto::Static, 1, 0, opt);
     CHECK(samples[FibStat::RouteAdditions].size() == 3);
     CHECK(samples[FibStat::Size] == std::vector<double>{1, 2, 3});
-    // A `Local` /32 route is not counted (spec 13.8).
+    // A `Local` /32 route writes no sample, but it does count as a table entry: only the
+    // statistic write is suppressed, not the entry count (spec 13.8, correction 20.34).
     (void)fib.add(p("192.168.1.1/32"), hop("192.168.1.1", 1), RouteProto::Local, 0, 0, opt);
     CHECK(samples[FibStat::Size].size() == 3);
-    CHECK(fib.size() == 3);
-    // Deleting one writes a deletion and the new size.
+    CHECK(fib.size() == 4);
+    // Deleting one writes a deletion and the new size (10.0.0.0/8, 12.0.0.0/8 and the Local /32).
     CHECK(fib.route_delete(p("11.0.0.0/8"), RouteProto::Static, 0));
     CHECK(samples[FibStat::RouteDeletions].size() == 1);
+    CHECK(samples[FibStat::Size].back() == 3.0);
+    // Deleting the hidden `Local` route writes too, and the count comes back down.
+    CHECK(fib.route_delete(p("192.168.1.1/32"), RouteProto::Local, 0));
+    CHECK(samples[FibStat::RouteDeletions].size() == 2);
     CHECK(samples[FibStat::Size].back() == 2.0);
+    CHECK(fib.size() == 2);
     // Removing one next hop of a two-hop entry writes a next-hop update and keeps the entry.
     (void)fib.add(p("10.0.0.0/8"), hop("2.2.2.2", 2), RouteProto::Static, 1, 0, opt);
     CHECK(fib.entry_delete(p("10.0.0.0/8"), a("2.2.2.2"), RouteProto::Static, 0));
@@ -387,4 +393,91 @@ TEST_CASE("destination-based load balancing keeps a flow on one hop until the ta
         v = 0.1;
         CHECK(per_packet.lookup(a("10.1.2.3"), d2, false, src).port.iface == 1);
     }
+}
+
+TEST_CASE("the entry count survives a visibility change for the same prefix") {
+    // Regression: `Fib::add`'s replace branch used to leave the counter alone, so a hidden
+    // `Local` route replacing a visible route (or the other way round) made `Route Table.Size`
+    // drift for the rest of the run.
+    AddOptions opt;
+    opt.indirect_next_hop = true;
+    SECTION("a hidden Local route replaces a visible protocol route") {
+        Fib fib = make_fib();
+        (void)fib.add(p("192.168.1.1/32"), hop("10.0.0.1", 1), RouteProto::Ospf, 110, 0, opt);
+        CHECK(fib.size() == 1);
+        (void)fib.add(p("192.168.1.1/32"), hop("192.168.1.1", 1), RouteProto::Local, 0, 0, opt);
+        REQUIRE(fib.find(p("192.168.1.1/32")) != nullptr);
+        CHECK(fib.find(p("192.168.1.1/32"))->hidden);
+        CHECK(fib.size() == 1);          // one entry, whatever its visibility
+        CHECK(fib.entry_count() == 1);
+    }
+    SECTION("a visible protocol route replaces a hidden Local route") {
+        Fib fib = make_fib();
+        (void)fib.add(p("192.168.1.1/32"), hop("192.168.1.1", 1), RouteProto::Local, 10, 0, opt);
+        CHECK(fib.size() == 1);
+        (void)fib.add(p("192.168.1.1/32"), hop("10.0.0.1", 1), RouteProto::Ospf, 5, 0, opt);
+        REQUIRE(fib.find(p("192.168.1.1/32")) != nullptr);
+        CHECK_FALSE(fib.find(p("192.168.1.1/32"))->hidden);
+        CHECK(fib.size() == 1);
+        CHECK(fib.entry_count() == 1);
+    }
+}
+
+TEST_CASE("a protocol can install and withdraw equal-cost default routes one hop at a time") {
+    // Regression: a second /0 next hop used to overwrite the first, and withdrawing one hop
+    // erased the whole gateway of last resort (spec 13.5).
+    Fib fib = make_fib();
+    fib.set_usage_threshold(-1);
+    AddOptions opt;
+    opt.indirect_next_hop = true;
+    const Ipv4Prefix dflt = Ipv4Prefix::default_route();
+    (void)fib.add(dflt, hop("10.0.0.1", 1), RouteProto::Ospf, 110, 7, opt);
+    (void)fib.add(dflt, hop("10.0.0.2", 2), RouteProto::Ospf, 110, 7, opt);
+    REQUIRE(fib.default_candidates().size() == 1);
+    CHECK(fib.default_candidates()[0].hops.size() == 2);
+    REQUIRE(fib.gateway_of_last_resort().has_value());
+    // Withdrawing one next hop leaves the other one as the gateway of last resort.
+    CHECK(fib.entry_delete(dflt, a("10.0.0.2"), RouteProto::Ospf, 7));
+    REQUIRE(fib.default_candidates().size() == 1);
+    REQUIRE(fib.default_candidates()[0].hops.size() == 1);
+    REQUIRE(fib.gateway_of_last_resort().has_value());
+    CHECK(fib.gateway_of_last_resort()->addr == a("10.0.0.1"));
+    // Withdrawing the last one removes the candidate and the gateway.
+    CHECK(fib.entry_delete(dflt, a("10.0.0.1"), RouteProto::Ospf, 7));
+    CHECK(fib.default_candidates().empty());
+    CHECK_FALSE(fib.gateway_of_last_resort().has_value());
+    // `route_delete` still erases the whole candidate in one step.
+    (void)fib.add(dflt, hop("10.0.0.1", 1), RouteProto::Ospf, 110, 7, opt);
+    (void)fib.add(dflt, hop("10.0.0.2", 2), RouteProto::Ospf, 110, 7, opt);
+    CHECK(fib.route_delete(dflt, RouteProto::Ospf, 7));
+    CHECK(fib.default_candidates().empty());
+}
+
+TEST_CASE("a long chain of recursive static routes resolves without recursion") {
+    // Regression: `Fib::add` and `recheck_unresolved` called each other, one stack frame per
+    // link of the chain, and re-walked the whole pending list on every resolution. 50k links
+    // used to overflow the stack; now it is one flat loop (20.35).
+    Fib fib = make_fib();
+    AddOptions opt;
+    constexpr std::uint32_t kLinks = 50000;
+    auto addr_of = [](std::uint32_t k) {
+        return Ipv4Address{0x0A000001u + (k << 8)};  // 10.0.k.1 and onwards
+    };
+    auto prefix_of = [](std::uint32_t k) { return Ipv4Prefix{Ipv4Address{0x0A000000u + (k << 8)}, 24}; };
+    // Listed in reverse: route k's next hop lives in route (k-1)'s prefix, so every route stays
+    // pending until the head arrives.
+    for (std::uint32_t k = kLinks; k >= 1; --k) {
+        NextHop h;
+        h.addr = addr_of(k - 1);
+        (void)fib.add(prefix_of(k), h, RouteProto::Static, 1, 0, opt);
+    }
+    CHECK(fib.unresolved_count() == kLinks);
+    // The head carries its own port info, so it is accepted at once, and the whole chain
+    // unwinds inside this single call.
+    NextHop head;
+    head.addr = addr_of(0);
+    head.port = PortInfo{0, 0};
+    (void)fib.add(prefix_of(0), head, RouteProto::Static, 1, 0, opt);
+    CHECK(fib.unresolved_count() == 0);
+    CHECK(fib.entry_count() == kLinks + 1);
 }

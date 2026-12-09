@@ -220,10 +220,15 @@ TEST_CASE("the routing interface installs, withdraws and learns link events") {
     api.unsubscribe_events(topo.node("A").ip);
     CHECK(md->fail_rec_clients.empty());
 
-    // Redistribution announcements reach a registered sink.
+    // Redistribution announcements reach every registered sink: two protocols in one node both
+    // see the whole ADD/WITHDRAW sequence (spec 13.7).
     std::vector<std::pair<RedistAction, std::string>> seen;
-    api.set_redistribution_sink([&seen](RedistAction action, const RouteEntry& entry) {
+    std::vector<std::pair<RedistAction, std::string>> seen_rip;
+    api.set_redistribution_sink(RouteProto::Ospf, 1, [&seen](RedistAction action, const RouteEntry& entry) {
         seen.emplace_back(action, entry.prefix.to_string());
+    });
+    api.set_redistribution_sink(RouteProto::Rip, 0, [&seen_rip](RedistAction action, const RouteEntry& entry) {
+        seen_rip.emplace_back(action, entry.prefix.to_string());
     });
     RouteSpec more = spec;
     more.prefix = netaddr::Ipv4Prefix::parse("192.0.2.0/24").value();
@@ -234,6 +239,12 @@ TEST_CASE("the routing interface installs, withdraws and learns link events") {
     CHECK(api.withdraw(more.prefix, RouteProto::Ospf, 1));
     REQUIRE(seen.size() == 2);
     CHECK(seen[1].first == RedistAction::Withdraw);
+    CHECK(seen_rip == seen);
+    // Clearing one subscription leaves the other one alone.
+    api.clear_redistribution_sink(RouteProto::Rip, 0);
+    (void)api.install(more);
+    CHECK(seen.size() == 3);
+    CHECK(seen_rip.size() == 2);
 }
 
 TEST_CASE("Traffic Received counts only packets that passed every pre-routing check") {

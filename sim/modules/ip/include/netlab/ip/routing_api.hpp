@@ -63,8 +63,11 @@ public:
     // Re-installation hook: the FIB calls it when this protocol's backup route must become
     // active again because the owner withdrew (spec 13.2).
     void set_install_hook(RouteProto proto, std::int64_t source_id, InstallHook hook);
-    // Redistribution sink: ADD/UPDATE/WITHDRAW of every FIB change (spec 13.7).
-    void set_redistribution_sink(RedistSink sink);
+    // Redistribution sink: ADD/UPDATE/WITHDRAW of every FIB change (spec 13.7). Every protocol
+    // instance has its own subscription, keyed like the install hook, so two protocols in one
+    // node both see the whole sequence; the sinks are called in (protocol, source_id) order.
+    void set_redistribution_sink(RouteProto proto, std::int64_t source_id, RedistSink sink);
+    void clear_redistribution_sink(RouteProto proto, std::int64_t source_id);
 
     const Fib& fib() const { return md_->fib; }
     Fib& fib() { return md_->fib; }

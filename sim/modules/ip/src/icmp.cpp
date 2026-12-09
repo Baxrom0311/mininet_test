@@ -255,15 +255,16 @@ void IpIcmp::request_rcvd_enter() {
             }
         }
     }
-    reply_ = std::move(pk);
-    // The hand-over to IP is a new event, not a nested invocation (spec 15.4).
+    replies_.push_back(std::move(pk));
+    // The hand-over to IP is a new event, not a nested invocation (spec 15.4). One event per
+    // answered request: two requests delivered in the same instant both get their reply.
     (void)op_intrpt_schedule_process(self(), op_sim_time().value_or(SimTime{}), kCodeIcmpReplyHandover);
 }
 
 void IpIcmp::reply_handover_enter() {
-    if (!reply_.has_value()) return;
-    packet::Packet pk = std::move(*reply_);
-    reply_.reset();
+    if (replies_.empty()) return;
+    packet::Packet pk = std::move(replies_.front());
+    replies_.pop_front();
     inject(std::move(pk));
 }
 

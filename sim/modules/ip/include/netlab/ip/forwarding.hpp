@@ -79,5 +79,10 @@ bool icmp_error_send(ModuleData& md, const packet::Packet& offending, std::int32
 PacketInfo packet_info(const packet::Packet& pk, const Dgram& d, std::int32_t incoming_iface);
 // Service time of the forwarding CPU for `pk` (spec 12.1).
 SimTime cpu_service_time(const ModuleData& md, const packet::Packet& pk, bool labeled = false);
+// False when `iface` is a real interface whose link has failed. The real model has a link object
+// whose transmission pipeline destroys whatever is handed to a failed link; our streams have no
+// link object, so the transmission points test this instead (deviation 20.25). The packet has
+// already been counted by `IP.Traffic Sent`, exactly as in OPNET, and no drop is recorded.
+bool link_transmits(const ModuleData& md, std::int32_t iface);
 
 }  // namespace netlab::ip::fwd
