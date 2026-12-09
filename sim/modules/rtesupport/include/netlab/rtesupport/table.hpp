@@ -467,6 +467,13 @@ private:
     bool enter_backup(RouteEntry& e, RouteProcId proto, std::int64_t admin_distance, const void* src_obj) const;
     void entry_replace(RouteEntry& e, const AddRequest& req);
     void rte_list_entry_delete(RouteEntry& e, RouteProcId proto);
+    // Drop an entry out of the tree and announce the withdrawal: the WITHDRAW first, while the
+    // entry is intact but already out of the tree, then the three statistics and the stamp
+    // (spec 8.3).
+    void withdraw_entry(RouteEntry& e, RouteProcId proto);
+    // Deviation 22.21: after a backup's install procedure has returned, the entry is repaired
+    // only if the promotion really re-added a route. If it did not, it is still poisoned.
+    void finish_promotion(const Prefix& prefix, RouteProcId proto);
     bool delete_backup(RouteProcId proto, RouteEntry& e);
     void purge_cache_of(const Prefix& prefix);
 

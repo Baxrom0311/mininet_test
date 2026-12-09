@@ -3045,12 +3045,14 @@ error is its only reaction to an empty list, and the caller's `changed == 0` pat
 lock]. Our implementation leaves the entry untouched and fails the call
 (`Deviations::fix_empty_update_hop_list`).
 
-22.21 **A failed backup promotion leaves a poisoned entry in the table forever.** If the backup
-owner's registry record or its `routing information` attribute cannot be found, or if a classful
-destination fails the fast-address conversion, the withdrawal aborts after having already set the
-entry's administrative distance to infinity and popped the backup. The entry stays in the tree with
-the departed protocol as its owner and its stale next hops, is still returned by lookups, and is
-never withdrawn or redistributed. Because RIPng's registry handle is never cached (4.1), *every*
+22.21 **A failed backup promotion leaves a poisoned entry in the table forever.** There are three
+ways out of the promotion that leave the entry behind: the backup owner's registry record or its
+`routing information` attribute cannot be found; a classful destination fails the fast-address
+conversion (and the owner is not EIGRP), so the install procedure is never even called; or the
+install procedure is called and re-adds nothing. In each case the withdrawal aborts after having
+already set the entry's administrative distance to infinity and popped the backup. The entry stays
+in the tree with the departed protocol as its owner and its stale next hops, is still returned by
+lookups, and is never withdrawn or redistributed. Because RIPng's registry handle is never cached (4.1), *every*
 promotion of a RIPng backup hits this path. Our implementation removes the entry and issues the
 WITHDRAW instead, and records the divergence.
 

@@ -485,6 +485,36 @@ bool CommonRouteTable::delete_backup(RouteProcId proto, RouteEntry& e) {
     return true;
 }
 
+void CommonRouteTable::withdraw_entry(RouteEntry& e, RouteProcId proto) {
+    const Prefix prefix = e.dest_prefix;
+    RouteEntry gone = e;  // copied before the tree drops it
+    // A directly connected entry's source object points at the entry itself, which the tree is
+    // about to destroy; the redistribution payload must not carry that pointer (spec 13.6).
+    if (gone.src_obj == static_cast<const void*>(&e)) gone.src_obj = nullptr;
+    tree_erase(prefix);
+    if (num_entries_ > 0) --num_entries_;
+    // The WITHDRAW is issued while the entry is still intact but already out of the tree, and
+    // BEFORE the three statistics and the stamp (spec 8.3).
+    redistribute(gone, RedistType::Withdraw, kRouteProcInvalid);
+    stat(TableStat::RouteDeletions, 1);
+    stat(TableStat::TotalUpdates, 1);
+    stat(TableStat::Size, static_cast<double>(num_entries_));
+    stamp_last_update(reason_text("Deleted", proto, prefix, true, false));
+    resolved_routes_check(gone);
+    purge_cache_of(prefix);
+}
+
+void CommonRouteTable::finish_promotion(const Prefix& prefix, RouteProcId proto) {
+    if (!dev_.fix_failed_promotion) return;
+    RouteEntry* e = lookup_exact(prefix);
+    // The install procedure either re-added a route -- which wins case 3 against the poisoned
+    // distance and repairs the entry -- or it added nothing at all.
+    if (e == nullptr || e->admin_distance != kAdminDistanceInfinity) return;
+    error(std::format("{}: the promotion of a backup of {} re-installed no route", cfg_.node_name,
+                      prefix.to_string()));
+    withdraw_entry(*e, proto);
+}
+
 void CommonRouteTable::rte_list_entry_delete(RouteEntry& e, RouteProcId proto) {
     // Poison the entry so that a re-add always wins case 3; this is also what stops a withdrawal
     // from looping (spec 7 consequence 3, 8.3).
@@ -508,16 +538,7 @@ void CommonRouteTable::rte_list_entry_delete(RouteEntry& e, RouteProcId proto) {
                               cfg_.node_name, proto_name(code_of(b.route_proto)), prefix.to_string()));
             if (dev_.fix_failed_promotion) {
                 // Deviation 22.21: the real model leaves a poisoned entry in the tree forever.
-                const RouteEntry gone = e;  // copied before the tree drops it
-                tree_erase(prefix);
-                --num_entries_;
-                redistribute(gone, RedistType::Withdraw, kRouteProcInvalid);
-                stat(TableStat::RouteDeletions, 1);
-                stat(TableStat::TotalUpdates, 1);
-                stat(TableStat::Size, static_cast<double>(num_entries_));
-                stamp_last_update(reason_text("Deleted", proto, prefix, true, false));
-                resolved_routes_check(gone);
-                purge_cache_of(prefix);
+                withdraw_entry(e, proto);
                 return;
             }
             // The real behaviour: the entry stays, poisoned, with one fewer backup.
@@ -526,6 +547,8 @@ void CommonRouteTable::rte_list_entry_delete(RouteEntry& e, RouteProcId proto) {
         }
         if (uses_prefix_install_form(code_of(b.route_proto))) {
             if (info->inet_install_proc) (void)info->inet_install_proc(info->table_handle, *this, prefix);
+            // Exit two of three: the procedure was called and may have re-added nothing.
+            finish_promotion(prefix, proto);
             return;
         }
         // The classful form additionally needs a "fast address" index of the destination
@@ -534,6 +557,14 @@ void CommonRouteTable::rte_list_entry_delete(RouteEntry& e, RouteProcId proto) {
         if (prefix.family == Family::Ipv4 && fast_addr_) fast = fast_addr_(prefix.a4);
         const bool exempt = proto_of(b.route_proto) == RouteProto::Eigrp;
         if (!fast.has_value() && !exempt) {
+            if (dev_.fix_failed_promotion) {
+                // Exit three of three, and the one the earlier fix missed: the classful promotion
+                // never even calls the install procedure, so the entry is left poisoned.
+                error(std::format("{}: no fast address for {}; the backup of {} cannot be promoted",
+                                  cfg_.node_name, prefix.to_string(), proto_name(code_of(b.route_proto))));
+                withdraw_entry(e, proto);
+                return;
+            }
             default_network_route_update(e);
             return;
         }
@@ -541,22 +572,11 @@ void CommonRouteTable::rte_list_entry_delete(RouteEntry& e, RouteProcId proto) {
             (void)info->install_proc(fast.value_or(-1), info->table_handle, *this, prefix.a4,
                                      prefix.as_v4().mask());
         }
+        finish_promotion(prefix, proto);
         return;
     }
 
-    const Prefix prefix = e.dest_prefix;
-    const RouteEntry gone = e;  // copied before the tree drops it
-    tree_erase(prefix);
-    --num_entries_;
-    // The WITHDRAW is issued while the entry is still intact but already out of the tree, and
-    // BEFORE the three statistics and the stamp (spec 8.3).
-    redistribute(gone, RedistType::Withdraw, kRouteProcInvalid);
-    stat(TableStat::RouteDeletions, 1);
-    stat(TableStat::TotalUpdates, 1);
-    stat(TableStat::Size, static_cast<double>(num_entries_));
-    stamp_last_update(reason_text("Deleted", proto, prefix, true, false));
-    resolved_routes_check(gone);
-    purge_cache_of(prefix);
+    withdraw_entry(e, proto);
 }
 
 // ---- in-place update (spec 8.4) ---------------------------------------------------------------

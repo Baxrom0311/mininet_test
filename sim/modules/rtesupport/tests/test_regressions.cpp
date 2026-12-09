@@ -139,4 +139,108 @@ TEST_CASE("regression: an in-place update naming a next hop the entry does not h
     }
 }
 
+TEST_CASE("regression: every failed-promotion exit honours fix_failed_promotion") {
+    // `rte_list_entry_delete` has three ways to leave the entry poisoned. The fix used to be
+    // applied to only the first, so with the production default a withdrawn route kept
+    // forwarding over its stale hops, invisibly to the statistics and to redistribution.
+    const Prefix p = p4("172.16.0.0", 16);
+
+    SECTION("the classful form without a fast address") {
+        Fixture f;
+        f.add_local(0, "10.0.0.0", 24);
+        f.add_local(1, "10.0.1.0", 24);
+        REQUIRE(f.table().deviations().fix_failed_promotion);
+        f.table().set_fast_address_converter(
+            [](netaddr::Ipv4Address) { return std::optional<std::int32_t>{}; });
+        RouteInfo info;  // registered, so the first exit is not the one taken
+        info.install_proc = [](std::int32_t, void*, CommonRouteTable&, netaddr::Ipv4Address,
+                               netaddr::Ipv4Address) { return true; };
+        f.table().set_route_info(routeproc_id(RouteProto::Rip), info);
+        f.add_process(RouteProto::Ospf, 0, 1);
+        f.add_matrix(RouteProto::Ospf, RouteProto::Ospf, 1, 0, 0);  // refused: same protocol
+        f.add_matrix(RouteProto::Ospf, RouteProto::Rip);
+        REQUIRE(f.install(p, h4("10.0.0.1"), RouteProto::Ospf, 110).outcome == AddOutcome::Created);
+        REQUIRE(f.install(p, h4("10.0.1.1"), RouteProto::Rip, 120).outcome == AddOutcome::Backed);
+        f.clear_records();
+        REQUIRE(f.table().route_delete(p, routeproc_id(RouteProto::Ospf)));
+        CHECK(f.table().find(p) == nullptr);
+        CHECK(f.table().num_entries() == 0);
+        CHECK(f.count(TableStat::RouteDeletions) == 1);
+        CHECK_FALSE(f.table().lookup(h4("172.16.1.1"), Fixture::fixed(0.0)).found);
+    }
+
+    SECTION("a prefix-form install procedure that re-adds nothing") {
+        Fixture f;
+        f.add_local(0, "10.0.0.0", 24);
+        f.add_local(1, "10.0.1.0", 24);
+        REQUIRE(f.table().deviations().fix_failed_promotion);
+        bool called = false;
+        RouteInfo info;
+        info.table_handle = &called;
+        info.inet_install_proc = [](void* handle, CommonRouteTable&, const Prefix&) {
+            *static_cast<bool*>(handle) = true;
+            return false;  // the owner has no route to offer after all
+        };
+        f.table().set_route_info(routeproc_id(RouteProto::Bgp), info);
+        f.add_process(RouteProto::Ospf, 0, 1);
+        f.add_matrix(RouteProto::Ospf, RouteProto::Rip);
+        REQUIRE(f.install(p, h4("10.0.0.1"), RouteProto::Rip, 120).outcome == AddOutcome::Created);
+        REQUIRE(f.install(p, h4("10.0.1.1"), RouteProto::Bgp, 170).outcome == AddOutcome::Backed);
+        f.clear_records();
+        REQUIRE(f.table().route_delete(p, routeproc_id(RouteProto::Rip)));
+        CHECK(called);
+        CHECK(f.table().find(p) == nullptr);
+        CHECK(f.count(TableStat::RouteDeletions) == 1);
+        CHECK(f.count_type(RedistType::Withdraw) == 1);
+    }
+
+    SECTION("a successful promotion still repairs the entry and writes no deletion") {
+        Fixture f;
+        f.add_local(0, "10.0.0.0", 24);
+        f.add_local(1, "10.0.1.0", 24);
+        RouteInfo info;
+        info.inet_install_proc = [](void*, CommonRouteTable& t, const Prefix& prefix) {
+            AddRequest req;
+            req.prefix = prefix;
+            req.next_hop = h4("10.0.1.9");
+            req.port = PortInfo{1, 0};
+            req.proto = routeproc_id(RouteProto::Bgp);
+            req.admin_distance = 170;
+            return t.add(req).ok;
+        };
+        f.table().set_route_info(routeproc_id(RouteProto::Bgp), info);
+        REQUIRE(f.install(p, h4("10.0.0.1"), RouteProto::Rip, 120).outcome == AddOutcome::Created);
+        REQUIRE(f.install(p, h4("10.0.1.1"), RouteProto::Bgp, 170).outcome == AddOutcome::Backed);
+        f.clear_records();
+        REQUIRE(f.table().route_delete(p, routeproc_id(RouteProto::Rip)));
+        const RouteEntry* e = f.table().find(p);
+        REQUIRE(e != nullptr);
+        CHECK(e->admin_distance == 170);
+        CHECK(f.count(TableStat::RouteDeletions) == 0);
+    }
+}
+
+TEST_CASE("regression: a withdrawn connected route carries no source object") {
+    // A directly connected entry's `src_obj` points at the entry itself, which the tree destroys
+    // before the WITHDRAW is delivered -- and delivery is a separate event at the same time.
+    Fixture f;
+    f.add_local(0, "10.0.0.0", 24);
+    f.add_process(RouteProto::Ospf, 0, 1);
+    f.add_matrix(RouteProto::Ospf, RouteProto::DirectlyConnected);
+    AddRequest conn;
+    conn.prefix = p4("10.0.0.0", 24);
+    conn.next_hop = h4("10.0.0.1");
+    conn.port = PortInfo{0, 0};
+    conn.proto = routeproc_id(RouteProto::DirectlyConnected);
+    conn.admin_distance = 0;
+    REQUIRE(f.table().add(conn).outcome == AddOutcome::Created);
+    REQUIRE(f.table().find(conn.prefix)->src_obj == f.table().find(conn.prefix));
+    f.clear_records();
+    REQUIRE(f.table().route_delete(conn.prefix, routeproc_id(RouteProto::DirectlyConnected)));
+    REQUIRE(f.count_type(RedistType::Withdraw) == 1);
+    for (const Injected& i : f.injected()) {
+        if (i.type == RedistType::Withdraw) CHECK(i.entry.src_obj == nullptr);
+    }
+}
+
 }  // namespace netlab::rtesupport::testing

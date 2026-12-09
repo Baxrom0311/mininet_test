@@ -93,7 +93,7 @@ visible.
 |---|---|---|
 | `metric_zero_as_weight_one` | 22.1 | sums `1/metric` and divides by zero when a hop's metric is 0 |
 | `replace_clears_all_hops` | 22.4 | iterates the *capped* hop count on replacement and leaves the surplus hops behind under the new owner |
-| `fix_failed_promotion` | 22.21 | leaves a poisoned entry (distance infinity, stale hops, still returned by lookups) in the tree forever when a backup's owner cannot be found |
+| `fix_failed_promotion` | 22.21 | leaves a poisoned entry (distance infinity, stale hops, still returned by lookups) in the tree forever on any of the three failed-promotion exits: no `routing information` record, no fast address for a classful destination, or an install procedure that re-adds nothing |
 | `whole_table_skips_absent_family` | 22.14 | leaves the whole-table redistribution function instead of skipping an absent address family, so an IPv6-only node redistributes nothing |
 | `fix_empty_update_hop_list` | 22.22 | an in-place update naming a next hop the entry does not hold empties the entry's whole hop list and leaves the empty entry in the tree, where it wins longest-prefix match and blackholes the prefix |
 
