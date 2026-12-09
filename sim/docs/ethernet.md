@@ -155,9 +155,10 @@ the reference give the same number to the last bit, so the verdict rule takes th
 (`|d| <= Delta`) and no t-test is involved. That is the strongest form this harness can report, and
 it is only available because the operating point was chosen to be collision-free.
 
-**There is no disagreement to report, and that is the result.** The one non-zero difference is the
-frame delay, 6.9e-16 s on a 1.2105e-4 s quantity - 5.7 parts in 10^12, which is the floating-point
-accumulation of ~36000 additions of the same value and not a modelling difference. The two sides
+**No compared number disagrees.** The one non-zero difference among them is the frame delay,
+6.9e-16 s on a 1.2105e-4 s quantity - 5.7 parts in 10^12, which is the floating-point
+accumulation of ~36000 additions of the same value and not a modelling difference. (A difference
+that is *not* in any of these four numbers did come out of the same capture: E-V5.) The two sides
 even bracket the exact closed form: the reference's mean sits 6.6e-16 s above
 `(1000 + 208)/1e7 + 2.5e-7` and ours 3e-17 s below it.
 
