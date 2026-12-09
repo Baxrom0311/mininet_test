@@ -372,9 +372,12 @@ void IpArpV4::arp_init() {
     ObjId mac_if = kInvalidObjId;
     std::int64_t phys_addr = kMacInvalid;
     const bool unconnected = connected_mac_find(&mac_module, &mac_if, &phys_addr);
-    // The address of the MAC below is kept whether or not the interface turns out to be used.
-    hardware_addr_ = phys_addr;
     if (unconnected) return;
+    // The address of the MAC below is kept whether or not the interface turns out to be used,
+    // but an unconnected node never gets one (it leaves the state variable untouched, which in
+    // the real model means 0 and here means "no physical address"; neither is ever observable,
+    // because such an ARP sends nothing).
+    hardware_addr_ = phys_addr;
 
     const StreamPair from_ip = neighbour_streams_find(ip_module, my_id_);
     const StreamPair to_ip = neighbour_streams_find(my_id_, ip_module);
