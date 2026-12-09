@@ -585,7 +585,7 @@ ici = op_intrpt_ici()
 if op_pk_format(pk) != "isis_pdu":                     destroy pk and ici; return
 pdu = op_pk_nfd_access(pk, "PDU Fields")               # the live IsisT_PDU, not a copy
 if not isis_pdu_header_check(system, pdu->header):     # §9.2
-    isisnl_discard_packet(header, node_name, "PDU Header check failed.")
+    isisnl_discard_packet(header, node_name, <reason text: the header check failed>)
     destroy pk and ici; return
 read and free the ICI's src_addr and dest_addr (ip_encap allocated them dynamically)
 intf_addr = ici["interface_received"]                  # an InetT_Address*
@@ -1744,7 +1744,7 @@ existing = lsp_lookup(db, level, areas, lsp->lsp_id)
 # --- case A: the LSP claims to come from us ---
 if compare(system_id, lsp->lsp_id, system_id_len) == 0:
     if existing == nil:
-        major diagnostic "no self-generated LSP"; destroy the received LSP; return
+        major diagnostic (we hold no copy of our own LSP); destroy the received LSP; return
     if lsp->seq > existing->seq:
         existing->seq = next_lsp_seq_num = lsp->seq + 1
         set SRM on every interface of this level for `existing`
@@ -2809,7 +2809,8 @@ limit of 25 per category, writing them through `op_prg_log_entry_write` into the
 * Exactly **two** diagnostics in the live code are unconditional, i.e. not behind any `LTRACE_*`
   guard, and both are reachable: `isis_interface_ish_pdu_rcvd`'s `op_prg_odb_print_minor` when it
   finds more than one neighbour on a point-to-point interface (§7.1), and `isis_ls_lsp_pdu_rcvd`'s
-  `op_prg_odb_print_major` for "we received our own LSP but have no copy of it" (§12.3, case A).
+  `op_prg_odb_print_major` for the case where a router receives its own LSP but holds no copy of it
+  (§12.3, case A).
   Our port routes those two to the network log at the same severities.
 * `isis_message_process`'s two `op_prg_odb_print_major` calls — the IIH area/level rejection and the
   PDU-level-versus-interface-level mismatch — are **not** unconditional: both sit inside
