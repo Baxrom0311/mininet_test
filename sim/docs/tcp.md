@@ -74,7 +74,11 @@ statistic of §10.1/§10.2.
    RTO-skip branch is unreachable, since every retransmission path abandons the running
    measurement and the next one is timed from the first byte the retransmission did not cover
    (spec §5.5, test T-13).
-12. `OPEN_ACTIVE` on an existing connection id does not reach the arc LISTEN -> SYN_SENT: the
+12. Receiving CWR toggles the "send ECE" bit, as the reference does, rather than clearing it. The
+   two only differ for a CWR that arrives while the bit is already clear, which cannot happen:
+   the ECN processing sits inside the ACK test, so a redundant CWR segment is rejected by the
+   sequence test first. The test pins the observable half (the first CWR stops the ECE echo).
+13. `OPEN_ACTIVE` on an existing connection id does not reach the arc LISTEN -> SYN_SENT: the
    manager creates a fresh connection process for it, exactly as the reference does, so of the two
    arcs that leave LISTEN for SYN_SENT only the `SEND` one is reachable. Both are nevertheless
    correct: the SYN is built from the configured ISS, and a missing remote address or port turns
@@ -119,7 +123,7 @@ segment byte-for-byte.
 | `test_throughput.cpp` | the bandwidth-delay-product limit, the AIMD square-root law, SACK vs Reno ordering |
 | `test_stats.cpp` | every write point of a ten-packet transfer, the per-connection dimension and annotation (T-29, T-30) |
 | `test_determinism.cpp` | T-37, including a scenario in which both streams use the same initial sequence number, so the harness's drop filter cannot tell them apart by `(port, sequence)` alone |
-| `test_regress.cpp` | the invariants the review pass found broken: a retransmission overlapping RCV.NXT is delivered once, the advertised window stays inside the receive buffer, an initial sequence number above 2^31 behaves like a low one (urgent data, Karn, SACK recovery), a SEND on a listening connection emits nothing, a re-bound listener's statistics use the new connection id, `Active Connection Count` never goes negative, no resend requests ECT, a reordered stale acknowledgement leaves the sender probing, and SACK recovery retransmits one segment per hole |
+| `test_regress.cpp` | the invariants the review pass found broken: a retransmission overlapping RCV.NXT is delivered once, the advertised window stays inside the receive buffer, an initial sequence number above 2^31 behaves like a low one (urgent data, Karn, SACK recovery), a SEND on a listening connection emits nothing, a re-bound listener's statistics use the new connection id, `Active Connection Count` never goes negative, no resend requests ECT, a reordered stale acknowledgement leaves the sender probing, a CWR stops the ECE echo, and SACK recovery retransmits one segment per hole |
 
 Not covered here: T-35/T-36 (TPAL and UDP sessions — other modules) and T-38 (the multi-seed
 comparison against a real OPNET run, which needs the validation harness).

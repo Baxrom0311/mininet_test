@@ -435,6 +435,61 @@ TEST_CASE("a reordered old acknowledgement leaves the sender probing a closed wi
     CHECK(probes > 0);
 }
 
+// ---- ECN: what a CWR does to Send_ECE -----------------------------------------------------------
+
+// The reference model *toggles* the "send ECE" bit when a CWR arrives rather than clearing it;
+// the port keeps that verbatim (spec section 5.9). The difference between the two is unreachable
+// in this model - a segment carrying CWR that does not pass the sequence test never reaches the
+// ECN processing, so a CWR can only ever arrive while the bit is set - and what is observable is
+// the common half: the first CWR stops the receiver echoing ECE, and it stays stopped for the
+// rest of the connection.
+TEST_CASE("a CWR stops the ECE echo for the rest of the connection") {
+    ScenarioOpts o;
+    o.delay = ms(50);
+    // Two bursts, so the receiver is still acknowledging long after the CWR.
+    o.client_actions = {{ms(10), AppAction::Kind::open},
+                        {ms(300), AppAction::Kind::send, 1000, 0, 8},
+                        {sec(2), AppAction::Kind::send, 1000, 0, 8}};
+    o.server_actions = {{ms(1), AppAction::Kind::listen}};
+    o.client_attrs = {{"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1000}}},
+                      {"TCP Parameters.Slow-Start Initial Count", AttrValue{std::int64_t{4}}},
+                      {"TCP Parameters.Receive Buffer", AttrValue{std::int64_t{65535}}},
+                      {"TCP Parameters.ECN Capability", AttrValue{std::string("Enabled")}}};
+    o.server_attrs = {{"TCP Parameters.Maximum Segment Size", AttrValue{std::int64_t{1000}}},
+                      {"TCP Parameters.Receive Buffer", AttrValue{std::int64_t{65535}}},
+                      {"TCP Parameters.Maximum ACK Delay", AttrValue{0.0}},
+                      {"TCP Parameters.ECN Capability", AttrValue{std::string("Enabled")}}};
+    auto s = make_scenario(o);
+    // Mark the third data segment congestion-experienced: the receiver starts echoing ECE and the
+    // sender answers with exactly one CWR segment.
+    auto counter = std::make_shared<std::atomic<int>>(0);
+    const ObjId client_ip = s->client_ip;
+    s->b->ip()->mark_ce = [client_ip, counter](ObjId from, const SegFields& f) {
+        if (from != client_ip || f.data_len == 0) return false;
+        return counter->fetch_add(1, std::memory_order_relaxed) == 2;
+    };
+    REQUIRE(s->b->run(sec(30)));
+    CHECK(s->b->net().errors().empty());
+
+    const auto cwr = filter(s->trace, [&](const SegRecord& r) {
+        return r.from == s->client_ip && has_flags(r, flag::cwr) && !has_flags(r, flag::syn);
+    });
+    REQUIRE(cwr.size() == 1);
+    // Before the CWR reaches the receiver it echoes ECE; afterwards it never does again.
+    int ece_before = 0, acks_after = 0, ece_after = 0;
+    for (const SegRecord& r : pure_acks_from(*s, false)) {
+        if (r.time < cwr[0].time) {
+            if (has_flags(r, flag::ece)) ++ece_before;
+        } else if (r.time > cwr[0].time + ms(120)) {
+            ++acks_after;
+            if (has_flags(r, flag::ece)) ++ece_after;
+        }
+    }
+    CHECK(ece_before > 0);
+    CHECK(acks_after > 0);
+    CHECK(ece_after == 0);
+}
+
 // ---- SACK: the pipe estimate --------------------------------------------------------------------
 
 // A pipe estimate that forgets to credit back the selectively acknowledged bytes when their
