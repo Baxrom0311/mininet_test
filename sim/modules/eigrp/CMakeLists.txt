@@ -26,6 +26,7 @@ add_executable(netlab_eigrp_tests
     tests/test_acceptance.cpp
     tests/test_determinism.cpp
     tests/test_modes.cpp
+    tests/test_deviations.cpp
     tests/test_processes.cpp)
 target_include_directories(netlab_eigrp_tests PRIVATE tests)
 target_link_libraries(netlab_eigrp_tests PRIVATE netlab_eigrp Catch2::Catch2WithMain)

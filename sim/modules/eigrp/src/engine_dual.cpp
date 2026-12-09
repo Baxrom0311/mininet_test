@@ -466,11 +466,13 @@ void AsEngine::update_process(std::vector<RouteTlv> tlvs, std::int32_t intf_inde
     }
 
     if (!updated.empty()) {
-        const std::int32_t excluded =
-            (split_horizon || dev_.split_horizon_all_paths) ? intf_index : kInvalidIntfIndex;
+        // The one place split horizon is consulted: the update triggered by a received update
+        // (spec 11.1). The per-interface setting decides, as the reference has it.
+        const std::int32_t excluded = split_horizon ? intf_index : kInvalidIntfIndex;
         (void)messages_to_neighbors_send(excluded, updated, Opcode::Update, nullptr);
     }
     if (!dual.empty()) {
+        // Cisco applies split horizon to queries as well; the reference does not (19.11).
         const std::int32_t excluded_intf =
             dev_.split_horizon_all_paths && split_horizon ? intf_index : kInvalidIntfIndex;
         const int q = messages_to_neighbors_send(excluded_intf, dual, Opcode::Query, &sender);
@@ -550,7 +552,9 @@ void AsEngine::query_process(std::vector<RouteTlv> tlvs, std::int32_t intf_index
         // 19.7: the reference excludes only the sender, not the sender's interface, although its
         // own comment claims otherwise; `query_excludes_sender_only` set to false (or applying
         // split horizon to every path) excludes the whole interface instead.
-        const bool exclude_interface = !dev_.query_excludes_sender_only || dev_.split_horizon_all_paths;
+        const bool split_horizon = ifaces_.at(intf_index).split_hor_flag;
+        const bool exclude_interface =
+            !dev_.query_excludes_sender_only || (dev_.split_horizon_all_paths && split_horizon);
         const int q = messages_to_neighbors_send(exclude_interface ? intf_index : kInvalidIntfIndex, dual,
                                                  Opcode::Query, &src);
         for (const DestId id : dual) {
@@ -681,12 +685,9 @@ void AsEngine::dual_computation_complete(std::size_t di, Indices& replied, Indic
         d.status = DestStatus::Passive;
         add_unique(updated, id);  // tell the neighbours we have nothing
         add_unique(deleted, id);
-        if (d.has_query_neighbor) {
-            add_unique(replied, id);
-            if (!dev_.opnet_stale_query_neighbor) {
-                // 19.9: the field is cleared whenever the reply is resolved, delivered or not.
-            }
-        }
+        // 19.9: the field is cleared when the reply is resolved, which `delayed_replies_send`
+        // does for every destination it takes, delivered or not.
+        if (d.has_query_neighbor) add_unique(replied, id);
         return;
     }
     if (update_ip_table) fib_delete(d, old);
