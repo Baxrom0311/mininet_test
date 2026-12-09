@@ -2,6 +2,7 @@
 // Nodes (processors, transmitters, receivers, streams, statwires), links (point-to-point, bus,
 // radio) and their binding to the kernel. See sim/docs/netmodel.md.
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -210,6 +211,14 @@ public:
     // receiver modulations against modulations() and refuses statistic owner collisions
     // (Errc::Duplicate). Calls ProcessBehaviour::setup.
     Result<void> attach(kernel::Simulation& sim, std::span<const kernel::PartitionId> node_partition);
+    // As run(sim, until), but the kernel is advanced in steps of `progress_interval` and
+    // `on_progress(t)` is called after everything up to each step boundary has been executed
+    // (and once more at `until`). The boundaries are simulation times derived from the
+    // arguments, never from the wall clock, and stopping a window early cannot change any
+    // result (see sim/docs/kernel.md), so progress reporting is free of side effects: the run
+    // produces bit-identical results with and without it. An interval <= 0 means no stepping.
+    Result<void> run(kernel::Simulation& sim, SimTime until, SimTime progress_interval,
+                     const std::function<void(SimTime)>& on_progress);
     // Posts the begin interrupts, runs the kernel until `until`, then calls end() on all processes.
     // Fails if a handler hit an error during the run: the error of the lowest-indexed node that
     // recorded one is returned (independent of thread timing). May be called once per Network

@@ -14,6 +14,7 @@ add_executable(netlab_netmodel_tests
   tests/test_bus.cpp
   tests/test_radio.cpp
   tests/test_determinism.cpp
+  tests/test_progress.cpp
   tests/test_instantiate.cpp
   tests/test_statistics.cpp)
 target_include_directories(netlab_netmodel_tests PRIVATE tests)

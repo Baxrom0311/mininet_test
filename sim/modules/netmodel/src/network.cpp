@@ -1355,6 +1355,11 @@ Result<void> Network::attach(kernel::Simulation& sim, std::span<const kernel::Pa
 }
 
 Result<void> Network::run(kernel::Simulation& sim, SimTime until) {
+    return run(sim, until, SimTime{}, {});
+}
+
+Result<void> Network::run(kernel::Simulation& sim, SimTime until, SimTime progress_interval,
+                          const std::function<void(SimTime)>& on_progress) {
     auto& I = *impl_;
     if (!I.attached) return fail(Errc::InvalidArgument, "attach() first");
     // One-shot: a second run would post the begin interrupts again and fold the per-direction
@@ -1375,7 +1380,16 @@ Result<void> Network::run(kernel::Simulation& sim, SimTime until) {
             if (l.merged_bit_errors && d.bit_errors != l.merged_bit_errors) d.bit_errors->enable_vector(l.merged_bit_errors->vector_enabled());
             if (l.merged_loss && d.loss != l.merged_loss) d.loss->enable_vector(l.merged_loss->vector_enabled());
         }
+    // Stepping only cuts the run into more windows; the executed event order is the total
+    // EventKey order either way, so results are identical with and without progress reporting.
+    if (progress_interval.ps() > 0 && on_progress && until > I.run_start) {
+        for (SimTime t = I.run_start + progress_interval; t < until; t = t + progress_interval) {
+            if (auto r = sim.run_until(t); !r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
+            on_progress(t);
+        }
+    }
     if (auto r = sim.run_until(until); !r) return fail(Errc::Kernel, std::string(kernel::to_string(r.error())));
+    if (progress_interval.ps() > 0 && on_progress) on_progress(until);
     for (NodeIndex n = 0; n < I.nodes.size(); ++n)
         for (ModuleIndex m = 0; m < I.nodes[n].modules.size(); ++m)
             if (I.nodes[n].modules[m].proc) {
