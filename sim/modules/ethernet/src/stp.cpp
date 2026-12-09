@@ -989,7 +989,7 @@ double BridgeProtocolEntity::recent_backup_while(const StpPort& p, SimTime now) 
 
 // 802.1w 17.10: the new root port starts forwarding at once, the entries of the old root port
 // are re-pointed to it and the topology change is propagated.
-void BridgeProtocolEntity::make_root_port_forwarding(StpPort& rp, int old_root_port, SimTime now) {
+void BridgeProtocolEntity::make_root_port_forwarding(StpPort& rp, int old_root_port) {
     PortInfo* pi = info(rp.port_no);
     if (pi == nullptr) return;
     if (pi->state != PortState::Blocking) {
@@ -1002,7 +1002,6 @@ void BridgeProtocolEntity::make_root_port_forwarding(StpPort& rp, int old_root_p
         shared_->fdb.swap_port(old_root_port, rp.port_no);
     start_tc_procedure(rp);
     rp.new_info = true;
-    (void)now;
 }
 
 void BridgeProtocolEntity::root_forward_expiry(int port_no) {
@@ -1105,7 +1104,7 @@ void BridgeProtocolEntity::port_state_and_role_selection(bool skip_roles) {
         // hello intervals and no other port was a root port within the last forward delay.
         rb_while = recent_backup_while(*rp, now);
         if (rb_while <= 0.0 && recent_root_while(rp->port_no, now) <= 0.0)
-            make_root_port_forwarding(*rp, old_root, now);
+            make_root_port_forwarding(*rp, old_root);
     }
 
     // A proposal on the root port asks every unblocked port to synchronise.
@@ -1167,7 +1166,7 @@ void BridgeProtocolEntity::port_state_and_role_selection(bool skip_roles) {
     if (rp != nullptr && designated_root_ != bridge_id_ && state_of(rp->port_no) != PortState::Forwarding) {
         const double rr = recent_root_while(rp->port_no, now);
         if (rb_while <= 0.0 && rr <= 0.0) {
-            make_root_port_forwarding(*rp, old_root, now);
+            make_root_port_forwarding(*rp, old_root);
         } else {
             make_forwarding(*rp);
             const double left = rr > rb_while ? rr : rb_while;

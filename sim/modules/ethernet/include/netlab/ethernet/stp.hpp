@@ -148,7 +148,7 @@ private:
     // case, unlike the 802.1D `supersedes`), resp. exactly equal to it.
     bool strict_superiority(const StpPort& p, const BpduMessage& m) const;
     bool equal_vector(const StpPort& p, const BpduMessage& m) const;
-    void make_root_port_forwarding(StpPort& rp, int old_root_port, SimTime now);
+    void make_root_port_forwarding(StpPort& rp, int old_root_port);
     void root_forward_expiry(int port_no);
     void designated_forward_expiry(int port_no);
     // Time left in the recent-root timer of the best other port (0 when all have expired), and
