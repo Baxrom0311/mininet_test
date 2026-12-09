@@ -142,3 +142,50 @@ TEST_CASE("heterogeneous lookaheads with cancellations, 30 repeated parallel run
         REQUIRE(r.cancel_failures == 0);
     }
 }
+
+TEST_CASE("a feed-forward source partition is paced instead of running the whole simulation at once") {
+    // source (partition 0) -> sink (partition 1), no link back. Nothing can ever reach partition 0,
+    // so its window bound is the end of the run: without a window budget it executes every event of
+    // the whole simulation in the first window, buffers every message it will ever send (memory
+    // linear in the simulated time) and leaves the sink nothing to do until window 2.
+    auto run = [](SimTime end, std::uint32_t threads, std::uint64_t budget) {
+        Simulation sim({2, threads, budget});
+        std::uint64_t sent = 0, got = 0;
+        ModuleId sink = 0;
+        auto src = *sim.add_module(0, [&](Context& ctx, const Message&) {
+            if (!ctx.send(sink, us(10), msg(1))) return;
+            ++sent;
+            if (ctx.now() + us(1) < end) (void)ctx.schedule_self(us(1), msg(0));
+        });
+        sink = *sim.add_module(1, [&](Context&, const Message&) { ++got; });
+        REQUIRE(sim.connect(src, sink, us(10)));
+        REQUIRE(sim.post(src, SimTime{}, msg()));
+        REQUIRE(sim.run_until(end + us(20)));
+        struct R {
+            std::uint64_t sent, got, windows;
+            std::size_t peak;
+        };
+        return R{sent, got, sim.windows_executed(), sim.max_outbox_events()};
+    };
+    const auto short_run = run(us(4000), 2, 512);
+    const auto long_run = run(us(8000), 2, 512);
+    CHECK(short_run.sent == 4000);
+    CHECK(short_run.got == 4000);
+    CHECK(long_run.sent == 8000);
+    CHECK(long_run.got == 8000);
+    // paced: the budget, not the length of the run, decides how much is buffered
+    CHECK(short_run.peak <= 512);
+    CHECK(long_run.peak == short_run.peak);
+    CHECK(long_run.windows >= 16);
+    CHECK(long_run.windows >= 2 * short_run.windows - 4);
+    // and the results are exactly the same without the budget (it only cuts windows differently)
+    const auto unpaced = run(us(4000), 1, 0);
+    CHECK(unpaced.sent == short_run.sent);
+    CHECK(unpaced.got == short_run.got);
+    CHECK(unpaced.windows == 2);          // the whole run in one window, as before the fix
+    CHECK(unpaced.peak == 4000);          // every message of the run buffered at once
+    // a single thread sees the same pacing (the budget is a function of the model, not of threads)
+    const auto one_thread = run(us(4000), 1, 512);
+    CHECK(one_thread.windows == short_run.windows);
+    CHECK(one_thread.peak == short_run.peak);
+}

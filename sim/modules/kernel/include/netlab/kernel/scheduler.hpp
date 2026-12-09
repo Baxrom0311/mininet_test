@@ -38,7 +38,9 @@ public:
     std::uint64_t executed() const { return executed_; }
 
     std::size_t run_until(SimTime t);       // runs events with time <= t, then now()==t
-    std::size_t run_before(SimTime limit);  // runs events with time < limit; now() = last event time
+    // Runs events with time < limit; now() = last event time. `max_events` caps how many are run
+    // in this call (0 = no cap); stopping early is always safe, the rest stays queued in key order.
+    std::size_t run_before(SimTime limit, std::size_t max_events = 0);
     void advance_to(SimTime t);             // moves the clock forward (never backwards)
 
 private:

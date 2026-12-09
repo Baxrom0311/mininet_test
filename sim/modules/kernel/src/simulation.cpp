@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <map>
 #include <functional>
@@ -171,6 +172,8 @@ struct Partition {
     std::uint64_t remote_cancels = 0;
     std::uint64_t anti_failures = 0;
     std::uint64_t late_cancels = 0;
+    std::size_t max_outbox = 0;  // high-water mark over all (destination, window) buffers
+    bool sends_cross = false;    // has at least one outgoing cross-partition link
 
     Partition(Simulation::Impl& i, PartitionId pid, std::size_t nparts)
         : impl(i), id(pid), out(nparts), batch_no(nparts, 0), inbox(nparts) {}
@@ -282,6 +285,9 @@ struct Partition {
         const std::uint32_t prev = cur ^ 1u;
         for (std::size_t dp = 0; dp < out.size(); ++dp) {
             if (!out[dp][prev].events.empty()) ++batch_no[dp];
+            // out[dp][cur] was filled two windows ago and merged in the last one: its final size
+            // is the buffer high-water mark (measured here, so send() stays free of bookkeeping).
+            max_outbox = std::max(max_outbox, out[dp][cur].events.size());
             out[dp][cur].clear();
         }
     }
@@ -334,6 +340,10 @@ void Simulation::Impl::rebuild_dist() {
             d = std::min(d, l.lookahead.ps());
             lmin = std::min(lmin, l.lookahead.ps());
         }
+    for (auto& p : parts) p->sends_cross = false;
+    for (const auto& mod : modules)
+        for (const auto& l : mod.links)
+            if (modules[l.to].part != mod.part) parts[mod.part]->sends_cross = true;
     if (any_cross) {
         if (P <= kExactDistanceLimit) {
             // Shortest non-empty walks (diagonal starts at infinity, so dist[p][p] = shortest cycle).
@@ -462,6 +472,12 @@ std::size_t Simulation::remote_batches_live() const {
     std::size_t n = 0;
     for (const auto& p : impl_->parts)
         for (const auto& in : p->inbox) n += in.live.size();
+    return n;
+}
+
+std::size_t Simulation::max_outbox_events() const {
+    std::size_t n = 0;
+    for (const auto& p : impl_->parts) n = std::max(n, p->max_outbox);
     return n;
 }
 
@@ -607,6 +623,10 @@ std::expected<void, Error> Simulation::run_loop(SimTime t, bool to_completion) {
     auto& bd = I.bound;
     te.assign(P, kInf);
     bd.assign(P, kInf);
+    // Window event budget for partitions that can fill an outbox (see Config).
+    const std::size_t budget = I.cfg.max_events_per_window == 0
+                                   ? 0
+                                   : static_cast<std::size_t>(std::min<std::uint64_t>(I.cfg.max_events_per_window, SIZE_MAX));
     I.parity = 0;  // outboxes are empty between runs
 
     for (;;) {
@@ -635,7 +655,7 @@ std::expected<void, Error> Simulation::run_loop(SimTime t, bool to_completion) {
             p.prologue(cur);
             p.merge_inbound(prev);
             p.expire_remote(std::min({te[i], bd[i], t_ps}));
-            p.sched.run_before(SimTime::from_ps(bd[i]));
+            p.sched.run_before(SimTime::from_ps(bd[i]), p.sends_cross ? budget : 0);
         });
         I.parity ^= 1u;
         ++windows_;

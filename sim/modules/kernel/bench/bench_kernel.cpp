@@ -1,7 +1,8 @@
 // Prints kernel throughput (events/sec) for 1..8 threads on synthetic ring workloads.
 // Not a pass/fail test. Build in Release for meaningful numbers:
 //   cmake -S sim -B sim/build-rel -DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF
-// Usage: netlab_kernel_bench [scenario ...]   scenarios: work raw hetero cancel (default: all)
+// Usage: netlab_kernel_bench [-b N] [scenario ...]   scenarios: work raw hetero cancel (default: all)
+//   -b N  override Config::max_events_per_window (0 = unlimited)
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -47,6 +48,13 @@ void run_scenario(const Scenario& sc) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    std::uint64_t budget = netlab::kernel::Config{}.max_events_per_window;
+    bool budget_set = false;
+    for (int i = 1; i + 1 < argc; ++i)
+        if (std::strcmp(argv[i], "-b") == 0) {
+            budget = std::strtoull(argv[i + 1], nullptr, 10);
+            budget_set = true;
+        }
     RingConfig work;
     work.modules = 2048;
     work.partitions = 64;
@@ -72,14 +80,21 @@ int main(int argc, char** argv) {
         {"hetero", "heterogeneous lookaheads (1x..5x), light handlers", hetero},
         {"cancel", "held remote handles, cancellations and replacement tokens", cancel},
     };
+    bool named = false;
+    for (int i = 1; i < argc; ++i)
+        for (const Scenario& sc : all)
+            if (std::strcmp(argv[i], sc.name) == 0) named = true;
     bool any = false;
     for (const Scenario& sc : all) {
-        bool wanted = argc <= 1;
+        bool wanted = !named;
         for (int i = 1; i < argc; ++i)
             if (std::strcmp(argv[i], sc.name) == 0) wanted = true;
         if (!wanted) continue;
         any = true;
-        run_scenario(sc);
+        Scenario s2 = sc;
+        s2.cfg.max_events_per_window = budget;
+        if (budget_set) std::printf("   (max_events_per_window = %llu)\n", static_cast<unsigned long long>(budget));
+        run_scenario(s2);
     }
     if (!any) std::printf("unknown scenario; choose from: work raw hetero cancel\n");
     return 0;

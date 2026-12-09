@@ -68,6 +68,16 @@ private:
 struct Config {
     std::uint32_t partitions = 1;
     std::uint32_t threads = 1;  // total worker threads incl. the caller; results never depend on it
+    // How many events a partition that sends across partitions may run in one window (0 = no
+    // limit). Nothing can reach a partition with no inbound cross-partition chain, so its window
+    // bound is the end of the run: without this budget such a partition - the source stage of any
+    // feed-forward pipeline - executes the whole simulation in the first window, buffering every
+    // message it will ever send (memory grows with the simulated time) and leaving its downstream
+    // partitions nothing to do in parallel. Stopping a window early never changes results, only
+    // how the work is cut into windows; the partition holding the earliest event always runs at
+    // least one event, so progress is guaranteed. Default: generous enough that a window still
+    // amortises the barrier by orders of magnitude.
+    std::uint64_t max_events_per_window = 8192;
 };
 
 class Simulation {
@@ -134,6 +144,10 @@ public:
     // independently of how long the simulation runs.
     std::size_t remote_batches_live() const;   // batches of handed-over events still referenced
     std::size_t remote_records_live() const;   // outstanding remote handles
+    // High-water mark of events buffered in one outbox (sender, destination, window) since
+    // construction. Must not grow with the length of the run; Config::max_events_per_window and
+    // the model's per-event fan-out bound it.
+    std::size_t max_outbox_events() const;
 
 private:
     friend class Context;

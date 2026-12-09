@@ -105,6 +105,21 @@ propagated to the target, exactly as for `std::function`). It is deliberately in
   rule, every partition in `[Tmin, Tmin + Lmin)`, is the special case `T = Tmin`, `D = Lmin`; the new windows
   are never smaller, and an idle partition no longer throttles the others (tested: 4000 events behind a 1 us
   link in <= 3 windows).
+* **Window event budget.** Nothing can reach a partition that no chain of cross-partition links leads into:
+  `B(p)` is then the end of the run. That is safe but pathological for the source stage of a feed-forward
+  pipeline (source -> network -> sink, the shape of most traffic models): the source would execute the whole
+  simulation in the first window, buffer every message it will ever send - memory linear in the *simulated
+  time*, 583 MB for a 2 s / 4 M event probe - and leave the downstream partitions nothing to do until
+  window 2, so a 2-thread run came out *slower* than a 1-thread one. `Config::max_events_per_window`
+  (default 8192, 0 = off) therefore caps how many events a partition **that has an outgoing cross-partition
+  link** runs per window. Cutting a window short never changes results (the merged order is the total event
+  key, and a smaller window is always conservative), the partition holding the earliest event always runs at
+  least one event, so progress is guaranteed, and the cap is a function of the model only, so windows - and
+  hence the trace file - stay identical for every thread count. On the probe above: peak outbox 8192 instead
+  of 2 000 000 entries, 6.6 MB instead of 583 MB and constant in the run length, and 2 threads 1.4x
+  (budget 8192) to 1.9x (budget 128) faster than 1 thread instead of slower. The ring benchmark is
+  unaffected (433 events per partition and window, so the budget never binds; trace hashes unchanged).
+  `max_outbox_events()` reports the high-water mark, so a model can check its own fan-out.
 * **One barrier per window.** Outboxes are double-buffered by window parity. Window task of partition `p`:
   (1) bump the batch ids of the buffers it filled last window and clear the buffers it will fill now;
   (2) merge every sender's previous-parity buffer addressed to `p` into its own queue; (3) expire stale

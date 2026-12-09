@@ -37,6 +37,7 @@ struct RingConfig {
     std::uint32_t partitions = 4;
     std::uint32_t threads = 1;
     std::uint32_t tokens_per_module = 2;
+    std::uint64_t max_events_per_window = Config{}.max_events_per_window;
     SimTime end = SimTime::from_ms(5);
     std::uint64_t seed = 1;
     SimTime lookahead = SimTime::from_us(10);
@@ -77,7 +78,7 @@ inline RingResult run_ring(const RingConfig& cfg) {
     const std::uint32_t M = cfg.modules;
     std::vector<ModState> st(M);
     std::atomic<std::uint32_t> errors{0};
-    Simulation sim({cfg.partitions, cfg.threads});
+    Simulation sim({cfg.partitions, cfg.threads, cfg.max_events_per_window});
 
     const SimTime quantum = SimTime::from_us(2);
     for (std::uint32_t i = 0; i < M; ++i) {

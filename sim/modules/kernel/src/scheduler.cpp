@@ -112,9 +112,10 @@ std::optional<SimTime> Scheduler::next_time() {
     return e->key.time;
 }
 
-std::size_t Scheduler::run_before(SimTime limit) {
+std::size_t Scheduler::run_before(SimTime limit, std::size_t max_events) {
     std::size_t n = 0;
     for (;;) {
+        if (max_events != 0 && n == max_events) break;
         const Entry* e = top_live();
         if (!e || e->key.time >= limit) break;
         const EventKey key = e->key;
