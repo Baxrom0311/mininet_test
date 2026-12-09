@@ -2961,8 +2961,25 @@ Note the AS receive dimension is queried twice from the *bits* statistic
 (`op_stat_dim_size_get("EIGRP AS.Traffic Received (bits/sec)")` is used for both the bits and the
 packets handle). **VERIFIED** `[root.c]`. Harmless unless the two dimensions differ.
 
-`eigrp_route_table_size_get(route_table)` counts the routes, not the destinations. **VERIFIED**
-`[tbl.h]` (the name and its single use as a route-table size).
+`eigrp_route_table_size_get(route_table)` counts **routes, not destinations**, and makes two
+exclusions its own comments state, **VERIFIED** `[tbl.c]`, read in full:
+
+```
+size = 0
+for each route-table destination:
+    if summary_status is Summary_Manual_Addr or Summary_Auto_Addr: continue   # "If there is a
+                                                                             #  summary entry, it
+                                                                             #  is not counted"
+    for j in 0 .. dest->route_count:                       # the installed successors
+        if route[j]->cost != EIGRPC_INFINITE_METRIC: size += 1
+return size
+```
+
+Both exclusions bite under the defaults: every summary entry carries one route of
+`EIGRPC_INFINITE_METRIC` (§11.4, §11.5) and `Auto Summary` is enabled, so on a class-boundary
+router the statistic would otherwise be too high by the number of summary entries; and a
+destination driven active by a failure keeps route 0 installed with an infinite cost (19.5), which
+is not a route to anywhere.
 
 ### 17.3 Convergence statistics
 

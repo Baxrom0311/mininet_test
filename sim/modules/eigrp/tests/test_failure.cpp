@@ -394,3 +394,37 @@ TEST_CASE("an asymmetric link failure and recovery leaves every table consistent
     REQUIRE(topo.run(sec(160)).has_value());
     CHECK(topo.invariant_violations() == std::vector<std::string>{});
 }
+
+TEST_CASE("17.2 the routing-table-size statistic skips summaries and unreachable routes",
+          "[eigrp][failure][stats]") {
+    // The 21.30 fixture: two connected networks, two auto summaries and three learned
+    // destinations. `eigrp_route_table_size_get` counts installed successor routes, skipping
+    // summary entries and any route whose cost is infinite, so the answer is 5 -- not the 7 the
+    // port reported by summing `successor_count` over every destination.
+    Fixture f{{iface(0, "10.1.1.1", 24, 10'000'000.0), iface(1, "172.16.1.1", 24, 10'000'000.0)}};
+    f.host.collected.insert(AsStat::TableSize);
+    f.start();
+    f.discover(0, "10.1.1.2");
+    f.discover(1, "172.16.1.2");
+    f.receive(Opcode::Update, 1, "172.16.1.2",
+              {Fixture::tlv("192.168.1.0", 24, "172.16.1.2", 1000.0, 0.0),
+               Fixture::tlv("192.168.2.0", 24, "172.16.1.2", 1000.0, 0.0),
+               Fixture::tlv("192.168.3.0", 24, "172.16.1.2", 1000.0, 0.0)});
+    REQUIRE(f.eng->topology().num_destinations() == 7);
+    CHECK(f.eng->route_table_size() == 5);
+    double last = -1;
+    for (const StatCall& c : f.host.stats) {
+        if (c.stat == AsStat::TableSize) last = c.value;
+    }
+    CHECK(last == 5.0);
+
+    // A link failure drives the connected network on interface 0 active with its route 0 kept in
+    // the FIB at an infinite cost (19.5); it is still a destination but no longer a route.
+    f.eng->link_fail_rec(EventType::LinkFail, 0);
+    const Destination* down = f.dest("10.1.1.0/24");
+    REQUIRE(down != nullptr);
+    REQUIRE(down->status == DestStatus::Active);
+    REQUIRE(down->successor_count == 1);
+    REQUIRE(down->routes.front().cost == kInfiniteMetric);
+    CHECK(f.eng->route_table_size() == 4);
+}

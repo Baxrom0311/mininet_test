@@ -21,8 +21,20 @@ bool AsEngine::auto_summary_enabled() const {
 }
 
 std::size_t AsEngine::route_table_size() const {
+    // spec 17.2: `eigrp_route_table_size_get` counts installed successor routes, and makes two
+    // exclusions its own comments name -- a summary entry "is not counted", and a route whose
+    // cost is infinite is not a route to anywhere. Both bite by default: every summary carries
+    // one infinite-cost route and `Auto Summary` is enabled, and a destination driven active by a
+    // failure keeps route 0 installed with an infinite cost (19.5).
     std::size_t n = 0;
-    for (const Destination& d : topo_.dests()) n += static_cast<std::size_t>(d.route_table_count());
+    for (const Destination& d : topo_.dests()) {
+        if (d.summary()) continue;
+        const std::size_t count =
+            std::min(static_cast<std::size_t>(std::max(d.successor_count, 0)), d.routes.size());
+        for (std::size_t i = 0; i < count; ++i) {
+            if (d.routes[i].cost != kInfiniteMetric) ++n;
+        }
+    }
     return n;
 }
 
