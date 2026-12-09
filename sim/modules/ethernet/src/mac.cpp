@@ -171,6 +171,13 @@ void EthernetMac::register_statistics() {
     delay_ = reg("Delay (sec)");
     gdelay_ = reg("Delay (sec)", OPC_STAT_GLOBAL);
     attempts_stat_ = reg("Transmission Attempts");
+    if (bus) {
+        // The coax MAC is a 10 Mbps model with no frame bursting; its twelfth statistic is the
+        // output statistic that tells the deference process whether a frame is waiting.
+        frame_waiting_ = reg("Frame Waiting");
+        (void)op_stat_write(frame_waiting_, 0.0);
+        return;
+    }
     burst_onoff_ = reg("Burst ON/OFF");
     burst_dur_ = reg("Burst Duration (sec)");
     burst_size_ = reg("Burst Size (packets)");
@@ -211,8 +218,9 @@ void EthernetMac::init_enter() {
     shared_->addresses().register_mac(self_, configured, connected);
 
     if (!connected) {
+        // A MAC with no link registers in the process registry (so a bridge sees the port) but
+        // publishes no statistics at all, as the studied model's INIT branch does.
         mode_ = OpMode::NotConnected;
-        register_statistics();
         (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
         return;
     }
@@ -315,7 +323,6 @@ void EthernetMac::start_exit() {
                     if (mode_ == OpMode::HalfDuplex) mode_ = OpMode::FullDuplex;
                 }
             }
-            neighbour_svars_ = shared_->svars(neighbour_mac_);
         }
         if (mode_ == OpMode::HalfDuplex && prop_delay_ > slot_time_)
             log("half duplex link propagation delay exceeds the slot time: late collisions are possible");
@@ -327,6 +334,22 @@ void EthernetMac::start_exit() {
     }
 
     frame_burst_usable_ = bit_rate_ == kRate1G && frame_burst_attr_ && mode_ == OpMode::HalfDuplex;
+
+    // The burst status of a direct half-duplex neighbour is read out of its own state cell (the
+    // studied model reads its state variable), which is shared memory: the two MACs must
+    // therefore live in one partition, like a hub and its stations. The cell is only ever read
+    // by a 1 Gbps half-duplex MAC, so only that case binds it - a full-duplex point-to-point
+    // link may of course cross a partition boundary.
+    if (medium_ == MediumKind::Direct && mode_ == OpMode::HalfDuplex && bit_rate_ == kRate1G &&
+        neighbour_mac_ != process::kInvalidObjId) {
+        auto nm = op_kp_module_of(neighbour_mac_);
+        if (nm && (*nm)->partition() != module().partition()) {
+            (void)op_sim_end("Ethernet MAC: a gigabit half duplex MAC and its direct neighbour are in "
+                             "different partitions (they share the frame-burst status cell)");
+            return;
+        }
+        neighbour_svars_ = shared_->svars(neighbour_mac_);
+    }
 
     (void)op_ima_obj_attr_set(self_, "effective operational mode",
                               process::AttrValue{static_cast<std::int64_t>(mode_ == OpMode::FullDuplex ? 1 : 0)});
@@ -565,6 +588,7 @@ void EthernetMac::accept_from_llc() {
     }
     (void)frame.set_int(eth_fd::kDstAddr, *dest);
     (void)frame.set_int(eth_fd::kSrcAddr, src);
+    last_tx_src_ = src;
     (void)frame.set_int(eth_fd::kType, protocol_type);
     (void)frame.set_int(eth_fd::kLastSentMacId, static_cast<std::int64_t>(self_));
     (void)frame.set_uint(eth_fd::kFieldsSet, 1);
@@ -588,6 +612,13 @@ void EthernetMac::accept_from_llc() {
     }
     const auto ins = op_subq_pk_insert(0, std::move(frame), OPC_QPOS_TAIL);
     if (!ins || *ins != OPC_QINS_OK) log("queue insertion failed: frame dropped");
+    write_frame_waiting();
+}
+
+// `Ethcoax.Frame Waiting`: 1 while the transmission queue holds a frame, 0 when it runs empty.
+void EthernetMac::write_frame_waiting() {
+    if (medium_ != MediumKind::Bus) return;
+    (void)op_stat_write(frame_waiting_, op_subq_empty(0).value_or(true) ? 0.0 : 1.0);
 }
 
 void EthernetMac::fdx_send(packet::Packet pk) {
@@ -649,11 +680,11 @@ void EthernetMac::accept_from_phys() {
         if (!payload) return;
         out = std::move(*payload);
         write_received_stats(out.size_bits());
-        if (!bridge_port_) {
-            const double delay = op_sim_time_sec().value_or(0.0) - submit_time;
-            (void)op_stat_write(delay_, delay);
-            (void)op_stat_write(gdelay_, delay);
-        }
+        // Every decapsulating reception writes the delay, locally and globally: a station, and a
+        // bridge port that hands a BPDU or an LACPDU up to its bridge.
+        const double delay = op_sim_time_sec().value_or(0.0) - submit_time;
+        (void)op_stat_write(delay_, delay);
+        (void)op_stat_write(gdelay_, delay);
     } else {
         out = std::move(frame);
         write_received_stats(out.size_bits());
@@ -677,6 +708,7 @@ void EthernetMac::frm_start_enter() {
     current_frame_ = std::move(*pk);
     attempts_ = 0;
     tx_comp_status_ = kStatusOk;
+    write_frame_waiting();
 }
 
 void EthernetMac::def_wait_enter() {

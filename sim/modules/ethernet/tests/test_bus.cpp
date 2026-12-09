@@ -151,3 +151,43 @@ TEST_CASE("saturated coax segment: all frames get through and the medium is well
         collisions += stat_sum(b.s.n(), b.st[static_cast<std::size_t>(i)].mac, "Ethcoax.Collision Count");
     CHECK(collisions > 0);
 }
+
+TEST_CASE("the coax MAC publishes exactly the Ethcoax statistic set", "[bus][stats]") {
+    // The studied bus MAC is a 10 Mbps model with twelve statistics and no frame bursting; the
+    // statistic the deference process reads (`Frame Waiting`) is one of them.
+    BusNet b(2, us(1));
+    set_injector(b.s.n(), b.st[0].mac_if, 1000, 1, kProtoIp);
+    inject(b.s.n(), b.st[0].mac_if, SimTime::from_seconds(1.0), 3);
+    REQUIRE(b.s.n().run_until(SimTime::from_seconds(2.0)));
+    for (const char* name : {"Ethcoax.Load (packets)", "Ethcoax.Load (bits)",
+                             "Ethcoax.Traffic Received (packets)", "Ethcoax.Collision Count",
+                             "Ethcoax.Delay (sec)", "Ethcoax.Transmission Attempts",
+                             "Ethcoax.Frame Waiting"})
+        CHECK(b.s.n().local_stat(b.st[0].mac, name) != nullptr);
+    for (const char* name : {"Ethcoax.Burst ON/OFF", "Ethcoax.Burst Duration (sec)",
+                             "Ethcoax.Burst Size (packets)", "Ethernet.Load (packets)"})
+        CHECK(b.s.n().local_stat(b.st[0].mac, name) == nullptr);
+    // `Frame Waiting` rises when a frame is queued and falls when the queue runs empty.
+    const auto waiting = stat(b.s.n(), b.st[0].mac, "Ethcoax.Frame Waiting");
+    REQUIRE(waiting.size() >= 3);
+    CHECK(waiting.front().value == 0.0);
+    CHECK(waiting.back().value == 0.0);
+    // One write per queue change (three insertions and the dequeues between them).
+    CHECK(stat_count(b.s.n(), b.st[0].mac, "Ethcoax.Frame Waiting", 1.0) >= 3);
+    CHECK(stat_count(b.s.n(), b.st[0].mac, "Ethcoax.Frame Waiting", 0.0) >= 1);
+}
+
+TEST_CASE("the bus medium recycles its boundary interrupt codes", "[bus]") {
+    // Two codes per tap and transmission; without recycling the counter would run towards
+    // INT_MAX (signed overflow, and a wrapped code would be dispatched as another interrupt).
+    BusNet b(2, us(1));
+    set_injector(b.s.n(), b.st[0].mac_if, 368, 1, kProtoIp);
+    for (int i = 0; i < 40; ++i)
+        inject(b.s.n(), b.st[0].mac_if, SimTime::from_seconds(1.0 + 0.01 * i), 1);
+    REQUIRE(b.s.n().run_until(SimTime::from_seconds(2.0)));
+    auto* medium = proc_of<BusMedium>(b.s.n(), b.bus.medium);
+    REQUIRE(medium != nullptr);
+    CHECK(medium->delivered() >= 40);
+    // At most the boundaries of the transmissions in flight at one instant.
+    CHECK(medium->boundary_ids_allocated() <= 2 * b.bus.taps * 2);
+}

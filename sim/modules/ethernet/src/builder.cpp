@@ -127,7 +127,8 @@ HubNode EthBuilder::add_hub(const std::string& name, int ports, kernel::Partitio
     return hub;
 }
 
-SwitchNode EthBuilder::add_switch(const std::string& name, int ports, kernel::PartitionId partition) {
+SwitchNode EthBuilder::add_switch(const std::string& name, int ports, kernel::PartitionId partition,
+                                  const SwitchOptions& opt) {
     SwitchNode sw;
     sw.node = *net_->add_node(name, partition);
 
@@ -173,6 +174,15 @@ SwitchNode EthBuilder::add_switch(const std::string& name, int ports, kernel::Pa
         (void)net_->add_stream(sw.dispatch, mac, process::StreamAttrs{i, 1, SimTime{}, process::IntrptMethod::Scheduled});
         net_->set_attr(sw.dispatch, std::format("Port Configuration.{}.Name", i),
                        process::AttrValue{std::format("P{}", i)});
+        // The port rows of the studied switch node models: P1..P(N-1) carry an explicit
+        // `Fast Start Mode = Disabled`, so an inter-switch port is not an edge port that would
+        // forward (and duplicate) frames before the tree has converged; P0 keeps the process
+        // model's default. `SwitchOptions::fast_start` overrides every row.
+        std::optional<FastStart> fs = opt.fast_start;
+        if (!fs && i > 0) fs = FastStart::Disabled;
+        if (fs)
+            net_->set_attr(sw.dispatch, std::format("Port Configuration.{}.Fast Start Mode", i),
+                           process::AttrValue{static_cast<std::int64_t>(*fs)});
     }
     return sw;
 }

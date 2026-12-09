@@ -184,7 +184,7 @@ void BridgeProtocolEntity::init_enter() {
 void BridgeProtocolEntity::initialize_port(StpPort& p) {
     become_designated(p);
     PortInfo* pi = info(p.port_no);
-    if (pi != nullptr) pi->state = pi->enabled && pi->oper_up ? PortState::Blocking : PortState::Disabled;
+    if (pi != nullptr) pi->state = pi->active && pi->oper_up ? PortState::Blocking : PortState::Disabled;
     p.topology_change_acknowledge = false;
     p.config_pending = false;
     p.fd_running = p.msg_age_running = p.hold_running = false;
@@ -245,6 +245,7 @@ bool BridgeProtocolEntity::handle_invocation() {
     const int port_no = *arg;
     PortInfo* pi = info(port_no);
     if (pi == nullptr) return false;
+    if (!pi->active) return true;  // an inactive port is not re-enabled by a link recovery
     if (!pi->oper_up) {
         make_disabled(port_no);
     } else {
@@ -275,17 +276,8 @@ void BridgeProtocolEntity::timer_enter() {
             case 0: forward_delay_expiry(port_no); break;
             case 1: message_age_timer_expiry(port_no); break;
             case 2: hold_timer_expiry(port_no); break;
-            case 3:
-            case 4:
-                // RSTP root-forward / designated-forward timers: the port may now forward.
-                if (StpPort* p = port(port_no)) {
-                    if (p->role == PortRole::Root || p->role == PortRole::Designated) {
-                        set_port_state(*p, PortState::Forwarding);
-                        if (p->role == PortRole::Root) start_tc_procedure(*p);
-                        send_new_info();
-                    }
-                }
-                break;
+            case 3: root_forward_expiry(port_no); break;
+            case 4: designated_forward_expiry(port_no); break;
             default: break;
         }
     }
@@ -305,7 +297,7 @@ void BridgeProtocolEntity::root_selection() {
     for (const StpPort& p : ports_) {
         const PortInfo* pi = shared_->port_by_number(p.port_no);
         if (pi == nullptr || pi->state == PortState::Disabled) continue;
-        if (p.designated_bridge == bridge_id_) continue;  // designated for this port
+        if (is_designated_port(p)) continue;  // we are the designated port of this LAN
         if (p.designated_root >= bridge_id_) continue;
         if (best == nullptr) {
             best = &p;
@@ -334,8 +326,12 @@ void BridgeProtocolEntity::root_selection() {
     root_path_cost_ = best->designated_cost + best->path_cost;
 }
 
-bool BridgeProtocolEntity::designated_port(const StpPort& p) const {
-    if (p.designated_bridge == bridge_id_) return true;
+bool BridgeProtocolEntity::is_designated_port(const StpPort& p) const {
+    return p.designated_bridge == bridge_id_ && p.designated_port == p.port_id;
+}
+
+bool BridgeProtocolEntity::should_become_designated(const StpPort& p) const {
+    if (is_designated_port(p)) return true;
     if (p.designated_root != designated_root_) return true;
     if (root_path_cost_ < p.designated_cost) return true;
     if (root_path_cost_ > p.designated_cost) return false;
@@ -346,7 +342,18 @@ bool BridgeProtocolEntity::designated_port(const StpPort& p) const {
 
 void BridgeProtocolEntity::designated_port_selection() {
     for (StpPort& p : ports_) {
-        if (designated_port(p)) become_designated(p);
+        if (!should_become_designated(p)) continue;
+        if (rstp()) {
+            // 802.1w "update information": the port's priority vector changed, so the agreement
+            // handshake starts over and the new vector has to be announced.
+            p.synced = false;
+            p.proposing = false;
+            p.proposed = false;
+            p.agreed = false;
+            const PortInfo* pi = shared_->port_by_number(p.port_no);
+            if (pi != nullptr && pi->state != PortState::Disabled) p.new_info = true;
+        }
+        become_designated(p);
     }
 }
 
@@ -397,55 +404,96 @@ void BridgeProtocolEntity::make_disabled(int port_no) {
     StpPort* p = port(port_no);
     PortInfo* pi = info(port_no);
     if (p == nullptr || pi == nullptr) return;
+    if (pi->state == PortState::Disabled) return;  // already disabled: nothing to do
     if (!rstp() && (pi->state == PortState::Forwarding || pi->state == PortState::Learning))
         topology_change_detection();
     if (rstp() && p->role == PortRole::Designated) shared_->fdb.flush_port(port_no);
     pi->state = PortState::Disabled;
     p->role = PortRole::Disabled;
-    p->recent_root_time = SimTime{};
+    p->recent_root_set = false;
     p->tc_running = false;
+    // Every timer of the port goes with it. A pending forward-delay, message-age, hold or
+    // rapid-transition event of a port that is down would otherwise fire later and let the port
+    // inherit a deadline from before the failure (a flapping port could forward without ever
+    // serving a full forward delay) or run the whole role selection for a dead port.
     stop_timer(fd_code(port_no));
+    stop_timer(msg_age_code(port_no));
+    stop_timer(hold_code(port_no));
+    stop_timer(root_fwd_code(port_no));
+    stop_timer(desig_fwd_code(port_no));
     p->fd_running = false;
+    p->msg_age_running = false;
+    p->hold_running = false;
+    p->config_pending = false;
+    // Fast Start explicitly configured decides operEdge again; `Default` keeps what it learned.
+    if (rstp() && pi->fast_start != FastStart::Default) p->oper_edge = pi->fast_start == FastStart::Enabled;
     message_age_timer_expiry(port_no);
 }
 
 void BridgeProtocolEntity::port_state_selection(bool initial) {
-    if (rstp()) {
-        port_state_and_role_selection(false);
-        if (initial) {
-            // An operEdge designated port forwards at once; the others listen and learn.
-            for (StpPort& p : ports_) {
-                PortInfo* pi = info(p.port_no);
-                if (pi == nullptr || pi->state == PortState::Disabled) continue;
-                if (p.role == PortRole::Designated && p.oper_edge) {
+    if (initial) {
+        // `initial_port_state_selection`: the same decision as below, except that a designated
+        // port *initialises* its message age timer and that an operEdge port forwards at once
+        // under RSTP. Everything else listens and learns, so a port needs two forward delays
+        // before it forwards.
+        const SimTime now = op_sim_time().value_or(SimTime{});
+        for (StpPort& p : ports_) {
+            PortInfo* pi = info(p.port_no);
+            if (pi == nullptr) continue;
+            if (!pi->active || !pi->oper_up || pi->state == PortState::Disabled) {
+                pi->state = PortState::Disabled;
+                p.role = PortRole::Disabled;
+                continue;
+            }
+            if (p.port_no == root_port_) {
+                p.config_pending = false;
+                p.topology_change_acknowledge = false;
+                p.role = PortRole::Root;
+                make_forwarding(p);
+            } else if (is_designated_port(p)) {
+                p.role = PortRole::Designated;
+                if (!never(max_age_)) {
+                    p.msg_age_running = true;
+                    p.msg_age_start = now;
+                }
+                if (rstp() && p.oper_edge) {
                     pi->state = PortState::Forwarding;
-                } else if (pi->state == PortState::Blocking && p.role != PortRole::Alternate &&
-                           p.role != PortRole::Backup) {
+                } else {
                     make_forwarding(p);
                 }
+            } else {
+                p.config_pending = false;
+                p.topology_change_acknowledge = false;
+                p.role = rstp() && p.designated_bridge == bridge_id_ ? PortRole::Backup : PortRole::Alternate;
+                make_blocking(p);
             }
         }
         return;
     }
+    if (rstp()) {
+        port_state_and_role_selection(false);
+        return;
+    }
     for (StpPort& p : ports_) {
         PortInfo* pi = info(p.port_no);
-        if (pi == nullptr || pi->state == PortState::Disabled) continue;
+        if (pi == nullptr) continue;
+        if (!pi->active || !pi->oper_up || pi->state == PortState::Disabled) {
+            // The administrative status is an override: an inactive port is DISABLED for the
+            // spanning tree and takes no role, whatever the rest of the algorithm would make
+            // of its stored information.
+            pi->state = PortState::Disabled;
+            p.role = PortRole::Disabled;
+            continue;
+        }
         if (p.port_no == root_port_) {
             p.config_pending = false;
             p.topology_change_acknowledge = false;
             p.role = PortRole::Root;
             make_forwarding(p);
-        } else if (designated_port(p)) {
+        } else if (is_designated_port(p)) {
             p.role = PortRole::Designated;
-            if (initial) {
-                if (!never(max_age_)) {
-                    p.msg_age_running = true;
-                    p.msg_age_start = op_sim_time().value_or(SimTime{});
-                }
-            } else {
-                stop_timer(msg_age_code(p.port_no));
-                p.msg_age_running = false;
-            }
+            stop_timer(msg_age_code(p.port_no));
+            p.msg_age_running = false;
             make_forwarding(p);
         } else {
             p.config_pending = false;
@@ -544,10 +592,13 @@ void BridgeProtocolEntity::transmit_config(StpPort& p) {
     }
 
     BpduMessage m;
+    // The vector comes from the *port*, not from the bridge: on a designated port the two are
+    // the same (designated-port selection copied them), but on the root port the port holds the
+    // upstream bridge's vector, which is what an 802.1w agreement has to echo back.
     m.root_id = designated_root_;
-    m.root_path_cost = root_path_cost_;
-    m.bridge_id = bridge_id_;
-    m.port_id = p.port_id;
+    m.root_path_cost = p.designated_cost;
+    m.bridge_id = p.designated_bridge;
+    m.port_id = p.designated_port;
     if (designated_root_ == bridge_id_) {
         m.message_age = 0;
     } else {
@@ -599,7 +650,7 @@ void BridgeProtocolEntity::config_bpdu_generation() {
     for (StpPort& p : ports_) {
         const PortInfo* pi = shared_->port_by_number(p.port_no);
         if (pi == nullptr || pi->state == PortState::Disabled) continue;
-        if (p.designated_bridge == bridge_id_ && designated_port(p)) transmit_config(p);
+        if (is_designated_port(p)) transmit_config(p);
     }
 }
 
@@ -712,13 +763,16 @@ void BridgeProtocolEntity::send_bpdu(StpPort& p, const BpduMessage& m, int type)
     if (auto ici = create_ici(fmt_name::kMacRequest)) {
         (void)op_ici_attr_set_int64(*ici, "dest_addr", kBridgeBroadcastAddr);
         (void)op_ici_attr_set_int64(*ici, "src_addr", static_cast<std::int64_t>(bridge_id_));
-        (void)op_ici_attr_set_int64(*ici, "src_mac_addr", static_cast<std::int64_t>(bridge_id_));
+        // `src_mac_addr` stays unset: a promiscuous bridge-port MAC picks up `src_addr` (so the
+        // frame carries the bridge identifier), while a port MAC that is not promiscuous stamps
+        // its own address, exactly as the studied model's single BPDU send path does.
         (void)op_ici_attr_set_int64(*ici, "protocol_type", kProtoStp);
         (void)op_ici_install(std::move(*ici));
     }
     (void)op_pk_send_forced(std::move(*pk), pi->stream);
     (void)op_ici_install(std::nullopt);
     ++bpdus_sent_;
+    last_sent_[p.port_no] = m;
     (void)op_stat_write(bpdu_tx_, bits);
     (void)op_stat_write(bpdu_tx_, 0.0);
     (void)op_stat_write(gbpdu_tx_, bits);
@@ -789,7 +843,7 @@ void BridgeProtocolEntity::process_bpdu(packet::Packet pk) {
 void BridgeProtocolEntity::process_tcn_bpdu(StpPort& p) {
     PortInfo* pi = info(p.port_no);
     if (pi == nullptr || pi->state == PortState::Disabled) return;
-    if (designated_port(p)) {
+    if (is_designated_port(p)) {
         topology_change_detection();
         acknowledge_topology_change(p);
     }
@@ -818,7 +872,7 @@ void BridgeProtocolEntity::process_config_bpdu(StpPort& p, const BpduMessage& m)
         }
         return;
     }
-    if (designated_port(p)) transmit_config(p);
+    if (is_designated_port(p)) transmit_config(p);
 }
 
 // ---- 802.1w ------------------------------------------------------------------------------------
@@ -844,144 +898,284 @@ void BridgeProtocolEntity::start_tc_procedure(StpPort& origin) {
     }
 }
 
+bool BridgeProtocolEntity::strict_superiority(const StpPort& p, const BpduMessage& m) const {
+    if (m.root_id != p.designated_root) return m.root_id < p.designated_root;
+    if (m.root_path_cost != p.designated_cost) return m.root_path_cost < p.designated_cost;
+    if (m.bridge_id != p.designated_bridge) return m.bridge_id < p.designated_bridge;
+    return m.port_id < p.designated_port;
+}
+
+bool BridgeProtocolEntity::equal_vector(const StpPort& p, const BpduMessage& m) const {
+    return m.root_id == p.designated_root && m.root_path_cost == p.designated_cost &&
+           m.bridge_id == p.designated_bridge && m.port_id == p.designated_port;
+}
+
 void BridgeProtocolEntity::received_bpdu_process(StpPort& p, const BpduMessage& m) {
     PortInfo* pi = info(p.port_no);
     if (pi == nullptr) return;
+    bool role_transition_needed = false;
     if (p.oper_edge) {
-        // Receiving any BPDU on an edge port demotes it.
+        // Receiving any BPDU on an edge port demotes it, and the port has to synchronise with
+        // the rest of the bridged network again.
         p.oper_edge = false;
         p.sync = true;
         p.synced = false;
+        role_transition_needed = true;
+        if (pi->fast_start == FastStart::Enabled)
+            log(std::format("spanning tree: Fast Start disabled on port {} (a BPDU arrived)", p.port_no));
     }
     if (p.role == PortRole::Root || p.role == PortRole::Designated) tc_flags_process(p, m);
 
     const int role_bits = m.flags & kFlagRoleMask;
-    const bool designated_msg = role_bits == kFlagRoleDesignated || role_bits == 0;
+    const bool rst = m.type == kBpduTypeRst;
+    const bool designated_msg = m.type == kBpduTypeConfig || role_bits == kFlagRoleDesignated;
     const bool root_msg = role_bits == kFlagRoleRoot;
+    const bool superior = strict_superiority(p, m);
+    const bool new_timers =
+        m.max_age != max_age_ || m.hello_time != hello_time_ || m.forward_delay != forward_delay_;
+    const bool proposal =
+        rst && (m.flags & kFlagProposal) != 0 && role_bits == kFlagRoleDesignated && p.oper_ptp;
 
-    if (designated_msg && supersedes(p, m)) {
+    if (designated_msg && (superior || (new_timers && m.bridge_id == p.designated_bridge &&
+                                        m.port_id == p.designated_port))) {
+        // A superior designated message (or the same designated port with changed timers).
         record_configuration_information(p, m);
         p.synced = false;
         p.proposing = false;
         p.agreed = false;
-        if ((m.flags & kFlagProposal) != 0 && p.oper_ptp) p.proposed = true;
+        if (proposal) p.proposed = true;
         configuration_update();
         port_state_and_role_selection(false);
+        role_transition_needed = false;
         if (p.port_no == root_port_) record_config_timeout_values(m);
-    } else if (designated_msg) {
-        if ((m.flags & kFlagProposal) != 0 && p.oper_ptp) p.proposed = true;
+    } else if (designated_msg && !superior && !new_timers && equal_vector(p, m)) {
+        // A repeating designated message: only the proposal flag is news. An *inferior* message
+        // must not be recorded - it would replace the port's stored vector with a worse one (and
+        // a message that carries our own bridge identifier back would make the port look like
+        // our own designated port, so root selection would ignore it).
+        if (proposal) {
+            p.proposed = true;
+            port_state_and_role_selection(true);
+            role_transition_needed = false;
+        }
         record_configuration_information(p, m);
-        port_state_and_role_selection(true);
-    } else if (root_msg && (m.flags & kFlagAgreement) != 0 && p.oper_ptp &&
-               p.role == PortRole::Designated && m.root_id == designated_root_) {
+    } else if (rst && root_msg && (m.flags & kFlagAgreement) != 0 && p.oper_ptp && !superior &&
+               m.root_id == p.designated_root) {
+        // The peer's root port agrees with our proposal: the designated port may forward.
         p.proposing = false;
         p.agreed = true;
         port_state_and_role_selection(true);
+        role_transition_needed = false;
     }
+    if (role_transition_needed) port_state_and_role_selection(true);
+    send_new_info();
+}
+
+double BridgeProtocolEntity::recent_root_while(int except_port, SimTime now) const {
+    double most = 0.0;
+    if (never(forward_delay_)) return most;
+    for (const StpPort& q : ports_) {
+        if (q.port_no == except_port || !q.recent_root_set) continue;
+        const double left = forward_delay_ - (now - q.recent_root_time).seconds();
+        if (left > most) most = left;
+    }
+    return most;
+}
+
+double BridgeProtocolEntity::recent_backup_while(const StpPort& p, SimTime now) const {
+    if (!p.recent_backup_set || never(hello_time_)) return 0.0;
+    return 2 * hello_time_ - (now - p.recent_backup_time).seconds();
+}
+
+// 802.1w 17.10: the new root port starts forwarding at once, the entries of the old root port
+// are re-pointed to it and the topology change is propagated.
+void BridgeProtocolEntity::make_root_port_forwarding(StpPort& rp, int old_root_port, SimTime now) {
+    PortInfo* pi = info(rp.port_no);
+    if (pi == nullptr) return;
+    if (pi->state != PortState::Blocking) {
+        stop_timer(fd_code(rp.port_no));
+        rp.fd_running = false;
+    }
+    stop_timer(root_fwd_code(rp.port_no));
+    pi->state = PortState::Forwarding;
+    if (old_root_port != 0 && old_root_port != rp.port_no)
+        shared_->fdb.swap_port(old_root_port, rp.port_no);
+    start_tc_procedure(rp);
+    rp.new_info = true;
+    (void)now;
+}
+
+void BridgeProtocolEntity::root_forward_expiry(int port_no) {
+    StpPort* p = port(port_no);
+    PortInfo* pi = info(port_no);
+    if (p == nullptr || pi == nullptr || p->role != PortRole::Root) return;
+    if (pi->state == PortState::Forwarding) return;
+    const SimTime now = op_sim_time().value_or(SimTime{});
+    const double rb = recent_backup_while(*p, now) - kPrecisionRecovery;
+    const double rr = recent_root_while(port_no, now) - kPrecisionRecovery;
+    if (rb <= 0.0 && rr <= 0.0) {
+        stop_timer(fd_code(port_no));
+        p->fd_running = false;
+        pi->state = PortState::Forwarding;
+        start_tc_procedure(*p);
+        p->new_info = true;
+        send_new_info();
+        return;
+    }
+    const double left = rr > rb ? rr : rb;
+    if (!never(forward_delay_)) schedule_timer(root_fwd_code(port_no), now + SimTime::from_seconds(left));
+}
+
+// The recent-root timer of a designated port that was waiting for it has expired: it can leave
+// listening or learning for forwarding now (the rapid transition it was promised).
+void BridgeProtocolEntity::designated_forward_expiry(int port_no) {
+    StpPort* p = port(port_no);
+    PortInfo* pi = info(port_no);
+    if (p == nullptr || pi == nullptr || p->role != PortRole::Designated) return;
+    if (pi->state != PortState::Listening && pi->state != PortState::Learning) return;
+    stop_timer(fd_code(port_no));
+    p->fd_running = false;
+    pi->state = PortState::Forwarding;
+    start_tc_procedure(*p);
+    p->new_info = true;
     send_new_info();
 }
 
 void BridgeProtocolEntity::port_state_and_role_selection(bool skip_roles) {
     const SimTime now = op_sim_time().value_or(SimTime{});
+    const SimTime fd = never(forward_delay_) ? SimTime{} : SimTime::from_seconds(forward_delay_);
+    int old_root = 0;
     if (!skip_roles) {
         root_selection();
         for (StpPort& p : ports_) {
             PortInfo* pi = info(p.port_no);
             if (pi == nullptr) continue;
-            if (pi->state == PortState::Disabled || !pi->enabled || !pi->oper_up) {
+            // The recent-root and recent-backup times are stamped from the roles the ports hold
+            // *now*, before any of them changes.
+            if (p.role == PortRole::Root) {
+                if (pi->state != PortState::Disabled) {
+                    p.recent_root_time = now;
+                    p.recent_root_set = true;
+                }
+                old_root = p.port_no;
+            } else if (p.role == PortRole::Backup) {
+                p.recent_backup_time = now;
+                p.recent_backup_set = true;
+            }
+            if (!pi->active || !pi->oper_up || pi->state == PortState::Disabled) {
+                // Administratively disabled, operationally down or failed: the port takes no
+                // role and stays DISABLED, so state and role can never disagree.
+                pi->state = PortState::Disabled;
                 p.role = PortRole::Disabled;
+                p.synced = true;
                 continue;
             }
             if (p.port_no == root_port_) {
+                p.config_pending = false;
+                p.topology_change_acknowledge = false;
                 p.role = PortRole::Root;
-            } else if (designated_port(p)) {
+            } else if (is_designated_port(p)) {
+                stop_timer(msg_age_code(p.port_no));
+                p.msg_age_running = false;
+                make_forwarding(p);  // BLOCKING -> LISTENING with the forward-delay ladder
                 p.role = PortRole::Designated;
-                become_designated(p);
             } else {
+                p.config_pending = false;
+                p.topology_change_acknowledge = false;
+                make_blocking(p);
+                // The entries of the old root port are re-pointed, not flushed.
+                if (p.port_no != old_root) shared_->fdb.flush_port(p.port_no);
+                p.recent_root_set = false;
                 p.role = p.designated_bridge == bridge_id_ ? PortRole::Backup : PortRole::Alternate;
+                p.synced = true;
             }
         }
+        // Our old root port is down and we have no new one (we became root): nothing can inherit
+        // its filtering entries.
+        if (old_root != 0 && designated_root_ == bridge_id_ && state_of(old_root) == PortState::Disabled)
+            shared_->fdb.flush_port(old_root);
+    } else {
+        old_root = root_port_;
     }
 
-    // Blocked ports: flush their entries, forget the recent-root time, declare them synced.
-    for (StpPort& p : ports_) {
-        if (p.role != PortRole::Alternate && p.role != PortRole::Backup) continue;
-        PortInfo* pi = info(p.port_no);
-        if (pi == nullptr) continue;
-        if (pi->state == PortState::Forwarding || pi->state == PortState::Learning) {
-            shared_->fdb.flush_port(p.port_no);
-            pi->state = PortState::Blocking;
-        } else if (pi->state != PortState::Disabled) {
-            pi->state = PortState::Blocking;
-        }
-        stop_timer(fd_code(p.port_no));
-        p.fd_running = false;
-        p.recent_root_time = SimTime{};
-        p.synced = true;
+    StpPort* rp = root_port_ != 0 ? port(root_port_) : nullptr;
+    double rb_while = 0.0;
+    if (rp != nullptr && designated_root_ != bridge_id_ && state_of(rp->port_no) != PortState::Forwarding) {
+        // The root port may forward immediately if it was not a backup port within the last two
+        // hello intervals and no other port was a root port within the last forward delay.
+        rb_while = recent_backup_while(*rp, now);
+        if (rb_while <= 0.0 && recent_root_while(rp->port_no, now) <= 0.0)
+            make_root_port_forwarding(*rp, old_root, now);
     }
 
-    // The root port may forward immediately when no other port was a recent root.
-    StpPort* rp = port(root_port_);
-    if (rp != nullptr) {
-        PortInfo* pi = info(rp->port_no);
-        if (pi != nullptr && pi->state != PortState::Forwarding) {
-            bool recent = false;
-            for (const StpPort& q : ports_)
-                if (q.port_no != rp->port_no && q.recent_root_time.ps() != 0 &&
-                    q.recent_root_time + SimTime::from_seconds(forward_delay_) > now)
-                    recent = true;
-            const bool recent_backup =
-                rp->recent_backup_time.ps() != 0 &&
-                rp->recent_backup_time + SimTime::from_seconds(2 * hello_time_) > now;
-            if (!recent && !recent_backup) {
-                const int old_root = 0;
-                (void)old_root;
-                pi->state = PortState::Forwarding;
-                rp->recent_root_time = now;
-                start_tc_procedure(*rp);
-            } else {
-                pi->state = PortState::Listening;
-                if (!never(forward_delay_))
-                    schedule_timer(root_fwd_code(rp->port_no), now + SimTime::from_seconds(forward_delay_));
-            }
-        }
+    // A proposal on the root port asks every unblocked port to synchronise.
+    if (rp != nullptr && designated_root_ != bridge_id_ && rp->proposed && !rp->synced) {
+        for (StpPort& q : ports_)
+            if (q.role == PortRole::Designated || q.role == PortRole::Root) q.sync = true;
+        rp->proposed = false;
     }
 
+    const bool root_forwards = rp == nullptr || state_of(rp->port_no) == PortState::Forwarding;
     for (StpPort& p : ports_) {
         if (p.role != PortRole::Designated) continue;
         PortInfo* pi = info(p.port_no);
         if (pi == nullptr || pi->state == PortState::Disabled) continue;
-        if ((pi->state == PortState::Forwarding || pi->state == PortState::Learning) && p.sync && !p.synced) {
+        // A forwarding or learning designated port is forced back to listening by a pending
+        // synchronisation request, or by a new root port that cannot forward yet while this port
+        // was a recent root.
+        if (!p.oper_edge && (pi->state == PortState::Forwarding || pi->state == PortState::Learning) &&
+            ((p.sync && !p.synced) ||
+             (p.recent_root_set && p.recent_root_time + fd > now && !root_forwards))) {
             pi->state = PortState::Listening;
-            shared_->fdb.flush_port(p.port_no);
+            p.fd_running = true;
+            if (!never(forward_delay_)) schedule_timer(fd_code(p.port_no), now + fd);
         }
-        if ((p.synced && p.sync) || (!p.synced && (pi->state == PortState::Listening || p.agreed || p.oper_edge))) {
+        if ((p.synced && p.sync) ||
+            (!p.synced && (pi->state == PortState::Listening || p.agreed || p.oper_edge))) {
             p.synced = true;
             p.sync = false;  // the port has acknowledged the synchronisation request
+            p.recent_root_set = false;
         }
-        if (pi->state != PortState::Forwarding && (p.agreed || p.oper_edge) && !p.sync) {
-            pi->state = PortState::Forwarding;
-            stop_timer(desig_fwd_code(p.port_no));
-            start_tc_procedure(p);
-        } else if (pi->state != PortState::Forwarding) {
-            if (p.oper_ptp && !p.oper_edge && !p.proposing && !p.agreed) {
-                p.proposing = true;
-                p.new_info = true;
+        if (pi->state != PortState::Forwarding && !p.sync && (p.agreed || p.oper_edge)) {
+            // An agreed (or edge) port transitions rapidly, as soon as no recent root port can
+            // still be forwarding.
+            if (recent_root_while(p.port_no, now) <= kPrecisionRecovery || designated_root_ == bridge_id_ ||
+                root_forwards) {
+                stop_timer(fd_code(p.port_no));
+                p.fd_running = false;
+                stop_timer(desig_fwd_code(p.port_no));
+                pi->state = PortState::Forwarding;
+                if (!p.oper_edge) {
+                    start_tc_procedure(p);
+                    p.new_info = true;
+                }
+            } else if (p.recent_root_set) {
+                schedule_timer(desig_fwd_code(p.port_no), p.recent_root_time + fd);
             }
-            // Without an agreement the port still has to come up: the designated-forward timer
-            // is the 802.1D fallback (one forward delay, measured from the last recent-root
-            // time), which is what lets a designated port towards an alternate port forward.
-            if (!timer_pending(desig_fwd_code(p.port_no)) && !never(forward_delay_)) {
-                const SimTime base = p.recent_root_time.ps() != 0 ? p.recent_root_time : now;
-                SimTime at = base + SimTime::from_seconds(forward_delay_);
-                if (at < now) at = now;
-                schedule_timer(desig_fwd_code(p.port_no), at);
-            }
+        }
+        if (!p.oper_edge && pi->state != PortState::Forwarding && p.oper_ptp && !p.proposing && !p.agreed) {
+            p.proposing = true;
+            p.new_info = true;
+        }
+    }
+
+    // The designated ports may have reset their recent-root timers above, so the root port gets
+    // a second chance; if it still cannot transition rapidly it walks the forward-delay ladder
+    // and a root-forward timer is armed for the earliest possible moment.
+    if (rp != nullptr && designated_root_ != bridge_id_ && state_of(rp->port_no) != PortState::Forwarding) {
+        const double rr = recent_root_while(rp->port_no, now);
+        if (rb_while <= 0.0 && rr <= 0.0) {
+            make_root_port_forwarding(*rp, old_root, now);
+        } else {
+            make_forwarding(*rp);
+            const double left = rr > rb_while ? rr : rb_while;
+            if (!never(forward_delay_))
+                schedule_timer(root_fwd_code(rp->port_no), now + SimTime::from_seconds(left > 0 ? left : 0.0));
         }
     }
 
     // The root port replies with an agreement once every other port is synced.
-    if (rp != nullptr && (rp->proposed || !rp->synced)) {
+    if (rp != nullptr && designated_root_ != bridge_id_ && (rp->proposed || !rp->synced)) {
         bool all_synced = true;
         for (const StpPort& q : ports_)
             if (q.port_no != rp->port_no && !q.synced) all_synced = false;

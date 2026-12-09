@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <format>
+#include <limits>
 #include <utility>
 
 #include "netlab/ethernet/formats.hpp"
@@ -227,11 +228,29 @@ void BusMedium::carrier_off(Tap& t, int transmission) {
     write_tap_stats(t);
 }
 
+int BusMedium::alloc_boundary_id() {
+    if (!free_boundaries_.empty()) {
+        const int id = free_boundaries_.back();
+        free_boundaries_.pop_back();
+        return id;
+    }
+    if (next_boundary_ == std::numeric_limits<int>::max()) {
+        (void)op_sim_end("Ethernet bus: out of reception-boundary interrupt codes");
+        return next_boundary_;
+    }
+    return next_boundary_++;
+}
+
+void BusMedium::release_boundary_id(int id) {
+    if (id >= kBusBoundaryBase) free_boundaries_.push_back(id);
+}
+
 void BusMedium::on_boundary(int id) {
     auto bit = boundaries_.find(id);
     if (bit == boundaries_.end()) return;
     const Boundary b = bit->second;
     boundaries_.erase(bit);
+    release_boundary_id(id);
     if (static_cast<std::size_t>(b.tap) >= taps_.size()) return;
     Tap& t = taps_[static_cast<std::size_t>(b.tap)];
     if (b.on) {
@@ -268,10 +287,10 @@ void BusMedium::idle_exit() {
         for (Tap& t : taps_) {
             if (t.tx == process::kInvalidObjId) continue;
             const SimTime d = SimTime::from_ps(std::abs(t.offset.ps() - taps_[static_cast<std::size_t>(tap)].offset.ps()));
-            Boundary on{next_boundary_++, tr.id, t.index, true, {}};
+            Boundary on{alloc_boundary_id(), tr.id, t.index, true, {}};
             if (auto ev = op_intrpt_schedule_self(now + d, on.id)) on.ev = *ev;
             boundaries_[on.id] = on;
-            Boundary off{next_boundary_++, tr.id, t.index, false, {}};
+            Boundary off{alloc_boundary_id(), tr.id, t.index, false, {}};
             if (auto ev = op_intrpt_schedule_self(tr.end + d, off.id)) off.ev = *ev;
             boundaries_[off.id] = off;
             ++tr.pending;

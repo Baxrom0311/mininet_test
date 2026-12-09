@@ -76,6 +76,8 @@ public:
 
     std::uint64_t collisions() const { return collisions_; }
     std::uint64_t delivered() const { return delivered_; }
+    // Introspection for tests: how many distinct boundary interrupt codes were ever needed.
+    int boundary_ids_allocated() const { return next_boundary_ - kBusBoundaryBase; }
 
 private:
     struct Tap {
@@ -104,6 +106,12 @@ private:
     void init_enter();
     void idle_exit();
     void on_boundary(int id);
+    // Interrupt code of a reception boundary. Codes are recycled through a free list: every
+    // frame consumes two per tap and the ids are interrupt codes, so a counter that only grew
+    // would overflow (undefined behaviour, and a wrapped code would be dispatched as something
+    // else) after a few hours of simulated time on a busy segment.
+    int alloc_boundary_id();
+    void release_boundary_id(int id);
     void carrier_on(Tap& t, int transmission);
     void carrier_off(Tap& t, int transmission);
     void write_tap_stats(const Tap& t);
@@ -119,6 +127,7 @@ private:
     std::vector<Stathandle> collision_; // "bus receiver.collision status <i>"
     int next_tx_ = 1;
     int next_boundary_ = kBusBoundaryBase;
+    std::vector<int> free_boundaries_;
     std::uint64_t collisions_ = 0, delivered_ = 0;
 };
 

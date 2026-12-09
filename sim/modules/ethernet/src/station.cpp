@@ -153,19 +153,27 @@ const FsmDef& EthSink::table() {
     static const FsmDef def = [] {
         FsmDef d;
         d.model = "eth_sink_v2";
-        d.initial = "DISCARD";
-        // The executive is an *enter* executive: it runs on the first invocation as well as on
-        // every re-entry, so no packet waits for the next interrupt. The model takes no begsim
-        // or endsim interrupt, as the studied one does not.
-        d.states = {{"DISCARD", false, "discard", "", "destroy every arriving packet"}};
-        d.transitions = {{"DISCARD", "DISCARD", "default", "", "tr_0"}};
+        d.initial = "Init";
+        // Two states joined by two `PK_ARRIVAL` transitions, and the packet is taken and
+        // destroyed in DISCARD's *exit* executive. An unforced state's exit executive runs on
+        // the *next* interrupt, so the sink reads each packet one arrival late and the last one
+        // stays in its input stream until the end of the run - exactly like the studied model
+        // (nothing observable depends on it: the packets are only destroyed). `Init` carries no
+        // code, and the process takes no begsim or endsim interrupt.
+        d.states = {{"Init", false, "", "", "no code"},
+                    {"DISCARD", false, "", "discard", "take and destroy the previous packet"}};
+        d.transitions = {{"Init", "DISCARD", "PK_ARRIVAL", "", "t2"},
+                         {"DISCARD", "DISCARD", "PK_ARRIVAL", "", "tr_4"}};
         d.doc = "Terminal module of the generic Ethernet station: discards everything.";
         return d;
     }();
     return def;
 }
 
-void EthSink::bind(Binder& b) { b.exec("discard", &EthSink::discard_exit); }
+void EthSink::bind(Binder& b) {
+    b.exec("discard", &EthSink::discard_exit);
+    b.cond("PK_ARRIVAL", [this] { return intrpt().type == IntrptType::Stream; });
+}
 
 void EthSink::discard_exit() {
     const process::Interrupt& in = intrpt();

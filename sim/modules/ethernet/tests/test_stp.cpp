@@ -225,3 +225,231 @@ TEST_CASE("a BPDU leaves the bridge addressed to all bridges with the bridge id 
     CHECK(stat_sum(t.s.n(), t.sw[1].dispatch, "Bridge.BPDU Traffic Received (bits/sec)") >=
           static_cast<double>(kRstBpduSize));
 }
+
+TEST_CASE("the switch node model's port rows: P0 is an edge port, the others listen and learn",
+          "[stp][init]") {
+    // Two hosts on a two-port switch. The node models of the studied library write
+    // `Fast Start Mode = Disabled` into the rows P1..P(N-1), so only the first port is an edge
+    // port that forwards at once; the second walks the forward-delay ladder, which with
+    // `Switch Sim Efficiency` (forward delay 2 s) means LISTENING, LEARNING at 2 s and
+    // FORWARDING at 4 s (spec acceptance test 17).
+    Scenario s(1);
+    auto h0 = add_test_station(s, "H0");
+    auto h1 = add_test_station(s, "H1");
+    auto sw = s.build->add_switch("SW", 2);
+    LinkSpec spec;
+    spec.rate = kRate100M;
+    s.build->connect(h0.port, sw.ports[0], spec);
+    s.build->connect(h1.port, sw.ports[1], spec);
+    auto* d = proc_of<BridgeDispatch>(s.n(), sw.dispatch);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(0.001), false));
+    auto* m = s.n().module(sw.dispatch);
+    auto* b = dynamic_cast<BridgeProtocolEntity*>(m->process(d->bpe()));
+    REQUIRE(b != nullptr);
+    CHECK(b->port_record(1)->oper_edge);
+    CHECK_FALSE(b->port_record(2)->oper_edge);
+    CHECK(b->state_of(1) == PortState::Forwarding);
+    CHECK(b->state_of(2) == PortState::Listening);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(3.0), false));
+    CHECK(b->state_of(2) == PortState::Learning);  // one forward delay of listening
+    REQUIRE(s.n().run_until(SimTime::from_seconds(4.5), false));
+    CHECK(b->state_of(2) == PortState::Forwarding);  // and one of learning
+    // A frame that arrives while the port is still learning is learned and filtered, not
+    // forwarded; after the ladder the path works.
+    set_injector(s.n(), h1.mac_if, 368, 0, kProtoIp);
+    inject(s.n(), h1.mac_if, SimTime::from_seconds(3.0), 1);
+    inject(s.n(), h1.mac_if, SimTime::from_seconds(5.0), 1);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(6.0)));
+    CHECK(llc_of(s.n(), h0.mac_if)->received().size() == 1);
+}
+
+TEST_CASE("an administratively disabled port is not re-enabled by a failure and a recovery",
+          "[stp][disabled]") {
+    Scenario s(1);
+    std::vector<StationNode> h;
+    for (int i = 0; i < 3; ++i) h.push_back(add_test_station(s, std::string("H") + std::to_string(i)));
+    auto sw = s.build->add_switch("SW", 3);
+    for (int i = 0; i < 3; ++i) {
+        LinkSpec spec;
+        spec.rate = kRate100M;
+        s.build->connect(h[static_cast<std::size_t>(i)].port, sw.ports[static_cast<std::size_t>(i)], spec);
+    }
+    // The middle port is administratively disabled.
+    s.n().set_attr(sw.dispatch, "Port Configuration.1.Status", process::AttrValue{std::int64_t{0}});
+    auto* d = proc_of<BridgeDispatch>(s.n(), sw.dispatch);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(5.0), false));
+    auto* m = s.n().module(sw.dispatch);
+    auto* b = dynamic_cast<BridgeProtocolEntity*>(m->process(d->bpe()));
+    REQUIRE(b != nullptr);
+    CHECK(b->state_of(2) == PortState::Disabled);
+    CHECK(b->role_of(2) == PortRole::Disabled);
+
+    // The whole switch node fails and recovers: the disabled port must stay DISABLED and must
+    // not be given a role, while the other ports come back.
+    REQUIRE(s.n().fail(sw.node, SimTime::from_seconds(6.0)));
+    REQUIRE(s.n().recover(sw.node, SimTime::from_seconds(7.0)));
+    REQUIRE(s.n().run_until(SimTime::from_seconds(12.0), false));
+    CHECK(b->state_of(2) == PortState::Disabled);
+    CHECK(b->role_of(2) == PortRole::Disabled);
+    CHECK(b->state_of(1) == PortState::Forwarding);
+    CHECK(b->state_of(3) == PortState::Forwarding);
+    // And nothing is forwarded out of the disabled port.
+    set_injector(s.n(), h[0].mac_if, 368, kBroadcastAddr, kProtoIp);
+    inject(s.n(), h[0].mac_if, SimTime::from_seconds(13.0), 1);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(14.0)));
+    CHECK(llc_of(s.n(), h[1].mac_if)->received().empty());
+    CHECK(llc_of(s.n(), h[2].mac_if)->received().size() == 1);
+}
+
+TEST_CASE("two ports of one bridge on a single LAN: one forwards, the other is a backup port",
+          "[stp][loop]") {
+    // Ports P1 and P2 of the switch hang off the same hub, so each receives the BPDUs of the
+    // other. The port whose identifier is higher stores our own bridge identifier with its
+    // sibling's port identifier, which makes it a *backup* port that blocks; without the
+    // `designated_port == port_id` half of the predicate both ports would forward and every
+    // broadcast would be duplicated onto the shared segment.
+    Scenario s(1);
+    auto a = add_test_station(s, "A");   // on the hub
+    auto bst = add_test_station(s, "B");  // on a port of its own
+    auto hub = s.build->add_hub("hub", 3);
+    auto sw = s.build->add_switch("SW", 4);
+    LinkSpec spec;
+    spec.rate = kRate10M;
+    spec.delay = us(1);
+    s.build->connect(hub.ports[0], sw.ports[1], spec);
+    s.build->connect(hub.ports[1], sw.ports[2], spec);
+    s.build->connect(hub.ports[2], a.port, spec);
+    LinkSpec fast;
+    fast.rate = kRate100M;
+    s.build->connect(bst.port, sw.ports[3], fast);
+    auto* d = proc_of<BridgeDispatch>(s.n(), sw.dispatch);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(6.0), false));
+    auto* m = s.n().module(sw.dispatch);
+    auto* b = dynamic_cast<BridgeProtocolEntity*>(m->process(d->bpe()));
+    REQUIRE(b != nullptr);
+    // Port numbers 1 and 2 are the two hub ports (streams 1 and 2), 3 is the station.
+    CHECK(b->role_of(1) == PortRole::Designated);
+    CHECK(b->state_of(1) == PortState::Forwarding);
+    CHECK(b->role_of(2) == PortRole::Backup);
+    CHECK(b->state_of(2) == PortState::Blocking);
+    // A MAC on a hub is half duplex, so the port is not an RSTP point-to-point link.
+    CHECK_FALSE(b->port_record(1)->oper_ptp);
+    CHECK_FALSE(d->shared().port_by_number(1)->full_duplex);
+    // One copy of a broadcast reaches the shared segment, and one reaches the station.
+    set_injector(s.n(), bst.mac_if, 368, kBroadcastAddr, kProtoIp);
+    inject(s.n(), bst.mac_if, SimTime::from_seconds(7.0), 1);
+    set_injector(s.n(), a.mac_if, 368, kBroadcastAddr, kProtoIp);
+    inject(s.n(), a.mac_if, SimTime::from_seconds(8.0), 1);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(9.0)));
+    CHECK(llc_of(s.n(), a.mac_if)->received().size() == 1);
+    CHECK(llc_of(s.n(), bst.mac_if)->received().size() == 1);
+}
+
+TEST_CASE("a flapping port serves a full forward delay after every recovery", "[stp][failure]") {
+    // The port is not an edge port, so it has to listen and learn again after the link comes
+    // back: the timers of a failed port must not survive the failure.
+    Scenario s(1);
+    auto h = add_test_station(s, "H");
+    auto sw = s.build->add_switch("SW", 2);
+    LinkSpec spec;
+    spec.rate = kRate100M;
+    s.build->connect(h.port, sw.ports[1], spec);
+    auto* d = proc_of<BridgeDispatch>(s.n(), sw.dispatch);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(0.4), false));
+    auto* m = s.n().module(sw.dispatch);
+    auto* b = dynamic_cast<BridgeProtocolEntity*>(m->process(d->bpe()));
+    REQUIRE(b != nullptr);
+    CHECK(b->state_of(1) == PortState::Listening);
+    REQUIRE(s.n().fail(h.node, SimTime::from_seconds(0.5)));
+    REQUIRE(s.n().recover(h.node, SimTime::from_seconds(1.0)));
+    REQUIRE(s.n().run_until(SimTime::from_seconds(0.6), false));
+    CHECK(b->state_of(1) == PortState::Disabled);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(1.1), false));
+    CHECK(b->state_of(1) == PortState::Listening);
+    // Two forward delays of 2 s from the recovery, not one (and never straight from BLOCKING).
+    REQUIRE(s.n().run_until(SimTime::from_seconds(2.5), false));
+    CHECK(b->state_of(1) == PortState::Listening);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(4.5), false));
+    CHECK(b->state_of(1) == PortState::Learning);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(5.5)));
+    CHECK(b->state_of(1) == PortState::Forwarding);
+}
+
+TEST_CASE("a BPDU sent on a root port carries the upstream bridge's priority vector",
+          "[stp][bpdu]") {
+    Switches t(2, 3);
+    t.priority(0, 4096);
+    t.link(0, 1, 1, 1);  // P1 of both switches: not an edge port, so they propose and agree
+    REQUIRE(t.s.n().run_until(SimTime::from_seconds(5.0)));
+    auto* b0 = t.bpe(0);
+    auto* b1 = t.bpe(1);
+    REQUIRE(b1->root_port() == 1);
+    const BpduMessage* sent = b1->last_sent_bpdu(1);
+    REQUIRE(sent != nullptr);
+    // The vector of the *port*, which on a root port is the upstream bridge's: its identifier,
+    // its port identifier and its root path cost - not ours.
+    CHECK(sent->bridge_id == t.dispatch(0)->shared().bridge_id);
+    CHECK(sent->port_id == b0->port_record(1)->port_id);
+    CHECK(sent->root_path_cost == 0.0);
+    CHECK(sent->root_id == t.dispatch(0)->shared().bridge_id);
+    CHECK(b1->root_path_cost() == 19.0);  // the bridge's own cost is one hop larger
+}
+
+TEST_CASE("a BPDU takes the port MAC's own address when the port is not promiscuous",
+          "[stp][bpdu]") {
+    Switches t(2, 2);
+    t.priority(0, 4096);
+    // The switch preset is promiscuous; P0 of SW1 is reconfigured.
+    t.s.n().set_attr(t.sw[1].macs[0], "MAC Parameters.Promiscuous Mode", process::AttrValue{std::int64_t{0}});
+    t.link(0, 0, 1, 0);
+    REQUIRE(t.s.n().run_until(SimTime::from_seconds(5.0)));
+    auto* promiscuous = mac_of(t.s.n(), t.sw[0].macs[0]);
+    auto* plain = mac_of(t.s.n(), t.sw[1].macs[0]);
+    REQUIRE(promiscuous != nullptr);
+    REQUIRE(plain != nullptr);
+    // The promiscuous bridge port stamps the ICI's source (the bridge identifier); the other
+    // one stamps its own MAC address, because the BPDU ICI carries no `src_mac_addr`.
+    CHECK(promiscuous->last_tx_src() == static_cast<std::int64_t>(t.dispatch(0)->shared().bridge_id));
+    CHECK(plain->last_tx_src() == plain->address());
+}
+
+TEST_CASE("a broadcast is never duplicated in a triangle, converged or not", "[stp][loop]") {
+    // Inter-switch ports are not edge ports, so none of them forwards before the tree has cut
+    // the loop: a broadcast offered at the very start of the run is filtered, and one offered
+    // after convergence reaches each host exactly once. (With edge ports on every row all nine
+    // ports would forward at t = 0 and the frame would circle the triangle.)
+    Switches t(3, 4);
+    t.priority(0, 4096);
+    t.link(0, 1, 1, 1);
+    t.link(0, 2, 2, 1);
+    t.link(1, 2, 2, 2);
+    set_injector(t.s.n(), t.host[0].mac_if, 368, kBroadcastAddr, kProtoIp);
+    inject(t.s.n(), t.host[0].mac_if, us(1), 1);                        // before convergence
+    inject(t.s.n(), t.host[0].mac_if, SimTime::from_seconds(8.0), 1);   // after
+    REQUIRE(t.s.n().run_until(SimTime::from_seconds(10.0)));
+    CHECK(llc_of(t.s.n(), t.host[1].mac_if)->received().size() == 1);
+    CHECK(llc_of(t.s.n(), t.host[2].mac_if)->received().size() == 1);
+    // Exactly one port of the loop blocks.
+    int blocked = 0;
+    for (int i = 0; i < 3; ++i)
+        for (const PortInfo& p : t.dispatch(i)->shared().ports)
+            if (p.used && p.state == PortState::Blocking) ++blocked;
+    CHECK(blocked == 1);
+}
+
+TEST_CASE("a bridge port writes the end-to-end delay of a BPDU it hands up", "[stp][bpdu]") {
+    Switches t(2, 2);
+    t.priority(0, 4096);
+    t.link(0, 0, 1, 0);
+    REQUIRE(t.s.n().run_until(SimTime::from_seconds(5.0)));
+    // The studied MAC writes `Ethernet.Delay (sec)` on every decapsulating reception, which for
+    // a switch port MAC means every BPDU: one sample per received BPDU, locally and globally.
+    const auto local = stat(t.s.n(), t.sw[1].macs[0], "Ethernet.Delay (sec)");
+    REQUIRE_FALSE(local.empty());
+    // A 576-bit frame on a 100BaseT link with no propagation delay.
+    CHECK(local[0].value == bit_time(576, kRate100M).seconds());
+    // `Traffic Received (packets)` writes 1.0 and then 0.0 per frame: one delay sample each.
+    CHECK(2 * local.size() == stat(t.s.n(), t.sw[1].macs[0], "Ethernet.Traffic Received (packets)").size());
+    CHECK(local.size() == t.bpe(1)->bpdus_received());
+    CHECK_FALSE(t.s.n().global_stat("Ethernet.Delay (sec)").empty());
+}

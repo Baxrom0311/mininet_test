@@ -2,6 +2,10 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <mutex>
+#include <vector>
+
+#include "netlab/process/attributes.hpp"
 
 namespace netlab::ethernet {
 
@@ -10,14 +14,26 @@ void AutoAddrPool::register_mac(ObjId module, std::int64_t configured, bool conn
     std::lock_guard lk(mu_);
     for (Reg& r : regs_) {
         if (r.module != module) continue;
+        const bool changes = r.configured != configured || (connected && !r.connected) ||
+                             (invalid_destination && !r.invalid_destination);
+        if (!changes) return;  // a repeated registration with the same values is a no-op
+        if (finalized_) {
+            // Addresses from this pool have already been handed out (and cached by the MACs and
+            // the MAC interfaces that read them). Changing a record now would make the result
+            // depend on how far each partition had got, so the registration is refused and
+            // reported instead.
+            late_ = true;
+            return;
+        }
         r.configured = configured;
         r.connected = r.connected || connected;
         r.invalid_destination = r.invalid_destination || invalid_destination;
-        finalized_ = false;
         return;
     }
-    if (finalized_) late_ = true;
-    finalized_ = false;
+    if (finalized_) {
+        late_ = true;
+        return;
+    }
     regs_.push_back(Reg{module, configured, connected, invalid_destination});
 }
 
@@ -31,10 +47,26 @@ void AutoAddrPool::finalize() {
     finalize_locked();
 }
 
+void AutoAddrPool::bind_network(process::Network* net) {
+    std::lock_guard lk(mu_);
+    net_ = net;
+}
+
 void AutoAddrPool::finalize_locked() {
     if (finalized_) return;
     finalized_ = true;
     duplicate_ = false;
+
+    // The configured address of every registration is taken from the attribute store now, so a
+    // scenario that writes `MAC Parameters.Address` after the link was attached is honoured and
+    // the resolution does not depend on when it runs (the attribute is only ever written before
+    // the run; the store is mutex-protected).
+    if (net_ != nullptr) {
+        for (Reg& r : regs_) {
+            if (auto v = net_->attr(r.module, "MAC Parameters.Address"))
+                if (auto i = process::attr_as_int(*v)) r.configured = *i;
+        }
+    }
 
     std::vector<Reg> regs = regs_;
     std::sort(regs.begin(), regs.end(), [](const Reg& a, const Reg& b) { return a.module < b.module; });
@@ -152,17 +184,43 @@ bool EthShared::bridge_address_taken(std::int64_t address) const {
     return std::binary_search(bridge_addrs_.begin(), bridge_addrs_.end(), address);
 }
 
+namespace {
+// Installed instances. The simulation attribute stores an index into this table (1-based), so no
+// address-derived value ever enters model state and a stale handle is detectable.
+std::mutex g_instances_mu;
+std::vector<EthShared*> g_instances;
+}  // namespace
+
+EthShared::~EthShared() {
+    std::lock_guard lk(g_instances_mu);
+    for (EthShared*& e : g_instances)
+        if (e == this) e = nullptr;
+}
+
 void EthShared::install(process::Network& net, EthShared& s) {
-    // The handle only locates the object; nothing in the simulation is ordered by it.
-    net.set_sim_attr(kSimAttr, static_cast<std::int64_t>(reinterpret_cast<std::uintptr_t>(&s)));
+    s.addrs_.bind_network(&net);
+    std::int64_t handle = 0;
+    {
+        std::lock_guard lk(g_instances_mu);
+        for (std::size_t i = 0; i < g_instances.size() && handle == 0; ++i)
+            if (g_instances[i] == &s) handle = static_cast<std::int64_t>(i) + 1;
+        if (handle == 0) {
+            g_instances.push_back(&s);
+            handle = static_cast<std::int64_t>(g_instances.size());
+        }
+    }
+    net.set_sim_attr(kSimAttr, handle);
 }
 
 EthShared* EthShared::of(process::Network& net) {
     auto v = net.sim_attr(kSimAttr);
     if (!v) return nullptr;
-    if (auto* i = std::get_if<std::int64_t>(&*v))
-        return reinterpret_cast<EthShared*>(static_cast<std::uintptr_t>(*i));
-    return nullptr;
+    auto* i = std::get_if<std::int64_t>(&*v);
+    if (i == nullptr || *i <= 0) return nullptr;
+    const std::size_t index = static_cast<std::size_t>(*i - 1);
+    std::lock_guard lk(g_instances_mu);
+    if (index >= g_instances.size()) return nullptr;
+    return g_instances[index];
 }
 
 }  // namespace netlab::ethernet

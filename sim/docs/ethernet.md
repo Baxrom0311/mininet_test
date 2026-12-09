@@ -37,6 +37,9 @@ EthShared shared;
 EthBuilder b{net, shared};
 auto a = b.add_station("A");            // mac + transceivers + source/mac_if/sink
 auto sw = b.add_switch("SW", 4);        // 4 port MACs + the three bridge processes
+                                        // (port rows: P0 edge, P1..P3 Fast Start Disabled,
+                                        //  as in the studied node models; override all rows
+                                        //  with add_switch(name, n, part, {FastStart::...}))
 b.connect(a.port, sw.ports[0], {.rate = kRate100M, .delay = SimTime::from_seconds(1e-6)});
 ```
 
@@ -63,7 +66,8 @@ Registered with the names and the write sequences of spec sections 5.3, 6.3, 10.
 `Ethernet.Load (packets|packets/sec|bits|bits/sec)`, `Ethernet.Traffic Received (...)`,
 `Ethernet.Collision Count`, `Ethernet.Delay (sec)` (local and global),
 `Ethernet.Transmission Attempts`, `Ethernet.Burst ON/OFF|Duration (sec)|Size (packets)`;
-`Ethcoax.*` for a bus MAC; the hub's `Ethernet.Traffic Received|Forwarded (bits/sec|packets/sec)`,
+the twelve `Ethcoax.*` names for a bus MAC (`Frame Waiting` instead of the three burst
+statistics, which are a 1000BaseX feature); the hub's `Ethernet.Traffic Received|Forwarded (bits/sec|packets/sec)`,
 `Ethernet.Utilization`, `Ethernet.Collision Count`; `Bridge.Traffic Dropped (packets)`,
 `Bridge.Traffic Received (bits/sec|packets/sec)`, `Bridge.Traffic Filtered (packets)`,
 `Bridge.Traffic Forwarded (packets|bits|packets/sec|bits/sec)`,
@@ -71,14 +75,26 @@ Registered with the names and the write sequences of spec sections 5.3, 6.3, 10.
 `VLAN.Traffic Received|Dropped|Sent (packets/sec|bits/sec)`, registered lazily per VLAN id and
 annotated `VLAN <id>`.
 
+Two rules about *who* writes them: a MAC whose transmitter has no link registers nothing at all,
+and a MAC writes `Delay (sec)` for every frame it decapsulates - in a station for all traffic, on
+a bridge port for the BPDUs and LACPDUs it hands up to the bridge.
+
 ## 4. Determinism
 
 * The automatic address pool is resolved from registrations collected before the run, in module
-  order, so neither the addresses nor anything derived from them depends on the partitioning.
+  order, so neither the addresses nor anything derived from them depends on the partitioning. The
+  resolution re-reads every registered MAC's `MAC Parameters.Address` attribute at that moment,
+  so it cannot matter *when* it happens (the attribute is never written during a run), and once
+  it has resolved the pool is frozen: a registration that would change a record ends the
+  simulation instead of handing out a second set of addresses.
+* `EthShared` is found through a small integer handle in a simulation attribute, never through a
+  pointer value, so no model state is address-derived.
 * Backoff slots come from the per-process RNG stream; no result depends on wall-clock time,
   pointer values or unordered iteration.
-* A hub and its stations, and a bus medium and its taps, share state cells and must therefore
-  share a partition; both end the simulation with a clear message if they do not.
+* A hub and its stations, a bus medium and its taps, and a gigabit *half duplex* pair on a
+  direct link (which reads its neighbour's frame-burst status) share state cells and must
+  therefore share a partition; each of them ends the simulation with a clear message if they do
+  not. A full-duplex point-to-point link may cross partitions.
 * `tests/test_determinism.cpp` compares a text digest of every statistic sample, scalar and log
   line of a mixed topology (contending hub stations, a switch triangle with a blocked port, a
   coax segment) for 1/2/4 partitions and 1/2/4/8 threads.
@@ -91,11 +107,11 @@ annotated `VLAN <id>`.
 | `test_fdx.cpp` | back-to-back timing (`L/R + IFG` apart), both directions at once, duplex mismatch and 10 Gbps resolution, invalid link rate, the reception filter |
 | `test_csmacd.cpp` | deference inside the interframe gap, collision/jam/abort/backoff, late collisions, reproducible backoff under saturation |
 | `test_hub.cpp` | hub initialisation, deference timing (`link delay + IFS`), forwarding and the optimization switch, collision counting, the closed-form vulnerable window, saturated-medium utilisation against `1/(1+5a)` |
-| `test_bus.cpp` | coax statistics, pairwise propagation, carrier sense, collisions, the vulnerable window, a saturated segment |
-| `test_bridge.cpp` | edge ports forwarding at once, flooding order, learning, store-and-forward delay, the relay as a FIFO server, aging, same-port drop, single-port bridge, dispatch statistics, port costs |
-| `test_stp.cpp` | root election by priority and by address, two-switch convergence and data path, a three-switch loop, the real 802.1D timers, the RSTP `3 x hello` bound, the timer performance checks, root failure and recovery |
+| `test_bus.cpp` | coax statistics (the exact `Ethcoax.*` set), pairwise propagation, carrier sense, collisions, the vulnerable window, a saturated segment, recycling of the medium's boundary interrupt codes |
+| `test_bridge.cpp` | edge ports forwarding at once, flooding order, learning, store-and-forward delay, the relay as a FIFO server, aging, same-port drop, single-port bridge, dispatch statistics, port costs, the timer attributes under simulation efficiency, statistics of an unconnected port |
+| `test_stp.cpp` | root election by priority and by address, two-switch convergence and data path, a three-switch loop (converged and converging), the node model's port rows and the listening/learning ladder, an administratively disabled port through a failure cycle, two ports of one bridge on one LAN (backup port), a flapping port, the real 802.1D timers, the RSTP `3 x hello` bound, the timer performance checks, root failure and recovery, BPDU addressing and the vector a root port sends, the BPDU delay statistic |
 | `test_vlan.cpp` | configuration parsing, isolation of access ports, trunk tagging and the 32-bit size difference, the ingress rule on a trunk, the tag round trip, per-VLAN statistics |
-| `test_determinism.cpp` | the mixed topology, partition and thread independence, seed repeatability, the refusal to split a shared medium |
+| `test_determinism.cpp` | the mixed topology, partition and thread independence, seed repeatability, an address configured after the link, the frozen address pool, the refusal to split a shared medium |
 
 ## 6. Not implemented
 

@@ -58,8 +58,13 @@ struct StpPort {
     int tx_count = 0;
     SimTime tx_count_update{};
     SimTime protocol_migration_time{};
+    // The last time the port was the root (resp. a backup) port. `*_set` false means "long
+    // expired": the studied model initialises the two timers to `now - forward_delay` and
+    // `now - 2 x hello`, which our picosecond clock cannot represent when a timer is 1e100.
     SimTime recent_root_time{};
+    bool recent_root_set = false;
     SimTime recent_backup_time{};
+    bool recent_backup_set = false;
     bool tc_running = false;
     double msg_age_timeout = 0;  // value the message age timer was last started with
     int version = 0;  // protocol version run on this port (0 = STP, 2 = RSTP)
@@ -82,6 +87,11 @@ public:
     // Per-port spanning-tree record (tests inspect the timers and flags).
     const StpPort* port_record(int port_no) const { return port(port_no); }
     std::uint64_t bpdus_received() const { return bpdus_received_; }
+    // The last BPDU this port sent (tests check the vector an agreement carries).
+    const BpduMessage* last_sent_bpdu(int port_no) const {
+        auto it = last_sent_.find(port_no);
+        return it == last_sent_.end() ? nullptr : &it->second;
+    }
 
 private:
     void init_enter();
@@ -102,7 +112,12 @@ private:
     void root_selection();
     void designated_port_selection();
     bool supersedes(const StpPort& p, const BpduMessage& m) const;
-    bool designated_port(const StpPort& p) const;
+    // The port's stored vector names this bridge *and* this very port: the studied model's
+    // `designated port` predicate. A port that received a BPDU from a sibling port of the same
+    // bridge stores our bridge id with the sibling's port id and is therefore *not* designated.
+    bool is_designated_port(const StpPort& p) const;
+    // The condition under which designated-port selection makes the port designated.
+    bool should_become_designated(const StpPort& p) const;
     void configuration_update();
     void port_state_selection(bool initial);
     void make_forwarding(StpPort& p);
@@ -129,6 +144,17 @@ private:
     // --- 802.1w additions
     void rstp_initial_roles();
     void received_bpdu_process(StpPort& p, const BpduMessage& m);
+    // 802.1w: the message vector is strictly superior to the port's stored vector (no "equal"
+    // case, unlike the 802.1D `supersedes`), resp. exactly equal to it.
+    bool strict_superiority(const StpPort& p, const BpduMessage& m) const;
+    bool equal_vector(const StpPort& p, const BpduMessage& m) const;
+    void make_root_port_forwarding(StpPort& rp, int old_root_port, SimTime now);
+    void root_forward_expiry(int port_no);
+    void designated_forward_expiry(int port_no);
+    // Time left in the recent-root timer of the best other port (0 when all have expired), and
+    // in this port's own recent-backup timer.
+    double recent_root_while(int except_port, SimTime now) const;
+    double recent_backup_while(const StpPort& p, SimTime now) const;
     void port_state_and_role_selection(bool skip_roles);
     void tc_flags_process(StpPort& p, const BpduMessage& m);
     void start_tc_procedure(StpPort& origin);
@@ -169,6 +195,7 @@ private:
     std::map<int, Evhandle> timers_;
     int return_state_ = 0;  // 0 = idle, 1 = busy (Timer_pr returns there)
     std::uint64_t bpdus_sent_ = 0, bpdus_received_ = 0;
+    std::map<int, BpduMessage> last_sent_;
     Stathandle bpdu_rx_, bpdu_tx_, gbpdu_rx_, gbpdu_tx_;
     bool init_entered_ = false;
 };

@@ -56,8 +56,12 @@ struct PortInfo {
     ObjId mac = process::kInvalidObjId;
     ObjId peer_node = process::kInvalidObjId;  // node at the far end of the port's link
     bool used = false;
-    bool enabled = true;    // administrative status
-    bool oper_up = true;    // operational status
+    bool enabled = true;    // administrative status (`Status`)
+    // Configured activity: `Status` enabled and `Operational Status` not Down. An inactive port
+    // takes no part in the spanning tree, drops what arrives on it and is not re-activated by a
+    // link failure/recovery of its node.
+    bool active = true;
+    bool oper_up = true;    // operational status: configured, then the live link state
     double link_speed = 0;
     int priority = 128;
     int cost = kCostLinkSpeedBased;
@@ -199,6 +203,7 @@ private:
         std::array<Stathandle, 6> h{};
     };
     std::vector<VlanStats> vlan_stats_;
+    std::vector<PortInfo*> targets_;  // reused by flood(), never outlives one frame
 };
 
 }  // namespace netlab::ethernet

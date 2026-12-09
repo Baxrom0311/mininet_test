@@ -277,9 +277,6 @@ void BridgeDispatch::parse_configuration() {
                                                                                    : StpVersion::Rstp;
     c.bpdu_service_rate = attr_dbl(self_, "Bridge Configuration.BPDU Service Rate", 100000.0);
     c.packet_service_rate = attr_dbl(self_, "Bridge Configuration.Packet Service Rate", 500000.0);
-    c.max_age = attr_dbl(self_, "Bridge Configuration.Timers.Maximum Age", 20.0);
-    c.forward_delay = attr_dbl(self_, "Bridge Configuration.Timers.Forward Delay", 15.0);
-    c.hello_time = attr_dbl(self_, "Bridge Configuration.Timers.Hello Interval", 2.0);
     c.aging_time = attr_dbl(self_, "Bridge Configuration.Timers.Aging Time", 300.0);
     c.qos = attr_int(self_, "Bridge Configuration.QoS Parameters.QoS Support", 0) != 0;
     c.vlan = attr_int(self_, "VLAN Configuration.Scheme", 0) == 0 ? VlanScheme::None : VlanScheme::PortBased;
@@ -287,17 +284,25 @@ void BridgeDispatch::parse_configuration() {
     c.tree_mode = mode == 0 ? TreeMode::Multiple : (mode == 2 ? TreeMode::PerVlan : TreeMode::Shared);
     c.sim_efficiency = sim_toggle("Switch Sim Efficiency", true);
 
-    if (c.bpdu_service_rate <= 0 || c.packet_service_rate <= 0 || c.max_age <= 0 || c.forward_delay <= 0 ||
-        c.hello_time <= 0 || c.aging_time <= 0) {
+    if (c.bpdu_service_rate <= 0 || c.packet_service_rate <= 0 || c.aging_time <= 0) {
         (void)op_sim_end("Bridge: a configured rate or timer is not positive");
         return;
     }
     if (c.sim_efficiency) {
         // `Switch Sim Efficiency` keeps the tree from re-converging: the hello and max-age timers
-        // never expire and a port forwards after two forward delays of 2 s.
+        // never expire and a port forwards after two forward delays of 2 s. The three timer
+        // attributes are then neither read nor range-checked, exactly as in the studied model.
         c.max_age = process::kInfiniteDouble;
         c.hello_time = process::kInfiniteDouble;
         c.forward_delay = 2.0;
+    } else {
+        c.max_age = attr_dbl(self_, "Bridge Configuration.Timers.Maximum Age", 20.0);
+        c.forward_delay = attr_dbl(self_, "Bridge Configuration.Timers.Forward Delay", 15.0);
+        c.hello_time = attr_dbl(self_, "Bridge Configuration.Timers.Hello Interval", 2.0);
+        if (c.max_age <= 0 || c.forward_delay <= 0 || c.hello_time <= 0) {
+            (void)op_sim_end("Bridge: a configured rate or timer is not positive");
+            return;
+        }
     }
     shared_->current_aging = c.aging_time;
 }
@@ -321,6 +326,7 @@ void BridgeDispatch::build_port_map() {
         const std::string prefix = std::format("Port Configuration.{}.", s.index);
         p.enabled = attr_int(self_, prefix + "Status", 1) != 0;
         p.oper_up = attr_int(self_, prefix + "Operational Status", 1) != 0;
+        p.active = p.enabled && p.oper_up;
         p.priority = static_cast<int>(attr_int(self_, prefix + "Priority", 128));
         p.cost = static_cast<int>(attr_int(self_, prefix + "Cost", kCostLinkSpeedBased));
         const std::int64_t cfg_addr = attr_int(self_, prefix + "MAC Address", -1);
@@ -331,7 +337,15 @@ void BridgeDispatch::build_port_map() {
         p.pvid = static_cast<int>(attr_int(self_, prefix + "VLAN Parameters.Port VLAN Identifier", 1));
         p.vlans = parse_vlans(attr_str(self_, prefix + "VLAN Parameters.Supported VLANs"));
         if (p.vlans.empty()) p.vlans.push_back(VlanMember{p.pvid, p.type == PortType::Trunk, 0, kCostLinkSpeedBased});
-        p.full_duplex = attr_int(s.module, "MAC Parameters.Operational Mode", 1) != 0;
+        // The MAC's *derived* duplex mode, not the configured attribute: a port MAC on a hub
+        // or on a half-duplex neighbour is downgraded during its own initialisation and
+        // publishes the result in `effective operational mode` (and in its registry record).
+        // Every port MAC of this node has finished that step before the dispatch reaches `init`
+        // exit, because all events of one timestamp run in module order and the port MACs are
+        // created before the queue module. A shared segment must not be treated as an RSTP
+        // point-to-point link.
+        p.full_duplex = attr_int(s.module, "effective operational mode",
+                                 attr_int(s.module, "MAC Parameters.Operational Mode", 1)) != 0;
         if (tx) p.link_speed = attr_dbl(tx->module, "data rate", 0.0);
         if (shared_->eth != nullptr)
             p.mac_address = cfg_addr >= 0 ? cfg_addr : shared_->eth->addresses().address_of(s.module).value_or(kUninitAddr);
@@ -412,8 +426,11 @@ void BridgeDispatch::handle_failrec(bool recover, ObjId source_node) {
         if (!p.used) continue;
         const bool mine = source_node == node_ || source_node == process::kInvalidObjId;
         if (!mine && p.peer_node != source_node) continue;
+        if (!p.active) continue;  // an inactive port is not touched by a failure or a recovery
         p.oper_up = recover;
-        p.state = recover ? PortState::Blocking : PortState::Disabled;
+        // On a recovery the port starts BLOCKING and the spanning tree re-runs role selection;
+        // on a failure the spanning-tree entity's `make_disabled` owns the port state.
+        if (recover) p.state = PortState::Blocking;
         touched = true;
         if (bpe_.valid()) {
             // The port number travels in the invocation argument.
@@ -437,7 +454,7 @@ void BridgeDispatch::idle_exit() {
     packet::Packet pk = std::move(*got);
 
     PortInfo* port = shared_->port_by_stream(in.strm);
-    if (port == nullptr || !port->used || !port->enabled || !port->oper_up) {
+    if (port == nullptr || !port->used || !port->active || !port->oper_up) {
         (void)op_stat_write(dropped_, 1.0);
         (void)op_stat_write(gdropped_, 1.0);
         (void)op_pk_destroy(pk);
@@ -619,7 +636,7 @@ void BridgeRelay::process_pkt(packet::Packet pk) {
     pk.clear_ici();
 
     PortInfo* in_port = shared_->port_by_number(port_no);
-    if (in_port == nullptr || !in_port->oper_up) {
+    if (in_port == nullptr || !in_port->active || !in_port->oper_up) {
         (void)op_pk_destroy(pk);
         return;
     }
@@ -688,20 +705,23 @@ void BridgeRelay::forward(packet::Packet pk, const PortInfo& in_port, int vid, i
 
 void BridgeRelay::flood(packet::Packet pk, const PortInfo& in_port, int vid, int user_priority) {
     // Highest port number first; copies for all but the last port, which gets the original.
-    std::vector<int> targets;
-    for (int n = shared_->num_ports; n >= 1; --n) {
-        if (n == in_port.port_no) continue;
-        if (shared_->port_by_number(n) != nullptr) targets.push_back(n);
+    // `used_ports` holds the stream indices in ascending port-number order, so walking it
+    // backwards visits the ports in the order the studied model floods them without looking any
+    // port up by number (which was a linear scan per port and made flooding quadratic).
+    targets_.clear();
+    for (auto it = shared_->used_ports.rbegin(); it != shared_->used_ports.rend(); ++it) {
+        PortInfo* out = shared_->port_by_stream(*it);
+        if (out == nullptr || !out->used || out->port_no == in_port.port_no) continue;
+        targets_.push_back(out);
     }
-    if (targets.empty()) {
+    if (targets_.empty()) {
         (void)op_pk_destroy(pk);
         return;
     }
-    for (std::size_t i = 0; i + 1 < targets.size(); ++i) {
-        if (auto copy = op_pk_copy(pk))
-            send_to_port(std::move(*copy), *shared_->port_by_number(targets[i]), vid, user_priority);
+    for (std::size_t i = 0; i + 1 < targets_.size(); ++i) {
+        if (auto copy = op_pk_copy(pk)) send_to_port(std::move(*copy), *targets_[i], vid, user_priority);
     }
-    send_to_port(std::move(pk), *shared_->port_by_number(targets.back()), vid, user_priority);
+    send_to_port(std::move(pk), *targets_.back(), vid, user_priority);
 }
 
 void BridgeRelay::send_to_port(packet::Packet pk, PortInfo& out, int vid, int user_priority) {

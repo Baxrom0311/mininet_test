@@ -1,6 +1,7 @@
 // Same seed => bit-identical results for any partition count and any thread count
 // (determinism requirement 35-37 of the Ethernet spec and sim/CONTRACT.md).
 #include <catch2/catch_test_macros.hpp>
+#include <algorithm>
 #include <format>
 #include <string>
 #include <vector>
@@ -212,4 +213,83 @@ TEST_CASE("splitting a shared medium across partitions is refused", "[determinis
     (void)s.n().run_until(SimTime::from_seconds(0.01));
     CHECK(s.n().sim_ended());
     CHECK(s.n().end_message().find("must share one partition") != std::string::npos);
+}
+
+namespace {
+
+// Three stations on a four-port switch whose traffic stack picks destinations out of the
+// address pool, with S2's address written *after* the link was attached - the case that made
+// the pool resolve twice and handed out partition-dependent addresses.
+struct LateAddress {
+    Scenario s;
+    std::vector<StationNode> st;
+    SwitchNode sw;
+
+    LateAddress(std::uint32_t partitions, std::uint32_t threads, std::int64_t late_address = 0)
+        : s(1, partitions, threads) {
+        auto part = [partitions](std::uint32_t i) { return kernel::PartitionId{i % partitions}; };
+        for (int i = 0; i < 3; ++i) {
+            StationOptions opt;
+            opt.interarrival = "constant (0.05)";
+            opt.packet_size = "constant (512)";
+            opt.start_time = 1.0;
+            st.push_back(s.build->add_station(std::format("S{}", i), opt, part(static_cast<std::uint32_t>(i))));
+        }
+        sw = s.build->add_switch("SW", 4, part(0), SwitchOptions{FastStart::Default});
+        for (int i = 0; i < 3; ++i) {
+            LinkSpec spec;
+            spec.rate = kRate100M;
+            spec.delay = us(1);
+            s.build->connect(st[static_cast<std::size_t>(i)].port, sw.ports[static_cast<std::size_t>(i)], spec);
+        }
+        // Configured only now, long after connect() saw "Auto Assigned".
+        s.n().set_attr(st[2].mac, "MAC Parameters.Address", process::AttrValue{late_address});
+    }
+};
+
+std::string run_late(std::uint32_t partitions, std::uint32_t threads) {
+    LateAddress n(partitions, threads);
+    REQUIRE(n.s.n().run_until(SimTime::from_seconds(2.0)));
+    std::string out = digest(n.s.n());
+    for (const auto& st : n.st) out += std::format("addr {}\n", mac_of(n.s.n(), st.mac)->address());
+    for (ObjId mac : n.sw.macs) out += std::format("swaddr {}\n", mac_of(n.s.n(), mac)->address());
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("an address configured after the link is honoured, whatever the partitioning",
+          "[determinism][address]") {
+    LateAddress n(1, 1);
+    REQUIRE(n.s.n().run_until(SimTime::from_seconds(2.0)));
+    // S2 claims the static address 0, so the two automatic MACs are bumped past it: the pool is
+    // resolved from the attributes, not from a snapshot taken at connect() time.
+    CHECK(mac_of(n.s.n(), n.st[2].mac)->address() == 0);
+    CHECK(mac_of(n.s.n(), n.st[0].mac)->address() != 0);
+    CHECK(mac_of(n.s.n(), n.st[1].mac)->address() != 0);
+    CHECK_FALSE(n.s.n().sim_ended());
+    // No two MACs share an address.
+    std::vector<std::int64_t> addrs;
+    for (const auto& st : n.st) addrs.push_back(mac_of(n.s.n(), st.mac)->address());
+    for (ObjId mac : n.sw.macs) addrs.push_back(mac_of(n.s.n(), mac)->address());
+    std::sort(addrs.begin(), addrs.end());
+    CHECK(std::adjacent_find(addrs.begin(), addrs.end()) == addrs.end());
+
+    const std::string one = run_late(1, 1);
+    CHECK(run_late(2, 1) == one);
+    CHECK(run_late(4, 2) == one);
+    CHECK(run_late(4, 4) == one);
+    CHECK(run_late(1, 1) == one);  // and the same run repeats
+}
+
+TEST_CASE("changing an address after the pool was resolved ends the simulation",
+          "[determinism][address]") {
+    // Once an address has been handed out it must never change: the pool refuses the
+    // registration and the MAC reports it instead of silently re-resolving.
+    LateAddress n(1, 1);
+    CHECK(n.s.shared->addresses().address_of(n.st[0].mac).has_value());  // resolves the pool
+    n.s.n().set_attr(n.st[0].mac, "MAC Parameters.Address", process::AttrValue{std::int64_t{77}});
+    (void)n.s.n().run_until(SimTime::from_seconds(0.001));
+    CHECK(n.s.n().sim_ended());
+    CHECK(n.s.n().end_message().find("after the address pool was resolved") != std::string::npos);
 }

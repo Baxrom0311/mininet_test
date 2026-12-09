@@ -14,8 +14,15 @@
 // registrations in module order, which is the module traversal order the real allocation walks.
 // Resolving the pool up front matters for partitioned runs: the time-0 interrupts of different
 // partitions execute concurrently, so an allocation that depended on how far each partition had
-// got would depend on the partition count. A registration that arrives after the pool was
-// resolved is therefore a model error, which `late_registration()` reports.
+// got would depend on the partition count. Two rules keep that promise:
+//   * the resolution reads every registered MAC's `MAC Parameters.Address` attribute at the
+//     moment it resolves, so the values it works from are the ones the scenario configured, not
+//     a snapshot taken when a link happened to be attached; the attribute is never written
+//     during a run, so *when* the pool resolves cannot change the outcome;
+//   * once resolved, the pool is frozen: a registration that would change a record (a new MAC,
+//     a different configured address, a connection that appeared) is refused and reported by
+//     `late_registration()`, which the MAC turns into a fatal error, instead of silently
+//     re-resolving addresses that have already been handed out.
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -56,8 +63,12 @@ public:
     // keep the strongest values (connected / invalid destination), so a MAC may register itself
     // again when it initialises.
     void register_mac(ObjId module, std::int64_t configured, bool connected, bool invalid_destination = false);
-    // True when a MAC registered after the pool had already been resolved.
+    // True when a registration after the pool had been resolved would have changed a record.
     bool late_registration() const;
+
+    // The network whose `MAC Parameters.Address` attributes the resolution re-reads. Set by
+    // `EthShared::install`; without it the pool uses the values passed to `register_mac`.
+    void bind_network(process::Network* net);
 
     // Resolves every registration (idempotent). Call after all MACs have registered.
     void finalize();
@@ -80,6 +91,7 @@ private:
         bool connected = true;
         bool invalid_destination = false;
     };
+    process::Network* net_ = nullptr;
     std::vector<Reg> regs_;
     std::vector<Record> records_;  // resolved, in index order
     std::vector<std::int64_t> invalid_;
@@ -91,6 +103,11 @@ private:
 // Everything the Ethernet models share inside one process::Network.
 class EthShared {
 public:
+    EthShared() = default;
+    ~EthShared();
+    EthShared(const EthShared&) = delete;
+    EthShared& operator=(const EthShared&) = delete;
+
     AutoAddrPool& addresses() { return addrs_; }
 
     // Cell of `module`, created on first use. The pointer is stable for the life of EthShared.
@@ -100,7 +117,10 @@ public:
     bool claim_bridge_address(std::int64_t address);
     bool bridge_address_taken(std::int64_t address) const;
 
-    // Installs `s` in `net` so that every process of the network can find it.
+    // Installs `s` in `net` so that every process of the network can find it. The simulation
+    // attribute holds a small integer handle into a private table, never an address: a model
+    // state that carried a pointer would differ on every process start (and truncate for anyone
+    // reading it as an int32).
     static void install(process::Network& net, EthShared& s);
     static EthShared* of(process::Network& net);
 

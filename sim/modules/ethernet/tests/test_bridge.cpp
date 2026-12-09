@@ -13,7 +13,10 @@ using namespace netlab::ethernet::testing;
 namespace {
 
 // `hosts` stations around one switch; station i is on switch port i. The stations are created
-// first, so their MAC addresses are 0..hosts-1 and the switch ports follow.
+// first, so their MAC addresses are 0..hosts-1 and the switch ports follow. Every port is an
+// edge port (`Fast Start Mode = Default`, the process model's own default), so the ports forward
+// from t = 0 and these tests can look at the relay without waiting for the spanning tree; the
+// port-row pattern of the switch *node* models is covered by its own test below.
 struct SwitchNet {
     Scenario s;
     std::vector<StationNode> st;
@@ -22,7 +25,7 @@ struct SwitchNet {
     explicit SwitchNet(int hosts, SimTime delay = SimTime{}, double rate = kRate100M,
                        int connected = -1) : s(1) {
         for (int i = 0; i < hosts; ++i) st.push_back(add_test_station(s, std::string("H") + std::to_string(i)));
-        sw = s.build->add_switch("SW", hosts);
+        sw = s.build->add_switch("SW", hosts, 0, SwitchOptions{FastStart::Default});
         const int n = connected < 0 ? hosts : connected;
         for (int i = 0; i < n; ++i) {
             LinkSpec spec;
@@ -224,4 +227,40 @@ TEST_CASE("frames from an administratively disabled port are dropped and counted
     CHECK_FALSE(p1->enabled);
     CHECK(p1->state == PortState::Disabled);
     CHECK(llc_of(n.s.n(), n.st[2].mac_if)->received().size() == 1);
+}
+
+TEST_CASE("with switch simulation efficiency the timer attributes are not even read",
+          "[bridge][init]") {
+    // The studied dispatch reads and range-checks Maximum Age, Forward Delay and Hello Interval
+    // only when `Switch Sim Efficiency` is disabled, so a scenario that leaves one of them at 0
+    // runs fine with the default (enabled) setting and aborts without it.
+    {
+        SwitchNet n(2);
+        n.s.n().set_attr(n.sw.dispatch, "Bridge Configuration.Timers.Maximum Age", process::AttrValue{0.0});
+        REQUIRE(n.s.n().run_until(SimTime::from_seconds(1.0)));
+        CHECK_FALSE(n.s.n().sim_ended());
+        CHECK(n.dispatch()->shared().cfg.forward_delay == 2.0);
+        CHECK(n.dispatch()->shared().cfg.max_age > 1e99);
+    }
+    {
+        SwitchNet n(2);
+        n.s.n().set_sim_attr("Switch Sim Efficiency", process::AttrValue{std::int64_t{0}});
+        n.s.n().set_attr(n.sw.dispatch, "Bridge Configuration.Timers.Maximum Age", process::AttrValue{0.0});
+        REQUIRE(n.s.n().run_until(SimTime::from_seconds(1.0)));
+        CHECK(n.s.n().sim_ended());
+        CHECK(n.s.n().end_message().find("not positive") != std::string::npos);
+    }
+}
+
+TEST_CASE("an unconnected switch port registers no statistics", "[bridge][stats]") {
+    // Only the first two ports of the four-port switch are cabled. The studied MAC registers
+    // its statistic handles only on the connected path, so the two spare ports expose none.
+    SwitchNet n(4, SimTime{}, kRate100M, /*connected=*/2);
+    REQUIRE(n.s.n().run_until(SimTime::from_seconds(0.001)));
+    CHECK(n.dispatch()->shared().num_ports == 2);
+    for (const char* name : {"Ethernet.Load (packets)", "Ethernet.Collision Count",
+                             "Ethernet.Traffic Received (bits)", "Ethernet.Burst ON/OFF"}) {
+        CHECK(n.s.n().local_stat(n.sw.macs[0], name) != nullptr);
+        CHECK(n.s.n().local_stat(n.sw.macs[3], name) == nullptr);
+    }
 }

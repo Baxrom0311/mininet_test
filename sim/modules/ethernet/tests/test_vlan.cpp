@@ -21,7 +21,8 @@ struct VlanNet {
 
     VlanNet() : s(1) {
         for (int i = 0; i < 4; ++i) host.push_back(add_test_station(s, std::format("H{}", i)));
-        sw = s.build->add_switch("SW", 4);
+        // Edge ports, so the VLAN rules can be tested without waiting for the spanning tree.
+        sw = s.build->add_switch("SW", 4, 0, SwitchOptions{FastStart::Default});
         auto& net = s.n();
         net.set_attr(sw.dispatch, "VLAN Configuration.Scheme", process::AttrValue{std::int64_t{1}});
         net.set_attr(sw.dispatch, "VLAN Configuration.Spanning Tree Creation Mode", process::AttrValue{std::int64_t{1}});

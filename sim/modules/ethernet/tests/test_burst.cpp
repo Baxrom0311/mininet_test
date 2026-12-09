@@ -186,11 +186,35 @@ TEST_CASE("the generic station stack generates and sinks traffic", "[station]") 
     CHECK(if_b->sent() == 100);
     CHECK(if_a->received() == 100);
     CHECK(if_b->received() == 100);
+    // The sink has two states and destroys the packet in `DISCARD`'s *exit* executive, so it
+    // reads each packet one arrival late and holds the last one to the end of the run. Of the
+    // 100 arrivals, the first enters `Init` (a process starts on its first interrupt), the
+    // second leaves it, and every later one destroys its predecessor: 98 packets.
     auto* sink_a = proc_of<EthSink>(s.n(), a.sink);
     REQUIRE(sink_a != nullptr);
-    CHECK(sink_a->received() == 100);
-    CHECK(sink_a->bits() == 100 * 1000);
+    CHECK(sink_a->received() == 98);
+    CHECK(sink_a->bits() == 98 * 1000);
     // A station never picks its own address as the destination.
     CHECK(stat_sum(s.n(), a.mac, "Ethernet.Load (packets)") == 100.0);
     CHECK(stat_sum(s.n(), b.mac, "Ethernet.Traffic Received (packets)") == 100.0);
+}
+
+TEST_CASE("splitting a gigabit half-duplex pair across partitions is refused",
+          "[determinism]") {
+    // A 1 Gbps half-duplex MAC reads the frame-burst status out of its neighbour's state cell,
+    // which is shared memory like the hub's deference cells: the two must share a partition.
+    Scenario s(1, 2, 1);
+    StationOptions opt;
+    opt.full_duplex = false;
+    opt.with_traffic_stack = false;
+    opt.higher_model = "eth_test_llc";
+    auto a = s.build->add_station("G0", opt, 0);
+    auto b = s.build->add_station("G1", opt, 1);  // wrong partition
+    LinkSpec spec;
+    spec.rate = kRate1G;
+    spec.delay = us(1);
+    s.build->connect(a.port, b.port, spec);
+    (void)s.n().run_until(SimTime::from_seconds(0.01));
+    CHECK(s.n().sim_ended());
+    CHECK(s.n().end_message().find("different partitions") != std::string::npos);
 }

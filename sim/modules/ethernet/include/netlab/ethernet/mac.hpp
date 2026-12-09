@@ -43,6 +43,8 @@ public:
     double bit_rate() const { return bit_rate_; }
     SimTime slot_time() const { return slot_time_; }
     BurstStatus burst_status() const { return svars_ ? svars_->burst : BurstStatus::Off; }
+    // Source address the MAC stamped into the last frame it accepted from its higher layer.
+    std::int64_t last_tx_src() const { return last_tx_src_; }
     std::uint64_t packets_bursted() const { return packets_bursted_; }
 
 private:
@@ -85,6 +87,7 @@ private:
 
     // helpers
     void register_statistics();
+    void write_frame_waiting();
     void process_interrupts(bool set_ifg_timer);
     void accept_from_llc();
     void accept_from_phys();
@@ -152,6 +155,8 @@ private:
     Stathandle rcv_pk_, rcv_pksec_, rcv_bits_, rcv_bitsec_;
     Stathandle coll_, delay_, gdelay_, attempts_stat_;
     Stathandle burst_onoff_, burst_dur_, burst_size_;
+    Stathandle frame_waiting_;  // coax MAC only: the output statistic the defer process reads
+    std::int64_t last_tx_src_ = kUninitAddr;
 };
 
 }  // namespace netlab::ethernet

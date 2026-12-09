@@ -4,6 +4,7 @@
 // (`ethernet_station_adv`, `ethernet<N>_hub_adv`, `ethernet<N>_switch_adv`) on a
 // process::Network, so a scenario is written in a few lines.
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -85,6 +86,14 @@ struct StationOptions {
     double start_time = 10.0;
 };
 
+// The switch node models of the studied library write `Fast Start Mode = Disabled` into the port
+// rows P1..P(N-1) and leave P0 at the process model's default (`Default`, i.e. an edge port until
+// a BPDU arrives). `fast_start` overrides that for *every* row; `std::nullopt` keeps the node
+// model's own pattern.
+struct SwitchOptions {
+    std::optional<FastStart> fast_start{};
+};
+
 class EthBuilder {
 public:
     // Registers the Ethernet packet/ICI formats and process models in `net` and installs `shared`.
@@ -93,7 +102,8 @@ public:
     StationNode add_station(const std::string& name, const StationOptions& opt = {},
                             kernel::PartitionId partition = 0);
     HubNode add_hub(const std::string& name, int ports, kernel::PartitionId partition = 0);
-    SwitchNode add_switch(const std::string& name, int ports, kernel::PartitionId partition = 0);
+    SwitchNode add_switch(const std::string& name, int ports, kernel::PartitionId partition = 0,
+                          const SwitchOptions& opt = {});
 
     // A shared coax bus with `taps` tap positions (offsets in seconds from the bus origin are
     // set with `set_tap_offset`). The medium and all its stations must share a partition.
