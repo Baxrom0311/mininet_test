@@ -3007,6 +3007,14 @@ UNVERIFIED, see section 26):
 `Address - Source`, `Address - Destination`, `FEC/Destination Prefix`, `A -> B`, `Bit Number`,
 `Value`, `Type`, `LSP`, `LSP Name`.
 
+VERIFIED `[rsvp.c]` for the fast-reroute subtree, which this document relies on in section 22.2:
+`Recovery Parameters` is a compound whose row 0 holds `Fast Reroute Configuration`, itself a
+compound whose row 0 holds `Protection Scheme` (an integer taking
+`RsvpC_Frr_Protection_Scheme_None` = 0, `_Onetoone` = 1, `_Manytoone` = 2) and
+`Many-to-one Backup Scheme` (an integer taking `RsvpC_Manytoone_Scheme_NA` = -1, `_None` = 0,
+`_Link` = 1, `_Node` = 2). Both are read with the int32 accessor. Their defaults are UNVERIFIED
+for the reason in section 26 item 6.
+
 ---
 
 ## 19. Statistics
@@ -3237,11 +3245,59 @@ and the node-level fast-reroute status constants `FRR_STATUS_DISABLED` = 0,
 
 VERIFIED `[rsvp.c] [mgr.c]`:
 
-```
-1. The ingress sets the four fast-reroute bits in the SESSION object of the Path message, from
-   its own "Fast Reroute Status" attribute or, when that is "Use LSP Configuration", from the
-   LSP's own "Fast Reroute Status".   [rsvp_fast_reroute_flags_in_session_set]
+VERIFIED `[rsvp.c]`, `rsvp_fast_reroute_flags_in_session_set` — the ingress sets the four session
+bits from the node-level `Fast Reroute Status` and the LSP's own
+`Recovery Parameters[0].Fast Reroute Configuration[0]` row, which has two attributes,
+`Protection Scheme` (an `RsvpT_Frr_Protection_Scheme`) and `Many-to-one Backup Scheme` (an
+`RsvpT_Manytoone_Scheme`):
 
+```
+set_frr_flags(session):
+    if node Fast Reroute Status == FRR_STATUS_ENABLED (1):
+        if session.lsp_id != null:
+            scheme = LSP."Recovery Parameters"[0]."Fast Reroute Configuration"[0]."Protection Scheme"
+            m2o    = (scheme == Manytoone) ? that row's "Many-to-one Backup Scheme"
+                                           : RsvpC_Manytoone_Scheme_NA
+        session.fast_reroute_flags &= RSVPC_INITIALIZE_FLAGS          # i.e. cleared to 0
+        session.fast_reroute_flags |= LOCAL_PROTECTION_DESIRED
+        session.fast_reroute_flags |= LABEL_RECORDING_DESIRED
+        session.fast_reroute_flags |= BANDWIDTH_PROTECTION_DESIRED    # "not used for now"
+        if m2o == RsvpC_Manytoone_Scheme_Node: session.flags |= NODE_PROTECTION_DESIRED
+
+    elif node Fast Reroute Status == FRR_STATUS_PER_LSP_CONFIG (2):
+        if session.lsp_id != null:
+            scheme = the same LSP attribute
+        if scheme == RsvpC_Frr_Protection_Scheme_Manytoone:
+            session.fast_reroute_flags |= LOCAL_PROTECTION_DESIRED    # NOTE: no clear first
+            session.fast_reroute_flags |= LABEL_RECORDING_DESIRED
+            session.fast_reroute_flags |= BANDWIDTH_PROTECTION_DESIRED
+            m2o = that row's "Many-to-one Backup Scheme"
+            if m2o == RsvpC_Manytoone_Scheme_Node: session.flags |= NODE_PROTECTION_DESIRED
+
+    # FRR_STATUS_DISABLED (0): nothing is set at all
+```
+
+Four behaviours our port must copy exactly, all VERIFIED `[rsvp.c]`:
+
+- With the node set to **Enabled**, local protection, label recording and bandwidth protection are
+  requested for **every** LSP regardless of the LSP's own `Protection Scheme`; only node protection
+  depends on the LSP.
+- With the node set to **Use LSP Configuration**, *only* `RsvpC_Frr_Protection_Scheme_Manytoone`
+  (2) turns protection on. An LSP configured for one-to-one protection (1) gets **no** flags —
+  consistent with section 22.1, where one-to-one is declared and unimplemented.
+- `BANDWIDTH_PROTECTION_DESIRED` is always set alongside the other two and the code says it is
+  not used, so a transit node must not read it as a real constraint.
+- In the `Enabled` branch the flags are cleared first; in the `Use LSP Configuration` branch they
+  are **not**, so they accumulate into whatever the session already held.
+
+UNVERIFIED (listed in section 26): in both branches `scheme`, and in the `Enabled` branch `m2o`,
+are read only when `session.lsp_id` is non-null, but they are tested unconditionally afterwards, so
+a session with no LSP identifier tests an uninitialised value. In practice every RSVP-TE session
+has an LSP identifier.
+
+The rest of the mechanism:
+
+```
 2. At each transit LSR, when the Resv comes back and LOCAL_PROTECTION_DESIRED is set, the node
    calls rsvp_handle_local_protection_request (record_route, node_protection_desired):
      - it walks the record-route object to learn the next hop and next-next hop,
@@ -3850,7 +3906,12 @@ needs the live simulator. Each item says what would settle it.
     `RSVPC_LABEL_RECORDING_DESIRED` where the transit nodes test
     `RSVPC_LOCAL_PROTECTION_DESIRED`. Read as written this looks like a bug. We reproduce it, but
     a reference run that enables label recording without local protection would confirm the
-    behaviour.
+    behaviour. Note that `rsvp_fast_reroute_flags_in_session_set` always sets the two bits
+    together (section 22.2), so the difference is unobservable with the shipped configuration —
+    which is presumably why it survived. The same function also reads `Protection Scheme` and
+    `Many-to-one Backup Scheme` only when the session has an LSP identifier but tests them
+    unconditionally afterwards, so a session without one tests uninitialised values; that path is
+    unreachable for RSVP-TE, and our port should initialise both to `None` / `NA` and say so.
 
 **Decoding uncertainty in the binary model files**
 
