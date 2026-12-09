@@ -78,9 +78,9 @@ std::string digest_of(Topology& t, const std::vector<std::string>& routers) {
 // The scenario: S2 with a scripted neighbour behind R1, a route injector on R2, a node failure
 // and recovery on R3 and a link failure and recovery on R1 - every mechanism of the module in
 // one run, with a one-millisecond link delay so the nodes may sit in different partitions.
-std::string run_scenario(std::uint32_t partitions, std::uint32_t threads) {
+std::string run_scenario(std::uint32_t partitions, std::uint32_t threads, std::uint64_t seed = 20261210) {
     process::NetworkConfig cfg;
-    cfg.seed = 20261210;
+    cfg.seed = seed;
     cfg.partitions = partitions;
     cfg.threads = threads;
     Topology t{cfg};
@@ -170,4 +170,9 @@ TEST_CASE("acceptance 67: the same seed is reproducible and a different seed is 
     const std::string a = run_scenario(2, 2);
     const std::string b = run_scenario(2, 2);
     CHECK(a == b);
+    // The digest really does depend on the stream: the triggered-update delays are in it, and a
+    // different seed draws different ones. Without this the comparison above could be passing on
+    // a digest that records nothing random at all.
+    const std::string c = run_scenario(2, 2, 98765);
+    CHECK(c != a);
 }
