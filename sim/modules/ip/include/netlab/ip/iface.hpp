@@ -27,8 +27,10 @@ struct AddressRange {
 struct IfaceQos {
     QueueScheme scheme = QueueScheme::None;
     std::string profile;                             // profile name in the QoS database
-    std::uint64_t buffer_size = 1000000;             // `Buffer Size`, bytes (spec 14.3 check 1)
-    std::int64_t hold_queue_capacity = -1;           // `Hold Queue Capacity`.`Outbound`, -1 = inherit
+    std::uint64_t buffer_size = 1000000;   // `Buffer Size`, bytes: the limit of enqueue check 1
+    // `Hold Queue Capacity`.`Outbound`, in PACKETS; negative = inherit the buffer pool's limit,
+    // i.e. use the profile's `Aggregate Queue Limit` (spec correction 20.30).
+    std::int64_t hold_queue_capacity = -1;
     BandwidthType bandwidth_type = BandwidthType::Relative;
     double bandwidth_value = 1.0;                    // fraction of the link rate, or bps
 };

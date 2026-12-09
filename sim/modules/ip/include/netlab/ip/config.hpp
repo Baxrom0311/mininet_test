@@ -39,8 +39,8 @@ struct IfaceConfig {
     // QoS (`QoS Information`, spec 16.5)
     QueueScheme qos_scheme = QueueScheme::None;
     std::string qos_profile;
-    std::uint64_t buffer_size = 1000000;
-    std::int64_t hold_queue_capacity = -1;
+    std::uint64_t buffer_size = 1000000;   // bytes
+    std::int64_t hold_queue_capacity = -1;  // packets; negative = use the profile's limit
     BandwidthType bandwidth_type = BandwidthType::Relative;
     double bandwidth_value = 1.0;
     std::string car_inbound;   // CAR profile name, empty = none

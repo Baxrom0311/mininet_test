@@ -522,3 +522,38 @@ TEST_CASE("the process models expose the FSM tables the specification describes"
     // ICMP has the five states of spec 15.1 plus our reply hand-over state.
     CHECK(IpIcmp::table().states.size() == 6);
 }
+
+TEST_CASE("the outbound hold queue capacity caps the aggregate packet limit") {
+    // Spec correction 20.30: `Hold Queue Capacity`.`Outbound` is a limit in PACKETS, and the
+    // effective aggregate limit is the smaller of it and the profile's `Aggregate Queue Limit`.
+    // With a hold queue of one packet, one datagram is in service, one is queued and the third
+    // is refused although the byte capacity is nowhere near full.
+    Topology topo;
+    NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    r.interfaces[1].qos_scheme = QueueScheme::Fifo;
+    r.interfaces[1].qos_profile = "FIFO Profile";
+    r.interfaces[1].bandwidth_type = BandwidthType::Absolute;
+    r.interfaces[1].bandwidth_value = 1e6;
+    r.interfaces[1].buffer_size = 1000000;  // plenty of bytes
+    r.interfaces[1].hold_queue_capacity = 1;
+    NodeIpConfig b = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
+    topo.add("A", a);
+    topo.add("R", r);
+    topo.add("B", b);
+    topo.connect("A", 0, "R", 0, SimTime::from_ms(1));
+    topo.connect("R", 1, "B", 0, SimTime::from_ms(1));
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.2.2";
+    s.payload_bits = (1000 - 20) * 8;
+    s.count = 3;
+    s.interval = 0;
+    topo.node("A").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+    const ModuleData* md = topo.data("R");
+    REQUIRE(md != nullptr);
+    CHECK(md->ifaces.at(1).qos.hold_queue_capacity == 1);
+    CHECK(topo.node("B").hooks->rx.size() == 2);
+    CHECK(md->drops_by_reason.at(DropReason::QueueOverflow) == 1);
+}

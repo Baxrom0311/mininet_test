@@ -85,6 +85,17 @@ void IpOutputIface::allocate_buffers() {
             }
         }
     }
+    // `Hold Queue Capacity`.`Outbound` is a limit in PACKETS (spec correction 20.30). For FIFO
+    // it sets both the aggregate limit and the single queue's limit, defaulting to 500 when it
+    // is unset; for the class-based schemes it caps the profile's `Aggregate Queue Limit`.
+    const std::int64_t hold = f.qos.hold_queue_capacity;
+    if (f.qos.scheme == QueueScheme::Fifo) {
+        const std::int64_t limit = hold > 0 ? hold : 500;
+        profile.aggregate_limit = limit;
+        for (QueueConfig& q : profile.queues) q.queue_limit = limit;
+    } else if (hold >= 0) {
+        profile.aggregate_limit = std::min(profile.aggregate_limit, hold);
+    }
     qm_.configure(profile, rate, f.qos.buffer_size, f.mtu);
 
     // The per-queue statistics are registered up front here (OPNET registers them lazily on

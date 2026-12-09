@@ -40,6 +40,17 @@ registered when no "IP Attribute Config" node exists is stored under a database 
 never reads, so in OPNET it is unreachable (15.2, 20.20, test 36). Minor gaps filled: route-table
 threshold initialisation (13.1), protocol numbers 59/60 (7.1), the recursion bound wording (13.3).
 
+Fourth pass (while implementing the module, wave 3): two further errors were found in the install
+and corrected — (a) the byte limit of the output-queue enqueue test is the interface attribute
+`Buffer Size`, not `Hold Queue Capacity`, which is a limit in *packets* and whose outbound value
+sets the aggregate and (for FIFO) the per-queue packet limit, defaulting to 500 rather than the
+profile's 100 (14.3, new 14.3a, 20.30, test 24); (b) when a queue has `CE Marking` enabled, a
+packet RED selected for a drop is never dropped at all, so a datagram without ECT is enqueued
+unmarked instead of being dropped as RFC 3168 §6.1.2 requires (14.3, 14.6, 20.22, test 22). A
+documentation gap was also closed: the "Ping Traffic" model attribute the comments in
+`ip_icmp.pr.c` refer to does not exist; the specifications come from demand-flow objects (15.2).
+Sections 20.23 to 20.31 record the deviations our implementation makes and what it leaves out.
+
 Scope of this spec: IPv4 unicast/broadcast forwarding, interface table, common route table (FIB),
 static/default routes, fragmentation/reassembly, TTL, ICMP echo ("ping"), processing-delay models
 (central/slot/cloud), output queuing (FIFO/PQ/CQ/WFQ/WRR/MWRR/DWRR/MDRR, RED/WRED, LLQ, CAR,
@@ -1076,17 +1087,52 @@ ToS classes used by the built-in profiles are the 8 precedence values 0,32,...,2
 
 ### 14.3 Enqueue test (`ip_qos_packet_enqueue_test`) [ip_qos_support.ex.c]
 
-In order: (1) if `bytes_in_buffer + packet_bytes > max_buffer_size` (interface `Hold Queue
-Capacity`/buffer size in bytes) -> drop (buffer overflow); (2) OSPF/IGRP/EIGRP packets are accepted
+In order: (1) if `bytes_in_buffer + packet_bytes > max_buffer_size` -> drop (buffer overflow),
+where `max_buffer_size` is the interface attribute **`Buffer Size`** in bytes (1,000,000 for a
+sub-interface) and **not** the hold queue; see the correction in 14.3a and 20.30; (2) OSPF/IGRP/EIGRP packets are accepted
 without further checks; (3) LLQ queues (pool type LLQ, positive rate, scheme WFQ/MDRR/DWRR): if the
 interface is congested (buffer bytes > threshold x capacity; threshold from simulation attribute
 `Interface Buffer Congestion Threshold`, default 0.8) apply the token bucket (rate = queue weight in
 bytes/s, bucket = `Burst Size` bytes; permit if tokens > packet bytes) else accept; (4) RSVP queues:
 per-queue limit in bytes; (5) otherwise: drop if `total_packets_in_all_queues >= Aggregate Queue
 Limit` **and** `packets_in_this_queue >= this queue's limit` (so a per-queue limit only bites once
-the aggregate limit is reached); else if (W)RED is enabled compute RED (14.6) — a RED "drop" on an
-ECT-marked packet with CE-marking enabled sets `CE = 1` instead of dropping. Average queue size is
+the aggregate limit is reached); else if (W)RED is enabled compute RED (14.6). Average queue size is
 updated on every arrival before the test when RED is on.
+
+**Correction (CE marking):** when the queue's `CE Marking` flag is set, a packet RED selected for
+a drop is **never dropped** — the drop decision is cleared first and only then is the ECN bit
+looked at, so an ECT-marked datagram gets `CE = 1` and a datagram **without** ECT is enqueued
+unmarked and unpoliced. RFC 3168 §6.1.2 requires dropping a non-ECT packet in exactly that
+situation, so a queue with CE marking enabled applies no congestion control at all to non-ECN
+traffic. Verified in the `red_drop_status && ce_marking` branch and its `else if
+(red_drop_status == OPC_TRUE)` sibling in `ip_qos_support.ex.c`; the earlier text described only
+the ECT case. See 20.24.
+
+### 14.3a Buffer limits: `Buffer Size` versus `Hold Queue Capacity` (correction)
+
+Third-pass error, found while implementing: the earlier text treated the interface's byte
+capacity and its hold queue as one attribute. They are two, and they have different units
+[ip_qos_support.ex.c `ip_qos_iface_info_create`, `ip_qos_fifo_profile_get`,
+`ip_qos_wfq_profile_get`, `ip_qos_attributes_create`, `ip_qos_packet_enqueue_test`]:
+
+| Attribute | Unit | Where it bites |
+|---|---|---|
+| `Buffer Size` (per interface; a sub-interface is fixed at 1,000,000) | bytes | enqueue check 1, and the LLQ congestion test `bytes > threshold x Buffer Size` |
+| `Hold Queue Capacity` (compound; only its `Outbound` row is read, the `Inbound` one never is) | **packets** | the aggregate and per-queue packet limits of enqueue check 5 |
+
+A negative `Outbound` value means "inherit the buffer pool's limit" (`OmsC_Buffer_Parent_Limit`),
+which the profile code then resolves per scheme:
+
+- **FIFO**: the outbound hold queue capacity becomes *both* the aggregate limit
+  (`max_total_no_buf_pkts`) and the single queue's `max_size`; when it is unset the queue's limit
+  is **500**, not the 100 the "FIFO Profile" row of 14.8 carries (the profile value is overwritten).
+- **class-based WFQ / DWFQ**: the aggregate limit is `min(Aggregate Queue Limit, hold queue
+  capacity)`, with the profile's value used when the hold queue is unset. Per-queue limits come
+  from the profile rows.
+
+Acceptance test 24 is corrected accordingly: the attribute that makes the third 1000-byte
+datagram overflow is `Buffer Size`, and a `Hold Queue Capacity` of 1 packet makes the third
+datagram overflow on the packet count instead.
 
 ### 14.4 Scheduling algorithms [oms_qm.ex.c]
 
@@ -1206,7 +1252,9 @@ queue, weight 1, byte count 5000, queue limit 100.
 ### 15.2 Ping traffic specification [ip_icmp.pr.c, ip_attribute_definer.pr.m, ip_attr_def_support.ex.c]
 
 Ping traffic is configured as **demand objects** from a source node to a destination node that
-have a `Ping Pattern` attribute; both ends must have `IP Routing Parameters` or `IP Host
+have a `Ping Pattern` attribute (`op_topo_assoc_count (node, OUT, OPC_OBJTYPE_DEMAND_FLOW)`;
+the comments in `ip_icmp.pr.c` that speak of a model attribute "Ping Traffic" are stale and no
+such attribute exists); both ends must have `IP Routing Parameters` or `IP Host
 Parameters`. Per demand: `Start Time` (distribution string), `Type of Service` (int), `Ping Pattern`
 (name looked up in the attribute database "IP Ping Parameters"; unknown -> specification ignored
 with a log), `Destination IP Address` ("0.0.0.0" = resolve the destination node's address at send
@@ -1571,6 +1619,59 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
 21. **Failure/recovery signalling is immediate**: the observer's forced remote interrupts run the
     clients' handlers synchronously inside the FAIL/RECOVER event, so connected/local routes vanish
     (or reappear) at the exact failure time, before any packet event scheduled at the same time.
+
+22. **CE marking disables RED for non-ECN traffic** (14.3, correction): with `CE Marking` on, a
+    datagram selected for a RED drop is never dropped; only an ECT-marked one is marked. RFC 3168
+    §6.1.2 asks for a drop. We reproduce OPNET.
+23. **Implementation mapping of the datagram** (our build, not OPNET): OPNET keeps the modelled
+    IPv4 header in one 160-bit structure field and the payload in a `data` packet field. Our
+    packet module has no structure fields, so the header fields are named fields of the format
+    `ip_dgram_v4` and the payload is the *encapsulated* packet; the datagram's own size is set
+    explicitly to 160 bits (+320 with the record-route option), so the total size is
+    `160 [+320] + payload` exactly as tests 1, 13 and 30 require. A fragment's payload is an
+    `ip_frag_segment` packet whose own size is the fragment's payload bits and which carries the
+    original payload in a field, so reassembly can restore the payload with its identity and
+    creation time (OPNET uses the kernel segmentation/reassembly buffers, whose `op_sar_*` KPs
+    our process engine does not provide yet).
+24. **Routing records are handles, not pointers** (our build): the `ip_rte_ind_v4` ICI carries a
+    generation-tagged index into a per-module slab instead of a C pointer, because a pointer value
+    must never influence a result (CONTRACT.md determinism rules).
+25. **Link failure without link objects** (our build): our process engine has no link object a
+    failure could be attached to, so an interface's -9001/-9002 event is injected as a remote
+    interrupt whose code carries the interface index (`ip::iface_event_code`), and a receiving
+    interface whose link is down drops what arrives on it instead of relying on the kernel not to
+    deliver. Node failure and recovery use the engine's own FAIL/RECOVER interrupts and the
+    -9003/-9004 codes. `ip_observer` is folded into `ip_dispatch`, because our engine delivers a
+    module's interrupts to its root process and a child cannot register for them.
+26. **`IP.Number of Hops -->` is not written** (our build): OPNET writes the *source* node's
+    statistic from the destination node, through a handle carried in the datagram header. That is
+    a write into another module's statistic, which a partitioned run either refuses or races on,
+    so the sample set would depend on the partition count — forbidden by CONTRACT.md. The
+    statistic is registered but stays empty; the destination-local `IP.Number of Hops <--` and the
+    global `IP.Number of Hops` carry the same values. Acceptance test 5's clause about the
+    source's statistic is therefore not reproduced.
+27. **The indication values travel in the ICI** (our build): OPNET leaves the `ip_rte_ind_v4` ICI
+    on a delivered datagram and lets `ip_encap` follow its pointer into the IP module's memory.
+    A neighbouring module may not do that in a partitioned run, so `ip_dispatch` copies the
+    indication values (receiving interface address, major/minor port, interface index, MTU, load,
+    speed, reliability, ToS, CE) into an `ip_encap_ind_v4` ICI before sending the datagram up.
+28. **Delivery to the higher layer is a call, not an invocation** (our build): OPNET's routing
+    child invokes the root process with the packet. Our engine refuses a nested invocation of a
+    process that is already running, and the root *is* running — the stream interrupt that
+    brought the packet in was delivered to it. The delivery work is therefore a free function the
+    routing child calls in the same event, with the same statistics and the same event count.
+29. **An optional `DF` attribute on `ip_encap_req_v4`** (our build): no standard OPNET transport
+    can ask for "do not fragment", so the model's DF handling is unreachable from above. We add
+    the attribute (default 0) so that the behaviour of 10.1 step 4 is reachable and testable.
+30. **`Buffer Size` versus `Hold Queue Capacity`** (14.3a, correction): the byte limit of the
+    enqueue test is `Buffer Size`; the hold queue is a packet limit, and for FIFO it sets both the
+    aggregate and the per-queue limit (default 500, not the profile's 100).
+31. **Out of scope in this implementation**: the Slot Based processing scheme
+    (`ip_rte_distrib_cpu` / `ip_rte_slot`, 12.2), the IP cloud (`ip_rte_cloud`, 12.3), multicast,
+    MPLS, VRF, NAT, firewall and ACL/policy routing, compression delays, IPv6, tunnels and
+    background traffic. A multicast datagram is dropped with "Routing Blackhole"; the other
+    features are simply absent. Acceptance tests 18, 19 and the multicast clauses of 10 and 14
+    are not reproduced.
 
 ---------------------------------------------------------------------------------------------------
 
