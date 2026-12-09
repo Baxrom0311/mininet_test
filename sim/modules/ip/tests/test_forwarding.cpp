@@ -715,3 +715,58 @@ TEST_CASE("an IS-IS PDU is sent out the interface its ICI names") {
     // It reached the peer, which has no route for 10.0.9.9 either and says so.
     CHECK(pd->drops_by_reason.at(DropReason::NoRouteToDestination) == 1);
 }
+
+TEST_CASE("a link-local control multicast leaves by the interface its ICI names and is delivered up") {
+    // What a routing protocol needs of IP: a datagram to 224.0.0.0/24 goes out the interface the
+    // request ICI's `multicast_major_port` names, without a route lookup, and the receiver hands
+    // it to its own protocol process instead of dropping it as unroutable multicast.
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    NodeIpConfig peer = router({iface("10.0.2.2", "255.255.255.0")});
+    topo.add("R", r);
+    topo.add("P", peer);
+    topo.connect("R", 1, "P", 0, SimTime::from_ms(1));
+
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "224.0.0.10";
+    s.mcast_port = 1;  // out_intf_index is left at the "invalid" default
+    s.payload_bits = 256;
+    topo.node("R").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+
+    const ModuleData* rd = topo.data("R");
+    const ModuleData* pd = topo.data("P");
+    REQUIRE(rd != nullptr);
+    REQUIRE(pd != nullptr);
+    CHECK(rd->forwarded_packets == 1);
+    CHECK(rd->drops_by_reason.empty());
+    CHECK(pd->delivered_packets == 1);
+    CHECK(pd->drops_by_reason.empty());
+    REQUIRE(topo.node("P").hooks->rx.size() == 1);
+    CHECK(topo.node("P").hooks->rx.front().dest == Ipv4Address{224, 0, 0, 10});
+    CHECK(topo.node("P").hooks->rx.front().incoming_iface == 0);
+}
+
+TEST_CASE("a group multicast address is still refused") {
+    // Only the link-local control block is delivered up; group multicast remains out of scope.
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    NodeIpConfig peer = router({iface("10.0.2.2", "255.255.255.0")});
+    topo.add("R", r);
+    topo.add("P", peer);
+    topo.connect("R", 1, "P", 0, SimTime::from_ms(1));
+
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "239.1.2.3";
+    s.mcast_port = 1;
+    topo.node("R").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+    const ModuleData* rd = topo.data("R");
+    REQUIRE(rd != nullptr);
+    // No forced interface for a group address, so the lookup runs and finds nothing.
+    CHECK(rd->forwarded_packets == 0);
+    CHECK(rd->drops_by_reason.at(DropReason::RoutingBlackhole) == 1);
+    CHECK(topo.node("P").hooks->rx.empty());
+}

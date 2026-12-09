@@ -6,6 +6,7 @@
 #include <string_view>
 
 #include "netlab/core/time.hpp"
+#include "netlab/netaddr/ipv4.hpp"
 
 namespace netlab::ip {
 
@@ -140,6 +141,12 @@ inline constexpr std::int32_t code_ttl_exceeded = 0;
 inline constexpr std::int32_t code_reassembly_exceeded = 1;
 inline constexpr std::int32_t code_pointer_problem = 0;
 }  // namespace icmp
+
+// ---- the link-local multicast control block ---------------------------------------------------
+// 224.0.0.0/24 carries the routing protocols' own groups (224.0.0.5/6 OSPF, 224.0.0.9 RIPv2,
+// 224.0.0.10 EIGRP). A datagram addressed there never leaves the link and is always meant for
+// this router's own protocol process.
+constexpr bool is_link_local_multicast(netaddr::Ipv4Address a) { return (a.value() >> 8) == 0xE00000u; }
 
 // ---- destination type carried in the routing record (spec 3.3) -------------------------------
 enum class PktDestType : std::uint8_t { Unicast = 1, Multicast = 2, Broadcast = 3 };

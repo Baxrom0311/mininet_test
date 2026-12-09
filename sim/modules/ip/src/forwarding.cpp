@@ -274,8 +274,20 @@ void datagram_dest_get(ModuleData& md, const Dgram& d, RteInfo& rec) {
     rec.dest = d.dest;
     if (d.dest.is_multicast()) {
         rec.dest_type = PktDestType::Multicast;
-        // Multicast is out of scope (spec 0): a multicast datagram from above is refused, one
-        // from below is delivered up when the node is the group's host, which we do not model.
+        // The link-local control block 224.0.0.0/24 is where the routing protocols live
+        // (224.0.0.5/6 OSPF, 224.0.0.9 RIPv2, 224.0.0.10 EIGRP). Such a datagram is never
+        // forwarded and is always meant for this router's own protocol process, so one that
+        // arrives from below is delivered up exactly as a limited broadcast is. The sender puts
+        // the outgoing interface in the request ICI, which the forced-interface branch of
+        // `packet_arrival` handles before this function is reached.
+        if (!rec.from_higher_layer && is_link_local_multicast(d.dest)) {
+            rec.higher_layer = true;
+            rec.out_iface = rec.iface_index;
+            rec.next_hop = d.dest;
+            return;
+        }
+        // Group multicast is out of scope (spec 0): a multicast datagram from above is refused,
+        // one from below is delivered up when the node is the group's host, which is not modelled.
         rec.destroy_pkt = true;
         rec.drop = DropReason::RoutingBlackhole;
         return;
