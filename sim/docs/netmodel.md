@@ -83,10 +83,10 @@ Transmitter side (attributes in this order: `rxgroup model`, `txdel model`, `clo
 | 5 | `propdel` | tx, per rx | distance / c at start and at end of transmission (mobility aware) | `start_dist`, `end_dist`, `prop_delay`, `end_prop_delay` |
 | 6 | `ragain` | rx | 0 dB (isotropic) | `rx_gain_db` |
 | 7 | `power` | rx | `P_rx = P_tx * G_t * G_r * (lambda / (4 pi d))^2 * overlap`, lambda from the tx band centre, `overlap` = fraction of the tx band inside the rx band; d == 0 -> no path loss | `rcvd_power_w` |
-| 8 | `bkgnoise` | rx | `(noise figure - 1) * 290 K * k_B * rx bandwidth + 1e-26 W/Hz * rx bandwidth` **[verified constants: k_B = 1.379e-23, background temperature 290, ambient 1e-26 in the std headers]** | `bkg_noise_w` |
+| 8 | `bkgnoise` | rx | `noise figure * k_B * 290 K * rx bandwidth + 1e-26 W/Hz * rx bandwidth`, i.e. receiver noise `(NF - 1) T0` plus the background at `T0` (the thermal floor `k T0 B` is present for an ideal receiver, NF = 1) plus ambient noise **[verified: constants k_B = 1.379e-23, T0 = 290, ambient 1e-26 in the std headers; the `(NF-1) T0 + T0` form in the std library's generic bkgnoise helper]** | `bkg_noise_w` |
 | 9 | `inoise` | rx, on every arrival/departure at the channel | sum of received power of the other packets currently arriving on the same rx channel (valid and noise ones) | `noise_accum_w` |
 | 10 | `snr` | rx, per segment | `10 log10(P_rx / (bkg + inoise))` | `snr_db` |
-| 11 | `ber` | rx, per segment | modulation curve lookup at `snr_db + processing gain` | `ber` |
+| 11 | `ber` | rx, per segment | modulation curve lookup at `snr_db + processing gain`; the receiver's `modulation` must name a curve of the network's `ModulationTable` (checked by `attach()`, `Errc::InvalidArgument`), default `bpsk` **[verified: the kernel's built-in default]** | `ber` |
 | 12 | `error` | rx, per segment | binomial(segment bits, ber), accumulated | `num_errors`, `actual_ber` |
 | 13 | `ecc` | rx, at end_rx | `match == Valid` && !failed && error ratio <= rx `ecc threshold` | `accept` |
 
@@ -107,27 +107,36 @@ their own tables by name.
 | Attribute | Type | Default (ours) | Notes |
 |---|---|---|---|
 | `data rate` | bits/s | from the link model `rate_bps` | 0 means "use the transmitter channel rate" |
-| `delay` | seconds | link model `delay`; *distance based* when the link attribute `distance based` is true | bus: seconds per metre |
+| `delay` | seconds | link model `delay`; *distance based* when the link attribute `distance based` is true, when `delay` is the string `Distance Based`, or when the numeric delay is the sentinel `1e15` s **[verified: pipeline support header]** | bus: seconds per metre |
 | `ber` | probability | link model `error_rate` when `error_kind == BitErrorRate`, else 0 | |
-| `propagation speed` | m/s | 299 792 458 (c) **[inferred default]** | used by distance-based delay |
+| `propagation speed` | m/s | 299 792 458 (c) **[inferred default]** | used by distance-based delay; the OPNET link models spell the attribute `Propagation Speed` **[verified]**, which `instantiate()` accepts as well |
 | `channel count` | int | 1 | number of parallel channels |
 | `packet formats` | list of names | empty = any | packets with other formats are rejected at the transmitter |
 | `simplex` | bool | false | duplex links carry both directions |
 | `bus` | string | "" | links of kind Bus with the same `bus` value form one bus with all endpoints as taps |
 
 Statistic names for links carry the direction suffix ` -->` (a to b) and ` <--` (b to a) on
-duplex links **[verified]**; simplex links have no suffix.
+duplex links for `throughput`, `utilization`, `queuing delay` and `low-level ... busy`
+**[verified]**; the low-level reception statistics (`bit error rate`, `bit errors per packet`,
+`packet loss ratio`) exist once per link without a suffix **[verified: kernel string table]**.
+Simplex links have no suffix.
 
 ### 2.2 Transmitter / receiver channels
 Point-to-point and bus channels **[verified]**: `data rate` (bits/s; the Ethernet point-to-point
-ports leave it unspecified so that the link rate is used), `packet formats`. Receivers also have
-`ecc threshold` (default 0.0 **[verified]**).
+ports leave it unspecified so that the link rate is used), `packet formats`. Receiver *modules*
+also have `ecc threshold` (default 0.0 **[verified]**), one value for all channels.
 
 Radio transmitter channel **[verified from `wlan_station_adv`]**: `data rate` (1 Mbit/s there),
 `packet formats`, `bandwidth` (kHz in OPNET; 22 000), `min frequency` (MHz; 2 402),
-`spreading code` (disabled), `power` (W; 0.005), `modulation` (`dpsk`). Radio receiver channel:
-`data rate`, `packet formats`, `bandwidth`, `min frequency`, `spreading code`,
-`processing gain` (dB, 0), `modulation`, `noise figure` (1.0), `ecc threshold` (0.0).
+`spreading code` (disabled), `power` (W; 0.005), `modulation` (`dpsk`; the kernel default is
+`bpsk` **[verified]**). Radio receiver channel: `data rate`, `packet formats`, `bandwidth`,
+`min frequency`, `spreading code`, `processing gain` (dB, 0), `modulation` (default `bpsk`).
+Radio receiver *module* **[verified: kernel object attribute lists]**: `noise figure` (1.0, a
+linear ratio >= 1) and `ecc threshold` (0.0) belong to the module, not to the channel; our
+`RxChannelAttrs` carries copies per channel, `instantiate()` reads them as scalars and rejects
+per-channel lists. That `noise figure` is a linear ratio (not dB) is **[inferred]** from the
+kernel default 1.0: the only readable reference implementation of the noise formula is a
+protocol-library helper that takes its own noise figure in dB and converts it first.
 
 Internally we use SI units everywhere: Hz for bandwidth and frequency, W for power, metres for
 positions, m/s for speeds. `.nlm` attributes are read in SI units as well (documented in 5.2).
@@ -152,9 +161,9 @@ signal, time weighted), `Sample` (mean/min/max/std of the samples).
 | ptp link | `point-to-point.throughput (packets/sec)` [dir] | SumPerTime | packets completing reception per second |
 | ptp link | `point-to-point.utilization` [dir] | TimeAverage | percent of time the channel is transmitting |
 | ptp link | `point-to-point.queuing delay (sec)` [dir] | Sample | wait in the transmitter queue before transmission starts |
-| ptp link | `low-level point-to-point.bit error rate` [dir] | Sample | errors / size per packet |
-| ptp link | `low-level point-to-point.bit errors per packet` [dir] | Sample | |
-| ptp link | `low-level point-to-point.packet loss ratio` [dir] | Sample | 1 when rejected by ecc, else 0 |
+| ptp link | `low-level point-to-point.bit error rate` (no suffix) | Sample | errors / size per packet, both directions of a duplex link |
+| ptp link | `low-level point-to-point.bit errors per packet` (no suffix) | Sample | |
+| ptp link | `low-level point-to-point.packet loss ratio` (no suffix) | Sample | 1 when rejected by ecc, else 0 |
 | ptp link | `low-level point-to-point.busy` [dir] | TimeAverage | 1 while a packet is being transmitted |
 | bus | `bus.throughput (bits/sec)`, `bus.throughput (packets/sec)`, `bus.utilization`, `bus.queuing delay (sec)` | as above | |
 | bus | `low-level bus.bit error rate`, `low-level bus.bit errors per packet`, `low-level bus.collision status`, `low-level bus.packet loss ratio` | Sample | collision status = 1 for a reception that collided |
@@ -163,11 +172,11 @@ signal, time weighted), `Sample` (mean/min/max/std of the samples).
 | tx channel | `<kind> transmitter.utilization` | TimeAverage | percent |
 | tx channel | `<kind> transmitter.queue size (bits)`, `... (packets)` | TimeAverage | |
 | tx channel | `<kind> transmitter.queuing delay (sec)` | Sample | |
-| rx channel | `<kind> receiver.busy`, `throughput (bits/sec)`, `throughput (packets/sec)`, `utilization` | | |
+| rx channel | `<kind> receiver.busy`, `throughput (bits/sec)`, `throughput (packets/sec)`, `utilization` | | throughput = successfully received (accepted) packets/bits **[verified: kernel statistic description]** |
 | rx channel | `<kind> receiver.bit error rate`, `bit errors per packet`, `packet loss ratio` | Sample | |
 | bus rx | `bus receiver.collision status` | Sample | |
 | radio rx | `radio receiver.received power (W)`, `radio receiver.signal/noise ratio (dB)` | Sample | per accepted/evaluated packet |
-| radio tx | `radio transmitter.# of receiver channels passing closure stage`, `% of receiver channels passing closure stage`, `# of receiver channels marked "valid" by channel match stage`, `% ... "valid" ...`, `# ... "noise" ...`, `% ... "noise" ...`, `# ... "ignore" ...`, `% ... "ignore" ...` | Sample | per transmission |
+| radio tx | `radio transmitter.# of receiver channels passing closure stage`, `% of receiver channels passing closure stage`, `# of receiver channels marked "valid" by channel match stage`, `% ... "valid" ...`, `# ... "noise" ...`, `% ... "noise" ...`, `# ... "ignore" ...`, `% ... "ignore" ...` | Sample | per transmission; `% passing closure` is relative to the receiver group, the three channel-match percentages are relative to the channels that passed closure (only those reach `chanmatch`; nothing is recorded when none passes) **[verified: kernel statistic descriptions]** |
 
 Only the statistics requested through `StatRegistry::enable_vectors()` /
 `Network::request_vectors()` keep their sample series; all keep summaries. Results are written
@@ -177,7 +186,9 @@ A statistic with no sample is not written. Time-average statistics start at 0 at
 (`Statistic::start`), so a link that is idle for the first second has utilization 0 over it.
 
 Who records what (each `Statistic` object is written by exactly one node, so partitions
-never share one):
+never share one; `add_node` therefore refuses duplicate node names and `attach()` refuses two
+modules whose owner strings collide, e.g. node `N` module `a.b` vs node `N.a` module `b`, with
+`Errc::Duplicate`):
 * Transmitter side (the node owning the tx channel), for the tx channel **and** the link
   direction: `busy`/`utilization` go to 1/100 at `start_tx` and back to 0 at `end_tx`
   (if nothing is queued), `queuing delay` is sampled at `start_tx` (`start_tx - enqueue time`),
@@ -186,11 +197,14 @@ never share one):
 * Receiver side (the node owning the rx channel), for the rx channel **and** the link
   direction: `low-level ... bit error rate`, `bit errors per packet`, `packet loss ratio`,
   `collision status` are sampled at `end_rx` for every reception that completes (radio: every
-  *valid* reception; noise receptions are not counted), rx `throughput` counts completed
-  receptions, rx `busy`/`utilization` are 1/100 while at least one reception is in progress,
+  *valid* reception; noise receptions are not counted), rx `throughput` counts *accepted*
+  receptions only, rx `busy`/`utilization` are 1/100 while at least one reception is in progress,
   radio `received power (W)` is sampled at `start_rx` and `signal/noise ratio (dB)` once per
   segment.
 * Bus link statistics are written by all taps, which the partitioner keeps in one partition.
+* The unsuffixed low-level statistics of a *duplex* link are fed by two internal per-direction
+  statistics (one writer each); `run()` merges them into the published one in a fixed order
+  (a->b then b->a, series merged by time), so the result is independent of the partitioning.
 
 ## 4. Nodes, modules, streams, statwires
 
@@ -211,10 +225,31 @@ never share one):
   (1 when a collision is detected, 0 when the channel falls idle) and
   `channel [i] radio receiver.received power (W)`, so a MAC can be wired like OPNET's Ethernet
   models. A processor's own `stat_write` also feeds the `Statistic` of that name registered in
-  `setup()`.
+  `setup()`. The statwire fan-out of the transceiver-published statistics is resolved once in
+  `attach()` (per channel: the wire indices fed by its `busy`, `collision status` and
+  `received power (W)`), so the transmit/receive hot path builds no strings and searches no maps.
+* A packet handed to a transmitter channel that is not connected to any link is dropped: it is
+  counted in `TxChannelInfo::packets_dropped` and traced as `tx drop (unconnected)` (OPNET node
+  models routinely carry unconnected ports, so this is not an attach error).
 * Each node is one kernel module. Intra-node events use `schedule_self`; link deliveries use
-  `Context::send(rx node, prop_delay)`. The kernel link lookahead is the smallest propagation
-  delay of the link, so cross-partition delivery is always legal.
+  `Context::send(rx node, prop_delay)`. The kernel keeps one lookahead per directed node pair, so
+  `attach()` declares, for every pair of nodes in different partitions, the *smallest* constraint
+  delay among all links joining them (parallel links of different delays are common), and
+  cross-partition delivery is always legal.
+* Pipelines (`set_ptp_pipeline`, `set_bus_pipeline`, `set_radio_pipeline`,
+  `set_module_radio_pipeline`) are installed before `attach()`; afterwards they are refused
+  (`Errc::InvalidArgument`) because the partition constraints and radio receiver groups were
+  derived from them. Every stage must be set (an empty `std::function` would throw out of a
+  kernel handler); only `rxgroup` may be left empty (= every radio receiver channel).
+* Errors hit inside handlers (e.g. a kernel send refusal) are recorded per node, and `run()`
+  returns the error of the lowest node index, so the diagnostic does not depend on thread timing.
+* Index-taking lookups (`node_name`, `module_type`, `tx_channel`, ...) have the precondition that
+  the index is valid (asserted in debug builds); they never throw. Names are resolved with
+  `find_node` / `find_module` / `find_link`, which return `std::nullopt`; node and link names are
+  kept in an index, so those lookups and the duplicate-name checks of `add_node` / `add_ptp_link` /
+  `add_bus` are O(log n) rather than a scan (`find_module` scans one node's modules).
+* `run()` is one-shot: it posts the begin interrupts and folds the per-direction low-level link
+  statistics into the published ones, so a second call is refused with `Errc::InvalidArgument`.
 
 ## 5. Instantiation from a `.nlm` model and partitioning
 
@@ -225,6 +260,17 @@ one group. Remaining groups are merged Kruskal-style by increasing link delay un
 groups equals the requested partition count (ties broken by node index), so the smallest
 cross-partition lookahead is as large as possible. Groups are numbered in order of their lowest
 node index. The result depends only on the model, never on thread count.
+
+When partitioning pays off: the kernel runs YAWNS windows of length `Lmin` (the smallest
+cross-partition lookahead) separated by barriers, so the expected number of events per window,
+`event rate x Lmin`, must be large compared with the thread count for a speed-up. Link delays of
+tens of microseconds on a small topology give windows of a handful of events and a partitioned
+run is then many times *slower* than the sequential one (measured: 10-14x on a 28-node mixed
+topology). Use `min_cross_lookahead()` to check an assignment, or fewer partitions. This is also
+why radio nodes are kept in one partition: a positive radio lookahead would be `distance / c`
+(1 us per 300 m), and every (transmitter node, receiver node) pair would need its own kernel
+link, which is O(R^2) declarations for R radio nodes; both make a split radio cluster slower
+than a sequential one in practically every scenario.
 
 ### 5.2 Model conventions (`instantiate()`)
 * Nodes are created in model order; `x`/`y` are metres, `altitude` (Double, metres) and
@@ -240,9 +286,11 @@ node index. The result depends only on the model, never on thread count.
   links touching the node, else ptp; `channel count` (Int, default 1); per channel
   `data rate` (bit/s), `packet formats` (list of strings or comma-separated string),
   `bandwidth` (Hz), `min frequency` (Hz), `spreading code` (Int; anything else = none),
-  `power` (W), `modulation` (curve name), `processing gain` (dB), `noise figure`,
-  `ecc threshold`. A scalar applies to every channel; a list of numbers gives one value per
-  channel (the last repeats).
+  `power` (W), `modulation` (curve name, default `bpsk`), `processing gain` (dB). A scalar
+  applies to every channel; a list of numbers gives one value per channel (the last repeats).
+  `channel count` must be a positive integer (an Int, or a Double with an integral value), else
+  `Errc::Model`. `noise figure` and `ecc threshold` are receiver-*module* scalars applied to all
+  channels; a list is rejected with `Errc::Model`.
 * Process modules (`Processor`, `Queue`, `Generator`, `Sink`, `Other`) are created through the
   `ProcessRegistry`: key = process model name, or the module kind name (`"Generator"`, `"Sink"`,
   `"Queue"`, `"Processor"`, `"Other"`) when the module has no process model. The factory gets a
@@ -252,9 +300,11 @@ node index. The result depends only on the model, never on thread count.
 * Connections: `Stream` -> `add_stream` (indices as given); `StatWire` -> `add_statwire` with an
   automatic wire index (the `.nlm` validator fixes statwire indices to 0).
 * Links: `data rate` (else link model `rate_bps`; 0 = channels decide), `delay` (Double seconds,
-  or the string/enum `Distance Based`; for a bus the value is seconds per metre; else link model
-  `delay`), `distance based` (Bool), `ber` (else link model error rate when its error kind is
-  BitErrorRate), `propagation speed` / `propagation_speed` (m/s), `packet formats`, `simplex`
+  the string/enum `Distance Based`, or the numeric sentinel `>= 1e15` = distance based; for a bus
+  the value is seconds per metre; else link model `delay`; a delay that does not fit the int64
+  picosecond clock, i.e. above 9.2e6 s, or that is negative/non-finite, is `Errc::Model`),
+  `distance based` (Bool), `ber` (else link model error rate when its error kind is
+  BitErrorRate), `Propagation Speed` / `propagation speed` / `propagation_speed` (m/s), `packet formats`, `simplex`
   (Bool). Endpoint modules: the module named in `a_module`/`b_module` plus, when needed, the
   first unconnected transceiver of the other type and the same kind on that node; unnamed
   endpoints take the first unconnected transmitter/receiver of the link kind.
@@ -281,8 +331,11 @@ node index. The result depends only on the model, never on thread count.
   static; it contributes 0 (ends must share a partition) when an end has a trajectory or the
   link has a custom pipeline (whose propdel may return anything). Bus taps and all radio nodes
   are chained with 0. `attach()` refuses an assignment that splits a 0 constraint and declares
-  the kernel links with exactly the constraint delay, which the default propdel stage
-  reproduces bit for bit, so a cross-partition `Context::send(prop_delay)` is always legal.
+  the kernel links with the smallest constraint delay of each node pair, which the default
+  propdel stage reproduces bit for bit, so a cross-partition `Context::send(prop_delay)` is
+  always legal.
+* Radio interference: the per-reception `noise_accum_w` is `total - own` over the active
+  receptions of the channel (total summed in active-vector order, O(k) per arrival/departure).
 * Radio segments: the bits of a reception that have arrived by `now` are
   `size * (now - start_rx) / (end_rx - start_rx)` in 128-bit integer arithmetic; the error stage
   runs over the difference to the previous segment boundary.
@@ -302,19 +355,38 @@ node index. The result depends only on the model, never on thread count.
   a later lone transmission is accepted at exactly `1 ms + 200 m * 5 ns/m`, back-to-back
   packets do not collide, collision statwire, co-location constraint.
 * Radio: two-node received power equals Friis to 1e-12 relative, SNR equals
-  `10 log10(P / (1e-26 * B))`, arrival at `start + 8 ms + d/c`, closure/chanmatch counters;
-  low-SNR BER through the BPSK curve (errors within 5 sigma of `n * BER(4 dB)`); interference
-  lowers the segment SNR by > 30 dB; closure range, band mismatch (`Ignore`) and a moving node
-  leaving the range.
+  `10 log10(P / (k T0 B + 1e-26 B))` (~21 dB for 0.1 W over 1 km at 2.4 GHz, 20 MHz),
+  arrival at `start + 8 ms + d/c`, closure/chanmatch counters and percentages (denominators:
+  group size vs channels passing closure); low-SNR BER through the BPSK curve with a noise
+  figure derived from the corrected formula (errors within 5 sigma of `n * BER(4 dB)`); an
+  interferer of equal received power pulls the segment SINR to just below 0 dB (> 20 dB below the
+  clean ~27 dB); closure range, band mismatch (`Ignore`) and a moving node leaving the range;
+  unknown modulation refused at attach, custom curve accepted; receiver throughput counts only
+  accepted packets; the radio receiver statwires (`received power (W)`, `busy`) deliver the
+  expected Friis power and the busy/idle transitions.
+* Modulation curves: the seven standard curves are checked against committed reference BER values
+  (relative 1e-12), so a formula change or a grossly different libm fails instead of silently
+  shifting every radio result.
 * Determinism: a 16-node duplex chain with random packet sizes and BER 1e-5 produces the same
   merged trace (time, node, text, packet id), the same event count and bit-identical
-  statistics for 1, 4, 8 and 16 partitions on 1 to 8 threads.
+  statistics for 1, 4, 8 and 16 partitions on 1 to 8 threads. Partition constraints: mobile
+  ends and the radio chain give 0, static distance-based links give `d / speed`; four static radio
+  nodes share one partition, a hand-made split is refused, and the 3-partition/3-thread run
+  reproduces the sequential trace.
+* Parallel links of different delays between one node pair across partitions: the kernel
+  lookahead is the smaller delay and all packets arrive. Duplicate node names, duplicate link
+  names, empty stages, wrong-kind links, setters after attach, statistic owner collisions, a
+  second `run()` and unconnected transmitters (drop counter + trace) are covered.
 * Instantiation: `.nlm` write/load, attribute lookup and promotion rules, scenario overrides,
   trajectory and altitude, channel attributes, vector selection, run with 2 partitions;
-  options and errors; bus and radio kinds from link model / `transceiver` attribute.
+  options and errors; bus and radio kinds from link model / `transceiver` attribute; `channel
+  count` validation (1e300, 0, 1.5, strings rejected; 2.0 accepted); the 1e15 delay sentinel,
+  out-of-range delays and `Propagation Speed`; receiver-module scalars and the `bpsk` default.
 * Statistic names registered for a ptp duplex link, a 2-channel bus tap and a radio
   transceiver equal the table in §3 exactly; statistic kinds, vectors and results writing
-  through `results::RunWriter` / `RunReader`.
+  through `results::RunWriter` / `RunReader`; duplex low-level statistics merge both directions
+  bit-identically for 1 and 2 partitions; a 2000-host chain (~90k statistics) attaches in
+  well under the quadratic-registration time.
 
 ## 8. Known limitations / deviations
 * Radio `closure` default is planar range based; OPNET's default uses Earth-curvature
@@ -328,3 +400,12 @@ node index. The result depends only on the model, never on thread count.
 * Bus link `throughput` counts every transmission once (at the transmitter), not once per tap.
 * Radio receptions whose channel match is `Noise` are kept only as interference; they are not
   counted in receiver throughput or loss statistics.
+* Link `throughput` (both for ptp directions and buses) is recorded at the transmitter when a
+  transmission ends, i.e. it is the offered load of that direction; the *receiver channel*
+  throughput follows the kernel definition (accepted packets only).
+* Floating-point bit identity holds across thread counts and partitionings on one platform.
+  The radio path (Friis `pow`, `log10` for SNR, `exp`/`log` curve interpolation, `erfc`/`exp`/
+  `pow` when the textbook modulation tables are generated at start-up) and the binomial sampler
+  depend on the platform's libm; results may differ in the last bits between libm
+  implementations (glibc / musl / macOS). Point-to-point and bus timing is integer arithmetic
+  and is platform independent.
