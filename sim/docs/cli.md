@@ -300,6 +300,11 @@ what we deliberately did differently:
   front-end over libraries (`netlab` is a few lines over `netlab_cli`); the idea behind
   `etrace_dump`/`etrace_diff` (our `--trace` writes a deterministic event trace that `diff`
   compares directly).
+* **Different:** progress reporting. `op_runsim` prints a progress message every
+  `update_interval` = 500 000 *executed events*; we report every one-hundredth of the simulated
+  duration, which is what gives a usable idea of how much of the run is left. Both are
+  deterministic (neither reads a clock), and ours goes to stderr so stdout stays a clean result
+  stream.
 * **Dropped:** the implicit preference layers (`env_db`, `-ef` files, ~250 preferences, unknown
   `-name value` pairs silently becoming model attributes). Everything here is explicit and
   declared.

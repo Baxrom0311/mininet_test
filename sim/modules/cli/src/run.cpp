@@ -160,6 +160,11 @@ Result<RunOutcome> execute_run(const model::Model& m, const RunOptions& opt, con
     if (!hash) return std::unexpected(hash.error());
     out.config_hash = *hash;
 
+    // Before the run, not after it: a long simulation must not be thrown away because the output
+    // directory turns out to be unusable once it is finished.
+    if (!opt.out_dir.empty())
+        if (auto r = prepare_out_dir(opt.out_dir, opt.force); !r) return std::unexpected(r.error());
+
     const netmodel::ProcessRegistry processes = reg.netmodel_registry(opt.allow_missing_processes);
     netmodel::InstantiateOptions iopt;
     iopt.scenario = opt.scenario;
@@ -210,7 +215,6 @@ Result<RunOutcome> execute_run(const model::Model& m, const RunOptions& opt, con
     out.threads = sim.threads();
 
     if (!opt.out_dir.empty()) {
-        if (auto r = prepare_out_dir(opt.out_dir, opt.force); !r) return std::unexpected(r.error());
         results::RunMeta meta;
         meta.run_id = opt.run_id;
         meta.seed = out.seed;

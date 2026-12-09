@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -194,6 +195,21 @@ TEST_CASE("a non-empty output directory is refused unless --force") {
     CHECK(again.code == cli::ExitCode::ResultsError);
     CHECK(again.err.find("not empty") != std::string::npos);
     CHECK(run_cli({"run", model_path, "--out", out, "--force"}).code == cli::ExitCode::Ok);
+}
+
+TEST_CASE("an unusable output directory is reported before the simulation runs") {
+    TempDir tmp("run_early");
+    // A long run (10 s of simulated time at 1 packet per ms) with --out pointing at a file: the
+    // error must come back immediately, which is only possible if the directory is prepared
+    // before the run.
+    const auto model_path = write_model(chain_model(0.001, 1024, 7, 10.0), tmp / "chain.nlm");
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto r = run_cli({"run", model_path, "--out", model_path});
+    const auto elapsed = std::chrono::steady_clock::now() - t0;
+    CHECK(r.code == cli::ExitCode::ResultsError);
+    CHECK(r.err.find("not a directory") != std::string::npos);
+    // The 10 s run takes far longer than this even on a fast machine with sanitizers off.
+    CHECK(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() < 2000);
 }
 
 TEST_CASE("--format json prints a machine-readable summary") {
