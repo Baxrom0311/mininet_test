@@ -101,14 +101,18 @@ inline constexpr int TPALC_DDP_STRM_IDX = 10;
 inline constexpr int TPALC_SERVER_STANDALONE = 0;
 inline constexpr int TPALC_SERVER_LLM = 1;
 
-// Symbolic remote-address strings. The empty string is the unspecified host, which the TPAL
-// root turns into "random" with a log entry.
+// Symbolic remote-address strings, with the reference implementation's own spellings (an
+// application compares against these constants, never against a literal). An *empty* remote
+// address is not one of them: the TPAL root turns it into the random host with a log entry, the
+// way the reference's `strlen (host_spec) == 0` test does.
+// `TpalC_Host_Unspec` is a host in its own right: it is registered in the address map with the
+// invalid IP address, and a passive open names it to say "no destination yet".
 inline constexpr const char* TPALC_BROADCAST_ADDRESS = "broadcast";
 inline constexpr const char* TPALC_MPLS_BROADCAST_ADDRESS = "mpls_broadcast";
-inline constexpr const char* TpalC_Host_Unspec = "";
-inline constexpr const char* TpalC_Host_Random = "Random";
-inline constexpr const char* TpalC_Host_Random_Local = "Random Local";
-inline constexpr const char* TpalC_Host_Random_Remote = "Random Remote";
+inline constexpr const char* TpalC_Host_Unspec = "Unspecified TPAL Host";
+inline constexpr const char* TpalC_Host_Random = "Random TPAL Host";
+inline constexpr const char* TpalC_Host_Random_Local = "Random, Local TPAL Host";
+inline constexpr const char* TpalC_Host_Random_Remote = "Random, Remote TPAL Host";
 // `Address` attribute value that means "use the node name".
 inline constexpr const char* kTpalAutoAssigned = "Auto Assigned";
 // Remote TPAL address adopted by a passive session whose sender has no registered TPAL name.

@@ -27,6 +27,7 @@
 #include <string_view>
 #include <vector>
 
+#include "netlab/core/time.hpp"
 #include "netlab/packet/error.hpp"
 #include "netlab/packet/ici.hpp"
 #include "netlab/packet/packet.hpp"
@@ -35,6 +36,7 @@
 #include "netlab/process/process.hpp"
 #include "netlab/udp/constants.hpp"
 #include "netlab/udp/inet_address.hpp"
+#include "netlab/udp/log_limit.hpp"
 
 namespace netlab::udp {
 
@@ -62,6 +64,24 @@ constexpr std::int64_t transport_id_of(ObjId transport_module) {
 
 // ---- simulation-wide TPAL tables ---------------------------------------------------------------
 
+// The IP mode of a node: which address families it can reach. The reference reads it from the
+// node's IP interface table; until the ip module lands we derive it from the one primary address
+// a node states, so a node is single-family and `Dual` only appears once ip fills the map.
+enum class TpalIpMode : std::uint8_t { Unknown = 0, V4Only, V6Only, Dual };
+
+// Two nodes can talk when they share an address family.
+constexpr bool tpal_ip_modes_are_compatible(TpalIpMode a, TpalIpMode b) {
+    if (a == TpalIpMode::Unknown || b == TpalIpMode::Unknown) return true;  // nothing known: allow
+    if (a == TpalIpMode::Dual || b == TpalIpMode::Dual) return true;
+    return a == b;
+}
+
+// Every entry of the two simulation-wide tables carries the simulation time at which it was
+// written, and a reader only sees entries written *strictly before* its own simulation time
+// (section 5.1 of sim/docs/udp.md explains why). Entries published before the run - the
+// unspecified host - carry `kTpalStaticEntry`, which is earlier than any simulation time.
+inline constexpr SimTime kTpalStaticEntry = SimTime::from_ps(-1);
+
 // One entry of the service registry: a server node told TPAL that it answers `service` on
 // `port` over `protocol`, with a selection weight.
 struct TpalService {
@@ -73,6 +93,18 @@ struct TpalService {
     int server_type = TPALC_SERVER_STANDALONE;
     ObjId tpal_module = process::kInvalidObjId;
     ObjId node = process::kInvalidObjId;
+    // The subnet the serving node sits in; this is what "local" means for a random-local open
+    // (the reference's `net_id`, the parent of the parent of the tpal module).
+    ObjId subnet = process::kInvalidObjId;
+    TpalIpMode ip_mode = TpalIpMode::Unknown;
+    SimTime written = kTpalStaticEntry;  // set by add_service
+
+    // Everything the reference's duplicate test compares (all ten fields of a service record).
+    bool same_as(const TpalService& o) const {
+        return host == o.host && node == o.node && subnet == o.subnet && protocol == o.protocol &&
+               service == o.service && port == o.port && popularity == o.popularity &&
+               server_type == o.server_type && tpal_module == o.tpal_module && ip_mode == o.ip_mode;
+    }
 };
 
 // One entry of the TPAL address map: the IP addresses behind a TPAL (node) name.
@@ -82,22 +114,48 @@ struct TpalAddress {
     InetAddress ipv6;
     ObjId tpal_module = process::kInvalidObjId;
     ObjId node = process::kInvalidObjId;
+    TpalIpMode ip_mode = TpalIpMode::Unknown;
+    SimTime written = kTpalStaticEntry;  // set by register_address
 };
 
-// The two tables every TPAL in a simulation shares. Iteration order is (owning tpal module
-// objid, registration counter), never arrival order, so the order does not depend on the
-// partition count or the thread count; for a model where each node registers once at init that
-// is the order the reference implementation's chronological list has too.
+// The two tables every TPAL in a simulation shares. Two rules keep them from making a result
+// depend on how the run was partitioned:
+//   * Iteration order is (owning tpal module objid, registration counter), never arrival order;
+//     for a model where each node registers once at init that is the order the reference
+//     implementation's chronological list has too.
+//   * Every entry carries the simulation time of its write, and the lookups that model code
+//     uses take the reader's simulation time and only answer with entries written strictly
+//     earlier. Partitions may execute events of the *same* simulation time concurrently, so
+//     "has that registration happened yet" would otherwise be a question about threads; with
+//     this rule it is a question about simulation time only and has one answer for every
+//     partition and thread count.
+// The table is still guarded by a mutex: visibility is deterministic, the data structure has to
+// be safe as well.
 class TpalGlobals {
 public:
-    void register_address(TpalAddress e);
+    enum class AddrResult { Added, Replaced, Duplicate };
+
+    // Publishes one TPAL name. `at` is the simulation time of the write (kTpalStaticEntry for a
+    // table built before the run). Re-registering the same name from the same tpal module
+    // replaces the entry (an init that runs twice); a *different* module claiming a name that is
+    // already taken is `Duplicate`, which the caller reports as a fatal model error, as the
+    // reference does.
+    AddrResult register_address(TpalAddress e, SimTime at);
     // Lookups answer by value: a pointer into the table would outlive the lock, and a node's
     // init may run on another thread than the lookup.
-    std::optional<TpalAddress> address_by_name(std::string_view name) const;
-    std::optional<TpalAddress> address_by_ip(const InetAddress& ip) const;
+    std::optional<TpalAddress> address_by_name(std::string_view name, SimTime at) const;
+    // O(log N): the addresses are indexed by their text form as well. With two nodes behind one
+    // IP address the lowest TPAL name wins, which is what a scan in name order answered.
+    std::optional<TpalAddress> address_by_ip(const InetAddress& ip, SimTime at) const;
 
-    void add_service(TpalService s);
-    std::vector<TpalService> services() const;
+    void add_service(TpalService s, SimTime at);
+    std::vector<TpalService> services(SimTime at) const;
+
+    // Inspection, for tests and tools outside a run: every entry, whatever its stamp. Model
+    // code must not use these - that is what the stamped lookups above are for.
+    std::vector<TpalService> all_services() const;
+    std::optional<TpalAddress> any_address_by_name(std::string_view name) const;
+    std::optional<TpalAddress> any_address_by_ip(const InetAddress& ip) const;
     std::size_t service_count() const;
 
     void clear();
@@ -108,8 +166,11 @@ private:
         std::uint64_t seq;
         auto operator<=>(const Key&) const = default;
     };
+    std::optional<TpalAddress> addr_by_ip_locked(const InetAddress& ip, SimTime at) const;
     mutable std::mutex mu_;
     std::map<std::string, TpalAddress, std::less<>> addrs_;
+    // text form of an address -> the TPAL names behind it, in name order
+    std::map<std::string, std::vector<std::string>, std::less<>> by_ip_;
     std::map<Key, TpalService> services_;
     std::map<ObjId, std::uint64_t> seq_;
 };
@@ -214,12 +275,24 @@ public:
         ObjId objid = process::kInvalidObjId;
         int stream_idx = -1;
     };
+    // What the parent hands an interface child when it creates it: everything the child would
+    // otherwise have to discover for itself. Discovery scans every registered process of the
+    // simulation, so one scan per node (the root's) replaces the three the children made.
+    struct IntfInitArg {
+        std::string tpal_addr;
+        std::string primary_address;  // text form of the node's primary IP address, "" = none
+        ObjId trans_mod = process::kInvalidObjId;
+        int out_strm = -1;  // output stream of tpal towards the transport module
+        int in_strm = -1;   // input stream of tpal fed by the transport module
+    };
+
     // One attached transport and the interface child that drives it.
     struct TransRec {
         std::string name;
         process::ProHandle intf{};
         int stream_idx = -1;  // output stream of tpal towards the transport module
         ObjId mod_objid = process::kInvalidObjId;
+        IntfInitArg init{};  // argument memory of the child's creating invocation
     };
 
     // What an OPEN hands to the transport interface child as its argument memory.
@@ -248,11 +321,14 @@ private:
     bool cond_open() const;
     bool cond_error() const;
     bool cond_req() const;
+    bool cond_no_trans() const;
 
     // Popularity-weighted server choice over the registered services (op_dist_uniform over the
     // total weight, walked in registry order).
     std::optional<std::string> serv_select(const TransRec& trans, std::string_view host_class,
                                            std::string_view service, int port);
+    void log_write(int site, std::string text);
+    bool forward_to_transport_by_source_or_protocol();
 
     std::string tpal_addr_;
     std::vector<AppRec> apps_;
@@ -260,16 +336,19 @@ private:
     OpenArg cur_open_{};  // argument memory of the invocation in flight (stable address)
     ObjId own_mod_ = process::kInvalidObjId;
     ObjId own_node_ = process::kInvalidObjId;
-    bool node_connected_ = true;
+    ObjId own_subnet_ = process::kInvalidObjId;
+    TpalIpMode ip_mode_ = TpalIpMode::Unknown;
 
     enum class IciFmt { Unknown, Req, ServReg };
     IciFmt ici_fmt_ = IciFmt::Unknown;
     int intrpt_code_ = 0;
+    bool req_no_trans_ = false;  // the request in flight named no attached transport
     std::optional<packet::Ici> ici_;
     // A stream interrupt whose source is one of the attached transports: the interface child of
     // that transport handles it (what a stream port registration does in the reference model).
     ObjId xport_source_ = process::kInvalidObjId;
     process::ProcessorModule::LogHandle log_{};
+    LogLimiter log_lim_;
 };
 
 // UDP session interface: emulates sessions over connectionless UDP. One instance per node,
@@ -293,6 +372,13 @@ public:
         int sess_type = 0;
         int application_type = -2;
         InetAddress rem_ip;
+        // The session's own `tpal_ind` ICI, created by the OPEN with the four fields the
+        // reference writes there (Session ID, Application ID, Sess Type, Application Type) and
+        // then amended in place: `Remote Address` / `Remote Port` only when a passive session
+        // adopts its peer, `interface received` only when a datagram is delivered. Every
+        // indication of this session installs a copy of it, so an indication carries exactly
+        // what the reference's long-lived per-session ICI carries at that moment.
+        std::optional<packet::Ici> ind;
         bool open() const { return (flags & TPALC_UDP_SESS_FLAG_OPEN) != 0; }
         bool active() const { return (flags & TPALC_UDP_SESS_FLAG_ACTIVE) != 0; }
         bool passive() const { return (flags & TPALC_UDP_SESS_FLAG_ACTIVE) == 0; }
@@ -302,6 +388,10 @@ public:
     const std::vector<Session>& sessions() const { return sessions_; }
     int current_port_counter() const { return cur_assigned_port_; }
     std::int64_t open_sessions() const { return num_udp_sessions_; }
+    // How often a datagram found no session, and how often its source host was not in the TPAL
+    // address map (both log-rate-limited paths).
+    std::uint64_t no_session_datagrams() const { return no_session_; }
+    std::uint64_t unregistered_source_datagrams() const { return unregistered_source_; }
 
 private:
     void init_enter();
@@ -328,7 +418,10 @@ private:
     std::size_t index_of(SessionId id) const;
     bool check_passive_open(int local_port) const;
     void write_session_count();
-    packet::Ici make_app_ici(const Session& s) const;
+    // Installs a copy of the session's indication ICI, so the application reads the same fields
+    // the reference's per-session ICI holds.
+    void install_session_ici(const Session& s);
+    void log_write(int site, std::string text);
 
     std::vector<Session> sessions_;
     int cur_assigned_port_ = kTpalMinAssignedPort;
@@ -339,6 +432,7 @@ private:
     bool ip_addr_found_ = false;
     InetAddress local_ipv4_;
     std::string tpal_addr_;
+    std::string primary_address_;  // handed down by the parent (text form, "" = none)
 
     // The transport this interface drives, found at init through the process registry.
     ObjId trans_mod_ = process::kInvalidObjId;
@@ -354,10 +448,14 @@ private:
     std::optional<packet::Packet> inner_;    // the application packet inside it
     std::optional<packet::Ici> ici_;
     std::int32_t rcvd_iface_v4_ = kIpv4AddrInvalid;
+    // Counters of the two packet paths whose log entries are rate-limited.
+    std::uint64_t no_session_ = 0;
+    std::uint64_t unregistered_source_ = 0;
 
     Stathandle st_sessions_, st_snd_pk_, st_snd_byte_, st_snd_pk_sec_, st_snd_byte_sec_;
     Stathandle st_rcv_pk_, st_rcv_byte_, st_rcv_pk_sec_, st_rcv_byte_sec_, st_delay_;
     process::ProcessorModule::LogHandle log_{};
+    LogLimiter log_lim_;
 };
 
 }  // namespace netlab::udp
