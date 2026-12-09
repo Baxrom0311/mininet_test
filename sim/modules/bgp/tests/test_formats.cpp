@@ -4,6 +4,7 @@
 // guards rather than REQUIRE: a REQUIRE throws, and the throw would travel out through the
 // kernel's event handler.
 #include <catch2/catch_test_macros.hpp>
+#include <vector>
 
 #include "bgpfix.hpp"
 
@@ -185,6 +186,102 @@ TEST_CASE("7.4 the UPDATE builder sets the total size and owns its payload") {
         message_destroy(*pk);
         CHECK(update_payload_live_count() == before);
     });
+}
+
+// ---- RFC known-answer vectors -------------------------------------------------------------------
+// Where the reference agrees with the standard the numbers below are the standard's; where it
+// disagrees, the test pins BOTH, so the deviation table of spec 18 stays honest.
+
+TEST_CASE("RFC 4271 known answers: the header and the OPEN are 19 and 29 octets") {
+    // RFC 4271 section 4.1: Marker 16 octets, Length 2, Type 1 -> 19 octets.
+    CHECK(kHeaderBits / 8 == 19);
+    // RFC 4271 section 4.2: an OPEN with no optional parameters is 19 + 10 = 29 octets. The
+    // reference gets there differently -- 2 octets of Version and nothing for the optional
+    // parameter length instead of 1 and 1 -- so the totals coincide by accident (7.3).
+    CHECK(kOpenBits / 8 == 29);
+    // RFC 4271 section 4.4: a KEEPALIVE is the header alone.
+    CHECK(kKeepaliveBits / 8 == 19);
+    // RFC 4271 section 4.3: an UPDATE's fixed part is the header plus two 2-octet lengths = 23.
+    CHECK(kUpdateFixedBits / 8 == 23);
+    // RFC 4271 section 4.5: NOTIFICATION is the header plus 1 + 1 + data. The reference's data
+    // field is a fixed 19 octets, so every NOTIFICATION is 40 octets (7.5).
+    CHECK(kNotificationBits / 8 == 40);
+    CHECK((kHeaderBits + 8 + 8 + 152) / 8 == 40);
+}
+
+TEST_CASE("RFC 4271 known answers: the message type codes the reference does NOT use") {
+    // RFC 4271 section 4.1: OPEN 1, UPDATE 2, NOTIFICATION 3, KEEPALIVE 4.
+    struct Row {
+        PacketType ours;
+        int rfc;
+    };
+    const std::vector<Row> rows = {
+        {PacketType::Open, 1},
+        {PacketType::Update, 2},
+        {PacketType::Notification, 3},
+        {PacketType::KeepAlive, 4},
+    };
+    int agree = 0;
+    for (const Row& r : rows) {
+        if (static_cast<int>(r.ours) == r.rfc) ++agree;
+    }
+    // Only OPEN agrees: UPDATE and KEEPALIVE are swapped and NOTIFICATION is 4 instead of 3.
+    CHECK(agree == 1);
+    CHECK(static_cast<int>(PacketType::Open) == 1);
+    CHECK(static_cast<int>(PacketType::Update) == 3);
+    CHECK(static_cast<int>(PacketType::KeepAlive) == 2);
+    CHECK(static_cast<int>(PacketType::Notification) == 4);
+}
+
+TEST_CASE("RFC known answers: the AS-path segment codes and the well-known communities") {
+    // RFC 4271 section 4.3: AS_SET 1, AS_SEQUENCE 2. RFC 5065: AS_CONFED_SEQUENCE 3,
+    // AS_CONFED_SET 4. The reference's ordinals are its own enum, not the wire codes (2.5).
+    CHECK(static_cast<int>(PathSegType::AsSet) == 0);
+    CHECK(static_cast<int>(PathSegType::AsSequence) == 1);
+    CHECK(static_cast<int>(PathSegType::AsConfedSet) == 2);
+    CHECK(static_cast<int>(PathSegType::AsConfedSequence) == 3);
+
+    // RFC 1997: NO_EXPORT 0xFFFFFF01, NO_ADVERTISE 0xFFFFFF02, NO_EXPORT_SUBCONFED 0xFFFFFF03,
+    // and the "Internet" community 0.
+    CHECK(BGPC_COMMUNITY_NO_EXPORT == 0xFFFFFF01u);
+    CHECK(BGPC_COMMUNITY_NO_ADVERTISE == 0xFFFFFF02u);
+    CHECK(BGPC_COMMUNITY_NO_EXPORT_SUBCONFED == 0xFFFFFF03u);
+    CHECK(BGPC_COMMUNITY_INTERNET == 0u);
+    // Stored with the 0xFFFF tag that marks a 32-bit community (8.5).
+    CHECK(std_community_value(kNoExport) == BGPC_COMMUNITY_NO_EXPORT);
+    CHECK(std_community_value(kNoAdvertise) == BGPC_COMMUNITY_NO_ADVERTISE);
+    CHECK(std_community_value(kNoExportSubconfed) == BGPC_COMMUNITY_NO_EXPORT_SUBCONFED);
+
+    // RFC 4271 section 4.3: ORIGIN is IGP 0, EGP 1, INCOMPLETE 2 -- here the reference and the
+    // standard agree, and decision step 5 relies on the ordering.
+    CHECK(static_cast<int>(PathOrigin::Igp) == 0);
+    CHECK(static_cast<int>(PathOrigin::Egp) == 1);
+    CHECK(static_cast<int>(PathOrigin::Incomplete) == 2);
+
+    // RFC 4760 / 4364: the AFI and SAFI values the multiprotocol block carries.
+    CHECK(BGPC_AFI_IPV4 == 1);
+    CHECK(BGPC_AFI_IPV6 == 2);
+    CHECK(BGPC_SAFI_UNICAST == 1);
+    CHECK(BGPC_SAFI_VPNV4 == 128);
+}
+
+TEST_CASE("RFC 4271 known answers: the error codes the reference does NOT send") {
+    // RFC 4271 section 4.5: 1 Message Header Error, 2 OPEN Message Error, 3 UPDATE Message
+    // Error, 4 Hold Timer Expired, 5 Finite State Machine Error, 6 Cease. The reference's
+    // ordinals are the RFC's 1..5 shifted down by one, and 5..8 are its own inventions (2.5).
+    CHECK(static_cast<int>(ErrorCode::MessageHeader) == 0);
+    CHECK(static_cast<int>(ErrorCode::OpenMessage) == 1);
+    CHECK(static_cast<int>(ErrorCode::UpdateMessage) == 2);
+    CHECK(static_cast<int>(ErrorCode::HoldTimeExpiry) == 3);
+    CHECK(static_cast<int>(ErrorCode::Fsm) == 4);
+    CHECK(static_cast<int>(ErrorCode::MaxRetries) == 5);
+    CHECK(static_cast<int>(ErrorCode::TcpAbort) == 6);
+    CHECK(static_cast<int>(ErrorCode::FastFallover) == 7);
+    CHECK(static_cast<int>(ErrorCode::Cease) == 8);
+    // RFC 4271's Cease is 6; the reference writes 8 on the wire (7.5.1).
+    CHECK(static_cast<int>(ErrorCode::Cease) != 6);
+    // And the RFC's reserved port.
+    CHECK(BGPC_TCP_RESERVED_PORT == 179);
 }
 
 TEST_CASE("20.13 test 77 a withdrawal-only UPDATE has no path attributes") {

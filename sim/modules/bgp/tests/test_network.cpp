@@ -384,3 +384,104 @@ TEST_CASE("20.11 test 74 the converged tables do not depend on the seed") {
         CHECK(run_with_seed(seed) == reference);
     }
 }
+
+TEST_CASE("a four-router line converges one hop per link delay, with a hand-computed time") {
+    // r1 -- r2 -- r3 -- r4, one AS each, every link 10 ms, and ONLY r1 originates a prefix. Each
+    // router therefore sends exactly one UPDATE in its whole life -- the one that carries that
+    // prefix onwards -- and each downstream router receives exactly one, so the propagation time
+    // per hop is observable without ambiguity.
+    //
+    // Hand-computed: the prefix needs three hops to reach r4, so the convergence time from r1's
+    // UPDATE to r4's is 3 x 10 ms = 30 ms, and the AS path grows by exactly one hop per link.
+    BgpNet net;
+    const std::vector<std::tuple<std::string, std::string, AsNumber>> rows = {
+        {"r1", "10.0.0.1", 65001}, {"r2", "10.0.0.2", 65002},
+        {"r3", "10.0.0.3", 65003}, {"r4", "10.0.0.4", 65004},
+    };
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        BgpSetup s = speaker_setup(std::get<2>(rows[i]),
+                                   i == 0 ? std::vector<std::string>{"192.168.0.0/16"}
+                                          : std::vector<std::string>{});
+        s.config.router.start_time = 1.0;
+        if (i > 0) {
+            s.config.neighbors.push_back(peer_row(std::get<1>(rows[i - 1]), std::get<2>(rows[i - 1])));
+        }
+        if (i + 1 < rows.size()) {
+            s.config.neighbors.push_back(peer_row(std::get<1>(rows[i + 1]), std::get<2>(rows[i + 1])));
+        }
+        net.add(std::get<0>(rows[i]), std::get<1>(rows[i]), std::move(s));
+    }
+    for (std::size_t i = 0; i + 1 < rows.size(); ++i) {
+        net.link(std::get<0>(rows[i]), std::get<0>(rows[i + 1]), SimTime::from_ms(10));
+    }
+    net.wake_all();
+    REQUIRE(net.run(120.0));
+
+    // Every session is up: the two middle routers have two each.
+    CHECK(net.established("r1") == 1);
+    CHECK(net.established("r2") == 2);
+    CHECK(net.established("r3") == 2);
+    CHECK(net.established("r4") == 1);
+
+    // The hand-computed routing table: one entry per router, the AS path growing by one hop and
+    // the next hop always the upstream neighbour.
+    const std::vector<std::tuple<std::string, std::string, std::string, int>> expected = {
+        {"r2", "65001", "10.0.0.1", 1},
+        {"r3", "65002 65001", "10.0.0.2", 2},
+        {"r4", "65003 65002 65001", "10.0.0.3", 3},
+    };
+    for (const auto& [name, path, hop, length] : expected) {
+        INFO("at " << name);
+        LocalSystemInfo* l = net.local(name);
+        REQUIRE(l != nullptr);
+        REQUIRE(l->loc_rib.size() == 1);
+        const RteEntryPtr* e = find(*l, "192.168.0.0/16");
+        REQUIRE(e != nullptr);
+        CHECK(as_path_str_create((*e)->attrs()) == path);
+        CHECK((*e)->attrs().next_hop == nh(hop));
+        CHECK((*e)->attrs().as_path_length == length);
+        CHECK((*e)->admin == 20);
+    }
+    // r1 keeps only its own `network` route and never hears the prefix back.
+    LocalSystemInfo* l1 = net.local("r1");
+    REQUIRE(l1 != nullptr);
+    CHECK(l1->loc_rib.size() == 1);
+    CHECK((*find(*l1, "192.168.0.0/16"))->local_adv_receive_peer_id == -1);
+
+    // Exactly one UPDATE sent per router that has something to pass on, and exactly one received
+    // per downstream router.
+    for (const char* name : {"r1", "r2", "r3"}) {
+        INFO("sent at " << name);
+        CHECK(net.stat_events(name, "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES) == 1);
+    }
+    CHECK(net.stat_events("r4", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES) == 0);
+    for (const char* name : {"r2", "r3", "r4"}) {
+        INFO("received at " << name);
+        CHECK(net.stat_events(name, "BGP.Traffic Received (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES) == 1);
+    }
+    CHECK(net.stat_events("r1", "BGP.Traffic Received (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES) == 0);
+
+    // The hand-computed hop time: each UPDATE is received exactly one link delay after it was
+    // sent, and the whole three-hop convergence takes 30 ms.
+    const auto first_nonzero = [&net](const char* name, std::string_view stat, int index) {
+        for (const process::Sample& s : net.stat(name, stat, index)) {
+            if (s.value != 0.0) return s.time;
+        }
+        return SimTime::max();
+    };
+    const SimTime sent1 = first_nonzero("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES);
+    const SimTime recv2 = first_nonzero("r2", "BGP.Traffic Received (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES);
+    const SimTime sent2 = first_nonzero("r2", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES);
+    const SimTime recv3 = first_nonzero("r3", "BGP.Traffic Received (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES);
+    const SimTime sent3 = first_nonzero("r3", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES);
+    const SimTime recv4 = first_nonzero("r4", "BGP.Traffic Received (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES);
+    CHECK(recv2 - sent1 == SimTime::from_ms(10));
+    CHECK(recv3 - sent2 == SimTime::from_ms(10));
+    CHECK(recv4 - sent3 == SimTime::from_ms(10));
+    // Each router forwards inside the event that delivered the UPDATE, so there is no processing
+    // time to add and the whole convergence is three link delays.
+    CHECK(sent2 == recv2);
+    CHECK(sent3 == recv3);
+    CHECK(recv4 - sent1 == SimTime::from_ms(30));
+    CHECK(update_payload_live_count() == 0);
+}
