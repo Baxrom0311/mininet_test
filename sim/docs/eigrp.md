@@ -154,7 +154,7 @@ completely silent after it. The acceptance tests disable it, as the spec's pream
 
 ## Tests
 
-`netlab_eigrp_tests`, 90 cases. The acceptance tests of §21 are named after their numbers.
+`netlab_eigrp_tests`, 102 cases. The acceptance tests of §21 are named after their numbers.
 
 | File | What it covers |
 |---|---|
@@ -168,6 +168,7 @@ completely silent after it. The acceptance tests disable it, as the spec's pream
 | `test_acceptance.cpp` | convergence on a chain and a six-router mesh with hand-computed metrics and hand-computed convergence times, the query/reply cycle on a real topology (21.5, 21.13, 21.40, 21.42) |
 | `test_determinism.cpp` | 21.41 |
 | `test_modes.cpp` | the IGRP metric (§7.7), the reliable transport, stub routing, the RFC external TLV, several ASes on one node |
+| `test_deviations.cpp` | one case per switch of §19 the other files do not already exercise both ways |
 
 Auto summary is switched off in the convergence topologies, because 10.x LANs with 172.16.x links
 put every node on a class boundary and the summaries would replace the component advertisements;
@@ -186,6 +187,14 @@ summarisation has its own tests.
   so a per-AS statistic is never silently absent for an AS index beyond the declared dimension; the
   "only if collected" behaviour of `EIGRP AS.Routing Table Size` is driven by a configuration flag
   instead.
+* **The metric component file is not read from disk.** `MetricComponentTable::parse` is the GDF
+  parser spec 20.5 asks for and `MetricComponentTable::shipped()` is the shipped file's seven rows
+  as a built-in default, with a test for each; what is missing is the step that opens the file the
+  `EIGRP Metric Component Specification File` attribute names (`op_prg_gdf_read` is unimplemented
+  in `process`, and no such file exists in this repository). A caller that wants another table
+  sets `NodeConfig::metric_table` directly. The reference ends the simulation when the file is
+  missing or empty; here the built-in table is used instead, which is why no scenario can fail
+  for that reason.
 * **`oms_routing_convergence_register` has no equivalent.** The four convergence statistic names are
   registered directly and the two trigger sites of §17.3 are reproduced exactly, but the shared
   convergence machinery OSPF, RIP and BGP will also want belongs in `ip` or a small `oms` module and
