@@ -6,6 +6,7 @@ add_library(netlab_rtesupport
     src/table_default.cpp
     src/table_redist.cpp
     src/redist_metric.cpp
+    src/redist_config.cpp
     src/connected.cpp
     src/policy.cpp
     src/attributes.cpp
