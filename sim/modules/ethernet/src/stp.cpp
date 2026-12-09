@@ -78,9 +78,6 @@ bool BridgeProtocolEntity::c_bpdu_service_start() const {
     return invoke_mode() == process::InvokeMode::Direct && !op_subq_empty(0).value_or(true);
 }
 bool BridgeProtocolEntity::c_queue_empty() const { return op_subq_empty(0).value_or(true); }
-bool BridgeProtocolEntity::c_failrec() const {
-    return intrpt().type == IntrptType::Fail || intrpt().type == IntrptType::Recover;
-}
 
 void BridgeProtocolEntity::log(std::string line) const { module().network().log_at(module(), std::move(line)); }
 double BridgeProtocolEntity::now_s() const { return op_sim_time_sec().value_or(0.0); }

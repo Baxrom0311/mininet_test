@@ -71,7 +71,6 @@ private:
     // conditions
     bool c_unconnected() const;
     bool c_full_duplex() const;
-    bool c_not_full_duplex() const;
     bool c_frame_arrival() const;
     bool c_queue_empty() const;
     bool c_deference_off() const;
@@ -83,8 +82,6 @@ private:
     bool c_jam_end() const;
     bool c_backoff_end() const;
     bool c_excess_or_late() const;
-    bool c_default_entry();   // executive: reentry := 0
-    bool c_default_reentry();  // executive: reentry := 1
 
     // helpers
     void register_statistics();

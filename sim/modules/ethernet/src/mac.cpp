@@ -379,7 +379,6 @@ bool EthernetMac::deference() const {
 
 bool EthernetMac::c_unconnected() const { return mode_ == OpMode::NotConnected; }
 bool EthernetMac::c_full_duplex() const { return mode_ == OpMode::FullDuplex; }
-bool EthernetMac::c_not_full_duplex() const { return mode_ != OpMode::FullDuplex; }
 bool EthernetMac::c_deference_off() const { return !deference(); }
 bool EthernetMac::c_deference_on() const { return deference(); }
 
@@ -429,14 +428,6 @@ bool EthernetMac::c_backoff_end() const {
 }
 bool EthernetMac::c_excess_or_late() const {
     return tx_comp_status_ == kStatusExcessColl || tx_comp_status_ == kStatusLateColl;
-}
-bool EthernetMac::c_default_entry() {
-    reentry_ = 0;
-    return true;
-}
-bool EthernetMac::c_default_reentry() {
-    reentry_ = 1;
-    return true;
 }
 
 // ---- common interrupt handling ----------------------------------------------------------------

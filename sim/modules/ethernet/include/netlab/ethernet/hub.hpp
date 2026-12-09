@@ -61,7 +61,6 @@ private:
     bool c_rx_busy_high() const;
     bool c_rx_busy_low() const;
     bool c_frm_arrvl() const;
-    bool c_rx_busy_low_more() const;
     bool c_rx_busy_low_last() const;
     bool c_self() const;
 

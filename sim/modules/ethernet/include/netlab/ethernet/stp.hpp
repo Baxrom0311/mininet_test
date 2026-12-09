@@ -95,7 +95,6 @@ private:
     bool c_bpdu_service_start() const;
     bool c_timer() const;
     bool c_queue_empty() const;
-    bool c_failrec() const;
 
     // --- 802.1D procedures
     void initialize_port(StpPort& p);
