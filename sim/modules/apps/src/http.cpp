@@ -130,14 +130,11 @@ void HttpClient::send_batch() {
         if (close_cmd && i + 1 == batch_.object_bytes.size()) r.command = kCmdClose;
         auto pk = gna_pk_create(r);
         if (!pk) continue;
-        traffic_.sent_bytes.write_rate(static_cast<double>(kp::op_pk_total_size_get(*pk).value_or(0)) / 8.0);
+        traffic_.on_sent(kp::op_pk_total_size_get(*pk).value_or(0));
         auto segments = SegmentBuffer::split(*pk, a.node->segment_bits);
         (void)kp::op_pk_destroy(*pk);
         if (!segments) continue;
-        for (auto& seg : *segments) {
-            traffic_.sent_packets.write_rate(1.0);
-            (void)tpal::session_send(std::move(seg.pk), a.node->tpal_out_stream, *ici_);
-        }
+        for (auto& seg : *segments) (void)tpal::session_send(std::move(seg.pk), a.node->tpal_out_stream, *ici_);
     }
 }
 
@@ -145,7 +142,6 @@ void HttpClient::arrival() {
     const NamAppl& a = *mem_->appl;
     auto pk = kp::op_pk_get(kp::op_intrpt_strm().value_or(0));
     if (!pk) return;
-    const std::uint64_t bits = kp::op_pk_total_size_get(*pk).value_or(0);
     auto head = gna_header(*pk);
     if (head && head->command == kCmdCloseConfirm) {
         // The connection close is driven by the manager and by the CLOSE command; the
@@ -153,11 +149,11 @@ void HttpClient::arrival() {
         (void)kp::op_pk_destroy(*pk);
         return;
     }
-    traffic_.on_received(bits);
     const SimTime now = kp::op_sim_time().value_or(SimTime{});
-    const SimTime stamp = kp::op_pk_stamp_time_get(*pk).value_or(now);
     auto complete = reassembly_.insert(session_, std::move(*pk), a.node->segment_bits);
     if (!complete) return;
+    traffic_.on_received(kp::op_pk_total_size_get(*complete).value_or(0));
+    const SimTime stamp = kp::op_pk_stamp_time_get(*complete).value_or(now);
     (void)kp::op_pk_destroy(*complete);
     object_rt_.write((now - stamp).seconds());
     downloaded_objects_.write(1.0);

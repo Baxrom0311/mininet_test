@@ -212,11 +212,17 @@ TEST_CASE("video conferencing: frame rate, frame size and segmentation", "[media
     for (double v : bytes)
         if (v == 17280) ++frames;
     CHECK(frames >= 9);
+    // one application-level sample per frame (plus the SETUP packet), and three TPAL packets
+    // per frame one layer down
     const auto pkts = sc.stat(sc.client.app, "Video Calling Party.Traffic Sent (packets/sec)", 0);
-    int segments = 0;
+    int app_packets = 0;
     for (const auto& s : pkts)
-        if (s.value == 1) ++segments;
-    CHECK(segments == 3 * frames + 1);  // + the SETUP packet
+        if (s.value == 1) ++app_packets;
+    CHECK(app_packets == frames + 1);
+    int segments = 0;
+    for (double v : sc.values(sc.client.tpal, "DDP.Session Send Rate (packets)"))
+        if (v == 1) ++segments;
+    CHECK(segments == 3 * frames + 1);
     // the called party mirrors the stream
     const auto called = sc.values(sc.server.app, "Video Called Party.Traffic Sent (bytes/sec)", 0);
     int called_frames = 0;
@@ -249,11 +255,10 @@ TEST_CASE("VCR quality video is segmented into 32 packets per frame", "[media][v
     for (double v : bytes)
         if (v == 253440) ++frames;
     REQUIRE(frames >= 1);
-    const auto pkts = sc.stat(sc.client.app, "Video Calling Party.Traffic Sent (packets/sec)", 0);
     int segments = 0;
-    for (const auto& s : pkts)
-        if (s.value == 1) ++segments;
-    CHECK(segments == 32 * frames + 1);  // + the SETUP packet
+    for (double v : sc.values(sc.client.tpal, "DDP.Session Send Rate (packets)"))
+        if (v == 1) ++segments;
+    CHECK(segments == 32 * frames + 1);  // 31 x 64000 + 43520 bits per frame, plus the SETUP
 }
 
 TEST_CASE("the offered load of a silence-suppressed G.711 call is the duty cycle times 64 kbps",

@@ -632,16 +632,13 @@ void VideoMgr::send_enter() {
     auto pk = gna_pk_create(r);
     if (!pk) return;
     const std::uint64_t bits = kp::op_pk_total_size_get(*pk).value_or(0);
-    traffic_.sent_bytes.write_rate(static_cast<double>(bits) / 8.0);
-    node_traffic_.sent_bytes.write_rate(static_cast<double>(bits) / 8.0);
+    // one sample per frame, before segmentation (spec 10.2)
+    traffic_.on_sent(bits);
+    node_traffic_.on_sent(bits);
     auto segments = SegmentBuffer::split(*pk, a.node->segment_bits);
     (void)kp::op_pk_destroy(*pk);
     if (segments)
-        for (auto& seg : *segments) {
-            traffic_.sent_packets.write_rate(1.0);
-            node_traffic_.sent_packets.write_rate(1.0);
-            (void)tpal::session_send(std::move(seg.pk), a.node->tpal_out_stream, *ici_);
-        }
+        for (auto& seg : *segments) (void)tpal::session_send(std::move(seg.pk), a.node->tpal_out_stream, *ici_);
     double next = interarrival_.present() ? interarrival_.positive().value_or(-1) : -1;
     if (next <= 0) return;
     if (background_ > 0) {
@@ -710,11 +707,11 @@ void VideoMgr::receive_enter() {
         }
         return;
     }
-    traffic_.on_received(bits);
-    node_traffic_.on_received(bits);
-    const SimTime stamp = kp::op_pk_stamp_time_get(*pk).value_or(now);
     auto complete = reassembly_.insert(session_, std::move(*pk), a.node->segment_bits);
     if (!complete) return;
+    traffic_.on_received(kp::op_pk_total_size_get(*complete).value_or(0));
+    node_traffic_.on_received(kp::op_pk_total_size_get(*complete).value_or(0));
+    const SimTime stamp = kp::op_pk_stamp_time_get(*complete).value_or(now);
     (void)kp::op_pk_destroy(*complete);
     const double e2e = (now - stamp).seconds();
     e2e_sum_ += e2e;

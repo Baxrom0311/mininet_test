@@ -153,14 +153,13 @@ void StdClient::established() {
     for (const GnaRequest& r : mem_->requests) {
         auto pk = gna_pk_create(r);
         if (!pk) continue;
-        traffic_.sent_bytes.write_rate(static_cast<double>(kp::op_pk_total_size_get(*pk).value_or(0)) / 8.0);
+        // The traffic statistics count the whole application packet, once, before it is
+        // segmented (spec 9.1); only the server counts packets per segment.
+        traffic_.on_sent(kp::op_pk_total_size_get(*pk).value_or(0));
         auto segments = SegmentBuffer::split(*pk, a.node->segment_bits);
         (void)kp::op_pk_destroy(*pk);
         if (!segments) continue;
-        for (auto& seg : *segments) {
-            traffic_.sent_packets.write_rate(1.0);
-            (void)tpal::session_send(std::move(seg.pk), a.node->tpal_out_stream, *ici_);
-        }
+        for (auto& seg : *segments) (void)tpal::session_send(std::move(seg.pk), a.node->tpal_out_stream, *ici_);
     }
 }
 
@@ -168,14 +167,9 @@ void StdClient::arrival() {
     const NamAppl& a = *mem_->appl;
     auto pk = kp::op_pk_get(kp::op_intrpt_strm().value_or(0));
     if (!pk) return;
-    const std::uint64_t bits = kp::op_pk_total_size_get(*pk).value_or(0);
     auto head = gna_header(*pk);
     const bool close_confirm = head && head->command == kCmdCloseConfirm;
-    if (!close_confirm) {
-        traffic_.on_received(bits);
-        if (mem_->size_stat == ClientMem::SizeStat::DownloadFilePerSegment)
-            size_download_.write(static_cast<double>(bits) / 8.0);
-    }
+    // Statistics are written for the complete application packet, after reassembly (spec 9.1).
     auto complete = reassembly_.insert(session_, std::move(*pk), a.node->segment_bits);
     if (!complete) return;
     if (close_confirm && !closing_) {
@@ -183,6 +177,12 @@ void StdClient::arrival() {
         (void)kp::op_pk_destroy(*complete);
         (void)tpal::session_close(a.node->tpal_module, *ici_);
         return;
+    }
+    const std::uint64_t bits = kp::op_pk_total_size_get(*complete).value_or(0);
+    if (!close_confirm) {
+        traffic_.on_received(bits);
+        if (mem_->size_stat == ClientMem::SizeStat::DownloadFile)
+            size_download_.write(static_cast<double>(bits) / 8.0);
     }
     (void)kp::op_pk_destroy(*complete);
 }
@@ -315,7 +315,7 @@ void StdManager::spawn_ftp() {
         r.bytes = kFtpGetRequestBytes;
         r.response_bytes = file_size;
         mem.response_time = ClientMem::ResponseTime::Download;
-        mem.size_stat = ClientMem::SizeStat::DownloadFilePerSegment;
+        mem.size_stat = ClientMem::SizeStat::DownloadFile;
     } else {
         r.bytes = file_size;
         r.response_bytes = kFtpPutResponseBytes;
@@ -578,19 +578,13 @@ void TransactionMgr::transaction_enter() {
     auto pk = gna_pk_create(r);
     if (!pk) return;
     const std::uint64_t bits = kp::op_pk_total_size_get(*pk).value_or(0);
-    traffic_.sent_bytes.write_rate(static_cast<double>(bits) / 8.0);
-    if (kind_ == Kind::Database) {
-        const TrafficStats& t = r.type_of_request == kReqEntry ? traffic_entry_ : traffic_query_;
-        t.sent_bytes.write_rate(static_cast<double>(bits) / 8.0);
-        t.sent_packets.write_rate(1.0);
-    }
+    traffic_.on_sent(bits);
+    if (kind_ == Kind::Database)
+        (r.type_of_request == kReqEntry ? traffic_entry_ : traffic_query_).on_sent(bits);
     auto segments = SegmentBuffer::split(*pk, a.node->segment_bits);
     (void)kp::op_pk_destroy(*pk);
     if (segments)
-        for (auto& seg : *segments) {
-            traffic_.sent_packets.write_rate(1.0);
-            (void)tpal::session_send(std::move(seg.pk), a.node->tpal_out_stream, *ici_);
-        }
+        for (auto& seg : *segments) (void)tpal::session_send(std::move(seg.pk), a.node->tpal_out_stream, *ici_);
     const SimTime now = kp::op_sim_time().value_or(SimTime{});
     const double gap = positive_outcome(interarrival_, -1);
     if (gap > 0) {
@@ -603,7 +597,6 @@ void TransactionMgr::response_enter() {
     const NamAppl& a = *appl_;
     auto pk = kp::op_pk_get(kp::op_intrpt_strm().value_or(0));
     if (!pk) return;
-    const std::uint64_t bits = kp::op_pk_total_size_get(*pk).value_or(0);
     auto head = gna_header(*pk);
     const SimTime now = kp::op_sim_time().value_or(SimTime{});
     if (head && head->command == kCmdCloseConfirm) {
@@ -614,20 +607,22 @@ void TransactionMgr::response_enter() {
         }
         return;
     }
+    // Everything is measured on the complete application packet (spec 9.4, 9.5).
+    auto complete = reassembly_.insert(session_, std::move(*pk), a.node->segment_bits);
+    if (!complete) return;
+    const std::uint64_t bits = kp::op_pk_total_size_get(*complete).value_or(0);
     traffic_.on_received(bits);
-    const SimTime stamp = kp::op_pk_stamp_time_get(*pk).value_or(now);
+    const SimTime stamp = kp::op_pk_stamp_time_get(*complete).value_or(now);
     const double rt = (now - stamp).seconds();
     if (kind_ == Kind::Database) {
         const bool entry = head && head->type_of_request == kReqEntry;
-        const TrafficStats& t = entry ? traffic_entry_ : traffic_query_;
-        t.on_received(bits);
+        (entry ? traffic_entry_ : traffic_query_).on_received(bits);
         (entry ? rt_entry_ : rt_query_).write(rt);
         if (!entry) tx_size_query_.write(static_cast<double>(bits) / 8.0);
     } else {
         rt_.write(rt);
     }
-    auto complete = reassembly_.insert(session_, std::move(*pk), a.node->segment_bits);
-    if (complete) (void)kp::op_pk_destroy(*complete);
+    (void)kp::op_pk_destroy(*complete);
 }
 
 void TransactionMgr::send_close_enter() {

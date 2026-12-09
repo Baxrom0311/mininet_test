@@ -525,11 +525,12 @@ void ClsvrMgr::arrival_enter() {
         (void)kp::op_pk_destroy(*pk);
         return;
     }
-    // per-segment arrival statistics, then reassembly (spec 6.2, 7.6)
-    const std::uint64_t bits = kp::op_pk_total_size_get(*pk).value_or(0);
-    if (s->service < services_.size()) services_[s->service].traffic.on_received(bits);
+    // The arrival statistics count the complete application packet, after reassembly: only the
+    // response path counts packets per segment (spec 7.6, verified in the installation).
     auto complete = reassembly_.insert(s->id, std::move(*pk), info_.segment_bits);
     if (!complete) return;
+    if (s->service < services_.size())
+        services_[s->service].traffic.on_received(kp::op_pk_total_size_get(*complete).value_or(0));
     process_request(*s, std::move(*complete));
 }
 

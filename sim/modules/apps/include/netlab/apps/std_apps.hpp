@@ -26,7 +26,7 @@ struct ClientMem {
     std::string global_group;  // global statistic group, e.g. "Ftp"
     std::vector<GnaRequest> requests;  // sent, in order, when the session is established
     enum class ResponseTime : std::uint8_t { None, Download, Upload } response_time = ResponseTime::None;
-    enum class SizeStat : std::uint8_t { None, UploadFile, DownloadFilePerSegment, PrintFile } size_stat =
+    enum class SizeStat : std::uint8_t { None, UploadFile, DownloadFile, PrintFile } size_stat =
         SizeStat::None;
     double file_size = 0;
 };

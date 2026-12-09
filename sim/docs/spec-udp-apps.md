@@ -531,8 +531,13 @@ is expressed in **bits** (module attribute unit `bits`, default `64,000` = 8,000
 If larger, the packet is pushed through a segmentation buffer and segments of exactly the segment size
 in bits are removed (last one smaller), e.g. a 50,000-byte FTP file = 400,000 bits -> six 64,000-bit
 segments + one 16,000-bit segment = 7 packets; each segment's field 0 (`service type`) is set so the server can classify it. Receivers
-reassemble with a reassembly buffer and only process the complete packet. Statistics count bytes of
-every segment and packets per segment on the sender; the server counts packets per segment as well.
+reassemble with a reassembly buffer and only process the complete packet. Statistics are written for
+the complete application packet on both ends - the client calls its `sent_traffic_stats_write`
+*before* segmenting (one bytes sample of the whole packet and one packets sample of 1) and its
+`received_traffic_stats_write` only for the reassembled packet; the server does the same on arrival.
+The one exception is the server's response path, which writes `Bytes_Sent` once for the whole
+response and `Pkts_Sent` once per segment `[F: gna_ftp_cli.pr.c, gna_database_mgr.pr.c,
+gna_video_calling_mgr.pr.c, gna_http_cli.pr.c, gna_clsvr_mgr.pr.c svc_compl]` `[corrected]`.
 `[F: gna_database_mgr.pr.c app_pk_to_tpal_send; gna_clsvr_mgr.pr.c svc_compl/arrival]`
 
 ### 6.3 Well-known service ports and names
@@ -730,7 +735,8 @@ Arrival: segments are reassembled; a complete packet yields `command`, size, `ty
   overhead > 0, else constant 0. Custom application: `response delay` field unless negative ("Use Server
   CPU" -> CPU formula with the response size); an application with a back-end custom application has
   service time 0. A service time that ends after the simulation end writes a warning log.
-- Statistics on arrival: `Bytes_Rcvd` (size/8) and `Pkts_Rcvd` (per segment; see 6.2).
+- Statistics on arrival: `Bytes_Rcvd` (size/8) and `Pkts_Rcvd`, both once per **complete**
+  (reassembled) request, not per segment `[corrected]`.
 - If (service time >= 0 or command != 0) and a response exists: a job {service time, response count,
   response packet, command, arrival time} is appended to the session job list and inserted in the CPU
   resource (`Oms_Resource_Job_Insert`, service time = computed) — the CPU module decides when it
@@ -883,7 +889,10 @@ CLOSED; close has no outgoing transition and destroys the process) `[F: gna_ftp_
 - On ESTAB: GET -> request of `FTP_GET_REQUEST_SIZE` = 512 bytes with response count 1, response size =
   file size, command CLOSE. PUT -> request = file size bytes, response count 1, response size
   `FTP_PUT_RESPONSE_SIZE` = 512, command CLOSE; `Upload File Size (bytes)` = file size.
-- Each received data packet (GET): `Download File Size (bytes)` = packet bytes (per segment).
+- Each received data packet (GET): `Download File Size (bytes)` = the bytes of the complete
+  (reassembled) packet, i.e. the file size, once per transfer - not once per segment
+  `[F: gna_ftp_cli.pr.c: received_traffic_stats_write runs only when the reassembly buffer
+  completed a packet]` `[corrected]`.
 - On TPAL `IND_CLOSE`: `Download Response Time (sec)` (GET) or `Upload Response Time (sec)` (PUT) =
   now - time the session open was requested (includes transport connection set-up and tear-down).
 - Statistics (`Client Ftp`, dimensioned): `Traffic Sent (bytes/sec)`, `Traffic Sent (packets/sec)`,
@@ -1715,8 +1724,10 @@ FTP / Email / Print / DB / Rlogin
     at the application start and every 360 s; each sends a 512-byte request with response count 1 and
     response size 400000 bits; the server reply is 400000 bits segmented at the default Segment Size of
     64000 bits into 7 TPAL packets (6 x 64000 + 16000 bits; `Server Ftp.Traffic Sent (packets/sec)`
-    gets 7 samples of 1 and `Client Ftp.Download File Size (bytes)` gets 8000 x 6 and 2000); with
-    Segment Size 400000 or more there is a single packet; `Download Response Time` = time from the open
+    gets 7 samples of 1, and the client's `Download File Size (bytes)` and
+    `Traffic Received (bytes/sec)` get one sample of 50000 for the reassembled file, while the
+    7 segments are counted one layer down by `UDP.Session Receive Rate (packets)` on the `tpal`
+    module `[corrected]`); with Segment Size 400000 or more there is a single packet; `Download Response Time` = time from the open
     request to TPAL's close indication.
 16. FTP Command Mix 0% -> only PUTs: request = file size, response 512 bytes.
 17. Email send group constant (3), E-Mail Size constant (500): three 500-byte packets on one session,
@@ -1769,8 +1780,9 @@ Voice / Video
     for constant network delay; MOS with zero loss and that delay matches the E-model formula with the
     Quiet room constants (R0 94.77, Is 1.43, Id from D1/D2/D3, Ie G.711 0/30/15, dejitter 200 ms fixed).
 29. Video Low Resolution: frames of 17280 bytes (138240 bits) every 0.1 s in both directions, segmented
-    at the default 64000-bit Segment Size into 3 TPAL packets (64000, 64000, 10240 bits) per frame;
-    `Packet Delay Variation` = running population variance of e2e. VCR Quality (253440 bytes = 2027520
+    at the default 64000-bit Segment Size into 3 TPAL packets (64000, 64000, 10240 bits) per frame
+    (`Video Calling Party.Traffic Sent (packets/sec)` counts one sample per frame, the TPAL session
+    send rate three `[corrected]`); `Packet Delay Variation` = running population variance of e2e. VCR Quality (253440 bytes = 2027520
     bits) gives 32 packets per frame (31 x 64000 + 43520).
 29b. MOS environment rows: `Cell phone in SUV or sedan` uses advantage 10, `Cell phone in building` 5,
     `Land phone - Quiet room` 0, `Hard-to-reach locations` 20; with identical delay/loss the MOS values
@@ -1857,44 +1869,51 @@ observable behaviour, and items marked **[reconcile]** must be agreed with anoth
    forced `init` the model would leave the state during the begsim interrupt, so simple_source would
    send its first packet at t = 0 and bursty_source would begin its first OFF period at t = 0 (its
    first packet would be at t = 90, not at 95 as acceptance test 31 requires).
-4. **[correction]** Acceptance test 30: no packet is sent at the stop time. The STOP interrupt is
+4. **[correction]** The traffic statistics of a client and the arrival statistics of the server
+   count the **complete** application packet, not its segments: the clients write their sent
+   statistics before segmenting (one bytes sample of the whole packet, one packets sample) and
+   their received statistics only for the reassembled packet, and so does the server on arrival.
+   Only the server's response path counts packets per segment. Sections 6.2, 7.6, 9.1 and
+   acceptance tests 15 and 29 were corrected; the segments are observable one layer down in the
+   TPAL session send/receive rates.
+5. **[correction]** Acceptance test 30: no packet is sent at the stop time. The STOP interrupt is
    scheduled in `init`, the generation interrupt of the same instant later, and the `stop` state
    cancels the pending generation.
-5. **[ours]** Our kernel orders simultaneous events by (time, priority, module, sequence), not by
+6. **[ours]** Our kernel orders simultaneous events by (time, priority, module, sequence), not by
    scheduling order, so a model cannot order itself against another module with rounds of t = 0 self
    interrupts the way `gna_clsvr_mgr` does with its six code -1 interrupts. Instead: every begsim
    interrupt (lowest priority value) is processed before any other event of t = 0, so `tpal_v3` does
    all of its initialisation in a forced `init` driven by begsim, and `gna_clsvr_mgr` reads its
    attributes at begsim and does the configuration (service registration, passive opens, profile
    scheduling) on one self interrupt of code -3 at t = 0.
-6. **[ours]** The configuration objects' registries (`Application Descriptions`,
+7. **[ours]** The configuration objects' registries (`Application Descriptions`,
    `Profile Descriptions`, `Task Descriptions`, voice tables) are filled **before** the run by
    `apps::load_configuration`, and the configuration process models skip their parse step when that
    happened. Two partitions may process their t = 0 events in either order, so a registry written by
    one node during the run and read by another node is not reproducible; with the registries filled
    up front, nothing writes to them while the simulation runs.
-7. **[ours]** The TPAL service list is kept in a deterministic total order (service, protocol, port,
+8. **[ours]** The TPAL service list is kept in a deterministic total order (service, protocol, port,
    host, node) rather than in registration order, for the same reason. `tpal_serv_select` still
    draws U(0, total popularity) and walks the list, so the selection probabilities are the server
    weights (acceptance test 21c).
-8. **[ours]** OPNET hands the result of an OPEN back by writing into the caller's ICI, which is a
+9. **[ours]** OPNET hands the result of an OPEN back by writing into the caller's ICI, which is a
    shared pointer there. Our ICIs are copy-on-write values, so `tpal::session_open` reads the result
    from the TPAL process right after the forced remote interrupt returns - the same synchronous
    semantics without a shared mutable ICI.
-9. **[ours]** The terminal states of the client processes (`close` of `gna_ftp_cli` and friends,
+10. **[ours]** The terminal states of the client processes (`close` of `gna_ftp_cli` and friends,
    `close session` of `gna_database_mgr`) are unforced and have no outgoing transition: their enter
    executive writes the response time and destroys the process. A forced state without an outgoing
    transition is an FSM error in our engine.
-10. **[ours]** The `op_sar_*` KP family is not implemented in the process module yet, so the
+11. **[ours]** The `op_sar_*` KP family is not implemented in the process module yet, so the
     application layer carries its own segmentation/reassembly buffer. The segment bookkeeping the
     kernel's buffers hold travels in two added `gna` fields (`seg total bits`, `seg index`); every
     segment is a copy of the complete packet, so the request stamp time (which the server and the
     clients measure response times against) travels with each segment, as it does in the real model.
-11. **[ours]** `voice attributes` / `video attributes` and `list of sizes` are structure fields
+12. **[ours]** `voice attributes` / `video attributes` and `list of sizes` are structure fields
     holding pointers in the real model. We encode them as strings in the packet (a `k=v|k=v` block
     and a comma-separated list of byte sizes): a pointer cannot cross a partition and is not
     reproducible.
-12. **[reconcile]** TPAL: `tpal_v3` lives in this module, with the transport interface children
+13. **[reconcile]** TPAL: `tpal_v3` lives in this module, with the transport interface children
     behind a `TpalTransport` interface and the built-in `ddp` (Direct Delivery) transport, which
     hands the wrapper packet to the peer node's `tpal` module over a stream (its delay is the
     modelled network latency and the kernel lookahead). `tpal_intf_udp_v3` and `tpal_intf_tcp_v3`
@@ -1905,19 +1924,19 @@ observable behaviour, and items marked **[reconcile]** must be agreed with anoth
     the request ICI installed, and CONF_OPEN / IND_OPEN / IND_CLOSE / IND_ABORT remote interrupts
     carrying the session's indication ICI (which is what lets `gna_clsvr_mgr` route an event to the
     client process that owns the session).
-13. **[reconcile]** Voice runs straight over TPAL to remote port 104: there is no RTP module yet, so
+14. **[reconcile]** Voice runs straight over TPAL to remote port 104: there is no RTP module yet, so
     the 96-bit RTP header is missing from the wire size and the RTP sequence number and timestamp
     travel in two added `gna` fields (`rtp sequence`, `rtp timestamp`). When the RTP module lands,
     the voice parties must use it and the jitter statistic must use its timestamps.
-14. **[ours]** The destination side of a custom-application phase and the voice/video called parties
+15. **[ours]** The destination side of a custom-application phase and the voice/video called parties
     are standing passive client processes that `gna_clsvr_mgr` creates per enabled service, and a
     fresh one replaces the one a remote party takes over. The passive phase client learns the phase
     its statistics belong to from the request packet.
-15. **[ours]** `gna_ftp_cli`, `gna_email_cli` and `gna_print_cli` share one implementation (they
+16. **[ours]** `gna_ftp_cli`, `gna_email_cli` and `gna_print_cli` share one implementation (they
     differ only in their packet plan and statistic group), as do `gna_database_mgr` /
     `gna_rlogin_mgr` and the four voice/video parties. Each keeps its own process model name and FSM
     table, so the model inventory of section 2 is unchanged.
-16. **[open]** Not implemented: ACE (the `gna_ace_*` models and the ACE tier configuration), the web
+17. **[open]** Not implemented: ACE (the `gna_ace_*` models and the ACE tier configuration), the web
     cache (`Cache Hit Rate`, the `rtrv_complete` / `client_closed` states of `gna_clsvr_mgr`), SIP
     and H.323 signalling for voice and the `Control Plane Only` traffic-modelling mode, RSVP
     parameters, LAN nodes (`LAN Supported Profiles`, the `llm` registration), the detailed server
@@ -1927,7 +1946,7 @@ observable behaviour, and items marked **[reconcile]** must be agreed with anoth
     policies, back-end custom applications (parsed and carried, not executed), application
     demand / traffic engine and `apptrack`, and `bursty_source`'s `Segmentation Size`. The
     attribute tables for most of these are parsed and carried.
-17. **[open]** Partly implemented: the adaptive playout mode of the MOS model uses the fixed-mode
+18. **[open]** Partly implemented: the adaptive playout mode of the MOS model uses the fixed-mode
     buffer size (the sliding-mean update and the bisection of section 10.3 are not there yet), a
     server's `Type of Service` = "As Requested by Client" is carried but responses do not copy the
     client's ToS (there is no ToS below TPAL on the Direct Delivery transport), and HTTP 1.1 keeps

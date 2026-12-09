@@ -93,16 +93,21 @@ TEST_CASE("FTP get: request and response sizes, segmentation and response time",
         if (s.value == 50000) ++full;
     CHECK(full == 2);
 
-    // the client sees the segments: 6 x 8000 bytes + 1 x 2000 bytes per transfer
+    // The client's statistics are written for the reassembled file, once per transfer: the
+    // segments are visible one layer down, in the session receive rate of its `tpal` module
+    // (7 per transfer).
     const auto dl = sc.values(sc.client.app, "Client Ftp.Download File Size (bytes)", 0);
-    REQUIRE(dl.size() == 14);
-    int big = 0, small = 0;
-    for (double v : dl) {
-        if (v == 8000) ++big;
-        if (v == 2000) ++small;
-    }
-    CHECK(big == 12);
-    CHECK(small == 2);
+    REQUIRE(dl.size() == 2);
+    for (double v : dl) CHECK(v == 50000);
+    const auto received = sc.values(sc.client.app, "Client Ftp.Traffic Received (bytes/sec)", 0);
+    int whole_files = 0;
+    for (double v : received)
+        if (v == 50000) ++whole_files;
+    CHECK(whole_files == 2);
+    int tpal_packets = 0;
+    for (double v : sc.values(sc.client.tpal, "DDP.Session Receive Rate (packets)"))
+        if (v == 1) ++tpal_packets;
+    CHECK(tpal_packets == 16);  // 7 segments plus the CLOSE_CONFIRM, per transfer
 
     // Download Response Time runs from the session open to TPAL's close indication
     const auto rt = sc.stat(sc.client.app, "Client Ftp.Download Response Time (sec)", 0);
