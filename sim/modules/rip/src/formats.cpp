@@ -35,7 +35,11 @@ packet::Bytes encode_updates(const RteUpdateSet& set) {
         put_u16(out, static_cast<std::uint16_t>(u.route_tag));
         put_u32(out, u.dest_net_addr.value());
         put_u32(out, u.dest_net_smask.value());
-        put_u32(out, u.next_hop.value());
+        // RFC 2453 section 4.1 reserves 0.0.0.0 in the Next Hop field for "route via the
+        // originator of this advertisement", which is exactly what the reference's
+        // IPC_ADDR_INVALID means in that slot (spec 6.2). The sentinel is translated on the way
+        // out and back, so the blob is genuinely RFC-decodable and the round trip is exact.
+        put_u32(out, u.next_hop == ipc_addr_invalid() ? 0u : u.next_hop.value());
         put_u32(out, static_cast<std::uint32_t>(u.metric));
     }
     return out;
@@ -51,8 +55,16 @@ RteUpdateSet decode_updates(const packet::Bytes& blob, std::size_t count, int ve
         u.route_tag = static_cast<int>(get_u16(blob, at + 2));
         u.dest_net_addr = netaddr::Ipv4Address{get_u32(blob, at + 4)};
         u.dest_net_smask = netaddr::Ipv4Address{get_u32(blob, at + 8)};
-        u.next_hop = netaddr::Ipv4Address{get_u32(blob, at + 12)};
-        u.metric = static_cast<int>(get_u32(blob, at + 16));
+        const std::uint32_t hop = get_u32(blob, at + 12);
+        u.next_hop = hop == 0 ? ipc_addr_invalid() : netaddr::Ipv4Address{hop};
+        // The metric is range-checked here, where the wire enters the model: a RIP metric is
+        // 0..16 (the reference advertises 0 for a connected route, so 0 is accepted even though
+        // RFC 2453 section 3.9.2 floors a received metric at 1). Anything else is not a RIP
+        // metric and the entry is dropped, which is what keeps the arithmetic downstream inside
+        // the protocol's range (spec 6.2, 18.12m).
+        const std::uint32_t raw_metric = get_u32(blob, at + 16);
+        if (raw_metric > static_cast<std::uint32_t>(RIPC_METRIC_INFINITY)) continue;
+        u.metric = static_cast<int>(raw_metric);
         u.update_version = version;
         out.push_back(u);
     }

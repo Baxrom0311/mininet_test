@@ -2,6 +2,7 @@
 // (spec 11), redistribution (spec 12) and failure and recovery (spec 13).
 #include <algorithm>
 #include <format>
+#include <span>
 #include <vector>
 
 #include "netlab/rip/rip_v3.hpp"
@@ -52,14 +53,17 @@ void RipV3::wait_exit() {
     if (intrpt_type_ == IntrptType::EndSim) {
         // The convergence duration of this node: the window its route-table activity spanned
         // (spec 15.3). The reference's convergence package measures the same window through
-        // oms_routing_convergence; ours writes it once, at the end of the run.
-        if (st_->convergence_events > 0 && conv_stats_[0] && conv_stats_[2]) {
+        // oms_routing_convergence; ours writes it once, at the end of the run. Only the LOCAL
+        // statistic is written: `RIP.Network Convergence Duration (sec)` is the aggregate the
+        // convergence package maintains for the whole network, and filling it with one node's
+        // own window would turn it into N unrelated samples (spec 19.6, 18.12v).
+        if (st_->convergence_events > 0 && conv_stats_[0]) {
             const double duration = st_->convergence_last.ps() > st_->convergence_first.ps()
                                         ? (st_->convergence_last - st_->convergence_first).seconds()
                                         : 0.0;
             (void)op_stat_write(*conv_stats_[0], duration);
-            (void)op_stat_write(*conv_stats_[2], duration);
         }
+        small_flush_entry_emit();
         return;
     }
     // Failure and recovery arrive as IP's observer interrupts (spec 19.3.5). The reference
@@ -86,6 +90,10 @@ void RipV3::wait_exit() {
 // counts it and then leaks it; ours destroys it (spec 18.12h).
 void RipV3::idle_exit() {
     const IntrptType type = op_intrpt_type().value_or(IntrptType::Invalid);
+    if (type == IntrptType::EndSim) {
+        small_flush_entry_emit();
+        return;
+    }
     if (type != IntrptType::Stream) return;
     int port = -1;
     Ipv4Address src;
@@ -136,6 +144,10 @@ void RipV3::output_enter() {
 
 void RipV3::rte_message_broadcast(int update_code) {
     ProcessParams& p = params();
+    // One traversal of the route table for the whole broadcast: every message of this update
+    // walks the same entries in the same (network, length) order, and the pointers stay valid
+    // because nothing in the send path inserts or erases an entry (spec 10.1).
+    const std::vector<RteEntry*> all = p.rip_rte_table.entries();
     for (std::size_t k = 0; k < st_->ifaces.size(); ++k) {
         const auto i = static_cast<std::int32_t>(k);
         const IfaceRec& rec = st_->ifaces[k];
@@ -146,7 +158,7 @@ void RipV3::rte_message_broadcast(int update_code) {
         // (spec 10.1).
         if (!(update_code == RIPC_TRIGGERED_UPDATE || !rec.triggered_mode || p.first_update)) continue;
         if (rec.send_version == VersionMode::None) continue;
-        if (f->has_address) rte_message_send(update_code, f->primary, i);
+        if (f->has_address) rte_message_send(update_code, f->primary, i, all);
         for (const ip::AddressRange& s : f->secondary) {
             // A secondary range in the same major network sources no second update in either
             // split-horizon mode (spec 10.1).
@@ -155,16 +167,17 @@ void RipV3::rte_message_broadcast(int update_code) {
                 rip_net_address(f->primary.addr) == rip_net_address(s.addr)) {
                 continue;
             }
-            rte_message_send(update_code, s, i);
+            rte_message_send(update_code, s, i, all);
         }
     }
     // The change flags are cleared after the broadcast over ALL interfaces, so one triggered
     // update serves every interface (spec 10.1).
-    for (RteEntry* e : p.rip_rte_table.entries()) e->route_change_flag = false;
+    for (RteEntry* e : all) e->route_change_flag = false;
     p.first_update = false;
 }
 
-void RipV3::rte_message_send(int update_code, const ip::AddressRange& range, std::int32_t intf_index) {
+void RipV3::rte_message_send(int update_code, const ip::AddressRange& range, std::int32_t intf_index,
+                             std::span<RteEntry* const> all) {
     ProcessParams& p = params();
     const IfaceRec& rec = st_->ifaces[static_cast<std::size_t>(intf_index)];
     const Ipv4Address dest =
@@ -185,12 +198,14 @@ void RipV3::rte_message_send(int update_code, const ip::AddressRange& range, std
         }
         rip_send(std::move(*pk), range.addr, dest, intf_index, update_code, set);
         if (send_compatibility) {
-            // The RIPv1 copy of the same entry set: version 1, mask 0.0.0.0, tag 0, to the subnet
-            // broadcast address (spec 10.5).
+            // The RIPv1 copy of the same entry set: version 1, mask IPC_ADDR_INVALID, tag 0, to
+            // the subnet broadcast address (spec 10.5). The mask is the reference's sentinel
+            // here, not the 0.0.0.0 the main RIPv1 path writes; a RIPv1 receiver never reads the
+            // field, so the difference is wire content only.
             RteUpdateSet copy = set;
             for (RteUpdate& u : copy) {
                 u.update_version = static_cast<int>(VersionMode::RIPv1);
-                u.dest_net_smask = Ipv4Address{};
+                u.dest_net_smask = ipc_addr_invalid();
                 u.route_tag = RIPC_INVAL_TAG;
             }
             if (auto pk2 = make_response(copy)) {
@@ -200,7 +215,7 @@ void RipV3::rte_message_send(int update_code, const ip::AddressRange& range, std
         set.clear();
     };
 
-    for (const RteEntry* e : p.rip_rte_table.entries()) {
+    for (const RteEntry* e : all) {
         if (update_code == RIPC_TRIGGERED_UPDATE && !e->route_change_flag) continue;
         const AdvertiseAction action = advertise_decision(rec.advertise_mode, *e, intf_index);
         if (action == AdvertiseAction::Suppress) continue;
@@ -364,7 +379,10 @@ void RipV3::response_enter() {
                                           ? rip_smask_select(iface, u.dest_net_addr)
                                           : u.dest_net_smask;
         if (!Ipv4Prefix::mask_length(dest_mask)) continue;  // a non-contiguous mask is unusable
-        const int metric = rip_metric_add(u.metric, rec.cost);
+        // A route learned from a neighbour is at least one hop away, so its metric is floored
+        // at 1 even when the interface `Cost` is 0; a metric-0 entry with a live next hop is a
+        // directly connected route and must not be forgeable from the wire (spec 8.2, 18.12n).
+        const int metric = rip_metric_learned(u.metric, rec.cost);
         const Ipv4Address next_hop = u.next_hop == ipc_addr_invalid() ? src_addr_ : u.next_hop;
         RteEntry* entry = p.rip_rte_table.lookup(u.dest_net_addr, dest_mask, v1_lookup);
 
@@ -514,8 +532,11 @@ void RipV3::extroute_enter() {
         // The withdrawal path. spec 18.12c: the reference sets the flag but schedules no flush
         // timer and leaves IP's entry alone, so the poisoned route is advertised for ever; we
         // start the deletion process unless the fidelity switch asks for the original.
-        convergence_event();
+        // Exactly one convergence-activity event for the withdrawal (spec 15.3 site 4): the
+        // fixed branch gets it from `rte_deletion_process_start`, so only the fidelity branch
+        // writes it here (spec 18.12w).
         if (st_->deviations.opnet_rip_redist_withdraw) {
+            convergence_event();
             entry->metric = RIPC_METRIC_INFINITY;
             entry->route_change_flag = true;
             entry->garbage_collection_started = true;
@@ -537,7 +558,7 @@ void RipV3::extroute_enter() {
     }
 
     if (!ignore_route) (void)triggered_update_schedule();
-    if (st_->sim_eff_mode == SimEffMode::Enabled &&
+    if (st_->sim_eff_mode == SimEffMode::Enabled && !log_full(LogSite::Performance) &&
         op_sim_time().value_or(SimTime{}) > SimTime::from_seconds(st_->update_stop_time)) {
         log_write(LogSite::Performance,
                   std::format("{}: the redistributed route {} will not be propagated, because RIP has stopped "
@@ -617,7 +638,7 @@ void RipV3::node_recover() {
                 if (!up) continue;
                 // Only the PRIMARY address range is restored (spec 13.2), and the update version
                 // is the interface's receive version, which only affects the derived route tag.
-                add_connected_route(index, f->primary, static_cast<int>(rec.rec_version));
+                add_connected_route(index, f->primary, static_cast<int>(rec.rec_version), rec.triggered_mode);
             }
         } else {
             for (RteEntry* e : p.rip_rte_table.entries()) e->route_change_flag = true;
@@ -657,12 +678,18 @@ bool RipV3::link_recover(std::int32_t intf_index) {
     // another node is enabled, so the test is a hook (sim/docs/rip.md, open items).
     if (hooks_.peer_up && !hooks_.peer_up(intf_index)) return false;
     IfaceRec& rec = st_->ifaces[static_cast<std::size_t>(intf_index)];
-    if (rec.operational_mode == OperationalMode::Disabled) return false;
     const ip::Iface* f = iface_at(intf_index);
     if (f == nullptr) return false;
-    if (f->has_address) add_connected_route(intf_index, f->primary, static_cast<int>(rec.rec_version));
-    for (const ip::AddressRange& r : f->secondary) {
-        add_connected_route(intf_index, r, static_cast<int>(rec.rec_version));
+    // A Disabled interface restores no connected route, but the recovery is still a status
+    // change: the reference skips the interface inside its loop and returns "changed" anyway, so
+    // the triggered update is scheduled either way (spec 13.4, 18.12x).
+    if (rec.operational_mode != OperationalMode::Disabled) {
+        if (f->has_address) {
+            add_connected_route(intf_index, f->primary, static_cast<int>(rec.rec_version), rec.triggered_mode);
+        }
+        for (const ip::AddressRange& r : f->secondary) {
+            add_connected_route(intf_index, r, static_cast<int>(rec.rec_version), rec.triggered_mode);
+        }
     }
     return true;
 }

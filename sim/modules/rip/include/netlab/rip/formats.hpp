@@ -16,6 +16,17 @@
 // metric (4) = 20 bytes — which is the byte-exact encoding spec 6.2 derives for us. The model
 // charges the same 160 bits per entry through `op_pk_bulk_size_set`, so the observable sizes are
 // identical and ours is additionally decodable.
+//
+// Two slots need the RFC's own conventions rather than the reference's in-memory ones, because
+// the reference has no wire format at all (its entries live in a C structure):
+//
+//   * Next Hop carries RFC 2453's 0.0.0.0 sentinel ("route via the originator of this
+//     advertisement") where the reference's structure holds IPC_ADDR_INVALID. The codec
+//     translates in both directions, so `RteUpdate::next_hop` keeps the reference's sentinel
+//     everywhere inside the model and the round trip is exact.
+//   * Metric is range-checked on decode: 0..16, dropping an entry outside it. A real RIP
+//     advertises 1..16, and the reference additionally advertises 0 for a directly connected
+//     route, so 0 is accepted too.
 #include <cstdint>
 #include <vector>
 

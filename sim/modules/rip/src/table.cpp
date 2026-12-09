@@ -1,6 +1,7 @@
 #include "netlab/rip/table.hpp"
 
 #include <algorithm>
+#include <cstdint>
 
 namespace netlab::rip {
 
@@ -29,9 +30,15 @@ Ipv4Address rip_smask_select(const ip::Iface* iface, Ipv4Address dest) {
 // ---- metric arithmetic (spec 8.2) --------------------------------------------------------------
 
 int rip_metric_add(int advertised, int cost) {
-    const int sum = advertised + cost;
-    return sum > RIPC_METRIC_INFINITY ? RIPC_METRIC_INFINITY : sum;
+    // 64-bit so that neither an on-wire metric near INT_MAX nor a hand-written `Cost` can
+    // overflow the addition before the clamp (spec 8.2, 18.12m).
+    const std::int64_t sum = static_cast<std::int64_t>(advertised) + static_cast<std::int64_t>(cost);
+    if (sum >= RIPC_METRIC_INFINITY) return RIPC_METRIC_INFINITY;
+    if (sum < 0) return 0;
+    return static_cast<int>(sum);
 }
+
+int rip_metric_learned(int advertised, int cost) { return std::max(rip_metric_add(advertised, cost), 1); }
 
 // ---- classification and preference (spec 8.4, 8.5) ---------------------------------------------
 
@@ -126,14 +133,13 @@ RteEntry* RipRouteTable::insert(RteEntry e) {
 bool RipRouteTable::erase(const Ipv4Prefix& p) { return tree_.erase(p); }
 
 std::vector<RteEntry*> RipRouteTable::entries() {
-    std::vector<Ipv4Prefix> keys;
-    keys.reserve(tree_.size());
-    for (const auto& entry : tree_) keys.push_back(entry.prefix);
+    // One traversal, in the same (network, length) order as the const overload. The tree's
+    // iterator yields `const Value&`; the table itself is non-const here, so casting the
+    // constness away is the mutable view the advertisement loop needs without re-searching the
+    // tree once per entry.
     std::vector<RteEntry*> out;
-    out.reserve(keys.size());
-    for (const Ipv4Prefix& k : keys) {
-        if (RteEntry* e = tree_.find(k); e != nullptr) out.push_back(e);
-    }
+    out.reserve(tree_.size());
+    for (const auto& entry : tree_) out.push_back(const_cast<RteEntry*>(&entry.value));
     return out;
 }
 

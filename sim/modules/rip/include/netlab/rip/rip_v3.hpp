@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -128,7 +129,9 @@ struct RipState {
     std::uint64_t packets_leaked = 0;  // always 0: our port destroys what the model leaks
     std::vector<LogRecord> logs;
     std::vector<SentRecord> sent;
-    bool record_history = true;
+    // Off unless a `RipHooks` asks for it: `logs` and `sent` are read by nothing but the tests,
+    // and a production node would retain a copy of every message it ever sent.
+    bool record_history = false;
     bool recorded_overflow = false;
     std::vector<double> start_time_draws;
     std::vector<double> triggered_delay_draws;
@@ -146,7 +149,8 @@ struct RipHooks {
     // process engine has no link objects and no way to ask whether another node is enabled, so
     // the test is a predicate on the recovering interface index. The default accepts.
     std::function<bool(std::int32_t)> peer_up;
-    bool record_history = true;
+    // Keep `RipState::logs` and `RipState::sent`. Test-only; off by default (see RipState).
+    bool record_history = false;
 };
 void set_rip_hooks(process::ObjId module, RipHooks hooks);
 void clear_rip_hooks();
@@ -218,13 +222,19 @@ private:
                                 std::int32_t table_index, const ip::Iface* iface, bool redistributed);
     void rte_entry_update(RteEntry& e, netaddr::Ipv4Address next_hop, int metric, bool permanent,
                           const ip::Iface* iface, const RteUpdate& u, std::int32_t intf_index);
-    void fib_install(const RteEntry& e, netaddr::Ipv4Address old_hop);
+    // `next_hop_override` installs a next hop other than the entry's own, which is how a
+    // poisoned route reaches IP with IPC_ADDR_INVALID while the entry keeps the gateway it
+    // learned the route from (spec 9.3, 18.12p).
+    void fib_install(const RteEntry& e, netaddr::Ipv4Address old_hop,
+                     std::optional<netaddr::Ipv4Address> next_hop_override = std::nullopt);
     void fib_withdraw(const RteEntry& e);
     bool route_install_hook(netaddr::Ipv4Prefix prefix);
 
     // ---- output (spec 10) ----------------------------------------------------------------------
     void rte_message_broadcast(int update_code);
-    void rte_message_send(int update_code, const ip::AddressRange& range, std::int32_t intf_index);
+    // `all` is the one route-table traversal the whole broadcast shares (spec 10.1).
+    void rte_message_send(int update_code, const ip::AddressRange& range, std::int32_t intf_index,
+                          std::span<RteEntry* const> all);
     void rip_send(packet::Packet pk, netaddr::Ipv4Address src, netaddr::Ipv4Address dest, std::int32_t intf_index,
                   int update_code, const RteUpdateSet& set);
 
@@ -242,11 +252,17 @@ private:
     const ProcessParams& params() const { return st_->processes[inst()]; }
     std::size_t inst() const;
     void log_write(LogSite site, std::string text);
+    // True when `log_write` would drop the text. Call sites that have to build their message
+    // first test this, so a run past the limit pays no formatting (spec 16.1).
+    bool log_full(LogSite site) const;
+    // Writes the once-per-simulation small-flush entry, if this process is the one that owns it.
+    void small_flush_entry_emit();
     void convergence_event();
     std::int64_t state_alloc(int instance, const netaddr::Ipv4Prefix* entry);
     void state_free(std::int64_t id);
     IntrptState* state_at(std::int64_t id);
-    void add_connected_route(std::int32_t index, const ip::AddressRange& range, int update_version);
+    void add_connected_route(std::int32_t index, const ip::AddressRange& range, int update_version,
+                             bool permanent = false);
     const ip::Iface* iface_at(std::int32_t index) const;
 
     std::unique_ptr<RipState> st_;
@@ -284,14 +300,26 @@ private:
 
 // The state the reference keeps in file-scope statics shared by every RIP process of the
 // simulation (spec 2.9). It lives per network, not in a translation-unit global, so two networks
-// in one test binary cannot interfere. Its contents are a pure function of the configuration:
-// the offending modules are kept sorted, and the single log entry's text names no node, so the
-// result does not depend on which node reaches the check first.
+// in one test binary cannot interfere.
+//
+// Every RIP process of the network reaches it, and `init_rte_table` runs inside the parallel
+// event loop, so the record is only ever touched under the store's mutex and never handed out by
+// reference. Initialisation accumulates offenders; the single log entry is written at the end of
+// the simulation by the process with the lowest module objid, so its text, its count and the
+// module it is attributed to are the same for any partitioning and any thread count (spec 16.2,
+// 18.12o).
 struct RipGlobals {
-    std::vector<process::ObjId> small_flush_modules;  // ascending
-    std::size_t small_flush_entries = 0;
+    std::vector<process::ObjId> small_flush_modules;  // ascending, no duplicates
+    std::size_t small_flush_entries = 0;              // 0 or 1; 1 once the entry has been written
 };
-RipGlobals& globals_of(process::Network& net);
+// A copy of the record, for the tests. Taken under the lock.
+RipGlobals globals_of(process::Network& net);
+// Records `module` as a process whose `Flush` is at or below its `Route Invalid`. Idempotent.
+void note_small_flush(process::Network& net, process::ObjId module);
+// Claims the one small-flush log entry for `module`: returns the sorted offender list when
+// `module` is the lowest-numbered offender and the entry has not been written yet, and an empty
+// vector otherwise. The whole read-modify-write happens under the lock.
+std::vector<process::ObjId> claim_small_flush_entry(process::Network& net, process::ObjId module);
 void clear_globals();
 
 // Registers `rip_v3` and the packet format `rip_message2` (spec 19.1).

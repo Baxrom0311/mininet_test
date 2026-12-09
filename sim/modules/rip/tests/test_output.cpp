@@ -173,7 +173,9 @@ TEST_CASE("acceptance 36 and 37: Version1&2 and the two Send Styles") {
         CHECK(on1[0]->updates.front().update_version == 2);
         CHECK(on1[0]->updates.front().dest_net_smask == a4("255.255.255.0"));
         CHECK(on1[1]->updates.front().update_version == 1);
-        CHECK(on1[1]->updates.front().dest_net_smask == netaddr::Ipv4Address{});
+        // The compatibility copy's mask is the reference's IPC_ADDR_INVALID sentinel, not the
+        // 0.0.0.0 the main RIPv1 path writes (spec 10.5).
+        CHECK(on1[1]->updates.front().dest_net_smask == ipc_addr_invalid());
         CHECK(on1[1]->updates.front().route_tag == RIPC_INVAL_TAG);
     }
 }

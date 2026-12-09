@@ -42,18 +42,60 @@ TEST_CASE("acceptance 7: with the forwarding table imported RIP does nothing at 
     CHECK(s->triggered_updates_scheduled == 0);
     CHECK(s->route_timeouts == 0);
     CHECK(s->global().rip_rte_table.size() == 0);
-    for (const RteEntry* e : s->global().rip_rte_table.entries()) CHECK_FALSE(e->route_change_flag);
     // `import_rte_table` is generated with no transition at all (spec 3.2), so the end-of-
     // simulation interrupt that reaches a process parked there is reported as a missing
     // transition - which is exactly what the reference's generated code does, and the reason the
     // state is terminal in practice. The error is recorded against the rip module and nothing
     // else is.
     const auto errors = t.net().errors();
-    for (const process::RunError& e : errors) {
-        CHECK(e.module == t.node("R1").rip);
-        CHECK(e.kind == process::RunError::Kind::Fsm);
-    }
-    CHECK(errors.size() <= 1);
+    REQUIRE(errors.size() == 1);
+    CHECK(errors.front().kind == process::RunError::Kind::Fsm);
+    CHECK(errors.front().module == t.node("R1").rip);
+}
+
+TEST_CASE("acceptance 7: the Import flag suppresses the change flag of a loaded entry") {
+    // Acceptance 7's "no route entry has its change flag set" is vacuous in the state above: a
+    // process that takes the IMPORT_TABLE arc never loads a table at all, and the guard in
+    // `rte_new_entry_add` is reached only when the flag is Import while a load is running, which
+    // the two transition conditions of spec 3.1 make unreachable (spec 22, correction 12 - the
+    // reference's own `rip_rte_new_entry_add` carries the same unreachable guard).
+    //
+    // The guard is still exercised here, by setting the flag after initialisation and making the
+    // node reload its connected routes: `Failure Impact` = Clear Route Table rebuilds the whole
+    // table through `rte_new_entry_add` on a recovery (spec 13.2).
+    const auto reload = [](int flag) {
+        Topology t;
+        disable_sim_efficiency(t.net());
+        RipConfig c = rip_cfg(2);
+        c.processes.front().failure_impact_clear = true;
+        build_s1(t, c, c);
+        REQUIRE(t.run(sec(40), false).has_value());
+        RipState* s = t.state("R1");
+        REQUIRE(s != nullptr);
+        REQUIRE(s->global().rip_rte_table.size() > 0);
+        s->export_import = flag;
+        REQUIRE(t.net().fail(t.node("R1").node, sec(50)).has_value());
+        REQUIRE(t.net().recover(t.node("R1").node, sec(60)).has_value());
+        // Between the recovery and the triggered update that follows it, so no broadcast has
+        // cleared a flag yet.
+        REQUIRE(t.run(sec(60.5), false).has_value());
+        std::size_t flagged = 0;
+        for (const RteEntry* e : s->global().rip_rte_table.entries()) {
+            if (e->route_change_flag) ++flagged;
+            CHECK_FALSE(e->timer.valid());  // a connected route is never aged either way
+        }
+        const std::size_t n = s->global().rip_rte_table.size();
+        REQUIRE(t.run(sec(70)).has_value());
+        return std::pair<std::size_t, std::size_t>{n, flagged};
+    };
+    const auto [n_imported, flagged_imported] = reload(kExportImportImport);
+    CHECK(n_imported > 0);
+    CHECK(flagged_imported == 0);
+    // The control: with the flag unset every reloaded entry does have its change flag set, so
+    // the assertion above is not passing on an empty or flagless table by accident.
+    const auto [n_plain, flagged_plain] = reload(kExportImportNotUsed);
+    CHECK(n_plain == n_imported);
+    CHECK(flagged_plain == n_plain);
 }
 
 TEST_CASE("acceptance 8: a plain host parks in idle, binds port 520 and leaks nothing") {
@@ -204,6 +246,11 @@ TEST_CASE("acceptance 63: the convergence activity of a converged S1 is one even
     // The duration is written once, when the simulation ends.
     const auto duration = t.stat("R1", kStatConvDuration);
     CHECK(duration.size() == 1);
+    // note 18.12v: `RIP.Network Convergence Duration (sec)` is the whole network's window, kept
+    // by the convergence package, not N copies of one node's own. Nothing writes it here.
+    CHECK(t.net().global_stat(kStatNetConvDuration).empty());
+    // The network ACTIVITY statistic is still one sample per event, as the reference writes it.
+    CHECK_FALSE(t.net().global_stat(kStatNetConvActivity).empty());
 }
 
 TEST_CASE("spec 16.1: the six log handles exist and the table-configuration one is never written") {

@@ -13,6 +13,17 @@ using namespace netlab::rip;
 using namespace netlab::rip::testing;
 
 namespace {
+
+// The network-log lines of the once-per-simulation small-flush entry (spec 16.2). It is written
+// straight through `op_prg_log_entry_write`, so it is in the network's log, not in any
+// `RipState::logs`.
+std::vector<std::string> small_flush_log_lines(Topology& t) {
+    std::vector<std::string> out;
+    for (const std::string& l : t.net().logs()) {
+        if (l.find("garbage-collection interval") != std::string::npos) out.push_back(l);
+    }
+    return out;
+}
 std::size_t regular_sent(const RipState& s, std::int32_t iface) {
     return static_cast<std::size_t>(std::count_if(s.sent.begin(), s.sent.end(), [iface](const SentRecord& r) {
         return r.iface == iface && r.update_code == RIPC_REGULAR_ROUTE_UPDATE;
@@ -141,6 +152,51 @@ TEST_CASE("acceptance 5: Flush below Route Invalid gives a zero interval and one
     CHECK(globals_of(t.net()).small_flush_entries == 1);
     CHECK(globals_of(t.net()).small_flush_modules.size() == 2);
     CHECK(t.state("R1")->count_logs(LogSite::Timeouts) == 0);
+    // The entry itself: exactly one line in the network log, from the lowest-numbered offender,
+    // naming every offending process (spec 16.2, note 18.12o).
+    const std::vector<std::string> lines = small_flush_log_lines(t);
+    REQUIRE(lines.size() == 1);
+    CHECK(lines.front().starts_with("R1.rip [Protocol/RIP/Timeouts] "));
+    CHECK(lines.front().find("R1.rip\n") != std::string::npos);
+    CHECK(lines.front().find("R2.rip") != std::string::npos);
+}
+
+TEST_CASE("18.12o: the small-flush entry does not depend on the partition or thread count") {
+    const auto run = [](std::uint32_t partitions, std::uint32_t threads) {
+        process::NetworkConfig cfg;
+        cfg.seed = 20261210;
+        cfg.partitions = partitions;
+        cfg.threads = threads;
+        Topology t{cfg};
+        disable_sim_efficiency(t.net());
+        RipConfig c = rip_cfg(2);
+        c.processes.front().timers.flush = 100.0;  // below the default Route Invalid of 180
+        const auto part = [partitions](std::uint32_t k) {
+            return static_cast<kernel::PartitionId>(k % (partitions == 0 ? 1 : partitions));
+        };
+        const SimTime delay = SimTime::from_ms(1);
+        t.add("R1", rip_router({"10.0.1.1/24", "10.0.2.1/24"}), c, part(0));
+        t.add("R2", rip_router({"10.0.2.2/24", "10.0.3.1/24"}), c, part(1));
+        t.add_host("H1", plain_host({"10.0.1.2/24"}), part(2));
+        t.add_host("H2", plain_host({"10.0.3.2/24"}), part(3));
+        t.connect("R1", 1, "R2", 0, delay);
+        t.connect("R1", 0, "H1", 0, delay);
+        t.connect("R2", 1, "H2", 0, delay);
+        REQUIRE(t.run(sec(40)).has_value());
+        CHECK(globals_of(t.net()).small_flush_entries == 1);
+        CHECK(globals_of(t.net()).small_flush_modules.size() == 2);
+        const std::vector<std::string> lines = small_flush_log_lines(t);
+        REQUIRE(lines.size() == 1);  // never two, however the race would have gone
+        return lines.front();
+    };
+    const std::string base = run(1, 1);
+    CHECK(base.starts_with("R1.rip "));
+    for (const std::uint32_t partitions : {1u, 2u, 4u}) {
+        for (const std::uint32_t threads : {1u, 2u, 4u, 8u}) {
+            if (threads > partitions) continue;
+            CHECK(run(partitions, threads) == base);
+        }
+    }
 }
 
 TEST_CASE("acceptance 6: a non-positive Start Time outcome becomes 5.0 with one log entry") {

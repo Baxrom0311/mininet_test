@@ -379,6 +379,9 @@ public:
         ip::apply_config(net_, n.ip, ipcfg);
         if (with_rip) {
             apply_config(net_, n.rip, ripcfg);
+            // The message and log histories are test-only and off in a production run
+            // (RipHooks::record_history); every test in this suite wants them.
+            hooks.record_history = true;
             set_rip_hooks(n.rip, std::move(hooks));
         }
         nodes_[name] = n;

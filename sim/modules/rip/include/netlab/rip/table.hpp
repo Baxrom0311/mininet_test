@@ -53,11 +53,23 @@ netaddr::Ipv4Address classful_default_mask(netaddr::Ipv4Address a);
 netaddr::Ipv4Address rip_smask_select(const ip::Iface* iface, netaddr::Ipv4Address dest);
 
 // ---- spec 8.2: metric arithmetic ---------------------------------------------------------------
-// min(advertised + cost, 16). 16 is both infinity and the clamp.
+// min(advertised + cost, 16), computed without signed overflow and floored at 0. 16 is both
+// infinity and the clamp. The reference adds two plain `int`s and clamps afterwards, which is
+// undefined behaviour for an advertised metric near INT_MAX; the saturating form agrees with it
+// for every metric the protocol can carry (spec 18.12m).
 int rip_metric_add(int advertised, int cost);
+// The metric of a route LEARNED from a neighbour. It is `rip_metric_add` floored at 1: a route
+// reached through a neighbour is at least one hop away, so it can never be a metric-0
+// (directly-connected) entry, whatever the interface `Cost` and the advertised metric are
+// (spec 8.2, 18.12n). The floor only ever bites on an interface whose `Cost` is 0.
+int rip_metric_learned(int advertised, int cost);
 
 // ---- spec 8.5 / 8.4: classification and preference ---------------------------------------------
 bool rte_entry_is_directly_connected(const RteEntry& e);
+// true when the entry is one RIP itself put in IP's forwarding table. A redistributed entry is
+// marked by `intf_rcvd < 0` (spec 12.2) and is never installed by RIP (spec 8.5), so neither its
+// poisoning nor its flush may touch the FIB.
+inline bool rte_entry_is_rip_owned_in_fib(const RteEntry& e) { return e.intf_rcvd >= 0; }
 bool rte_entry_is_redistributed(const RteEntry& e);
 // true when `nw` should replace `existing` (either may be null).
 bool new_rte_entry_is_better(const RteEntry* existing, const RteEntry* nw);

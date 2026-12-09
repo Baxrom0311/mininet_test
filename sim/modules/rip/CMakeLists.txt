@@ -23,7 +23,8 @@ add_executable(netlab_rip_tests
   tests/test_failure.cpp
   tests/test_redist.cpp
   tests/test_determinism.cpp
-  tests/test_acceptance.cpp)
+  tests/test_acceptance.cpp
+  tests/test_hardening.cpp)
 target_include_directories(netlab_rip_tests PRIVATE tests)
 target_link_libraries(netlab_rip_tests PRIVATE netlab_rip Catch2::Catch2WithMain)
 add_test(NAME netlab_rip_tests COMMAND netlab_rip_tests)

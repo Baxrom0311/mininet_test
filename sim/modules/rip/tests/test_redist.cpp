@@ -106,13 +106,36 @@ TEST_CASE("acceptance 52: a redistributed static route is advertised and never p
     CHECK(seen >= 2);  // at least once on each of the two Active interfaces
 }
 
+// The FIB entry for a prefix, or nullptr. A redistributed prefix must never have a RIP-owned
+// one: IP owns it under the originating protocol (spec 8.5).
+const ip::RouteEntry* fib_entry(Topology& t, std::string_view name, std::string_view prefix) {
+    const ip::ModuleData* md = t.ip_data(std::string(name));
+    if (md == nullptr) return nullptr;
+    const auto p = netaddr::Ipv4Prefix::parse(prefix);
+    return p ? md->fib.find(*p) : nullptr;
+}
+
 TEST_CASE("acceptance 53: withdrawing the redistribution poisons and then flushes the entry") {
     SECTION("our fixed behaviour: the flush timer runs and the entry disappears") {
         RedistFixture f{redistributing(5)};
         f.inject(40.0, "192.168.7.0/24", "10.0.2.2");
         f.inject(60.0, "192.168.7.0/24", "10.0.2.2", true);
         f.finish();
+        REQUIRE(f.t.run(sec(50), false).has_value());
+        // Before the withdrawal the prefix is the static route's, at its own distance.
+        {
+            const ip::RouteEntry* r = fib_entry(f.t, "R1", "192.168.7.0/24");
+            REQUIRE(r != nullptr);
+            CHECK(r->proto == ip::RouteProto::Static);
+        }
+        const std::uint64_t conv_before = f.t.state("R1")->convergence_events;
         REQUIRE(f.t.run(sec(61), false).has_value());
+        // note 18.12w: the withdrawal is one convergence-activity event, not two.
+        CHECK(f.t.state("R1")->convergence_events == conv_before + 1);
+        // note 18.12r: poisoning a redistributed entry creates no RIP-owned FIB entry - least of
+        // all one pointing at the invalid-address sentinel. The static owner withdrew the
+        // prefix, so IP has no entry for it at all.
+        CHECK(fib_entry(f.t, "R1", "192.168.7.0/24") == nullptr);
         const RteEntry* e = f.t.route("R1", "192.168.7.0/24");
         REQUIRE(e != nullptr);
         CHECK(e->metric == RIPC_METRIC_INFINITY);
@@ -122,6 +145,8 @@ TEST_CASE("acceptance 53: withdrawing the redistribution poisons and then flushe
         CHECK(process::kp::op_ev_time(e->timer) == sec(120.0));  // now + 60
         REQUIRE(f.t.run(sec(121), false).has_value());
         CHECK(f.t.route("R1", "192.168.7.0/24") == nullptr);
+        // and the flush adds no FIB entry either (note 18.12r)
+        CHECK(fib_entry(f.t, "R1", "192.168.7.0/24") == nullptr);
         REQUIRE(f.t.run(sec(125)).has_value());
     }
     SECTION("with the fidelity switch the poisoned entry persists for the whole run") {
@@ -131,6 +156,13 @@ TEST_CASE("acceptance 53: withdrawing the redistribution poisons and then flushe
         f.inject(40.0, "192.168.7.0/24", "10.0.2.2");
         f.inject(60.0, "192.168.7.0/24", "10.0.2.2", true);
         f.finish();
+        REQUIRE(f.t.run(sec(55), false).has_value());
+        const std::uint64_t conv_before = f.t.state("R1")->convergence_events;
+        REQUIRE(f.t.run(sec(65), false).has_value());
+        // The fidelity branch owns its own single convergence event (note 18.12w).
+        CHECK(f.t.state("R1")->convergence_events == conv_before + 1);
+        // and it too leaves IP's table alone (note 18.12r)
+        CHECK(fib_entry(f.t, "R1", "192.168.7.0/24") == nullptr);
         REQUIRE(f.t.run(sec(300)).has_value());
         const RteEntry* e = f.t.route("R1", "192.168.7.0/24");
         REQUIRE(e != nullptr);

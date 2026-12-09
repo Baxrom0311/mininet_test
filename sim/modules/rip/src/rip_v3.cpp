@@ -55,10 +55,30 @@ RipState* state_of(ObjId module) {
     return it == s.states.end() ? nullptr : it->second;
 }
 
-RipGlobals& globals_of(Network& net) {
+RipGlobals globals_of(Network& net) {
     HookStore& s = store();
     const std::lock_guard<std::mutex> lock(s.mu);
     return s.globals[&net];
+}
+
+void note_small_flush(Network& net, ObjId module) {
+    HookStore& s = store();
+    const std::lock_guard<std::mutex> lock(s.mu);
+    std::vector<ObjId>& v = s.globals[&net].small_flush_modules;
+    const auto at = std::lower_bound(v.begin(), v.end(), module);
+    if (at == v.end() || *at != module) v.insert(at, module);
+}
+
+std::vector<ObjId> claim_small_flush_entry(Network& net, ObjId module) {
+    HookStore& s = store();
+    const std::lock_guard<std::mutex> lock(s.mu);
+    const auto it = s.globals.find(&net);
+    if (it == s.globals.end()) return {};
+    RipGlobals& g = it->second;
+    if (g.small_flush_entries != 0 || g.small_flush_modules.empty()) return {};
+    if (g.small_flush_modules.front() != module) return {};
+    ++g.small_flush_entries;
+    return g.small_flush_modules;
 }
 
 void clear_globals() {
@@ -292,10 +312,14 @@ const ip::Iface* RipV3::iface_at(std::int32_t index) const {
     return &ip_.interfaces().at(index);
 }
 
+bool RipV3::log_full(LogSite site) const {
+    const auto k = static_cast<std::size_t>(site);
+    return log_written_[k] >= log_limits_[static_cast<std::size_t>(log_limit_kind(site))];
+}
+
 void RipV3::log_write(LogSite site, std::string text) {
     const auto k = static_cast<std::size_t>(site);
-    const int limit = log_limits_[static_cast<std::size_t>(log_limit_kind(site))];
-    if (log_written_[k] >= limit) return;
+    if (log_full(site)) return;
     ++log_written_[k];
     (void)op_prg_log_entry_write(log_handles_[k], text);
     if (st_->record_history) {
@@ -305,6 +329,22 @@ void RipV3::log_write(LogSite site, std::string text) {
             st_->recorded_overflow = true;
         }
     }
+}
+
+void RipV3::small_flush_entry_emit() {
+    Network* net = op_kp_network();
+    if (net == nullptr) return;
+    const std::vector<ObjId> offenders = claim_small_flush_entry(*net, st_->module);
+    if (offenders.empty()) return;
+    // One line per offending process, the way the reference's accumulator collects them
+    // (spec 16.2), in module-objid order so the text is the same for any partitioning.
+    std::string text =
+        "a Flush timer at or below Route Invalid leaves no garbage-collection interval; configure Flush above "
+        "Route Invalid. Offending RIP processes:";
+    for (const ObjId m : offenders) {
+        text += "\n  " + op_ima_obj_hname_get(m).value_or(std::string{});
+    }
+    (void)op_prg_log_entry_write(log_handles_[static_cast<std::size_t>(LogSite::Timeouts)], text);
 }
 
 void RipV3::convergence_event() {
@@ -682,6 +722,15 @@ void RipV3::process_info_read(const RipConfig& cfg) {
         // The timers are read AFTER the efficiency mode is known, and the garbage-collection
         // interval is a difference, not an attribute (spec 4.7).
         p.update_interval = c.timers.update_interval;
+        // An `Update Interval` of 0 would schedule every regular update at the instant the
+        // previous one fired, which is a livelock rather than a configuration. It is validated
+        // the way a non-positive `Start Time` is (spec 14.2, 18.12q).
+        if (!(p.update_interval > 0)) {
+            log_write(LogSite::AttributeSettings,
+                      std::format("{}: the RIP Update Interval {} is not positive; {} seconds is used instead",
+                                  st_->node_name, p.update_interval, kUpdateIntervalDefault));
+            p.update_interval = kUpdateIntervalDefault;
+        }
         if (st_->sim_eff_mode == SimEffMode::Enabled) {
             p.timeout_val = RIPC_TIMER_INFINITY;
             p.gar_coll_val = RIPC_TIMER_INFINITY;
@@ -698,22 +747,11 @@ void RipV3::process_info_read(const RipConfig& cfg) {
             p.gar_coll_val = c.timers.flush - c.timers.route_invalid;
             if (p.gar_coll_val < 0) {
                 p.gar_coll_val = 0;
-                Network* net = op_kp_network();
-                if (net != nullptr) {
-                    RipGlobals& g = globals_of(*net);
-                    const bool first = g.small_flush_entries == 0;
-                    g.small_flush_modules.push_back(st_->module);
-                    std::sort(g.small_flush_modules.begin(), g.small_flush_modules.end());
-                    if (first) {
-                        ++g.small_flush_entries;
-                        // One entry per simulation (spec 16.2). The text names no node, so which
-                        // process reaches the check first cannot change it.
-                        (void)op_prg_log_entry_write(
-                            log_handles_[static_cast<std::size_t>(LogSite::Timeouts)],
-                            "RIP: a Flush timer at or below Route Invalid leaves no garbage-collection interval; "
-                            "configure Flush above Route Invalid");
-                    }
-                }
+                // Initialisation only accumulates. The one entry per simulation (spec 16.2) is
+                // written at the end of the run by the lowest-numbered offender, because
+                // `init_rte_table` runs inside the parallel event loop and "whoever gets here
+                // first" is not a deterministic writer (spec 18.12o).
+                if (Network* net = op_kp_network(); net != nullptr) note_small_flush(*net, st_->module);
             }
         }
         p.admin = static_cast<std::uint32_t>(c.admin_weight);
@@ -789,12 +827,16 @@ void RipV3::intf_table_row_read(std::int32_t index, const IfaceRowConfig* row, b
     }
 }
 
-void RipV3::add_connected_route(std::int32_t index, const ip::AddressRange& range, int update_version) {
+void RipV3::add_connected_route(std::int32_t index, const ip::AddressRange& range, int update_version,
+                                bool permanent) {
     if (range.addr.is_unspecified()) return;
     const Ipv4Address net = range.prefix.network();
     const Ipv4Address mask = range.prefix.mask();
     const ip::Iface* f = iface_at(index);
-    (void)rte_new_entry_add(net, mask, range.addr, 0, false, update_version, index, f, false);
+    // `permanent` is the interface's Triggered Extension flag at the two recovery sites and false
+    // for the initial load, which is what the reference passes at each of the three (spec 13.2,
+    // 13.4, 18.12u).
+    (void)rte_new_entry_add(net, mask, range.addr, 0, permanent, update_version, index, f, false);
 }
 
 bool RipV3::create_udp_rcv_port() {
@@ -864,6 +906,11 @@ void RipV3::request_enter() {
 
 void RipV3::regular_update_schedule() {
     ProcessParams& p = params();
+    // Cancel before scheduling, so a second call can never leave two regular-update chains
+    // running. On the `output_enter` path the handle has already been cleared, which makes this
+    // a no-op; `node_recover` reaches it with a live timer whenever IP relays the recovery of a
+    // node that never failed (spec 9.1, 13.2).
+    event_delete(p.regular_update_timer, p.regular_state);
     const SimTime next = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(p.update_interval);
     if (p.silent_process) return;
     if (st_->sim_eff_mode == SimEffMode::Enabled && !(next < SimTime::from_seconds(st_->update_stop_time))) return;
@@ -938,12 +985,12 @@ void RipV3::rte_deletion_process_start(RteEntry& e) {
     event_delete(e.timer, e.timer_state);
     rte_timeout_schedule(e, params().gar_coll_val);
     e.garbage_collection_started = true;
-    const Ipv4Address old_hop = e.next_addr;
     e.metric = RIPC_METRIC_INFINITY;
-    e.next_addr = ipc_addr_invalid();
     // The entry stays in both tables, with metric 16 and an invalid next hop in IP's table, until
-    // the flush timer fires (spec 9.3).
-    fib_install(e, old_hop);
+    // the flush timer fires (spec 9.3). The ENTRY keeps the gateway it learned the route from:
+    // the invalid address is only what IP's table is handed, which is what lets a RIPv2
+    // poison-reverse advertisement still carry the real next hop (spec 18.12p).
+    fib_install(e, e.next_addr, ipc_addr_invalid());
     convergence_event();
     e.route_change_flag = true;
 }
@@ -964,28 +1011,36 @@ void RipV3::delete_enter() {
     if (e->permanent) return;
     if (e->garbage_collection_started) {
         ++st_->route_flushes;
-        log_write(LogSite::Timeouts,
-                  std::format("{}: the flush timer of the RIP route {} expired; the route is deleted",
-                              st_->node_name, key.to_string()));
+        if (!log_full(LogSite::Timeouts)) {
+            log_write(LogSite::Timeouts,
+                      std::format("{}: the flush timer of the RIP route {} expired; the route is deleted",
+                                  st_->node_name, key.to_string()));
+        }
         fib_withdraw(*e);
         (void)params().rip_rte_table.erase(key);
     } else {
         ++st_->route_timeouts;
         rte_deletion_process_start(*e);
         (void)triggered_update_schedule();
-        log_write(LogSite::Timeouts,
-                  std::format("{}: the route-invalid timer of the RIP route {} expired; the route is poisoned",
-                              st_->node_name, key.to_string()));
+        if (!log_full(LogSite::Timeouts)) {
+            log_write(LogSite::Timeouts,
+                      std::format("{}: the route-invalid timer of the RIP route {} expired; the route is poisoned",
+                                  st_->node_name, key.to_string()));
+        }
     }
 }
 
 // ---- table maintenance (spec 8.6, 8.7, 8.9) ----------------------------------------------------
 
-void RipV3::fib_install(const RteEntry& e, Ipv4Address old_hop) {
+void RipV3::fib_install(const RteEntry& e, Ipv4Address old_hop, std::optional<Ipv4Address> next_hop_override) {
     if (!ip_.attached()) return;
+    // A redistributed route is never RIP's in IP's table (spec 8.5): IP already owns it under the
+    // originating protocol. Neither installing it, nor poisoning it, nor flushing it may create
+    // or remove a RIP-owned entry for that prefix (spec 18.12r).
+    if (!rte_entry_is_rip_owned_in_fib(e)) return;
     ip::RouteSpec spec;
     spec.prefix = e.prefix();
-    spec.next_hop = e.next_addr;
+    spec.next_hop = next_hop_override.value_or(e.next_addr);
     spec.out_iface = e.intf_rcvd;
     spec.metric = static_cast<double>(e.metric);
     spec.proto = ip::RouteProto::Rip;
@@ -995,13 +1050,14 @@ void RipV3::fib_install(const RteEntry& e, Ipv4Address old_hop) {
     // the prefix never loses its owner in between and the entry never grows a second hop.
     spec.indirect_next_hop = true;
     (void)ip_.install(spec);
-    if (old_hop != e.next_addr && !old_hop.is_unspecified()) {
+    if (old_hop != spec.next_hop && !old_hop.is_unspecified()) {
         (void)ip_.withdraw_next_hop(spec.prefix, old_hop, ip::RouteProto::Rip, 0);
     }
 }
 
 void RipV3::fib_withdraw(const RteEntry& e) {
     if (!ip_.attached()) return;
+    if (!rte_entry_is_rip_owned_in_fib(e)) return;  // see fib_install
     (void)ip_.withdraw(e.prefix(), ip::RouteProto::Rip, 0);
 }
 
@@ -1025,6 +1081,16 @@ RteEntry* RipV3::rte_new_entry_add(Ipv4Address dest, Ipv4Address mask, Ipv4Addre
     e.route_tag = update_version == static_cast<int>(VersionMode::RIPv1) ? RIPC_INVAL_TAG : RIPC_VAL_TAG;
     const bool importing = st_->export_import == kExportImportImport;
     if (!importing) e.route_change_flag = true;
+    // The insert REPLACES an entry that already holds this prefix, destroying its timer handle
+    // with it. Cancel that event first, or it fires later against the fresh entry and poisons a
+    // healthy route (spec 8.6, 18.12s). The hop it pointed at is handed to `fib_install` so the
+    // prefix never keeps two next hops either.
+    const Ipv4Prefix key = e.prefix();
+    Ipv4Address old_hop{};
+    if (RteEntry* old = p.rip_rte_table.find(key); old != nullptr) {
+        event_delete(old->timer, old->timer_state);
+        old_hop = old->next_addr;
+    }
     RteEntry* ins = p.rip_rte_table.insert(std::move(e));
     if (ins == nullptr) return nullptr;
     if (!importing) {
@@ -1033,7 +1099,7 @@ RteEntry* RipV3::rte_new_entry_add(Ipv4Address dest, Ipv4Address mask, Ipv4Addre
     }
     // A redistributed route is not added to IP's table: IP already owns it under the originating
     // protocol (spec 8.5).
-    if (!redistributed) fib_install(*ins, Ipv4Address{});
+    if (!redistributed) fib_install(*ins, old_hop);
     return ins;
 }
 
@@ -1045,9 +1111,15 @@ void RipV3::rte_entry_update(RteEntry& e, Ipv4Address next_hop, int metric, bool
                                      : u.dest_net_smask;
     // The fix for a route a failure already removed from IP's table while leaving it poisoned in
     // RIP's (spec 8.7).
-    const bool ip_has_entry =
-        ip_.attached() && ip_.fib().find(Ipv4Prefix{u.dest_net_addr,
-                                                    Ipv4Prefix::mask_length(e.dest_net_smask).value_or(32u)}) != nullptr;
+    // The probe asks whether IP has an entry for this prefix AT RIP'S OWN administrative
+    // distance (spec 8.7): that is what tells "a failure removed my route" apart from "another
+    // protocol owns this prefix now". A better-distance owner means RIP has no entry, so the
+    // route is deleted and re-added rather than updated in place (spec 18.12t).
+    const ip::RouteEntry* ip_route =
+        ip_.attached() ? ip_.fib().find(Ipv4Prefix{u.dest_net_addr,
+                                                   Ipv4Prefix::mask_length(e.dest_net_smask).value_or(32u)})
+                       : nullptr;
+    const bool ip_has_entry = ip_route != nullptr && ip_route->admin_distance == p.admin;
     const bool should_add = e.metric == RIPC_METRIC_INFINITY && !ip_has_entry;
     if (e.dest_net_smask == new_mask && !should_add) {
         convergence_event();
@@ -1085,6 +1157,7 @@ bool RipV3::route_install_hook(Ipv4Prefix prefix) {
     ProcessParams& p = st_->processes[k];
     RteEntry* e = p.rip_rte_table.lookup(prefix.network(), prefix.mask(), p.version == VersionMode::RIPv1);
     if (e == nullptr) return false;
+    if (!rte_entry_is_rip_owned_in_fib(*e)) return false;  // see fib_install
     ip::RouteSpec spec;
     spec.prefix = st_->deviations.opnet_rip_install_mask
                       ? Ipv4Prefix{e->dest_net_addr, e->dest_net_addr.classful_prefix_length()}
