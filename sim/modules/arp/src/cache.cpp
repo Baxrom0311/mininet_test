@@ -161,6 +161,7 @@ ArpCache::SweepReport ArpCache::sweep() {
                 }
                 r.packets_dropped += e.queue.size();
                 ++r.pending_failed;
+                r.failed.push_back(e.ip_addr);
                 erase(i);
                 --n;
                 continue;

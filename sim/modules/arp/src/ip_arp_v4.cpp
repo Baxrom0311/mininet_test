@@ -869,7 +869,10 @@ void IpArpV4::arp_timer_handle() {
     ++counters_.sweeps;
     counters_.entries_expired += r.resolved_expired;
     counters_.entries_failed += r.pending_failed;
-    if (r.pending_failed > 0) warn("an IP address can not be reached");
+    // The "can not be reached" warning is written only while the `arp` trace label is active,
+    // the way the real model gates it.
+    if (trace_data())
+        for (const auto& a : r.failed) warn("IP address (" + a.to_string() + ") can not be reached.");
     if (op_prg_odb_ltrace_active(kTraceTimer))
         (void)op_prg_odb_print_minor("arp_timer: cache holds " + std::to_string(cache_.size()) + " entries");
     const SimTime now = op_sim_time().value_or(SimTime{});
