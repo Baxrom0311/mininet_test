@@ -13,11 +13,23 @@ on, so they are recorded as data. Descriptive prose from OPNET's comments and at
 The reader is an engineer who will implement OSPFv2 in C++23 on the NetLab process/FSM engine
 (`sim/docs/process.md`) without ever looking at OPNET.
 
-**Status**: all 19 sections are written. §16 lists the 30 deliberate simplifications OPNET makes
+**Status**: all 19 sections are written. §16 lists the deliberate simplifications OPNET makes
 versus RFC 2328, §17 says how the module plugs into `process`/`ip`/`netmodel` and which `op_*` KPs
 are still missing, §18 is 75 numbered acceptance tests each with an expected number, and §19 is the
 honest list of everything that could not be verified from the extracted sources — read §19 before
 trusting any single number.
+
+**Independently fact-checked** against `~/opnet_std/std/` by a second reader who was not the
+author. Everything in §§1–4, the FSM tables and transition orders of §5–§6, the packet-format field
+sizes of §7, the LSA constants and formulas of §8, the SPF machinery of §9, the attribute defaults
+of §12 and the trace/log/warning strings of §15 was re-read at the cited site and confirmed. The
+review added §5.13 and §6.22 (the two state/event dispatch tables that sit in front of both FSMs
+and that the first draft missed entirely), corrected the simulation-efficiency defaults in §12.1,
+the synthetic stub-LSA identity in §9.3, the external-route lookup in §10.6, the database-summary
+stub gate in §6.6, the MPLS-registration nesting in §6.10, the DD header three-way branch in
+§6.18, the purge list set in §8.14, the next-hop derivation in §9.9, the statistics mechanisms in
+§14.2, the trace-tag list in §15.4, and the arithmetic of acceptance tests 33 and 38. Each of those
+is marked in place.
 
 ## Source tags
 
@@ -513,10 +525,17 @@ does not model the `Loop_Ind` / `Unloop_Ind` events either, even though both enu
 Note the asymmetry that is easy to get wrong: in state 7 (`Init`) the interface joins
 **AllDRRouters as well as AllSPFRouters**; `DR Other` then leaves AllDRRouters again, and `DR` /
 `Backup` re-join it. Entering `Down` from `DR Other` re-joins AllDRRouters so that the interface is
-in the same group membership it had at `Init` ("clean state for recovery").
+in the same group membership it had at `Init`; the comment there gives the reason as leaving the
+interface in a known-good condition for a later recovery.
 **VERIFIED** `[intf.c]` states 0, 2, 5, 6, 7 enter executives.
 
 ### 5.3 Transition conditions (exact predicates)
+
+Before any of these are evaluated, the event has to reach the FSM at all. It does not always: a
+7x7 state/event dispatch table sits in front of the interface process and decides, per
+(operational state, event) pair, whether to invoke the FSM, to do nothing, or to warn. **Read
+§5.13 first** — several "there is no arc for that" statements below are really "the table
+suppresses it".
 
 **VERIFIED** `[intf.c]` lines 93–107.
 
@@ -601,8 +620,14 @@ if event == Intf_Down:
 ```
 if (IP interface is connected) and (not passive_mode):
     hello_timer := schedule_call(now + Uniform(0, 0.1) s, ospf_interface_hello_timer_set)
-(v3 only) intra_area_prefix_lsa_originated := false ; link_lsa_originated := false
+intra_area_prefix_lsa_originated := false ; link_lsa_originated := false   # unconditional
+(MANET only) MDR_status := 0 ; HSN := 0 ; hello_cnt := 0 ;
+             schedule_MDRNeighborChange := 0
 ```
+
+The two `*_lsa_originated` flags are only ever *read* on the v3 paths, but they are cleared here
+**unconditionally** — the assignment is outside any version test. **VERIFIED** `[intf.c]` state 0
+exit executive.
 
 So the **first** Hello on an interface coming up is sent at a uniform random offset in
 **[0, 0.1) s**, and subsequent Hellos use a different jitter rule (§5.7). An interface that is
@@ -852,6 +877,59 @@ interface type is not point-to-point. **VERIFIED** `[intf.c]`.
 `supported_resource_class` and `iface_mpls_status` from the IP interface's MPLS info (0 when absent),
 `previous_num_adj_nbr` = 0.
 
+### 5.13 Event dispatch: `OspfI_Interface_Trans_Table`
+
+`ospf_interface_invoke(interface, event)` does **not** invoke the FSM directly. It indexes a
+7x7 table of handler functions by `(interface.oper_state, event)` — note that the index is the
+**operational** state (§5.1), so the seven rows are the seven `OspfT_Interface_State` values, not
+the eight FSM states — and calls whichever handler the cell holds.
+**VERIFIED** `[intf.ex]` lines 66–145 (`OspfI_Interface_Trans_Table`) and 1152–1180
+(`ospf_interface_invoke`), read in full.
+
+Four handler kinds **VERIFIED** `[intf.ex]` lines 1182–1262:
+
+| handler | what it does |
+|---|---|
+| `ospf_interface_process_invoke` | `op_pro_invoke` on the interface process with the event in argument memory — this is the **parent-invocation** path of §1.1, so `ospf_interface_current_event` reads it out of argument memory. Note it fills in **only** `interface_event`; the other four members of the `OspfT_Interface_Invoke_Info` it passes are an uninitialised stack struct, so no handler may read them on this path |
+| `ospf_interface_process_interrupt` | `op_intrpt_schedule_process(proc_handle, now, event)` — a **zero-delay process interrupt** carrying the event as the interrupt *code*. This is the **direct-invocation** path of §1.1, so `ospf_interface_current_event` reads `op_intrpt_code()`. The FSM therefore runs in a **separate, later event at the same simulated time**, not re-entrantly inside the caller |
+| `ospf_interface_event_suppress` | nothing at all; the FSM is not entered and no exit executive runs |
+| `ospf_interface_wait_cancel_invoke` | cancel the wait timer, then `process_invoke` |
+| `ospf_interface_undef_handler` | writes the warning `Invalid state/event combination: Event <e> received in state <s> in interface <addr>.` through `ospf_warn_error` and returns. Despite its comment it does **not** end the simulation |
+
+The table, with `inv` = `process_invoke`, `int` = `process_interrupt`, `sup` = `event_suppress`,
+`wci` = `wait_cancel_invoke`, `und` = `undef_handler`. **VERIFIED** `[intf.ex]`:
+
+| `oper_state` \ event | `Intf_Up` | `Wait` | `Bkup_Seen` | `Nbr_Change` | `Loop_Ind` | `Unloop_Ind` | `Intf_Down` |
+|---|---|---|---|---|---|---|---|
+| `Down` | **inv** | und | und | sup | und | und | sup |
+| `Loopback` | und | und | und | und | und | und | und |
+| `Waiting` | sup | **wci** | **inv** | sup | sup | und | **inv** |
+| `Pt_To_Pt` | sup | und | und | sup | und | und | **inv** |
+| `DR_Other` | sup | und | und | **int** | und | und | **inv** |
+| `Backup` | sup | und | und | **int** | und | und | **inv** |
+| `DR` | sup | und | und | **int** | und | und | **inv** |
+
+What this adds to §5.4, and what an implementor must reproduce:
+
+- **`Nbr_Change` is deferred.** In `DR_Other`, `Backup` and `DR` the event becomes a zero-delay
+  process interrupt. Several neighbours crossing the `Init` boundary in the same instant therefore
+  queue several interrupts and the election runs once per interrupt, each time on the
+  neighbour state as it stands when that interrupt is served — not once at the end. In `Waiting`
+  the same event is **suppressed**, which is why a `Waiting` interface only ever leaves on
+  `Bkup_Seen` or its own wait timer.
+- **`Intf_Down` in `Down` and `Intf_Up` in every state but `Down` are suppressed**, which is the
+  real mechanism behind §5.4's "`Down` has no self-arc".
+- **`Nbr_Change` on a point-to-point interface is suppressed here**, not dropped by the FSM.
+- The whole `Loopback` row and most of the `Loop_Ind`/`Unloop_Ind` column are `undef_handler`, which
+  is the other half of §5.1's "the Loopback state is not modelled": reaching it would only produce
+  a warning.
+- `Wait` as an *event* has a cell (`wait_cancel_invoke` in `Waiting`) but no producer: the wait
+  timer is a self interrupt, not an event (§5.8), so that cell is dead code in the v2 paths.
+  **VERIFIED** by grep: no `ospf_interface_invoke (…, OspfC_Interface_Event_Wait)` call site exists.
+
+The trace line emitted by `ospf_interface_invoke` before dispatch, under tag `ospf_event`, is
+`On interface <addr> in state <state> invoked event <event>`. **VERIFIED** `[intf.ex]`.
+
 ---
 
 ## 6. `ospf_neighbor_v2` — neighbour FSM and database exchange
@@ -876,6 +954,11 @@ state — that is FSM state 2). **VERIFIED** `[nbr.c]`, FSM block lines 850–15
 | 9 | `Init` (bootstrap) | **forced**, no label | — | read the invoke-info, record own Objid, run `ospf_neighbor_sv_init` |
 
 ### 6.2 Neighbour transition conditions
+
+As on the interface (§5.13), a dispatch table sits in front of this FSM: `ospf_neighbor_invoke`
+indexes an 8x13 table by `(nbr_state, event)` and only some cells actually enter the FSM. **Read
+§6.22 before using the transition table below** — it is what decides whether an event is a
+transition candidate at all.
 
 **VERIFIED** `[nbr.c]` lines 63–83. `current_event` is a temporary variable refreshed in every
 state's **exit** executive by `ospf_neighbor_current_event()` (§1.1), so the FSM's conditions read
@@ -955,9 +1038,14 @@ Differences from RFC 2328 figure 13 that are deliberate in OPNET and must be rep
 - `Adj_OK` in `2-Way` goes through the forced `DetAdj`, so an `Adj_OK` that still evaluates
   `FORM_ADJ` false leaves the neighbour in `2-Way` (a loop through `DetAdj`) without running
   `adj_tear` — the tear-down action is on the arcs *out of* `ExStart`/`Exchng`/`Loading`/`Full` only.
-- There is **no arc at all** for `Hello_Rcvd` in states `Init` and above: a Hello that merely
-  refreshes an existing neighbour is handled outside the FSM by `ospf_neighbor_inactive_reset`
-  (§6.8) and never reaches it.
+- There is **no arc at all** for `Hello_Rcvd` in states `Init` and above, and the FSM is never
+  even entered: the dispatch table of §6.22 routes that cell to `ospf_neighbor_inactive_reset`,
+  which resets the inactivity timer (§6.8) and returns.
+- Likewise, `Adj_OK` in `ExStart`, `Exchng`, `Loading` and `Full` does **not** reach the FSM
+  directly: the table routes it to `ospf_neighbor_adj_reform`, which enters the FSM **only when
+  `adj_eval` is false**. That is why `ADJ_TEARDOWN` (= `ADJ_OK && !FORM_ADJ`) is the only `Adj_OK`
+  arc out of those four states — an `Adj_OK` that keeps the adjacency is swallowed one level above
+  the FSM. §6.22.
 
 ### 6.5 `ExStart` enter executive — negotiation start
 
@@ -1002,9 +1090,10 @@ implementation must reproduce the same "do nothing" behaviour or it will diverge
 dbase_summary_list():
     area := interface.parent_area
     for each of the area's LSA lists, in this order:
-        router_lsa_list, network_lsa_list, network_summary_lsa_list,
-        asbr_summary_lsa_list, as_external_lsa_list,
-        (v3 only) link_lsa_list, intra_area_prefix_lsa_list
+        router_lsa_list, network_lsa_list, network_summary_lsa_list, asbr_summary_lsa_list,
+        the ROUTER-WIDE as_external_lsa_list  -- SKIPPED ENTIRELY when area.type is
+                                                 Stub or Totally_Stub,
+        (v3 only) link_lsa_list, intra_area_prefix_lsa_list, inter_area_router_lsa_list
       for lsa in list (list order):
         if lsa.header.age == MaxAge (3600):
             ospf_neighbor_lsa_rxmt_add(nbr, lsa)        # goes on the retransmission list instead
@@ -1015,6 +1104,12 @@ dbase_summary_list():
 The database-summary list holds **deep copies of the 20-byte headers** (not the LSAs), which is why
 every path that clears the list destroys each header. The retransmission list holds **pointers to
 the LSAs themselves**. **VERIFIED** `[nbr.c]`.
+
+Note the stub gate: in a `Stub` or `Totally_Stub` area the whole AS-external pass is skipped, so a
+neighbour in such an area is never offered a type-5 header. That is the only place in the model
+where stubbiness filters an LSA out of the database exchange — there is no filter in the flooding
+path. **VERIFIED** `[nbr.c]` (`ospf_neighbor_dbase_summary_list`, the
+`!(area_type == Stub || area_type == Totally_Stub)` guard).
 
 ### 6.7 `Loading` enter executive — the LS Request packet
 
@@ -1095,9 +1190,14 @@ indirection through a zero-delay interrupt exists because reaching `Full` can ha
    - all other interface types: originate the area's router-LSA immediately; if this neighbour is a
      virtual-link endpoint, also originate the router-LSA in the virtual link's **transit area**; if
      this interface is DR, also originate the network-LSA; then flood.
-3. **MPLS/TE registration.** If the interface is MPLS-enabled: on entering `Full`, register for
-   significant-change notification with a **significant change factor of 10.0**; on leaving `Full`,
-   deregister. **VERIFIED** `[nbr.c]` (the literal 10.0 is in the call).
+3. **MPLS/TE registration**, which is **not** an independent third effect: it is nested at the very
+   end of effect 2's *immediate-origination* branch. So it runs only when `new != old`, one of them
+   is `Full`, **and** the interface type is neither `Pt_To_Pt` nor `MANET`. On an MPLS-enabled
+   interface it registers for significant-change notification on entering `Full` with a
+   **significant change factor of 10.0** and deregisters on leaving `Full`. A point-to-point
+   MPLS-enabled interface therefore **never registers at all**, so the `SIG_CHANGE` arc of §6.4 can
+   only ever fire on a broadcast/NBMA/virtual interface. **VERIFIED** `[nbr.c]` lines 400–466 (the
+   literal 10.0 is in the call, inside the `else` branch).
 
 Trace tag: `ospf_state`; the line names the neighbour ID, old state, new state and the event name.
 
@@ -1216,10 +1316,15 @@ if area == intf.parent_area:    return intf           # ordinary intra-area pack
 if area == the backbone area:                          # maybe a virtual link
     if this process has fewer than 2 areas:
         write the header-mismatch log; return nil
-    ... locate the virtual link whose transit area is intf.parent_area and whose
-        neighbour router id is packet.router_id, and return its virtual interface ...
-return nil
+    vl := the virtual link whose transit area is intf.parent_area and whose
+          neighbour router id is packet.router_id
+    if vl == nil:   write the header-mismatch log; return nil
+    return vl.virtual_ospf_intf_ptr
+write the header-mismatch log; return nil              # area is neither the interface's nor 0
 ```
+
+Every failure path except the version mismatch writes the header-mismatch log; the version
+mismatch is the only silent drop. **VERIFIED** `[proc.c]`.
 
 There is **no** OSPF version-number-in-packet check beyond the interface/packet match, no
 authentication check (§11.1), no checksum check and no destination-address check.
@@ -1374,12 +1479,17 @@ if nbr.state in {Loading, Full}:
 for each header in the packet's LSA_header_list (removed from the head, in order):
     if v2 and type outside 1..5: FATAL "Received unknown LS type in Database Description."
     db := lookup(area, intf, header.link_state_id, header.router_id, header.type)
-    if db == nil or compare(header, db.header) == +1:
-        remove and destroy the matching header from our dbase_sum_list, if present
-        append the header to nbr's LS-REQUEST list                      # we need this LSA
-    else:
-        remove and destroy the matching header from our dbase_sum_list, if present
-        destroy the header                                              # we have it, or newer
+    if db == nil or compare(header, db.header) == +1:                   # we need this LSA
+        remove and destroy the first matching header (same link_state_id, router_id, type)
+            from our dbase_sum_list, if present
+        append the header to nbr's LS-REQUEST list
+    elif compare(header, db.header) == 0:                               # it already has it
+        remove and destroy the first matching header from our dbase_sum_list, if present
+        destroy the header
+    else:                                                               # OUR copy is newer
+        destroy the header
+        # NOTE: our dbase_sum_list is deliberately NOT touched here, because the newer
+        # instance still has to be offered to the neighbour
 
 # ---------- reply ----------
 if we are master:
@@ -1423,9 +1533,18 @@ Rules that differ from a naive reading of RFC 2328 §10.6/§10.8 and must be cop
   and MS **clear** and the sequence number to match.
 - `last_dd_lsa_header_index` is reset to 0 at `Neg_Done` and at the top of every reply, and is the
   only state that lets the slave replay the right prefix of its list.
-- A DD header whose LSA we already have (or have newer) still **removes** the corresponding header
-  from our own summary list, which is the "do not bother telling it what it already told us"
-  optimisation; it is not in the RFC.
+- A DD header whose LSA we already have at **the same** instance removes the corresponding header
+  from our own summary list — the "don't offer it what it just offered us" optimisation, which is
+  not in the RFC. A header for which **our** copy is newer does **not** remove anything, because
+  the newer instance still has to be offered. Getting these two branches the same way round is the
+  difference between a correct and a truncated DD exchange.
+- `num_dbase_sum` is sampled **before** the carried headers are processed and is not re-sampled
+  afterwards, while the reply's fitting arithmetic uses a fresh `|dbase_sum_list|`. So when the
+  carried headers empty the summary list, the master takes the "still have summaries" branch with a
+  list size of 0 and sends an **empty DD with the M bit clear and retransmission armed** instead of
+  raising `Exchg_Done`; the exchange then finishes one round trip later. This is OPNET's behaviour
+  and our port must copy the stale read, not fix it. **VERIFIED** `[proc.c]` (the assignment to
+  `num_dbase_sum` sits between the `Exchange` block and the `Loading`/`Full` block).
 
 ### 6.19 LS Request reception (`ospf_link_state_request_message_rcvd`)
 
@@ -1500,6 +1619,57 @@ drop the packet
 An acknowledgement for an instance that is **not identical** (compare ≠ 0) is silently ignored, and
 there is no "unexpected acknowledgement" warning.
 
+
+### 6.22 Event dispatch: `OspfI_Neighbor_Trans_Table`
+
+`ospf_neighbor_invoke(neighbour, event)` indexes an 8x13 table of handler functions by
+`(nbr_state, event)` and calls the cell's handler; it never touches the FSM itself.
+**VERIFIED** `[nbr.ex]` lines 77–215 (`OspfI_Neighbor_Trans_Table`) and 1189–1215
+(`ospf_neighbor_invoke`), read in full.
+
+Handler kinds **VERIFIED** `[nbr.ex]` lines 1274–1400:
+
+| handler | what it does |
+|---|---|
+| `ospf_neighbor_process_invoke` | `op_pro_invoke` with the event in argument memory (the parent-invocation path of §1.1). As on the interface it fills in **only** `neighbor_event`; the other three members of the `OspfT_Neighbor_Invoke_Info` it passes are uninitialised stack memory |
+| `ospf_neighbor_inactive_reset` | cancel the pending inactivity timer and re-arm it at `now + RouterDeadInterval`, subject to the simulation-efficiency guard (§6.8). The FSM is **not** entered |
+| `ospf_neighbor_adj_reform` | call `ospf_neighbor_adj_eval` (§6.3) and `process_invoke` **only if it returns false** |
+| `ospf_neighbor_event_suppress` | nothing at all |
+| `ospf_neighbor_undef_handler` | writes the warning `Invalid state/event combination: Event <e> received in state <s> in neighbor <id>` through `ospf_warn_error` and returns; it does **not** end the simulation |
+
+With `inv` = `process_invoke`, `rst` = `inactive_reset`, `ref` = `adj_reform`,
+`sup` = `event_suppress`, `und` = `undef_handler`. **VERIFIED** `[nbr.ex]`:
+
+| state \ event | `Hello_Rcvd` | `Start` | `Two_Way_Rcvd` | `Neg_Done` | `Exchg_Done` | `Bad_Ls_Req` | `Load_Done` | `Adj_OK` | `Seq_Num_Mismatch` | `One_Way_Rcvd` | `Kill_Nbr` | `Inactive_Timer` | `Ll_Down` |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| `Down` | **inv** | **inv** | und | und | und | und | und | und | und | und | sup | sup | sup |
+| `Attempt` | **inv** | und | und | und | und | und | und | und | und | und | **inv** | **inv** | **inv** |
+| `Init` | **rst** | sup | **inv** | und | und | und | und | und | und | sup | **inv** | **inv** | **inv** |
+| `Two_Way` | **rst** | sup | sup | und | und | und | und | **inv** | und | **inv** | **inv** | **inv** | **inv** |
+| `Ex_Start` | **rst** | sup | sup | **inv** | und | und | und | **ref** | und | **inv** | **inv** | **inv** | **inv** |
+| `Exchange` | **rst** | sup | sup | und | **inv** | **inv** | und | **ref** | **inv** | **inv** | **inv** | **inv** | **inv** |
+| `Loading` | **rst** | sup | sup | und | und | **inv** | **inv** | **ref** | **inv** | **inv** | **inv** | **inv** | **inv** |
+| `Full` | **rst** | sup | sup | und | und | **inv** | und | **ref** | **inv** | **inv** | **inv** | **inv** | **inv** |
+
+Consequences beyond §6.4:
+
+- **A Hello never enters the neighbour FSM above `Attempt`.** It only resets the inactivity timer.
+  So no state-exit executive runs, no `current_event` is refreshed, and nothing in §6.10 fires.
+- **`Adj_OK` only enters the FSM when the adjacency must be torn down** (§6.2, §6.4).
+- **`Kill_Nbr`, `Inactive_Timer` and `Ll_Down` in `Down` are suppressed**, which is the mechanism
+  behind "`Down` has no self-arc" — a second teardown is a no-op rather than an error. In
+  `Attempt` and above all three enter the FSM.
+- **`Start` above `Down` is suppressed**, so the DR election's step-6 `Start` fan-out (§5.9) only
+  has an effect on neighbours still in `Down`.
+- **`Two_Way_Rcvd` in `Two_Way` and above is suppressed**, so a repeated two-way Hello cannot
+  re-enter `DetAdj`; only `Adj_OK` can.
+- **`One_Way_Rcvd` in `Init` is suppressed**, so a Hello that stops listing us while the neighbour
+  is only in `Init` changes nothing.
+- Every `und` cell is reachable only from a model bug and costs one Protocol-log warning, not a
+  simulation abort. An implementation that aborts instead will fail runs OPNET completes.
+
+The trace line emitted before dispatch, under tag `ospf_event`, is
+`On neighbor <id> in state <state>, invoked event <event>`. **VERIFIED** `[nbr.ex]`.
 
 ---
 
@@ -1784,6 +1954,12 @@ number is a signed `int` compared with plain `>`/`<` (no 32-bit wrap handling).
 `ospf_area_router_links_lsa_create(area, override_timer_check)`. **VERIFIED** `[area.ex]` lines
 1420–1757, read in full.
 
+Two early returns before anything is built: the function hands over to the v3 variant when
+`area.ospf_version == OspfC_Version_3`, and it returns **nothing** when
+`area.parent_router.ospf_active` is false — a node whose OSPF process has not started, or has been
+stopped, originates no router-LSA at all. `ospf_interface_network_links_lsa_create` has the same
+`ospf_active` gate. **VERIFIED** `[area.ex]` lines 1444–1452, `[intf.ex]` lines 1410–1413.
+
 Header: `link_state_id` = `router_id` = **this router's router ID** (so there is exactly one
 router-LSA per router per area).
 
@@ -1958,17 +2134,28 @@ if db == nil:
     return
 if compare(lsa, db) == +1:
     if lsa.sequence_num > OspfI_Lsa_Seq_Num:  OspfI_Lsa_Seq_Num := lsa.sequence_num + 1
-    re-originate and flood a fresh instance of this LSA type
+    switch lsa.type:
+        Router_Links:   originate the area's router-LSA, flood it into the area
+        Network_Links:  originate this interface's network-LSA, flood it into the area
+        anything else:  warn "Received self-originated advertisement of unknown type"
+                        and do NOTHING
 ```
+
+Only types 1 and 2 are re-originated. A self-originated **type 3, 4 or 5** LSA that comes back
+newer than our copy produces a warning and no re-origination, so our port must not generalise this
+to "re-originate whatever type it was". **VERIFIED** `[lsa.ex]` lines 1624–1664.
 
 ### 8.14 MaxAge flushing and purging
 
 - `ospf_lsa_flush(lsa, area)`: set `age = MaxAge`, flood that one LSA into the area; trace tag
   `ospf_flush`, message "Flushing LSA (seq) out of area (id)". **VERIFIED** `[lsa.ex]`.
 - `ospf_lsa_max_age_purge(router)`: walk **every area's** router-LSA list, network-LSA list and
-  summary-LSA list and delete every LSA with `age == MaxAge && rxmt_count == 0`; then set the
-  routing table's `dirty_flag` and, if SPF is LSA-driven (`spf_calc_delay != -1`), schedule an SPF
-  run. Note it does **not** walk the AS-external list. **VERIFIED** `[lsa.ex]` lines 1176–1258.
+  network-summary-LSA list and delete every LSA with `age == MaxAge && rxmt_count == 0`; then set
+  the routing table's `dirty_flag` and, if SPF is LSA-driven (`spf_calc_delay != -1`), schedule an
+  SPF run. It walks **exactly those three lists**: the ASBR-summary list, the router-wide
+  AS-external lists and the v3 lists are **not** purged here, so a MaxAge type-4 or type-5 LSA can
+  only leave the database through the end-of-flood path below. **VERIFIED** `[lsa.ex]` lines
+  1176–1258, read in full.
 - A MaxAge LSA received from a neighbour is removed from the LSDB at the end of
   `ospf_area_flood` — only when the flood was triggered by a reception (`rcvd_nbr_ptr != nil`),
   only when `rxmt_count == 0`, and only when no neighbour of the router is in `Exchange` or
@@ -2059,7 +2246,7 @@ Destination address chosen by `ospf_interface_message_adj_send` (**VERIFIED** `[
 |---|---|
 | `Pt_To_Pt`, `MANET` | `224.0.0.5` (AllSPFRouters) |
 | `Broadcast` and state `DR` or `Backup` | `224.0.0.5` |
-| `Broadcast` and state `DR_Other` | **`224.0.0.6` (AllDRRouters)** |
+| `Broadcast` in **any other** state (`DR_Other`, and also `Waiting` / `Down`) | **`224.0.0.6` (AllDRRouters)** — the code's test is `DR || Backup`, with everything else falling into the AllDRRouters branch, so this is not specific to `DR_Other` |
 | `Non_Broadcast`, `Pt_To_Multi_Pt` | successive unicasts to each adjacent neighbour |
 
 ### 8.16 Acknowledgements
@@ -2174,7 +2361,7 @@ build(area):
 ```
 router_edges_add(g, router_vertex, router_lsa):
     for each link entry in the LSA's link list (list order):
-        if link.link_id == INVALID: continue                   # "ignore invalid links"
+        if link.link_id == INVALID: continue                   # skip unusable link entries
         case link.link_type:
           Point_To_Point, Virtual_Link:
                 dest := lookup(Router, link.link_id)
@@ -2190,7 +2377,8 @@ router_edges_add(g, router_vertex, router_lsa):
           Stub_Net (default):
                 dest := lookup(Stub_Net, link.link_id)
                 if dest does not exist:
-                    build a FAKE network-LSA with link_state_id = this router's router id,
+                    build a FAKE network-LSA whose link_state_id is **link.link_id** (the stub
+                       prefix) and whose advertising router_id is this router's router id, with
                        network_mask = link.link_data, and add a Stub_Net vertex for it
         if dest == nil: continue
         add a SIMPLEX edge router_vertex -> dest, client state = this link entry
@@ -2201,6 +2389,12 @@ Three points:
 - The "point-to-multipoint" mesh edges exist **in addition to** the router→network edge, so that
   the next hop can be read straight off one edge. **VERIFIED** `[djk.ex]` (and the comment says
   exactly that).
+- Every vertex is keyed in the hash table and compared by **its LSA's `link_state_id`** plus the
+  node type (`ospf_djk_graph_vertex_create`, `ospf_djk_graph_vertices_equal`), which is why the
+  synthetic stub LSA must carry the *prefix* as its `link_state_id`: the router id goes in the
+  advertising-router field. Getting these two the wrong way round makes every stub network collapse
+  onto one vertex per router and the model then aborts with a duplicate-vertex error.
+  **VERIFIED** `[djk.ex]` lines 111–147 and 560–575.
 - Stub networks get vertices lazily, from the router-LSA's link entries, and their "network-LSA"
   is synthetic. Note that creating that synthetic header **consumes a global LSA sequence number**
   (`ospf_lsa_header_create`), so an SPF run advances `OspfI_Lsa_Seq_Num`. Our port must either
@@ -2390,11 +2584,23 @@ Consequences to copy:
 
 ### 9.9 Next hop from an edge (`ospf_rte_table_node_next_hop_get`)
 
-**VERIFIED** `[rte.ex]` line 705 onwards (read). It takes the edge's far vertex, and from the
-router-LSA link entry stored as the edge's client state derives the neighbour's interface address
-and the local outgoing interface index. For a transit-net link the mesh edge created in §9.3 is what
-makes the far end a router, so the next hop is that router's interface address on the transit
-network.
+**VERIFIED** `[rte.ex]` lines 705–800, read in full. It takes the edge's **far** vertex
+(`prg_edge_vertex_b_get`) and branches on its node type:
+
+- **far vertex is not a Router** (a stub or transit network, i.e. a directly connected network):
+  the next hop is the network LSA's own `link_state_id` — the network address for a stub net, the
+  DR's interface address for a transit net — and the outgoing interface index comes from a
+  local-network lookup (`inet_rte_addr_local_network`). This is the branch that gives a router
+  entries for its *own* connected subnets.
+- **far vertex is a Router**: the edge's client state (the router-LSA link entry) supplies
+  `link_data` = the advertising router's interface address on that link; the local
+  `OspfT_Interface` is found by that address, and the next hop is then the neighbour's address on
+  that interface — looked up by router id for a `Point_To_Point` link entry, and by the attached
+  transit network for a `Transit_Net` entry. If no local interface matches `link_data` the function
+  returns `INETC_ADDRESS_INVALID`, which is what makes §9.8's infinite-cost case happen.
+
+For a transit-net link the mesh edge created in §9.3 is what makes the far end a router, so the
+next hop is that router's interface address on the transit network.
 
 ### 9.10 Cost formula and reference bandwidth (summary)
 
@@ -2544,11 +2750,12 @@ through that area and replace the entry if one exists. Run twice, for type-3 the
 for each AS-external LSA on the router-wide list (list order):
     if lsa.router_id == our router id: continue                 # never use our own
     fwd := lsa.forwarding_address
-    if fwd is 0.0.0.0:
-        base := the routing-table entry for the ADVERTISING ASBR (exact /32 match)
-    else:
-        base := the routing-table entry for the FORWARDING ADDRESS
-    if base does not exist: continue                             # ASBR unreachable
+    key := (fwd is 0.0.0.0) ? lsa.router_id : fwd                # the ADVERTISING ASBR, or fwd
+    base := entry_find(key, /32, dest_type = ASBR)
+    if base == nil:
+        base := entry_find(key, /32, dest_type = ABR)            # FALLBACK to the ABR entry
+    if base == nil: continue                                     # unreachable
+    if this is a full calc and base.new_rte_entry_ptr == nil: continue   # stale ASBR entry
     if metric type is Type_1 (E1):
         cost      := base.cost + lsa.network_cost                # intra-AS cost IS added
         path_type := Type_1_External
@@ -2559,7 +2766,14 @@ for each AS-external LSA on the router-wide list (list order):
 ```
 
 Both external path types get administrative distance `admin_external` (default 110). The route tag
-is not modelled (§8.10), so OPNET cannot filter on it. **VERIFIED** `[rte.ex] [lsa.h]`.
+is not modelled (§8.10), so OPNET cannot filter on it. **VERIFIED** `[rte.ex]` lines 2040–2140,
+`[lsa.h]`.
+
+Two details that are easy to miss: the lookup is always an exact **/32** match
+(`INETC_SMASK_IPV4_HOST`), tried first with destination type `ASBR` and then, if that fails, with
+destination type `ABR` — so an ASBR that this router only knows as an ABR still yields external
+routes; and at full-calculation time an entry whose `new_rte_entry_ptr` is nil is treated as stale
+and skipped, because the corroboration pass is about to delete it. **VERIFIED** `[rte.ex]`.
 
 ### 10.7 Origination of external routes
 
@@ -2717,18 +2931,40 @@ present in the GUI *and* read by the model, unless the row says otherwise.
 
 | name | type | default | read by | effect |
 |---|---|---|---|---|
-| `OSPF Sim Efficiency` | boolean | `Disabled` (**UNVERIFIED** — the attribute lives in the simulation-attribute set, not in `ospf_v2.pr.m`; the code's default-off behaviour is what we infer) | `[v2.c]`, `[nbr.ex]`, `[intf.c]` | §11.4 |
-| `OSPF Stop Time` | double, seconds | **UNVERIFIED** | same | §11.4 |
+| `OSPF Sim Efficiency` | boolean | **`Enabled`** — the *declared* GUI default is not in `ospf_v2.pr.m` and is **UNVERIFIED**, but the value the model falls back to when the attribute is missing or unreadable is `OSPFC_SIM_EFF_DEFAULT = OPC_TRUE`, i.e. **on**. **VERIFIED** `[sup.ex]` lines 18–19 and 85–112 | `[v2.c]`, `[sup.ex]`, `[nbr.ex]`, `[intf.c]` | §11.4 |
+| `OSPF Stop Time` | double, seconds | **260.0 s** — same caveat: that is `OSPFC_STOP_TIME_DEFAULT`, the model's fall-back, not necessarily the GUI default. **VERIFIED** `[sup.ex]` lines 18 and 114–142 | same | §11.4 |
 | `IP Routing Table Export/Import` | symbolic | **UNVERIFIED** | `[v2.c]` | IMPORT ⇒ the root process goes inert (§3) |
 | `LSP Routing Protocol` | symbolic | **UNVERIFIED** | `[v2.c]` | which IGP MPLS uses |
-| `OSPF Configuration Log Message Limit` | integer | **UNVERIFIED** | `[log.ex]` | cap on Configuration log entries |
-| `OSPF Protocol Log Message Limit` | integer | **UNVERIFIED** | `[log.ex]` | cap on Protocol log entries |
-| `OSPF Results Log Message Limit` | integer | **UNVERIFIED** | `[log.ex]` | cap on Results log entries |
-| `OSPF Low-Level Log Message Limit` | integer | **UNVERIFIED** | `[log.ex]` | cap on Low-level log entries |
+| `OSPF Configuration Log Message Limit` | integer | declared default **UNVERIFIED**; the value used when the attribute is absent is **25**. **VERIFIED** `[log.ex]` line 47 | `[log.ex]` | cap on Configuration log entries |
+| `OSPF Protocol Log Message Limit` | integer | same, **25** | `[log.ex]` | cap on Protocol log entries |
+| `OSPF Results Log Message Limit` | integer | same, **25** — but see the bug below: this attribute is never actually read | `[log.ex]` | cap on Results log entries |
+| `OSPF Low-Level Log Message Limit` | integer | same, **25** — same bug | `[log.ex]` | cap on Low-level log entries |
+
+An earlier draft of this spec inferred that simulation efficiency defaults to *off*. That is
+wrong, and the consequence matters: unless the scenario sets the attribute, the model's own
+fall-back is **efficiency on with a stop time of 260 s**, so Hellos, both retransmission timers,
+the inactivity timer and the routing-table calculation all go quiet once simulated time passes
+260 s. Two further facts about how the pair is read, both **VERIFIED** `[v2.c]` lines 386–416 and
+`[sup.ex]`:
+
+- the read happens **once per simulation** (`sim_attr_find` in `[v2.c]`, plus a per-getter
+  `val_already_obtained` cache in `[sup.ex]`); `OSPF Stop Time` is read **only when** efficiency
+  came back enabled;
+- efficiency is **forced to `Disabled`**, without reading the attribute at all, when
+  `mpls_path_list_for_lsps_exists()` is true, because CSPF routing needs OSPF running to the end of
+  the run;
+- when efficiency ends up enabled, the notification-log entry `ospfnl_sim_eff_enabled` is written
+  (§15.2).
+
+The file-scope initialisers of the two globals in `[nbr.ex]` (`Ospf_Stop_Time = 130.0`,
+`Ospf_Sim_Efficiency = 1`) are visible but irrelevant: `[v2.c]` overwrites both at `Init` before
+any interface exists. **VERIFIED** `[nbr.ex]` lines 67–68.
 
 Note a bug worth *not* reproducing: `ospf_notif_log_handles_init` reads the results and low-level
 limits with the **configuration** limit's name (`OSPFC_CONF_LOG_LIMIT`) by copy-paste. **VERIFIED**
-`[log.ex]` lines 76–87.
+`[log.ex]` lines 76–87. The four limit attribute names are the `OSPFC_*_LOG_LIMIT` macros of
+`[log.h]` lines 22–25, and the LSDB-export handle uses a hard-coded limit of **1000**, not an
+attribute. **VERIFIED** `[log.ex]` line 53.
 
 ### 12.2 `OSPF Parameters` (module attribute of the `ospf` module)
 
@@ -2737,7 +2973,7 @@ simulation aborts with a fatal error. Its children:
 
 | child | notes |
 |---|---|
-| `Processes` | a table; one row per OSPF process. Its child attributes are `Process Tag` (string, default `1`), `Instance ID` (default `Not Configured`), `VRF Name` (64-char string), `Version` (symbols `v2` default / `v3`), and `Process Parameters` (§12.3) |
+| `Processes` | a table; one row per OSPF process. The children `[v2.c]` reads from each row are `Process Tag` (string, default **`1`** — **VERIFIED** `[attr]`), `Instance ID` (int32), `VRF Name` (64-char string, default **`None`** — **VERIFIED** `[attr]`), `Version` and `Process Parameters` (§12.3). **`Instance ID` and `Version` are read by `[v2.c]` line 2925/2929 but are not declared anywhere in `ospf_v2.pr.m`** — a grep for the string `Instance ID` over all of `~/opnet_std/std` matches only `[v2.c]` and `[msg.ex]` — so they must be promoted into the OSPF attribute tree from a model file that is not in the extracted library. **Their defaults and symbol maps are therefore UNVERIFIED**; only the fact that the model reads them, and that the version value is compared against `OspfC_Version_2`/`_3`, is verified |
 | `Interface Information` | the per-interface table (§12.4); its help text says the defaults were taken from RFC 2328 |
 | `Loopback Interfaces` | per-loopback `Name` and `Area ID` |
 
@@ -2784,7 +3020,7 @@ before its start time and recovers afterwards re-schedules the start for `now`.
 
 | attribute | unit | default | symbols | notes |
 |---|---|---|---|---|
-| `Name` | — | `N/A` | — | read-only; "does not affect simulation behavior" |
+| `Name` | — | `N/A` | — | read-only; its help text says the value has no effect on the run |
 | `Status` | — | `Disabled` | `Disabled`, `Enabled` | read-only, driven by IP's `Routing Protocol(s)` |
 | `Silent Mode` | — | `Disabled` | `Disabled`, `Enabled` | → `passive_mode`; suppresses Hellos (§5.6) |
 | `Type` | — | **`Point To Point`** | `Point To Point`, `Broadcast`, `Non-Broadcast`, `Point To Multipoint`, `MANET` | → `interface_type`; MANET on a v2 process is **silently rewritten to Point To Point** with a log (§16) |
@@ -2888,8 +3124,25 @@ are written **only when `op_sim_time() > 0.0`**. **VERIFIED** `[nbr.ex] [intf.ex
 
 ### 14.2 Per OSPF process (local, dimensioned by process index)
 
-Registered only while `process_index < op_stat_dim_size_get(...)`, and renamed to
-`"<base> [Process (<tag>)]"`. **VERIFIED** `[v2.c]`.
+Registered only while `process_index < op_stat_dim_size_get("OSPF Process.Traffic Sent (bits/sec)",
+OPC_STAT_LOCAL, ...)` — the dimension size of the *sent* statistic alone gates all of them, even
+though the dimension size of `"OSPF Process.Traffic Received (bits/sec)"` is queried on the line
+before and then never used. **VERIFIED** `[v2.c]` lines 1947–1951.
+
+Two different mechanisms, which our port must keep apart. **VERIFIED** `[v2.c]` lines 1952–2037:
+
+- the first two rows below are plain `op_stat_reg(name, process_index, OPC_STAT_LOCAL)` followed by
+  `op_stat_rename` to `"Traffic Sent (bits/sec) [Process (<tag>)]"` /
+  `"Traffic Sent (pkts/sec) [Process (<tag>)]"` — note the renamed string drops the
+  `OSPF Process.` prefix;
+- every other row is `Oms_Dim_Stat_Reg(op_id_self(), "OSPF Process", "<name>", "[Process (<tag>)]",
+  OPC_STAT_LOCAL)` plus `Oms_Dim_Stat_Annotate` with the same annotation. These are
+  **annotated, not renamed**; how the (group, name, annotation) triple renders in a results file is
+  §19.1.5's open question.
+
+`OSPF Process.Traffic Received (bits/sec)` exists as a declared statistic — its dimension size is
+queried — but it is **never registered and never written** anywhere in the OSPF sources. It is dead
+and our port should not create it. **VERIFIED** by grep over `ospf/*.c`.
 
 | name | unit |
 |---|---|
@@ -2971,17 +3224,18 @@ Registered through the OMS convergence package under protocol `OmsC_Protocol_OSP
 
 ### 15.1 Notification-log handles
 
-Created once by `ospf_notif_log_handles_init`. **VERIFIED** `[log.ex]` lines 60–140.
+Created once by `ospf_notif_log_handles_init`, guarded by a function-static flag. All seven handles
+use the category string `"OSPF"`. **VERIFIED** `[log.ex]` lines 44–140, read in full.
 
 | category | subcategory | limit attribute |
 |---|---|---|
 | Protocol | `Protocol_Error` | `OSPF Protocol Log Message Limit` |
 | Protocol | `Protocol_Warning` | same |
-| Protocol | `LSDB_Export` | its own internal limit |
+| Protocol | `LSDB_Export` | none — a hard-coded limit of **1000**, not an attribute |
 | Configuration | `Model_Configuration_Error` | `OSPF Configuration Log Message Limit` |
 | Configuration | `Model_Configuration_Warning` | same |
-| Low-level | `KP_Invocation_Error` | `OSPF Low-Level Log Message Limit` |
-| Results | `Unexpected_Results` | `OSPF Results Log Message Limit` |
+| Low-level | `KP_Invocation_Error` | nominally `OSPF Low-Level Log Message Limit`, but §12.1's copy-paste bug makes it the **configuration** limit's value |
+| Results | `Unexpected_Results` | nominally `OSPF Results Log Message Limit`, same bug |
 
 ### 15.2 Log entries
 
@@ -3025,15 +3279,17 @@ in our own words. **VERIFIED** `[log.h] [log.ex]`.
 The full set of `op_prg_odb_ltrace_active` tags in the OSPF sources. **VERIFIED** by grep over
 `ospf/*.c`.
 
-`ospf`, `ospf_area_config`, `ospf_area_summary`, `ospf_event`, `ospf_flush`,
-`ospf_incremental_update`, `ospf_interface_detailed`, `ospf_interface_summary`, `ospf_lsa`,
-`ospf_lsa_rxmt`, `ospf_ls_database`, `ospf_manet_hello_send`, `ospf_message`,
-`ospf_message_dbase_desc`, `ospf_message_hello`, `ospf_message_ls_ack`,
-`ospf_message_ls_request`, `ospf_message_ls_update`, `ospf_message_send`,
+`ospf`, `ospf_area_config`, `ospf_area_summary`, `ospf_event`, `ospf_flood`, `ospf_flush`,
+`ospf_incremental_update`, `ospf_interface_detailed`, `ospf_interface_MDR`,
+`ospf_interface_summary`, `ospf_lsa`, `ospf_lsa_rxmt`, `ospf_ls_database`,
+`ospf_manet_hello_send`, `ospf_message`, `ospf_message_dbase_desc`, `ospf_message_hello`,
+`ospf_message_ls_ack`, `ospf_message_ls_request`, `ospf_message_ls_update`, `ospf_message_send`,
 `ospf_neighbor_summary`, `ospf_ot`, `ospf_rte_table`, `ospf_start`, `ospf_state`, `ospf_summary`,
 `ospf_v3`, `ospf_version`, `ospf_warning`, plus the shared tags `cspf`, `cspf_djk`, `ip_redist`,
 `per_prefix_distance`, `rk_debug`, `rte_policy`, `trace_inter_area`, `trace_rte_entry` and the
-MANET-only `ospf_adjacency`.
+MANET-only `ospf_adjacency`. That is the complete set produced by
+`grep -oh 'op_prg_odb_ltrace_active *("[^"]*"' ospf/*.c | sort -u` — 39 tags, of which
+`ospf_interface_MDR` and `ospf_manet_hello_send` are MANET-only.
 
 The trace lines whose exact wording matters because a test may match on them (all **VERIFIED** at
 the cited site, paraphrased here only in punctuation):
@@ -3046,7 +3302,9 @@ the cited site, paraphrased here only in punctuation):
 | `ospf_lsa` | `Received self-originated LSA on interface <addr>` — `[lsa.ex]` |
 | `ospf_lsa` | `Router <id> originates network LSA (<seq>) for network <addr>` / `... (NIL) ...` / `Network LSA installation suppressed.` — `[intf.ex]` |
 | `ospf_flush` | `Flushing LSA (<seq>) out of area (<area id>)` — `[lsa.ex]` |
-| `ospf_flush` | `LSA (<seq>) flooded on interface <addr> on router <id>` — `[area.ex]` |
+| `ospf_flood` | `LSA (<seq>) flooded on interface <addr> on router <id>` — `[area.ex]`. Note the tag is `ospf_flood`, **not** `ospf_flush`, and that the `sprintf` sits inside the per-LSA loop while the print sits after it, so only the **last** LSA of each packet is actually traced |
+| `ospf_event` | `On interface <addr> in state <state> invoked event <event>` — `[intf.ex]`, written by `ospf_interface_invoke` before dispatch (§5.13) |
+| `ospf_event` | `On neighbor <id> in state <state>, invoked event <event>` — `[nbr.ex]`, written by `ospf_neighbor_invoke` before dispatch (§6.22) |
 | `ospf_lsa_rxmt` | `Node <name> on Interface <addr> retransmits LSA (<seq>) to neighbor <id>` — `[nbr.ex]` |
 | `ospf_message_ls_ack` | `LSA (<seq>) originated by router <id>, is acknowledged by neighbor <id>` — `[proc.c]` |
 | `ospf_message_send` | `Unicast <type> message sent to neighbor <addr> on interface <addr>` — `[nbr.ex]` |
@@ -3066,7 +3324,13 @@ Warning texts produced by `ospf_warn_error` that are observable through the Prot
 - `Database Description packet received with inconsistent header. Packet will be dropped`
 - `Unable to find neighbor for Database Description received on interface <addr>`
 - `Link State Request packet received with inconsistent header. Packet will be dropped`
+- `Link State Update packet received with inconsistent header. Packet will be dropped`
 - `Link State Acknowledgment packet received with inconsistent header. Packet will be dropped`
+  (note the American spelling of "Acknowledgment" here and the British-style
+  "Acknowledgement" in every statistic name)
+- `Invalid state/event combination: Event <e> received in state <s> in interface <addr>.` and
+  `Invalid state/event combination: Event <e> received in state <s> in neighbor <id>` — the
+  dispatch tables' `undef_handler` cells (§5.13, §6.22)
 - `Invalid LSA type found.`
 - `Received LSA (<seq>) on interface <addr> that is older than database instance.`
 - `Trying to add Link State Advertisement of unknown type to message.`
@@ -3077,8 +3341,8 @@ Warning texts produced by `ospf_warn_error` that are observable through the Prot
 
 ## 16. Deliberate simplifications versus RFC 2328
 
-Each item is a behaviour we must reproduce, not a bug to fix. All **VERIFIED** at the cited
-section.
+Each item is a behaviour we must reproduce, not a bug to fix (items 30 and the log-limit note in
+§12.1 are the exceptions, and say so). All **VERIFIED** at the cited section.
 
 1. **LSAs do not age with time.** No refresh timer, no per-second ageing; `age` counts hops ×
    `TransmitDelay` only. `OSPFC_LS_REFRESH_TIME` is defined and never referenced. A stale LSA is
@@ -3142,6 +3406,17 @@ section.
 30. **`ospf_notif_log_handles_init` reads the results and low-level log limits under the
     configuration limit's name.** §12.1 — this one is a plain bug; our port should read the right
     names and say so.
+31. **Both FSMs sit behind a state/event dispatch table**, so an event's effect depends on the
+    *current state* before the FSM is ever entered: a Hello above `Attempt` only resets a timer, an
+    `Adj_OK` that keeps the adjacency is swallowed, a duplicate teardown in `Down` is a no-op, and
+    an undefined pair costs one warning rather than an abort. §5.13, §6.22
+32. **`Nbr_Change` reaches the interface FSM as a zero-delay process interrupt** from `DR_Other`,
+    `Backup` and `DR` (and is suppressed in `Waiting` and on point-to-point interfaces), so the DR
+    election runs in a later event at the same simulated time, once per queued interrupt. §5.13
+33. **Simulation efficiency is on by default in the model's own fall-back**, with a 260 s stop
+    time, and is forced off only when MPLS LSPs exist. §12.1, §11.4
+34. **Only types 1 and 2 are re-originated when a self-originated LSA comes back newer**; types 3,
+    4 and 5 produce a warning and nothing else. §8.13
 
 ---
 
@@ -3414,7 +3689,9 @@ tests.
 33. **Network-LSA ordering.** The DR's network-LSA lists its `Full` neighbours in neighbour-list
     order and **its own router ID last**; `link_state_id` is the DR's **interface address**, not its
     router ID. For 3 `Full` neighbours the attached-router list has exactly **4** entries and the
-    LSA is **36 bytes**. **[derived, §8.8]**
+    modelled LSA size is `4 + 4·4 + 20 =` **40 bytes** (an earlier draft said 36; the mask word is
+    4 bytes and is counted once, so there is no arithmetic under which 4 entries give 36).
+    **[derived, §7.5, §8.8]**
 34. **Network-LSA preconditions.** A `Backup` or `DR Other` interface, or a `DR` interface with no
     `Full` neighbour, originates **no** network-LSA (the create function returns nothing).
     **[derived, §8.8]**
@@ -3430,10 +3707,12 @@ tests.
     stored `age` is still **0** (or whatever hop count it accumulated), never 3600, and the LSA is
     never re-originated. A conforming implementation must produce **zero** refresh LSAs.
     **[derived, §8.4]**
-38. **Flood ageing.** An LSA flooded across a 4-hop chain with `TransmitDelay` = 1 s on every
-    interface arrives at the 4th router with `age` = exactly **4**. With `TransmitDelay` = 1.9 s
-    the increment is `(int)1.9 = 1` per hop, so the age is still exactly **4**.
-    **[derived, §8.4, §8.15]**
+38. **Flood ageing.** The increment happens on the **sending** side, once per flooding hop, so an
+    LSA originated at R1 and received at R(k) of a chain R1–R2–…–R(k) carries
+    `age = (k − 1) · (int)TransmitDelay`. Concretely, on a 5-router chain (4 hops) with
+    `TransmitDelay` = 1 s on every interface: R2 sees **1**, R3 sees **2**, R4 sees **3** and R5
+    sees **4**. With `TransmitDelay` = 1.9 s the per-hop increment is `(int)1.9 = 1`, so every one
+    of those numbers is unchanged. Four assertions. **[derived, §8.4, §8.15]**
 39. **MaxAge flush and purge.** `ospf_lsa_flush` sets the age to **3600** and re-floods; the LSA
     leaves the database only when its `rxmt_count` is 0 **and** no neighbour of the router is in
     `Exchange` or `Loading`. Construct a case with one neighbour in `Loading`: the MaxAge LSA must
@@ -3604,44 +3883,59 @@ tests.
    result-file statistic name, and what `Oms_Dim_Stat_Annotate` adds on top. The names in §14 are
    the strings passed in, which is what our port should expose, but the exact rendered name in a
    results file is unverified.
-6. **`ip_rte_intf_user_metrics_get`'s `bandwidth` units** are stated by the code's own comment
-   ("configured in Kbps", multiplied by 1000) and `delay` by "10s of micro-seconds"; I did not
+6. **What `op_pro_invoke` does with a partly uninitialised argument-memory struct.** Both
+   `ospf_interface_process_invoke` and `ospf_neighbor_process_invoke` (§5.13, §6.22) pass a
+   **stack-local** invoke-info struct in which only the event member is set. The FSMs read only
+   that member on the parent-invocation path, so it works, but whether the kernel copies the struct
+   or keeps the pointer — and therefore whether anything may read the other members later — is
+   **unverified**. Our port should pass only the event on this path and never widen it.
+7. **`ip_rte_intf_user_metrics_get`'s `bandwidth` units** are stated by the code's own comment
+   (a comment says kilobits per second, and the code multiplies by 1000) and `delay` likewise
+   (a comment says tens of microseconds, and the code multiplies by 1e-5); I did not
    confirm these against the IP attribute definitions.
 
 ### 19.2 Simulation attributes whose defaults I could not read
 
-`OSPF Sim Efficiency`, `OSPF Stop Time`, `IP Routing Table Export/Import`,
-`LSP Routing Protocol` and the four log-message limits live in the simulation-attribute set, not in
-`ospf_v2.pr.m`, so §12.1 lists their names and effects but **not their defaults**. The behavioural
-default I inferred (efficiency off) comes from the code structure, not from a declared value.
+`IP Routing Table Export/Import` and `LSP Routing Protocol` live in the simulation-attribute set,
+not in `ospf_v2.pr.m`, so §12.1 lists their names and effects but **not their declared defaults**.
+
+The four log-message limits are off this list too: their *declared* GUI defaults are still unknown,
+but the value each handle gets when the attribute is absent is now verified — `[log.ex]` seeds all
+four locals with **25** and the LSDB-export limit with **1000** before reading anything.
+
+`OSPF Sim Efficiency` and `OSPF Stop Time` are **no longer on this list**: the fact-check found the
+model's own fall-back values (`OSPFC_SIM_EFF_DEFAULT = OPC_TRUE`,
+`OSPFC_STOP_TIME_DEFAULT = 260.0`) in `[sup.ex]`, and §12.1 now states them. What is still
+unverified for those two is only the *declared GUI default*, which may differ from the fall-back
+the code uses when the attribute is missing.
 
 ### 19.3 Deliberately out of scope
 
-7. **OSPFv3.** Every v2/v3 switch is noted where it occurs, but the v3 LSA types (6–10), the
+8. **OSPFv3.** Every v2/v3 switch is noted where it occurs, but the v3 LSA types (6–10), the
    `ospf_v3_support.ex.c` / `ospf_lsa_v3.ex.c` / `ospf_v3_ot_support.ex.c` paths, the 120-bit v3
    header and the link-local Link-LSA scope are **not specified here**.
-8. **MANET / MDR.** `ospf_interface_mdr_elect`, the BFS-based MDR/BMDR selection, the LLS TLV
+9. **MANET / MDR.** `ospf_interface_mdr_elect`, the BFS-based MDR/BMDR selection, the LLS TLV
    block, differential Hellos, the per-neighbour ack list and the MANET flooding rules occupy about
    1500 lines of `ospf_interface_v2.pr.c` and large parts of the Hello and DD handlers. I read
    enough of them to state where they branch and that a v2 process rewrites a MANET interface to
    point-to-point (§12.4), but the algorithm itself is **not specified**. It is also OSPFv3-only in
    practice.
-9. **MPLS / CSPF / traffic engineering.** `cspf_support.ex.c` (1665 lines), the TE metric, the
+10. **MPLS / CSPF / traffic engineering.** `cspf_support.ex.c` (1665 lines), the TE metric, the
    resource classes, the IGP-shortcut route path
    (`ospf_rte_table_node_entries_w_igp_scuts_add`), `ip_te_significant_change_notify_*` and the
    `SIG_CHANGE` arc of §6.4 are named but not specified.
-10. **`ospf_ot_support.ex.c` / `ospf_v3_ot_support.ex.c`** (the OPNET "object tree"/GUI inspection
+11. **`ospf_ot_support.ex.c` / `ospf_v3_ot_support.ex.c`** (the OPNET "object tree"/GUI inspection
     support, 1205 + 1181 lines) and `ospf_rte_map_support.ex.c` (route maps, 330 lines). Route maps
     are reachable from `Route Map / Route Policy` attributes, so a redistribution policy configured
     through them is **unspecified** here.
-11. **`ospf_v3_support.ex.c`'s `ospf_v3_inter_area_link_state_id_get`** is used on the v2 default-route
+12. **`ospf_v3_support.ex.c`'s `ospf_v3_inter_area_link_state_id_get`** is used on the v2 default-route
     path too (`ospf_default_route_lsa_create` calls it unconditionally before the comment says v2
     sets the link state id elsewhere). What that does to a v2 default-route LSA's
     `link_state_id` is **unverified** and worth a focused read before implementing §10.7.
 
 ### 19.4 Read but not exhaustively
 
-12. **`ospf_rte_table_v2.ex.c` is 7225 lines** and I read roughly 1500 of them: the main
+13. **`ospf_rte_table_v2.ex.c` is 7225 lines** and I read roughly 1500 of them: the main
     calculation, the node-entry pass, the inter-area and external cost arithmetic, the summary
     generation and the structure definitions. **Not** read line by line: `ospf_rte_paths_corroborate`
     (387 lines) and `ospf_rte_paths_incremental_add` (328 lines), which decide exactly which
@@ -3650,18 +3944,20 @@ default I inferred (efficiency off) comes from the code structure, not from a de
     (190 lines, §10.5 states only its purpose and when it runs). An implementation that must match
     OPNET's *incremental* forwarding-table updates — rather than its final table — needs those
     four functions read.
-13. **`ospf_process.pr.c`'s `ospf_ext_route`** (redistribution processing, ~150 lines) and
+14. **`ospf_process.pr.c`'s `ospf_ext_route`** (redistribution processing, ~150 lines) and
     `ospf_failure_recovery` (~300 lines): I verified where they are called from and what interrupt
     drives them, not their bodies. The exact set of LSAs a node re-originates on recovery is
     therefore **unverified**.
-14. **`ospf_area_v2.ex.c`'s `ospf_area_lsa_install`** (~480 lines): I verified what it does
+15. **`ospf_area_v2.ex.c`'s `ospf_area_lsa_install`** (~480 lines): I verified what it does
     (replace, timestamp, statistic, purge from retransmission lists, mark dirty, schedule SPF) from
     its call sites and its surroundings, but not every branch — in particular which list a type-5
     LSA lands on when the originating area differs from the receiving one.
-15. **`ospf_pkt_sup.ex.c`** (623 lines of field-structure create/copy/destroy/print): read only for
+16. **`ospf_pkt_sup.ex.c`** (623 lines of field-structure create/copy/destroy/print): read only for
     the structure layouts in §7.
-16. **`ospf_sup.ex.c`** (147 lines) and `ospf_error.ex.c` (37 lines): skimmed.
-17. **The live simulator.** Nothing in this document was checked against a running OPNET: no
+17. **`ospf_sup.ex.c`** (147 lines) and `ospf_error.ex.c` (37 lines): the fact-check read
+    `ospf_sup.ex.c` in full for the two simulation-attribute getters of §12.1; `ospf_error.ex.c`
+    is still only skimmed.
+18. **The live simulator.** Nothing in this document was checked against a running OPNET: no
     scenario was built, no `op_runsim` executed, no `.ov`/`.os` output parsed. Every number marked
     **[needs capture]** in §18, and every absolute convergence time, is therefore a prediction from
     the sources only. The reference-capture work described in `sim/HANDOFF.md` ("Next steps", item
