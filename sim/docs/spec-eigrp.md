@@ -1506,6 +1506,10 @@ for each tlv (head first):
     if dest == nil:
         unreach += tlv                                           # note: the TLV is NOT destroyed
         continue
+    # PORT (19.37): a summary entry is answered from its own information and never enters DUAL.
+    # The reference has no such guard and is protected only by the summary route list's element
+    # type; folding the two lists into one (19.15) removes that protection.
+    if dest is a summary: replied += topo_index ; continue
 
     if dest->status != 'A':
         route_index = index of the route whose successor_addr == tlv.next_hop, else "new"
@@ -3237,6 +3241,25 @@ neighbour therefore stays active for the rest of the run with no query outstandi
 answered -- the same end state as the absent SIA timer of 19.10 reaches, by a different route.
 *Port:* reproduce it, and reach it in a test. **VERIFIED** `[as.c]` (the assignment at the end of
 `eigrp_as_update_process`, with no `if (query_count == 0)` arm).
+
+**19.37 A Query resolves to a summary entry and then runs DUAL on it.** §9.3's lookup is
+`Dest_Type_Any`, which deliberately returns the **summary** entry when one exists for the key, and
+the handler has none of the "summaries are never updated from the wire" guard that §8.3's update
+handler has. In the reference the following next-hop scan cannot match, because a summary
+destination's route list holds `EigrpT_Summary_Route` records while the scan casts them to
+`EigrpT_Route` -- the reference's own comment on `eigrp_summary_dest_route_insert` says the two
+entry kinds "have different data types". Folding both into one cost-ordered `routes` vector
+(19.15) removes that accidental protection: `routes[0]` of a summary is a wholesale copy of its
+cheapest component's route, so its `successor_addr` is the neighbour that component was learned
+from and the scan matches reliably. The aggregate would then go active on an ordinary Query, have
+its feasible distance rewritten from the querier's TLV, lose its Null0 discard route to a
+forwarding entry pointing back at the querier and -- with the querier excluded, so `q == 0` -- be
+deleted outright by the immediate `eigrp_dual_computation_complete`, while every component stayed
+suppressed by the summary's interface list for the rest of the run. *Port:* give §9.3 the same
+aggregate guard §8.3 has and answer the Query from the summary's current information, which is
+what a Reply for it must carry. **VERIFIED** `[as.c]` (`eigrp_as_query_process`'s
+`EigrpC_Dest_Type_Any` search and its unguarded route scan), `[sum.c]` (the summary route list's
+element type).
 
 ---
 

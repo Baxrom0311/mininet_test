@@ -518,6 +518,18 @@ void AsEngine::query_process(std::vector<RouteTlv> tlvs, std::int32_t intf_index
             continue;
         }
         const DestId id = topo_.at(*di).id;
+        if (topo_.at(*di).summary()) {
+            // A summary is never driven by the wire, exactly as the update handler refuses to
+            // touch one (spec 8.3). `Dest_Type_Any` deliberately resolves to the summary entry
+            // when one exists for the key, and in the reference a summary's route list holds
+            // `EigrpT_Summary_Route` records rather than `EigrpT_Route` ones, so its next-hop
+            // scan cannot match. Folding both into one `routes` vector (19.15) would let it
+            // match here, run DUAL on the aggregate and delete it together with its Null0
+            // discard route, so the guard is explicit (19.37). The Query is answered from the
+            // summary's current information, which is what a Reply for it must carry.
+            add_unique(replied, id);
+            continue;
+        }
         bool changed = false;
         bool went_active = false;
         if (!topo_.at(*di).active()) {

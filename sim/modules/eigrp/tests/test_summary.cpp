@@ -314,3 +314,58 @@ TEST_CASE("the delayed reply goes to the querier when DUAL completes", "[eigrp][
         if (m.opcode == Opcode::Reply) CHECK(m.dest_addr == addr("10.0.1.1"));
     }
 }
+
+TEST_CASE("19.37 a Query for a summary prefix never runs DUAL on the aggregate",
+          "[eigrp][summary][dual]") {
+    // Two interfaces make 10.0.0.0/8 an auto summary; one 10.x component is learned from the
+    // neighbour on the 172.16 interface, so the summary's own route is a copy of a route whose
+    // successor IS that neighbour. An ordinary Query from that neighbour for 10.0.0.0/8 used to
+    // match it, drive the aggregate active, replace its Null0 discard route with a forwarding
+    // entry back towards the querier and then delete the destination outright -- after which
+    // every component stayed suppressed by the summary's interface list for the rest of the run.
+    Fixture f{{iface(0, "10.1.1.1", 24, 10'000'000.0), iface(1, "172.16.1.1", 24, 100'000'000.0)}};
+    f.start();
+    f.discover(1, "172.16.1.2");
+    f.receive(Opcode::Update, 1, "172.16.1.2",
+              {Fixture::tlv("10.9.9.0", 24, "172.16.1.2", 1000.0, 0.0)});
+    const Destination* s = f.summary("10.0.0.0/8");
+    REQUIRE(s != nullptr);
+    REQUIRE(s->routes.size() == 1);
+    REQUIRE(s->routes.front().successor_addr == addr("172.16.1.2"));
+    const double fd = s->fd;
+    const double best = s->best_cost;
+    REQUIRE(f.host.fib_count(prefix("10.0.0.0/8")) == 1);
+
+    f.host.clear_sent();
+    const std::size_t fib_calls_before = f.host.fib_calls.size();
+    f.receive(Opcode::Query, 1, "172.16.1.2",
+              {Fixture::tlv("10.0.0.0", 8, "172.16.1.2", fd + 1'000'000.0, 0.0)});
+
+    const Destination* after = f.summary("10.0.0.0/8");
+    REQUIRE(after != nullptr);                       // the aggregate survives
+    CHECK(after->status == DestStatus::Passive);
+    CHECK(after->fd == fd);
+    CHECK(after->best_cost == best);
+    CHECK(after->query_count == 0);
+    // Its discard route is untouched: no Update and no RouteDelete reached the FIB for it.
+    for (std::size_t i = fib_calls_before; i < f.host.fib_calls.size(); ++i) {
+        CHECK(f.host.fib_calls[i].prefix != prefix("10.0.0.0/8"));
+    }
+    REQUIRE(f.host.fib_count(prefix("10.0.0.0/8")) == 1);
+    CHECK(f.host.table.at(prefix("10.0.0.0/8")).front().null0);
+    CHECK(f.host.table.at(prefix("10.0.0.0/8")).front().admin == kSummaryAdminWeight);
+    // No Query was propagated and the querier got a Reply carrying the summary.
+    CHECK(f.host.count(Opcode::Query) == 0);
+    bool replied_summary = false;
+    for (const OutMessage& m : f.host.sent) {
+        if (m.opcode != Opcode::Reply) continue;
+        for (const RouteTlv& t : m.tlvs) {
+            if (t.prefix() == prefix("10.0.0.0/8")) replied_summary = true;
+        }
+    }
+    CHECK(replied_summary);
+    // The components are still advertisable: a new neighbour on interface 0 is offered 10.1.1.0/24.
+    f.host.clear_sent();
+    f.discover(0, "10.1.1.2");
+    CHECK(advertised_out(f.host, prefix("10.1.1.0/24"), 0));
+}
