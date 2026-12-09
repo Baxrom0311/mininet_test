@@ -195,6 +195,10 @@ public:
     std::size_t updates_sent() const { return updates_sent_; }
     std::size_t active_opens() const { return active_opens_; }
     bool hold_timer_set() const { return is_hold_timer_set_; }
+    // 4.10: how many times the hard-wired 240 s initial Hold timer was armed on entry to
+    // OPEN_SENT, and the deadline of the last one.
+    std::size_t initial_hold_arms() const { return initial_hold_arms_; }
+    SimTime initial_hold_deadline() const { return initial_hold_deadline_; }
     bool keepalive_timer_set() const { return is_keepalive_timer_set_; }
     bool restart_timer_set() const { return is_restart_timer_set_; }
     bool connect_retry_timer_set() const { return is_connect_retry_timer_set_; }
@@ -281,6 +285,8 @@ private:
     std::size_t notifications_sent_ = 0;
     std::size_t updates_sent_ = 0;
     std::size_t active_opens_ = 0;
+    std::size_t initial_hold_arms_ = 0;
+    SimTime initial_hold_deadline_{};
     // Guards the keepalive callback, which runs outside the FSM and must not touch a destroyed
     // process (5.2).
     std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);

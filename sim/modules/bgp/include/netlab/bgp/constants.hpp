@@ -224,6 +224,13 @@ inline constexpr std::string_view BGPC_NOTIFICATION_PACKET = "bgp_notification_p
 // OPC_DBL_INFINITY, which is the reference model's own infinity.
 inline constexpr double kInfiniteMetric = 1e100;
 
+// 4.1: `JITTER` = 1 - U(0, 0.25). `op_dist_uniform(x)` draws from [0, x), so the multiplier lies
+// in (0.75, 1.0] -- 1.0 is attainable, 0.75 is not. The keepalive interval is multiplied by it.
+inline constexpr double BGPC_KEEPALIVE_JITTER_LIMIT = 0.25;
+inline constexpr double keepalive_jitter_multiplier(double uniform_0_to_quarter) {
+    return 1.0 - uniform_0_to_quarter;
+}
+
 // 5.5: the two MRAI compliance result codes.
 inline constexpr bool BGPC_MRAI_COMPLIANT = true;
 inline constexpr bool BGPC_MRAI_NONCOMPLIANT = false;

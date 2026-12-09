@@ -1,7 +1,10 @@
 // spec-bgp.md 20.4 and 20.10: session establishment and teardown on the real FSMs over real TCP.
+#include <algorithm>
+
 #include <catch2/catch_test_macros.hpp>
 
 #include "bgpnet.hpp"
+#include "netlab/rng/generator.hpp"
 
 using netlab::SimTime;
 
@@ -44,6 +47,17 @@ TEST_CASE("20.4 test 24 two routers both open, the collision is resolved and one
     // Both ends saw messages.
     CHECK(r1->messages_received > 0);
     CHECK(r2->messages_received > 0);
+    // The survivor is the connection the router with the numerically LARGER BGP identifier
+    // opened, so at r1 (10.0.0.1) the surviving connection is not locally initiated.
+    const ConnInfo* survivor = nullptr;
+    for (const ConnInfoPtr& c : r1->local.conn_list) {
+        if (c->bgp_connection_state == ConnState::Established) survivor = c.get();
+    }
+    REQUIRE(survivor != nullptr);
+    CHECK_FALSE(survivor->locally_initiated);
+    // Each end sends one NOTIFICATION with error code 8 on the losing connection (see test 66).
+    CHECK(t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS) == 1);
+    CHECK(t.net.stat_events("r2", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS) == 1);
     // Every payload the run allocated was freed.
     CHECK(update_payload_live_count() == 0);
     CHECK(t.net.net().errors().empty());
@@ -219,4 +233,116 @@ TEST_CASE("16 the statistics a live session writes") {
     const std::size_t notifs =
         t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS);
     CHECK(total > updates + keepalives + notifs);  // the difference is the OPENs
+}
+
+TEST_CASE("20.3 test 18 the KeepAlive jitter multiplier lies in (0.75, 1.0] with mean 0.875") {
+    // The expression the timer uses, driven over 10 000 draws from one RNG stream.
+    netlab::rng::Rng r(12345);
+    double sum = 0;
+    double lo = 2;
+    double hi = -1;
+    constexpr int kDraws = 10000;
+    for (int i = 0; i < kDraws; ++i) {
+        const double m = keepalive_jitter_multiplier(r.uniform01() * BGPC_KEEPALIVE_JITTER_LIMIT);
+        CHECK(m > 0.75);
+        CHECK(m <= 1.0);
+        sum += m;
+        lo = std::min(lo, m);
+        hi = std::max(hi, m);
+    }
+    const double mean = sum / kDraws;
+    CHECK(mean > 0.865);
+    CHECK(mean < 0.885);
+    // With keepalive 60 s the interval lies in (45.0, 60.0] and averages 52.5 +- 0.5.
+    const double interval_mean = 60.0 * mean;
+    CHECK(interval_mean > 52.0);
+    CHECK(interval_mean < 53.0);
+    CHECK(60.0 * lo > 45.0);
+    CHECK(60.0 * hi <= 60.0);
+    // 1.0 is attainable and 0.75 is not: the open end is at 45, not at 60.
+    CHECK(keepalive_jitter_multiplier(0.0) == 1.0);
+    CHECK(keepalive_jitter_multiplier(BGPC_KEEPALIVE_JITTER_LIMIT) == 0.75);
+}
+
+TEST_CASE("20.3 test 14 the initial Hold timer is 240 s exactly, even in efficiency mode") {
+    for (bool efficiency : {false, true}) {
+        BgpNet net;
+        BgpSetup a = speaker_setup(65001);
+        a.config.router.start_time = 1.0;
+        a.config.router.hold_timer = 90.0;  // the negotiated value, which the initial one ignores
+        a.config.sim.sim_efficiency_enabled = efficiency;
+        a.config.neighbors.push_back(peer_row("10.0.0.2", 65002));
+        BgpSetup b = speaker_setup(65002);
+        b.config.router.start_time = 1.0;
+        b.config.router.hold_timer = 90.0;
+        b.config.sim.sim_efficiency_enabled = efficiency;
+        b.config.neighbors.push_back(peer_row("10.0.0.1", 65001));
+        net.add("r1", "10.0.0.1", std::move(a));
+        net.add("r2", "10.0.0.2", std::move(b));
+        net.link("r1", "r2", SimTime::from_ms(10));
+        net.wake_all();
+        REQUIRE(net.run(40.0));
+        BgpConn* child = net.child("r1", "10.0.0.2");
+        REQUIRE(child != nullptr);
+        INFO("efficiency=" << efficiency);
+        // Armed exactly once per session, at entry + 240 s, whatever the configured hold time is
+        // and whatever the efficiency flag says: the initial timer bypasses the timer helper.
+        CHECK(child->initial_hold_arms() == 1);
+        const double deadline = child->initial_hold_deadline().seconds();
+        CHECK(deadline > 240.0);
+        CHECK(deadline < 243.0);
+    }
+}
+
+TEST_CASE("20.4 test 27 an unconfigured peer AS is learned from the peer's OPEN") {
+    BgpNet net;
+    BgpSetup a = speaker_setup(65001);
+    a.config.router.start_time = 1.0;
+    a.config.neighbors.push_back(peer_row("10.0.0.2", BGPC_AS_NUM_UNASSIGNED));
+    BgpSetup b = speaker_setup(65002);
+    b.config.router.start_time = 1.0;
+    b.config.neighbors.push_back(peer_row("10.0.0.1", 65001));
+    net.add("r1", "10.0.0.1", std::move(a));
+    net.add("r2", "10.0.0.2", std::move(b));
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(60.0));
+    LocalSystemInfo* l1 = net.local("r1");
+    REQUIRE(l1 != nullptr);
+    // The row was `Not Configured`, so the speaker logged it and started from AS 0; the peer's
+    // OPEN revealed 65002 and the connection type was recomputed.
+    CHECK(l1->count_log(LogKind::UnassignedRemoteAsNumber) == 1);
+    REQUIRE(net.established("r1") == 1);
+    const ConnInfo* c = net.conn("r1", "10.0.0.2");
+    REQUIRE(c != nullptr);
+    CHECK(c->neighbor_as_number == 65002);
+    CHECK(c->bgp_connection_type == ConnType::Ebgp);
+    // Not in a confederation, so the OPEN went out on entry to OPEN_SENT, before the peer's.
+    BgpConn* child = net.child("r1", "10.0.0.2");
+    REQUIRE(child != nullptr);
+    CHECK(child->opens_sent() == 1);
+}
+
+TEST_CASE("20.10 test 66 a connection closed by collision resolution never retries") {
+    TwoRouters t;
+    REQUIRE(t.net.run(60.0));
+    SpeakerRuntime* r1 = t.net.speaker("r1");
+    SpeakerRuntime* r2 = t.net.speaker("r2");
+    REQUIRE(r1 != nullptr);
+    REQUIRE(r2 != nullptr);
+    // The losing connection was closed with Cease and reaped, so no record of it is left to arm
+    // a Restart timer: the catch-all teardown branch arms none (4.4).
+    CHECK(r1->children_destroyed + r2->children_destroyed >= 1);
+    for (const ConnInfoPtr& c : r1->local.conn_list) {
+        if (c->bgp_connection_state != ConnState::Idle) continue;
+        if (c->error_code != ErrorCode::Cease) continue;
+        BgpConn* child = t.net.child("r1", c->neighbor_ip_address.v4.to_string());
+        if (child != nullptr) CHECK_FALSE(child->restart_timer_set());
+    }
+    // TWO NOTIFICATIONs with error code 8 are sent, one from each end: both nodes resolve their
+    // own duplicate pair, both pick the SAME connection to close -- the one the router with the
+    // numerically smaller BGP identifier opened -- and each end's child sends a Cease on it.
+    // A correction to acceptance test 24, which asserted one.
+    CHECK(t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS) == 1);
+    CHECK(t.net.stat_events("r2", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS) == 1);
 }

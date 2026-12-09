@@ -75,6 +75,7 @@ changed, and each is marked in place in the section it affects.
 | 4.4, 7.5.1, 18.3 row 20 | `MAX_RETRY_COUNT_REACHED` was presented as a live branch of `IDLE`'s enter executives, and the session was said to stay in `IDLE` after the cap | the counter is zeroed by the first statement of the body, so that branch is **unreachable**: the give-up records `Tcp_Abort`, never `Max_Retries`, and arms the Restart timer, so the cycle repeats |
 | 7.3 | the OPEN's `My Autonomous System` and `BGP Identifier` were listed as signed integers with no note | both carry unsigned quantities their signed slots cannot hold; the note and the port's choice are recorded in §7.3 |
 | 20 test 19 | the four opens were spaced by the ConnectRetry period alone | plus the transport's own give-up time, and the recorded error code is `Tcp_Abort` |
+| 20 test 24 | one NOTIFICATION with error code 8 on a collision | **two**, one per end: both nodes resolve their own duplicate pair and both close the same connection |
 
 Everything else in this document was re-checked against the sources and found correct, including
 both FSM tables and their condition order, the four timers, all four packet formats and their
@@ -3923,8 +3924,12 @@ the computed part only.
 24. **Two routers, both configured, default Start Time.** Both ends do an active open at t = 70 s
     and both listen on port 179, so a collision always occurs. After convergence exactly **one**
     session is in `ESTABLISHED`; the surviving connection is the one whose `locally_initiated` flag
-    belongs to the router with the **numerically larger** BGP identifier, and exactly **1**
-    NOTIFICATION with error code **8** (`Cease`) is sent. **(computed from §3.5, §3.6, §15.1)**
+    belongs to the router with the **numerically larger** BGP identifier. **Correction (`bgp`
+    module, observed on both FSMs over the real transport): two NOTIFICATIONs with error code 8
+    (`Cease`) are sent, one by each end, not one.** Both nodes resolve their own duplicate pair
+    independently and both pick the *same* connection to close — the one the router with the
+    smaller identifier opened, because §3.5's comparison is `dup.neighbor_bgp_id > my_bgp_id` —
+    so each end's child sends a Cease on it. **(computed from §3.5, §3.6, §15.1)**
 25. **Inbound session from an unconfigured address is rejected.** TCP's open indication is answered
     with `TCPC_IND_CONNXN_REJECT`, **0** `bgp_conn` processes are created, and exactly **1**
     "unmatched connection request" warning is logged. **(computed from §3.6)**

@@ -216,7 +216,7 @@ void BgpConn::timer_start(TimerType t) {
                 return;
             }
             // 4.1: JITTER = 1 - U(0, 0.25), so the multiplier lies in (0.75, 1.0].
-            const double mult = 1.0 - jitter(0.25);
+            const double mult = keepalive_jitter_multiplier(jitter(BGPC_KEEPALIVE_JITTER_LIMIT));
             // 5.2: a CALLBACK, not a self interrupt. The kernel calls the send procedure
             // directly, which re-arms the timer itself, so KEEP_ALIVE_TIMER_EXPIRY never
             // appears as an FSM event.
@@ -541,11 +541,12 @@ void BgpConn::open_sent_enter() {
     if (conn_->neighbor_as_number != 0 || !conn_->local_info->in_confederation()) send_open_message();
     // The initial Hold timer is hard-coded to 240 s and is scheduled DIRECTLY, bypassing
     // bgp_timer_start -- so it is armed even in simulation-efficiency mode (4.10, 5.3).
-    hold_event_ = op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}) +
-                                              SimTime::from_seconds(BGPC_INITIAL_HOLD_TIMER_VALUE),
-                                          BGPC_HOLD_TIMER_EXPIRY)
-                      .value_or(Evhandle{});
+    const SimTime initial_deadline =
+        op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(BGPC_INITIAL_HOLD_TIMER_VALUE);
+    hold_event_ = op_intrpt_schedule_self(initial_deadline, BGPC_HOLD_TIMER_EXPIRY).value_or(Evhandle{});
     is_hold_timer_set_ = true;
+    ++initial_hold_arms_;
+    initial_hold_deadline_ = initial_deadline;
     connect_retry_count_ = 0;
 }
 

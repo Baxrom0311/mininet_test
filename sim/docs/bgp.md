@@ -144,6 +144,9 @@ details are in the spec's own fact-check record.
    signed slots (above).
 5. **20.3 test 19** — the four opens are spaced by the ConnectRetry period *plus* the transport's
    own give-up time, not by the ConnectRetry period alone.
+6. **20.4 test 24** — a collision produces **two** NOTIFICATIONs with error code 8, one per end:
+   both nodes resolve their own duplicate pair and both close the same connection, the one the
+   router with the smaller BGP identifier opened.
 
 ## Open items
 
