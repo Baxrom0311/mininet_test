@@ -36,18 +36,13 @@ struct HubPorts {
     std::vector<Ipv4Address> addresses;  // one per port index
 };
 
-inline std::map<ObjId, HubPorts>& hub_port_store() {
-    static std::map<ObjId, HubPorts> m;
-    return m;
-}
-inline void set_hub_ports(ObjId module, HubPorts ports) { hub_port_store()[module] = std::move(ports); }
-inline const HubPorts* hub_ports_of(ObjId module) {
-    const auto it = hub_port_store().find(module);
-    return it == hub_port_store().end() ? nullptr : &it->second;
-}
+// Held by shared_ptr and handed to the process by its factory: object ids repeat across
+// Networks, so a global store keyed by object id could not survive two live topologies.
+using HubPortsPtr = std::shared_ptr<HubPorts>;
 
 class HubProcess final : public Process {
 public:
+    explicit HubProcess(HubPortsPtr ports) : ports_(std::move(ports)) {}
     static constexpr std::string_view kModelName = "ospf_test_hub";
     static const FsmDef& table() {
         static const FsmDef def = [] {
@@ -68,10 +63,7 @@ public:
     }
 
 private:
-    void init_enter() {
-        module_ = kp::op_id_self().value_or(kInvalidObjId);
-        if (const HubPorts* p = hub_ports_of(module_); p != nullptr) ports_ = *p;
-    }
+    void init_enter() { module_ = kp::op_id_self().value_or(kInvalidObjId); }
     void idle_exit() {
         using namespace kp;
         if (op_intrpt_type().value_or(IntrptType::Invalid) != IntrptType::Stream) return;
@@ -84,9 +76,13 @@ private:
             return;
         }
         const bool flood = d->dest.is_multicast() || d->dest.is_limited_broadcast();
-        for (std::size_t port = 0; port < ports_.addresses.size(); ++port) {
+        if (!ports_) {
+            (void)op_pk_destroy(*pk);
+            return;
+        }
+        for (std::size_t port = 0; port < ports_->addresses.size(); ++port) {
             if (static_cast<int>(port) == strm) continue;
-            if (!flood && ports_.addresses[port] != d->dest) continue;
+            if (!flood && ports_->addresses[port] != d->dest) continue;
             auto copy = op_pk_copy(*pk);
             if (!copy) continue;
             (void)op_pk_send(std::move(*copy), static_cast<int>(port));
@@ -94,7 +90,7 @@ private:
         (void)op_pk_destroy(*pk);
     }
     ObjId module_ = kInvalidObjId;
-    HubPorts ports_;
+    HubPortsPtr ports_;
 };
 
 // What one node runs.
@@ -144,7 +140,10 @@ public:
         ipm::register_models(*net_);
         register_models(net_->models());
         register_formats(net_->formats());
-        (void)net_->models().add<HubProcess>(std::string(HubProcess::kModelName));
+        hub_ports_ = std::make_shared<HubPorts>();
+        auto shared = hub_ports_;
+        (void)net_->models().add(std::string(HubProcess::kModelName),
+                                 [shared] { return std::unique_ptr<Process>(std::make_unique<HubProcess>(shared)); });
     }
     ~Topology() { clear_ospf_setups(); }
     Topology(const Topology&) = delete;
@@ -266,7 +265,8 @@ public:
             if (s2) net_->set_attr(*s2, "ip addr index dest", AttrValue{static_cast<std::int64_t>(iface)});
             ports.addresses.push_back(segment_address_.at(members[port]));
         }
-        set_hub_ports(hub, std::move(ports));
+        (void)hub;
+        *hub_ports_ = std::move(ports);
     }
 
     KpStatus run(double seconds, bool final = true) {
@@ -327,6 +327,7 @@ private:
     std::map<std::string, NodeHandles> nodes_;
     std::vector<Link> links_;
     std::map<std::pair<std::string, std::int32_t>, Ipv4Address> segment_address_;
+    HubPortsPtr hub_ports_;
 };
 
 // ---- shorthands --------------------------------------------------------------------------------

@@ -393,8 +393,15 @@ void dbase_desc_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address
     nbr.sequence_num = fields->sequence_number;
     nbr.last_dd_lsa_header_index = 0;
     const std::size_t per_packet = max_dd_headers(intf.mtu);
+    // Spec 6.18, exactly: |list| * 160 / (mtu_bits - 256) + 1. Note this is NOT
+    // |list| / per_packet + 1 -- the division is done before the floor, so a list that fits in
+    // one packet gives 1 and not 2.
     const std::size_t packets_to_send =
-        per_packet == 0 ? 1 : (nbr.dbase_sum_list.size() / per_packet) + 1;
+        mtu_bits > static_cast<std::int64_t>(kDdHeaderBits)
+            ? static_cast<std::size_t>((static_cast<std::int64_t>(nbr.dbase_sum_list.size()) * 160) /
+                                       (mtu_bits - static_cast<std::int64_t>(kDdHeaderBits))) +
+                  1
+            : 1;
     if (packets_to_send == 1 || nbr.dbase_sum_list.empty()) {
         const std::size_t index = nbr.dbase_sum_list.size();
         nbr.last_dd_lsa_header_index = index;
