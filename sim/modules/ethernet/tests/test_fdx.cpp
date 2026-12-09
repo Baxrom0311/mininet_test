@@ -132,3 +132,30 @@ TEST_CASE("reception filter: only our own address, broadcast and multicast are a
     CHECK(run_with(131260LL << 23) == 1);         // 01:00:5E:00:00:00, an IPv4 multicast MAC
     CHECK(run_with(kBridgeBroadcastAddr) == 0);   // BPDUs are for bridges only
 }
+
+TEST_CASE("a promiscuous station accepts frames for others but refuses BPDUs", "[fdx][filter]") {
+    Scenario s(1);
+    auto a = add_test_station(s, "A");
+    // B is promiscuous but not a bridge port (the one-armed router case).
+    auto b = add_test_station(s, "B", true, kAutoAssignAddr, 0, /*promiscuous=*/true);
+    LinkSpec spec;
+    spec.rate = kRate100M;
+    s.build->connect(a.port, b.port, spec);
+    set_injector(s.n(), a.mac_if, 1000, 42, kProtoIp);  // nobody's address
+    inject(s.n(), a.mac_if, SimTime::from_seconds(1.0), 1);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(2.0)));
+    const auto* rx = llc_of(s.n(), b.mac_if);
+    REQUIRE(rx->received().size() == 1);
+    CHECK(rx->received()[0].dst == 42);
+    CHECK(mac_of(s.n(), b.mac)->bridge_port() == false);
+
+    // The same station ignores a spanning-tree BPDU addressed to all bridges.
+    Scenario s2(1);
+    auto c = add_test_station(s2, "C");
+    auto d = add_test_station(s2, "D", true, kAutoAssignAddr, 0, /*promiscuous=*/true);
+    s2.build->connect(c.port, d.port, spec);
+    set_injector(s2.n(), c.mac_if, 288, kBridgeBroadcastAddr, kProtoStp);
+    inject(s2.n(), c.mac_if, SimTime::from_seconds(1.0), 1);
+    REQUIRE(s2.n().run_until(SimTime::from_seconds(2.0)));
+    CHECK(llc_of(s2.n(), d.mac_if)->received().empty());
+}

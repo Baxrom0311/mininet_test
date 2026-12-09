@@ -201,3 +201,27 @@ TEST_CASE("a failing root makes the other bridge the root", "[stp][failure]") {
     REQUIRE(t.s.n().run_until(SimTime::from_seconds(12.0)));
     CHECK(t.bpe(1)->state_of(1) != PortState::Disabled);
 }
+
+TEST_CASE("a BPDU leaves the bridge addressed to all bridges with the bridge id as source",
+          "[stp][bpdu]") {
+    Switches t(2, 2);
+    t.priority(0, 4096);
+    t.link(0, 0, 1, 0);
+    REQUIRE(t.s.n().run_until(SimTime::from_seconds(5.0)));
+    // SW1 stored SW0's bridge identifier as the designated bridge of its root port, which is
+    // what the BPDU's source carried.
+    const StpPort* rp = t.bpe(1)->port_record(1);
+    REQUIRE(rp != nullptr);
+    CHECK(rp->designated_bridge == t.dispatch(0)->shared().bridge_id);
+    CHECK(rp->designated_root == t.dispatch(0)->shared().bridge_id);
+    // The RST BPDU is 288 bits and its frame is padded to the 576-bit minimum: the receiving
+    // port MAC decapsulates it and records the payload size.
+    const auto received = stat(t.s.n(), t.sw[1].macs[0], "Ethernet.Traffic Received (bits)");
+    REQUIRE_FALSE(received.empty());
+    CHECK(received[0].value == static_cast<double>(kRstBpduSize));
+    // Both bridges counted the BPDU traffic.
+    CHECK(stat_sum(t.s.n(), t.sw[0].dispatch, "Bridge.BPDU Traffic Sent (bits/sec)") >=
+          static_cast<double>(kRstBpduSize));
+    CHECK(stat_sum(t.s.n(), t.sw[1].dispatch, "Bridge.BPDU Traffic Received (bits/sec)") >=
+          static_cast<double>(kRstBpduSize));
+}

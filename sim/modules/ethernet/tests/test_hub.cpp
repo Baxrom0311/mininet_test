@@ -5,6 +5,7 @@
 #include <cmath>
 #include <numeric>
 
+#include "netlab/ethernet/bridge.hpp"
 #include "netlab/ethernet/hub.hpp"
 #include "netlab/ethernet/transceiver.hpp"
 #include "test_helpers.hpp"
@@ -39,6 +40,14 @@ std::vector<SimTime> tx_starts(process::Network& net, ObjId tx) {
     for (const auto& sm : stat(net, tx, stat_name::kTxBusy))
         if (sm.value == 1.0) out.push_back(sm.time);
     return out;
+}
+
+// Frames that reached a receiver after `after`.
+std::size_t rx_frames_after(process::Network& net, ObjId rx, SimTime after) {
+    std::size_t n = 0;
+    for (const auto& sm : stat(net, rx, stat_name::kRxBusy))
+        if (sm.value == 1.0 && sm.time > after) ++n;
+    return n;
 }
 
 std::size_t successful_transmissions(process::Network& net, const std::vector<StationNode>& st) {
@@ -228,3 +237,32 @@ TEST_CASE("saturated shared medium: utilisation against the textbook efficiency"
     CHECK(small.efficiency < big.efficiency);
 }
 
+
+TEST_CASE("hub optimization floods to bridge clients when the destination is unknown",
+          "[hub][forward]") {
+    // Port 0: a station, port 1: a switch (a Bridge-type client), port 2: a station.
+    Scenario s(1);
+    auto hub = s.build->add_hub("hub", 3);
+    auto st0 = add_test_station(s, "S0", false);
+    auto st2 = add_test_station(s, "S2", false);
+    auto sw = s.build->add_switch("SW", 2);
+    LinkSpec spec;
+    spec.rate = kRate10M;
+    spec.delay = us(1);
+    s.build->connect(hub.ports[0], st0.port, spec);
+    s.build->connect(hub.ports[1], sw.ports[0], spec);
+    s.build->connect(hub.ports[2], st2.port, spec);
+    s.n().set_sim_attr("Eth Hub Optimization", process::AttrValue{std::int64_t{1}});
+    // Address 99 belongs to nobody the hub knows, so only the bridge client gets a copy.
+    set_injector(s.n(), st0.mac_if, 368, 99, kProtoIp);
+    inject(s.n(), st0.mac_if, SimTime::from_seconds(1.0), 1);
+    REQUIRE(s.n().run_until(SimTime::from_seconds(2.0)));
+    auto* h = proc_of<EthernetHub>(s.n(), hub.hub);
+    REQUIRE(h != nullptr);
+    REQUIRE(h->client_count() == 3);
+    CHECK(h->clients()[1].type == EthernetHub::ClientType::Bridge);
+    CHECK(h->clients()[0].type == EthernetHub::ClientType::Station);
+    // The switch port received the frame, the other station did not (only the initial BPDU).
+    CHECK(rx_frames_after(s.n(), sw.ports[0].rx, SimTime::from_ms(1)) == 1);
+    CHECK(rx_frames_after(s.n(), st2.port.rx, SimTime::from_ms(1)) == 0);
+}

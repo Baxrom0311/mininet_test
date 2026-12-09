@@ -202,3 +202,26 @@ TEST_CASE("a configured port cost overrides the link speed", "[bridge][cost]") {
     CHECK(n.dispatch()->shared().port_by_number(2)->cost == 19);
 }
 
+
+TEST_CASE("frames from an administratively disabled port are dropped and counted",
+          "[bridge][stats]") {
+    SwitchNet n(3);
+    // Port 1 (stream 0) is disabled, so everything arriving on it is dropped.
+    n.s.n().set_attr(n.sw.dispatch, "Port Configuration.0.Status", process::AttrValue{std::int64_t{0}});
+    set_injector(n.s.n(), n.st[0].mac_if, 368, 1, kProtoIp);
+    set_injector(n.s.n(), n.st[1].mac_if, 368, 2, kProtoIp);
+    inject(n.s.n(), n.st[0].mac_if, SimTime::from_seconds(1.0), 2);
+    inject(n.s.n(), n.st[1].mac_if, SimTime::from_seconds(2.0), 1);
+    REQUIRE(n.s.n().run_until(SimTime::from_seconds(3.0)));
+    // The two frames from the disabled port are counted as dropped, the third is forwarded.
+    CHECK(stat_count(n.s.n(), n.sw.dispatch, "Bridge.Traffic Dropped (packets)", 1.0) == 2);
+    CHECK(llc_of(n.s.n(), n.st[1].mac_if)->received().empty());
+    // The third frame is flooded, but only to port 3: a disabled port is DISABLED for the
+    // spanning tree, so nothing is sent out of it either.
+    CHECK(stat_sum(n.s.n(), n.sw.dispatch, "Bridge.Traffic Forwarded (packets)") == 1.0);
+    const PortInfo* p1 = n.dispatch()->shared().port_by_number(1);
+    REQUIRE(p1 != nullptr);
+    CHECK_FALSE(p1->enabled);
+    CHECK(p1->state == PortState::Disabled);
+    CHECK(llc_of(n.s.n(), n.st[2].mac_if)->received().size() == 1);
+}
