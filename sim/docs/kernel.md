@@ -5,20 +5,35 @@ Library `netlab_kernel`, namespace `netlab::kernel`. Public headers: `event.hpp`
 
 ## What the reference simulator does (behaviour study, own words)
 
-Studied on the real OPNET Modeler 14.5 install (kernel binary strings, standard model sources, runner `-help`
-output, study notes). Only behaviour was taken; nothing was copied.
+Studied on the real OPNET Modeler 14.5 install: strings of the simulation kernel binary (preference names and
+their descriptions, debugger help, error texts), the standard model library sources, and earlier runner `-help`
+captures recorded in the (untracked) study notes. Only behaviour was taken; nothing was copied, and the
+observations below are written in our own words. Claims that rest only on the study notes rather than on the
+install are marked "(study notes)".
 
-* **Event record.** Every event carries a time, an *execution id* (serial number in execution order), a
-  *schedule id* (serial number in insertion order), a type (one of 13 interrupt kinds: self, stream,
-  statistic, regular, failure, recovery, begin-sim, end-sim, access, remote, procedure call, multicast, ...),
-  the destination module and the source object. The debugger addresses events by execution id or `#schedule id`
-  (`evprint`, `evstop`, `evaction`), and can print pending events.
+* **Event record.** Every event carries a time, an *execution id*, a *schedule id* (serial number in
+  insertion order), a type, the destination module and the source object. Execution ids are *not* globally
+  serial by default: the current scheme numbers them per module (module + index), and the runner preference
+  `fully_serialized_event_execution_ids` switches back to the globally serial numbering used up to
+  OPNET 9.0 (there are sibling preferences for ici and packet ids). The debugger addresses events by
+  execution id or `#schedule id` (`evprint`, `evstop`, `evaction`) and can print pending events. The
+  interrupt-type list the debugger prints has 14 names: access, begsim, endsim, failure, interface,
+  multicast, procedure, process, recovery, regular, remote, self, statwire, stream (`interface` belongs to
+  external-system modules; `self`, `process` and `remote` additionally carry an interrupt code).
 * **Same-time ordering.** The runner preference `event_order_method` takes `strict` (recommended) or
-  `partial`. In strict mode simultaneous events are ordered deterministically. Two priority mechanisms feed
-  that order: a node attribute "priority" ("when multiple events are scheduled for the same simulation
-  time, those for a higher priority node will be executed first") and per-module interrupt priorities set
-  from code per interrupt type/code (`op_intrpt_priority_set`, `..._set_next`, `..._get`). Our key
-  `(time, priority, source, seq)` covers both: `priority` is the explicit tie-break, `source`/`seq` are the
+  `partial` (default `strict` per study notes). In strict mode simultaneous events are ordered
+  deterministically. Three mechanisms feed that order, in decreasing scope:
+  1. a *node* attribute `priority`: of several events at the same simulation time, those of the
+     higher-priority node go first (our paraphrase of its attribute description);
+  2. a *module* attribute `priority` on processor and esys modules, described as determining the execution
+     order of events scheduled for the same simulation time (same idea, one level down);
+  3. per-interrupt priorities set from code per interrupt type/code (`op_intrpt_priority_set`,
+     `..._set_next`, `..._get`). A grep over the whole standard model library finds **no** use of this API,
+     while `op_ev_valid`/`op_ev_cancel`/`op_ev_pending`/`op_ev_cancel_if_pending` appear hundreds of times:
+     in practice models rely on the two attributes, not on the call.
+
+  Our key `(time, priority, source, seq)` covers all three: `priority` is the explicit tie-break (the
+  process module maps node and module priority onto it), `source`/`seq` are the
   strict deterministic rest.
 * **Cancellation.** Any pending event may be cancelled through its handle, no matter which module it is
   addressed to (self, remote, process and procedure-call interrupts alike); the model library does this
@@ -33,12 +48,15 @@ output, study notes). Only behaviour was taken; nothing was copied.
   `run_to_completion()` are the two exits; the end-sim interrupt layer belongs to the process module.
 * **Execution trace.** `-etrace_dump <file>` records an execution trace; `-etrace_diff <file>` replays
   another run against it and stops at the first divergence; `etrace_start_time`/`etrace_end_time` restrict
-  it. It requires `fully_serialized_event_execution_ids`. The optimized/parallel kernels switch those
-  serial ids off, so OPNET's parallel runs are documented as *not* bit-identical to sequential ones. Our
-  trace facility is the same idea (record, diff, first divergence, time window) with the stronger
-  guarantee that the trace is identical for any thread count.
+  it. It refuses to run unless `fully_serialized_event_execution_ids` is set, i.e. tracing needs the
+  pre-9.0 globally serial numbering, and the kernel says so in an error message. The
+  multithreaded runners leave that preference off (study notes), so OPNET's parallel runs are not
+  trace-comparable with sequential ones. Our trace facility is the same idea (record, diff, first
+  divergence, time window) with the stronger guarantee that the trace is identical for any thread count.
 * **Parallel kernel.** The multithreaded kernels (`mt`) run events whose times fall into one
-  `parallel_sim.event_execution_time_window` concurrently (default 0: only simultaneous events), serialise
+  `parallel_sim.event_execution_time_window` concurrently - the preference is described as the width of the
+  simulation-time window within which events may be run concurrently; its default is 0, i.e. only
+  simultaneous events (study notes: the binary carries the description but not the default) - serialise
   per node or per module, and need models to be declared parallel-safe. Our design is a conservative
   partitioned scheme with lookahead instead: no time window to tune, bit-identical results.
 
