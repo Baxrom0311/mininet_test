@@ -56,8 +56,6 @@ private:
     bool cond_send() const;
     bool cond_dgram_arrival() const;
 
-    Tcb* tcb_mut(int port);
-
     std::vector<Tcb> tcbs_;
     int port_id_new_ = kUdpFirstPortCounter;
     int input_strm_ = -1;

@@ -1,3 +1,4 @@
+#include <map>
 #include <string>
 #include <utility>
 
@@ -120,8 +121,19 @@ void TpalRoot::init_enter() {
 }
 
 void TpalRoot::init_exit() {
-    // Walk the output streams. A neighbour whose process registered a `protocol` attribute is a
-    // transport; anything else is an application.
+    // The `protocol` each process of this node published, by module. A neighbour that published
+    // one is a transport; a neighbour that did not is an application.
+    std::map<ObjId, std::string> protocol_of;
+    if (auto handles = process::oms::oms_pr_process_discover(own_node_, "", {})) {
+        for (const auto& h : *handles) {
+            auto entry = op_kp_network()->registry().entry(h);
+            if (!entry) continue;
+            auto it = entry->attrs.find("protocol");
+            if (it == entry->attrs.end()) continue;
+            if (const auto* s = std::get_if<std::string>(&it->second)) protocol_of.emplace(entry->module, *s);
+        }
+    }
+
     const int outs = op_topo_assoc_count(own_mod_, process::TopoAssoc::Out, ObjType::Stream).value_or(0);
     for (int i = 0; i < outs; ++i) {
         auto stream = op_topo_assoc(own_mod_, process::TopoAssoc::Out, ObjType::Stream, i);
@@ -131,19 +143,9 @@ void TpalRoot::init_exit() {
         const int strm_idx = detail::out_stream_to(own_mod_, peer);
 
         std::string protocol;
-        auto handles = process::oms::oms_pr_process_discover(own_node_, "", {});
-        if (handles) {
-            for (const auto& h : *handles) {
-                auto entry = op_kp_network()->registry().entry(h);
-                if (!entry || entry->module != peer) continue;
-                auto it = entry->attrs.find("protocol");
-                if (it != entry->attrs.end())
-                    if (const auto* s = std::get_if<std::string>(&it->second)) protocol = *s;
-                break;
-            }
-        }
+        if (auto it = protocol_of.find(peer); it != protocol_of.end()) protocol = it->second;
 
-        if (protocol.empty() || protocol == "tpal") {
+        if (protocol.empty()) {
             apps_.push_back(AppRec{peer, strm_idx});
             continue;
         }

@@ -174,6 +174,38 @@ TEST_CASE("an assigned port is never itself tested, so it can duplicate a bound 
     CHECK(p->tcb_from_port(256) == &p->tcbs()[0]);
 }
 
+TEST_CASE("a scheduled CREATE_PORT still binds, it just has nobody to answer") {
+    // The command is normally a forced remote interrupt, so that the caller can read `status`
+    // back. Scheduled, there is no caller waiting and no live ICI to write into; the port must
+    // still be bound rather than the command dropped.
+    NetworkConfig cfg;
+    Network net(cfg);
+    REQUIRE(register_udp(net));
+
+    auto hooks = std::make_shared<AppHooks>();
+    ObjId udp_mod = kInvalidObjId;
+    hooks->wake_at = SimTime::from_seconds(1);
+    hooks->on_wake = [&](Process&) {
+        auto ici = op_ici_create(formats::udp_command_inet_name);
+        REQUIRE(ici);
+        (void)op_ici_attr_set_int64(*ici, "local_port", 6000);
+        (void)op_ici_attr_set_int64(*ici, "strm_index", 0);
+        (void)op_ici_attr_set_int64(*ici, "inet_support", 1);
+        REQUIRE(op_ici_install(*ici));
+        REQUIRE(op_intrpt_schedule_remote(SimTime::from_seconds(1.5), UDPC_COMMAND_CREATE_PORT, udp_mod));
+    };
+    register_test_models(net, "app", hooks);
+    auto n = add_udp_node(net, "host", "10.0.0.1", "app", 0, false);
+    udp_mod = n.udp;
+    REQUIRE(net.run_until(SimTime::from_seconds(2)));
+
+    const UdpProcess* p = udp_process(net, n.udp);
+    REQUIRE(p != nullptr);
+    REQUIRE(p->tcbs().size() == 1);
+    CHECK(p->tcbs()[0].local_port == 6000);
+    CHECK(net.errors().empty());
+}
+
 TEST_CASE("a v3 application gets IPv4 integers in its control block") {
     NetworkConfig cfg;
     Network net(cfg);

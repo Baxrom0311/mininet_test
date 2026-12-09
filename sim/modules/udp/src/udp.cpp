@@ -83,11 +83,6 @@ const Tcb* UdpProcess::tcb_from_port(int port) const {
         if (t.local_port == port) return &t;
     return nullptr;
 }
-Tcb* UdpProcess::tcb_mut(int port) {
-    for (Tcb& t : tcbs_)
-        if (t.local_port == port) return &t;
-    return nullptr;
-}
 
 // ---- init --------------------------------------------------------------------------------------
 
@@ -159,21 +154,25 @@ bool UdpProcess::cond_dgram_arrival() const {
 // ---- CREATE ------------------------------------------------------------------------------------
 
 void UdpProcess::create_enter() {
-    // The requester reads `status` back out of the ICI it installed as soon as the forced remote
-    // interrupt returns, so all access goes through the live ICI, not through the snapshot.
-    auto live = op_intrpt_ici_mut();
-    if (!live || !*live) return;
-    packet::Ici& ici = **live;
+    if (!ici_) return;  // a CREATE_PORT command without an ICI carries no arguments
+    const int strm_index = static_cast<int>(ici_int(*ici_, "strm_index", UDPC_STRM_INDEX_UNSPEC));
+    int local_port = static_cast<int>(ici_int(*ici_, "local_port", UDPC_PORT_UNSPEC));
+    const bool inet_support = ici_int(*ici_, "inet_support", 0) != 0;
 
-    const int strm_index = static_cast<int>(ici_int(ici, "strm_index", UDPC_STRM_INDEX_UNSPEC));
-    int local_port = static_cast<int>(ici_int(ici, "local_port", UDPC_PORT_UNSPEC));
-    const bool inet_support = ici_int(ici, "inet_support", 0) != 0;
+    // The requester reads `status` back out of the ICI it installed as soon as its forced remote
+    // interrupt returns, so the answer is written into that live ICI rather than into our
+    // snapshot of it. A command that arrived as a scheduled interrupt has no live ICI to answer
+    // in (nobody is waiting); it still binds the port.
+    const auto live = op_intrpt_ici_mut();
+    const auto answer = [&live](std::string_view field, std::int64_t v) {
+        if (live && *live) (void)op_ici_attr_set_int64(**live, field, v);
+    };
 
     if (tcb_from_port(local_port) != nullptr) {
         // A port with that id is already bound: report the error and create nothing.
         (void)op_prg_log_entry_write(
             log_, "UDP port assignment already exists for local port " + std::to_string(local_port));
-        (void)op_ici_attr_set_int64(ici, "status", UDPC_IND_EADDRINUSE);
+        answer("status", UDPC_IND_EADDRINUSE);
         return;
     }
 
@@ -197,7 +196,7 @@ void UdpProcess::create_enter() {
                              "No stream connection exists from UDP process to application.");
             return;
         }
-        (void)op_ici_attr_set_int64(ici, "strm_index", tcb_strm);
+        answer("strm_index", tcb_strm);
     }
 
     Tcb t;
@@ -206,7 +205,7 @@ void UdpProcess::create_enter() {
     t.local_port = local_port;
     t.inet_address_supported = inet_support;
     tcbs_.push_back(t);
-    (void)op_ici_attr_set_int64(ici, "status", UDPC_IND_SUCCESS);
+    answer("status", UDPC_IND_SUCCESS);
 }
 
 // ---- SEND --------------------------------------------------------------------------------------

@@ -179,6 +179,101 @@ TEST_CASE("a second passive session on a bound port is marked bound and binds UD
     CHECK(tpal_globals(net).service_count() == 2);
 }
 
+TEST_CASE("a bare CLOSE for an unused passive session is a stray packet") {
+    // A small `gna` packet whose command is CLOSE, arriving for a passive session that has
+    // never carried traffic, is discarded instead of establishing the session: it is the tail of
+    // somebody else's conversation. The size test is what keeps a "data plus CLOSE" packet out
+    // of this branch, so the same scenario with a larger packet must be delivered.
+    const auto run = [](std::uint64_t bits, int command) {
+        NetworkConfig cfg;
+        Network net(cfg);
+        REQUIRE(register_udp(net));
+        REQUIRE(net.formats().add(gna_format()));
+
+        std::vector<AppEvent> server_log;
+        auto server_hooks = std::make_shared<AppHooks>();
+        server_hooks->log = &server_log;
+        server_hooks->wake_at = SimTime::from_seconds(1);
+        server_hooks->on_wake = [](Process& p) {
+            const ObjId tpal = dynamic_cast<AppStub&>(p).tpal();
+            ServiceRegistration reg;
+            reg.protocol = kProtocolUdp;
+            reg.service_name = "Voice";
+            reg.port = 2000;
+            CHECK(tpal_register_service(tpal, reg));
+            OpenRequest req;
+            req.protocol = kProtocolUdp;
+            req.remote_address = "server_1";
+            req.service = "Voice";
+            req.local_port = 2000;
+            req.flags = TPALC_OPT_PASSIVE;
+            req.want_indication = false;
+            CHECK(tpal_open(tpal, req));
+        };
+        auto client_hooks = std::make_shared<AppHooks>();
+        client_hooks->wake_at = SimTime::from_seconds(2);
+        client_hooks->on_wake = [bits, command](Process& p) {
+            const ObjId tpal = dynamic_cast<AppStub&>(p).tpal();
+            OpenRequest req;
+            req.protocol = kProtocolUdp;
+            req.remote_address = "server_1";
+            req.service = "Voice";
+            req.remote_port = 2000;
+            req.want_indication = false;
+            auto r = tpal_open(tpal, req);
+            REQUIRE(r);
+            REQUIRE(r->ok());
+            auto pk = app_packet(bits, command);
+            REQUIRE(pk);
+            CHECK(tpal_send(tpal, r->session, std::move(*pk)));
+        };
+        (void)net.models().add("server_app", [server_hooks] {
+            return std::unique_ptr<Process>(std::make_unique<AppStub>(server_hooks));
+        });
+        register_test_models(net, "client_app", client_hooks);
+        auto c = add_node(net, "client_1", "10.0.0.1", "client_app");
+        auto s = add_node(net, "server_1", "10.0.0.2", "server_app");
+        link(net, c, s, SimTime::from_us(10), 10e6);
+        REQUIRE(net.run_until(SimTime::from_seconds(3)));
+
+        struct Outcome {
+            int opens = 0, payloads = 0;
+            bool stray_logged = false;
+            bool session_open = false;
+        } out;
+        for (const auto& e : server_log) {
+            if (e.type == IntrptType::Remote && e.code == TPALC_EV_IND_OPEN) ++out.opens;
+            if (e.type == IntrptType::Stream) ++out.payloads;
+        }
+        for (const auto& line : net.logs())
+            if (line.find("stray packet") != std::string::npos) out.stray_logged = true;
+        const TpalIntfUdp* si = intf_of(net, s.tpal);
+        REQUIRE(si != nullptr);
+        REQUIRE(si->sessions().size() == 1);
+        out.session_open = si->sessions()[0].open();
+        CHECK(net.errors().empty());
+        return out;
+    };
+
+    const auto stray = run(8, TPALC_CMD_CLOSE);
+    CHECK(stray.opens == 0);
+    CHECK(stray.payloads == 0);
+    CHECK(stray.stray_logged);
+    CHECK(stray.session_open);  // the passive session is untouched and still waiting
+
+    // The same command in a packet above 8 bits is real data and establishes the session.
+    const auto data = run(16, TPALC_CMD_CLOSE);
+    CHECK(data.opens == 1);
+    CHECK(data.payloads == 1);
+    CHECK_FALSE(data.stray_logged);
+
+    // And an ordinary packet of 8 bits is not a stray either: only the CLOSE command is.
+    const auto tiny = run(8, TPALC_CMD_UNDEF);
+    CHECK(tiny.opens == 1);
+    CHECK(tiny.payloads == 1);
+    CHECK_FALSE(tiny.stray_logged);
+}
+
 TEST_CASE("the statistic names are exactly the fourteen of the spec, case included") {
     // Acceptance test 33: the names must match byte for byte. The UDP module's four have
     // capitals ("Packets/Sec"), TPAL's ten do not ("packets/sec").

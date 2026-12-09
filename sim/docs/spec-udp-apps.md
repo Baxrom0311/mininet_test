@@ -630,6 +630,11 @@ struct Indication {                   // the fields of the tpal_ind ICI
 
 ### 5.8.4 What the application sees
 
+- Four `remote_address` values are reserved and are not looked up as host names: `""` and
+  `"Random"` (a weighted random server of the service), `"Random Local"`, `"Random Remote"`, plus
+  `"broadcast"` and `"mpls_broadcast"`. The reference compares the application's pointer against
+  its own globals, so a node that happened to be *called* "Random" would still be found there and
+  would not be here; naming a node after one of these strings is therefore not supported.
 - `tpal_open` is synchronous: TPAL and the transport interface run nested inside the call (a forced
   remote interrupt) and the answer is read back out of the request ICI, so `ok()` already says
   whether the session exists. A failed open leaves no record behind. For UDP the session is usable
@@ -661,6 +666,10 @@ two modules only need to agree on these names:
   attributes `protocol = "ip_encap"`, `node objid`, `module objid`, and - for TPAL's address map -
   `primary address`, the text form of the node's primary IP address. Until it does, a node may
   state the latter as the node attribute `Primary IP Address`.
+- the udp process registers itself the same way with `protocol = "udp"` and, in place of the
+  reference's `Inet_Higher_Layer_Protocol_Register ("udp", IpC_Protocol_Udp)` call, publishes
+  `higher layer protocol = 17`. IP finds the handler of a protocol number by discovering the
+  processes of the node and matching that attribute.
 - downwards: a `udp_dgram_v2` packet on the stream to `ip_encap` with an `inet_encap_req` ICI
   installed, whose fields are as in section 4.4 step 5. Addresses are the **text form** of the
   address in a `String` field, `""` meaning NIL/invalid (`ip_encap_req_v4` carries the IPv4 integer
