@@ -40,6 +40,12 @@ struct RunOutcome {
     // k <= partitions groups. A determinism gate that labelled its configurations with the
     // *requested* counts would claim partition coverage it never exercised, so every runner
     // reports the effective numbers here and check_determinism() labels and de-duplicates by them.
+    //
+    // Precisely: `partitions` is the number of partitions the model's objects OCCUPY. A runner that
+    // configures the engine with the requested count (run_mm1 does) may leave further partitions
+    // empty, and the engine really does run them - that path is exercised, it is just not coverage
+    // of the model being cut, so it is not claimed as such. The direction of the error is therefore
+    // always conservative: the gate can under-state what it ran, never over-state it.
     std::uint32_t partitions = 1;
     std::uint32_t threads = 1;
     // Optional: a runner may expose a derived quantity that is not a statistic of the model (for
