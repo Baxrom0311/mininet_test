@@ -10,6 +10,12 @@ interface we have to reproduce, not copied prose.
 The reader is an engineer who will implement OSPFv2 in C++23 on the NetLab process/FSM engine
 (`sim/docs/process.md`) without ever looking at OPNET.
 
+**Status**: all 19 sections are written. §16 lists the 30 deliberate simplifications OPNET makes
+versus RFC 2328, §17 says how the module plugs into `process`/`ip`/`netmodel` and which `op_*` KPs
+are still missing, §18 is 75 numbered acceptance tests each with an expected number, and §19 is the
+honest list of everything that could not be verified from the extracted sources — read §19 before
+trusting any single number.
+
 ## Source tags
 
 Every claim below carries a tag naming the file it came from, and is marked **VERIFIED** (I read it
@@ -37,9 +43,11 @@ Two things are worth stating up front, because they shape the whole port:
 1. **There is no `ospf_nbr_v2` and there are no `ospf_*.ic.m` ICI formats.** The neighbour FSM is
    `ospf_neighbor_v2`, and OSPF carries no ICI of its own: `find ~/opnet_std/std -name 'ospf*.ic.m'`
    returns nothing (138 `.ic.m` files exist in the library, none of them OSPF's). All intra-OSPF
-   parameter passing is done through C structures handed over on process invocation, and the only
-   ICIs OSPF touches are IP's (`ip_encap_ind`-style) and the redistribution ICI owned by IP.
-   **VERIFIED** `[defs.h]`, directory listing of `~/opnet_std/std/ospf/`.
+   parameter passing is done through C structures handed over on process invocation. The only ICI
+   OSPF sends is IP's, and its exact name is **`inet_encap_req`** (not `ip_encap_req`): §6.14 lists
+   the attributes it sets. Inbound it reads the ICI IP attached to the datagram, and redistribution
+   arrives on an ICI owned by IP.
+   **VERIFIED** `[defs.h] [nbr.ex] [intf.ex]`, directory listing of `~/opnet_std/std/ospf/`.
 2. **OSPFv2 and OSPFv3 share one code base** in OPNET 14.5. Every process model and support file is
    version-switched on `OspfT_Version` (`OspfC_Version_2` = 2, `OspfC_Version_3` = 3). This document
    specifies the v2 paths only, and says explicitly where a v2/v3 switch exists.
@@ -146,12 +154,16 @@ and only if OSPF is actually enabled on the node: **VERIFIED** `[v2.c]`
 - creates the two multicast addresses `OspfI_All_Spf_Routers = 224.0.0.5` and
   `OspfI_All_Dr_Routers = 224.0.0.6`;
 - reads `OSPF Parameters`, and **aborts the simulation with a fatal error if that compound attribute
-  has anything other than exactly one row**;
+  has anything other than exactly one row** (the message is `OSPF has none or too many
+  parameters.`);
 - for each row of `Processes`: reads `Process Tag` (a string, mapped to an integer index by
   `ip_ospf_process_tag_index_get`), `Instance ID`, `VRF Name` and `Version`, creates the
   `OspfT_Router`, creates the OSPF routing table bound to that VRF, and publishes in the registry
   one `IpT_Rte_Info` per process under the key `"routing information <tag>"` plus a pointer to the
-  router ID under `"router id <index>"`;
+  router ID under `"router id <index>"` — note that both keys are built with
+  `sprintf("\"routing information %d\"", tag)` and `sprintf("\"router id %d\"", index)`, so the key
+  string **itself contains the double quotes**, and the first `%d` is the process *tag* while the
+  second is the process *index*. **VERIFIED** `[v2.c]` lines 2950–2956;
 - publishes `process count` in the registry;
 - publishes `"routing information"` (unqualified) pointing at **process index 0** — this is the only
   process MPLS can see;
@@ -240,7 +252,17 @@ They agree. **VERIFIED** `[const.h] [lsa.h]`. The accessor macros `ospf_lsa_rout
 `OspfC_Lsa_Router_Links` and return 0 otherwise. **VERIFIED** `[lsa.h]`.
 
 Generic message option flags: `OSPFC_MSG_TOS_SET = 1<<0`, `OSPFC_MSG_EXT_SET = 1<<1` (the T and E
-bits of the OSPF Options byte). **VERIFIED** `[const.h]`.
+bits of the OSPF Options byte). **VERIFIED** `[const.h]`. Two more option bits live in
+`include/ospf_MANET.h` and are used by the v2 **receive** path even though only MANET sets them:
+`OSPFC_MSG_LLS_SET = 1<<9` and `OSPFC_MSG_DIFF_SET = 1<<10`. A Hello with the LLS bit arriving on a
+non-MANET interface, or without it on a MANET interface, is dropped with a warning (§15.4).
+**VERIFIED** `include/ospf_MANET.h` lines 20–21, `[proc.c]` `ospf_hello_message_rcvd`. The same
+header holds `HSN_MAX = 65536` and `OSPFC_MDR_ROUTER_TLV_TYPE = 15`.
+
+Router-type constants that exist in `[const.h]` but are not referenced anywhere in the v2 sources:
+`OSPFC_ROUTER_TYPE_INTERNAL = 1<<0`, `OSPFC_ROUTER_TYPE_AREA_BORDER = 1<<1`,
+`OSPFC_ROUTER_TYPE_BACKBONE = 1<<2`. **VERIFIED** `[const.h]` and a directory-wide grep that finds
+no use of them.
 
 ### 2.4 Component sizes in bits `[const.h]`
 
@@ -435,13 +457,13 @@ writes the log via `ospf_pkt_header_mismatch_log(intf_addr_str, nbr_addr_str)`. 
 the `type` field to one of five handlers: **VERIFIED** `[proc.c]` (procedure declarations and
 dispatch read):
 
-| type | handler |
-|---|---|
-| 1 Hello | `ospf_hello_message_rcvd(msg, intf_addr)` |
-| 2 Database Description | `ospf_dbase_desc_message_rcvd(msg, intf_addr)` |
-| 3 LS Request | `ospf_link_state_request_message_rcvd(msg, intf_addr)` |
-| 4 LS Update | `ospf_link_state_update_message_rcvd(msg, intf_addr, is_dest_multicast)` |
-| 5 LS Ack | `ospf_link_state_ack_message_rcvd(msg, intf_addr)` |
+| type | handler | specified in |
+|---|---|---|
+| 1 Hello | `ospf_hello_message_rcvd(msg, intf_addr)` | §6.17 |
+| 2 Database Description | `ospf_dbase_desc_message_rcvd(msg, intf_addr)` | §6.18 |
+| 3 LS Request | `ospf_link_state_request_message_rcvd(msg, intf_addr)` | §6.19 |
+| 4 LS Update | `ospf_link_state_update_message_rcvd(msg, intf_addr, is_dest_multicast)` | §6.20, §8.12 |
+| 5 LS Ack | `ospf_link_state_ack_message_rcvd(msg, intf_addr)` | §6.21 |
 
 `ospf_router_interface_find(intf_addr)` maps the receiving IP interface address to the
 `OspfT_Interface`. **VERIFIED** `[proc.c]`.
@@ -1158,6 +1180,310 @@ full.
 `priority` from the invoke-info, `ip_address` from the invoke-info,
 `last_dd_lsa_header_index = 0`, and four empty lists: `ls_transmit_list`, `dbase_sum_list`,
 `ls_request_list`, `pending_req`.
+
+### 6.16 Common header check (`ospf_rcvd_pkt_header_check`)
+
+Run first by **every** one of the five receive handlers, on the packet's `fields` structure cast to
+`OspfT_Pkt_Header_Fields` (`router_id`, `area_id`, `ospf_version`, `instance_id` — the first four
+members of every per-packet structure, which is why the header comment in `[pkt.h]` insists they
+stay in that order). Returns the receiving `OspfT_Interface*`, or nothing.
+**VERIFIED** `[proc.c]` lines 4038–4160, read in full.
+
+```
+intf := ospf_router_interface_find(receiving interface address)
+if intf == nil:
+    write the header-mismatch log (receiving address, sender router id); return nil
+if intf.ospf_version != packet.ospf_version:
+    return nil                                        # silently, no log
+area := area_lookup(this process's area list, packet.area_id)
+if area == intf.parent_area:    return intf           # ordinary intra-area packet
+if area == the backbone area:                          # maybe a virtual link
+    if this process has fewer than 2 areas:
+        write the header-mismatch log; return nil
+    ... locate the virtual link whose transit area is intf.parent_area and whose
+        neighbour router id is packet.router_id, and return its virtual interface ...
+return nil
+```
+
+There is **no** OSPF version-number-in-packet check beyond the interface/packet match, no
+authentication check (§11.1), no checksum check and no destination-address check.
+
+### 6.17 Hello reception (`ospf_hello_message_rcvd`)
+
+**VERIFIED** `[proc.c]` lines 1409–1930, read in full. In our own words:
+
+```
+fields := packet's "fields" structure
+intf   := header_check(fields, receiving address)
+# --- LLS / MANET gate ---
+if fields.options has LLS:
+    if the dynamic field at index 3 is absent: warn "Packet received with L bit does not have HSN TLV"; drop
+    if intf != nil and intf is not MANET:     warn "Packet with L bit received on non-MANET interface. Dropping it"; drop
+else:
+    if intf != nil and intf is MANET:         warn "Packet without L bit received on MANET interface. Dropping it"; drop
+if intf == nil: warn "Hello packet received with inconsistent header. ..."; drop
+
+# --- consistency checks, each dropping the packet with its own warning (§15.4) ---
+if the interface is numbered and v2 and its type is neither Pt_To_Pt nor Virtual_Link:
+    if fields.network_mask != intf.interface_mask:                                  drop
+    if (receiving address & intf mask) != (source address & packet mask):           drop
+if fields.hello_interval != intf.hello_interval:                                    drop
+if fields.dead_interval  != intf.router_dead_interval:                              drop
+if  fields.options has E  and intf.parent_area.area_type != Normal:                 drop
+if !(fields.options has E) and intf.parent_area.area_type == Normal:                drop
+
+# --- find or create the neighbour ---
+if intf is Pt_To_Pt or Virtual_Link or (version is v3):
+    nbr := find neighbour by ROUTER ID (fields.router_id)
+else:
+    nbr := find neighbour by SOURCE IP ADDRESS
+    if nbr: nbr.router_id := fields.router_id
+if intf is MANET: run the MANET hello processing and return
+if nbr == nil:
+    nbr := create a neighbour at the source address, priority = fields.router_priority,
+           created with event Hello_Rcvd, and append it to intf's neighbour list
+invoke nbr with Hello_Rcvd                       # Down->Init, Attempt->Init, or no arc at all
+
+# --- two-way test ---
+if this router's router id appears in the packet's neighbour-ID field list:
+    invoke nbr with Two_Way_Rcvd ; two_way := true
+else:
+    invoke nbr with One_Way_Rcvd ; drop the packet and RETURN
+
+# --- priority ---
+if nbr.priority != fields.router_priority:
+    nbr.priority := fields.router_priority ; neighbour_change := true
+
+# --- DR / BDR, translated from interface addresses to router IDs (v2) ---
+msg_dr  := fields.designated_router         # an INTERFACE ADDRESS in v2
+msg_bdr := fields.backup_designated_router
+if v2:
+    if a neighbour on this interface has interface address msg_dr:  msg_dr  := its router id
+    if a neighbour on this interface has interface address msg_bdr: msg_bdr := its router id
+
+if nbr.router_id == msg_dr and msg_bdr == 0.0.0.0 and intf state == Waiting:
+    backup_seen := true
+else if (nbr.router_id == msg_dr) != (nbr.dr_id == nbr.router_id):
+    neighbour_change := true                 # the neighbour started or stopped claiming to be DR
+if nbr.dr_id != msg_dr: nbr.dr_id := msg_dr
+
+if nbr.router_id == msg_bdr and intf state == Waiting:
+    backup_seen := true
+else if (nbr.router_id == msg_bdr) != (nbr.backup_dr_id == nbr.router_id):
+    neighbour_change := true
+if nbr.backup_dr_id != msg_bdr: nbr.backup_dr_id := msg_bdr
+
+if backup_seen:          invoke intf with Bkup_Seen
+else if neighbour_change: invoke intf with Nbr_Change
+drop the packet
+```
+
+Facts worth highlighting:
+
+- **The one-way case returns early**, so a Hello that does not list us never updates the
+  neighbour's priority or its idea of the DR/BDR. **VERIFIED** `[proc.c]`.
+- **`Bkup_Seen` wins over `Nbr_Change`**: at most one interface event is generated per Hello, and
+  the `Bkup_Seen` branch is taken whenever the interface is still in `Waiting`.
+- In v2 the DR and BDR travel as **interface addresses** and are mapped back to router IDs by
+  searching the interface's neighbour list; a DR that is not (yet) a known neighbour therefore
+  stays an address and will not compare equal to any router ID. **VERIFIED** `[proc.c]`.
+- The inactivity timer is reset not here but in the neighbour FSM's state-exit executives
+  (§6.1, §6.8), which is why `Hello_Rcvd` needs no transition in `Init` and above.
+
+### 6.18 Database Description reception (`ospf_dbase_desc_message_rcvd`)
+
+**VERIFIED** `[proc.c]` lines 2647–3470, read in full. This is the master/slave negotiation and the
+DD exchange proper.
+
+```
+fields := packet's "fields"; intf := header_check(...)
+if intf == nil: warn; drop
+mtu_bits := intf.mtu * 8
+nbr := find neighbour (by router id for Pt_To_Pt / Virtual_Link / v3, else by source address)
+if nbr == nil: warn "Unable to find neighbour for Database Description received on interface <a>"; drop
+if nbr.state < Init: drop
+if nbr.state == Init:
+    invoke nbr with Two_Way_Rcvd ; re-read nbr.state
+(MANET only: read the MDR TLV and possibly invoke Adj_OK)
+if nbr.state == Two_Way: drop silently            # not an error
+
+# ---------- ExStart: negotiate ----------
+if nbr.state == Ex_Start:
+    if  (I and M and MS all set) and int(packet.router_id) > int(our router id):
+        nbr.master_status := false                       # WE are the slave
+        nbr.sequence_num  := packet.sequence_number      # adopt the master's number
+        nbr.options       := packet.options
+        cancel nbr.rxmt_timer ; destroy nbr.last_message
+        nbr.last_dd_lsa_header_index := 0
+        invoke nbr with Neg_Done
+    elif (I clear and MS clear) and packet.sequence_number == nbr.sequence_num
+         and int(packet.router_id) < int(our router id):
+        nbr.master_status := true                        # WE are the master
+        nbr.options       := packet.options
+        cancel nbr.rxmt_timer ; destroy nbr.last_message
+        nbr.last_dd_lsa_header_index := 0
+        invoke nbr with Neg_Done
+    else:
+        drop silently                                    # neither pattern matched
+
+# ---------- Exchange: validate ----------
+if nbr.state == Exchange:
+    if I bit set:                     invoke Seq_Num_Mismatch ; drop
+    if packet.options != nbr.options: invoke Seq_Num_Mismatch ; drop
+    if we are master:
+        if packet.seq == nbr.seq:        accept
+        elif packet.seq == nbr.seq - 1:  drop silently            # duplicate
+        else:                            accept := false
+    else:                                                          # we are slave
+        if packet.seq == nbr.seq + 1:    accept
+        elif packet.seq == nbr.seq:                                # duplicate
+            repeat our last DD: M bit set unless the summary list is exhausted
+            (headers 0 .. last_dd_lsa_header_index-1, field size = index*160); drop
+        else:                            accept := false
+    if not accept: invoke Seq_Num_Mismatch ; drop
+    # accepted: this is the implied ack of our last DD
+    remove and destroy the first `last_dd_lsa_header_index` headers from dbase_sum_list
+    if we are master: cancel rxmt_timer and destroy last_message
+
+# ---------- Loading / Full: only duplicates are tolerated ----------
+if nbr.state in {Loading, Full}:
+    if packet.options != nbr.options or I bit set: invoke Seq_Num_Mismatch ; drop
+    if we are master and packet.seq == nbr.seq - 1: drop silently
+    if we are slave  and packet.seq == nbr.seq:
+        if dbase_sum_list is empty: invoke Seq_Num_Mismatch ; drop      # past the hold window
+        else: resend the whole remembered DD (all headers on the list); drop
+    invoke Seq_Num_Mismatch ; drop                                      # anything else
+
+# ---------- process the carried LSA headers ----------
+for each header in the packet's LSA_header_list (removed from the head, in order):
+    if v2 and type outside 1..5: FATAL "Received unknown LS type in Database Description."
+    db := lookup(area, intf, header.link_state_id, header.router_id, header.type)
+    if db == nil or compare(header, db.header) == +1:
+        remove and destroy the matching header from our dbase_sum_list, if present
+        append the header to nbr's LS-REQUEST list                      # we need this LSA
+    else:
+        remove and destroy the matching header from our dbase_sum_list, if present
+        destroy the header                                              # we have it, or newer
+
+# ---------- reply ----------
+if we are master:
+    nbr.sequence_num := nbr.sequence_num + 1
+    nbr.last_dd_lsa_header_index := 0
+    if dbase_sum_list is empty and the packet's M bit is clear:
+        invoke nbr with Exchg_Done
+    elif dbase_sum_list is empty:
+        send an empty DD (flags 0) with retransmission ARMED
+    else:
+        if mtu_bits > dd_header_size(256) + 160*|dbase_sum_list|:
+            flags := 0 ; index := |dbase_sum_list|                      # everything fits
+        else:
+            flags := MORE ; index := (mtu_bits - 256) / 160
+        send a DD carrying headers 0..index-1, field size index*160, retransmission ARMED
+else:                                                                    # we are slave
+    nbr.sequence_num := packet.sequence_number
+    nbr.last_dd_lsa_header_index := 0
+    packets_to_send := |dbase_sum_list| * 160 / (mtu_bits - 256) + 1
+    if packets_to_send == 1 or dbase_sum_list is empty:
+        flags := 0 ; index := |dbase_sum_list| (when packets_to_send == 1)
+        send that DD with retransmission NOT armed
+        if the packet's M bit is clear:
+            schedule ospf_neighbor_dbase_sum_free at now + RouterDeadInterval
+            invoke nbr with Exchg_Done
+    else:
+        flags := MORE ; index := (mtu_bits - 256) / 160
+        send that DD with retransmission NOT armed
+drop the packet
+```
+
+Rules that differ from a naive reading of RFC 2328 §10.6/§10.8 and must be copied:
+
+- **The master always arms the retransmission timer; the slave never does.** The slave instead
+  keeps its database-summary list for `RouterDeadInterval` after `Exchg_Done`
+  (`ospf_neighbor_dbase_sum_free`) and replays it from there. **VERIFIED** `[proc.c]`.
+- **The implied acknowledgement removes exactly `last_dd_lsa_header_index` headers** from the head
+  of the summary list, not one.
+- **Both halves of the negotiation check the router-ID ordering**, as a 32-bit integer comparison,
+  and the slave branch additionally requires all three of I, M and MS; the master branch requires I
+  and MS **clear** and the sequence number to match.
+- `last_dd_lsa_header_index` is reset to 0 at `Neg_Done` and at the top of every reply, and is the
+  only state that lets the slave replay the right prefix of its list.
+- A DD header whose LSA we already have (or have newer) still **removes** the corresponding header
+  from our own summary list, which is the "do not bother telling it what it already told us"
+  optimisation; it is not in the RFC.
+
+### 6.19 LS Request reception (`ospf_link_state_request_message_rcvd`)
+
+**VERIFIED** `[proc.c]` lines 3512–3710, read in full.
+
+```
+fields := packet's "fields"; intf := header_check(...)
+if intf == nil: warn; drop
+nbr := find neighbour (router id for Pt_To_Pt / Virtual_Link / v3, else source address)
+if nbr.state < Exchange: drop silently
+reply_list := empty
+while the packet's LSA_header_list is non-empty:
+    h   := remove the head
+    lsa := lookup(area, intf, h.link_state_id, h.router_id, h.type)
+    destroy h
+    if lsa == nil:
+        invoke nbr with Bad_Ls_Req ; drop the packet and RETURN      # the rest is abandoned
+    insert lsa at the HEAD of reply_list                              # NOTE: reverses the order
+while reply_list is non-empty:
+    open an LS Update for nbr
+    for each lsa taken from the head:
+        add it to the packet
+        if the next lsa would make size(pk) > mtu_bits - size(next lsa): break
+    send the LS Update with retransmission NOT armed
+drop the packet
+```
+
+Two details: the requested LSAs are collected by inserting at the **head**, so the LS Updates carry
+them in **reverse request order**; and one LS Request can produce **several** LS Updates, each sent
+immediately and none of them armed for retransmission (the periodic `lsa_rxmt_timer` is not involved
+either, because these LSAs are not put on the retransmission list by this path).
+
+### 6.20 LS Update reception (`ospf_link_state_update_message_rcvd`)
+
+**VERIFIED** `[proc.c]` lines 3716–3822.
+
+```
+intf := header_check(...)
+if intf == nil: warn; drop
+nbr := find neighbour as usual
+if nbr == nil
+   or (intf is not MANET and nbr.state < Exchange)
+   or (intf is MANET     and nbr.state < Two_Way):
+    drop the packet
+else:
+    ospf_lsa_list_process(the packet's LSA_list, area, nbr, is_dest_multicast)   # §8.12
+    drop the packet
+```
+
+`is_dest_multicast` is handed down from the root process's dispatch and only matters for MANET.
+
+### 6.21 LS Acknowledgement reception (`ospf_link_state_ack_message_rcvd`)
+
+**VERIFIED** `[proc.c]` lines 3825–4035, read in full.
+
+```
+intf := header_check(...)
+if intf == nil: warn; drop
+nbr := find neighbour as usual
+if nbr.state < Exchange: drop silently
+(MANET only: headers for LSAs we do not have, or have older, go on nbr's per-neighbour ack list,
+ at most one instance per (type, link state id, router id), the older instance being destroyed)
+for each header in the packet's LSA_header_list (removed from the head, in order):
+    lsa := lookup on nbr's LS-RETRANSMISSION list by (link state id, router id, type)
+    if lsa != nil and compare(header, lsa.header) == 0:
+        remove it from the retransmission list (ospf_neighbor_lsa_rxmt_remove)
+        trace "LSA (<seq>) originated by router <id>, is acknowledged by neighbor <id>"
+    destroy the header
+drop the packet
+```
+
+An acknowledgement for an instance that is **not identical** (compare ≠ 0) is silently ignored, and
+there is no "unexpected acknowledgement" warning.
+
 
 ---
 
@@ -2668,10 +2994,12 @@ in our own words. **VERIFIED** `[log.h] [log.ex]`.
 
 ### 15.3 Simulation errors (not log entries)
 
-- **Abort**: `OSPF Parameters` has anything other than one row; an LSA of unknown type reaches
-  `ospf_lsa_create`; an LSA is added to a non-LS-Update packet; a DD carries an LS type outside
-  1–5; `hello_cnt` exceeds `TwoHopRefresh` (MANET). **VERIFIED** `[v2.c] [lsa.ex] [msg.ex]
-  [proc.c] [msg.ex]`.
+- **Abort**, with these exact texts: `OSPF has none or too many parameters.` (`OSPF Parameters` has
+  anything other than one row); `Trying to create LSA of unknown or unsupported type (<n>)`
+  (`ospf_lsa_create`); `Trying to add a Link State Advertisement to a non-Link State Update
+  message.`; `Received unknown LS type in Database Description.` (a DD header outside types 1–5);
+  `Hello count exceeded 2HopRefresh` / `Simulation terminating` (MANET).
+  **VERIFIED** `[v2.c] [lsa.ex] [msg.ex] [proc.c]`.
 - **Recoverable**: an unnumbered IP interface whose OSPF type is not point-to-point.
   **VERIFIED** `[intf.c]`.
 - `ospf_warn_error(msg)` / `ospf_fatal_error(msg)` from `[err.ex]` wrap these.
@@ -2979,8 +3307,7 @@ tests.
    4 headers in that order. **[derived, §8.16]**
 10. **DD header batching on a 1500-byte MTU.** When the master still has summaries to send and they
     do not all fit, `last_dd_lsa_header_index = (12000 − 256)/160 = **73**` and the M bit is set;
-    when they do all fit, the index is the list size and the M bit is clear. **[derived, §6, DD
-    reply logic]**
+    when they do all fit, the index is the list size and the M bit is clear. **[derived, §6.18]**
 
 ### Interface cost
 
@@ -3029,15 +3356,15 @@ tests.
     **master** (`master_status = true`) and 1.1.1.1 is **slave**; the slave's `sequence_num` equals
     the master's. The initial DD from each side carries flags `INIT|MORE|MASTER` (value **7**),
     because `master_status` is set to true in `ExStart` before the packet is built.
-    **[derived, §6.5, DD handler]**
+    **[derived, §6.5, §6.18]**
 23. **Sequence-number arithmetic.** In `Exchange`, the master accepts a DD whose sequence number
     equals `nbr_seq_num`, silently drops one equal to `nbr_seq_num − 1`, and raises
     `Seq_Num_Mismatch` for anything else. The slave accepts `nbr_seq_num + 1`, repeats its last DD
     for `nbr_seq_num`, and raises `Seq_Num_Mismatch` otherwise. Four assertions, exact.
-    **[derived, §6, DD handler]**
+    **[derived, §6.18]**
 24. **Slave holds its last DD for `RouterDeadInterval`.** After `Exchg_Done` on the slave, a
     duplicate DD arriving at `t + 39.9 s` is answered with a repeat; one arriving at `t + 40.1 s`
-    raises `Seq_Num_Mismatch`. **[derived, §6, `ospf_neighbor_dbase_sum_free`]**
+    raises `Seq_Num_Mismatch`. **[derived, §6.18]**
 25. **Init-bit in Exchange.** A DD with the I bit set arriving in `Exchange` raises
     `Seq_Num_Mismatch` and the neighbour returns to `ExStart`, incrementing `sequence_num` by
     exactly **1**. **[derived, §6.2, §6.5]**
