@@ -10,6 +10,12 @@ recorded, described in my own words. Every claim carries a tag:
 - **[U]** — unverified: reasoning, or a gap I could not close. Section 28 lists every one of them
   with the reason.
 
+An independent fact-check pass has since gone through the document claim by claim against the same
+installation. It re-read the three IGMP process models, `ip_pim_sm`, the two support files, the
+multicast parts of the headers and the binary attribute records, corrected what it found wrong, and
+closed four of the unverified items by decoding the attribute-record format (section 28.2). Where
+that pass changed a number or a conclusion, the text below is the corrected version.
+
 The reader is an engineer who will implement IGMP and PIM-SM in C++23 on `netlab::process` without
 ever looking at OPNET. Section 25 says how it plugs into our existing modules and names the
 `op_*` KPs the process module still lacks. Section 27 is the numbered acceptance-test list, and
@@ -23,6 +29,8 @@ Files inspected (all under `/home/user/opnet_std/std/`):
 `ip/ip_mcast_custom_rte_table.ex.c`, `ip/ip_custom_mrp.pr.c`, `ip/ip_custom_mrp.pr.m`,
 `ip/ip_dispatch.pr.c`, `ip/ip_dispatch.pr.m`, `ip/ip_rte_support.ex.c`, `ip/ip_arp_v4.pr.c`,
 `ip/ip_rte_req_v4.ic.m`, `ip/ip_rte_ind_v4.ic.m`, `ip/ip_notif_log_support.ex.c`,
+`ip/ip_addr_v4.ex.c`, and the binaries `ip/ip_dispatch.pr.m`, `ip/ip_pim_sm.pr.m`,
+`ip/ip_igmp_host.pr.m`, `ip/ip_igmp.pk.m`, `ip/ip_pim_sm.pk.m`,
 `applications/gna_clsvr_mgr.pr.c`,
 `include/ip_igmp_support.h`, `include/ip_pim_sm_support.h`, `include/ip_mcast_support.h`,
 `include/ip_mcast_custom_rte_table.h`, `include/ip_rte_v4.h`, `include/ip_cmn_rte_table.h`,
@@ -207,9 +215,12 @@ An IPv4 address is multicast iff its first octet is in `224 … 239` inclusive (
 `InetT_Mcast_Addr_Info`; V `ip_dispatch.pr.c`, `module_data.mcast_addr_list_ptr`]
 
 - `register(addr, intf, port)` — refuses (prints a minor ODB message and returns) if `addr` is not
-  class D; otherwise appends the record if an *equal* record is not already present. Duplicates are
-  therefore impossible but the list is append-ordered and linearly searched. [V
-  `ip_mcast_support.ex.c` `Inet_Address_Multicast_Register`]
+  class D; otherwise appends the record **only if the lookup below finds nothing**. Note that the
+  guard is the asymmetric lookup, not an equality test: registering `(G, i, -1)` when `(G, i, 5)` is
+  already present adds nothing, because a queried port of `-1` matches any stored port. Exact
+  duplicates are therefore impossible, and so are some non-duplicates; the list is append-ordered
+  and linearly searched. [V `ip_mcast_support.ex.c` `Inet_Address_Multicast_Register`, whose only
+  guard is `inet_mcast_addr_info_get (…) == OPC_NIL`]
 - `deregister(addr, intf, port)` — removes the first matching record. With `port = -1`
   (`IP_MCAST_NO_PORT`) it matches on (address, interface) only. A deregistration that matches
   nothing prints a major ODB warning and does nothing. [V `ip_mcast_support.ex.c`
@@ -719,7 +730,7 @@ Two symbolic values are encoded as negative integers [V `include/ip_igmp_support
 | `Robustness Variable` | — | **2** | `Same as Router-Wide Setting` | — |
 | `Query Interval` | seconds | **60** | `Same as Router-Wide Setting` | — |
 | `Query Response Time` | seconds | **10** | `Same as Router-Wide Setting` | — |
-| `Querier Timeout` | seconds | **120** [U, see 28.2] | `Same as Router-Wide Setting` | `Robustness × Query Interval + Query Response Time / 2` |
+| `Querier Timeout` | seconds | **120** | `Same as Router-Wide Setting` | `Robustness × Query Interval + Query Response Time / 2` |
 | `Startup Query Interval` | seconds | `Auto-Calculate` | `Same as Router-Wide Setting` | `Query Interval / 4` |
 | `Startup Query Count` | — | `Auto-Calculate` | `Same as Router-Wide Setting` | `Robustness Variable` |
 | `Last Member Query Interval` | **milliseconds** | **1000** | `Same as Router-Wide Setting` | — |
@@ -730,6 +741,25 @@ Two symbolic values are encoded as negative integers [V `include/ip_igmp_support
 defaults 2, 60, 10, 1000 and 120 read directly out of the binary attribute records
 (`0x02`, `0x3c`, `0x0a`, `0x3e8`, `0x78`); the auto-calculate formulas appear both in the help text
 and, independently, as code in `ip_igmp_support.ex.c`]
+
+The binary distinguishes a *literal* default from a *labelled* one, and that is what settles
+`Querier Timeout`: each attribute record ends with the default value followed by the byte length of
+an optional symbolic label, or `0xffffffff` for "no label". `Querier Timeout` (router-wide, at
+offset 0x94353) holds the value `0x78` followed by `0xffffffff`, i.e. a bare 120 with no label,
+exactly like `Query Interval` (`0x3c`), `Query Response Time` (`0x0a`), `Last Member Query Interval`
+(`0x3e8`) and `Robustness Variable` (`0x02`). The three auto-calculated timers instead hold the
+value 0 followed by the label `Auto-Calculate` (`Startup Query Interval` at 0x944f0,
+`Startup Query Count`, `Group Membership Interval` at 0x949d4). So the effective default of
+`Querier Timeout` is the literal **120 s**, not the auto-calculated 125 s. [V the five labelled and
+five unlabelled records read out of `ip_dispatch.pr.m`]
+
+One more reading rule, easy to miss: `ip_igmp_read_attributes` resolves the interface row by
+matching `intf_name` against each `Interface Information` row's `Name` and then each of that row's
+`Subinterface Information` rows' `Name`. **If no row matches at all, the per-interface object id
+stays invalid and is reset to the router-wide `Timers` object**, so every timer — including the ones
+whose per-interface default is `Same as Router-Wide Setting` — is read from the router-wide group
+directly. [V `ip_igmp_support.ex.c`, the
+`if (igmp_iface_timers_attr_objid == OPC_OBJID_INVALID)` reset]
 
 With the defaults, the derived values a router actually uses are therefore:
 
@@ -783,8 +813,8 @@ There is **no** corresponding "−": a static group is never withdrawn. [V the f
 
 ## 10. Process `ip_igmp_host`: state table and algorithms
 
-Six states, one of them the only blocking state. [V `ip_igmp_host.pr.c`, the FSM block read in
-full]
+Seven states, one of them the only blocking state. [V `ip_igmp_host.pr.c`, the FSM block read in
+full: `FSM_STATE_ENTER_*` macros for state indices 0..6]
 
 ### 10.1 State table
 
@@ -1825,10 +1855,19 @@ Note what is **not** disabled: `join_prune_period` itself, the data-rate timer (
 **SPT switchover still happens with efficiency enabled.** [V
 `ip_pim_sm_determine_efficiency_status` sets only the four fields listed; `interval` is untouched]
 
-I could not read the default of the `PIM-SM Sim Efficiency` simulation attribute (it is not
-declared in `ip_pim_sm.pr.m`; see 28.3). The IGMP equivalent defaults to `Enabled`, and the PIM-SM
-log text recommends enabling the attribute to speed runs up, which suggests `Enabled` here too —
-but that is an inference. [U]
+The attribute's default is **`Enabled`**. It *is* declared in `ip_pim_sm.pr.m`, in the attribute
+group `Simulation Efficiency`, with the default label `Enabled` and a symbolic table mapping
+`Enabled` → 1 and `Disabled` → 0. Its help text, in substance: enabling it collapses every
+recurring message down to a single emission when the protocol starts, while disabling it lets the
+timer attributes drive those messages for the whole run. [V `ip_pim_sm.pr.m` at offset 0x262: the
+attribute name, the group name `Simulation Efficiency`, the default record (value 0 with the
+20-byte label `Enabled`, the same labelled-default encoding `Hello Holdtime` uses) and the two
+symbolic entries `Enabled` → 1, `Disabled` → 0]
+
+So **the stock PIM-SM model sends one Hello per interface and no periodic Join/Prune at all**, and
+`(S,G)` entries never expire from inactivity. Every acceptance test in section 27 that exercises
+periodic behaviour must therefore set the attribute to `Disabled` explicitly, which is what that
+section's preamble does.
 
 ### 15.6 `read_timer_attrs()`
 
@@ -1971,10 +2010,26 @@ Four things matter here:
    `Dense` or `Disabled` ends up with the IP multicast flag **cleared**, so the IP forwarding core
    refuses to send multicast out of it (section 5.1). [V the
    `ip_rte_intf_mcast_enabled_set (intf_info_ptr, (Boolean) pim_status)` call]
-2. The hello period and holdtime are read **only on the path that reaches the `Mode` lookup**. On a
-   host node, or when either table lacks the interface, they are left at the zeroed value **0**.
-   Those interfaces also have `pim_sm_status == false`, so no Hello is ever sent out of them and
-   the zero is harmless in OPNET; our implementation should still initialise them.
+2. The hello period and holdtime are written **only on the path that reaches the `Mode` lookup**,
+   i.e. only for a gateway node whose interface appears in both tables. Everywhere else they keep
+   whatever `op_prg_mem_alloc` left in `intf_array`. When either table lacks the interface the
+   status is also false, so nothing reads them — but **on a host node the status can be true while
+   the period was never written**, and that combination is reachable: `ip_node_is_mcast_router`
+   tests only the `Multicast Routing` attribute and not `gateway_status`, so a non-gateway node
+   with `Multicast Routing` Enabled does get an `ip_pim_sm` child, and both
+   `ip_pim_sm_mcast_iface_enabled` and `ip_pim_sm_routing_iface_enabled` short-circuit on
+   `gateway_status == OPC_FALSE` and return `IP Host Parameters → Multicast Mode` before reading any
+   row. With `Multicast Mode` Enabled on such a node, `send_hello_msg` sends a Hello on every
+   interface and then reschedules itself at `now + hello_period`; if that memory happened to be
+   zero the result is a zero-delay self-interrupt loop, and `hello_holdtime` of 0 does not equal
+   `0xffff` so the reschedule is not skipped. **Our implementation initialises both fields from the
+   router-level defaults (30 s and 105 s) and refuses a hello period of 0**, and treats the
+   host-node case as "PIM-SM is not configured here" rather than as an enabled interface; see
+   deviation 26.4o. [V `ip_pim_sm_intf_init` (`op_prg_mem_alloc` with no explicit zeroing and no
+   assignment on the host path), `ip_pim_sm_routing_iface_enabled` and
+   `ip_pim_sm_mcast_iface_enabled` (the `gateway_status == OPC_FALSE` early returns),
+   `ip_pim_sm_send_hello_msg` (the unconditional reschedule guarded only on the holdtime), and
+   `include/ip_rte_support.h` `ip_node_is_mcast_router`]
 3. `Sparse-Dense` is treated exactly like `Sparse`; `Dense` is treated as disabled.
 4. On a host node PIM-SM status follows the single `IP Host Parameters -> Multicast Mode` flag for
    every interface.
@@ -2351,7 +2406,7 @@ for each entry e in rp_list, in list order:
     elif best_source == Auto_RP and e.source == Auto_RP:
         two_auto_compare(...)                      # !! return value ignored
     elif best_source == Auto_RP and e.source == Bootstrap:
-        auto_bootstrap_compare()                   # always false: auto-RP wins
+        auto_bootstrap_compare()                   # ACL branch only; always false: auto-RP wins
     elif best_source == Bootstrap and e.source == Bootstrap:
         changed = two_bootstrap_compare(...)
     if changed:  best_source = e.source ; overwrite = e.overwrite
@@ -2361,6 +2416,22 @@ return best_rp                                      # may be invalid
 ```
 
 [V `ip_pim_sm_support.ex.c` `ip_pim_sm_rp_addr_get`, read in full]
+
+Two structural details the pseudocode above flattens. First, the function really has **two** copies
+of the comparison chain — one for an entry that names a group prefix and one for an entry that names
+an ACL — and they are not identical: the prefix branch has no `Auto_RP` vs `Bootstrap` arm at all,
+while the ACL branch does. Since that arm is a hard `return false`, the two behave the same, but an
+implementation that refactors them into one chain is making a (safe) change. Second, the
+`best_priority = e.priority` assignment exists only in the ACL branch, so a *prefix*-named bootstrap
+entry never updates the running best priority — which, combined with the two defects below, means
+the bootstrap priority tie-break only ever works for ACL-named entries.
+
+A reading trap for anyone checking these functions against the source: `ip_address_ptr_compare (a, b)`
+returns **0 when equal, 1 when `*a < *b` and −1 when `*a > *b`** — the opposite sign convention from
+`strcmp`. That is why `compare (best_mask, current_mask) == 1` means "the current entry's prefix is
+longer" and `compare (best_rp, current_rp) == 1` means "the current RP's address is higher". The
+rules in the table below are what the code computes; the expressions only look inverted.
+[V `ip/ip_addr_v4.ex.c` `ip_address_ptr_compare`]
 
 The four comparison rules [V the four functions in `ip_pim_sm_support.ex.c`]:
 
@@ -3278,12 +3349,18 @@ If instead a row is added and left at its defaults, both `PIM-SM Source Threshol
 `PIM-SM Interval` default to the symbolic `First Packet`, which the attribute's symbolic map
 encodes as the double `-1.0`; then `mcast_pkt_forward` calls `spt_setup` **immediately on the first
 counted packet** and the data-rate timer is never started. [V the default-value and symbolic-value
-records of both attributes in `ip_dispatch.pr.m`: default label `First Packet`, symbolic
-`First Packet` → `-1.0`, and the other symbolic choices `1, 60, 600, 1200, 1800, 2400, 3600,
-Infinity` for the interval and `First Packet, Infinity` for the threshold; `Infinity` is encoded as
-a very large double] [U — I read the symbolic map and the default label out of the binary; I did
-not confirm in the running GUI that the default *label* resolves to `-1.0` rather than to the
-literal `0.0` stored in the default record.]
+records of both attributes in `ip_dispatch.pr.m`: `PIM-SM Interval` at 0xa62b1 and
+`PIM-SM Source Threshold` at 0xa652f each hold the double `0.0` followed by the 12-byte label
+`First Packet`, and the symbolic entries at 0xa640d and 0xa65d2 map `First Packet` to the
+big-endian double `bff0000000000000` = `-1.0`; the interval's other symbolic choices are
+`1, 60, 600, 1200, 1800, 2400, 3600, Infinity` and the threshold's are `First Packet, Infinity`]
+
+That a labelled default resolves through the label rather than through the stored number is the
+same mechanism that makes `Hello Holdtime` (stored 0, label `3.5 * Hello Interval`, symbolic `-2`),
+`Join/Prune Holdtime` and `PIM-SM Sim Efficiency` (stored 0, label `Enabled`, symbolic 1) behave as
+their labels say; a *literal* default instead carries `0xffffffff` in place of the label length (as
+`Querier Timeout` does, section 9.4). So a configured row's effective default is `-1.0` and the
+first-packet path is taken. [U — resolved from the binary encoding only; not re-read in the GUI.]
 
 `Do Not Switch to SPT` is offered as a symbolic value of the whole `SPT Threshold Configuration`
 compound. With `Infinity` for the threshold the comparison can never be true, which is how "never
@@ -3550,6 +3627,12 @@ record-route annotation when a reason string is given. The reason strings actual
 `ip_pim_sm_pkt_discard (…, "…")` call sites — note the last two differ by one word, which is a
 typo in the model and should be normalised in ours]
 
+Those nine strings are quoted verbatim because they are **output vocabulary**: they appear in the
+packet's record-route annotation and therefore in any trace a validation run compares against, so
+they fall in the same category as the statistic names and the export-table column names. They are
+the only OPNET string literals this document reproduces; every description of behaviour around them
+is written from scratch.
+
 ### 20.5 Log messages
 
 Six log handles, created once per image behind a file-static flag [V
@@ -3808,12 +3891,16 @@ stated per row]
 
 The `Hello Interval` default of **30** (not 30000) in the **subinterface** row is what the binary
 record holds; both rows carry the unit `milliseconds`, so a subinterface with PIM-SM enabled and
-the default Hello Interval would send a Hello every **30 ms**. [V the two attribute records at
-`ip_dispatch.pr.m` offsets 0x9d2ff (value 0x7530 = 30000) and 0x9e4ae (value 0x1e = 30), both with
-the unit string `milliseconds`, the first in the `Interface Information` row and the second inside
-the nested `Subinterface Information` row] [U — I did not confirm in the GUI that the second
-record is the subinterface one rather than a second physical-interface record; the only evidence is
-file order.] Our implementation uses 30000 ms for both and treats the 30 as a model defect.
+the default Hello Interval would send a Hello every **30 ms**. The two records are at
+`ip_dispatch.pr.m` offsets 0x9d2ff (value 0x7530 = 30000) and 0x9e4ae (value 0x1e = 30), and the
+assignment of each to a row is settled by the compound headers between them: within the
+`PIM Parameters` block (0x9c31f) the order of records is `Interface Information` (0x9c96b), `Mode`
+(0x9cca0), `Hello Interval` = 30000 (0x9d2ff), `Hello Holdtime` (0x9d4be),
+**`Subinterface Information` (0x9dbac)**, a second `Mode` (0x9de9a), `Hello Interval` = 30
+(0x9e4ae), a second `Hello Holdtime` (0x9e657). The 30 ms record therefore sits inside the
+subinterface compound, after that compound's own `Name`/`Mode` records. [V the offsets of all eight
+records in `ip_dispatch.pr.m`] Our implementation uses 30000 ms for both and treats the 30 as a
+model defect.
 
 Note that `Hello Interval` carries the "does not affect simulation behavior" marker and yet **is**
 read and used; `Hello Holdtime`, which is also read, does not carry the marker. [V the marker
@@ -3883,7 +3970,7 @@ an RP by the BSR", while the code's comparison prefers the **higher** priority
 | Attribute | Type | Default | Read by |
 |---|---|---|---|
 | `IGMP Sim Efficiency` | Enabled/Disabled | **Enabled** | both IGMP sides (section 9.3) |
-| `PIM-SM Sim Efficiency` | toggle | **Enabled** [U, see 28.3] | `ip_pim_sm` (section 15.5) |
+| `PIM-SM Sim Efficiency` | toggle (`Enabled` = 1 / `Disabled` = 0) | **Enabled** | `ip_pim_sm` (section 15.5) |
 
 ### 22.7 The IGMP attribute tree
 
@@ -4194,6 +4281,7 @@ Against RFC 2236 (IGMPv2), RFC 2362 (PIM-SM v2) and RFC 3376 (IGMPv3):
 | 26.4l | `transition_code_get` can return an uninitialised transition code (15.7) | initialise to `Invalid` |
 | 26.4m | `ip_igmp_rte_grp` ends the whole simulation on a group-specific query or a leave received in `CHECKING MEMBERS` (section 12.1) | ignore the message and write a log entry |
 | 26.4n | the IGMP-to-PIM notification for a static membership uses interface marker −5, which `rte_minus` would index an array with (18.2) | a distinct `LocalGroup` interface kind, not a negative index |
+| 26.4o | on a non-gateway node with `Multicast Routing` Enabled, `intf_init` sets `pim_sm_status` from `Multicast Mode` but never writes `hello_period`, so the periodic Hello can reschedule itself with a zero delay (16.0) | initialise the period and holdtime from the router-level defaults, reject a zero period, and treat a host node as "PIM-SM not configured" |
 
 Every item in 26.4 is a case where OPNET's behaviour is either undefined (uninitialised memory,
 out-of-bounds, use-after-free) or cannot be made deterministic. Reproducing undefined behaviour is
@@ -4231,7 +4319,17 @@ implementation reproduces that by default. Acceptance test 41 pins the duplicate
 
 Each test names a topology, a configuration and an **exact** expected number. Unless stated, every
 attribute is at its default, `IGMP Sim Efficiency` and `PIM-SM Sim Efficiency` are **Disabled** (so
-the periodic behaviour runs), the multicast start time is **0 s**, and the run is 300 s.
+the periodic behaviour runs), the run is 300 s, and `IP Multicasting → Start Time` is set to
+`constant (5)`.
+
+**Why 5 s and not 0.** `ip_dispatch` draws the start time once per node and then clamps it up:
+`if (start_time < 5.0) start_time = 5.0` (section 3). A multicast start time of 0 is therefore
+unreachable in OPNET, and 5 s is the lowest value a scenario can actually produce. Every router-side
+time below is relative to that 5 s: PIM-SM's first Hello and the IGMP router's first general query
+are at `t = 5 s`, PIM-SM's first periodic Join/Prune at `t = 5 + 60 = 65 s`, and its first RPF
+update (when configured) at `t = 5 + 50 = 55 s`. Host-side IGMP has no start time (section 3) so
+host timings are absolute. [V `ip_dispatch.pr.c`, the clamp and the two `…_create_init (start_time)`
+calls]
 
 Topology **A** (IGMP): one Ethernet segment, one router R with `Multicast Routing` Enabled and PIM
 mode `Sparse` on its segment interface, three hosts H1..H3 with `Multicast Mode` Enabled.
@@ -4263,28 +4361,42 @@ R1, and a receiver host on the segment.
 
 ### IGMP
 
-9. Topology A, no application joins: R sends exactly **2** startup general queries, at `t = 0` and
-   `t = 15 s` (Startup Query Count 2, Startup Query Interval 15 s), then general queries at
-   `t = 75, 135, 195, 255` s — **6** queries in 300 s.
+9. Topology A, no application joins: R sends exactly **2** startup general queries, at `t = 5 s`
+   and `t = 20 s` (Startup Query Count 2, Startup Query Interval 15 s), then general queries at
+   `t = 80, 140, 200, 260` s — **6** queries in 300 s. (The counter is decremented once in the
+   `START` exit and once per query-timer expiry, so the second expiry already uses `Query Interval`;
+   section 11.6.)
 10. Topology A, H1 joins `225.1.1.1` at `t = 20 s`: H1 sends **2** unsolicited reports, the first
-    at `t = 20 s` and the second within `(20, 30]` s (Unsolicited Report Interval 10 s,
-    Robustness 2 ⇒ 1 repeat).
+    at `t = 20 s` and the second at **exactly `t = 30 s`** — the repeat delay is the full
+    `Unsolicited Report Interval` (10 s) with no randomisation (section 10.4), and
+    `Robustness 2 ⇒ 1 repeat`.
 11. Same, with `IGMP Sim Efficiency` **Enabled**: H1 sends exactly **1** report, at `t = 20 s`.
 12. Topology A, all three hosts join `225.1.1.1` at `t = 20 s`: on the next general query exactly
     **1** report is sent on the segment (report suppression); the other two hosts cancel their
     delay timers.
-13. Topology A, H1 joins at `t = 20 s` and R's query at `t = 75 s`: H1's report delay is drawn
-    uniformly from `[0, 10)` s — over 30 seeds the sample mean is within `5.0 ± 1.0` s.
+13. Topology A, H1 joins at `t = 20 s` and R's first periodic query at `t = 80 s`: H1's report
+    delay is `max_resp − uniform(max_resp)`, i.e. drawn from the half-open-at-zero interval
+    `(0, max_resp]`, and `max_resp` is **1.0 s**, not 10 s — the router writes `Query Response Time`
+    (10) into a field the host reads as tenths of a second (sections 11.4, 26.2i). So the delay is
+    drawn from `(0, 1.0]` s and over 30 seeds the sample mean is within `0.5 ± 0.1` s. Exactly one
+    draw is made per group per query (section 10.5.1).
 14. Topology A, H1 leaves at `t = 100 s` and is the only member: R sends **2** group-specific
-    queries for `225.1.1.1`, 1.0 s apart (Last Member Query Interval 1000 ms, Count 2), and
-    deletes the group at `t = 102.0 s` (the last-member group timer is `1.0 × 2 = 2.0` s).
+    queries for `225.1.1.1`, at `t = 100 s` and `t = 101 s` (Last Member Query Interval 1000 ms,
+    Count 2), and deletes the group at `t = 102.0 s` (the last-member group timer is
+    `1.0 × 2 = 2.0` s). Note the deliberate tie at `t = 102`: the group timer (scheduled at
+    `t = 100`) and the third retransmit (scheduled at `t = 101`) are both due then, and the count of
+    2 depends on the group timer winning — same-time self interrupts must be delivered in
+    scheduling order, so the earlier-scheduled group timer destroys the process before the
+    retransmit can send a third query. An implementation with a different same-time tie-break will
+    report 3.
 15. Same with `IGMP Sim Efficiency` **Enabled**: R deletes the group **immediately** at
     `t = 100 s` and sends **0** group-specific queries.
 16. Topology A with a second router R' whose segment address is **lower** than R's: both start as
-    querier and send a startup query at `t = 0`; after they have heard each other, **R'** (the
+    querier and send a startup query at `t = 5 s`; after they have heard each other, **R'** (the
     lower address) is the querier and **R** sends **0** further general queries, its
-    other-querier-present timer (120 s, or 125 s if `Querier Timeout` is `Auto-Calculate`) being
-    refreshed by every one of R''s queries. R' sends the same 6 queries as in test 9.
+    other-querier-present timer (**120 s**, the literal default — not the auto-calculated 125 s;
+    section 9.4) being refreshed by every one of R''s queries. R' sends the same 6 queries as in
+    test 9.
 17. Topology A, H1 joins and then stops answering queries at `t = 100 s`: R deletes the group at
     `t = 100 + 130 = 230` s (Group Membership Interval 130 s), ±1 query response time.
 18. A router interface with 1 static `Membership Groups` row for `225.2.2.2` notifies PIM-SM
@@ -4292,15 +4404,19 @@ R1, and a receiver host on the segment.
 
 ### PIM-SM neighbour and DR
 
-19. Topology B: each router sends a Hello on each PIM interface at `t = 0` and then every **30 s**
-    — R2 (two interfaces) sends `2 × 11 = 22` Hellos in 300 s inclusive of `t = 0` and `t = 300`.
+19. Topology B: each router sends a Hello on each PIM interface at `t = 5 s` and then every
+    **30 s** — the sends are at `t = 5, 35, 65, …, 275`, which is **10** per interface in a 300 s
+    run (the next would be at 305), so R2 (two interfaces) sends `2 × 10 = 20` Hellos.
 20. The Hello's single option is `{type 1, length 2, value 105.0}` (3.5 × 30 s).
 21. Topology B, link R1–R2: each router installs exactly **1** neighbour, and the DR of that
     subnet is the router with the numerically **higher** interface address, independent of any
     `Priority` attribute setting.
-22. Topology B, R2's interface towards R1 goes silent at `t = 100 s` (link failure): R1 fires its
-    DR timeout at `t = 100 + 105 = 205` s, removes the neighbour and makes itself the DR —
-    `i_am_dr_flag` becomes true at exactly `t = 205 s`.
+22. Topology B, R2's interface towards R1 goes silent at `t = 100 s` (link failure), R2 being the
+    DR on that subnet: R1's DR timeout is always scheduled at `last_update_time + hold_time`
+    (section 16.2), and R2's last Hello before the failure went out at `t = 95 s` (the 30 s
+    schedule from `t = 5`), so R1 fires the DR timeout at `t = 95 + 105 = 200 s`, the expiry sweep
+    removes the neighbour and R1 makes itself the DR — `i_am_dr_flag` becomes true at exactly
+    `t = 200 s`, **not** at 100 + 105.
 23. With `PIM-SM Sim Efficiency` **Enabled**: each router sends exactly **1** Hello per PIM
     interface for the whole run, with holdtime `0xffff`, and no DR timeout is ever scheduled.
 
@@ -4314,8 +4430,9 @@ R1, and a receiver host on the segment.
     is the RP).
 26. Steady state before the source starts: the route tables hold exactly — R3: 1 entry (ST);
     R2: 1 entry (ST); R1: 0 entries; R4/S: 0 entries.
-27. Periodic refresh: R3 sends a Join/Prune every **60 s**, the first at `t = 60 s` — **5** in
-    `(0, 300]` s, each with holdtime **210 s**.
+27. Periodic refresh: R3 sends a Join/Prune every **60 s**, the first at `t = 5 + 60 = 65 s`
+    (`do_init` schedules it at `start_time + join_prune_period`; section 15.2) — so at
+    `t = 65, 125, 185, 245`, i.e. **4** in `(0, 300]` s, each with holdtime **210 s**.
 28. Stop R3's periodic Join/Prune at `t = 100 s`: R2's oif for that interface expires at
     `t = last_join + 210` s, the (\*,G) entry's oif list empties and the entry is removed in the
     same event; **0** Prunes are sent by R2.
@@ -4329,15 +4446,20 @@ R1, and a receiver host on the segment.
     entry at R1, that entry has `spt = 1` and its oif list is empty.
 31. R1 sends a Register for **every** datagram until it receives a Register-Stop: with the
     defaults, R2 (the RP) has an (S,G) entry only after it has set one up, so the first
-    Register-Stop arrives after R2's own SPT switchover; count the Registers R1 sends in
-    `[50, 60]` s and expect **exactly the number of datagrams R1 forwarded in that window**.
+    Register-Stop arrives after R2's own SPT switchover. Count the Registers R1 sends in
+    `[50, 60]` s and expect **exactly the number of datagrams the source emitted in that window**
+    (11 for one datagram per second at `t = 50 … 60`), minus any that fall after the Register-Stop
+    arrives. R1 itself forwards nothing — its (S,G) oif list is empty (test 30) — so the count must
+    not be expressed in terms of R1's forwards.
 32. R2 on receiving the first Register with a (\*,G) entry whose oif list is non-empty
     **decapsulates and forwards** the payload and sends **0** Register-Stops.
 33. R2's byte counter for (S,G) increments by the datagram's **total size in bits** per forwarded
     datagram, and only once per datagram regardless of how many oifs the entry has.
 34. With the default 0 threshold rows, R2 switches to the SPT at the **first data-rate tick after
-    the first counted packet** — i.e. at `t = ceil(50) + 1 = 51 s` if the first counted datagram
-    arrives at `t = 50 s` (interval 1 s, threshold 0 bps).
+    the first counted packet**. The tick is scheduled one `interval` after that packet, not on a
+    second boundary: a first counted datagram at `t = 50 s` gives a tick at `t = 51.0 s`, and one at
+    `t = 50.3 s` gives `t = 51.3 s` (interval 1 s, threshold 0 bps, so `1000 / 1 > 0` is true at the
+    first tick).
 35. With one `SPT Threshold Configuration` row left at its defaults (`First Packet` for both
     fields), R2 switches **on the first counted datagram**, at `t = 50 s`, and the data-rate timer
     is **never** started.
@@ -4416,90 +4538,85 @@ is now verified.** The four size expressions were read literally. What remains u
 length and an option value), and of the Register's `1 + 1 + 30` (the B bit, the N bit and 30
 reserved bits). The arithmetic itself is certain.
 
-**28.2 The router-side IGMP `Querier Timeout` default of 120 s.** Section 9.4 reports 120 from the
-binary attribute record (`0x78`), but that attribute also offers `Auto-Calculate`, and I could not
-tell from the record alone whether the stored 120 is the default *value* or merely the value the
-symbolic label `Auto-Calculate` is paired with. If it is the latter, the effective default is the
-auto-calculated **125 s** (`Robustness x Query Interval + Query Response Interval / 2`). **To
-close:** open `IGMP Parameters -> Timers` in the GUI, or run a two-router IGMP scenario and measure
-how long the non-querier waits before taking over.
+**28.2 The attribute-default encoding.** Four items that earlier drafts of this document listed as
+separate unverified entries have been closed by decoding the attribute records rather than reading
+them off by offset, and are recorded here so the reasoning is not lost:
 
-**28.3 The default of the simulation attribute `PIM-SM Sim Efficiency`.** It is not declared in
-`ip_pim_sm.pr.m` (the process model has no attribute block for it) and `op_ima_sim_attr_get` reads
-it from the simulation-attribute namespace, which lives outside the model library. The IGMP
-counterpart defaults to `Enabled`, and the log text recommends enabling it, so `Enabled` is my
-inference. **To close:** run `op_runsim` in the VM with no explicit setting and read the attribute
-back, or find the attribute in the `sys/` preference files (`07_xx` PDFs describe the preference
-mechanism).
+- the router-side IGMP `Querier Timeout` default is the **literal 120 s**: its record carries
+  `0xffffffff` in place of a symbolic-label length, unlike the three `Auto-Calculate` timers, so
+  the effective default is **not** the auto-calculated 125 s (section 9.4);
+- `PIM-SM Sim Efficiency` **is** declared in `ip_pim_sm.pr.m`, under the attribute group
+  `Simulation Efficiency`, with the default label `Enabled` and the symbolic pair
+  `Enabled` → 1 / `Disabled` → 0 (section 15.5);
+- the 30 ms `Hello Interval` record is the **subinterface** one, because the
+  `Subinterface Information` compound header and that compound's own `Mode` record sit between it
+  and the 30000 ms record (section 22.2);
+- `PIM-SM Interval` / `PIM-SM Source Threshold` default to the label `First Packet`, which the
+  symbolic table maps to the double `-1.0`, so a configured SPT-threshold row switches on the first
+  packet (section 19.8).
 
-**28.4 Which of the two `Hello Interval` records is the subinterface one.** Section 22.2 reports
-30000 ms for the physical-interface row and 30 ms for the other, on the evidence of file order
-alone. **To close:** open the PIM Parameters attribute in the GUI, or decode the compound nesting
-of `ip_dispatch.pr.m` properly rather than by offset.
+What remains unverified is only the general decoding rule all four rest on: that an attribute
+record holds the default value, then either a label byte-length or `0xffffffff` for "no label",
+with the symbolic table following. **To close:** open the four attributes in the GUI, or set each
+one explicitly in a scenario and compare the behaviour against the default.
 
-**28.5 Whether `PIM-SM Interval` / `PIM-SM Source Threshold` resolve their default label
-`First Packet` to −1.0.** The default record holds the double `0.0` with the label `First Packet`
-attached, and the symbolic table separately maps `First Packet` → `-1.0`. Section 19.8 assumes the
-label wins (so the row default is −1.0 and the "first packet" path is taken). If the stored `0.0`
-wins instead, a configured row behaves like the 0-row case. **To close:** add one SPT Threshold row
-in the GUI and read the value, or run a one-source scenario and observe whether the switchover
-happens on the first packet or one interval later.
-
-**28.6 The producer of the `("IP Multicast Information", "RP Information Table")` data-definition
+**28.3 The producer of the `("IP Multicast Information", "RP Information Table")` data-definition
 entry.** Nothing in the extracted `std/` writes it (section 17.2). Either the extraction is
 incomplete, or the entry exists only for user extensions. **To close:** grep the full installation
 tree (not just `std/`) in the VM, and check the "IP Multicast Config" / "IP Attribute Config"
 utility node models.
 
-**28.7 That OPNET zeroes process state variables at allocation.** Section 17.3 concludes that
+**28.4 That OPNET zeroes process state variables at allocation.** Section 17.3 concludes that
 `bsr_hash_mask_length` is effectively 0 and `i_am_selected_bsr` effectively false because nothing
 assigns them. The allocator is `Vos_Alloc_Object` on a `Vos_Define_Object_Prstate` type, which I
 did not inspect. **To close:** read the Vos allocator, or set a breakpoint in the debugger.
 
-**28.8 The `IGMP Router.*` statistic registered once per interface process.** Section 13.1 flags
+**28.5 The `IGMP Router.*` statistic registered once per interface process.** Section 13.1 flags
 that a router with N IGMP interfaces registers the same local statistic name N times, and I did not
 determine what OPNET's collector does with that (sum, last writer wins, or N separate series).
 **To close:** build a two-interface IGMP router scenario in the VM, collect
 `IGMP Router.IGMP Traffic Sent (packets/sec)` and compare against the hand-counted queries.
 
-**28.9 Whether the bridge / switch models have any multicast handling of their own.** Section 5.2
+**28.6 Whether the bridge / switch models have any multicast handling of their own.** Section 5.2
 concludes that IGMP snooping is impossible because there is no group MAC address, but I did not read
 `ethernet/*bridge*.pr.m`. **To close:** read the bridge process models' learning and flooding
 paths.
 
-**28.10 The source-address selection for a child-originated multicast datagram.** Section 6.2 notes
+**28.7 The source-address selection for a child-originated multicast datagram.** Section 6.2 notes
 that neither the IGMP helper nor `ip_pim_sm_send_pkt` sets `fields.src_addr`, and that "the
 outgoing interface's primary address" is an inference from the unicast path. **To close:** read
 `ip_rte_support.ex.c`'s source-address assignment for a datagram arriving from a child process.
 
-**28.11 Everything about live behaviour.** No number in this document comes from a run of the real
+**28.8 Everything about live behaviour.** No number in this document comes from a run of the real
 simulator. The reference VM was reachable during this work, but building a PIM-SM scenario,
 running it and exporting the vectors is a separate task (it is step 1 of `sim/HANDOFF.md`'s next
 steps, and the `validate` module still has no `opnet.ref`). Every count in section 27 is derived
 from the code, not observed. **To close:** build topology B in the VM, run it with 20–30 seeds and
 capture the eight PIM-SM statistics plus the per-interface multicast statistics.
 
-**28.12 The OT report file layout.** Section 20.6 lists the two tables' column names but not the
+**28.9 The OT report file layout.** Section 20.6 lists the two tables' column names but not the
 file format the `Oma_Ot_Table_*` calls produce, so our CLI commands reproduce the content and not
 the file. **To close:** run a scenario with `IP Multicast Group-to-RP Table` set to
 `Export at End of Simulation` and inspect the resulting report.
 
-**28.13 ACL semantics for group filters.** `Inet_Acl_Std_Apply_Address` returns a permit flag plus
+**28.10 ACL semantics for group filters.** `Inet_Acl_Std_Apply_Address` returns a permit flag plus
 an address and a mask, which `rp_addr_get` then uses as the matched prefix (17.4). I did not read
 `ip_acl_support.ex.c`, so what address and mask a standard ACL yields for a permitted group — the
 matching ACE's own address/wildcard, presumably — is unverified. **To close:** read
 `ip_acl_support.ex.c`'s `Inet_Acl_Std_Apply_Address`.
 
-**28.14 The exact behaviour of `op_prg_list_elems_copy`.** Section 18.4 states it copies element
+**28.11 The exact behaviour of `op_prg_list_elems_copy`.** Section 18.4 states it copies element
 *pointers* (a shallow copy), which is what makes the oif aliasing defect 26.4b real. The KP's
 semantics are documented in our own coverage table as "implemented", but I inferred the shallow
 behaviour from the fact that the model never frees the copies separately and from the KP's name.
 **To close:** read the Kernel Procedure reference (the `03_xx` PDFs) entry for
 `op_prg_list_elems_copy`.
 
-**28.15 Whether a subinterface can actually run PIM-SM.** `intf_init` iterates the IP interface
-table, which includes logical interfaces, and `send_hello_msg(arg)` has a branch for "a physical
-interface and all its subinterfaces" — but the per-subinterface PIM rows are looked up by name in
+**28.12 Whether a subinterface can actually run PIM-SM.** `intf_init` iterates the IP interface
+table, which includes logical interfaces, and `send_hello_msg(arg)` has a branch whose loop bound
+is the named interface index plus that interface's subinterface count, i.e. it is written to cover a
+physical interface together with every logical interface under it — but the per-subinterface PIM
+rows are looked up by name in
 the **same** hash table as the physical ones, built from `PIM Parameters → Interface Information`,
 which does not contain the subinterface rows. **To close:** read
 `ip_rte_proto_intf_attr_objid_table_build` to see whether it descends into
