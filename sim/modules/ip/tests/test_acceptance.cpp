@@ -523,6 +523,36 @@ TEST_CASE("the process models expose the FSM tables the specification describes"
     CHECK(IpIcmp::table().states.size() == 6);
 }
 
+TEST_CASE("a node with no interface row goes inactive and destroys what arrives") {
+    // Spec 6.1: the `inactive` state.
+    Topology topo;
+    NodeIpConfig empty;
+    empty.gateway = true;
+    empty.loopbacks.clear();  // not even a loopback, so the interface table is empty
+    NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    topo.add("X", empty);
+    topo.add("A", a);
+    topo.connect("A", 0, "X", 0, SimTime::from_ms(1));
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "10.0.1.1";
+    topo.node("A").hooks->sends = {s};
+    REQUIRE(topo.run(sec(3)).has_value());
+    const ModuleData* md = topo.data("X");
+    REQUIRE(md != nullptr);
+    CHECK(md->ifaces.empty());
+    CHECK(md->delivered_packets == 0);
+    CHECK(md->forwarded_packets == 0);
+    // The trace is printed on every entry into `inactive`, which the state's own self
+    // transition causes once per interrupt, exactly as the model's table says.
+    const auto logs = topo.net().logs();
+    CHECK(std::count_if(logs.begin(), logs.end(), [](const std::string& line) {
+              return line.find("no active interfaces") != std::string::npos;
+          }) >= 1);
+    // Nothing came back to the sender: the datagram was destroyed in `inactive`.
+    CHECK(topo.node("A").hooks->rx.empty());
+}
+
 TEST_CASE("the outbound hold queue capacity caps the aggregate packet limit") {
     // Spec correction 20.30: `Hold Queue Capacity`.`Outbound` is a limit in PACKETS, and the
     // effective aggregate limit is the smaller of it and the profile's `Aggregate Queue Limit`.

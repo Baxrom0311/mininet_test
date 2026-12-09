@@ -209,7 +209,11 @@ public:
         (void)net_.add_stream(n.ip, n.encap, StreamAttrs{0, 1, SimTime{}, IntrptMethod::Scheduled});
 
         NodeIpConfig applied = cfg;
-        if (applied.loopbacks.empty()) applied.loopbacks.push_back(default_loopback());
+        // A node with no interface row at all is left without a loopback too, so that the
+        // `inactive` state of spec 6.1 can be reached.
+        if (applied.loopbacks.empty() && !applied.interfaces.empty()) {
+            applied.loopbacks.push_back(default_loopback());
+        }
         n.interfaces = applied.interfaces.size();
         apply_config(net_, n.ip, applied);
         nodes_[name] = n;
