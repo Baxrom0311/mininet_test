@@ -1,4 +1,4 @@
-# NetLab sim — session handoff (2026-12-09)
+# NetLab sim — session handoff (2026-12-10)
 
 Read this first when continuing the project in a new Claude Code session (the work moved
 from the owner's Mac to the server `user@100.73.187.66`, repo clone `~/netlab`).
@@ -123,7 +123,8 @@ output instead of against help text. What came out of it:
   whenever n*x is not exactly representable), which silently moved a deterministic quantity off
   the exact branch of the verdict rule onto a meaningless t-test. Fixed.
 
-**Still nothing is validated against the reference simulator**, and the reason is no longer the VM.
+**Superseded by the 2026-12-10 section below: one case IS now validated against the reference
+simulator.** What this paragraph said at the time:
 It is that none of the **398** shipped example scenarios can be reproduced with today's modules
 (measured 2026-12-10: none uses `ethcoax_station` or `bursty_source`; the one that uses the coax
 station models drives them from the application/profile framework; the eight with raw generators
@@ -137,20 +138,90 @@ Captured oracles live outside the repository in `~/netlab-oracles/opnet/`
 (`first-capture/`, `coax-lan-10seeds/` with its ten staging files and the reference file built from
 them). Nothing of the reference simulator is in the repo.
 
+## Status (2026-12-10, branch `sim/ema-reference`)
+
+**The project has its first real comparison against the reference simulator, and it passes.**
+`eth-coax-bus-csmacd` now has an `opnet.ref` built from ten runs of a scenario that exists on the
+reference side, and all four of its statistics agree:
+
+| statistic | reference | ours | difference |
+|---|---|---|---|
+| `Ethcoax.Delay (sec)` mean | 0.00012105000000066155 s | 0.00012104999999996998 s | 6.9e-16 s (-5.7e-12 relative), band 1e-15 |
+| `s0.mac Ethcoax.Load (bits/sec)` sum/time | 100000 | 100000 | bit-identical |
+| `s1.mac Ethcoax.Traffic Received (bits/sec)` sum/time | 100000 | 100000 | bit-identical |
+| `s0.mac Ethcoax.Transmission Attempts` mean | 1 | 1 | bit-identical |
+
+Both sides are deterministic at this operating point (all ten runs of each give the same number to
+the last bit), so the verdict is the exact check `|d| <= Delta`, not a t-test. The one non-zero
+difference is floating-point accumulation over ~36000 additions and the two means bracket the exact
+closed form. `netlab-validate run eth-coax-bus-csmacd`: 4 pass, 0 fail, 0 inconclusive.
+
+### What unblocked it: the scenario is a PROGRAM
+
+The blocker was never the VM and in the end it was not the GUI either. The installation ships
+`op_mkema`, the compiler of its External Model Access (EMA) API, and a C compiler is installed, so
+the scenario is written in C and compiled. Three programs, all **outside** this repository in
+`~/netlab-oracles/opnet/ema/` with a README:
+
+* `nlgen.em.c` - reads any model (network / node / process / probe list) and emits an EMA program
+  that recreates it (`Ema_Model_Code_Gen`). This is the learning tool: every attribute name, type
+  code and value form used below was read out of generated code instead of guessed.
+* `nlfix.em.c` - writes repaired copies of two installed models into the model directory.
+* `nlcoax.em.c` - builds `NETLAB-ethcoax4.nt.m` (the network) and `NETLAB-ethcoax4.pb.m` (the probe
+  list), parameterised by station count, bus geometry, interarrival and packet size.
+
+The recipe in our own words is `sim/docs/validation.md` section 13. The six facts that cost the
+most time:
+
+1. `Ema_Init` parses the `argc`/`argv` it is given as *preferences*; an EMA program with its own
+   command line must pass `(0, (char **) 0)` and read `argv` itself.
+2. a network model's model-level attributes (`view subnet` among them) are **required** at write
+   time - without them `Ema_Model_Write` fails with "unwritable due to incomplete model array".
+3. the generator's `Packet Size` is in **BYTES**, not bits as the station model's own documentation
+   says: `constant (1000)` gives an 8208-bit frame, `constant (125)` the 1208-bit one we wanted.
+4. a probe's `capture mode` takes `"normal"`, which records **every sample**. The 101-point bucket
+   grid of the earlier session was the shipped probe file's own `bucket/.../time average`, not a
+   property of the probe route - so local statistics are fully comparable and the caveat that hung
+   over three of the four statistics is gone.
+5. a local statistic is named `<subnet>.<node>.<module>.<group>.<statistic>` - the module is in it
+   when the probe names one.
+6. `-vector_patterns` takes exactly **one** pattern per invocation. A comma-separated value exports
+   nothing at all, silently. `fetch_reference.sh` now runs one conversion per pattern and
+   concatenates the bodies, which is byte for byte the layout of a multi-statistic export.
+
+### A defect on the reference side (issue E-V4, `sim/docs/ethernet.md`)
+
+The installed `sink` process model is damaged: two stray states and a second *unconditional*
+transition out of `DISCARD`, so every node containing a `sink` module aborts the run with
+"Multiple true transitions from state (DISCARD)". `std/base/sink.pr.m` is the only process model in
+the library whose header names this machine and revision 2 instead of the vendor's build host and
+revision 1, and no shipped scenario uses a node model containing a `sink`, which is why nothing had
+hit it before. `nlfix.em.c` writes repaired **copies** (`nl_sink`, and `nl_ethcoax_station` =
+`ethcoax_station_adv` pointed at it) and never writes to the installation. The sink registers
+nothing the case compares, so it cannot move a compared number - but a future case that compares
+`Traffic Sink.*` on a coax station would depend on the repair being faithful.
+
+### Where the artefacts are
+
+* in the repo: `sim/validation/reference/eth-coax-bus-csmacd/opnet.ref` (numbers + provenance),
+  the case definition, the tooling fix, the docs and a test that pins the captured file to the
+  case's own seed list and to the closed form.
+* outside the repo: `~/netlab-oracles/opnet/ema/` - the EMA programs, the manual text we read, the
+  EMA code generated from installed models, `refroot/.../staging/` (the converter's own output, ten
+  files) and the verdict as printed.
+
 ## Next steps
-1. **Build the comparable scenario on the reference side.** The recipe is in
-   `eth-coax-bus-csmacd`'s `opnet_note`: one `Eth_Coax` bus, four `ethcoax_station` nodes at equal
-   spacing, the bus delay set so adjacent taps are 250 ns apart, a constant 0.01 s interarrival of
-   constant 1000-bit packets with the start times staggered by 2.5 ms, each destination range
-   pinned to the neighbour. A few Rapid Configuration steps in the GUI (`~/bin/winkeys` types into
-   the console, `~/bin/vmstep` photographs it). Then `netlab-validate capture-reference
-   eth-coax-bus-csmacd` writes the first real `opnet.ref` and the first real verdict. Everything
-   else for that is already in place and tested.
-2. **Measure the probe's capture mode.** The probe route works and reaches every local statistic
-   (E-V3 withdrawn), but the one probe-collected vector read end to end came back as a bucket grid
-   (one value every 3 s, empty buckets printed `Undefined`) rather than the raw sample series.
-   Whether a probe can be set to record every sample decides whether a local statistic can be
-   reduced with the same arithmetic as ours. That is the next reference-side question.
+1. **The loaded coax operating point.** It is the case the reference simulator is actually needed
+   for - backoff, jam, the collision counter and the deference timer have still never been
+   compared - and it costs one command on each side now: `nlcoax.em.x` takes the interarrival as
+   an argument, and lowering `interval_s` towards `stations * frame_time` (about 0.5 ms for these
+   parameters) reaches contention. Write it as a second case rather than changing this one, since
+   this one's exactness is what makes it a regression gate.
+2. **The other three ready cases have no reference scenario yet.** The same program route applies:
+   `ptp-link-throughput-delay` and `mm1-queue` need their reference-side statistic names confirmed
+   first (`Traffic Sink.*` is attested; the link throughput's direction suffix is not), and
+   `aloha-bus-collisions` needs a bus of transmit-only stations, which is `nlcoax.em.c` with a
+   different node model.
 3. Wave 4: routing protocols (OSPF, RIP, BGP, then IS-IS, EIGRP, MPLS, multicast) through the
    route-installation interface the ip module exposes.
 4. Wave 5: ATM/Frame Relay/wireless, Qt 6 desktop UI, then SDN (S1 OpenFlow switch model,
