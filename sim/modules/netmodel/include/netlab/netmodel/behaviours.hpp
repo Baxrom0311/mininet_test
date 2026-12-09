@@ -39,7 +39,7 @@ private:
 };
 
 // Counts and destroys packets; records "Traffic Sink.Traffic Received (packets/sec)" and
-// "Traffic Sink.End-to-End Delay (sec)".
+// "Traffic Sink.End-to-End Delay (seconds)".
 class Sink : public ProcessBehaviour {
 public:
     void setup(ModuleSetup& s) override;

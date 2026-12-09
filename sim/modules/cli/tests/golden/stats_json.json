@@ -1,0 +1,46 @@
+[
+  {
+    "owner": "owner.a",
+    "name": "alpha",
+    "kind": "f64",
+    "value": 1.5,
+    "count": null,
+    "min": null,
+    "max": null,
+    "mean": null,
+    "stddev": null
+  },
+  {
+    "owner": "owner.a",
+    "name": "beta",
+    "kind": "i64",
+    "value": 42,
+    "count": null,
+    "min": null,
+    "max": null,
+    "mean": null,
+    "stddev": null
+  },
+  {
+    "owner": "owner.b",
+    "name": "gamma",
+    "kind": "summary",
+    "value": 3,
+    "count": 3,
+    "min": 1,
+    "max": 6,
+    "mean": 3,
+    "stddev": 2.6457513110645907
+  },
+  {
+    "owner": "owner.b",
+    "name": "hist",
+    "kind": "histogram",
+    "value": "nan",
+    "count": 3,
+    "min": 0,
+    "max": 4,
+    "mean": null,
+    "stddev": null
+  }
+]

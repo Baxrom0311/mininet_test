@@ -560,6 +560,9 @@ Simulation::~Simulation() = default;
 
 std::uint32_t Simulation::partitions() const { return impl_->cfg.partitions; }
 std::uint32_t Simulation::threads() const { return impl_->cfg.threads; }
+std::uint32_t Simulation::effective_threads() const {
+    return impl_->pool ? impl_->pool->threads() : 1u;
+}
 std::size_t Simulation::module_count() const { return impl_->modules.size(); }
 PartitionId Simulation::partition_of(ModuleId m) const { return impl_->modules.at(m).part; }
 SimTime Simulation::min_cross_lookahead() const { return impl_->min_cross(); }
