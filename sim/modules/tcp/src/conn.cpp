@@ -655,6 +655,7 @@ void TcpConn::state_exit() {
             (void)op_pk_destroy(pk);
             return;
         }
+        ts_process(f);
         if (f.data_len > 0) segment_receive(f, pk);
         if (f.has(flag::ack)) {
             snd_wnd_ = f.rcv_win << snd_scale_;
@@ -718,6 +719,7 @@ void TcpConn::state_exit() {
         if (ev_.event == ev::SEG_ARRIVAL) ev_.event = ev::NONE;
         return;
     }
+    ts_process(f);
     const bool payload_state = state == "ESTAB" || state == "FINWAIT1" || state == "FINWAIT2";
     if (payload_state) segment_receive(f, pk);
     // An acceptable segment in TIME_WAIT is a retransmission of the peer's FIN: acknowledge it
@@ -861,7 +863,7 @@ bool TcpConn::ack_check(SegFields& f) {
         if (seq_geq(snd_una_, snd_up_)) snd_up_ = snd_una_;
         write_flight();
         const bool newreno_partial = flavour_ == Flavour::new_reno && seq_lt(snd_una_, snd_recover_);
-        rtt_update(f.ack);
+        rtt_update(f);
         sack_option_process(f, acked, old_una);
         sack_cumulative_ack(f.ack, acked, old_una);
         cwnd_update(acked, f.has(flag::ece), f.ack);
@@ -968,6 +970,15 @@ void TcpConn::syn_options_process(const SegFields& f, bool listener) {
     ts_rcvd_ = f.option(opt::timestamps);
     const bool want_ts = p_.timestamp == OptStatus::enabled || (p_.timestamp == OptStatus::passive && listener);
     ts_active_ = want_ts && ts_rcvd_;
+    if (ts_active_) {
+        // Both sides use timestamps: remember the peer's clock, and time every round trip from
+        // the echoed value from here on.
+        ts_recent_ = f.ts_value;
+        last_ack_sent_ = rcv_nxt_;
+        rtt_active_ = true;
+        rtt_seq_ = iss_;
+        rtt_base_ = now();
+    }
     sack_permit_rcvd_ = f.option(opt::sack_permitted);
     const bool want_sack = p_.sack == OptStatus::enabled || (p_.sack == OptStatus::passive && listener);
     sack_active_ = want_sack && sack_permit_rcvd_;
@@ -980,6 +991,7 @@ void TcpConn::syn_options_process(const SegFields& f, bool listener) {
     snd_wl1_ = f.seq;
     snd_wl2_ = f.ack;
     if (cs()) stat_write(cs()->rem_win, static_cast<double>(snd_wnd_));
+    ts_process(f);
     if (snd_wnd_ < 2 * snd_mss_ && max_ack_delay_ > SimTime{} && tcb_->local_port != kBgpPort && shared_)
         shared_->notifications.push_back(
             std::format("conn {}: remote receive window {} below 2 MSS", tcb_->conn_id, snd_wnd_));
@@ -1694,19 +1706,31 @@ void TcpConn::rtt_start_if_idle(Seq seq) {
     rtt_base_ = now();
 }
 
-void TcpConn::rtt_update(Seq ack) {
+// A timestamp of an acceptable segment becomes the value we echo (RFC 1323 with the Stevens
+// vol. 2 fix: it must not be older than the one we hold and must not be ahead of what we have
+// already acknowledged).
+void TcpConn::ts_process(const SegFields& f) {
+    if (!ts_active_ || !f.option(opt::timestamps)) return;
+    if (seq_geq(f.ts_value, ts_recent_) && seq_leq(f.seq, last_ack_sent_)) ts_recent_ = f.ts_value;
+}
+
+void TcpConn::rtt_update(const SegFields& f) {
     double rtt = -1;
-    if (ts_active_) {
-        // Timestamps: every ACK is measured, no Karn skip.
+    const bool timestamped = ts_active_ && f.option(opt::timestamps);
+    if (timestamped) {
+        // Timestamps: the measurement starts at the echoed clock value, every acknowledgement of
+        // new data is measured (the measurement is never switched off) and Karn does not apply.
+        if (!(rtt_active_ && seq_lt(rtt_seq_, f.ack))) return;
         const double tick = p_.timestamp_clock_tick_ms / 1000.0;
-        (void)tick;
-        if (rtt_active_ && seq_gt(ack, rtt_seq_)) rtt = (now() - rtt_base_).seconds();
-    } else if (rtt_active_ && seq_gt(ack, rtt_seq_)) {
+        const double start = static_cast<double>(f.ts_echo) * tick + conn_start_.seconds();
+        rtt = now().seconds() - start;
+        if (rtt < 0) rtt = 0;
+    } else if (rtt_active_ && seq_gt(f.ack, rtt_seq_)) {
         const int ticks = slow_ticks(rtt_base_, now());
         rtt = ticks < 0 ? (now() - rtt_base_).seconds() : static_cast<double>(ticks) * p_.timer_granularity;
     }
     if (rtt < 0) return;
-    rtt_active_ = false;
+    if (!timestamped) rtt_active_ = false;
     const double err = rtt - srtt_;
     srtt_ += p_.rtt_gain * err;
     rttvar_ += p_.deviation_gain * (std::abs(err) - rttvar_);

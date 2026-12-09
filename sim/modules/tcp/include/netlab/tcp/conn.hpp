@@ -134,7 +134,8 @@ private:
     int slow_ticks(SimTime base, SimTime now) const;
 
     // ---- RTT / congestion control
-    void rtt_update(Seq ack);
+    void rtt_update(const SegFields& f);
+    void ts_process(const SegFields& f);
     void rtt_start_if_idle(Seq seq);
     void cwnd_update(std::uint32_t acked, bool ece, Seq ack);
     void fast_retransmit();
