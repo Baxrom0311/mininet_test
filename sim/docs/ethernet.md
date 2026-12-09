@@ -222,7 +222,7 @@ each):
 | reduction of `s0.mac Ethcoax.Load (bits/sec)` | reference | ours | difference |
 |---|---|---|---|
 | `sum` | 9e6 | 9e6 | none - the same values are written, only at different times |
-| `count` | 18000 | 18000 | none |
+| `count` | 18000 | 18000 | none (after the window-edge rounding of `sim/docs/validation.md` section 6 - the raw text holds 17999) |
 | `mean` | 500 | 500 | none - equally many 1000s and 0s either way |
 | `sum-per-time` (what the case compares) | 100000 | 100000 | **none** |
 | `time-average` | 1000 x 9000 x 120.8e-6 / 90 = **12.08** | **0** | 100 %, and it is the whole quantity |

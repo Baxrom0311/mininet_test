@@ -402,6 +402,46 @@ their side and 0 on ours. It is quantified, left unfixed and written up as issue
 `sim/docs/ethernet.md` - with the note that a statistic's *shape* has to be compared on the series,
 not on a reduction, which is a lesson for every case after this one.
 
+### The window edge, and why two of the four numbers are exact only by one picosecond
+
+Two of the four compared numbers are counts of writes over a window, and this comparison came
+within **0.17 picoseconds** of disagreeing on one of them. The fact is worth more than the pass.
+
+`s0`'s frame at the window start is printed by the reference's converter as
+
+    9.999999999999831    1000
+
+- 0.17 ps *below* the measurement window's start of 10 s, because the converter's times carry the
+accumulated drift of repeatedly adding 0.01 s in double precision (by t = 99.99 the drift is
++14.2 ps). The sample set of the window is half-open `[10, 100)`, so taken at face value that row
+is outside it: the raw text holds **17999** rows in the window, not 18000, its sum is 8 999 000 and
+`sum-per-time` would read **99988.9** against our 100000 - a relative difference of 1.1e-4 against a
+declared band of 1e-7, which is a *failure* by three orders of magnitude.
+
+It reads 100000 because `Sample::time` is a `SimTime`, int64 **picoseconds**, as everything in this
+project is. The parser rounds 9.999999999999831 s to exactly 10 s, the sample lands on the window
+start, and the two sides then count the same 9000 writes. On our side the same instant is exact
+without rounding: 0.1 s and 0.01 s are both whole picosecond counts, so `0.1 + 990 x 0.01` is
+exactly 10 s.
+
+So the agreement is real - both simulators did write a frame's load at the 10 s mark - but the
+*reported* agreement survives only because picosecond quantisation resolved a sub-picosecond
+disagreement in the converter's printed text in the direction that matches. Had the drift at that
+instant been +0.17 ps instead of -0.17 ps, this case would have reported a failure caused by
+nothing but double-precision addition in a text formatter.
+
+**The case-design rule this discovered**, which the coax case itself violates: when a case's numbers
+are sums or counts over a window, the warm-up must not be an exact multiple of the source interval.
+`warmup_s = 10` with `interval_s = 0.01` puts a write exactly on the window edge for every station,
+which is the one place where a picosecond of drift decides a whole sample. A warm-up of 10.005 s
+would put every write half an interval away from the edge and make the comparison insensitive to
+any drift smaller than 5 ms.
+
+It is **not** changed here. Moving the window would invalidate the ten captured runs, and the
+numbers as they stand are right; the next case gets the offset warm-up, and this paragraph is why.
+(The frame delay and the attempts-per-frame comparisons are unaffected either way: both are means
+of a constant, so one sample more or less cannot move them.)
+
 What it establishes, and what it does not, is in `sim/docs/ethernet.md` section 7. The short form:
 it pins the frame geometry (counting the 64-bit preamble or not - 144 bits of header instead of
 208 - would have shown as a 6.4 us difference on a 121.05 us quantity),

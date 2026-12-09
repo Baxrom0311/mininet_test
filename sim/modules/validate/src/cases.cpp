@@ -232,6 +232,14 @@ ValidationCase eth_coax_bus() {
     // The reference side is captured over exactly this list, so the two samples are paired.
     c.seeds = {1, 9001, 17001, 25001, 33001, 41001, 49001, 57001, 65001, 73001};
     c.duration_s = 100.0;
+    // KNOWN WEAKNESS, measured and deliberately not changed here: a warm-up that is an exact
+    // multiple of `interval_s` puts a statistic write exactly on the window edge for every
+    // station, and the reference converter's printed times carry picoseconds of
+    // double-precision drift there. The two sides agree only because SimTime quantises to
+    // picoseconds in the matching direction; 0.17 ps the other way and the two load comparisons
+    // would have read 99988.9 against 100000. Moving the window would invalidate the ten captured
+    // runs, so it stays; the next case gets an offset warm-up (10.005 s). See
+    // sim/docs/validation.md section 6, "The window edge".
     c.warmup_s = 10.0;
     // The medium and every tap must share a partition - the lookahead between two taps is the tap
     // distance - so this case is single-partition by construction, like the other bus case.
