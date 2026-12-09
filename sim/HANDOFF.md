@@ -124,8 +124,9 @@ output instead of against help text. What came out of it:
   the exact branch of the verdict rule onto a meaningless t-test. Fixed.
 
 **Superseded by the 2026-12-10 section below: one case IS now validated against the reference
-simulator.** What this paragraph said at the time:
-It is that none of the **398** shipped example scenarios can be reproduced with today's modules
+simulator.** Kept because it records the search that justified building a scenario at all. What it
+said: nothing was validated, the reason was no longer the VM, and that reason was
+that none of the **398** shipped example scenarios can be reproduced with today's modules
 (measured 2026-12-10: none uses `ethcoax_station` or `bursty_source`; the one that uses the coax
 station models drives them from the application/profile framework; the eight with raw generators
 sit on hubs and switches, not a coax bus), and no scenario of ours exists on its side. That is
