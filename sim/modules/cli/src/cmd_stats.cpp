@@ -1,9 +1,10 @@
 // `netlab stats`: print and aggregate the contents of results run directories.
 //
 // Every listing is sorted by (owner, name) and, across several run directories, by the order the
-// directories were given on the command line (--aggregate sorts them instead, so that the
-// floating-point sum order cannot depend on the spelling of the command). Nothing here looks at
-// the file system order, so the output of one invocation is reproducible byte for byte.
+// directories were given on the command line (--aggregate sorts them by their *resolved* path
+// instead, so that the floating-point sum order cannot depend on how the command spelled them,
+// and refuses two spellings of one run). Nothing here looks at the file system order, so the
+// output of one invocation is reproducible byte for byte.
 #include <algorithm>
 #include <array>
 #include <filesystem>
