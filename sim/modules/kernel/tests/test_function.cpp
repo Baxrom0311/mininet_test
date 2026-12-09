@@ -1,5 +1,6 @@
 #include <catch2/catch_test_macros.hpp>
 #include <array>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
@@ -109,4 +110,50 @@ TEST_CASE("Scheduler and Simulation accept move-only callables and handlers") {
     std::function<void(Context&, const Message&)> sf = [](Context&, const Message&) {};
     CHECK(sim.add_module(0, sf));
     CHECK(sim.add_module(0, std::move(sf)));
+}
+
+TEST_CASE("std::function compatibility: non-void targets in a void signature are accepted") {
+    // std::function<void()> discards a non-void result; Function must do the same, or any
+    // handler lambda with an implicit `return ctx.send(...)` stops compiling.
+    int n = 0;
+    Function<void()> f = [&] { return ++n; };
+    f();
+    f();
+    CHECK(n == 2);
+    Function<void(int&)> g = [](int& v) -> int& { return ++v; };
+    g(n);
+    CHECK(n == 3);
+    // boxed (> 64 bytes) target, same rule
+    struct Big {
+        std::array<std::uint64_t, 12> pad{};
+        int* out;
+        int operator()() const { return ++*out; }
+    };
+    Function<void()> big = Big{{}, &n};
+    big();
+    CHECK(n == 4);
+    // and a non-void signature still converts the result
+    Function<long()> l = [] { return 7; };
+    CHECK(l() == 7L);
+}
+
+TEST_CASE("Function can be called through a const reference (std::function semantics)") {
+    int n = 0;
+    std::vector<Function<void(int)>> table;
+    table.emplace_back([&](int v) { n += v; });
+    table.emplace_back([&](int v) { n -= v; });
+    const auto& ct = table;  // read-only dispatch table
+    ct[0](10);
+    ct[1](3);
+    CHECK(n == 7);
+    const Function<void(int)>& cf = table[0];
+    cf(1);
+    CHECK(n == 8);
+    // a mutable lambda is still callable through a const Function (constness is not propagated)
+    int calls = 0;
+    const Function<void()> counter = [&calls]() mutable { ++calls; };
+    counter();
+    counter();
+    CHECK(calls == 2);
+    CHECK(static_cast<bool>(counter));
 }

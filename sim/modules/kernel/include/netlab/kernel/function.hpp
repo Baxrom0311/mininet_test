@@ -8,7 +8,12 @@
 // Semantics mirror std::move_only_function<R(Args...)>: not copyable, callable when
 // non-empty (calling an empty Function is undefined; `operator bool` tells), assignable from
 // nullptr, and a target that is itself an empty Function/std::function is still stored
-// (no empty-target collapsing). Non-const call operator (like move_only_function's default).
+// (no empty-target collapsing). Two deliberate deviations keep it a drop-in for the
+// std::function-based API it replaced:
+//   * the call operator is const (as in std::function): constness of the wrapper does not
+//     propagate to the target, so `const Function&` dispatch tables work;
+//   * a target whose own result type is not `R` is accepted whenever the call is well formed
+//     and the result converts (for `R = void` the result is discarded), as std::function does.
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -63,7 +68,7 @@ public:
     explicit operator bool() const noexcept { return vt_ != nullptr; }
     bool operator==(std::nullptr_t) const noexcept { return vt_ == nullptr; }
 
-    R operator()(Args... args) { return vt_->call(storage(), std::forward<Args>(args)...); }
+    R operator()(Args... args) const { return vt_->call(storage(), std::forward<Args>(args)...); }
 
     void swap(Function& o) noexcept {
         Function tmp(std::move(o));
@@ -85,7 +90,8 @@ private:
     template <class F>
     struct Inline {
         static R call(void* self, Args&&... args) {
-            return std::invoke(*static_cast<F*>(self), std::forward<Args>(args)...);
+            if constexpr (std::is_void_v<R>) std::invoke(*static_cast<F*>(self), std::forward<Args>(args)...);
+            else return std::invoke(*static_cast<F*>(self), std::forward<Args>(args)...);
         }
         static void relocate(void* dst, void* src) noexcept {
             F* s = static_cast<F*>(src);
@@ -99,7 +105,10 @@ private:
     template <class F>
     struct Boxed {  // storage holds an F* (owning)
         static F*& ptr(void* self) noexcept { return *static_cast<F**>(self); }
-        static R call(void* self, Args&&... args) { return std::invoke(*ptr(self), std::forward<Args>(args)...); }
+        static R call(void* self, Args&&... args) {
+            if constexpr (std::is_void_v<R>) std::invoke(*ptr(self), std::forward<Args>(args)...);
+            else return std::invoke(*ptr(self), std::forward<Args>(args)...);
+        }
         static void relocate(void* dst, void* src) noexcept {
             *static_cast<F**>(dst) = ptr(src);
             ptr(src) = nullptr;
@@ -132,6 +141,7 @@ private:
         }
     }
     void* storage() noexcept { return &buf_; }
+    void* storage() const noexcept { return const_cast<void*>(static_cast<const void*>(&buf_)); }
 
     alignas(std::max_align_t) std::byte buf_[kInlineBytes];
     const VTable* vt_ = nullptr;

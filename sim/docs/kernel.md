@@ -81,7 +81,11 @@ running event (used by the trace).
 type-erased function (`function.hpp`): targets up to 64 bytes with nothrow moves live inline, larger ones are
 boxed; copy is deleted, so move-only captures (`unique_ptr`, moved `Message`s) work. Lambdas and
 `std::function` convert implicitly, so existing code compiles unchanged; the only incompatible pattern is
-copying a `Handler` variable (move it, or keep the lambda and copy that). It is deliberately independent of
+copying a `Handler` *variable* (move it, or keep the lambda and copy that). Two `std::function` behaviours are
+kept deliberately, because dropping them breaks callers silently at compile time: a target whose result type
+is not the signature's is accepted and its result discarded (`Function<void()> f = []{ return n; };`), and the
+call operator is `const`, so `const Function&` dispatch tables work (constness of the wrapper is not
+propagated to the target, exactly as for `std::function`). It is deliberately independent of
 `std::move_only_function` so libstdc++ and libc++ behave identically.
 
 ## Parallel execution (conservative, null-message free, one barrier per window)
