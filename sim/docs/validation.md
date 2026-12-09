@@ -353,6 +353,13 @@ after a pattern fix is cheap (`netlab-validate parse-export`), and `build_refere
 export in which a mapping matches nothing, so a wrong guess is a named error rather than silent
 data loss.
 
+The coax case's four patterns are no longer among the guesses: they are the ones a real capture
+matched. Note what the capture cost: the three local patterns as first written
+(`...s1.Ethcoax.<statistic>`) would have matched **nothing**, because a probe that names a module
+puts the module in the hierarchical name. That is exactly the failure the paragraph above says is
+"a named error rather than silent data loss", and it was - the conversion came back empty and said
+which pattern produced it.
+
 **One case is now validated against the real reference simulator** (2026-12-10), and it is the
 first in the project: `eth-coax-bus-csmacd`. Its reference numbers come from ten runs of a
 scenario that exists on the reference side, built by an EMA program rather than by hand
