@@ -27,7 +27,8 @@ target_link_libraries(netlab_ospf PUBLIC netlab_core netlab_kernel netlab_packet
 add_executable(netlab_ospf_tests
     tests/test_packets.cpp
     tests/test_lsa.cpp
-    tests/test_graph.cpp)
+    tests/test_graph.cpp
+    tests/test_bringup.cpp)
 target_include_directories(netlab_ospf_tests PRIVATE tests)
 target_link_libraries(netlab_ospf_tests PRIVATE netlab_ospf Catch2::Catch2WithMain)
 add_test(NAME netlab_ospf_tests COMMAND netlab_ospf_tests)

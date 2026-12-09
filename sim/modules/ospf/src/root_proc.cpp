@@ -224,6 +224,9 @@ void OspfRoot::build_routers() {
         if (!h) continue;
         raw->proc_handle = *h;
         (void)op_pro_tag_set(*h, std::to_string(raw->tag));
+        // The child must be invoked once so that it enters its initial state; the start
+        // interrupt then drives the transition out of it.
+        (void)op_pro_invoke(*h, nullptr);
         double start = 0.0;
         if (cfg.start_time_fixed) {
             start = *cfg.start_time_fixed;

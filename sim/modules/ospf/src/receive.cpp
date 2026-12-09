@@ -230,8 +230,13 @@ void dbase_desc_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address
     const std::uint32_t their_id = fields->hdr.router_id.value();
     const std::uint32_t our_id = router.router_id.value();
 
+    // The state is read ONCE here, after the Init handling, and the three blocks below test that
+    // snapshot: `Neg_Done` moves the neighbour to Exchange, and the Exchange validation must not
+    // then re-test the very packet that caused the negotiation to finish (spec 6.18).
+    const NeighborState st = nbr.state;
+
     // ---- ExStart: negotiate
-    if (nbr.state == NeighborState::ExStart) {
+    if (st == NeighborState::ExStart) {
         if (i_set && m_set && ms_set && their_id > our_id) {
             nbr.master_status = false;  // we are the slave
             nbr.sequence_num = fields->sequence_number;
@@ -261,7 +266,7 @@ void dbase_desc_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address
     }
 
     // ---- Exchange: validate
-    if (nbr.state == NeighborState::Exchange) {
+    if (st == NeighborState::Exchange) {
         if (i_set) {
             neighbor_invoke(nbr, NeighborEvent::SeqNumMismatch);
             return;
@@ -307,7 +312,7 @@ void dbase_desc_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address
                 nbr.last_message.reset();
             }
         }
-    } else if (nbr.state == NeighborState::Loading || nbr.state == NeighborState::Full) {
+    } else if (st == NeighborState::Loading || st == NeighborState::Full) {
         // ---- Loading / Full: only duplicates are tolerated
         if (fields->options != nbr.options || i_set) {
             neighbor_invoke(nbr, NeighborEvent::SeqNumMismatch);
