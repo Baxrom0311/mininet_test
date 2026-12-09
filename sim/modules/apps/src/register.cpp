@@ -5,6 +5,7 @@
 #include "netlab/apps/common.hpp"
 #include "netlab/apps/clsvr.hpp"
 #include "netlab/apps/http.hpp"
+#include "netlab/apps/media.hpp"
 #include "netlab/apps/profile.hpp"
 #include "netlab/apps/std_apps.hpp"
 #include "netlab/apps/tpal.hpp"
@@ -41,6 +42,18 @@ void register_models(process::Network& net, EnvPtr env) {
         [] { return std::unique_ptr<process::Process>(std::make_unique<StdClient>(print_cli_table())); });
     add("gna_http_mgr", [] { return std::unique_ptr<process::Process>(std::make_unique<HttpMgr>()); });
     add("gna_http_cli", [] { return std::unique_ptr<process::Process>(std::make_unique<HttpClient>()); });
+    add("gna_voice_calling_mgr", [] {
+        return std::unique_ptr<process::Process>(std::make_unique<VoiceMgr>(false, voice_calling_table()));
+    });
+    add("gna_voice_called_mgr", [] {
+        return std::unique_ptr<process::Process>(std::make_unique<VoiceMgr>(true, voice_called_table()));
+    });
+    add("gna_video_calling_mgr", [] {
+        return std::unique_ptr<process::Process>(std::make_unique<VideoMgr>(false, video_calling_table()));
+    });
+    add("gna_video_called_mgr", [] {
+        return std::unique_ptr<process::Process>(std::make_unique<VideoMgr>(true, video_called_table()));
+    });
     add("gna_database_mgr", [] {
         return std::unique_ptr<process::Process>(
             std::make_unique<TransactionMgr>(TransactionMgr::Kind::Database, database_mgr_table()));

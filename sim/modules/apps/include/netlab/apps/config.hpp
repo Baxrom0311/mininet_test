@@ -240,12 +240,14 @@ struct VoiceEncoder {
 std::vector<VoiceEncoder> all_encoder_schemes();
 
 struct MosPlayout {
-    int mode = 0;               // 0 = fixed, 1 = adaptive
-    double nominal = 0.200;     // seconds
-    double maximum = 0.250;
-    double minimum = 0.040;
-    double coefficient = 0.5;   // attribute default (the code's own default is 0.2)
-    double interval = -1;       // `Buffer Sizing Interval`, -1 = Between Talkspurts
+    int mode = 0;              // 0 = fixed, 1 = adaptive
+    // The playout values are milliseconds, as the model's attributes and constants are
+    // (PLAYOUT_NOMINAL_DEFAULT 200, MAXIMUM 250, MINIMUM 40; Low 10 / High 80).
+    double nominal = 200;
+    double maximum = 250;
+    double minimum = 40;
+    double coefficient = 0.5;  // attribute default (the code's own default is 0.2)
+    double interval = -1;      // `Buffer Sizing Interval`, -1 = Between Talkspurts
 };
 
 struct MosEnvironment {

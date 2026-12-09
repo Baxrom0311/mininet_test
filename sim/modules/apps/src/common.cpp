@@ -106,7 +106,10 @@ void register_formats(packet::FormatRegistry& reg) {
                         FieldDef::real("response delay"), FieldDef::string("http obj name"),
                         FieldDef::int_("http command", 32), FieldDef::string("dest server name"),
                         FieldDef::string("attributes"), FieldDef::uint_("seg total bits", 64),
-                        FieldDef::int_("seg index", 32)}});
+                        FieldDef::int_("seg index", 32),
+                        // The sequence number and timestamp the real voice model carries in the
+                        // RTP header; we have no RTP module yet (see media.hpp).
+                        FieldDef::int_("rtp sequence", 32), FieldDef::real("rtp timestamp")}});
     }
     if (!reg.find(kFmtPhasePacket)) {
         // Custom application phase traffic (spec 11); all fields are modelling data.

@@ -322,6 +322,12 @@ void ClsvrMgr::register_services() {
         // names map to it (spec 7.3). Port 103 (custom) is skipped: the custom application opens
         // its own connections.
         if (s.port == kPortCustom) continue;
+        if (s.kind == AppKind::Voice || s.kind == AppKind::Video) {
+            // voice and video have no standing server session: a passive called-party client
+            // waits for the call instead (spec 7.1, 10.1)
+            spawn_passive_media(s.kind, s.name);
+            continue;
+        }
         const std::pair<std::string, std::int32_t> key{s.protocol, s.port};
         if (std::find(opened.begin(), opened.end(), key) != opened.end()) continue;
         opened.push_back(key);
@@ -359,6 +365,26 @@ std::vector<ClsvrMgr::ServiceInfo> ClsvrMgr::server_services() const {
     std::vector<ServiceInfo> v;
     for (const ServerService& s : services_) v.push_back(ServiceInfo{s.name, s.protocol, s.port, s.popularity});
     return v;
+}
+
+void ClsvrMgr::spawn_passive_media(AppKind kind, const std::string& app_name) {
+    auto def = env_->application(app_name);
+    if (!def) return;
+    NamAppl a;
+    a.app_name = app_name;
+    a.def = def;
+    a.protocol = transport_.count(kind) ? transport_[kind] : "udp";
+    a.node = &info_;
+    a.stat_dim = 0;
+    a.application_duration = -1;  // the called party takes its duration from the caller
+    NamAppl* inst = info_.instances.add(a);
+    const char* model = kind == AppKind::Voice ? "gna_voice_called_mgr" : "gna_video_called_mgr";
+    auto child = kp::op_pro_create(model, inst);
+    if (!child) {
+        (void)kp::op_sim_error(process::SimErrorKind::Warning, "cannot create a called party", model);
+        return;
+    }
+    (void)kp::op_pro_invoke(*child, nullptr);
 }
 
 ClsvrMgr::ServerSession* ClsvrMgr::session_by_app_id(std::int64_t app_id) {
