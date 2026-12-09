@@ -268,8 +268,12 @@ void inter_area_rtes_add(OspfRouter& router, LsaType summary_type) {
         summary_type == LsaType::NetworkSummaryLinks ? src->summary_lsas : src->asbr_summary_lsas;
     for (const LsaRef& lsa : list) {
         if (!lsa || lsa->header.router_id == router.router_id) continue;
+        // The ABR entry's cost and paths are COPIED out before `entry_add`, which may reallocate
+        // the vector the entry lives in.
         const RteEntry* base = router.table.find_next(host_prefix(lsa->header.router_id), RouteDestType::Abr);
         int cost = kIntInfinity;
+        std::vector<RtePath> base_paths;
+        if (base != nullptr) base_paths = base->path_list;
         if (base != nullptr && base->cost != kIntInfinity) cost = base->cost + lsa->summary.network_cost;
         netaddr::Ipv4Prefix prefix{};
         RouteDestType dest_type = RouteDestType::Network;
@@ -291,9 +295,7 @@ void inter_area_rtes_add(OspfRouter& router, LsaType summary_type) {
         entry.cost = cost;
         entry.adv_router = lsa->header.router_id;
         entry.path_list.clear();
-        if (base != nullptr) {
-            for (const RtePath& p : base->path_list) path_insert(entry, p);
-        }
+        for (const RtePath& p : base_paths) path_insert(entry, p);
     }
 }
 
@@ -493,8 +495,10 @@ void routing_table_calc(OspfRouter& router) {
     }
     inter_area_external_rtes_add(router);
     router.table.dirty_flag = false;
-    push_into_ip(router);
+    // The summary LSAs are generated from the table the calculation just produced, so this runs
+    // before the two-version swap hands that table over as the current one.
     summary_lsa_generate(router);
+    push_into_ip(router);
 }
 
 }  // namespace netlab::ospf
