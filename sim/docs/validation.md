@@ -527,13 +527,22 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 8`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 12`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
-eight passing comparisons into zero and the test would still exit 0 having compared nothing at all.
-Eight is the total of the ready cases' statistics (2 + 4 + 2); adding a ready case means raising
-it.
+twelve passing comparisons into zero and the test would still exit 0 having compared nothing at
+all. Twelve is the total of the four ready cases' statistics (2 + 4 + 4 + 2); adding a ready case
+means raising it.
+
+The suite's cost is dominated by two cases: M/M/1 (20 seeds x 2000 simulated seconds) and, since
+the coax case was paired with its ten captured reference runs, `eth-coax-bus-csmacd`
+(10 seeds x 100 s, about 25 s of wall clock each). The ten seeds are not there to average anything
+- the case is deterministic on both sides - but the comparison is paired against ten reference
+runs, and the harness runs the case's seed list on our side. `netlab-validate determinism
+eth-coax-bus-csmacd` pays the same list over seven requested configurations, which is why the
+determinism gate for this case lives in `netlab_validate_tests` on a reduced variant rather than
+in the suite.
 
 ## 11. Known gaps
 
