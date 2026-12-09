@@ -367,3 +367,32 @@ TEST_CASE("acceptance 13: a triggered update with nothing to say sends no messag
     CHECK(triggered_on(0) == 1);  // the changed route is advertised towards H1
     CHECK(triggered_on(1) == 0);  // ... and suppressed back towards the neighbour, so no message
 }
+
+TEST_CASE("acceptance 49: an unconnected interface is disabled but keeps its connected route") {
+    Topology t;
+    disable_sim_efficiency(t.net());
+    // IF0 has no link at all, which IP reports as Unconnected (its own spec 6.3) and RIP turns
+    // into a disabled interface (spec 4.8): the model's "passive interface".
+    t.add("R1", rip_router({"10.0.1.1/24", "10.0.2.1/24"}), rip_cfg(2));
+    t.add("R2", rip_router({"10.0.2.2/24", "10.0.3.1/24"}), rip_cfg(2, "constant (8.0)"));
+    t.add_host("H2", plain_host({"10.0.3.2/24"}));
+    t.connect("R1", 1, "R2", 0, SimTime{});
+    t.connect("R2", 1, "H2", 0, SimTime{});
+    REQUIRE(t.run(sec(40)).has_value());
+    const RipState* s = t.state("R1");
+    REQUIRE(s != nullptr);
+    CHECK(s->ifaces[0].operational_mode == OperationalMode::Disabled);
+    CHECK_FALSE(s->ifaces[0].triggered_mode);
+    CHECK(s->ifaces[1].operational_mode == OperationalMode::Active);
+    CHECK(s->count_sent_on(0) == 0);
+    CHECK(s->count_sent_on(1) > 0);
+    // Its connected route is in the RIP table all the same, and it is advertised on the other
+    // interface - where R2 duly learns it.
+    const RteEntry* own = t.route("R1", "10.0.1.0/24");
+    REQUIRE(own != nullptr);
+    CHECK(own->metric == 0);
+    CHECK(own->intf_rcvd == 0);
+    const RteEntry* learned = t.route("R2", "10.0.1.0/24");
+    REQUIRE(learned != nullptr);
+    CHECK(learned->metric == 1);
+}

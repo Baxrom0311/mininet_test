@@ -747,7 +747,13 @@ void RipV3::intf_table_row_read(std::int32_t index, const IfaceRowConfig* row, b
     const VersionMode router = p.version;
     const auto resolved_receive = [router](VersionMode v) {
         if (v != VersionMode::Default) return v;
-        return router == VersionMode::RIPv1 ? VersionMode::RIPv1_2 : VersionMode::RIPv2;
+        if (router == VersionMode::RIPv1) return VersionMode::RIPv1_2;
+        if (router == VersionMode::RIPv2) return VersionMode::RIPv2;
+        // There is no third case: a router `Version` outside {1, 2} leaves the raw `Default`
+        // value in place, which matches none of the receive filters and therefore accepts
+        // everything (spec 4.8). The attribute's symbol map offers only 1 and 2, so this is
+        // reachable only from a hand-written value.
+        return VersionMode::Default;
     };
     if (row == nullptr) {
         // The missing-row path (spec 4.8). Note that it marks the interface Active and clears

@@ -182,3 +182,36 @@ TEST_CASE("spec 13.3: a link failure on an interface RIP does not run on changes
     CHECK(t.state("R1")->global().rip_rte_table.size() == before);
     CHECK(t.state("R1")->triggered_updates_scheduled == trig_before);
 }
+
+TEST_CASE("spec 8.9: the install hook runs when IP's connected route is withdrawn") {
+    // RIP installs its own metric-0 connected routes at distance 120, so they sit in the backup
+    // list of IP's Direct entries. A link failure withdraws the Direct entry, the FIB promotes
+    // the head backup and calls that owner's install procedure - RIP's - and RIP's own link
+    // failure handler then poisons and withdraws the route. The net effect has to be that no RIP
+    // entry for the prefix is left in the FIB; a hook that re-installed with the wrong prefix
+    // (the defect of spec 18.12a) or that dereferenced a missing entry (18.12b) would show here.
+    Topology t;
+    disable_sim_efficiency(t.net());
+    build_s1(t, rip_cfg(2), rip_cfg(2, "constant (8.0)"));
+    REQUIRE(t.run(sec(50), false).has_value());
+    const ip::ModuleData* md = t.ip_data("R1");
+    REQUIRE(md != nullptr);
+    {
+        // Before the failure the connected entry is IP's own, with RIP's route as its backup.
+        const ip::RouteEntry* e = md->fib.find(*netaddr::Ipv4Prefix::parse("10.0.2.0/24"));
+        REQUIRE(e != nullptr);
+        CHECK(e->proto == ip::RouteProto::DirectlyConnected);
+        const bool rip_backup = std::any_of(e->backups.begin(), e->backups.end(), [](const ip::Backup& b) {
+            return b.proto == ip::RouteProto::Rip;
+        });
+        CHECK(rip_backup);
+    }
+    REQUIRE(ip::post_iface_event(t.net(), t.node("R1").ip, 1, true, sec(50)).has_value());
+    REQUIRE(t.run(sec(51), false).has_value());
+    const auto all = md->fib.entries();
+    for (const ip::RouteEntry& e : all) {
+        CHECK(e.proto != ip::RouteProto::Rip);  // nothing of RIP's survived the failure
+    }
+    CHECK(fib_rip_routes(*md) == 0);
+    REQUIRE(t.run(sec(55)).has_value());
+}
