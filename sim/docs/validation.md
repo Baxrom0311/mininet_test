@@ -212,7 +212,7 @@ them before):
 | tool | what we use |
 |---|---|
 | `op_runsim` | the batch runner. Required preference `net_name` (`<project>-<scenario>`); `duration` (default 1000 s), `seed` (default 128), `kernel_type` (`development`/`optimized`), `ov_file`, `ot_file`, `log_file`, `probe_start_time`/`probe_stop_time`, `noprompt`. Unknown `-name value` pairs become model preferences. Without `net_name` it aborts. There is **no** sweep flag: a seed list has to be a loop over `op_runsim`, so `fetch_reference.sh` runs exactly one seed and `capture_reference()` loops over the case's seed list. **It records nothing unless it is told to:** `probe` (default `""`) collects the vectors of the probes set in a Probe Tool file (`.pb.m`), and `record_gstats` (default `FALSE`) records every global statistic regardless of probes. With neither, a full-length run produces an empty result container and the conversion step fails at the very end - so a case declares one of the two (`opnet_probe` or `opnet_record_gstats`), `capture_reference()` refuses a case that declares neither, and the staging file records which was used in `#@selection`. |
-| `op_cvov` | output vectors → **tab-separated** text. Required: `m` (base **names**, not file names: a name *including* `-DES-<run#>` selects one run, a name without it matches every run of that base - so `fetch_reference.sh` passes the base name with no `.ov` extension, which also picks up the `-DES-<n>` suffix the runner appends) and `output_file_path`. `-vector_data` with `vector_data_format` emits the series; `-vector_header` with `vector_header_format` emits one summary row per statistic. `-vector_patterns` restricts the output to matching hierarchical names, with `*` for one item and a leading or trailing `...` for any prefix/suffix; it is a `<string list>` preference, so all the patterns go into **one comma-separated value** - a repeated `-vector_patterns p` pair is a second assignment of the same preference and only the last pattern would survive. `-vector_min_time`/`-vector_max_time` clip the window; `time_precision`/`data_precision` default to 12 decimal digits. `-scalar` extracts scalar information. |
+| `op_cvov` | output vectors → **tab-separated** text. Required: `m` (base **names**, not file names: a name *including* `-DES-<run#>` selects one run, a name without it matches every run of that base - so `fetch_reference.sh` passes the base name with no `.ov` extension, which also picks up the `-DES-<n>` suffix the runner appends) and `output_file_path`. `-vector_data` with `vector_data_format` emits the series; `-vector_header` with `vector_header_format` emits one summary row per statistic. `-vector_patterns` restricts the output to matching hierarchical names, with `*` for one item and a leading or trailing `...` for any prefix/suffix; it is a `<string list>` preference, so all the patterns go into **one comma-separated value** - a repeated `-vector_patterns p` pair is a second assignment of the same preference and only the last pattern would survive. `-vector_min_time`/`-vector_max_time` clip the window; `time_precision`/`data_precision` default to 12 decimal digits and, MEASURED 2026-12-10, take effect on both the series and the summary export (17 significant digits at 17). `-scalar` extracts scalar information. |
 | `op_cvos` | the separate scalar container ↔ editable text (`-to_text`, `-from_text`, `-sort_key`). **Not reachable from a batch run:** no batch tool has an `os_file` or `scalar_file` preference, and `op_runsim`'s own help describes scalars as being recorded "in the .ov file". The `.os` container is a product of the GUI's scalar collection. The batch route to scalars is therefore `op_cvov -scalar`, which is what `fetch_reference.sh` uses for its `scalar_text` mode. |
 
 The two column-format strings of `op_cvov` do **not** share a vocabulary, and the parser checks each
@@ -304,10 +304,13 @@ this section were wrong and are corrected there and in the scripts:
   the only directory the simulator looks in and a seed list would fill it.
 * a series export must narrow its selection: the converter aborts when asked for every vector, so
   `fetch_reference.sh` refuses an empty pattern list and any pattern that selects everything.
-* the probe route aborts the run; `-record_gstats TRUE` is the route that works.
-* `-record_gstats TRUE` records **global** statistics only. That is the biggest constraint on what a
-  case can compare, and it is not a detail of the tooling: a statistic a model registers locally has
-  no capture route at all today, which is what `StatTarget::opnet_unreachable` exists to record.
+* `-probe` is a result-set **name** resolved against the model directory, exactly like `-ov_file`.
+  Given a path the run reports a recoverable error, completes and records nothing (measured
+  2026-12-10, correcting the 2026-12-09 entry that said the run aborts), so `fetch_reference.sh`
+  refuses a path shape up front and passes a bare name.
+* `-record_gstats TRUE` records **global** statistics only: 37 rows, all `<group>.<statistic>`. The
+  probe route is the one that reaches a statistic a model registers locally - 315 rows on the same
+  scenario, local ones named `<network>.<node>.<group>.<statistic>`.
 
 The text layouts the parsers were written for were wrong in both modes; section 12 has the measured
 ones and the parsers now check their own column labels against the declared format.
@@ -359,9 +362,11 @@ every line.
 That sentence now has a measured reason behind it rather than "the VM is down" (section 12): the
 reference simulator runs, ten seeds of one of its own scenarios have been captured through this
 harness end to end, and the blocker is that **no shipped scenario can be reproduced with today's
-modules and no scenario of ours exists on its side yet**. The three specific obstacles are written
-up as issues E-V1 (no comparable scenario), E-V2 (only global statistics can be captured, and the
-coax MAC has exactly one) and E-V3 (the probe route aborts the run) in `sim/docs/ethernet.md`.
+modules and no scenario of ours exists on its side yet**. Of the three obstacles written up on 2026-12-09, **two did not exist**: E-V2 (only global
+statistics can be captured) and E-V3 (the probe route aborts the run) are withdrawn as of
+2026-12-10 - the probe route takes a name rather than a path and does reach local statistics.
+E-V1 (no comparable scenario, so one has to be built in the GUI) stands, with a corrected
+justification. See `sim/docs/ethernet.md` section 7.
 
 Caveats recorded in the reference files themselves:
 
@@ -384,9 +389,26 @@ Caveats recorded in the reference files themselves:
 ## 7. Determinism
 
 `netlab-validate determinism <case>` re-runs a case for 1/2/4 partitions × 1/2/4/8 threads (seven
-configurations) and compares every per-seed number **bit for bit** - `std::bit_cast` to `uint64`,
-not a tolerance, because the contract is bit-identical and a tolerance would hide exactly the bugs
-this is looking for. The first difference is reported with the statistic, the seed and both values.
+requested configurations) and compares every per-seed number **bit for bit** - `std::bit_cast` to
+`uint64`, not a tolerance, because the contract is bit-identical and a tolerance would hide exactly
+the bugs this is looking for. The first difference is reported with the statistic, the seed and
+both values.
+
+**The gate reports the configurations that ran, not the ones requested.** A requested partition
+count is an upper bound: a model whose objects must share a partition (a shared medium and its
+taps) occupies exactly one however many are asked for, and the netmodel partitioner itself returns
+k ≤ partitions groups. Every runner therefore reports the partition and thread count it really gave
+the engine (`RunOutcome::partitions`), `check_determinism` labels each configuration with those and
+de-duplicates them, and the printed line names them:
+
+    eth-coax-bus-csmacd: identical numbers over 4 effective configurations (1p/1t, 1p/2t, 1p/4t,
+    1p/8t), 3 of the 7 requested repeated one of them because the model cannot use that many
+    partitions
+
+Before 2026-12-10 the coax runner dropped `rq.partitions` and the gate printed "1/2/4 partitions
+and 1/2/4/8 threads (7 configurations)" for it regardless - three of those runs were bit-for-bit
+repeats of another configuration, and the partition count never reached the engine. A gate that can
+print coverage it did not run is worse than no gate, so this is pinned by a test.
 
 The test suite runs this for the point-to-point case with four independent links (eight nodes, so
 four real partitions), for M/M/1 (where the source's random stream and the queue live on different
@@ -394,8 +416,8 @@ nodes), for M/M/1 with **four independent chains** and for the shared bus.
 
 The four-chain variant exists because the other three cannot find what this check is looking for.
 `run_mm1` places chain *i* on partitions 2i and 2i+1 modulo the partition count, so with one chain
-it only ever occupies two partitions however many are asked for; the bus case is single-partition
-by construction; and the four-link point-to-point model has no randomness at all. Four chains give
+it only ever occupies two partitions however many are asked for (which the report now states
+instead of leaving to this paragraph); the bus case is single-partition by construction; and the four-link point-to-point model has no randomness at all. Four chains give
 four busy partitions, a cross-partition stream per chain and twelve independent random streams - a
 *stochastic* model genuinely cut four ways, which is the risk the contract is about. The test also
 asserts that the four chains produce different numbers, since a determinism check over identical
@@ -498,8 +520,9 @@ it.
     ten-seed capture passed its pattern that way and matched exactly one statistic each time.
   - the base name handed to `-m` does pick up the run's `-DES-<n>` output set, as the help said.
   - the composition of a *global* statistic's hierarchical name is `<group>.<statistic>` with no
-    node path - measured. The composition of a *local* one is still unknown, because no capture
-    route reaches a local statistic (issue E-V2).
+    node path - measured. So is the composition of a *local* one, as of 2026-12-10:
+    `<network>.<node>.<group>.<statistic>`, with the annotation column reading "<node> of
+    <network>" (the probe route; issue E-V2 is withdrawn).
 * The scalar text layout is guessed: the scalar parser is deliberately loose (name, then a number)
   and is the least trustworthy part of the module. The vector path is the one to rely on. (The
   module originally drove `op_cvos` here; reading the batch tools' help showed that a batch run
@@ -520,15 +543,21 @@ it.
 
 ---
 
-## 12. The first real runs of the reference simulator (2026-12-09)
+## 12. The first real runs of the reference simulator (2026-12-09, corrected 2026-12-10)
 
 Until this date nothing in this project had ever run the reference simulator: its VM had no C
 compiler, so every `op_runsim` ended in `sim_load_repos_load` ("Error encountered rebuilding
 repository"). With Visual C++ 2005 (VC8) and the Windows SDK headers/libraries installed in the
 VM, the simulator builds its object repository and runs. The facts below were MEASURED, not
-guessed, and replace the corresponding guesses in section 5. The raw exports are kept outside
+guessed, and replace the corresponding guesses in section 5. A second session on 2026-12-10
+re-measured them and **three of them were wrong**: `-probe` does not abort, the summary export is
+not limited to 12 decimals, and a series body can contain rows that are not samples. Each
+correction is marked where it belongs rather than quietly rewritten, because the wrong versions had
+already been acted on. The raw exports are kept outside
 this repository (`~/netlab-oracles/opnet/first-capture/`); only numbers and layout facts belong
-here.
+here. Later captures are in `~/netlab-oracles/opnet/coax-lan-10seeds/` (ten consecutive seeds),
+`coax-lan-spread-seeds/` (ten separated seeds) and `probe-route-fixed/` (the first local statistic
+this project ever captured), each with a README recording its provenance.
 
 ### What was run
 `op_runsim -net_name <project>-<scenario> -record_gstats TRUE -duration 300 -seed 1001
@@ -540,17 +569,35 @@ here.
    output-vector container with no vectors at all (our first run: 700 events, an empty export
    whose only line was the column header). `-record_gstats TRUE` records every global statistic
    regardless of probes and is the setting to use for a capture.
-2. **`-probe <name>` crashed the run** ("program abort -- Invalid Memory Access", package Vos)
-   on the scenario's own shipped probe file. Unresolved; do not pass `-probe` until it is. Global
-   statistics are enough for the cases we compare.
+2. ~~**`-probe <name>` crashed the run**~~ **WRONG, corrected 2026-12-10 - see "The probe route"
+   below.** `-probe` is a result-set *name*, not a path; given a path the run reports a recoverable
+   error, completes and records nothing, and given a name it works and reaches local statistics.
+   The "Invalid Memory Access" abort belongs to item 3 alone.
 3. **`op_cvov -vector_data` crashes the same way when it is asked for every vector** and only
    works when `-vector_patterns "<statistic>"` narrows the selection. `fetch_reference.sh` must
    therefore always pass a pattern, and a case definition may not fall back to `*`.
 4. `op_cvov -vector_header -vector_header_format HOSF#tT-vsmM` does work for all vectors at once.
 
 ### The layouts, as observed
-Both exports are tab-separated with CRLF line endings; simulation times are seconds printed with
-12 digits after the point.
+Both exports are tab-separated with CRLF line endings.
+
+**Numeric precision (measured 2026-12-10, replacing "12 digits after the point" for both forms).**
+`-time_precision` and `-data_precision` take effect on **both** export forms; the converter's
+documented default is 12 decimal digits, which is what an invocation that omits them prints. With
+`-time_precision 17 -data_precision 17`:
+
+| export | observed |
+|---|---|
+| `-vector_data` | 17 significant digits: `105.47965386024579<TAB>0.00005764472264502` |
+| `-vector_header` | 17 significant digits: Sample Mean `0.45951314253055198`, `bus.utilization` `0.38155741993813314` |
+
+The same summary row converted **without** the two options prints `0.459513142531` /
+`0.381557419938` - 12 decimals. So the 12-decimal numbers recorded further down in this section
+(`Ethcoax.Delay (sec)`: Sample Mean `0.002580822527`, Min Time `105.479653860246`) came from the
+exploratory conversion of 2026-12-09, which did not pass the precision options; they are the same
+quantities to 12 decimals, not a precision limit of the summary form. `fetch_reference.sh` passes
+17 for both in every mode, so every capture made through it carries the full precision; the
+precision options are now confirmed by measurement rather than assumed.
 
 `-vector_header` writes one header row naming the columns, then one row per statistic. The format
 letters map to the columns in this order:
@@ -571,8 +618,21 @@ letters map to the columns in this order:
 | `M` | Max Val |
 
 So `-` is the mean and `m` is the minimum value, which confirms the quirk section 5 recorded from
-the tool's own help. A statistic that was never written still gets a row, with `# elements` equal
-to the number of objects that registered it and every other column 0.
+the tool's own help. Blank lines appear between groups of rows and are not rows.
+
+A statistic that was never written still gets a row, and it comes in three measured shapes:
+
+| shape | seen in |
+|---|---|
+| `# elements` = the number of objects that registered it, 0 in every other column | `-record_gstats TRUE`, e.g. `H323.Total Calls` with 11 |
+| `# elements` = 1, every other column EMPTY | `-record_gstats TRUE`, e.g. `Ftp.Download Response Time (sec)` |
+| every column empty, the count included | the probe route, 60 of its 315 rows |
+
+`build_reference` refuses all three by name. The element count is deliberately **not** part of that
+test: a summary export cannot distinguish "registered but never written" from "one sample of value
+0 at t = 0", so a statistic in that position has to be captured as a series, where no samples and
+one sample are different documents. A bucketed vector whose every bucket really is 0 is not caught,
+because its Max Time is the end of the grid rather than 0.
 
 `-vector_data -vector_data_format HOS#` writes, per statistic: one EMPTY line, then the preamble
 lines `Hierarchical name`, `Object`, `Statistic`, `Number of values` (tab, then the value), then
@@ -580,6 +640,24 @@ the column header line `Sim time<TAB>Value`, then one `time<TAB>value` row per s
 format string the preamble additionally carries `Report`, `File`, `Start date`, `Start time` and
 `Annotation` (the date and time print as `unspecified`). The parser must skip the leading empty
 line and must not assume a fixed preamble length.
+
+**A series body has two rows that are not samples** (measured 2026-12-10 on a probe-collected
+vector; the ten event-driven global captures of 2026-12-09 contain neither, which is why the first
+version of the parser rejected a valid export):
+
+* a **bucketed** vector - what a probe collects - is a fixed grid of bucket times rather than a
+  list of events. The example read end to end was 101 points three seconds apart over [0, 300] s.
+* the LAST grid point carries `<time><TAB>Vector end`. It terminates the series and is not a
+  sample. Anything after it is a parse error with a line number.
+* a bucket that received no data in its interval carries `<time><TAB>Undefined`. It is not a sample
+  of value 0 either, and reducing it as one would move every mean towards zero.
+* the declared `Number of values` counts **all three** kinds of row together. The measured example:
+  41 defined buckets + 59 undefined + 1 terminator = 101, which is what the parser's declared-count
+  check now verifies.
+* the converter's own summary columns ignore the undefined buckets. Cross-check on that example:
+  the mean of the 41 defined values is `0.45951314253055198`, which is the Sample Mean of the same
+  statistic in the summary export to all 17 printed digits. That also means `# elements` on a
+  bucketed row is the **grid size**, not the number of samples.
 
 ### The first reference numbers we hold
 From the header export of that run (one row, abbreviated):
@@ -594,7 +672,7 @@ and the matching data export carries all 1674 (time, value) pairs. This is the s
 into reference numbers, and the window convention of section 5 (half-open at the top on our side,
 closed on theirs) applies to the Min/Max Time columns above.
 
-### A second thing that is a path and a thing that is not
+### Two things that are names and not paths
 
 `-ov_file` is a result-set **name**, resolved against the model directory (`mod_dirs`), not a path.
 Given a path the run completes normally - banner, event count, "Simulation Completed" - and writes
@@ -606,20 +684,43 @@ through the share. Each seed then deletes its own container, log and tables: the
 the only directory the simulator looks in, and a seed list would otherwise fill it with one result
 set per seed.
 
-### What `-record_gstats TRUE` actually gives you
+`-probe` is a result-set **name** too, and this is the correction of 2026-12-10 that matters
+most on this branch. The 2026-12-09 entry above said `-probe` aborted the run with "Invalid Memory
+Access"; it does not. Re-running the exact reproduction that was written down
+(`-duration 300 -seed 1001 -probe "<op_models>\LANs-coaxial_ethernet.pb.m"`, nothing else changed)
+prints
 
-**Global statistics only.** All 37 names in the real export are of the form
-`<group>.<statistic>` - `Ethcoax.Delay (sec)`, `TCP.Segment Delay (sec)`, `Ftp.Upload Response
-Time (sec)`, `IP.Number of Hops`, ... - with no node path anywhere. Not one per-module name. Since
-`-probe`, the route that collects a probe file's own vectors, aborts the run, **a statistic a model
-registers locally has no capture route today.**
+    <<< Recoverable Error >>> Unable to read result collection file (<the path>)
+    T (0), EV (-), MOD (NONE), PROC (sim_load_models)
 
-That is the single biggest constraint on what a case can compare, and it is not a tooling detail.
+and then completes normally - 319,787 events, "Simulation Completed", 0.08 s - having recorded
+nothing. The same run with `-probe LANs-coaxial_ethernet` works. So the failure mode of a path is
+silence after a paid-for simulation, exactly like `-ov_file`, and `fetch_reference.sh` refuses a
+`-probe` argument that carries a directory separator, a drive letter or the `.pb.m` extension
+before anything is run. The "Invalid Memory Access" abort is real but belongs to the converter
+asked for every vector (item 3 above), which does reproduce.
+
+### What each recording route actually gives you
+
+| route | rows | names |
+|---|---|---|
+| `-record_gstats TRUE` | 37 | `<group>.<statistic>` only: `Ethcoax.Delay (sec)`, `TCP.Segment Delay (sec)`, `Ftp.Upload Response Time (sec)`, `IP.Number of Hops`, ... - no node path anywhere, not one per-module name |
+| `-probe <name>` | 315 | the above plus **local** ones: `<network>.<node>.<group>.<statistic>`, e.g. `<network>.<node>.Ethcoax.Deference Time (sec)` (mean 0.45951314253055198), `<network>.<node>.Ethcoax.Collision Count`, `<network>.<node>.Ethcoax.Transmission Attempts`, and link statistics `<network>.<link>.bus.utilization` (mean 0.38155741993813314) and `<network>.<link>.bus.throughput (bits/sec)` (38050.933333333327) |
+
+So a local statistic **does** have a capture route, and the composition of its hierarchical name is
+measured rather than guessed: `<network>.<node>.<group>.<statistic>`, with the Annotation column
+reading `<node> of <network>`. What is **not** measured is whether a probe can be configured to
+record every sample instead of a bucket grid; the one probe-collected vector read end to end was a
+grid (above). Until that is measured, a local statistic captured this way cannot be reduced with
+the same arithmetic as our own sample series.
+
 Reading the installed coax MAC shows it registers twelve statistics `OPC_STAT_LOCAL` and exactly
 one of them, `Ethcoax.Delay (sec)`, a second time `OPC_STAT_GLOBAL`. Our module makes the same
-split, which is a fidelity check that passed - but it means one capturable number per coax
-scenario. `StatTarget::opnet_unreachable` records that per statistic, so a case can still compare a
-local number against theory and say honestly why it has no captured counterpart.
+split, which is a fidelity check that passed. The 2026-12-09 conclusion drawn from it - "one
+capturable number per coax scenario" - is **withdrawn**: the probe route reaches the other eleven.
+`StatTarget::opnet_unreachable` stays in the case API for a statistic the reference simulator does
+not register at all, but no shipped case needs it any more, and the three coax-MAC statistics that
+carried it now carry the pattern they will be captured with.
 
 ### Ten seeds, end to end
 
@@ -630,18 +731,23 @@ and the reference file are kept outside the repository, in
 `~/netlab-oracles/opnet/coax-lan-10seeds/`; the numbers below are the result, reduced over the
 window [110, 300) s with our own reductions:
 
-| seed | samples | mean delay (s) | frames/s |
-|---|---|---|---|
-| 1001 | 1674 | 0.0028971072930968 | 7.04 |
-| 1002 | 1865 | 0.0027739044095896 | 7.88 |
-| 1003 | 1547 | 0.0027144516752796 | 6.37 |
-| 1004 | 2336 | 0.0040673168481841 | 10.55 |
-| 1005 | 2466 | 0.0054895058999481 | 11.04 |
-| 1006 | 2923 | 0.0061648000850910 | 13.42 |
-| 1007 | 3429 | 0.0062441640224361 | 16.26 |
-| 1008 | 4041 | 0.0064205799027422 | 19.51 |
-| 1009 | 1350 | 0.0027126703546314 | 5.32 |
-| 1010 | 1496 | 0.0027956588715165 | 6.10 |
+Both sample columns are given, because they are different numbers and mixing them made this table
+unreproducible once: the delay and the frame rate are the window's, while the whole-run count is
+what the export's own `Number of values` says. `frames/s` is the in-window count divided by the
+190 s window, so only the middle column divides out.
+
+| seed | samples in [110, 300) | samples (whole run) | mean delay (s) | frames/s |
+|---|---|---|---|---|
+| 1001 | 1338 | 1674 | 0.0028971072930968 | 7.04 |
+| 1002 | 1497 | 1865 | 0.0027739044095896 | 7.88 |
+| 1003 | 1210 | 1547 | 0.0027144516752796 | 6.37 |
+| 1004 | 2004 | 2336 | 0.0040673168481841 | 10.55 |
+| 1005 | 2097 | 2466 | 0.0054895058999481 | 11.04 |
+| 1006 | 2550 | 2923 | 0.0061648000850910 | 13.42 |
+| 1007 | 3090 | 3429 | 0.0062441640224361 | 16.26 |
+| 1008 | 3706 | 4041 | 0.0064205799027422 | 19.51 |
+| 1009 | 1011 | 1350 | 0.0027126703546314 | 5.32 |
+| 1010 | 1159 | 1496 | 0.0027956588715165 | 6.10 |
 
 Mean over the ten runs: **4.228 ms**, standard deviation 1.659 ms (39.2 % of the mean), standard
 error 0.525 ms, 95 % confidence interval ±1.19 ms. The per-seed values span 2.713 ms to 6.421 ms, a
@@ -653,6 +759,53 @@ around. A single replication of this scenario could have reported a mean MAC del
 had been declared "1:1 agreement" or "15 % disagreement" from one run of each side would have been
 measuring the seed. The harness refuses a single replication by design, and that refusal has now
 been justified with the reference simulator's own numbers rather than with an argument.
+
+### Are consecutive seeds independent replications? (measured 2026-12-10)
+
+The confidence interval above assumes independent replications, and the ten seeds are consecutive.
+In the table the per-seed means rise monotonically across six consecutive seeds, 1003 to 1008
+(2.71, 4.07, 5.49, 6.16, 6.24, 6.42 ms), with the offered frame rate rising with them. Under an iid
+assumption a monotone run that long in ten values has probability of order 1 %, so it is worth one
+cheap check rather than an argument - and ten more runs of this scenario cost under two minutes.
+
+Ten **widely separated** seeds (1, 9001, 17001, ..., 73001), same scenario, same 300 s, same
+window, captured through the same script (`~/netlab-oracles/opnet/coax-lan-spread-seeds/`):
+
+| seed | samples in window | mean delay (s) | frames/s |
+|---|---|---|---|
+| 1 | 1409 | 0.0027921716 | 7.42 |
+| 9001 | 1354 | 0.0028491716 | 7.13 |
+| 17001 | 1042 | 0.0027352044 | 5.48 |
+| 25001 | 1426 | 0.0028522987 | 7.51 |
+| 33001 | 1323 | 0.0027165125 | 6.96 |
+| 41001 | 1284 | 0.0028309165 | 6.76 |
+| 49001 | 1011 | 0.0025519061 | 5.32 |
+| 57001 | 3386 | 0.0068777152 | 17.82 |
+| 65001 | 2902 | 0.0064550922 | 15.27 |
+| 73001 | 2361 | 0.0053744369 | 12.43 |
+
+| | consecutive 1001-1010 | separated 1-73001 |
+|---|---|---|
+| mean | 4.228 ms | 3.804 ms |
+| sd | 1.659 ms (39.2 %) | 1.720 ms (45.2 %) |
+| standard error | 0.525 ms | 0.544 ms |
+| 95 % CI (t, 9 df) | ±1.19 ms | ±1.23 ms |
+| longest monotone run | **6** | **2** |
+| lag-1 serial correlation, seed order | +0.557 | +0.555 |
+| mean delay vs offered frame rate | r = +0.934 | r = +0.986 |
+
+Conclusion: **no seed-stream dependence is detectable, and the harness keeps `seed_range()`.** The
+monotone run of six does not recur with separated seeds (longest run 2), so it was a coincidence of
+ordering. The lag-1 correlation is *the same* in a set whose consecutive seeds are 8000 apart as in
+the consecutive set, which is the decisive point: at n = 10 that estimator is dominated by the
+shape of the distribution (a few seeds give two to three times the load of the rest) and cannot
+distinguish an ordering effect at all.
+
+What the two sets agree on is the thing that matters for every future comparison: this scenario's
+answer is almost entirely set by the offered load its random traffic mix happens to produce
+(r = +0.93 and +0.99), that load varies by a factor of 3.3 to 3.7 between seeds, and the mean of
+ten runs therefore carries a ±28-32 % interval. That is a property of the scenario, not of the seed
+stream, and it is the reason a comparison needs 20-30 replications on both sides.
 
 ### What this capture is *not*
 
@@ -674,9 +827,19 @@ Cross-checks that now hold on real data:
 * the series export of a statistic and the summary export of the same run agree exactly: 1674
   samples over [105.479653860246, 288.600057677434] s from both the short (`HOS#`) and the default
   (`HOSRFdha#`) preamble form, and the mean we compute from the series equals the converter's own
-  `Sample Mean` column to all twelve printed digits (0.002580822527), as do its Min Val and Max Val.
-* a summary row for a statistic that was registered but never written - `# elements` equal to the
-  number of objects that registered it and 0 in every other column - is refused by name instead of
-  becoming a reference value of 0.
-* three excerpts of the real exports are checked in as parser fixtures
-  (`tests/data/export_real_*.txt`): numbers only, with their provenance inside each file.
+  `Sample Mean` column to all twelve printed digits it carried (0.002580822527), as do its Min Val
+  and Max Val. (That comparison is 12 digits because the 2026-12-09 summary export was converted
+  without the precision options; at 17 both forms print 17 significant digits.)
+* every measured shape of a summary row for a statistic that was registered but never written is
+  refused by name instead of becoming a reference value of 0 - including the single-object shapes,
+  which the first version let through: `# elements` 1 with empty columns reported the misleading
+  "the export has no sample-mean column", and `# elements` 1 with literal zeros became a confident
+  0. A single object is the common case (one server, one router), not an edge case.
+* a probe-collected (bucketed) series parses: `Undefined` buckets are counted and never reduced as
+  zeros, the `Vector end` terminator ends the series and is a named parse error anywhere else, and
+  the declared element count is checked against samples + undefined + terminator.
+* five excerpts of the real exports are checked in as parser fixtures
+  (`tests/data/export_real_*.txt`, `export_bad_vector_end_midway.txt`): numbers only, with their
+  provenance inside each file. The bucketed one carries our own network and node names - the
+  layout and the numbers are measured, the example project's object names are its model content
+  and are not reproduced.

@@ -124,11 +124,14 @@ output instead of against help text. What came out of it:
   the exact branch of the verdict rule onto a meaningless t-test. Fixed.
 
 **Still nothing is validated against the reference simulator**, and the reason is no longer the VM.
-It is that none of the ~45 shipped example scenarios can be reproduced with today's modules (they
-all drive traffic from the application/profile framework or from a self-similar raw generator; none
-uses `ethcoax_station` or `bursty_source`), and no scenario of ours exists on its side. On top of
-that, only *global* statistics can be captured at all, and the coax MAC has exactly one. The three
-obstacles are written up as issues E-V1, E-V2 and E-V3 in `sim/docs/ethernet.md`.
+It is that none of the **398** shipped example scenarios can be reproduced with today's modules
+(measured 2026-12-10: none uses `ethcoax_station` or `bursty_source`; the one that uses the coax
+station models drives them from the application/profile framework; the eight with raw generators
+sit on hubs and switches, not a coax bus), and no scenario of ours exists on its side. That is
+issue E-V1 in `sim/docs/ethernet.md`, and it is now the **only** one of the three: E-V2 ("only
+global statistics can be captured") and E-V3 ("`-probe` aborts the run") were measured wrong on
+2026-12-10 and are withdrawn - `-probe` takes a result-set *name*, not a path, and it reaches local
+statistics under `<network>.<node>.<group>.<statistic>`.
 
 Captured oracles live outside the repository in `~/netlab-oracles/opnet/`
 (`first-capture/`, `coax-lan-10seeds/` with its ten staging files and the reference file built from
@@ -143,8 +146,11 @@ them). Nothing of the reference simulator is in the repo.
    the console, `~/bin/vmstep` photographs it). Then `netlab-validate capture-reference
    eth-coax-bus-csmacd` writes the first real `opnet.ref` and the first real verdict. Everything
    else for that is already in place and tested.
-2. **Debug issue E-V3** (`-probe` aborting the run). It is worth real effort: it is what stands
-   between us and every *local* statistic of every model, which is most of what a 1:1 claim needs.
+2. **Measure the probe's capture mode.** The probe route works and reaches every local statistic
+   (E-V3 withdrawn), but the one probe-collected vector read end to end came back as a bucket grid
+   (one value every 3 s, empty buckets printed `Undefined`) rather than the raw sample series.
+   Whether a probe can be set to record every sample decides whether a local statistic can be
+   reduced with the same arithmetic as ours. That is the next reference-side question.
 3. Wave 4: routing protocols (OSPF, RIP, BGP, then IS-IS, EIGRP, MPLS, multicast) through the
    route-installation interface the ip module exposes.
 4. Wave 5: ATM/Frame Relay/wireless, Qt 6 desktop UI, then SDN (S1 OpenFlow switch model,

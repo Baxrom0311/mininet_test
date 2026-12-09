@@ -19,7 +19,9 @@ every step here is a command string:
    its output-vector container. Three measured details, each of which cost a wasted run:
    `-ov_file` is a result-set **name** resolved against the model directory and not a path (given
    a path the run completes and writes nothing); `-record_gstats TRUE` is what makes it record
-   anything at all, and it records **global statistics only**; `-probe <file>` aborts the run.
+   anything at all, and it records **global statistics only**; `-probe` is a result-set **name**
+   too (given a path the run reports a recoverable error, completes and records nothing), and it
+   is the route that reaches the statistics a model registers locally.
 2. `cd <model dir> && op_cvov -m <name> -vector_data -vector_data_format HOS#
    -vector_patterns "<statistic>" -output_file_path <path>` converts that container to
    tab-separated text. `-m` is a *base* name, also without a directory or extension. The pattern
@@ -71,10 +73,12 @@ how the command construction is tested without a VM
   check the converter's own column labels against the declared format, so a layout that does not
   match is a parse error with a line number rather than numbers read out of the wrong column, and
   three of the fixtures are excerpts of real exports.
-* What is still inferred rather than measured: the hierarchical name of a **local** (per-module)
-  statistic. No capture route reaches one, because `-record_gstats TRUE` records only globals and
-  the probe route aborts the run (`sim/docs/ethernet.md`, issues E-V2 and E-V3). A global
-  statistic's name is measured: `<group>.<statistic>`, with no node path.
+* Both hierarchical name shapes are measured: a **global** statistic is `<group>.<statistic>` with
+  no node path (`-record_gstats TRUE`, 37 rows), a **local** one is
+  `<network>.<node>.<group>.<statistic>` with the annotation `<node> of <network>` (`-probe <name>`,
+  315 rows on the same scenario). What is still unmeasured is whether a probe can record every
+  sample instead of a bucket grid - the one bucketed series read end to end prints `Undefined` for
+  an empty bucket and ends with a `Vector end` row (`sim/docs/validation.md` section 12).
 * A scenario of ours has to exist in the reference simulator before a case can be captured. The
   case definitions carry the description of the scenario to build in their `opnet_note`.
 * Nothing from the VM except numbers may enter this repository: no model, no project, no result

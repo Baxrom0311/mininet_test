@@ -37,7 +37,7 @@ would be replaced by `ModelKind::Nlm` and a path.
 | `start_s` | 0.1 | the first frame leaves after the model has settled; station *i* starts one slot later than station *i-1*, which is what staggers the streams. |
 | `duration_s` / `warmup_s` | 100 / 10 | the measurement window [10, 100) s holds 36000 frames, which is plenty for an exact quantity; the warm-up only has to clear the start transient. |
 | `seeds` | 5001-5003 | the operating point is deterministic, so three seeds are there to *prove* that (they come out bit-identical) rather than to average anything - the same reason the point-to-point case uses three. |
-| `partitions` / `threads` | 1 / 1 | a bus medium and its taps share state and must share a partition, so this case is single-partition by construction. `netlab-validate determinism` still runs it over 1/2/4 partitions x 1/2/4/8 threads and gets identical numbers in all seven configurations. |
+| `partitions` / `threads` | 1 / 1 | a bus medium and its taps share state and must share a partition, so this case is single-partition by construction, and the runner reports that (`RunOutcome::partitions` = 1) instead of silently dropping the requested count. `netlab-validate determinism` asks for seven configurations and reports the four that can actually differ: **one partition at 1/2/4/8 threads**, with identical numbers in all four. It cannot report partition coverage for this case, because there is none to have. |
 
 ## Why this operating point and not a loaded one
 
@@ -59,8 +59,9 @@ through a parameter edit while the analytic reference quietly stays the same.
 
 To reach the loaded point later: lower `interval_s` towards `stations * frame_time` (about 0.5 ms
 for these parameters). `Ethcoax.Collision Count` and `Ethcoax.Transmission Attempts` become the
-interesting numbers; both are *local* statistics on the reference side, so that case needs issue
-E-V3 (`sim/docs/ethernet.md`) fixed first.
+interesting numbers; both are *local* statistics on the reference side, so that case is captured
+through the probe route (`-probe <name>`, `sim/docs/ethernet.md` issue E-V2) rather than through
+`-record_gstats TRUE`.
 
 ## The four numbers
 
@@ -76,17 +77,28 @@ checked-in `analytic.ref` cannot drift away from the derivation.
 
 ## The reference side
 
-Only the first of the four can be captured today: the installed coax MAC registers
-`Ethcoax.Delay (sec)` both locally and globally and the other ten statistics locally only, a batch
-run records global statistics only, and the probe route aborts the run. The other three are marked
-`opnet_unreachable` with that reason. See `sim/docs/ethernet.md` issues E-V2 and E-V3.
+All four can be captured, by two different routes (measured 2026-12-10; the first version of this
+file said only the delay could be, because `-probe` was believed to abort the run):
+
+* `Ethcoax.Delay (sec)` is registered both locally and globally by the installed coax MAC, so
+  `-record_gstats TRUE` collects it under the bare name `Ethcoax.Delay (sec)`;
+* the other three are `OPC_STAT_LOCAL` only, and the probe route collects them under
+  `<network>.<node>.Ethcoax.<statistic>` - which is where their patterns come from.
+
+One caveat is open: the one probe-collected vector read end to end was a bucket grid (a value every
+3 s, empty buckets printed `Undefined`) rather than the raw sample series, so whether these three
+reductions apply unchanged on the reference side depends on the probe's capture mode. See
+`sim/docs/ethernet.md` issue E-V2 and `sim/docs/validation.md` section 12.
 
 ### The scenario to build
 
-None of the ~45 shipped example scenarios can stand in for this one (issue E-V1): they all drive
-their traffic from the application/profile framework or from a self-similar raw generator, and a
-search of the whole example-network directory finds no scenario using `ethcoax_station` or
-`bursty_source` at all. So the scenario has to be built once, in the GUI, inside the VM:
+None of the shipped example scenarios can stand in for this one (issue E-V1). Measured 2026-12-10:
+the example-network directory holds **398** `<project>-<scenario>.nt.m` files, not one of which
+uses `ethcoax_station` or `bursty_source`; the only one that uses the coax station models at all
+drives them from the application/profile framework; and the eight that do drive plain
+`ethernet_station`/`ethernet_station_adv` nodes from the raw traffic generator put them on 10BaseT
+links into hubs and switches, which is a different MAC, a different statistic group and no tap
+geometry. So the scenario has to be built once, in the GUI, inside the VM:
 
 1. a new project and scenario, empty, office scale, with the ethcoax technology enabled;
 2. Topology -> Rapid Configuration -> **Bus**, node model `ethcoax_station`, bus link model
