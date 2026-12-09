@@ -290,12 +290,25 @@ struct Fixture {
         return t;
     }
 
+    // The per-packet interface measurements the indication ICI carries (spec 7.3, 15.2).
+    static IfaceSample sample(double speed, double load, double reliability = 1.0, double mtu = 1500) {
+        IfaceSample s;
+        s.iface_speed = speed;
+        s.iface_load = load;
+        s.iface_reliability = reliability;
+        s.iface_mtu = mtu;
+        s.valid = true;
+        return s;
+    }
+
     // Delivers an Update / Query / Reply from `src` on `intf`.
-    void receive(Opcode op, std::int32_t intf, std::string_view src, std::vector<RouteTlv> tlvs) {
+    void receive(Opcode op, std::int32_t intf, std::string_view src, std::vector<RouteTlv> tlvs,
+                 IfaceSample s = {}) {
         RxMessage rx;
         rx.opcode = op;
         rx.src_addr = addr(src);
         rx.iface_received = ifaces[static_cast<std::size_t>(intf)].addr;
+        rx.sample = s;
         rx.tlvs = std::move(tlvs);
         rx.total_bits = kPacketHeaderSize + kInternalRouteTlvSize * rx.tlvs.size();
         const RxPrepared r = eng->prepare_receive(rx);

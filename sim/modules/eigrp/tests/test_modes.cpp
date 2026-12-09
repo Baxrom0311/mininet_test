@@ -122,13 +122,19 @@ TEST_CASE("19.25 stub routing is inert by default and suppresses queries when sw
         REQUIRE(f.host.sent.back().params.has_value());
         CHECK_FALSE(f.host.sent.back().params->has_stub);
     }
-    SECTION("switched on: the Hello carries the Stub TLV's flags") {
+    SECTION("switched on: the Hello carries the Stub TLV's flags, and grows by its size") {
         Fixture f = build(true, stub_flag::connected | stub_flag::summary);
         f.eng->hello_send(0, false);
         REQUIRE_FALSE(f.host.sent.empty());
         REQUIRE(f.host.sent.back().params.has_value());
         CHECK(f.host.sent.back().params->has_stub);
         CHECK(f.host.sent.back().params->stub_flags == (stub_flag::connected | stub_flag::summary));
+        CHECK(f.host.sent.back().total_bits == kPacketHeaderSize + kParametersTlvSize + kStubTlvSize);
+        // Without the mode the Hello is the reference's 256 bits.
+        Fixture g = build(false, stub_flag::connected);
+        g.eng->hello_send(0, false);
+        REQUIRE_FALSE(g.host.sent.empty());
+        CHECK(g.host.sent.back().total_bits == 256);
     }
     SECTION("switched on: a stub neighbour is never queried") {
         Deviations dev;

@@ -71,7 +71,11 @@ std::uint64_t tlv_bits(const RouteTlv& t, bool rfc_external_tlv) {
 
 std::uint64_t message_bits(const OutMessage& m, bool rfc_external_tlv) {
     std::uint64_t bits = kPacketHeaderSize;
-    if (m.params) bits += kParametersTlvSize;
+    if (m.params) {
+        bits += kParametersTlvSize;
+        // Only in `stub_routing` mode: RFC 7868's Stub TLV rides with the Parameters TLV (19.25).
+        if (m.params->has_stub) bits += kStubTlvSize;
+    }
     for (const RouteTlv& t : m.tlvs) bits += tlv_bits(t, rfc_external_tlv);
     return bits;
 }

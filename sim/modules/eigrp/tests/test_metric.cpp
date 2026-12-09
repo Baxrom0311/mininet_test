@@ -223,6 +223,32 @@ TEST_CASE("21.5 metric accumulation over a three-router chain", "[eigrp][metric]
     REQUIRE(d1->routes.front().hopcount == 2);
 }
 
+TEST_CASE("7.3 the receiving interface's load and reliability come off the ICI",
+          "[eigrp][metric]") {
+    // The components the indication ICI carries are scaled into 0..255 and are what the route's
+    // own metric is computed from; with the default K values they are invisible, so K2 and K4/K5
+    // are turned on here to make them visible.
+    AsConfig cfg;
+    cfg.auto_summary = false;
+    cfg.k.k2 = 1;
+    Fixture f{{iface(0, "10.0.0.1", 24, 10'000'000.0)}, cfg};
+    f.start();
+    f.discover(0, "10.0.0.2");
+    // Half the link's capacity is in use, so the load is floor(0.5 * 255) = 127.
+    f.receive(Opcode::Update, 0, "10.0.0.2",
+              {Fixture::tlv("172.16.9.0", 24, "10.0.0.2", 1000.0, 0.0, 0.0)},
+              Fixture::sample(10'000'000.0, 5'000'000.0, 1.0, 1500));
+    const Destination* d = f.dest("172.16.9.0/24");
+    REQUIRE(d != nullptr);
+    CHECK(d->routes.front().m.load == 127.0);
+    CHECK(d->routes.front().m.reliability == kMaxReliability);
+    CHECK(d->routes.front().m.mtu == 1500.0);
+    const double expect = std::floor((1000.0 + 1000.0 / (256.0 - 127.0) + 100.0) * 256.0);
+    CHECK(d->routes.front().cost == expect);
+    // The interface's own record was refreshed by the same recomputation (spec 7.3, 19.26).
+    CHECK(f.eng->interfaces().at(0).metric.load == 127.0);
+}
+
 TEST_CASE("21.37-21.38 offset lists", "[eigrp][metric][acceptance]") {
     SECTION("21.37 an inbound offset raises the cost by itself and the delay by offset/256") {
         AsConfig cfg;
