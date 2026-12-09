@@ -98,11 +98,20 @@ deviation 20.26 for why a partition-independent run cannot write it.
 4. registers `subscribe_events(module)` and is then invoked with a forced remote interrupt
    carrying one of the observer codes −9001…−9004; `last_event()` names the code, the interface
    index and the time. `set_link_state(iface, up)` does the same work from inside the node.
-5. may register `set_redistribution_sink(proto, source_id, sink)` to see every
-   ADD/UPDATE/WITHDRAW the table makes, and drop it again with
-   `clear_redistribution_sink(proto, source_id)`. Each protocol instance has its own
-   subscription, so two protocols in one node both see the whole sequence; the sinks are called
-   in (protocol, source_id) order.
+5. may call `register_routing_process(proto, source_id, redist_sources)` to be told about the
+   table's ADD/WITHDRAW/UPDATE/UPDATE_DIRECT changes, and `unregister_routing_process(proto,
+   source_id)` to stop. Each change reaches the process as its own **process interrupt** with
+   code `kCodeRedistribute` (−100) carrying an `ip_ext_route` ICI, whose single `redist info`
+   attribute holds {entry copy, redistribution type, table}; the receiving protocol reads it with
+   `redist_info_of_current_interrupt()` and frees it with `Fib::redist_info_destroy`. A callback
+   would run inside the installing protocol's own call; the interrupt is a separate event at the
+   same simulation time, and the difference is observable in the event order.
+
+   `redist_sources` is the set of source protocols that process redistributes **from**, and it is
+   the filter the standalone FIB has no redistribution matrix to compute: a change to a route of
+   any other protocol builds no payload, creates no ICI and schedules no event for that process.
+   It defaults to empty, so a protocol that has not configured redistribution is never
+   interrupted. The processes are walked in ascending (protocol, source_id) order.
 
 A protocol that wants a datagram to leave by one named interface (a hello, an IS-IS PDU) sets
 `out_intf_index` in the `ip_encap_req_v4` ICI: IP then bypasses the lookup, takes the destination
