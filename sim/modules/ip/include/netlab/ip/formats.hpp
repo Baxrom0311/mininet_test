@@ -1,7 +1,7 @@
 #pragma once
 // Packet and ICI formats of the IP layer (spec 4 and 5) plus a typed view of the IPv4 header.
 //
-// Mapping note (deviation from OPNET, recorded in sim/docs/spec-ip-icmp.md section 20.22):
+// Mapping note (deviation from OPNET, recorded in sim/docs/spec-ip-icmp.md section 20.23):
 // OPNET's `ip_dgram_v4` keeps the modelled header in ONE structure field of 160 bits and the
 // payload in a `data` packet field. Our packet module has no structure fields, so the header
 // fields are named fields of the format and the payload is the *encapsulated* packet. The

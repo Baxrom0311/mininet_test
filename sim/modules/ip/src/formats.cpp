@@ -91,7 +91,7 @@ void register_formats(packet::FormatRegistry& reg) {
              FieldDef::int_("multicast_application_port", 32), FieldDef::int_("out_intf_index", 32),
              FieldDef::int_("src_mac_addr", 64)}));
     // `rte_info_fields` is a handle into the module's routing-record pool, not a pointer
-    // (spec 20.23): pointer values must never influence results.
+    // (spec 20.24): pointer values must never influence results.
     add(ici(fmt_name::rte_ind_v4, {FieldDef::int_("rte_info_fields", 64)}));
     add(ici(fmt_name::arp_req_v4, {FieldDef::int_("next_addr", 64), FieldDef::int_("minor_port", 32),
                                    FieldDef::int_("src_mac_addr", 64), FieldDef::int_("destroy_after_arping", 32)}));

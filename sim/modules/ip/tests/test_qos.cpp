@@ -313,7 +313,7 @@ TEST_CASE("RED drops with probability (avg-min)/(max-min)/denominator") {
 }
 
 TEST_CASE("RED with CE marking never drops: an ECT packet is marked, a non-ECT one is not") {
-    // Spec correction 20.24: OPNET clears the drop decision whenever CE marking is enabled, so a
+    // Spec correction 20.22: OPNET clears the drop decision whenever CE marking is enabled, so a
     // non-ECT packet is enqueued unmarked instead of being dropped (RFC 3168 asks for a drop).
     QueueProfile p = default_profile_fifo();
     p.aggregate_limit = 100000;

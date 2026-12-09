@@ -65,7 +65,7 @@ struct RteInfo {
 };
 
 // Routing records live in a slab addressed by handle, never by pointer: a pointer value must
-// never influence a result (spec 20.23, CONTRACT determinism rules).
+// never influence a result (spec 20.24, CONTRACT determinism rules).
 class RteInfoPool {
 public:
     std::int64_t create();

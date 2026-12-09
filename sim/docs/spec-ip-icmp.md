@@ -1672,6 +1672,14 @@ the buffer package on enqueue/dequeue; not recorded in Efficiency Mode.
     background traffic. A multicast datagram is dropped with "Routing Blackhole"; the other
     features are simply absent. Acceptance tests 18, 19 and the multicast clauses of 10 and 14
     are not reproduced.
+32. **Attribute-layout and engine mappings** (our build): the QoS columns live in the
+    `Interface Information` rows rather than a separate `ip qos parameters` compound (both are per
+    interface); a queue's classification criteria and RED rows are compact strings in one column
+    instead of further nested compounds; ping demands are rows of a module attribute
+    `Ping Traffic`, because our process engine has no demand-flow objects; an interface's streams
+    may be given explicitly in its row as well as discovered from the stream's `ip addr index`
+    attribute; and `ip_output_iface`'s `init2` state is forced, because there is no memory pool to
+    wait for (our interface configuration is complete at initialisation).
 
 ---------------------------------------------------------------------------------------------------
 

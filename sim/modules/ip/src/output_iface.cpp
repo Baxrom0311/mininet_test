@@ -18,7 +18,7 @@ const FsmDef& IpOutputIface::table() {
             {"init", true, "do_init", "", "reads the shared memory and the interface index"},
             // OPNET's init2 blocks until the routing child hands over the memory pool; our
             // interface configuration is complete at initialisation, so it is forced here
-            // (deviation 20.22).
+            // (deviation 20.32).
             {"init2", true, "allocate_buffers", "", "creates the queues and the queue-management object"},
             {"idle", false, "", "idle", "enqueues arriving packets and paces departures"},
         };

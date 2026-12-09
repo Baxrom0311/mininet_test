@@ -329,7 +329,7 @@ EnqueueVerdict QueueManager::enqueue(packet::Packet pk, const PacketInfo& info, 
         } else if (q.cfg.red != RedMode::None && red_drop(q, info, u)) {
             if (q.cfg.red_params.ce_marking) {
                 // With CE marking on, a selected packet is never dropped; an ECT packet is
-                // marked, a non-ECT packet is enqueued untouched (spec 14.3, correction 20.24).
+                // marked, a non-ECT packet is enqueued untouched (spec 14.3, correction 20.22).
                 verdict = info.ect ? EnqueueVerdict::AcceptMarkCe : EnqueueVerdict::Accept;
             } else {
                 verdict = EnqueueVerdict::Drop;

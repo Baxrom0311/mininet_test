@@ -3,7 +3,7 @@
 // reader so that a configuration round-trips through the attribute store exactly as the model
 // sees it. The process model itself only ever reads attributes.
 //
-// Deviations from OPNET's attribute layout, recorded in sim/docs/spec-ip-icmp.md 20.22:
+// Deviations from OPNET's attribute layout, recorded in sim/docs/spec-ip-icmp.md 20.32:
 //  * the QoS columns live in the `Interface Information` rows instead of a separate
 //    `ip qos parameters` compound (both are per interface, so the information is the same);
 //  * an interface's input/output stream is given explicitly ("in stream" / "out stream")
