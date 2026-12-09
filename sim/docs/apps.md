@@ -107,7 +107,7 @@ down, in the TPAL session send and receive rates.
 
 ## Tests
 
-`ctest -R netlab_apps_tests` (121 test cases). Acceptance tests 7, 8 and 10 to 31 of spec section
+`ctest -R netlab_apps_tests` (59 test cases, 1411 assertions). Acceptance tests 7, 8 and 10 to 31 of spec section
 19 are covered (items 1-6 and 9 belong to the `udp` module), plus the shipped configuration tables,
 the attribute round trip through the three configuration objects, distribution checks with fixed
 seeds against closed forms (exponential interarrivals and sizes, the duty cycle of a
