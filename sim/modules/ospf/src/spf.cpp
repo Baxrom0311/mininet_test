@@ -410,7 +410,13 @@ void summary_lsa_generate(OspfRouter& router) {
 // internal to the OSPF table (recorded in sim/docs/ospf.md).
 void push_into_ip(OspfRouter& router) {
     OspfModuleData& md = *router.module_data;
-    if (!md.ip.attached()) return;
+    if (!md.ip.attached()) {
+        // The two-version swap is the routing table's own bookkeeping and must happen even when
+        // there is no IP module to push into (a unit fixture, or a node whose IP is absent).
+        router.table.current = router.table.next;
+        router.table.next.clear();
+        return;
+    }
     auto same = [](const RteEntry& a, const RteEntry& b) {
         return a.cost == b.cost && a.path_type == b.path_type && a.path_list == b.path_list;
     };
