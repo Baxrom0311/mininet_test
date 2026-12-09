@@ -45,6 +45,7 @@ inline constexpr std::uint64_t kNoOwner = ~std::uint64_t{0};  // Attrs::stamp_ow
 struct Attrs {
     double priority = 0;
     SimTime stamp_time{};
+    SimTime queue_time = SimTime::max();  // when a queue last took it in (max = never queued)
     std::uint64_t stamp_owner = kNoOwner;
     std::uint64_t creator = kNoOwner;
     bool operator==(const Attrs&) const = default;

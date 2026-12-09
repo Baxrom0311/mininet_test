@@ -52,6 +52,7 @@ QIns Subqueue::insert(packet::Packet pk, std::int32_t pos, double priority, SimT
             }
             idx = static_cast<std::size_t>(pos);
     }
+    pk.attrs_mut().queue_time = now;
     q_.insert(q_.begin() + static_cast<std::ptrdiff_t>(idx), Entry{std::move(pk), now, priority});
     bits_ += sz;
     bits_in_ += sz;

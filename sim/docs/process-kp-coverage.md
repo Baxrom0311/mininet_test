@@ -6,303 +6,339 @@ Status: **implemented** = same name and observable semantics; **adapted** = C++-
 
 | status | count |
 |---|---|
-| implemented | 177 |
+| implemented | 206 |
 | adapted | 39 |
 | partial | 4 |
-| unimplemented | 72 |
-| total | 292 |
+| unimplemented | 77 |
+| total | 326 |
 
-| family | procedure | status | note |
-|---|---|---|---|
-| kp | `op_kp_in_context` | adapted | our addition: true inside an invocation on this thread |
-| kp | `op_kp_module` | adapted | our addition: current ProcessorModule |
-| kp | `op_kp_network` | adapted | our addition: current Network |
-| kp | `op_kp_module_of` | adapted | our addition: module by objid |
-| intrpt | `op_intrpt_type` | implemented |  |
-| intrpt | `op_intrpt_code` | implemented |  |
-| intrpt | `op_intrpt_strm` | implemented | WrongInterrupt unless stream/access |
-| intrpt | `op_intrpt_stat` | implemented | WrongInterrupt unless stat |
-| intrpt | `op_intrpt_stat_value` | adapted | our addition: value carried by the stat interrupt |
-| intrpt | `op_intrpt_source` | implemented | module objid; node objid for fail/recover |
-| intrpt | `op_intrpt_ici` | implemented | nullptr when none installed |
-| intrpt | `op_intrpt_state_ptr_get` | implemented |  |
-| intrpt | `op_intrpt_schedule_self` | implemented | delivered to the scheduling process (child or root) |
-| intrpt | `op_intrpt_schedule_remote` | implemented | cross-partition needs a stream/statwire link and delay >= lookahead |
-| intrpt | `op_intrpt_schedule_process` | implemented |  |
-| intrpt | `op_intrpt_schedule_call` | implemented | callback runs with op_intrpt_* describing the event |
-| intrpt | `op_intrpt_force_remote` | implemented | nested; same partition only |
-| intrpt | `op_intrpt_disable` | adapted | third argument (discard pending) ignored |
-| intrpt | `op_intrpt_enable` | implemented |  |
-| intrpt | `op_intrpt_enable_all` | implemented |  |
-| intrpt | `op_intrpt_port_register` | unimplemented |  |
-| intrpt | `op_intrpt_port_deregister` | unimplemented |  |
-| intrpt | `op_intrpt_type_register` | unimplemented |  |
-| ev | `op_ev_valid` | implemented |  |
-| ev | `op_ev_pending` | partial | cross-partition events: inferred from the event time |
-| ev | `op_ev_cancel` | partial | cross-partition events cannot be cancelled |
-| ev | `op_ev_cancel_if_pending` | implemented |  |
-| ev | `op_ev_cancel_if_valid` | implemented |  |
-| ev | `op_ev_time` | implemented |  |
-| ev | `op_ev_code` | implemented |  |
-| ev | `op_ev_type` | implemented |  |
-| ev | `op_ev_id` | implemented |  |
-| ev | `op_ev_equal` | implemented |  |
-| ev | `op_ev_current` | implemented |  |
-| ev | `op_ev_state_install` | adapted | print procedure ignored; state stays installed until replaced |
-| ev | `op_ev_state` | unimplemented | state travels with the event, not the handle |
-| ev | `op_ev_src_id` | unimplemented |  |
-| ev | `op_ev_ici` | unimplemented |  |
-| ev | `op_ev_id_str_get` | implemented |  |
-| pk | `op_pk_create` | implemented | unformatted packet of a given size |
-| pk | `op_pk_create_fmt` | implemented | format from Network::formats() |
-| pk | `op_pk_destroy` | implemented |  |
-| pk | `op_pk_copy` | implemented | new id; priority/stamp copied |
-| pk | `op_pk_id` | implemented |  |
-| pk | `op_pk_tree_id` | adapted | parent id when cloned, else own id |
-| pk | `op_pk_id_str_get` | implemented |  |
-| pk | `op_pk_creation_time_get` | implemented |  |
-| pk | `op_pk_creation_mod_get` | implemented |  |
-| pk | `op_pk_total_size_get` | implemented |  |
-| pk | `op_pk_total_size_set` | implemented | adjusts the own (bulk) size, payload unchanged |
-| pk | `op_pk_bulk_size_get` | implemented |  |
-| pk | `op_pk_bulk_size_set` | implemented |  |
-| pk | `op_pk_format` | implemented | empty string for unformatted |
-| pk | `op_pk_format_print_proc_set` | unimplemented |  |
-| pk | `op_pk_print` | adapted | one line into the network log |
-| pk | `op_pk_nfd_set` | implemented | typed packet::Value |
-| pk | `op_pk_nfd_set_int32` | implemented |  |
-| pk | `op_pk_nfd_set_int64` | implemented |  |
-| pk | `op_pk_nfd_set_dbl` | implemented |  |
-| pk | `op_pk_nfd_set_objid` | implemented |  |
-| pk | `op_pk_nfd_set_pkt` | implemented |  |
-| pk | `op_pk_nfd_set_ptr` | adapted | pointer stored in an unsigned field |
-| pk | `op_pk_nfd_get` | implemented |  |
-| pk | `op_pk_nfd_get_int32` | implemented |  |
-| pk | `op_pk_nfd_get_int64` | implemented |  |
-| pk | `op_pk_nfd_get_dbl` | implemented |  |
-| pk | `op_pk_nfd_get_objid` | implemented |  |
-| pk | `op_pk_nfd_get_pkt` | implemented | removes the nested packet from the field |
-| pk | `op_pk_nfd_get_ptr` | adapted |  |
-| pk | `op_pk_nfd_access_pkt` | implemented | copy, field untouched |
-| pk | `op_pk_nfd_access` | implemented |  |
-| pk | `op_pk_nfd_is_set` | adapted | true when the value differs from the field's default |
-| pk | `op_pk_nfd_exists` | implemented |  |
-| pk | `op_pk_nfd_strip` | implemented | resets to the default value |
-| pk | `op_pk_nfd_size` | implemented |  |
-| pk | `op_pk_nfd_size_set` | unimplemented | field widths are fixed by the format |
-| pk | `op_pk_nfd_name_to_index` | implemented |  |
-| pk | `op_pk_nfd_type` | implemented |  |
-| pk | `op_pk_fd_set` | implemented |  |
-| pk | `op_pk_fd_get` | implemented |  |
-| pk | `op_pk_fd_max_index` | implemented |  |
-| pk | `op_pk_fd_size` | implemented |  |
-| pk | `op_pk_fd_strip` | implemented |  |
-| pk | `op_pk_fd_is_set` | adapted |  |
-| pk | `op_pk_encap` | adapted | our name: payload encapsulation |
-| pk | `op_pk_decap` | adapted | our name |
-| pk | `op_pk_encap_pk_access` | implemented |  |
-| pk | `op_pk_encap_flag_set` | unimplemented |  |
-| pk | `op_pk_encap_flag_is_set` | unimplemented |  |
-| pk | `op_pk_ici_set` | implemented |  |
-| pk | `op_pk_ici_get` | implemented |  |
-| pk | `op_pk_priority_set` | implemented |  |
-| pk | `op_pk_priority_get` | adapted | our addition |
-| pk | `op_pk_stamp` | implemented |  |
-| pk | `op_pk_stamp_time_get` | implemented |  |
-| pk | `op_pk_stamp_mod_get` | implemented |  |
-| pk | `op_pk_send` | implemented | stream delay; forced when the stream's method is forced |
-| pk | `op_pk_send_delayed` | implemented | extra delay added to the stream delay |
-| pk | `op_pk_send_forced` | implemented | nested invocation, same partition only |
-| pk | `op_pk_send_quiet` | implemented | deposited without an interrupt |
-| pk | `op_pk_deliver` | implemented | to any module's input stream |
-| pk | `op_pk_deliver_delayed` | implemented |  |
-| pk | `op_pk_deliver_forced` | implemented |  |
-| pk | `op_pk_deliver_quiet` | implemented |  |
-| pk | `op_pk_get` | implemented |  |
-| strm | `op_strm_empty` | implemented |  |
-| strm | `op_strm_flush` | implemented |  |
-| strm | `op_strm_access` | implemented | access interrupt at the source, nested |
-| ici | `op_ici_create` | implemented |  |
-| ici | `op_ici_destroy` | implemented |  |
-| ici | `op_ici_install` | implemented | stays installed for every later interrupt until replaced |
-| ici | `op_ici_attr_set` | implemented |  |
-| ici | `op_ici_attr_set_int32` | implemented |  |
-| ici | `op_ici_attr_set_int64` | implemented |  |
-| ici | `op_ici_attr_set_dbl` | implemented |  |
-| ici | `op_ici_attr_set_ptr` | adapted | pointer stored in an unsigned field |
-| ici | `op_ici_attr_set_str` | implemented |  |
-| ici | `op_ici_attr_get` | implemented |  |
-| ici | `op_ici_attr_get_int32` | implemented |  |
-| ici | `op_ici_attr_get_int64` | implemented |  |
-| ici | `op_ici_attr_get_dbl` | implemented |  |
-| ici | `op_ici_attr_get_ptr` | adapted |  |
-| ici | `op_ici_attr_get_str` | implemented |  |
-| ici | `op_ici_attr_exists` | implemented |  |
-| ici | `op_ici_format` | implemented |  |
-| ici | `op_ici_print` | adapted | one line into the network log |
-| ici | `op_ici_id` | unimplemented |  |
-| ici | `op_ici_format_print_proc_set` | unimplemented |  |
-| stat | `op_stat_reg` | implemented | local / global; dimensioned by index |
-| stat | `op_stat_write` | implemented | drives statistic wires |
-| stat | `op_stat_write_t` | implemented |  |
-| stat | `op_stat_scalar_write` | implemented |  |
-| stat | `op_stat_annotate` | implemented |  |
-| stat | `op_stat_valid` | implemented |  |
-| stat | `op_stat_local_read` | implemented | OPC_DBL_INVALID before the first delivery |
-| stat | `op_stat_obj_reg` | unimplemented |  |
-| stat | `op_stat_dim_size_get` | unimplemented |  |
-| stat | `op_stat_obj_dim_size_get` | unimplemented |  |
-| stat | `op_stat_rename` | unimplemented |  |
-| sim | `op_sim_time` | implemented | SimTime (picoseconds) |
-| sim | `op_sim_time_sec` | adapted | our addition: seconds as double |
-| sim | `op_sim_end` | implemented | remaining events are drained without effect, then endsim |
-| sim | `op_sim_message` | implemented | network log |
-| sim | `op_sim_error` | implemented | abort ends the simulation; others log/report |
-| sim | `op_sim_debug` | adapted | always false |
-| sim | `op_sim_at_end` | unimplemented |  |
-| sim | `op_sim_info_get` | unimplemented |  |
-| sim | `op_sim_base_time_get` | unimplemented |  |
-| sim | `op_sim_anim` | unimplemented |  |
-| prg | `op_prg_list_create` | implemented | kp::List of void* elements |
-| prg | `op_prg_list_init` | implemented |  |
-| prg | `op_prg_list_size` | implemented |  |
-| prg | `op_prg_list_insert` | implemented | OPC_LISTPOS_HEAD/TAIL or index |
-| prg | `op_prg_list_access` | implemented |  |
-| prg | `op_prg_list_remove` | implemented |  |
-| prg | `op_prg_list_free` | adapted | elements are not freed |
-| prg | `op_prg_list_insert_sorted` | implemented |  |
-| prg | `op_prg_list_sort` | implemented | stable |
-| prg | `op_prg_list_elem_find` | adapted | pointer identity |
-| prg | `op_prg_list_elems_copy` | implemented |  |
-| prg | `op_prg_list_map` | unimplemented |  |
-| prg | `op_prg_mem_alloc` | implemented | zero-initialised |
-| prg | `op_prg_mem_free` | implemented |  |
-| prg | `op_prg_mem_copy` | implemented |  |
-| prg | `op_prg_mem_copy_create` | implemented |  |
-| prg | `op_prg_str_decomp` | implemented |  |
-| prg | `op_prg_random_gen_create` | adapted | seeded rng::Rng independent of the process stream |
-| prg | `op_prg_random_integer_gen` | implemented |  |
-| prg | `op_prg_log_handle_create` | implemented |  |
-| prg | `op_prg_log_entry_write` | implemented | network log |
-| prg | `op_prg_log_entry_write_t` | unimplemented |  |
-| prg | `op_prg_log_entry_write_options` | unimplemented |  |
-| prg | `op_prg_log_handle_severity_set` | unimplemented |  |
-| prg | `op_prg_odb_print_major` | adapted | network log |
-| prg | `op_prg_odb_print_minor` | adapted | network log |
-| prg | `op_prg_odb_ltrace_active` | adapted | always false (no debugger) |
-| prg | `op_prg_odb_trace_active` | adapted | always false |
-| prg | `op_prg_odb_pktrace_active` | adapted | true for packets with tracing enabled |
-| prg | `op_prg_odb_bkpt` | adapted | no-op |
-| prg | `op_prg_odb_command_register` | unimplemented |  |
-| prg | `op_prg_pmo_define` | unimplemented |  |
-| prg | `op_prg_pmo_alloc` | unimplemented |  |
-| prg | `op_prg_cmo_define` | unimplemented |  |
-| prg | `op_prg_cmo_alloc` | unimplemented |  |
-| prg | `op_prg_cmo_dealloc` | unimplemented |  |
-| prg | `op_prg_gdf_read` | unimplemented |  |
-| prg | `op_prg_insert_sorted` | unimplemented |  |
-| prg | `op_prg_mt_global_lock` | unimplemented |  |
-| prg | `op_prg_mt_global_unlock` | unimplemented |  |
-| ima | `op_ima_obj_attr_get` | implemented | typed overloads; AttrStore interface |
-| ima | `op_ima_obj_attr_get_dbl` | implemented |  |
-| ima | `op_ima_obj_attr_get_int32` | implemented |  |
-| ima | `op_ima_obj_attr_get_str` | implemented |  |
-| ima | `op_ima_obj_attr_get_objid` | implemented |  |
-| ima | `op_ima_obj_attr_get_toggle` | implemented | enabled/disabled/true/false/yes/no or integer |
-| ima | `op_ima_obj_attr_set` | implemented |  |
-| ima | `op_ima_obj_attr_set_dbl` | implemented |  |
-| ima | `op_ima_obj_attr_set_str` | implemented |  |
-| ima | `op_ima_obj_attr_exists` | implemented |  |
-| ima | `op_ima_sim_attr_get` | implemented |  |
-| ima | `op_ima_sim_attr_get_int32` | implemented |  |
-| ima | `op_ima_sim_attr_get_str` | implemented |  |
-| ima | `op_ima_sim_attr_exists` | implemented |  |
-| ima | `op_ima_obj_hname_get` | implemented | node.module |
-| ima | `op_ima_obj_pos_get` | unimplemented |  |
-| ima | `op_ima_obj_pos_notification_register` | unimplemented |  |
-| ima | `op_ima_obj_command` | unimplemented |  |
-| ima | `op_ima_obj_event_notify` | unimplemented |  |
-| ima | `op_ima_obj_state_get` | unimplemented |  |
-| ima | `op_ima_obj_state_set` | unimplemented |  |
-| ima | `op_ima_obj_svar_get` | unimplemented |  |
-| ima | `op_ima_obj_selfdesc_characteristic_get` | unimplemented |  |
-| id | `op_id_self` | implemented |  |
-| id | `op_id_parent` | implemented |  |
-| id | `op_id_to_type` | implemented |  |
-| id | `op_id_from_name` | implemented |  |
-| id | `op_id_check` | adapted | true if the id names an object |
-| topo | `op_topo_parent` | implemented |  |
-| topo | `op_topo_child` | implemented |  |
-| topo | `op_topo_child_count` | implemented |  |
-| topo | `op_topo_assoc` | implemented | streams and statwires of a module |
-| topo | `op_topo_assoc_count` | implemented |  |
-| topo | `op_topo_connect` | adapted | far end of a stream/statwire seen from a module |
-| topo | `op_topo_connect_count` | adapted |  |
-| topo | `op_topo_object` | implemented |  |
-| topo | `op_topo_object_count` | implemented |  |
-| pro | `op_pro_create` | implemented | parent = creating process |
-| pro | `op_pro_invoke` | implemented | direct, nested; same partition |
-| pro | `op_pro_destroy` | implemented | deferred until the invocation unwinds; root cannot be destroyed |
-| pro | `op_pro_destroy_options` | adapted | options ignored |
-| pro | `op_pro_self` | implemented |  |
-| pro | `op_pro_id` | implemented |  |
-| pro | `op_pro_parent` | implemented |  |
-| pro | `op_pro_root` | implemented |  |
-| pro | `op_pro_valid` | partial | false for processes of another partition |
-| pro | `op_pro_equal` | implemented |  |
-| pro | `op_pro_invoker` | implemented | mode: direct / indirect |
-| pro | `op_pro_argmem_access` | implemented |  |
-| pro | `op_pro_parmem_access` | implemented |  |
-| pro | `op_pro_modmem_install` | implemented |  |
-| pro | `op_pro_modmem_access` | implemented |  |
-| pro | `op_pro_mod_objid` | implemented |  |
-| pro | `op_pro_tag_set` | implemented |  |
-| pro | `op_pro_svar_get` | unimplemented |  |
-| pro | `op_pro_registry_register` | adapted | library process registry as a KP |
-| pro | `op_pro_registry_attr_set` | adapted |  |
-| pro | `op_pro_registry_attr_get` | adapted |  |
-| pro | `op_pro_registry_discover` | adapted | results ordered by handle |
-| dist | `op_dist_load` | partial | OPNET names/argument order; chi_square, extreme, laplace, logistic, power, rayleigh, scripted missing |
-| dist | `op_dist_load_from_string` | implemented | "name (a, b)" |
-| dist | `op_dist_outcome` | implemented | per-process stream |
-| dist | `op_dist_uniform` | implemented |  |
-| dist | `op_dist_exponential` | implemented |  |
-| dist | `op_dist_unload` | adapted | no-op |
-| dist | `op_dist_qwait_est` | unimplemented |  |
-| dist | `op_dist_qwait_estimate` | unimplemented |  |
-| dist | `op_dist_qwait_gg1_handle_create` | unimplemented |  |
-| subq | `op_subq_pk_insert` | implemented | HEAD/TAIL/PRIO/index; capacities; returns OPC_QINS_FAIL |
-| subq | `op_subq_pk_remove` | implemented |  |
-| subq | `op_subq_pk_access` | implemented |  |
-| subq | `op_subq_empty` | implemented |  |
-| subq | `op_subq_flush` | implemented |  |
-| subq | `op_subq_stat` | implemented | all OPC_QSTAT_* kinds |
-| subq | `op_subq_priority_set` | unimplemented |  |
-| subq | `op_subq_sort` | unimplemented |  |
-| q | `op_q_empty` | implemented |  |
-| q | `op_q_flush` | implemented |  |
-| q | `op_q_stat` | implemented | aggregated over subqueues |
-| sar | `op_sar_buf_create` | unimplemented |  |
-| sar | `op_sar_buf_destroy` | unimplemented |  |
-| sar | `op_sar_buf_options_set` | unimplemented |  |
-| sar | `op_sar_buf_size` | unimplemented |  |
-| sar | `op_sar_pk_is_segment` | unimplemented |  |
-| sar | `op_sar_segbuf_pk_insert` | unimplemented |  |
-| sar | `op_sar_srcbuf_seg_remove` | unimplemented |  |
-| sar | `op_sar_srcbuf_seg_access` | unimplemented |  |
-| sar | `op_sar_srcbuf_bits_flush` | unimplemented |  |
-| sar | `op_sar_rsmbuf_seg_insert` | unimplemented |  |
-| sar | `op_sar_rsmbuf_pk_remove` | unimplemented |  |
-| sar | `op_sar_rsmbuf_pk_count` | unimplemented |  |
-| sar | `op_sar_rsmbuf_pk_flush` | unimplemented |  |
-| anim | `op_anim_macro_create` | unimplemented |  |
-| anim | `op_anim_macro_close` | unimplemented |  |
-| apptrack | `op_apptrack_create` | unimplemented |  |
-| apptrack | `op_apptrack_destroy` | unimplemented |  |
-| radio | `op_radio_txch_rxgroup_get` | unimplemented |  |
-| radio | `op_radio_txch_rxgroup_set` | unimplemented |  |
-| rte | `op_rte_topo_print` | unimplemented |  |
-| tbl | `op_tbl_modulation_get` | unimplemented |  |
-| tbl | `op_tbl_pat_gain` | unimplemented |  |
-| td | `op_td_get_dbl` | unimplemented |  |
-| td | `op_td_get_int` | unimplemented |  |
+Provenance (so that name fidelity is not taken on trust): `kernel name` is yes when the simulation kernel of the studied installation exports that name (704 of them); `model uses` counts the call sites in the shipped model library. A procedure that is not a kernel name is ours, and its note says so.
+
+| family | procedure | status | kernel name | model uses | note |
+|---|---|---|---|---|---|
+| kp | `op_kp_in_context` | adapted | no | 0 | our addition: true inside an invocation on this thread |
+| kp | `op_kp_module` | adapted | no | 0 | our addition: current ProcessorModule |
+| kp | `op_kp_network` | adapted | no | 0 | our addition: current Network |
+| kp | `op_kp_module_of` | adapted | no | 0 | our addition: module by objid |
+| intrpt | `op_intrpt_type` | implemented | yes | 1023 |  |
+| intrpt | `op_intrpt_code` | implemented | yes | 885 |  |
+| intrpt | `op_intrpt_strm` | implemented | yes | 399 | WrongInterrupt unless stream/access |
+| intrpt | `op_intrpt_stat` | implemented | yes | 26 | WrongInterrupt unless stat |
+| intrpt | `op_intrpt_stat_value` | adapted | no | 0 | our addition: value carried by the stat interrupt |
+| intrpt | `op_intrpt_source` | implemented | yes | 92 | module objid; node objid for fail/recover |
+| intrpt | `op_intrpt_ici` | implemented | yes | 467 | nullptr when none installed |
+| intrpt | `op_intrpt_state_ptr_get` | implemented | yes | 36 |  |
+| intrpt | `op_intrpt_schedule_self` | implemented | yes | 1278 | delivered to the scheduling process (child or root) |
+| intrpt | `op_intrpt_schedule_remote` | implemented | yes | 201 | cross-partition needs a stream/statwire link and delay >= lookahead |
+| intrpt | `op_intrpt_schedule_process` | implemented | yes | 284 |  |
+| intrpt | `op_intrpt_schedule_call` | implemented | yes | 437 | callback runs with op_intrpt_* describing the event |
+| intrpt | `op_intrpt_force_remote` | implemented | yes | 98 | nested; same partition only |
+| intrpt | `op_intrpt_disable` | adapted | yes | 32 | third argument (discard pending) ignored |
+| intrpt | `op_intrpt_enable` | implemented | yes | 35 |  |
+| intrpt | `op_intrpt_enable_all` | implemented | yes | 2 |  |
+| intrpt | `op_intrpt_port_register` | unimplemented | yes | 31 |  |
+| intrpt | `op_intrpt_port_deregister` | unimplemented | yes | 2 |  |
+| intrpt | `op_intrpt_type_register` | unimplemented | yes | 25 |  |
+| intrpt | `op_intrpt_clear_self` | implemented | yes | 1 | cancels the pending self interrupts of the current process |
+| ev | `op_ev_valid` | implemented | yes | 1037 |  |
+| ev | `op_ev_pending` | partial | yes | 329 | cross-partition events: inferred from the event time |
+| ev | `op_ev_cancel` | partial | yes | 631 | cross-partition events cannot be cancelled |
+| ev | `op_ev_cancel_if_pending` | implemented | yes | 95 |  |
+| ev | `op_ev_cancel_if_valid` | implemented | no | 17 | our addition (OPNET has op_ev_cancel_if_pending) |
+| ev | `op_ev_time` | implemented | yes | 19 |  |
+| ev | `op_ev_code` | implemented | yes | 2 |  |
+| ev | `op_ev_type` | implemented | yes | 0 |  |
+| ev | `op_ev_id` | implemented | yes | 4 |  |
+| ev | `op_ev_equal` | implemented | yes | 16 |  |
+| ev | `op_ev_current` | implemented | yes | 41 |  |
+| ev | `op_ev_state_install` | adapted | yes | 156 | print procedure ignored; state stays installed until replaced |
+| ev | `op_ev_state` | unimplemented | yes | 21 | state travels with the event, not the handle |
+| ev | `op_ev_src_id` | unimplemented | yes | 2 |  |
+| ev | `op_ev_ici` | unimplemented | yes | 12 |  |
+| ev | `op_ev_id_str_get` | implemented | yes | 29 |  |
+| ev | `op_ev_count` | implemented | yes | 2 | events executed by the kernel so far |
+| pk | `op_pk_create` | implemented | yes | 45 | unformatted packet of a given size |
+| pk | `op_pk_create_fmt` | implemented | yes | 426 | format from Network::formats() |
+| pk | `op_pk_destroy` | implemented | yes | 1764 |  |
+| pk | `op_pk_copy` | implemented | yes | 195 | new id; priority/stamp copied |
+| pk | `op_pk_id` | implemented | yes | 318 |  |
+| pk | `op_pk_tree_id` | adapted | yes | 51 | parent id when cloned, else own id |
+| pk | `op_pk_id_str_get` | implemented | yes | 24 |  |
+| pk | `op_pk_creation_time_get` | implemented | yes | 68 |  |
+| pk | `op_pk_creation_mod_get` | implemented | yes | 9 |  |
+| pk | `op_pk_total_size_get` | implemented | yes | 936 |  |
+| pk | `op_pk_total_size_set` | implemented | yes | 119 | adjusts the own (bulk) size, payload unchanged |
+| pk | `op_pk_bulk_size_get` | implemented | yes | 5 |  |
+| pk | `op_pk_bulk_size_set` | implemented | yes | 116 |  |
+| pk | `op_pk_format` | implemented | yes | 158 | empty string for unformatted |
+| pk | `op_pk_format_print_proc_set` | unimplemented | yes | 72 |  |
+| pk | `op_pk_print` | adapted | yes | 47 | one line into the network log |
+| pk | `op_pk_nfd_set` | implemented | yes | 1535 | typed packet::Value |
+| pk | `op_pk_nfd_set_int32` | implemented | yes | 145 |  |
+| pk | `op_pk_nfd_set_int64` | implemented | yes | 15 |  |
+| pk | `op_pk_nfd_set_dbl` | implemented | yes | 6 |  |
+| pk | `op_pk_nfd_set_objid` | implemented | yes | 6 |  |
+| pk | `op_pk_nfd_set_pkt` | implemented | yes | 40 |  |
+| pk | `op_pk_nfd_set_ptr` | adapted | yes | 41 | pointer stored in an unsigned field |
+| pk | `op_pk_nfd_get` | implemented | yes | 1154 |  |
+| pk | `op_pk_nfd_get_int32` | implemented | yes | 132 |  |
+| pk | `op_pk_nfd_get_int64` | implemented | yes | 33 |  |
+| pk | `op_pk_nfd_get_dbl` | implemented | yes | 8 |  |
+| pk | `op_pk_nfd_get_objid` | implemented | yes | 14 |  |
+| pk | `op_pk_nfd_get_pkt` | implemented | yes | 28 | removes the nested packet from the field |
+| pk | `op_pk_nfd_get_ptr` | adapted | yes | 18 |  |
+| pk | `op_pk_nfd_access_pkt` | implemented | no | 0 | our addition: copy, field untouched |
+| pk | `op_pk_nfd_access` | implemented | yes | 644 |  |
+| pk | `op_pk_nfd_is_set` | adapted | yes | 176 | true when the value differs from the field's default |
+| pk | `op_pk_nfd_exists` | implemented | yes | 11 |  |
+| pk | `op_pk_nfd_strip` | implemented | yes | 2 | resets to the default value |
+| pk | `op_pk_nfd_size` | implemented | yes | 16 |  |
+| pk | `op_pk_nfd_size_set` | unimplemented | yes | 29 | field widths are fixed by the format |
+| pk | `op_pk_nfd_name_to_index` | implemented | yes | 71 |  |
+| pk | `op_pk_nfd_type` | implemented | yes | 6 |  |
+| pk | `op_pk_fd_set` | implemented | yes | 155 |  |
+| pk | `op_pk_fd_get` | implemented | yes | 94 |  |
+| pk | `op_pk_fd_max_index` | implemented | yes | 33 |  |
+| pk | `op_pk_fd_size` | implemented | yes | 4 |  |
+| pk | `op_pk_fd_strip` | implemented | yes | 10 |  |
+| pk | `op_pk_fd_is_set` | adapted | yes | 30 |  |
+| pk | `op_pk_encap` | adapted | no | 0 | our name: OPNET encapsulates through a packet-type field |
+| pk | `op_pk_decap` | adapted | no | 0 | our name (OPNET: op_pk_encap_pk_get) |
+| pk | `op_pk_encap_pk_get` | implemented | yes | 0 | removes and returns the payload (our op_pk_decap) |
+| pk | `op_pk_encap_pk_access` | implemented | yes | 41 |  |
+| pk | `op_pk_encap_flag_set` | unimplemented | yes | 30 |  |
+| pk | `op_pk_encap_flag_is_set` | unimplemented | yes | 153 |  |
+| pk | `op_pk_ici_set` | implemented | yes | 117 |  |
+| pk | `op_pk_ici_get` | implemented | yes | 301 |  |
+| pk | `op_pk_priority_set` | implemented | yes | 23 |  |
+| pk | `op_pk_priority_get` | adapted | yes | 8 | our addition |
+| pk | `op_pk_stamp` | implemented | yes | 37 |  |
+| pk | `op_pk_stamp_time_get` | implemented | yes | 53 |  |
+| pk | `op_pk_stamp_mod_get` | implemented | yes | 1 |  |
+| pk | `op_pk_send` | implemented | yes | 404 | stream delay; forced when the stream's method is forced |
+| pk | `op_pk_send_delayed` | implemented | yes | 69 | extra delay added to the stream delay |
+| pk | `op_pk_send_forced` | implemented | yes | 94 | nested invocation, same partition only |
+| pk | `op_pk_send_quiet` | implemented | yes | 10 | deposited without an interrupt |
+| pk | `op_pk_deliver` | implemented | yes | 36 | to any module's input stream |
+| pk | `op_pk_deliver_delayed` | implemented | yes | 48 |  |
+| pk | `op_pk_deliver_forced` | implemented | yes | 5 |  |
+| pk | `op_pk_deliver_quiet` | implemented | yes | 2 |  |
+| pk | `op_pk_get` | implemented | yes | 396 |  |
+| pk | `op_pk_name_to_index` | implemented | yes | 18 | field index in a registered format |
+| pk | `op_pk_nfd_access_read_only_ptr` | implemented | yes | 40 |  |
+| pk | `op_pk_fd_set_int32` | implemented | yes | 62 |  |
+| pk | `op_pk_fd_set_int64` | implemented | yes | 0 |  |
+| pk | `op_pk_fd_set_dbl` | implemented | yes | 2 |  |
+| pk | `op_pk_fd_set_objid` | implemented | yes | 0 |  |
+| pk | `op_pk_fd_set_pkid` | implemented | yes | 4 |  |
+| pk | `op_pk_fd_set_ptr` | implemented | yes | 57 | stored as an unsigned field |
+| pk | `op_pk_fd_set_info` | implemented | yes | 2 | stored as an unsigned field |
+| pk | `op_pk_fd_set_pkt` | implemented | yes | 12 |  |
+| pk | `op_pk_fd_get_int32` | implemented | yes | 30 |  |
+| pk | `op_pk_fd_get_int64` | implemented | yes | 0 |  |
+| pk | `op_pk_fd_get_dbl` | implemented | yes | 1 |  |
+| pk | `op_pk_fd_get_objid` | implemented | yes | 0 |  |
+| pk | `op_pk_fd_get_pkid` | implemented | yes | 4 |  |
+| pk | `op_pk_fd_get_ptr` | implemented | yes | 8 |  |
+| pk | `op_pk_fd_get_pkt` | implemented | yes | 13 | removes the nested packet |
+| pk | `op_pk_fd_access_ptr` | implemented | yes | 31 |  |
+| pk | `op_pk_fd_access_read_only_ptr` | implemented | yes | 34 | no const enforcement beyond the signature |
+| pk | `op_pk_bcast_unique` | unimplemented | yes | 4 | bus/radio broadcast marking |
+| strm | `op_strm_empty` | implemented | yes | 8 |  |
+| strm | `op_strm_flush` | implemented | yes | 11 |  |
+| strm | `op_strm_access` | implemented | yes | 0 | access interrupt at the source, nested |
+| strm | `op_strm_max_index_in` | implemented | yes | 4 | -1 when nothing is connected |
+| strm | `op_strm_max_index_out` | implemented | yes | 4 | -1 when nothing is connected |
+| ici | `op_ici_create` | implemented | yes | 594 |  |
+| ici | `op_ici_destroy` | implemented | yes | 653 |  |
+| ici | `op_ici_install` | implemented | yes | 941 | stays installed for every later interrupt until replaced |
+| ici | `op_ici_attr_set` | implemented | yes | 2099 |  |
+| ici | `op_ici_attr_set_int32` | implemented | yes | 113 |  |
+| ici | `op_ici_attr_set_int64` | implemented | yes | 68 |  |
+| ici | `op_ici_attr_set_dbl` | implemented | yes | 8 |  |
+| ici | `op_ici_attr_set_ptr` | adapted | yes | 58 | pointer stored in an unsigned field |
+| ici | `op_ici_attr_set_str` | implemented | no | 0 | our addition: OPNET sets ICI strings through op_ici_attr_set |
+| ici | `op_ici_attr_get` | implemented | yes | 1871 |  |
+| ici | `op_ici_attr_get_int32` | implemented | yes | 51 |  |
+| ici | `op_ici_attr_get_int64` | implemented | yes | 56 |  |
+| ici | `op_ici_attr_get_dbl` | implemented | yes | 16 |  |
+| ici | `op_ici_attr_get_ptr` | adapted | yes | 49 |  |
+| ici | `op_ici_attr_get_str` | implemented | no | 0 | our addition |
+| ici | `op_ici_attr_exists` | implemented | yes | 92 |  |
+| ici | `op_ici_format` | implemented | yes | 21 |  |
+| ici | `op_ici_print` | adapted | yes | 21 | one line into the network log |
+| ici | `op_ici_id` | unimplemented | yes | 1 |  |
+| ici | `op_ici_format_print_proc_set` | unimplemented | yes | 22 |  |
+| stat | `op_stat_reg` | implemented | yes | 2383 | local / global; dimensioned by index |
+| stat | `op_stat_write` | implemented | yes | 4030 | drives statistic wires |
+| stat | `op_stat_write_t` | implemented | yes | 137 |  |
+| stat | `op_stat_scalar_write` | implemented | yes | 0 |  |
+| stat | `op_stat_annotate` | implemented | yes | 349 |  |
+| stat | `op_stat_valid` | implemented | yes | 288 |  |
+| stat | `op_stat_local_read` | implemented | yes | 32 | OPC_DBL_INVALID before the first delivery |
+| stat | `op_stat_obj_reg` | unimplemented | yes | 109 |  |
+| stat | `op_stat_dim_size_get` | unimplemented | yes | 111 |  |
+| stat | `op_stat_obj_dim_size_get` | unimplemented | yes | 3 |  |
+| stat | `op_stat_rename` | unimplemented | yes | 82 |  |
+| stat | `op_stat_read` | implemented | no | 1 | our addition: last value written to our own statistic |
+| sim | `op_sim_time` | implemented | yes | 3636 | SimTime (picoseconds) |
+| sim | `op_sim_time_sec` | adapted | no | 0 | our addition: seconds as double |
+| sim | `op_sim_end` | implemented | yes | 1367 | remaining events are drained without effect, then endsim |
+| sim | `op_sim_message` | implemented | yes | 71 | network log |
+| sim | `op_sim_error` | implemented | yes | 136 | abort ends the simulation; others log/report |
+| sim | `op_sim_debug` | adapted | yes | 336 | always false |
+| sim | `op_sim_at_end` | unimplemented | yes | 2 |  |
+| sim | `op_sim_info_get` | unimplemented | yes | 17 |  |
+| sim | `op_sim_base_time_get` | unimplemented | yes | 2 |  |
+| sim | `op_sim_anim` | unimplemented | yes | 33 |  |
+| prg | `op_prg_list_create` | implemented | yes | 1818 | kp::List of void* elements |
+| prg | `op_prg_list_init` | implemented | yes | 316 |  |
+| prg | `op_prg_list_size` | implemented | yes | 4743 |  |
+| prg | `op_prg_list_insert` | implemented | yes | 2125 | OPC_LISTPOS_HEAD/TAIL or index |
+| prg | `op_prg_list_access` | implemented | yes | 3735 |  |
+| prg | `op_prg_list_remove` | implemented | yes | 1802 |  |
+| prg | `op_prg_list_free` | adapted | yes | 405 | elements are not freed |
+| prg | `op_prg_list_insert_sorted` | implemented | yes | 94 |  |
+| prg | `op_prg_list_sort` | implemented | yes | 58 | stable |
+| prg | `op_prg_list_elem_find` | adapted | yes | 86 | pointer identity |
+| prg | `op_prg_list_elems_copy` | implemented | yes | 79 |  |
+| prg | `op_prg_list_map` | unimplemented | yes | 3 |  |
+| prg | `op_prg_mem_alloc` | implemented | yes | 3438 | zero-initialised |
+| prg | `op_prg_mem_free` | implemented | yes | 4333 |  |
+| prg | `op_prg_mem_copy` | implemented | yes | 451 |  |
+| prg | `op_prg_mem_copy_create` | implemented | yes | 285 |  |
+| prg | `op_prg_str_decomp` | implemented | yes | 86 |  |
+| prg | `op_prg_random_gen_create` | adapted | yes | 2 | seeded rng::Rng independent of the process stream |
+| prg | `op_prg_random_integer_gen` | implemented | yes | 2 |  |
+| prg | `op_prg_log_handle_create` | implemented | yes | 291 |  |
+| prg | `op_prg_log_entry_write` | implemented | yes | 1038 | network log |
+| prg | `op_prg_log_entry_write_t` | unimplemented | yes | 2 |  |
+| prg | `op_prg_log_entry_write_options` | unimplemented | yes | 12 |  |
+| prg | `op_prg_log_handle_severity_set` | unimplemented | yes | 29 |  |
+| prg | `op_prg_odb_print_major` | adapted | yes | 4966 | network log |
+| prg | `op_prg_odb_print_minor` | adapted | yes | 3428 | network log |
+| prg | `op_prg_odb_ltrace_active` | adapted | yes | 3648 | always false (no debugger) |
+| prg | `op_prg_odb_trace_active` | adapted | yes | 184 | always false |
+| prg | `op_prg_odb_pktrace_active` | adapted | yes | 15 | true for packets with tracing enabled |
+| prg | `op_prg_odb_bkpt` | adapted | yes | 56 | no-op |
+| prg | `op_prg_odb_command_register` | unimplemented | yes | 3 |  |
+| prg | `op_prg_pmo_define` | unimplemented | yes | 431 |  |
+| prg | `op_prg_pmo_alloc` | unimplemented | yes | 620 |  |
+| prg | `op_prg_cmo_define` | unimplemented | yes | 6 |  |
+| prg | `op_prg_cmo_alloc` | unimplemented | yes | 133 |  |
+| prg | `op_prg_cmo_dealloc` | unimplemented | yes | 50 |  |
+| prg | `op_prg_gdf_read` | unimplemented | yes | 20 |  |
+| prg | `op_prg_insert_sorted` | unimplemented | no | 1 | our name (OPNET: op_prg_list_insert_sorted) |
+| prg | `op_prg_mt_global_lock` | unimplemented | yes | 4 |  |
+| prg | `op_prg_mt_global_unlock` | unimplemented | yes | 4 |  |
+| prg | `op_prg_mem_realloc` | implemented | yes | 5 |  |
+| prg | `op_prg_mt_mutex_create` | unimplemented | yes | 4 | a module is only touched by its own partition |
+| prg | `op_prg_mt_mutex_lock` | unimplemented | yes | 19 |  |
+| prg | `op_prg_mt_mutex_unlock` | unimplemented | yes | 4 |  |
+| ima | `op_ima_obj_attr_get` | implemented | yes | 5715 | typed overloads; AttrStore interface |
+| ima | `op_ima_obj_attr_get_dbl` | implemented | yes | 140 |  |
+| ima | `op_ima_obj_attr_get_int32` | implemented | yes | 308 |  |
+| ima | `op_ima_obj_attr_get_str` | implemented | yes | 344 |  |
+| ima | `op_ima_obj_attr_get_objid` | implemented | yes | 162 |  |
+| ima | `op_ima_obj_attr_get_toggle` | implemented | yes | 57 | enabled/disabled/true/false/yes/no or integer |
+| ima | `op_ima_obj_attr_set` | implemented | yes | 234 |  |
+| ima | `op_ima_obj_attr_set_dbl` | implemented | yes | 6 |  |
+| ima | `op_ima_obj_attr_set_str` | implemented | yes | 4 |  |
+| ima | `op_ima_obj_attr_exists` | implemented | yes | 243 |  |
+| ima | `op_ima_sim_attr_get` | implemented | yes | 273 |  |
+| ima | `op_ima_sim_attr_get_int32` | implemented | yes | 6 |  |
+| ima | `op_ima_sim_attr_get_str` | implemented | yes | 2 |  |
+| ima | `op_ima_sim_attr_exists` | implemented | yes | 209 |  |
+| ima | `op_ima_obj_hname_get` | implemented | yes | 16 | node.module |
+| ima | `op_ima_obj_pos_get` | unimplemented | yes | 66 |  |
+| ima | `op_ima_obj_pos_notification_register` | unimplemented | yes | 2 |  |
+| ima | `op_ima_obj_command` | unimplemented | yes | 3 |  |
+| ima | `op_ima_obj_event_notify` | unimplemented | yes | 7 |  |
+| ima | `op_ima_obj_state_get` | unimplemented | yes | 25 |  |
+| ima | `op_ima_obj_state_set` | unimplemented | yes | 24 |  |
+| ima | `op_ima_obj_svar_get` | unimplemented | yes | 30 |  |
+| ima | `op_ima_obj_selfdesc_characteristic_get` | unimplemented | yes | 13 |  |
+| ima | `op_ima_sim_attr_get_dbl` | implemented | yes | 1 |  |
+| ima | `op_ima_obj_attr_get_color` | unimplemented | yes | 12 | objects carry no colour |
+| id | `op_id_self` | implemented | yes | 939 |  |
+| id | `op_id_parent` | implemented | no | 19 | our addition (OPNET: op_topo_parent) |
+| id | `op_id_to_type` | implemented | yes | 68 |  |
+| id | `op_id_from_name` | implemented | yes | 30 |  |
+| id | `op_id_check` | adapted | yes | 7 | true if the id names an object |
+| topo | `op_topo_parent` | implemented | yes | 998 |  |
+| topo | `op_topo_child` | implemented | yes | 1725 |  |
+| topo | `op_topo_child_count` | implemented | yes | 607 |  |
+| topo | `op_topo_assoc` | implemented | yes | 585 | streams and statwires of a module |
+| topo | `op_topo_assoc_count` | implemented | yes | 321 |  |
+| topo | `op_topo_connect` | adapted | yes | 100 | far end of a stream/statwire seen from a module |
+| topo | `op_topo_connect_count` | adapted | yes | 41 |  |
+| topo | `op_topo_object` | implemented | yes | 55 |  |
+| topo | `op_topo_object_count` | implemented | yes | 62 |  |
+| pro | `op_pro_create` | implemented | yes | 317 | parent = creating process |
+| pro | `op_pro_invoke` | implemented | yes | 781 | direct, nested; same partition |
+| pro | `op_pro_destroy` | implemented | yes | 222 | deferred until the invocation unwinds; root cannot be destroyed |
+| pro | `op_pro_destroy_options` | adapted | yes | 4 | options ignored |
+| pro | `op_pro_self` | implemented | yes | 782 |  |
+| pro | `op_pro_id` | implemented | yes | 509 |  |
+| pro | `op_pro_parent` | implemented | yes | 117 |  |
+| pro | `op_pro_root` | implemented | yes | 5 |  |
+| pro | `op_pro_valid` | partial | yes | 304 | false for processes of another partition |
+| pro | `op_pro_equal` | implemented | yes | 5 |  |
+| pro | `op_pro_invoker` | implemented | yes | 175 | mode: direct / indirect |
+| pro | `op_pro_argmem_access` | implemented | yes | 486 |  |
+| pro | `op_pro_parmem_access` | implemented | yes | 162 |  |
+| pro | `op_pro_modmem_install` | implemented | yes | 27 |  |
+| pro | `op_pro_modmem_access` | implemented | yes | 111 |  |
+| pro | `op_pro_mod_objid` | implemented | yes | 4 |  |
+| pro | `op_pro_tag_set` | implemented | yes | 79 |  |
+| pro | `op_pro_svar_get` | unimplemented | yes | 2 |  |
+| pro | `op_pro_registry_register` | adapted | no | 0 | our addition (OPNET uses oms_pr_process_register) |
+| pro | `op_pro_registry_attr_set` | adapted | no | 0 | our addition (OPNET uses oms_pr_attr_set) |
+| pro | `op_pro_registry_attr_get` | adapted | no | 0 | our addition (OPNET uses oms_pr_attr_get) |
+| pro | `op_pro_registry_discover` | adapted | no | 0 | our addition (OPNET uses oms_pr_process_discover); ordered by handle |
+| dist | `op_dist_load` | partial | yes | 45 | OPNET names/argument order; chi_square, extreme, laplace, logistic, power, rayleigh, scripted missing |
+| dist | `op_dist_load_from_string` | implemented | no | 0 | our addition: parses "name (a, b)" |
+| dist | `op_dist_outcome` | implemented | yes | 51 | per-process stream |
+| dist | `op_dist_uniform` | implemented | yes | 218 |  |
+| dist | `op_dist_exponential` | implemented | yes | 3 |  |
+| dist | `op_dist_unload` | adapted | yes | 3 | no-op |
+| dist | `op_dist_qwait_est` | unimplemented | no | 20 | our name (OPNET: op_dist_qwait_estimate) |
+| dist | `op_dist_qwait_estimate` | unimplemented | yes | 2 |  |
+| dist | `op_dist_qwait_gg1_handle_create` | unimplemented | yes | 6 |  |
+| subq | `op_subq_pk_insert` | implemented | yes | 48 | HEAD/TAIL/PRIO/index; capacities; returns OPC_QINS_FAIL |
+| subq | `op_subq_pk_remove` | implemented | yes | 78 |  |
+| subq | `op_subq_pk_access` | implemented | yes | 50 |  |
+| subq | `op_subq_empty` | implemented | yes | 92 |  |
+| subq | `op_subq_flush` | implemented | yes | 2 |  |
+| subq | `op_subq_stat` | implemented | yes | 66 | all OPC_QSTAT_* kinds |
+| subq | `op_subq_priority_set` | unimplemented | no | 0 | our name |
+| subq | `op_subq_sort` | unimplemented | yes | 0 |  |
+| q | `op_q_empty` | implemented | yes | 13 |  |
+| q | `op_q_flush` | implemented | yes | 0 |  |
+| q | `op_q_stat` | implemented | yes | 3 | aggregated over subqueues |
+| q | `op_q_insert_time` | implemented | yes | 7 | time the packet was last taken into a subqueue |
+| q | `op_q_wait_time` | implemented | yes | 7 | now - insert time |
+| sar | `op_sar_buf_create` | unimplemented | yes | 171 |  |
+| sar | `op_sar_buf_destroy` | unimplemented | yes | 120 |  |
+| sar | `op_sar_buf_options_set` | unimplemented | yes | 16 |  |
+| sar | `op_sar_buf_size` | unimplemented | yes | 234 |  |
+| sar | `op_sar_pk_is_segment` | unimplemented | yes | 67 |  |
+| sar | `op_sar_segbuf_pk_insert` | unimplemented | yes | 70 |  |
+| sar | `op_sar_srcbuf_seg_remove` | unimplemented | yes | 107 |  |
+| sar | `op_sar_srcbuf_seg_access` | unimplemented | yes | 12 |  |
+| sar | `op_sar_srcbuf_bits_flush` | unimplemented | yes | 20 |  |
+| sar | `op_sar_rsmbuf_seg_insert` | unimplemented | yes | 90 |  |
+| sar | `op_sar_rsmbuf_pk_remove` | unimplemented | yes | 82 |  |
+| sar | `op_sar_rsmbuf_pk_count` | unimplemented | yes | 80 |  |
+| sar | `op_sar_rsmbuf_pk_flush` | unimplemented | yes | 10 |  |
+| anim | `op_anim_macro_create` | unimplemented | yes | 9 |  |
+| anim | `op_anim_macro_close` | unimplemented | yes | 9 |  |
+| apptrack | `op_apptrack_create` | unimplemented | yes | 1 |  |
+| apptrack | `op_apptrack_destroy` | unimplemented | yes | 1 |  |
+| radio | `op_radio_txch_rxgroup_get` | unimplemented | yes | 2 |  |
+| radio | `op_radio_txch_rxgroup_set` | unimplemented | yes | 2 |  |
+| rte | `op_rte_topo_print` | unimplemented | yes | 1 |  |
+| tbl | `op_tbl_modulation_get` | unimplemented | yes | 10 |  |
+| tbl | `op_tbl_pat_gain` | unimplemented | yes | 8 |  |
+| td | `op_td_get_dbl` | unimplemented | yes | 3 |  |
+| td | `op_td_get_int` | unimplemented | yes | 12 |  |

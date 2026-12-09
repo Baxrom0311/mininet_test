@@ -278,6 +278,11 @@ KpStatus op_intrpt_enable(IntrptType type, int index) {
     m->set_intrpt_enabled(type, index, true);
     return {};
 }
+KpResult<std::size_t> op_intrpt_clear_self() {
+    NETLAB_KP_CTX(m);
+    auto p = current_process(m);
+    return m->clear_self_intrpts(p ? (*p)->self() : ProHandle{});
+}
 KpStatus op_intrpt_enable_all() {
     NETLAB_KP_CTX(m);
     m->enable_all_intrpts();
@@ -326,6 +331,10 @@ KpStatus op_ev_state_install(void* state, void* /*print_proc*/) {
 KpResult<void*> op_ev_state(const Evhandle&) { return kp_fail(KpError::Unimplemented); }
 KpResult<ObjId> op_ev_src_id(const Evhandle&) { return kp_fail(KpError::Unimplemented); }
 KpResult<const packet::Ici*> op_ev_ici(const Evhandle&) { return kp_fail(KpError::Unimplemented); }
+std::uint64_t op_ev_count() {
+    ProcessorModule* m = cur();
+    return m ? m->network().sim().events_executed() : 0;
+}
 KpResult<std::string> op_ev_id_str_get(const Evhandle& h) {
     if (!h.valid()) return kp_fail(KpError::InvalidHandle);
     return "ev " + std::to_string(h.module) + ":" + std::to_string(h.id);
@@ -565,6 +574,117 @@ KpResult<bool> op_pk_fd_is_set(const packet::Packet& pk, std::size_t index) {
     return value_is_set(*v);
 }
 
+namespace {
+// Typed indexed-field setters go through the record's numeric conversion so an int32 written to
+// a double field lands as a double, like OPNET's typed setters.
+KpStatus fd_set_number(packet::Packet& pk, std::size_t index, std::int64_t v) {
+    if (!pk.valid() || !pk.format()) return kp_fail(KpError::InvalidFormat);
+    if (index >= pk.format()->fields().size()) return kp_fail(KpError::NotFound);
+    const packet::FieldDef& fd = pk.format()->fields()[index];
+    switch (fd.kind) {
+        case packet::FieldKind::UInt:
+            if (v < 0) return kp_fail(KpError::InvalidArgument);
+            return op_pk_fd_set(pk, index, packet::Value{static_cast<std::uint64_t>(v)});
+        case packet::FieldKind::Int: return op_pk_fd_set(pk, index, packet::Value{v});
+        case packet::FieldKind::Double: return op_pk_fd_set(pk, index, packet::Value{static_cast<double>(v)});
+        default: return kp_fail(KpError::TypeMismatch);
+    }
+}
+}  // namespace
+
+KpStatus op_pk_fd_set_int32(packet::Packet& pk, std::size_t index, std::int32_t v) {
+    return fd_set_number(pk, index, v);
+}
+KpStatus op_pk_fd_set_int64(packet::Packet& pk, std::size_t index, std::int64_t v) {
+    return fd_set_number(pk, index, v);
+}
+KpStatus op_pk_fd_set_dbl(packet::Packet& pk, std::size_t index, double v) {
+    if (!pk.valid() || !pk.format()) return kp_fail(KpError::InvalidFormat);
+    if (index >= pk.format()->fields().size()) return kp_fail(KpError::NotFound);
+    if (pk.format()->fields()[index].kind != packet::FieldKind::Double) return fd_set_number(pk, index, static_cast<std::int64_t>(v));
+    return op_pk_fd_set(pk, index, packet::Value{v});
+}
+KpStatus op_pk_fd_set_objid(packet::Packet& pk, std::size_t index, ObjId v) {
+    return fd_set_number(pk, index, static_cast<std::int64_t>(v));
+}
+KpStatus op_pk_fd_set_pkid(packet::Packet& pk, std::size_t index, packet::PacketId v) {
+    if (v > static_cast<packet::PacketId>(std::numeric_limits<std::int64_t>::max())) return kp_fail(KpError::InvalidArgument);
+    return fd_set_number(pk, index, static_cast<std::int64_t>(v));
+}
+KpStatus op_pk_fd_set_ptr(packet::Packet& pk, std::size_t index, void* p) {
+    if (!pk.valid() || !pk.format()) return kp_fail(KpError::InvalidFormat);
+    if (index >= pk.format()->fields().size()) return kp_fail(KpError::NotFound);
+    if (pk.format()->fields()[index].kind != packet::FieldKind::UInt) return kp_fail(KpError::TypeMismatch);
+    return op_pk_fd_set(pk, index, packet::Value{static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(p))});
+}
+KpStatus op_pk_fd_set_info(packet::Packet& pk, std::size_t index, void* p) { return op_pk_fd_set_ptr(pk, index, p); }
+KpStatus op_pk_fd_set_pkt(packet::Packet& pk, std::size_t index, packet::Packet inner) {
+    if (!pk.valid() || !pk.format()) return kp_fail(KpError::InvalidFormat);
+    if (index >= pk.format()->fields().size()) return kp_fail(KpError::NotFound);
+    if (pk.format()->fields()[index].kind != packet::FieldKind::Packet) return kp_fail(KpError::TypeMismatch);
+    return op_pk_fd_set(pk, index, packet::Value{packet::nested(std::move(inner))});
+}
+KpResult<std::int32_t> op_pk_fd_get_int32(const packet::Packet& pk, std::size_t index) {
+    auto i = op_pk_fd_get_int64(pk, index);
+    if (!i) return kp_fail(i.error());
+    if (*i < std::numeric_limits<std::int32_t>::min() || *i > std::numeric_limits<std::int32_t>::max())
+        return kp_fail(KpError::InvalidArgument);
+    return static_cast<std::int32_t>(*i);
+}
+KpResult<std::int64_t> op_pk_fd_get_int64(const packet::Packet& pk, std::size_t index) {
+    auto v = op_pk_fd_get(pk, index);
+    if (!v) return kp_fail(v.error());
+    return value_to_int(*v);
+}
+KpResult<double> op_pk_fd_get_dbl(const packet::Packet& pk, std::size_t index) {
+    auto v = op_pk_fd_get(pk, index);
+    if (!v) return kp_fail(v.error());
+    return value_to_double(*v);
+}
+KpResult<ObjId> op_pk_fd_get_objid(const packet::Packet& pk, std::size_t index) {
+    auto i = op_pk_fd_get_int64(pk, index);
+    if (!i) return kp_fail(i.error());
+    if (*i < 0 || *i >= static_cast<std::int64_t>(kInvalidObjId)) return kp_fail(KpError::InvalidArgument);
+    return static_cast<ObjId>(*i);
+}
+KpResult<packet::PacketId> op_pk_fd_get_pkid(const packet::Packet& pk, std::size_t index) {
+    auto i = op_pk_fd_get_int64(pk, index);
+    if (!i) return kp_fail(i.error());
+    if (*i < 0) return kp_fail(KpError::InvalidArgument);
+    return static_cast<packet::PacketId>(*i);
+}
+KpResult<void*> op_pk_fd_get_ptr(const packet::Packet& pk, std::size_t index) {
+    auto v = op_pk_fd_get(pk, index);
+    if (!v) return kp_fail(v.error());
+    if (v->index() != 0) return kp_fail(KpError::TypeMismatch);
+    return reinterpret_cast<void*>(static_cast<std::uintptr_t>(std::get<0>(*v)));
+}
+KpResult<packet::Packet> op_pk_fd_get_pkt(packet::Packet& pk, std::size_t index) {
+    if (!pk.valid() || !pk.format()) return kp_fail(KpError::InvalidFormat);
+    if (index >= pk.format()->fields().size()) return kp_fail(KpError::NotFound);
+    auto v = pk.rec().at(index);
+    if (v.index() != 5 || !std::get<5>(v) || !std::get<5>(v)->valid()) return kp_fail(KpError::NotFound);
+    packet::Packet inner = *std::get<5>(v);
+    (void)pk.rec_mut().set_at(index, packet::default_value(packet::FieldKind::Packet));
+    return inner;
+}
+KpResult<void*> op_pk_fd_access_ptr(const packet::Packet& pk, std::size_t index) { return op_pk_fd_get_ptr(pk, index); }
+KpResult<void*> op_pk_fd_access_read_only_ptr(const packet::Packet& pk, std::size_t index) {
+    return op_pk_fd_get_ptr(pk, index);
+}
+KpResult<void*> op_pk_nfd_access_read_only_ptr(const packet::Packet& pk, std::string_view field) {
+    return op_pk_nfd_get_ptr(pk, field);
+}
+KpResult<std::size_t> op_pk_name_to_index(std::string_view format, std::string_view field) {
+    NETLAB_KP_CTX(m);
+    auto fmt = m->network().formats().find(format);
+    if (!fmt) return kp_fail(KpError::InvalidFormat);
+    auto i = fmt->index_of(field);
+    if (!i) return kp_fail(KpError::NotFound);
+    return *i;
+}
+KpStatus op_pk_bcast_unique() { return kp_fail(KpError::Unimplemented); }
+
 KpStatus op_pk_encap(packet::Packet& outer, packet::Packet inner) {
     if (!outer.valid() || !inner.valid()) return kp_fail(KpError::InvalidArgument);
     outer.encapsulate(std::move(inner));
@@ -576,6 +696,7 @@ KpResult<packet::Packet> op_pk_decap(packet::Packet& outer) {
     if (!inner) return kp_fail(KpError::NotFound);
     return std::move(*inner);
 }
+KpResult<packet::Packet> op_pk_encap_pk_get(packet::Packet& outer) { return op_pk_decap(outer); }
 KpResult<const packet::Packet*> op_pk_encap_pk_access(const packet::Packet& outer) {
     if (!outer.valid()) return kp_fail(KpError::InvalidArgument);
     return outer.payload();
@@ -661,6 +782,18 @@ KpResult<packet::Packet> op_pk_get(int instrm) {
 }
 
 // ---- streams ---------------------------------------------------------------------------------
+
+KpResult<SimTime> op_q_insert_time(const packet::Packet& pk) {
+    if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
+    if (pk.attrs().queue_time == SimTime::max()) return kp_fail(KpError::NotFound);
+    return pk.attrs().queue_time;
+}
+KpResult<SimTime> op_q_wait_time(const packet::Packet& pk) {
+    NETLAB_KP_CTX(m);
+    auto t = op_q_insert_time(pk);
+    if (!t) return kp_fail(t.error());
+    return m->now() - *t;
+}
 
 KpResult<bool> op_strm_empty(int instrm) {
     NETLAB_KP_CTX(m);
@@ -773,6 +906,13 @@ KpStatus op_stat_write_t(const Stathandle& h, double v, SimTime t) {
 KpStatus op_stat_write_t(const Stathandle& h, double v, double t_seconds) {
     return op_stat_write_t(h, v, SimTime::from_seconds(t_seconds));
 }
+KpResult<double> op_stat_read(const Stathandle& h) {
+    NETLAB_KP_CTX(m);
+    if (!m->stat_valid(h)) return kp_fail(KpError::InvalidStat);
+    const auto& rec = m->stats()[h.index];
+    if (!rec.written) return OPC_DBL_INVALID;
+    return rec.last;
+}
 KpStatus op_stat_scalar_write(std::string_view name, double v) {
     NETLAB_KP_CTX(m);
     if (name.empty()) return kp_fail(KpError::InvalidArgument);
@@ -792,6 +932,15 @@ bool op_stat_valid(const Stathandle& h) {
     if (!o) return false;
     return (*o)->stat_valid(h);
 }
+KpResult<int> op_strm_max_index_in() {
+    NETLAB_KP_CTX(m);
+    return m->max_in_stream();
+}
+KpResult<int> op_strm_max_index_out() {
+    NETLAB_KP_CTX(m);
+    return m->max_out_stream();
+}
+
 KpResult<double> op_stat_local_read(int instat_index) {
     NETLAB_KP_CTX(m);
     auto v = m->instat(instat_index);
@@ -914,6 +1063,13 @@ KpStatus op_prg_list_elems_copy(const List& from, List& to) {
 }
 KpStatus op_prg_list_map() { return kp_fail(KpError::Unimplemented); }
 void* op_prg_mem_alloc(std::size_t bytes) { return std::calloc(1, bytes == 0 ? 1 : bytes); }
+void* op_prg_mem_realloc(void* p, std::size_t bytes) {
+    if (bytes == 0) {
+        op_prg_mem_free(p);
+        return nullptr;
+    }
+    return std::realloc(p, bytes);
+}
 void op_prg_mem_free(void* p) { std::free(p); }
 void op_prg_mem_copy(void* dst, const void* src, std::size_t bytes) {
     if (dst && src && bytes) std::memcpy(dst, src, bytes);
@@ -979,6 +1135,9 @@ KpStatus op_prg_gdf_read() { return kp_fail(KpError::Unimplemented); }
 KpStatus op_prg_insert_sorted() { return kp_fail(KpError::Unimplemented); }
 KpStatus op_prg_mt_global_lock() { return kp_fail(KpError::Unimplemented); }
 KpStatus op_prg_mt_global_unlock() { return kp_fail(KpError::Unimplemented); }
+KpStatus op_prg_mt_mutex_create() { return kp_fail(KpError::Unimplemented); }
+KpStatus op_prg_mt_mutex_lock() { return kp_fail(KpError::Unimplemented); }
+KpStatus op_prg_mt_mutex_unlock() { return kp_fail(KpError::Unimplemented); }
 
 // ---- model attributes --------------------------------------------------------------------------
 
@@ -1129,6 +1288,14 @@ KpResult<bool> op_ima_sim_attr_exists(std::string_view name) {
     NETLAB_KP_CTX(m);
     return m->network().sim_attr(name).has_value();
 }
+KpResult<double> op_ima_sim_attr_get_dbl(std::string_view name) {
+    auto v = op_ima_sim_attr_get(name);
+    if (!v) return kp_fail(v.error());
+    auto d = attr_as_double(*v);
+    if (!d) return kp_fail(KpError::TypeMismatch);
+    return *d;
+}
+KpStatus op_ima_obj_attr_get_color() { return kp_fail(KpError::Unimplemented); }
 KpResult<std::string> op_ima_obj_hname_get(ObjId obj) {
     NETLAB_KP_CTX(m);
     if (!m->network().valid(obj)) return kp_fail(KpError::InvalidObject);
@@ -1335,7 +1502,7 @@ KpStatus op_pro_registry_register(std::string_view name) {
     auto p = current_process(m);
     if (!p) return kp_fail(p.error());
     if (name.empty()) return kp_fail(KpError::InvalidArgument);
-    m->network().registry().register_process((*p)->self(), std::string(name));
+    m->network().registry().register_process(m->node(), m->objid(), (*p)->self(), std::string(name));
     return {};
 }
 KpStatus op_pro_registry_attr_set(ProHandle h, std::string_view attr, AttrValue v) {
@@ -1352,8 +1519,82 @@ KpResult<AttrValue> op_pro_registry_attr_get(ProHandle h, std::string_view attr)
 KpResult<std::vector<ProHandle>> op_pro_registry_discover(std::string_view name,
                                                           const std::vector<std::pair<std::string, AttrValue>>& match) {
     NETLAB_KP_CTX(m);
-    return m->network().registry().discover(name, match);
+    return m->network().registry().discover(kInvalidObjId, name, match);
 }
+
+}  // namespace netlab::process::kp
+
+namespace netlab::process::oms {
+
+using kp::op_kp_module;
+
+namespace {
+ProcessorModule* omscur() { return detail::current_module(); }
+}  // namespace
+
+KpResult<ProHandle> oms_pr_process_register(ObjId node, ObjId module_id, ProHandle h, std::string_view name) {
+    ProcessorModule* m = omscur();
+    if (!m) return kp_fail(KpError::NoContext);
+    if (name.empty() || !h.valid()) return kp_fail(KpError::InvalidArgument);
+    if (!m->network().valid(node) || !m->network().valid(module_id)) return kp_fail(KpError::InvalidObject);
+    m->network().registry().register_process(node, module_id, h, std::string(name));
+    return h;
+}
+
+KpResult<std::vector<ProHandle>> oms_pr_process_discover(ObjId neighbour, std::string_view name,
+                                                         const std::vector<std::pair<std::string, AttrValue>>& match) {
+    ProcessorModule* m = omscur();
+    if (!m) return kp_fail(KpError::NoContext);
+    if (neighbour != kInvalidObjId && !m->network().valid(neighbour)) return kp_fail(KpError::InvalidObject);
+    return m->network().registry().discover(neighbour, name, match);
+}
+
+KpStatus oms_pr_attr_set(ProHandle h, std::string_view attr, AttrValue v) {
+    ProcessorModule* m = omscur();
+    if (!m) return kp_fail(KpError::NoContext);
+    if (!m->network().registry().set_attr(h, attr, std::move(v))) return kp_fail(KpError::NotFound);
+    return {};
+}
+
+KpResult<AttrValue> oms_pr_attr_get(ProHandle h, std::string_view attr, PrAttrType type) {
+    ProcessorModule* m = omscur();
+    if (!m) return kp_fail(KpError::NoContext);
+    if (type == PrAttrType::StringList) return kp_fail(KpError::Unimplemented);
+    auto v = m->network().registry().get_attr(h, attr);
+    if (!v) return kp_fail(KpError::NotFound);
+    switch (type) {
+        case PrAttrType::String:
+            if (v->index() != 2) return kp_fail(KpError::TypeMismatch);
+            break;
+        case PrAttrType::Objid:
+        case PrAttrType::Prohandle:
+        case PrAttrType::Pointer:
+            if (v->index() != 3 && v->index() != 0) return kp_fail(KpError::TypeMismatch);
+            break;
+        case PrAttrType::Number:
+            if (v->index() != 1 && v->index() != 0) return kp_fail(KpError::TypeMismatch);
+            break;
+        case PrAttrType::Int32:
+        case PrAttrType::Int64:
+            if (v->index() != 0) return kp_fail(KpError::TypeMismatch);
+            break;
+        default: break;  // Invalid = no type check
+    }
+    return *v;
+}
+
+KpStatus oms_pr_print_registry(ObjId node) {
+    ProcessorModule* m = omscur();
+    if (!m) return kp_fail(KpError::NoContext);
+    for (const ProcessRegistry::Entry& e : m->network().registry().entries_of(node))
+        m->network().log_at(*m, "registry: " + m->network().hname(e.module) + " '" + e.name + "' pro " +
+                                   std::to_string(e.handle.slot));
+    return {};
+}
+
+}  // namespace netlab::process::oms
+
+namespace netlab::process::kp {
 
 // ---- distributions ---------------------------------------------------------------------------
 

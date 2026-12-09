@@ -458,3 +458,90 @@ TEST_CASE("statistics: local/global merge, scalars, annotation, results written 
     CHECK(run->scalars().find("n2.a", "Final")->value == 2.0);
     std::filesystem::remove_all(dir);
 }
+
+TEST_CASE("typed indexed-field KPs, queue timestamps, stream indices and the new scalars") {
+    Network net({.seed = 1});
+    auto a = add_scripted(net, "a");
+    auto b = add_scripted(net, "b");
+    packet::FormatDef fd;
+    fd.name = "typed";
+    fd.fields = {packet::FieldDef::uint_("u", 64), packet::FieldDef::int_("i", 32),
+                 packet::FieldDef::real("d"), packet::FieldDef::packet("inner"),
+                 packet::FieldDef::uint_("narrow", 8)};
+    REQUIRE(net.formats().add(fd));
+    const ObjId am = add_proc(net, "n", "a", "a", 0, ModuleKind::Queue);
+    const ObjId bm = add_proc(net, "n", "b", "b");
+    REQUIRE(net.add_stream(am, bm, StreamAttrs{.src_index = 0, .dest_index = 3}));
+    REQUIRE(net.add_stream(bm, am, StreamAttrs{.src_index = 2, .dest_index = 1}));
+    bool ok = true;
+    int nth = 0, first_bad = -1;
+    auto check = [&](bool c) {
+        ++nth;
+        if (!c && first_bad < 0) first_bad = nth;
+        ok = ok && c;
+    };
+    int cleared = -1;
+    std::uint64_t ev_seen = 1234;
+    a->on_init = [&](Process&) {
+        auto pk = op_pk_create_fmt("typed");
+        REQUIRE(pk);
+        check(*op_pk_name_to_index("typed", "d") == 2 && !op_pk_name_to_index("typed", "nope").has_value());
+        check(!op_pk_name_to_index("nosuch", "d").has_value());
+        check(op_pk_fd_set_int32(*pk, 0, 7).has_value() && *op_pk_fd_get_int32(*pk, 0) == 7);
+        check(op_pk_fd_set_int64(*pk, 1, -9).has_value() && *op_pk_fd_get_int64(*pk, 1) == -9);
+        check(op_pk_fd_set_dbl(*pk, 2, 1.5).has_value() && *op_pk_fd_get_dbl(*pk, 2) == 1.5);
+        check(op_pk_fd_set_objid(*pk, 0, 12).has_value() && *op_pk_fd_get_objid(*pk, 0) == 12);
+        check(op_pk_fd_set_pkid(*pk, 0, 34).has_value() && *op_pk_fd_get_pkid(*pk, 0) == 34);
+        int local = 5;
+        check(op_pk_fd_set_ptr(*pk, 0, &local).has_value() && *op_pk_fd_get_ptr(*pk, 0) == &local);
+        check(*op_pk_fd_access_ptr(*pk, 0) == &local && *op_pk_fd_access_read_only_ptr(*pk, 0) == &local);
+        check(op_pk_fd_set_info(*pk, 0, nullptr).has_value());
+        check(op_pk_fd_set_ptr(*pk, 2, &local).error() == KpError::TypeMismatch);
+        check(!op_pk_fd_set_ptr(*pk, 4, &local).has_value());  // an 8-bit field cannot hold it
+        check(op_pk_fd_set_int32(*pk, 9, 1).error() == KpError::NotFound);
+        // nested packet through the typed field family
+        auto inner = op_pk_create(80);
+        REQUIRE(inner);
+        const packet::PacketId inner_id = inner->id();
+        check(op_pk_fd_set_pkt(*pk, 3, std::move(*inner)).has_value());
+        auto got = op_pk_fd_get_pkt(*pk, 3);
+        check(got && got->id() == inner_id && !op_pk_fd_get_pkt(*pk, 3).has_value());
+        (void)op_pk_destroy(*got);
+
+        // queue timestamps live with the packet
+        check(!op_q_insert_time(*pk).has_value());
+        check(*op_subq_pk_insert(0, *op_pk_copy(*pk), OPC_QPOS_TAIL) == OPC_QINS_OK);
+        auto head = op_subq_pk_access(0, OPC_QPOS_HEAD);
+        REQUIRE(head);
+        check(*op_q_insert_time(**head) == SimTime{} && *op_q_wait_time(**head) == SimTime{});
+        (void)op_subq_flush(0);
+
+        check(*op_strm_max_index_in() == 1 && *op_strm_max_index_out() == 0);
+        ev_seen = op_ev_count();
+        auto h = op_stat_reg("G.S", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL);
+        REQUIRE(h);
+        check(*op_stat_read(*h) == OPC_DBL_INVALID);
+        check(op_stat_write(*h, 4.0).has_value() && *op_stat_read(*h) == 4.0);
+        void* mem = op_prg_mem_alloc(8);
+        mem = op_prg_mem_realloc(mem, 64);
+        check(mem != nullptr);
+        check(op_prg_mem_realloc(mem, 0) == nullptr);
+        check(op_ima_obj_attr_get_color().error() == KpError::Unimplemented);
+        check(op_prg_mt_mutex_lock().error() == KpError::Unimplemented);
+        check(op_pk_bcast_unique().error() == KpError::Unimplemented);
+        net.set_sim_attr("duration", AttrValue{std::string("2.5")});
+        check(*op_ima_sim_attr_get_dbl("duration") == 2.5 && !op_ima_sim_attr_get_dbl("x").has_value());
+        (void)op_pk_destroy(*pk);
+
+        // three self interrupts, then clear them all again
+        for (int i = 1; i <= 3; ++i) REQUIRE(op_intrpt_schedule_self(sec(i), i));
+        cleared = static_cast<int>(*op_intrpt_clear_self());
+    };
+    REQUIRE(net.run_until(sec(4)));
+    INFO("first failing check: " << first_bad);
+    CHECK(ok);
+    CHECK(cleared == 3);
+    CHECK(ev_seen <= net.sim().events_executed());  // op_ev_count reports the kernel's counter
+    CHECK(net.sim().events_executed() > 0);
+    CHECK(net.module(am)->interrupts_handled() == 1);  // begsim only: the self interrupts were cleared
+}

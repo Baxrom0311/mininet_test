@@ -127,6 +127,9 @@ KpStatus op_intrpt_force_remote(int code, ObjId module);
 KpStatus op_intrpt_disable(IntrptType type, int index, bool discard_pending = false);
 KpStatus op_intrpt_enable(IntrptType type, int index);
 KpStatus op_intrpt_enable_all();
+// Cancels the pending self interrupts of the current process (every one of the module when the
+// handle is invalid); returns how many were cancelled.
+KpResult<std::size_t> op_intrpt_clear_self();
 KpStatus op_intrpt_port_register();      // Unimplemented
 KpStatus op_intrpt_port_deregister();    // Unimplemented
 KpStatus op_intrpt_type_register();      // Unimplemented
@@ -150,6 +153,7 @@ KpResult<void*> op_ev_state(const Evhandle& h);      // Unimplemented (state tra
 KpResult<ObjId> op_ev_src_id(const Evhandle& h);     // Unimplemented
 KpResult<const packet::Ici*> op_ev_ici(const Evhandle& h);  // Unimplemented
 KpResult<std::string> op_ev_id_str_get(const Evhandle& h);
+std::uint64_t op_ev_count();  // events executed by the kernel so far
 
 // ---- op_pk_* ---------------------------------------------------------------------------------
 KpResult<packet::Packet> op_pk_create(std::uint64_t size_bits);
@@ -192,16 +196,40 @@ KpResult<std::uint64_t> op_pk_nfd_size(const packet::Packet& pk, std::string_vie
 KpStatus op_pk_nfd_size_set();  // Unimplemented (field widths are fixed by the format)
 KpResult<std::size_t> op_pk_nfd_name_to_index(const packet::Packet& pk, std::string_view field);
 KpResult<packet::FieldKind> op_pk_nfd_type(const packet::Packet& pk, std::string_view field);
-// indexed fields
+KpResult<void*> op_pk_nfd_access_read_only_ptr(const packet::Packet& pk, std::string_view field);
+// Field index of `field` in the registered format `format` (no packet needed).
+KpResult<std::size_t> op_pk_name_to_index(std::string_view format, std::string_view field);
+// indexed fields. OPNET's untyped op_pk_fd_set/get carry a field-type argument; ours take a
+// packet::Value, which is the same information in C++ form (status "adapted"). The typed
+// op_pk_fd_*_<type> family below is the one the standard models use.
 KpStatus op_pk_fd_set(packet::Packet& pk, std::size_t index, packet::Value v);
 KpResult<packet::Value> op_pk_fd_get(const packet::Packet& pk, std::size_t index);
 KpResult<std::size_t> op_pk_fd_max_index(const packet::Packet& pk);
 KpResult<std::uint64_t> op_pk_fd_size(const packet::Packet& pk, std::size_t index);
 KpStatus op_pk_fd_strip(packet::Packet& pk, std::size_t index);
 KpResult<bool> op_pk_fd_is_set(const packet::Packet& pk, std::size_t index);
+KpStatus op_pk_fd_set_int32(packet::Packet& pk, std::size_t index, std::int32_t v);
+KpStatus op_pk_fd_set_int64(packet::Packet& pk, std::size_t index, std::int64_t v);
+KpStatus op_pk_fd_set_dbl(packet::Packet& pk, std::size_t index, double v);
+KpStatus op_pk_fd_set_objid(packet::Packet& pk, std::size_t index, ObjId v);
+KpStatus op_pk_fd_set_pkid(packet::Packet& pk, std::size_t index, packet::PacketId v);
+KpStatus op_pk_fd_set_ptr(packet::Packet& pk, std::size_t index, void* p);   // stored as a uint
+KpStatus op_pk_fd_set_info(packet::Packet& pk, std::size_t index, void* p);  // same, OPNET's name
+KpStatus op_pk_fd_set_pkt(packet::Packet& pk, std::size_t index, packet::Packet inner);
+KpResult<std::int32_t> op_pk_fd_get_int32(const packet::Packet& pk, std::size_t index);
+KpResult<std::int64_t> op_pk_fd_get_int64(const packet::Packet& pk, std::size_t index);
+KpResult<double> op_pk_fd_get_dbl(const packet::Packet& pk, std::size_t index);
+KpResult<ObjId> op_pk_fd_get_objid(const packet::Packet& pk, std::size_t index);
+KpResult<packet::PacketId> op_pk_fd_get_pkid(const packet::Packet& pk, std::size_t index);
+KpResult<void*> op_pk_fd_get_ptr(const packet::Packet& pk, std::size_t index);
+KpResult<packet::Packet> op_pk_fd_get_pkt(packet::Packet& pk, std::size_t index);  // removes it
+KpResult<void*> op_pk_fd_access_ptr(const packet::Packet& pk, std::size_t index);
+KpResult<void*> op_pk_fd_access_read_only_ptr(const packet::Packet& pk, std::size_t index);
+KpStatus op_pk_bcast_unique();  // Unimplemented (bus/radio broadcast marking)
 // encapsulation (our names; OPNET encapsulates through a packet-type field)
 KpStatus op_pk_encap(packet::Packet& outer, packet::Packet inner);
 KpResult<packet::Packet> op_pk_decap(packet::Packet& outer);
+KpResult<packet::Packet> op_pk_encap_pk_get(packet::Packet& outer);  // OPNET's spelling of op_pk_decap
 KpResult<const packet::Packet*> op_pk_encap_pk_access(const packet::Packet& outer);  // nullptr if none
 KpStatus op_pk_encap_flag_set();     // Unimplemented
 KpResult<bool> op_pk_encap_flag_is_set();  // Unimplemented
@@ -224,11 +252,16 @@ KpStatus op_pk_deliver_delayed(packet::Packet pk, ObjId module, int instrm, SimT
 KpStatus op_pk_deliver_forced(packet::Packet pk, ObjId module, int instrm);
 KpStatus op_pk_deliver_quiet(packet::Packet pk, ObjId module, int instrm);
 KpResult<packet::Packet> op_pk_get(int instrm);
+// Time the packet was last taken into a subqueue, and how long ago that was.
+KpResult<SimTime> op_q_insert_time(const packet::Packet& pk);
+KpResult<SimTime> op_q_wait_time(const packet::Packet& pk);
 
 // ---- op_strm_* -------------------------------------------------------------------------------
 KpResult<bool> op_strm_empty(int instrm);
 KpStatus op_strm_flush(int instrm);
 KpStatus op_strm_access(int instrm);  // access interrupt at the stream's source, nested
+KpResult<int> op_strm_max_index_in();   // highest connected input stream index (-1 if none)
+KpResult<int> op_strm_max_index_out();
 
 // ---- op_ici_* --------------------------------------------------------------------------------
 KpResult<packet::Ici> op_ici_create(std::string_view format);
@@ -261,6 +294,7 @@ KpStatus op_stat_scalar_write(std::string_view name, double v);
 KpStatus op_stat_annotate(const Stathandle& h, std::string_view text);
 bool op_stat_valid(const Stathandle& h);
 KpResult<double> op_stat_local_read(int instat_index);  // OPC_DBL_INVALID before the first delivery
+KpResult<double> op_stat_read(const Stathandle& h);    // last value written to our own statistic
 KpStatus op_stat_obj_reg();        // Unimplemented
 KpStatus op_stat_dim_size_get();   // Unimplemented
 KpStatus op_stat_obj_dim_size_get();  // Unimplemented
@@ -297,6 +331,7 @@ KpResult<int> op_prg_list_elem_find(const List& l, const void* elem);  // index,
 KpStatus op_prg_list_elems_copy(const List& from, List& to);
 KpStatus op_prg_list_map();  // Unimplemented
 void* op_prg_mem_alloc(std::size_t bytes);  // zero-initialised
+void* op_prg_mem_realloc(void* p, std::size_t bytes);
 void op_prg_mem_free(void* p);
 void op_prg_mem_copy(void* dst, const void* src, std::size_t bytes);
 void* op_prg_mem_copy_create(const void* src, std::size_t bytes);
@@ -325,6 +360,9 @@ KpStatus op_prg_gdf_read();              // Unimplemented
 KpStatus op_prg_insert_sorted();         // Unimplemented
 KpStatus op_prg_mt_global_lock();        // Unimplemented
 KpStatus op_prg_mt_global_unlock();      // Unimplemented
+KpStatus op_prg_mt_mutex_create();       // Unimplemented (a module is only touched by its own partition)
+KpStatus op_prg_mt_mutex_lock();         // Unimplemented
+KpStatus op_prg_mt_mutex_unlock();       // Unimplemented
 
 // ---- op_ima_* --------------------------------------------------------------------------------
 KpResult<AttrValue> op_ima_obj_attr_get(ObjId obj, std::string_view name);
@@ -350,7 +388,9 @@ KpStatus op_ima_sim_attr_get(std::string_view name, std::string& out);
 KpResult<std::int32_t> op_ima_sim_attr_get_int32(std::string_view name);
 KpResult<std::string> op_ima_sim_attr_get_str(std::string_view name);
 KpResult<bool> op_ima_sim_attr_exists(std::string_view name);
+KpResult<double> op_ima_sim_attr_get_dbl(std::string_view name);
 KpResult<std::string> op_ima_obj_hname_get(ObjId obj);
+KpStatus op_ima_obj_attr_get_color();               // Unimplemented (objects carry no colour)
 KpStatus op_ima_obj_pos_get();                      // Unimplemented
 KpStatus op_ima_obj_pos_notification_register();    // Unimplemented
 KpStatus op_ima_obj_command();                      // Unimplemented
@@ -397,7 +437,10 @@ KpResult<void*> op_pro_modmem_access();
 KpResult<ObjId> op_pro_mod_objid(ProHandle h);
 KpStatus op_pro_tag_set(ProHandle h, std::string_view tag);
 KpStatus op_pro_svar_get();  // Unimplemented
-// process registry (the library's oms_pr_* helpers, as KPs)
+// Process registry. OPNET has no op_pro_registry_* KP: the registry is the model-support
+// library `oms_pr_*` (see the oms namespace below). These four are our own shorthand, kept
+// because they read like the rest of the KP layer; they are marked as our addition in the
+// coverage table. op_pro_registry_discover searches the whole network.
 KpStatus op_pro_registry_register(std::string_view name);  // registers the current process
 KpStatus op_pro_registry_attr_set(ProHandle h, std::string_view attr, AttrValue v);
 KpResult<AttrValue> op_pro_registry_attr_get(ProHandle h, std::string_view attr);
@@ -432,6 +475,38 @@ KpStatus op_subq_sort();          // Unimplemented
 KpResult<bool> op_q_empty();
 KpStatus op_q_flush();
 KpResult<double> op_q_stat(QStat s);  // over all subqueues (sum; max for *_MAX; mean for Delay/Util)
+
+}  // namespace netlab::process::kp
+
+// Model-support library: the process registry the standard models actually use
+// (oms_pr_process_discover alone has 442 call sites). Discovery is scoped to one node, which is
+// what makes a per-node protocol stack bind to its own processes.
+namespace netlab::process::oms {
+
+inline constexpr PrAttrType OMSC_PR_OBJID = PrAttrType::Objid;
+inline constexpr PrAttrType OMSC_PR_STRING = PrAttrType::String;
+inline constexpr PrAttrType OMSC_PR_NUMBER = PrAttrType::Number;
+inline constexpr PrAttrType OMSC_PR_STRINGLIST = PrAttrType::StringList;  // not representable yet
+inline constexpr PrAttrType OMSC_PR_PROHANDLE = PrAttrType::Prohandle;
+inline constexpr PrAttrType OMSC_PR_POINTER = PrAttrType::Pointer;
+inline constexpr PrAttrType OMSC_PR_ADDRESS = PrAttrType::Pointer;  // backward-compatible spelling
+inline constexpr PrAttrType OMSC_PR_INT32 = PrAttrType::Int32;
+inline constexpr PrAttrType OMSC_PR_INT64 = PrAttrType::Int64;
+inline constexpr PrAttrType OMSC_PR_INVALID = PrAttrType::Invalid;
+
+// Publishes `h` under `name` as a process of (node, module). The handle is the registry key.
+KpResult<ProHandle> oms_pr_process_register(ObjId node, ObjId module, ProHandle h, std::string_view name);
+// Handles registered under `name` on `neighbour` (kInvalidObjId = every node), with every
+// (attribute, value) pair; ordered by handle.
+KpResult<std::vector<ProHandle>> oms_pr_process_discover(
+    ObjId neighbour, std::string_view name, const std::vector<std::pair<std::string, AttrValue>>& match = {});
+KpStatus oms_pr_attr_set(ProHandle h, std::string_view attr, AttrValue v);
+KpResult<AttrValue> oms_pr_attr_get(ProHandle h, std::string_view attr, PrAttrType type = PrAttrType::Invalid);
+KpStatus oms_pr_print_registry(ObjId node);  // writes one log line per registered process
+
+}  // namespace netlab::process::oms
+
+namespace netlab::process::kp {
 
 // ---- declared-only families --------------------------------------------------------------------
 KpStatus op_sar_buf_create();

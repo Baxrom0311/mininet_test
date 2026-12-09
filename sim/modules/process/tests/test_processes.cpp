@@ -215,3 +215,58 @@ TEST_CASE("a process that is already running cannot be entered again") {
     REQUIRE(errs.size() == 2);
     CHECK(errs[0].kind == RunError::Kind::Kp);
 }
+
+TEST_CASE("oms_pr_* process registry is scoped to a node") {
+    using namespace netlab::process::oms;
+    Network net({.seed = 1});
+    auto a = add_scripted(net, "a");
+    const ObjId ma = add_proc(net, "na", "ip", "a");
+    const ObjId mb = add_proc(net, "nb", "ip", "a");
+    const ObjId na = net.object(ma).parent;
+    const ObjId nb = net.object(mb).parent;
+
+    std::map<ObjId, ProHandle> registered;
+    std::vector<std::size_t> own, all;
+    std::vector<ObjId> own_modules;
+    bool typed_ok = false, typed_mismatch = false, stringlist_refused = false, bad_node = false;
+    a->on_init = [&](Process& p) {
+        const ObjId self_mod = *op_id_self();
+        const ObjId node = *op_topo_parent(self_mod);
+        auto h = oms_pr_process_register(node, self_mod, p.self(), "ip_encap");
+        REQUIRE(h);
+        registered[self_mod] = *h;
+        REQUIRE(oms_pr_attr_set(*h, "protocol", AttrValue{std::string("ip")}));
+        REQUIRE(oms_pr_attr_set(*h, "module", AttrValue{self_mod}));
+        REQUIRE(op_intrpt_schedule_self(sec(1), 0));
+    };
+    a->on_intrpt = [&](Process&, const Interrupt&) {
+        const ObjId self_mod = *op_id_self();
+        const ObjId node = *op_topo_parent(self_mod);
+        auto mine = oms_pr_process_discover(node, "ip_encap");
+        REQUIRE(mine);
+        own.push_back(mine->size());
+        for (ProHandle h : *mine) own_modules.push_back(h.module);
+        auto every = oms_pr_process_discover(kInvalidObjId, "ip_encap");
+        REQUIRE(every);
+        all.push_back(every->size());
+        auto v = oms_pr_attr_get(registered[self_mod], "protocol", OMSC_PR_STRING);
+        typed_ok = v && std::get<std::string>(*v) == "ip";
+        typed_mismatch = !oms_pr_attr_get(registered[self_mod], "protocol", OMSC_PR_INT32).has_value();
+        stringlist_refused =
+            oms_pr_attr_get(registered[self_mod], "protocol", OMSC_PR_STRINGLIST).error() == KpError::Unimplemented;
+        bad_node = !oms_pr_process_discover(9999, "ip_encap").has_value();
+        REQUIRE(oms_pr_print_registry(node));
+    };
+    REQUIRE(net.run_until(sec(2)));
+    CHECK(net.registry().size() == 2);
+    CHECK(own == std::vector<std::size_t>{1, 1});          // one process per node
+    CHECK(all == std::vector<std::size_t>{2, 2});          // the whole network when unscoped
+    CHECK(own_modules == std::vector<ObjId>{ma, mb});      // each node found its own
+    CHECK(typed_ok);
+    CHECK(typed_mismatch);
+    CHECK(stringlist_refused);
+    CHECK(bad_node);
+    CHECK(net.logs().size() == 2);
+    CHECK(net.registry().entries()[0].node == na);
+    CHECK(net.registry().entries()[1].node == nb);
+}

@@ -194,6 +194,11 @@ public:
     bool ev_pending(const Evhandle& h) const;
     KpStatus ev_cancel(const Evhandle& h);
     void mark_delivered(std::uint64_t id) { pending_.erase(id); }
+    // op_intrpt_clear_self: cancels every pending self interrupt of `p` (all of them for an
+    // invalid handle). Returns how many were cancelled.
+    std::size_t clear_self_intrpts(ProHandle p);
+    int max_in_stream() const;   // highest connected input stream index, -1 if none
+    int max_out_stream() const;
 
     // interrupt enabling (op_intrpt_disable/enable): index -1 = every index of that type
     void set_intrpt_enabled(IntrptType t, int index, bool on);
@@ -288,7 +293,12 @@ private:
     Process* cur_proc_ = nullptr;
     std::optional<packet::Ici> installed_ici_;
     void* installed_state_ = nullptr;
-    std::set<std::uint64_t> pending_;  // Evhandle ids still pending
+    struct Pending {
+        kernel::EventHandle handle{};
+        IntrptType type = IntrptType::Invalid;
+        ProHandle target{};
+    };
+    std::map<std::uint64_t, Pending> pending_;  // Evhandle ids still pending (ordered: scan order)
     std::uint64_t ev_ids_ = 0;
     std::uint32_t log_ids_ = 0;
     std::uint32_t nesting_ = 0;

@@ -263,6 +263,7 @@ KpResult<Evhandle> ProcessorModule::post(ProcessorModule& dest, SimTime at, std:
     msg.b = env->ev_id;
     const IntrptType type = env->type;
     const int code = env->code;
+    const ProHandle target = env->target;
     msg.payload = std::move(env);
     auto r = kctx_->send(dest.kid_, at - now, std::move(msg), dest.kernel_priority());
     if (!r) {
@@ -279,7 +280,7 @@ KpResult<Evhandle> ProcessorModule::post(ProcessorModule& dest, SimTime at, std:
     h.module = self_;
     h.id = ev_ids_;
     h.cross_partition = !r->valid();
-    if (!h.cross_partition) pending_.insert(h.id);
+    if (!h.cross_partition) pending_[h.id] = Pending{h.handle, type, target};
     return h;
 }
 
@@ -336,6 +337,33 @@ KpStatus ProcessorModule::ev_cancel(const Evhandle& h) {
     ProcessorModule* owner = h.module == self_ ? this : net_->module(h.module);
     if (owner && owner->part_ == part_) owner->mark_delivered(h.id);
     return {};
+}
+
+std::size_t ProcessorModule::clear_self_intrpts(ProHandle p) {
+    if (!kctx_) return 0;
+    std::vector<std::uint64_t> hit;
+    for (const auto& [id, ev] : pending_)
+        if (ev.type == IntrptType::Self && (!p.valid() || ev.target == p)) hit.push_back(id);
+    std::size_t n = 0;
+    for (std::uint64_t id : hit) {
+        auto it = pending_.find(id);
+        if (it == pending_.end()) continue;
+        if (kctx_->cancel(it->second.handle)) ++n;
+        pending_.erase(it);
+    }
+    return n;
+}
+
+int ProcessorModule::max_in_stream() const {
+    for (std::size_t i = in_.size(); i > 0; --i)
+        if (in_[i - 1].stream != kInvalidObjId) return static_cast<int>(i - 1);
+    return -1;
+}
+
+int ProcessorModule::max_out_stream() const {
+    for (std::size_t i = out_.size(); i > 0; --i)
+        if (out_[i - 1].stream != kInvalidObjId) return static_cast<int>(i - 1);
+    return -1;
 }
 
 Evhandle ProcessorModule::current_evhandle() const {

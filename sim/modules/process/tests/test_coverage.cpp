@@ -57,6 +57,21 @@ TEST_CASE("sim/docs/process-kp-coverage.md is the generated table") {
     }
 }
 
+TEST_CASE("a procedure name the reference kernel does not export is marked as ours") {
+    for (const auto& r : kp_coverage()) {
+        if (r.kernel_name) continue;
+        INFO("not a kernel name and not marked as ours: " << r.name);
+        const std::string note(r.note);
+        CHECK((note.find("our addition") != std::string::npos || note.find("our name") != std::string::npos));
+    }
+    // and a name that is a kernel name must not claim to be ours
+    for (const auto& r : kp_coverage()) {
+        if (!r.kernel_name) continue;
+        INFO("kernel name wrongly marked as ours: " << r.name);
+        CHECK(std::string(r.note).find("our name (OPNET") == std::string::npos);
+    }
+}
+
 TEST_CASE("status names") {
     CHECK(to_string(KpStatusKind::Implemented) == "implemented");
     CHECK(to_string(KpStatusKind::Unimplemented) == "unimplemented");

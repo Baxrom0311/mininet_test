@@ -95,24 +95,34 @@ private:
     std::map<std::string, ProcessFactory, std::less<>> m_;
 };
 
-// Discoverable process registry (the library's process-registry idea): a process publishes
-// attributes under a name; others look it up by matching attributes. Thread-safe; results are
-// ordered by handle (module objid, slot), never by registration order.
+// Attribute kinds the library's registry knows (oms_pr.h's OmsC_Attr_Type). StringList is
+// accepted in the vocabulary but not representable in AttrValue, so it is refused.
+enum class PrAttrType : std::uint8_t { Objid, String, Number, StringList, Prohandle, Pointer, Int32, Int64, Invalid };
+
+// Discoverable process registry: a process publishes attributes under a name, with the node and
+// module it belongs to, and others look it up by matching attributes. Discovery is scoped to one
+// node, as oms_pr_process_discover's neighbour objid is. Thread-safe; results are ordered by
+// handle (module objid, slot), never by registration order.
 class ProcessRegistry {
 public:
     struct Entry {
         ProHandle handle;
+        ObjId node = kInvalidObjId;
+        ObjId module = kInvalidObjId;
         std::string name;
         std::map<std::string, AttrValue, std::less<>> attrs;
     };
-    void register_process(ProHandle h, std::string name);
+    void register_process(ObjId node, ObjId module, ProHandle h, std::string name);
     bool set_attr(ProHandle h, std::string_view attr, AttrValue v);
     std::optional<AttrValue> get_attr(ProHandle h, std::string_view attr) const;
-    // All handles whose name matches (empty = any) and which carry every (attr, value) pair.
-    std::vector<ProHandle> discover(std::string_view name,
+    // All handles of `node` (kInvalidObjId = every node) whose name matches (empty = any) and
+    // which carry every (attr, value) pair.
+    std::vector<ProHandle> discover(ObjId node, std::string_view name,
                                     const std::vector<std::pair<std::string, AttrValue>>& match) const;
+    std::optional<Entry> entry(ProHandle h) const;
     void unregister(ProHandle h);
     std::vector<Entry> entries() const;  // sorted by handle
+    std::vector<Entry> entries_of(ObjId node) const;
     std::size_t size() const;
 
 private:

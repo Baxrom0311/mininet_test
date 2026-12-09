@@ -35,10 +35,12 @@ std::vector<std::string> ProcessModelRegistry::names() const {
     return out;
 }
 
-void ProcessRegistry::register_process(ProHandle h, std::string name) {
+void ProcessRegistry::register_process(ObjId node, ObjId module_id, ProHandle h, std::string name) {
     std::lock_guard lk(mu_);
     auto& e = entries_[h];
     e.handle = h;
+    e.node = node;
+    e.module = module_id;
     e.name = std::move(name);
 }
 
@@ -59,11 +61,12 @@ std::optional<AttrValue> ProcessRegistry::get_attr(ProHandle h, std::string_view
     return a->second;
 }
 
-std::vector<ProHandle> ProcessRegistry::discover(std::string_view name,
+std::vector<ProHandle> ProcessRegistry::discover(ObjId node, std::string_view name,
                                                  const std::vector<std::pair<std::string, AttrValue>>& match) const {
     std::lock_guard lk(mu_);
     std::vector<ProHandle> out;
     for (const auto& [h, e] : entries_) {
+        if (node != kInvalidObjId && e.node != node) continue;
         if (!name.empty() && e.name != name) continue;
         bool ok = true;
         for (const auto& [k, v] : match) {
@@ -76,6 +79,21 @@ std::vector<ProHandle> ProcessRegistry::discover(std::string_view name,
         if (ok) out.push_back(h);
     }
     return out;  // map order == handle order
+}
+
+std::optional<ProcessRegistry::Entry> ProcessRegistry::entry(ProHandle h) const {
+    std::lock_guard lk(mu_);
+    auto it = entries_.find(h);
+    if (it == entries_.end()) return std::nullopt;
+    return it->second;
+}
+
+std::vector<ProcessRegistry::Entry> ProcessRegistry::entries_of(ObjId node) const {
+    std::lock_guard lk(mu_);
+    std::vector<Entry> out;
+    for (const auto& [h, e] : entries_)
+        if (node == kInvalidObjId || e.node == node) out.push_back(e);
+    return out;
 }
 
 void ProcessRegistry::unregister(ProHandle h) {
