@@ -34,7 +34,3 @@ target_include_directories(netlab_isis_tests PRIVATE tests)
 target_link_libraries(netlab_isis_tests PRIVATE netlab_isis Catch2::Catch2WithMain)
 add_test(NAME netlab_isis_tests COMMAND netlab_isis_tests)
 
-# Temporary diagnostic driver, not a test.
-add_executable(netlab_isis_debug_lan tests/debug_lan.cpp)
-target_include_directories(netlab_isis_debug_lan PRIVATE tests)
-target_link_libraries(netlab_isis_debug_lan PRIVATE netlab_isis)

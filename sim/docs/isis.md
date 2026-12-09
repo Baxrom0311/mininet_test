@@ -1,0 +1,141 @@
+# isis — module notes
+
+`sim/modules/isis`, library `netlab_isis`, namespace `netlab::isis`. The behaviour contract is
+`sim/docs/spec-isis.md`, written from a clean-room study of the OPNET Modeler 14.5 standard model
+library; this file records how the module is built, where it deliberately differs from the spec,
+and what is still open.
+
+## What is here
+
+| file | what it holds |
+|---|---|
+| `include/netlab/isis/const.hpp` | the constants and enumerations of spec §2: interrupt codes, the `Level` bitmask, interface and neighbour states, the model's own contiguous PDU-type ordering, metric limits, the system and LSP option bits, the trace keys |
+| `id.hpp` / `id.cpp` | the identifier type (bytes plus a canonical upper-case hex rendering), both comparison forms of §3.1, and NET parsing (§3.2) |
+| `pdu.hpp` / `pdu.cpp` | the PDU and TLV structures field by field, the modelled byte arithmetic of §9 (including the PSNP header-constant defect and the TE sub-TLV surcharge), the header check, and our serialisation |
+| `config.hpp` / `config.cpp` | the whole `IS-IS Parameters` attribute tree of §16 with its exact names and defaults, the attributes the simulation does not read included, and the simulation-wide attributes of §16.3 |
+| `defs.hpp` | `System`, `Interface`, `IntfFsm` (one per interface and level), `Neighbor`, `LevelControl`, the LSP database and the IS-IS route table |
+| `graph.hpp` / `graph.cpp` | the graph and shortest-path package the SPF runs on (§14.1, §21.7 item 1) |
+| `log.hpp` / `log.cpp` | the seven log handles and the eight writers of §20, with the per-category limits |
+| `stats.hpp` / `stats.cpp` | the four traffic statistics and a routing-convergence package (§18) |
+| `formats.hpp` / `formats.cpp` | the `isis_pdu` packet format and the `isis_pkt_rcvd` ICI format (§9.1, §10.1) |
+| `system.hpp` / `system.cpp` | the database operations, the route table, the push into IP, the interface and neighbour lifecycle |
+| `interface.hpp` / `interface.cpp` | PDU transmission over IP, the hello PDUs, the acceptance checks, the DIS election, every periodic timer |
+| `ls.hpp` / `ls.cpp` | flooding with SRM/SSN, the LSP receive path, the CSNP/PSNP merge, retransmission, LSP and pseudonode-LSP generation |
+| `spf.hpp` / `spf.cpp` | the area graph, the SPF, the default route, the external routes, the route-calculation callback |
+| `processes.hpp`, `root.cpp`, `intf_fsm.cpp`, `nbr_fsm.cpp` | the three process models: `isis`, `isis_interface_fsm`, `isis_neighbor_fsm` |
+| `tests/isisnet.hpp` | the test harness: router nodes with the node layout of §21.2, a LAN hub, a PDU injector and a static-route injector |
+
+The three process models are written as process models on `netlab::process`: a state table of
+states and transitions whose executives and conditions are bound by name, dynamic children
+invoked synchronously with an argument block, and a neighbour process that destroys itself from
+inside its own `Down` enter executive. Everything else is free functions over the per-node
+`System`, which is installed as the module's memory, exactly as OPNET keeps its `.ex.c` files
+around `IsisT_System`.
+
+## Deliberate differences from the model
+
+These are choices, not omissions. The spec corrections that were *verified against the reference
+sources* live in `spec-isis.md` §24; what follows is where our port knowingly behaves differently
+from the model.
+
+1. **The LSP database is per node**, indexed by level with the area list as a filter, instead of
+   the process-wide singleton keyed by (level, area set) that OPNET shares between every IS-IS
+   system in the simulation (§11.1). Behaviourally identical, and it keeps a node's state inside
+   the node, which a partitioned run needs.
+2. **Sequence numbers start at 1**, so that 0 stays reserved for the "I know of this LSP but have
+   not got it yet" placeholder of §12.4 (§11.3, T-18). OPNET starts at 0 and the two meanings
+   collide.
+3. **The PDU travels as bytes, not as a pointer.** OPNET stores the `IsisT_PDU` in the packet's
+   `PDU Fields` structure field with a copy and a destroy procedure; we serialise it. The packet
+   then has value semantics, `op_pk_copy` is a deep copy for free, a lost packet cannot leak a
+   PDU, and no result can depend on an address. The modelled size is computed separately by the
+   model's own arithmetic, so PDU sizes are unaffected (but see open item 2).
+4. **A broadcast circuit's LAN id is initialised to its own** `lan_id(system id, circuit id)` at
+   FSM init. The model leaves it nil until the first DIS election, which makes early IIHs carry a
+   nil LAN ID and lets a neighbour latch it (§24.3).
+5. **The point-to-point IIH chain carries the interface FSM**, not the neighbour, because the
+   model's argument is freed while the chain is still armed (§24.10). One consequence: after the
+   last neighbour of a point-to-point circuit dies, our chain keeps sending IIHs until the
+   interface goes down.
+6. **`Stop` has a default self loop** that destroys an arriving PDU. In OPNET an event in `Stop`
+   is a missing-transition abort, which would end the whole simulation run because one node is
+   misconfigured.
+7. **A parked interrupt keeps its receiving interface index** (§24.7), so the very first ISH of a
+   run is delivered instead of dropped.
+8. **The route-calculation damping uses two stamps.** §4.3's `last_rt_calc_time` ("when we last
+   decided", written even when the call is deferred) and §14.2's `last_calc_time` ("when the SPF
+   for this (level, topology) last ran") are separate fields here, because they are compared
+   against different things.
+9. **The graph and the convergence package live in this module.** §21.7 says both belong in
+   `core` and `results`, shared with OSPF, RIP, BGP and EIGRP. They are here so that the wave-4
+   protocol modules stay independent of one another; lifting them out is a mechanical change and
+   should happen when the second protocol that needs them lands. The convergence package's
+   quiet-period rule is ours (§18.2 could not be verified) and is a simulation attribute,
+   `Isis_Convergence_Quiet_Period`, defaulting to 1 s.
+10. **IPv6 is structural only.** The MT TLV, the IPv6 TLV types, the `IpSupport` masks and the
+    two-topology bookkeeping are all present and exercised by the PDU sizes, but no IS-IS
+    interface can be IPv6: the `ip` module's route API is IPv4-only, and §10.2 already notes that
+    the model cannot really send on an IPv6-only interface. An IPv6-only interface is refused.
+11. **The TE and delay graphs and the `SIG_CHANGE` path are not ported** (§21.4): `GraphType`
+    exists, `area_graph_get` builds only the metric graph, and the `SIG_CHANGE` transition
+    condition is present and never true.
+12. **Route maps and route policies are ignored** beyond the redistribution metric (§21.4), and
+    `Not Configured` combined with `Use Default Metric` falls back to the attribute's own symbol,
+    20, instead of asking IP for a vendor default we do not model.
+13. **`op_prg_pmo_*` and `op_pk_format_print_proc_set` were not needed.** §21.6 lists them as
+    blocking KPs because every OPNET IS-IS object comes out of a named memory pool and the PDU
+    print procedure is installed on the format. With owning smart pointers and a serialised PDU
+    there is nothing to pool and nothing to print through the format, so `process-kp-coverage.md`
+    needs no change for this module.
+
+## Statistics
+
+The `isis` process model declares none of its own (§18.1). This module registers the four
+promoted traffic statistics under the names of the node model's promotion and writes them only
+when the module attribute `write isis traffic stats` is on, so that a default run matches a
+reference capture sample for sample — zero samples. The four convergence statistics are written
+by the package, from the two trigger sites of §18.2.
+
+Unconditional, always-on diagnostics the tests read: the per-node `Counters` (PDUs sent and
+received by type, LSPs generated and installed, retransmissions, SPF runs, elections, and the
+notification codes posted at each of the three sites of §6.8) and, behind the module attribute
+`isis record history`, a per-PDU trace with the time, type, interface, size and sequence number.
+Neither is ever read for a decision.
+
+## Tests
+
+`netlab_isis_tests`, 100 cases. Unit tests for the identifier comparisons and NET parsing, every
+TLV length formula and the whole T-17 size table, the header check, the serialisation round trip,
+and the graph package (simplex edges, equal-cost sets, zero-weight pseudonode merging, the
+consider callback, insertion-order independence). Integration tests on real topologies, each with
+hand-computed event times and costs: T-1 to T-3, T-5 to T-10, T-12, T-12b, T-13 to T-20, T-21 to
+T-27, T-28 to T-33 and the determinism test T-34 over 1/2/4 partitions and 1/2/4/8 threads.
+
+Where a prediction in §22 turned out to be wrong, the test asserts the behaviour that the
+reference sources show and §24 records the correction: T-6 (the DIS's hello rate and holding
+time), T-15 (three CSNPs, not four) and T-33 (95.000 on a LAN).
+
+## Open items
+
+1. **T-35, the comparison against the reference simulator, has not been run.** It needs a
+   capture from the Windows VM on the server (`sim/docs/validation.md`, step 1 of
+   `sim/HANDOFF.md`), and there is no `opnet.ref` for IS-IS yet. Every number in §22 that is not
+   a direct consequence of a verified constant is still a prediction from reading the model.
+2. **The size of an IS-IS PDU on the wire is not settled** (§24.8). The model passes a byte count
+   to a size argument the kernel documents in bits, and whether a structure field's size counts
+   towards the packet size at all decides between `pdu_len * 8`, `pdu_len * 9` and
+   `2 * pdu_len * 8` bits. We use `pdu_len * 8`; one line of `pdu_to_packet` changes it when a
+   capture settles the question.
+3. **The convergence package's timing rule** is ours, not the model's (§23.5). When OSPF or
+   another protocol lands, the rule and the package should move to one shared place.
+4. **`isis_system_route_add` / `_delete` / `_update` were read through
+   `isis_system_old_routes_update`** (§24.5), but the three primitives themselves were only
+   scanned: what they do beyond installing and withdrawing in the IP common route table (the
+   `Route Table` statistic they write, for instance) is not reproduced.
+5. **The TE and delay graphs, `SIG_CHANGE`, route maps, route policies, the per-prefix
+   administrative-weight table beyond a wildcard match, and IPv6** are all out of scope above.
+6. **Multiple IS-IS processes per node** are not supported, as in the model (§19.18); the
+   attribute tree allows them and row 0 is the only one read.
+7. **The level-2 external-reachability TLV's modelled length** is ours (§9.4, §23.3): OPNET
+   computes it with the IP-internal setter over a structure that is not layout-compatible, so the
+   number it produces is not predictable from the sources.

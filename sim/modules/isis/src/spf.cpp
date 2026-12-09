@@ -82,7 +82,8 @@ namespace {
 
 // The next hops of one destination, with pseudonodes resolved into the router behind them
 // (spec 14.2, `isis_system_nh_psn_resolve`).
-std::vector<RteNextHop> next_hops_of(const graph::Graph& g, const graph::Spf& spf, std::size_t dest) {
+std::vector<RteNextHop> next_hops_of(const System& sys, const graph::Graph& g, const graph::Spf& spf,
+                                     std::size_t dest) {
     std::vector<RteNextHop> out;
     const std::vector<std::size_t> firsts = spf.next_hops(dest);
     // As soon as one first edge leads to an ES the destination is directly attached and no
@@ -95,10 +96,16 @@ std::vector<RteNextHop> next_hops_of(const graph::Graph& g, const graph::Spf& sp
         const graph::Edge& e1 = g.edge(ei);
         const graph::Vertex& head = g.vertex(e1.to);
         if (head.kind == graph::NodeKind::Es) {
+            // The destination hangs off our own LSP, so it is directly attached: the model
+            // installs the LOCAL interface's own address as the next hop, with the interface
+            // index the reachability entry carries (`isis_system_nh_entries_add`).
             const auto* r = static_cast<const IpReach*>(e1.state);
             RteNextHop h;
             h.intf_index = r != nullptr ? r->intf_index : kIntfIndexInvalid;
-            out.push_back(h);
+            if (const Interface* local = sys.interface(h.intf_index); local != nullptr) {
+                h.address = local->ip_address;
+            }
+            if (std::find(out.begin(), out.end(), h) == out.end()) out.push_back(h);
             continue;
         }
         const auto* n1 = static_cast<const SystemNeighbor*>(e1.state);
@@ -154,7 +161,7 @@ CalcResult route_table_calc(System& sys, Level level, Topology topo) {
         const std::uint64_t d = spf.cost(v);
         if (d > max_path) continue;
         ++result.destinations;
-        const std::vector<RteNextHop> hops = next_hops_of(*g, spf, v);
+        const std::vector<RteNextHop> hops = next_hops_of(sys, *g, spf, v);
         if (route_install(sys, rte_type, g->vertex(v).prefix, d, hops, now)) result.changed = true;
     }
 
@@ -181,7 +188,7 @@ CalcResult route_table_calc(System& sys, Level level, Topology topo) {
         if (!best.empty()) {
             std::vector<RteNextHop> hops;
             for (const std::size_t v : best) {
-                for (const RteNextHop& h : next_hops_of(*g, spf, v)) {
+                for (const RteNextHop& h : next_hops_of(sys, *g, spf, v)) {
                     if (std::find(hops.begin(), hops.end(), h) == hops.end()) hops.push_back(h);
                 }
             }
@@ -206,7 +213,7 @@ CalcResult route_table_calc(System& sys, Level level, Topology topo) {
             if (tlv == nullptr) continue;
             const std::vector<IpReach>* list = tlv->reach();
             if (list == nullptr) continue;
-            const std::vector<RteNextHop> hops = next_hops_of(*g, spf, v);
+            const std::vector<RteNextHop> hops = next_hops_of(sys, *g, spf, v);
             for (const IpReach& e : *list) {
                 const std::uint64_t m = d + e.metric;
                 if (m > max_path) continue;
