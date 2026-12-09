@@ -298,6 +298,10 @@ bool MplsMgr::parse_static_lsps() {
             binding.lsp_objid = path->objid;
 
             if (role == NodeType::MplsC_Node_Type_Ingress) {
+                // Only the head end marks the LSP active: the path object is shared by every node
+                // of the scenario, so a flag that several nodes write would be a data race in a
+                // partitioned run.
+                path->attrs.lsp_active = true;
                 // The FTN entries come from the LSP's traffic mapping.
                 ftn_build(nd_->spaces, path->binding, index, path->attrs.weight, path->objid, path->lsp_name);
                 nd_->registered_lsps.create(path->lsp_name, path->binding);
@@ -324,7 +328,6 @@ bool MplsMgr::parse_static_lsps() {
             (void)op_sim_error(process::SimErrorKind::Recover, msg);
             continue;
         }
-        path->attrs.lsp_active = true;
         ++static_lsps_parsed_;
     }
     return found_any;

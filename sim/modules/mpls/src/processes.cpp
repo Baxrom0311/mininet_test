@@ -21,18 +21,12 @@ std::map<process::ObjId, MplsConfigData>& configs() {
     static std::map<process::ObjId, MplsConfigData> m;
     return m;
 }
-std::map<process::ObjId, LdpShared*>& ldp_shared_registry() {
-    static std::map<process::ObjId, LdpShared*> m;
-    return m;
-}
-
 }  // namespace
 
 void set_mpls_setup(process::ObjId module, MplsSetup setup) { setups()[module] = std::move(setup); }
 void clear_mpls_setups() {
     setups().clear();
     configs().clear();
-    ldp_shared_registry().clear();
 }
 MplsSetup* setup_of(process::ObjId module) {
     auto it = setups().find(module);
@@ -44,14 +38,6 @@ MplsConfigData* mpls_config_of(process::ObjId module) {
     auto it = configs().find(module);
     return it == configs().end() ? nullptr : &it->second;
 }
-
-LdpShared* ldp_shared_of(process::ObjId module) {
-    auto it = ldp_shared_registry().find(module);
-    return it == ldp_shared_registry().end() ? nullptr : it->second;
-}
-
-void ldp_shared_publish(process::ObjId module, LdpShared* s) { ldp_shared_registry()[module] = s; }
-void ldp_shared_withdraw(process::ObjId module) { ldp_shared_registry().erase(module); }
 
 std::uint64_t LdpShared::sent_count(LdpMessageType t) const {
     auto it = sent.find(static_cast<std::int32_t>(t));

@@ -166,8 +166,6 @@ struct LdpShared {
     const LdpLink* link_of_peer(std::string_view peer) const;
 };
 
-LdpShared* ldp_shared_of(process::ObjId module);
-
 // ---- the parent-to-child memory blocks (spec 1.3, 8.2, 9.1, 10.1, 11.2) ----------------------
 struct LdpDiscoveryInfo {
     LdpShared* shared = nullptr;
@@ -280,14 +278,12 @@ private:
     bool ingress_ler_ = false;
     std::size_t static_lsps_parsed_ = 0;
     std::vector<std::string> config_errors_;
-    std::int32_t pending_instrm_ = -1;
 };
 
 // ---- mpls_ldp_mgr ----------------------------------------------------------------------------
 class MplsLdpMgr final : public process::Process {
 public:
     static constexpr std::string_view kModelName = model::mpls_ldp_mgr;
-    ~MplsLdpMgr() override;
     const process::FsmDef& fsm() const override;
     void bind(process::Binder& b) override;
     LdpShared& shared() { return *shared_; }

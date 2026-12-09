@@ -10,8 +10,6 @@
 namespace netlab::mpls {
 
 std::vector<std::pair<std::string, double>> decode_dynamic_lsps(std::string_view encoded);
-void ldp_shared_publish(process::ObjId module, LdpShared* s);
-void ldp_shared_withdraw(process::ObjId module);
 
 using namespace netlab::process::kp;
 
@@ -33,10 +31,6 @@ bool send_on_iface(const LdpShared& s, std::int32_t iface, packet::Packet pk) {
 // ==============================================================================================
 // mpls_ldp_mgr
 // ==============================================================================================
-MplsLdpMgr::~MplsLdpMgr() {
-    if (shared_) ldp_shared_withdraw(shared_->module);
-}
-
 const process::FsmDef& MplsLdpMgr::fsm() const {
     static const process::FsmDef def = [] {
         process::FsmDef d;
@@ -97,7 +91,9 @@ void MplsLdpMgr::init_enter() {
     }
     shared_->node_name = module().network().object(module().node()).name;
     shared_->pdu_fmt = module().network().formats().find(kLdpPduFormat);
-    ldp_shared_publish(module().objid(), shared_.get());
+    // The children reach this through their parent memory, and anything outside the node reaches
+    // it through the manager process itself: there is deliberately no process-wide registry of
+    // it, because a global container written at begsim is written by every partition at once.
     (void)op_pro_modmem_install(shared_.get());
 }
 
