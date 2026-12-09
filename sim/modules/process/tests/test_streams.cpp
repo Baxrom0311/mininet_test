@@ -690,3 +690,47 @@ TEST_CASE("statistic-wire triggers are attributes of the wire and can be rewritt
     CHECK(vals == std::vector<double>{1.0});  // exactly one crossing of the boolean threshold
     CHECK(*net.attr(wire, "high threshold trigger") == AttrValue{1.0});
 }
+
+TEST_CASE("a packet whose stream interrupt is disabled is still deposited in the stream") {
+    for (bool forced : {false, true}) {
+        Network net({.seed = 1});
+        std::vector<Event> log;
+        auto src = add_scripted(net, "s");
+        auto dst = add_scripted(net, "d", &log);
+        const ObjId sm = add_proc(net, "n", "s", "s");
+        const ObjId dm = add_proc(net, "n", "d", "d");
+        REQUIRE(net.add_stream(sm, dm, StreamAttrs{.src_index = 0,
+                                                   .dest_index = 1,
+                                                   .delay = forced ? SimTime{} : ms(1),
+                                                   .method = forced ? IntrptMethod::Forced
+                                                                    : IntrptMethod::Scheduled}));
+        std::uint64_t pulled_bits = 0;
+        bool empty_before = false;
+        dst->on_init = [&](Process&) {
+            REQUIRE(op_intrpt_disable(OPC_INTRPT_STRM, 1));
+            empty_before = op_strm_empty(1).value_or(false);
+            REQUIRE(op_intrpt_schedule_self(sec(1), 0));
+        };
+        dst->on_intrpt = [&](Process&, const Interrupt& in) {
+            if (in.type != IntrptType::Self) return;
+            if (auto pk = op_pk_get(1)) {
+                pulled_bits = pk->size_bits();
+                (void)op_pk_destroy(*pk);
+            }
+        };
+        src->on_init = [&](Process&) { REQUIRE(op_intrpt_schedule_self(ms(500), 0)); };
+        src->on_intrpt = [&](Process&, const Interrupt& in) {
+            if (in.type != IntrptType::Self) return;
+            auto pk = op_pk_create(48);
+            REQUIRE(pk);
+            REQUIRE(op_pk_send(std::move(*pk), 0));
+        };
+        REQUIRE(net.run_until(sec(2)));
+        CHECK(empty_before);
+        CHECK(pulled_bits == 48);  // no stream interrupt, but the packet was there to be read
+        std::size_t stream_intrpts = 0;
+        for (const Event& e : log)
+            if (e.type == IntrptType::Stream) ++stream_intrpts;
+        CHECK(stream_intrpts == 0);
+    }
+}

@@ -15,6 +15,33 @@ std::string_view to_string(ObjType t) {
         case ObjType::Statwire: return "statwire";
         case ObjType::Subqueue: return "subqueue";
         case ObjType::Generic: return "generic";
+        case ObjType::NodeMobile: return "node_mob";
+        case ObjType::NodeSat: return "node_sat";
+        case ObjType::SubnetFix: return "subnet_fix";
+        case ObjType::SubnetMobile: return "subnet_mob";
+        case ObjType::SubnetSat: return "subnet_sat";
+        case ObjType::LinkSimplex: return "lksimp";
+        case ObjType::LinkDuplex: return "lkdup";
+        case ObjType::LinkBus: return "lkbus";
+        case ObjType::LinkTap: return "lktap";
+        case ObjType::PtTx: return "pttx";
+        case ObjType::PtRx: return "ptrx";
+        case ObjType::PtTxCh: return "pttxch";
+        case ObjType::PtRxCh: return "ptrxch";
+        case ObjType::RaTx: return "ratx";
+        case ObjType::RaRx: return "rarx";
+        case ObjType::RaTxCh: return "ratxch";
+        case ObjType::RaRxCh: return "rarxch";
+        case ObjType::BusTx: return "butx";
+        case ObjType::BusRx: return "burx";
+        case ObjType::BusTxCh: return "butxch";
+        case ObjType::BusRxCh: return "burxch";
+        case ObjType::Antenna: return "ant";
+        case ObjType::Compound: return "comp";
+        case ObjType::Path: return "path";
+        case ObjType::DemandFlow: return "demand_flow";
+        case ObjType::DemandConn: return "demand_conn";
+        case ObjType::WDomain: return "wdomain";
     }
     return "?";
 }

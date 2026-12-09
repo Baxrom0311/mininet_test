@@ -19,16 +19,48 @@ namespace netlab::process {
 using ObjId = std::uint32_t;
 inline constexpr ObjId kInvalidObjId = 0xFFFFFFFFu;
 
+// Object types. The first group is what this module creates; the rest exist so that a ported
+// model can name the topology objects the real kernel knows (its own name list has
+// OPC_OBJTYPE_NODE_FIX/MOB/SAT, SUBNET_*, LKSIMP/LKDUP/LKBUS/LKTAP, PTTX/PTRX/PTTXCH/PTRXCH,
+// RATX/RARX/RATXCH/RARXCH, BUTX/BURX/BUTXCH/BURXCH, ANT, COMP, PATH, DEMAND_FLOW/CONN, WDOMAIN;
+// the model library writes NDFIX for NODE_FIX). Nothing creates them yet.
 enum class ObjType : std::uint8_t {
     Invalid = 0,
-    Network,
-    Node,
+    Network,  // our addition: the top-level object (the kernel has no OPC_OBJTYPE_NETWORK)
+    Node,     // NODE_FIX / NDFIX
     Processor,
     Queue,
     Stream,
     Statwire,
     Subqueue,
     Generic,  // compound attribute / row
+    NodeMobile,
+    NodeSat,
+    SubnetFix,
+    SubnetMobile,
+    SubnetSat,
+    LinkSimplex,
+    LinkDuplex,
+    LinkBus,
+    LinkTap,
+    PtTx,
+    PtRx,
+    PtTxCh,
+    PtRxCh,
+    RaTx,
+    RaRx,
+    RaTxCh,
+    RaRxCh,
+    BusTx,
+    BusRx,
+    BusTxCh,
+    BusRxCh,
+    Antenna,
+    Compound,
+    Path,
+    DemandFlow,
+    DemandConn,
+    WDomain,
 };
 std::string_view to_string(ObjType t);
 

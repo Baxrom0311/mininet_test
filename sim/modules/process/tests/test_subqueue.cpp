@@ -128,3 +128,13 @@ TEST_CASE("an invalid packet handle is refused") {
     CHECK(q.insert(packet::Packet{}, TAIL, 0, {}) == QIns::Fail);
     CHECK(q.empty());
 }
+
+TEST_CASE("flushed packets are removals but not delay samples") {
+    Subqueue q(Subqueue::kInfinite, Subqueue::kInfinite, s(0));
+    for (int i = 0; i < 3; ++i) REQUIRE(q.insert(mk(80), TAIL, 0, s(0)) == QIns::Ok);
+    REQUIRE(q.remove(HEAD, s(2)));
+    q.flush(s(3));
+    CHECK(q.stat(QStat::PkRemoved, s(3)) == 3.0);
+    CHECK(q.delay_samples() == 1);
+    CHECK(q.stat(QStat::Delay, s(3)) == 2.0);  // only the removed packet is a delay sample
+}

@@ -39,6 +39,9 @@ inline constexpr std::int32_t OPC_QPOS_TAIL = static_cast<std::int32_t>(QPos::Ta
 inline constexpr std::int32_t OPC_QPOS_PRIO = static_cast<std::int32_t>(QPos::Prio);
 inline constexpr QIns OPC_QINS_OK = QIns::Ok;
 inline constexpr QIns OPC_QINS_FAIL = QIns::Fail;
+// Only PKSIZE, BITSIZE and DELAY are evidenced in the studied installation (46/11/12 call
+// sites); the names below them are plausible but UNVERIFIED -- neither the kernel's own name
+// list nor the model library mentions them, so they may be spelled differently.
 inline constexpr QStat OPC_QSTAT_PKSIZE = QStat::PkSize;
 inline constexpr QStat OPC_QSTAT_BITSIZE = QStat::BitSize;
 inline constexpr QStat OPC_QSTAT_PKSIZE_MAX = QStat::PkSizeMax;
@@ -47,7 +50,7 @@ inline constexpr QStat OPC_QSTAT_PKSIZE_AVG = QStat::PkSizeAvg;
 inline constexpr QStat OPC_QSTAT_BITSIZE_AVG = QStat::BitSizeAvg;
 inline constexpr QStat OPC_QSTAT_OVERFLOWS = QStat::Overflows;
 inline constexpr QStat OPC_QSTAT_UNDERFLOWS = QStat::Underflows;
-inline constexpr QStat OPC_QSTAT_DELAY = QStat::Delay;
+inline constexpr QStat OPC_QSTAT_DELAY = QStat::Delay;  // verified
 inline constexpr QStat OPC_QSTAT_DELAY_MAX = QStat::DelayMax;
 inline constexpr QStat OPC_QSTAT_FREE_PKSIZE = QStat::FreePkSize;
 inline constexpr QStat OPC_QSTAT_FREE_BITSIZE = QStat::FreeBitSize;
@@ -78,7 +81,41 @@ inline constexpr ObjType OPC_OBJTYPE_QUEUE = ObjType::Queue;
 inline constexpr ObjType OPC_OBJTYPE_STRM = ObjType::Stream;
 inline constexpr ObjType OPC_OBJTYPE_STATWIRE = ObjType::Statwire;
 inline constexpr ObjType OPC_OBJTYPE_SUBQ = ObjType::Subqueue;
+// Node spellings: the model library writes NDFIX (197 call sites), the kernel's own name list
+// has NODE_FIX; both mean a fixed node here.
+inline constexpr ObjType OPC_OBJTYPE_NDFIX = ObjType::Node;
 inline constexpr ObjType OPC_OBJTYPE_NODE_FIX = ObjType::Node;
+inline constexpr ObjType OPC_OBJTYPE_NDMOB = ObjType::NodeMobile;
+inline constexpr ObjType OPC_OBJTYPE_NODE_MOB = ObjType::NodeMobile;
+inline constexpr ObjType OPC_OBJTYPE_NDSAT = ObjType::NodeSat;
+inline constexpr ObjType OPC_OBJTYPE_NODE_SAT = ObjType::NodeSat;
+inline constexpr ObjType OPC_OBJTYPE_SUBNET_FIX = ObjType::SubnetFix;
+inline constexpr ObjType OPC_OBJTYPE_SUBNET_MOB = ObjType::SubnetMobile;
+inline constexpr ObjType OPC_OBJTYPE_SUBNET_SAT = ObjType::SubnetSat;
+inline constexpr ObjType OPC_OBJTYPE_LKSIMP = ObjType::LinkSimplex;
+inline constexpr ObjType OPC_OBJTYPE_LKDUP = ObjType::LinkDuplex;
+inline constexpr ObjType OPC_OBJTYPE_LKBUS = ObjType::LinkBus;
+inline constexpr ObjType OPC_OBJTYPE_LKTAP = ObjType::LinkTap;
+inline constexpr ObjType OPC_OBJTYPE_PTTX = ObjType::PtTx;
+inline constexpr ObjType OPC_OBJTYPE_PTRX = ObjType::PtRx;
+inline constexpr ObjType OPC_OBJTYPE_PTTXCH = ObjType::PtTxCh;
+inline constexpr ObjType OPC_OBJTYPE_PTRXCH = ObjType::PtRxCh;
+inline constexpr ObjType OPC_OBJTYPE_RATX = ObjType::RaTx;
+inline constexpr ObjType OPC_OBJTYPE_RARX = ObjType::RaRx;
+inline constexpr ObjType OPC_OBJTYPE_RATXCH = ObjType::RaTxCh;
+inline constexpr ObjType OPC_OBJTYPE_RARXCH = ObjType::RaRxCh;
+inline constexpr ObjType OPC_OBJTYPE_BUTX = ObjType::BusTx;
+inline constexpr ObjType OPC_OBJTYPE_BURX = ObjType::BusRx;
+inline constexpr ObjType OPC_OBJTYPE_BUTXCH = ObjType::BusTxCh;
+inline constexpr ObjType OPC_OBJTYPE_BURXCH = ObjType::BusRxCh;
+inline constexpr ObjType OPC_OBJTYPE_ANT = ObjType::Antenna;
+inline constexpr ObjType OPC_OBJTYPE_COMP = ObjType::Compound;
+inline constexpr ObjType OPC_OBJTYPE_PATH = ObjType::Path;
+inline constexpr ObjType OPC_OBJTYPE_DEMAND_FLOW = ObjType::DemandFlow;
+inline constexpr ObjType OPC_OBJTYPE_DEMAND_CONN = ObjType::DemandConn;
+inline constexpr ObjType OPC_OBJTYPE_WDOMAIN = ObjType::WDomain;
+// our addition: the top-level object. UNVERIFIED as OPNET vocabulary -- neither the kernel's
+// name list nor the model library has OPC_OBJTYPE_NETWORK.
 inline constexpr ObjType OPC_OBJTYPE_NETWORK = ObjType::Network;
 inline constexpr ObjType OPC_OBJTYPE_INVALID = ObjType::Invalid;
 inline constexpr SimErrorKind OPC_SIM_ERROR_ABORT = SimErrorKind::Abort;

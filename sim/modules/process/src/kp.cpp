@@ -95,7 +95,9 @@ KpResult<std::int64_t> value_to_int(const packet::Value& v) {
         case 1: return std::get<1>(v);
         case 2: {
             const double d = std::get<2>(v);
-            if (!std::isfinite(d)) return kp_fail(KpError::InvalidArgument);
+            // the cast is undefined outside the int64 range, so check before converting
+            if (!std::isfinite(d) || d < -9.2233720368547758e18 || d >= 9.2233720368547758e18)
+                return kp_fail(KpError::InvalidArgument);
             return static_cast<std::int64_t>(d);
         }
         default: return kp_fail(KpError::TypeMismatch);
@@ -1793,9 +1795,11 @@ KpResult<double> op_q_stat(QStat s) {
             return v;
         }
         case QStat::Delay: {
+            // weighted by the number of delay samples, not by PkRemoved: flushed packets are
+            // removals but never delay samples
             double sum = 0, n = 0;
             for (const auto& q : qs) {
-                const double k = q.stat(QStat::PkRemoved, now);
+                const double k = static_cast<double>(q.delay_samples());
                 sum += q.stat(QStat::Delay, now) * k;
                 n += k;
             }

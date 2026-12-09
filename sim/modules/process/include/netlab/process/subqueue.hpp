@@ -39,6 +39,9 @@ public:
     std::uint64_t bit_capacity() const { return bit_cap_; }
 
     double stat(QStat s, SimTime now) const;
+    // Number of delay samples (removals), which is smaller than PkRemoved after a flush: a
+    // flushed packet is not a delay sample. Used to weight the aggregate over subqueues.
+    std::uint64_t delay_samples() const { return delay_n_; }
 
 private:
     bool resolve(std::int32_t pos, std::size_t& idx) const;

@@ -409,7 +409,10 @@ KpStatus ProcessorModule::deliver_now(ProcessorModule& dest, Interrupt in, packe
     if (!ctx2) return kp_fail(KpError::CrossPartition);
     in.time = kctx_->now();
     const int index = in.type == IntrptType::Stat ? in.stat : in.strm;
-    if (!dest.intrpt_enabled(in.type, index)) return {};  // dropped, like a disabled scheduled interrupt
+    // A disabled interrupt is not delivered, but a packet still belongs in the input stream (the
+    // destination reads it later with op_pk_get); anything else loses it.
+    const bool enabled = dest.intrpt_enabled(in.type, index);
+    if (!enabled && !pk) return {};
     if (pk) {
         if (in.strm < 0 || static_cast<std::size_t>(in.strm) >= dest.in_.size()) return kp_fail(KpError::InvalidStream);
     }
@@ -429,6 +432,10 @@ KpStatus ProcessorModule::deliver_now(ProcessorModule& dest, Interrupt in, packe
     ++dest.handled_;
     if (pk) dest.in_[static_cast<std::size_t>(in.strm)].queue.push_back(std::move(*pk));
     KpStatus r;
+    if (!enabled) {
+        if (--dest.nesting_ == 0) dest.reap();
+        return {};
+    }
     if (in.type == IntrptType::Stat && in.stat >= 0 && static_cast<std::size_t>(in.stat) < dest.instat_.size()) {
         dest.instat_[static_cast<std::size_t>(in.stat)].value = in.stat_value;
         dest.instat_[static_cast<std::size_t>(in.stat)].written = true;
@@ -448,7 +455,9 @@ void ProcessorModule::handle(kernel::Context& ctx, const kernel::Message& msg) {
     }
     if (disabled_) return;
     if (env->type != IntrptType::EndSim && net_->after_end(ctx.now())) return;
-    if (!intrpt_enabled(env->type, env->index)) return;
+    // A disabled interrupt is dropped, but a packet is still deposited in its input stream.
+    const bool enabled = intrpt_enabled(env->type, env->index);
+    if (!enabled && env->type != IntrptType::Stream) return;
 
     Interrupt in;
     in.type = env->type;
@@ -478,7 +487,7 @@ void ProcessorModule::handle(kernel::Context& ctx, const kernel::Message& msg) {
                 break;
             }
             in_[static_cast<std::size_t>(env->index)].queue.push_back(std::move(env->pk));
-            if (!env->quiet) dispatch(in, ProHandle{});
+            if (!env->quiet && enabled) (void)dispatch(in, ProHandle{});
             break;
         }
         case IntrptType::Procedure:
@@ -489,23 +498,23 @@ void ProcessorModule::handle(kernel::Context& ctx, const kernel::Message& msg) {
                 instat_[static_cast<std::size_t>(env->index)].value = env->stat_value;
                 instat_[static_cast<std::size_t>(env->index)].written = true;
             }
-            dispatch(in, ProHandle{});
+            (void)dispatch(in, ProHandle{});
             break;
         }
         case IntrptType::Self:
         case IntrptType::Process:
-            dispatch(in, env->target);
+            (void)dispatch(in, env->target);
             break;
         case IntrptType::BeginSim:
-            dispatch(in, ProHandle{});
+            (void)dispatch(in, ProHandle{});
             schedule_regular();
             break;
         case IntrptType::Regular:
-            dispatch(in, ProHandle{});
+            (void)dispatch(in, ProHandle{});
             schedule_regular();
             break;
         default:
-            dispatch(in, ProHandle{});
+            (void)dispatch(in, ProHandle{});
             break;
     }
     if (--nesting_ == 0) reap();

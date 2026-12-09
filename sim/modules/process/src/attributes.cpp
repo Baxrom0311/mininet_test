@@ -50,18 +50,22 @@ std::optional<double> parse_double(std::string_view s) {
 }
 }  // namespace
 
+namespace {
+// A double -> int64 cast is undefined outside the int64 range.
+std::optional<std::int64_t> to_int(double d) {
+    if (!std::isfinite(d) || d < -9.2233720368547758e18 || d >= 9.2233720368547758e18) return std::nullopt;
+    return static_cast<std::int64_t>(d);
+}
+}  // namespace
+
 std::optional<std::int64_t> attr_as_int(const AttrValue& v) {
     switch (v.index()) {
         case 0: return std::get<0>(v);
-        case 1: {
-            const double d = std::get<1>(v);
-            if (!std::isfinite(d)) return std::nullopt;
-            return static_cast<std::int64_t>(d);
-        }
+        case 1: return to_int(std::get<1>(v));
         case 2: {
             auto d = parse_double(std::get<2>(v));
-            if (!d || !std::isfinite(*d)) return std::nullopt;
-            return static_cast<std::int64_t>(*d);
+            if (!d) return std::nullopt;
+            return to_int(*d);
         }
         case 3: return static_cast<std::int64_t>(std::get<3>(v));
     }
