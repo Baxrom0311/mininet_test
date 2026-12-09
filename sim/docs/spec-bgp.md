@@ -2151,7 +2151,25 @@ table. **VERIFIED** `[defs.h] [sup.c]` line 1436.
 
 `bgp_replacement_route_find(old_rte, ip_rte_table)` searches **every** connection's Adj-RIB-In for
 the best alternative to a route that has just been withdrawn from the Loc-RIB, by running the
-decision process pairwise over the candidates. **VERIFIED** `[bgp.c]` line 2792.
+decision process pairwise over the candidates. **VERIFIED** `[bgp.c]` line 2792. Two things it
+does **not** do, both of which matter: it does not skip the withdrawing peer's own Adj-RIB-In --
+it does not have to, because the child removed the withdrawn prefixes from it before reporting
+(§9.6) -- and it applies **no next-hop reachability gate**. The replacement path never calls
+`bgp_support_route_select`, so §9.9's synchronisation gate gets no say here at all: whatever the
+comparator picks is installed, resolvable next hop or not.
+
+`bgp_unfeasible_routes_process` then installs it with the same three-way flag choice the import
+path uses (§9.7), and the Loc-RIB follows the flags -- **VERIFIED** `[bgp.c]` line 2615:
+
+| case | IP | Loc-RIB |
+|---|---|---|
+| no replacement | delete | `ith_rte_entry_delete(position)` |
+| replacement, **same** `admin` | update (the next hop changes) | `ith_rte_entry_replace(position, new)` |
+| replacement, **different** `admin` | delete, then add | `ith_rte_entry_delete`, then `ith_place_insert` at the same position |
+
+The admin distance is what decides, because IP keys its entry by protocol id and the two BGP
+distances are two different protocol ids (BGP and iBGP). An eBGP route replaced by another eBGP
+route is therefore **one** update, not a withdrawal and an install.
 
 <a name="s5-5a"></a>`bgp_support_mrai_delayed_rtes_purge(conn, withdrawn_list)` (§5.5a) does two
 things per prefix, skipping a prefix whose address family this connection does not carry --

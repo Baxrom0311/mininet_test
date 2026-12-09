@@ -80,8 +80,13 @@ RteEntryPtr replacement_route_find(LocalSystemInfo& local, const RteEntry& old_r
     for (const ConnInfoPtr& conn : local.conn_list) {
         RteEntryPtr candidate = conn->adj_rib_in.find(old_rte.dest_prefix);
         if (candidate == nullptr || !candidate->path_attrs) continue;
+        // The withdrawing peer's own Adj-RIB-In no longer holds the prefix -- its child removed
+        // it before reporting (9.6) -- so this skip can never fire; it states the invariant.
         if (candidate->local_adv_receive_peer_id == old_rte.local_adv_receive_peer_id) continue;
-        if (!next_hop_resolvable(local, *candidate->path_attrs)) continue;
+        // NO next-hop reachability gate here, deliberately: the reference picks the best
+        // candidate whether or not its next hop resolves, and this path does not run
+        // `route_select`, so §9.9's gate never gets a say. An unresolvable replacement is
+        // installed, exactly as the reference installs it.
         if (!best) {
             best = candidate;
             continue;
@@ -111,22 +116,31 @@ std::size_t unfeasible_routes_process(LocalSystemInfo& local, std::vector<MpPref
         if (old->local_adv_receive_peer_id != withdrawing_peer_id) continue;
         really_gone.push_back(prefix);
         RteEntryPtr replacement = replacement_route_find(local, *old);
-        if (replacement) {
-            LocalSystemInfo::IpUpdate up;
-            up.old_rte = old;
-            up.new_rte = replacement;
-            up.add = true;
+        // The three cases, as the reference picks them: no replacement is a plain delete; a
+        // replacement with the SAME admin distance is an in-place update, which leaves IP's entry
+        // alone except for its next hop; a replacement with a different one is a delete followed
+        // by an add, because IP keys its entry by protocol id and the two distances are two
+        // different protocols (BGP and iBGP).
+        LocalSystemInfo::IpUpdate up;
+        up.old_rte = old;
+        up.new_rte = replacement;
+        if (replacement == nullptr) {
             up.del = true;
-            if (local.install_into_ip) local.install_into_ip(up);
-            local.loc_rib.ith_entry_replace(pos, replacement);
+        } else if (replacement->admin == old->admin) {
+            up.update = true;
+        } else {
+            up.del = true;
+            up.add = true;
+        }
+        if (local.install_into_ip) local.install_into_ip(up);
+        // The same three flags drive the Loc-RIB, in the reference's order: delete, then update,
+        // then insert at the position the deleted entry had.
+        if (up.del) (void)local.loc_rib.ith_entry_delete(pos);
+        if (up.update) local.loc_rib.ith_entry_replace(pos, replacement);
+        if (up.add) local.loc_rib.ith_place_insert(pos, replacement);
+        if (replacement) {
             local.new_rte_list.push_back(replacement);
             ++replaced;
-        } else {
-            LocalSystemInfo::IpUpdate up;
-            up.old_rte = old;
-            up.del = true;
-            if (local.install_into_ip) local.install_into_ip(up);
-            (void)local.loc_rib.ith_entry_delete(pos);
         }
     }
     // Afterwards the list holds only the prefixes that really were in the Loc-RIB, which is what

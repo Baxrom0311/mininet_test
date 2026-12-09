@@ -168,7 +168,13 @@ changed; the details are in the spec's own fact-check record.
    never had, so that prefix's first later advertisement to that peer is delayed by a full
    interval. `bgp_support_mrai_delayed_process` is in the spec too: a delayed route that goes out
    pushes its own deadline to `now + MRAI + jitter`, which our port was missing -- without it one
-   extra UPDATE per prefix escapes the rate limit.
+   extra UPDATE per prefix escapes the rate limit. And §9.11 now carries the replacement path's
+   three-way install choice: an eBGP route replaced by another eBGP route is **one** IP update,
+   not a withdrawal and an install, because only a change of admin distance changes IP's protocol
+   id. Our port also had a next-hop reachability gate in the replacement search that the
+   reference does not have -- that path never runs `route_select`, so the synchronisation gate
+   gets no say and an unresolvable replacement is installed. Both are now as the reference has
+   them.
 
 ### A model limitation this exposed
 

@@ -139,8 +139,12 @@ TEST_CASE("20.10 test 68 a withdrawal pulls in the replacement route") {
     CHECK(f.local.loc_rib.at(0)->local_adv_receive_peer_id == other.peer_id);
     CHECK(f.local.loc_rib.at(0)->admin == 20);
     REQUIRE(f.ip_updates.size() == 1);
-    CHECK(f.ip_updates[0].add);
-    CHECK(f.ip_updates[0].del);
+    // Both routes are eBGP, so both carry admin distance 20 and IP's entry is UPDATED in place --
+    // the reference only deletes and re-adds when the two admin distances differ, because that is
+    // what makes them two different protocol ids in IP (9.11).
+    CHECK(f.ip_updates[0].update);
+    CHECK_FALSE(f.ip_updates[0].add);
+    CHECK_FALSE(f.ip_updates[0].del);
     // The withdrawal list now holds only the prefix that really was in the Loc-RIB.
     REQUIRE(withdrawn.size() == 1);
     // And the replacement is on the propagation list, so the remaining peers hear about it.
@@ -653,4 +657,62 @@ TEST_CASE("5.5 a delayed route starts a fresh MRAI interval as it goes out") {
     // Were the deadline left at 30, that third advertisement would have escaped the rate limit.
     env.now = sec(61.0);
     CHECK(store.check(mp("192.168.0.0/16"), env, rte) == BGPC_MRAI_COMPLIANT);
+}
+
+TEST_CASE("9.11 an iBGP replacement for an eBGP route is a delete followed by an add") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.igp.add("172.16.0.0/16", 5);
+    f.refresh_igp();
+    ConnInfo& ext = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& internal = f.add_peer({.remote_as = 65001, .address = "172.16.0.9"});
+
+    auto best = from_peer("192.168.0.0/16", ext.peer_id, 65002, "10.0.0.2", "2.2.2.2", 100);
+    ext.adj_rib_in.rte_entry_insert(best);
+    auto backup = from_peer("192.168.0.0/16", internal.peer_id, 65001, "172.16.0.9", "9.9.9.9", 100);
+    backup->admin = f.local.ibgp_admin_distance;
+    internal.adj_rib_in.rte_entry_insert(backup);
+    CHECK(reachable_rte_process(f.local, best));
+    REQUIRE(f.local.loc_rib.size() == 1);
+    CHECK(f.local.loc_rib.at(0)->admin == 20);
+    f.ip_updates.clear();
+    f.local.new_rte_list.clear();
+
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
+    CHECK(unfeasible_routes_process(f.local, withdrawn, ext.peer_id) == 1);
+    REQUIRE(f.local.loc_rib.size() == 1);
+    CHECK(f.local.loc_rib.at(0)->local_adv_receive_peer_id == internal.peer_id);
+    // 200, so a different admin distance from the 20 that went away -- two different protocol
+    // ids in IP, so the old entry goes and the new one is added.
+    CHECK(f.local.loc_rib.at(0)->admin == 200);
+    REQUIRE(f.ip_updates.size() == 1);
+    CHECK(f.ip_updates[0].del);
+    CHECK(f.ip_updates[0].add);
+    CHECK_FALSE(f.ip_updates[0].update);
+}
+
+TEST_CASE("9.11 the replacement search has no reachability gate") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& ext = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& other = f.add_peer({.remote_as = 65003, .address = "10.0.0.3"});
+
+    auto best = from_peer("192.168.0.0/16", ext.peer_id, 65002, "10.0.0.2", "2.2.2.2", 300);
+    ext.adj_rib_in.rte_entry_insert(best);
+    // The only other candidate's next hop is on a network the IGP cannot resolve, so §9.9's
+    // synchronisation gate would have rejected it on the import path.
+    auto backup = from_peer("192.168.0.0/16", other.peer_id, 65003, "203.0.113.9", "3.3.3.3", 100);
+    other.adj_rib_in.rte_entry_insert(backup);
+    CHECK(reachable_rte_process(f.local, best));
+    f.ip_updates.clear();
+    f.local.new_rte_list.clear();
+
+    // The replacement path never runs `route_select`, so the gate gets no say and the
+    // unresolvable route is installed -- as the reference installs it.
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
+    CHECK(unfeasible_routes_process(f.local, withdrawn, ext.peer_id) == 1);
+    REQUIRE(f.local.loc_rib.size() == 1);
+    CHECK(f.local.loc_rib.at(0)->local_adv_receive_peer_id == other.peer_id);
+    CHECK(f.local.loc_rib.at(0)->attrs().next_hop == nh("203.0.113.9"));
 }
