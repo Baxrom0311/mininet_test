@@ -27,7 +27,8 @@ add_executable(netlab_isis_tests
     tests/test_flooding.cpp
     tests/test_levels.cpp
     tests/test_failure.cpp
-    tests/test_attributes.cpp)
+    tests/test_attributes.cpp
+    tests/test_determinism.cpp)
 target_include_directories(netlab_isis_tests PRIVATE tests)
 target_link_libraries(netlab_isis_tests PRIVATE netlab_isis Catch2::Catch2WithMain)
 add_test(NAME netlab_isis_tests COMMAND netlab_isis_tests)
