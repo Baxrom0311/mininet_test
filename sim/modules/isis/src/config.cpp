@@ -120,6 +120,10 @@ void write_redist(Network& net, ObjId params, const RedistConfig& r) {
     net.set_attr(*redist, "Default Metric", AttrValue{r.default_metric});
     net.set_attr(*redist, "Redistribution Limit.Maximum Prefixes Allowed", AttrValue{r.max_prefixes});
     net.set_attr(*redist, "Redistribution Limit.Threshold", AttrValue{r.threshold_percent});
+    net.set_attr(*redist, "Redistribution Limit.Warning Only",
+                 AttrValue{std::string(r.warning_only ? "Enabled" : "Disabled")});
+    net.set_attr(*redist, "Redistribution Limit.Withdraw",
+                 AttrValue{std::string(r.withdraw ? "Enabled" : "Disabled")});
     if (auto protos = net.add_compound(*redist, "Routing Protocols")) {
         for (const RedistProtoConfig& p : r.protocols) {
             auto row = net.add_row(*protos);
@@ -134,6 +138,7 @@ void write_redist(Network& net, ObjId params, const RedistConfig& r) {
                          AttrValue{std::string(p.ibgp_and_ebgp ? "IBGP and EBGP" : "EBGP Only")});
             net.set_attr(*row, "AS Number", AttrValue{p.as_number});
             net.set_attr(*row, "Process Tag", AttrValue{p.process_tag});
+            net.set_attr(*row, "Route Filter", AttrValue{p.route_filter});
         }
     }
 }
@@ -210,6 +215,40 @@ void apply_config(Network& net, ObjId isis_module, const IsisConfig& cfg) {
     net.set_attr(*params, "Address Family Parameters.Routes Propagation.Propagate From",
                  AttrValue{p.routes_propagation});
     net.set_attr(*params, "OSType", AttrValue{p.os_type});
+    net.set_attr(*params, "Address Family Parameters.Routes Propagation.Distribute Access List",
+                 AttrValue{p.distribute_access_list});
+    net.set_attr(*params, "Route Filters.Send Filter", AttrValue{p.send_filter});
+    net.set_attr(*params, "Route Filters.Receive Filter", AttrValue{p.receive_filter});
+    net.set_attr(*params, "Dynamic Hostname", AttrValue{p.dynamic_hostname});
+    if (auto summ = net.add_compound(*params, "Address Summarization")) {
+        for (const SummaryConfig& c : p.address_summarization) {
+            auto row = net.add_row(*summ);
+            if (!row) continue;
+            net.set_attr(*row, "Address", AttrValue{c.address});
+            net.set_attr(*row, "Subnet Mask", AttrValue{c.subnet_mask});
+            net.set_attr(*row, "Metric", AttrValue{c.metric});
+            net.set_attr(*row, "Level", AttrValue{std::string(level_attr_name(c.level))});
+        }
+    }
+    for (std::size_t k = 0; k < kIntfLevelMax; ++k) {
+        auto pp = net.add_compound(*params, lvl("SPF Calculation Parameters.Prefix Priority", k));
+        if (!pp) continue;
+        for (const PrefixPriorityConfig& c : p.prefix_priority[k]) {
+            auto row = net.add_row(*pp);
+            if (!row) continue;
+            net.set_attr(*row, "Priority", AttrValue{c.priority});
+            net.set_attr(*row, "Access List", AttrValue{c.access_list});
+            net.set_attr(*row, "Tag", AttrValue{c.tag});
+        }
+    }
+    if (auto pol = net.add_compound(*params, "Routing Policies")) {
+        for (const RoutingPolicyConfig& c : p.routing_policies) {
+            auto row = net.add_row(*pol);
+            if (!row) continue;
+            net.set_attr(*row, "Route Map / Route Policy", AttrValue{c.route_map});
+            net.set_attr(*row, "Applicable Direction", AttrValue{c.direction});
+        }
+    }
     write_redist(net, *params, p.redist);
 
     if (auto ii = net.add_compound(*top, "Interface Information")) {
@@ -260,6 +299,8 @@ RedistConfig read_redist(ObjId params) {
     r.default_metric = get_dbl(*redist, "Default Metric", -1);
     r.max_prefixes = get_int(*redist, "Redistribution Limit.Maximum Prefixes Allowed", 1000);
     r.threshold_percent = get_int(*redist, "Redistribution Limit.Threshold", 75);
+    r.warning_only = get_toggle(*redist, "Redistribution Limit.Warning Only", false);
+    r.withdraw = get_toggle(*redist, "Redistribution Limit.Withdraw", false);
     for (ObjId row : rows_of(*redist, "Routing Protocols")) {
         RedistProtoConfig p;
         p.protocol = get_str(row, "Protocol");
@@ -271,6 +312,7 @@ RedistConfig read_redist(ObjId params) {
         p.ibgp_and_ebgp = get_str(row, "Redistribution Type", "EBGP Only") == "IBGP and EBGP";
         p.as_number = get_int(row, "AS Number", -1);
         p.process_tag = get_str(row, "Process Tag");
+        p.route_filter = get_str(row, "Route Filter", "None");
         r.protocols.push_back(std::move(p));
     }
     return r;
@@ -347,6 +389,35 @@ IsisConfig read_config(ObjId isis_module) {
             p.routes_propagation =
                 get_str(*params, "Address Family Parameters.Routes Propagation.Propagate From", "Level 1 to 2");
             p.os_type = get_str(*params, "OSType", "IOS XR");
+            p.distribute_access_list = get_str(
+                *params, "Address Family Parameters.Routes Propagation.Distribute Access List", "None");
+            p.send_filter = get_str(*params, "Route Filters.Send Filter", "None");
+            p.receive_filter = get_str(*params, "Route Filters.Receive Filter", "None");
+            p.dynamic_hostname = get_str(*params, "Dynamic Hostname", "Disabled");
+            for (ObjId row : rows_of(*params, "Address Summarization")) {
+                SummaryConfig c;
+                c.address = get_str(row, "Address");
+                c.subnet_mask = get_str(row, "Subnet Mask", "255.255.255.0");
+                c.metric = get_int(row, "Metric", -1);
+                c.level = level_from_attr(get_str(row, "Level", "Level-2"), Level::L2);
+                p.address_summarization.push_back(std::move(c));
+            }
+            for (std::size_t k = 0; k < kIntfLevelMax; ++k) {
+                for (ObjId row :
+                     rows_of(*params, lvl("SPF Calculation Parameters.Prefix Priority", k))) {
+                    PrefixPriorityConfig c;
+                    c.priority = get_str(row, "Priority", "Default");
+                    c.access_list = get_str(row, "Access List", "None");
+                    c.tag = get_int(row, "Tag", 0);
+                    p.prefix_priority[k].push_back(std::move(c));
+                }
+            }
+            for (ObjId row : rows_of(*params, "Routing Policies")) {
+                RoutingPolicyConfig c;
+                c.route_map = get_str(row, "Route Map / Route Policy", "<Not Set>");
+                c.direction = get_str(row, "Applicable Direction", "In");
+                p.routing_policies.push_back(std::move(c));
+            }
             p.redist = read_redist(*params);
         }
     }

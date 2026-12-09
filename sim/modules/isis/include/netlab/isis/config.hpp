@@ -68,6 +68,8 @@ struct RedistProtoConfig {
     bool ibgp_and_ebgp = false;
     std::int64_t as_number = -1;
     std::string process_tag;
+    // `Route Filter` -- unread; the name of a prefix list.
+    std::string route_filter = "None";
 };
 
 struct RedistConfig {
@@ -77,9 +79,32 @@ struct RedistConfig {
     // `Redistribution Limit` -- unread.
     std::int64_t max_prefixes = 1000;
     std::int64_t threshold_percent = 75;
+    bool warning_only = false;  // `Redistribution Limit.Warning Only`
+    bool withdraw = false;      // `Redistribution Limit.Withdraw`
 };
 
 // ---- `Process Parameters` ----------------------------------------------------------------------
+// One `Address Summarization` row (spec 16.1): unread by the simulation.
+struct SummaryConfig {
+    std::string address;
+    std::string subnet_mask = "255.255.255.0";
+    std::int64_t metric = -1;  // -1 = `Default`
+    Level level = Level::L2;
+};
+
+// One `SPF Calculation Parameters.Level-N.Prefix Priority` row (spec 16.1): unread.
+struct PrefixPriorityConfig {
+    std::string priority = "Default";
+    std::string access_list = "None";
+    std::int64_t tag = 0;
+};
+
+// One `Routing Policies` row (spec 16.1): unread.
+struct RoutingPolicyConfig {
+    std::string route_map = "<Not Set>";
+    std::string direction = "In";
+};
+
 struct ProcessConfig {
     std::string process_tag;           // `Process Tag`, no simulation effect
     // `Startup Parameters`
@@ -130,6 +155,16 @@ struct ProcessConfig {
     std::array<bool, kIntfLevelMax> ispf{false, false};
     std::string routes_propagation = "Level 1 to 2";
     std::string os_type = "IOS XR";
+    // `Routes Propagation.Distribute Access List`, `Route Filters`, `Dynamic Hostname`,
+    // `Address Summarization`, `Prefix Priority` and `Routing Policies` -- all configurable and
+    // all unread (spec 16.1).
+    std::string distribute_access_list = "None";
+    std::string send_filter = "None";
+    std::string receive_filter = "None";
+    std::string dynamic_hostname = "Disabled";
+    std::vector<SummaryConfig> address_summarization;
+    std::array<std::vector<PrefixPriorityConfig>, kIntfLevelMax> prefix_priority{};
+    std::vector<RoutingPolicyConfig> routing_policies;
 };
 
 struct IsisConfig {
