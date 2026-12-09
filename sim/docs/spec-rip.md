@@ -1007,6 +1007,19 @@ mask(4) + next hop(4) + metric(4). That reproduces 4 + 20n bytes with every fiel
 place; set AFI to 2 (IP) and version to `update_version`. **UNVERIFIED** (`inferred`: the model
 does not encode AFI or version at all, so this is our choice, not OPNET's).
 
+Two slots of that mapping follow the **RFC**, not the reference's in-memory values, because the
+reference has no wire format to be faithful to (§18.12n):
+
+- **Next Hop** carries RFC 2453 §4.1's 0.0.0.0 sentinel ("routing should be via the originator of
+  this advertisement") where the structure holds `IPC_ADDR_INVALID` (254.254.254.254, which is a
+  perfectly ordinary unicast address on the wire). The codec translates in both directions, so the
+  sentinel stays `IPC_ADDR_INVALID` everywhere inside the model, the round trip is exact, and the
+  blob is decodable by something that is not this simulator;
+- **Metric** is range-checked on decode to 0..16, and an entry outside it is dropped. RFC 2453
+  §3.9.2 floors a received metric at 1; the reference advertises 0 for a directly connected route,
+  so 0 is accepted as well. This is the check that keeps the metric arithmetic of §8.2 inside the
+  protocol's range whatever a neighbour sends.
+
 ### 6.3 `udp_dgram_v2`
 
 **VERIFIED** `[pk] [dgram.c]`.
@@ -1118,6 +1131,18 @@ asymmetry versus Cisco: the cost is applied on **receive**, by the receiver, not
 
 `16` is both the infinity value and the clamp. A route-map `set metric` is clamped to 16 as well.
 **VERIFIED** `[sup.c]`.
+
+Our port's two additions, both §18.12:
+
+- the addition is done in 64 bits and saturated at both ends (§18.12n). The reference adds two
+  plain `int`s and clamps afterwards, which is undefined behaviour for an advertised metric near
+  `INT_MAX`; the decoded metric is additionally range-checked to 0..16 as it leaves the wire
+  (§6.2), so nothing outside the protocol's range reaches the arithmetic at all;
+- the metric of a route **learned from a neighbour** is floored at 1 (§18.12o). A route reached
+  through a neighbour is at least one hop away, so it must not become a metric-0 entry, which is
+  what `rip_rte_entry_is_directly_connected` (§8.4) tests for. The floor only bites on an
+  interface whose `Cost` is 0 — the one in-range `Cost` (§14.3) that makes `advertised + cost`
+  zero for the metric-0 a connected route is advertised with.
 
 ### 8.3 Equal-cost routes
 
@@ -1418,6 +1443,18 @@ entry->route_change_flag = true
 The entry stays in both tables, with metric 16 and an invalid next hop in IP's table, until the
 flush timer fires. **VERIFIED** `[v3.c]`.
 
+Note what the pseudocode does **not** do: it never assigns `entry->next_addr`. The invalid address
+is the *new next hop argument* handed to `Ip_Cmn_Rte_Table_Entry_Update`, while `entry->next_addr`
+is still passed as the old one and keeps the gateway the route was learned from — exactly as
+`rip_link_fail` (§13.3) leaves it alone. That matters twice: a RIPv2 poison-reverse advertisement
+of the entry still carries the real gateway in its Next Hop slot (§10.3), and
+`next_gateway_same` in the entry loop (§11.4) still recognises an update from that gateway.
+**VERIFIED** `[v3.c]` (no assignment to `next_addr` anywhere in the function).
+
+Our port must also not touch IP's table at all when the entry being poisoned is a
+**redistributed** one: RIP never installed it (§8.5), so installing a metric-16 entry with an
+invalid next hop for it creates a RIP-owned black hole for a prefix RIP does not own (§18.12s).
+
 ### 9.4 Simulation-efficiency mode
 
 Two simulation attributes, read once per simulation: `RIP Sim Efficiency` (0 disabled, anything
@@ -1604,7 +1641,10 @@ observable in event ordering.
 every slot to `update_version` = 1, mask = `IPC_ADDR_INVALID`, `route_tag` = 0, re-applies the
 auto-summary rewrite of the destination, attaches it to a fresh `rip_message2`, charges
 `update_size * 160` bits, and sends it to the **subnet broadcast** address on the same interface
-with the same ports.
+with the same ports. The mask really is `IPC_ADDR_INVALID` here and **not** the `IpI_Default_Addr`
+(0.0.0.0) the three main RIPv1 paths write; a RIPv1 receiver never reads the field, so the
+difference is wire content only. Our port reproduces both. **VERIFIED** `[v3.c]`
+(`rip_compatibility_send` versus the three `rip_rte_message_send` sites).
 
 So `Send Version` = `Version1&2` with `Send Style` = `Broadcast & Multicast` produces **two**
 packets per address range per update, both to the broadcast address: one carrying version-2
@@ -2185,7 +2225,7 @@ table).
 |---|---|---|---|---|
 | `Routing Instance / VRF Name` | string | — | `Global` | selects the IP routing table; `Global` means the common table |
 | `Start Time` | distribution string | the full OPNET distribution menu | `uniform (5, 10)` | absolute time of this instance's first regular update; an outcome ≤ 0 is replaced by 5.0 with a log entry |
-| `Update Interval` | double, seconds | `30` → 30.0; minimum 0, no maximum | **30.0** | the regular-update period; no jitter |
+| `Update Interval` | double, seconds | `30` → 30.0; minimum 0, no maximum | **30.0** | the regular-update period; no jitter. The attribute's own minimum of 0 is **not** a usable value: the reference schedules the next regular update at `now + interval`, so 0 schedules it at the current instant and the simulation livelocks. Our port validates it like `Start Time` — a value that is not positive is replaced by 30.0 with an Attribute Settings log entry (§18.12r) |
 | `Route Invalid` | double, seconds | `NOT_USED` → 1e100, `180` → 180.0 | **180.0** | the route-invalid (timeout) timer |
 | `Flush` | double, seconds | `NOT_USED` → 1e100, `120` → 120.0, `240` → 240.0 | **240.0** | absolute flush time; `GAR_COLL_VAL` = `Flush` − `Route Invalid` = **60.0** by default |
 | `Holddown` | double, seconds | `130` → 130.0, `180` → 180.0 | **180.0** | **no effect on the simulation**; not read by any code, and its own description says so |
@@ -2355,6 +2395,19 @@ A convergence *activity event* is triggered at exactly four places, all **VERIFI
 3. `rip_rte_deletion_process_start`;
 4. the redistribution-withdrawal branch of `ExtRoute`.
 
+RIP itself never writes a **duration**: it only triggers activity events, and the convergence
+package derives both durations from them — the local one over the node's own window, the global
+one over the whole network's. Our port has no such package yet (§22.11), so it writes the local
+`RIP.Router Convergence Duration` itself at the end of the simulation and leaves
+`RIP.Network Convergence Duration (sec)` unwritten rather than filling it with N copies of
+N different per-node windows (§18.12w). The two **activity** statistics are written at each of
+the four sites, exactly as the reference does.
+
+Note that site 4 is **one** event: the reference's withdrawal branch triggers it and then sets
+`metric`, `route_change_flag` and `garbage_collection_started` inline — it does not call
+`rip_rte_deletion_process_start`. Our fixed branch (§18.12c) does call it, so the explicit trigger
+belongs to the fidelity branch only, or the withdrawal is counted twice (§18.12x).
+
 ### 15.4 OT (Object Table) report export
 
 `rip_rte_table_to_ot_export` is called once at the end of initialisation and then re-schedules
@@ -2433,7 +2486,7 @@ body is given in our own paraphrase, not quoted.
 | `ripx_neg_start_time_log_write(value, type)` | RIP/Attribute Settings | the `Start Time` outcome is ≤ 0; 5.0 is used instead | an attribute-settings error |
 | `rip_intf_table_attr_log_write()` | RIP/Attribute Settings | a physical interface has no row in `Interface Information`; **once per node** | the row count of the interface table does not match the node's interfaces |
 | `rip_subintf_table_attr_log_write(name)` | RIP/Attribute Settings | a subinterface has no row; **once per physical interface** | the same, for subinterfaces |
-| `rip_small_flush_timer_msg_add(objid)` + `rip_small_flush_timer_log_write()` | RIP/Timeouts | `Flush < Route Invalid`; the garbage-collection interval becomes 0. The message accumulates one line per offending process and is written **once** per simulation, from a call interrupt scheduled at the current time and guarded by a function-level static flag. The accumulator's parameter is named for a node objid but the call site passes the **RIP module's** objid (`own_id`), so the line identifies the module, not the node | advice to configure the flush timer above the route-invalid timer |
+| `rip_small_flush_timer_msg_add(objid)` + `rip_small_flush_timer_log_write()` | RIP/Timeouts | `Flush < Route Invalid`; the garbage-collection interval becomes 0. The message accumulates one line per offending process and is written **once** per simulation, from a call interrupt scheduled at the current time and guarded by a function-level static flag. The accumulator's parameter is named for a node objid but the call site passes the **RIP module's** objid (`own_id`), so the line identifies the module, not the node. Our port accumulates the same way but writes the entry at **end of simulation**, from the lowest-numbered offending module, because "whoever reaches the check first" is not a deterministic writer in a partitioned run (§18.12p) | advice to configure the flush timer above the route-invalid timer, followed by one line per offending process |
 | `rip_notification_log_init()` | — | once per simulation | creates the handles above |
 
 **VERIFIED** `[log.h] [log.c] [v3.c] [udp.c]` — handle, call site and argument list checked for
@@ -2593,6 +2646,12 @@ All **VERIFIED** `[v3.c]` / `[log.c]` as cited earlier.
 | k | the `wait` and `idle` exit executives hand a packet whose UDP source port is 521 to the RIPng child **without** testing `ripng_child_process_created`, although the failure/recovery branch right beside them does test it | test the flag on both paths and destroy the packet when there is no child |
 | l | the per-entry mask of the response loop is destroyed only on the heuristic branch, where for a RIPv2 update it aliases the received update set's own address object (§11.4 note 9) | own the mask explicitly: copy for RIPv2, free on every path |
 | m | the four log-limit simulation attributes are read with `op_ima_sim_attr_exists` guards but are not declared by `rip_v3`'s attribute interface at all, so in a scenario that does not define them the code defaults are the only values (§14.4) | declare all four, with the code defaults as their defaults |
+| n | the received metric is added to the interface `Cost` as two plain `int`s and clamped afterwards (§8.2), so an advertised metric near `INT_MAX` is signed-integer overflow — undefined behaviour on the ordinary receive path, and the wrapped negative result then wins every comparison of the response loop | range-check the decoded metric to 0..16 as it leaves the wire (§6.2) and saturate the addition in 64 bits; no switch, because the two agree for every metric the protocol can carry |
+| o | a route learned from a neighbour can end up with **metric 0** — an advertised 0 (which is what a connected route is advertised with) on an interface whose `Cost` is 0, the one in-range value of §14.3 that allows it. `rip_rte_entry_is_directly_connected` then treats someone else's subnet as directly connected, `rip_rte_new_entry_add` gives it no timer at all, and the node re-advertises it at metric 0 | floor a learned metric at 1 (§8.2); the classification predicate itself stays the reference's |
+| p | the once-per-simulation small-flush log entry (§16.2) is guarded by a function-level static flag, so which process writes it — and therefore whose module name the entry carries — is "whoever reaches the check first". In a single-threaded reference that is at least reproducible; in a partitioned run it is a cross-partition read-modify-write and the attribution, and with an interleaving the count, depend on the thread schedule | accumulate the offenders under a lock during initialisation and write the single entry at end-of-simulation from the lowest-numbered offending module, listing every offender; deterministic for any partitioning and any thread count |
+| q | `Update Interval` is taken verbatim and its documented minimum of 0 schedules every regular update at the instant the previous one fired, which livelocks the run (§14.2) | replace a non-positive value by 30.0 with an Attribute Settings log entry, mirroring the `Start Time` rule |
+| r | `rip_regular_update_schedule` overwrites `REGULAR_UPDATE_TIMER` without cancelling it, so a second call leaves two regular-update chains running. `rip_node_recover` is such a call, and our IP relays every node recovery whether or not the node had failed, so one stray recovery doubles the update rate for the rest of the run | cancel before scheduling; harmless on the `output` path, where the handle has already been cleared |
+| s | `rip_rte_new_entry_add` inserts over an existing entry for the same prefix without cancelling that entry's pending route-invalid or flush timer. In the reference the ptree node is reused rather than destroyed, so the exposure is ours (the timer handle dies with the value), but the orphaned event is a defect either way: it fires later, finds the entry that replaced it, and poisons or flushes a healthy route | cancel the replaced entry's event before the insert, and hand its next hop to the FIB install so the prefix never keeps two hops |
 
 **18.13 Things RIP cannot do in this model at all.** Only one RIP process per node (the
 process id is built with the "no multiple processes" marker, and RIP is skipped in its own
@@ -2601,6 +2660,22 @@ No `Network Information` statement — which interfaces run RIP comes from IP's 
 `Routing Protocol(s)`, not from a network list. No metric offsets on output. No route tags. No
 authentication. No RIPv2 next-hop advertisement except when the stored next hop happens to be
 inside the outgoing interface's own subnet. **VERIFIED** `[v3.c] [attr]`.
+
+**18.14 Defects of this port that the three reviews of it found.** Divergences from the reference
+that were *not* deliberate; the behaviour described in the right-hand column is what the module
+does now, and each one has a regression test.
+
+| note | what this port did wrong | fixed to |
+|---|---|---|
+| 18.14.1 | `rip_rte_deletion_process_start` assigned `entry->next_addr = IPC_ADDR_INVALID`. The reference passes the invalid address only as the new next-hop argument to `Ip_Cmn_Rte_Table_Entry_Update` (§9.3) | leave `next_addr` alone and override the next hop on the FIB install only, so a RIPv2 poison-reverse advertisement still carries the learned gateway and `next_gateway_same` still matches |
+| 18.14.2 | the poisoning of a redistributed entry went through the ordinary FIB install, creating a RIP-owned entry pointing at `IPC_ADDR_INVALID` for a prefix §8.5 says RIP must never install (and the flush then removed it again) | `fib_install`/`fib_withdraw` and the install callback all refuse an entry whose `intf_rcvd` is negative — the redistributed marker of §12.2 |
+| 18.14.3 | `rip_rte_entry_update`'s `should_add` probe dropped the administrative distance §8.7 names, so a prefix another protocol owns at a better distance looked like "RIP already has it" | probe at RIP's own distance |
+| 18.14.4 | the redistribution-withdrawal branch triggered a convergence-activity event and then called `rip_rte_deletion_process_start`, which triggers another: §15.3 site 4 was counted twice on the default path | the explicit trigger belongs to the fidelity branch only |
+| 18.14.5 | `RIP.Network Convergence Duration (sec)` was written with the node's own convergence window, once per node, turning a network-wide statistic into N unrelated samples | the global duration is left to the convergence package (§15.3, §22.11) and is unwritten until it exists |
+| 18.14.6 | `rip_link_recover` returned false for a `RipC_Mode_Disabled` interface. The reference skips such a subinterface inside its loop and still returns `OPC_TRUE`, so the triggered update is scheduled (§13.4) | skip the route restoration, report the status change |
+| 18.14.7 | the RIPv1 compatibility copy wrote mask 0.0.0.0. §10.5's `rip_compatibility_send` writes `IPC_ADDR_INVALID`, unlike the three main RIPv1 paths | write the sentinel; the suite's acceptance 36/37 case was pinning the wrong value |
+| 18.14.8 | a connected route restored by **node or link recovery** was added with `permanent = false`. Both recovery sites of the reference pass the interface's `Triggered Extension` flag as that argument; only the initial load of `rip_init_rte_table` passes false (§13.2, §13.4) | `add_connected_route` takes the flag, and the two recovery sites pass `rec.triggered_mode` |
+| 18.14.9 | `RipRouteTable::entries()` re-searched the prefix tree once per entry and allocated a second vector, on the path the advertisement loop runs once per interface per update; `RipHooks`/`RipState::record_history` defaulted to true, so a production node retained a copy of every message it sent; and the two per-event Timeouts log sites formatted their message before the limit test | one traversal, shared across the whole broadcast; the histories are opt-in from the test harness; the call sites test `log_full` first. No behaviour change in any of the three |
 
 ---
 
@@ -2902,8 +2977,9 @@ enabled setting, and test 0 pins the default itself.
     computes 15 and the entry is created.
 26. A neighbour that is the current next hop advertising metric 16 for a known route: the entry's
     metric becomes 16, `garbage_collection_started` becomes true, a flush timer is pending at
-    `now + 60`, the change flag is set, exactly **1** convergence activity event is triggered and
-    exactly **1** triggered update is scheduled.
+    `now + 60`, the change flag is set, exactly **2** convergence activity events are triggered
+    (§22.12 — `rip_rte_entry_update` and `rip_rte_deletion_process_start`, sites 2 and 3 of §15.3)
+    and exactly **1** triggered update is scheduled.
 27. A *worse but finite* metric from the current next hop (3 where the entry has 1) is accepted
     immediately: the entry's metric becomes 3 and a triggered update is scheduled.
 28. The same metric from the current next hop changes nothing except the route-invalid timer,
@@ -3296,8 +3372,21 @@ initialisation by any node whose `Update Interval` is at or above the stop time 
 shared value makes one node's update times depend on another node's attributes and on the order
 the nodes initialised in — a cross-partition write and a result that depends on the partitioning.
 Our port keeps it per node and records the divergence. The small-flush-timer log entry of §16.2,
-which really is once per simulation, lives in a per-network record whose contents are
-order-independent (the offending modules are kept sorted and the entry's text names no node).
+which really is once per simulation, lives in a per-network record — see §22.7a for what that
+record got wrong at first.
+
+**22.7a Correction to 22.7 (2026-12-10).** The last sentence of 22.7 was wrong on two counts, and
+the review that found it is right. The per-network record *was* mutated outside the lock —
+`globals_of` returned it by reference and the caller then did the read, the `push_back`, the
+`std::sort` and the increment unlocked, which `init_rte_table` runs inside the parallel event
+loop, so it was a real data race (ThreadSanitizer reports it) and the entry could be written
+twice. And the entry's text does **not** "name no node": `op_prg_log_entry_write` prefixes the
+writing module's hname, so the line reads `R1.rip [Protocol/RIP/Timeouts] ...` and said which node
+won the race. Both are fixed as §18.12p describes: the record is only ever mutated through locked
+helpers, `globals_of` returns a copy, and the single entry is written at end-of-simulation by the
+lowest-numbered offender with the whole sorted offender list in its body. The determinism gate
+now digests `Network::logs()` and the global statistics as well, so an entry written straight
+through `op_prg_log_entry_write` cannot slip past it again.
 
 **22.8 `op_ev_state` is not needed after all.** §19.6 lists it as blocking, because
 `rip_event_delete` frees a cancelled event's heap state through it. An implementation that owns
@@ -3322,6 +3411,34 @@ ids; our node builders create `rip`, `udp`, `ip_encap`, `ip` in that order.
 
 **22.11 The convergence package is still missing.** §19.6 asks for a shared convergence helper
 (OSPF registers the same four statistic names). This module registers the four names itself,
-counts activity events at the four sites of §15.3, and writes the duration once, at the end of the
-simulation, over the window its own activity spanned. When the shared helper arrives, the writes
-move into it; the four sites do not change.
+counts activity events at the four sites of §15.3, and writes the **local** duration once, at the
+end of the simulation, over the window its own activity spanned. The global
+`RIP.Network Convergence Duration (sec)` is the whole network's window and is left unwritten until
+the helper exists — filling it from each node would make it N unrelated samples (§18.14.5). When
+the helper arrives, the writes move into it; the four sites do not change.
+
+**22.12 Acceptance 26's convergence count was 1 and should be 2.** The path it describes — metric
+16 from the current next hop for a known route — runs `rip_rte_entry_update` (site 2 of §15.3)
+and then `rip_rte_deletion_process_start` (site 3), and both trigger an activity event, in the
+reference as much as in this port. The number in the test is now 2, with the two sites named; this
+is the same kind of correction acceptance 44 and 60 already carry inline.
+
+**22.13 Acceptance 7's change-flag clause is vacuous, and the guard it is about is unreachable.**
+§20's acceptance 7 asks that "no route entry has its change flag set" in the imported-table state.
+A process that takes the `IMPORT_TABLE` arc never runs `rip_init_rte_table`, so its table is
+empty and the clause holds trivially. The guard the clause is really about —
+`if (routing_table_import_export_flag != IP_RTE_TABLE_IMPORT)` inside `rip_rte_new_entry_add`
+(§8.6) — cannot be reached from the two transition conditions of §3.1 either, in the reference or
+here: `IP_NOTIFICATION` requires the flag *not* to be Import, and `IMPORT_TABLE` leads to a
+terminal state. It is the reference's own defensive code. The suite keeps acceptance 7 as the
+terminal-state test (and now pins the **one** missing-transition error the state produces, which
+the old loop-over-errors form could not fail on) and exercises the guard in a second case, by
+setting the flag after initialisation and making a `Clear Route Table` recovery reload the
+connected routes, with the flag-unset run as the control.
+
+**22.14 The attribute ranges of §14.3 and §14.2 admit two values that are not usable.** `Cost` 0
+makes a learned route metric 0 — a pseudo-connected route (§18.12o) — and `Update Interval` 0
+livelocks the run (§18.12q). Both are inside the ranges the attribute descriptions give, so both
+are validated by this port rather than trusted: the metric of a learned route is floored at 1, and
+a non-positive update interval is replaced by 30.0 with a log entry. §21's open question 3
+("attribute ranges — partly resolved") can be closed for these two.

@@ -1,6 +1,6 @@
 // Regression tests for the defects the three independent reviews of this module found. Each
 // case fails on the code as it stood before the fix named in its comment; the numbered notes
-// are the ports of sim/docs/spec-rip.md section 18.12.
+// are the notes of sim/docs/spec-rip.md sections 18.12 and 18.14.
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -63,9 +63,9 @@ struct PeerFixture {
 
 }  // namespace
 
-// ---- note 18.12m: the on-wire metric cannot overflow the arithmetic --------------------------
+// ---- note 18.12n: the on-wire metric cannot overflow the arithmetic --------------------------
 
-TEST_CASE("18.12m: rip_metric_add saturates instead of overflowing") {
+TEST_CASE("18.12n: rip_metric_add saturates instead of overflowing") {
     CHECK(rip_metric_add(std::numeric_limits<int>::max(), 1) == RIPC_METRIC_INFINITY);
     CHECK(rip_metric_add(std::numeric_limits<int>::max(), std::numeric_limits<int>::max()) ==
           RIPC_METRIC_INFINITY);
@@ -78,7 +78,7 @@ TEST_CASE("18.12m: rip_metric_add saturates instead of overflowing") {
     CHECK(rip_metric_add(16, 1) == RIPC_METRIC_INFINITY);
 }
 
-TEST_CASE("18.12m: a decoded metric outside 0..16 drops the entry") {
+TEST_CASE("18.12n: a decoded metric outside 0..16 drops the entry") {
     const auto encoded_with = [](std::int64_t metric) {
         RteUpdate u;
         u.dest_net_addr = a4("172.17.0.0");
@@ -102,7 +102,7 @@ TEST_CASE("18.12m: a decoded metric outside 0..16 drops the entry") {
     }
 }
 
-TEST_CASE("18.12m: a hostile metric off the wire installs no route and no negative metric") {
+TEST_CASE("18.12n: a hostile metric off the wire installs no route and no negative metric") {
     for (const int bad : {2147483647, -1, 17}) {
         PeerFixture f;
         f.advertise(20.0, "172.17.0.0", "255.255.0.0", bad);
@@ -122,9 +122,9 @@ TEST_CASE("18.12m: a hostile metric off the wire installs no route and no negati
     }
 }
 
-// ---- note 18.12n: a learned route is never a connected one ------------------------------------
+// ---- note 18.12o: a learned route is never a connected one ------------------------------------
 
-TEST_CASE("18.12n: an interface Cost of 0 still gives a learned route metric 1") {
+TEST_CASE("18.12o: an interface Cost of 0 still gives a learned route metric 1") {
     Topology t;
     disable_sim_efficiency(t.net());
     RipConfig r1 = rip_cfg(2);
@@ -160,7 +160,7 @@ TEST_CASE("18.12n: an interface Cost of 0 still gives a learned route metric 1")
     REQUIRE(t.run(sec(45)).has_value());
 }
 
-TEST_CASE("18.12n: an advertised metric of 0 with a Cost of 0 is an ageable route, not connected") {
+TEST_CASE("18.12o: an advertised metric of 0 with a Cost of 0 is an ageable route, not connected") {
     RipConfig c = rip_cfg(2);
     c.interfaces[0].cost = 0;
     PeerFixture f{c};
@@ -214,9 +214,9 @@ TEST_CASE("18.12q: a negative Update Interval is replaced too") {
     CHECK(t.state("R1")->global().update_interval == 30.0);
 }
 
-// ---- note 18.12: the regular-update chain is single ------------------------------------------
+// ---- note 18.12r: the regular-update chain is single -----------------------------------------
 
-TEST_CASE("18.12: a recovery posted to a healthy node does not multiply the update rate") {
+TEST_CASE("18.12r: a recovery posted to a healthy node does not multiply the update rate") {
     Topology t;
     disable_sim_efficiency(t.net());
     build_s1(t);
@@ -238,7 +238,7 @@ TEST_CASE("18.12: a recovery posted to a healthy node does not multiply the upda
     CHECK(times == std::vector<double>{7.0, 37.0, 67.0, 97.0, 130.0, 160.0, 190.0, 220.0});
 }
 
-TEST_CASE("18.12: every extra recovery still leaves exactly one regular-update chain") {
+TEST_CASE("18.12r: every extra recovery still leaves exactly one regular-update chain") {
     Topology t;
     disable_sim_efficiency(t.net());
     build_s1(t);
@@ -314,9 +314,9 @@ TEST_CASE("18.12s: a stale route-invalid timer never poisons the connected route
     }
 }
 
-// ---- note 18.12p: a poisoned entry keeps the gateway it learned the route from ----------------
+// ---- note 18.14.1: a poisoned entry keeps the gateway it learned the route from ----------------
 
-TEST_CASE("18.12p: a RIPv2 poison-reverse advertisement of a timed-out route carries the gateway") {
+TEST_CASE("18.14.1: a RIPv2 poison-reverse advertisement of a timed-out route carries the gateway") {
     RipConfig c = rip_cfg(2);
     c.processes.front().version = static_cast<int>(VersionMode::RIPv2);
     c.processes.front().timers.route_invalid = 40.0;
@@ -362,9 +362,9 @@ TEST_CASE("18.12p: a RIPv2 poison-reverse advertisement of a timed-out route car
     CHECK(seen >= 1);
 }
 
-// ---- note 18.12x: a Disabled interface's recovery is still a status change --------------------
+// ---- note 18.14.6: a Disabled interface's recovery is still a status change --------------------
 
-TEST_CASE("18.12x: a link recovery on a Disabled interface still schedules a triggered update") {
+TEST_CASE("18.14.6: a link recovery on a Disabled interface still schedules a triggered update") {
     // A quiet topology: the scripted neighbour on IF0 sends nothing, so the only triggered
     // updates in the run are the ones the two interface events on IF1 cause.
     PeerFixture f;
@@ -394,9 +394,9 @@ TEST_CASE("18.12x: a link recovery on a Disabled interface still schedules a tri
     CHECK(e->metric == RIPC_METRIC_INFINITY);
 }
 
-// ---- note 18.12u: the Triggered Extension flag reaches a restored connected route ------------
+// ---- note 18.14.8: the Triggered Extension flag reaches a restored connected route ------------
 
-TEST_CASE("18.12u: a connected route restored on a Triggered Extension interface is permanent") {
+TEST_CASE("18.14.8: a connected route restored on a Triggered Extension interface is permanent") {
     Topology t;
     disable_sim_efficiency(t.net());
     RipConfig c = rip_cfg(2);
@@ -416,9 +416,9 @@ TEST_CASE("18.12u: a connected route restored on a Triggered Extension interface
     CHECK(e->permanent);  // the interface's Triggered Extension flag, as the reference passes it
 }
 
-// ---- note 18.12t: the should_add probe is administrative-distance aware ----------------------
+// ---- note 18.14.3: the should_add probe is administrative-distance aware ----------------------
 
-TEST_CASE("18.12t: a prefix another protocol owns is re-added under RIP's own proto") {
+TEST_CASE("18.14.3: a prefix another protocol owns is re-added under RIP's own proto") {
     // R1 learns 172.20.0.0/16 from the peer, the link fails (RIP's entry stays, poisoned, and
     // IP's goes), a static route of distance 1 then takes the prefix, and the peer re-advertises
     // it. The distance-aware `should_add` probe of spec 8.7 then sends the update down the
@@ -470,7 +470,7 @@ TEST_CASE("18.12t: a prefix another protocol owns is re-added under RIP's own pr
     CHECK(rip_present);
 }
 
-// ---- note 18.12: the codec's RFC conventions --------------------------------------------------
+// ---- note 18.12n: the codec's RFC conventions -------------------------------------------------
 
 TEST_CASE("the Next Hop slot carries RFC 2453's 0.0.0.0 sentinel and round-trips") {
     RteUpdate u;

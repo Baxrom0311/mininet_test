@@ -56,7 +56,7 @@ void RipV3::wait_exit() {
         // oms_routing_convergence; ours writes it once, at the end of the run. Only the LOCAL
         // statistic is written: `RIP.Network Convergence Duration (sec)` is the aggregate the
         // convergence package maintains for the whole network, and filling it with one node's
-        // own window would turn it into N unrelated samples (spec 19.6, 18.12v).
+        // own window would turn it into N unrelated samples (spec 19.6, 18.14.5).
         if (st_->convergence_events > 0 && conv_stats_[0]) {
             const double duration = st_->convergence_last.ps() > st_->convergence_first.ps()
                                         ? (st_->convergence_last - st_->convergence_first).seconds()
@@ -381,7 +381,7 @@ void RipV3::response_enter() {
         if (!Ipv4Prefix::mask_length(dest_mask)) continue;  // a non-contiguous mask is unusable
         // A route learned from a neighbour is at least one hop away, so its metric is floored
         // at 1 even when the interface `Cost` is 0; a metric-0 entry with a live next hop is a
-        // directly connected route and must not be forgeable from the wire (spec 8.2, 18.12n).
+        // directly connected route and must not be forgeable from the wire (spec 8.2, 18.12o).
         const int metric = rip_metric_learned(u.metric, rec.cost);
         const Ipv4Address next_hop = u.next_hop == ipc_addr_invalid() ? src_addr_ : u.next_hop;
         RteEntry* entry = p.rip_rte_table.lookup(u.dest_net_addr, dest_mask, v1_lookup);
@@ -534,7 +534,7 @@ void RipV3::extroute_enter() {
         // start the deletion process unless the fidelity switch asks for the original.
         // Exactly one convergence-activity event for the withdrawal (spec 15.3 site 4): the
         // fixed branch gets it from `rte_deletion_process_start`, so only the fidelity branch
-        // writes it here (spec 18.12w).
+        // writes it here (spec 18.14.4).
         if (st_->deviations.opnet_rip_redist_withdraw) {
             convergence_event();
             entry->metric = RIPC_METRIC_INFINITY;
@@ -682,7 +682,7 @@ bool RipV3::link_recover(std::int32_t intf_index) {
     if (f == nullptr) return false;
     // A Disabled interface restores no connected route, but the recovery is still a status
     // change: the reference skips the interface inside its loop and returns "changed" anyway, so
-    // the triggered update is scheduled either way (spec 13.4, 18.12x).
+    // the triggered update is scheduled either way (spec 13.4, 18.14.6).
     if (rec.operational_mode != OperationalMode::Disabled) {
         if (f->has_address) {
             add_connected_route(intf_index, f->primary, static_cast<int>(rec.rec_version), rec.triggered_mode);

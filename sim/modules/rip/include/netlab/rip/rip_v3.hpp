@@ -224,7 +224,7 @@ private:
                           const ip::Iface* iface, const RteUpdate& u, std::int32_t intf_index);
     // `next_hop_override` installs a next hop other than the entry's own, which is how a
     // poisoned route reaches IP with IPC_ADDR_INVALID while the entry keeps the gateway it
-    // learned the route from (spec 9.3, 18.12p).
+    // learned the route from (spec 9.3, 18.14.1).
     void fib_install(const RteEntry& e, netaddr::Ipv4Address old_hop,
                      std::optional<netaddr::Ipv4Address> next_hop_override = std::nullopt);
     void fib_withdraw(const RteEntry& e);
@@ -307,7 +307,7 @@ private:
 // reference. Initialisation accumulates offenders; the single log entry is written at the end of
 // the simulation by the process with the lowest module objid, so its text, its count and the
 // module it is attributed to are the same for any partitioning and any thread count (spec 16.2,
-// 18.12o).
+// 18.12p).
 struct RipGlobals {
     std::vector<process::ObjId> small_flush_modules;  // ascending, no duplicates
     std::size_t small_flush_entries = 0;              // 0 or 1; 1 once the entry has been written

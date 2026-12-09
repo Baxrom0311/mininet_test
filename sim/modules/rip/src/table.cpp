@@ -31,7 +31,7 @@ Ipv4Address rip_smask_select(const ip::Iface* iface, Ipv4Address dest) {
 
 int rip_metric_add(int advertised, int cost) {
     // 64-bit so that neither an on-wire metric near INT_MAX nor a hand-written `Cost` can
-    // overflow the addition before the clamp (spec 8.2, 18.12m).
+    // overflow the addition before the clamp (spec 8.2, 18.12n).
     const std::int64_t sum = static_cast<std::int64_t>(advertised) + static_cast<std::int64_t>(cost);
     if (sum >= RIPC_METRIC_INFINITY) return RIPC_METRIC_INFINITY;
     if (sum < 0) return 0;

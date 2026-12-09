@@ -750,7 +750,7 @@ void RipV3::process_info_read(const RipConfig& cfg) {
                 // Initialisation only accumulates. The one entry per simulation (spec 16.2) is
                 // written at the end of the run by the lowest-numbered offender, because
                 // `init_rte_table` runs inside the parallel event loop and "whoever gets here
-                // first" is not a deterministic writer (spec 18.12o).
+                // first" is not a deterministic writer (spec 18.12p).
                 if (Network* net = op_kp_network(); net != nullptr) note_small_flush(*net, st_->module);
             }
         }
@@ -835,7 +835,7 @@ void RipV3::add_connected_route(std::int32_t index, const ip::AddressRange& rang
     const ip::Iface* f = iface_at(index);
     // `permanent` is the interface's Triggered Extension flag at the two recovery sites and false
     // for the initial load, which is what the reference passes at each of the three (spec 13.2,
-    // 13.4, 18.12u).
+    // 13.4, 18.14.8).
     (void)rte_new_entry_add(net, mask, range.addr, 0, permanent, update_version, index, f, false);
 }
 
@@ -909,7 +909,7 @@ void RipV3::regular_update_schedule() {
     // Cancel before scheduling, so a second call can never leave two regular-update chains
     // running. On the `output_enter` path the handle has already been cleared, which makes this
     // a no-op; `node_recover` reaches it with a live timer whenever IP relays the recovery of a
-    // node that never failed (spec 9.1, 13.2).
+    // node that never failed (spec 9.1, 13.2, 18.12r).
     event_delete(p.regular_update_timer, p.regular_state);
     const SimTime next = op_sim_time().value_or(SimTime{}) + SimTime::from_seconds(p.update_interval);
     if (p.silent_process) return;
@@ -989,7 +989,7 @@ void RipV3::rte_deletion_process_start(RteEntry& e) {
     // The entry stays in both tables, with metric 16 and an invalid next hop in IP's table, until
     // the flush timer fires (spec 9.3). The ENTRY keeps the gateway it learned the route from:
     // the invalid address is only what IP's table is handed, which is what lets a RIPv2
-    // poison-reverse advertisement still carry the real next hop (spec 18.12p).
+    // poison-reverse advertisement still carry the real next hop (spec 18.14.1).
     fib_install(e, e.next_addr, ipc_addr_invalid());
     convergence_event();
     e.route_change_flag = true;
@@ -1036,7 +1036,7 @@ void RipV3::fib_install(const RteEntry& e, Ipv4Address old_hop, std::optional<Ip
     if (!ip_.attached()) return;
     // A redistributed route is never RIP's in IP's table (spec 8.5): IP already owns it under the
     // originating protocol. Neither installing it, nor poisoning it, nor flushing it may create
-    // or remove a RIP-owned entry for that prefix (spec 18.12r).
+    // or remove a RIP-owned entry for that prefix (spec 18.14.2).
     if (!rte_entry_is_rip_owned_in_fib(e)) return;
     ip::RouteSpec spec;
     spec.prefix = e.prefix();
@@ -1114,7 +1114,7 @@ void RipV3::rte_entry_update(RteEntry& e, Ipv4Address next_hop, int metric, bool
     // The probe asks whether IP has an entry for this prefix AT RIP'S OWN administrative
     // distance (spec 8.7): that is what tells "a failure removed my route" apart from "another
     // protocol owns this prefix now". A better-distance owner means RIP has no entry, so the
-    // route is deleted and re-added rather than updated in place (spec 18.12t).
+    // route is deleted and re-added rather than updated in place (spec 18.14.3).
     const ip::RouteEntry* ip_route =
         ip_.attached() ? ip_.fib().find(Ipv4Prefix{u.dest_net_addr,
                                                    Ipv4Prefix::mask_length(e.dest_net_smask).value_or(32u)})

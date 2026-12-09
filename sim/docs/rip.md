@@ -109,6 +109,28 @@ behaviours and the divergence stays visible (`Deviations`, written into the modu
 | (not switchable) | 18.12g, 18.12m | reads the results and low-level log limits from the configuration attribute's value, and declares none of the four |
 | (not switchable) | 18.12e | compares against the raw advertised metric in the redistributed-route branch — **kept**, because it is observable, and documented in the test |
 
+The second wave of fixes — the eight defects the three independent reviews of this module found,
+spec 18.12n-s and 18.14 — is not switchable: three of them were undefined behaviour or a data
+race, four were divergences from the reference that nobody had chosen, and the rest were counting
+or validation errors. Spec 18.14 has the list.
+
+| Fix | Spec | What it was |
+|---|---|---|
+| saturating metric arithmetic + the 0..16 range check on decode | 18.12n | signed-integer overflow on the ordinary receive path, and a negative metric that won every comparison |
+| a learned metric floored at 1 | 18.12o | `Cost` 0 made someone else's subnet a metric-0 "connected" route with no timer |
+| the small-flush entry accumulated under a lock and written at end-of-simulation | 18.12p | a cross-partition data race, run-to-run attribution and 1 or 2 entries |
+| a non-positive `Update Interval` replaced by 30.0 | 18.12q | the documented minimum of 0 livelocked the run |
+| `regular_update_schedule` cancels before scheduling | 18.12r | a node recovery left a second regular-update chain running for ever |
+| the replacing insert cancels the entry it destroys | 18.12s | a stale route-invalid timer poisoned and then flushed a healthy connected subnet |
+| `next_addr` kept on poisoning; the FIB gets the sentinel | 18.14.1 | a RIPv2 poison-reverse advertisement lost the learned gateway |
+| the FIB is never touched for a redistributed entry | 18.14.2 | poisoning one created a RIP-owned black hole for a prefix RIP does not own |
+| `should_add` probes at RIP's own distance | 18.14.3 | the distance spec 8.7 names had been dropped |
+| one convergence event per redistribution withdrawal | 18.14.4 | site 4 of spec 15.3 was counted twice |
+| the global convergence duration is unwritten | 18.14.5 | it was N copies of N per-node windows |
+| `link_recover` reports a status change for a Disabled interface | 18.14.6 | the triggered update was suppressed |
+| the RIPv1 compatibility copy writes `IPC_ADDR_INVALID` | 18.14.7 | it wrote 0.0.0.0, against spec 10.5 |
+| the two recovery sites pass the Triggered Extension flag | 18.14.8 | a restored connected route was never `permanent` |
+
 Three further divergences are ours, not fixes of a defect:
 
 * **The version travels in a zero-size pseudo field.** The reference carries `update_version`
@@ -125,12 +147,23 @@ Three further divergences are ours, not fixes of a defect:
   The two differ only in a scenario that mixes an update interval above the stop time with other
   nodes.
 * **The convergence duration is written once, when the simulation ends**, over the window the
-  node's own activity spanned. The reference's convergence package measures per-activity windows;
-  spec 19.6 asks for a shared helper (OSPF registers the same four names), which is a later wave.
+  node's own activity spanned, and only into the **local** `RIP.Router Convergence Duration`.
+  `RIP.Network Convergence Duration (sec)` is the whole network's window, which only the shared
+  helper spec 19.6 asks for can produce, so it is registered and left unwritten rather than filled
+  with per-node values (spec 18.14.5). The two **activity** statistics are written at each of the
+  four sites of spec 15.3, as the reference does.
+* **The entry blob follows the RFC where the reference has no wire format.** The Next Hop slot
+  carries RFC 2453's 0.0.0.0 sentinel instead of `IPC_ADDR_INVALID` (the codec translates both
+  ways, so the sentinel is what the model sees and the round trip is exact), and the metric is
+  range-checked to 0..16 on decode. Spec 6.2 records both.
+* **`RipState::logs` and `RipState::sent` are off by default.** They are read by nothing but the
+  tests, and a node of a real scenario would retain a copy of every message it ever sent, so
+  `RipHooks::record_history` defaults to false and the test harness sets it. Nothing else about
+  the module changes with the flag: the counters, the RNG-draw vectors and the FSM are the same.
 
 ## Tests
 
-`netlab_rip_tests`, 84 cases. The acceptance tests of spec 20 are named after their numbers.
+`netlab_rip_tests`, 103 cases. The acceptance tests of spec 20 are named after their numbers.
 
 | File | Covers |
 |---|---|
@@ -145,6 +178,7 @@ Three further divergences are ours, not fixes of a defect:
 | `test_convergence.cpp` | the real topologies S1 and S2 (22, 23, 24) |
 | `test_determinism.cpp` | the determinism digest (67) |
 | `test_acceptance.cpp` | the rest (7, 8, 10, 11, 14, 60-63, the log handles) |
+| `test_hardening.cpp` | the regression cases for spec 18.12n-s and 18.14 — one per defect the three reviews found |
 
 `tests/ripnet.hpp` builds the nodes and the two standard topologies, and carries three stubs: a
 scripted RIP neighbour (`rip_test_peer`) that injects exactly the updates a test wants, a route
@@ -210,5 +244,16 @@ Two minimal changes, each in its own commit with its own test:
   node at the far end of the link is down. Our process engine has no link objects and no way to
   ask whether another node is enabled, so `RipHooks::peer_up` decides; the default accepts.
   Acceptance test 59 drives both answers.
+* **`rte_entry_update`'s two arms are not distinguishable in a test.** Spec 8.7's `should_add`
+  probe decides between the in-place update and the delete-and-re-add. The distance-aware probe
+  (spec 18.14.3) sends a prefix another protocol owns down the second arm, as the reference does,
+  but in this port both arms end with the same route table and the same FIB entry whenever the
+  stored and advertised masks agree, so `test_hardening.cpp`'s case pins the outcome rather than
+  the arm. A case that separates them needs the masks to differ as well.
+* **The import suppression of spec 8.6 is unreachable from the FSM.** The guard that keeps the
+  change flag clear while the forwarding table is being imported cannot be reached through the two
+  transition conditions of spec 3.1 — in the reference either (spec 22.13). Acceptance 7 exercises
+  it by setting the flag after initialisation and reloading the table through a `Clear Route Table`
+  recovery.
 * **No reference capture.** No number in the acceptance tests has been compared against a run of
   the real simulator (spec 21.1); they are all derived from the specification.

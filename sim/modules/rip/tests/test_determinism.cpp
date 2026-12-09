@@ -74,7 +74,7 @@ std::string digest_of(Topology& t, const std::vector<std::string>& routers) {
     }
     // The network's own log and the global statistics: an entry written straight through
     // `op_prg_log_entry_write` bypasses `RipState::logs`, and a global statistic is merged across
-    // every module, so neither is covered by the per-node part above (note 18.12o).
+    // every module, so neither is covered by the per-node part above (note 18.12p).
     for (const std::string& l : t.net().logs()) {
         if (l.find("[Protocol/RIP/") == std::string::npos &&
             l.find("[Configuration/RIP/") == std::string::npos &&

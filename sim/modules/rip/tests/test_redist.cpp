@@ -130,9 +130,9 @@ TEST_CASE("acceptance 53: withdrawing the redistribution poisons and then flushe
         }
         const std::uint64_t conv_before = f.t.state("R1")->convergence_events;
         REQUIRE(f.t.run(sec(61), false).has_value());
-        // note 18.12w: the withdrawal is one convergence-activity event, not two.
+        // note 18.14.4: the withdrawal is one convergence-activity event, not two.
         CHECK(f.t.state("R1")->convergence_events == conv_before + 1);
-        // note 18.12r: poisoning a redistributed entry creates no RIP-owned FIB entry - least of
+        // note 18.14.2: poisoning a redistributed entry creates no RIP-owned FIB entry - least of
         // all one pointing at the invalid-address sentinel. The static owner withdrew the
         // prefix, so IP has no entry for it at all.
         CHECK(fib_entry(f.t, "R1", "192.168.7.0/24") == nullptr);
@@ -145,7 +145,7 @@ TEST_CASE("acceptance 53: withdrawing the redistribution poisons and then flushe
         CHECK(process::kp::op_ev_time(e->timer) == sec(120.0));  // now + 60
         REQUIRE(f.t.run(sec(121), false).has_value());
         CHECK(f.t.route("R1", "192.168.7.0/24") == nullptr);
-        // and the flush adds no FIB entry either (note 18.12r)
+        // and the flush adds no FIB entry either (note 18.14.2)
         CHECK(fib_entry(f.t, "R1", "192.168.7.0/24") == nullptr);
         REQUIRE(f.t.run(sec(125)).has_value());
     }
@@ -159,9 +159,9 @@ TEST_CASE("acceptance 53: withdrawing the redistribution poisons and then flushe
         REQUIRE(f.t.run(sec(55), false).has_value());
         const std::uint64_t conv_before = f.t.state("R1")->convergence_events;
         REQUIRE(f.t.run(sec(65), false).has_value());
-        // The fidelity branch owns its own single convergence event (note 18.12w).
+        // The fidelity branch owns its own single convergence event (note 18.14.4).
         CHECK(f.t.state("R1")->convergence_events == conv_before + 1);
-        // and it too leaves IP's table alone (note 18.12r)
+        // and it too leaves IP's table alone (note 18.14.2)
         CHECK(fib_entry(f.t, "R1", "192.168.7.0/24") == nullptr);
         REQUIRE(f.t.run(sec(300)).has_value());
         const RteEntry* e = f.t.route("R1", "192.168.7.0/24");

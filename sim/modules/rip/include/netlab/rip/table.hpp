@@ -56,12 +56,12 @@ netaddr::Ipv4Address rip_smask_select(const ip::Iface* iface, netaddr::Ipv4Addre
 // min(advertised + cost, 16), computed without signed overflow and floored at 0. 16 is both
 // infinity and the clamp. The reference adds two plain `int`s and clamps afterwards, which is
 // undefined behaviour for an advertised metric near INT_MAX; the saturating form agrees with it
-// for every metric the protocol can carry (spec 18.12m).
+// for every metric the protocol can carry (spec 18.12n).
 int rip_metric_add(int advertised, int cost);
 // The metric of a route LEARNED from a neighbour. It is `rip_metric_add` floored at 1: a route
 // reached through a neighbour is at least one hop away, so it can never be a metric-0
 // (directly-connected) entry, whatever the interface `Cost` and the advertised metric are
-// (spec 8.2, 18.12n). The floor only ever bites on an interface whose `Cost` is 0.
+// (spec 8.2, 18.12o). The floor only ever bites on an interface whose `Cost` is 0.
 int rip_metric_learned(int advertised, int cost);
 
 // ---- spec 8.5 / 8.4: classification and preference ---------------------------------------------

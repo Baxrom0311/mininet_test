@@ -153,7 +153,7 @@ TEST_CASE("acceptance 5: Flush below Route Invalid gives a zero interval and one
     CHECK(globals_of(t.net()).small_flush_modules.size() == 2);
     CHECK(t.state("R1")->count_logs(LogSite::Timeouts) == 0);
     // The entry itself: exactly one line in the network log, from the lowest-numbered offender,
-    // naming every offending process (spec 16.2, note 18.12o).
+    // naming every offending process (spec 16.2, note 18.12p).
     const std::vector<std::string> lines = small_flush_log_lines(t);
     REQUIRE(lines.size() == 1);
     CHECK(lines.front().starts_with("R1.rip [Protocol/RIP/Timeouts] "));
@@ -161,7 +161,7 @@ TEST_CASE("acceptance 5: Flush below Route Invalid gives a zero interval and one
     CHECK(lines.front().find("R2.rip") != std::string::npos);
 }
 
-TEST_CASE("18.12o: the small-flush entry does not depend on the partition or thread count") {
+TEST_CASE("18.12p: the small-flush entry does not depend on the partition or thread count") {
     const auto run = [](std::uint32_t partitions, std::uint32_t threads) {
         process::NetworkConfig cfg;
         cfg.seed = 20261210;

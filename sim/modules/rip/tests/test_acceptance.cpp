@@ -246,7 +246,7 @@ TEST_CASE("acceptance 63: the convergence activity of a converged S1 is one even
     // The duration is written once, when the simulation ends.
     const auto duration = t.stat("R1", kStatConvDuration);
     CHECK(duration.size() == 1);
-    // note 18.12v: `RIP.Network Convergence Duration (sec)` is the whole network's window, kept
+    // note 18.14.5: `RIP.Network Convergence Duration (sec)` is the whole network's window, kept
     // by the convergence package, not N copies of one node's own. Nothing writes it here.
     CHECK(t.net().global_stat(kStatNetConvDuration).empty());
     // The network ACTIVITY statistic is still one sample per event, as the reference writes it.

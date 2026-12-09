@@ -61,7 +61,7 @@ RteUpdateSet decode_updates(const packet::Bytes& blob, std::size_t count, int ve
         // 0..16 (the reference advertises 0 for a connected route, so 0 is accepted even though
         // RFC 2453 section 3.9.2 floors a received metric at 1). Anything else is not a RIP
         // metric and the entry is dropped, which is what keeps the arithmetic downstream inside
-        // the protocol's range (spec 6.2, 18.12m).
+        // the protocol's range (spec 6.2, 18.12n).
         const std::uint32_t raw_metric = get_u32(blob, at + 16);
         if (raw_metric > static_cast<std::uint32_t>(RIPC_METRIC_INFINITY)) continue;
         u.metric = static_cast<int>(raw_metric);
