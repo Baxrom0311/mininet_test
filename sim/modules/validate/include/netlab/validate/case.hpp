@@ -97,9 +97,12 @@ struct ValidationCase {
     // MEASURED 2026-12-10: `-probe` takes a result-set name resolved against the model directory,
     // exactly like `-ov_file` - no directory, no drive letter, no `.pb.m` extension. Given a path
     // the run does not fail, it reports a recoverable error, completes and records nothing. The
-    // probe route is also the ONLY route to a statistic the model registers locally: a
-    // probe-collected container holds rows named <network>.<node>.<group>.<statistic>, which
-    // `-record_gstats TRUE` never produces.
+    // probe route is also the ONLY route to a statistic the model registers locally, which
+    // `-record_gstats TRUE` never reaches. MEASURED 2026-12-10 on our own probe list: such a row
+    // is named <subnet>.<node>.<module>.<group>.<statistic> when the probe names a module, and
+    // only <network>.<node>.<group>.<statistic> when it names none (which is what the shipped
+    // probe files do, and where the shorter reading came from). A pattern written without the
+    // module matches nothing.
     std::string opnet_probe;
     bool opnet_record_gstats = false;
     std::string opnet_note;

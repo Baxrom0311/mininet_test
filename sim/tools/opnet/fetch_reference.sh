@@ -150,7 +150,8 @@ run_cmd="$run_cmd -kernel_type optimized -ov_file \"$tag\" -log_file \"$tag\" -n
 # regardless of probes and is the deliberate default of this harness: it costs one container per
 # run and needs no probe file in the model directory. `-probe <name>` is the other route and the
 # only one that reaches a LOCAL statistic (MEASURED 2026-12-10: a probe-collected container holds
-# rows named <network>.<node>.<group>.<statistic>, which -record_gstats TRUE never produces).
+# rows named <subnet>.<node>.<module>.<group>.<statistic> when the probe names a module, and
+# <network>.<node>.<group>.<statistic> when it names none; -record_gstats TRUE produces neither).
 if [ -n "$probe_file" ]; then
   run_cmd="$run_cmd -probe \"$probe_file\""
 else
