@@ -2209,3 +2209,381 @@ site, VERIFIED for the code's membership in the `LS_CHANGE` condition.
 
 The `up_bit` field of `IsisT_IPv6_Reach_Info` (the RFC 5308 up/down bit used for leak-loop
 prevention) exists in the structure and is never set or read. **VERIFIED** `[defs.h]`, grep.
+
+---
+
+## 16. Attributes: exact names and defaults
+
+The whole tree hangs off one node-level compound attribute, promoted by router node models as
+`isis.IS-IS Parameters` (**VERIFIED** `[attr]`, and the promotion list of
+`ethcoax/ethcoax2_slip8_gtwy_adv.nd.m`). The path the code walks is
+
+```
+IS-IS Parameters                                   (1 row)
+├── Processes                                      (1 row; the model only ever reads row 0)
+│   ├── Process Tag                                (string, no simulation effect)
+│   └── Process Parameters                         (1 row)  <-- everything below lives here
+└── Interface Information                          (one row per IP interface, matched by name)
+```
+
+**VERIFIED** `[root.c]` (`isis_sv_init` walks exactly this path and takes child 0 at each level;
+multiple IS-IS processes are **not** supported even though the attribute allows them).
+
+### 16.1 Process Parameters — **VERIFIED** `[attr]` for every name, default and enumeration below
+
+| attribute | type / units | default | read by the simulation? |
+|---|---|---|---|
+| `Startup Parameters.Start Time` | distribution, seconds | `constant (0.0)`, **clamped up to 10 s** | **yes** |
+| `Startup Parameters.Overload Bit` | Disabled / Enabled | Disabled | no |
+| `Startup Parameters.Overload Timeout` | seconds / `N/A` / `Wait for BGP` | `N/A` | no |
+| `Startup Parameters.Overload Suppress` | None / Interlevel / External / Interlevel and External | None | no |
+| `Network Entity Titles` | table of `Network Entity Title` strings | empty (`Specify...`) | **yes** |
+| `System Type` | Level-1 / Level-2 / Level-1-2 | **Level-1-2** | **yes** |
+| `Metric Style.Level-1` | Narrow / Wide / Both | **Wide** | **yes** (only `== Wide` matters) |
+| `Metric Style.Level-2` | Narrow / Wide / Both | **Wide** | **yes** (same) |
+| `Address Summarization` | table (Address, Subnet Mask, Metric, Level) | None | no |
+| `Administrative Weight` | integer, symbols 20/90/100/110/115/120/170/220 | **115** | **yes** |
+| `Administrative Weight (Prefix)` | table (Administrative Weight, IP Address, Wildcard, Route Filter) | None | **yes** (parsed into a per-prefix distance array) |
+| `SPF Calculation Parameters.Level-N.Minimum Interval` | seconds | **5.0** | **yes** |
+| `SPF Calculation Parameters.Level-N.Initial Wait` | milliseconds | **5000.0** | no |
+| `SPF Calculation Parameters.Level-N.Wait Time Increment` | milliseconds | **5000.0** | no |
+| `SPF Calculation Parameters.Level-N.Prefix Priority` | table (Priority, Access List, Tag) | Default | no |
+| `Hello Padding` | Disabled / Enabled | **Enabled** | parsed into an option bit that is never tested |
+| `Sticky DR` | Disabled / Enabled | Disabled | parsed into an option bit that is never tested |
+| `Partition Handling` | No Special Handling / Suppress Partitioned Areas / Repair Partitioned Areas | No Special Handling | no |
+| `LS PDU Parameters.Max Lifetime.Level-N` | seconds | **1200** | no |
+| `LS PDU Parameters.Zero Age Lifetime` | seconds | **60.0** | no |
+| `LS PDU Parameters.Min Generation Interval` | seconds | **5.0** | parsed into `lsp_gen_time`, then never used (§13.6) |
+| `LS PDU Parameters.Refresh Interval.Level-N` | seconds | **900** | no |
+| `LS PDU Parameters.Max Size` | bytes | **1492** | no |
+| `LS PDU Parameters.Authentication.Level-N Password` | string | `<Not Set>` | no |
+| `Multipath Routes Threshold` | integer, symbol `Default` | `Default` = **6** | no |
+| `System ID Length` | bytes, range 1…8, symbol `Default` | `Default` = **6** | **yes** |
+| `Maximum Area Addresses` | integer, range 1…254, symbol `Default` | `Default` = **3** | **yes** |
+| `Redistribution` | Disabled / Enabled / `Default Metric` / `Routing Protocols` / `All w/ Default Metric` | Disabled | **yes** |
+| `Redistribution.Default Metric` | integer, symbols `Not Configured`, `20` | `Not Configured` (−1) | **yes** |
+| `Redistribution.Routing Protocols.<proto>.Redistribution` | Disabled / Enabled | Disabled | **yes** |
+| `Redistribution.Routing Protocols.<proto>.Metric` | integer, symbol `Use Default Metric` | `Use Default Metric` (−1) | **yes** |
+| `Redistribution.Routing Protocols.<proto>.Route Filter` | prefix list | None | no |
+| `Redistribution.Routing Protocols.<proto>.Route Map / Route Policy` | label | None | **yes** |
+| `Redistribution.Routing Protocols.<proto>.Target Level` | Level-1 / Level-2 / Level-1-2 | **Level-2** | no |
+| `Redistribution.Routing Protocols.<proto>.Metric Type` | Internal / External | Internal | no |
+| `Redistribution.Routing Protocols.BGP.Redistribution Type` | EBGP Only / IBGP and EBGP | EBGP Only | **yes** |
+| `Redistribution.Routing Protocols.EIGRP.AS Number` | integer | — | **yes** |
+| `Redistribution.Routing Protocols.OSPF.Process Tag` | string | — | **yes** |
+| `Redistribution Limit.Maximum Prefixes Allowed` | integer | **1000** | no |
+| `Redistribution Limit.Threshold` | percent | **75** | no |
+| `Redistribution Limit.Warning Only` / `.Withdraw` | — | — | no |
+| `Route Filters.Send Filter` / `.Receive Filter` | prefix list | None | no |
+| `Routing Policies` | table (Route Map / Route Policy, Applicable Direction) | `<Not Set>` / `In` | no |
+| `Dynamic Hostname` | — | — | no |
+| `Authentication.Area Password` | string | `<Not Set>` | no |
+| `Authentication.Domain Password` | string | `<Not Set>` | no |
+| `Nonstop Forwarding.Type` | Cisco / IETF | — | no |
+| `Nonstop Forwarding.Interface Timer` | seconds | **10** | no |
+| `Nonstop Forwarding.Interface Expires` | resends | **3 resends** | no |
+| `Nonstop Forwarding.Lifetime` | seconds | **60** | no |
+| `Address Family Configuration.Address Family` | IPv4/IPv6 × Unicast/Multicast | IPv4 - Unicast | no |
+| `Address Family Parameters.Adjacency Check` | Disabled / Enabled | **Enabled** | no |
+| `Address Family Parameters.Default Information Originate` | Disabled / Enabled (+ `Route Policy`) | Disabled | no |
+| `Address Family Parameters.ISPF.Level-N` | Disabled / Enabled | Disabled | no |
+| `Address Family Parameters.Routes Propagation.Propagate From` | Level 1 to 2 / Level 2 to 1 | Level 1 to 2 | no |
+| `Address Family Parameters.Routes Propagation.Distribute Access List` | ACL name | None | no |
+| `OSType` | — | IOS XR | no |
+
+The `<proto>` rows exist for `Directly Connected`, `Static`, `BGP`, `EIGRP`, `IGRP`, `IS-IS`, `OSPF`,
+`RIP` and `RIPng`; each can be set to the symbolic values `No Redistribution` (the default) or
+`Redistribute w/ Default`, or expanded. **VERIFIED** `[attr]`, `[root.c]`.
+
+### 16.2 Interface Information — one row per interface — **VERIFIED** `[attr]`, `[root.c]`
+
+| attribute | type | default | read by the simulation? |
+|---|---|---|---|
+| `Name` | string, read-only | `N/A` | the row is **matched** by it |
+| `Status` | Disabled / Enabled, read-only | Disabled; set from IP's `Routing Protocol(s)` | effectively yes, via IP |
+| `Silent Mode` | Disabled / Enabled | Disabled | no |
+| `Process` | the owning process tag | — | no |
+| `Interface Type` | Point-to-Point / Broadcast | **Point-to-Point** | **yes** |
+| `Circuit Type` | Level-1-only / Level-2-only / Level-1-2 | **Level-1-2** | **yes** |
+| `Priority.Level-N` | integer 0…2³¹−1, symbols `0`, `32`, `64` | **64** | **yes** |
+| `Metrics.Level-N` | integer, symbol `10` | **10** | **yes** (clamped, §14.3) |
+| `TE Metrics.Level-N` | integer, symbols `IGP Metric`, `10` | `IGP Metric` | via the IP/MPLS interface data, not this attribute |
+| `Timers.CSNP Interval.Level-N` | seconds, symbol `10` | **10.0** | **yes** |
+| `Timers.Hello Interval.Level-N` | seconds, symbol `10` | **10.0** | **yes** |
+| `Timers.Hello Multiplier.Level-N` | integer, symbol `3` | **3** | **yes** |
+| `Timers.LSP Interval` | milliseconds | **33.0** | no |
+| `Timers.Retransmit Interval` | seconds | **5.0** | **yes** (as a tick count, §5.8) |
+| `Timers.Retransmit Throttle Interval` | milliseconds | **33.0** | no |
+| `Hello Padding.Level-N` | Disabled / Enabled / Sometimes | Enabled | no |
+| `Mesh Group` | None / Blocked | None | no |
+| `Fastflood Threshold.Level-N` | integer, symbol `10` | **10** | no |
+| `Tag` | integer 1…2³²−1 | None | no |
+| `LDP Synchronization.Level-N` | Disabled / Enabled | Disabled | no |
+| `Authentication.Level-N Password` | string | `<Not Set>` | no |
+| `Subinterface Information` | the same table for sub-interfaces | None | the rows are matched like interfaces |
+
+Three derived values a port must compute the same way (**VERIFIED** `[root.c]`, `[intf.c]`):
+
+```
+wait_interval        = Hello Interval × 1.5                    # per (interface, level)
+lan_dis_iih_interval = Hello Interval ÷ Hello Multiplier        # the DIS's faster hello
+advertised hold time = (int)(current IIH interval × Hello Multiplier)
+p2p_iih_send_interval = Hello Interval, except on a point-to-point Level-1-2 circuit,
+                        where it is min(L1 Hello Interval, L2 Hello Interval)
+ish_send_interval     = the same value as p2p_iih_send_interval
+```
+
+With the defaults: hello 10 s, hold 30 s (non-DIS) or 10 s (DIS), wait 15 s, DIS hello 3.3333 s,
+CSNP 10 s, PSNP tick 1 s, LSP retransmission every 5 s.
+
+Interfaces are matched to attribute rows by the IP interface **name**, through a lookup table the
+model builds once over `Interface Information`, `Loopback Interfaces` and `Tunnel Interfaces`
+(`ip_rte_proto_intf_attr_objid_table_build`). An interface that runs IS-IS but has no matching row
+produces `isisnl_missing_interface_attr_row` (a configuration warning) and is skipped. An interface
+is considered to run IS-IS when IP's own interface record lists `IpC_Rte_Isis` (IPv4) or
+`IpC_Rte_Misis` (IPv6) in its `routing_protocols` and the corresponding family is active; a
+shut-down interface is skipped. **VERIFIED** `[root.c]`.
+
+A **loopback** interface that runs IS-IS is given the system's own system type as its circuit type,
+is inserted into both level interface lists and the interface table, and gets **no** interface FSM —
+`isis_intf_info_parse` `continue`s before creating one. Its only effect is that its address appears
+in LSPs with metric 10 (§13.3). **VERIFIED** `[root.c]`, `[ls.ex]`.
+
+### 16.3 Simulation-wide attributes — **VERIFIED** `[log.ex]`, `[ls.ex]` (the globals)
+
+| name | meaning |
+|---|---|
+| `Isis_Sim_Efficiency` (global boolean) | when enabled, all periodic IS-IS timers stop once `now + interval >= Isis_Stop_Time` |
+| `Isis_Stop_Time` (global double) | the time the above compares against |
+| `ISISC_CONF_LOG_LIMIT` | maximum `Configuration`-category log entries, default **25** |
+| `ISISC_PROTO_LOG_LIMIT` | maximum `Protocol`-category log entries, default **25** |
+| `ISISC_RESULTS_LOG_LIMIT` | maximum `Results`-category log entries, default **25** |
+| `ISISC_LOW_LEV_LOG_LIMIT` | maximum `Lowlevel`-category log entries, default **25** |
+
+The last three are read with a copy-paste defect: the code reads the **configuration** limit's
+attribute name into the results and low-level variables, so setting the results or low-level limit
+has no effect. **VERIFIED** `[log.ex]`.
+
+---
+
+## 17. Timers (summary card)
+
+| timer | owner | period (default) | source | what it does when it fires |
+|---|---|---|---|---|
+| start | root | 10.0 s (`Start Time`, floored at `ISISC_DEFAULT_START_TIME`) | self interrupt, code 0 | bring interfaces up, replay parked interrupts |
+| LAN IIH | interface FSM | 10.0 s; 3.3333 s while DIS | `schedule_call` | send a LAN IIH |
+| ISH | interface FSM (p2p) | 10.0 s | `schedule_call` | send an ISH |
+| P2P IIH | neighbour FSM | 10.0 s | `schedule_call` | send a point-to-point IIH |
+| wait | interface FSM | 15.0 s, single shot | self interrupt, code 22 | leave `Waiting` for `Calc DIS` |
+| hold | neighbour FSM | the received IIH's Holding Time (30 s, or 10 s from a DIS) | `schedule_call` | destroy the neighbour |
+| CSNP | interface FSM | 10.0 s | `schedule_call` | send a CSNP listing the whole level database |
+| PSNP tick | interface FSM | **1.0 s, fixed** | `schedule_call` | send a PSNP if one is pending; every ⌈5⌉ ticks also retransmit every SRM-flagged LSP |
+| LSP generation | root | 0.1 s after a link-state change, one pending at a time per level | `schedule_call` | build, install and flood this level's LSP |
+| route calculation | root | 0.5 s after a link-state change, then `max(0, Minimum Interval − time since last)` | self interrupt (40/41) then `schedule_call` | SPF for (level, topology), push to IP |
+
+Everything is driven from `op_intrpt_schedule_call` except the start, wait and route-calculation
+triggers; nothing uses a stat wire or an interrupt port. **VERIFIED** throughout §4–§13.
+
+---
+
+## 18. Statistics
+
+### 18.1 What the process model declares — **VERIFIED** `[attr]`
+
+| statistic | group | mode | draw style | written by the model? |
+|---|---|---|---|---|
+| `Router Convergence Activity` | `ISIS` | local, normal | square-wave | **yes**, by the OMS convergence package |
+| `Router Convergence Duration` | `ISIS` | local, normal | discrete | **yes**, same |
+| `Traffic Received (bits/sec)` | `ISIS` | local, bucket/default total/sum_time | linear | **no** |
+| `Traffic Sent (bits/sec)` | `ISIS` | local, bucket/default total/sum_time | linear | **no** |
+| `Traffic Received (bits/sec)` | `ISIS Process` | local, bucket/default total/sum_time | linear | **no** |
+| `Traffic Sent (bits/sec)` | `ISIS Process` | local, bucket/default total/sum_time | linear | **no** |
+| `Network Convergence Activity` | `ISIS` | **global**, normal | square-wave | **yes**, by the package |
+| `Network Convergence Duration (sec)` | `ISIS` | **global**, normal | discrete | **yes**, same |
+| `Traffic Sent (bits/sec)` | `ISIS` | **global**, bucket/default total/sum_time | linear | **no** |
+
+The four traffic statistics are declared and **never written**: there is no `op_stat_reg`,
+`op_stat_write` or `Stathandle` anywhere in the nine `.ex.c` files and three `.pr.c` files of the
+IS-IS directory, and no other model writes a statistic whose name starts with `ISIS.`.
+**VERIFIED** by a grep over `~/opnet_std/std/isis/*.c` (zero hits for all three names) and over
+`~/opnet_std/std` for the full statistic names (zero hits).
+
+Node models promote them as (**VERIFIED** `ethcoax/ethcoax2_slip8_gtwy_adv.nd.m`):
+
+| promoted name | displayed as | group |
+|---|---|---|
+| `isis.Router Convergence Activity` | `Router Convergence Activity` | `ISIS` |
+| `isis.Router Convergence Duration` | `Router Convergence Duration (sec)` | `ISIS` |
+| `isis.Traffic Received (bits/sec)` | `Traffic Received (bits/sec)` | `ISIS` and `ISIS Process` |
+| `isis.Traffic Sent (bits/sec)` | `Traffic Sent (bits/sec)` | `ISIS` and `ISIS Process` |
+
+plus the non-statistic report `isis.IS-IS Routing Table` and the attribute `isis.IS-IS Parameters`.
+
+### 18.2 Convergence statistics — when they are written — **VERIFIED** `[root.c]`, `[sys.ex]`, `[conv.h]`
+
+IS-IS registers once, in `isis_proc_init`:
+
+```
+convg_handle = oms_routing_convergence_register(
+                   OmsC_Protocol_ISIS, node_objid, nil,
+                   { "ISIS.Router Convergence Duration", "ISIS.Router Convergence Activity" },
+                   { "ISIS.Network Convergence Duration (sec)", "ISIS.Network Convergence Activity" },
+                   OPC_STAT_INDEX_NONE)
+```
+
+and triggers the package from exactly **two** sites:
+
+1. at the end of every `rte_table_calc_new`, with the **current simulation time**
+   (`oms_routing_convergence_event_trigger(..., cur_time, nil)`), i.e. "a route calculation just
+   happened";
+2. inside `isis_system_lsp_install`, whenever the installed LSP has a sequence number greater than 0,
+   with `OmsC_Convergence_Undef_Time`, i.e. "something disturbed the database".
+
+The package then maintains a square wave that is 1 while convergence activity is being seen and 0
+otherwise, and writes one discrete sample of the cycle duration each time a cycle closes, both per
+router and aggregated across the network. The package's own timing rules (how long a quiet period
+must be before a cycle is declared closed) are **UNVERIFIED** — I read its header, not its
+implementation. Our port implements the two trigger points exactly and keeps the aggregation rules
+in one shared helper so that OSPF, BGP, EIGRP and IS-IS agree.
+
+### 18.3 What our module writes
+
+The four traffic statistics are obviously intended, so our module registers them under the same
+names and writes them, but behind a module attribute `write isis traffic stats`, **default
+disabled**, so that the default run matches an OPNET reference capture sample-for-sample (zero
+samples). This mirrors how the `ip` module handles `IP.Number of Hops` (see `sim/docs/ip.md`). When
+enabled: every PDU handed to IP adds its total size in bits to `Traffic Sent` for the node and for
+the process, and every accepted PDU adds its size to `Traffic Received`; a rate statistic is written
+as a sample followed by a zero at the same time, which is the convention our collector expects.
+
+---
+
+## 19. Deliberate simplifications versus ISO 10589 / RFC 1195 / RFC 5308
+
+Each item says what the standard requires, what OPNET does, and what it costs.
+
+1. **No route leaking, and a free ATT bit.** Level-2 prefixes are never advertised into level 1
+   (`Routes Propagation` and the per-protocol `Target Level` are not read), and the "attached"
+   indication is set by every level-2-capable router without checking that it can actually reach
+   another area. A level-1 area therefore reaches the rest of the world only through a default
+   route, which may point at an isolated level-1-2 router. **VERIFIED** §15.1, §15.2.
+2. **No LSP ageing, refresh or purge.** `Max Lifetime`, `Refresh Interval` and `Zero Age Lifetime`
+   are decoration. A stale LSP is only displaced by a higher sequence number; a dead router's LSP
+   stays forever and is removed from the *topology* only because its neighbours stop pointing at it.
+   **VERIFIED** preamble fact 3, §11.4.
+3. **No three-way handshake and no adjacency-state TLV.** Point-to-point adjacencies come up through
+   ISH → IIH (§7.1). There is no `Adjacency Three-Way State`, so a unidirectional point-to-point
+   link can bring an adjacency up on the side that can hear, and the resulting one-way graph edge
+   (§14.1) is what prevents a black hole, not the protocol.
+4. **Narrow vs wide is only three limits.** There is no 24-bit/32-bit encoding difference, no
+   extended-reachability TLV type and no sub-TLV; `Both` behaves as `Narrow`. **VERIFIED** §14.3.
+5. **No pseudonode purge.** A router that loses a DIS election leaves its old pseudonode LSP in
+   every database. Because the routers on the LAN now advertise the *new* pseudonode, the stale one
+   has no router pointing at it and contributes nothing to SPF, but it stays in the database, in
+   every CSNP, and in the database-size numbers. **VERIFIED** §8.2.
+6. **Every router sends periodic CSNPs on a LAN**, not only the DIS. **VERIFIED** §12.7.
+7. **No internal/external metric distinction.** The `Metric Type` attribute is unread; an external
+   route's cost is always distance-to-advertiser plus the advertised metric, i.e. ISO's "internal"
+   behaviour. Route *preference* still distinguishes external from internal (§14.4).
+8. **Loopback metric.** A loopback's prefix is advertised with a hard-coded metric of 10 regardless
+   of configuration, and the vendor-specific Juniper branch computes 0 into a local variable it then
+   does not use. **VERIFIED** `[ls.ex]`.
+9. **PSNP header length.** PSNPs are sized with the LSP header constant (21 + id length) instead of
+   the PSNP one (11 + id length), making every PSNP 10 bytes larger than the model's own declaration.
+   **VERIFIED** §9.2.
+10. **`Min Generation Interval` is not applied.** The only LSP-generation damping is the 0.1 s delay
+    and the one-pending-event guard, because the function that would have enforced the interval is
+    dead code. **VERIFIED** §13.6.
+11. **No authentication at all.** Area, domain and per-interface, per-level passwords are
+    configurable and are neither inserted nor checked, and no TLV carries them, so PDU sizes do not
+    change either. **VERIFIED** §16, grep.
+12. **No hello padding.** `Hello Padding` is parsed into an option bit that nothing tests, so IIHs
+    are never padded to the MTU and the MTU-mismatch detection that padding exists for does not
+    happen. **VERIFIED** §2.4.
+13. **No overload bit.** `ISISC_LSP_DATABASE_OVERLOAD` is never set or read; the three startup
+    overload attributes do nothing. A port that wants the behaviour must add it (set the bit; skip
+    the overloaded router as a transit vertex in SPF while still using its own prefixes).
+14. **No LSP fragmentation and no `Max Size`.** Each router has exactly one LSP per level, LSP
+    number 0, however many TLV entries it needs; a CSNP likewise is a single PDU listing the whole
+    database. **VERIFIED** §3.3, §12.5.
+15. **No mesh groups, no LSP pacing, no fast flood.** `Mesh Group`, `LSP Interval`,
+    `Retransmit Throttle Interval` and `Fastflood Threshold` are all unread, so flooding is
+    unthrottled.
+16. **No address summarisation, no prefix priority, no iSPF, no NSF, no dynamic hostname, no LDP
+    synchronisation, no redistribution limit, no route filters, no routing policies.** All
+    configurable, none implemented. **VERIFIED** §16.
+17. **IS-IS over IP.** The protocol rides IPv4 directed broadcasts instead of a link-layer
+    encapsulation, so an IS-IS adjacency needs a working IPv4 subnet, the PDU is charged an IPv4
+    header, and an IPv6-only IS-IS interface cannot actually send (§10.2). **VERIFIED** §10.2.
+18. **One IS-IS process per node.** The attribute tree allows several; the code reads row 0 only.
+    **VERIFIED** §16.
+19. **Sequence numbers start at 0**, which collides with the model's own "placeholder" marker
+    (§11.3).
+20. **The DIS hello interval is derived, not configurable** (hello ÷ multiplier), and the DIS's
+    advertised hold time therefore collapses to one hello interval (§16.2).
+
+---
+
+## 20. Log messages and traces
+
+### 20.1 Log handles — **VERIFIED** `[log.ex]`
+
+Seven handles, created once, each `(category, "IS-IS", subclass, limit)`:
+
+| variable | category | subclass | limit attribute |
+|---|---|---|---|
+| `isis_prot_error_loghndl` | `OpC_Log_Category_Protocol` | `Protocol_Error` | `ISISC_PROTO_LOG_LIMIT` |
+| `isis_prot_warning_loghndl` | `OpC_Log_Category_Protocol` | `Protocol_Warning` | `ISISC_PROTO_LOG_LIMIT` |
+| `isis_config_error_loghndl` | `OpC_Log_Category_Configuration` | `Model_Configuration_Error` | `ISISC_CONF_LOG_LIMIT` |
+| `isis_config_warning_loghndl` | `OpC_Log_Category_Configuration` | `Model_Configuration_Warning` | `ISISC_CONF_LOG_LIMIT` |
+| `isis_kp_error_loghndl` | `OpC_Log_Category_Lowlevel` | `KP_Invocation_Error` | `ISISC_LOW_LEV_LOG_LIMIT` |
+| `isis_results_warn_loghndl` | `OpC_Log_Category_Results` | `Unexpected_Results` | `ISISC_RESULTS_LOG_LIMIT` |
+| `isis_packet_discard_loghndl` | `OpC_Log_Category_Results` | `Packet_Discards` | `ISISC_RESULTS_LOG_LIMIT` |
+
+Of the seven, only four are ever written to: configuration error, configuration warning and packet
+discards. (`isis_prot_error`, `isis_prot_warning`, `isis_kp_error` and `isis_results_warn` are
+created and never used.) **VERIFIED** `[log.ex]` — the eight `op_prg_log_entry_write` call sites use
+`isis_config_error_loghndl` ×3, `isis_config_warning_loghndl` ×3 and
+`isis_packet_discard_loghndl` ×1, plus one direct write to the configuration-warning handle.
+
+### 20.2 The seven writers — **VERIFIED** `[log.ex]`, `[root.c]`
+
+| function | handle | fired when | the message tells the user |
+|---|---|---|---|
+| `isisnl_no_net_configured()` | config **error** | zero NET rows | the node name; that IS-IS cannot run; where the attribute is and what a NET must look like |
+| `isisnl_invalid_net(net_str)` | config **error** | a NET fails to parse | the offending string, the node name, that the NET is ignored, and the format rules |
+| `isisnl_too_many_nets(num, max)` | config **warning** | more NETs than `Maximum Area Addresses` | the node, both counts, that only the first `max` are used, and the two ways to fix it |
+| `isisnl_nets_with_different_system_id(net1, net2, len)` | config **error** | two NETs disagree on the system id | the node, both NETs, the system-id length in hex characters, and that the first NET's id is used |
+| `isisnl_misconfigured_interface(iprmd, idx, circuit_type, system_type)` | config **warning** | a level-1 circuit on a level-2-only system, or the reverse | the interface and the two incompatible levels |
+| `isisnl_missing_interface_attr_row(iprmd, idx)` | config **warning** | an interface runs IS-IS but has no `Interface Information` row | the interface |
+| `isisnl_intf_metric_too_large(idx, level, configured, max)` | config **warning** | a configured interface metric exceeds the level's link limit | the interface, the level, the configured and the maximum metric (the level-2 call site passes level 1's values — §14.3) |
+| `isisnl_discard_packet(header, node_name, reason)` | **packet discard** | the PDU header check fails (§9.2), or a PDU arrives on a `Down` interface (§5.2), or a non-IIH PDU arrives from a neighbour in `Initializing` (§6.2) | the node, the decoded PDU header and the reason string |
+
+Our port keeps the same seven messages, the same categories and subclasses, and the same default
+limit of 25 per category, writing them through `op_prg_log_entry_write` into the network log.
+
+### 20.3 Unconditional diagnostics a port should **not** copy — **VERIFIED** `[ls.ex]`, `[root.c]`
+
+* `isis_ls_satisfy_hold_and_exec` contains two `printf`s that are **not** behind a trace guard — but
+  the function is dead (§13.6), so they never run.
+* `dummyfunc` / `intfdummyfunc` exist in `isis.pr.c` and `isis_interface_fsm.pr.c` and print state
+  to stdout; they are never called.
+* `isis_interface_ish_pdu_rcvd` calls `op_prg_odb_print_minor` **unconditionally** (not behind
+  `LTRACE_*`) when it finds more than one neighbour on a point-to-point interface, and
+  `isis_message_process` / `isis_ls_lsp_pdu_rcvd` call `op_prg_odb_print_major` unconditionally for
+  the "no self-generated LSP" and level-mismatch cases. Those three are real and reachable; our port
+  routes them to the network log at the same severities.
+
+### 20.4 Trace keys — **VERIFIED** `[const.h]`
+
+`op_prg_odb_ltrace_active` keys, every one of which is also implied by the umbrella key `isis`:
+`isis_intf_fsm`, `isis_level_1`, `isis_level_2`, `isis_ls_database`, `isis_ls_database_detail`,
+`isis_message`, `isis_message_detail`, `isis_nbr_fsm`, `isis_prog_flow`, `isis_rte_calc`,
+`isis_rte_table`, `isis_start`, `isis_system`, `isis_te`, `isis_te_graph`, `isis_timers`,
+`isis_mt_message`; plus `isis_pdu_csnp`, `isis_pdu_psnp`, `isis_pdu_iih`, `isis_pdu_lsp` and
+`isis_summary`, which the header itself marks as unused, and the two ad-hoc keys
+`isis_graph_debug`, `isis_djk` and `per_prefix_distance` used directly in the sources.
+
+In our engine `op_prg_odb_ltrace_active` is always false (there is no interactive debugger), so all
+of these are compile-time-dead; we keep the key names in a `trace` enum so the same diagnostics can
+be switched on from the CLI.
