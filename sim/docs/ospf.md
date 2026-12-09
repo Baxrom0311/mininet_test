@@ -1,0 +1,176 @@
+# ospf — OSPFv2 as process models on the NetLab engine
+
+Library `netlab_ospf`, namespace `netlab::ospf`, tests `netlab_ospf_tests`.
+
+The behaviour contract is `sim/docs/spec-ospf.md`, including its §20 (the corrections this
+implementation found and verified). This file describes the **code**: what lives where, which
+choices differ from the specification and why, and what is not implemented.
+
+Nothing here is derived from OPNET source code or documentation text. The reference model was
+studied for behaviour, names, numbers and orderings only; every line of this module is our own.
+
+## 1. What is in the module
+
+| file | contents |
+|---|---|
+| `include/netlab/ospf/constants.hpp` | every constant, enumeration and architectural value of spec §2, with `to_string` for each enumeration |
+| `lsa.hpp` / `src/lsa.cpp` | the LSA header, the five v2 bodies, the instance wrapper, `lsa_compare` (spec §8.6), the modelled sizes of §7.5 and a deterministic byte encoding |
+| `formats.hpp` / `formats.cpp` | the five packet formats of §7, their typed views, builders, parsers and the MTU-fit arithmetic |
+| `config.hpp` / `config.cpp` | the attribute tree of §12: exact names, exact defaults, the symbol maps and the auto-cost formula |
+| `stats.hpp` / `stats.cpp` | the statistic names of §14, the "value then 0.0" rate convention and the dimensioned per-process and per-area registration |
+| `log.hpp` / `log.cpp` | the notification-log subcategories and limits of §15.1, every message text of §15.2-§15.4, and the per-module `Journal` that also answers the trace-tag predicate |
+| `graph.hpp` / `graph.cpp` | the directed graph and the Dijkstra package of §9.3-§9.5: insertion order throughout, the bidirectionality hook, the equal-cost first-hop vector |
+| `model.hpp` | the data model: `OspfRouter`, `OspfArea`, `OspfInterface`, `OspfNeighbor`, `VirtualLink`, `OspfRteTable` and `OspfModuleData`, plus every operation declared on them |
+| `src/model.cpp` | accessors, the configuration seam, the DR/BDR election of §5.9, the adjacency helpers of §6.3/§6.6/§6.12 |
+| `src/dispatch.cpp` | the two event-dispatch tables of §5.13 and §6.22 and the creation of the child processes |
+| `src/send.cpp` | the three send paths of §5.7, §6.14 and §8.15, and the Hello builder of §7.2 |
+| `src/lsadb.cpp` | lookup, installation, flushing, the MaxAge purge, the SPF schedule, the router-LSA and network-LSA builders and the deferred origination |
+| `src/flood.cpp` | `area_flood` and `interface_flood` of §8.15, both kinds of acknowledgement of §8.16, the LS-Request filler of §6.7 |
+| `src/statechange.cpp` | the two state-change functions of §5.10 and §6.10 and their side effects |
+| `src/arrival.cpp` | the five arrival cases of §8.12 and the self-originated rule of §8.13 |
+| `src/receive.cpp` | the common header check of §6.16 and the five receive handlers of §6.17-§6.21 |
+| `src/interface_proc.cpp` | `ospf_interface_v2` and `ospf_virtual_interface_v2`, their timers |
+| `src/neighbor_proc.cpp` | `ospf_neighbor_v2` and its three timers |
+| `src/root_proc.cpp` | `ospf_v2`: module data, the registry record, IP discovery, the per-process router array, the packet hand-over |
+| `src/process_proc.cpp` | `ospf_process`: the start sequence, the receive dispatch, the redistribution cache, failure/recovery |
+| `src/spf.cpp` | the per-area graph build, the shortest-path tree, the routing-table entries, the inter-area, external and summarisation passes, the push into IP |
+| `src/externals.cpp` | external routes, the default route, redistribution, `register_models` |
+
+## 2. How it is wired into a node
+
+A node runs three modules: `ospf`, `ip_encap` and `ip`, exactly as spec §17.3 describes.
+
+```
+ ospf  <-- stream 0 --> ip_encap  <-- stream 1/0 --> ip  <-- stream k+1 --> the links
+```
+
+* The root process registers in the process registry as `"ospf"` with `protocol = "ospf"`, which
+  is how `ip_dispatch` finds it and how `ip_encap` maps protocol number 89 onto the stream pair.
+* `ip_dispatch` wakes it with a remote interrupt, code 0 ("operate") or 1 ("the table will be
+  imported"); those are the two arcs out of the root's `Init` state.
+* `ip::RouteApi::attach(node)` gives the interface table and route installation. Routes are
+  installed with `proto = Ospf`, `source_id = ` the OSPF process tag and the administrative
+  distance of the path type.
+* Packets go down with an `ip_encap_req_v4` ICI carrying `dest_addr`, `out_intf_index`,
+  `connection_class = 1` and `TTL = 1`; they come back up with an `ip_encap_ind_v4` ICI, whose
+  `interface_received` is what the common header check of §6.16 needs.
+* The two link-local groups are joined through `RouteApi::multicast_join`, added to `ip` for this
+  module (commit `fix(ip): link-local multicast membership for the routing protocols`). Without
+  it `ip` refuses every multicast datagram and no link-state protocol can receive anything.
+* `RouteApi::subscribe_events` registers the module for the observer codes -9001…-9004, which is
+  what the root's FAILURE_OR_RECOVERY arc reacts to.
+
+Configuration is handed to a module as a value before the run (`set_ospf_setup(module, setup)`),
+the same seam `sim/modules/rtesupport` uses. `config.hpp` carries the exact attribute names and
+defaults so that an attribute-tree reader can be added later without changing anything else.
+
+## 3. Deliberate deviations from the specification
+
+Each one is also listed in spec §20.7.
+
+1. **The LSA sequence counter is per router.** The reference model has one counter for the whole
+   simulation (§8.3); a single mutable integer touched by every partition cannot be deterministic
+   (CONTRACT.md), and §17.4 asks for this change. Each `OspfRouter` starts at 0. The synthetic
+   stub-network LSAs of §9.3 still consume numbers from it, so an SPF run still advances the
+   counter exactly as the reference model's does — that is simplification 29 of §16 and it is
+   reproduced, not fixed.
+2. **Jitter is drawn from the owning process's own RNG stream**, through `ospf_uniform(rng, limit)`,
+   instead of `op_dist_uniform`. A timer handler runs as a call interrupt, where our KP layer has
+   no "current process" and `op_dist_uniform` would fail. The stream is the same one
+   `op_dist_uniform` would have used, drawn at the same points and in the same order, so the
+   determinism obligations of §17.4 hold.
+3. **`op_pk_nfd_size_set` is not needed**, although §17.5 lists it as blocking. Each member of the
+   model's `fields` structure is a named field of our packet format; the LSA and LSA-header lists
+   travel as one variable-length byte field holding the encoding of `lsa.hpp`; and the modelled
+   size is set with the layer's abstract-size override, which is the pattern `sim/modules/ip`
+   already uses. Every size of §7 and every MTU-fit rule comes out exactly right, and a packet
+   survives a copy and a partition boundary without any pointer travelling in it.
+4. **Only `Network` entries are pushed into IP's forwarding table.** The ABR and ASBR host entries
+   of §9.8 stay inside the OSPF routing table, which is where the specification puts them and
+   where the inter-area and external passes read them.
+5. **The neighbour model's bootstrap state is named `Bootstrap`.** The reference model calls both
+   state 2 and state 9 `Init`; our FSM engine needs distinct names.
+6. **Every state of all five models carries an explicit default self-arc**, as §17.2 requires,
+   because our engine treats "no true condition and no default" as an error where the reference
+   model silently stays put. Two executives are additionally guarded so that a stale invocation
+   cannot have an observable effect: the `Down` exit executive of the interface model arms the
+   first Hello only when the event really is `Intf_Up`, and the `Down` enter executive runs its
+   teardown only for the three teardown events (which is what §5.5 and §6.13 say anyway).
+7. **An NSSA area configuration is refused.** `area_type_from_symbol` returns nothing for the two
+   NSSA symbols, instead of reproducing the half-configured area §10.3 describes.
+8. **The notification log reads its four limits under their own names**, fixing the copy-paste bug
+   of §12.1 (§16 item 30, which the specification itself says not to reproduce).
+9. **The trace-tag predicate is the module's own.** `op_prg_odb_ltrace_active` is a constant false
+   in our KP layer (§17.5), so `Journal::enable_trace(tag)` decides which of the §15.4 tags are
+   active and the lines are recorded per module. A test enables the tags it wants and reads the
+   lines back; the texts are the §15 texts verbatim, because an acceptance test may match on them.
+10. **The routing table's two-version swap happens even when no IP module is attached**, so a unit
+    fixture (and a node whose IP module is absent) still ends a calculation with a current table.
+
+## 4. What is not implemented
+
+* **OSPFv3.** The module is v2 only. `ospf_version` is carried and compared, and the header check
+  drops a packet whose version does not match the interface's, but no v3 LSA type, no v3 header
+  size and no v3 path exists.
+* **MANET / MDR.** The interface type exists, the dispatch tables carry its cells and a MANET
+  interface under a v2 process is rewritten to point-to-point with the log entry of §12.4 — but
+  the MDR election, the LLS TLV block, differential Hellos and the MANET flooding rules are not
+  implemented (spec §19.3 item 9 does not specify them either).
+* **MPLS / CSPF / traffic engineering.** The router-LSA link entry carries the TE members of §8.7
+  and they survive the encoding, but nothing sets them, the significant-change registration of
+  §6.10 is a documented no-op and the `SIG_CHANGE` arc of §6.4 is never taken. The root's MPLS
+  arc (code 60, process index 0 only) is implemented.
+* **Route maps** on redistribution and the per-prefix administrative weights of §12.3.
+* **The LSDB text export** of §9.11 and the `Oms_Dim_Stat` rendering question of §19.1 item 5.
+* **Authentication, graceful restart and demand circuits** are not implemented because the
+  reference model does not implement them either (§11.1-§11.3). The 24 bytes the authentication
+  fields would occupy are inside the 184-bit `header info` accounting, so packet sizes match.
+
+## 5. Tests
+
+`netlab_ospf_tests`, 118 cases. Three harnesses:
+
+* `tests/ospffix.hpp` — `in_process(fn)` runs one function inside a real process invocation (the
+  packet builders, the statistic writers and every KP need one); `in_process_at(script, until)`
+  runs a list of (time, function) pairs each in its own invocation, which is how the
+  MinLSInterval window, the purge gates and the SPF schedule are observed at exact times.
+* `tests/ospfnet.hpp` — multi-node topologies on the real `ip` module, so the OSPF packets really
+  travel through IP. A broadcast segment hangs off a test-only hub module that copies a multicast
+  datagram to every other port and a unicast one to the port that owns its address.
+* `tests/ospfpeer.hpp` — a programmable module in `ip_encap`'s place, so a test can deliver a
+  hand-crafted packet to a running process and read back exactly what it sends down. This is what
+  the database-exchange and LSA-arrival rules need.
+
+Coverage of the 75 acceptance tests of spec §18: 1-10 (`test_packets.cpp`), 11-13 and 44-45
+(`test_graph.cpp`, `test_lsadb.cpp`), 14-20 (`test_election.cpp`), 21-22, 30, 67
+(`test_bringup.cpp`), 23-28, 54 (`test_exchange.cpp`), 31-39, 55 (`test_lsadb.cpp`), 40
+(`test_lsa.cpp`), 41-43, 46-52, 57 (`test_spf.cpp`), 49, 53, 56, 58 (`test_areas.cpp`), 59-62
+(`test_vlink.cpp`), 63-68 (`test_timers.cpp`), 69-71 (`test_stats.cpp`), 32-34, 46, 72-74
+(`test_convergence.cpp`), 75 (`test_determinism.cpp`).
+
+Three of them needed the specification corrected before they could pass: 14 (the first election
+of a fresh segment has no BDR), 24 (the hold window is observable only when the slave's final
+reply still carries headers) and 39 (the "nobody is exchanging" gate belongs to the purge a
+neighbour schedules on reaching Full). All three are in spec §20.
+
+## 6. Open items
+
+1. **The `prg_djk` tie order is a documented choice, not a verified fact.** Spec §19.1 item 1 says
+   the reference package's order could not be determined. Ours is edge insertion order, asserted
+   by a test. Any multipath comparison against a real capture must settle this first.
+2. **Absolute convergence times are untested against the reference simulator.** Every number this
+   module asserts is derived from the sources; the `[needs capture]` items of §18 remain open and
+   belong to the validate module's reference-capture work.
+3. **A type-5 LSA does not cross an area boundary** (spec §20.4). That is what the reference model
+   does, and an inter-area external route therefore depends on the router-wide LSA list plus the
+   single-LSA external pass at install time. A test for the multi-area external case is not
+   written, because the behaviour it would pin down is itself a simplification worth re-reading.
+4. **Redistribution is implemented but thinly tested**: the cache for redistributions that arrive
+   before `Start Time` and the type-5 LSA one produces are covered by construction, not by a
+   test that drives IP's redistribution sink end to end.
+5. **`ospf_failure_recovery` re-originates nothing on recovery** beyond bringing the interfaces
+   back up. §19.4 item 14 says the exact set of LSAs the reference model re-originates there was
+   never verified.
+6. **The per-process statistic registration is not gated on a dimension size.** §14.2 says the
+   reference model registers them only while `process_index < op_stat_dim_size_get(...)`, and
+   `op_stat_dim_size_get` is unimplemented in our KP layer; we register for every process.

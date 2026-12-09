@@ -13,7 +13,7 @@ on, so they are recorded as data. Descriptive prose from OPNET's comments and at
 The reader is an engineer who will implement OSPFv2 in C++23 on the NetLab process/FSM engine
 (`sim/docs/process.md`) without ever looking at OPNET.
 
-**Status**: all 19 sections are written. §16 lists the deliberate simplifications OPNET makes
+**Status**: all 19 sections are written, and §20 holds the corrections the wave-4 implementation of `sim/modules/ospf` found and verified against the same sources; §6.18, §8.12, §8.14 and the acceptance tests 14, 24 and 39 cannot be implemented from this document without it. §16 lists the deliberate simplifications OPNET makes
 versus RFC 2328, §17 says how the module plugs into `process`/`ip`/`netmodel` and which `op_*` KPs
 are still missing, §18 is 75 numbered acceptance tests each with an expected number, and §19 is the
 honest list of everything that could not be verified from the extracted sources — read §19 before
@@ -89,6 +89,7 @@ Table of contents
 17. How this plugs into the existing NetLab modules; missing `op_*` KPs
 18. Acceptance tests
 19. What I could not verify, and why
+20. Corrections from the implementation (read this before §6.18, §8.12, §8.14 and §18)
 
 ---
 
@@ -3978,3 +3979,120 @@ checked with a case-insensitive grep over all of `~/opnet_std/std/ospf/` and
 
 If any of these patterns misses a synonym the corresponding "not modelled" claim is wrong, so they
 are listed here rather than presented as settled.
+
+---
+
+## 20. Corrections from the implementation (wave 4, module `ospf`)
+
+Written while implementing `sim/modules/ospf` from this document. Every item was re-read at the
+cited site in `~/opnet_std/std/ospf/` and is **VERIFIED** there; the line numbers are from the
+same extracted copy the rest of this document cites. Each one changes an earlier section, so
+read this appendix together with the section it corrects.
+
+### 20.1 §6.18 — the neighbour state is read **once**, before the three blocks
+
+§6.18 presents the ExStart, Exchange and Loading/Full blocks as successive `if nbr.state == …`
+tests. They are not: the handler reads the state into a local variable once, re-reads it only
+after the `Init` → `Two_Way_Rcvd` step, and the three blocks all test that **snapshot**.
+**VERIFIED** `[proc.c]` lines 2787 (first read), 2806 (the only re-read, inside the `Init`
+handling) and the tests at 2883, 2983 and 3135.
+
+This is load-bearing, not cosmetic. `Neg_Done` moves the neighbour to `Exchange` inside the
+ExStart block; if the state were re-read, the Exchange block would then validate the very packet
+that finished the negotiation, see its `I` bit set and raise `Seq_Num_Mismatch`. The exchange
+could never finish. An implementation that follows §6.18 literally deadlocks in `ExStart`.
+
+### 20.2 §6.18 — the slave's `packets_to_send` arithmetic
+
+§6.18 writes `packets_to_send := |dbase_sum_list| * 160 / (mtu_bits - 256) + 1`, which is right,
+but it is easy to read as `|list| / headers_per_packet + 1`. Those are different: the division
+happens **before** the truncation. For a list that fits in exactly one packet the first form
+gives 1 and the second gives 2, and a slave that computes 2 sets the MORE bit on a list it has
+already sent in full — so the exchange never ends. **VERIFIED** `[proc.c]` lines 3391–3393,
+where the expression is `(int)(list_size * lsa_header_size / (mtu_bits - dd_header_size)) + 1`.
+`intf_mtu` is in **bits** (`(intf_ptr->mtu) * 8`, line 2708).
+
+Also verified at the same site: the `|| num_dbase_sum == 0` disjunct of the branch test reads the
+**stale** count sampled before the carried headers were processed (line 3127), not a fresh one.
+
+### 20.3 §6.18 and §18 test 24 — when the slave's hold window is observable
+
+The implied acknowledgement trims `last_dd_lsa_header_index` headers off the summary list for the
+**master and the slave alike**: the loop sits outside the master-only guard that cancels the
+retransmission timer. **VERIFIED** `[proc.c]` lines 3089–3113. The slave sets
+`last_dd_lsa_header_index` to the number of headers it sent, both on the "everything fits" branch
+(line 3409) and on the MORE branch (line 3449).
+
+Consequence: the slave's summary list is non-empty at `Exchg_Done` **only** when its final reply
+still carried headers, i.e. only when the exchange needed two or more slave DD packets. With a
+database that fits in one DD the list is empty by then, `ospf_neighbor_dbase_sum_free` frees
+nothing, and a duplicate DD after `Exchg_Done` raises `Seq_Num_Mismatch` **immediately** rather
+than after `RouterDeadInterval`.
+
+Acceptance test 24 therefore needs an extra precondition: the database must need more than one DD
+packet from the slave. Our test builds exactly that (a 60-byte MTU, so one header per DD, and two
+LSAs in the database) and then checks both halves of the window.
+
+### 20.4 §8.12, §8.15 and §16 — an AS-external LSA is flooded only into the area it arrived in
+
+`ospf_lsa_list_process` floods with `ospf_area_flood(area_ptr, …)` for the **receiving** area
+only, for every LSA type including type 5. **VERIFIED** `[lsa.ex]` line 1575 and the call sites
+at 1293, 1642, 1652 and 2935, none of which iterate the router's areas. So a type-5 LSA does not
+cross an area boundary in this model, although its scope is nominally the whole AS.
+
+What makes an inter-area external route work anyway is that the AS-external list is **router-wide**
+and that installing one such LSA immediately runs the single-LSA external pass
+(`ospf_rte_table_inter_area_external_rtes_add`) at install time — **VERIFIED** `[area.ex]` lines
+850–860, together with the comment there that the result is used locally until the next full
+recomputation. A router that never receives the LSA itself never learns the route.
+
+This belongs in §16 as a further deliberate simplification: **an AS-external LSA has area scope
+in practice**.
+
+### 20.5 §8.14 and §18 test 39 — which purge the "nobody is exchanging" condition guards
+
+`ospf_lsa_max_age_purge` has **no** condition on neighbours being in `Exchange` or `Loading`: it
+deletes every MaxAge LSA with `rxmt_count == 0` from the three lists and nothing else.
+**VERIFIED** `[lsa.ex]` lines 1177–1258, read in full again. The "no neighbour is exchanging"
+condition lives in its two callers' surroundings instead: in
+`ospf_neighbor_max_age_lsa_handle` (§6.9) and in the end-of-flood removal of §8.15.
+
+Acceptance test 39's "must still be in the database" half is therefore about the purge a
+neighbour schedules on reaching `Full`, not about `ospf_lsa_max_age_purge` itself.
+
+### 20.6 §18 test 14 — the first election of a fresh segment has no BDR
+
+Test 14 states the converged result (DR 3.3.3.3, BDR 2.2.2.2), which is what the segment settles
+on once the Hellos carry the neighbours' declarations. The **first** election runs on all-zero
+declarations: no neighbour declares itself DR, so the DR search finds nothing, the Backup search
+picks the highest-id candidate, step 3 promotes it to DR, and the tie collapse of §5.9 then
+clears the Backup DR. So one election on a fresh segment gives DR = the highest router id and
+**no** BDR at all, and only the next one gives the pair the test names. Our tests assert both
+rounds.
+
+### 20.7 Deviations our port makes deliberately
+
+These are implementation choices, not corrections to the document; they are listed here so the
+next reader finds them in one place, and in full in `sim/docs/ospf.md`.
+
+1. **The LSA sequence counter is per router**, not one counter for the whole simulation (§8.3).
+   §17.4 asks for this: a single mutable integer touched by every partition cannot be
+   deterministic. Each router's counter starts at 0 and the synthetic stub LSAs of §9.3 still
+   consume numbers from it, so an SPF run still advances it exactly as the reference model's does.
+2. **Timer handlers draw their jitter from the owning process's own RNG stream** rather than
+   through `op_dist_uniform`, because a call interrupt has no "current process" in our KP layer.
+   It is the same stream, drawn at the same points and in the same order.
+3. **`op_pk_nfd_size_set` is not needed.** §17.5 lists it as blocking. Instead each member of the
+   model's `fields` structure is a named field of our packet format, the LSA and LSA-header lists
+   travel as one variable-length byte field, and the modelled size is set with the layer's
+   abstract-size override. Every size of §7 comes out exactly right.
+4. **Only `Network` entries are pushed into IP's forwarding table**; the ABR and ASBR host
+   entries stay inside the OSPF routing table, where §9.8 puts them.
+5. **The neighbour process model's bootstrap state is named `Bootstrap`**, because our FSM engine
+   needs distinct state names and the reference model calls both state 2 and state 9 `Init`.
+6. **Every state of all five models carries an explicit default self-arc**, as §17.2 requires,
+   and the executives that would otherwise run on a stale invocation are guarded by the event.
+7. **An NSSA area configuration is refused** instead of reproducing the half-configured state
+   §10.3 describes.
+8. **The notification log reads the results and low-level limits under their own names**, fixing
+   the copy-paste bug of §12.1 / §16 item 30.

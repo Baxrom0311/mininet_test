@@ -402,7 +402,10 @@ void dbase_desc_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address
                                        (mtu_bits - static_cast<std::int64_t>(kDdHeaderBits))) +
                   1
             : 1;
-    if (packets_to_send == 1 || nbr.dbase_sum_list.empty()) {
+    // The second disjunct reads the STALE count sampled before the headers were processed, as
+    // the reference model does; the branch is the same either way, because a list the header
+    // processing emptied also makes `packets_to_send` 1.
+    if (packets_to_send == 1 || num_dbase_sum == 0) {
         const std::size_t index = nbr.dbase_sum_list.size();
         nbr.last_dd_lsa_header_index = index;
         neighbor_send_dd(nbr, 0, nbr.dbase_sum_list, false);
