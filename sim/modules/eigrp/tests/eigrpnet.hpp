@@ -1,0 +1,278 @@
+#pragma once
+// A network harness: router nodes carrying ip, ip_encap and one eigrp module, wired to each
+// other by packet streams between their ip modules. This is where the process models, the
+// attribute tree and the integration with IP are exercised; `eigrpfix.hpp` is the engine-only
+// fixture beside it.
+#include <algorithm>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "netlab/eigrp/processes.hpp"
+#include "netlab/ip/config.hpp"
+#include "netlab/ip/processes.hpp"
+#include "netlab/process/kp.hpp"
+#include "netlab/process/module.hpp"
+
+namespace netlab::eigrp::testing {
+
+using namespace netlab::process;
+using netlab::SimTime;
+
+inline SimTime sec(double s) { return SimTime::from_seconds(s); }
+
+struct NetNode {
+    std::string name;
+    ObjId node = kInvalidObjId;
+    ObjId encap = kInvalidObjId;
+    ObjId ip = kInvalidObjId;
+    ObjId eigrp = kInvalidObjId;
+    std::size_t interfaces = 0;
+};
+
+// One interface of a test router: address, mask and the link data rate.
+struct NetIface {
+    std::string address;
+    std::string mask = "255.255.255.0";
+    double speed = 10'000'000.0;
+    std::uint32_t mtu = 1500;
+};
+
+class Topology {
+public:
+    explicit Topology(NetworkConfig cfg = {}) : net_(cfg) {
+        ip::register_models(net_);
+        eigrp::register_models(net_);
+    }
+
+    Network& net() { return net_; }
+
+    // A router with EIGRP on every interface. `as` is the process id and the AS number.
+    NetNode& add(const std::string& name, const std::vector<NetIface>& ifaces, std::int32_t as = 100,
+                 NodeConfig ecfg = {}, kernel::PartitionId partition = 0) {
+        NetNode n;
+        n.name = name;
+        n.node = *net_.add_node(name, partition);
+        ModuleAttrs eigrp_attrs;
+        eigrp_attrs.process_model = std::string(kModelRoot);
+        n.eigrp = *net_.add_module(n.node, "eigrp", ModuleKind::Processor, eigrp_attrs);
+        ModuleAttrs encap_attrs;
+        encap_attrs.process_model = std::string(ip::kModelEncap);
+        n.encap = *net_.add_module(n.node, "ip_encap", ModuleKind::Processor, encap_attrs);
+        ModuleAttrs ip_attrs;
+        ip_attrs.process_model = std::string(ip::kModelDispatch);
+        n.ip = *net_.add_module(n.node, "ip", ModuleKind::Processor, ip_attrs);
+
+        // ip_encap <-> ip on index 1/0, ip_encap <-> eigrp on index 2/0.
+        (void)net_.add_stream(n.encap, n.ip, StreamAttrs{1, 0, SimTime{}, IntrptMethod::Scheduled});
+        (void)net_.add_stream(n.ip, n.encap, StreamAttrs{0, 1, SimTime{}, IntrptMethod::Scheduled});
+        (void)net_.add_stream(n.eigrp, n.encap, StreamAttrs{kOutStrm, 2, SimTime{}, IntrptMethod::Scheduled});
+        (void)net_.add_stream(n.encap, n.eigrp, StreamAttrs{2, kInStrm, SimTime{}, IntrptMethod::Scheduled});
+
+        ip::NodeIpConfig ipcfg;
+        ipcfg.gateway = true;
+        ipcfg.multipath_threshold = -1;
+        ipcfg.processing.forwarding_rate = -1;
+        for (std::size_t k = 0; k < ifaces.size(); ++k) {
+            ip::IfaceConfig f;
+            f.name = "IF" + std::to_string(k);
+            f.address = ifaces[k].address;
+            f.subnet_mask = ifaces[k].mask;
+            f.mtu = ifaces[k].mtu;
+            f.speed = ifaces[k].speed;
+            f.in_stream = static_cast<std::int32_t>(k) + 1;
+            f.out_stream = static_cast<std::int32_t>(k) + 1;
+            f.routing_protocols = ip::rte_proto_bit::eigrp;
+            ipcfg.interfaces.push_back(f);
+        }
+        ipcfg.loopbacks.push_back(ip::default_loopback());
+        ip::apply_config(net_, n.ip, ipcfg);
+
+        if (ecfg.processes.empty()) {
+            AsConfig a;
+            a.process_id = as;
+            ecfg.processes.push_back(a);
+        }
+        if (ecfg.interfaces.empty()) {
+            for (std::size_t k = 0; k < ifaces.size(); ++k) {
+                IfaceConfig f;
+                f.name = "IF" + std::to_string(k);
+                f.runs_eigrp = true;
+                ecfg.interfaces.push_back(f);
+            }
+            // The loopback row, which carries no EIGRP.
+            IfaceConfig lo;
+            lo.name = "Loopback";
+            lo.runs_eigrp = false;
+            ecfg.interfaces.push_back(lo);
+        }
+        eigrp::apply_config(net_, n.eigrp, ecfg);
+
+        n.interfaces = ifaces.size();
+        nodes_[name] = n;
+        order_.push_back(name);
+        return nodes_[name];
+    }
+
+    void connect(const std::string& a, std::int32_t a_if, const std::string& b, std::int32_t b_if,
+                 SimTime delay) {
+        NetNode& na = nodes_.at(a);
+        NetNode& nb = nodes_.at(b);
+        auto s1 = net_.add_stream(na.ip, nb.ip, StreamAttrs{a_if + 1, b_if + 1, delay, IntrptMethod::Scheduled});
+        auto s2 = net_.add_stream(nb.ip, na.ip, StreamAttrs{b_if + 1, a_if + 1, delay, IntrptMethod::Scheduled});
+        if (s1) {
+            net_.set_attr(*s1, "ip addr index", AttrValue{static_cast<std::int64_t>(a_if)});
+            net_.set_attr(*s1, "ip addr index dest", AttrValue{static_cast<std::int64_t>(b_if)});
+        }
+        if (s2) {
+            net_.set_attr(*s2, "ip addr index", AttrValue{static_cast<std::int64_t>(b_if)});
+            net_.set_attr(*s2, "ip addr index dest", AttrValue{static_cast<std::int64_t>(a_if)});
+        }
+    }
+
+    KpStatus run(SimTime until, bool final = true) { return net_.run_until(until, final); }
+
+    NetNode& node(const std::string& name) { return nodes_.at(name); }
+    const std::vector<std::string>& names() const { return order_; }
+
+    ModuleMemory* memory(const std::string& name) {
+        ProcessorModule* m = net_.module(nodes_.at(name).eigrp);
+        if (m == nullptr) return nullptr;
+        return static_cast<ModuleMemory*>(m->modmem());
+    }
+    const ip::ModuleData* ip_data(const std::string& name) const {
+        const ProcessorModule* m = net_.module(nodes_.at(name).ip);
+        if (m == nullptr) return nullptr;
+        return static_cast<const ip::ModuleData*>(m->modmem());
+    }
+    // The child process of AS index `k`, and its engine.
+    EigrpAs* as_process(const std::string& name, std::size_t k = 0) {
+        ModuleMemory* mm = memory(name);
+        ProcessorModule* m = net_.module(nodes_.at(name).eigrp);
+        if (mm == nullptr || m == nullptr || k >= mm->children.size()) return nullptr;
+        return dynamic_cast<EigrpAs*>(m->process(mm->children[k]));
+    }
+    AsEngine* engine(const std::string& name, std::size_t k = 0) {
+        EigrpAs* p = as_process(name, k);
+        return p == nullptr ? nullptr : p->engine();
+    }
+    // Fails or recovers one interface of a node, which is how IP reports a link event.
+    void fail_iface(const std::string& name, std::int32_t iface, SimTime at) {
+        (void)ip::post_iface_event(net_, nodes_.at(name).ip, iface, true, at);
+    }
+    void recover_iface(const std::string& name, std::int32_t iface, SimTime at) {
+        (void)ip::post_iface_event(net_, nodes_.at(name).ip, iface, false, at);
+    }
+    // Fails or recovers both ends of the link between two nodes.
+    void fail_link(const std::string& a, std::int32_t a_if, const std::string& b, std::int32_t b_if,
+                   SimTime at) {
+        fail_iface(a, a_if, at);
+        fail_iface(b, b_if, at);
+    }
+    void recover_link(const std::string& a, std::int32_t a_if, const std::string& b, std::int32_t b_if,
+                      SimTime at) {
+        recover_iface(a, a_if, at);
+        recover_iface(b, b_if, at);
+    }
+
+    std::vector<Sample> stat(const std::string& name, std::string_view stat_name_,
+                             int index = kStatIndexNone) const {
+        const auto* s = net_.local_stat(nodes_.at(name).eigrp, stat_name_, index);
+        return s == nullptr ? std::vector<Sample>{} : *s;
+    }
+    // Rate statistics are written as a sample followed by a zero: count the non-zero ones.
+    std::size_t stat_count(const std::string& name, std::string_view stat_name_,
+                           int index = kStatIndexNone) const {
+        const auto s = stat(name, stat_name_, index);
+        return static_cast<std::size_t>(
+            std::count_if(s.begin(), s.end(), [](const Sample& x) { return x.value != 0.0; }));
+    }
+    double stat_sum(const std::string& name, std::string_view stat_name_, int index = kStatIndexNone) const {
+        double total = 0;
+        for (const Sample& s : stat(name, stat_name_, index)) total += s.value;
+        return total;
+    }
+
+    // A text digest of every node's EIGRP state and forwarding table: a pure function of the run.
+    std::string digest() {
+        std::string out;
+        for (const std::string& name : order_) {
+            out += "node " + name + "\n";
+            AsEngine* e = engine(name);
+            if (e == nullptr) {
+                out += "  (no engine)\n";
+                continue;
+            }
+            for (const Destination& d : e->topology().dests()) {
+                out += "  " + d.prefix.to_string() + " " +
+                       std::string(1, static_cast<char>(d.status)) + " fd=" +
+                       std::to_string(static_cast<std::int64_t>(d.fd)) + " best=" +
+                       std::to_string(static_cast<std::int64_t>(d.best_cost)) +
+                       " sc=" + std::to_string(d.successor_count) +
+                       " rc=" + std::to_string(d.route_count()) + " q=" + std::to_string(d.query_count) +
+                       " role=" + std::to_string(static_cast<int>(d.summary_status)) + " routes=";
+                for (const Route& r : d.routes) {
+                    out += r.successor_addr.to_string() + "/" +
+                           std::to_string(static_cast<std::int64_t>(r.cost)) + "/" +
+                           std::to_string(static_cast<std::int64_t>(r.advertised_cost)) + ",";
+                }
+                out += "\n";
+            }
+            for (std::size_t i = 0; i < e->interfaces().num_interfaces(); ++i) {
+                const Interface& f = e->interfaces().at(static_cast<std::int32_t>(i));
+                if (!f.eigrp_used) continue;
+                out += "  if" + std::to_string(i) + " nbrs=";
+                for (const Neighbour& nb : f.neighbours) {
+                    out += nb.address.to_string() + "/" + std::to_string(nb.hold_time) + ",";
+                }
+                out += "\n";
+            }
+            const ip::ModuleData* d = ip_data(name);
+            if (d != nullptr) {
+                for (const ip::RouteEntry& r : d->fib.entries()) {
+                    out += "  fib " + r.prefix.to_string() + " proto=" +
+                           std::to_string(static_cast<int>(r.proto)) + " d=" +
+                           std::to_string(r.admin_distance) + " hops=";
+                    for (const ip::NextHop& h : r.hops) {
+                        out += h.addr.to_string() + "@" + std::to_string(h.port.iface) + "/" +
+                               std::to_string(static_cast<std::int64_t>(h.metric)) + ",";
+                    }
+                    out += "\n";
+                }
+            }
+            ModuleMemory* mm = memory(name);
+            if (mm != nullptr) {
+                out += "  sent=" + std::to_string(mm->packets_sent) +
+                       " rcvd=" + std::to_string(mm->packets_received) +
+                       " conv=" + std::to_string(mm->convergence_events) + "\n";
+            }
+        }
+        return out;
+    }
+
+private:
+    Network net_;
+    std::map<std::string, NetNode> nodes_;
+    std::vector<std::string> order_;
+};
+
+// Shorthand for an interface list.
+inline NetIface nif(const std::string& address, double speed = 10'000'000.0,
+                    const std::string& mask = "255.255.255.0") {
+    NetIface f;
+    f.address = address;
+    f.mask = mask;
+    f.speed = speed;
+    return f;
+}
+
+// A node configuration with simulation efficiency disabled, which is what the acceptance tests
+// assume (spec 21 preamble).
+inline NodeConfig no_sim_efficiency(NodeConfig cfg = {}) {
+    cfg.sim_efficiency = SimEffMode::Disabled;
+    return cfg;
+}
+
+}  // namespace netlab::eigrp::testing
