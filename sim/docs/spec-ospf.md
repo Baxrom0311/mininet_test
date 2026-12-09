@@ -1158,3 +1158,596 @@ full.
 `priority` from the invoke-info, `ip_address` from the invoke-info,
 `last_dd_lsa_header_index = 0`, and four empty lists: `ls_transmit_list`, `dbase_sum_list`,
 `ls_request_list`, `pending_req`.
+
+---
+
+## 7. Packet formats
+
+All five OSPFv2 packets are OPNET packet formats of 3–5 fields. The real protocol header is not
+modelled field by field: a fixed-size **`header info`** field stands in for the on-the-wire bytes,
+and the data OPNET actually reads is carried in a **structure field** named `fields`, whose declared
+*size in bits* is what accounts for the modelled bytes. Our port must copy both the sizes and the
+structure contents.
+
+Every `.pk.m` below was decoded from the binary with a length-prefixed-string tokeniser plus `xxd`.
+**VERIFIED** `[pk]`.
+
+### 7.1 Common header accounting
+
+**VERIFIED** `[pk]`, and `[msg.ex]` (`ospf_message_dd_header_size`, `ospf_message_lsr_header_size`,
+`ospf_message_lsack_header_size`, `ospf_message_lsa_header_size`).
+
+| quantity | OSPFv2 | OSPFv3 |
+|---|---|---|
+| `type` field | 8 bits | 8 bits |
+| `header info` field | 184 bits | 120 bits (set at runtime) |
+| `type` + `header info` | **192 bits = 24 bytes** (the RFC 2328 OSPF header) | 128 bits = 16 bytes |
+| DD header total (`ospf_message_dd_header_size`) | **256** bits | 224 bits |
+| LS-Request header total (`ospf_message_lsr_header_size`) | **192** bits | 128 bits |
+| LS-Ack header total (`ospf_message_lsack_header_size`) | **184** bits | 120 bits |
+| one LSA header (`ospf_message_lsa_header_size`) | **160** bits = 20 bytes | 160 bits |
+
+Note the inconsistency that is nevertheless what the model does: the LS-Ack "header size" used for
+MTU arithmetic is 184 bits (it omits the 8-bit `type`), while the LS-Request one is 192 bits
+(it includes it), and the DD one is 256 bits (192 header + 64 `fields`). **VERIFIED** `[msg.ex]`.
+
+### 7.2 Hello (`ospf_hello_v2`, type = 1)
+
+Fields, in order. **VERIFIED** `[pk]`, `[msg.ex]` `ospf_message_hello_create`.
+
+| idx | field name | kind | size (bits) | default | notes |
+|---|---|---|---|---|---|
+| 0 | `type` | integer, signed big-endian | 8 | 1 | `OSPFC_PKT_FIELD_TYPE` |
+| 1 | `fields` | structure | **160** | unset | `OspfT_Hello_Pkt_Fields`, §7.2.1 |
+| 2 | `header info` | information | **184** | set | padding for the OSPF header |
+| 3+i | (dynamic) | integer | **32** each | — | one neighbour router ID per listed neighbour |
+
+`OSPFC_HELLO_NUM_STATIC_FIELDS = 3` is the index of the first dynamic neighbour field.
+Base packet = 8 + 160 + 184 = **352 bits (44 bytes)**, plus 32 bits per listed neighbour.
+160 bits is exactly the 20-byte RFC 2328 Hello body (mask, HelloInterval, Options, Rtr Pri,
+RouterDeadInterval, DR, BDR). **VERIFIED** `[pk]`.
+
+#### 7.2.1 `OspfT_Hello_Pkt_Fields` (`[pkt.h]`, **VERIFIED**)
+
+| member | type | filled with |
+|---|---|---|
+| `router_id` | router ID | this router's router ID |
+| `area_id` | area ID | the interface's `area_id` |
+| `ospf_version` | enum | 2 or 3 |
+| `instance_id` | uint8 | v3 only; 0 for v2 |
+| `v2_v3.network_mask` | IPv4 address | v2: the interface's subnet mask (`v2_v3.intf_id` instead for v3) |
+| `hello_interval` | double | the interface's `hello_interval` |
+| `router_priority` | int | the interface's `router_priority` |
+| `dead_interval` | double | the interface's `router_dead_interval` |
+| `designated_router` | address | **v2: the DR's *interface address* (`dr_intf_addr`)**; v3: the DR's router ID |
+| `backup_designated_router` | address | **v2: the BDR's *interface address*** ; v3: router ID |
+| `options` | int | `OSPFC_MSG_EXT_SET` (1<<1, the E bit) iff the area type is `Normal`; otherwise 0. MANET additionally sets `OSPFC_MSG_LLS_SET` and possibly `OSPFC_MSG_DIFF_SET` |
+
+Neighbour list rule: a neighbour is listed **iff its state is `Init` or higher**, and the list is
+built by walking the interface's neighbour list in order. **VERIFIED** `[msg.ex]`.
+
+There is **no authentication type or authentication data field anywhere in the model** — see §11.
+
+### 7.3 Database Description (`ospf_dbase_desc_v2`, type = 2)
+
+**VERIFIED** `[pk]`, `[msg.ex]` `ospf_message_dbase_desc_create`.
+
+| idx | field name | kind | size (bits) | default | notes |
+|---|---|---|---|---|---|
+| 0 | `type` | integer | 8 | 2 | |
+| 1 | `fields` | structure | **64** (v2) / 96 (v3, set at runtime) | unset | models Interface MTU + Options + DD Sequence Number |
+| 2 | `header info` | information | **184** (v2) / 120 (v3) | set | |
+| 3 | `MDR_TLV` | structure | **96** | unset | MANET only; attached only when the neighbour is in `ExStart` |
+| 4 | `LSA_header_list` | structure | 32 declared, **set to 0 at create** | unset | grown by 160 bits per appended LSA header |
+
+`OspfT_Dbase_Desc_Pkt_Fields` (**VERIFIED** `[pkt.h]`): `router_id`, `area_id`, `ospf_version`,
+`instance_id`, `options`, `IMS_bits`, `sequence_number`.
+
+- `options` = E bit iff the area is `Normal`, else 0 (plus the LLS bit for MANET).
+- `IMS_bits` = the caller's flags, **OR** `OSPFC_MSG_DBASE_DESC_MASTER_SET` (1) when
+  `neighbour.master_status` is true. So the master bit in the packet always reflects
+  `master_status` at send time, independent of the caller's flags.
+- `sequence_number` = `neighbour.sequence_num`.
+- The declared interface MTU is **not actually carried as data** — only its 64 bits of size are
+  accounted for. OPNET therefore never performs the RFC 2328 MTU-mismatch check. **VERIFIED**
+  `[msg.ex]`, `[pkt.h]` (no MTU member in the structure).
+
+### 7.4 LS Request (`ospf_ls_request_v2`, type = 3)
+
+**VERIFIED** `[pk]`, `[msg.ex]`.
+
+| idx | field name | kind | size (bits) | notes |
+|---|---|---|---|---|
+| 0 | `type` | integer | 8 | default 3 |
+| 1 | `fields` | structure | **0** | the format's own comment says this field carries modelling information and does not count toward the packet size |
+| 2 | `header info` | information | **184** | |
+| 3 | `LSA_header_list` | structure | 32 declared, **set to 0 at create**, then overwritten with `n * 96` | one 96-bit request entry per requested LSA (§6.7) |
+
+`OspfT_Ls_Request_Pkt_Fields`: `router_id`, `area_id`, `ospf_version`, `instance_id`.
+**VERIFIED** `[pkt.h]`.
+
+### 7.5 LS Update (`ospf_ls_update_v2`, type = 4)
+
+**VERIFIED** `[pk]`, `[msg.ex]`.
+
+| idx | field name | kind | size (bits) | notes |
+|---|---|---|---|---|
+| 0 | `type` | integer | 8 | default 4 |
+| 1 | `fields` | structure | **32** | the RFC's "# advertisements" word |
+| 2 | `header info` | information | **184** | |
+| 3 | `LSA_list` | structure | 32 declared, **set to 0 at create**, then grown per LSA | the actual LSAs |
+
+`OspfT_Ls_Update_Pkt_Fields`: `router_id`, `area_id`, `ospf_version`, `instance_id`,
+`num_advertisements`. `num_advertisements` is incremented by `ospf_message_lsa_add`.
+**VERIFIED** `[pkt.h]`, `[msg.ex]`.
+
+Per-LSA size added to `LSA_list` (**VERIFIED** `[msg.ex]` `ospf_message_lsa_add` and
+`ospf_message_lsa_size`), in **bytes** before the ×8:
+
+| LSA type | modelled body size | + header |
+|---|---|---|
+| 1 Router-LSA | `4 + 12 * num_links` | +20 |
+| 2 Network-LSA | `4 + 4 * num_attached_routers` | +20 |
+| 3 Network-Summary | **fixed 8** | +20 |
+| 4 ASBR-Summary | **fixed 8** | +20 |
+| 5 AS-External | **fixed 16** | +20 |
+
+So a Router-LSA with *n* links costs `(24 + 12n)` bytes, a Network-LSA with *r* routers
+`(24 + 4r)` bytes, a summary LSA 28 bytes and an AS-external LSA 36 bytes. Adding an LSA of any
+other type raises a warning and adds nothing. **VERIFIED** `[msg.ex]`.
+
+### 7.6 LS Acknowledgement (`ospf_ls_ack_v2`, type = 5)
+
+**VERIFIED** `[pk]`, `[msg.ex]`.
+
+| idx | field name | kind | size (bits) | notes |
+|---|---|---|---|---|
+| 0 | `type` | integer | 8 | default 5 |
+| 1 | `fields` | structure | **0** | modelling information only |
+| 2 | `header info` | information | **184** | |
+| 3 | `LSA_header_list` | structure | 32 declared, **set to 0 at create**, then `n * 160` | one 20-byte LSA header per ack |
+
+`OspfT_Ls_Ack_Pkt_Fields`: `router_id`, `area_id`, `ospf_version`, `instance_id`.
+A *direct* ack always carries exactly one header and sets the field size to 160 bits.
+**VERIFIED** `[lsa.ex]` `ospf_lsa_ack_direct_send`.
+
+### 7.7 ICIs
+
+OSPF defines **no ICI format of its own** (§1). Outbound it installs IP's `inet_encap_req` ICI; the
+attributes it sets are listed in §6.14. Inbound, the root process reads the source address and the
+ICI IP attached to the packet (state variables `ospf_message_src_addr`, `ospf_message_ici_ptr`).
+**VERIFIED** `[nbr.ex] [intf.ex] [v2.c]`.
+
+---
+
+## 8. LSAs: types, fields, ageing, flooding, installation
+
+### 8.1 Which LSA types exist in OSPFv2
+
+**VERIFIED** `[lsa.h]`, and `[lsa.ex]` `ospf_lsa_list_process` (which rejects any v2 LSA whose type
+is `< 1` or `> 5`), and `[lsa.ex]` `ospf_lsa_create` (which has cases only for types 1–5 and
+fatal-errors otherwise).
+
+| type | name | scope | originated by |
+|---|---|---|---|
+| 1 | Router-LSA (`Router_Links`) | area | every router, one per area it is in |
+| 2 | Network-LSA (`Network_Links`) | area | the DR of a transit network |
+| 3 | Network-Summary-LSA (`Network_Summary_Links`) | area | ABRs |
+| 4 | ASBR-Summary-LSA (`ASBR_Summary_Links`) | area | ABRs |
+| 5 | AS-External-LSA (`AS_External_Links`) | AS (router-wide list) | ASBRs |
+
+Types 6–10 of the enumeration are OSPFv3 only. **There is no type 7 NSSA-external LSA** — the
+value 7 is reused for the v3 Inter-Area-Router LSA, so NSSA and type-7-to-type-5 translation are
+not modelled at all (§10.3, §16). **VERIFIED** `[lsa.h] [defs.h]`.
+
+### 8.2 LSA header (`OspfT_Lsa_Header`) — 160 bits modelled
+
+**VERIFIED** `[lsa.h]`. The *modelled* size is a flat 160 bits (20 bytes); the members below are
+the data OPNET actually carries, and the field-index constants in §2.6 give the on-the-wire order.
+
+| member | modelled width | RFC 2328 counterpart | notes |
+|---|---|---|---|
+| `age` | 16 bits of the 160 | LS Age | `int`, seconds; see §8.4 |
+| (Options) | 8 bits of the 160 | Options | **not represented as data at all** — the header struct has no options member, even though the field index `OSPFC_MSG_LSAH_FD_OPTIONS = 2` exists |
+| `type` | 8 | LS Type | `OspfT_Lsa_Type` |
+| `link_state_id` | 32 | Link State ID | IPv4 address |
+| `router_id` | 32 | Advertising Router | |
+| `sequence_num` | 32 | LS Sequence Number | `int`, see §8.3 |
+| `checksum` | 16 | LS Checksum | **not computed**; see §8.5 |
+| (length) | 16 | Length | not represented; the packet field sizes carry it |
+| `num_retrans` | — | — | **OPNET-only** bookkeeping: how many times this LSA has been retransmitted |
+
+`ospf_lsa_header_create(type, orig_router_id, link_state_id)` sets `age = 0`,
+`num_retrans = 0`, `checksum = 0`, and takes the next sequence number. **VERIFIED** `[lsa.ex]`.
+
+### 8.3 Sequence numbers — one global counter
+
+```c
+int OspfI_Lsa_Seq_Num = 0;                        /* file-scope global */
+...
+lsa_header_ptr->sequence_num = OspfI_Lsa_Seq_Num++;
+```
+
+**VERIFIED** `[lsa.ex]` lines 44 and 193; a grep over the whole library finds only these two
+writes plus the adjustment in `ospf_lsa_self_orig_rcvd`.
+
+This is a **single counter shared by every router, every area and every LSA type in the whole
+simulation**, starting at 0. It is *not* per-LSA-instance and it is *not* RFC 2328's
+`InitialSequenceNumber` (0x80000001). Consequences our port must reproduce:
+
+- The first LSA ever created anywhere in the run has sequence number 0, the second 1, and so on;
+  the number therefore encodes the global creation order of LSAs.
+- Comparing two instances of the *same* LSA by sequence number still works, because a
+  re-origination always gets a larger number than its predecessor.
+- `ospf_lsa_self_orig_rcvd` raises the global counter when it receives a self-originated LSA with a
+  sequence number above the counter (`OspfI_Lsa_Seq_Num = received + 1`), which only matters when
+  an external/real router injects LSAs. **VERIFIED** `[lsa.ex]`.
+- **This is a hazard for our parallel kernel**: a global mutable counter touched by every partition
+  would destroy determinism. See §17 for how to keep it deterministic.
+
+### 8.4 Ageing — OPNET does not age LSAs with time
+
+**VERIFIED** by exhaustive grep: the only writes to `lsa_header.age` in the v2 code are
+
+1. `age = 0` at header creation (`[lsa.ex]`);
+2. `age += (int) interface.transmit_delay` when the LSA is put into an LS Update during
+   **flooding** (`[area.ex]` `ospf_area_flood`) and during **retransmission** (`[nbr.ex]`
+   `ospf_neighbor_lsa_rxmt`), in both cases only when `age != MaxAge`;
+3. `age = OSPFC_MAX_AGE` in `ospf_lsa_flush` (`[lsa.ex]`);
+4. `age` copied verbatim by `ospf_lsa_header_copy` (`[lsa.ex]`).
+
+There is **no periodic ageing timer and no refresh**: `OSPFC_LS_REFRESH_TIME` (1800) is defined in
+`[const.h]` and **never referenced anywhere in the library** (verified by
+`grep -rn OSPFC_LS_REFRESH_TIME` over `~/opnet_std/std`, which matches only the `#define`).
+So in OPNET 14.5:
+
+- an LSA's age counts **hops × TransmitDelay**, not elapsed time;
+- an LSA never reaches MaxAge by itself, so it is never self-expired;
+- a router never re-originates an LSA every 30 minutes;
+- `OSPFC_MAX_AGE` (3600) functions purely as a **flush marker**.
+
+This is the single largest deliberate simplification in the model, and our implementation must copy
+it exactly or every LSDB comparison against OPNET will drift. **VERIFIED**, see §16.
+
+### 8.5 Checksum
+
+`OspfT_Lsa_Header.checksum` is never computed. It is initialised to 0, copied along with the header,
+and the header comment states plainly that the field exists only so that a checksum read out of an
+arriving LS Update can be echoed back in the corresponding LS Ack. `ospf_lsa_compare` does **not**
+look at it. **VERIFIED** `[lsa.h] [lsa.ex]`. Our port therefore stores and echoes a 16-bit value
+and never validates it.
+
+### 8.6 LSA freshness comparison (`ospf_lsa_compare`)
+
+**VERIFIED** `[lsa.ex]` lines 951–992, read in full. Returns +1 if the first header is more recent,
+−1 if the second is, 0 if they are to be treated as the same instance.
+
+```
+compare(a, b):
+    if a.seq > b.seq: return +1
+    if a.seq < b.seq: return -1
+    if a.age == b.age: return 0
+    if a.age == MaxAge: return +1
+    if b.age == MaxAge: return -1
+    if (a.age - b.age) > MaxAgeDiff(900): return -1        # a is much older
+    if (b.age - a.age) > MaxAgeDiff(900): return +1
+    return 0
+```
+
+Differences from RFC 2328 §13.1 to carry over: **no checksum comparison step**, and the sequence
+number is a signed `int` compared with plain `>`/`<` (no 32-bit wrap handling).
+
+### 8.7 Router-LSA (type 1) construction
+
+`ospf_area_router_links_lsa_create(area, override_timer_check)`. **VERIFIED** `[area.ex]` lines
+1420–1757, read in full.
+
+Header: `link_state_id` = `router_id` = **this router's router ID** (so there is exactly one
+router-LSA per router per area).
+
+`router_options` bits (**VERIFIED** `[area.ex]`):
+
+| bit | set when |
+|---|---|
+| `OSPFC_LSA_ROUTER_VIRTUAL_ENDPOINT` (1<<2, V) | `ospf_virtual_link_endpoint_check(area)` is true |
+| `OSPFC_LSA_ROUTER_ABR` (1<<0, B) | `ospf_area_border_router_check(router)` is true |
+| `OSPFC_LSA_ROUTER_ASBR` (1<<1, E) | `ospf_area_as_border_router_check(router)` is true **and** the area type is neither `Stub` nor `Totally_Stub` |
+
+MinLSInterval guard, run unless `override_timer_check`: if an instance is already installed and
+`now - instance.timestamp < OSPFC_MIN_LS_INTERVAL` (5 s), then — if the instance is not already
+marked — set `instance.replace = true`, schedule `ospf_area_router_links_lsa_regenerate` at
+`instance.timestamp + 5 s`, and **return nothing**. **VERIFIED** `[area.ex]`.
+
+Link entries, in the order they are appended:
+
+1. **Loopback interfaces** (walked first): for each, the secondary addresses as stub links, then one
+   `Stub_Net` link with `link_id` = the loopback address, `link_data` = its mask, cost =
+   **1 by default, or 0 when the IP module's `vendor_name` is exactly `"Juniper Networks"`**.
+   **VERIFIED** `[area.ex]` (the vendor string comparison is literal).
+2. **Each physical interface of the area** in list order; interfaces whose operational state is
+   `Down` are skipped. For a non-virtual-link interface, the secondary addresses are added as stub
+   links at the interface cost first. Then, by interface state:
+
+| interface state | link(s) added |
+|---|---|
+| `Pt_To_Pt`, no neighbours, not a virtual link, numbered | one `Stub_Net`: `link_id` = interface address masked, `link_data` = mask, cost = interface cost |
+| `Pt_To_Pt`, virtual link | only if the single neighbour is `Full`: one `Virtual_Link`: `link_id` = neighbour router ID, `link_data` = this interface's IPv4 address, cost = interface cost |
+| `Pt_To_Pt` / `Pt_To_Multi_Pt` with neighbours | one `Point_To_Point` per neighbour **in state `Full`**: `link_id` = neighbour router ID, `link_data` = **this** interface's IPv4 address, cost = interface cost. Then, if the interface is numbered, one extra `Stub_Net`: for `Pt_To_Multi_Pt` → `link_id` = own interface address, `link_data` = 255.255.255.255, **cost 0**; for `Pt_To_Pt` → `link_id` = masked interface address, `link_data` = mask, cost = interface cost |
+| `Waiting` | one `Stub_Net`: masked interface address / mask / interface cost |
+| `DR`, `Backup`, `DR_Other` | if at least one neighbour is `Full`: one `Transit_Net`: `link_id` = **the DR's interface address** (`dr_intf_addr`), `link_data` = own interface address, cost = interface cost. Otherwise the same `Stub_Net` as in `Waiting` |
+
+**VERIFIED** `[area.ex]`.
+
+`OspfT_Lsa_Router_Links_Info` (**VERIFIED** `[lsa.h]`): `link_id` (32 bits), `link_data` (32),
+`link_type` (8 as `OSPFC_MSG_ROUTER_LINKS_FD_LINK_TYPE`), `link_cost` (16), and a pointer to
+`OspfT_Lsa_Mpls_Info` which carries `link_bandwidth` (double), `link_delay` (double), `link_name`,
+`supported_resource_class`, `iface_mpls_status`. The MPLS members are the field indices 6–9 of §2.6
+and have **no RFC 2328 counterpart**; they are set only on `Point_To_Point` and `Transit_Net` links,
+by `ospf_area_lsa_mpls_info_set`. They do not change the modelled 12 bytes per link.
+**VERIFIED** `[lsa.h] [area.ex] [msg.ex]`.
+
+There is **no "number of TOS" / per-TOS metric** anywhere: the header comments say TOS metrics are
+not modelled, and the size formulas confirm it (12 bytes per link exactly). **VERIFIED**
+`[msg.ex]`.
+
+### 8.8 Network-LSA (type 2) construction
+
+`ospf_interface_network_links_lsa_create(interface, override_timer_check)`.
+**VERIFIED** `[intf.ex]` lines 1394–1512, read in full.
+
+- Precondition: the interface's state must be **exactly `DR`** and at least one neighbour must be
+  in `Full`; otherwise nothing is created.
+- Header: `router_id` = this router's router ID; `link_state_id` = **v2: this interface's IPv4
+  address** (v3: the interface index).
+- Body `OspfT_Lsa_Network_Links`: `network_mask` (32 bits) = the interface's mask; `router_list` =
+  the router IDs of every neighbour in `Full`, in neighbour-list order, **followed by this router's
+  own router ID last**. **VERIFIED** `[intf.ex]`.
+- Same MinLSInterval guard as the router-LSA, with its own event handle
+  `network_lsa_regeneration_evhandle` and handler `ospf_interface_network_links_lsa_regenerate`.
+- `ospf_interface_network_links_originate` installs the LSA, cancels a pending regeneration event,
+  appends it to the caller's flood list, and leaves the flooding to the caller.
+
+### 8.9 Summary-LSA (type 3) and ASBR-Summary-LSA (type 4) bodies
+
+`OspfT_Lsa_Network_Summary_Links` and `OspfT_Lsa_ASBR_Summary_Links` are **the same struct**:
+`network_mask` (32 bits) and `network_cost` (int). Modelled body size is a fixed **8 bytes**, i.e.
+mask (4) + TOS/metric word (4). **VERIFIED** `[lsa.h] [msg.ex]`.
+
+For a type-4 LSA the `link_state_id` is the ASBR's router ID and the mask field is unused
+(it is present in the struct because the two types share it).
+
+### 8.10 AS-External-LSA (type 5) body
+
+`OspfT_Lsa_AS_External_Links` (**VERIFIED** `[lsa.h]`):
+
+| member | modelled width | notes |
+|---|---|---|
+| `network_mask` | 32 bits | |
+| `network_cost` | 24 bits of the metric word | |
+| `type` | the E bit | `Type_1` = 1 (E1), `Type_2` = 2 (E2) |
+| `forwarding_address` | 32 bits | |
+| `area_id` | — | **OPNET-only**: which area the LSA was installed/received in. AS-external LSAs live on a router-wide list, so the area has to be recorded. The header comment states explicitly that this member does not contribute to the LS Update size |
+
+Modelled body size: fixed **16 bytes** = mask 4 + TOS/metric 4 + forwarding address 4 + external
+route tag 4. But **the external route tag is not modelled as data**: the field index
+`OSPFC_MSG_AS_EXTERNAL_LINKS_FD_ROUTE_TAG = 6` exists in `[const.h]` and is referenced nowhere else
+in the library (verified by grep over `~/opnet_std/std`), and the struct has no tag member. Only
+TOS 0 is modelled. **VERIFIED** `[lsa.h] [const.h] [msg.ex]`.
+
+### 8.11 LSA wrapper (`OspfT_Lsa`)
+
+**VERIFIED** `[lsa.h]`:
+
+| member | meaning |
+|---|---|
+| `timestamp` | simulation time at which this instance was installed; drives MinLSInterval and MinLSArrival |
+| `lsa_header_ptr` | the header |
+| `replace` | "this instance is slated for replacement" — set by the MinLSInterval guard; a flooding pass **skips** every LSA with `replace == true`, and `ospf_lsa_list_process` destroys arriving LSAs marked that way |
+| `rxmt_count` | how many neighbour retransmission lists this LSA currently sits on; a MaxAge LSA is removed from the database only when this is 0 |
+| `lsa_data` | union of the type-specific bodies |
+
+### 8.12 Arrival rules — `ospf_lsa_list_process`
+
+The receive-side LSA rules, run once per LSA in an arriving LS Update.
+**VERIFIED** `[lsa.ex]` lines 1298–1600, read in full. Written in our own words:
+
+```
+for each lsa in the update's LSA_list (removed from the head, in order):
+    if lsa.replace:                       destroy it; next
+    if version is v2 and not (1 <= lsa.type <= 5):
+        warn "Invalid LSA type found."; destroy it; next
+    db := lookup(area, interface, lsa.link_state_id, lsa.router_id, lsa.type)
+
+    # --- case A: MaxAge LSA for something we do not have ---
+    if lsa.age == MaxAge and db == nil:
+        send a DIRECT ack to the sending neighbour
+        purge equal-or-older entries for this LSA from the neighbour's LS-request list
+        if neighbour state is Exchange or Loading: install lsa into the database
+        else:                                      destroy lsa
+        next
+
+    # --- case B: new or strictly more recent ---
+    if db == nil or compare(lsa, db) == +1:
+        if db != nil and (now - db.timestamp) < MinLSArrival(1 s):
+            destroy lsa; next                      # arrived too soon: silently dropped, NO ack
+        append lsa to the flood list
+        if lsa.router_id == our router id:  self_orig_rcvd(lsa, interface)      # §8.13
+        install lsa into the database                                           # AFTER the above
+        next                                       # the ack, if any, comes out of the flood pass
+
+    # --- case C: it is still on our LS-request list ---
+    if lsa is found on the neighbour's LS-request list:
+        invoke the neighbour with Bad_Ls_Req
+        clear both LSA lists and RETURN (the remaining LSAs in this update are discarded)
+
+    # --- case D: same instance as our database copy ---
+    if compare(lsa, db) == 0:
+        if the LSA is on this neighbour's LS-retransmission list:
+            remove it (implied acknowledgement)
+            if our interface state is Backup and the LSA came from the DR:
+                send a DELAYED ack
+        else:
+            send a DIRECT ack                      # duplicate, not an implied ack
+        destroy lsa; next
+
+    # --- case E: our database copy is more recent ---
+    if db.age < MaxAge and (now - db.timestamp) > MinLSArrival(1 s):
+        unicast an LS Update carrying OUR copy back to that neighbour (retransmission not armed)
+    else:
+        warn "Received LSA (<seq>) on interface <addr> that is older than database instance."
+    destroy lsa; next
+
+flood(area, flood list, received-from neighbour, ...)
+```
+
+Note in case C that the whole remainder of the update is dropped, not just the offending LSA.
+**VERIFIED** `[lsa.ex]`.
+
+### 8.13 Receiving one's own LSA (`ospf_lsa_self_orig_rcvd`)
+
+**VERIFIED** `[lsa.ex]` lines 1600–1670.
+
+```
+db := lookup(area, interface, lsa.link_state_id, lsa.router_id, lsa.type)
+if db == nil:
+    flush(lsa, area)                       # sets age := MaxAge and re-floods it
+    if lsa.rxmt_count == 0 and lsa.age == MaxAge and no neighbour is in Exchange/Loading:
+        remove it from the database
+    return
+if compare(lsa, db) == +1:
+    if lsa.sequence_num > OspfI_Lsa_Seq_Num:  OspfI_Lsa_Seq_Num := lsa.sequence_num + 1
+    re-originate and flood a fresh instance of this LSA type
+```
+
+### 8.14 MaxAge flushing and purging
+
+- `ospf_lsa_flush(lsa, area)`: set `age = MaxAge`, flood that one LSA into the area; trace tag
+  `ospf_flush`, message "Flushing LSA (seq) out of area (id)". **VERIFIED** `[lsa.ex]`.
+- `ospf_lsa_max_age_purge(router)`: walk **every area's** router-LSA list, network-LSA list and
+  summary-LSA list and delete every LSA with `age == MaxAge && rxmt_count == 0`; then set the
+  routing table's `dirty_flag` and, if SPF is LSA-driven (`spf_calc_delay != -1`), schedule an SPF
+  run. Note it does **not** walk the AS-external list. **VERIFIED** `[lsa.ex]` lines 1176–1258.
+- A MaxAge LSA received from a neighbour is removed from the LSDB at the end of
+  `ospf_area_flood` — only when the flood was triggered by a reception (`rcvd_nbr_ptr != nil`),
+  only when `rxmt_count == 0`, and only when no neighbour of the router is in `Exchange` or
+  `Loading`. **VERIFIED** `[area.ex]`.
+- `ospf_neighbor_max_age_lsa_handle` runs the purge after a neighbour reaches `Full` (§6.9).
+
+### 8.15 Flooding — `ospf_area_flood` and `ospf_interface_flood`
+
+`ospf_area_flood(area, lsa_list, rcvd_nbr, originated_intf, self_orig, received_from_dr,
+is_dest_multicast)`. **VERIFIED** `[area.ex]` lines 1069–1316, read in full.
+
+```
+for each interface of the area, in interface-list order:
+    build a per-interface list: for each lsa in lsa_list (skip lsa.replace):
+        area-scope LSAs (every v2 type) are candidates;
+        (v3 Link-LSAs only on the interface they arrived on / were originated on)
+        include the LSA iff interface_flood(area, interface, lsa, ...) returns true
+    while the per-interface list is non-empty:
+        open one LS Update packet (self-originated ones get a freshly built header)
+        for each LSA, in list order:
+            if lsa.age != MaxAge: lsa.age += (int) interface.transmit_delay
+            if self_orig: write statistic "LSA Origination Rate" (1 then 0)
+            add the LSA to the packet
+            if the next LSA would make size(pk) > interface.mtu*8 - size(next LSA): break
+        send the packet (MANET: after Uniform(0,0.1) s; otherwise immediately)
+if rcvd_nbr != nil:
+    for each LSA taken off the list: if age == MaxAge and rxmt_count == 0
+        and no neighbour is in Exchange/Loading: remove it from the database
+```
+
+`ospf_interface_flood` decides, per interface, both *whether to flood* and *what to put on
+retransmission lists and acknowledge*. **VERIFIED** `[intf.ex]` lines 1516–1885, read in full.
+Non-MANET logic in our own words:
+
+```
+if interface state == Down: return false
+
+rxmt_added := false
+for each neighbour of the interface, in list order:
+    if neighbour state < Exchange: continue
+    req := lookup this LSA on the neighbour's LS-request list
+    if neighbour state in {Exchange, Loading} and req != nil:
+        c := compare(lsa, req)
+        if c == -1: continue                       # ours is older than what it asked for
+        remove req from the LS-request list
+        if req was on the neighbour's pending_req list:
+            remove it; if pending_req is now empty:
+                cancel the neighbour's rxmt_timer; destroy its stored last message
+                if the LS-request list is still non-empty:
+                    send the next LS-Request packet, filled to the MTU exactly as in §6.7
+                    (max_lsr_headers = (mtu*8 - lsr_header_size)/96, 96 bits per entry,
+                     each requested header also appended to pending_req, rxmt armed)
+        destroy req
+        if c == 0: continue                        # same instance: nothing more to do
+    if not self_orig and neighbour == the neighbour we got it from: continue
+    add the LSA to that neighbour's LS-retransmission list
+    if the neighbour has no pending lsa_rxmt_timer:
+        arm it at now + interface.retransmit_interval        # NOTE: no jitter on this path
+    rxmt_added := true
+
+for each neighbour of the interface:
+    if state == Loading and its LS-request list is now empty:
+        cancel rxmt_timer, destroy the stored last message, invoke it with Load_Done
+
+if not rxmt_added:
+    if not self_orig and this is the receiving interface:
+        if interface state == Backup: send a DELAYED ack only if it came from the DR
+        else:                         send a DELAYED ack
+    return false                                   # do not flood out of this interface
+
+if not self_orig and this is the receiving interface:
+    if it came from the DR or from the BDR:
+        if interface state == Backup: delayed ack only if it came from the DR
+        else:                         delayed ack
+        return false
+    if interface state == Backup: return false     # the DR will flood it; no ack
+return true
+```
+
+Note the asymmetry in the second-to-last block: when the interface is `Backup` and the LSA came
+from a router that is neither DR nor BDR, OPNET floods nothing **and sends no acknowledgement at
+all** — the DR is expected to take over. **VERIFIED** `[intf.ex]`.
+
+Destination address chosen by `ospf_interface_message_adj_send` (**VERIFIED** `[intf.ex]` lines
+681–780):
+
+| interface type / state | destination |
+|---|---|
+| `Pt_To_Pt`, `MANET` | `224.0.0.5` (AllSPFRouters) |
+| `Broadcast` and state `DR` or `Backup` | `224.0.0.5` |
+| `Broadcast` and state `DR_Other` | **`224.0.0.6` (AllDRRouters)** |
+| `Non_Broadcast`, `Pt_To_Multi_Pt` | successive unicasts to each adjacent neighbour |
+
+### 8.16 Acknowledgements
+
+**VERIFIED** `[lsa.ex]` lines 1670–1840, read in full.
+
+| kind | function | behaviour |
+|---|---|---|
+| direct, immediate | `ospf_lsa_ack_direct_send` | build an LS Ack carrying exactly this one header, set `LSA_header_list` size to 160 bits, unicast it to the neighbour (no retransmission), write statistic "LSA Acknowledgement Rate" |
+| delayed | `ospf_lsa_ack_delayed_send` | append a **copy of the header** to the **interface's** `delayed_ack_list`; if the list was empty, arm a one-shot timer at `now + Uniform(0,1.0) + retransmit_interval/2` (MANET: `now + 1 + Uniform(0,0.2)`) |
+| delayed timer firing | `ospf_lsa_ack_delay_timer_handler` | `max_lsack_headers = (mtu*8 - lsack_header_size(184)) / 160`; then, **while the list is non-empty**, build one LS Ack per batch of at most that many headers, set the field size to `n*160` bits, send it with `ospf_interface_message_adj_send` (i.e. to the multicast group, not unicast), and write the ack statistic once per packet |
+
+Two things to copy exactly: the delayed-ack list belongs to the **interface**, not the neighbour,
+even though the API takes a neighbour; and the delayed acks go out **multicast** via the adjacency
+send path while direct acks go out **unicast**.
+
+### 8.17 LSA installation (`ospf_area_lsa_install`)
+
+**VERIFIED** `[area.ex]` line 528 onwards (read). It replaces any existing instance with the same
+(type, Link State ID, Advertising Router) in the right per-area list (or the router-wide AS-external
+list for type 5), sets `timestamp = now`, writes the "LSA Installation Rate" statistic, purges
+equal-or-older copies from every neighbour's retransmission list
+(`ospf_lsa_neighbor_rxmt_list_purge`), marks the routing table dirty, and schedules SPF when SPF is
+LSA-driven.
+
+### 8.18 Deferred ("lazy") origination
+
+`ospf_lsa_lazy_generate(interface, code)` is the handler scheduled by §5.10 and §6.10 with
+interrupt code 1 (interface-triggered) or 2 (neighbour-triggered). It builds the router-LSA (and the
+network-LSA when the interface is DR) and floods them in one pass, so that several adjacency changes
+in the same instant produce **one** router-LSA. Pending events are cancelled and rescheduled, so the
+origination always happens at most once per `(interface, instant)`.
+**VERIFIED** `[intf.c] [nbr.c]` (the scheduling sites) and the declaration in `[lsa.h]`.
