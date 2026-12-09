@@ -631,6 +631,65 @@ void TcpConn::state_exit() {
         return;
     }
 
+    if (state == "SYN_RCVD") {
+        // SYN_RCVD has its own segment handling: it completes the option negotiation, cancels the
+        // SYN-ACK retransmission timer and advances SND.UNA itself instead of running the
+        // generic ACK test.
+        if (!seq_check(f)) {
+            (void)op_pk_destroy(pk);
+            ev_.event = ev::NONE;
+            return;
+        }
+        if (f.has(flag::rst)) {
+            if (shared_) stat_write(shared_->stats.aborts_rst_rcvd, 1);
+            if (passive_) {
+                passive_reset();
+                ev_.event = ev::PASSIVE_RESET;
+            } else {
+                ev_.event = ev::ABORT;
+            }
+            (void)op_pk_destroy(pk);
+            return;
+        }
+        if (!syn_check(f)) {
+            (void)op_pk_destroy(pk);
+            return;
+        }
+        if (f.data_len > 0) segment_receive(f, pk);
+        if (f.has(flag::ack)) {
+            snd_wnd_ = f.rcv_win << snd_scale_;
+            snd_wl1_ = f.seq;
+            snd_wl2_ = f.ack;
+            if (cs()) stat_write(cs()->rem_win, static_cast<double>(snd_wnd_));
+            if (seq_leq(snd_una_, f.ack) && seq_leq(f.ack, snd_nxt_)) {
+                (void)op_ev_cancel_if_pending(retrans_evh_);
+                (void)op_ev_cancel_if_pending(max_retrans_evh_);
+                snd_una_ = f.ack;
+                syn_acked_ = true;
+                ev_.event = ev::RCV_ACK_OF_SYN;
+                if (!estab_notified_) {
+                    app_notify(TCPC_IND_ESTAB);
+                    estab_notified_ = true;
+                }
+                conn_estab_ = true;
+            } else {
+                send_rst(f.ack);  // unacceptable acknowledgement
+            }
+        }
+        bool fin_here = false;
+        if (rcv_fin_valid_ && rcv_fin_seq_ == rcv_nxt_) {
+            rcv_nxt_ = rcv_nxt_ + 1;
+            rcv_fin_valid_ = false;
+            ack_needed_ = true;
+            fin_here = true;
+            ev_.event = ev_.event == ev::RCV_ACK_OF_SYN ? ev::RCV_FIN_ACK_OF_SYN : ev::RCV_FIN;
+        }
+        if (!fin_here && ack_needed_) ack_schedule();
+        if (ev_.event == ev::SEG_ARRIVAL) ev_.event = ev::NONE;
+        (void)op_pk_destroy(pk);
+        return;
+    }
+
     // Synchronised states.
     bool probe = false;
     if (!seq_check(f)) {
@@ -659,7 +718,7 @@ void TcpConn::state_exit() {
         if (ev_.event == ev::SEG_ARRIVAL) ev_.event = ev::NONE;
         return;
     }
-    const bool payload_state = state == "SYN_RCVD" || state == "ESTAB" || state == "FINWAIT1" || state == "FINWAIT2";
+    const bool payload_state = state == "ESTAB" || state == "FINWAIT1" || state == "FINWAIT2";
     if (payload_state) segment_receive(f, pk);
     // An acceptable segment in TIME_WAIT is a retransmission of the peer's FIN: acknowledge it
     // (the enter executive of the self loop then restarts the 2MSL wait).
@@ -1312,7 +1371,7 @@ void TcpConn::send_syn(bool with_ack) {
     // The SYN's window field is never scaled.
     const std::uint32_t saved_scale = rcv_scale_;
     rcv_scale_ = 0;
-    rtt_start_if_idle(iss_);
+    // A SYN is not timed for the round-trip estimate (only data segments are).
     last_snd_time_ = now();
     send_segment(f, {}, false);
     rcv_scale_ = saved_scale;
@@ -1596,7 +1655,8 @@ void TcpConn::on_retrans_timeout() {
         send_syn(syn_rcvd_flag_ && passive_);
         return;
     }
-    if (p_.karn && rtt_active_ && seq_lt(rtt_seq_, snd_una_ + len)) rtt_active_ = false;
+    // Stop timing a segment inside the resent range; with Karn's algorithm stop timing always.
+    if ((rtt_active_ && seq_geq(rtt_seq_, snd_una_)) || p_.karn) rtt_active_ = false;
     SegFields f;
     f.seq = snd_una_;
     f.flags = flag::ack;
@@ -1718,7 +1778,8 @@ void TcpConn::fast_retransmit() {
         stat_write(shared_->stats.g_retrans, 1);
     }
     if (cs()) stat_write(cs()->retrans, 1);
-    rtt_active_ = false;
+    // Stop timing a segment in the resent range; Karn's algorithm stops timing always.
+    if ((rtt_active_ && seq_geq(rtt_seq_, snd_una_)) || p_.karn) rtt_active_ = false;
     std::uint32_t ssthresh = std::max<std::uint32_t>(unack_bytes() / 2, 2 * snd_mss_);
     if (p_.segment_send_threshold == SendThreshold::mss_boundary && snd_mss_ > 0)
         ssthresh = std::max<std::uint32_t>((ssthresh / snd_mss_) * snd_mss_, 2 * snd_mss_);

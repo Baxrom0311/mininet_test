@@ -309,6 +309,72 @@ double NetBuilder::stat_last(int endpoint, std::string_view name, int index) con
     return v.empty() ? 0.0 : v.back().value;
 }
 
+std::unique_ptr<Scenario> make_scenario(const ScenarioOpts& o) {
+    constexpr std::uint32_t kClientIp = 0xC0A80001;  // 192.168.0.1
+    constexpr std::uint32_t kServerIp = 0xC0A80002;  // 192.168.0.2
+    auto s = std::make_unique<Scenario>();
+    s->b = std::make_unique<NetBuilder>(o.config);
+    s->b->ip()->trace = &s->trace;
+
+    AppScript client;
+    client.actions = o.client_actions;
+    client.local_port = TCPC_PORT_UNSPEC;
+    client.rem_port = o.server_port;
+    client.rem_addr = netaddr::Ipv4Address{kServerIp};
+    client.log = &s->log;
+    client.auto_receive = o.client_auto_receive;
+    AppScript server;
+    server.actions = o.server_actions;
+    server.local_port = o.server_port;
+    server.log = &s->log;
+    server.auto_receive = o.server_auto_receive;
+    server.reject_connections = o.reject_connections;
+    server.bytes_received = &s->rx_bytes;
+    server.packets_received = &s->rx_packets;
+
+    s->client = s->b->add_node("client", netaddr::Ipv4Address{kClientIp}, std::move(client), o.client_preset,
+                               o.client_attrs, 0);
+    s->server = s->b->add_node("server", netaddr::Ipv4Address{kServerIp}, std::move(server), o.server_preset,
+                               o.server_attrs, o.server_partition);
+    for (const auto& [n, v] : o.client_node_attrs) s->b->net().set_attr(s->b->at(s->client).node, n, v);
+    for (const auto& [n, v] : o.server_node_attrs) s->b->net().set_attr(s->b->at(s->server).node, n, v);
+    s->b->link(s->client, s->server, o.delay);
+    s->client_ip = s->b->at(s->client).ip;
+    s->server_ip = s->b->at(s->server).ip;
+    return s;
+}
+
+std::vector<SegRecord> segs_from(const Scenario& s, bool client) {
+    const ObjId from = client ? s.client_ip : s.server_ip;
+    return filter(s.trace, [from](const SegRecord& r) { return r.from == from; });
+}
+
+std::vector<SegRecord> data_segs_from(const Scenario& s, bool client) {
+    const ObjId from = client ? s.client_ip : s.server_ip;
+    return filter(s.trace, [from](const SegRecord& r) {
+        if (r.from != from) return false;
+        std::uint32_t len = r.data_len;
+        if (has_flags(r, flag::syn) && len > 0) --len;
+        if (has_flags(r, flag::fin) && len > 0) --len;
+        return len > 0;
+    });
+}
+
+std::vector<SegRecord> pure_acks_from(const Scenario& s, bool client) {
+    const ObjId from = client ? s.client_ip : s.server_ip;
+    return filter(s.trace, [from](const SegRecord& r) {
+        return r.from == from && r.data_len == 0 && has_flags(r, flag::ack) && !has_flags(r, flag::syn) &&
+               !has_flags(r, flag::fin) && !has_flags(r, flag::rst);
+    });
+}
+
+std::vector<AppEvent> events_of(const Scenario& s, std::string_view what) {
+    std::vector<AppEvent> out;
+    for (const AppEvent& e : s.log)
+        if (e.what == what) out.push_back(e);
+    return out;
+}
+
 std::string describe(const SegRecord& r) {
     std::string flags;
     if (r.flags & flag::syn) flags += "S";

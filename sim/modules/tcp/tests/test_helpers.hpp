@@ -163,6 +163,45 @@ private:
     std::shared_ptr<IpScript> ip_ = std::make_shared<IpScript>();
 };
 
+// ---- ready-made client/server scenario -----------------------------------------------------------
+
+struct Scenario {
+    std::vector<AppEvent> log;
+    std::vector<SegRecord> trace;
+    std::unique_ptr<NetBuilder> b;
+    int client = 0, server = 0;
+    std::atomic<std::uint64_t> rx_bytes{0};
+    std::atomic<std::uint64_t> rx_packets{0};
+    process::ObjId client_ip = process::kInvalidObjId;
+    process::ObjId server_ip = process::kInvalidObjId;
+};
+
+struct ScenarioOpts {
+    SimTime delay = ms(50);
+    std::vector<AppAction> client_actions;
+    std::vector<AppAction> server_actions;
+    std::string client_preset = "Default";
+    std::string server_preset = "Default";
+    std::vector<std::pair<std::string, process::AttrValue>> client_attrs;
+    std::vector<std::pair<std::string, process::AttrValue>> server_attrs;
+    std::vector<std::pair<std::string, process::AttrValue>> client_node_attrs;
+    std::vector<std::pair<std::string, process::AttrValue>> server_node_attrs;
+    bool server_auto_receive = true;
+    bool client_auto_receive = true;
+    bool reject_connections = false;
+    int server_port = 80;
+    process::NetworkConfig config{.seed = 1};
+    kernel::PartitionId server_partition = 0;
+};
+
+std::unique_ptr<Scenario> make_scenario(const ScenarioOpts& o);
+
+// Client-side and server-side views of a trace.
+std::vector<SegRecord> segs_from(const Scenario& s, bool client);
+std::vector<SegRecord> data_segs_from(const Scenario& s, bool client);
+std::vector<SegRecord> pure_acks_from(const Scenario& s, bool client);
+std::vector<AppEvent> events_of(const Scenario& s, std::string_view what);
+
 // One line describing a traced segment (test diagnostics).
 std::string describe(const SegRecord& r);
 
