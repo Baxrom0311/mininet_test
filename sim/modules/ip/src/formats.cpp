@@ -101,8 +101,10 @@ void register_formats(packet::FormatRegistry& reg) {
              FieldDef::real("virtual_arrival_time"), FieldDef::int_("incoming_iface", 32),
              FieldDef::int_("minor_port", 32), FieldDef::int_("traffic_class", 32),
              FieldDef::int_("src_mac_addr", 64), FieldDef::int_("outstrm", 32)}));
-    add(ici(fmt_name::ext_route, {FieldDef::int_("redist info", 64), FieldDef::int_("action", 32),
-                                  FieldDef::int_("prefix", 64), FieldDef::int_("prefix_len", 32)}));
+    // Spec-ip-routing-core.md 13.6: the format carries exactly ONE attribute, `redist info`,
+    // whose value is the {entry copy, redistribution type, table} record. It is written and read
+    // with the pointer accessors, which store it as an unsigned field.
+    add(ici(fmt_name::ext_route, {FieldDef::uint_("redist info", 64)}));
 }
 
 bool is_dgram(const packet::Packet& pk) {
