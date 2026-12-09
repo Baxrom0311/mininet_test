@@ -41,7 +41,12 @@ RouteSelectResult route_select(LocalSystemInfo& local, const RteEntryPtr& rte) {
         return out;
     }
     ++local.decision_calls;
-    out.selected = best_rte_find(*rte, *old, local.as_number, local.igp, local.deviations) == Better::A;
+    // ARGUMENT ORDER MATTERS. The comparator's last line returns "the first one" on a complete
+    // tie, so it is not antisymmetric: the incumbent has to be the FIRST argument and the
+    // newcomer wins only on an explicit `Better::B`. With the arguments the other way round a
+    // tie would evict the incumbent, churning the route and emitting a convergence event the
+    // reference never emits.
+    out.selected = best_rte_find(*old, *rte, local.as_number, local.igp, local.deviations) == Better::B;
     return out;
 }
 
@@ -92,7 +97,9 @@ RteEntryPtr replacement_route_find(LocalSystemInfo& local, const RteEntry& old_r
             continue;
         }
         ++local.decision_calls;
-        if (best_rte_find(*candidate, *best, local.as_number, local.igp, local.deviations) == Better::A) {
+        // The incumbent best is the first argument here too, so a tie keeps the candidate found
+        // on the earlier connection.
+        if (best_rte_find(*best, *candidate, local.as_number, local.igp, local.deviations) == Better::B) {
             best = candidate;
         }
     }

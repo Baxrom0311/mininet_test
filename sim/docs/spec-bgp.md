@@ -2335,6 +2335,14 @@ Loc-RIB entry and the newcomer. All **VERIFIED** `[sup.c]` line 1576, read in fu
 | 9 | **Advertising router ID** | `a.advertising_rtr_bgp_id` vs `b.advertising_rtr_bgp_id` as integers | lower |
 | — | fall-through | two routers with the same BGP identifier | returns 1 (the incumbent `a`) |
 
+Because the fall-through returns the **first** argument, the comparator is not antisymmetric:
+`best(x, y)` and `best(y, x)` both answer "the first one" when x and y tie on all ten rules. Every
+caller therefore has to pass the **incumbent first** and act only on an explicit 2. Both callers in
+the reference do: `bgp_support_route_select` passes the Loc-RIB entry then the newcomer, and
+`bgp_replacement_route_find` passes the best-so-far then the candidate. Pass them the other way
+round and a tie evicts the incumbent, which churns the route, emits a convergence event and sends
+an UPDATE the reference never sends.
+
 `weight` is step 0 even though the function's own documentation block lists the rules starting at
 "degree of preference". The code checks weight first. **VERIFIED** `[sup.c]` (the weight block
 precedes the documented rule 1).

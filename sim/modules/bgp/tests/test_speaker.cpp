@@ -716,3 +716,40 @@ TEST_CASE("9.11 the replacement search has no reachability gate") {
     CHECK(f.local.loc_rib.at(0)->local_adv_receive_peer_id == other.peer_id);
     CHECK(f.local.loc_rib.at(0)->attrs().next_hop == nh("203.0.113.9"));
 }
+
+TEST_CASE("10.1 a complete tie keeps the incumbent, in both places that compare") {
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.igp.add("10.0.0.0/8", 1);
+    f.refresh_igp();
+    ConnInfo& first = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    ConnInfo& second = f.add_peer({.remote_as = 65002, .address = "10.0.0.3"});
+
+    // Two routes that tie on every one of the nine rules, down to the advertising BGP identifier.
+    auto incumbent = from_peer("192.168.0.0/16", first.peer_id, 65002, "10.0.0.2", "2.2.2.2", 100);
+    auto newcomer = from_peer("192.168.0.0/16", second.peer_id, 65002, "10.0.0.2", "2.2.2.2", 100);
+    REQUIRE(best_rte_find(*incumbent, *newcomer, 65001, f.local.igp, f.local.deviations) == Better::A);
+    REQUIRE(best_rte_find(*newcomer, *incumbent, 65001, f.local.igp, f.local.deviations) == Better::A);
+
+    // The comparator is therefore NOT antisymmetric, and the import path has to put the incumbent
+    // first: a tie leaves the Loc-RIB alone.
+    CHECK(reachable_rte_process(f.local, incumbent));
+    REQUIRE(f.local.loc_rib.size() == 1);
+    f.ip_updates.clear();
+    f.local.new_rte_list.clear();
+    CHECK_FALSE(reachable_rte_process(f.local, newcomer));
+    CHECK(f.local.loc_rib.at(0)->local_adv_receive_peer_id == first.peer_id);
+    CHECK(f.ip_updates.empty());
+    CHECK(f.local.new_rte_list.empty());
+
+    // And the replacement search keeps the candidate from the EARLIER connection on a tie.
+    first.adj_rib_in.rte_entry_insert(incumbent);
+    second.adj_rib_in.rte_entry_insert(newcomer);
+    ConnInfo& third = f.add_peer({.remote_as = 65009, .address = "10.0.0.9"});
+    auto owner = from_peer("192.168.0.0/16", third.peer_id, 65009, "10.0.0.9", "9.9.9.9", 400);
+    third.adj_rib_in.rte_entry_insert(owner);
+    f.local.loc_rib.ith_entry_replace(0, owner);
+    std::vector<MpPrefix> withdrawn = {mp("192.168.0.0/16")};
+    CHECK(unfeasible_routes_process(f.local, withdrawn, third.peer_id) == 1);
+    REQUIRE(f.local.loc_rib.size() == 1);
+    CHECK(f.local.loc_rib.at(0)->local_adv_receive_peer_id == first.peer_id);
+}

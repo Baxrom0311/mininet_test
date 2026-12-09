@@ -176,6 +176,23 @@ changed; the details are in the spec's own fact-check record.
    gets no say and an unresolvable replacement is installed. Both are now as the reference has
    them.
 
+### Bugs the fidelity re-read found in our own port
+
+These were our mistakes, not the spec's. Each one is now a test that fails without the fix.
+
+* **The decision comparator was called with its arguments swapped.** Its fall-through returns
+  "the first one", so it is not antisymmetric, and the spec says so. Both of our callers put the
+  newcomer first and acted on `Better::A`, which made a complete tie evict the incumbent: a
+  churned route, a convergence event and an UPDATE the reference never sends. The incumbent is
+  now the first argument in both, and the newcomer wins only on an explicit `Better::B`.
+* **A delayed route did not restart its own MRAI interval** (above), so one extra UPDATE per
+  prefix escaped the rate limit.
+* **The withdrawal replacement always did a delete-and-add** where the reference updates in
+  place whenever the admin distance is unchanged, and it filtered candidates by next-hop
+  reachability, which the reference does not do on that path.
+* **Export step 13 compared the copy with the original** instead of tracking the reference's
+  `is_edited` flag, so an edit that changed nothing made us share an entry the reference copies.
+
 ### A model limitation this exposed
 
 Chain the guards together and a session can stay down for good after a node failure:
