@@ -1407,8 +1407,8 @@ part a port must copy exactly (**VERIFIED** `[tlv.ex]`, every `*_value_set`):
 | IS Neighbors (IPv4) | `1 + Σ (nbr_id_len + 5)`, or `+ 55` instead of `+ 5` for an entry that carries a TE sub-TLV, **+ 2** for the MT id |
 | IS IPv6 Neighbors | same formula as above |
 | IP Internal Reachability | `Σ (4 + mask_length_in_bits/8)` **+ 2** for the MT id |
-| IPv4 Reachability (extended form) | `7 × entries` **+ 2** |
-| IP External Reachability | shares the IP-internal setter, so the same formula |
+| IPv4 Reachability (extended form) | `7 × entries` **+ 2** — **dead code**: `isis_tlv_ipv4_reach_value_set` is declared in `[tlv.h]` and defined in `[tlv.ex]` but is **not** in `IsisI_TLV_Value_Set_Proc_Table` and is called from nowhere in the standard library. A port should not implement it. **VERIFIED** `[tlv.ex]` (the table) plus a directory-wide grep (3 hits: the prototype, the definition and its own `FIN`) |
+| IP External Reachability | **UNVERIFIED / defective.** The dispatch table routes this TLV to `isis_tlv_ip_int_reach_value_set`, i.e. the IP-*internal* setter, which casts each entry to `IsisT_IP_Int_Reach_Info*` and reads `->subnet_mask`. But §13.4 fills the list with `IsisT_Inet_Ext_Reach_Info` (= `IsisT_IPv6_Reach_Info`), whose layout at that offset is the `addr_ptr`/`up_bit` tail, **not** a subnet mask (`[defs.h]`'s "must be kept aligned" comment covers only the first five fields of the *neighbour* structures, and these two are not layout-compatible here). The resulting length is read out of unrelated memory, so it is not well defined and is not something a port should reproduce. Our port computes `Σ (4 + prefix_length/8) + 2` — the formula the setter was written for — and T-27 records that the OPNET number has to be measured, not predicted. **VERIFIED** `[tlv.ex]` (the dispatch table), `[ls.ex]` (the list's element type), `[defs.h]` (both structures) |
 | IP Interface Addresses | `4 × number_of_addresses` |
 | LSP Entries | `Σ (8 + lsp_id_len)` |
 | TE Router ID | `sizeof(IpT_Address)` (4) |
@@ -1878,9 +1878,21 @@ skipping those whose coarse state is `Down`:
 * **point-to-point interface**: for every neighbour of this level that is `Up` and whose family
   support matches, add an IS-Neighbours entry whose neighbour id is the **neighbour's system id with
   a zero circuit byte**, metric = the level FSM's `metric`, `intf_index` = this interface,
-  `nbr_addr` = the neighbour's latched address. If the interface has TE enabled, attach a TE
-  sub-TLV carrying colour, maximum link bandwidth, maximum reservable bandwidth, unreserved
-  bandwidth, TE metric and link delay.
+  `nbr_addr` = the neighbour's latched address, and **always** a TE sub-TLV carrying colour,
+  maximum link bandwidth, maximum reservable bandwidth, unreserved bandwidth, TE metric and link
+  delay. "Always" is not a simplification on our part: the guard is
+  `intf_ptr->TE_enabled == OPC_TRUE`, and `TE_enabled` is set to `OPC_TRUE` in
+  `isis_interface_create` and **never written again anywhere in the standard library** — there is no
+  attribute behind it (the `TE Metrics` attribute of §16.2 is not it) and no way to turn it off.
+  **VERIFIED** `[intf.ex]`, `[ls.ex]`, directory-wide grep for `TE_enabled` (two hits: the
+  assignment and this test).
+
+  The size consequence is large and easy to miss: because the sub-TLV pointer is non-null, §9.4's
+  IS-Neighbours formula charges **`nbr_id_len + 55`** for every point-to-point neighbour entry in a
+  generated LSP instead of `nbr_id_len + 5`, so each such entry costs 50 bytes more than the naive
+  reading suggests. The *broadcast* branch above, the IPv6 point-to-point branch, the pseudonode LSP
+  (§8.2) and the IIH neighbour lists (§7.2) all leave the pointer null and are charged `+ 5`;
+  only the IPv4 point-to-point branch of LSP generation attaches one. T-17 is the regression guard.
 
 A circuit with **no** `Up` neighbour still contributes its subnet (through the reachability TLV) but
 no neighbour entry, so it appears as a stub.
@@ -2970,9 +2982,14 @@ is cleared by the flood itself, so no LSP is ever retransmitted there, with or w
 | L1 LAN IIH, 2 IPv4 neighbours | **616 bits** (77 bytes) — the IS-Neighbours TLV grows to 1 + 2×(7+5) + 2 = 27 |
 | L1 CSNP listing 2 LSPs | **536 bits** (67 bytes) = header 33 + LSP-Entries (2 × (8+8)) + 2 |
 | L1 PSNP listing 1 LSP | **360 bits** (45 bytes) — header **27**, not 17, because of the constant defect of §9.2 |
-| L1 LSP of a router with one point-to-point neighbour, prefixes `10.0.0.0/30` and `10.1.0.0/24`, two interface addresses | **704 bits** (88 bytes) = header 27 + MT 4 + Area 6 + IS-Neighbours 17 + IP-Internal-Reachability 18 + IP-Interface-Addresses 10 + TE-Router-ID 6 |
+| L1 LSP of a router with one point-to-point neighbour, prefixes `10.0.0.0/30` and `10.1.0.0/24`, two interface addresses | **1104 bits** (138 bytes) = header 27 + MT 4 + Area 6 + IS-Neighbours **67** + IP-Internal-Reachability 18 + IP-Interface-Addresses 10 + TE-Router-ID 6 |
 
-The LSP row's reachability entries cost `4 + ⌊prefix bits / 8⌋` bytes each — 7 for a /24 **and** 7
+The LSP row has two traps in it. First, its single IS-Neighbours entry is charged
+`1 + (7 + 55) + 2 = 65` value bytes (plus 2 for the TLV's own type and length, so 67), **not**
+`1 + (7 + 5) + 2 = 15`, because every point-to-point IPv4 neighbour entry in a generated LSP carries
+a TE sub-TLV unconditionally (§13.3). A port that reads §9.4's formula without §13.3's "always" will
+compute 88 bytes and be 50 bytes short on every point-to-point LSP; this row exists to catch that.
+Second, its reachability entries cost `4 + ⌊prefix bits / 8⌋` bytes each — 7 for a /24 **and** 7
 for a /30, because `ip_smask_length_count` returns the number of leading one bits of the mask and the
 division truncates. **VERIFIED** `ip/ip_addr_v4.ex.c` (`ip_smask_length_count` sums a per-byte
 leading-ones table) and `include/ip_addr_v4.h` (its declaration and the
@@ -3032,8 +3049,12 @@ wins. Make two level-2 internal paths of cost 10 each: one entry with **2** next
 
 **T-27 External routes.** Redistribute 5 static routes into IS-IS on a level-2 router with
 `Default Metric = 20`: its level-2 LSP carries an IP External Reachability TLV with **5** entries,
-each metric **20**, and the TLV's modelled length is `5 × 7 + 2 = 37` bytes. A peer 10 away installs
-all 5 with cost **30** and type `IsisC_Rte_External`. Withdraw one static route: the next LSP carries
+each metric **20**. A peer 10 away installs all 5 with cost **30** and type `IsisC_Rte_External`.
+The TLV's **modelled length is left as an open number**: OPNET computes it with the IP-internal
+setter over structures that are not layout-compatible with it (§9.4), so the value it produces is
+not predictable from the sources. Our port charges `Σ (4 + prefix_length/8) + 2`, which for five
+/24s is `5 × 7 + 2 = 37` bytes; the test asserts **our** number and records that the OPNET number
+has to come from a reference capture before the two can be compared. Withdraw one static route: the next LSP carries
 **4** entries and the peer's route count drops to 4. With `Redistribution = Disabled` the TLV is
 absent entirely (it is only created when the route count is greater than 0).
 
