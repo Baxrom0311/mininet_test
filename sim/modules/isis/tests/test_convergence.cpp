@@ -111,6 +111,46 @@ TEST_CASE("convergence: the whole route table of a four-router diamond, and when
     CHECK(t.errors().empty());
 }
 
+TEST_CASE("the administrative weight, and the per-prefix table that overrides it") {
+    IsisNet t;
+    t.add("A", router("1111.1111.1111",
+                      {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.1.1")}, Level::L1));
+    RouterSpec b = router("2222.2222.2222",
+                          {p2p("10.0.1.2", "255.255.255.252", Level::L1), bcast("10.1.2.1")},
+                          Level::L1);
+    // B installs every IS-IS route with 90, except 10.1.1.0/24, which gets 170.
+    b.admin_weight = 90;
+    b.prefix_weights.push_back(ProcessConfig::PrefixWeight{"10.1.1.0", "0.0.0.255", 170});
+    t.add("B", b);
+    t.connect("A", 0, "B", 0);
+    REQUIRE(t.run(sec(15.0)));
+    CHECK(t.system("B")->rte_table.admin_weight == 90);
+    const netlab::ip::ModuleData* md = t.ip_data("B");
+    REQUIRE(md != nullptr);
+    bool saw_override = false;
+    bool saw_default = false;
+    for (const netlab::ip::RouteEntry& e : md->fib.entries()) {
+        if (e.proto != netlab::ip::RouteProto::Isis) continue;
+        if (e.prefix == p4("10.1.1.0/24")) {
+            CHECK(e.admin_distance == 170);
+            saw_override = true;
+        } else {
+            CHECK(e.admin_distance == 90);
+            saw_default = true;
+        }
+    }
+    CHECK(saw_override);
+    CHECK(saw_default);
+    // A, with the default weight, installs the same prefixes at 115.
+    const netlab::ip::ModuleData* a_md = t.ip_data("A");
+    REQUIRE(a_md != nullptr);
+    for (const netlab::ip::RouteEntry& e : a_md->fib.entries()) {
+        if (e.proto != netlab::ip::RouteProto::Isis) continue;
+        CHECK(e.admin_distance == 115);
+    }
+    CHECK(t.errors().empty());
+}
+
 TEST_CASE("convergence: a link failure is repaired 0.5 s after the LSPs that report it") {
     IsisNet t;
     diamond(t);

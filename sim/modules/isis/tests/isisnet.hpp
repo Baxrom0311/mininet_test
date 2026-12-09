@@ -301,6 +301,8 @@ struct RouterSpec {
     bool write_traffic_stats = false;
     bool record_history = true;  // the tests read the per-PDU trace
     std::int64_t admin_weight = kDefaultAdminWeight;
+    // `Administrative Weight (Prefix)` rows: (address, wildcard, weight).
+    std::vector<ProcessConfig::PrefixWeight> prefix_weights;
     RedistConfig redist{};
     // Attributes the simulation does not read (spec 16.1), so that T-28 can set them.
     std::string overload_bit = "Disabled";
@@ -420,6 +422,7 @@ public:
         icfg.process.spf_min_interval[0] = spec.spf_min_interval;
         icfg.process.spf_min_interval[1] = spec.spf_min_interval;
         icfg.process.admin_weight = spec.admin_weight;
+        icfg.process.prefix_weights = spec.prefix_weights;
         icfg.process.redist = spec.redist;
         icfg.process.overload_bit = spec.overload_bit;
         icfg.process.area_password = spec.area_password;
