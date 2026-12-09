@@ -59,15 +59,23 @@ bool CommonRouteTable::resolvable_without_default(const Address& a) const {
     if (!a.valid()) return false;
     const RouteEntry* hit = lpm(a);
     if (hit == nullptr) return false;
-    // A 0/0 route cannot take part in the resolution; neither can a default candidate.
-    return !hit->dest_prefix.is_default() && !hit->flag(entry_flag::kCandidateDefault);
+    // The real guard is exactly "the lookup failed, or the entry it found has mask length 0" --
+    // a pure prefix-length test. The CANDIDATE_DEFAULT flag must NOT take part in it: that flag
+    // sits on ordinary TREE entries that happen to resolve a default network (10.4 point 3), and
+    // such an entry is a perfectly good resolver for anything else. VERIFIED against the real
+    // guard and its `is default` macro.
+    return !hit->dest_prefix.is_default();
 }
 
 // ---- adding a default candidate (spec 10.2) ---------------------------------------------------
 
 AddResult CommonRouteTable::default_route_add(const AddRequest& req) {
     auto cand = std::make_unique<RouteEntry>();
-    cand->dest_prefix = Prefix::v4_raw(req.prefix.a4, 0);
+    // Always literally 0.0.0.0/0, whatever address the caller passed: the add path reaches this
+    // function on a mask length of 0 alone, so a protocol installing e.g. 10.0.0.0 with mask
+    // length 0 still produces a 0.0.0.0/0 candidate. Only the default-NETWORK path keeps the
+    // network address (spec 10.2 against 10.4 point 1).
+    cand->dest_prefix = Prefix::v4_raw(netaddr::Ipv4Address{}, 0);
     cand->route_src_proto = req.proto;
     cand->admin_distance = req.admin_distance;
     cand->route_insert_time = now();
@@ -400,7 +408,7 @@ void CommonRouteTable::resolved_routes_check(const RouteEntry& going) {
                 continue;
             }
             const RouteEntry* alt = lpm(row->next_hop);
-            if (alt == nullptr || alt->dest_prefix.is_default() || alt->flag(entry_flag::kCandidateDefault)) {
+            if (alt == nullptr || alt->dest_prefix.is_default()) {
                 // The rows are collected first: withdrawing their FIB entries re-enters this
                 // function, and it must see a consistent list.
                 resolved.erase(resolved.begin() + static_cast<std::ptrdiff_t>(i));

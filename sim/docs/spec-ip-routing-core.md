@@ -1345,6 +1345,9 @@ resort update function].
 
 ```
 default_route_add(table, src_obj, next_hop, port_info, metric, proto, admin_distance):
+    # ALWAYS the 0.0.0.0/0 literal: the add path of section 7 reaches this function on a mask
+    # length of 0 alone, so a protocol offering <network>/0 still produces a 0.0.0.0/0 candidate.
+    # Only the default-NETWORK path of 10.4 keeps the network address in the key.
     entry = entry_create(0.0.0.0/0, proto, admin_distance, src_obj)
     set CANDIDATE_DEFAULT flag on entry
     next_hop_append(entry, next_hop, metric, port_info)
@@ -1364,6 +1367,15 @@ default_route_add(table, src_obj, next_hop, port_info, metric, proto, admin_dist
     # else: the new candidate did not become the best; nothing is redistributed
     return entry
 ```
+
+The reachability test is **exactly** "the lookup of the next hop failed, or the entry it found has
+mask length 0" — a pure prefix-length test, nothing to do with the CANDIDATE_DEFAULT flag. That
+flag sits on ordinary *tree* entries that happen to resolve a default network (10.4 point 3), and
+such an entry resolves anything else perfectly well; reading the flag as "unresolvable" files every
+0/0 route pointing through it under the unresolved candidates and leaves the node with no gateway
+of last resort from it. The same test, with the same wording, governs the static-route resolution
+of 11.3 and both re-checks of 10.5. VERIFIED [ip_cmn_rte_table.ex.c, the guard in the default-route
+add and its `is default` macro, which is a mask-length comparison and nothing else].
 
 Note `default_route_list_add` takes the entry **by reference**: if the list already holds a
 candidate from the same routeproc id, the new candidate is folded into it as an extra next hop and

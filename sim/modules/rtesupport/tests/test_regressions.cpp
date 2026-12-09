@@ -593,4 +593,71 @@ TEST_CASE("regression: a positive vendor-matrix cell is the metric, not a refusa
     }
 }
 
+TEST_CASE("regression: a default network's resolver can itself resolve a 0/0 candidate") {
+    // The resolver of a default network carries the CANDIDATE DEFAULT flag, but it is an ordinary
+    // tree entry and a perfectly good resolver for anything else. Treating the flag as
+    // "unresolvable" filed every 0/0 route that pointed through such an entry under the
+    // unresolved candidates, so the node had no gateway of last resort from it (spec 10.2).
+    Fixture f;
+    f.add_local(1, "10.1.0.0", 16);
+    REQUIRE(f.install(p4("10.0.0.0", 8), h4("10.1.0.2"), RouteProto::Rip, 120, 1).ok);
+    REQUIRE(f.table().default_network_add(a4("10.0.0.0")));
+    const RouteEntry* resolver = f.table().find(p4("10.0.0.0", 8));
+    REQUIRE(resolver != nullptr);
+    REQUIRE(resolver->flag(entry_flag::kCandidateDefault));
+
+    // A protocol installs 0.0.0.0/0 via an address that only the /8 covers.
+    AddRequest def;
+    def.prefix = p4("0.0.0.0", 0);
+    def.next_hop = h4("10.1.2.3");
+    def.port = PortInfo{1, 0};
+    def.metric = 1;
+    def.proto = routeproc_id(RouteProto::Ospf);
+    def.admin_distance = 110;
+    REQUIRE(f.table().add(def).outcome == AddOutcome::DefaultStored);
+
+    // It is resolved, not filed away, and it wins the gateway post at distance 110.
+    CHECK(f.table().unresolved_default_routes().empty());
+    REQUIRE(f.table().resolved_default_routes().size() == 2);
+    const RouteEntry* golr = f.table().gateway_of_last_resort();
+    REQUIRE(golr != nullptr);
+    CHECK(proto_of(golr->route_src_proto) == RouteProto::Ospf);
+    const LookupResult r = f.table().lookup(h4("200.0.0.1"), Fixture::fixed(0.0));
+    CHECK(r.found);
+    CHECK(r.via_default);
+    CHECK(r.next_hop == h4("10.1.2.3"));
+
+    // A static route through the same resolver is resolved too, not deferred.
+    REQUIRE(f.table().static_route_add(p4("192.168.0.0", 16), h4("10.1.2.4"), PortInfo{1, 0}, 5));
+    CHECK(f.statics().unresolved(Family::Ipv4).empty());
+    CHECK(f.table().find(p4("192.168.0.0", 16)) != nullptr);
+}
+
+TEST_CASE("regression: a 0/0 candidate is always 0.0.0.0/0, whatever address the caller passed") {
+    // The add path reaches the default handler on a mask length of 0 alone, and the handler builds
+    // the candidate from the default-address literal, not from the caller's address. Keeping the
+    // caller's address made the candidate look like a default NETWORK to rule 4 of 10.3 and to the
+    // `is_default_network` test, and printed it in the convergence reason and the export.
+    Fixture f;
+    f.add_local(0, "10.0.0.0", 24);
+    REQUIRE(f.install(p4("10.0.0.0", 24), h4("10.0.0.1"), RouteProto::DirectlyConnected, 0, 0).ok);
+    AddRequest def;
+    def.prefix = Prefix::v4_raw(a4("10.0.0.0"), 0);  // a mask length of 0 on a network address
+    def.next_hop = h4("10.0.0.9");
+    def.port = PortInfo{0, 0};
+    def.metric = 1;
+    def.proto = routeproc_id(RouteProto::Rip);
+    def.admin_distance = 120;
+    REQUIRE(f.table().add(def).outcome == AddOutcome::DefaultStored);
+    REQUIRE(f.table().resolved_default_routes().size() == 1);
+    const RouteEntry* cand = f.table().resolved_default_routes().front();
+    CHECK(cand->dest_prefix.a4 == a4("0.0.0.0"));
+    CHECK(cand->dest_prefix.len == 0);
+    CHECK_FALSE(cand->is_default_network());
+    CHECK(f.table().best_default_route() == cand);  // a true 0/0 route, so it is the BDR
+    // And the gateway cell of the export names 0.0.0.0, not 10.0.0.0.
+    const OtTable t = export_forwarding_table(f.table(), Family::Ipv4, 1.0, nullptr);
+    CHECK(t.rows[t.rows.size() - 2].cells[1] == "10.0.0.9 to network 0.0.0.0");
+}
+
 }  // namespace netlab::rtesupport::testing
