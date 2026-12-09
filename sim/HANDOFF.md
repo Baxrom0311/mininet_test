@@ -53,20 +53,41 @@ Owner asked for more parallelism: from wave 3 use many independent protocol modu
 and 3 reviewers per module (lenses: correctness, determinism, OPNET fidelity). Server cap is
 min(16, cores-2) = 16 concurrent agents.
 
-## Status (2026-12-09)
-Waves 1 and 2 are merged into `sim/foundation`: modules core, kernel, rng, results, model,
-packet, netaddr, netmodel, process. Every module went through one builder plus three
-independent adversarial reviewers (correctness, determinism/performance, OPNET fidelity and
-clean-room) and a fixer. All 10 test suites pass under GCC 15 + ASan/UBSan, Clang 21 +
-ASan/UBSan and GCC + TSAN.
-`sim/docs/` also holds fact-checked OPNET behaviour specs for the next wave:
-spec-ethernet-arp.md, spec-ip-icmp.md, spec-tcp.md, spec-udp-apps.md (~5500 lines).
+## Status (2026-12-09, after wave 3)
+Waves 1-3 are merged into `sim/foundation`: 17 modules - core, kernel, rng, results, model,
+packet, netaddr, netmodel, process (waves 1-2) and ethernet, arp, ip, udp, tcp, apps, cli,
+validate (wave 3). ~240k lines, 1099 test cases, 19 ctest suites.
+Every module went through one builder, three independent adversarial reviewers (correctness,
+determinism/performance, OPNET fidelity and clean-room) and a fixer. Wave 3 alone: 40 agents,
+186 reviewer findings, 176 fixed.
+All 19 suites pass under GCC 15 + ASan/UBSan, Clang 21 + ASan/UBSan and GCC + TSAN.
+
+Merge notes (semantic conflicts resolved by hand, see `pre-wave3` tag for the base):
+- `sim/.gitattributes` keeps `*.csv` and `*.ref` under `sim/` out of git-lfs; the root
+  `.gitattributes` made the cli module's golden CSV a pointer file and the suite compared
+  against it.
+- Two branches fixed the same shared-/tmp flake in `kernel/tests/test_trace.cpp` and the same
+  load-sensitive budget in `model/tests/test_scale.cpp`; the better of each was kept.
+- The two spec files edited by two branches each (`spec-ethernet-arp.md`, `spec-udp-apps.md`)
+  keep both appendices, the ARP items renumbered to 56-61.
+
+The real OPNET VM is reachable again: the in-VM poller had been dead since 2026-12-08 13:59
+(46 queued requests). It is restarted and now installed in the VM's Startup folder
+(`%APPDATA%\...\Startup\netlab_poller.bat`), so it survives a reboot. `~/bin/winkeys` types
+into the VM through the QEMU monitor (`docker exec opnet_win`, `/run/shm/monitor.sock`) when
+the console has to be driven without a VNC client. `sim/tools/opnet/probe_vm.sh` answers
+"vm ok, simulator found in C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin".
 
 ## Next steps
-1. Wave 3 (running): ethernet, arp, ip, udp, tcp, apps, cli, validate. Protocol models are
-   written as process models on `netlab::process` (FSM + op_* KPs), not ad-hoc C++ classes.
+1. First real reference capture. The validate module is complete but has no `opnet.ref` yet:
+   a scenario of ours must exist inside the reference simulator before a case can be captured,
+   and the text layouts its converters emit have never been observed. Build the simplest case
+   (mm1-queue), run `op_runsim`, export with `op_cvov`, adjust `parse_vector_data_body`, and
+   re-parse the staging files rather than re-running the VM.
 2. Wave 4: routing protocols (OSPF, RIP, BGP, then IS-IS, EIGRP, MPLS, multicast) through the
    route-installation interface the ip module exposes.
 3. Wave 5: ATM/Frame Relay/wireless, Qt 6 desktop UI, then SDN (S1 OpenFlow switch model,
    S2 real Ryu/os_ken bridge in real time, S3 ONOS, S4 virtual-time lockstep).
 4. Keep the `sim/docs/*.md` specs and `process-kp-coverage.md` in step with the code.
+   Each module's own open items are listed at the end of its doc; the wave-3 reviewers left 54
+   of them (documented limits, not defects).
