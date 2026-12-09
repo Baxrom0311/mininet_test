@@ -23,6 +23,15 @@ const std::array<std::string_view, kOtColumns>& ot_column_tags();
 const std::array<std::string_view, kOtColumns>& ot_column_titles();
 // 16.4: the file the import looks for among the scenario's out-tables.
 inline constexpr std::string_view kImportFileName = "ot_import_bk";
+// 16.3: the exact cell texts the writer produces besides the data itself.
+// A further next hop of the same prefix carries a single SPACE in the destination cell, which is
+// what makes the import side's "does the cell contain a slash" test fail for it.
+inline constexpr std::string_view kOtRepeatDest = " ";
+// The legend row that follows the gateway row when a gateway of last resort is set.
+inline constexpr std::string_view kOtCandidateDefaultLegend = "* - candidate default";
+// The metric cell reads `Infinite` for this value. The real writer compares the metric against
+// `(int) 0xFFFFFFFFU`, which is -1, and then against -1 again, so -1 is the only sentinel.
+inline constexpr std::int64_t kOtInfiniteMetric = -1;
 
 struct OtRow {
     std::array<std::string, kOtColumns> cells{};
@@ -39,8 +48,11 @@ std::string ot_table_name(Family f, std::optional<double> at_seconds);
 std::string ot_flow_analysis_table_name();  // the Flow Analysis producer's name, with no suffix
 
 // Entries carrying the "don't display" flag (the `Local` /32 routes on a non-Juniper node) are
-// left out; one row per next hop, the extra hops with a blank destination cell. Two extra rows
-// shapes exist for the gateway of last resort, named or "not set".
+// left out; one row per next hop, the extra hops carrying `kOtRepeatDest` in the destination
+// cell, and a candidate-default route's destination cell marked with a trailing `*`. The gateway
+// of last resort adds a blank separator row, the gateway row itself (named or "not set"), and --
+// only when a gateway is set -- the `kOtCandidateDefaultLegend` row: three rows with a gateway,
+// two without (spec 16.3).
 OtTable export_forwarding_table(const CommonRouteTable& table, Family f, std::optional<double> at_seconds,
                                 const ip::IfaceTable* ifaces);
 std::string to_text(const OtTable& t);

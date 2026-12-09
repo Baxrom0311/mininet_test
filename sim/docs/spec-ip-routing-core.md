@@ -2348,10 +2348,39 @@ VERIFIED [ip_ot_support.ex.c, the three format strings]. Nine columns, in this o
 VERIFIED [ip_ot_support.ex.c, the two parallel arrays and the index enumeration]. Entries carrying
 the "don't display" flag (the `Local` /32 routes on a non-Juniper node) are left out.
 
-Two extra rows are produced for the gateway of last resort: the destination cell reads
-"Gateway of last resort is" and the protocol cell either names the gateway and the network it
-points at, or says it is not set. VERIFIED [ip_ot_support.ex.c, the import side parses exactly
-those two shapes back].
+One row per next hop. The destination cell of the FIRST hop carries the CIDR destination, with a
+trailing `*` appended to the whole string when the entry is serving as a candidate default; the
+destination cell of every further hop carries a single SPACE, not an empty cell, which is what
+makes the import side's "does this cell contain a slash" test fail for it. VERIFIED
+[ip_ot_support.ex.c, the destination-cell branch of the next-hop loop and the `*` append].
+
+Cell texts that are not simply the stored value:
+
+| Column | Value |
+|---|---|
+| Metric | `Infinite` when the metric is the sentinel, the plain integer otherwise |
+| Next Hop Address | `Null0` for the Null0 pseudo-interface, `LSP` for an LSP hop, `Unresolved` when the address cannot be printed, the printed address otherwise |
+| Next Hop Node | `Unresolved` when the address cannot be printed, the resolved node name when it can, `N/A` for a Null0 or LSP hop |
+| Outgoing Interface | `N/A` for an LSP hop, `Unresolved` when the interface name is unknown, the interface name otherwise |
+| Outgoing LSP | the LSP's name for an LSP hop, `LDP controlled` for an LDP-bound hop, `N/A` otherwise |
+| Insertion Time | three decimal places |
+
+VERIFIED [ip_ot_support.ex.c, the per-column writes of the next-hop loop]. The metric sentinel is
+compared against `(int) 0xFFFFFFFFU` and then against -1; the first cast yields -1 as well, so -1
+is the only value that prints `Infinite`.
+
+THREE extra rows are produced for the gateway of last resort when one is set, two when none is:
+
+1. a blank row -- every cell empty -- as a separator;
+2. the gateway row: cell 0 reads "Gateway of last resort is" and cell 1 either
+   "`<next hop>` to network `<network>`" or "not set";
+3. only when a gateway IS set, the legend row for the `*` marker: cell 0 reads
+   "`* - candidate default`" and every other cell is empty.
+
+VERIFIED [ip_ot_support.ex.c, the gateway writer: the blank row is written before anything is set,
+the legend row only inside the "gateway is set" branch]. On the import side rows 1 and 3 both fail
+the "destination contains a slash" and "route preference is a number in [0, 65535]" tests and are
+skipped, which is how the parser tolerates them (16.5).
 
 ### 16.4 Import
 
@@ -3406,8 +3435,10 @@ Each test states the expected number. Unless said otherwise the topology is buil
 **Export/import**
 
 65. Exporting a table with 3 entries and one gateway of last resort writes **9** columns in the order
-    of 16.3, one row per next hop, plus **one** gateway row — the two forms of 16.3 are two shapes of
-    that one row, not two rows (28.4); `Local` entries are omitted.
+    of 16.3, one row per next hop, plus the **three** rows of the gateway block: a blank separator,
+    the gateway row, and the `* - candidate default` legend (two rows when no gateway is set);
+    `Local` entries are omitted, a further next hop's destination cell holds a single space, and a
+    candidate-default route's destination cell ends in `*`.
 66. Re-importing that export reproduces the same entries: same prefixes, protocols, distances,
     metrics and interface indices; a row with a blank destination becomes an extra next hop of the
     previous prefix.
@@ -3530,6 +3561,13 @@ strings were read and are identical; what was not read is how OSPF composes the 
 installs routes with. If the two differ, promotion of an OSPF backup silently fails (and leaves a
 poisoned entry, 22.21). Section 3.2.
 
+26.15 **Two export cells the routing core cannot fill.** The `Next Hop Node` cell carries the node
+name the next-hop address resolves to, and the `Outgoing LSP` cell of an LSP hop carries the LSP's
+configured name. Both need a network-wide map the routing core does not have (the first an
+address-to-node-name index, the second the MPLS package's LSP registry), so our writer leaves
+`Next Hop Node` at the `N/A` the real writer starts from and names an LSP hop `LSP<minor port>`.
+Neither cell is read on import. Section 16.3.
+
 26.14 **Nothing in this document was executed.** The live simulator was reachable during both the
 writing and the fact-checking session, but no scenario was built against it, so every number here
 comes from reading, not from observation. The acceptance tests of section 25 are therefore
@@ -3594,11 +3632,14 @@ whole step writes none. The route that resolves the unresolved default *is* a ne
 writes exactly one; what writes nothing is the promotion of the candidate from the unresolved to
 the resolved list. The test asserts exactly one addition.
 
-28.4 **Test 65's gateway rows.** Section 16.3 says "two extra rows are produced for the gateway of
-last resort", and its own next sentence gives the reason it is really one: "the import side parses
-exactly those two shapes back". There are two *shapes* of one row — its protocol cell either names
-the gateway and the network it points at, or says the gateway is not set — not two rows. The
-exported table therefore carries one extra row, and test 65 expects one.
+28.4 **Test 65's gateway rows — WITHDRAWN.** This correction read "two extra rows are produced for
+the gateway of last resort" as two *shapes* of one row and had the implementation write a single
+gateway row. A wave-4 reviewer checked the writer itself and the correction is wrong: the function
+writes a blank separator row, then the gateway row in one of its two shapes, and — only when a
+gateway is set — a third row carrying the `* - candidate default` legend. So the export carries
+**three** extra rows with a gateway set and **two** without, and the original "two extra rows" of
+16.3 was the closer reading. 16.3 now states the three rows, the `*` marker they explain, and the
+cell texts of the whole writer; test 65 expects 4 + 3 rows.
 
 28.5 **A default-network candidate is appended, not folded.** Section 10.4's pseudocode says
 "append cand to table.resolved_default_routes", while 10.2 uses `default_route_list_add`, which

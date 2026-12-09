@@ -33,6 +33,14 @@ std::string iface_name_of(const ip::IfaceTable* ifaces, std::int32_t index) {
     return std::format("IF{}", index);
 }
 
+// Spec 16.3: the metric cell reads `Infinite` for the sentinel metric and the plain integer
+// otherwise.
+std::string metric_cell(double metric) {
+    const auto v = static_cast<std::int64_t>(metric);
+    if (v == kOtInfiniteMetric) return "Infinite";
+    return std::format("{}", v);
+}
+
 }  // namespace
 
 const std::array<std::string_view, kOtColumns>& ot_column_tags() {
@@ -69,42 +77,76 @@ OtTable export_forwarding_table(const CommonRouteTable& table, Family f, std::op
     for (const RouteEntry* e : table.entries()) {
         if (e->dest_prefix.family != f) continue;
         if (e->flag(entry_flag::kDontDisplay)) continue;
+        // A route serving as a candidate default is marked with a trailing `*` on the whole CIDR
+        // destination string, which is what the import side cuts off again (spec 16.3, 16.5).
+        std::string dest = e->dest_prefix.to_string();
+        if (e->flag(entry_flag::kCandidateDefault)) dest += "*";
         bool first = true;
         for (const NextHop& h : e->hops()) {
             OtRow row;
-            if (first) row.cells[0] = e->dest_prefix.to_string();
+            // A further next hop of the same prefix carries a single SPACE, not an empty cell:
+            // the import side's test is "does the destination cell contain a slash".
+            row.cells[0] = first ? dest : std::string(kOtRepeatDest);
             row.cells[1] = std::string(proto_name(protocol_of(e->route_src_proto)));
             if (as_of(e->route_src_proto) != 0) {
                 row.cells[1] += std::format(" {}", as_of(e->route_src_proto));
             }
             row.cells[2] = std::to_string(e->admin_distance);
-            row.cells[3] = std::format("{}", static_cast<std::int64_t>(h.route_metric));
-            if (h.port.iface == kIfaceLsp) {
+            row.cells[3] = metric_cell(h.route_metric);
+            const bool lsp = h.port.iface == kIfaceLsp;
+            const bool null0 = h.port.iface == kIfaceNull0;
+            if (null0) {
+                row.cells[4] = "Null0";
+                row.cells[5] = "N/A";
+            } else if (lsp) {
                 row.cells[4] = "LSP";
+                row.cells[5] = "N/A";
             } else if (!h.next_hop.valid()) {
-                row.cells[4] = "N/A";
+                // An address that cannot be printed reads `Unresolved` in both next-hop columns.
+                row.cells[4] = "Unresolved";
+                row.cells[5] = "Unresolved";
             } else {
                 row.cells[4] = h.next_hop.to_string();
+                // The real writer resolves the address to a node name here. The routing core has
+                // no network-wide address-to-name map, so the cell keeps the `N/A` the real
+                // writer starts from; the import side ignores this column (spec 26.15).
+                row.cells[5] = "N/A";
             }
-            row.cells[5] = "N/A";  // the next-hop node column is ignored on import
-            row.cells[6] = iface_name_of(ifaces, h.port.iface);
-            row.cells[7] = h.port.iface == kIfaceLsp ? std::format("LSP{}", h.port.minor_port) : std::string{};
-            row.cells[8] = std::format("{:.6f}", h.insert_time.seconds());
+            // For an LSP hop the interface cell reads `N/A` and the LSP name goes in the LSP
+            // column; for every other hop the LSP column reads `N/A`.
+            if (lsp) {
+                row.cells[6] = "N/A";
+                // The real writer puts the LSP's configured name here. The routing core has no
+                // LSP registry, so the cell carries the LSP's minor port (spec 26.15).
+                row.cells[7] = std::format("LSP{}", h.port.minor_port);
+            } else {
+                row.cells[6] = iface_name_of(ifaces, h.port.iface);
+                row.cells[7] = "N/A";
+            }
+            row.cells[8] = std::format("{:.3f}", h.insert_time.seconds());
             out.rows.push_back(row);
             first = false;
         }
     }
-    // The two gateway-of-last-resort shapes (spec 16.3).
+    // The gateway-of-last-resort block (spec 16.3): a blank separator row, the gateway row in one
+    // of its two shapes, and -- only when a gateway is set -- the legend for the `*` marker.
+    out.rows.push_back(OtRow{});
     OtRow golr;
     golr.cells[0] = std::string(kGolrPrefix);
-    if (const RouteEntry* g = table.gateway_of_last_resort(); g != nullptr) {
+    const RouteEntry* g = table.gateway_of_last_resort();
+    if (g != nullptr) {
         const auto& hops = g->hops();
-        const std::string via = hops.empty() ? std::string("N/A") : hops.front().next_hop.to_string();
+        const std::string via = hops.empty() ? std::string("Unresolved") : hops.front().next_hop.to_string();
         golr.cells[1] = std::format("{} to network {}", via, g->dest_prefix.a4.to_string());
     } else {
         golr.cells[1] = "not set";
     }
     out.rows.push_back(golr);
+    if (g != nullptr) {
+        OtRow legend;
+        legend.cells[0] = std::string(kOtCandidateDefaultLegend);
+        out.rows.push_back(legend);
+    }
     return out;
 }
 
@@ -147,7 +189,9 @@ std::optional<OtTable> parse_text(std::string_view text) {
         }
         ++line_no;
         if (line_no <= 3) continue;  // the two header lines
-        if (trim(line).empty()) continue;
+        // A row of empty cells is data (the gateway block's separator row), so only a line with
+        // no column separator at all -- the text after the final newline -- is dropped.
+        if (line.find('\t') == std::string_view::npos && trim(line).empty()) continue;
         OtRow row;
         std::size_t col = 0;
         std::size_t p = 0;

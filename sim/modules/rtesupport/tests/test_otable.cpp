@@ -81,18 +81,24 @@ TEST_CASE("acceptance 65: the export has nine columns in order, one row per next
     REQUIRE(ot_column_titles()[0] == "Destination");
     REQUIRE(ot_column_titles()[2] == "Route Preference");
     REQUIRE(ot_column_titles()[8] == "Insertion Time (secs)");
-    // 10.0.0.0/24 + 172.16.0.0/16 (two hops) + 192.0.2.0/24 = four route rows, plus the
-    // gateway-of-last-resort row; the hidden `Local` route is left out.
-    REQUIRE(t.rows.size() == 5);
-    std::size_t blank_dest = 0;
+    // 10.0.0.0/24 + 172.16.0.0/16 (two hops) + 192.0.2.0/24 = four route rows, plus the three
+    // rows of the gateway-of-last-resort block (28.4); the hidden `Local` route is left out.
+    REQUIRE(t.rows.size() == 7);
+    std::size_t repeat_dest = 0;
     for (const OtRow& r : t.rows) {
-        if (r.cells[0].empty()) ++blank_dest;
+        if (r.cells[0] == kOtRepeatDest) ++repeat_dest;
     }
-    REQUIRE(blank_dest == 1);  // the extra next hop of 172.16.0.0/16
-    const OtRow& golr = t.rows.back();
+    REQUIRE(repeat_dest == 1);  // the extra next hop of 172.16.0.0/16, a single space
+    // The separator row, the gateway row and the legend row, in that order.
+    const OtRow& blank = t.rows[t.rows.size() - 3];
+    for (const std::string& c : blank.cells) REQUIRE(c.empty());
+    const OtRow& golr = t.rows[t.rows.size() - 2];
     REQUIRE(golr.cells[0] == "Gateway of last resort is");
     REQUIRE(golr.cells[1].find("to network") != std::string::npos);
     REQUIRE(golr.cells[1].find("10.0.0.254") != std::string::npos);
+    const OtRow& legend = t.rows.back();
+    REQUIRE(legend.cells[0] == kOtCandidateDefaultLegend);
+    for (std::size_t c = 1; c < kOtColumns; ++c) REQUIRE(legend.cells[c].empty());
     // The protocol column carries the printed names, the interface column the configured names.
     bool saw_rip = false;
     bool saw_if1 = false;
