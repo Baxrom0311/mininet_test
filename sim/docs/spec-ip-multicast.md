@@ -2141,3 +2141,1177 @@ address. The timed-out neighbour itself is removed by the sweep, because its exp
 Not gated on the DR flag: sending Hellos, processing Join/Prune, forwarding data for a
 non-attached source, and sending Register messages (which is only reached through the DR-gated
 `data_pkt` path anyway).
+
+---------------------------------------------------------------------------------------------------
+
+## 17. PIM-SM: RP discovery and the group-to-RP mapping
+
+### 17.1 There is no RP discovery protocol
+
+No Bootstrap message and no Candidate-RP-Advertisement message is ever created, sent or parsed.
+The message types exist in the enumeration (section 6.3) and nowhere else. Auto-RP's
+RP-announce/RP-discovery messages do not exist even as enumeration values. [V grep of
+`ip_pim_sm.pr.c` and `ip_pim_sm_support.ex.c` for `Bootstrap_Msg` and `C_RP_Adv_Msg`: the only
+occurrences are the two `enum` lines in `include/ip_pim_sm_support.h`]
+
+Instead, every router **reads every other router's RP configuration out of the shared simulation
+image**, through two file-static global lists:
+
+```
+List*   auto_rp_lptr        = null      /* every auto-RP candidate RP in the whole network   */
+List*   bootstrap_rp_lptr   = null      /* every bootstrap candidate RP in the whole network */
+Boolean auto_rp_agent_found = false     /* some router is an auto-RP mapping agent           */
+Boolean bootstrap_support   = false     /* some router is a candidate BSR                    */
+```
+
+[V `ip_pim_sm.pr.c`, the four non-static globals at file scope; note the typo `boostrap_support`
+in the real source]
+
+Every PIM-SM process appends its own candidacies to those two lists during its own `sv_init`, and
+then, when its start-time interrupt fires, merges the whole list into its own RP list (section
+15.3). Because `sv_init` runs for all processes before any start-time interrupt fires, each router
+ends up with the union of everybody's candidate-RP configuration.
+
+This is **not** a protocol, so there is no BSR election timing, no RP-set refresh, no RP timeout,
+and no way for RP information to change during a run. An implementation can reproduce it exactly
+by doing a network-wide configuration pass before the first event.
+
+### 17.2 The four sources of a group-to-RP entry
+
+An entry is an `IpT_Pim_Sm_Rp_Info` record [V `include/ip_pim_sm_support.h`]:
+
+| Field | Meaning |
+|---|---|
+| `grp_addr` | the group prefix address, or `invalid` when an ACL is used instead |
+| `mask` | the prefix **length** (0..32), not a mask |
+| `acl_list_ptr` | the group filter ACL, or null |
+| `rp_addr` | the RP's address |
+| `rp_source_proto` | `Static`, `Auto_RP`, `Bootstrap`, `Conf_Object` or `Invalid` |
+| `overwrite` | static entries only: this static entry beats a dynamic one |
+| `priority` | bootstrap entries only |
+
+| Source | Where it is read | `rp_source_proto` |
+|---|---|---|
+| the network-wide IP configuration object | the data-definition entry `("IP Multicast Information", "RP Information Table")` | whatever the producer set |
+| `PIM Parameters → Static RP Configuration` on this router | `ip_pim_static_rp_read()` | `Static` |
+| `PIM Parameters → Auto-RP Configuration → Candidate RP Configuration` on **every** router | `ip_pim_sm_auto_rp_read()` | `Auto_RP` |
+| `PIM Parameters → Bootstrap Configuration → Candidate RP Configuration` on **every** router | `ip_pim_sm_bootstrap_rp_read()` | `Bootstrap` |
+
+[V the four call sites in `ip_pim_sm_sv_init` and the three reader functions, read in full]
+
+**Nothing in the extracted standard model library ever writes the "RP Information Table"
+data-definition entry.** A grep of the whole of `~/opnet_std/std/` finds the name only at the
+single read site in `ip_pim_sm.pr.c`, so in a stock scenario that list is null and the
+`Conf_Object` source never appears. [V `grep -rl 'RP Information Table' ~/opnet_std/std/` returns
+exactly one file] [U — the extraction may be missing the node model that fills it; treat the
+`Conf_Object` source as "accept entries if present, source ranks like Static".]
+
+### 17.3 Reading the configuration
+
+**Static RP** (`ip_pim_static_rp_read`):
+
+```
+rows = "PIM Parameters" -> child 0 -> "Static RP Configuration"
+if rows == 0: return null
+for each row:
+    addr_str = row."Address"
+    if addr_str is not a syntactically valid IPv4 address:
+        log "invalid static RP address"; continue
+    rp_addr  = address(addr_str)
+    override = row."Override"                                     # boolean
+    gf = row."Group Filter Configuration" -> child 0
+    acl_name = gf."Group Filter ACL"
+    if acl_name == "Not Configured":
+        groups = gf."Groups"
+        if groups has 0 rows:
+            emit one entry { grp = "224.0.0.0/4", acl = null, rp_addr, overwrite = override,
+                             source = Static, priority = 0 }
+        else:
+            for each group row: emit one entry with grp = row."Destination Address/Mask"
+    else:
+        acl = lookup acl_name in the node's standard ACL table
+        if acl == null: log "invalid static group ACL"; continue
+        emit one entry { grp = invalid, acl, rp_addr, overwrite = override, source = Static }
+```
+
+[V `ip_pim_static_rp_read`, read in full]
+
+**Candidate RP** (`ip_pim_sm_candidate_rp_read`, shared by auto-RP and bootstrap):
+
+```
+for each row of the candidate-RP compound:
+    if not row."Status":  continue
+    s = row."Address/Interface"
+    if s is a valid IPv4 address:  rp_address = address(s)
+    else:
+        if s names one of my own interfaces:  rp_address = that interface's IPv4 address
+        else: log "invalid candidate RP address"; continue
+    if bootstrap:  priority = row."Priority"       else priority = 0
+    (then the same Group Filter Configuration handling as above, with
+     overwrite = false and source = Auto_RP or Bootstrap)
+```
+
+[V `ip_pim_sm_candidate_rp_read`, read in full] Note the `Hello Interval` and `Hold Time`
+attributes inside a candidate-RP row are never read and carry the "does not affect simulation
+behavior" marker. [V `ip_dispatch.pr.m` strings]
+
+**Auto-RP** (`ip_pim_sm_auto_rp_read`):
+
+```
+a = "PIM Parameters" -> child 0 -> "Auto-RP Configuration" -> child 0
+if a."Map Configuration" -> child 0 -> "Status":   auto_rp_agent_found = true   # GLOBAL
+if this node's Vendor attribute is exactly "Cisco Systems":
+    auto_rp_support = true                                 # Cisco routers always listen
+else:
+    auto_rp_support = a."Discover"
+cand = a."Candidate RP Configuration"
+if cand has rows and the global auto_rp_lptr is null:  create it
+candidate_rp_read (cand, auto_rp_lptr, rows, is_bootstrap = false)
+```
+
+[V `ip_pim_sm_auto_rp_read`, read in full, including the `strcmp (vendor_name, "Cisco Systems")`
+special case]
+
+**Bootstrap** (`ip_pim_sm_bootstrap_rp_read`):
+
+```
+b = "PIM Parameters" -> child 0 -> "Bootstrap Configuration" -> child 0
+cand = b."Candidate RP Configuration"
+if cand has rows and the global bootstrap_rp_lptr is null:  create it
+candidate_rp_read (cand, bootstrap_rp_lptr, rows, is_bootstrap = true)
+bsr = b."Candidate BSR Configuration" -> child 0
+priority  = bsr."Priority"
+hash_mask = bsr."Hash Mask Length"        # read into a LOCAL and then DISCARDED
+addr_str  = bsr."Local Interface"
+if priority == 0 and addr_str == "Not Configured":  return      # not a BSR candidate
+bootstrap_support = true                                        # GLOBAL
+if addr_str is "Auto Assign" or "Not Configured" or not a valid address:
+    my_bsr_addr = the highest interface address on this node
+else:
+    my_bsr_addr = address(addr_str)
+preferred_bsr_find (priority, my_bsr_addr)
+```
+
+[V `ip_pim_sm_bootstrap_rp_read`, read in full]
+
+`preferred_bsr_find` keeps two **file-static** values across all processes
+(`best_priority`, `highest_cand_bsr_address`) and returns true when the caller is at least as good
+as the best seen so far:
+
+```
+if (my_priority > best_priority) or
+   (my_priority == best_priority and compare(highest_cand_bsr_address, my_ip_address) != 1):
+       best_priority = my_priority
+       highest_cand_bsr_address = my_ip_address
+       return true
+return false
+```
+
+[V `ip_pim_sm_preferred_bsr_find`] Its return value is **discarded** at the only call site, and
+the state variable `i_am_selected_bsr` is never assigned anywhere in the model. [V grep: the only
+occurrences of `i_am_selected_bsr` are its declaration, its `#define`, its `#undef` and the
+debugger-symbol table] So **the BSR election has no effect at all**; its only observable effect is
+setting the global `bootstrap_support`, which gates whether the bootstrap candidate list gets
+merged.
+
+Likewise `bsr_hash_mask_length` is **never assigned** — the value read from `Hash Mask Length` goes
+into a local that is dropped — yet it is passed as the `hash_mask` argument to every
+group-to-RP lookup. OPNET zeroes process state variables at allocation, so the effective value is
+**0**. [V grep: `bsr_hash_mask_length` appears only as a declaration and as an argument at 14 call
+sites, never on the left of an assignment] [U — that OPNET zeroes state variables is my
+assumption; what is verified is that nothing in the model assigns it.]
+
+### 17.4 Selecting the RP for a group
+
+`rp_addr_get (hash_table, rp_list, G, hash_mask)`:
+
+```
+key = the dotted-quad string of G
+if hash_table has key:  return the cached RP address        # memo, see below
+best_group = best_mask = best_rp = invalid
+best_source = Invalid ; best_priority = 0 ; overwrite = false
+for each entry e in rp_list, in list order:
+    changed = false
+    if e.grp_addr is a real address:
+        mask = mask_from_prefix_length (e.mask)
+        if (e.grp_addr & mask) != (G & mask):  goto next entry
+    else:
+        if the ACL e.acl_list_ptr does not permit G:  goto next entry
+        (the ACL yields an address and a mask, used in place of e.grp_addr/mask below)
+    if best_source == Invalid:
+        best_group, best_mask, best_rp = this entry ; changed = true ; overwrite = e.overwrite
+    elif best_source == Static and e.source == Static:
+        changed = two_static_compare(...)
+    elif best_source == Static and e.source in {Auto_RP, Bootstrap}:
+        changed = static_dynamic_compare(...)
+    elif best_source == Auto_RP and e.source == Auto_RP:
+        two_auto_compare(...)                      # !! return value ignored
+    elif best_source == Auto_RP and e.source == Bootstrap:
+        auto_bootstrap_compare()                   # always false: auto-RP wins
+    elif best_source == Bootstrap and e.source == Bootstrap:
+        changed = two_bootstrap_compare(...)
+    if changed:  best_source = e.source ; overwrite = e.overwrite
+                 (ACL branch only: best_priority = e.priority)
+insert key -> best_rp into the hash table
+return best_rp                                      # may be invalid
+```
+
+[V `ip_pim_sm_support.ex.c` `ip_pim_sm_rp_addr_get`, read in full]
+
+The four comparison rules [V the four functions in `ip_pim_sm_support.ex.c`]:
+
+| Pair | Rule |
+|---|---|
+| static vs static | longer prefix wins; on a tie, **higher RP address** wins; a still-invalid best is always replaced |
+| static vs dynamic (auto-RP or bootstrap) | the dynamic entry wins **unless** the static entry's `Override` flag is set; when the dynamic entry wins, the overwrite flag is reset to false |
+| auto-RP vs auto-RP | higher RP address wins |
+| auto-RP vs bootstrap | auto-RP always wins (the function is a hard `return false`) |
+| bootstrap vs bootstrap | longer prefix; then **higher** priority; then the PIM hash function; (see below) |
+
+Three defects in this code that an implementation should **not** copy:
+
+1. `two_auto_compare`'s return value is ignored at both call sites, so when one auto-RP entry
+   displaces another the `best_source` and `overwrite` bookkeeping is not updated. The best RP
+   address itself *is* updated (the function writes through the out pointers), so the selected RP
+   is still correct; only the subsequent source-based comparisons misbehave.
+   [V the two `ip_pim_sm_two_auto_rps_compare (…);` statements with no assignment]
+2. `two_bootstrap_compare` is **called with its last two arguments swapped**: the prototype is
+   `(…, int* best_priority_ptr, int hash_mask, IpT_Address grp_addr)` and both call sites pass
+   `(…, &best_priority, grp_addr, hash_mask)`. So the group address is used as the hash mask and
+   vice versa. [V `include/ip_pim_sm_support.h` declaration, the definition in
+   `ip_pim_sm_support.ex.c`, and both call sites in `ip_pim_sm_rp_addr_get`]
+3. Inside `two_bootstrap_compare` the two hash values are computed from **the same** RP address
+   (`*best_rp_addr_ptr` in both expressions, where the second should use `current_rp_addr`), so
+   `current_hash_value == best_hash_value` always and the hash tie-break never fires.
+   [V the two assignments to `best_hash_value` and `current_hash_value` are textually identical]
+
+The hash function itself, as written, is:
+
+```
+h(G, M, R) = ((1103515245 * ((1103515245 * (G & M) + 12345) XOR R) + 12345)) mod 2^31
+```
+
+computed in double precision with `x - floor(x / 2^31) * 2^31`. [V the two expressions in
+`ip_pim_sm_two_bootstrap_compare`] This is the RFC 2362 / draft-ietf-pim-sm-v2-new hash with the
+value reduced mod 2^31 rather than 2^31 taken as the modulus of the inner products, which means
+the intermediate products are computed exactly in `double` and only the final value is reduced.
+With 64-bit integers the intermediate products overflow, so an implementation that wants
+bit-identical results must compute in `double` or in 128-bit integers.
+
+Our implementation should implement the *intended* rules (longest prefix, then priority, then
+hash, then highest address) and must document the deviation; see 26.5.
+
+### 17.5 The memo cache changes observable behaviour
+
+The per-group answer is cached in a string-keyed hash table **on first use and never invalidated**.
+Because the RP list is immutable after start time, the cache cannot go stale — but the cache is
+also populated when the answer is `invalid`, i.e. "no RP for this group". [V `ip_pim_sm_rp_addr_get`
+inserts `best_rp_addr` unconditionally, before returning, including when it is `IPC_ADDR_INVALID`]
+A group with no RP therefore produces exactly **one** full list scan and one "RP unknown" log entry
+per router per group, and every later lookup for that group is a cache hit that still returns
+`invalid`.
+
+An implementation can simply compute the mapping eagerly for each group it sees; it must keep the
+"one log entry per (router, group)" property, because section 20.5 counts those entries.
+
+### 17.6 What a missing RP does
+
+Every caller of `rp_addr_get` checks for `invalid`. The reactions differ and must be copied
+individually:
+
+| Caller | Reaction to "no RP" |
+|---|---|
+| `rte_plus` (local join) | log "RP unknown", **return** — the join is dropped |
+| `rte_minus` (local leave) | log "RP unknown", **return** |
+| `data_pkt`, source attached | log "RP unknown", discard the datagram with reason `"No Rendezvous Point for Multicast Destination"` |
+| `data_pkt`, source not attached, SPT-bit path | log, discard with the same reason |
+| `join_prune_msg` | log "RP unknown" and **carry on with an invalid RP address** (so the (\*,G) lookup fails and a (S,G) entry is created with no parent) |
+| `mcast_pkt_forward` | log, discard the datagram |
+| `determine_join_prune_parameters` | log, return "do not send" |
+| `data_timeout`, `clear_spt_bit`, `rpf_update`, `compare_with_wc…` | silently skip the (\*,G)-related bookkeeping |
+
+[V the `rp_ip_addr == IPC_ADDR_INVALID` test at all 14 call sites]
+
+---------------------------------------------------------------------------------------------------
+
+## 18. PIM-SM: join/prune processing, (\*,G) and (S,G) state
+
+### 18.1 A local member joined — `rte_plus()`
+
+Called when the IGMP router side reports "+" for (group G, interface I). `I` may be the marker
+`-5` (`IPC_IGMP_LOCAL_GROUP_IFACE`), meaning "a statically configured membership, not learned from
+a report".
+
+```
+rte_plus():
+    G = ip_grp_addr ; I = ip_intf_num
+    if I != -5 and not intf_array[I].pim_sm_status:
+        log "IGMP request on an interface that does not support PIM"; return
+    if I != -5:
+        dr = dr_array[I]                            # fatal if null
+    if I == -5 or dr.i_am_dr_flag:
+        RP = rp_addr_get(G)
+        if RP invalid: log "RP unknown"; return
+        st = exact(G, RP, wc = true)
+        send_jp = false
+        if st == null:
+            st = new ST entry { src_addr = RP, grp_addr = G, wc = 1, rpt = 1, spt = 0 }
+            add st at the TAIL of the route table
+            send_jp = true
+        if st.in_intf_addr != intf_addr:                       # see the bug note
+            oif_table_add (st, I, intf_addr, hold_time = 0xffff, local_member_joined = true)
+        all_spt_entries_oif_add (st, I, intf_addr, 0xffff, local_member_joined = true,
+                                 prune_src_list = null)
+    if send_jp:
+        send_join_prune_msg (st, set_iif_info = true)
+```
+
+[V `ip_pim_sm_rte_plus`, read in full]
+
+**`intf_addr` is read uninitialised.** The local `IpT_Address intf_addr;` is only assigned inside
+the `dr == null` error branch, which ends the simulation; on the normal path it is used both in the
+`!=` test and as the `out_intf_addr` of the new oif entry. [V the declaration
+`IpT_Address rp_ip_addr, intf_addr;` and the single assignment
+`intf_addr = intf_ptr->addr_range_ptr->address;` inside the fatal-error block] Practical effect:
+the oif entry's `out_intf_addr` is garbage for locally joined interfaces, and the "don't add the
+iif to the oif list" guard may spuriously fire or not fire. Nothing reads `out_intf_addr` of a
+`local_entry` oif, so the first part is benign; the second part is a real non-determinism. **Our
+implementation uses the interface's own primary IPv4 address here**, which is clearly what was
+intended; see deviation 26.4.
+
+Note the join is accepted and the (\*,G) entry created **without** checking whether this router is
+the RP. If it is the RP, `determine_join_prune_parameters` later refuses to send the Join (section
+18.5), which is the correct behaviour, and the entry's `in_intf` is left `OPC_INT_UNDEF` — which is
+precisely the "I am the RP, accept from anywhere" marker that lookup (b) keys on.
+
+### 18.2 The last local member left — `rte_minus()`
+
+```
+rte_minus():
+    G = ip_grp_addr ; I = ip_intf_num
+    if I != -5 and not intf_array[I].pim_sm_status:  return          # no second log entry
+    dr = dr_array[I]                                                 # fatal if null
+    if not dr.i_am_dr_flag:  return
+    RP = rp_addr_get(G)
+    if RP invalid: log "RP unknown"; return
+    st = exact(G, RP, wc = true)
+    if st == null:  return
+    oif_table_remove (st.oif_list, I, local_member_left = true)
+    all_spt_entries_oif_remove (G, I, local_member_left = true)
+    if st.oif_list is now empty:
+        send_join_prune_msg (st, set_iif_info = false)               # a (*,G) Prune towards the RP
+        remove the ST entry (G, RP, wc = true) from the route table
+    else:
+        for every packet-count entry of st:  spt_entry_exists = false
+```
+
+[V `ip_pim_sm_rte_minus`, read in full]
+
+Two notes. First, the `-5` guard tests `intf_array[I]` with `I = -5` only after the short circuit,
+but `dr_array[I]` is then indexed with `-5` **without a guard** — a static membership can never be
+withdrawn through this path in practice (section 9.5 says the IGMP side never sends a "−" for a
+static group), so the out-of-bounds index is unreachable. Our implementation should reject `I == -5`
+explicitly.
+
+Second, when the oif list is *not* empty the per-source `spt_entry_exists` flags are all cleared,
+so the SPT-switchover machinery will re-evaluate from scratch. The byte counters themselves are
+**not** cleared.
+
+### 18.3 Adding and removing an oif on all (S,G) entries of a group
+
+`all_spt_entries_oif_add (st, I, addr, holdtime, local, prune_src_list)` walks the route table
+**from the head** and stops at the first (\*,G) entry (so it sees exactly the (S,G) entries):
+
+```
+for i = 0 .. table_size-1:
+    e = table[i]
+    if e.wc_flag:  break
+    if e.grp_addr != st.grp_addr:  continue
+    # three conditions must all hold:
+    if source_in_prune_list (e.src_addr, prune_src_list):      continue
+    if directly_attached(e.src_addr) == I:                     continue
+    if e.in_intf_addr == addr:                                 continue
+    send_jp = (e.oif_list is empty)
+    oif_table_add (e, I, addr, holdtime, local)
+    if e.rpt_flag:
+        if compare_with_wc_entry_and_remove_similar_rpt (&e):  # e was removed, e now = the (*,G)
+            table_size-- ; i--
+    if send_jp:
+        if e.rpt_flag:  send_join_prune_msg (st,  set_iif_info = false)
+        else:           send_join_prune_msg (e,   set_iif_info = false)
+```
+
+[V `ip_pim_sm_all_spt_rte_entries_out_intf_add`, read in full] The three conditions are exactly the
+RFC's "do not add the interface the source is on, do not add the iif, and honour the prune list in
+the same message".
+
+`all_spt_entries_oif_remove (G, I, local)` is the mirror image:
+
+```
+for i = 0 .. table_size-1:
+    e = table[i]
+    if e.wc_flag:  break
+    if e.grp_addr != G:  continue
+    oif_table_remove (e.oif_list, I, local)
+    if e.rpt_flag and compare_with_wc_entry_and_remove_similar_rpt (&e):
+        table_size-- ; i-- ; continue
+    if e.oif_list is empty:
+        send_join_prune_msg (e, set_iif_info = false)            # a Prune
+        if not e.rpt_flag:
+            remove e from the table and free it
+            table_size = new size
+            if table_size == 0: break else i--
+```
+
+[V `ip_pim_sm_all_spt_rte_entries_out_intf_remove`, read in full] Note an SG-RPT entry is **never**
+deleted here: it is the carrier of the "(S,G)RPT prune" state and must survive an empty oif list.
+
+`compare_with_wc_entry_and_remove_similar_rpt (&e)` deletes an SG-RPT entry whose oif list is
+identical (as a **set** of interface indices) to the (\*,G) entry's, and then rewrites the caller's
+pointer to the (\*,G) entry:
+
+```
+RP = rp_addr_get (e.grp_addr) ; if invalid: return false
+st = exact (e.grp_addr, RP, wc = true) ; if null: return false
+if |e.oif_list| != |st.oif_list|: return false
+for each oif o of st:
+    if no oif of e has the same out_intf: return false
+remove e from the table (and free it)
+*pointer = st
+return true
+```
+
+[V `ip_pim_sm_compare_with_wc_entry_and_remove_similar_rpt`, read in full] The inner loop indexes
+the (S,G) list with `i` instead of `j` (`op_prg_list_access (…, i)` inside the `j` loop), so it
+actually compares `st.oif[i]` against `e.oif[i]` repeatedly rather than searching. With equal-size
+lists this makes the test "the two lists agree position by position" rather than "as sets". [V the
+`spt_out_intf_table_entry_ptr = … op_prg_list_access (spt_rpt_rte_entry_ptr->out_intf_table_lptr,
+i);` line inside `for (j = …)`] Our implementation compares as sets; see 26.4.
+
+### 18.4 Receiving a Join/Prune — `join_prune_msg()`
+
+```
+join_prune_msg():
+    if not intf_array[pkt_recvd_intf].pim_sm_status:
+        destroy both packets; return                      # silently, no log entry
+    m = the Join/Prune body
+    if m.upstream_neighbor_addr is not one of my own addresses:
+        destroy both packets; return                      # not for me; no state change
+    U = source address of the datagram                    # the downstream router
+    for each group set g in m.join_prune_lptr:
+        for each source record s in g.join_src_lptr:          # the JOIN list, in order
+            e = exact (g.grp_addr, s.src_addr, s.wc_bit)
+            send_jp = false
+            if s.wc_bit and s.rpt_bit:                        # a (*,G) Join
+                if e == null:
+                    e = new ST entry { src_addr = s.src_addr, grp_addr = g.grp_addr,
+                                       wc = 1, rpt = 1, spt = 0 }
+                    add e at the TAIL ; send_jp = true
+                if e.in_intf_addr != U:
+                    oif_table_add (e, pkt_recvd_intf, U, m.hold_time, local = false)
+                all_spt_entries_oif_add (e, pkt_recvd_intf, U, m.hold_time, false,
+                                         g.prune_src_lptr)
+            elif not s.wc_bit and not s.rpt_bit:              # an (S,G) Join
+                if e == null:
+                    RP = rp_addr_get (g.grp_addr)             # log if invalid, keep going
+                    st = exact (g.grp_addr, RP, wc = true)
+                    e = new SG entry { src_addr = s.src_addr, grp_addr = g.grp_addr,
+                                       wc = 0, rpt = 0, spt = 0 }
+                    if st != null:  copy st's oif list into e's oif list
+                    add e at the HEAD ; send_jp = true
+                else:
+                    if e.rpt_flag:  clear e.rpt_flag ; send_jp = true
+                if U != e.in_intf_addr:
+                    oif_table_add (e, pkt_recvd_intf, U, m.hold_time, local = false)
+            # a record with wc=1,rpt=0 or wc=0,rpt=1 in the JOIN list is ignored entirely
+            if send_jp:  send_join_prune_msg (e, set_iif_info = true)
+        for each source record s in g.prune_src_lptr:         # the PRUNE list, in order
+            e = exact (g.grp_addr, s.src_addr, s.wc_bit)
+            if not s.wc_bit and s.rpt_bit and e == null:      # an (S,G)RPT Prune with no state
+                RP = rp_addr_get (g.grp_addr)                 # log if invalid, keep going
+                st = exact (g.grp_addr, RP, wc = true)
+                if st != null:
+                    e = new SG-RPT entry { src_addr = s.src_addr, grp_addr = g.grp_addr,
+                                           wc = 0, rpt = 1, spt = 0 }
+                    e.in_intf      = st.in_intf
+                    e.in_intf_addr = st.in_intf_addr
+                    copy st's oif list into e's oif list
+                    add e at the HEAD
+            if e == null:  continue
+            if e.oif_list is empty:                            # only possible for an SG-RPT entry
+                if not s.wc_bit and s.rpt_bit:  reset_data_timer (e)
+                continue
+            oif_table_remove (e.oif_list, pkt_recvd_intf, local_member_left = false)
+            if s.wc_bit and s.rpt_bit:
+                all_spt_entries_oif_remove (g.grp_addr, pkt_recvd_intf, local = false)
+            if e.oif_list is now empty:
+                send_join_prune_msg (e, set_iif_info = false)   # a Prune upstream
+                if (not s.wc_bit and s.rpt_bit) and (not e.wc_flag and not e.rpt_flag):
+                    set e.rpt_flag ; clear e.spt_flag           # the entry becomes SG-RPT
+                if not (not e.wc_flag and e.rpt_flag):          # i.e. unless it is now SG-RPT
+                    remove e from the route table ; continue
+            if not s.wc_bit and s.rpt_bit:
+                reset_data_timer (e)
+    destroy both packets
+```
+
+[V `ip_pim_sm_join_prune_msg`, read in full]
+
+Things an implementation must get right here:
+
+- The message is processed **only** if `upstream_neighbor_addr` is one of this router's own
+  addresses. There is no "am I the RPF neighbour for the source" check and no assert mechanism to
+  resolve two routers both claiming it.
+- The Join list is processed completely before the Prune list of the same group set, and the prune
+  list of the group set is passed into `all_spt_entries_oif_add` while processing the **Join**
+  list, so a (\*,G) Join carrying (S,G)RPT prunes does not install oifs for the pruned sources.
+- A new (S,G) entry **inherits the (\*,G) entry's oif list** (a shallow element copy —
+  `op_prg_list_elems_copy`, which copies the element *pointers*). The two lists therefore **share
+  the oif records**, so an expiry timer that fires for an oif of the (\*,G) entry mutates the (S,G)
+  entry's view too, and `rte_entry_dealloc` of one entry frees records the other still points at.
+  This is a genuine aliasing defect. **Our implementation deep-copies the oif records.** See 26.4.
+- The two "half-set" bit combinations (`wc=1,rpt=0` and `wc=0,rpt=1`) are silently ignored in the
+  Join list. In the Prune list, `wc=0,rpt=1` is the (S,G)RPT prune and `wc=1,rpt=1` is the (\*,G)
+  prune; `wc=0,rpt=0` is an (S,G) prune and is handled by the generic tail of the loop.
+- An empty-oif entry in the Prune list only has its data timer reset; no Prune is propagated.
+
+### 18.5 Deciding what Join/Prune to send — `determine_join_prune_parameters()`
+
+Every Join/Prune the router emits — triggered or periodic — goes through this one classifier. It
+returns "should I send?" plus the five fields of the message.
+
+```
+determine_join_prune_parameters (e, set_iif_info) -> (send?, wc, rpt, next_hop_addr,
+                                                      next_hop_intf, join?, also_rpt_prune?)
+    type = determine_entry_type (e)            # ST / SG-RPT / SG-SPT / SG, plus oif_size
+    RP   = rp_addr_get (e.grp_addr) ; if invalid: log; return send? = false
+    i_am_rp = (RP is one of my own addresses)
+    switch type:
+      ST:                                                   # (*,G)
+        if i_am_rp:  return send? = false
+        wc = 1 ; rpt = 1
+        join? = (oif_size > 0)
+        rpf_intf_calc (e, set_iif_info, dest = e.src_addr)  # e.src_addr IS the RP
+        return send? = true
+      SG-RPT:                                               # (S,G) with RPT set
+        if i_am_rp:  return send? = false
+        wc = 0 ; rpt = 1
+        if oif_size > 0:  return send? = false              # nothing to say
+        join? = false                                        # it is an (S,G)RPT Prune
+        rpf_intf_calc (e, set_iif_info, dest = RP)
+        return send? = true
+      SG-SPT:                                               # (S,G) with SPT set
+        if the source is directly attached (gives attached_intf):
+            st = exact (e.grp_addr, RP, wc = true)
+            if st == null or i_am_rp:
+                if set_iif_info:  e.in_intf = attached_intf ; e.in_intf_addr = e.src_addr
+                return send? = false
+            # a (*,G) exists and I am not the RP: send an (S,G)RPT Prune towards the RP
+            wc = 0 ; rpt = 1 ; join? = false
+            rpf_intf_calc (e, set_iif_info, dest = RP)
+            return send? = true
+        wc = 0 ; rpt = 0
+        join? = (oif_size > 0)
+        rpf_intf_calc (e, set_iif_info, dest = e.src_addr)
+        if join? and not i_am_rp:
+            rpf_intf_calc (e, set_iif_info, dest = RP) -> (rp_next_hop, …)
+            if rp_next_hop != next_hop_addr:  also_rpt_prune = true
+        return send? = true
+      SG:                                                   # (S,G), neither bit
+        if the source is directly attached:
+            if set_iif_info:  e.in_intf = attached_intf ; e.in_intf_addr = e.src_addr
+            return send? = false
+        wc = 0 ; rpt = 0
+        join? = (oif_size > 0)
+        rpf_intf_calc (e, set_iif_info, dest = e.src_addr)
+        return send? = true
+```
+
+[V `ip_pim_sm_determine_join_prune_parameters`, read in full]
+
+So: **a Join is sent when the oif list is non-empty and a Prune when it is empty.** That single
+rule, plus the four entry types, is the whole of PIM-SM's upstream signalling in this model.
+
+`also_rpt_prune` is the "send an (S,G)RPT prune towards the RP as well" flag, set only when the
+router is sending an (S,G) Join on an SPT entry and the next hop towards the RP differs from the
+next hop towards the source. It is honoured **only by the periodic sender** (18.6); the triggered
+sender ignores it. [V `ip_pim_sm_send_join_prune_msg` reads `rpt_prune` into a local and never
+tests it]
+
+On the paths that return `send? = false` the out parameters `wc`, `rpt` and `join?` are written
+from uninitialised locals. The caller must not read them; both callers check `send?` first.
+[V the unconditional five assignments at the end of the function]
+
+`rpf_intf_calc (e, set_iif_info, dest)`:
+
+```
+if e.src_addr != dest or set_iif_info:
+    if unicast_next_hop (dest) fails:
+        log "no unicast route"; next_hop_addr = invalid ; next_hop_intf = OPC_INT_UNDEF
+    if next_hop_intf is defined and not intf_array[next_hop_intf].pim_sm_status:
+        next_hop_addr = invalid ; next_hop_intf = OPC_INT_UNDEF
+    if set_iif_info:
+        e.in_intf_addr = next_hop_addr ; e.in_intf = next_hop_intf
+else:
+    next_hop_addr = e.in_intf_addr ; next_hop_intf = e.in_intf
+```
+
+[V `ip_pim_sm_rpf_intf_calc`, read in full] So `set_iif_info = true` means "do an RPF lookup now
+and write the result into the entry", used on every triggered send; `false` means "reuse the stored
+iif unless the destination differs from the entry's source", used on every periodic send and on
+every prune.
+
+`unicast_next_hop (A)`:
+
+```
+if A is on one of my own subnets:  return (next_hop = A, intf = that interface), SUCCESS
+do a recursive lookup of A in the unicast route table
+if the resulting interface index is NULL0, LSP, LDP-binding or MPLS:  return FAILURE
+if the lookup succeeded:  return (next_hop from the lookup, interface from the port info), SUCCESS
+return FAILURE
+```
+
+[V `ip_pim_sm_ucast_next_hop_info_get`] **The unicast table is the only RPF source.** There is no
+separate multicast RPF table, no multicast static routes and no route-map scoping; the GUI
+attributes for those exist and are never read. [V section 1 of this document; V grep of
+`ip_pim_sm.pr.c` for the multicast-static-route attribute names: none]
+
+### 18.6 Sending a Join/Prune
+
+**Triggered** (`send_join_prune_msg (e, set_iif_info)`):
+
+```
+(send?, wc, rpt, nh_addr, nh_intf, join?, _) = determine_join_prune_parameters (e, set_iif_info)
+if not send?:                return
+if nh_addr is invalid:       return
+m = new Join/Prune message { upstream_neighbor_addr = nh_addr,
+                             upstream_neighbor_intf = nh_intf,
+                             hold_time = timer_info.join_prune_holdtime }
+g = new group set { grp_addr = e.grp_addr }
+s = new source record { src_addr = e.src_addr, wc_bit = wc, rpt_bit = rpt }
+put s in g's join list if join? else in g's prune list (incrementing the matching count)
+append g to m
+create_and_send (m, nh_intf)
+```
+
+[V `ip_pim_sm_send_join_prune_msg`] One group, one source record, per message.
+
+**Periodic** (`send_periodic_join_prune_msg()`, interrupt code 4):
+
+```
+pending = []                       # one Join/Prune message per distinct upstream neighbour
+for each entry e in the route table, head to tail:
+    (send?, wc, rpt, nh_addr, nh_intf, join?, rpt_prune) =
+        determine_join_prune_parameters (e, set_iif_info = false)
+    if not send?:  continue
+    iterations = rpt_prune ? 2 : 1
+    for k in 0 .. iterations-1:
+        if k == 1:                                     # the extra (S,G)RPT Prune towards the RP
+            wc = 0 ; rpt = 1 ; join? = false
+            RP = rp_addr_get (e.grp_addr) ; if invalid: log; break
+            rpf_intf_calc (e, false, dest = RP) -> (nh_addr, nh_intf)
+        if nh_addr is invalid:  continue
+        m = the message in `pending` whose upstream_neighbor_addr == nh_addr, else a new one
+            (new one: upstream_neighbor_intf = nh_intf, hold_time = join_prune_holdtime)
+        g = the group set of m with grp_addr == e.grp_addr, else a new one appended to m
+        s = new source record { e.src_addr, wc, rpt }
+        put s in g's join or prune list according to join?
+for each m in pending (removed from the head in order):
+    create_and_send (m, m.upstream_neighbor_intf)
+free the pending list
+schedule self at now + join_prune_period, code 4
+```
+
+[V `ip_pim_sm_send_periodic_join_prune_msg`, read in full]
+
+So the periodic message **is** aggregated: one message per upstream neighbour, one group set per
+group, one source record per route entry (two for an SPT entry that also needs an RPT prune). The
+ordering is the route table's order, which is (S,G) first then (\*,G) — and that ordering is
+visible on the wire, so our implementation must preserve it to match packet dumps.
+
+`create_and_send (m, intf)` builds the packet:
+
+```
+pk = new ip_pim_sm ; pk.type = 3 (Join/Prune) ; pk.message = { Join_Prune, m }
+size = 32                     # the PIM header
+     + 32                     # encoded upstream neighbour address
+     + 32                     # reserved(8) + num groups(8) + holdtime(16)
+for each group set g:
+    size += 64                # encoded multicast group address
+          + 32                # number of joined sources(16) + number of pruned sources(16)
+    size += 64 * (|g.join| + |g.prune|)        # encoded source address, each
+send_pkt (pk, size, ttl = 1, dest = 224.0.0.13, out_intf = intf, tos = 0, register = false)
+```
+
+[V `ip_pim_sm_create_and_send_join_prune_msg`, the size expression read literally with its
+comments]
+
+### 18.7 oif expiry, (S,G) data timeout and refresh
+
+**oif expiry.** When a downstream oif is added or refreshed with a finite holdtime, a procedure
+interrupt is scheduled at `last_update_time + hold_time` with the interface index as its code and
+the **route entry** as its state pointer. Any pending one is cancelled first.
+
+```
+oif_entry_expire (entry, interface):
+    oif_table_remove (entry.oif_list, interface, local_member_left = false)
+    trigger a routing-convergence event
+    if entry.oif_list is now empty:
+        remove the entry from the route table (which frees it and cancels its timers)
+```
+
+[V `ip_pim_sm_oif_entry_expire`] Note it sends **no** Prune upstream — unlike every other path that
+empties an oif list. An implementation that adds a Prune here will diverge.
+
+**Refresh** is implicit: `oif_table_add` with `local_member_joined = false` cancels the pending
+expiry, sets `last_update_time = now` and reschedules. So the periodic Join/Prune of section 18.6
+is what keeps downstream oifs alive, and a holdtime of `3.5 × period` gives three missed messages
+of slack.
+
+**(S,G) data timeout.**
+
+```
+reset_data_timer (e):
+    if timer_info.data_timeout == 0xffff:  return
+    cancel e.data_timeout_evhandle if pending
+    e.data_timeout_evhandle = schedule a procedure interrupt at now + data_timeout,
+                                       code OPC_INT_UNDEF, callback data_timeout, state = e
+```
+
+[V `ip_pim_sm_reset_data_timer`] It is called from exactly two places: `mcast_pkt_forward` for any
+entry with `wc_flag == false` (i.e. every (S,G) forward resets it), and the Prune-list handling of
+an (S,G)RPT prune. [V the two call sites]
+
+```
+data_timeout (e):
+    RP = rp_addr_get (e.grp_addr)
+    if RP valid:
+        st = exact (e.grp_addr, RP, wc = true)
+        if st and st.pkt_count_lptr:
+            remove and free the packet-count record whose src_addr == e.src_addr
+    remove the entry (e.grp_addr, e.src_addr, e.wc_flag) from the route table
+```
+
+[V `ip_pim_sm_data_timeout`] So a silent source's (S,G) state disappears after `Data Timeout`
+seconds of no forwarded data, together with its byte counter, and **no Prune is sent**.
+
+**The (\*,G) entry never expires.** There is no (\*,G) timer: a shared-tree entry lives until its
+oif list empties (via leave, prune or oif expiry), or the node/link fails.
+
+---------------------------------------------------------------------------------------------------
+
+## 19. PIM-SM: data forwarding, register, SPT switchover, assert
+
+### 19.1 A multicast data packet arrives — `data_pkt()`
+
+This is the longest executive in the model. Structure first, then the two halves.
+
+```
+data_pkt():
+    S = fields.src_addr ; G = fields.dest_addr ; iif = pkt_recvd_intf
+    if iif != INVALID and not intf_array[iif].pim_sm_status:
+        log "cannot forward multicast packet to interface"
+        discard (reason "PIM-SM not supported on incoming interface"); return
+    if iif == INVALID  or  (directly_attached(S) == iif):
+        … the "I am the first-hop router" half  (19.2)
+    else:
+        … the "transit router" half  (19.3)
+```
+
+`iif == INVALID` means the datagram came from this node's own higher layer (or from the background
+traffic generator), not off a wire. [V `ip_pim_sm_data_pkt`, read in full; `IPC_INTF_INDEX_INVALID`
+is what `ip_rte_support` puts in `major_port` for a locally generated multicast datagram, see
+section 5.1]
+
+### 19.2 First-hop router half
+
+```
+RP = rp_addr_get (G)
+if RP invalid:  log; discard (reason "No Rendezvous Point for Multicast Destination"); return
+
+if iif == INVALID:                                       # locally sourced
+    if fields.src_addr is not a valid address:           # a background tracer packet
+        if unicast_next_hop (RP) fails:
+            log "no unicast route"; discard (reason "No Route to Rendezvous Point"); return
+        fields.src_addr = the IPv4 address of the interface towards the RP
+    st = exact (G, RP, wc = true)
+    if st and st.oif_list contains the interface -5:
+        log "a source may not listen to its own group"
+        discard (reason "Self-terminating demand"); return
+else:
+    dr = dr_array[directly_attached_intf]                # fatal if null
+
+i_am_rp = (RP is one of my own addresses)
+
+if iif == INVALID or dr.i_am_dr_flag:
+    e = exact (G, S, wc = false)
+    if e != null and not e.wc_flag:
+        if not e.rpt_flag and e.in_intf == iif:          # an SG or SG-SPT entry, RPF ok
+            forward (e, i_am_rp ? the original : a copy, S)
+            if not e.spt_flag:
+                st = exact (G, RP, wc = true)
+                if st != null and st.in_intf_addr != e.in_intf_addr:
+                    set e.spt_flag
+                    t = a TEMPORARY (S,G) entry { S, G }, rpt_flag set,
+                        in_intf/in_intf_addr copied from st
+                    send_join_prune_msg (t, set_iif_info = false)      # an (S,G)RPT Prune
+                    free t
+        elif e.rpt_flag:                                  # an SG-RPT entry
+            if i_am_rp:  forward (e, the original, S)
+            # otherwise the packet is NOT forwarded here
+        if e.send_register_msgs:
+            if not i_am_rp:  send_register_msg (RP)
+        else:
+            if not i_am_rp:  destroy the datagram
+    else:                                                 # no (S,G) entry, or a (*,G) was returned
+        st = exact (G, RP, wc = true)
+        e  = new (S,G) entry { S, G, wc = 0, rpt = 0, spt = 0 }
+        e.in_intf_addr = S                                # !! the SOURCE address, not a next hop
+        e.in_intf      = iif
+        if st != null:
+            copy st's oif list into e's oif list          # shallow: shares the oif records
+            oif_table_remove (e.oif_list, iif, local_member_left = true)
+            add e at the HEAD
+        else:
+            set e.spt_flag
+            add e at the HEAD
+        if i_am_rp:
+            if st != null:
+                if S is not one of my own addresses:  forward (st, the original, S)
+            else:
+                log "no multicast route"; discard (reason "No host joined the multicast group")
+        else:
+            if e.send_register_msgs:  send_register_msg (RP)
+else:
+    discard (reason "Router is not the DR")
+```
+
+[V `ip_pim_sm_data_pkt`, first half, read in full]
+
+Points that will bite an implementer:
+
+- When the first-hop router creates the (S,G) entry it sets `in_intf_addr = S`, the source's own
+  address, not an RPF next hop. That is consistent with `determine_join_prune_parameters`'s
+  "directly attached" arm, which does the same thing.
+- The newly created (S,G) entry **inherits the (\*,G) oif list minus the incoming interface**, and
+  it is created with the SPT bit **clear**, deliberately, so that the *next* data packet triggers
+  the (S,G)RPT Prune towards the RP. With no (\*,G) entry the SPT bit is set immediately.
+- The register decision is `e.send_register_msgs`, i.e. "no Register-Stop has muted me". When the
+  flag is clear and this router is not the RP, the datagram is simply destroyed — the first-hop
+  router drops data it cannot register and has no tree for.
+- The temporary entry used to carry the (S,G)RPT Prune is allocated, used and freed inside the
+  executive, and is **never added to the route table**. `rte_entry_spt_create`'s
+  `temp_entry_flag` argument exists only to suppress the ODB trace for it.
+
+### 19.3 Transit router half
+
+```
+e = forward_lookup (G, S, iif)            # lookup (b) of section 14.8, with the RPF check
+if e == null:
+    discard (reason "No multicast route"); return
+forward (e, the original datagram, S)
+if not e.wc_flag and not e.spt_flag and not e.rpt_flag:         # a plain SG entry
+    RP = rp_addr_get (G)
+    if RP invalid: log; discard (reason "No Rendezvous Point…"); return
+    st = exact (G, RP, wc = true)
+    if st != null and st.in_intf_addr != e.in_intf_addr:
+        set e.spt_flag
+        t = a temporary (S,G) entry with the RPT bit set and st's iif
+        send_join_prune_msg (t, set_iif_info = false)            # an (S,G)RPT Prune
+        free t
+```
+
+[V `ip_pim_sm_data_pkt`, second half, read in full]
+
+Note the discard after a failed `rp_addr_get` happens **after** the datagram was already forwarded
+and destroyed by `forward`, so this is a double free in the real model; it is only reachable when
+the RP mapping disappears between two lookups, which cannot happen because the mapping is
+immutable. Our implementation returns early instead.
+
+### 19.4 Forwarding — `mcast_pkt_forward (e, pk, S)`
+
+```
+RP = rp_addr_get (e.grp_addr)
+if RP invalid:  log; discard (reason "No Rendezvous Point…"); return
+st = exact (e.grp_addr, RP, wc = true)
+count_status = Update_Reqd
+if st == null:                                     count_status = Not_Reqd
+if not e.rpt_flag and not e.wc_flag:               count_status = Not_Reqd   # a pure (S,G): no count
+if not e.wc_flag:  reset_data_timer (e)
+for each oif o of e.oif_list:
+    if count_status == Update_Reqd:
+        if o.local_entry or (RP is one of my own addresses):
+            if source_threshold == -1 or interval == -1:          # "First Packet"
+                spt_setup (e, S)
+                count_status = Update_Done
+            else:
+                if st.pkt_count_lptr is null:  create it
+                c = the packet-count record of st for S (created if absent)
+                c.byte_count += total size of pk in BITS
+                count_status = Update_Done
+                if not data_rate_timer_flag:
+                    data_rate_timer_flag = true
+                    schedule self at now + interval, code 1 (DATA_RATE_TIMER)
+    if o.out_intf != -5:
+        copy = a copy of pk
+        if o.local_entry:  annotate the copy for the background-traffic recorder
+        schedule a procedure interrupt at now, code = o.out_intf,
+                 callback ip_pim_sm_ip_process_invoke, state = copy
+    else:
+        (background-tracer bookkeeping only: the packet has reached its destination)
+destroy pk
+```
+
+[V `ip_pim_sm_mcast_pkt_forward`, read in full]
+
+Five facts:
+
+1. **The byte counter lives on the (\*,G) entry**, keyed by source, and is only updated when the
+   router has local members on the oif being considered **or** is the RP. A pure (S,G) forward
+   never counts. That is why SPT switchover is a leaf-router (or RP) decision.
+2. The counter is incremented **once per forwarded datagram**, not once per oif: `count_status`
+   flips to `Update_Done` the first time it fires.
+3. The field is named `byte_count` but holds **bits** (`op_pk_total_size_get` returns bits). The
+   threshold is converted from kbps to bps, so the comparison is bits-per-second against
+   bits-per-second and is dimensionally consistent. [V `pkt_count_entry_ptr->byte_count =
+   pkt_count_entry_ptr->byte_count + pkt_size;` where `pkt_size = op_pk_total_size_get (pkptr)`]
+4. Every copy is handed to IP through a **procedure interrupt scheduled at the current time**, one
+   per outgoing interface, in oif-list order. The order of those interrupts is the order they were
+   scheduled, so our implementation must emit copies in oif-list order to match event sequencing.
+5. An oif with `out_intf == -5` is a statically configured local membership: nothing is sent, the
+   packet is treated as delivered.
+
+### 19.5 Register and Register-Stop
+
+**Sending a Register** (`send_register_msg (RP)`), called only from the first-hop DR path:
+
+```
+if unicast_next_hop (RP) fails:  log "no unicast route"; return
+if not intf_array[next_hop_intf].pim_sm_status:  return          # silently
+body = { border_bit = false, null_bit = false }                  # the create() defaults
+pk   = new ip_pim_sm ; pk.type = 1 (Register) ; pk.message = { Register, body }
+size = 32 + 1 + 1 + 30 + (total size of the data datagram)
+pk."data pkt" = the ORIGINAL data datagram                        # not a copy
+send_pkt (pk, size, ttl = 32, dest = RP, out_intf = -1, tos = the data packet's ToS,
+          register_message = true)
+```
+
+[V `ip_pim_sm_send_register_msg`, read in full; the `ip_pim_sm_register_msg_create` defaults]
+
+- `out_intf = -1` means "unicast it, let IP route it" — `ip_process_invoke` skips the
+  per-interface sent statistic for `-1`. [V the `if (interface_to_send != -1)` guard]
+- The TTL is `IP_DEFAULT_TTL = 32`, not 1 — a Register is a unicast to the RP.
+- `register_message = true` steers the four *Register* sent statistics instead of the four
+  *control* sent statistics.
+- The size addends `1 + 1 + 30` are the B bit, the N bit and 30 reserved bits: 32 bits of Register
+  header on top of the 32-bit PIM header.
+- There is no Null-Register: `null_bit` is always false and nothing ever reads it.
+
+**Receiving a Register** (`register_msg()`), at the RP:
+
+```
+if not intf_array[pkt_recvd_intf].pim_sm_status:
+    discard the PIM packet and the datagram; return
+d  = the decapsulated data datagram ("data pkt")
+S  = d.fields.src_addr ; G = d.fields.dest_addr
+DR = the source address of the outer datagram
+e  = forward_lookup (G, S, pkt_recvd_intf)
+if e != null:
+    if e is an SG-SPT entry (wc=0, rpt=0, spt=1):
+        if e.send_reg_stop_msgs:
+            send_register_stop_msg (S, G, dest = DR)
+            e.send_reg_stop_msgs = false
+            if reg_stop_supp_interval != INFINITY:
+                e.send_reg_stop_evhandle = schedule a procedure interrupt at
+                        now + reg_stop_supp_interval, callback reg_stop_suppression_timer, state = e
+        destroy d                                     # a duplicate: it also arrives natively
+    else:
+        if e.send_reg_stop_msgs and |e.oif_list| == 0:
+            send_register_stop_msg (S, G, dest = DR)
+            e.send_reg_stop_msgs = false
+            (background-tracer bookkeeping)
+            if reg_stop_supp_interval != INFINITY:  schedule the suppression timer as above
+        else:
+            forward (e, d, S)
+else:
+    log "no multicast route"
+    send_register_stop_msg (S, G, dest = DR)          # NOT rate limited: there is no entry
+    discard d (reason "No host joined multicast group")
+destroy the outer datagram and the PIM packet
+```
+
+[V `ip_pim_sm_register_msg`, read in full]
+
+```
+reg_stop_suppression_timer (e):  e.send_reg_stop_msgs = true
+```
+
+[V `ip_pim_sm_reg_stop_suppression_timer`]
+
+**Receiving a Register-Stop** (`register_stop_msg()`), at the first-hop DR:
+
+```
+if not intf_array[pkt_recvd_intf].pim_sm_status:
+    discard both; return
+m = the Register-Stop body { grp_addr, src_addr }
+if m.src_addr is not directly attached:  destroy both; return         # trace only, no log
+e = exact (m.grp_addr, m.src_addr, wc = false)
+if e != null and not e.wc_flag:
+    if e.in_intf != INVALID:
+        dr = dr_array[attached_intf]                                  # fatal if null
+        if not dr.i_am_dr_flag:  destroy both; return
+    e.send_register_msgs = false
+    if register_supp_interval != INFINITY:
+        t = uniform(0.5, 1.5) * register_supp_interval
+        e.send_reg_evhandle = schedule a procedure interrupt at now + t,
+                 callback register_suppression_timer, state = e
+destroy both packets
+```
+
+[V `ip_pim_sm_register_stop_msg`, read in full]
+
+```
+register_suppression_timer (e):  e.send_register_msgs = true
+```
+
+[V `ip_pim_sm_register_suppression_timer`]
+
+The randomisation uses a **file-static** `uniform(0.5, 1.5)` distribution loaded on first use
+(`op_dist_load ("uniform", 0.5, 1.5)`), i.e. one stream shared by every PIM-SM process in the
+image. For bit-identical determinism our implementation must give each (router, S, G) its own
+stream from the RNG module's named-stream facility; see 25.4.
+
+Note the Register-Stop only mutes the Register path. The first-hop router keeps forwarding natively
+and keeps its (S,G) entry; the data it would have registered is destroyed (section 19.2) if it has
+no tree of its own.
+
+### 19.6 Assert
+
+**Not modelled.** `IpC_Pim_Sm_Assert_Msg = 5` exists in the message-type enumeration and nowhere
+else: no Assert body structure, no sender, no receiver, no metric comparison, no
+`assert_timer`. [V grep of `ip_pim_sm.pr.c`, `ip_pim_sm_support.ex.c`, `ip_pim_sm.pk.m` and
+`include/ip_pim_sm_support.h` for "Assert": the only hit is the enumerator]
+
+The consequence for a topology with two PIM-SM routers on one shared LAN both having a route to a
+source is that **both will forward** the same datagram onto the LAN, duplicating it; nothing
+prunes the loser. An implementation that adds Assert will produce fewer packets than OPNET. Our
+decision: implement OPNET's behaviour (no Assert) and gate a conformant Assert behind a model
+option; see 26.6.
+
+Likewise there is no `prune_pending_timer`, no LAN prune delay, no join suppression and no
+`Graft`/`Graft-Ack`.
+
+### 19.7 Switching to the shortest-path tree
+
+`spt_setup (st, S)` — "build (S,G) state for this source off the (\*,G) entry":
+
+```
+e = exact (st.grp_addr, S, wc = false)
+send_join = false
+if e != null:
+    if e.rpt_flag:                                   # it is an SG-RPT entry
+        if e.oif_list is not empty:
+            clear e.rpt_flag
+            rpf_intf_calc (e, set_iif_info = true, dest = e.src_addr)   # re-point the iif at S
+            send_join = true
+else:
+    e = new (S,G) entry { S, st.grp_addr, wc = 0, rpt = 0, spt = 0 }
+    copy st's oif list into e's oif list             # shallow again
+    add e at the HEAD
+    if S is not one of my own addresses:  send_join = true
+if send_join:
+    send_join_prune_msg (e, set_iif_info = true)     # an (S,G) Join towards S
+    log the SPT-setup result entry
+```
+
+[V `ip_pim_sm_spt_setup`, read in full] Note the new entry is created with **SPT clear**: the
+switch is completed later, when data starts arriving on the new iif and `data_pkt` sets the bit and
+sends the (S,G)RPT Prune towards the RP (sections 19.2, 19.3).
+
+**Who calls it, and when:**
+
+| Caller | Condition |
+|---|---|
+| `mcast_pkt_forward` | `source_threshold == -1` **or** `interval == -1` — the "First Packet" setting |
+| `data_rate_timer_expired` | the measured rate for (S,G) exceeded the threshold |
+
+### 19.8 The data-rate timer and the threshold rule
+
+```
+data_rate_timer_expired():
+    n = route table size
+    for i = n-1 down to 0:                       # from the TAIL, i.e. the (*,G) entries
+        e = table[i]
+        if not e.wc_flag:  break                 # reached the (S,G) block: done
+        if e.pkt_count_lptr == null:  continue
+        for each packet-count record c of e:
+            if c.byte_count / interval > source_threshold:
+                if not c.spt_entry_exists:
+                    spt_setup (e, c.src_addr)
+                    c.spt_entry_exists = true
+                    if the table grew:  i++       # spt_setup inserted at the HEAD
+            c.byte_count = 0
+    schedule self at now + interval, code 1
+```
+
+[V `ip_pim_sm_data_rate_timer_expired`, read in full]
+
+The timer is **started lazily** by the first counted forward (section 19.4) and then runs for ever
+at `interval` seconds — it is never cancelled except by node failure.
+
+**The default configuration is the subtle part.** `SPT Threshold Configuration` has **zero rows**
+by default, and with zero rows `sv_init` sets `source_threshold = 0.0` and `interval = 1`. So by
+default:
+
+- `source_threshold == -1` is false and `interval == -1` is false, so `mcast_pkt_forward` takes the
+  **counting** path, not the "First Packet" path;
+- the data-rate timer runs every **1 second**;
+- the test is `bits_in_the_last_second / 1 > 0`, i.e. **any** data at all;
+- so a leaf router (or the RP) switches to the SPT at the **first data-rate tick after the first
+  counted packet**, i.e. within 1 second of the first packet, rather than on the packet itself.
+
+If instead a row is added and left at its defaults, both `PIM-SM Source Threshold` and
+`PIM-SM Interval` default to the symbolic `First Packet`, which the attribute's symbolic map
+encodes as the double `-1.0`; then `mcast_pkt_forward` calls `spt_setup` **immediately on the first
+counted packet** and the data-rate timer is never started. [V the default-value and symbolic-value
+records of both attributes in `ip_dispatch.pr.m`: default label `First Packet`, symbolic
+`First Packet` → `-1.0`, and the other symbolic choices `1, 60, 600, 1200, 1800, 2400, 3600,
+Infinity` for the interval and `First Packet, Infinity` for the threshold; `Infinity` is encoded as
+a very large double] [U — I read the symbolic map and the default label out of the binary; I did
+not confirm in the running GUI that the default *label* resolves to `-1.0` rather than to the
+literal `0.0` stored in the default record.]
+
+`Do Not Switch to SPT` is offered as a symbolic value of the whole `SPT Threshold Configuration`
+compound. With `Infinity` for the threshold the comparison can never be true, which is how "never
+switch" is expressed. [V the `Infinity` symbolic value of `PIM-SM Source Threshold`]
+
+### 19.9 Sending any PIM packet — `send_pkt()` and `ip_process_invoke()`
+
+```
+send_pkt (pk, bits, ttl, dest, out_intf, tos, register_message):
+    d = a new ip_dgram_v4
+    d."data" = pk
+    bulk size of d = bits
+    f = a new fields structure:
+        dest_addr = dest ; connection_class = 0 ; protocol = PIM ; ttl = ttl
+        orig_len = bits / 8 ; frag_len = orig_len ; original_size = 160 + bits
+        frag = 0 ; tos = tos ; compression = none
+    d."fields" = f
+    schedule a procedure interrupt at now, code = out_intf,
+             callback ip_pim_sm_ip_process_invoke, state = d
+    if register_message:  write the 4 Register-sent statistics
+    else:                 write the 4 PIM-SM-control-sent statistics
+
+ip_process_invoke (d, out_intf):
+    shared.child_pkptr            = d
+    shared.child_process_id       = my process id
+    shared.mcast.major_port       = out_intf
+    shared.mcast.minor_port       = 0
+    if out_intf != -1:  write the per-interface multicast-sent statistics for out_intf
+    invoke the parent (IP) process
+```
+
+[V `ip_pim_sm_send_pkt` and `ip_pim_sm_ip_process_invoke`, read in full]
+
+`original_size = 160 + bits` encodes a 20-byte IPv4 header. No source address is set; IP fills it
+in. The statistics are written **when the send is scheduled**, not when IP actually transmits.
