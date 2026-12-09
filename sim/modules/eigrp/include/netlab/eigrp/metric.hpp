@@ -42,6 +42,12 @@ struct MetricComponents {
 // and otherwise floor(metric * 256) clamped to `kInfiniteMetric`.
 double metric_compute(const MetricComponents& c, const KValues& k, const Deviations& dev = {});
 
+// spec 7.7: the IGRP metric. IGRP and EIGRP share the whole metric algebra -- the same five
+// components, the same accumulation rules and the same formula -- and differ only in that IGRP
+// does not scale the result by 256. This is the one piece of IGRP the EIGRP port needs, and the
+// reference's own comment says EIGRP computes the IGRP metric and multiplies it.
+double igrp_metric_compute(const MetricComponents& c, const KValues& k, const Deviations& dev = {});
+
 // spec 7.2: how a received TLV's components combine with the receiving interface's.
 MetricComponents route_fields_fill(const MetricComponents& tlv, const MetricComponents& iface);
 

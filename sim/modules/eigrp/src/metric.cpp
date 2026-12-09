@@ -58,6 +58,16 @@ double metric_compute(const MetricComponents& c, const KValues& k, const Deviati
     return std::min(metric, kInfiniteMetric);
 }
 
+double igrp_metric_compute(const MetricComponents& c, const KValues& k, const Deviations& dev) {
+    // spec 7.7: the same algebra without the x256 scaling. The infinite and invalid answers are
+    // the formula's own, so they are not divided back down.
+    const double m = metric_compute(c, k, dev);
+    if (m == kInvalidMetric || m == kInfiniteMetric) return m;
+    // The scaled metric is floor(raw * 256); dividing by 256 recovers the IGRP metric to within
+    // the floor the reference's integer arithmetic applies anyway.
+    return std::floor(m / kMetricCoefficient);
+}
+
 MetricComponents route_fields_fill(const MetricComponents& tlv, const MetricComponents& iface) {
     // spec 7.2: delay accumulates, the inverse bandwidth takes the maximum (the minimum real
     // bandwidth), reliability and MTU the minimum, load the maximum.
