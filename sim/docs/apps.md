@@ -99,7 +99,11 @@ The names are the model's (spec section 16): `Client Ftp.*`, `Client Email.*`, `
 `Server <T>.*` and `Server Performance.*` on the server, `<G>.*` globally, `DDP.Session *` on the
 `tpal` module and `Generator.*` / `Traffic Source.*` for the generators. Client statistics are
 dimensioned by the (profile, application) pair and annotated `"profile / application"`; rate
-statistics are written as the value followed by an extra `0.0` sample, as the real models do.
+statistics are written as the value followed by an extra `0.0` sample, as the real models do, and
+they count the **complete** application packet: a client writes one sample before segmenting and
+one for each reassembled packet it receives, the server does the same on arrival, and only the
+server's response path counts packets per segment. The segments themselves are visible one layer
+down, in the TPAL session send and receive rates.
 
 ## Tests
 
