@@ -18,7 +18,11 @@ Result<std::shared_ptr<const Format>> Format::make(FormatDef def) {
         switch (fd.kind) {
             case FieldKind::UInt:
             case FieldKind::Int:
-                if (fd.bits < 1 || fd.bits > 64) return bad("integer width must be 1..64");
+                if (fd.bits > 64) return bad("integer width must be 0..64");
+                // Width 0 is a pseudo field: it carries a value of unrestricted range but adds
+                // nothing to the packet's size, the way the application-layer packet formats of
+                // the reference library declare every field. Such a format is not serializable.
+                if (fd.bits == 0) ser = false;
                 break;
             case FieldKind::Double:
                 if (fd.bits == 0) fd.bits = 64;

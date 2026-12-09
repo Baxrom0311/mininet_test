@@ -161,7 +161,7 @@ TEST_CASE("fixed strings: exact width, too long rejected, bytes keep trailing ze
 
 TEST_CASE("format validation edge cases") {
     CHECK(!Format::make({"", {}}));
-    CHECK(!Format::make({"x", {FieldDef::uint_("a", 0)}}));
+    CHECK(Format::make({"x", {FieldDef::uint_("a", 0)}}));  // width 0 declares a pseudo field
     CHECK(!Format::make({"x", {FieldDef::uint_("a", 65)}}));
     CHECK(!Format::make({"x", {FieldDef::uint_("a", 8), FieldDef::int_("a", 8)}}));
     CHECK(!Format::make({"x", {FieldDef::string("a", 7)}}));
