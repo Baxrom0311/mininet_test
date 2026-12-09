@@ -158,8 +158,12 @@ public:
 
     // ---- lookup ---------------------------------------------------------------------------
     // Longest-prefix match with recursive next-hop resolution. `ignore_defaults` implements the
-    // route-map "lookup but ignore default routes" mode (spec 8 step 12).
-    LookupResult lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ignore_defaults = false) const;
+    // route-map "lookup but ignore default routes" mode (spec 8 step 12). With destination-based
+    // load balancing (`load_type` 1, OPNET's default) the next hop chosen for a (src, dest) pair
+    // is remembered until the table changes, so a flow keeps one path; with packet-based
+    // balancing every packet draws again (spec 13.3).
+    LookupResult lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ignore_defaults = false,
+                        netaddr::Ipv4Address src = {}) const;
     // The entry that matches `dest` (no recursion, no hop choice), or nullptr.
     const RouteEntry* match(netaddr::Ipv4Address dest) const;
     const RouteEntry* find(const netaddr::Ipv4Prefix& prefix) const;
@@ -215,6 +219,14 @@ private:
     StatSink stats_{};
     RedistSink redist_{};
     std::function<SimTime()> clock_{};
+    // Destination-based load balancing cache: (source, destination) -> the hop that was chosen,
+    // valid while `stamp` is not older than the table's last update (spec 13.3). An ordered map,
+    // so nothing about the iteration can reach a result.
+    struct CacheEntry {
+        NextHop hop{};
+        SimTime stamp{};
+    };
+    mutable std::map<std::pair<std::uint32_t, std::uint32_t>, CacheEntry> hop_cache_;
     std::int32_t threshold_ = 1;
     int load_type_ = 1;
     std::size_t counted_ = 0;

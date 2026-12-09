@@ -368,8 +368,11 @@ void Fib::choose_hop(const RouteEntry& e, const Uniform01& u, NextHop& out) cons
     out = e.hops[limit - 1];
 }
 
-LookupResult Fib::lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ignore_defaults) const {
+LookupResult Fib::lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ignore_defaults,
+                         netaddr::Ipv4Address src) const {
     LookupResult r;
+    const bool cacheable = load_type_ == 1 && !ignore_defaults;
+    const auto key = std::pair<std::uint32_t, std::uint32_t>{src.value(), dest.value()};
     netaddr::Ipv4Address target = dest;
     std::vector<netaddr::Ipv4Address> seen;
     for (std::uint32_t step = 0; step < static_cast<std::uint32_t>(kRecursiveLookupLimit); ++step) {
@@ -388,9 +391,27 @@ LookupResult Fib::lookup(netaddr::Ipv4Address dest, const Uniform01& u, bool ign
             r.matched = netaddr::Ipv4Prefix::default_route();
             r.proto = RouteProto::Default;
         } else {
-            choose_hop(*e, u, hop);
+            // Destination-based balancing reuses the hop this flow already took, as long as the
+            // table has not changed since.
+            bool from_cache = false;
+            if (cacheable && step == 0 && e->hops.size() > 1) {
+                const auto it = hop_cache_.find(key);
+                if (it != hop_cache_.end() && !(it->second.stamp < last_update_)) {
+                    const auto found = std::find(e->hops.begin(), e->hops.end(), it->second.hop);
+                    if (found != e->hops.end()) {
+                        hop = *found;
+                        from_cache = true;
+                    }
+                }
+            }
+            if (!from_cache) {
+                choose_hop(*e, u, hop);
+                if (cacheable && step == 0 && e->hops.size() > 1) {
+                    hop_cache_[key] = CacheEntry{hop, now()};
+                }
+            }
             // A Null0 route is a terminal decision, not an unresolved next hop.
-            if (hop.addr.is_unspecified() && !hop.port.is_real() && hop.port.iface != kIfaceNull0) {
+            if (hop.addr.is_unspecified() && !hop.port.is_real() && hop.port.iface != kIfaceNull0) {  // NOLINT
                 r.found = false;
                 r.steps = step + 1;
                 return r;

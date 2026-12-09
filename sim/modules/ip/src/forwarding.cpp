@@ -221,7 +221,7 @@ void gateway_dest_get(ModuleData& md, const Dgram& d, RteInfo& rec) {
     }
     // A packet to one of our own addresses is accepted through the /32 Local route even when a
     // covering prefix has a more specific route (spec 9.3 note).
-    const LookupResult lr = md.fib.lookup(d.dest, process_uniform());
+    const LookupResult lr = md.fib.lookup(d.dest, process_uniform(), false, d.src);
     if (!lr.found) {
         if (!md.gateway && md.host_default_route.has_value()) {
             // A passive-RIP host falls back to its default route.

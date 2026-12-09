@@ -12,6 +12,7 @@
 #include "netlab/ip/fib.hpp"
 
 using namespace netlab::ip;
+using netlab::SimTime;
 using netlab::netaddr::Ipv4Address;
 using netlab::netaddr::Ipv4Prefix;
 
@@ -36,6 +37,9 @@ NextHop hop(const char* address, std::int32_t iface, double metric = 0) {
 Fib make_fib(std::int32_t threshold = -1) {
     Fib f;
     f.set_usage_threshold(threshold);
+    // Packet-based load balancing, so every lookup draws again; the destination-based cache has
+    // a test of its own at the end of this file.
+    f.set_load_type(0);
     // Every address is "on a local network" so that port verification never gets in the way;
     // the interface is taken from the hop the caller supplies.
     f.set_port_resolver([](Ipv4Address) { return PortInfo{}; });
@@ -341,4 +345,46 @@ TEST_CASE("entries() is ordered by (network, length), never by insertion order")
     for (const RouteEntry& e : fib.entries()) got.push_back(e.prefix.to_string());
     const std::vector<std::string> want = {"9.0.0.0/8", "10.0.0.0/8", "10.1.0.0/16", "10.1.2.0/24"};
     CHECK(got == want);
+}
+
+TEST_CASE("destination-based load balancing keeps a flow on one hop until the table changes") {
+    // Acceptance test 20, last clause. The default `Load Balancing Options` is
+    // Destination-Based, so a given (source, destination) pair always takes the same next hop.
+    Fib fib = make_fib(-1);
+    fib.set_load_type(1);
+    SimTime now_value{};
+    fib.set_clock([&now_value] { return now_value; });
+    AddOptions opt;
+    opt.indirect_next_hop = true;
+    (void)fib.add(p("10.0.0.0/8"), hop("1.1.1.1", 1), RouteProto::Ospf, 110, 0, opt);
+    (void)fib.add(p("10.0.0.0/8"), hop("2.2.2.2", 2), RouteProto::Ospf, 110, 0, opt);
+
+    double u = 0.9;  // the draw that selects the second hop
+    Uniform01 draw{[&u] { return u; }};
+    const Ipv4Address src = a("192.168.0.1");
+    const std::int32_t first = fib.lookup(a("10.1.2.3"), draw, false, src).port.iface;
+    CHECK(first == 2);
+    // A draw that would pick the other hop changes nothing: the flow is cached.
+    u = 0.1;
+    for (int k = 0; k < 10; ++k) {
+        CHECK(fib.lookup(a("10.1.2.3"), draw, false, src).port.iface == first);
+    }
+    // Another source is a different flow and draws for itself.
+    CHECK(fib.lookup(a("10.1.2.3"), draw, false, a("192.168.0.2")).port.iface == 1);
+    // A table change invalidates the cache.
+    now_value = now_value + SimTime::from_seconds(1);
+    (void)fib.add(p("11.0.0.0/8"), hop("1.1.1.1", 1), RouteProto::Ospf, 110, 0, opt);
+    CHECK(fib.lookup(a("10.1.2.3"), draw, false, src).port.iface == 1);
+
+    SECTION("packet-based balancing draws for every packet") {
+        Fib per_packet = make_fib(-1);
+        per_packet.set_load_type(0);
+        (void)per_packet.add(p("10.0.0.0/8"), hop("1.1.1.1", 1), RouteProto::Ospf, 110, 0, opt);
+        (void)per_packet.add(p("10.0.0.0/8"), hop("2.2.2.2", 2), RouteProto::Ospf, 110, 0, opt);
+        double v = 0.9;
+        Uniform01 d2{[&v] { return v; }};
+        CHECK(per_packet.lookup(a("10.1.2.3"), d2, false, src).port.iface == 2);
+        v = 0.1;
+        CHECK(per_packet.lookup(a("10.1.2.3"), d2, false, src).port.iface == 1);
+    }
 }
