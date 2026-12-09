@@ -41,6 +41,9 @@ std::uint64_t mix64(std::uint64_t h, std::uint64_t v) {
 struct Link {
     ModuleId to;
     SimTime lookahead;
+    // Index of the destination *partition* in the sending partition's outbox arrays, -1 for a
+    // link that stays inside one partition. Recomputed with the topology (see rebuild_topology).
+    std::int32_t out_slot = -1;
 };
 
 struct ModuleRec {
@@ -66,10 +69,15 @@ struct OutBuf {
     std::vector<Outgoing> events;
     std::vector<AntiMessage> cancels;
     SimTime min_time = SimTime::max();  // over `events`; read by the caller thread between windows
-    void clear() {
+    // Id of the batch this buffer forms at the destination: the number of the window it is filled
+    // in. Both ends derive it from the same buffer, so neither keeps a counter that would have to
+    // survive a topology change, and ids are unique for the lifetime of the simulation.
+    std::uint64_t batch_id = 0;
+    void clear(std::uint64_t id) {
         events.clear();
         cancels.clear();
         min_time = SimTime::max();
+        batch_id = id;
     }
 };
 
@@ -105,11 +113,9 @@ struct BatchRelease {  // min-heap entry by max_time
 struct InBox {
     std::map<std::uint64_t, Batch> live;  // ordered by batch id (deterministic iteration)
     std::vector<BatchRelease> release;    // min-heap over live batches by max_time
-    std::uint64_t next_id = 0;
 
     static bool later(const BatchRelease& a, const BatchRelease& b) { return a.max_time > b.max_time; }
-    void add(Batch&& b) {
-        const std::uint64_t id = next_id++;
+    void add(std::uint64_t id, Batch&& b) {
         release.push_back(BatchRelease{b.max_time, id});
         std::push_heap(release.begin(), release.end(), later);
         live.emplace(id, std::move(b));
@@ -132,10 +138,15 @@ struct Simulation::Impl {
     std::uint64_t ext_seq = 0;
     std::atomic<bool> running{false};
 
-    // Per-partition lookahead distances dist[q*P+p] (ps, kInf = unreachable), rebuilt lazily.
+    // Partition graph and per-partition lookahead distances, rebuilt lazily after any structural
+    // change. Everything here is proportional to the number of *linked partition pairs*, except
+    // `dist` (P^2, and only below kExactDistanceLimit partitions).
     bool dist_dirty = true;
     bool any_cross = false;
-    std::vector<std::int64_t> dist;
+    bool dist_uniform = false;          // dist == lmin for every pair (large partition counts)
+    std::int64_t lmin = kInf;           // smallest cross-partition link lookahead
+    std::vector<std::int64_t> dist;     // dist[q*P+p] in ps, kInf = unreachable; empty if uniform
+    std::uint64_t window_id = 0;        // monotone window counter, used as the batch id
 
     // Event trace.
     bool trace_on = false, trace_file_on = false;
@@ -150,7 +161,16 @@ struct Simulation::Impl {
 
     SimTime min_cross() const;
     void rebuild_dist();
+    void rebuild_topology();
+    void refresh() {
+        if (dist_dirty) {
+            rebuild_topology();
+            rebuild_dist();
+        }
+    }
     std::int64_t dist_at(PartitionId q, PartitionId p) const {
+        if (!any_cross) return kInf;
+        if (dist_uniform) return lmin;
         const std::size_t i = q * parts.size() + p;
         return i < dist.size() ? dist[i] : kInf;
     }
@@ -161,12 +181,21 @@ struct Partition {
     Simulation::Impl& impl;
     PartitionId id;
     Scheduler sched;
-    std::vector<std::array<OutBuf, 2>> out;  // [destination partition][parity]
-    std::vector<std::uint64_t> batch_no;     // sender side: id of the batch currently open per destination
+    // Outgoing cross-partition edges: destination partitions this partition has a link to, sorted,
+    // with one double-buffered outbox each. Only linked pairs exist (not P of them per partition),
+    // and Link::out_slot indexes them, so send() needs no lookup.
+    std::vector<PartitionId> out_dest;
+    std::vector<std::array<OutBuf, 2>> out_buf;  // parallel to out_dest, [parity]
+    // Incoming cross-partition edges: {sender, slot of this partition in the sender's out arrays}.
+    struct InEdge {
+        PartitionId sp;
+        std::uint32_t slot;
+    };
+    std::vector<InEdge> ins;                 // sorted by sender
     std::vector<RemoteRec> rrecs;            // sender side: remote-handle records
     std::vector<std::uint32_t> rfree;
-    std::vector<RemoteExpiry> rexp;          // min-heap by deadline
-    std::vector<InBox> inbox;                // destination side: [sender]
+    std::vector<RemoteExpiry> rexp;          // min-heap by event time
+    std::map<PartitionId, InBox> inbox;      // destination side, created per sender with traffic
     std::vector<TraceRecord> tbuf;
     std::uint64_t traced = 0;
     std::uint64_t remote_cancels = 0;
@@ -175,8 +204,13 @@ struct Partition {
     std::size_t max_outbox = 0;  // high-water mark over all (destination, window) buffers
     bool sends_cross = false;    // has at least one outgoing cross-partition link
 
-    Partition(Simulation::Impl& i, PartitionId pid, std::size_t nparts)
-        : impl(i), id(pid), out(nparts), batch_no(nparts, 0), inbox(nparts) {}
+    Partition(Simulation::Impl& i, PartitionId pid) : impl(i), id(pid) {}
+
+    std::int32_t out_slot_of(PartitionId dp) const {
+        const auto it = std::lower_bound(out_dest.begin(), out_dest.end(), dp);
+        if (it == out_dest.end() || *it != dp) return -1;
+        return static_cast<std::int32_t>(it - out_dest.begin());
+    }
 
     void deliver(ModuleId to, const Message& msg) {
         if (impl.trace_on) trace(to);
@@ -194,7 +228,7 @@ struct Partition {
     }
 
     // ---- sender side: remote handles -------------------------------------------------------
-    EventHandle add_remote(PartitionId dp, SimTime at, std::uint32_t index) {
+    EventHandle add_remote(PartitionId dp, std::uint64_t batch, SimTime at, std::uint32_t index) {
         std::uint32_t s;
         if (!rfree.empty()) {
             s = rfree.back();
@@ -206,7 +240,7 @@ struct Partition {
         RemoteRec& r = rrecs[s];
         r.dp = dp;
         r.time = at;
-        r.batch = batch_no[dp];
+        r.batch = batch;
         r.index = index;
         r.live = true;
         rexp.push_back(RemoteExpiry{at, s, r.gen});
@@ -245,10 +279,14 @@ struct Partition {
             ++late_cancels;
             return false;
         }
-        if (in_run && r->batch == batch_no[r->dp]) {
-            out[r->dp][impl.parity].events[r->index].dead = true;  // still in our open outbox
+        // The slot is looked up (not cached in the record): a record can outlive a topology
+        // change, and a stale index would send the anti-message to the wrong destination.
+        const std::int32_t slot = in_run ? out_slot_of(r->dp) : -1;
+        if (in_run && slot < 0) return false;
+        if (in_run && r->batch == out_buf[static_cast<std::size_t>(slot)][impl.parity].batch_id) {
+            out_buf[static_cast<std::size_t>(slot)][impl.parity].events[r->index].dead = true;  // still in our open outbox
         } else if (in_run) {
-            out[r->dp][impl.parity].cancels.push_back(AntiMessage{r->batch, r->index});
+            out_buf[static_cast<std::size_t>(slot)][impl.parity].cancels.push_back(AntiMessage{r->batch, r->index});
         } else if (!impl.parts[r->dp]->cancel_merged(id, r->batch, r->index)) {
             release_remote(h.slot);
             return false;
@@ -271,8 +309,10 @@ struct Partition {
 
     // ---- destination side --------------------------------------------------------------------
     bool cancel_merged(PartitionId s, std::uint64_t batch, std::uint32_t index) {
-        const auto it = inbox[s].live.find(batch);
-        if (it == inbox[s].live.end()) return false;  // all its events are in the past
+        const auto box = inbox.find(s);
+        if (box == inbox.end()) return false;
+        const auto it = box->second.live.find(batch);
+        if (it == box->second.live.end()) return false;  // all its events are in the past
         const Batch& b = it->second;
         return index < b.handles.size() && sched.cancel(b.handles[index]);
     }
@@ -282,21 +322,20 @@ struct Partition {
     // other parity were filled in the last window and are being merged by their destinations now
     // (we only read their size here), so the batch they form gets its id.
     void prologue(std::uint32_t cur) {
-        const std::uint32_t prev = cur ^ 1u;
-        for (std::size_t dp = 0; dp < out.size(); ++dp) {
-            if (!out[dp][prev].events.empty()) ++batch_no[dp];
-            // out[dp][cur] was filled two windows ago and merged in the last one: its final size
-            // is the buffer high-water mark (measured here, so send() stays free of bookkeeping).
-            max_outbox = std::max(max_outbox, out[dp][cur].events.size());
-            out[dp][cur].clear();
+        for (auto& bufs : out_buf) {
+            // bufs[cur] was filled two windows ago and merged in the last one: its final size is
+            // the buffer high-water mark (measured here, so send() stays free of bookkeeping).
+            max_outbox = std::max(max_outbox, bufs[cur].events.size());
+            bufs[cur].clear(impl.window_id);
         }
     }
     void merge_inbound(std::uint32_t prev) {
         const SimTime now = sched.now();
-        for (std::size_t s = 0; s < impl.parts.size(); ++s) {
-            OutBuf& buf = impl.parts[s]->out[id][prev];
-            InBox& in = inbox[s];
-            in.drop_past(now);
+        for (auto& [sender, box] : inbox) box.drop_past(now);  // independent of inbound traffic
+        for (const InEdge& e : ins) {
+            OutBuf& buf = impl.parts[e.sp]->out_buf[e.slot][prev];
+            if (buf.events.empty() && buf.cancels.empty()) continue;
+            InBox& in = inbox[e.sp];
             if (!buf.events.empty()) {
                 Batch b;
                 b.handles.reserve(buf.events.size());
@@ -310,10 +349,10 @@ struct Partition {
                     b.handles.push_back(*r);
                     if (o.key.time > b.max_time) b.max_time = o.key.time;
                 }
-                in.add(std::move(b));
+                in.add(buf.batch_id, std::move(b));
             }
             for (const AntiMessage& a : buf.cancels)
-                if (!cancel_merged(static_cast<PartitionId>(s), a.batch, a.index)) ++anti_failures;
+                if (!cancel_merged(e.sp, a.batch, a.index)) ++anti_failures;
         }
     }
 };
@@ -326,39 +365,82 @@ SimTime Simulation::Impl::min_cross() const {
     return m;
 }
 
-void Simulation::Impl::rebuild_dist() {
+// Partition graph: one outbox per *linked* partition pair instead of P per partition, plus the
+// matching incoming-edge lists, so every per-window loop costs O(edges) rather than O(P^2).
+// Only called between runs: outboxes are empty then, and the batch ids of events still in flight
+// are window numbers, so no per-pair counter has to survive the change.
+void Simulation::Impl::rebuild_topology() {
     const std::size_t P = parts.size();
-    dist.assign(P * P, kInf);
     any_cross = false;
-    std::int64_t lmin = kInf;
+    lmin = kInf;
+    for (auto& p : parts) {
+        p->out_dest.clear();
+        p->out_buf.clear();
+        p->ins.clear();
+        p->sends_cross = false;
+    }
     for (const auto& mod : modules)
         for (const auto& l : mod.links) {
             const PartitionId dp = modules[l.to].part;
             if (dp == mod.part) continue;
             any_cross = true;
-            auto& d = dist[mod.part * P + dp];
-            d = std::min(d, l.lookahead.ps());
             lmin = std::min(lmin, l.lookahead.ps());
+            auto& dests = parts[mod.part]->out_dest;
+            const auto it = std::lower_bound(dests.begin(), dests.end(), dp);
+            if (it == dests.end() || *it != dp) dests.insert(it, dp);
         }
-    for (auto& p : parts) p->sends_cross = false;
-    for (const auto& mod : modules)
-        for (const auto& l : mod.links)
-            if (modules[l.to].part != mod.part) parts[mod.part]->sends_cross = true;
-    if (any_cross) {
-        if (P <= kExactDistanceLimit) {
-            // Shortest non-empty walks (diagonal starts at infinity, so dist[p][p] = shortest cycle).
-            for (std::size_t k = 0; k < P; ++k)
-                for (std::size_t i = 0; i < P; ++i) {
-                    const std::int64_t ik = dist[i * P + k];
-                    if (ik == kInf) continue;
-                    for (std::size_t j = 0; j < P; ++j) {
-                        const std::int64_t nd = sat_add_ps(ik, dist[k * P + j]);
-                        if (nd < dist[i * P + j]) dist[i * P + j] = nd;
-                    }
+    for (auto& p : parts) {
+        p->out_buf.resize(p->out_dest.size());
+        p->sends_cross = !p->out_dest.empty();
+        for (auto& bufs : p->out_buf)
+            for (auto& b : bufs) b.clear(window_id);
+    }
+    for (PartitionId q = 0; q < P; ++q)  // incoming edges, in sender order
+        for (std::size_t k = 0; k < parts[q]->out_dest.size(); ++k)
+            parts[parts[q]->out_dest[k]]->ins.push_back(Partition::InEdge{q, static_cast<std::uint32_t>(k)});
+    // Cache the outbox slot in every cross-partition link, so send() needs no lookup at all.
+    for (auto& mod : modules)
+        for (auto& l : mod.links) {
+            const PartitionId dp = modules[l.to].part;
+            l.out_slot = (dp == mod.part) ? -1 : parts[mod.part]->out_slot_of(dp);
+        }
+    // Drop the batch tables of senders that no longer have a link here (their events are gone
+    // too: reassign() requires empty queues).
+    for (auto& p : parts) {
+        auto linked = [&p](PartitionId s) {
+            return std::any_of(p->ins.begin(), p->ins.end(), [s](const Partition::InEdge& e) { return e.sp == s; });
+        };
+        for (auto it = p->inbox.begin(); it != p->inbox.end();) it = linked(it->first) ? std::next(it) : p->inbox.erase(it);
+    }
+}
+
+// All-pairs lookahead distances over the partition graph (Floyd-Warshall, P^3 once per structural
+// change). Above kExactDistanceLimit partitions every pair uses the global minimum lookahead,
+// which is always a valid bound and needs no P^2 matrix at all.
+void Simulation::Impl::rebuild_dist() {
+    const std::size_t P = parts.size();
+    dist.clear();
+    dist_uniform = true;
+    if (any_cross && P <= kExactDistanceLimit) {
+        dist_uniform = false;
+        dist.assign(P * P, kInf);
+        for (const auto& mod : modules)
+            for (const auto& l : mod.links) {
+                const PartitionId dp = modules[l.to].part;
+                if (dp == mod.part) continue;
+                std::int64_t& d = dist[mod.part * P + dp];
+                d = std::min(d, l.lookahead.ps());
+            }
+        // Shortest non-empty walks (diagonal starts at infinity, so dist[p][p] = shortest cycle).
+        for (std::size_t k = 0; k < P; ++k)
+            for (std::size_t i = 0; i < P; ++i) {
+                const std::int64_t ik = dist[i * P + k];
+                if (ik == kInf) continue;
+                for (std::size_t j = 0; j < P; ++j) {
+                    const std::int64_t nd = sat_add_ps(ik, dist[k * P + j]);
+                    if (nd < dist[i * P + j]) dist[i * P + j] = nd;
                 }
-        } else {
-            std::fill(dist.begin(), dist.end(), lmin);
-        }
+            }
     }
     dist_dirty = false;
 }
@@ -406,13 +488,13 @@ std::expected<EventHandle, Error> Context::send(ModuleId to, SimTime delay, Mess
         return p.sched.insert(EventKey{at, prio, self_, me.seq++}, [pp = &p, to, m = std::move(msg)] { pp->deliver(to, m); });
     }
     const auto it = std::lower_bound(me.links.begin(), me.links.end(), to, [](const Link& l, ModuleId t) { return l.to < t; });
-    if (it == me.links.end() || it->to != to) return std::unexpected(Error::NoLink);
+    if (it == me.links.end() || it->to != to || it->out_slot < 0) return std::unexpected(Error::NoLink);
     if (delay < it->lookahead) return std::unexpected(Error::LookaheadViolation);
-    OutBuf& buf = p.out[dp][impl.parity];
+    OutBuf& buf = p.out_buf[static_cast<std::size_t>(it->out_slot)][impl.parity];
     const auto index = static_cast<std::uint32_t>(buf.events.size());
     buf.events.push_back(Outgoing{EventKey{at, prio, self_, me.seq++}, to, std::move(msg), false});
     if (at < buf.min_time) buf.min_time = at;
-    return p.add_remote(dp, at, index);
+    return p.add_remote(dp, buf.batch_id, at, index);
 }
 
 // ---- Simulation -----------------------------------------------------------------------
@@ -423,7 +505,7 @@ Simulation::Simulation(Config cfg) : impl_(std::make_unique<Impl>()) {
     cfg.partitions = std::min(cfg.partitions, kRemoteHandleBit - 1);
     impl_->cfg = cfg;
     for (PartitionId i = 0; i < cfg.partitions; ++i) {
-        impl_->parts.push_back(std::make_unique<Partition>(*impl_, i, cfg.partitions));
+        impl_->parts.push_back(std::make_unique<Partition>(*impl_, i));
         impl_->parts.back()->sched.set_owner(i);
     }
     impl_->pool = std::make_unique<WorkerPool>(std::min(cfg.threads, cfg.partitions));
@@ -439,8 +521,7 @@ SimTime Simulation::min_cross_lookahead() const { return impl_->min_cross(); }
 
 SimTime Simulation::partition_distance(PartitionId from, PartitionId to) const {
     if (from >= impl_->parts.size() || to >= impl_->parts.size()) return SimTime::max();
-    if (impl_->dist_dirty) impl_->rebuild_dist();
-    if (!impl_->any_cross) return SimTime::max();
+    impl_->refresh();
     return SimTime::from_ps(impl_->dist_at(from, to));
 }
 
@@ -471,7 +552,7 @@ std::uint64_t Simulation::late_cancels() const {
 std::size_t Simulation::remote_batches_live() const {
     std::size_t n = 0;
     for (const auto& p : impl_->parts)
-        for (const auto& in : p->inbox) n += in.live.size();
+        for (const auto& [sender, box] : p->inbox) n += box.live.size();
     return n;
 }
 
@@ -544,7 +625,7 @@ bool Simulation::cancel(EventHandle h) {
     const std::uint32_t owner = h.owner_partition();
     if (owner >= impl_->parts.size()) return false;
     if (h.remote()) {
-        if (impl_->dist_dirty) impl_->rebuild_dist();
+        impl_->refresh();
         return impl_->parts[owner]->cancel_remote(h, now_, false);
     }
     return impl_->parts[owner]->sched.cancel(h);
@@ -555,7 +636,7 @@ bool Simulation::pending(EventHandle h) const {
     const std::uint32_t owner = h.owner_partition();
     if (owner >= impl_->parts.size()) return false;
     if (h.remote()) {
-        if (impl_->dist_dirty) impl_->rebuild_dist();
+        impl_->refresh();
         return impl_->parts[owner]->remote_pending(h, now_);
     }
     return impl_->parts[owner]->sched.pending(h);
@@ -613,7 +694,7 @@ std::expected<void, Error> Simulation::run_loop(SimTime t, bool to_completion) {
     if (I.running) return std::unexpected(Error::Running);
     if (t < now_) return std::unexpected(Error::PastTime);
     I.running = true;
-    if (I.dist_dirty) I.rebuild_dist();
+    I.refresh();
     if (I.trace_on) I.mod_hash.resize(I.modules.size(), kTraceHashSeed);
 
     const std::size_t P = I.parts.size();
@@ -633,23 +714,37 @@ std::expected<void, Error> Simulation::run_loop(SimTime t, bool to_completion) {
         const std::uint32_t cur = I.parity, prev = cur ^ 1u;
         I.flush_trace();
         // T(p): earliest event p will execute = own queue + messages handed over last window.
+        // Only partitions with a direct link to p can have handed anything over, so this costs
+        // O(cross-partition links), not O(P^2).
         std::int64_t tmin = kInf;
         for (std::size_t p = 0; p < P; ++p) {
             const auto nt = I.parts[p]->sched.next_time();
             std::int64_t v = nt ? nt->ps() : kInf;
-            for (std::size_t s = 0; s < P; ++s) v = std::min(v, I.parts[s]->out[p][prev].min_time.ps());
+            for (const Partition::InEdge& e : I.parts[p]->ins)
+                v = std::min(v, I.parts[e.sp]->out_buf[e.slot][prev].min_time.ps());
             te[p] = v;
             tmin = std::min(tmin, v);
         }
         if (tmin >= bound_ps) break;
         // B(p) = min_q T(q) + D(q,p): nothing can reach p before that.
-        for (std::size_t p = 0; p < P; ++p) {
-            std::int64_t b = bound_ps;
-            if (I.any_cross)
-                for (std::size_t q = 0; q < P; ++q)
-                    if (te[q] != kInf) b = std::min(b, sat_add_ps(te[q], I.dist[q * P + p]));
-            bd[p] = b;
+        if (!I.any_cross) {
+            std::fill(bd.begin(), bd.end(), bound_ps);
+        } else if (I.dist_uniform) {  // every pair is Lmin apart: the old global rule, O(P)
+            std::fill(bd.begin(), bd.end(), std::min(bound_ps, sat_add_ps(tmin, I.lmin)));
+        } else {
+            std::fill(bd.begin(), bd.end(), bound_ps);
+            for (std::size_t q = 0; q < P; ++q) {  // q outer: one contiguous sweep of row q per q
+                const std::int64_t tq = te[q];
+                if (tq == kInf) continue;
+                const std::int64_t* row = &I.dist[q * P];
+                for (std::size_t p = 0; p < P; ++p) {
+                    if (row[p] == kInf) continue;
+                    const std::int64_t v = sat_add_ps(tq, row[p]);
+                    if (v < bd[p]) bd[p] = v;
+                }
+            }
         }
+        ++I.window_id;
         I.pool->run(P, [&, cur, prev](std::size_t i) {
             Partition& p = *I.parts[i];
             p.prologue(cur);
@@ -662,13 +757,15 @@ std::expected<void, Error> Simulation::run_loop(SimTime t, bool to_completion) {
     }
     {  // hand over what the last window produced, then reset the buffers for the next run
         const std::uint32_t cur = I.parity, prev = cur ^ 1u;
+        ++I.window_id;
         I.pool->run(P, [&, cur, prev](std::size_t i) {
             I.parts[i]->prologue(cur);
             I.parts[i]->merge_inbound(prev);
         });
+        ++I.window_id;
         for (auto& p : I.parts)
-            for (auto& bufs : p->out)
-                for (auto& b : bufs) b.clear();
+            for (auto& bufs : p->out_buf)
+                for (auto& b : bufs) b.clear(I.window_id);
         I.parity = 0;
     }
     I.flush_trace();

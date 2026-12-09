@@ -98,8 +98,9 @@ propagated to the target, exactly as for `std::function`). It is deliberately in
 * **Window bound.** Let `T(q)` be the earliest event partition `q` will execute (its queue plus messages
   handed over in the previous window and not yet merged) and `D(q,p)` the smallest total lookahead of any
   non-empty chain of cross-partition links `q -> ... -> p` (`D(p,p)` = shortest cycle through `p`; computed
-  once per link change by Floyd-Warshall over the partition graph with an infinite diagonal, falling back to
-  the global minimum lookahead for every pair above 512 partitions). Nothing can reach `p` before
+  once per structural change by Floyd-Warshall over the partition graph with an infinite diagonal, falling
+  back to the global minimum lookahead for every pair above 512 partitions, where no matrix is built at
+  all). Nothing can reach `p` before
   `B(p) = min_q T(q) + D(q,p)`, so each partition runs all its events in `[T(p), B(p))` independently. The
   partition holding the global minimum always makes progress (`B >= Tmin + Lmin > Tmin`). The former
   rule, every partition in `[Tmin, Tmin + Lmin)`, is the special case `T = Tmin`, `D = Lmin`; the new windows
@@ -121,11 +122,22 @@ propagated to the target, exactly as for `std::function`). It is deliberately in
   unaffected (433 events per partition and window, so the budget never binds; trace hashes unchanged).
   `max_outbox_events()` reports the high-water mark, so a model can check its own fan-out.
 * **One barrier per window.** Outboxes are double-buffered by window parity. Window task of partition `p`:
-  (1) bump the batch ids of the buffers it filled last window and clear the buffers it will fill now;
-  (2) merge every sender's previous-parity buffer addressed to `p` into its own queue; (3) expire stale
-  remote-handle records; (4) `run_before(B(p))`. The caller thread then recomputes `T` and `B` from the
-  queue heads and the buffers' minimum times (O(P^2), all written before the join) and starts the next
-  window. After the loop a final merge drains the last buffers so `post`/`cancel` between runs see every event.
+  (1) clear and re-stamp the buffers it will fill now; (2) merge the previous-parity buffer of every sender
+  that has a link to `p` into its own queue; (3) expire stale remote-handle records; (4) `run_before(B(p))`,
+  bounded by the window event budget. The caller thread then recomputes `T` and `B` and starts the next
+  window. After the loop a final merge drains the last buffers so `post`/`cancel` between runs see every
+  event.
+* **Everything is indexed by partition *pairs that have a link*, not by `P`.** A partition holds one
+  double-buffered outbox per destination partition it links to (`Link::out_slot` caches the index, so
+  `send` needs no lookup beyond the link it already found), an incoming-edge list `{sender, slot}`, and a
+  map of batch tables created on demand per sender that actually sends. Per-window loops are therefore
+  O(cross-partition links): the `T` gather walks incoming edges instead of all `P` senders, and the
+  prologue walks outgoing edges. Only the distance matrix is `P^2` (and only up to 512 partitions), and
+  the `B` sweep is `q`-outer so each row is read contiguously and rows of idle partitions are skipped.
+  Measured (ring of one module per partition, 1001 windows, Release, 8 threads): 36 us/window at P=128,
+  69 at P=256, 189 at P=512, 112 at P=1024 (the uniform fallback), and an empty `Simulation({P,1})` costs
+  about 0.5 kB per partition (P=4096: 2 MB). The earlier P-per-partition layout cost 803 MB to construct
+  at P=1024 and 2.5 ms per window at P=512.
 * `WorkerPool`: persistent threads + caller, dynamic claiming of partition indices, mutex/condvar barrier.
   Results never depend on the task-to-thread mapping. With no cross links the whole run is a single window.
 
@@ -161,7 +173,8 @@ because all of its events are in the past. `remote_batches_live()`/`remote_recor
 tables' occupancy so tests can assert the bound.
 Records expire (a min-heap by event time) once the owning partition's time has passed the event time, so
 memory is bounded by the number of events in flight; expired or released handles fail by generation.
-`Simulation::cancel`/`Simulation::pending` work between runs for remote handles too (outboxes are drained, so
+Batch ids are window numbers, so neither side keeps a per-pair counter that would have to survive a
+structural change. `Simulation::cancel`/`Simulation::pending` work between runs for remote handles too (outboxes are drained, so
 they act on the destination directly under the same rule - the rule is uniform, so `pending(h)` means one
 thing inside and outside a handler). `remote_cancels()` counts successful ones; `remote_cancel_failures()`
 must stay 0 (an anti-message that finds nothing would be a kernel bug), and `late_cancels()` counts
@@ -284,4 +297,8 @@ standard error estimated from the replication means, plus an absolute backstop.
   (per-partition progress without a global barrier) would be the next step.
 * `Message::payload` is a `shared_ptr<const void>` (immutable, shared); large payloads should be pooled by the
   packet layer.
-* Above 512 partitions the exact distance matrix is replaced by the global minimum lookahead.
+* Above 512 partitions the exact distance matrix is replaced by the global minimum lookahead (no `P^2`
+  matrix is built; the window bound is then the old global `Tmin + Lmin` rule, computed in O(P)).
+* Exact per-partition bounds cost one `(min,+)` sweep of the distance matrix per window, i.e. O(P x active
+  partitions). At P = 512 that is about 40 us of the 189 us window; it is the price of windows that are not
+  throttled by the globally tightest link.
