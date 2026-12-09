@@ -1,6 +1,8 @@
 #include "netlab/netmodel/statistics.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace netlab::netmodel {
 
@@ -36,6 +38,16 @@ void Statistic::start(SimTime t) {
     }
 }
 
+void Statistic::merge_from(const Statistic& o) {
+    samples_.merge(o.samples_);
+    if (!vector_ || o.series_.empty()) return;
+    std::vector<std::pair<SimTime, double>> merged;
+    merged.reserve(series_.size() + o.series_.size());
+    std::merge(series_.begin(), series_.end(), o.series_.begin(), o.series_.end(), std::back_inserter(merged),
+               [](const auto& x, const auto& y) { return x.first < y.first; });
+    series_ = std::move(merged);
+}
+
 double Statistic::scalar(SimTime start, SimTime end) const {
     switch (kind_) {
         case StatKind::Sample: return samples_.mean();
@@ -53,19 +65,19 @@ double Statistic::scalar(SimTime start, SimTime end) const {
 Statistic& StatRegistry::add(std::string owner, std::string name, StatKind kind) {
     if (auto* s = find(owner, name)) return *s;
     stats_.push_back(std::make_unique<Statistic>(std::move(owner), std::move(name), kind));
+    const Statistic& s = *stats_.back();
+    index_.emplace(std::pair<std::string_view, std::string_view>{s.owner(), s.name()}, stats_.size() - 1);
     return *stats_.back();
 }
 
 Statistic* StatRegistry::find(std::string_view owner, std::string_view name) {
-    for (auto& s : stats_)
-        if (s->owner() == owner && s->name() == name) return s.get();
-    return nullptr;
+    auto it = index_.find(std::pair{owner, name});
+    return it == index_.end() ? nullptr : stats_[it->second].get();
 }
 
 const Statistic* StatRegistry::find(std::string_view owner, std::string_view name) const {
-    for (const auto& s : stats_)
-        if (s->owner() == owner && s->name() == name) return s.get();
-    return nullptr;
+    auto it = index_.find(std::pair{owner, name});
+    return it == index_.end() ? nullptr : stats_[it->second].get();
 }
 
 std::vector<std::string> StatRegistry::names() const {

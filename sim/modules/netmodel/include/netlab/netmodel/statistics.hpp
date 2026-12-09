@@ -2,6 +2,7 @@
 // Statistics owned by nodes/links: summaries always, sample series on request, written to a
 // results::RunWriter after the run.
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -34,6 +35,10 @@ public:
     void record(SimTime t, double v);
     // Time-average statistics: the signal is 0 from `t` until the first sample (called at run start).
     void start(SimTime t);
+    // Sample statistics only: fold the samples of `o` into this one (summary by Chan's parallel
+    // combination, series merged by time with this statistic's samples first on ties). Used to
+    // publish one OPNET-named statistic fed by two single-writer internal ones.
+    void merge_from(const Statistic& o);
     std::uint64_t count() const { return samples_.count(); }
     const results::SampleStat& samples() const { return samples_; }
     const results::TimeAverage& time_average() const { return ta_; }
@@ -56,11 +61,12 @@ private:
 };
 
 // Registry of statistics with stable pointers. Not thread-safe: fill it before the run; during
-// the run every Statistic is written by exactly one partition.
+// the run every Statistic is written by exactly one partition. add()/find() are O(log n).
 class StatRegistry {
 public:
     // Returns the existing statistic when (owner, name) is already registered.
     Statistic& add(std::string owner, std::string name, StatKind kind);
+    std::size_t size() const { return stats_.size(); }
     Statistic* find(std::string_view owner, std::string_view name);
     const Statistic* find(std::string_view owner, std::string_view name) const;
     const std::vector<std::unique_ptr<Statistic>>& all() const { return stats_; }
@@ -75,6 +81,8 @@ public:
 
 private:
     std::vector<std::unique_ptr<Statistic>> stats_;
+    // (owner, name) -> index into stats_; the views point into the owned Statistic strings.
+    std::map<std::pair<std::string_view, std::string_view>, std::size_t> index_;
 };
 
 }  // namespace netlab::netmodel
