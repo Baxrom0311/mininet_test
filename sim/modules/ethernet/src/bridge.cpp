@@ -344,8 +344,10 @@ void BridgeDispatch::build_port_map() {
         // exit, because all events of one timestamp run in module order and the port MACs are
         // created before the queue module. A shared segment must not be treated as an RSTP
         // point-to-point link.
-        p.full_duplex = attr_int(s.module, "effective operational mode",
-                                 attr_int(s.module, "MAC Parameters.Operational Mode", 1)) != 0;
+        std::int64_t duplex = attr_int(s.module, "effective operational mode", -1);
+        if (duplex < 0)  // the MAC has not published it yet: fall back to the configured value
+            duplex = attr_int(s.module, "MAC Parameters.Operational Mode", 1);
+        p.full_duplex = duplex != 0;
         if (tx) p.link_speed = attr_dbl(tx->module, "data rate", 0.0);
         if (shared_->eth != nullptr)
             p.mac_address = cfg_addr >= 0 ? cfg_addr : shared_->eth->addresses().address_of(s.module).value_or(kUninitAddr);
