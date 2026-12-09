@@ -46,14 +46,25 @@ void RouteApi::set_install_hook(RouteProto proto, std::int64_t source_id, Instal
     md_->fib.register_install_hook(proto, source_id, std::move(hook));
 }
 
-void RouteApi::set_redistribution_sink(RouteProto proto, std::int64_t source_id, RedistSink sink) {
-    if (md_ == nullptr) return;
-    md_->fib.set_redist_sink(proto, source_id, std::move(sink));
+bool RouteApi::register_routing_process(RouteProto proto, std::int64_t source_id) {
+    if (md_ == nullptr) return false;
+    auto self = process::kp::op_pro_self();
+    if (!self) return false;
+    md_->fib.register_routing_process(proto, source_id, *self);
+    return true;
 }
 
-void RouteApi::clear_redistribution_sink(RouteProto proto, std::int64_t source_id) {
+void RouteApi::unregister_routing_process(RouteProto proto, std::int64_t source_id) {
     if (md_ == nullptr) return;
-    md_->fib.clear_redist_sink(proto, source_id);
+    md_->fib.unregister_routing_process(proto, source_id);
+}
+
+RedistInfo* RouteApi::redist_info_of_current_interrupt() {
+    auto ici = process::kp::op_intrpt_ici();
+    if (!ici || *ici == nullptr) return nullptr;
+    auto p = process::kp::op_ici_attr_get_ptr(**ici, "redist info");
+    if (!p) return nullptr;
+    return static_cast<RedistInfo*>(*p);
 }
 
 void RouteApi::set_link_state(std::int32_t iface, bool up) {

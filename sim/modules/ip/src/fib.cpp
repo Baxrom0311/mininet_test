@@ -18,15 +18,30 @@ void Fib::register_install_hook(RouteProto p, std::int64_t source_id, InstallHoo
     hooks_[{p, source_id}] = std::move(h);
 }
 
-void Fib::set_redist_sink(RouteProto p, std::int64_t source_id, RedistSink s) {
-    if (!s) {
-        clear_redist_sink(p, source_id);
-        return;
+void Fib::register_routing_process(RouteProto p, std::int64_t source_id, process::ProHandle handle) {
+    const auto key = std::pair<RouteProto, std::int64_t>{p, source_id};
+    for (RoutingProcess& r : procs_) {
+        if (std::pair<RouteProto, std::int64_t>{r.proto, r.source_id} == key) {
+            r.handle = handle;
+            return;
+        }
     }
-    redist_[{p, source_id}] = std::move(s);
+    // Inserted at the first position whose key is greater, so the walk order is a pure function
+    // of the identities, never of the registration order (spec-ip-routing-core.md 3.4).
+    const auto at = std::find_if(procs_.begin(), procs_.end(), [&key](const RoutingProcess& r) {
+        return std::pair<RouteProto, std::int64_t>{r.proto, r.source_id} > key;
+    });
+    procs_.insert(at, RoutingProcess{p, source_id, handle});
 }
 
-void Fib::clear_redist_sink(RouteProto p, std::int64_t source_id) { redist_.erase({p, source_id}); }
+void Fib::unregister_routing_process(RouteProto p, std::int64_t source_id) {
+    const auto key = std::pair<RouteProto, std::int64_t>{p, source_id};
+    procs_.erase(std::remove_if(procs_.begin(), procs_.end(),
+                                [&key](const RoutingProcess& r) {
+                                    return std::pair<RouteProto, std::int64_t>{r.proto, r.source_id} == key;
+                                }),
+                 procs_.end());
+}
 
 void Fib::touch() {
     const SimTime t = now();
