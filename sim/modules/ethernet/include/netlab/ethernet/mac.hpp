@@ -140,6 +140,12 @@ private:
     SimTime burst_end_time_{};
     std::uint64_t packets_bursted_ = 0;
     bool large_pkt_logged_ = false;
+    // Our kernel orders equal-time events by (priority, source module, sequence) rather than by
+    // OPNET's interrupt generations, so a remote interrupt (a hub's time-0 Deference_Off) can
+    // reach the MAC while it still sits in INIT or START. The state then loops back to itself and
+    // the enter executive must not run a second time.
+    bool init_entered_ = false;
+    bool start_entered_ = false;
 
     std::optional<packet::Ici> ind_ici_;
 

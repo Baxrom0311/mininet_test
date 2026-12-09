@@ -167,6 +167,7 @@ private:
     int return_state_ = 0;  // 0 = idle, 1 = busy (Timer_pr returns there)
     std::uint64_t bpdus_sent_ = 0, bpdus_received_ = 0;
     Stathandle bpdu_rx_, bpdu_tx_, gbpdu_rx_, gbpdu_tx_;
+    bool init_entered_ = false;
 };
 
 }  // namespace netlab::ethernet

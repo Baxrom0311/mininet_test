@@ -129,6 +129,8 @@ bool BridgeProtocolEntity::timer_pending(int code) const {
 // ---- initialisation ---------------------------------------------------------------------------
 
 void BridgeProtocolEntity::init_enter() {
+    if (init_entered_) return;
+    init_entered_ = true;
     shared_ = static_cast<BridgeShared*>(parmem());
     self_ = op_id_self().value_or(process::kInvalidObjId);
     if (shared_ == nullptr) return;

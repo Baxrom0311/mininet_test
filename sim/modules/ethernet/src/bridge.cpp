@@ -245,6 +245,8 @@ bool BridgeDispatch::c_self() const { return intrpt().type == IntrptType::Self; 
 void BridgeDispatch::log(std::string line) const { module().network().log_at(module(), std::move(line)); }
 
 void BridgeDispatch::register_enter() {
+    if (entered_[0]) return;
+    entered_[0] = true;
     self_ = op_id_self().value_or(process::kInvalidObjId);
     node_ = node_of(self_);
     shared_ = std::make_shared<BridgeShared>();
@@ -256,8 +258,16 @@ void BridgeDispatch::register_enter() {
     (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
 }
 
-void BridgeDispatch::wait_enter() { (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0); }
-void BridgeDispatch::init_enter() { (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0); }
+void BridgeDispatch::wait_enter() {
+    if (entered_[1]) return;
+    entered_[1] = true;
+    (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
+}
+void BridgeDispatch::init_enter() {
+    if (entered_[2]) return;
+    entered_[2] = true;
+    (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
+}
 
 void BridgeDispatch::parse_configuration() {
     BridgeConfig& c = shared_->cfg;
@@ -382,7 +392,11 @@ void BridgeDispatch::init_exit() {
     rcv_pksec_ = reg("Bridge.Traffic Received (packets/sec)", OPC_STAT_LOCAL);
 }
 
-void BridgeDispatch::spawn_enter() { (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0); }
+void BridgeDispatch::spawn_enter() {
+    if (entered_[3]) return;
+    entered_[3] = true;
+    (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
+}
 
 void BridgeDispatch::spawn_exit() {
     if (auto h = op_pro_create("bridge_mac_relay_entity_v2", shared_.get())) {

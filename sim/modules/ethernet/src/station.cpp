@@ -54,6 +54,8 @@ void MacInterface::bind(Binder& b) {
 bool MacInterface::c_self() const { return intrpt().type == IntrptType::Self; }
 
 void MacInterface::init_enter() {
+    if (init_entered_) return;
+    init_entered_ = true;
     self_ = op_id_self().value_or(process::kInvalidObjId);
     node_ = node_of(self_);
     shared_ = EthShared::of(module().network());
@@ -70,7 +72,11 @@ void MacInterface::init_exit() {
     if (auto r = op_ima_obj_attr_get(self_, "high dest address", v); r) high_ = v;
 }
 
-void MacInterface::wait_enter() { (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0); }
+void MacInterface::wait_enter() {
+    if (wait_entered_) return;
+    wait_entered_ = true;
+    (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
+}
 
 void MacInterface::wait_exit() {
     auto* net = op_kp_network();

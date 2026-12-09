@@ -45,9 +45,9 @@ const FsmDef& EthernetHub::table() {
             {"wait", "wait", "default", "", "tr_wait"},
             {"dfr_on", "pk_send", "FRM_ARRVL", "", "tr_3"},
             {"dfr_on", "collsn", "RX_BUSY_HIGH", "", "tr_5"},
-            {"dfr_on", "dfr_off", "RX_BUSY_LOW", "", "tr_90"},
+            {"dfr_on", "dfr_off", "RX_BUSY_LOW", "DEC_RX_BUSY", "tr_90"},
             {"dfr_on", "dfr_on", "default", "", "tr_dfr_on"},
-            {"pk_send", "dfr_off", "RX_BUSY_LOW", "", "tr_31"},
+            {"pk_send", "dfr_off", "RX_BUSY_LOW", "DEC_RX_BUSY", "tr_31"},
             {"pk_send", "pk_send", "default", "", "tr_pk_send"},
             {"collsn", "hold", "", "", "tr_30"},
             {"hold", "destroy", "FRM_ARRVL", "", "tr_61"},
@@ -78,6 +78,7 @@ void EthernetHub::bind(Binder& b) {
     b.exec("dfr_off_enter", &EthernetHub::dfr_off_enter);
     b.exec("hold_exit", &EthernetHub::hold_exit);
     b.exec("destroy_enter", &EthernetHub::destroy_enter);
+    b.exec("DEC_RX_BUSY", [this] { if (num_rx_busy_ > 0) --num_rx_busy_; });
     b.cond("SELF", &EthernetHub::c_self);
     b.cond("RX_BUSY_HIGH", &EthernetHub::c_rx_busy_high);
     b.cond("RX_BUSY_LOW", &EthernetHub::c_rx_busy_low);
@@ -98,6 +99,8 @@ bool EthernetHub::c_rx_busy_low_last() const { return c_rx_busy_low() && num_rx_
 bool EthernetHub::c_frm_arrvl() const { return intrpt().type == IntrptType::Stream; }
 
 void EthernetHub::init_enter() {
+    if (init_entered_) return;
+    init_entered_ = true;
     self_ = op_id_self().value_or(process::kInvalidObjId);
     node_ = node_of(self_);
     shared_ = EthShared::of(module().network());
@@ -192,7 +195,11 @@ void EthernetHub::init_exit() {
     burst_ = BurstStatus::Off;
 }
 
-void EthernetHub::init2_enter() { (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0); }
+void EthernetHub::init2_enter() {
+    if (init2_entered_) return;
+    init2_entered_ = true;
+    (void)op_intrpt_schedule_self(op_sim_time().value_or(SimTime{}), 0);
+}
 
 void EthernetHub::init2_exit() {
     if (shared_ == nullptr) return;

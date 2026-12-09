@@ -160,6 +160,7 @@ private:
     ObjId node_ = process::kInvalidObjId;
     ProHandle relay_{}, bpe_{};
     Stathandle dropped_, gdropped_, rcv_bitsec_, rcv_pksec_;
+    bool entered_[4] = {false, false, false, false};  // register, wait, init, spawn
 };
 
 // ---- bridge_mac_relay_entity_v2 ---------------------------------------------------------------

@@ -79,6 +79,7 @@ private:
     SimTime time_busy_start_{};
     bool optimization_ = false;
     BurstStatus burst_ = BurstStatus::Off;
+    bool init_entered_ = false, init2_entered_ = false;
 
     Stathandle rcv_bitsec_, rcv_pksec_, fwd_bitsec_, fwd_pksec_, util_, coll_;
 };

@@ -48,6 +48,7 @@ private:
     std::vector<std::int64_t> destinations_;
     bool destinations_loaded_ = false;
     std::uint64_t sent_ = 0, received_ = 0;
+    bool init_entered_ = false, wait_entered_ = false;
 };
 
 class EthSink final : public Process {

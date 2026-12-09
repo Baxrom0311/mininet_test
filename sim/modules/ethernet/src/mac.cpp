@@ -178,6 +178,8 @@ void EthernetMac::register_statistics() {
 }
 
 void EthernetMac::init_enter() {
+    if (init_entered_) return;
+    init_entered_ = true;
     self_ = op_id_self().value_or(process::kInvalidObjId);
     node_ = node_of(self_);
     shared_ = EthShared::of(module().network());
@@ -253,7 +255,8 @@ void EthernetMac::init_exit() {
 }
 
 void EthernetMac::start_enter() {
-    if (mode_ == OpMode::NotConnected) return;
+    if (start_entered_ || mode_ == OpMode::NotConnected) return;
+    start_entered_ = true;
     next_transmission_ = SimTime{};
 
     if (auto rx = in_stream_from_transceiver(self_)) {
