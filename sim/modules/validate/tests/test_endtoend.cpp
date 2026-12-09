@@ -144,6 +144,19 @@ TEST_CASE("a case can take its model from an .nlm file on disk", "[validate][e2e
     REQUIRE(r.has_value());
     expect_pass(*r);
 
+    SECTION("a runner may hand over a derived number instead of a statistic") {
+        // Some analytic references need a quantity that is not a statistic of the model (the load
+        // actually offered to a shared medium, say). A runner can put it in RunOutcome::derived,
+        // and that takes precedence over the run directory.
+        RunOutcome o;
+        o.seed = base.seeds.front();
+        o.dir = keep.work_dir / base.id / ("seed-" + std::to_string(base.seeds.front()));
+        o.derived[base.stats[1].key.to_string()] = 42.0;
+        auto m = measure_run(base, o);
+        REQUIRE(m.has_value());
+        CHECK(m->at(base.stats[1].key.to_string()) == 42.0);                         // handed over
+        CHECK_THAT(m->at(base.stats[0].key.to_string()), WithinRel(100000.0, 1e-9));  // read from disk
+    }
     SECTION("a missing .nlm file is reported, not ignored") {
         ValidationCase missing = from_file;
         missing.model.nlm_path = (keep.work_dir / "no-such-model.nlm").string();

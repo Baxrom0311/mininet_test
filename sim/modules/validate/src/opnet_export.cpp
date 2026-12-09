@@ -5,6 +5,7 @@
 #include <cmath>
 #include <fstream>
 #include <ios>
+#include <span>
 #include <sstream>
 
 namespace netlab::validate {

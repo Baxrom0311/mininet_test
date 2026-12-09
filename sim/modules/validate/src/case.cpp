@@ -66,8 +66,16 @@ Result<void> ValidationCase::validate() const {
         if (!keys.insert(k).second) return fail(Errc::InvalidArgument, "case '" + id + "' lists '" + k + "' twice");
         if (s.key.owner.empty() || s.key.name.empty())
             return fail(Errc::InvalidArgument, "case '" + id + "': statistic with an empty owner or name");
+        // The statistic key is a single '|'-separated token in reference files and reports, and a
+        // quoted token in reference files, so these three characters would make a case's own data
+        // unparseable.
         if (s.key.owner.find('|') != std::string::npos || s.key.name.find('|') != std::string::npos)
             return fail(Errc::InvalidArgument, "case '" + id + "': statistic owner/name must not contain '|'");
+        if (s.key.owner.find('"') != std::string::npos || s.key.name.find('"') != std::string::npos)
+            return fail(Errc::InvalidArgument, "case '" + id + "': statistic owner/name must not contain '\"'");
+        if (s.key.owner.find_first_of("\r\n") != std::string::npos ||
+            s.key.name.find_first_of("\r\n") != std::string::npos)
+            return fail(Errc::InvalidArgument, "case '" + id + "': statistic owner/name must be one line");
         if (!s.band.declared())
             return fail(Errc::InvalidArgument, "case '" + id + "': statistic '" + k + "' has no equivalence band");
         if (s.band.absolute < 0 || s.band.relative < 0)

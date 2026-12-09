@@ -294,7 +294,21 @@ A case that cannot run yet is written anyway, with `state = Pending` and a `bloc
 it waits for; it appears in every report as `no-reference` with the reason, and its description must
 say how to enable it. That is what the two pending cases are.
 
-## 9. Reports and CI
+## 9. Relationship to the command-line front end
+
+The harness never shells out to a simulator binary. It links the engine directly and drives it
+through the same sequence a front end would: load or build the model, instantiate it, partition it,
+attach it to a kernel, run it, write a results run directory. The runner's only contract is that run
+directory, which is what keeps the two independent.
+
+`netlab_cli` does not exist on this branch yet, so the three built-in runners perform that sequence
+themselves (`src/runner.cpp`). When the CLI module lands with a `run(model, seed, config) -> run
+directory` entry point, the right change is to replace the bodies of those runners with a call to
+it and to delete the duplicated sequence - not to add a new layer. The `nlm` runner is already
+shaped like that call: a path, a scenario, a seed and a thread/partition count in, a run directory
+out. No case definition, no reference file and no test has to change when that happens.
+
+## 10. Reports and CI
 
 `netlab-validate run [case...]` prints a text report and can also write:
 
@@ -313,7 +327,7 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-## 10. Known gaps
+## 11. Known gaps
 
 * No `opnet.ref` exists: nothing is validated against the real simulator yet (section 5).
 * The export parsers are unverified against real converter output (section 5).
