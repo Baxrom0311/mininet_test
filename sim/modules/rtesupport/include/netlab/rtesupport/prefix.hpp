@@ -19,6 +19,8 @@ enum class Family : std::uint8_t { Ipv4 = 0, Ipv6 = 1 };
 inline constexpr std::size_t kNumFamilies = 2;
 inline constexpr unsigned family_bits(Family f) { return f == Family::Ipv4 ? 32u : 128u; }
 
+struct Address;
+
 struct Prefix {
     Family family = Family::Ipv4;
     netaddr::Ipv4Address a4{};
@@ -65,6 +67,8 @@ struct Prefix {
     }
     bool contains(netaddr::Ipv4Address a) const { return family == Family::Ipv4 && as_v4().contains(a); }
     bool contains(const netaddr::Ipv6Address& a) const { return family == Family::Ipv6 && as_v6().contains(a); }
+    // The family-generic form: false for an address of the other family or an invalid one.
+    bool contains_address(const Address& a) const;
 
     std::string to_string() const {
         if (family == Family::Ipv4) return a4.to_string() + "/" + std::to_string(len);
@@ -116,6 +120,11 @@ struct Address {
     }
     friend bool operator==(const Address& a, const Address& b) { return (a <=> b) == std::strong_ordering::equal; }
 };
+
+inline bool Prefix::contains_address(const Address& a) const {
+    if (a.family != family || !a.valid()) return false;
+    return family == Family::Ipv4 ? contains(a.a4) : contains(a.a6);
+}
 
 // The natural (classful) network of an IPv4 address, and whether the address is classful, i.e.
 // is the network address of its own class (spec 10.4).

@@ -2,6 +2,7 @@
 // after the finding it reproduces and would fail on the code as it stood before the fix.
 #include <catch2/catch_test_macros.hpp>
 
+#include "netlab/rtesupport/connected.hpp"
 #include "netlab/rtesupport/otable.hpp"
 #include "rtefix.hpp"
 
@@ -241,6 +242,94 @@ TEST_CASE("regression: a withdrawn connected route carries no source object") {
     for (const Injected& i : f.injected()) {
         if (i.type == RedistType::Withdraw) CHECK(i.entry.src_obj == nullptr);
     }
+}
+
+namespace {
+
+// A table plus a real `ip::IfaceTable` and a static route table, wired the way the control-plane
+// process wires them, so that `iface_link_event` can be driven.
+struct LinkHarness {
+    ip::IfaceTable ifaces;
+    StaticRouteTable statics;
+    std::unique_ptr<CommonRouteTable> table;
+
+    LinkHarness() {
+        TableConfig cfg;
+        cfg.node_name = "router";
+        table = std::make_unique<CommonRouteTable>(cfg);
+        table->set_static_table(&statics);
+    }
+    void add_iface(std::string name, std::string_view a, unsigned len, std::int32_t row) {
+        ip::Iface f;
+        f.name = std::move(name);
+        f.primary.addr = a4(a);
+        f.primary.prefix = Ipv4Prefix{f.primary.addr, len};
+        f.has_address = true;
+        f.addr_index = row;
+        f.config_row = row;
+        (void)ifaces.add(f);
+    }
+    void wire() { table->set_iface_view(make_iface_view(ifaces)); }
+};
+
+}  // namespace
+
+TEST_CASE("regression: flapping the link that resolves a static route keeps one next hop") {
+    // The resolver's withdrawal moved the static row back to the unresolved list but left its FIB
+    // entry in place, so the recovery's re-install hit insertion case 2 and appended the SAME next
+    // hop again, once per flap and for ever.
+    LinkHarness h;
+    h.add_iface("IF0", "10.0.0.1", 24, 0);
+    h.add_iface("IF1", "10.0.1.1", 24, 1);
+    h.wire();
+    REQUIRE(insert_connected_routes(*h.table, h.ifaces) == 4);
+    const Prefix via = p4("192.168.0.0", 16);
+    REQUIRE(h.table->static_route_add(via, h4("10.0.1.5"), PortInfo{1, 0}, 18));
+    REQUIRE(h.statics.resolved(Family::Ipv4).size() == 1);
+    const RouteEntry* e = h.table->find(via);
+    REQUIRE(e != nullptr);
+    REQUIRE(e->next_hop_list.size() == 1);
+
+    for (int flap = 0; flap < 3; ++flap) {
+        iface_link_event(*h.table, h.ifaces, 1, false, false);
+        // The resolver is gone, so the row is unresolved and its FIB entry is withdrawn.
+        CHECK(h.statics.unresolved(Family::Ipv4).size() == 1);
+        CHECK(h.statics.resolved(Family::Ipv4).empty());
+        CHECK(h.table->find(via) == nullptr);
+        iface_link_event(*h.table, h.ifaces, 1, true, false);
+        CHECK(h.statics.resolved(Family::Ipv4).size() == 1);
+        const RouteEntry* back = h.table->find(via);
+        REQUIRE(back != nullptr);
+        CHECK(back->next_hop_list.size() == 1);
+        CHECK(h.table->hop_count(*back) == 1);
+        CHECK(back->next_hop_list.front().next_hop == h4("10.0.1.5"));
+    }
+}
+
+TEST_CASE("regression: a second route to the static next hop inherits the STATIC flag") {
+    // When the resolver of a static route disappears but another route still resolves its next
+    // hop, the row stays resolved and the new resolver must carry the STATIC flag -- otherwise its
+    // own later withdrawal never re-checks the row.
+    Fixture f;
+    f.add_local(0, "10.0.0.0", 24);
+    f.add_local(1, "10.0.1.0", 24);
+    REQUIRE(f.install(p4("10.0.1.0", 24), h4("10.0.1.1"), RouteProto::DirectlyConnected, 0, 0).ok);
+    REQUIRE(f.table().static_route_add(p4("192.168.0.0", 16), h4("10.0.1.5"), PortInfo{1, 0}, 18));
+    REQUIRE(f.table().find(p4("10.0.1.0", 24))->flag(entry_flag::kStatic));
+    // A less specific route that also covers 10.0.1.5.
+    REQUIRE(f.install(p4("10.0.0.0", 8), h4("10.0.0.2"), RouteProto::Ospf, 110, 1).ok);
+    REQUIRE_FALSE(f.table().find(p4("10.0.0.0", 8))->flag(entry_flag::kStatic));
+
+    REQUIRE(f.table().route_delete(p4("10.0.1.0", 24), routeproc_id(RouteProto::DirectlyConnected)));
+    // The row stayed resolved through the /8, which now carries the flag.
+    CHECK(f.statics().resolved(Family::Ipv4).size() == 1);
+    CHECK(f.table().find(p4("192.168.0.0", 16)) != nullptr);
+    CHECK(f.table().find(p4("10.0.0.0", 8))->flag(entry_flag::kStatic));
+
+    // Withdrawing the /8 now does re-check the row, and its FIB entry goes with it.
+    REQUIRE(f.table().route_delete(p4("10.0.0.0", 8), routeproc_id(RouteProto::Ospf)));
+    CHECK(f.statics().unresolved(Family::Ipv4).size() == 1);
+    CHECK(f.table().find(p4("192.168.0.0", 16)) == nullptr);
 }
 
 }  // namespace netlab::rtesupport::testing

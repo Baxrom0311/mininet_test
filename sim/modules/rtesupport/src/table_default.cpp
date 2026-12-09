@@ -379,17 +379,41 @@ void CommonRouteTable::resolved_routes_check(const RouteEntry& going) {
         return;
     }
     if (going.flag(entry_flag::kStatic) && static_table_ != nullptr) {
-        for (Family f : {Family::Ipv4, Family::Ipv6}) {
-            auto& resolved = static_table_->resolved(f);
-            for (std::size_t i = 0; i < resolved.size();) {
-                StaticEntry* row = resolved[i];
-                if (!resolvable_without_default(row->next_hop)) {
-                    resolved.erase(resolved.begin() + static_cast<std::ptrdiff_t>(i));
-                    static_table_->unresolved(f).push_back(row);
-                    continue;
-                }
+        // Only the removed entry's own address family is scanned, and only the rows whose next hop
+        // fell under the removed prefix are candidates (spec 10.5).
+        const Family f = going.dest_prefix.family;
+        auto& resolved = static_table_->resolved(f);
+        std::vector<StaticEntry*> demote;
+        for (std::size_t i = 0; i < resolved.size();) {
+            StaticEntry* row = resolved[i];
+            if (!going.dest_prefix.contains_address(row->next_hop)) {
                 ++i;
+                continue;
             }
+            // A row whose next hop is Null0 or undefined was never resolved through a route, so
+            // neither branch applies to it.
+            if (!row->next_hop.valid()) {
+                ++i;
+                continue;
+            }
+            const RouteEntry* alt = lpm(row->next_hop);
+            if (alt == nullptr || alt->dest_prefix.is_default() || alt->flag(entry_flag::kCandidateDefault)) {
+                // The rows are collected first: withdrawing their FIB entries re-enters this
+                // function, and it must see a consistent list.
+                resolved.erase(resolved.begin() + static_cast<std::ptrdiff_t>(i));
+                demote.push_back(row);
+                continue;
+            }
+            // Another route resolves the next hop: it inherits the STATIC flag, so that its own
+            // later withdrawal re-runs this check for the row.
+            const_cast<RouteEntry*>(alt)->set_flag(entry_flag::kStatic);
+            ++i;
+        }
+        for (StaticEntry* row : demote) {
+            static_table_->unresolved(f).push_back(row);
+            // The row's FIB entry is withdrawn through the one-next-hop entry point of spec 8.1,
+            // so the recovery path re-creates it instead of appending a duplicate next hop to it.
+            (void)entry_delete(row->dest_prefix, row->next_hop, routeproc_id(RouteProto::Static));
         }
     }
     if (going.flag(entry_flag::kDefault) || going.flag(entry_flag::kDefaultNetwork)) {

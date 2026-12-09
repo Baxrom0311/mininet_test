@@ -1460,7 +1460,34 @@ and the mirror operation runs on every *deletion*: `resolved_routes_check` asks,
 is about to disappear, whether it was resolving a static route or a default route (the entry's
 STATIC / DEFAULT flags say so) and moves the dependents back to the unresolved lists.
 VERIFIED [ip_cmn_rte_table.ex.c, the four check functions and the two flag tests at the head of
-`resolved_routes_check`]. **Both** checks short-circuit on a VRF table, not only the deletion one,
+`resolved_routes_check`].
+
+The static half of the deletion check is more than a list move, and an implementation that only
+moves the row leaks a duplicate next hop on every flap:
+
+```
+resolved_static_routes_check(table, gone):
+    family = family of gone.dest_prefix                     # only this family is scanned
+    temp = []
+    for each row in static_table.resolved_static_route_lists[family]:    # in list order
+        if not gone.dest_prefix contains row.next_hop: continue
+        if row.next_hop is Null0 or INVALID: continue        # it was never resolved by a route
+        alt = lookup(table, row.next_hop)
+        if alt not found or alt is a default:                # mask length 0
+            remove row from the resolved list; append row to temp
+        else:
+            set alt's STATIC flag                            # the new resolver inherits it
+    for each row in temp:                                    # only after the scan: the deletes recurse
+        append row to static_table.unresolved_static_route_lists[family]
+        entry_delete(table, row.dest_prefix, row.next_hop, Static)      # the 8.1 entry point
+```
+
+VERIFIED [ip_cmn_rte_table.ex.c, the resolved-static-routes check: the containment pre-filter, the
+temporary list that keeps the recursion safe, the `else` arm that re-flags the alternative route,
+and the entry-delete call that withdraws the row's forwarding entry]. Withdrawing the forwarding
+entry is what makes the recovery path of 11.3 re-*create* the route: without it the re-install
+finds the prefix still owned by `Static` at the same administrative distance and insertion case 2
+appends the same next hop a second time, once per flap, unbounded. **Both** checks short-circuit on a VRF table, not only the deletion one,
 and the addition check also skips the static sub-check when the node has no static table and skips
 the default sub-check for IPv6 and for an empty unresolved list. VERIFIED [ip_cmn_rte_table.ex.c,
 the guards at the head of `unresolved_routes_check`].
