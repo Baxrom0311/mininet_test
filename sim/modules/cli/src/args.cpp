@@ -223,6 +223,14 @@ bool StatPattern::matches(std::string_view owner_text, std::string_view name_tex
 
 std::string StatPattern::to_string() const { return owner + ":" + name; }
 
+bool stat_matches(const StatPattern& p, std::string_view owner, std::string_view name) {
+    if (!glob_match(p.name, name)) return false;
+    if (glob_match(p.owner, owner)) return true;
+    const bool plain = p.owner.find_first_of("*?") == std::string::npos;
+    return plain && owner.size() > p.owner.size() && owner.starts_with(p.owner) &&
+           owner[p.owner.size()] == '.';
+}
+
 std::string format_options(std::span<const OptionSpec> specs) {
     std::vector<std::string> left;
     left.reserve(specs.size());

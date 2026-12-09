@@ -81,12 +81,19 @@ finite, non-negative and fit the int64 picosecond clock (≈ 9.2·10⁶ s).
 
 `SEL` is `OWNER:NAME`, both shell-style globs over the whole string (`*` any run, `?` one
 character). Without a colon the whole text is the name pattern and the owner pattern is `*`; an
-empty side means `*`. Owners are `<node>.<module>` (`n1.proc`), `<node>.<module>.channel [k]` or
-a link name. Examples: `--stats '*:*'` (everything), `--stats 'n1.proc:*'`,
+empty side means `*`. As a shorthand, an owner pattern without wildcards also matches every
+owner that extends it by a dot, so `n1` selects all statistics of node `n1`'s modules and
+channels. Owners are `<node>.<module>` (`n1.proc`), `<node>.<module>.channel [k]` or a link
+name. Examples: `--stats '*:*'` (everything), `--stats 'n1.proc:*'`, `--stats 'n1.*:*Delay*'`,
 `--stats '*:Traffic Sink.End-to-End Delay (sec)'`.
 
-The scenario's own statistic selections (`StatSelection` in the model) are applied first;
-`--stats` adds to them.
+The same syntax selects rows in `netlab stats --filter`. A `--stats` selection that matches no
+statistic is reported as a warning on stderr (it is almost always a typo) and the run continues.
+
+The scenario's own statistic selections (`StatSelection` in the model) are applied first, by
+`netmodel::instantiate` and with netmodel's own exact/`*`/owner-prefix rule; `--stats` adds to
+them and is matched by the CLI after the network is attached, so a glob behaves the same way in
+every option of the tool.
 
 Progress lines look like `netlab: t=0.4s 40.0% events=1234` and are emitted after every
 one-hundredth of the duration. They are produced by stepping the kernel at those simulation

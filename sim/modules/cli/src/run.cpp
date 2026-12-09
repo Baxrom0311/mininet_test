@@ -174,7 +174,6 @@ Result<RunOutcome> execute_run(const model::Model& m, const RunOptions& opt, con
     if (!inst) return fail(map_netmodel(inst.error().code), "instantiate: " + inst.error().message);
     netmodel::Network& net = *inst->network;
 
-    for (const auto& s : opt.stats) net.request_vectors(s.owner, s.name);
     if (opt.trace) net.enable_trace(true);
 
     const auto assignment = netmodel::partition_network(net, opt.partitions);
@@ -187,6 +186,21 @@ Result<RunOutcome> execute_run(const model::Model& m, const RunOptions& opt, con
     kernel::Simulation sim(kcfg);
     if (auto r = net.attach(sim, assignment); !r)
         return fail(map_netmodel(r.error().code), "attach: " + r.error().message);
+
+    // --stats is applied here, after attach() has registered every statistic, because the CLI
+    // matches the selections itself: the same glob syntax as `netlab stats --filter`, rather
+    // than netmodel's exact/`*`/owner-prefix rule, so one spelling works everywhere. A selection
+    // that matches nothing is almost always a typo, so it is reported instead of silently
+    // collecting no series.
+    for (const auto& sel : opt.stats) {
+        std::size_t matched = 0;
+        for (const auto& st : net.stats().all())
+            if (stat_matches(sel, st->owner(), st->name())) {
+                st->enable_vector(true);
+                ++matched;
+            }
+        if (matched == 0) io.err << "netlab: warning: --stats '" << sel.to_string() << "' matches no statistic\n";
+    }
 
     SimTime interval{};
     if (opt.progress) interval = SimTime::from_ps(std::max<std::int64_t>(1, out.duration.ps() / 100));

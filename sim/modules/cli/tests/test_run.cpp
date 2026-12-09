@@ -186,6 +186,36 @@ TEST_CASE("--stats selects sample series") {
     CHECK(vec->at(0).second == Approx(kDelayS).epsilon(1e-12));
 }
 
+TEST_CASE("--stats takes globs and the owner-prefix shorthand, and warns when nothing matches") {
+    TempDir tmp("run_stats_glob");
+    const auto model_path = write_model(chain_model(0.1, 1024, 7, 1.0), tmp / "chain.nlm");
+
+    // A wildcard inside the owner.
+    const auto glob = run_cli({"run", model_path, "--out", (tmp / "a").string(), "--stats", "n1.*:*Delay*"});
+    CAPTURE(glob.err);
+    REQUIRE(glob.code == cli::ExitCode::Ok);
+    auto a = results::RunReader::open((tmp / "a").string());
+    REQUIRE(a.has_value());
+    REQUIRE(a->vectors().size() == 1);
+    CHECK(a->vectors().front().name == "Traffic Sink.End-to-End Delay (sec)");
+
+    // The owner shorthand: a node name selects every statistic of its modules and channels.
+    const auto prefix = run_cli({"run", model_path, "--out", (tmp / "b").string(), "--stats", "n1:*"});
+    REQUIRE(prefix.code == cli::ExitCode::Ok);
+    auto b = results::RunReader::open((tmp / "b").string());
+    REQUIRE(b.has_value());
+    CHECK(b->vectors().size() > 1);
+    for (const auto& v : b->vectors()) CHECK(v.owner.starts_with("n1"));
+
+    // A selection that matches nothing is a warning on stderr, not a silent no-op.
+    const auto miss = run_cli({"run", model_path, "--out", (tmp / "c").string(), "--stats", "nosuchnode:*"});
+    CHECK(miss.code == cli::ExitCode::Ok);
+    CHECK(miss.err.find("warning: --stats 'nosuchnode:*' matches no statistic") != std::string::npos);
+    auto c = results::RunReader::open((tmp / "c").string());
+    REQUIRE(c.has_value());
+    CHECK(c->vectors().empty());
+}
+
 TEST_CASE("a non-empty output directory is refused unless --force") {
     TempDir tmp("run_force");
     const auto model_path = write_model(chain_model(0.1, 1024, 7, 0.2), tmp / "chain.nlm");

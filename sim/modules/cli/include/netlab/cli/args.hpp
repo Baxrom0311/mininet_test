@@ -80,6 +80,12 @@ struct StatPattern {
     std::string to_string() const;
 };
 
+// True when `p` selects the statistic (owner, name): the two globs match, or - as a
+// convenience taken from netmodel's own selection rule - the owner pattern has no wildcard and
+// is a dot-separated prefix of the owner, so "n1" selects every statistic of node n1's modules
+// and channels.
+bool stat_matches(const StatPattern& p, std::string_view owner, std::string_view name);
+
 // Renders an option table for --help, aligned, in the order of `specs`.
 std::string format_options(std::span<const OptionSpec> specs);
 

@@ -62,8 +62,9 @@ struct Selection {
     std::vector<StatPattern> filters;
     bool matches(std::string_view owner, std::string_view name) const {
         if (filters.empty()) return true;
+        // stat_matches, not StatPattern::matches: the same selection syntax as `run --stats`.
         return std::any_of(filters.begin(), filters.end(),
-                           [&](const StatPattern& p) { return p.matches(owner, name); });
+                           [&](const StatPattern& p) { return stat_matches(p, owner, name); });
     }
 };
 

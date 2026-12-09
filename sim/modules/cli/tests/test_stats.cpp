@@ -134,6 +134,9 @@ TEST_CASE("--filter selects by owner and name globs") {
     CHECK(std::count(some.out.begin(), some.out.end(), '\n') == 3);  // header + alpha + beta
     CHECK(std::count(one.out.begin(), one.out.end(), '\n') == 2);
     CHECK(std::count(none.out.begin(), none.out.end(), '\n') == 1);  // header only
+    // The owner shorthand of `run --stats` works here too.
+    const auto prefix = run_cli({"stats", dir, "--format", "csv", "--filter", "owner:*"});
+    CHECK(std::count(prefix.out.begin(), prefix.out.end(), '\n') == 5);
     // Several --filter options are a union.
     const auto two = run_cli({"stats", dir, "--format", "csv", "--filter", "*:alpha", "--filter", "*:beta"});
     CHECK(std::count(two.out.begin(), two.out.end(), '\n') == 3);
