@@ -132,10 +132,18 @@ two modules are split across partitions; a model that respects the rule (cancel 
 partition-invariant, which the ring workload with held-and-cancelled tokens verifies for 1..12 partitions.
 
 Mechanics: the sender keeps a record per outstanding remote event (`{dest, event time, batch, index}`; the handle is `{record slot, generation, sender | kRemoteHandleBit}`). Each (sender, destination)
-pair numbers its non-empty outbox buffers consecutively (*batches*); the destination keeps, per sender, a
-deque of batches with the queue handles it obtained at merge time, pruned once all events of a batch lie in
-the past. Cancelling an event that is still in the open buffer marks it dead; otherwise an `AntiMessage{batch,
-index}` travels in the next buffer and resolves at the destination in O(1) to a local `Scheduler::cancel`.
+pair numbers its non-empty outbox buffers consecutively (*batches*); the destination keeps, per sender, the
+live batches with the queue handles it obtained at merge time, in a map keyed by batch id plus a min-heap by
+the batch's largest event time. A batch is released as soon as **its own** events all lie in the past, in
+`max_time` order and independently of the other batches: releasing only the oldest batch (a queue pruned from
+the front) lets one far-future event - a long remote timer, or the documented "never" event at
+`SimTime::max()` - pin every batch behind it, which grows the table with the length of the run instead of
+with the events in flight (regression test: 2000 windows behind one never-event keep <= 8 batches alive,
+2000 before the fix). Cancelling an event that is still in the open buffer marks it dead; otherwise an
+`AntiMessage{batch, index}` travels in the next buffer and resolves at the destination by one map lookup to
+a local `Scheduler::cancel`; a batch that has already been released answers "not pending", which is correct
+because all of its events are in the past. `remote_batches_live()`/`remote_records_live()` expose both
+tables' occupancy so tests can assert the bound.
 Records expire (a min-heap by event time) once the owning partition's time has passed the event time, so
 memory is bounded by the number of events in flight; expired or released handles fail by generation.
 `Simulation::cancel`/`Simulation::pending` work between runs for remote handles too (outboxes are drained, so

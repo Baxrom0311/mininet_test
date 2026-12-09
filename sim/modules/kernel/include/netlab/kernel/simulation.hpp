@@ -130,6 +130,10 @@ public:
     // A model whose results must not depend on the partitioning can assert this stays 0: every
     // refusal here is a cancellation that would have succeeded had both modules shared a partition.
     std::uint64_t late_cancels() const;
+    // Diagnostics for the cross-partition bookkeeping; both must stay O(events in flight),
+    // independently of how long the simulation runs.
+    std::size_t remote_batches_live() const;   // batches of handed-over events still referenced
+    std::size_t remote_records_live() const;   // outstanding remote handles
 
 private:
     friend class Context;

@@ -4,7 +4,7 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
-#include <deque>
+#include <map>
 #include <functional>
 #include <optional>
 #include <utility>
@@ -86,12 +86,41 @@ struct RemoteExpiry {
     std::uint32_t slot;
     std::uint32_t gen;
 };
-// Destination-side table of handed-over remote events of one sender: batches with dense ids, so
-// an AntiMessage resolves in O(1) to a queue handle.
+// Destination-side table of handed-over remote events of one sender. Each non-empty outbox buffer
+// becomes one batch, keyed by the id both sides count independently, so an AntiMessage{batch,index}
+// resolves to a queue handle by one lookup. A batch is dropped as soon as all its events lie in the
+// past (they have run or been cancelled, and the cancellation rule guarantees no anti-message can
+// still refer to them). Batches are dropped in *max_time* order, not in id order: a single event far
+// in the future - a long remote timer, or the "never" idiom at SimTime::max() - must not keep the
+// batches behind it alive, or the table would grow with the length of the run.
 struct Batch {
-    std::uint64_t id = 0;
     SimTime max_time{};
     std::vector<EventHandle> handles;  // invalid for entries that were dead on arrival
+};
+struct BatchRelease {  // min-heap entry by max_time
+    SimTime max_time;
+    std::uint64_t id;
+};
+struct InBox {
+    std::map<std::uint64_t, Batch> live;  // ordered by batch id (deterministic iteration)
+    std::vector<BatchRelease> release;    // min-heap over live batches by max_time
+    std::uint64_t next_id = 0;
+
+    static bool later(const BatchRelease& a, const BatchRelease& b) { return a.max_time > b.max_time; }
+    void add(Batch&& b) {
+        const std::uint64_t id = next_id++;
+        release.push_back(BatchRelease{b.max_time, id});
+        std::push_heap(release.begin(), release.end(), later);
+        live.emplace(id, std::move(b));
+    }
+    void drop_past(SimTime now) {
+        while (!release.empty() && release.front().max_time < now) {
+            const std::uint64_t id = release.front().id;
+            std::pop_heap(release.begin(), release.end(), later);
+            release.pop_back();
+            live.erase(id);
+        }
+    }
 };
 
 struct Simulation::Impl {
@@ -136,8 +165,7 @@ struct Partition {
     std::vector<RemoteRec> rrecs;            // sender side: remote-handle records
     std::vector<std::uint32_t> rfree;
     std::vector<RemoteExpiry> rexp;          // min-heap by deadline
-    std::vector<std::deque<Batch>> batches;  // destination side: [sender]
-    std::vector<std::uint64_t> batch_in;     // destination side: next batch id expected per sender
+    std::vector<InBox> inbox;                // destination side: [sender]
     std::vector<TraceRecord> tbuf;
     std::uint64_t traced = 0;
     std::uint64_t remote_cancels = 0;
@@ -145,7 +173,7 @@ struct Partition {
     std::uint64_t late_cancels = 0;
 
     Partition(Simulation::Impl& i, PartitionId pid, std::size_t nparts)
-        : impl(i), id(pid), out(nparts), batch_no(nparts, 0), batches(nparts), batch_in(nparts, 0) {}
+        : impl(i), id(pid), out(nparts), batch_no(nparts, 0), inbox(nparts) {}
 
     void deliver(ModuleId to, const Message& msg) {
         if (impl.trace_on) trace(to);
@@ -240,9 +268,9 @@ struct Partition {
 
     // ---- destination side --------------------------------------------------------------------
     bool cancel_merged(PartitionId s, std::uint64_t batch, std::uint32_t index) {
-        auto& dq = batches[s];
-        if (dq.empty() || batch < dq.front().id || batch > dq.back().id) return false;
-        const Batch& b = dq[static_cast<std::size_t>(batch - dq.front().id)];
+        const auto it = inbox[s].live.find(batch);
+        if (it == inbox[s].live.end()) return false;  // all its events are in the past
+        const Batch& b = it->second;
         return index < b.handles.size() && sched.cancel(b.handles[index]);
     }
 
@@ -261,11 +289,10 @@ struct Partition {
         const SimTime now = sched.now();
         for (std::size_t s = 0; s < impl.parts.size(); ++s) {
             OutBuf& buf = impl.parts[s]->out[id][prev];
-            auto& dq = batches[s];
-            while (!dq.empty() && dq.front().max_time < now) dq.pop_front();  // all executed: stale
+            InBox& in = inbox[s];
+            in.drop_past(now);
             if (!buf.events.empty()) {
                 Batch b;
-                b.id = batch_in[s]++;
                 b.handles.reserve(buf.events.size());
                 for (Outgoing& o : buf.events) {
                     if (o.dead) {
@@ -277,7 +304,7 @@ struct Partition {
                     b.handles.push_back(*r);
                     if (o.key.time > b.max_time) b.max_time = o.key.time;
                 }
-                dq.push_back(std::move(b));
+                in.add(std::move(b));
             }
             for (const AntiMessage& a : buf.cancels)
                 if (!cancel_merged(static_cast<PartitionId>(s), a.batch, a.index)) ++anti_failures;
@@ -428,6 +455,20 @@ std::uint64_t Simulation::remote_cancel_failures() const {
 std::uint64_t Simulation::late_cancels() const {
     std::uint64_t n = 0;
     for (const auto& p : impl_->parts) n += p->late_cancels;
+    return n;
+}
+
+std::size_t Simulation::remote_batches_live() const {
+    std::size_t n = 0;
+    for (const auto& p : impl_->parts)
+        for (const auto& in : p->inbox) n += in.live.size();
+    return n;
+}
+
+std::size_t Simulation::remote_records_live() const {
+    std::size_t n = 0;
+    for (const auto& p : impl_->parts)
+        for (const auto& r : p->rrecs) n += r.live ? 1 : 0;
     return n;
 }
 

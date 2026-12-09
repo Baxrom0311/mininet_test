@@ -278,3 +278,36 @@ TEST_CASE("a shorter chain of links makes a remote event cancellable later than 
     CHECK(got == 0);
     CHECK(sim.remote_cancel_failures() == 0);
 }
+
+TEST_CASE("a far-future remote event does not pin the destination's batch table") {
+    // The destination keeps, per sender, the queue handles of every batch of remote events it
+    // merged, so an anti-message can find its event. Those batches must be released as soon as
+    // all their events have run - independently of each other. One "never" event (the documented
+    // SimTime::max() idiom) or a long remote timer must not keep every later batch alive.
+    for (bool with_never : {false, true}) {
+        Simulation sim({2, 2});
+        ModuleId b = 0;
+        int got = 0;
+        auto a = *sim.add_module(0, [&](Context& ctx, const Message& m) {
+            if (m.kind == 0) {  // one remote event per window, for 2000 windows
+                (void)ctx.send(b, us(20), msg(1));
+                if (ctx.now() < us(20000)) (void)ctx.schedule_self(us(10), msg(0));
+            }
+        });
+        b = *sim.add_module(1, [&](Context&, const Message&) { ++got; });
+        REQUIRE(sim.connect(a, b, us(10)));
+        REQUIRE(sim.connect(b, a, us(10)));  // back link, so the sender is paced
+        if (with_never) {  // a "never" event in the first batch: it can never be released
+            auto far = *sim.add_module(0, [&](Context& ctx, const Message&) { (void)ctx.send(b, SimTime::max(), msg(1)); });
+            REQUIRE(sim.connect(far, b, us(10)));
+            REQUIRE(sim.post(far, SimTime{}, msg()));
+        }
+        REQUIRE(sim.post(a, SimTime{}, msg()));
+        REQUIRE(sim.run_until(us(21000)));
+        CHECK(got == 2001);  // the never-event is unreachable by any run
+        CHECK(sim.windows_executed() > 1000);
+        // at most the batches of events still in flight (plus the one pinned by the never-event)
+        CHECK(sim.remote_batches_live() <= 8);
+        CHECK(sim.remote_records_live() <= 8);
+    }
+}
