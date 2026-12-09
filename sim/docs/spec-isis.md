@@ -751,18 +751,39 @@ router that stops being DIS is back on the slow hello rate.
     If the interface has **no** neighbour yet the PDU is simply destroyed — a point-to-point IIH
     never creates a neighbour; only an ISH does. Otherwise the single neighbour at the head of the
     list is invoked with that code and takes ownership of the PDU;
-  * anything else → `isis_interface_fsm_message_received(pdu)`, which routes the PDU to the
-    neighbour FSM of the sender (LSP/CSNP/PSNP handling, §12).
+  * anything else → `isis_interface_fsm_message_received(pdu)`;
 * `Waiting`, `DIS`, `DIS-Other` (all three call `isis_interface_fsm_lan_message_process`):
   * any IIH type → `isis_interface_lan_iih_pdu_rcvd` (§7.2);
   * anything else → `isis_interface_fsm_message_received(pdu)`.
 
-`isis_interface_fsm_message_received` matches the PDU's source system id against the neighbour list
-and invokes that neighbour with `ISISC_MESSAGE_RCVD_CODE`. **UNVERIFIED** in detail: I read its
-declaration and all of its call sites, and the neighbour FSM's handling of the resulting event
-(§6.2, §6.3), but not its body. The observable behaviour is fixed at both ends: an LSP, CSNP or
-PSNP from a neighbour in `Up` is processed; one from a neighbour in `Initializing` is dropped with a
-log entry; one from an unknown sender cannot be processed at all.
+`isis_interface_fsm_message_received(pdu)` handles the PDU **itself, at the interface level, with no
+neighbour lookup and no adjacency-state check whatsoever** (**VERIFIED** `[intf.c]`, read in full):
+
+```
+switch (pdu type):
+    L1 CSNP, L2 CSNP, L1 PSNP, L2 PSNP:  isis_ls_snp_pdu_rcvd(intf_fsm, pdu) ; destroy the PDU
+    L1 LSP,  L2 LSP:                     isis_ls_lsp_pdu_rcvd(intf_fsm, pdu) ; do NOT destroy it
+    anything else:                       destroy the PDU
+```
+
+This is the single most important structural fact about the receive path, and it has three
+consequences a port must get right:
+
+1. **`ISISC_MESSAGE_RCVD_CODE` is never sent to a neighbour process.** The three call sites of
+   `isis_neighbor_process_invoke` outside the neighbour-support file pass only
+   `ISISC_IIH_RCVD_CODE`, `ISISC_KILL_NBR_CODE`, `ISISC_LAN_TWO_WAY_CODE` and
+   `ISISC_LAN_ONE_WAY_CODE`; `isis_neighbor_create` / `isis_neighbor_destroy` add
+   `ISISC_INIT_CODE` and `ISISC_KILL_NBR_CODE`. **VERIFIED** by a directory-wide grep. The
+   neighbour FSM's `ISIS_MESSAGE_RCVD` condition, `isis_neighbor_fsm_up_message_received` and the
+   logging branch of `isis_neighbor_fsm_initializing_message_process` are therefore all **dead
+   code** (§6.2, §6.3).
+2. **LSPs, CSNPs and PSNPs are processed without any adjacency.** A router accepts and installs an
+   LSP from a system it has never exchanged a hello with, as long as the PDU passes the header check
+   (§9.2), the receiving interface is found, and the interface FSM is not in `Down`. On a LAN this
+   means database synchronisation can start before the hello protocol has converged. §19.21 records
+   it.
+3. The only state that gates PDU processing is the **interface** state: `Down` discards with a log
+   entry (§5.2); `Waiting`, `Point-to-Point`, `DIS` and `DIS-Other` all process.
 
 ### 5.8 Timers owned by the interface FSM — **VERIFIED** `[intf.c]`, `[intf.ex]`
 
@@ -828,6 +849,13 @@ Transition conditions (all on `current_event_code`):
 There is **no** transition out of `Down`: the state is only ever entered to die. Neither
 `Initializing` nor `Up` has a default transition.
 
+**`ISIS_MESSAGE_RCVD` is unreachable here.** Nothing ever invokes a neighbour process with
+`ISISC_MESSAGE_RCVD_CODE` (§5.7, consequence 1), so in the three rows above where it appears as a
+disjunct it can never be the reason the arc is taken. The rows are reproduced as the model declares
+them; a port may implement the condition and will find it never fires, or omit it and document why.
+**VERIFIED** `[nbrf.c]`, `[intf.c]`, `[intf.ex]`, `[nbr.ex]` (every `isis_neighbor_process_invoke`
+call site).
+
 State variables: `isis_nbr_ptr`, `isis_intf_fsm_ptr`, `isis_intf_ptr`, `isis_system_ptr`.
 **VERIFIED** `[nbrf.c]`.
 
@@ -849,10 +877,11 @@ if the event was LAN_ONE_WAY_RCVD:
 state_change(Initializing)
 ```
 
-So an LSP, CSNP or PSNP from a neighbour that is not yet `Up` is **dropped and logged**, and a
-one-way LAN IIH is dropped silently. The one-way IIH is still what keeps the adjacency alive in
-`Initializing`: the information it carried was already absorbed by the interface-level code before
-the neighbour FSM was invoked (§7.2).
+The `ISIS_MESSAGE_RCVD` branch — which would discard a non-hello PDU and write a packet-discard log
+entry — is **dead** (§5.7, consequence 1): LSPs and SNPs never reach a neighbour process. The live
+branch is the one-way LAN IIH, which is dropped **silently**. The one-way IIH is nevertheless what
+keeps the adjacency alive in `Initializing`: the information it carried was already absorbed by the
+interface-level code before the neighbour FSM was invoked (§7.2).
 
 Note the asymmetry a port must keep: on a **point-to-point** circuit the periodic IIH send timer
 lives in the *neighbour* process; on a **broadcast** circuit in the *interface* process. The
@@ -877,11 +906,11 @@ if prev_nbr_state == Initializing:
 The CSNP and PSNP timers are therefore **per (interface, level)** and start on the *first* adjacency
 of that circuit-level, on broadcast **and** point-to-point circuits alike.
 
-`isis_neighbor_fsm_up_message_received` dispatches on PDU type: L1/L2 CSNP and L1/L2 PSNP go to
-`isis_ls_snp_pdu_rcvd` and the PDU is destroyed afterwards; L1/L2 LSP goes to
-`isis_ls_lsp_pdu_rcvd` and the PDU is **not** destroyed, because the LSP machinery either installs
-it in the database or destroys it itself. Any other type falls through the switch and the PDU is
-destroyed. **VERIFIED** `[nbrf.c]`.
+`isis_neighbor_fsm_up_message_received` is **dead code**: it is byte-for-byte the same dispatch as
+`isis_interface_fsm_message_received` (§5.7) and nothing ever delivers `ISISC_MESSAGE_RCVD_CODE` to a
+neighbour process. **VERIFIED** `[nbrf.c]`, `[intf.c]` and every `isis_neighbor_process_invoke` call
+site. The live path for an LSP, CSNP or PSNP is the **interface** FSM's, which runs whether or not
+any adjacency is `Up`.
 
 ### 6.4 `Up` exit — **VERIFIED** `[nbrf.c]`
 
@@ -2525,6 +2554,11 @@ Each item says what the standard requires, what OPNET does, and what it costs.
     (§11.3).
 20. **The DIS hello interval is derived, not configurable** (hello ÷ multiplier), and the DIS's
     advertised hold time therefore collapses to one hello interval (§16.2).
+21. **LSPs and sequence-number PDUs are accepted without an adjacency.** ISO 10589 processes them
+    only on a circuit with an adjacency in the matching state; OPNET handles them in the interface
+    FSM, so any interface that is not `Down` accepts them from anyone whose PDU header passes the
+    check (§5.7). The database can therefore synchronise before the hello protocol has, and a
+    router that has lost every adjacency on a circuit still accepts LSPs on it. **VERIFIED** §5.7.
 
 ---
 
@@ -2562,7 +2596,7 @@ and `isis_results_warn_loghndl` are created and never used.) **VERIFIED** `[log.
 | `isisnl_misconfigured_interface(iprmd, idx, circuit_type, system_type)` | config **warning** | a level-1 circuit on a level-2-only system, or the reverse | the interface and the two incompatible levels |
 | `isisnl_missing_interface_attr_row(iprmd, idx)` | config **warning** | an interface runs IS-IS but has no `Interface Information` row | the interface |
 | `isisnl_intf_metric_too_large(idx, level, configured, max)` | config **warning** | a configured interface metric exceeds the level's link limit | the interface, the level, the configured and the maximum metric (the level-2 call site passes level 1's values — §14.3) |
-| `isisnl_discard_packet(header, node_name, reason)` | **packet discard** | the PDU header check fails (§9.2), or a PDU arrives on a `Down` interface (§5.2), or a non-IIH PDU arrives from a neighbour in `Initializing` (§6.2) | the node, the decoded PDU header and the reason string |
+| `isisnl_discard_packet(header, node_name, reason)` | **packet discard** | the PDU header check fails (§9.2), or a PDU arrives on an interface in `Down` (§5.2). A third call site, "a PDU arrived from a neighbour in `Initializing`", is unreachable (§5.7) | the node, the decoded PDU header and the reason string |
 
 Our port keeps the same seven messages, the same categories and subclasses, and the same default
 limit of 25 per category, writing them through `op_prg_log_entry_write` into the network log.
@@ -2829,6 +2863,12 @@ level 2 — to the root and **no** code 23. Count both over the bring-up of T-2 
 router posts code 8 twice (entering `Initializing`, entering `Up`); in T-4 each router posts code 23
 **four** times (two neighbours × two state changes) before the wait timer fires.
 
+**T-12b LSPs without an adjacency.** On the LAN of T-4, inject a syntactically valid level-1 LSP
+from a system `4444.4444.4444` with which no router has ever exchanged a hello, at t = 30.000. All
+three routers **install** it (database size +1 each) and run an SPF, because PDU processing is gated
+on the interface state only (§5.7). Shut A's LAN interface and inject the same LSP: A **discards**
+it and writes exactly **1** `Packet_Discards` log entry.
+
 **T-13 Pseudonode metric (resolves an open point).** Two routers A and B on one LAN, B also owning a
 stub LAN `10.2.0.0/24`, all metrics 10. A's cost to `10.2.0.0/24` is **20** if the pseudonode LSP
 advertises its members with metric 0, and **30** if it uses the interface metric. The reference run
@@ -2979,7 +3019,9 @@ within 5 %; (c) T-24's chain at both metric styles — the set of reachable pref
 Resolved during the write-up, kept for traceability: who posts `ISISC_NEIGHBOR_CHANGE_CODE` (it is
 `isis_neighbor_fsm_state_change`, §6.8); what applies the LSP hold time (nothing — the wrapper is
 dead code, §13.6); how a level-1-2 router gets its level-1 routes into its level-2 LSP (a direct
-synchronous call at the end of `rte_table_calc_new`, §13.7).
+synchronous call at the end of `rte_table_calc_new`, §13.7); and what
+`isis_interface_fsm_message_received` does — it handles LSPs and SNPs itself, at the interface
+level, with no adjacency check, which makes three pieces of the neighbour FSM dead code (§5.7).
 
 Still open:
 
@@ -2988,51 +3030,48 @@ Still open:
    (ISO 10589 and the SPF arithmetic both want 0), whether the DIS lists itself, and whether it
    carries anything besides the IS-Neighbours and MT TLVs. **T-13** discriminates the metric from a
    capture; the rest only affects PDU size.
-2. **`isis_interface_fsm_message_received`.** Read every call site and both ends of its effect, not
-   its body. Open: what it does when the PDU's source matches no neighbour (silently drop, or drop
-   with a log entry), and whether it uses a prefix or a full-length id comparison.
-3. **`isis_system_nh_psn_resolve`.** Read the signature and both call sites. Open: what it does when
+2. **`isis_system_nh_psn_resolve`.** Read the signature and both call sites. Open: what it does when
    a pseudonode has several routers behind it on the shortest path, i.e. whether a LAN with two
    equal-cost exits yields one next hop or two.
-4. **`isis_system_old_routes_update`** and the three primitives under it. Scanned, not read. Open:
+3. **`isis_system_old_routes_update`** and the three primitives under it. Scanned, not read. Open:
    the exact add/change/delete decisions, and whether a cost-only change is pushed as an update or
    as a delete plus an add (which is observable in the IP table's `Route Table` statistic).
-5. **`isis_system_graph_edge_weights_set`** for the `IsisC_TE_Metric` and `IsisC_Delay` graph types.
+4. **`isis_system_graph_edge_weights_set`** for the `IsisC_TE_Metric` and `IsisC_Delay` graph types.
    Not read. Irrelevant for the port, because those two graphs are only used by the CSPF/TE path we
    are not porting.
-6. **`isis_start_processing`'s internal ordering.** Read its guards and head. Open: whether the
+5. **`isis_start_processing`'s internal ordering.** Read its guards and head. Open: whether the
    parked interrupts are replayed before or after the interfaces are brought up, which matters only
    if a packet arrived between the IP notification and the start time.
-7. **The failure/recovery posting site.** Verified the classification, the interface walk, the route
+6. **The failure/recovery posting site.** Verified the classification, the interface walk, the route
    deletion and the transition condition; did not read the line that posts
    `ISISC_LS_L*_FAIL_RECOVER_CODE` to the root. Open: whether a node failure posts one code per
    affected level or one per affected interface.
-8. **`ip_smask_length_count`'s unit.** The IP-internal-reachability TLV length is
+7. **`ip_smask_length_count`'s unit.** The IP-internal-reachability TLV length is
    `4 + ip_smask_length_count(mask)/8` per entry. I read the arithmetic, not the helper. If it
    returns the prefix length in **bits** (the natural reading), a /24 and a /30 both cost 7 bytes;
    if it returns bytes, they cost 4 + 3 and 4 + 0. **T-17**'s LSP row settles it against a capture.
-9. **The OMS convergence package's internal timing.** Read its header and both trigger sites; the
+8. **The OMS convergence package's internal timing.** Read its header and both trigger sites; the
    rule that decides when a convergence cycle is closed is inside the package. Our implementation
    must match whatever OSPF already does in our tree, so the number is shared rather than guessed.
-10. **The real ISO/RFC TLV code numbers.** Not in the model at all (§9.4); the table's "standard
+9. **The real ISO/RFC TLV code numbers.** Not in the model at all (§9.4); the table's "standard
     code" column is standards knowledge, not something I read. It matters only if we ever want to
     interoperate with a real implementation.
-11. **Attribute values that are stored only as binary and whose symbol map I did not decode in
+10. **Attribute values that are stored only as binary and whose symbol map I did not decode in
     full**: `TE Metrics.Level-N`'s `IGP Metric` symbol (I read the label and the companion value 10
     but not which one the loader resolves), and `Nonstop Forwarding.Interface Expires`'s
     `3 resends` symbol. Neither affects the simulation.
-12. **Whether any router node model promotes IS-IS statistics under names other than the four of
+11. **Whether any router node model promotes IS-IS statistics under names other than the four of
     §18.1.** I checked one gateway node model in full. The library has 384 node models and router
     models live outside the extracted tree (`[vm]` shows them under `models/vendor_models`), so a
     vendor model could promote more.
-13. **Multiple IS-IS processes.** The attribute tree supports them and the code reads row 0 only
+12. **Multiple IS-IS processes.** The attribute tree supports them and the code reads row 0 only
     (§16). Open: what the GUI/`op_runsim` does with rows 1…n — most likely nothing, but I did not
     run a two-process configuration in the VM.
-14. **`last_rt_calc_time` being stamped on a deferred calculation** (§4.3). Verified in the code;
+13. **`last_rt_calc_time` being stamped on a deferred calculation** (§4.3). Verified in the code;
     open whether it produces an observable difference from the obvious implementation over a long
     run of frequent changes. **T-20**'s sibling for route calculation would measure it; we keep
     OPNET's behaviour.
-15. **No reference capture exists yet.** Every expected number in §22 that is not a direct
+14. **No reference capture exists yet.** Every expected number in §22 that is not a direct
     consequence of a verified constant (the four event times, the PDU sizes, the retransmission
     times) is a prediction from this reading, not an observation. The validation harness
     (`sim/docs/validation.md`, and step 1 of `sim/HANDOFF.md`) has to produce the first `opnet.ref`
