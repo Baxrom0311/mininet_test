@@ -21,6 +21,7 @@ add_executable(netlab_multicast_tests
     tests/test_mroute.cpp
     tests/test_pim.cpp
     tests/test_pim_nbr.cpp
+    tests/test_pim_state.cpp
     tests/test_registry.cpp
     tests/test_rp.cpp)
 target_include_directories(netlab_multicast_tests PRIVATE tests)

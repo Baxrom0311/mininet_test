@@ -213,6 +213,109 @@ private:
     }
 };
 
+
+// ---- a stub PIM neighbour --------------------------------------------------------------------
+// It sends hand-built PIM control messages into one interface of a target node, which is how the
+// many branches of `join_prune_msg` are reached: the protocol itself only ever emits the one or
+// two records a route entry needs.
+struct PeerSend {
+    double at = 0;
+    PimType type = PimType::JoinPrune;
+    JoinPruneBody join_prune{};
+    double hello_holdtime = 105.0;
+    netaddr::Ipv4Address src{};  // the source address of the datagram, i.e. the peer itself
+};
+
+struct PeerConfig {
+    netaddr::Ipv4Address address{};
+    std::vector<PeerSend> sends;
+};
+
+inline std::map<ObjId, PeerConfig>& peer_configs() {
+    static std::map<ObjId, PeerConfig> m;
+    return m;
+}
+
+class TestPimPeer final : public Process {
+public:
+    static constexpr std::string_view kModelName = "mcast_test_pim_peer";
+    static const FsmDef& table() {
+        static const FsmDef def = [] {
+            FsmDef d;
+            d.model = std::string(kModelName);
+            d.initial = "init";
+            d.states = {{"init", true, "init_enter", "", ""}, {"idle", false, "", "idle_exit", ""}};
+            d.transitions = {{"init", "idle", "", "", "tr_0"}, {"idle", "idle", "", "", "tr_1"}};
+            d.intrpts.begsim = true;
+            return d;
+        }();
+        return def;
+    }
+    const FsmDef& fsm() const override { return table(); }
+    void bind(Binder& b) override {
+        b.exec("init_enter", &TestPimPeer::init_enter);
+        b.exec("idle_exit", &TestPimPeer::idle_exit);
+    }
+
+private:
+    void init_enter() {
+        module_ = op_id_self().value_or(kInvalidObjId);
+        if (const auto it = peer_configs().find(module_); it != peer_configs().end()) cfg_ = it->second;
+        for (std::size_t i = 0; i < cfg_.sends.size(); ++i)
+            (void)op_intrpt_schedule_self(cfg_.sends[i].at, static_cast<int>(i));
+    }
+
+    void idle_exit() {
+        if (intrpt().type == IntrptType::Stream) {
+            if (auto pk = op_pk_get(intrpt().strm); pk) {
+                if (is_pim(*pk)) pim_body_release(*pk);
+                (void)op_pk_destroy(*pk);
+            }
+            return;
+        }
+        if (intrpt().type != IntrptType::Self) return;
+        const int code = op_intrpt_code().value_or(-1);
+        if (code < 0 || static_cast<std::size_t>(code) >= cfg_.sends.size()) return;
+        send(cfg_.sends[static_cast<std::size_t>(code)]);
+    }
+
+    void send(const PeerSend& s) {
+        auto pk = op_pk_create_fmt(fmt_name::pim_sm);
+        if (!pk) return;
+        PimHeader h;
+        h.type = s.type;
+        (void)pim_header_set(*pk, h);
+        std::uint64_t bits = kPimHeaderBits;
+        if (s.type == PimType::JoinPrune) {
+            bits = join_prune_bits(s.join_prune);
+            (void)pim_body_set(*pk, module_, s.join_prune);
+        } else {
+            HelloBody hb;
+            hb.option_value = s.hello_holdtime;
+            bits = kPimHeaderBits + kHelloBodyBits;
+            (void)pim_body_set(*pk, module_, hb);
+        }
+        auto dgram = op_pk_create_fmt(netlab::ip::fmt_name::dgram_v4);
+        if (!dgram) return;
+        netlab::ip::Dgram d;
+        d.src = s.src.is_unspecified() ? cfg_.address : s.src;
+        d.dest = kAllPimRouters;
+        d.protocol = netlab::ip::proto::pim;
+        d.ttl = kPimControlTtl;
+        d.orig_len = static_cast<std::uint32_t>(bits / 8);
+        d.frag_len = d.orig_len;
+        d.original_size = netlab::ip::kIpv4HeaderBits + bits;
+        (void)netlab::ip::dgram_set(*dgram, d);
+        dgram->set_abstract_size(netlab::ip::dgram_own_bits(d));
+        pk->set_abstract_size(bits);
+        dgram->encapsulate(std::move(*pk));
+        (void)op_pk_send(std::move(*dgram), 0);
+    }
+
+    ObjId module_ = kInvalidObjId;
+    PeerConfig cfg_{};
+};
+
 // ---- the network builder ---------------------------------------------------------------------
 struct Node {
     ObjId node = kInvalidObjId;
@@ -231,16 +334,19 @@ struct Net {
         clear_mcast_setups();
         app_configs().clear();
         app_records().clear();
+        peer_configs().clear();
         net = std::make_unique<Network>(cfg);
         register_models(*net);
         (void)net->models().add<TestApp>(std::string(TestApp::kModelName));
         (void)net->models().add<TestHub>(std::string(TestHub::kModelName));
+        (void)net->models().add<TestPimPeer>(std::string(TestPimPeer::kModelName));
     }
     ~Net() {
         net.reset();
         clear_mcast_setups();
         app_configs().clear();
         app_records().clear();
+        peer_configs().clear();
     }
     Net(const Net&) = delete;
     Net& operator=(const Net&) = delete;
@@ -277,6 +383,17 @@ struct Net {
         down.dest_index = 0;
         down.delay = stream_delay;
         (void)net->add_stream(n.mcast, n.app, down);
+    }
+
+    // A stub PIM neighbour wired into interface `iface` of `node`.
+    ObjId add_peer(const std::string& name, const std::string& node, std::int32_t iface, PeerConfig cfg) {
+        const ObjId n = *net->add_node(name);
+        ModuleAttrs a;
+        a.process_model = std::string(TestPimPeer::kModelName);
+        const ObjId m = *net->add_module(n, "peer", ModuleKind::Processor, a);
+        peer_configs()[m] = std::move(cfg);
+        connect(m, 0, nodes[node].mcast, iface);
+        return m;
     }
 
     ObjId add_hub(const std::string& name) {
