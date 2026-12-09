@@ -485,11 +485,18 @@ confidence.
    from passing with no evidence (section 10).
 4. **Check it runs**: `netlab-validate run <id>`, then
    `netlab-validate determinism <id>`.
-5. **Capture the reference numbers** when the scenario exists on the reference side. Besides
-   `opnet_scenario` the case must say how that run records its statistics - `opnet_probe` (the
-   `.pb.m` probe file as the VM sees it) or `opnet_record_gstats = true` - because the batch runner
-   records nothing without one of them. Then `netlab-validate capture-reference <id>` writes
-   `opnet.ref`, which takes precedence automatically.
+5. **Write the scenario on the reference side**, as a program - section 13 is the recipe and
+   `nlcoax.em.c` the worked example. This is the step that used to block every case, and it is now
+   the cheapest part: an EMA program, `op_mkema -m <base>`, run it, and both model files are in the
+   simulator's model directory.
+6. **Capture the reference numbers.** Besides `opnet_scenario` the case must say how that run
+   records its statistics - `opnet_probe` (the probe list's base **name**, not a path) or
+   `opnet_record_gstats = true` - because the batch runner records nothing without one of them.
+   Prefer the probe route: it reaches local statistics too, and with `capture mode "normal"` on
+   every probe it records every sample. Then `netlab-validate capture-reference <id>` writes
+   `opnet.ref`, which takes precedence automatically. Capture into a staging root **outside** the
+   repository and copy only `opnet.ref` in: the staging files are the reference simulator's own
+   converter output.
 
 A case that cannot run yet is written anyway, with `state = Pending` and a `blocked_by` saying what
 it waits for; it appears in every report as `no-reference` with the reason, and its description must
