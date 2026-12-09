@@ -16,6 +16,8 @@ std::string_view to_string(Error e) {
         case Error::NoLink: return "no link declared between partitions";
         case Error::LookaheadViolation: return "delay below link lookahead";
         case Error::Running: return "operation not allowed while running";
+        case Error::TraceIo: return "event trace file i/o error";
+        case Error::TraceFormat: return "event trace file is malformed";
     }
     return "unknown";
 }
@@ -92,29 +94,39 @@ void Scheduler::compact() {
     std::make_heap(heap_.begin(), heap_.end(), later);
 }
 
-std::optional<SimTime> Scheduler::next_time() {
+const Scheduler::Entry* Scheduler::top_live() {
     while (!heap_.empty()) {
-        const Entry top = heap_.front();
-        if (slots_[top.slot].gen == top.gen && slots_[top.slot].live) return top.key.time;
+        const Entry& top = heap_.front();
+        if (slots_[top.slot].gen == top.gen && slots_[top.slot].live) return &top;
+        const std::uint32_t s = top.slot;
         std::pop_heap(heap_.begin(), heap_.end(), later);
         heap_.pop_back();
-        release(top.slot);  // cancelled entry: recycle the slot (bumps generation)
+        release(s);  // cancelled entry: recycle the slot (bumps generation)
     }
-    return std::nullopt;
+    return nullptr;
 }
 
-std::size_t Scheduler::run_before(SimTime limit) {
+std::optional<SimTime> Scheduler::next_time() {
+    const Entry* e = top_live();
+    if (!e) return std::nullopt;
+    return e->key.time;
+}
+
+std::size_t Scheduler::run_before(SimTime limit, std::size_t max_events) {
     std::size_t n = 0;
     for (;;) {
-        auto t = next_time();
-        if (!t || *t >= limit) break;
-        Entry e = heap_.front();
+        if (max_events != 0 && n == max_events) break;
+        const Entry* e = top_live();
+        if (!e || e->key.time >= limit) break;
+        const EventKey key = e->key;
+        const std::uint32_t slot = e->slot;
         std::pop_heap(heap_.begin(), heap_.end(), later);
         heap_.pop_back();
-        now_ = e.key.time;
-        Callable fn = std::move(slots_[e.slot].fn);
+        now_ = key.time;
+        cur_ = key;
+        Callable fn = std::move(slots_[slot].fn);
         --live_;
-        release(e.slot);  // handle is stale while (and after) the event runs
+        release(slot);  // handle is stale while (and after) the event runs
         fn();
         ++n;
         ++executed_;
