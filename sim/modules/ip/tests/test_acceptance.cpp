@@ -523,6 +523,43 @@ TEST_CASE("the process models expose the FSM tables the specification describes"
     CHECK(IpIcmp::table().states.size() == 6);
 }
 
+TEST_CASE("node failure withdraws every connected route and recovery restores them") {
+    // Acceptance test 37, node half: the engine's own FAIL/RECOVER interrupts become the
+    // observer codes -9003 and -9004.
+    Topology topo;
+    NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    NodeIpConfig b = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
+    topo.add("A", a);
+    topo.add("R", r);
+    topo.add("B", b);
+    topo.connect("A", 0, "R", 0, SimTime::from_ms(1));
+    topo.connect("R", 1, "B", 0, SimTime::from_ms(1));
+    SendSpec before;
+    before.at = 5.0;
+    before.dest = "10.0.2.2";
+    SendSpec during = before;
+    during.at = 15.0;
+    SendSpec after = before;
+    after.at = 25.0;
+    topo.node("A").hooks->sends = {before, during, after};
+    REQUIRE(topo.net().fail(topo.node("R").node, sec(10)).has_value());
+    REQUIRE(topo.net().recover(topo.node("R").node, sec(20)).has_value());
+    REQUIRE(topo.run(sec(30)).has_value());
+
+    const ModuleData* rd = topo.data("R");
+    REQUIRE(rd != nullptr);
+    CHECK(rd->last_fail_rec.code == kCodeNodeRecover);
+    CHECK(rd->last_fail_rec.time == sec(20));
+    // The loopback keeps its state; the physical interfaces went down and came back.
+    CHECK(rd->ifaces.at(0).link_up);
+    CHECK(rd->ifaces.at(1).link_up);
+    CHECK(rd->fib.find(netaddr::Ipv4Prefix::parse("10.0.1.0/24").value()) != nullptr);
+    CHECK(rd->fib.find(netaddr::Ipv4Prefix::parse("10.0.2.0/24").value()) != nullptr);
+    // Only the two datagrams outside the outage window arrived.
+    CHECK(topo.node("B").hooks->rx.size() == 2);
+}
+
 TEST_CASE("a node with no interface row goes inactive and destroys what arrives") {
     // Spec 6.1: the `inactive` state.
     Topology topo;
