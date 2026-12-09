@@ -122,12 +122,19 @@ plus `--scenario`, `--duration`, `--partitions`, `--threads`, `--stats`, `--trac
 `--seed` is explicitly refused with a pointer to `--seeds`/`--seed-count`.
 
 With `--jobs > 1` each seed runs in its own `fork()`ed process, so the runs share no state at
-all; the parent reads each run's `meta.bin` back to build the table. Progress lines of a parallel
-sweep are tagged (`netlab: seed=3 t=...`) because they interleave. `run_id` is the index of the
-seed in the sweep and is recorded in `meta.bin`.
+all; the parent reads each run's `meta.bin` back to build the table. A child that fails writes
+its error message to `<out>/seed-<N>.error`, which the parent reads and deletes as it reaps the
+child: the parent itself only has an exit status, and `sweep.json` has to carry the same message
+it carries for `--jobs 1`. Nothing of that file survives the sweep, and it is never inside a run
+directory. Progress lines of a parallel sweep are tagged (`netlab: seed=3 t=...`) because the
+children share one stderr; each line is written with a single `write(2)`, so lines do not
+interleave mid-line. `run_id` is the index of the seed in the sweep and is recorded in
+`meta.bin`.
 
-The exit code is 0 only if every run succeeded; otherwise it is the code of the first failing
-run, and the failing seeds are marked in the table and in `sweep.json`.
+The exit code is 0 only if every run succeeded; otherwise it is the code of the first failing run
+**in seed order**, and the failing seeds are marked in the table and in `sweep.json`. The code is
+derived from the finished per-seed table, not accumulated while the runs are reaped, so it does
+not depend on the order in which parallel runs happen to finish.
 
 Aggregate a sweep with:
 
@@ -375,10 +382,13 @@ what we deliberately did differently:
   a `.json` and a `.nlm` of one model give identical results and the same configuration hash.
 * **Batch:** per-seed directories and `sweep.json` in sweep order; seeds really change the
   results (a link BER makes the model random) and each seed is reproducible; `--jobs 4` is
-  byte-identical to `--jobs 1`, including the printed table and `sweep.json`; `--seed-count` /
-  `--seed-base`; a five-seed sweep aggregated against the hand-computed mean, unbiased standard
-  deviation and `t_{0.975,4} = 2.776445105198631` interval; a failing run marked per seed with
-  the sweep's exit code; `run --seeds` ≡ `batch`.
+  byte-identical to `--jobs 1`, including the printed table and `sweep.json`, for a succeeding
+  *and* for a failing sweep (same per-seed error message, no leftover `seed-<N>.error`);
+  `--seed-count` / `--seed-base`; a five-seed sweep aggregated against the hand-computed mean,
+  unbiased standard deviation and `t_{0.975,4} = 2.776445105198631` interval; a failing run
+  marked per seed with the sweep's exit code; the exit code taken from the first failure in seed
+  order whatever order the results were recorded in; a child wait that survives a signal
+  (`EINTR`); `run --seeds` ≡ `batch`.
 * **Stats:** golden files for the text, CSV and JSON scalar listings of a synthetic run
   directory (regenerate with `netlab_cli_tests "[.regen]"`); sorting independent of write order;
   filters; `--meta`; `--vectors` and `--samples` with exact values; several run directories;

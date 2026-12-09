@@ -111,7 +111,9 @@ add_executable(netlab_cli_tests
   tests/test_hostile.cpp
   tests/test_docs.cpp
   tests/helpers.cpp)
-target_include_directories(netlab_cli_tests PRIVATE tests)
+# `src` as well: a few tests pin module-internal contracts (the sweep's exit code in seed
+# order, the EINTR-safe child wait) that have no business in the public headers.
+target_include_directories(netlab_cli_tests PRIVATE tests src)
 target_compile_definitions(netlab_cli_tests PRIVATE
   NETLAB_CLI_EXE="$<TARGET_FILE:netlab>"
   NETLAB_CLI_GOLDEN_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/golden"

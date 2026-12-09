@@ -9,15 +9,18 @@
 
 #include <array>
 #include <cerrno>
+#include <csignal>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <map>
 #include <ostream>
 #include <string>
 #include <system_error>
 #include <vector>
 
+#include "child_wait.hpp"
 #include "netlab/cli/commands.hpp"
 #include "netlab/cli/json.hpp"
 #include "netlab/results/reader.hpp"
@@ -25,15 +28,6 @@
 
 namespace netlab::cli {
 namespace {
-
-struct SeedResult {
-    std::uint64_t seed = 0;
-    std::uint64_t run_id = 0;
-    std::string dir;  // relative to the sweep directory
-    std::uint64_t config_hash = 0;
-    bool ok = false;
-    std::string message;
-};
 
 constexpr std::array<OptionSpec, 18> kBatchOptions{{
     {"seeds", ArgType::Value, "A,B,C", "explicit seed list (in this order)"},
@@ -86,6 +80,33 @@ ExitCode child_exit_code(int code) {
     }
 }
 
+// How a child hands its error message back to the parent. The parent only has the child's exit
+// status, but sweep.json records the message, and it must be the same document for any --jobs -
+// so the child writes the message next to its run directory and the parent reads and deletes it.
+// It never lands inside a run directory, so byte-identity of the runs is untouched.
+std::filesystem::path child_error_path(const std::filesystem::path& sweep_dir, std::uint64_t seed) {
+    return sweep_dir / (seed_dir_name(seed) + ".error");
+}
+
+void write_child_error(const std::filesystem::path& p, const std::string& message) {
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f << message;
+    f.flush();
+}
+
+// Reads and removes the child's report. Empty when the child never got that far.
+std::string take_child_error(const std::filesystem::path& p) {
+    std::string text;
+    {
+        std::ifstream f(p, std::ios::binary);
+        if (f) text.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    std::error_code ec;
+    std::filesystem::remove(p, ec);
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    return text;
+}
+
 RunOptions options_for(const SweepOptions& sw, std::uint64_t seed, std::size_t index) {
     RunOptions opt = sw.base;
     opt.seed = seed;
@@ -102,6 +123,7 @@ void fill_from_meta(SeedResult& r, const std::filesystem::path& dir) {
     auto meta = results::read_meta(dir / "meta.bin");
     if (!meta) {
         r.ok = false;
+        r.code = ExitCode::ResultsError;
         r.message = "results meta.bin unreadable: " + meta.error().message;
         return;
     }
@@ -181,6 +203,20 @@ void print_table(const SweepOptions& sw, std::span<const SeedResult> runs, Strea
 
 std::string seed_dir_name(std::uint64_t seed) { return "seed-" + fmt_u64(seed); }
 
+ExitCode sweep_exit_code(std::span<const SeedResult> runs) {
+    for (const auto& r : runs)
+        if (!r.ok) return r.code == ExitCode::Ok ? ExitCode::Failed : r.code;
+    return ExitCode::Ok;
+}
+
+pid_t wait_any_child(int& status) {
+    pid_t pid = 0;
+    do {
+        pid = ::waitpid(-1, &status, 0);
+    } while (pid < 0 && errno == EINTR);
+    return pid;
+}
+
 ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registry& reg, Streams& io) {
     if (opt.base.out_dir.empty()) {
         io.err << "netlab: a sweep needs --out DIR\n";
@@ -198,20 +234,15 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
         runs[i].dir = seed_dir_name(opt.seeds[i]);
     }
 
-    ExitCode worst = ExitCode::Ok;
-    auto note_failure = [&](ExitCode c) {
-        if (worst == ExitCode::Ok) worst = c;
-    };
-
     if (opt.jobs <= 1) {
         for (std::size_t i = 0; i < opt.seeds.size(); ++i) {
             const RunOptions ro = options_for(opt, opt.seeds[i], i);
             auto out = execute_run(m, ro, reg, io);
             if (!out) {
                 runs[i].ok = false;
+                runs[i].code = out.error().code;
                 runs[i].message = out.error().message;
                 io.err << "netlab: seed " << fmt_u64(opt.seeds[i]) << ": " << out.error().message << '\n';
-                note_failure(out.error().code);
                 continue;
             }
             runs[i].ok = true;
@@ -227,18 +258,28 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
         std::size_t next = 0;
         auto reap_one = [&]() {
             int status = 0;
-            const pid_t pid = ::waitpid(-1, &status, 0);
+            const pid_t pid = wait_any_child(status);
             if (pid <= 0 || live.find(pid) == live.end()) {
-                // waitpid failed (no children left to reap, or a signal) or reaped something that
-                // is not one of ours. Either way these runs can no longer be accounted for;
-                // giving up on them keeps the loop finite instead of waiting forever.
-                for (const auto& [lost_pid, idx] : live) {
-                    (void)lost_pid;
-                    runs[idx].ok = false;
-                    runs[idx].message = pid <= 0 ? std::string("lost the child process: ") + std::strerror(errno)
+                // waitpid failed for a reason that is not EINTR, or reaped something that is not
+                // one of ours. The parent must not return while a child may still be writing into
+                // the sweep directory, so every remaining child is asked to stop and waited for
+                // before its run is recorded as failed.
+                const std::string why = pid <= 0 ? std::string("lost the child process: ") + std::strerror(errno)
                                                  : "an unexpected child process was reaped";
+                for (const auto& [lost_pid, idx] : live) {
+                    (void)idx;
+                    ::kill(lost_pid, SIGTERM);
                 }
-                if (!live.empty()) note_failure(ExitCode::Failed);
+                for (const auto& [lost_pid, idx] : live) {
+                    int st = 0;
+                    pid_t w = 0;
+                    do {
+                        w = ::waitpid(lost_pid, &st, 0);
+                    } while (w < 0 && errno == EINTR);
+                    runs[idx].ok = false;
+                    runs[idx].code = ExitCode::Failed;
+                    runs[idx].message = why;
+                }
                 live.clear();
                 return;
             }
@@ -247,14 +288,21 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
             live.erase(it);
             const bool ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
             runs[idx].ok = ok;
+            const auto err_path = child_error_path(opt.base.out_dir, runs[idx].seed);
             if (!ok) {
-                runs[idx].message = WIFEXITED(status) ? "child exited with code " + fmt_u64(static_cast<unsigned>(
-                                                                                       WEXITSTATUS(status)))
-                                                      : "child terminated abnormally";
-                note_failure(WIFEXITED(status) ? child_exit_code(WEXITSTATUS(status)) : ExitCode::Failed);
+                // The child reported why it failed through the file system: the parent only has
+                // the exit status, and sweep.json must say the same thing for any --jobs.
+                const std::string reported = take_child_error(err_path);
+                runs[idx].message =
+                    !reported.empty() ? reported
+                    : WIFEXITED(status)
+                        ? "child exited with code " + fmt_u64(static_cast<unsigned>(WEXITSTATUS(status)))
+                        : "child terminated abnormally";
+                runs[idx].code = WIFEXITED(status) ? child_exit_code(WEXITSTATUS(status)) : ExitCode::Failed;
             } else {
+                std::error_code rm_ec;
+                std::filesystem::remove(err_path, rm_ec);
                 fill_from_meta(runs[idx], opt.base.out_dir / runs[idx].dir);
-                if (!runs[idx].ok) note_failure(ExitCode::ResultsError);
             }
         };
         while (next < opt.seeds.size() || !live.empty()) {
@@ -265,8 +313,8 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
                 const pid_t pid = ::fork();
                 if (pid < 0) {
                     runs[next].ok = false;
+                    runs[next].code = ExitCode::Failed;
                     runs[next].message = std::string("fork failed: ") + std::strerror(errno);
-                    note_failure(ExitCode::Failed);
                     ++next;
                     continue;
                 }
@@ -276,6 +324,8 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
                     if (!out) {
                         io.err << "netlab: seed " << fmt_u64(ro.seed.value_or(0)) << ": " << out.error().message
                                << '\n';
+                        write_child_error(child_error_path(opt.base.out_dir, ro.seed.value_or(0)),
+                                          out.error().message);
                         code = to_int(out.error().code);
                     } else if (opt.wall_time) {
                         io.err << "netlab: seed " << fmt_u64(ro.seed.value_or(0)) << " wall_us="
@@ -290,7 +340,14 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
             }
             if (!live.empty()) reap_one();
         }
+        // No .error file may survive the sweep: the sweep directory holds results, not scratch.
+        for (const auto& r : runs) {
+            std::error_code rm_ec;
+            std::filesystem::remove(child_error_path(opt.base.out_dir, r.seed), rm_ec);
+        }
     }
+
+    ExitCode worst = sweep_exit_code(runs);
 
     const std::string index = sweep_index(opt, m, runs);
     const auto index_path = opt.base.out_dir / "sweep.json";
@@ -300,7 +357,7 @@ ExitCode run_sweep(const model::Model& m, const SweepOptions& opt, const Registr
         f.flush();
         if (!f) {
             io.err << "netlab: " << index_path.string() << ": write error\n";
-            note_failure(ExitCode::ResultsError);
+            if (worst == ExitCode::Ok) worst = ExitCode::ResultsError;
         }
     }
     print_table(opt, runs, io);

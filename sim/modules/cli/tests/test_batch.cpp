@@ -3,13 +3,21 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <cmath>
+#include <csignal>
 #include <string>
+#include <utility>
 #include <vector>
 
+#include "child_wait.hpp"
 #include "helpers.hpp"
 #include "netlab/results/reader.hpp"
+#include "sweep.hpp"
 
 using Catch::Approx;
 using namespace netlab;
@@ -202,4 +210,90 @@ TEST_CASE("`run --seeds` is the same sweep as `batch`") {
     CAPTURE(diff);
     // Without --out a sweep has nowhere to put the runs.
     CHECK(run_cli({"run", model_path, "--seeds", "1,2"}).code == cli::ExitCode::Usage);
+}
+
+// A parallel sweep used to replace every per-seed error message with "child exited with code N",
+// because the parent only has the child's exit status - so the one machine-readable artefact of a
+// failing sweep carried no diagnosis, and sweep.json was not the same document for --jobs 1 and
+// --jobs N as the manual promises. The child now reports its message through the file system.
+TEST_CASE("a failing sweep writes the same table and the same sweep.json for any --jobs") {
+    TempDir tmp("batch_fail_par");
+    auto m = chain_model(0.1, 1024, 7, 0.2);
+    m.scenarios.clear();  // no duration anywhere -> every run fails the same way
+    const auto model_path = write_model(m, tmp / "chain.nlm");
+    const auto seq = (tmp / "seq").string();
+    const auto par = (tmp / "par").string();
+    const auto a = run_cli({"batch", model_path, "--out", seq, "--seeds", "1,2,3,4", "--jobs", "1"});
+    const auto b = run_cli({"batch", model_path, "--out", par, "--seeds", "1,2,3,4", "--jobs", "4"});
+    CAPTURE(a.err, b.err);
+    CHECK(a.code == cli::ExitCode::Usage);
+    CHECK(b.code == a.code);
+    CHECK(a.out == b.out);
+    const auto index_seq = read_text(std::filesystem::path(seq) / "sweep.json");
+    const auto index_par = read_text(std::filesystem::path(par) / "sweep.json");
+    CHECK(index_seq == index_par);
+    CHECK(index_par.find("\"error\": \"no simulation duration") != std::string::npos);
+    CHECK(index_par.find("child exited with code") == std::string::npos);
+    // The parent's scratch file is never left behind in the sweep directory.
+    CHECK(list_files(par) == std::vector<std::string>{"sweep.json"});
+}
+
+// The exit code of a failing sweep is the code of the first failing run in SEED order. In the
+// parallel branch the runs are recorded as they are reaped, i.e. in completion order, so the code
+// must be derived from the finished table and not accumulated on the way - otherwise two seeds
+// that fail differently give a code that depends on the scheduler.
+TEST_CASE("the sweep exit code is the first failure in seed order, not in completion order") {
+    std::vector<cli::SeedResult> runs(3);
+    runs[0].seed = 1;
+    runs[1].seed = 2;
+    runs[2].seed = 3;
+    runs[0].ok = true;
+    runs[1].ok = false;
+    runs[1].code = cli::ExitCode::RunError;
+    runs[2].ok = false;
+    runs[2].code = cli::ExitCode::ResultsError;
+    CHECK(cli::sweep_exit_code(runs) == cli::ExitCode::RunError);
+    // Recording them in the other order cannot change the answer.
+    std::swap(runs[1], runs[2]);
+    CHECK(cli::sweep_exit_code(runs) == cli::ExitCode::ResultsError);
+    // All good, and a failure with no code recorded, are both well defined.
+    for (auto& r : runs) {
+        r.ok = true;
+        r.code = cli::ExitCode::Ok;
+    }
+    CHECK(cli::sweep_exit_code(runs) == cli::ExitCode::Ok);
+    runs[2].ok = false;
+    CHECK(cli::sweep_exit_code(runs) == cli::ExitCode::Failed);
+}
+
+// waitpid() returning EINTR must be retried: an interrupted wait used to be reported as "lost the
+// child process" and the still-running children were abandoned, so the parent could return (and
+// write sweep.json) while a child was still creating files in the sweep directory.
+TEST_CASE("waiting for a child survives a signal") {
+    struct sigaction sa{};
+    sa.sa_handler = [](int) {};
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;  // deliberately not SA_RESTART: waitpid() must see EINTR
+    struct sigaction old{};
+    REQUIRE(::sigaction(SIGALRM, &sa, &old) == 0);
+
+    const pid_t child = ::fork();
+    REQUIRE(child >= 0);
+    if (child == 0) {
+        ::usleep(300000);
+        ::_exit(7);
+    }
+    itimerval tv{};
+    tv.it_value.tv_usec = 50000;  // fires while we are blocked in waitpid()
+    tv.it_interval.tv_usec = 50000;
+    REQUIRE(::setitimer(ITIMER_REAL, &tv, nullptr) == 0);
+    int status = 0;
+    const pid_t reaped = cli::wait_any_child(status);
+    const itimerval off{};
+    ::setitimer(ITIMER_REAL, &off, nullptr);
+    ::sigaction(SIGALRM, &old, nullptr);
+
+    CHECK(reaped == child);
+    CHECK(WIFEXITED(status));
+    CHECK(WEXITSTATUS(status) == 7);
 }
