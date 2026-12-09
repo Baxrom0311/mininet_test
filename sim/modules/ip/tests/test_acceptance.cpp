@@ -209,6 +209,24 @@ TEST_CASE("IP publishes `routing information` so that a backup's owner can be fo
     CHECK(promoted->hops.front().metric == 1);
 }
 
+TEST_CASE("the routing interface reports Passive RIP Routing") {
+    // A routing protocol needs it because IP wakes its process on such a host too, and RIP's own
+    // gateway test is "gateway or passive RIP" (sim/docs/spec-rip.md 4.6).
+    Topology topo;
+    NodeIpConfig h = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    h.passive_rip = true;
+    topo.add("H", h);
+    REQUIRE(topo.run(sec(1), false).has_value());
+    const netlab::process::ProcessorModule* m = topo.net().module(topo.node("H").ip);
+    REQUIRE(m != nullptr);
+    auto* md = static_cast<ModuleData*>(const_cast<netlab::process::ProcessorModule*>(m)->modmem());
+    REQUIRE(md != nullptr);
+    RouteApi api(md);
+    REQUIRE(api.attached());
+    CHECK_FALSE(api.is_gateway());
+    CHECK(api.passive_rip());
+}
+
 TEST_CASE("the routing interface installs, withdraws and learns link events") {
     // The contract the wave-4 protocols rely on, exercised from a process of the same node.
     Topology topo;
@@ -227,6 +245,7 @@ TEST_CASE("the routing interface installs, withdraws and learns link events") {
     RouteApi api(md);
     REQUIRE(api.attached());
     CHECK(api.is_gateway());
+    CHECK_FALSE(api.passive_rip());
     CHECK(api.interfaces().size() == 3);
 
     RouteSpec spec;
