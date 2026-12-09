@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 #include "netlab/netaddr/ipv4.hpp"
 
@@ -108,6 +109,28 @@ inline constexpr int kExportImportNotUsed = 0;
 inline constexpr int kExportImportExport = 1;
 inline constexpr int kExportImportImport = 2;
 inline constexpr int kExportImportNonDet = -1;
+
+// ---- spec 16.3: the ODB trace tags -------------------------------------------------------------
+// The ten tag strings the reference tests, in the order section 16.3 lists them. Our engine's
+// `op_prg_odb_ltrace_active` is always false (sim/docs/process-kp-coverage.md), so every trace
+// block is dead by construction; the tags are kept so that a future debugger can switch them on
+// under the same names.
+namespace odb {
+inline constexpr std::string_view rip = "rip";                      // the umbrella tag
+inline constexpr std::string_view route_table = "rip_route_table";  // the whole route table
+inline constexpr std::string_view rte_table = "rip_rte_table";      // the dump's second alias
+inline constexpr std::string_view send = "rip_send";
+inline constexpr std::string_view receive = "rip_receive";
+inline constexpr std::string_view failure_recovery = "rip_failure_recovery";
+inline constexpr std::string_view ot = "rip_ot";
+inline constexpr std::string_view ip_redist = "ip_redist";          // IP's tag, used by RIP
+inline constexpr std::string_view udp = "udp";                      // tested in both modules
+inline constexpr std::string_view per_prefix_distance = "per_prefix_distance";
+}  // namespace odb
+// Every tag above, for a debugger's tag list and for the test that keeps it in step with 16.3.
+const std::vector<std::string_view>& odb_tags();
+// True when `tag` or the umbrella tag `rip` is active. Always false in our engine.
+bool odb_trace_active(std::string_view tag);
 
 // ---- spec 18.12: the fidelity switches -------------------------------------------------------
 // Each flag restores the reference model's behaviour where this implementation fixes a defect of

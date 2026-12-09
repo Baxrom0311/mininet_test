@@ -265,6 +265,10 @@ void RipV3::rip_send(packet::Packet pk, Ipv4Address src, Ipv4Address dest, std::
         }
     }
     ++st_->messages_sent;
+    if (odb_trace_active(odb::send)) {
+        (void)op_prg_odb_print_major(std::format("{}: RIP sends {} entries to {} on interface {}",
+                                                 st_->node_name, set.size(), dest.to_string(), intf_index));
+    }
     (void)op_ici_install(*command_ici_);
     // A forced send: UDP (and through it IP) runs nested inside RIP's event, so the packet has
     // left the node before this returns (spec 10.4).
@@ -302,6 +306,10 @@ std::optional<packet::Packet> RipV3::rip_receive(int& src_port, Ipv4Address& src
         (void)op_stat_write(*global_stats_[1], 0.0);
     }
     ++st_->messages_received;
+    if (odb_trace_active(odb::receive)) {
+        (void)op_prg_odb_print_major(std::format("{}: RIP received {} bits from {} port {}", st_->node_name, bits,
+                                                 src_addr.to_string(), src_port));
+    }
     return pk;
 }
 
@@ -444,6 +452,11 @@ void RipV3::extroute_enter() {
     if (!p.valid) return;
 
     const Ipv4Prefix prefix = ip_route.prefix;
+    if (odb_trace_active(odb::ip_redist)) {
+        (void)op_prg_odb_print_major(std::format("{}: RIP is told about {} of {} (protocol {})", st_->node_name,
+                                                 static_cast<int>(action), prefix.to_string(),
+                                                 static_cast<int>(ip_route.proto)));
+    }
     const Ipv4Address dest = prefix.network();
     const Ipv4Address mask = prefix.mask();
     bool ignore_route = true;
@@ -536,6 +549,10 @@ void RipV3::extroute_enter() {
 // ---- failure and recovery (spec 13) ------------------------------------------------------------
 
 void RipV3::node_fail_rec_enter() {
+    if (odb_trace_active(odb::failure_recovery)) {
+        (void)op_prg_odb_print_major(
+            std::format("{}: RIP handles a node {}", st_->node_name, fail_event_ ? "failure" : "recovery"));
+    }
     if (fail_event_) {
         node_fail();
     } else {
@@ -545,6 +562,10 @@ void RipV3::node_fail_rec_enter() {
 
 void RipV3::link_fail_rec_enter() {
     const std::int32_t i = intf_index_;
+    if (odb_trace_active(odb::failure_recovery)) {
+        (void)op_prg_odb_print_major(std::format("{}: RIP handles a link {} on interface {}", st_->node_name,
+                                                 fail_event_ ? "failure" : "recovery", i));
+    }
     current_routing_instance_ = static_cast<int>(st_->global_routing_instance_index);
     const bool changed = fail_event_ ? link_fail(i) : link_recover(i);
     if (changed) (void)triggered_update_schedule();

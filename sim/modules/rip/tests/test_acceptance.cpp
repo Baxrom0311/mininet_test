@@ -215,3 +215,46 @@ TEST_CASE("spec 16.1: the six log handles exist and the table-configuration one 
     // Every entry carries the simulation time it was written at.
     for (const LogRecord& l : s->logs) CHECK(l.time >= SimTime{});
 }
+
+TEST_CASE("spec 16.3: the ten ODB trace tags exist and every one of them is inactive") {
+    const auto& tags = odb_tags();
+    REQUIRE(tags.size() == 10);
+    CHECK(tags[0] == "rip");
+    CHECK(tags[1] == "rip_route_table");
+    CHECK(tags[2] == "rip_rte_table");
+    CHECK(tags[3] == "rip_send");
+    CHECK(tags[4] == "rip_receive");
+    CHECK(tags[5] == "rip_failure_recovery");
+    CHECK(tags[6] == "rip_ot");
+    CHECK(tags[7] == "ip_redist");
+    CHECK(tags[8] == "udp");
+    CHECK(tags[9] == "per_prefix_distance");
+    // Our engine answers false to every tag, so every trace block is dead by construction.
+    for (const std::string_view tag : tags) CHECK_FALSE(odb_trace_active(tag));
+}
+
+TEST_CASE("spec 5.3: UDP discovers RIP's receive stream and writes the index back") {
+    Topology t;
+    disable_sim_efficiency(t.net());
+    build_s1(t);
+    REQUIRE(t.run(sec(10)).has_value());
+    const process::ProcessorModule* m = t.net().module(t.node("R1").udp);
+    REQUIRE(m != nullptr);
+    auto* mm = const_cast<process::ProcessorModule*>(m);
+    const auto* udp_proc = static_cast<const udp::UdpProcess*>(mm->process(mm->root()));
+    REQUIRE(udp_proc != nullptr);
+    const udp::Tcb* tcb = udp_proc->tcb_from_port(RIPC_PORT_NUMBER);
+    REQUIRE(tcb != nullptr);
+    // RIP left `strm_index` at UDPC_STRM_INDEX_UNSPEC (0), so UDP looked up the stream from
+    // itself back to the RIP module and stored that stream's source index. In this node model
+    // that index happens to be 0 as well - but it was discovered, not assumed, which is what the
+    // TCB and RIP's own input stream agree on.
+    CHECK(tcb->app_objid == t.node("R1").rip);
+    // The stored index is the source index of the udp-to-rip stream (0 here), not the one that
+    // faces ip_encap (1) and not RIP's own output index.
+    CHECK(tcb->strm_index == 0);
+    CHECK(tcb->strm_index != udp_proc->output_stream());
+    CHECK(tcb->strm_index != udp_proc->input_stream());
+    CHECK(t.state("R1")->input_strm == 0);
+    CHECK(t.state("R1")->output_strm == 0);
+}

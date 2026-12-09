@@ -105,6 +105,19 @@ std::string_view log_subcategory(LogSite s) {
     return "RIP";
 }
 
+const std::vector<std::string_view>& odb_tags() {
+    static const std::vector<std::string_view> tags = {
+        odb::rip,  odb::route_table, odb::rte_table, odb::send, odb::receive,
+        odb::failure_recovery, odb::ot, odb::ip_redist, odb::udp, odb::per_prefix_distance};
+    return tags;
+}
+
+bool odb_trace_active(std::string_view tag) {
+    // The umbrella tag `rip` switches on the four blocks of the header's macros as well
+    // (spec 16.3). Our engine answers false to every tag.
+    return op_prg_odb_ltrace_active(tag) || op_prg_odb_ltrace_active(odb::rip);
+}
+
 LogLimitKind log_limit_kind(LogSite s) {
     switch (s) {
         case LogSite::AttributeSettings:
@@ -802,6 +815,10 @@ bool RipV3::create_udp_rcv_port() {
         }
     }
     (void)op_ici_install(std::nullopt);
+    if (odb_trace_active(odb::udp)) {
+        (void)op_prg_odb_print_major(std::format("{}: the UDP receive port {} returned status {}", st_->node_name,
+                                                 st_->local_port, status));
+    }
     return status == udp::UDPC_IND_SUCCESS;
 }
 
