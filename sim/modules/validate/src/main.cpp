@@ -291,12 +291,15 @@ int cmd_determinism(const CaseCatalogue& cat, const std::vector<std::string>& ar
     if (!work.empty()) opt.work_dir = work;
     if (!reference_root.empty()) opt.reference_root = reference_root;
     const std::vector<DeterminismConfig> configs{{1, 1}, {1, 2}, {2, 1}, {2, 2}, {2, 4}, {4, 4}, {4, 8}};
-    if (auto r = check_determinism(*c, builtin_runners(), opt, configs); !r) {
+    auto r = check_determinism(*c, builtin_runners(), opt, configs);
+    if (!r) {
         std::fprintf(stderr, "netlab-validate: %s is NOT deterministic: %s\n", c->id.c_str(), r.error().message.c_str());
         return 1;
     }
-    std::printf("%s: identical numbers for 1/2/4 partitions and 1/2/4/8 threads (%zu configurations)\n",
-                c->id.c_str(), configs.size());
+    // The coverage printed here is what the runs reported, not what the list above asked for: a
+    // model that cannot be cut (a shared medium and its taps) runs single-partition however many
+    // partitions are requested, and claiming otherwise was a real defect of this gate.
+    std::printf("%s: identical numbers over %s\n", c->id.c_str(), r->summary().c_str());
     return 0;
 }
 
@@ -429,6 +432,10 @@ int cmd_inspect_export(const std::vector<std::string>& args) {
             std::printf("  series  %-60s  %zu samples", s.hierarchical.c_str(), s.samples.size());
             if (!s.samples.empty())
                 std::printf("  t [%.12g, %.12g] s", s.samples.front().time.seconds(), s.samples.back().time.seconds());
+            // A bucketed (probe-collected) vector looks nothing like an event-driven one, and the
+            // difference changes what a reduction of it means, so it is shown rather than hidden.
+            if (s.undefined) std::printf("  + %zu undefined bucket(s)", s.undefined);
+            if (s.end_time) std::printf("  vector end at %.12g s", s.end_time->seconds());
             std::printf("\n");
         }
         for (const auto& r : d->rows) {

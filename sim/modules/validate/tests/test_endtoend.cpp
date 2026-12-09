@@ -405,6 +405,39 @@ TEST_CASE("the numbers are identical for 1/2/4 partitions and 1/2/4/8 threads", 
         INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
         CHECK(r.has_value());
     }
+    SECTION("the report names the configurations that really ran, not the ones requested") {
+        // The coax case cannot be cut: its medium and every tap must share a partition, so all
+        // seven requested configurations collapse onto four effective ones (1p with 1/2/4/8
+        // threads). The gate used to print "1/2/4 partitions and 1/2/4/8 threads (7
+        // configurations)" for exactly this case - three of those seven runs were bit-for-bit
+        // repeats of another configuration, and the partition count never reached the engine.
+        ValidationCase c = shrink(shipped(cat, "eth-coax-bus-csmacd"), 2, 0.5, 3.0, 0.2);
+        auto r = check_determinism(c, builtin_runners(), options("det-coax", shipped_reference_root()), configs);
+        INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
+        REQUIRE(r.has_value());
+        CHECK(r->requested == 7);
+        CHECK(r->max_partitions == 1);
+        CHECK(r->configurations == std::vector<std::string>{"1p/1t", "1p/2t", "1p/4t", "1p/8t"});
+        CHECK(r->duplicates == 3);
+        INFO(r->summary());
+        CHECK(r->summary().find("4 effective configurations") != std::string::npos);
+        CHECK(r->summary().find("1p/1t") != std::string::npos);
+        CHECK(r->summary().find("3 of the 7 requested") != std::string::npos);
+
+        // And the report is not simply hardwired to one partition: a model the partitioner CAN cut
+        // reports what it used.
+        ValidationCase p = shipped(cat, "ptp-link-throughput-delay");
+        p.model.params["pairs"] = 4;
+        p.duration_s = 20;
+        p.warmup_s = 2;
+        p.seeds = {1, 2};
+        auto pr = check_determinism(p, builtin_runners(), options("det-ptp-report", shipped_reference_root()),
+                                    {{1, 1}, {4, 4}});
+        REQUIRE(pr.has_value());
+        CHECK(pr->max_partitions == 4);
+        CHECK(pr->duplicates == 0);
+        CHECK(pr->configurations == std::vector<std::string>{"1p/1t", "4p/4t"});
+    }
     SECTION("the check itself can fail") {
         // A model whose numbers depend on the thread count would be reported like this; here the
         // check is fed a case with a single configuration, which it refuses.
