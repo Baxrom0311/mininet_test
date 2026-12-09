@@ -435,7 +435,24 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     // the sample before the window start for a time average.
     CHECK(fetch->output.find("-vector_min_time") == std::string::npos);
 
-    auto probe_mode = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", "...", "/dev/null", "900",
+    // MEASURED 2026-12-09: a series export of *every* vector aborted the converter, and `-probe`
+    // aborted the run. Both are refused with a usage status before anything is run.
+    for (const char* pat : {"", "*", "...", "...*.*..."}) {
+        auto bad = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", pat, "/dev/null", "900", "gstats"}, 30);
+        REQUIRE(bad.has_value());
+        INFO(std::string("pattern '") + pat + "': " + bad->output);
+        CHECK(bad->exit_code == 64);
+    }
+    auto probe_refused = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", "a.b", "/dev/null", "900",
+                                      "probe=\\\\vm\\share\\proj-mm1.pb.m", "0:10"},
+                                     30);
+    REQUIRE(probe_refused.has_value());
+    INFO(probe_refused->output);
+    CHECK(probe_refused->exit_code == 64);
+
+    // The probe route still builds the command it always did, for whoever debugs that crash.
+    EnvGuard allow_probe("NETLAB_OPNET_ALLOW_PROBE", "1");
+    auto probe_mode = run_command({fetch_sh, "proj-mm1", "7", "10", "vector_data", "a.b", "/dev/null", "900",
                                    "probe=\\\\vm\\share\\proj-mm1.pb.m", "0:10"},
                                   30);
     REQUIRE(probe_mode.has_value());
