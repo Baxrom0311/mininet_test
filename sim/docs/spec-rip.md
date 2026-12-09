@@ -2411,3 +2411,540 @@ No `Network Information` statement — which interfaces run RIP comes from IP's 
 `Routing Protocol(s)`, not from a network list. No metric offsets on output. No route tags. No
 authentication. No RIPv2 next-hop advertisement except when the stored next hop happens to be
 inside the outgoing interface's own subnet. **VERIFIED** `[v3.c] [attr]`.
+
+---
+
+## 19. How this plugs into the existing NetLab modules
+
+### 19.1 Module layout
+
+A new module `sim/modules/rip` (library `netlab_rip`, namespace `netlab::rip`) with one process
+model and no C++ class that touches the kernel directly, exactly as `sim/docs/ip.md` describes for
+the IP processes:
+
+| our model name | class | spec | role |
+|---|---|---|---|
+| `rip_v3` | `RipV3` | §3, §4 | the whole protocol |
+
+No second process. RIPng is a later wave (§17); when it comes it is a child model `rip_ng`
+created by `RipV3`, so `RipV3` must already keep the `ripng_child_prohandle` and
+`ripng_child_process_created` state variables and the two forwarding sites of §4.11 and §4.19,
+even while they are unreachable.
+
+`register_models(Network&)` registers `rip_v3`, the packet format `rip_message2` and nothing else:
+`udp_command_v3` belongs to the `udp` module and `ip_ext_route` to `ip`.
+
+### 19.2 Node layout (`sim/docs/netmodel.md` §4, `sim/docs/ip.md`)
+
+Four modules per RIP router, with these streams:
+
+```
+rip  --(rip_to_udp)-->  udp  --(udp_to_ip_encap)-->  ip_encap  --(ip_encap_to_ip)-->  ip
+rip  <--(udp_to_rip)--  udp  <--(ip_encap_to_udp)--  ip_encap  <--(ip_to_ip_encap)--  ip
+```
+
+`RipV3` must **discover** both the UDP module and the stream indices through the process registry
+(`oms_pr_process_discover` with `protocol == "udp"`), not take them from a constant: that is what
+the real model does (§1) and it is what lets a node model be rewired without touching RIP.
+`sim/docs/apps.md`'s UDP module already registers itself under `protocol = "udp"`, so no change is
+needed there — but see §19.4 for the port-command semantics it must support.
+
+### 19.3 The IP side (`sim/docs/ip.md`, "What the wave-4 routing protocols use")
+
+RIP is exactly the protocol shape `routing_api.hpp` was built for, and the wiring is already
+specified there. Concretely:
+
+1. **Wake-up.** `ip_dispatch` sends RIP a remote interrupt with code 0 ("operate") once the
+   interface table, the connected routes and the static routes exist; code 1 means the table will
+   be imported. Those are precisely the `IP_NOTIFICATION` and `IMPORT_TABLE` conditions of §3.1,
+   and `ip.md` already says the wake-up goes to the single process registered under the name
+   `rip` for every interface that sets the RIP bit of `Routing Protocol(s)`. **Nothing new is
+   needed.** The `IP Routing Table Export/Import` simulation attribute must exist and default to
+   0 so the `IP_NOTIFICATION` condition is reachable.
+2. **Attach.** `RouteApi::attach(node)` in the `init_rte_table` enter executive, replacing
+   `ip_support_module_data_get`. `interfaces()` gives §4.6's loop its interface table.
+3. **Install and withdraw.** `install(RouteSpec)` with `proto = rip`, `source_id = 0` (RIP has one
+   process per node, §12.1), `admin_distance` from the `Administrative Weight` attribute and
+   `metric` the RIP metric; `withdraw(prefix, proto, source_id)` for the flush timer and the
+   failure paths; `Ip_Cmn_Rte_Table_Entry_Update` maps to an `install` of the same prefix with the
+   new next hop and metric (our FIB replaces the owner's entry in place), which is what keeps the
+   single-event-per-change property of §8.7.
+4. **The install hook.** `set_install_hook(rip, 0, hook)` is `rip_route_install` (§8.9) — our
+   version with the two fixes of §18.12a/b. It must not touch process state, because IP calls it
+   inside IP's own event.
+5. **Failure and recovery.** `subscribe_events(module)` gives the observer codes −9001..−9004,
+   which are the four cases of §13: −9001 interface/link down, −9002 interface/link up, −9003 node
+   down, −9004 node up. `last_event()` supplies the interface index that §4.11 recovers by
+   scanning for the failed link objid, so our port does **not** need `op_id_to_type` or
+   `op_topo_assoc`: the index arrives with the event. Keep the "is the far node also up?" test of
+   §13.4 — `ip.md` does not provide it, so RIP must ask the netmodel whether every node attached
+   to the link is enabled.
+6. **Redistribution in.** `ip.md` offers `set_redistribution_sink(proto, source_id, sink)`, which
+   is called for every ADD/UPDATE/WITHDRAW the FIB makes. That is our replacement for the −100
+   process interrupt plus the `ip_ext_route` ICI: the sink's argument carries the same three things
+   RIP reads (the table, the entry, the kind), so `ExtRoute` becomes the sink body. The sink is
+   called inside IP's event, and RIP's `ExtRoute` schedules a triggered update and writes
+   statistics — both are legal from a nested invocation, but the port must set
+   `current_routing_instance` before using any shorthand, as §4.15 does.
+7. **Redistribution out.** Nothing to do: installing into the FIB with `proto = rip` is what makes
+   RIP's routes visible to the other protocols' sinks (§12.3). The route-map match/alter callbacks
+   of §12.1 need an equivalent registration point; `ip.md` does not have one yet, so until it does,
+   route maps applied *to RIP routes by another protocol* are out of scope and must be listed as a
+   gap in `sim/docs/rip.md`.
+
+### 19.4 The UDP side
+
+RIP needs three things from our `udp` module (`sim/docs/udp.md`, `sim/docs/apps.md`):
+
+- a **CREATE_PORT command** delivered as a forced remote interrupt with code 1, reading
+  `local_port` and `strm_index` from a `udp_command_v3` ICI and writing `status` back into the
+  *same* ICI during the nested call (§5.3). The synchronous status-through-the-ICI idiom is
+  already supported by our `op_intrpt_ici_mut` (`sim/docs/process-kp-coverage.md`, "the
+  installer's live ICI during a synchronous delivery, for the force_remote status idiom").
+- the `udp_command_v3` ICI format with the 14 fields and defaults of §7.1, including the
+  `strm_index` field being overloaded as the **outgoing interface index** on a send.
+- the multicast branch of §5.4: for destination port 520 or 521 with a multicast destination, set
+  `multicast_major_port` to that interface index in the `ip_encap_req_v4` / `inet_encap_req` ICI,
+  so that IP transmits the RIPv2 update on exactly one interface. Our IP already has the
+  equivalent escape hatch — `ip.md` documents `out_intf_index` in `ip_encap_req_v4` — so the
+  simplest faithful mapping is: RIP sets `strm_index`, UDP copies it into `out_intf_index` for a
+  multicast RIP/RIPng destination, and IP bypasses the lookup. That differs from OPNET's field
+  name but not from its behaviour; record it as a deviation in `sim/docs/rip.md`.
+
+### 19.5 The process engine side
+
+Everything RIP needs from `sim/docs/process.md` exists: a static FSM table with named executives
+and conditions, unforced/forced states, self interrupts with a code, event state on a self
+interrupt, forced remote interrupts, forced packet sends, module-shared memory, the process
+registry, statistics, and `op_dist_*` on the per-process stream.
+
+### 19.6 `op_*` KPs the process module does not have yet
+
+Checked against `sim/docs/process-kp-coverage.md` as of this writing.
+
+**Blocking — RIP cannot be written 1:1 without these:**
+
+| KP | current status | why RIP needs it |
+|---|---|---|
+| `op_ev_state` | **unimplemented** ("state travels with the event, not the handle") | `rip_event_delete` frees the heap event state of a *cancelled* event by fetching it from the handle. Without it every cancelled timer leaks its `RipT_Intrpt_State`. Either implement it, or change the contract so the engine owns the state and frees it on cancel — but then `op_ev_state_install`'s note must say so, and the spec of §2.8 must be re-marked |
+| `op_ima_obj_svar_get` | **unimplemented** (30 call sites in the real library) | `rip_init_ip_attrs_get` reads IP's `passive_rip` state variable through it. The alternative is a `RouteApi::passive_rip()` accessor on the IP side; either way something must be added, because the value decides whether a non-gateway node runs RIP at all (§4.6, §18 T45) |
+
+**Needed only for cosmetics (safe to leave unimplemented, but the call sites exist):**
+
+| KP | status | RIP's use |
+|---|---|---|
+| `op_pk_format_print_proc_set` | unimplemented | registers the printer for the `routing information` field (§4.4) |
+| `op_ici_format_print_proc_set` | unimplemented | `rip_udp_v3` registers one for `rem_addr` (§5.1) |
+
+**Partial, and good enough:** `op_dist_load` is partial but has `uniform`, which is the only
+distribution RIP loads directly; the `Start Time` string goes through our
+`op_dist_load_from_string`, which is already present. `op_ev_pending` and `op_ev_cancel` are
+partial only across partitions, and all of RIP's timers are its own self interrupts, so they are
+exact here. `op_prg_odb_ltrace_active` is always false, which makes all eight trace blocks of
+§16.3 dead code — keep the tags.
+
+**Not `op_*` at all, but package functions RIP leans on that we must provide somewhere:**
+
+| real package function | our home |
+|---|---|
+| `oms_ptree_*` (create/add/remove/lookup/entry access by index/size/clear) | `netaddr::Ipv4PrefixTable` already does longest-prefix and exact-prefix lookup (`sim/docs/netaddr.md`); it must also offer **stable index-ordered iteration**, because §10.2 walks the table by index and the advertised entry order is observable |
+| `oms_routing_convergence_register` / `_event_trigger` | new: a small convergence-statistics helper, shared with OSPF (`spec-ospf.md` §14 registers the same four names under its own protocol). Put it in `results` or in a new `convergence` module, not in `rip` |
+| `oms_pr_process_discover` / `oms_pr_attr_get` / `oms_pr_attr_set` | the process registry in `netmodel` (already used by `ip_encap`) |
+| `oms_tan_neighbor_streams_find` | netmodel stream lookup by module pair (already used by `ip_encap`, `sim/docs/ip.md`) |
+| `oms_dist_load_from_string` | `op_dist_load_from_string` (present) |
+| `Oms_Ot_*` (OT report writer) | out of scope; §15.4 is documented and not implemented. Our equivalent is a `results` table write |
+| `Ip_Acl_*`, `Ip_Rte_Map_*` | out of scope (`ip.md` "Known gaps" lists ACL/policy routing as absent). §10.6, §11.4 and §12.1 degrade to "no filter configured", which is the default anyway |
+| `Ip_Address_Multicast_Register` | needed for RIPv2: IP must accept a (group, interface, port) registration so 224.0.0.9 is received. `ip.md` lists multicast as a known gap, so for the first cut RIPv2 receive must work through the broadcast/`out_intf_index` path and the gap must be recorded |
+
+### 19.7 Determinism
+
+RIP draws randomness exactly twice: the `Start Time` outcome (once per routing instance, during
+initialisation) and the triggered-update delay (once per scheduled triggered update). Both must
+come from the RIP process's own stream through `op_dist_*`, and the triggered-update draw happens
+inside `rip_triggered_update_schedule` **only when an event is actually going to be scheduled**
+— the real model draws before testing the stop time, so the draw happens even when the event is
+then suppressed. That ordering is observable in the RNG stream and must be copied:
+
+```
+if silent or FIRST_UPDATE or already pending: no draw at all
+else: draw, then test the stop time, then maybe schedule
+```
+
+**VERIFIED** `[v3.c]` (the draw precedes the stop-time test).
+
+Everything else must be order-stable: the interface loop is by ascending interface index, the
+entry loop is by prefix-tree index, the routing-instance loops are by ascending index, and the
+log and statistic writes follow those orders. No unordered container may reach a result.
+
+### 19.8 Documentation to add
+
+A new `sim/docs/rip.md` describing the code (processes, data model, configuration structs,
+statistics, tests, known gaps), pointing at this file as the behaviour contract — the same shape
+as `sim/docs/ip.md`. Its "known gaps" list must at least carry: no ACL/route-map filtering, no OT
+export, no VRF, no RIPng, multicast receive via the `out_intf_index` path, and the nine fixed
+defects of §18.12.
+
+---
+
+## 20. Acceptance tests
+
+Each test names the exact expected number. Two standard topologies are used.
+
+**S1** — `H1 — R1 — R2 — H2`, point-to-point links, zero propagation delay unless stated:
+
+| node | interface | index | address |
+|---|---|---|---|
+| R1 | to H1 | 0 | 10.0.1.1/24 |
+| R1 | to R2 | 1 | 10.0.2.1/24 |
+| R2 | to R1 | 0 | 10.0.2.2/24 |
+| R2 | to H2 | 1 | 10.0.3.1/24 |
+
+**S2** — S1 extended with `R3` behind R2: R2 interface 2 = 10.0.4.1/24, R3 interface 0 =
+10.0.4.2/24, R3 interface 1 = 10.0.5.1/24.
+
+Unless a test says otherwise: every router interface runs RIP, all attributes are at their §14
+defaults, and `Start Time` is pinned to `constant (7.0)` so the times are exact.
+
+**Attributes and initialisation**
+
+1. Reading an unconfigured RIP process yields `Update Interval` 30.0 s, `Route Invalid` 180.0 s,
+   `Flush` 240.0 s, derived garbage-collection interval **60.0 s**, `Holddown` 180.0 s (unused),
+   `Version` 1, `Auto Summary` enabled, `Send Style` 1, `Failure Impact` 0,
+   `Administrative Weight` 120, `Start Time` the string `uniform (5, 10)`.
+2. An interface row left at its defaults resolves to `cost` 1, `advertise_mode` 2,
+   `operational_mode` 1 (Active), `send_version` 1 (from `Version` 1), `rec_version` 3
+   (`Version1&2`), `triggered_mode` false.
+3. With router `Version` 2, a default interface row resolves to `send_version` 2 and
+   `rec_version` 2.
+4. An interface with **no** row at all resolves to the same values as test 2 and produces exactly
+   **1** Configuration/`RIP`/`Attribute Settings` log entry per node, however many rows are
+   missing.
+5. `Flush` 100 with `Route Invalid` 180 gives a garbage-collection interval of exactly 0.0 and
+   exactly **1** Protocol/`RIP`/`Timeouts` log entry for the whole simulation, regardless of how
+   many nodes are misconfigured.
+6. A `Start Time` whose outcome is −3.0 is replaced by exactly 5.0 and writes exactly **1**
+   Attribute Settings log entry.
+7. `IP Routing Table Export/Import` = 2: RIP ends in `import_rte_table`, sends **0** messages,
+   schedules **0** timers, and no route entry has its change flag set.
+8. A non-gateway node that is not passive-RIP: RIP table size **0**, **0** messages sent, and
+   every received RIP packet destroyed while `RIP.Traffic Received (packets/sec)` still counts it.
+9. A passive-RIP host: its connected routes are in the RIP table and — matching the model — it
+   **does** send updates on every interface, with **0** "missing row" log entries.
+
+**Message format and size**
+
+10. A response carrying `n` entries has RIP-packet total size exactly `32 + 160 n` bits, UDP
+    datagram `96 + 160 n` bits, and the UDP `length` field `12 + 20 n` bytes. For `n` = 2: 352,
+    416 and 52.
+11. The receive path parses exactly `n` entries from a packet of total size `32 + 160 n` bits.
+12. A table with 60 advertisable entries on one address range produces exactly **3** messages,
+    with 25, 25 and 10 entries and sizes 4032, 4032 and 1632 bits.
+13. A triggered update whose table has **0** entries with the change flag set produces exactly
+    **0** messages (the empty packet is destroyed, not sent).
+14. `command` is 2 in every message RIP sends; the 24-bit `header` field is never written.
+
+**Timers**
+
+15. S1, `Start Time` `constant (7.0)`, run to 600 s: regular updates fire at exactly
+    7, 37, 67, …, 577 — **20** of them. The 21st would be at 607.
+16. Every gap between consecutive regular updates is exactly 30 s, to the picosecond
+    (30 000 000 000 000 ps). There is no jitter.
+17. A route last refreshed at `t0` with no further updates: at exactly `t0 + 180` its metric
+    becomes 16, its flush timer is pending at `t0 + 240`, a triggered update is scheduled in
+    `[t0+181, t0+185]`, and **1** Timeouts log entry is written. At exactly `t0 + 240` a **second**
+    Timeouts entry is written and the entry leaves both the RIP table and the FIB. RIP table size
+    drops by one at `t0 + 240`, not at `t0 + 180`.
+18. With the neighbour sending regular updates every 30 s, the route never expires: over a 1000 s
+    run the RIP table size is constant and **0** Timeouts entries are written.
+19. Three route changes at `t`, `t + 0.1` and `t + 0.2` produce exactly **1** triggered update
+    message per Active address range, fired once, at `t + U` with `U` in [1, 5].
+20. A regular update that fires while a triggered update is pending cancels it: over a 600 s run
+    with one topology change, the number of messages per interface is 20, not 21, when the change
+    falls inside the 1–5 s before a regular update.
+21. A route change before the start time schedules **0** triggered updates; the first message is
+    the regular update at exactly 7.0 s and it carries the whole table.
+
+**Metrics**
+
+22. S1 after both routers' first regular update: R1 has 10.0.3.0/24 with metric **1**, next hop
+    10.0.2.2, outgoing interface index 1; R2 has 10.0.1.0/24 with metric **1**, next hop 10.0.2.1.
+    Both appear in the FIB with administrative distance 120.
+23. S2 after convergence: R1 has 10.0.5.0/24 with metric **2**; R3 has 10.0.1.0/24 with metric
+    **2**.
+24. With R1 interface 1 `Cost` = 3: R1 learns 10.0.3.0/24 with metric **3** while R2 still learns
+    10.0.1.0/24 with metric **1**. The asymmetry is the point — the cost is applied by the
+    receiver.
+25. A neighbour advertising metric 15 for an unknown prefix on a cost-1 interface computes 16: the
+    RIP table size does **not** change and **0** triggered updates are scheduled. Advertising 14
+    computes 15 and the entry is created.
+26. A neighbour that is the current next hop advertising metric 16 for a known route: the entry's
+    metric becomes 16, `garbage_collection_started` becomes true, a flush timer is pending at
+    `now + 60`, the change flag is set, exactly **1** convergence activity event is triggered and
+    exactly **1** triggered update is scheduled.
+27. A *worse but finite* metric from the current next hop (3 where the entry has 1) is accepted
+    immediately: the entry's metric becomes 3 and a triggered update is scheduled.
+28. The same metric from the current next hop changes nothing except the route-invalid timer,
+    which is rescheduled to `now + 180`: **0** convergence events, **0** triggered updates.
+
+**Split horizon and advertisement modes**
+
+29. S1, default mode (Split Horizon with Poison Reverse), R1's update on interface 1 after
+    convergence carries exactly **3** entries, in prefix order 10.0.1.0, 10.0.2.0, 10.0.3.0, with
+    metrics **0, 16, 16**. Packet size 512 bits.
+30. The same with `Advertisement Mode` = `Split Horizon`: exactly **1** entry (10.0.1.0, metric
+    0), packet size 192 bits.
+31. The same with `Advertisement Mode` = `No Filtering`: exactly **3** entries with metrics
+    **0, 0, 1**.
+32. An interface with a primary 10.0.2.1/24 and a secondary 10.0.2.129/25 in the same major
+    network, in either split-horizon mode: exactly **1** message per update (the secondary is
+    skipped). In `No Filtering` mode: exactly **2**.
+33. An interface with a primary 10.0.2.1/24 and a secondary 192.168.9.1/24: exactly **2** messages
+    per update in every mode, with destinations 10.0.2.255 and 192.168.9.255 (`Version` 1).
+
+**Versions, destinations and ports**
+
+34. `Version` 1 everywhere: every update goes to the subnet broadcast address of the sourcing
+    range (10.0.2.255 for 10.0.2.1/24), with UDP source port 520 and destination port 520, and
+    every entry's mask field is 0.0.0.0.
+35. `Version` 2 everywhere: every update goes to 224.0.0.9, ports 520/520, and the command ICI
+    carries `strm_index` equal to the outgoing interface index.
+36. `Send Version` = `Version1&2` with `Send Style` = `Broadcast`: exactly **1** message per
+    address range per update, destination the subnet broadcast address, every entry's
+    `update_version` = 2.
+37. The same with `Send Style` = `Broadcast & Multicast`: exactly **2** messages per address range
+    per update, **both** to the subnet broadcast address, of identical bit size; the first carries
+    `update_version` 2 with real masks, the second `update_version` 1 with mask 0.0.0.0 and
+    `route_tag` 0.
+38. `Send Version` = `None`: **0** messages on that interface, while it still receives.
+39. `Receive Version` = `Version2` and an incoming packet whose entry 0 has `update_version` 1:
+    the RIP table is unchanged, and `RIP.Traffic Received (packets/sec)` still records 1.
+    `Receive Version` = `None`: every packet ignored. `Receive Version` = `Version1&2`: both
+    accepted.
+
+**Auto-summary and masks**
+
+40. R1 knows 10.1.1.0/24 and advertises out an interface addressed 192.168.5.1/24 with `Version` 2
+    and `Auto Summary` enabled: the advertised prefix is **10.0.0.0 mask 255.0.0.0**.
+41. The same with `Auto Summary` disabled and the interface `Send Version` = `Version2`:
+    **10.1.1.0 mask 255.255.255.0**.
+42. The same with `Auto Summary` disabled but `Send Version` = `Version1&2`: still summarised to
+    **10.0.0.0 mask 255.0.0.0** — disabling auto-summary is only honoured for pure RIPv2.
+43. A RIPv1 entry for 10.1.2.0 received on an interface addressed 10.1.1.1/24 installs mask
+    **255.255.255.0**; an entry for 172.16.5.0 on the same interface installs mask
+    **255.255.0.0**.
+44. Router `Version` 1, RIP table already holding 10.0.0.0/8 with metric 2, an update for
+    10.1.2.0 metric 1 from the current next hop: the longest-prefix lookup finds 10.0.0.0/8, so
+    its metric becomes 2 and the table size is **unchanged**. With router `Version` 2 the same
+    update grows the table by **1**.
+
+**Equal-cost and the heuristic**
+
+45. A triangle in which R1 learns 10.0.9.0/24 with metric 2 from two different neighbours: the
+    RIP table holds exactly **1** entry for it and the FIB gets exactly **1** next hop from RIP.
+46. With the route-invalid timer pending at `t0 + 180`, an equal-metric update from a *different*
+    gateway at `t0 + 89.9` leaves the next hop unchanged; at `t0 + 90.1` it replaces the next hop.
+    Neither case schedules a triggered update, and in the second case the new next hop appears in
+    the next **regular** update.
+
+**Silent, passive and triggered interfaces**
+
+47. `Silent Mode` enabled on R1 interface 1: **0** messages sent on it, while a route advertised
+    by R2 still appears in R1's table.
+48. `Silent Mode` enabled on *every* interface of R1: **0** messages sent at all, **0** regular
+    update events ever scheduled, and exactly **1** Attribute Settings log entry.
+49. An interface IP reports as unconnected: mode Disabled, **0** messages on it, but its connected
+    route is in the RIP table and is advertised on the other interfaces.
+50. `Triggered Extension` enabled on R1 interface 1, 600 s run, no topology change: exactly **1**
+    message on interface 1 (the first update) against **20** on interface 0. Routes learned on
+    interface 1 have `permanent` = true, and **0** Timeouts entries are written even when the
+    neighbour stops sending for 600 s.
+
+**Redistribution**
+
+51. A static route 192.168.7.0/24 redistributed with `Default Metric` 5: the RIP entry has metric
+    5, next hop invalid, `intf_rcvd` −1 and **no** pending timer; it is advertised on every Active
+    interface with metric 5 and is **never** poisoned by split horizon or poison reverse; exactly
+    **1** triggered update is scheduled; the entry is **not** installed in the FIB by RIP.
+52. Withdrawing that redistribution (our fixed behaviour, §18.12c): the entry's metric becomes 16,
+    a flush timer is scheduled at `now + 60`, the FIB entry is updated, and the entry disappears at
+    exactly `now + 60`. With the fidelity switch `opnet rip redist withdraw` set: **no** flush
+    timer and the entry persists for the whole run, advertised with metric 16 in every update.
+53. A redistributed route and a RIP-learned route for the same prefix: the redistributed one wins
+    (§8.4), whichever arrives second.
+54. A route learned from a neighbour for a prefix RIP currently holds as redistributed is adopted
+    only when the FIB's administrative distance for that prefix is ≥ 120.
+
+**Failure and recovery**
+
+55. Node failure with `Failure Impact` = `Retain Route Table`: in the failure event the node has
+    **0** pending RIP events (both update timers and every route timer cancelled) and the RIP table
+    size is unchanged; every entry's `garbage_collection_started` is false. On recovery every
+    entry's change flag is set, a triggered update fires within [1, 5] s, and the next regular
+    update is exactly 30 s after the recovery time.
+56. Node failure with `Failure Impact` = `Clear Route Table`: the RIP table becomes empty and
+    every RIP route leaves the FIB inside the failure event. On recovery only the **primary**
+    connected route of each interface returns, so a node with one secondary address has exactly
+    **one fewer** connected route after recovery than before.
+57. Link failure on R1 interface 1: in the failure event every entry whose `intf_rcvd` is 1 leaves
+    the FIB, is poisoned to metric 16 with the change flag set and `permanent` cleared; entries
+    with metric ≠ 0 have a flush timer at `now + 60`; the metric-0 connected route 10.0.2.0/24 has
+    **no** flush timer and stays at metric 16 until recovery. Exactly **1** triggered update is
+    scheduled.
+58. Link recovery while the node at the far end is still down: **0** route changes and **0**
+    triggered updates. With the far node up: the primary and every secondary range of the
+    interface and its subinterfaces is re-added with metric 0, and exactly **1** triggered update
+    is scheduled.
+
+**Statistics**
+
+59. S1, `Start Time` `constant (7.0)`, 600 s, no topology change: each router sends 20 updates on
+    each of its 2 Active interfaces = **40** messages, so `RIP.Traffic Sent (packets/sec)` holds
+    40 unit samples and 40 zero samples, and `RIP.Traffic Received (packets/sec)` on R1 holds
+    **20** unit samples (only R2's updates reach it).
+60. `RIP.Traffic Sent (bits/sec)` sums to the sum of the 40 packet sizes in bits; the **global**
+    statistic has the same total and there is **no** global packets/sec statistic.
+61. `UDP.Traffic Sent (Bytes/Sec)` for each of those messages is the `length` field, i.e.
+    `12 + 20 n` bytes, and `UDP.Traffic Received (Bytes/Sec)` is the received datagram's bits
+    divided by 8 — the two agree for the same message.
+62. Convergence activity events on R1 over a converged S1 run: exactly **1** (the addition of
+    10.0.3.0/24 after the first update). The initial load of connected routes contributes **0**,
+    because it happens while `FIRST_UPDATE` is true.
+
+**Simulation efficiency**
+
+63. `RIP Sim Efficiency` enabled, `RIP Stop Time` 100, `Update Interval` 30,
+    `Start Time` `constant (7.0)`: regular updates at exactly 7, 37, 67 and 97 — **4** of them —
+    and none afterwards; **0** Timeouts entries (both route timers are 1e100); exactly **1**
+    Results log entry for the efficiency warning.
+64. `RIP Sim Efficiency` enabled with `Update Interval` 200 and `RIP Stop Time` 100: the stop time
+    becomes exactly **405** (2 × 200 + 5) and exactly **1** Attribute Settings log entry is
+    written.
+65. A redistribution event delivered after the stop time writes exactly **1** Results log entry
+    and schedules **0** triggered updates.
+
+**Engine properties**
+
+66. Determinism: the same seed gives bit-identical scalar and vector results for 1/2/4 partitions
+    and 1/2/4/8 threads. The only draws are one `Start Time` per routing instance and one delay
+    per *scheduled* triggered update, in the order of §19.7.
+67. The FSM exported as JSON has 12 states with the names and kinds of §3 and the 22 transitions
+    of §3.2 in the given order, and `rip_udp_v3`'s has 5 states and 7 transitions (§5).
+68. Every statistic of §15 is registered at begin-simulation even on a node where RIP is never
+    enabled, and registering them twice is refused.
+
+---
+
+## 21. What I could not verify, and why
+
+Everything in this section is a gap in the evidence, not a design choice.
+
+1. **No live run.** Every claim comes from reading the extracted sources, the binary model files
+   and one node model. The Windows VM with the real simulator was reachable in principle during
+   this work, but no RIP scenario of ours exists inside it yet (`sim/HANDOFF.md`, "Next steps":
+   the very first reference capture is still mm1-queue), so not one number here has been compared
+   against a run of the real model. In particular the exact update times, the packet sizes on the
+   wire and every statistic total in §20 are *derived* from the code, not observed.
+
+2. **The attribute tree's nesting.** The attribute *names*, *types*, *symbol values* and
+   *defaults* of §14 were decoded byte by byte and are solid. The *tree shape* in §14.1 — which
+   attribute is a child of which — was reconstructed from the order the names appear in the
+   binary block plus the paths the process code walks. The two places I am least sure of are
+   whether `Routing Policies` is a child of `Route Filters` or its sibling, and whether
+   `Offset Lists` sits under the process parameters or under `Route Filters`. Neither affects
+   behaviour, because neither is read.
+
+3. **Attribute ranges.** `Cost` is the only attribute whose minimum and maximum I decoded (0 and
+   16). For the timer attributes I decoded the default and the symbol map but not the allowed
+   range, so I cannot say whether the GUI refuses a negative `Update Interval` — the code does not
+   check it.
+
+4. **`Address Family`, `Status`, `Name`, `Network Information`, `Default Information Originate`,
+   `Offset Lists`, `Holddown`, `Route Filter` (the per-protocol one) and IGRP's / IS-IS's
+   `Process Tag` are stated to have no effect** on the strength of one argument: no
+   `op_ima_obj_attr_get*` call in `rip_v3.pr.c` names them. That is strong for this process but it
+   does not prove that no *other* model reads them out of RIP's attribute tree (the IP model walks
+   protocol attribute trees for its own purposes). I did not search the whole library for readers
+   of RIP's attributes.
+
+5. **`passive_rip` semantics.** I read how RIP obtains it (IP's module state variable) and what
+   RIP does with it, and I traced that the missing-row path marks interfaces Active — hence the
+   conclusion in §4.8 that a passive-RIP host sends updates. I did **not** read IP's own code to
+   learn when `passive_rip` is set, nor confirm the conclusion in a run. If IP sets it only for
+   hosts that are meant to listen, this is a model bug; if it is deliberate, it is a feature. Test
+   45 and test 9 encode the conclusion, so if a later run contradicts it, those two tests are
+   where to look.
+
+6. **`rip_redist_get_best_route` beyond the directly-connected branch.** I read the withdrawal
+   case and the whole `UPDATE_DIRECT` case including the backup-list walk, and the remaining
+   redistribution types follow the same shape (metric from the redistribution matrix, sentinel
+   replacement, route map, `rip_new_rte_entry_is_better`), but I did not read them line by line.
+   The metric sentinels "use IGP metric" and "use the redistributed protocol's metric" are named
+   from the constants the direct branch uses; their exact numeric values are in IP's headers,
+   which I did not open.
+
+7. **The IP-side functions RIP calls.** `Ip_Cmn_Rte_Table_Entry_Add`, `_Entry_Update`,
+   `_Route_Delete`, `_Entry_Exists`, `Ip_Cmn_Rte_Table_Install_Routing_Proc`,
+   `ip_cmn_rte_table_proto_init`, `ip_rte_support_prefix_distance_obtain`,
+   `Ip_Address_Multicast_Register`, `ip_rte_addr_local_network`,
+   `ip_rte_intf_tbl_index_from_port_info_get` and the ACL/route-map entry points are used here as
+   black boxes with the semantics `sim/docs/spec-ip-icmp.md` already gives for our FIB. I did not
+   re-read IP's implementations for this document, so where RIP's behaviour depends on a detail of
+   theirs (for example exactly when `Ip_Cmn_Rte_Table_Entry_Update` promotes a backup route) the
+   claim is only as good as that spec.
+
+8. **The `header` field's default.** The 24-bit `header` field is marked "set" in the format file
+   while the other two are "unset", so it has a default value, but I could not isolate which
+   bytes of the record hold it. Since no code reads or writes the field, the value cannot affect
+   anything except a packet dump.
+
+9. **Node-model coverage.** I inspected exactly **one** router node model
+   (`atm4_ethernet2_gtwy_adv.nd.m`). The claims that the RIP module is named `rip`, that the UDP
+   module is named `udp` and runs `rip_udp_v3`, and that the four local statistics plus the two
+   convergence statistics are promoted, are verified for that model only. I inferred the module
+   names from the stream names (`rip_to_udp`, `udp_to_rip`) rather than reading the module-name
+   records directly, because the string table de-duplicates short names.
+
+10. **Which node models run RIP at all, and their defaults.** A binary `grep` for `rip_udp_v3`
+    across the 384 extracted node models did not match (the name is stored in a form plain `grep`
+    does not see), so I cannot say how many node models carry RIP or whether any of them override
+    the process-model defaults of §14 at the node level. Node-level overrides are the usual way
+    OPNET ships different defaults, so §14's numbers are the *process model's* defaults, which a
+    node model may replace.
+
+11. **`rip_support.ex.c` is from a different revision** than `ip_with_rip_v3.h`: its free
+    procedure names two route-entry members the header does not declare. So that one file cannot
+    be the exact source of the shipped binary, and the two functions in it that I quote
+    (`Rip_Rte_Table_Lookup`, `Rip_Support_Cmn_Rte_Table_Entry_Add`) might differ in the revision
+    that was actually built. The route-map match and alter functions are in the same file and
+    carry the same caveat.
+
+12. **`RIPC_RTE_TIMEOUT` is the only self-interrupt code besides the two update codes**, but
+    `ROUTE_TIMERS` is written as the negation of the update codes, so I cannot rule out that some
+    path I did not read schedules a self interrupt with a third code. I read every
+    `op_intrpt_schedule_self` call in `rip_v3.pr.c` and found only the three codes, so this is
+    close to verified; the residual risk is a call inside a function of a package file.
+
+13. **ODB trace output.** The eight trace tags of §16.3 are verified; what each trace *prints* is
+    not, because the print helpers (`rip_rte_route_table_print`, `rip_rte_pkt_print`,
+    `rip_rte_update_set_print`, `rip_rte_table_entry_print`) were deliberately skipped — they
+    produce no simulation behaviour and reproducing their text would be the one thing the
+    clean-room rule most clearly forbids.
+
+14. **Log message bodies.** §16.2 gives, in our own words, what each message is *about*, taken
+    from the first line or two of each body. The full text of each message (symptom, cause,
+    remedy, which is three to fifteen lines in the real model) is deliberately not reproduced and
+    not paraphrased further. Our port must write its own messages under the same handles,
+    categories and limits.
+
+15. **RIPng.** §17 is a shape sketch from the FSM block and the header only. The seven action
+    functions were not read, no RIPng attribute was decoded, and the RIPng packet format's field
+    sizes were not confirmed (only that it has the same three-field shape). Nothing in §17 should
+    be relied on when the IPv6 wave starts; re-derive it then.
+
+16. **The `inet_encap_req` ICI.** I read which fields `rip_udp_v3` writes, but not the format
+    file, so the field list in §7.3 is "what UDP sets", not "what the ICI has".
+
+17. **Secondary-address ordering.** §10.1 walks secondary address ranges by ascending index and
+    §13.4 walks them starting at index −1 for the primary. Both are read from the loops. Whether
+    IP returns them in configuration order is IP's business and is not verified here, but the
+    advertised message order depends on it.
