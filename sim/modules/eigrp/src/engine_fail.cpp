@@ -293,7 +293,7 @@ void AsEngine::network_recovery_process(std::int32_t intf_index, Indices& update
                        dev_.opnet_recovery_metric_zero ? 0.0 : metric);
             fib_add(created, created.routes.front());
             add_unique(updated, created.id);
-            merge_unique(updated, summary_dest_update(at, true));
+            merge_unique(updated, summary_dest_update(at, true, false));
             continue;
         }
         Destination& d = topo_.at(*di);
@@ -316,7 +316,7 @@ void AsEngine::network_recovery_process(std::int32_t intf_index, Indices& update
             host_->fib(q);
         }
         add_unique(updated, d2.id);
-        merge_unique(updated, summary_dest_update(*di, false));
+        merge_unique(updated, summary_dest_update(*di, false, !dev_.opnet_summary_replace_no_upward));
     }
 }
 

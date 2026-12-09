@@ -1995,6 +1995,24 @@ component was the summary's current best, re-selects the minimum-cost component 
 that the summary changed. If only the summary's own entry remains, the summary's route is reset.
 **VERIFIED** `[sum.c]`, read in full.
 
+Two different functions update a summary when a component's **best route changes**, and which one
+runs depends on the caller:
+
+- `eigrp_summary_dest_route_replace(...)`, reached from `eigrp_summary_dest_update(..., new_dest =
+  false)`, which is what the **update handler** (§8.3) and the redistribution and recovery paths
+  call. It takes the component's route only when `summary->cost > component->cost`, i.e. only when
+  the component got **cheaper**; there is no branch for a component that got more expensive, so the
+  aggregate keeps advertising a distance it can no longer deliver. **VERIFIED** `[sum.c]`, read in
+  full.
+- `eigrp_summary_dest_route_update_entry_updated(...)`, reached only from `eigrp_summary_update`,
+  i.e. from the **query, reply, hold-timeout and link-failure** handlers. It has the improving
+  branch *and* a trailing block that, when the updated component is the summary's current best,
+  re-scans the component list for the new minimum. **VERIFIED** `[sum.c]`, read in full.
+
+*Port:* one helper (`summary_best_reselect`) does the upward re-selection and both call sites use
+it; `eigrp_summary_update`'s path always does, and the update path does unless
+`opnet_summary_replace_no_upward` asks for the reference's behaviour. Deviation 19.36.
+
 `eigrp_summary_update(updated, deleted)` is the wrapper every handler calls after it has built its
 lists; it merges the summary indices it touches into `updated` so they are advertised together with
 the components. **VERIFIED** `[as.c]`.
@@ -3259,6 +3277,20 @@ neighbour therefore stays active for the rest of the run with no query outstandi
 answered -- the same end state as the absent SIA timer of 19.10 reaches, by a different route.
 *Port:* reproduce it, and reach it in a test. **VERIFIED** `[as.c]` (the assignment at the end of
 `eigrp_as_update_process`, with no `if (query_count == 0)` arm).
+
+**19.36 A summary's metric never follows its best component upward on the update path.** The
+update handler reaches `eigrp_summary_dest_route_replace`, which updates the aggregate's own route
+only when a component got **cheaper** (§11.6); the upward re-selection lives in the separate
+`eigrp_summary_dest_route_update_entry_updated`, which only `eigrp_summary_update` -- the query,
+reply, hold-timeout and link-failure wrapper -- calls. An Update that makes the summary's own best
+component more expensive therefore leaves the aggregate advertising a metric it cannot deliver, for
+the rest of the run, and downstream routers derive their feasible distances from it. Our port also
+made this worse than the reference by routing `eigrp_summary_update` through the `_replace`
+function, so neither path re-selected. *Port:* re-select upward in both places by default
+(`opnet_summary_replace_no_upward` reproduces the reference's update path; the
+`eigrp_summary_update` path is not switchable, because re-selecting is what the reference does
+there). **VERIFIED** `[sum.c]` (the two functions and their distinct callers), `[as.c]`
+(`eigrp_summary_update`).
 
 **19.37 A Query resolves to a summary entry and then runs DUAL on it.** §9.3's lookup is
 `Dest_Type_Any`, which deliberately returns the **summary** entry when one exists for the key, and

@@ -69,6 +69,13 @@ struct Deviations {
     // summary is advertised as internal whatever its components are. `true` reproduces the
     // reference condition (manual summary loses the external data, auto summary keeps it).
     bool opnet_summary_ext_data = false;
+    // 19.36 `eigrp_summary_dest_route_replace`, the function the update path reaches, updates a
+    // summary's own route only when a component got *cheaper*; the upward re-selection lives in
+    // the separate `eigrp_summary_dest_route_update_entry_updated` that only the handlers'
+    // `eigrp_summary_update` wrapper calls. Default: re-select in both places, so an aggregate is
+    // never advertised with a metric its cheapest component cannot deliver. `true` reproduces the
+    // reference's update path, which keeps the stale, too-good metric.
+    bool opnet_summary_replace_no_upward = false;
     // 19.30 Three print and trace hooks are dead in the reference. Always wired up here.
     static constexpr bool wire_dead_hooks = true;
 };

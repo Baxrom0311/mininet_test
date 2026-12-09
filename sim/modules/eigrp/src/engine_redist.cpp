@@ -120,7 +120,7 @@ void AsEngine::redistribute(const RedistRoute& r) {
         const std::size_t at = dev_.opnet_head_insert_redistributed ? topo_.insert_front(std::move(d))
                                                                     : topo_.insert_sorted(std::move(d));
         add_unique(updated, topo_.at(at).id);
-        merge_unique(updated, summary_dest_update(at, true));
+        merge_unique(updated, summary_dest_update(at, true, false));
     } else {
         Destination& d = topo_.at(*di);
         std::optional<std::size_t> ri;
@@ -158,7 +158,9 @@ void AsEngine::redistribute(const RedistRoute& r) {
             }
             add_unique(updated, id);
             const auto index = topo_.index_of(id);
-            if (index.has_value()) merge_unique(updated, summary_dest_update(*index, false));
+            if (index.has_value()) {
+                merge_unique(updated, summary_dest_update(*index, false, !dev_.opnet_summary_replace_no_upward));
+            }
         }
     }
     summary_update(updated, deleted);

@@ -369,3 +369,94 @@ TEST_CASE("19.37 a Query for a summary prefix never runs DUAL on the aggregate",
     f.discover(0, "10.1.1.2");
     CHECK(advertised_out(f.host, prefix("10.1.1.0/24"), 0));
 }
+
+TEST_CASE("19.36 a summary's metric follows its best component upward", "[eigrp][summary]") {
+    // The mirror of "a summary inherits the cheapest component's cost": the component the
+    // aggregate advertises becomes *more* expensive. The summary used to keep the stale, far
+    // too good metric for the rest of the run, so downstream routers derived their feasible
+    // distances from a distance this node could not deliver.
+    Fixture f{{iface(0, "10.1.1.1", 24, 10'000'000.0), iface(1, "172.16.1.1", 24, 100'000'000.0)}};
+    // Split horizon off on the 172.16 interface, which is the one the summary is advertised on,
+    // so the triggered update that follows carries the aggregate.
+    f.rows[1].split_horizon = false;
+    f.start();
+    f.discover(1, "172.16.1.2");
+    f.receive(Opcode::Update, 1, "172.16.1.2",
+              {Fixture::tlv("10.9.9.0", 24, "172.16.1.2", 1000.0, 0.0)});
+    const Destination* s = f.summary("10.0.0.0/8");
+    REQUIRE(s != nullptr);
+    REQUIRE(s->components.size() == 2);
+    const double conn = f.dest("10.1.1.0/24")->best_cost;
+    REQUIRE(f.dest("10.9.9.0/24")->best_cost < conn);
+    REQUIRE(s->summary_best.prefix == prefix("10.9.9.0/24"));
+
+    // The same neighbour re-advertises the same prefix over a much longer path: its reported
+    // distance stays feasible, but our own cost over it is now far above the connected
+    // component's.
+    f.host.clear_sent();
+    f.receive(Opcode::Update, 1, "172.16.1.2",
+              {Fixture::tlv("10.9.9.0", 24, "172.16.1.2", 1000.0, 1'000'000.0)});
+    const Destination* learned = f.dest("10.9.9.0/24");
+    REQUIRE(learned != nullptr);
+    REQUIRE(learned->best_cost > conn);
+    const Destination* s2 = f.summary("10.0.0.0/8");
+    REQUIRE(s2 != nullptr);
+    CHECK(s2->summary_best.prefix == prefix("10.1.1.0/24"));
+    CHECK(s2->best_cost == conn);
+    CHECK(s2->fd == conn);
+    CHECK(s2->routes.front().cost == conn);
+    // And the triggered Update carries the new, achievable metric for the aggregate.
+    bool seen = false;
+    for (const OutMessage& m : f.host.sent) {
+        if (m.opcode != Opcode::Update) continue;
+        for (const RouteTlv& t : m.tlvs) {
+            if (t.prefix() != prefix("10.0.0.0/8")) continue;
+            seen = true;
+            CHECK(t.cost == conn);
+        }
+    }
+    CHECK(seen);
+}
+
+TEST_CASE("19.36 the reference update path keeps the stale summary metric", "[eigrp][summary]") {
+    Deviations dev;
+    dev.opnet_summary_replace_no_upward = true;
+    Fixture f{{iface(0, "10.1.1.1", 24, 10'000'000.0), iface(1, "172.16.1.1", 24, 100'000'000.0)},
+              AsConfig{}, dev};
+    f.start();
+    f.discover(1, "172.16.1.2");
+    f.receive(Opcode::Update, 1, "172.16.1.2",
+              {Fixture::tlv("10.9.9.0", 24, "172.16.1.2", 1000.0, 0.0)});
+    const double cheap = f.summary("10.0.0.0/8")->best_cost;
+    f.receive(Opcode::Update, 1, "172.16.1.2",
+              {Fixture::tlv("10.9.9.0", 24, "172.16.1.2", 1000.0, 1'000'000.0)});
+    // `eigrp_summary_dest_route_replace` has no upward branch, so the aggregate keeps the cost
+    // of a component that is no longer the cheapest.
+    CHECK(f.summary("10.0.0.0/8")->best_cost == cheap);
+    CHECK(f.dest("10.9.9.0/24")->best_cost > cheap);
+}
+
+TEST_CASE("19.36 the summary_update wrapper re-selects upward even for the reference",
+          "[eigrp][summary]") {
+    // `eigrp_summary_update`, which the query, reply and failure handlers call, goes through
+    // `eigrp_summary_dest_route_update_entry_updated`, which does have the upward branch. That
+    // path is not switchable: it is what the reference does.
+    Deviations dev;
+    dev.opnet_summary_replace_no_upward = true;
+    Fixture f{{iface(0, "10.1.1.1", 24, 10'000'000.0), iface(1, "172.16.1.1", 24, 100'000'000.0)},
+              AsConfig{}, dev};
+    f.start();
+    f.discover(1, "172.16.1.2");
+    f.discover(1, "172.16.1.3");
+    f.receive(Opcode::Update, 1, "172.16.1.2",
+              {Fixture::tlv("10.9.9.0", 24, "172.16.1.2", 1000.0, 0.0)});
+    const double conn = f.dest("10.1.1.0/24")->best_cost;
+    REQUIRE(f.summary("10.0.0.0/8")->summary_best.prefix == prefix("10.9.9.0/24"));
+    // The neighbour the cheap component was learned from goes away, so the component loses its
+    // only route and the failure path runs `summary_update`.
+    f.expire_neighbour(1, "172.16.1.2");
+    const Destination* s = f.summary("10.0.0.0/8");
+    REQUIRE(s != nullptr);
+    CHECK(s->summary_best.prefix == prefix("10.1.1.0/24"));
+    CHECK(s->best_cost == conn);
+}

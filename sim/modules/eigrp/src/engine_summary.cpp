@@ -179,23 +179,49 @@ bool AsEngine::summary_component_insert(std::size_t summary_index, std::size_t d
     return updated;
 }
 
-bool AsEngine::summary_component_replace(std::size_t summary_index, std::size_t dest_index) {
+bool AsEngine::summary_best_reselect(std::size_t summary_index) {
+    // spec 11.6: the summary's own route is the cheapest of its components, scanning the
+    // component list in order so that the first minimum wins.
+    Destination& sum = topo_.at(summary_index);
+    const Ipv4Prefix had = sum.summary_best.prefix;
+    const double had_cost = sum.routes.empty() ? kInfiniteMetric : sum.routes.front().cost;
+    Route reset;
+    reset.cost = kInfiniteMetric;
+    reset.advertised_cost = kInfiniteMetric;
+    if (sum.routes.empty()) {
+        sum.routes.push_back(reset);
+    } else {
+        sum.routes.front() = reset;
+    }
+    sum.summary_best = SummaryComponent{};
+    sum.best_cost = kInfiniteMetric;
+    sum.fd = kInfiniteMetric;
+    for (const SummaryComponent& c : sum.components) {
+        const auto ci = topo_.find(c.prefix, DestType::Explicit);
+        if (!ci.has_value()) continue;
+        const Destination& d = topo_.at(*ci);
+        if (d.routes.empty()) continue;
+        if (d.routes.front().cost >= sum.routes.front().cost) continue;
+        sum.routes.front() = d.routes.front();
+        sum.summary_best = SummaryComponent{d.prefix, d.routes.front().cost, d.routes.front().intf_index};
+        sum.best_cost = d.routes.front().cost;
+        sum.fd = d.routes.front().cost;
+    }
+    return sum.summary_best.prefix != had || sum.routes.front().cost != had_cost;
+}
+
+bool AsEngine::summary_component_replace(std::size_t summary_index, std::size_t dest_index,
+                                         bool follow_upward) {
     const Destination& d = topo_.at(dest_index);
     if (d.routes.empty()) return false;
     const Route best = d.routes.front();
     const Ipv4Prefix prefix = d.prefix;
     Destination& sum = topo_.at(summary_index);
-    bool updated = false;
-    if (!sum.routes.empty() && sum.routes.front().cost > best.cost) {
-        sum.routes.front() = best;
-        // The reference writes the component's MASK into the summary route's ADDRESS field here
-        // (a defect: the next comparison against that field can then never match). We store the
-        // component's prefix, which is what the field is for (deviation 19.32).
-        sum.summary_best = SummaryComponent{prefix, best.cost, best.intf_index};
-        sum.best_cost = best.cost;
-        sum.fd = best.cost;
-        updated = true;
-    }
+    // Is this the component the summary's own route was copied from? The reference keeps that
+    // identity in the summary route's own address/mask fields and overwrites the address with the
+    // mask, so it can never match again (deviation 19.32); we keep the component's prefix.
+    const bool was_best = sum.summary_best.prefix == prefix;
+    // The component record is refreshed first, so an upward re-selection sees the new cost.
     for (SummaryComponent& c : sum.components) {
         if (c.prefix != prefix) continue;
         if (c.intf_index != best.intf_index) {
@@ -208,10 +234,24 @@ bool AsEngine::summary_component_replace(std::size_t summary_index, std::size_t 
         c.intf_index = best.intf_index;
         break;
     }
-    return updated;
+    if (!sum.routes.empty() && sum.routes.front().cost > best.cost) {
+        sum.routes.front() = best;
+        sum.summary_best = SummaryComponent{prefix, best.cost, best.intf_index};
+        sum.best_cost = best.cost;
+        sum.fd = best.cost;
+        return true;
+    }
+    if (follow_upward && was_best) {
+        // 19.36: the component the aggregate advertises got more expensive (or stayed put), so
+        // the aggregate's metric has to follow it -- or move to whichever component is now the
+        // cheapest. Without this the summary keeps advertising a distance it cannot deliver, and
+        // downstream routers compute their feasible distances from it.
+        return summary_best_reselect(summary_index);
+    }
+    return false;
 }
 
-AsEngine::Indices AsEngine::summary_dest_update(std::size_t di, bool new_dest) {
+AsEngine::Indices AsEngine::summary_dest_update(std::size_t di, bool new_dest, bool follow_upward) {
     Indices out;
     if (!manual_summary_ && !auto_summary_enabled()) return out;
     if (di == 0) return out;  // any summary would sit above this entry
@@ -232,8 +272,8 @@ AsEngine::Indices AsEngine::summary_dest_update(std::size_t di, bool new_dest) {
             const Ipv4Prefix masked{dest.prefix.network(), sum.prefix.length()};
             if (masked.network() != sum.prefix.network()) break;  // a different network: stop
         }
-        const bool updated =
-            new_dest ? summary_component_insert(t, *dest_index) : summary_component_replace(t, *dest_index);
+        const bool updated = new_dest ? summary_component_insert(t, *dest_index)
+                                      : summary_component_replace(t, *dest_index, follow_upward);
         summary_ifaces_update(t, *dest_index);
         if (updated) out.insert(out.begin(), topo_.at(t).id);
     }
@@ -249,7 +289,10 @@ void AsEngine::summary_update(Indices& updated, Indices& deleted) {
         const auto index = topo_.index_of(id);
         if (!index.has_value()) continue;
         if (topo_.at(*index).summary()) continue;
-        const Indices summaries = summary_dest_update(*index, false);
+        // This is `eigrp_summary_dest_route_update_entry_updated`, which does re-select the
+        // summary's best component upward; the update handler's own call below reaches
+        // `eigrp_summary_dest_route_replace`, which in the reference does not (19.36).
+        const Indices summaries = summary_dest_update(*index, false, true);
         merge_unique(updated, summaries);
     }
     for (const DestId id : deleted) {
@@ -274,29 +317,7 @@ void AsEngine::summary_dest_route_update_dest_deleted(std::size_t summary_index,
     const bool was_best = sum.summary_best.prefix == component;
     sum.components.erase(it);
     if (!was_best) return;
-    // Re-select the minimum-cost component, scanning the list in order.
-    Route reset;
-    reset.cost = kInfiniteMetric;
-    reset.advertised_cost = kInfiniteMetric;
-    if (sum.routes.empty()) {
-        sum.routes.push_back(reset);
-    } else {
-        sum.routes.front() = reset;
-    }
-    sum.summary_best = SummaryComponent{};
-    sum.best_cost = kInfiniteMetric;
-    sum.fd = kInfiniteMetric;
-    for (const SummaryComponent& c : sum.components) {
-        const auto ci = topo_.find(c.prefix, DestType::Explicit);
-        if (!ci.has_value()) continue;
-        const Destination& d = topo_.at(*ci);
-        if (d.routes.empty()) continue;
-        if (d.routes.front().cost >= sum.routes.front().cost) continue;
-        sum.routes.front() = d.routes.front();
-        sum.summary_best = SummaryComponent{d.prefix, d.routes.front().cost, d.routes.front().intf_index};
-        sum.best_cost = d.routes.front().cost;
-        sum.fd = d.routes.front().cost;
-    }
+    (void)summary_best_reselect(summary_index);
 }
 
 void AsEngine::summary_init_complete() {

@@ -219,12 +219,16 @@ private:
     void pk_send(OutMessage m);
     // spec 11
     bool summary_dest_advertise(const Destination& d, Ipv4Address intf_addr) const;
-    Indices summary_dest_update(std::size_t di, bool new_dest);
+    Indices summary_dest_update(std::size_t di, bool new_dest, bool follow_upward);
     void summary_update(Indices& updated, Indices& deleted);
     void summary_auto_ifaces_list_set(std::size_t summary_index);
     std::vector<Ipv4Prefix> summary_auto_addr_find() const;
     bool summary_component_insert(std::size_t summary_index, std::size_t dest_index);
-    bool summary_component_replace(std::size_t summary_index, std::size_t dest_index);
+    bool summary_component_replace(std::size_t summary_index, std::size_t dest_index, bool follow_upward);
+    // Re-derives a summary's own route as the cheapest of its components, which is the only way
+    // its metric can follow a component upward (spec 11.6, 19.36). Returns true when the chosen
+    // component or its cost changed.
+    bool summary_best_reselect(std::size_t summary_index);
     void summary_ifaces_update(std::size_t summary_index, std::size_t dest_index);
     bool best_route_is_external(const Destination& d) const;
     void summary_install_discard_route(const Destination& d);

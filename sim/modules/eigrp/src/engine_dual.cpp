@@ -56,7 +56,7 @@ AsEngine::Indices AsEngine::new_destination_from_tlv_add(const RouteTlv& tlv, st
     d.routes.push_back(r);
     const std::size_t index = topo_.insert_sorted(std::move(d));
     if (index_out != nullptr) *index_out = index;
-    Indices summaries = summary_dest_update(index, true);
+    Indices summaries = summary_dest_update(index, true, false);
     const auto fresh = topo_.index_of(topo_.at(index).id);
     const Destination& inserted = topo_.at(fresh.value_or(index));
     if (!inserted.routes.empty()) fib_add(inserted, inserted.routes.front());
@@ -442,7 +442,8 @@ void AsEngine::update_process(std::vector<RouteTlv> tlvs, std::int32_t intf_inde
             if (changed) {
                 const auto index = topo_.index_of(id);
                 if (index.has_value()) {
-                    const Indices summaries = summary_dest_update(*index, false);
+                    const Indices summaries =
+                        summary_dest_update(*index, false, !dev_.opnet_summary_replace_no_upward);
                     add_unique(updated, id);
                     merge_unique(updated, summaries);
                 }
