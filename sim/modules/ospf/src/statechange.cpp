@@ -54,7 +54,10 @@ void interface_state_change(OspfInterface& intf, InterfaceState new_state, Inter
         OspfModuleData& md = *intf.router->module_data;
         ospf_trace(md, trace_tag::state,
                    msg::interface_state_change(intf.interface_address.to_string(), old_state, new_state));
-        if (md.setup.record_history) intf.state_history.push_back(new_state);
+        if (md.setup.record_history) {
+            intf.state_history.push_back(new_state);
+            intf.state_times.push_back(op_sim_time().value_or(SimTime{}));
+        }
     }
     if (!trigger) return;
     if (lazy_interface(intf)) {

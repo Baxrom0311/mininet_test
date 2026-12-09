@@ -18,7 +18,10 @@ void interface_hello_timer_set(OspfInterface& intf) {
     // as now + HelloInterval reaches the stop time, so the interface goes quiet.
     if (md.sim_efficiency && (now + intf.hello_interval) >= md.stop_time) return;
     packet::Packet pk = message_hello_create(intf);
-    if (pk.valid()) interface_hello_message_send(intf, std::move(pk));
+    if (pk.valid()) {
+        if (md.setup.record_history) intf.hello_times.push_back(op_sim_time().value_or(SimTime{}));
+        interface_hello_message_send(intf, std::move(pk));
+    }
     const double at = now + intf.hello_interval + ospf_uniform(intf.rng, intf.hello_interval / 10.0);
     auto h = op_intrpt_schedule_call(
         at, 0, [](void* arg) { interface_hello_timer_set(*static_cast<OspfInterface*>(arg)); }, &intf);
@@ -181,6 +184,7 @@ void OspfInterfaceProc::down_exit() {
     // down cannot arm a Hello on it (recorded in sim/docs/ospf.md).
     if (event_ != InterfaceEvent::IntfUp) return;
     OspfInterface& intf = *intf_;
+    intf.came_up = op_sim_time().value_or(SimTime{});
     if (intf.connected && !intf.passive_mode) {
         (void)op_ev_cancel_if_pending(intf.hello_timer);
         const double at = op_sim_time_sec().value_or(0.0) + ospf_uniform(intf.rng, 0.1);

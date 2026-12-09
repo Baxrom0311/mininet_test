@@ -17,12 +17,14 @@ void neighbor_inactive_reset(OspfNeighbor& nbr) {
     nbr.inactive_timer = Evhandle{};
     const double now = op_sim_time_sec().value_or(0.0);
     const double at = now + intf.router_dead_interval;  // no jitter
+    nbr.last_hello = SimTime::from_seconds(now);
     if (md.sim_efficiency && at >= md.stop_time) return;
     auto h = op_intrpt_schedule_call(
         at, 0,
         [](void* arg) {
             auto* n = static_cast<OspfNeighbor*>(arg);
             n->inactive_timer = Evhandle{};
+            n->went_down = op_sim_time().value_or(SimTime{});
             neighbor_invoke(*n, NeighborEvent::InactiveTimer);
         },
         &nbr);

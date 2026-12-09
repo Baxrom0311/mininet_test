@@ -27,6 +27,76 @@ struct Link {
     double delay_ms = 1.0;
 };
 
+// ---- a shared medium for the broadcast tests ---------------------------------------------------
+// Test scaffolding, not a model: a hub module whose ports carry one IP address each. A datagram
+// for a multicast or broadcast destination is copied to every other port; a unicast one goes to
+// the port that owns its destination address. That is exactly what a broadcast segment looks
+// like to the IP modules hanging off it, without needing the ethernet module.
+struct HubPorts {
+    std::vector<Ipv4Address> addresses;  // one per port index
+};
+
+inline std::map<ObjId, HubPorts>& hub_port_store() {
+    static std::map<ObjId, HubPorts> m;
+    return m;
+}
+inline void set_hub_ports(ObjId module, HubPorts ports) { hub_port_store()[module] = std::move(ports); }
+inline const HubPorts* hub_ports_of(ObjId module) {
+    const auto it = hub_port_store().find(module);
+    return it == hub_port_store().end() ? nullptr : &it->second;
+}
+
+class HubProcess final : public Process {
+public:
+    static constexpr std::string_view kModelName = "ospf_test_hub";
+    static const FsmDef& table() {
+        static const FsmDef def = [] {
+            FsmDef d;
+            d.model = std::string(kModelName);
+            d.initial = "init";
+            d.states = {{"init", true, "init_enter", "", ""}, {"idle", false, "", "idle_exit", ""}};
+            d.transitions = {{"init", "idle", "", "", "tr_0"}, {"idle", "idle", "", "", "tr_1"}};
+            d.intrpts.begsim = true;
+            return d;
+        }();
+        return def;
+    }
+    const FsmDef& fsm() const override { return table(); }
+    void bind(Binder& b) override {
+        b.exec("init_enter", &HubProcess::init_enter);
+        b.exec("idle_exit", &HubProcess::idle_exit);
+    }
+
+private:
+    void init_enter() {
+        module_ = kp::op_id_self().value_or(kInvalidObjId);
+        if (const HubPorts* p = hub_ports_of(module_); p != nullptr) ports_ = *p;
+    }
+    void idle_exit() {
+        using namespace kp;
+        if (op_intrpt_type().value_or(IntrptType::Invalid) != IntrptType::Stream) return;
+        const int strm = op_intrpt_strm().value_or(-1);
+        auto pk = op_pk_get(strm);
+        if (!pk) return;
+        const auto d = ipm::dgram_get(*pk);
+        if (!d) {
+            (void)op_pk_destroy(*pk);
+            return;
+        }
+        const bool flood = d->dest.is_multicast() || d->dest.is_limited_broadcast();
+        for (std::size_t port = 0; port < ports_.addresses.size(); ++port) {
+            if (static_cast<int>(port) == strm) continue;
+            if (!flood && ports_.addresses[port] != d->dest) continue;
+            auto copy = op_pk_copy(*pk);
+            if (!copy) continue;
+            (void)op_pk_send(std::move(*copy), static_cast<int>(port));
+        }
+        (void)op_pk_destroy(*pk);
+    }
+    ObjId module_ = kInvalidObjId;
+    HubPorts ports_;
+};
+
 // What one node runs.
 struct NodeSpec {
     std::string name;
@@ -74,6 +144,7 @@ public:
         ipm::register_models(*net_);
         register_models(net_->models());
         register_formats(net_->formats());
+        (void)net_->models().add<HubProcess>(std::string(HubProcess::kModelName));
     }
     ~Topology() { clear_ospf_setups(); }
     Topology(const Topology&) = delete;
@@ -155,6 +226,9 @@ public:
             setup.interfaces.push_back(ic);
         }
         set_ospf_setup(h.ospf, std::move(setup));
+        for (std::size_t k = 0; k < spec.ifaces.size(); ++k) {
+            segment_address_[{spec.name, static_cast<std::int32_t>(k)}] = a4(spec.ifaces[k].first);
+        }
         nodes_[spec.name] = h;
         return nodes_[spec.name];
     }
@@ -172,11 +246,54 @@ public:
         links_.push_back(l);
     }
 
+    // Attaches every (node, interface) pair to one shared medium. Every address must be in the
+    // same subnet; the hub's port index is the position in `members`.
+    void add_segment(const std::string& name, const std::vector<std::pair<std::string, std::int32_t>>& members,
+                     double delay_ms = 1.0) {
+        const ObjId hub_node = *net_->add_node(name);
+        ModuleAttrs a;
+        a.process_model = std::string(HubProcess::kModelName);
+        const ObjId hub = *net_->add_module(hub_node, "hub", ModuleKind::Processor, a);
+        const SimTime delay = SimTime::from_seconds(delay_ms / 1000.0);
+        HubPorts ports;
+        for (std::size_t port = 0; port < members.size(); ++port) {
+            NodeHandles& h = nodes_.at(members[port].first);
+            const std::int32_t iface = members[port].second;
+            const auto p = static_cast<int>(port);
+            auto s1 = net_->add_stream(h.ip, hub, StreamAttrs{iface + 1, p, delay, IntrptMethod::Scheduled});
+            auto s2 = net_->add_stream(hub, h.ip, StreamAttrs{p, iface + 1, delay, IntrptMethod::Scheduled});
+            if (s1) net_->set_attr(*s1, "ip addr index", AttrValue{static_cast<std::int64_t>(iface)});
+            if (s2) net_->set_attr(*s2, "ip addr index dest", AttrValue{static_cast<std::int64_t>(iface)});
+            ports.addresses.push_back(segment_address_.at(members[port]));
+        }
+        set_hub_ports(hub, std::move(ports));
+    }
+
     KpStatus run(double seconds, bool final = true) {
         return net_->run_until(SimTime::from_seconds(seconds), final);
     }
 
     NodeHandles& node(const std::string& name) { return nodes_.at(name); }
+
+    // Fails (or recovers) one link from both ends at `at`, the way the ip observer's
+    // -9001/-9002 events do: the interface's link state is written, the event record is filled
+    // in and the observer code is posted to the OSPF module, which is what the root process's
+    // FAILURE_OR_RECOVERY arc reacts to.
+    void set_link_state(const std::string& a, std::int32_t a_if, const std::string& b, std::int32_t b_if,
+                        bool up, double at) {
+        mark_link(a, a_if, up, at);
+        mark_link(b, b_if, up, at);
+    }
+
+    void mark_link(const std::string& name, std::int32_t iface, bool up, double at) {
+        auto* md = const_cast<ipm::ModuleData*>(ip_data(name));
+        if (md == nullptr || !md->ifaces.valid(iface)) return;
+        md->ifaces.at(iface).link_up = up;
+        md->last_fail_rec.code = up ? ipm::kCodeLinkRecover : ipm::kCodeLinkFail;
+        md->last_fail_rec.iface_index = iface;
+        md->last_fail_rec.time = SimTime::from_seconds(at);
+        (void)net_->post_remote(nodes_.at(name).ospf, SimTime::from_seconds(at), md->last_fail_rec.code);
+    }
 
     OspfModuleData* data(const std::string& name) {
         ProcessorModule* m = net_->module(nodes_.at(name).ospf);
@@ -209,6 +326,7 @@ private:
     std::unique_ptr<Network> net_;
     std::map<std::string, NodeHandles> nodes_;
     std::vector<Link> links_;
+    std::map<std::pair<std::string, std::int32_t>, Ipv4Address> segment_address_;
 };
 
 // ---- shorthands --------------------------------------------------------------------------------

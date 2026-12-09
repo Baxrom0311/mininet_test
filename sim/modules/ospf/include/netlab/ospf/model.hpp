@@ -77,6 +77,8 @@ struct OspfNeighbor {
 
     // Diagnostics the tests read; never used for a decision.
     std::vector<NeighborState> state_history;
+    SimTime last_hello{};  // when the inactivity timer was last reset
+    SimTime went_down{};   // when the inactivity timer took the neighbour down
     std::uint64_t ls_request_packets_sent = 0;
     std::uint64_t dd_packets_sent = 0;
     std::uint64_t acks_direct = 0;
@@ -144,6 +146,9 @@ struct OspfInterface {
 
     // Diagnostics.
     std::vector<InterfaceState> state_history;
+    std::vector<SimTime> state_times;  // when each of those changes happened
+    std::vector<SimTime> hello_times;  // when each Hello was sent (record_history only)
+    SimTime came_up{};                 // when the interface last left Down
     std::uint64_t hellos_sent = 0;
     std::uint64_t elections = 0;
     std::uint64_t acks_delayed_packets = 0;
