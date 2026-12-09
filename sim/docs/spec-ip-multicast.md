@@ -3315,3 +3315,431 @@ ip_process_invoke (d, out_intf):
 
 `original_size = 160 + bits` encodes a 20-byte IPv4 header. No source address is set; IP fills it
 in. The statistics are written **when the send is scheduled**, not when IP actually transmits.
+
+---------------------------------------------------------------------------------------------------
+
+## 20. PIM-SM: failure/recovery, RPF update, statistics, logs, export tables
+
+### 20.1 Failure and recovery
+
+`ip_pim_sm` registers as a client of the `ip_observer` process for all four failure/recovery
+interrupt types at init. [V `ip_observer_client_register (…, IPC_INTRPT_TYPE_FAILREC_ALL, …)` in
+`do_init`] The observer then invokes the PIM-SM process with the failure/recovery interrupt code
+and an argument memory holding the failed object's id.
+
+```
+fail_recover():
+    if observer_client_info_ptr == null:  return
+    obj  = observer_client_info_ptr.fail_rec_objid
+    code = the interrupt code
+    if obj is a duplex link:
+        find the physical IP interface whose connected link object is obj
+        if found and PIM-SM is enabled on it or on one of its subinterfaces:
+            intf_index = that interface ; link_status_change = true
+    elif obj == my own node id:
+        node_status_change = true
+    else:
+        # obj may be a NEIGHBOURING NODE: a neighbour's failure is treated as a link failure
+        if obj and my node are directly connected by a duplex link:
+            find the physical interface carrying that link
+            if PIM-SM is enabled on it or a subinterface: intf_index = it ; link_status_change = true
+    if node_status_change:  code == NODE_FAIL ? node_fail() : node_recover()
+    elif link_status_change: code == LINK_FAIL ? link_fail(intf_index) : link_recover(intf_index)
+    observer_client_info_ptr = null
+```
+
+[V `ip_pim_sm_fail_recover`, read in full; `ip_pim_sm_enabled_on_intf` checks the physical
+interface and every subinterface]
+
+```
+node_fail():
+    remove and free EVERY route entry (triggering a convergence event per entry)
+    remove and free EVERY neighbour entry
+    for each interface with pim_sm_status:
+        dr.dr_ip_addr = my own address on that interface ; dr.i_am_dr_flag = true
+        dr.nbr_entry_ptr = null
+        cancel dr.timeout_evhandle and intf_array[i].hello_evhandle
+    cancel join_prune_evhandle, rpf_update_evhandle, data_rate_timer_evhandle
+
+node_recover():
+    send_hello_msg (ALL_INTERFACES)
+    if join_prune_holdtime != 0xffff:
+        schedule self at now + join_prune_period, code 4
+    if rpf_update_period != 0xffff:
+        schedule self at now + 50.0, code 3            # the CONSTANT again, not one period
+
+link_fail (I):
+    n = number of subinterfaces of I
+    for each route entry e (walking with a compacting cursor):
+        for j = I .. I+n:
+            if e.in_intf == j:  e.in_intf = OPC_INT_UNDEF ; e.in_intf_addr = invalid
+                                trigger a convergence event
+            oif_table_remove (e.oif_list, j, local_member_left = true)
+            oif_table_remove (e.oif_list, j, local_member_left = false)
+        if entry_should_be_removed_due_to_failure (e):
+            remove and free e ; trigger a convergence event
+    for each neighbour whose intf_num is in [I, I+n]:  remove and free it
+    for i = I .. I+n with pim_sm_status:
+        reset the DR entry to "I am the DR" ; cancel its timeout and the hello event
+
+link_recover (I):
+    send_hello_msg (I)          # which covers I and all its subinterfaces
+
+entry_should_be_removed_due_to_failure (e):
+    ST     -> oif list empty
+    SG-RPT -> never
+    SG-SPT -> the source is NOT directly attached AND the oif list is empty
+    SG     -> same as SG-SPT
+```
+
+[V `ip_pim_sm_node_fail`, `ip_pim_sm_node_recover`, `ip_pim_sm_link_fail`,
+`ip_pim_sm_link_recover`, `ip_pim_sm_entry_should_be_removed_due_to_failure`, all read in full]
+
+Two behaviours worth noting. `node_fail` does **not** cancel the per-route data-timeout or
+register-suppression events explicitly — `rte_entry_dealloc` does that as part of freeing each
+entry. [V `ip_pim_sm_rte_entry_dealloc` cancels `data_timeout_evhandle`,
+`send_reg_stop_evhandle` and `send_reg_evhandle`] And `link_fail` removes the oif for **both**
+reasons (local and downstream) in two separate calls, which is the only place that does so; that
+is what guarantees the oif actually disappears rather than merely losing one of its two flags.
+
+`link_fail` does not cancel the per-oif expiry events of the oifs it removes directly, but
+`oif_table_remove` → `out_intf_table_entry_dealloc` does. [V
+`ip_pim_sm_out_intf_table_entry_dealloc` cancels `timeout_evhandle`]
+
+### 20.2 Periodic RPF update
+
+```
+rpf_update():
+    for each entry e in the route table, head to tail:
+        RP = rp_addr_get (e.grp_addr) ; if invalid: continue
+        if e is SG-RPT (rpt set, wc clear):  target = RP
+        else:                                target = e.src_addr
+        if target is one of my own addresses:  continue       # keep iif = UNDEF
+        old = e.in_intf_addr
+        rpf_intf_calc (e, set_iif_info = true, dest = target)   # rewrites e.in_intf{,_addr}
+        if old != e.in_intf_addr:
+            send_join_prune_msg (e, set_iif_info = false)       # a Join to the NEW upstream
+            trigger a convergence event
+        oif_table_remove (e.oif_list, e.in_intf, local_member_left = false)
+    schedule self at now + rpf_update_period, code 3
+```
+
+[V `ip_pim_sm_rpf_update`, read in full]
+
+Three notes. The "I am the target" skip is what keeps the RP's own (\*,G) entries, and a first-hop
+router's (S,G) entries for its own address, at `in_intf = OPC_INT_UNDEF` — the marker lookup (b)
+uses to mean "accept from any interface". **No Prune is sent to the old upstream**, only a Join to
+the new one. And the new iif is unconditionally removed from the oif list afterwards (downstream
+flag only), which is the "never forward out of the incoming interface" invariant.
+
+By default `RPF Interval Configuration` has zero rows, so `rpf_update_period = 0xffff` and this
+executive never runs. [V section 15.6; V the binary default of `RPF Interval Configuration` is
+"Not Configured" with 0 rows; the per-row `Interval` default is **10000 ms**]
+
+### 20.3 Routing-convergence statistics
+
+Every change to the multicast route table triggers an OMS routing-convergence event for the
+group:
+
+| Trigger site | Event |
+|---|---|
+| a route entry added | `mcast_rte_entry_add` |
+| a route entry removed | `mcast_rte_entry_remove`, `node_fail`, `link_fail` |
+| an oif added (new, not refreshed) | `oif_table_add`, only on the "interface not already present" path |
+| an oif expired | `oif_entry_expire` |
+| the SPT bit set | `entry_set_spt_bit`, only for a non-temporary entry |
+| the iif changed | `rpf_update`, `link_fail` |
+
+[V the `oms_routing_convergence_event_trigger (OmsC_Protocol_PIMSM, …)` call sites: eight of them]
+
+The handle is looked up per **group address** through `ip_pim_sm_get_routing_convg_stat_handle`:
+
+```
+key = the dotted-quad string of the group
+if the (IMAGE-GLOBAL) group-to-index hash table does not exist: create it (20 buckets)
+else: index_ptr = lookup(key)
+if index_ptr == null:
+    index = Ip_Pim_Next_Routing_Convg_Stat_Index++        # IMAGE-GLOBAL counter
+    store index under key
+else:
+    index = *index_ptr
+if routing_convg_handle_array[index] == null:
+    register a convergence statistic with description "Group <addr>", dimension index = index
+return routing_convg_handle_array[index]
+```
+
+[V `ip_pim_sm_support.ex.c` `ip_pim_sm_get_routing_convg_stat_handle`, read in full]
+
+The statistic names are fixed [V the two `OmsT_Stat_Names_Set` initialisers at the top of
+`ip_pim_sm_support.ex.c`]:
+
+| Scope | Names |
+|---|---|
+| per router | `PIM-SM.Router Convergence Duration`, `PIM-SM.Router Convergence Activity` |
+| network-wide (parent) | `PIM-SM.Network Convergence Duration (sec)`, `PIM-SM.Network Convergence Activity` |
+
+**The group→index map is global to the simulation image but the handle array is per process and
+has exactly 20 slots.** A scenario with more than 20 distinct multicast groups indexes past the end
+of `routing_convg_handle_array[20]` and corrupts adjacent state. [V the state-variable declaration
+`OmsT_Convergence_Handle routing_convg_handle_array [20];`, the `for (i = 0; i < 20; i++)`
+initialisation, and the unchecked `convg_handle_array [stat_index]` accesses] Our implementation
+must size this container dynamically; see 26.4. The practical limit to reproduce OPNET faithfully
+is **at most 20 groups per scenario**.
+
+### 20.4 Statistics PIM-SM writes
+
+Eight scalar statistics, registered both local and global, all with `OPC_STAT_INDEX_NONE`:
+
+| Name | Scope | Unit | Written when |
+|---|---|---|---|
+| `PIM-SM.PIM-SM Control Traffic Sent (bits/sec)` | local + global | bits | every Hello, Join/Prune and Register-Stop sent: the message's bit size, then 0 |
+| `PIM-SM.PIM-SM Control Traffic Sent (packets/sec)` | local + global | packets | the same events: 1, then 0 |
+| `PIM-SM.PIM-SM Control Traffic Received (bits/sec)` | local + global | bits | every Hello, Join/Prune and Register-Stop received: the datagram's **bulk** size, then 0 |
+| `PIM-SM.PIM-SM Control Traffic Received (packets/sec)` | local + global | packets | the same events: 1, then 0 |
+| `PIM-SM.PIM-SM Register Messages Sent (bits/sec)` | local + global | bits | every Register sent: its bit size (header + payload), then 0 |
+| `PIM-SM.PIM-SM Register Messages Sent (packets/sec)` | local + global | packets | 1, then 0 |
+| `PIM-SM.PIM-SM Register Messages Received (bits/sec)` | local + global | bits | every Register received: the datagram's bulk size, then 0 |
+| `PIM-SM.PIM-SM Register Messages Received (packets/sec)` | local + global | packets | 1, then 0 |
+
+[V the 16 `op_stat_reg` calls in `ip_pim_sm_sv_init`, names read exactly; V the write sites in
+`ip_pim_sm_send_pkt` (sent) and `ip_pim_sm_transition_code_get` (received)]
+
+The globals are registered once per simulation image behind a `static Boolean Global_Stats_Init`
+flag, so every node's writes accumulate into one global series. [V the guard]
+
+Four per-interface dimensioned statistics, registered by `intf_init` for **every** IP interface
+(including ones where PIM-SM is disabled):
+
+| Name as registered | Renamed to | Written when |
+|---|---|---|
+| `IP Interface.Multicast Traffic Received (packets/sec)` | `Multicast Traffic Received (packets/sec) on <intf>` | a multicast **data** datagram arrives on a PIM-SM-enabled interface: 1, then 0 |
+| `IP Interface.Multicast Traffic Received (bits/sec)` | `… (bits/sec) on <intf>` | the same event: the datagram's **total** size, then 0 |
+| `IP Interface.Multicast Traffic Sent (packets/sec)` | `… (packets/sec) on <intf>` | any datagram PIM-SM hands to IP with a real interface index (not `-1`): 1, then 0 |
+| `IP Interface.Multicast Traffic Sent (bits/sec)` | `… (bits/sec) on <intf>` | the same event: total size, then 0 |
+
+[V `ip_pim_sm_intf_init` (the four `Oms_Dim_Stat_Reg` + four `Oms_Dim_Stat_Rename` calls),
+`ip_pim_sm_stat_intf_rcvd_write`, `ip_pim_sm_stat_intf_sent_write`]
+
+Note the asymmetry: the **sent** per-interface statistic counts every PIM control message too
+(Hellos and Join/Prunes go out with a real interface index), while the **received** one counts only
+data datagrams, because the control path returns before reaching the data branch of the decoder.
+Register messages are sent with `out_intf = -1` and so are counted in neither.
+
+A background-utilisation hook (`oms_bgutil_stats_update`) adds analytically modelled background
+load into the same four handles, and an end-of-simulation callback flushes it. [V the `do_bgutil`
+branches in both write functions and the `OPC_INTRPT_SCHED_CALL_ENDSIM` schedule in `intf_init`]
+Our `results` module has no background-traffic concept, so we reproduce only the explicit-packet
+part.
+
+Dropped multicast datagrams are counted through IP's own handles, not PIM-SM's:
+`ip_pim_sm_pkt_discard` calls `ip_rte_pk_bits_stats_update` against
+`IP.Multicast Traffic Dropped (packets/sec)` / `(bits/sec)`, but **only if the packet's format is
+`ip_dgram_v4`** — so discarding a bare PIM packet (as several error paths do) counts nothing.
+[V `ip_pim_sm_pkt_discard`, including the `strcmp (pk_format_str, "ip_dgram_v4")` guard]
+
+`ip_pim_sm_pkt_discard` also appends `"Incomplete (<reason>)"` plus the node name to the packet's
+record-route annotation when a reason string is given. The reason strings actually used are:
+`"Interface does not support PIM-SM"`, `"PIM-SM not supported on incoming interface"`,
+`"No Rendezvous Point for Multicast Destination"`, `"No Route to Rendezvous Point"`,
+`"Self-terminating demand"`, `"Router is not the DR"`, `"No multicast route"`,
+`"No host joined the multicast group"`, `"No host joined multicast group"`. [V the nine
+`ip_pim_sm_pkt_discard (…, "…")` call sites — note the last two differ by one word, which is a
+typo in the model and should be normalised in ours]
+
+### 20.5 Log messages
+
+Six log handles, created once per image behind a file-static flag [V
+`ip_notif_log_support.ex.c` `ip_pim_sm_sim_log_handles_init`]:
+
+| Category | Subject | Entry name | Max entries |
+|---|---|---|---|
+| Configuration | `PIM-SM` | `Model_Configuration_Error` | 25 |
+| Configuration | `PIM-SM` | `Model_Configuration_Warning` | 25 |
+| Lowlevel | `PIM-SM` | `Model_Internals_Error` | 25 |
+| Protocol | `PIM-SM` | `Model_Internals_Warning` | 25 |
+| Results | `PIM-SM` | `Results` | 25 |
+| Results | `PIM-SM` | `Packet Drop` | 25 |
+
+Entries written, described in my own words (the shipped text is not reproduced):
+
+| Situation | Helper | Kind |
+|---|---|---|
+| a datagram arrived before the PIM-SM start time and was dropped | `ipnl_pim_sm_pkt_dropped_in_start_log_write` | once per process; names the start time |
+| `PIM-SM Sim Efficiency` is enabled | `ipnl_pim_sm_sim_eff_log_write` | once; explains that periodic behaviour is off |
+| no DR record exists for an interface | `ip_pim_sm_log_no_dr_info_found` | immediately followed by a fatal error |
+| an IGMP join/leave arrived on an interface where PIM-SM is not enabled | `ipnl_igmp_req_on_unsupp_pim_iface_log_write` | names the group and the interface |
+| a Hello arrived on an interface where PIM-SM is not enabled | `ipnl_hello_msg_on_unsupp_pim_iface_log_write` | names the interface |
+| a multicast datagram cannot be forwarded to an interface | `ipnl_protwarn_mcast_cannot_fwd_pkt_to_intf` | names the interface |
+| no RP is known for a group | `ipnl_protwarn_mcast_rp_unknown_log_add` + `…_write` | **accumulated** and written at end of simulation |
+| no unicast route to an address (RP or source) | `ipnl_protwarn_mcast_no_ucast_route_log_add` + `…_write` | accumulated, written at end of simulation |
+| an SPT was set up for (S,G) | `ipnl_mcast_spt_info_add` + `ipnl_mcast_spt_info_write` | accumulated, written at end of simulation |
+| no multicast route for a datagram | `ipnl_protwarn_mcast_no_mcast_route_log_write` | per occurrence |
+| a static/auto/bootstrap RP configuration item is syntactically invalid or names an unknown ACL | `ipnl_protwarn_mcast_pim_invalid_rp_conf_log_add` + `…_write` | accumulated; six distinct reason codes |
+| candidate RPs are configured for bootstrap but no router is a candidate BSR | `ipnl_protwarn_mcast_bootstrap_not_supp` | once |
+| auto-RP candidates exist but no router is a mapping agent | `ipnl_protwarn_mcast_auto_rp_no_ma` | once |
+| a multicast source is also a member of its own group | `ipnl_mcast_source_listen_to_group_unsupp` | explains it is unsupported |
+| PIM-SM children could not be created | `ipnl_cfgerr_pim_sm_child_process_not_created` | configuration error |
+
+[V `include/ip_notif_log_support.h` lines 120–233 for the helper names; V the call sites in
+`ip_pim_sm.pr.c`]
+
+The `*_add` / `*_write` split matters: several warnings are accumulated into a list during the run
+and a single consolidated entry is written at end of simulation through the `ENDSIM` callback
+scheduled in the `START` exit (section 15.3). Our `results`/logging layer needs the same
+accumulate-then-emit facility to produce comparable log files.
+
+ODB trace tags [V the `LTRACE_PIM_SM*` macros]:
+
+| Tag | Covers |
+|---|---|
+| `pim-sm` | everything |
+| `pim-sm_all_but_data` | join/prune, hello and timers (not data) |
+| `pim-sm_join_prune` | join/prune |
+| `pim-sm_hello` | hello and DR election |
+| `pim-sm_timers` | the data-rate, RPF and data timers |
+| `pim-sm_data` | data forwarding, register, register-stop |
+| `pim-sm_fail_recover` | failure/recovery |
+
+Fatal errors (they end the run through `ip_pim_sm_error`, which writes a lowlevel-error log entry
+and calls `op_sim_end`) [V the `ip_pim_sm_error` call sites]:
+
+| Situation |
+|---|
+| an unrecognised event in `IDLE` |
+| the node has zero or more than one `ip` module in the process registry |
+| no DR record for an interface that needs one (five distinct sites) |
+| a route entry's flag combination does not classify |
+
+### 20.6 Export tables (OT reports)
+
+Two tables can be written to the OPNET "OT" report file at end of simulation, gated by the module
+attribute `IP Multicast Group-to-RP Table` (a boolean):
+
+| Table | Columns |
+|---|---|
+| group-to-RP | `Group Address/Mask`, `Group ACL`, `RP Address`, `Overwrite`, `Source` |
+| multicast group | `Group Address`, `RP Address`, `Source Address`, `Type`, `Incoming Interface`, `Outgoing Interfaces` |
+
+[V the two `const char* …_columns_name_array []` initialisers and their index enumerations in
+`ip_pim_sm.pr.c`]
+
+The export is scheduled at `OPC_INTRPT_SCHED_CALL_ENDSIM` from the `START` exit executive, and the
+OT file is opened in `do_init`. There is also a per-time-list mechanism
+(`rp_table_export_time_lptr`, `group_table_export_time_lptr`) which is initialised to null and
+never filled, so only the end-of-simulation export happens. [V
+`ip_pim_sm_rp_table_to_ot_export_schedule`, `ip_pim_sm_group_table_to_ot_export`, and the two
+`… = OPC_NIL;` initialisations with no later insert]
+
+For our product these two tables are the natural content of a `pim show mroute` / `pim show rp`
+CLI command rather than a report file; see 25.3.
+
+---------------------------------------------------------------------------------------------------
+
+## 21. The custom multicast routing protocol hook (`ip_custom_mrp`)
+
+When the node's `Multicast Routing Protocol` is anything other than PIM-SM, `ip_dispatch` creates
+a single `ip_custom_mrp` child instead of IGMP and PIM-SM (section 1). It is a user-extension
+hook: it forwards multicast datagrams along a table that **nothing in the standard model library
+ever fills**.
+
+### 21.1 State table
+
+[V `ip_custom_mrp.pr.c`, FSM block read in full]
+
+| # | State | Kind | Enter executive |
+|---|---|---|---|
+| 0 | `init` | forced | `sv_init()`; create the log handles |
+| 1 | `idle` | unforced (blocking) | (empty) |
+| 2 | `send` | forced | forward the datagram (21.3) |
+
+| From | To | Condition | Action |
+|---|---|---|---|
+| `init` | `idle` | default | — |
+| `idle` | `send` | default (any invocation) | — (the `idle` exit executive latches the datagram) |
+| `send` | `idle` | default | — |
+
+The `idle` exit executive stores the datagram from the shared memory and the incoming
+`(major_port, minor_port)` pair; everything else happens in the `send` enter executive. There is
+no event decoding at all: **every** invocation is treated as "a multicast datagram arrived".
+
+### 21.2 `sv_init()`
+
+```
+own_process_id = my process id
+parent_ph      = IP's process handle
+ip_ptc_mem_ptr = the parent-to-child shared memory
+mcast_rte_table_ptr = Ip_Mcast_Custom_Rte_Table_Create (node objid)
+register in the process registry: protocol = "custom_mrp",
+    publish "multicast route table" = mcast_rte_table_ptr
+```
+
+[V `ip_custom_mrp_sv_init`] Note it publishes the registry attribute under the **same name** PIM-SM
+uses (`"multicast route table"`), but the pointer type is different
+(`IpT_Mcast_Custom_Rte_Table*` versus a plain `List*` of `IpT_Pim_Sm_Rte_Entry`). A consumer must
+check the `protocol` attribute first. Our implementation should use two distinct registry keys.
+
+### 21.3 Forwarding
+
+```
+send state:
+    e = lookup (table, G = fields.dest_addr, in_port_info)
+    if e != null:
+        for each out_port_info o in e.out_port_lptr:
+            info = allocate { pkptr = a copy of the datagram, out_port_info = o }
+            schedule a procedure interrupt at now, code 0,
+                     callback ip_custom_mrp_ip_process_invoke, state = info
+    else:
+        if the custom-MRP trace tag is active:
+            write a protocol-warning log entry naming the packet id, tree id,
+            major/minor port and group, saying the packet is dropped
+    destroy the original datagram
+
+lookup (list, G, in_port):
+    first entry whose mcast_grp_address == G and whose in_port_info equals in_port
+    (both major and minor port must match)
+
+ip_process_invoke (info, _):
+    shared.child_pkptr        = info.pkptr
+    shared.child_process_id   = my process id
+    shared.mcast.major_port   = info.out_port_info.major_port
+    shared.mcast.minor_port   = info.out_port_info.minor_port
+    invoke the parent (IP) process
+    free info
+```
+
+[V `ip_custom_mrp.pr.c` `send` enter executive, `ip_mcast_rte_table_lookup`,
+`ip_custom_mrp_ip_process_invoke`, read in full]
+
+Note the log entry is written **only when the ODB trace tag is active** — a dropped packet is
+silent in a normal run. [V the `if (LTRACE_CUSTOM_MRP)` wrapper around the
+`op_prg_log_entry_write`] Also note this process, unlike PIM-SM, sets the **minor** port too, so it
+is the only multicast path that can target a subinterface.
+
+### 21.4 The table API
+
+[V `include/ip_mcast_custom_rte_table.h` and `ip_mcast_custom_rte_table.ex.c`]
+
+| Entry field | Meaning |
+|---|---|
+| `in_port_info` | `{ major_port, minor_port }` the datagram must arrive on |
+| `mcast_grp_address` | the group |
+| `out_port_lptr` | list of `{ major_port, minor_port }` to replicate to |
+
+| Function | Semantics |
+|---|---|
+| `Ip_Mcast_Custom_Rte_Table_Create (node_objid)` | allocate the table object and an empty list |
+| `…_Entry_Add (table, in_port, group, out_port_list)` | fails if an entry for (in_port, group) already exists; otherwise appends at the **tail** |
+| `…_Entry_Delete (table, in_port, group)` | removes and frees the matching entry; failure if absent |
+| `…_Entry_Update (table, in_port, group, out_port, action)` | `action` is `Add` or `Delete` of one out port on an existing entry |
+| `…_Entry_Exists (table, in_port, group)` | boolean |
+| `ip_mcast_custom_rte_table_print (table)` | ODB dump, also used by the process's diagnostic block |
+| `ip_port_info_equal (a, b)` | comparator, returns 0 when equal |
+
+The intended use is a user-written process (or an external program through the OPNET external
+interface) calling the `Ip_Mcast_*` functions. **Nothing in `std/` calls any of them.** [V grep of
+`~/opnet_std/std/` for `Ip_Mcast_Custom_Rte_Table_Entry_Add`: only the header declaration and the
+definition] So a stock non-PIM-SM multicast router drops every multicast datagram it receives.
+
+Our product should expose the same four mutators as a public API on the `ip` module (see 25.2) so
+that a scenario can script static multicast forwarding without implementing a routing protocol;
+that is a genuinely useful facility and it is cheap.
