@@ -473,6 +473,7 @@ private:
     bool default_route_update(const Prefix& prefix, const Address& old_hop, RouteProcId proto,
                               const Address& new_hop, const PortInfo& new_port, double new_metric,
                               const void* src_obj);
+    RouteEntry* default_append(std::vector<RouteEntry*>& list, std::unique_ptr<RouteEntry> cand);
     RouteEntry* default_route_list_add(std::vector<RouteEntry*>& list, std::unique_ptr<RouteEntry> cand);
     RouteEntry* default_route_list_find(const std::vector<RouteEntry*>& list, RouteProcId proto) const;
     void gateway_of_last_resort_update();

@@ -16,6 +16,13 @@ RouteEntry* CommonRouteTable::default_route_list_find(const std::vector<RouteEnt
     return nullptr;
 }
 
+RouteEntry* CommonRouteTable::default_append(std::vector<RouteEntry*>& list, std::unique_ptr<RouteEntry> cand) {
+    RouteEntry* raw = cand.get();
+    default_storage_.push_back(std::move(cand));
+    list.push_back(raw);
+    return raw;
+}
+
 RouteEntry* CommonRouteTable::default_route_list_add(std::vector<RouteEntry*>& list,
                                                      std::unique_ptr<RouteEntry> cand) {
     // Spec 10.2: the list-add takes the entry BY REFERENCE. If the list already holds a
@@ -225,13 +232,17 @@ bool CommonRouteTable::default_network_add(netaddr::Ipv4Address network) {
 
     const Address net = Address::v4(network);
     if (!resolvable_without_default(net)) {
-        (void)default_route_list_add(unresolved_defaults_, std::move(cand));
+        (void)default_append(unresolved_defaults_, std::move(cand));
         return true;
     }
     if (is_classful_network(network)) {
         RouteEntry* resolver = lookup_exact(Prefix::v4(classful_network(network)));
         if (resolver != nullptr) {
-            RouteEntry* raw = default_route_list_add(resolved_defaults_, std::move(cand));
+            // A default-network candidate is appended plainly: unlike a 0/0 candidate it is not
+            // folded into an existing candidate of the same routeproc id, because every default
+            // network is owned by the one pseudo-protocol `Default` and rule 4 of the comparison
+            // tells two of them apart by their address (spec 10.4).
+            RouteEntry* raw = default_append(resolved_defaults_, std::move(cand));
             // It is the RESOLVER that gets the two flags, not the candidate.
             resolver->set_flag(entry_flag::kDefaultNetwork);
             resolver->set_flag(entry_flag::kCandidateDefault);
@@ -240,13 +251,13 @@ bool CommonRouteTable::default_network_add(netaddr::Ipv4Address network) {
             new_default_route_handle(*raw);
             return true;
         }
-        (void)default_route_list_add(unresolved_defaults_, std::move(cand));
+        (void)default_append(unresolved_defaults_, std::move(cand));
         return true;
     }
     // A non-classful default network is never resolved immediately, and if the node has no route
     // to its natural network the table installs a static route to that natural network via the
     // configured address at administrative distance 1 (spec 10.4 point 5).
-    (void)default_route_list_add(unresolved_defaults_, std::move(cand));
+    (void)default_append(unresolved_defaults_, std::move(cand));
     const netaddr::Ipv4Prefix major = classful_network(network);
     if (lookup_exact(Prefix::v4(major)) == nullptr && static_table_ != nullptr) {
         PortInfo port = ifaces_.local_network_lookup ? ifaces_.local_network_lookup(net) : PortInfo{};
