@@ -6,9 +6,11 @@
 #include "netlab/udp/formats.hpp"
 #include "netlab/udp/inet_address.hpp"
 #include "netlab/udp/tpal.hpp"
+#include "netlab/udp/udp.hpp"
 
 using namespace netlab;
 using namespace netlab::udp;
+using namespace netlab::process;
 
 TEST_CASE("every UDP/TPAL format registers and keeps its declared widths") {
     packet::FormatRegistry reg;
@@ -42,7 +44,10 @@ TEST_CASE("every UDP/TPAL format registers and keeps its declared widths") {
                       formats::ip_encap_ind_v4_name})
         CHECK(reg.find(name) != nullptr);
     REQUIRE(reg.find(formats::tpal_req_name));
-    CHECK(reg.find(formats::tpal_req_name)->fields().size() == 14);
+    // The reference's fourteen fields plus our own `Want Indication` (the reference passes that
+    // one as a C argument of open_process instead; spec section 5.1).
+    CHECK(reg.find(formats::tpal_req_name)->fields().size() == 15);
+    CHECK(reg.find(formats::tpal_req_name)->index_of("Want Indication").has_value());
     REQUIRE(reg.find(formats::tpal_ind_name));
     CHECK(reg.find(formats::tpal_ind_name)->fields().size() == 8);
     REQUIRE(reg.find(formats::tpal_serv_reg_name));
@@ -122,4 +127,22 @@ TEST_CASE("session handles carry their transport and are never zero") {
     CHECK(transport_id_of(transport) == 43);
     CHECK(session_transport(make_session_id(transport, 7)) == transport);
     CHECK(make_session_id(transport, 1) != make_session_id(transport, 2));
+}
+
+TEST_CASE("register_udp refuses to run if another module holds one of its model names") {
+    // Dropping the result of the model registration would let every node of the scenario run a
+    // foreign process model under the name `tpal_v3`, silently.
+    NetworkConfig cfg;
+    Network net(cfg);
+    // A different model registered under our name.
+    REQUIRE(net.models().add<UdpProcess>(std::string(kTpalModel)));
+    const auto r = register_udp(net);
+    CHECK_FALSE(r);
+    if (!r) CHECK(r.error().message.find(kTpalModel) != std::string::npos);
+
+    // On a clean network it succeeds, and a second call on the same network is tolerated (the
+    // formats and the models are already there).
+    Network clean(cfg);
+    CHECK(register_udp(clean));
+    CHECK(register_udp(clean));
 }

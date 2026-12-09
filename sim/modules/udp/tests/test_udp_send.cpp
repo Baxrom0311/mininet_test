@@ -294,3 +294,44 @@ TEST_CASE("a v3 application may send with IPv4 integers") {
     CHECK(f.seen[0].dest_port == 161);
     CHECK(f.seen[0].length == 58);
 }
+
+TEST_CASE("an ICI created with the format's defaults reaches IP with the reference's values") {
+    // `packet::FieldDef` carries no default and a fresh record zero-initialises every field, so
+    // an application that creates a command ICI with a bare op_ici_create and fills only the
+    // destination hands UDP 0 where the reference has -16843010 (`src_addr`), -1
+    // (`src_mac_addr`) and -1 (`routing instance`) - and UDP then writes 0.0.0.0 as the source
+    // address and VRF 0 into the request towards IP. `formats::create_ici` is the one way to
+    // create these ICIs, and this pins what the layer below must see.
+    Fixture f;
+    f.hooks->wake_at = SimTime::from_seconds(1);
+    f.hooks->on_wake = [&](Process&) {
+        for (bool inet : {true, false}) {
+            auto ici = formats::create_ici(inet ? formats::udp_command_inet_name : formats::udp_command_v3_name);
+            REQUIRE(ici);
+            if (inet) (void)op_ici_attr_set_str(*ici, "rem_addr", "192.0.2.9");
+            else (void)op_ici_attr_set_int64(*ici, "rem_addr",
+                                             InetAddress{netaddr::Ipv4Address{192, 0, 2, 9}}.to_ipv4_int());
+            (void)op_ici_attr_set_int64(*ici, "rem_port", 6000);
+            (void)op_ici_attr_set_int64(*ici, "local_port", 5000);
+            auto pk = op_pk_create(800);
+            REQUIRE(pk);
+            (void)op_ici_install(*ici);
+            CHECK(op_pk_send(std::move(*pk), 0));
+        }
+    };
+    f.build();
+    REQUIRE(f.net.run_until(SimTime::from_seconds(2)));
+
+    REQUIRE(f.seen.size() == 2);
+    for (const Seen& s : f.seen) {
+        CHECK(s.dest_addr == "192.0.2.9");
+        CHECK(s.src_addr.empty());  // NIL: IP picks the outgoing interface's address
+        CHECK(s.src_mac == -1);     // no virtual VRRP/HSRP MAC
+        CHECK(s.vrf == -1);         // no VRF was asked for
+        CHECK(s.ttl == 32);
+        CHECK(s.version == 6);
+        CHECK(s.out_intf == -50);
+        CHECK(s.dest_port == 6000);
+        CHECK(s.src_port == 5000);
+    }
+}

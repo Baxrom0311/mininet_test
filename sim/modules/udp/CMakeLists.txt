@@ -21,6 +21,7 @@ add_executable(netlab_udp_tests
   tests/test_udp_arrive.cpp
   tests/test_tpal.cpp
   tests/test_tpal_mcast.cpp
+  tests/test_tpal_fidelity.cpp
   tests/test_e2e.cpp
   tests/test_determinism.cpp)
 target_include_directories(netlab_udp_tests PRIVATE tests)

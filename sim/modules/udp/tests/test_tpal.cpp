@@ -58,13 +58,13 @@ TEST_CASE("TPAL discovers its applications and transports and learns the node's 
 
     // Both nodes' addresses are in the simulation-wide map.
     const TpalGlobals& g = tpal_globals(net);
-    REQUIRE(g.address_by_name("client_1").has_value());
-    CHECK(g.address_by_name("client_1")->ipv4.to_string() == "10.0.0.1");
-    REQUIRE(g.address_by_name("server_1").has_value());
-    CHECK(g.address_by_name("server_1")->node == m.node);
-    CHECK(!g.address_by_name("nobody").has_value());
-    REQUIRE(g.address_by_ip(*InetAddress::parse("10.0.0.2")).has_value());
-    CHECK(g.address_by_ip(*InetAddress::parse("10.0.0.2"))->tpal_addr == "server_1");
+    REQUIRE(g.any_address_by_name("client_1").has_value());
+    CHECK(g.any_address_by_name("client_1")->ipv4.to_string() == "10.0.0.1");
+    REQUIRE(g.any_address_by_name("server_1").has_value());
+    CHECK(g.any_address_by_name("server_1")->node == m.node);
+    CHECK(!g.any_address_by_name("nobody").has_value());
+    REQUIRE(g.any_address_by_ip(*InetAddress::parse("10.0.0.2")).has_value());
+    CHECK(g.any_address_by_ip(*InetAddress::parse("10.0.0.2"))->tpal_addr == "server_1");
 }
 
 TEST_CASE("an explicit Address attribute overrides the node name") {
@@ -78,7 +78,7 @@ TEST_CASE("an explicit Address attribute overrides the node name") {
     REQUIRE(net.run_until(SimTime::from_seconds(1)));
     REQUIRE(root_of(net, n.tpal) != nullptr);
     CHECK(root_of(net, n.tpal)->address() == "printer_7");
-    CHECK(tpal_globals(net).address_by_name("printer_7").has_value());
+    CHECK(tpal_globals(net).any_address_by_name("printer_7").has_value());
 }
 
 TEST_CASE("a service registration reaches the registry, an unattached transport does not") {
@@ -105,7 +105,7 @@ TEST_CASE("a service registration reaches the registry, an unattached transport 
     auto n = add_node(net, "server_1", "10.0.0.2", "app", 0, false);
     REQUIRE(net.run_until(SimTime::from_seconds(2)));
 
-    const auto services = tpal_globals(net).services();
+    const auto services = tpal_globals(net).all_services();
     REQUIRE(services.size() == 1);
     CHECK(services[0].host == "server_1");
     CHECK(services[0].protocol == kProtocolUdp);
@@ -139,7 +139,7 @@ TEST_CASE("an active UDP open completes at once and ephemeral ports count up fro
         // One passive session per service, bound to the service's port.
         OpenRequest req;
         req.protocol = kProtocolUdp;
-        req.remote_address = "server_1";  // a passive open names its own host
+        req.remote_address = TpalC_Host_Unspec;  // a passive open has no destination yet
         req.service = "Voice";
         req.local_port = 2000;
         req.flags = TPALC_OPT_PASSIVE;
@@ -196,7 +196,11 @@ TEST_CASE("an active UDP open completes at once and ephemeral ports count up fro
             CHECK(e.time == SimTime::from_seconds(2));
             REQUIRE(e.ind.has_value());
             CHECK(e.ind->sess_type == 1);
-            CHECK(e.ind->remote_address == "server_1");
+            // The confirmation carries only what the session's indication ICI holds at that
+            // moment: Session ID, Application ID, Sess Type, Application Type. The remote
+            // address is written into it when a passive session adopts its peer, so an active
+            // client's confirmation does not carry one (the resolved host is in the OpenResult).
+            CHECK(e.ind->remote_address.empty());
             CHECK(e.ind->application_id >= 100);
         }
     CHECK(confirms == 2);

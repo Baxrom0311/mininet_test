@@ -147,7 +147,7 @@ TEST_CASE("a second passive session on a bound port is marked bound and binds UD
             CHECK(tpal_register_service(tpal, reg));
             OpenRequest req;
             req.protocol = kProtocolUdp;
-            req.remote_address = "server_1";
+            req.remote_address = TpalC_Host_Unspec;  // a passive open has no destination yet
             req.service = reg.service_name;
             req.local_port = 2000;
             req.flags = TPALC_OPT_PASSIVE;
@@ -203,7 +203,7 @@ TEST_CASE("a bare CLOSE for an unused passive session is a stray packet") {
             CHECK(tpal_register_service(tpal, reg));
             OpenRequest req;
             req.protocol = kProtocolUdp;
-            req.remote_address = "server_1";
+            req.remote_address = TpalC_Host_Unspec;  // a passive open has no destination yet
             req.service = "Voice";
             req.local_port = 2000;
             req.flags = TPALC_OPT_PASSIVE;
@@ -328,11 +328,11 @@ TEST_CASE("register_udp gives each network its own tables") {
         (void)add_node(first, "server_1", "10.0.0.1", "app", 0, false);
         REQUIRE(first.run_until(SimTime::from_seconds(2)));
         CHECK(tpal_globals(first).service_count() == 1);
-        CHECK(tpal_globals(first).address_by_name("server_1").has_value());
+        CHECK(tpal_globals(first).any_address_by_name("server_1").has_value());
     }
     NetworkConfig cfg;
     Network second(cfg);
     REQUIRE(register_udp(second));
     CHECK(tpal_globals(second).service_count() == 0);
-    CHECK_FALSE(tpal_globals(second).address_by_name("server_1").has_value());
+    CHECK_FALSE(tpal_globals(second).any_address_by_name("server_1").has_value());
 }

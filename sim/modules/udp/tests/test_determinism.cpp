@@ -102,7 +102,7 @@ Digest run(std::uint32_t partitions, std::uint32_t threads, std::uint64_t seed =
         (void)tpal_register_service(tpal, reg);
         OpenRequest req;
         req.protocol = kProtocolUdp;
-        req.remote_address = p.module().hname().find("server_a") != std::string::npos ? "server_a" : "server_b";
+        req.remote_address = TpalC_Host_Unspec;  // a passive open has no destination yet
         req.service = "Voice";
         req.local_port = 2000;
         req.flags = TPALC_OPT_PASSIVE;
@@ -307,4 +307,104 @@ TEST_CASE("data queued on a session that is closed before it is handed down is d
         if (line.find("send data on a closed session") != std::string::npos) warned = true;
     CHECK(warned);
     CHECK(net.errors().empty());
+}
+
+namespace {
+// One server registering a service and two clients opening a session for it - everything at the
+// *same* simulation time, on different partitions. Partitions execute events of the same
+// simulation time concurrently, so "is that registration in the table yet" must not be a
+// question about threads: an entry becomes visible strictly after the instant it was written.
+// The second open, one picosecond later, must therefore see it on every configuration.
+struct SameTime {
+    std::string digest;
+    int opened_at_write_time = 0;
+    int opened_one_ps_later = 0;
+};
+
+SameTime run_same_time(std::uint32_t partitions, std::uint32_t threads) {
+    NetworkConfig cfg;
+    cfg.seed = 4242;
+    cfg.partitions = partitions;
+    cfg.threads = threads;
+    Network net(cfg);
+    REQUIRE(register_udp(net));
+
+    const SimTime t1 = SimTime::from_seconds(1);
+    SameTime out;
+    std::vector<AppEvent> log;
+
+    auto server_hooks = std::make_shared<AppHooks>();
+    server_hooks->log = &log;
+    server_hooks->take_packets = false;
+    server_hooks->wake_at = t1;
+    server_hooks->on_wake = [](Process& p) {
+        ServiceRegistration reg;
+        reg.protocol = kProtocolUdp;
+        reg.service_name = "Voice";
+        reg.port = 2000;
+        reg.popularity = 10.0;
+        (void)tpal_register_service(dynamic_cast<AppStub&>(p).tpal(), reg);
+    };
+
+    const auto open_once = [&out](Process& p, bool later) {
+        OpenRequest req;
+        req.protocol = kProtocolUdp;
+        req.remote_address = TpalC_Host_Random;  // resolved through the service registry
+        req.service = "Voice";
+        req.remote_port = 2000;
+        req.want_indication = false;
+        auto r = tpal_open(dynamic_cast<AppStub&>(p).tpal(), req);
+        const bool ok = r && r->ok();
+        std::lock_guard lk(log_mutex());
+        if (later) out.opened_one_ps_later += ok ? 1 : 0;
+        else out.opened_at_write_time += ok ? 1 : 0;
+    };
+    auto client_hooks = std::make_shared<AppHooks>();
+    client_hooks->log = &log;
+    client_hooks->wake_at = t1;
+    client_hooks->on_wake = [&open_once, t1](Process& p) {
+        open_once(p, /*later=*/false);
+        (void)op_intrpt_schedule_self(t1 + SimTime::from_ps(1), 78);
+    };
+    client_hooks->on_intrpt = [&open_once](Process& p, const Interrupt& in) {
+        if (in.type == IntrptType::Self && in.code == 78) open_once(p, /*later=*/true);
+    };
+
+    (void)net.models().add("server_app",
+                           [server_hooks] { return std::unique_ptr<Process>(std::make_unique<AppStub>(server_hooks)); });
+    register_test_models(net, "client_app", client_hooks);
+
+    const auto part = [partitions](std::uint32_t i) -> kernel::PartitionId { return i % partitions; };
+    auto sa = add_node(net, "server_a", "10.0.0.1", "server_app", part(0));
+    auto c1 = add_node(net, "client_1", "10.0.0.2", "client_app", part(1));
+    auto c2 = add_node(net, "client_2", "10.0.0.3", "client_app", part(2));
+    link(net, c1, sa, SimTime::from_us(10), 10e6);
+    link(net, c2, sa, SimTime::from_us(20), 10e6);
+    REQUIRE(net.run_until(SimTime::from_seconds(2)));
+    CHECK(net.errors().empty());
+    out.digest = results_digest(net) + app_digest(log);
+    return out;
+}
+}  // namespace
+
+TEST_CASE("a table entry becomes visible strictly after the moment it was written") {
+    const SameTime base = run_same_time(1, 1);
+    // Neither client can see a registration made at its own simulation time; one picosecond
+    // later both see it. That is the rule, and it holds for every partition and thread count.
+    CHECK(base.opened_at_write_time == 0);
+    CHECK(base.opened_one_ps_later == 2);
+
+    struct Case {
+        std::uint32_t partitions, threads;
+    };
+    for (const Case c : {Case{1, 1}, Case{1, 2}, Case{2, 1}, Case{2, 2}, Case{2, 4}, Case{4, 1}, Case{4, 2},
+                         Case{4, 4}, Case{4, 8}}) {
+        INFO("partitions=" << c.partitions << " threads=" << c.threads);
+        for (int repeat = 0; repeat < 3; ++repeat) {
+            const SameTime d = run_same_time(c.partitions, c.threads);
+            CHECK(d.opened_at_write_time == 0);
+            CHECK(d.opened_one_ps_later == 2);
+            CHECK(d.digest == base.digest);
+        }
+    }
 }

@@ -69,7 +69,7 @@ TEST_CASE("a datagram travels application to application and the session delay i
         CHECK(tpal_register_service(tpal, reg));
         OpenRequest req;
         req.protocol = kProtocolUdp;
-        req.remote_address = "server_1";
+        req.remote_address = TpalC_Host_Unspec;  // a passive open has no destination yet
         req.service = "Voice";
         req.local_port = 2000;
         req.flags = TPALC_OPT_PASSIVE;
@@ -203,7 +203,7 @@ TEST_CASE("the server answers on the adopted session and a CLOSE_CONFIRM ends it
         CHECK(tpal_register_service(tpal, reg));
         OpenRequest req;
         req.protocol = kProtocolUdp;
-        req.remote_address = "server_1";
+        req.remote_address = TpalC_Host_Unspec;  // a passive open has no destination yet
         req.service = "Voice";
         req.local_port = 2000;
         req.flags = TPALC_OPT_PASSIVE;

@@ -22,6 +22,10 @@ struct Received {
     std::string rem_addr, iface;
     std::int64_t rem_port = 0, local_port = 0, tos = 0, intf_index = -999;
     std::int64_t rem_addr_v4 = 0, iface_v4 = 0;
+    // Fields the ARRIVE state never writes: they must carry the format's declared defaults.
+    std::int64_t src_addr_v4 = 0, src_mac = 0, routing_instance = 0, status = -1, conn_class = -1, strm_index = -1,
+                 local_minor_port = -1;
+    std::string src_addr;
     bool inet = false;
 };
 
@@ -166,6 +170,14 @@ struct Fixture {
                 r.local_port = op_ici_attr_get_int64(i, "local_port").value_or(0);
                 r.tos = op_ici_attr_get_int64(i, "Type of Service").value_or(0);
                 r.intf_index = op_ici_attr_get_int64(i, "incoming_intf_index").value_or(-999);
+                if (r.inet) r.src_addr = op_ici_attr_get_str(i, "src_addr").value_or(std::string("(absent)"));
+                else r.src_addr_v4 = op_ici_attr_get_int64(i, "src_addr").value_or(0);
+                r.src_mac = op_ici_attr_get_int64(i, "src_mac_addr").value_or(0);
+                r.routing_instance = op_ici_attr_get_int64(i, "routing instance").value_or(0);
+                r.status = op_ici_attr_get_int64(i, "status").value_or(-1);
+                r.conn_class = op_ici_attr_get_int64(i, "connection_class").value_or(-1);
+                r.strm_index = op_ici_attr_get_int64(i, "strm_index").value_or(-1);
+                r.local_minor_port = op_ici_attr_get_int64(i, "local_minor_port").value_or(-1);
             }
             std::lock_guard lk(log_mutex());
             out->push_back(std::move(r));
@@ -297,4 +309,69 @@ TEST_CASE("a datagram for an unbound port is counted and then dropped") {
         if (line.find("no application bound to local port 7777") != std::string::npos) logged = true;
     CHECK(logged);
     CHECK(f.net.errors().empty());
+}
+
+TEST_CASE("the application ICI of a delivered datagram carries the declared field defaults") {
+    // The ARRIVE state writes six fields; everything else must read as the default the
+    // reference ICI file declares, not as 0. An application that reads `src_addr` has to see
+    // the invalid address, and `routing instance` has to be -1 - the value the SEND state
+    // itself tests against when it decides whether to set a VRF.
+    Fixture f;
+    f.hooks->wake_at = SimTime::from_seconds(1);
+    ObjId udp_mod = kInvalidObjId;
+    f.hooks->on_wake = [&](Process&) {
+        CHECK(bind_port(udp_mod, 4000, true) == UDPC_IND_SUCCESS);
+        CHECK(bind_port(udp_mod, 4001, false) == UDPC_IND_SUCCESS);
+    };
+    *f.job = [](ObjId udp) {
+        deliver_up(udp, 1, 1234, 4000, 800, "10.0.0.9", "10.0.0.1", 0, 3);
+        deliver_up(udp, 1, 1234, 4001, 800, "10.0.0.9", "10.0.0.1", 0, 3, /*inet=*/false);
+    };
+    f.build();
+    udp_mod = f.n.udp;
+    REQUIRE(f.net.run_until(SimTime::from_seconds(3)));
+
+    REQUIRE(f.got.size() == 2);
+    const Received& inet = f.got[0];
+    CHECK(inet.inet);
+    CHECK(inet.src_addr.empty());  // NIL: the sender's own address field, never written here
+    CHECK(inet.src_mac == -1);
+    CHECK(inet.routing_instance == -1);
+    CHECK(inet.status == UDPC_IND_NONE);
+    CHECK(inet.conn_class == 0);
+    CHECK(inet.strm_index == 0);
+    CHECK(inet.local_minor_port == 0);
+
+    const Received& v4 = f.got[1];
+    CHECK(!v4.inet);
+    CHECK(v4.src_addr_v4 == kIpv4AddrInvalid);  // -16843010, "let IP choose the interface"
+    CHECK(v4.src_mac == -1);
+    CHECK(v4.routing_instance == -1);
+}
+
+TEST_CASE("the log entries of a per-packet drop path are rate limited") {
+    // Every datagram for an unbound port used to append one unbounded log entry under the
+    // network-wide log mutex, so memory grew with the number of such datagrams - and traffic to
+    // a port nobody listens on is normal, not an error. The first ten are kept (the tenth says
+    // the rest are not logged) and the counter keeps the true number.
+    Fixture f;
+    *f.job = [](ObjId udp) {
+        for (int i = 0; i < 25; ++i) deliver_up(udp, 1, 1234, 2999, 800, "10.0.0.9", "10.0.0.1", 0, 0);
+    };
+    f.build();
+    REQUIRE(f.net.run_until(SimTime::from_seconds(3)));
+
+    const auto* udp = dynamic_cast<const UdpProcess*>(f.net.module(f.n.udp)->process(f.net.module(f.n.udp)->root()));
+    REQUIRE(udp != nullptr);
+    CHECK(udp->dropped_unknown_port() == 25);
+    std::size_t lines = 0, notices = 0;
+    for (const auto& line : f.net.logs()) {
+        if (line.find("no application bound to local port 2999") == std::string::npos) continue;
+        ++lines;
+        if (line.find("further occurrences") != std::string::npos) ++notices;
+    }
+    CHECK(lines == LogLimiter::kMax);
+    CHECK(notices == 1);
+    // Traffic Received counted every one of them.
+    CHECK(stat(f.net, f.n.udp, "UDP.Traffic Received (Packets/Sec)").size() == 50);
 }
