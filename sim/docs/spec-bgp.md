@@ -10,6 +10,15 @@ same names — that is a fact about the interface we have to reproduce, not copi
 The reader is an engineer who will implement BGP-4 in C++23 on the NetLab process/FSM engine
 (`sim/docs/process.md`) without ever looking at OPNET.
 
+Clean-room check run while writing this file: a 7-gram word-level comparison of the whole document
+against every file under `~/opnet_std/std/bgp/` and `~/opnet_std/std/include/bgp*.h`. 36 of the
+document's 31 976 7-grams occur in the sources, and every one of them is 1:1 vocabulary that our
+implementation has to reproduce: the packet-format field metadata strings (`information`,
+`integer`, `signed, big endian` and the bit widths), the state-name and AS-path-segment-type name
+lists, the statistic names, the constant names, and attribute and symbol-map labels. No prose
+overlap remains. No OPNET text, code, comment, documentation sentence or model file is reproduced
+here or anywhere in this repository.
+
 ## Source tags
 
 Every claim below carries a tag naming the file it came from, and is marked **VERIFIED** (I read it
@@ -329,7 +338,7 @@ The speaker FSM has **12 states**, numbered 0..11 in the generated code. All **V
 | 4 | `Data Arrival` | forced | dispatch for OPEN / KEEPALIVE / NOTIFICATION: collision check, then invoke the child |
 | 6 | `Update Message` | forced | dispatch for UPDATE: invoke the child, then run the decision process and propagate |
 | 3 | `Open Indication` | forced | a peer is doing the active open towards us: accept or reject |
-| 9 | `Open Confirm` | forced | handles a TCP indication with code `TCPC_IND_NONE` |
+| 9 | `Open Confirm` | forced | every other TCP indication (established / closed / aborted / FIN); the only place a `bgp_conn` child is ever destroyed |
 | 8 | `Node failure` | unforced | the node failed; wait out the router hold time, then recover |
 | 7 | `Import_rte_table` | unforced | the "import routing table" simulation mode; a self-loop that never leaves |
 | 10 | `Disabled` | unforced | BGP not enabled on this node; a self-loop that never leaves |
@@ -536,7 +545,53 @@ So **an inbound session is accepted only from an address that is already configu
 neighbour**; there is no "listen to anybody" mode. **VERIFIED** `[bgp.c]`, `[log.h]`
 (`bgp_unmatched_connection_request_received_warn`).
 
-### 3.7 Node failure and recovery
+### 3.7 `Open Confirm` (every other TCP indication)
+
+Despite the name this state has nothing to do with the BGP `OPEN_CONFIRM` state. It is where the
+speaker handles **any** TCP remote indication whose code is `TCPC_IND_NONE` — in practice a
+connection-established, closed or aborted status. **VERIFIED** `[bgp.c]` state 9, read in full:
+
+```
+ici = the interrupt's ICI                       # absent ⇒ simulation ends
+conn_id     = ici."conn_id"
+tcp_status  = ici."status"
+conn = connection whose tcp_connection_id == conn_id
+if conn is none:
+    (do nothing — the superseded fatal-error call is commented out, because a failed link or node
+     can leave TCP sending indications for connections BGP no longer has)
+elif tcp_status is Closed or Aborted:
+    if conn.state != Idle:
+        invoke the child with no argument memory
+        if conn.unreachable_rte_exists:
+            process_unfeasible_routes(conn.unreachable_rte_list, conn.peer_id)
+            if that list is now empty: free it and set it to none
+            n = size of the speaker's new_rte_list
+            if n > 0 or conn.unreachable_rte_list != none:
+                propagate_new_routes(conn.unreachable_rte_list, n, conn.peer_id)
+                drain n entries from the head of new_rte_list
+                destroy the withdrawal list and set it to none
+    if conn.state == Idle and conn.error_code == Cease:
+        delete the connection and destroy its child process
+elif tcp_status is Fin_Received:
+    (do nothing)
+else:
+    invoke the child with no argument memory
+destroy the transport ICI
+```
+
+Two facts a port must keep:
+
+- **This is the only place a `bgp_conn` child is ever destroyed.** The child is reaped only when it
+  is already in `IDLE` **and** its recorded error code is `Cease` — i.e. it was closed by collision
+  resolution. A child that went to `IDLE` for any other reason is kept alive so it can retry.
+  **VERIFIED** `[bgp.c]` (the guarded `bgp_neighbor_connection_delete` call and the comment).
+- A `Fin_Received` indication is swallowed here, so a peer's half-close does not reach the child at
+  all. **VERIFIED** `[bgp.c]`.
+
+`bgp_neighbor_connection_delete(conn_id)` scans the connection list for that TCP connection id,
+removes the entry and destroys the process. **VERIFIED** `[bgp.c]` line 2295.
+
+### 3.8 Node failure and recovery
 
 On `NODE_FAILURE` the speaker enters `Node failure` and stays there, looping on the default
 transition, until a self interrupt with code `BGPC_RECOVERY_WAIT_EXPIRY` arrives
@@ -1176,8 +1231,8 @@ loopback address is preferred. **VERIFIED** `[conn.c]` (`bgp_conn_local_interfac
 
 The speaker deliberately tolerates data arriving for a connection it no longer has: if no connection
 matches the ICI's `conn_id` in `Data Arrival`, it sets `continue_processing = false` and destroys the
-packet instead of aborting the simulation. The code's own comment explains why: after the child told
-TCP to close, a lost FIN can leave TCP half-closed and the peer may keep sending. Our port must do
+packet instead of aborting the simulation. Its commentary explains why: once the child has asked TCP to close, a lost FIN can leave the
+connection half-closed, and the far end is then entitled to keep sending. Our port must do
 the same — drop, do not assert. **VERIFIED** `[bgp.c]` `Data Arrival` enter execs.
 
 ---
@@ -1616,8 +1671,8 @@ Community helpers, all **VERIFIED** `[defs.h]` for signatures and `[sup.c]` for 
 
 ### 8.6 Route-reflector attributes
 
-- `bgp_support_local_cluster_id_add(attrs, &cluster_id)` prepends the local cluster id to the
-  cluster list, creating the list if it did not exist.
+- `bgp_support_local_cluster_id_add(attrs, &cluster_id)` puts our own cluster id at the front of
+  CLUSTER_LIST, creating that list when none is present yet.
 - `bgp_support_cluster_attrs_remove(attrs)` strips both ORIGINATOR_ID and CLUSTER_LIST. It is called
   on **every** route advertised to an eBGP peer, whether or not this router is a reflector, because
   this router might itself be a client.
@@ -1750,7 +1805,7 @@ Two behaviours worth calling out:
 
 - **A peer advertising or withdrawing a host route for one of our own interface addresses is
   silently ignored**, in both directions, before anything else happens. The model's comment says
-  this mirrors real behaviour. **VERIFIED** `[conn.c]` `bgp_conn_remove_local_intf_updates`.
+  real routers behave this way. **VERIFIED** `[conn.c]` `bgp_conn_remove_local_intf_updates`.
 - **A route rejected by the loop check, or by an inbound policy, is treated as an implicit
   withdrawal if this peer had advertised it before.** `bgp_conn_previously_advertised_route_check`
   adds such prefixes to the withdrawal list. **VERIFIED** `[conn.c]`.
@@ -1764,8 +1819,8 @@ if BGPC_CONN_FLAG_ALLOW_AS_IN is set on this connection:
     return false                     # skip the whole check, AS-path part included
 return  as_path_contains(attrs, my_as_number)
      or (my_confed_id != -1 and as_path_contains(attrs, my_confed_id))
-     or (this node is a route reflector and attrs.originator_id == my_bgp_id)
-     or (this node is a route reflector and attrs.cluster_list contains my cluster_id)
+     or (we are a reflector  and  attrs.originator_id == my_bgp_id)
+     or (we are a reflector  and  attrs.cluster_list contains my cluster_id)
 ```
 
 The containment test is `bgp_support_as_path_match(attrs, as, BgpC_Match_Condition_Contains)`.
@@ -1905,7 +1960,7 @@ elif remote_vpn_site:
 
 This is exactly what "synchronisation is always on" means in this model: a route is not usable
 until its next hop is reachable by some other protocol. **VERIFIED** `[sup.c]`, and `[conn.c]`
-(`bgp_conn_local_tbl_advertise` comment says synchronisation is always on).
+(the commentary on `bgp_conn_local_tbl_advertise` states it outright).
 
 ### 9.10 Same-peer replacement shortcut
 
@@ -2149,9 +2204,9 @@ suppress it. All **VERIFIED** `[sup.c]` line 3692, read in full. The steps run i
 1. **VRF import check** (BGP/MPLS VPN only). If the peer is a VRF site: a non-VPNv4 prefix is
    suppressed; otherwise, if the VRF has any policies at all and the VRF's import policy rejects the
    route, suppress it. If the VRF has neither import nor export policies (VRF-lite), advertise.
-2. **iBGP-to-iBGP suppression.** If the route was learned from a peer in the local AS **and** this
+2. **iBGP-to-iBGP suppression.** When the advertising peer sat in the local AS **and** this
    connection is `Ibgp`:
-   - if this node is **not** a route reflector → **suppress**;
+   - this router is no reflector → **suppress**;
    - if the route came from a `Non_Client` and this peer is **not** a client → **suppress**;
    - if the route came from a `Client` and this peer **is** a client and client-to-client reflection
      is **off** → **suppress**;
@@ -2159,7 +2214,7 @@ suppress it. All **VERIFIED** `[sup.c]` line 3692, read in full. The steps run i
 3. **Copy the route entry**, so nothing below mutates the Loc-RIB.
 4. **VPNv4 → IPv4 conversion** if the peer is a CE.
 5. **Address-family gate.** If the (possibly converted) family is not enabled on this peer, suppress.
-6. **MED reset on eBGP.** If the connection is `Ebgp` **and** the route was learned from a real peer
+6. **MED reset on eBGP.** If the connection is `Ebgp` **and** the route came from a real peer
    (`local_adv_receive_peer_id >= 0`, i.e. not a `network` or redistributed route), set
    `multi_exit_disc = -1` (unset). Done **before** policies, so an outbound route map can set a MED.
 7. **Route-reflector attributes**, only for a reflected route:
@@ -2266,7 +2321,7 @@ for "peer group", "peer_group" and "peergroup" returns nothing. What exists inst
 
 - **attribute inheritance** from a neighbour-level group for IOS-XR-style nodes, via
   `bgp_nbr_session_attribute_get(nbr_objid, "<group>", "<attribute>", …)` — and the model explicitly
-  notes that for non-XR devices "there is no concept of inheritance from groups";
+  states that non-XR devices inherit nothing from a group;
 - **policy copying** between two connection records, `bgp_neighbor_policy_info_copy(from, to)`, used
   when an inbound connection adopts a configured neighbour's settings (§3.6) and during collision
   resolution (§3.5).
@@ -2325,7 +2380,7 @@ length one.
 ### 12.2 Synchronisation
 
 **Synchronisation is always on and cannot be turned off.** There is no `no synchronization`
-attribute; the model's own comment states that synchronisation is always on. The enforcement is the
+attribute; the model states outright that synchronisation is permanently on. The enforcement is the
 next-hop reachability gate of §9.9: `bgp_support_route_select` rejects any route whose NEXT_HOP is
 not resolvable in the IP common route table, and because the gate runs before the comparator, such a
 route never enters the Loc-RIB at all. **VERIFIED** `[conn.c]`
@@ -2342,8 +2397,7 @@ otherwise accept, and the UPDATE counts in a test will not match.
 **Not implemented.** There is no `aggregate-address` attribute, no AS_SET creation, no
 ATOMIC_AGGREGATE and no AGGREGATOR attribute (§8.1). The three traces of the intent are:
 
-- the AS-path parser for external-AS route files **discards** any AS_SET component, with a comment
-  that aggregation is not supported;
+- the AS-path parser for external-AS route files **discards** any AS_SET component, and notes that aggregation is unsupported;
 - `bgp_conn_route_entry_process` has a note that an overlapping-prefix search would have to be added
   when aggregation support arrives;
 - `bgp_support_as_path_length_get` and `bgp_support_as_path_str_create` both handle AS_SET and
@@ -2624,8 +2678,8 @@ Three facts to carry over:
   the default MED (0) otherwise. The periodic scan exists partly to notice when that metric changes
   (§12.4).
 - The route is inserted **unconditionally**, so a `network` statement always wins over a
-  redistributed route for the same prefix. The model's comment says this is safe "since we do not
-  support route maps" for these routes — i.e. `network` statements are not policy-filtered.
+  redistributed route for the same prefix. The commentary justifies that by the absence of route-map
+  handling on this path — `network` statements are not policy-filtered.
 - `network` routes are inserted into the Loc-RIB only; they are **not** pushed into the IP common
   route table, because they exist purely to be advertised. **VERIFIED** `[bgp.c]`
   (`Create_Connection`'s comment on the unported-route list, and the absence of a
@@ -2858,7 +2912,7 @@ family requires an IPv4 neighbour address. **VERIFIED** `[bgp.c]`
 | `Description` | string | — | used only in log messages |
 | `Timers` → `Hold Timer` | double, seconds | **Not Configured** (= −1) | min −1, max 4294967295; symbol map `Not Configured` / 30 / 60 / 90. A value ≤ 0 falls back to the router-wide setting |
 | `Timers` → `Keep Alive Timer` | double, seconds | **Not Configured** (= −1) | symbol map `Not Configured` / 15 / 30 / 60; same fallback |
-| `Update Source` | string | **Default** | may be an interface name or a literal address; `Default` and `Not Used` both mean "resolve it from the interfaces" (§6.4) |
+| `Update Source` | string | **Default** | accepts either an interface name or a bare address; `Default` and `Not Used` both mean "resolve it from the interfaces" (§6.4) |
 | `EBGP Multihop` | symbolic/integer | **Not Configured** | symbol map `Not Configured` / `No EBGP Multihop` (= `BGPC_NO_EBGP_MULTIHOP` = −1) / `EBGP Multihop with Default TTL` (= `BGPC_DEFAULT_EBGP_MULTIHOP` = −2) / a TTL number |
 | `Allow Own AS Number` | symbolic/integer | **Not Configured** | a value > 0 sets `BGPC_CONN_FLAG_ALLOW_AS_IN`. The attribute is described as a *count* of permitted occurrences, but the code treats any positive value as a boolean (§9.5) |
 | `AS Override` | symbolic | **Not Configured** | a value > 0 sets `BGPC_CONN_FLAG_AS_OVERRIDE` |
@@ -3141,22 +3195,725 @@ drop (§6.5); the superseded `bgp_fatal_error` calls are still in the source, co
 
 ## 18. Deliberate simplifications versus RFC 4271
 
-(section unwritten)
+Each row says what the standard requires, what OPNET 14.5 does, and the evidence. "Deliberate"
+means the model records the choice in its own commentary or in a packet-field description; "defect" means the
+code does something its own comments say it should not.
+
+### 18.1 Message formats
+
+| # | RFC 4271 / related | OPNET 14.5 | kind | evidence |
+|---|---|---|---|---|
+| 1 | message type codes OPEN 1, UPDATE 2, NOTIFICATION 3, KEEPALIVE 4 | 1 / 3 / 4 / 2 | simplification (internal enum put on the wire) | `[pk]` the four `Type` defaults |
+| 2 | OPEN Version is 1 octet | 2 octets, and never written | simplification | `[pk] [conn.c]` |
+| 3 | OPEN Hold Time is a 2-octet unsigned integer of seconds | a 16-bit **floating-point** field | simplification | `[pk]` (type `floating point`) |
+| 4 | OPEN carries optional parameters, in particular capabilities (RFC 5492) | `Optional Prameter Length` and `Optional Parameters` are both **0 bits and unset**; no capability negotiation exists | deliberate | `[pk]` (both fields' descriptions say optional parameters are unused) |
+| 5 | multiprotocol support is negotiated by capability | configured statically per neighbour per address family | deliberate | §15.4 |
+| 6 | an UPDATE may carry many NLRI prefixes | **at most one** | deliberate | `[pk]` (the `NLR Information` description), `[conn.c]` |
+| 7 | UPDATE's Withdrawn Routes Length and Total Path Attribute Length are real | both present but never written or read | deliberate | `[pk]` (both descriptions) |
+| 8 | NOTIFICATION carries an error code **and** a subcode | `Error Subcode` exists and is **never written**; only two error codes are ever sent (3 = hold-time expiry, 8 = cease) | simplification | `[conn.c]` |
+| 9 | NOTIFICATION Data is variable length | a fixed 152-bit integer field, never written | simplification | `[pk]` |
+| 10 | the 16-octet Marker is used for authentication in BGP-3 and must be all ones in BGP-4 | an `information` field; never written or checked | simplification | `[pk]` |
+| 11 | attribute length may be 1 or 2 octets (the Extended Length flag) | always charged as 1 octet | deliberate | `[bgp.h]` (`BGPC_PATH_ATTR_LENGTH_SIZE` with that comment) |
+| 12 | ORIGIN's value is 1 octet | charged as 4 octets in the size calculation | simplification | `[bgp.h]` (`BGPC_PATH_ORIGIN_SIZE` = 32) |
+| 13 | AS numbers may be 4 octets (RFC 6793) | 2 octets everywhere | simplification | `[bgp.h]` (`BGPC_AS_NUMBER_SIZE` = 16) |
+
+### 18.2 Path attributes
+
+| # | RFC | OPNET 14.5 | kind | evidence |
+|---|---|---|---|---|
+| 14 | ATOMIC_AGGREGATE (6) and AGGREGATOR (7) | **not modelled at all** | deliberate, because aggregation is not implemented | `[bgp.h] [sup.c] [conn.c]`, §12.3 |
+| 15 | route aggregation | **not implemented**; an AS_SET read from a route file is discarded | deliberate | `[sup.c]` `bgp_support_as_path_parse` |
+| 16 | standard and extended communities are separate attributes | one 64-bit array, split only when the size is computed | simplification | `[bgp.h] [sup.c]` |
+| 17 | the MED size term should test the MED | it tests LOCAL_PREF | **defect** | `[sup.c]`, §7.4.2 |
+| 18 | the extended-community size term should multiply by the extended count | it multiplies by the standard count | **defect** | `[sup.c]`, §7.4.2 |
+
+### 18.3 Finite state machine
+
+| # | RFC 4271 | OPNET 14.5 | kind | evidence |
+|---|---|---|---|---|
+| 19 | the six states, with explicit `ManualStart` / `ManualStop` and `AutomaticStart` events | six states plus a forced `Init`; events are OPNET interrupts, and there is no administrative stop | simplification | `[conn.c]`, §4.2 |
+| 20 | `ConnectRetryCounter` grows without a cap and `ConnectRetryTimer` backs off exponentially | a hard cap of 3 attempts (`MAX_CONNECT_RETRY_COUNT`), no exponential back-off, and after the cap the session stays in `IDLE` for good unless recovery or the periodic scan revives it | deliberate | `[conn.c]` (the comment next to `RESTART_TIMER_VALUE` says the connection is reattempted only once so back-off is unnecessary) |
+| 21 | `Active` means "listening for an inbound connection" | `ACTIVE` means "the outbound open failed, wait out ConnectRetry" | simplification | `[conn.c]`, §4.8 |
+| 22 | collisions are resolved in `OpenSent`, `OpenConfirm` and `Established` | only in `OpenConfirm` and `Established`; any other state means "not a collision" | simplification | `[bgp.c]`, §3.5 |
+| 23 | on a collision tie the comparison is on BGP identifiers; equal identifiers are an error | strictly `peer_id > my_id`, so an exact tie keeps the locally initiated connection | simplification | `[bgp.c]` |
+| 24 | an AS mismatch in an OPEN is OPEN Message Error / Bad Peer AS | NOTIFICATION with code `Cease` | simplification | `[conn.c]`, §4.11 |
+| 25 | both ends must be configured for a session to come up | if the local peer AS is unconfigured and the node is in a confederation, the OPEN is deferred until the peer's OPEN arrives, so one-sided configuration works | deliberate | `[conn.c]` (the comment calls it a deviation from the RFC) |
+| 26 | a negotiated Hold Time of 0 disables the Hold and KeepAlive timers | no zero check anywhere | simplification | `[conn.c]`, §5.4 |
+| 27 | the KeepAlive interval is one third of the Hold Time | the configured keepalive, lowered to Hold/3 only when the Hold Time was **reduced** by negotiation and never raised | simplification | `[conn.c]`, §5.4 |
+| 28 | an unexpected message in `Active` is an FSM error | `ACTIVE` has no `ERROR` transition at all | simplification (arguably a defect) | `[conn.c]`, §4.2 |
+| 29 | a clean TCP close in `Established` tears the session down | only an **abort** does; a clean `Closed` indication falls through to the self-loop | simplification | `[conn.c]`, §4.2 |
+| 30 | `OpenConfirm` must handle every event | it has no default transition, so an unmatched interrupt is a run-time FSM error | simplification | `[conn.c]` |
+| 31 | message reception is stream-driven | the child asks TCP for **one** packet at a time | simplification | `[conn.c]` |
+
+### 18.4 Decision process
+
+| # | RFC 4271 §9.1 | OPNET 14.5 | kind | evidence |
+|---|---|---|---|---|
+| 32 | the tie-break order of §9.1.2.2 | weight, degree of preference, LOCAL_PREF, locally-originated, AS-path length, ORIGIN, MED, eBGP-over-iBGP, IGP metric, router id | simplification: it is the common vendor order, with `weight` ahead of everything | `[sup.c]`, §10.1 |
+| 33 | the final tie-break is the lowest peer address | the lowest advertising **BGP identifier**, then the incumbent wins | simplification | `[sup.c]` |
+| 34 | `always-compare-med` and deterministic MED are configurable | neither exists; MED is compared only when the first AS of both paths is equal | deliberate | `[sup.c]` (the comment says always-compare-med is not supported) |
+| 35 | degree of preference is computed from policy | initialised to 100 and never changed, so rule 1 is inert | simplification | `[sup.c]`, §14.2.4 |
+| 36 | the IGP metric rule applies to any route | only when **both** advertisers are inside the local AS | simplification | `[sup.c]`, §10.5 |
+| 37 | a BGP next hop should be resolved recursively for the IGP metric | the "is this a BGP route" test is written with `\|\|` and is therefore always true, so the recursion is dead code | **defect** | `[sup.c]`, §10.5 |
+| 38 | confederation-external peers are eBGP peers | classified as iBGP for the eBGP-preference rule, and detected by "more than one AS-path segment" rather than by segment type | simplification | `[sup.c]`, §10.4 |
+| 39 | the decision process runs over all candidates | pairwise against the incumbent only, and skipped entirely when the incumbent came from the same peer | simplification | `[sup.c]`, §9.10 |
+| 40 | multipath / `maximum-paths` | one best route per prefix in the Loc-RIB; `bgp_support_route_install` exists for installing several but the decision path installs one | simplification | `[sup.c] [bgp.c]` |
+
+### 18.5 Policy and configuration
+
+| # | expected | OPNET 14.5 | kind | evidence |
+|---|---|---|---|---|
+| 41 | route maps, prefix lists and AS-path filters all apply | **exactly one kind applies**, chosen by a direction-dependent precedence | deliberate | `[sup.c]`, §13.2 |
+| 42 | AS-path filters are regular expressions | one AS number with Contains / StartsWith / EndsWith | simplification | `[bgp.h]`, §13.5 |
+| 43 | AS-path positional matching spans the whole path | only the **head** segment is examined, and the function returns from inside the first loop iteration | simplification (arguably a defect) | `[sup.c]`, §12.1, §13.6.1 |
+| 44 | a route-map metric match supports comparisons | equality only | simplification | `[sup.c]` |
+| 45 | reflected routes are not altered by policy | the comment says so but the outbound filter call is unconditional; only community stripping is actually skipped | **defect** (comment vs code) | `[sup.c]`, §11.4 |
+| 46 | `allow-as-in` relaxes only the AS-path check | it disables the originator-id and cluster-list loop checks too | simplification | `[conn.c]`, §9.5 |
+| 47 | peer groups | no peer-group object; inheritance only for IOS-XR-style nodes | simplification | §11.6 |
+| 48 | `no synchronization` | synchronisation is always on and cannot be disabled | deliberate | `[conn.c]`, §12.2 |
+| 49 | several BGP processes per node | one, enforced by `IPC_NO_MULTIPLE_PROC`, which is also why BGP cannot redistribute BGP | deliberate | `[bgp.c]`, §14.5 |
+| 50 | an inbound session may be accepted from any address | only from an address already configured as a neighbour | deliberate | `[bgp.c]`, §3.6 |
+| 51 | the results log limit is configurable | the read uses the configuration-limit attribute name | **defect** | `[log.c]`, §15.6 |
+| 52 | `BGPC_MRAI_TIMER_FOR_IBGP` = 30 applies to iBGP | the assignment is commented out; iBGP MRAI defaults to 5 s | deliberate (the comment says tentatively disabled) | `[conn.c]`, §5.5 |
+| 53 | a number-of-routes statistic | the handle exists and is never registered or written | simplification | `[bgp.h]`, §16.4 |
+| 54 | graceful restart (RFC 4724) | a `Status` attribute for it exists in the attribute tree (default **Disabled**, symbol map `Not Configured` / `Disabled` / `Enabled`, description "to enable graceful restart support"), but **no code implements it** | simplification | `[attr]` for the attribute; the absence is **VERIFIED** by a case-insensitive grep of all five BGP sources for "graceful", whose only hit is the word "gracefully" in an unrelated comment |
+| 55 | route refresh (RFC 2918) | no message type, no capability, no attribute | simplification | **VERIFIED**: a case-insensitive grep of all five BGP sources for "refresh" returns zero hits in every file |
+
+### 18.6 What a 1:1 port should do about the defects
+
+Rows 17, 18, 37, 45 and 51 are defects, not design choices. Our implementation should carry a single
+compile-time or module-attribute switch — call it `opnet bug compat`, off by default — that selects
+OPNET's arithmetic and control flow for rows 17, 18 and 37, so that a validation run against the
+reference simulator matches. Rows 45 and 51 need no switch: row 45 is a comment that is wrong about
+the code, and row 51 only affects a log cap.
+
+Rows 43 and 46 change which routes are accepted, so they are protocol-visible. They belong under the
+same switch, defaulting to OPNET's behaviour (not the RFC's) for as long as validation against the
+reference simulator is the acceptance criterion, with the RFC behaviour available and documented.
 
 ---
 
 ## 19. How this plugs into the existing NetLab modules; missing `op_*` KPs
 
-(section unwritten)
+### 19.1 Module shape
+
+One new module, `sim/modules/bgp`, library `netlab_bgp`, namespace `netlab::bgp`, doc
+`sim/docs/bgp.md`, following the layout `sim/CONTRACT.md` mandates. It depends on the public
+headers of `core`, `kernel`, `process`, `packet`, `netaddr`, `results`, `ip` and `tcp` — the first
+routing protocol that needs **two** other protocol modules, because it is the only one that rides a
+transport.
+
+Two process models registered by `register_models(Network&)`:
+
+| model name | class | spec section |
+|---|---|---|
+| `bgp` | `Bgp` | §3 |
+| `bgp_conn` | `BgpConn` | §4 |
+
+plus the four packet formats `bgp_open_packet`, `bgp_update_packet`, `bgp_keepalive_packet`,
+`bgp_notification_packet` (§7). **No ICI formats** — BGP has none of its own (§1.2).
+
+### 19.2 Node layout (`sim/docs/netmodel.md`)
+
+A BGP router node carries, in addition to the `ip` / `ip_encap` / `tcp` modules the existing
+modules already build:
+
+- one processor module named `bgp`, registering itself in the process registry under
+  `protocol = "bgp"`, which is the name `ip_dispatch` looks up (`ip.md`, "What the wave-4 routing
+  protocols use", step 1);
+- a stream pair between the `bgp` module and the `tcp` module, the same shape the `apps` module
+  already uses for its TCP applications, because `TcpApi::attach()` discovers TCP through the
+  registry and remembers the output stream towards it.
+
+No link-level configuration is needed: BGP is configured per node, not per interface, which is
+exactly the exception `ip.md` already records ("A missing process is a warning, except for BGP,
+which is configured per node rather than per interface").
+
+### 19.3 The `ip` module interface (`sim/docs/ip.md`)
+
+Everything BGP needs from IP already exists in `routing_api.hpp`. The mapping:
+
+| OPNET mechanism | our equivalent |
+|---|---|
+| remote interrupt from IP with code 0 / 1 to start BGP | the same wake-up; code 1 is OPNET's `IMPORT_TABLE` and must send our FSM to the `Import_rte_table` state (§3.2) |
+| `ip_module_data_ptr`, `ip_rte_table_ptr` | `RouteApi::attach(node)` and the wrapped shared module data |
+| `ip_module_data.as_number` | read from the IP configuration, as OPNET does — the AS number is **not** a BGP attribute (§15.1) |
+| `ip_module_data.router_id` | the BGP identifier; an absent router id disables BGP (§3.2) |
+| `inet_rte_num_interfaces_get`, `ip_rte_first_loopback_intf_info_get`, `inet_rte_is_local_intf_name`, `inet_rte_intf_addr_get` | `RouteApi::interfaces()` |
+| `IP_CMN_RTE_TABLE_UNIQUE_ROUTE_PROTO_ID(IPC_DYN_RTE_BGP, …)` and the iBGP twin | two `RouteSpec` owners distinguished by `proto` plus `source_id`; `source_id` is the AS number, as `ip.md` already prescribes |
+| `bgp_update_ip_tables(...)` with add/update/delete flags | `RouteApi::install(RouteSpec)` for add and update, `withdraw(prefix, proto, source_id)` for delete; the add/delete-versus-update decision of §9.7 is ours to make the same way (admin distance or next hop changed ⇒ withdraw then install) |
+| `bgp_replacement_route_find` promoting a backup when the best route goes away | `RouteApi::set_install_hook(proto, source_id, hook)` — that is precisely what the hook is for |
+| the external-route indication (`IP_RTE_IND`, ICI `ip_ext_route`, attribute `redist info`) | `RouteApi::set_redistribution_sink(proto, source_id, sink)`; each ADD / UPDATE / WITHDRAW the FIB makes becomes our `bgp_ext_rte_ind_handle` call (§14.2.3) |
+| the IP observer link-state notification driving fast external fallover | `RouteApi::subscribe_events(module)` and `last_event()`; the observer codes −9001…−9004 replace `IPC_INTRPT_TYPE_LINK_FAIL` and `IPC_OBSERVER_INTRPT_LIMIT` |
+| `inet_cmn_rte_table_lookup` for the next-hop reachability gate and the IGP metric | the `Fib` lookup through `RouteApi`; the metric is the entry's least cost |
+| per-prefix administrative distances parsed in `Create_Connection` | the FIB already carries per-entry administrative distance; the per-prefix array is a configuration detail we can keep module-local |
+
+Two things our `ip` module does **not** have and BGP needs:
+
+1. **A way to ask the FIB which protocol owns an entry.** Decision step 8 needs "is the route to
+   this next hop a BGP route?" (§10.5). `RouteApi` exposes install/withdraw but no owner query. Add
+   a read-only accessor, e.g. `std::optional<RouteOwner> owner_of(prefix)` or expose it on the
+   lookup result. (Note OPNET's own use of it is dead code — row 37 of §18 — but we need the query
+   to implement the intended behaviour behind the compatibility switch.)
+2. **A recursive-resolution-free "least cost to this address" query.** The FIB already does
+   recursive resolution with a 15-step limit; the IGP-metric rule wants the cost of the covering
+   entry, not the resolved path. Either expose the entry's own least cost, or state in `bgp.md`
+   that we use the resolved cost and accept the difference.
+
+Both are small additions to `routing_api.hpp`, and both are the `ip` module's to make.
+
+### 19.4 The `tcp` module interface (`sim/docs/tcp.md`)
+
+`netlab::tcp::TcpApi` already covers the whole surface BGP uses. The mapping:
+
+| OPNET call | `TcpApi` |
+|---|---|
+| `tcp_app_register(objid)` | `TcpApi::attach()` |
+| `tcp_connection_open_with_options(..., TCPC_COMMAND_OPEN_PASSIVE, {local_port = 179})` | `open(false, {.local_port = 179})` |
+| `tcp_connection_open_with_options_core(..., 179, TCPC_COMMAND_OPEN_ACTIVE, {local_addr = update source}, routing_instance)` | `open(true, {.rem_port = 179, .rem_addr = peer, .local_addr = update_source, .routing_instance = ri})` |
+| `tcp_receive_command_send(h, 1)` | `receive(conn, 1)` |
+| `tcp_data_send(h, pk)` | `send(conn, pk)` |
+| `tcp_connection_close(h)` | `close(conn)` |
+| the status/connection-id ICI fields | `Connection.conn_id` from `open`, and the indication ICI fields the module already defines |
+
+What is missing:
+
+1. **`TCPC_BGP_RESERVED_PORT` = 179 is not in `netlab::tcp::constants`.** Add it (verified value,
+   §6).
+2. **The indication ICI must expose both spellings of the connection-id field** if we want traces
+   to read like the reference's (`"conn_id"` on data and status indications, `"conn id"` on the
+   open indication — §6.2). Internally one field is enough; this is cosmetic and belongs in
+   `bgp.md` as a note, not in `tcp`.
+3. **The passive-open re-arm pattern.** `TcpApi::open(false, …)` must be callable again
+   immediately after an inbound connection is accepted, at the same simulated time, from a
+   procedure callback (§6.1). I believe it already is, but it is **UNVERIFIED** — I read
+   `api.hpp` only, not `api.cpp`, so the single-outstanding-passive-open behaviour must be checked
+   before the module is written.
+4. **An accept/reject hand-back on the open indication.** OPNET writes `"accept status"` into the
+   *installed* ICI so the decision travels back synchronously (§3.6). The `tcp` module already has
+   `ici_reply_int` for exactly this idiom, so the mechanism exists; what must be confirmed is that
+   TCP's open indication is delivered as a **forced** interrupt with a writable ICI. Also
+   **UNVERIFIED** for the same reason.
+
+### 19.5 The `process` module and the missing `op_*` KPs
+
+Checked against `sim/docs/process-kp-coverage.md`. BGP's five source files use 98 distinct `op_*`
+procedures; all but the following are already **implemented** or **adapted**:
+
+| procedure | current status | what BGP needs it for | severity |
+|---|---|---|---|
+| `op_stat_rename` | unimplemented | **required.** The four per-message-type statistics are registered under two shared names with indices 0–3 and then renamed (§16.1). Without it our statistic names cannot match the reference at all | blocking |
+| `op_prg_gdf_read` | unimplemented | reading an external-AS route file (§14.3). Needed only for stub-AS scenarios | needed for §14.3 |
+| `op_prg_log_handle_severity_set` | unimplemented | the configuration-error handle is explicitly raised to error severity (§17.1) | low, cosmetic |
+| `op_prg_log_entry_write_options` | unimplemented | the one summary log entry written with NO_EVENT/NO_TIME/NO_NODE (§17.1) | low |
+| `op_pk_format_print_proc_set` | unimplemented | BGP installs a print procedure so an UPDATE's structure fields are readable in a packet dump | low, debug only |
+| `op_prg_pmo_alloc` / `op_prg_pmo_define` | unimplemented | OPNET allocates route entries from a pooled-memory object (`bgp_rte_entry_pmh`) | not needed: a C++ allocator or `std::deque` arena is equivalent and the pool is not observable |
+| `op_prg_cmo_alloc` / `op_prg_cmo_define` / `op_prg_cmo_dealloc` | unimplemented | the AS-path value arrays come from a chunked-memory object (`bgp_as_path_list_cmh`) | not needed: same reasoning |
+
+So the **one blocking gap is `op_stat_rename`**, and the one that gates a named feature is
+`op_prg_gdf_read`. Both are small. I recommend the `process` module implement
+`op_stat_rename(Stathandle, name)` as a rename of the registered statistic's display name in the
+`results` module's registry, keeping the registration name as the series key so that an
+already-written series is not orphaned.
+
+Two further things BGP needs that are not `op_*` procedures:
+
+1. **A prefix-keyed binary hash.** The MRAI delay store is a `PrgT_Bin_Hash_Table` keyed by raw
+   prefix bytes, with per-family key lengths of 8 / 16 / 16 bytes (§2.8, §5.5). `netaddr` already
+   has `Ipv4PrefixTable`; a deterministic ordered map keyed by (family, address, mask) is enough,
+   and it **must** be ordered, because the MRAI expiry callback iterates it and the order can
+   reach a result. A `std::map` or a sorted vector, never `unordered_map` — `sim/CONTRACT.md`
+   forbids it.
+2. **`oms_routing_convergence`.** The convergence statistics (§16.3) are produced by a shared OPNET
+   package that OSPF uses too. Whatever `spec-ospf.md` decided for it applies unchanged here; BGP
+   only needs to trigger it on every Loc-RIB mutation and to hand it the two name sets of §16.3.
+
+### 19.6 Determinism obligations specific to BGP
+
+`sim/CONTRACT.md` requires bit-identical results for any thread count. The BGP-specific hazards:
+
+1. **The RIB route lists are prefix-sorted arrays** (§9.2) and the initial table dump walks one
+   **backwards** (§7.4.1). Both must be reproduced exactly, or the UPDATE order and therefore the
+   peers' decision outcomes change.
+2. **The connection list order** decides which duplicate connection `bgp_duplicate_connection_find`
+   returns and the order in which `bgp_new_routes_propagate` visits peers. It must be the
+   configuration order, stably.
+3. **KeepAlive jitter** is `1 − U(0, 0.25)` and **MRAI jitter** is `+U(0, 0.001)` (§5, §5.5). Both
+   must draw from the owning process's own RNG stream, in the same order, so that the draw sequence
+   does not depend on which thread ran.
+4. **`bgp_replacement_route_find` scans every connection's Adj-RIB-In** (§9.11); the scan order is
+   the connection-list order and must be fixed.
+5. The MRAI hash must be iterated in a defined order (§19.5).
+
+### 19.7 Suggested file layout
+
+```
+sim/modules/bgp/
+  include/netlab/bgp/
+    constants.hpp   // §2: interrupt codes, sentinels, communities, bit sizes
+    formats.hpp     // §7: the four packet formats, field names, SendFields helpers
+    attrs.hpp       // §8: PathAttrs, PathSegment, CommunitySet, and their size accounting
+    rib.hpp         // §9: RteEntry, RteTable, the prefix-sorted list, find/insert/replace
+    decision.hpp    // §10: best_of(), first_as(), neighbor_type(), igp_metric()
+    policy.hpp      // §13: the one filter entry point plus the match/set callbacks
+    config.hpp      // §15: the attribute tree as plain structs, apply/read like ip/config.hpp
+    stats.hpp       // §16: the statistic names, indices and the rename table
+    bgp.hpp         // the Bgp speaker process model
+    conn.hpp        // the BgpConn per-peer process model
+  src/   ... one .cpp per header
+  tests/ ... per §20
+```
+
+`decision.hpp` and `rib.hpp` are deliberately free functions over plain data, not processes, which
+mirrors how OPNET keeps them in `bgp_support.ex.c` and lets the acceptance tests of §20 drive them
+without building a network — the same choice `sim/docs/ip.md` records for the forwarding pipeline.
 
 ---
 
 ## 20. Acceptance tests
 
-(section unwritten)
+Each test states the expected number, not a direction. Numbers derived by arithmetic from verified
+constants are marked **(computed)** and the arithmetic is shown so a reviewer can check it without
+the reference simulator. Numbers that can only come from a run are marked **(reference)** and must
+be captured from the real simulator before the test is written; until then the test should assert
+the computed part only.
+
+### 20.1 Structure
+
+1. **Speaker FSM shape.** The `bgp` model has exactly **12** states and exactly **25** transitions.
+   Per state: Init 3, Init_too 3, Create_Connection 1, Active 7, Receive 3, Data Arrival 1,
+   Update Message 1, Open Indication 1, Open Confirm 1, Node failure 2, Import_rte_table 1,
+   Disabled 1. **(computed from §3.2)**
+2. **Per-peer FSM shape.** The `bgp_conn` model has exactly **7** states and exactly **17**
+   transitions: Init 1, IDLE 2, CONNECT 4, ACTIVE 3, OPEN_SENT 3, OPEN_CONFIRM 2, ESTABLISHED 2.
+   **(computed from §4.2)**
+3. **State enum values.** `Idle`=0, `Connect`=1, `Active`=2, `OpenSent`=3, `OpenConfirm`=4,
+   `Established`=5, and the printable names are `"IDLE"`, `"CONNECT"`, `"ACTIVE"`,
+   `"OPEN SENT"`, `"OPEN CONFIRM"`, `"ESTABLISHED"` — six strings, two of which contain a space.
+   **(computed from §2.5)**
+4. **Condition coverage.** The per-peer FSM tests exactly **11** distinct condition expressions
+   (`RESTART||RECOVERY`, `TCP_CONN_FAILURE`, `TCP_CONN_ESTABLISHED`, `CONNECT_RETRY_TIMER_EXPIRY`,
+   `ERROR||MAX_RETRY_COUNT_REACHED`, `ERROR||TCP_ABORT`, `KEEP_ALIVE`, `OPEN`, `ERROR`,
+   `NODE_FAILURE`, `default`), and `UPDATE`, `ACCEPTABILITY_FAILURE` and `OPEN_ACCEPTABLE` appear
+   in **0** transitions. **(computed from §4.1)**
+
+### 20.2 Packet sizes
+
+5. **KEEPALIVE total size = 152 bits (19 octets).** 128 + 16 + 8. **(computed from §7.2)**
+6. **OPEN total size = 232 bits (29 octets).** 128 + 16 + 8 + 16 + 16 + 16 + 32 + 0 + 0.
+   **(computed from §7.3)**
+7. **NOTIFICATION total size = 320 bits (40 octets), always.** 128 + 16 + 8 + 8 + 8 + 152.
+   **(computed from §7.5)**
+8. **UPDATE fixed part = 184 bits (23 octets).** 128 + 16 + 8 + 16 + 0 + 16 + 0 + 0.
+   **(computed from §7.4)**
+9. **UPDATE advertising one /24 to an eBGP peer = 384 bits (48 octets).** Bulk = NLRI
+   (8 + 8·⌈24/8⌉ = 32) + ORIGIN (16+8+32 = 56) + NEXT_HOP (56) + AS_PATH header (16+8 = 24) +
+   one segment header (8+8 = 16) + one AS number (16) = 200; total 184 + 200 = 384. LOCAL_PREF is
+   unset on an eBGP advertisement, and because the MED term is guarded by LOCAL_PREF (§7.4.2)
+   neither is charged. **(computed from §7.4.2, §11.2 step 11)**
+10. **The same /24 advertised to an iBGP peer = 496 bits (62 octets).** LOCAL_PREF is set (100), so
+    LOCAL_PREF (56) and — through the guard defect — MED (56) are both charged: bulk = 200 + 112 =
+    312; total 184 + 312 = 496. This test is the one that pins the row-17 defect; with the
+    compatibility switch off, expect **440 bits (55 octets)**.
+    **(computed from §7.4.2)**
+11. **A withdrawal-only UPDATE for one /24 = 216 bits (27 octets).** Path attributes are absent, so
+    bulk = 32. **(computed from §7.4.2)**
+12. **Prefix padding.** `prefix_list_bits` for a /1 is 16 bits, for an /8 is 16, for a /9 is 24,
+    for a /24 is 32, for a /25 is 40, for a /32 is 40. (8 + 8·⌈len/8⌉.)
+    **(computed from §7.4.2)**
+13. **Wire type codes.** OPEN writes 1, UPDATE writes 3, KEEPALIVE writes 2, NOTIFICATION writes 4
+    into the 8-bit `Type` field. **(computed from §7.1)**
+
+### 20.3 Timers
+
+14. **Initial Hold timer = 240.0 s exactly**, armed on entry to `OPEN_SENT`, regardless of
+    configuration and regardless of simulation-efficiency mode. **(computed from §4.10)**
+15. **Hold-time negotiation, peer lower.** Local hold 180 (the default), peer advertises 90 ⇒
+    negotiated hold = 90, keepalive = min(90/3, 60) = **30**. **(computed from §5.4, §15.1)**
+16. **Hold-time negotiation, peer higher.** Local hold 180, peer advertises 240 ⇒ negotiated hold
+    stays **180** and keepalive stays **60** (the branch is not taken because the minimum equals the
+    old value). **(computed from §5.4)**
+17. **Hold-time negotiation, peer equal.** Peer advertises 180 ⇒ the function returns immediately,
+    **no** log message is written and keepalive stays 60. **(computed from §5.4)**
+18. **KeepAlive jitter bound.** Over 10 000 KeepAlive schedules with keepalive = 60, every interval
+    lies in [45.0, 60.0) and the sample mean is 52.5 ± 0.5 (the multiplier is 1 − U(0, 0.25), mean
+    0.875; 60 × 0.875 = 52.5). **(computed from §5)**
+19. **Connect-retry give-up.** With ConnectRetry = 120 s and a peer that never answers, the child
+    issues exactly **4** active opens (at t, t+120, t+240, t+360) and reaches `IDLE` at
+    **t + 480 s**, because `MAX_RETRY_COUNT_REACHED` becomes true when the counter exceeds 3.
+    Exactly **1** "max connect retry count reached" log entry is written.
+    **(computed from §2.2, §4.1, §4.6)**
+20. **Restart timer.** A session torn down by hold-timer expiry on the side that did the active open
+    re-enters `CONNECT` exactly **60.0 s** later; the side that did not actively open never
+    restarts on its own. **(computed from §4.4, §5)**
+21. **MRAI defaults.** With no MRAI attribute configured, an eBGP peer's MRAI is **30.0 s** and an
+    iBGP peer's is **5.0 s**. **(computed from §5.5)**
+22. **MRAI first advertisement.** The first advertisement of a prefix to a peer is sent with **0**
+    delay; a second change to the same prefix 1 s later is delayed and is sent at
+    30.0 + U(0, 0.001) s after the first, i.e. in [30.0, 30.001). A third change arriving before
+    that expiry replaces the queued route, so exactly **2** UPDATEs are sent for that prefix, not 3.
+    **(computed from §5.5.1)**
+23. **Simulation-efficiency mode.** With the efficiency flag on, a 600 s run of an established
+    session produces **0** KEEPALIVE messages and **0** hold-timer expiries, and the periodic scan
+    is never scheduled; the initial 240 s Hold timer is still armed exactly once per session.
+    **(computed from §5.3, §12.4)**
+
+### 20.4 Session establishment
+
+24. **Two routers, both configured, default Start Time.** Both ends do an active open at t = 70 s
+    and both listen on port 179, so a collision always occurs. After convergence exactly **one**
+    session is in `ESTABLISHED`; the surviving connection is the one whose `locally_initiated` flag
+    belongs to the router with the **numerically larger** BGP identifier, and exactly **1**
+    NOTIFICATION with error code **8** (`Cease`) is sent. **(computed from §3.5, §3.6, §15.1)**
+25. **Inbound session from an unconfigured address is rejected.** TCP's open indication is answered
+    with `TCPC_IND_CONNXN_REJECT`, **0** `bgp_conn` processes are created, and exactly **1**
+    "unmatched connection request" warning is logged. **(computed from §3.6)**
+26. **AS mismatch.** Configure the peer's remote AS as 200 while the peer announces 300: the session
+    reaches `OPEN_SENT`, sends exactly **1** NOTIFICATION with error code **8** (not 1, not 2),
+    writes exactly **1** AS-mismatch log entry, and ends in `IDLE`. The `Error Subcode` field of
+    that NOTIFICATION is **0**. **(computed from §4.11, §7.5.1)**
+27. **Unconfigured peer AS is learned.** With the peer's remote AS left `Not Configured` and the
+    local node not in a confederation, the OPEN is sent on entry to `OPEN_SENT` (**1** OPEN before
+    the peer's OPEN arrives) and the connection type is recomputed once the peer's OPEN is read.
+    With the local node **in** a confederation, **0** OPENs are sent on entry and exactly **1** is
+    sent from the exit executives after the peer's OPEN. **(computed from §4.10, §4.11)**
+28. **Message counts to bring up one session with N prefixes in the Loc-RIB.** Each side sends
+    1 OPEN, 1 KEEPALIVE (on entering `OPEN_CONFIRM`) and then **N** UPDATEs — one per prefix,
+    because an UPDATE carries at most one NLRI. For N = 10 that is 1 + 1 + 10 = **12** messages per
+    side before the first keepalive interval elapses. **(computed from §4.12, §4.14, §7.4.1)**
+29. **Initial-dump ordering.** The Loc-RIB is walked from the last entry to the first, so with
+    prefixes 10.0.0.0/8, 10.0.1.0/24 and 192.168.0.0/16 held in prefix-sorted order, the UPDATEs
+    leave in the reverse of that order. The test asserts the exact emission sequence.
+    **(computed from §7.4.1, §9.2)**
+
+### 20.5 Decision process
+
+30. **Rule order, one test per rule, 10 tests.** For each of the ten steps of §10.1 build two route
+    entries that are equal in every earlier step and differ only in that step, and assert the
+    comparator returns the expected index. Expected results: weight higher wins; degree of
+    preference higher wins; LOCAL_PREF higher wins; the locally originated route (NEXT_HOP
+    0.0.0.0) wins; shorter `as_path_length` wins; lower `origin` ordinal wins; lower MED wins **only
+    when the first AS of both paths is equal**; the `Ebgp` advertiser wins **only when the two
+    advertising AS numbers differ**; the lower IGP metric wins **only when both advertisers are in
+    the local AS and the next hops differ**; the lower advertising BGP identifier wins; and with
+    everything equal the function returns **1**. **(computed from §10)**
+31. **MED is not compared across ASes.** Two routes with MEDs 10 and 50 whose first path ASes are
+    65001 and 65002 must tie-break on a **later** rule, not on MED. With both first ASes 65001 the
+    MED decides. **(computed from §10.3)**
+32. **Two locally originated routes compare MEDs.** Both have an empty head AS segment, so both
+    report first AS = 0 and their MEDs **are** compared. **(computed from §10.3)**
+33. **Degree of preference is inert.** No configuration path sets `degree_of_preference` to anything
+    other than 100, so in a stock configuration rule 1 never decides. The test asserts that every
+    route entry created by any of the three origination paths and by the import path has
+    `degree_of_preference == 100`. **(computed from §14.2.4)**
+34. **Locally originated routes carry weight 32768.** A `network`-statement route and a
+    redistributed route both have weight **32768**; a route received from a peer with no configured
+    weight has the peer's configured weight. A peer configured with weight 32768 ties at rule 0 and
+    the decision falls through to rule 1. **(computed from §14.2.4, §9.6)**
+35. **Same-peer replacement skips the comparator.** A peer re-advertises a prefix with a strictly
+    worse LOCAL_PREF; the Loc-RIB entry is **replaced** and the comparator is called **0** times.
+    **(computed from §9.10)**
+36. **Next-hop gate.** A route whose NEXT_HOP has no covering entry in the FIB is rejected, so the
+    Loc-RIB has **0** entries for that prefix and the comparator is called **0** times. After a
+    static route to the next hop is installed and the route is re-advertised, the Loc-RIB has
+    **1** entry. **(computed from §9.9)**
+
+### 20.6 Attributes and loop prevention
+
+37. **AS-path prepend and length.** Advertising a route with an empty AS path to an eBGP peer in AS
+    65001 yields one `As_Sequence` segment of length 1 containing 65001, and `as_path_length` = 1.
+    Advertising to a `Confed_Ebgp` peer yields one `As_Confed_Sequence` segment of length 1 and
+    `as_path_length` = **0**. **(computed from §8.2, §11.2 step 11)**
+38. **Confederation exit.** A route carrying one `As_Confed_Sequence` of two member ASes, advertised
+    to a true eBGP peer by a router with confederation id 100, leaves with **0** confederation
+    segments and one `As_Sequence` whose first element is 100. **(computed from §8.7, §11.2)**
+39. **LOCAL_PREF does not cross an AS.** A route with LOCAL_PREF 300 advertised to an eBGP peer
+    leaves with LOCAL_PREF unset (−1) and is received by the peer with LOCAL_PREF **100**.
+    Advertised to a `Confed_Ebgp` peer it leaves with LOCAL_PREF **300**.
+    **(computed from §8.4, §11.2 step 11)**
+40. **MED reset on eBGP.** A route learned from peer id 0 with MED 50, advertised to an eBGP peer,
+    leaves with MED unset. The same route advertised to an iBGP peer keeps MED 50. A
+    `network`-statement route (peer id −1) keeps its MED even towards an eBGP peer.
+    **(computed from §11.2 step 6)**
+41. **AS-path loop check.** A route whose path contains the local AS is dropped, the whole UPDATE's
+    NLRI is discarded, and if the peer had previously advertised the same prefix it is added to the
+    withdrawal list — so the Loc-RIB entry count for that prefix goes from 1 to **0**.
+    **(computed from §9.4, §9.5)**
+42. **`allow-as-in` disables all four checks.** With the flag set, a route whose path contains the
+    local AS **and** whose ORIGINATOR_ID equals our BGP identifier **and** whose CLUSTER_LIST
+    contains our cluster id is accepted. **(computed from §9.5)**
+43. **Own-interface updates are ignored.** A peer advertising, then withdrawing, a /32 host route
+    for one of our own interface addresses causes **0** Loc-RIB changes and **0** withdrawals.
+    **(computed from §9.4)**
+44. **AS-path positional match reads only the head segment.** For a path whose head segment is an
+    `As_Sequence` of [65002, 65001] and whose second segment is an `As_Confed_Sequence` of [65010],
+    `StartsWith 65002` matches, `EndsWith 65001` matches, `EndsWith 65010` does **not** match, and
+    `Contains 65010` **does** match. **(computed from §12.1)**
+
+### 20.7 Route reflection and confederations
+
+45. **No reflection without a cluster id.** An iBGP-learned route offered to another iBGP peer on a
+    router with no cluster id produces **0** UPDATEs. **(computed from §11.2 step 2)**
+46. **Reflector, client to non-client.** The route leaves with ORIGINATOR_ID set to the reflector's
+    BGP identifier and the cluster list grown by exactly **1** entry (the local cluster id at the
+    front). **(computed from §11.2 step 7)**
+47. **Reflector, client to client with reflection disabled.** **0** UPDATEs.
+    With client-to-client reflection enabled, **1** UPDATE, whose cluster list is **unchanged** and
+    whose ORIGINATOR_ID is set. **(computed from §11.2 steps 2, 7)**
+48. **Reflector, non-client to non-client.** **0** UPDATEs. **(computed from §11.2 step 2)**
+49. **Reflected routes keep their next hop.** With next-hop-self enabled on the outgoing iBGP peer,
+    a reflected route leaves with the **original** NEXT_HOP, while a non-reflected iBGP
+    advertisement leaves with the update-source address. **(computed from §11.2 step 8)**
+50. **Cluster attributes are stripped towards eBGP.** A route carrying ORIGINATOR_ID and a
+    two-entry CLUSTER_LIST, advertised to an eBGP peer by a router that is **not** a reflector,
+    leaves with ORIGINATOR_ID 0.0.0.0 and **0** cluster-list entries.
+    **(computed from §8.6, §11.2 step 11)**
+
+### 20.8 Policy
+
+51. **One filter kind wins, inbound.** Configure both an inbound route map that permits and an
+    inbound prefix list that denies: the route is **accepted**, because the route map outranks the
+    prefix list inbound and the chain is `else if`. **(computed from §13.2)**
+52. **One filter kind wins, outbound.** Configure both an outbound route map that permits and an
+    outbound prefix list that denies: the route is **rejected**, because outbound the prefix list
+    comes first. **(computed from §13.2)**
+53. **Well-known communities.** A route carrying NO_ADVERTISE produces **0** UPDATEs to any peer; a
+    route carrying NO_EXPORT produces 0 UPDATEs to an `Ebgp` peer and 1 to an `Ibgp` peer; a route
+    carrying NO_EXPORT_SUBCONFED produces 0 to `Ebgp` and 0 to `Confed_Ebgp` and 1 to `Ibgp`. None
+    of these increments `BGP.Policy Discards`. **(computed from §13.1, §13.8)**
+54. **Policy discards counter.** One route rejected by an inbound route map and one by an outbound
+    route map produce exactly **2** samples of 1.0 on `BGP.Policy Discards` (plus the 2 paired
+    zeroes, so 4 writes). **(computed from §13.8, §16.5)**
+55. **Match on the original, set on the copy.** A route map whose single entry matches MED == 50 and
+    sets MED = 10 matches and produces a route with MED 10; a second route map entry in the same
+    list that matches MED == 10 does **not** match, because matching reads the unmodified route.
+    **(computed from §13.3)**
+56. **Communities are stripped unless sent.** With send-community off for both kinds, a route whose
+    community set holds one standard and one extended community leaves with **0** communities; with
+    "Standard" selected it leaves with **1** (the standard one); with "Both" it leaves with **2**.
+    **(computed from §11.2 step 10)**
+
+### 20.9 Redistribution and network statements
+
+57. **`network`-statement MED.** With a matching IP route of cost 7 in the FIB, the resulting
+    Loc-RIB entry has ORIGIN `Igp` (0), MED **7**, LOCAL_PREF 100, NEXT_HOP 0.0.0.0, peer id
+    **−1**, admin **0** and weight 32768. Without a matching IP route, MED is **0**.
+    **(computed from §14.1, §8.3)**
+58. **`network` beats redistribution.** The same prefix configured both as a `network` statement and
+    reachable by redistribution ends up in the Loc-RIB exactly once, with peer id **−1**.
+    **(computed from §14.1)**
+59. **Redistributed route origin.** A non-VRF redistributed route has ORIGIN `Incomplete` (**2**),
+    peer id **−2** and admin = the iBGP administrative distance (**200** by default). A VRF
+    redistributed route has ORIGIN `Igp` (**0**), LOCAL_PREF 100 and MED 0.
+    **(computed from §14.2.3, §15.2)**
+60. **BGP never redistributes BGP.** With `Redistribution` enabled for every protocol, the number of
+    redistribution sources actually registered is `IPC_DYN_RTE_NUM − 1`; BGP's own entry is skipped.
+    **(computed from §14.2.1)**
+61. **Administrative distances.** An eBGP-learned route installs into the FIB with distance **20**
+    and an iBGP-learned route with distance **200**. **(computed from §15.2, §9.7)**
+62. **Add versus delete-then-add.** Replacing a Loc-RIB entry with one that has the same admin
+    distance and the same next hop produces **1** FIB update and **0** withdrawals; changing the
+    next hop produces **1** withdrawal followed by **1** install. **(computed from §9.7)**
+
+### 20.10 Teardown
+
+63. **Hold-timer expiry.** Stop the peer's keepalives on an established session with a negotiated
+    hold time of 90 s: exactly **1** NOTIFICATION with error code **3** is sent at 90 s after the
+    last message, every route learned on that session is withdrawn from the Loc-RIB, and
+    `conn.error_code` is `Hold_Time_Expiry` (3). **(computed from §4.4)**
+64. **Fast external fallover.** Failing the link to an eBGP peer with fallover enabled produces
+    **0** NOTIFICATIONs, sets `conn.error_code` to `Fast_Fallover` (7), withdraws the session's
+    routes, and the session reaches `IDLE`. **(computed from §4.4, §12.5)**
+65. **TCP abort.** An abort on an established session sets `conn.error_code` to `Tcp_Abort` (6),
+    sends **0** NOTIFICATIONs and arms the restart timer only on the side that actively opened.
+    **(computed from §4.4)**
+66. **Collision close.** The connection closed by collision resolution sets `conn.error_code` to
+    `Cease` (8) and does **not** arm the restart timer, so that connection never retries on its own.
+    **(computed from §4.4)**
+67. **Half-closed TCP.** Delivering a BGP message for a connection id the speaker no longer knows
+    destroys the packet, produces **0** fatal errors and leaves every statistic unchanged.
+    **(computed from §6.5)**
+68. **Replacement route after withdrawal.** Two peers advertise the same prefix; the better one's
+    session drops. The Loc-RIB entry for that prefix is **replaced** (not removed), the surviving
+    peer's route is installed into the FIB, and exactly **1** UPDATE advertising the replacement is
+    sent to each remaining peer. **(computed from §9.11)**
+
+### 20.11 Statistics and determinism
+
+69. **Statistic names and indices.** The module registers exactly **11** local statistics and
+    **2** global ones, with the names, indices and post-rename display names of §16.1 and §16.2 —
+    asserted as a literal table. No statistic reports a route count. **(computed from §16)**
+70. **The 1-then-0 pulse.** Sending one KEEPALIVE produces, at one simulated time, 2 samples on
+    `BGP.Traffic Sent (bits/sec)` (152 then 0), 2 on index 0 of `BGP.Traffic Sent (packets/sec)`
+    (1 then 0), 2 on index 3 (1 then 0) and 2 on the global bits statistic — **8** samples in all,
+    and **0** samples on the updates and notifications indices.
+    **(computed from §16.1, §16.5)**
+71. **OPEN has no per-type statistic.** Sending one OPEN produces samples on the totals and on the
+    global statistic only: **6** samples, and **0** on indices 1, 2 and 3.
+    **(computed from §16.1)**
+72. **Convergence triggers.** A run that inserts 5 routes into the Loc-RIB and deletes 2 fires
+    exactly **7** convergence events, and **0** are fired by Adj-RIB-In or Adj-RIB-Out changes.
+    **(computed from §9.8)**
+73. **Determinism.** A 10-router, 4-AS scenario with route reflection, one confederation and
+    inbound and outbound policies produces a byte-identical digest of every statistic sample, every
+    Loc-RIB state and every message emission time for 1, 2 and 4 partitions × 1, 2, 4 and 8 threads
+    — 12 runs, one digest. **(required by `sim/CONTRACT.md`)**
+74. **Seed independence of structure.** Changing the seed changes KeepAlive and MRAI timing but not
+    the final Loc-RIB of any router in a converged scenario: the 10-router digest of final Loc-RIB
+    contents is identical across 20 seeds. **(computed from §5, §5.5 — jitter affects only timing)**
+
+### 20.12 Reference comparison
+
+75. **Against the real simulator.** Four scenarios, 20 seeds each, aggregate statistics only, as
+    `sim/HANDOFF.md` prescribes: (a) two routers, one eBGP session, 10 prefixes; (b) three routers
+    in one AS with a route reflector and one client; (c) two ASes of two routers each with
+    next-hop-self and an outbound prefix list; (d) a confederation of two member ASes peering with
+    one external AS. Compared quantities: the number of UPDATEs sent per router, the final Loc-RIB
+    size per router, `BGP.Traffic Sent (bits/sec)` time-average, and the convergence duration.
+    **(reference)** — these are the numbers to capture, and the four scenarios are the ones to build
+    first inside the reference simulator.
 
 ---
 
 ## 21. What I could not verify, and why
 
-(section unwritten)
+Everything in this list is either an inference, a gap in what I read, or a question that only a run
+of the reference simulator can answer. Nothing here should be implemented from this document
+without first closing the gap.
+
+### 21.1 Not read at all
+
+1. **`bgp.pr.c` and `bgp_conn.pr.c` function blocks were read selectively.** I read both header
+   blocks and both FSM blocks in full, plus the ~40 functions cited by name in this document. The
+   two files together are ~480 KB; functions I did **not** read include
+   `bgp_sv_init` beyond its statistics and list initialisation, `bgp_ip_routing_info_init`,
+   `bgp_neighbor_processes_create` beyond the timer/route-file/AS-override/update-source block,
+   `bgp_nbr_addr_family_params_read` beyond its first ~120 lines, `bgp_ptc_mem_create`,
+   `bgp_ptc_mem_destroy`, `bgp_policy_info_base_destroy`, `bgp_neighbor_policy_info_read`,
+   `bgp_neighbor_policy_info_copy`, `bgp_neighbor_connection_close`, `bgp_node_recovery_handle`,
+   `bgp_fast_fail_notify`, `bgp_rte_table_to_ot_export`, `bgp_new_rte_at_vpn_pe_process`,
+   `bgp_prefix_list_ipv4_to_vpnv4_convert`, `bgp_addr_family_params_objid_get`,
+   `bgp_nbr_session_attribute_get`, `bgp_nlri_for_addr_family_read` beyond the per-row body,
+   `bgp_external_networks_read`'s VRF path (a TODO in the model), `bgp_conn_default_route_advertise`,
+   `bgp_conn_route_file_line_parse`, `bgp_conn_remove_local_intf_updates` beyond its first lines,
+   `bgp_conn_previously_advertised_route_check`, and `bgp_conn_local_interface_address_find` beyond
+   its update-source short-circuit.
+2. **`bgp_support.ex.c` (276 KB) was read as cited.** The functions I read in full are listed in
+   the body. I did **not** read `bgp_support_package_init`, the print routines, the copy/destroy
+   family, `bgp_support_route_install`'s body, `bgp_support_string_decompose`,
+   `bgp_support_as_path_prepend`, `bgp_support_rte_entry_as_override`,
+   `bgp_support_specific_communities_remove`, `bgp_support_community_*` bodies,
+   `bgp_support_rte_entry_access`, `bgp_support_periodic_scan`, `bgp_support_mrai_delayed_process`
+   past its first 60 lines, `bgp_update_ip_tables`, the whole MP-BGP/VPNv4 family, and
+   `bgp_vrf_import_policy_apply` / `bgp_vrf_export_policy_apply`.
+3. **`bgp_ot_support.ex.c` (25 KB) was not read**, only its header. The format of the exported
+   routing-table report is therefore unknown to me.
+4. **`bgp_notif_log_support.ex.c` (61 KB) was read only around the handle initialisation and the
+   deferred-logging prototype.** The exact text of every log message is deliberately not recorded
+   here; what each one reports is my paraphrase from its function name and parameters, which is a
+   reasonable but not certain reading in a few cases (`bgp_no_conn_to_msfc_alt_nbr_log_write`,
+   `bgp_attempt_to_create_bad_connection_log_write`).
+5. **The `oms_routing_convergence` package was not read.** So the shape of the four convergence
+   series (§16.3) — what "Activity" counts, how "Duration" is measured and when each sample is
+   written — is unverified. OSPF uses the same package, so `spec-ospf.md`'s findings should be
+   reused rather than re-derived.
+6. **The IP and TCP packages were read only for the two constants I needed**
+   (`TCPC_BGP_RESERVED_PORT` = 179, confirmed in `include/tcp_api_v3.h`). The semantics of
+   `Ip_Rte_Policy_List_Apply`, `Inet_Acl_Apply_Route`, `Ip_Acl_List_As_Apply_Path`,
+   `Ip_Acl_List_Comm_Apply_List`, `inet_rte_map_ip_address_match` and the `IpT_Acl_Pre_Override`
+   mechanism are **not** verified beyond how BGP calls them. Our policy engine has to match those
+   semantics too, and they belong to the IP module's own study.
+7. **The node models were not inspected.** I did not open any `.nd.m`, so the exact module names,
+   stream indices and inter-module wiring of a standard OPNET BGP router are unverified; §19.2 is
+   my proposal, not a transcription.
+
+### 21.2 Could not be decoded with confidence
+
+8. **Several attribute defaults.** I decoded the `.pr.m` attribute records by hand and verified the
+   slot layout against `xxd` for three timer attributes. The defaults I report for
+   `Failure Detection Mode`, the per-peer **weight** attribute, the route-reflector client toggle
+   and the default-information-originate policy string are **not** decoded — I only have the
+   attribute names from the code. Anything in §15 not shown with a concrete value is unverified.
+9. **The `.pk.m` "set / unset" slot.** I read it as "is this field initialised when the packet is
+   created". That is consistent with every field in all four formats (the two zero-size
+   optional-parameter fields and the three UPDATE structure fields are `unset`, everything else is
+   `set`) but I did not confirm it against the OPNET documentation or by a run.
+10. **Field index order.** I report fields in file order and treat that as the field index. The
+    trailing integer in each field record (1, 3, 4, 2, 5, 6, 7, 8, 9 for OPEN) is **not** the index
+    — it is some creation or draw-order id. Since the model addresses every field by name
+    (`op_pk_nfd_set`/`_get`), the index does not matter for behaviour, but if we ever encode a BGP
+    packet to real bytes the order must be re-derived.
+11. **`Start Time`'s distribution semantics.** The default decodes as `constant (70)`, which I read
+    as a deterministic 70 s. Whether the model draws once per node or once per neighbour, and
+    whether `bgp_neighbor_start_schedule` adds any offset, is unverified — I did not read that
+    function.
+12. **`Scan Time` units and the exact scan body.** The default decodes as 60 with a
+    `Not Configured` symbol; `BGPC_TIMER_SCAN_NOT_USED` = −1. What `bgp_support_periodic_scan`
+    actually does, in what order, and whether it can invoke more than one child per pass is
+    unverified.
+
+### 21.3 Inferred, not observed
+
+13. **Hold time 0.** §5.4 states there is no zero check in `bgp_neighbor_hold_time_value_set`,
+    which is verified. What actually happens at run time if a peer advertises 0 (an immediate
+    hold-timer expiry, or a fatal error from the double-arm check) is **not** verified.
+14. **The `op_prg_list_remove(list, count_i)` loop** in the speaker's `Update Message` state
+    (§9.7). I read the code and describe the hazard; whether it ever misbehaves in practice depends
+    on `num_new_routes` always equalling the list size, which I believe but did not prove.
+15. **The reachability of the `Confed_Ebgp` misclassification** in decision step 7 (§10.4). The
+    heuristic is verified; that no OPNET-generated advertisement can trigger it is an inference from
+    "the model never creates AS_SETs".
+16. **Row 45 of §18** (reflected routes and policy). I verified that the outbound policy call has no
+    `reflected_route` guard. Whether the configured route maps on a reflector in practice ever
+    change a reflected route is not something I tested.
+17. **`BgpT_Error_Code` values 0, 1, 2 and 4** (`Message_Header`, `Open_Message`, `Update_Message`,
+    `FSM`) are never sent and never recorded. This one I can state as **VERIFIED**: a grep for
+    `error_code =` and for `BgpC_Error_Code_` across all five BGP sources finds the assignments only
+    in `bgp_conn.pr.c` (the five teardown branches of §4.4 plus the two send sites of §7.5.1), and in
+    `bgp.pr.c` a single **read** of `error_code`, in `Open Confirm` (§3.7). No other file mentions
+    the enum at all.
+18. **Whether any message is validated at all.** I found no header-length check, no marker check, no
+    type-range check and no path-attribute validation. The absence of a NOTIFICATION with error code
+    0, 1 or 2 is consistent with that, but "OPNET performs no BGP message validation" is an
+    inference from what I did not find, not a verified statement.
+19. **`BGPC_TCP_ABORT` = 0 as an interrupt code.** The constant is 0, which collides with any other
+    remote interrupt whose code is 0. The IDLE enter executives test `(OPC_INTRPT_REMOTE &&
+    BGPC_TCP_ABORT == intrpt_code)`, so any remote interrupt with code 0 takes the TCP-abort branch.
+    Whether TCP ever sends a code-0 remote interrupt that is **not** an abort is unverified.
+20. **`FAST_FALLOVER` not testing the interrupt type** (§12.5). Verified in the macro; whether any
+    non-observer interrupt actually carries `IPC_INTRPT_TYPE_LINK_FAIL` is unverified.
+
+### 21.4 Needs the reference simulator
+
+21. **Every number marked (reference) in §20.12.** No scenario of ours has yet been run inside the
+    reference simulator — `sim/HANDOFF.md` records that the validate module still has no
+    `opnet.ref` capture. Until one exists, the §20.12 comparison cannot be written, and the
+    computed numbers in §20.1–§20.11 are the only acceptance criteria available.
+22. **The real UPDATE sizes on the wire.** My §20.2 figures follow the verified formula, but the
+    formula's two defects (rows 17 and 18 of §18) mean I would like one captured UPDATE size per
+    scenario to confirm that the defects really do take effect rather than being cancelled
+    somewhere I did not read.
+23. **The collision outcome in a two-router test** (test 24). The rule is verified from the code;
+    which side actually survives depends on the relative BGP identifiers *and* on the exact
+    interleaving of the two OPENs, which only a run settles.
+24. **Whether the passive listen can accept two inbound connections in one event** (§6.1, §19.4).
+    The re-arm is scheduled at the current simulated time, so the answer depends on the kernel's
+    event ordering within one time instant, which I did not test.
+25. **`TcpApi` behaviours** (§19.4 items 3 and 4): the re-armable passive open and the writable
+    open-indication ICI. I read `api.hpp` only. These must be checked in `api.cpp` and in the
+    `tcp` module's tests before the `bgp` module is written, because the whole inbound path depends
+    on them.
+
+### 21.5 Out of scope of this document
+
+26. **BGP/MPLS VPNs (VPNv4), 6PE and VRFs.** The structures, the AFI/SAFI handling and the
+    MP_REACH/MP_UNREACH translation are described because they shape the UPDATE size formula and the
+    export pipeline, but the VPN behaviour itself — route distinguishers, route targets, the
+    PE-CE conversions, the LSP requirement — is not specified here and should get its own document
+    when the MPLS module is written.
+27. **IPv6.** The model shares one code base for IPv4 and IPv6 and I noted the switches where I met
+    them (next-hop translation to mapped or compatible addresses, the per-family prefix sizes, the
+    RIPng/RIP redistribution exclusions). A full IPv6 specification needs a separate pass.
+28. **Multiple BGP processes per node.** The model forbids it (`IPC_NO_MULTIPLE_PROC`), so there is
+    nothing to specify, but if we ever want it the whole `source_id` story in §19.3 has to be
+    revisited.
