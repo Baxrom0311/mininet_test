@@ -58,12 +58,12 @@ TEST_CASE("TPAL discovers its applications and transports and learns the node's 
 
     // Both nodes' addresses are in the simulation-wide map.
     const TpalGlobals& g = tpal_globals(net);
-    REQUIRE(g.address_by_name("client_1") != nullptr);
+    REQUIRE(g.address_by_name("client_1").has_value());
     CHECK(g.address_by_name("client_1")->ipv4.to_string() == "10.0.0.1");
-    REQUIRE(g.address_by_name("server_1") != nullptr);
+    REQUIRE(g.address_by_name("server_1").has_value());
     CHECK(g.address_by_name("server_1")->node == m.node);
-    CHECK(g.address_by_name("nobody") == nullptr);
-    REQUIRE(g.address_by_ip(*InetAddress::parse("10.0.0.2")) != nullptr);
+    CHECK(!g.address_by_name("nobody").has_value());
+    REQUIRE(g.address_by_ip(*InetAddress::parse("10.0.0.2")).has_value());
     CHECK(g.address_by_ip(*InetAddress::parse("10.0.0.2"))->tpal_addr == "server_1");
 }
 
@@ -78,7 +78,7 @@ TEST_CASE("an explicit Address attribute overrides the node name") {
     REQUIRE(net.run_until(SimTime::from_seconds(1)));
     REQUIRE(root_of(net, n.tpal) != nullptr);
     CHECK(root_of(net, n.tpal)->address() == "printer_7");
-    CHECK(tpal_globals(net).address_by_name("printer_7") != nullptr);
+    CHECK(tpal_globals(net).address_by_name("printer_7").has_value());
 }
 
 TEST_CASE("a service registration reaches the registry, an unattached transport does not") {

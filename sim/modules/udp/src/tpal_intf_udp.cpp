@@ -291,8 +291,8 @@ bool TpalIntfUdp::cond_request() const { return tpal_is_req(ev_code_) && !cond_d
 std::size_t TpalIntfUdp::sess_from_port(const InetAddress& rem_addr, int rem_port, int loc_port,
                                         const packet::Packet* pk) {
     TpalGlobals& g = tpal_globals(*op_kp_network());
-    const TpalAddress* peer = g.address_by_ip(rem_addr);
-    if (peer == nullptr) (void)op_prg_log_entry_write(log_, "received a UDP packet from an unregistered host");
+    const std::optional<TpalAddress> peer = g.address_by_ip(rem_addr);
+    if (!peer) (void)op_prg_log_entry_write(log_, "received a UDP packet from an unregistered host");
 
     const int command = pk != nullptr ? app_command(*pk) : TPALC_CMD_UNDEF;
     const std::uint64_t pk_size = pk != nullptr ? pk->size_bits() : 0;
@@ -305,7 +305,7 @@ std::size_t TpalIntfUdp::sess_from_port(const InetAddress& rem_addr, int rem_por
         // TPAL name, or - when the name lookup failed because the source address was
         // translated - by the IP address the session last sent to.
         if (s.loc_port == loc_port && s.rem_port == rem_port &&
-            ((peer != nullptr && peer->tpal_addr == s.rem_addr) || s.rem_ip == rem_addr)) {
+            ((peer && peer->tpal_addr == s.rem_addr) || s.rem_ip == rem_addr)) {
             passive_session_ = false;
             return i;
         }
@@ -336,7 +336,7 @@ std::size_t TpalIntfUdp::sess_from_port(const InetAddress& rem_addr, int rem_por
 
     // Adopt the sender as the destination of the passive session.
     Session& s = sessions_[unused];
-    if (peer != nullptr) s.rem_addr = peer->tpal_addr;
+    if (peer) s.rem_addr = peer->tpal_addr;
     else if (s.rem_addr.empty()) s.rem_addr = kTpalNatAddress;
     if (s.rem_port == TPALC_PORT_UNSPEC) s.rem_port = rem_port;
     s.rem_ip = rem_addr;
@@ -385,7 +385,7 @@ void TpalIntfUdp::open_process(packet::Ici& req, const std::string& tpal_addr, i
     } else if (tpal_addr == TPALC_BROADCAST_ADDRESS || tpal_addr == TPALC_MPLS_BROADCAST_ADDRESS) {
         remote_ip = InetAddress::broadcast_v4();
         continue_further = true;
-    } else if (const TpalAddress* e = g.address_by_name(tpal_addr); e != nullptr) {
+    } else if (const std::optional<TpalAddress> e = g.address_by_name(tpal_addr); e) {
         remote_ip = e->ipv4.valid() ? e->ipv4 : e->ipv6;
         resolved = e->tpal_addr;
         continue_further = true;

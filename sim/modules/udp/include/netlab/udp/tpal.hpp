@@ -91,8 +91,10 @@ struct TpalAddress {
 class TpalGlobals {
 public:
     void register_address(TpalAddress e);
-    const TpalAddress* address_by_name(std::string_view name) const;
-    const TpalAddress* address_by_ip(const InetAddress& ip) const;
+    // Lookups answer by value: a pointer into the table would outlive the lock, and a node's
+    // init may run on another thread than the lookup.
+    std::optional<TpalAddress> address_by_name(std::string_view name) const;
+    std::optional<TpalAddress> address_by_ip(const InetAddress& ip) const;
 
     void add_service(TpalService s);
     std::vector<TpalService> services() const;

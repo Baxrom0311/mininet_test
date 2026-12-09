@@ -17,18 +17,19 @@ void TpalGlobals::register_address(TpalAddress e) {
     addrs_.insert_or_assign(std::move(key), std::move(e));
 }
 
-const TpalAddress* TpalGlobals::address_by_name(std::string_view name) const {
+std::optional<TpalAddress> TpalGlobals::address_by_name(std::string_view name) const {
     std::lock_guard lk(mu_);
     auto it = addrs_.find(name);
-    return it == addrs_.end() ? nullptr : &it->second;
+    if (it == addrs_.end()) return std::nullopt;
+    return it->second;
 }
 
-const TpalAddress* TpalGlobals::address_by_ip(const InetAddress& ip) const {
+std::optional<TpalAddress> TpalGlobals::address_by_ip(const InetAddress& ip) const {
     std::lock_guard lk(mu_);
-    if (!ip.valid()) return nullptr;
+    if (!ip.valid()) return std::nullopt;
     for (const auto& [name, e] : addrs_)  // ordered by name: deterministic
-        if (e.ipv4 == ip || e.ipv6 == ip) return &e;
-    return nullptr;
+        if (e.ipv4 == ip || e.ipv6 == ip) return e;
+    return std::nullopt;
 }
 
 void TpalGlobals::add_service(TpalService s) {
