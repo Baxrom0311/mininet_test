@@ -107,15 +107,18 @@ std::size_t MraiStore::purge(std::span<const MpPrefix> withdrawn) {
     return gone;
 }
 
-std::vector<RteEntryPtr> MraiStore::take_due(SimTime now) {
+std::vector<RteEntryPtr> MraiStore::take_due(const Env& env) {
     std::vector<RteEntryPtr> out;
     // Prefix order, because the map is ordered: the emission order is a pure function of the
     // contents (19.6).
     for (auto& [prefix, e] : elems_) {
-        if (!e.rte_entry || e.earliest_mrai_compliant_time > now) continue;
+        if (!e.rte_entry || e.earliest_mrai_compliant_time > env.now) continue;
         out.push_back(e.rte_entry);
         e.rte_entry.reset();
         e.event_pending = false;
+        // A fresh interval starts the moment the delayed route goes out.
+        const double jitter = env.jitter ? env.jitter() : 0.0;
+        e.earliest_mrai_compliant_time = env.now + SimTime::from_seconds(env.mrai_seconds + jitter);
     }
     return out;
 }

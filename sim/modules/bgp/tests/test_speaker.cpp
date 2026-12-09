@@ -630,3 +630,27 @@ TEST_CASE("5.5 purge_one drops a held route but keeps the entry and its deadline
     // Purging it again finds no held route.
     CHECK_FALSE(store.purge_one(mp("192.168.0.0/16"), env));
 }
+
+TEST_CASE("5.5 a delayed route starts a fresh MRAI interval as it goes out") {
+    MraiStore store;
+    MraiStore::Env env;
+    env.mrai_seconds = 30.0;
+    auto rte = entry({.prefix = "192.168.0.0/16"});
+    // At t = 0 the first advertisement goes straight out and the deadline becomes 30.
+    CHECK(store.check(mp("192.168.0.0/16"), env, rte) == BGPC_MRAI_COMPLIANT);
+    // A second one at t = 10 is held.
+    env.now = sec(10.0);
+    CHECK(store.check(mp("192.168.0.0/16"), env, rte) == BGPC_MRAI_NONCOMPLIANT);
+    // Nothing is due before 30.
+    CHECK(store.take_due(env).empty());
+    // At 30 the held route goes out...
+    env.now = sec(30.0);
+    REQUIRE(store.take_due(env).size() == 1);
+    // ... and the entry's deadline moved to 60, so a third advertisement at 40 is held again.
+    CHECK(store.elems().at(mp("192.168.0.0/16")).earliest_mrai_compliant_time == sec(60.0));
+    env.now = sec(40.0);
+    CHECK(store.check(mp("192.168.0.0/16"), env, rte) == BGPC_MRAI_NONCOMPLIANT);
+    // Were the deadline left at 30, that third advertisement would have escaped the rate limit.
+    env.now = sec(61.0);
+    CHECK(store.check(mp("192.168.0.0/16"), env, rte) == BGPC_MRAI_COMPLIANT);
+}

@@ -67,8 +67,12 @@ public:
     std::size_t purge(std::span<const MpPrefix> withdrawn);
     // True when the store has an entry for that prefix at all.
     bool has(const MpPrefix& prefix) const { return elems_.find(prefix) != elems_.end(); }
-    // The routes whose deadline has arrived, in prefix order, removed from the store.
-    std::vector<RteEntryPtr> take_due(SimTime now);
+    // `bgp_support_mrai_delayed_process`: the routes whose deadline has arrived, in prefix order,
+    // removed from the store. Each one's entry has its deadline pushed out to
+    // `now + MRAI + U(0, 0.001)` as the route leaves, so the NEXT advertisement of that prefix is
+    // held for a full interval -- without that, one extra advertisement escapes the rate limit.
+    // The jitter is drawn once per route taken, as the reference's per-route callback does.
+    std::vector<RteEntryPtr> take_due(const Env& env);
     // The earliest pending deadline, if any.
     std::optional<SimTime> next_deadline() const;
     // 9.11: a withdrawal of a prefix this peer really held resets that prefix's deadline, so the

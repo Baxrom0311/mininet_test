@@ -297,7 +297,14 @@ std::size_t mrai_delayed_process(ConnInfo& conn, SimTime now) {
     for (std::size_t f = 0; f < BgpC_Addr_Family_Count; ++f) {
         ConnAddrFamilyInfo* af = conn.af_info_array[f].get();
         if (af == nullptr) continue;
-        for (const RteEntryPtr& rte : af->mrai.take_due(now)) {
+        MraiStore::Env env;
+        env.now = now;
+        env.mrai_seconds = af->mrai_timer_value;
+        if (conn.local_info != nullptr && conn.local_info->uniform) {
+            LocalSystemInfo* li = conn.local_info;
+            env.jitter = [li] { return li->uniform(BGPC_MRAI_TIMER_JITTER); };
+        }
+        for (const RteEntryPtr& rte : af->mrai.take_due(env)) {
             std::size_t pos = 0;
             if (conn.adj_rib_out.find(rte->dest_prefix, &pos) != nullptr) {
                 conn.adj_rib_out.ith_entry_replace(pos, rte);

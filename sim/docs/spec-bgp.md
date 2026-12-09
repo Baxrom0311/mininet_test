@@ -2166,6 +2166,24 @@ things per prefix, skipping a prefix whose address family this connection does n
   that peer is delayed by a full interval instead of going out at once. The jitter is drawn only
   on this creating path.
 
+`bgp_support_mrai_delayed_process(mrai_elem, 0)` is the per-route procedure callback the hold
+above scheduled, with the element as its argument and `op_ev_state_ptr` set to the connection --
+**VERIFIED** `[sup.c]` line 4102, read in full:
+
+```
+if conn.state != Established: return                 # the hold survives, deadline untouched
+insert elem.rte_entry into conn.adj_rib_out          # find-replace-or-insert
+conn.adj_rib_out.new_routes_lptr = a fresh one-element list holding it
+conn.adj_rib_out.num_new_routes++
+elem.rte_entry = none
+elem.earliest_mrai_compliant_time = now + MRAI + U(0, 0.001)   # a FRESH interval
+op_pro_invoke (conn.child, NIL)
+```
+
+The deadline reset on the way out is the part that is easy to miss: without it the entry's
+deadline is left in the past, and the *next* advertisement of that prefix is judged compliant and
+goes straight out, so one extra UPDATE escapes the rate limit.
+
 `bgp_support_unreachable_routes_list_prune(conn, withdrawing_peer_id)` narrows ONE connection's
 withdrawal list to the prefixes that peer actually has to be told about: a prefix survives only
 when that connection's **Adj-RIB-Out** holds an entry for it *and* that entry's

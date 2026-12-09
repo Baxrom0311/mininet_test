@@ -166,7 +166,9 @@ changed; the details are in the spec's own fact-check record.
    sends. `bgp_support_mrai_delayed_rtes_purge` is in the spec in full too (new §5.5a): besides
    dropping a held advertisement it **creates** an MRAI entry for a withdrawn prefix the peer
    never had, so that prefix's first later advertisement to that peer is delayed by a full
-   interval.
+   interval. `bgp_support_mrai_delayed_process` is in the spec too: a delayed route that goes out
+   pushes its own deadline to `now + MRAI + jitter`, which our port was missing -- without it one
+   extra UPDATE per prefix escapes the rate limit.
 
 ### A model limitation this exposed
 
