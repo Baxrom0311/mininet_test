@@ -241,9 +241,12 @@ void TaskMgr::init_enter() {
     task_response_time_ =
         register_stat_pair(mem_->task->name, "", "Task Response Time (seconds)", a.stat_dim, a.annotation());
     if (mem_->task->phases.empty()) {
+        // A task row with no phases is done at once: report it, hand the block back and go.
         if (mem_->manager.valid())
             (void)kp::op_intrpt_schedule_process(mem_->manager, start_,
                                                  CustomAppMgr::kTaskDoneBase + mem_->index);
+        release_mem();
+        (void)kp::op_pro_destroy(self());
         return;
     }
     // Every phase whose `Start Phase After` is `Application Starts` begins with the task; the
@@ -310,12 +313,19 @@ void TaskMgr::complete_enter() {
     task_response_time_.write((now - start_).seconds());
     if (mem_->manager.valid())
         (void)kp::op_intrpt_schedule_process(mem_->manager, now, CustomAppMgr::kTaskDoneBase + mem_->index);
-    NodeInfo* node = mem_->appl->node;
+    release_mem();
+    (void)kp::op_pro_destroy(self());
+}
+
+// Hands this task's instance block back to the root process.
+void TaskMgr::release_mem() {
+    if (!mem_) return;
     TaskMem* mem = mem_;
     mem_ = nullptr;
+    NodeInfo* node = mem->appl ? mem->appl->node : nullptr;
+    if (!node) return;
     node->release(mem->appl);
     node->task_instances.release(mem);
-    (void)kp::op_pro_destroy(self());
 }
 
 // ---- gna_phase_cli ----------------------------------------------------------------------------

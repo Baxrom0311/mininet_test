@@ -78,6 +78,7 @@ private:
     bool is_complete() const { return ev_ == Ev::Complete; }
 
     void start_phase(std::size_t index);
+    void release_mem();
 
     enum class Ev : std::uint8_t { None, NextPhase, Complete };
 
