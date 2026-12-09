@@ -600,34 +600,54 @@ TEST_CASE("a node failure or recovery interrupt reaches the neighbour-discovery 
     // The NODE_FAILREC transition. A stub registered under the name `ipv6_nd` stands in for the
     // real child model: ARP spawns it because the interface has IPv6 enabled, and hands it the
     // remote interrupt.
+    struct NdSeen {
+        int invocations = 0;
+        bool had_init_record = false;
+        Ipv6NdInitInfo first{};
+    };
     class NdStub final : public Process {
     public:
-        explicit NdStub(std::shared_ptr<int> n) : invocations_(std::move(n)) {
+        explicit NdStub(std::shared_ptr<NdSeen> n) : seen_(std::move(n)) {
             def_.model = "ipv6_nd";
             def_.initial = "idle";
-            def_.states = {{"idle", false, "", "handle", ""}};
+            def_.states = {{"idle", false, "enter", "handle", ""}};
             def_.transitions = {{"idle", "idle", "", "", "tr_0"}};
         }
         const FsmDef& fsm() const override { return def_; }
-        void bind(Binder& b) override { b.exec("handle", &NdStub::handle); }
+        void bind(Binder& b) override {
+            b.exec("enter", &NdStub::enter);
+            b.exec("handle", &NdStub::handle);
+        }
 
     private:
-        void handle() { ++*invocations_; }
-        std::shared_ptr<int> invocations_;
+        // The very first invocation enters the initial state: that is the child's own
+        // initialisation, and the record ARP hands it arrives as the invocation argument.
+        void enter() {
+            if (const auto* info = static_cast<const Ipv6NdInitInfo*>(argmem())) {
+                seen_->had_init_record = true;
+                seen_->first = *info;
+            }
+        }
+        void handle() { ++seen_->invocations; }
+        std::shared_ptr<NdSeen> seen_;
         FsmDef def_;
     };
 
-    auto invocations = std::make_shared<int>(0);
+    auto seen = std::make_shared<NdSeen>();
     Fixture fx;
     fx.set_sim_efficiency(false);
-    (void)fx.net().models().add("ipv6_nd", [invocations] {
-        return std::unique_ptr<Process>(std::make_unique<NdStub>(invocations));
+    (void)fx.net().models().add("ipv6_nd", [seen] {
+        return std::unique_ptr<Process>(std::make_unique<NdStub>(seen));
     });
     HostSpec sa;
     sa.name = "A";
     sa.ip = ip("10.0.0.1");
     sa.mac = 1;
     sa.ipv6 = true;
+    Subinterface s0;
+    s0.primary = IpAddressRange{ip("10.1.0.1"), 24};
+    s0.vid = 10;
+    sa.subinterfaces = {s0};
     Host& a = fx.add_host(sa);
     fx.connect_all(us(20));
     // An IPv6 next hop and a remote interrupt both go to the child.
@@ -647,7 +667,70 @@ TEST_CASE("a node failure or recovery interrupt reaches the neighbour-discovery 
     // The child's first invocation is the one ARP makes right after creating it (its own
     // initialisation, which enters the initial state and blocks); the two hand-offs then each
     // run its exit executive.
-    CHECK(*invocations == 2);
+    CHECK(seen->invocations == 2);
+    // That first invocation carries the initialisation record, as the reference model's does.
+    CHECK(seen->had_init_record);
+    CHECK(seen->first.table == a.table);
+    CHECK(seen->first.interface_index == 0);
+    CHECK(seen->first.strm_to_ip == arp->stream_to_ip());
+    CHECK(seen->first.strm_to_mac == arp->stream_to_mac());
+    REQUIRE(seen->first.subintf_to_vlan);
+    REQUIRE(seen->first.subintf_to_vlan->size() == 1);
+    CHECK((*seen->first.subintf_to_vlan)[0] == 10);
+    CHECK(seen->first.mac_ici != nullptr);
+    // The child's handle is stored in the physical interface and in every sub-interface, so
+    // another model can find the process that serves them.
+    REQUIRE(arp->interface());
+    CHECK(arp->interface()->physical.nd_prohandle.valid());
+    REQUIRE(arp->interface()->subinterfaces.size() == 1);
+    CHECK(arp->interface()->subinterfaces[0].nd_prohandle ==
+          arp->interface()->physical.nd_prohandle);
+}
+
+TEST_CASE("no neighbour-discovery child when only a sub-interface has IPv6",
+          "[arp][acceptance][ipv6]") {
+    // The reference model tests the *physical* interface's IPv6 flag alone, because its
+    // interface table sets that flag whenever a sub-interface has IPv6. A hand-built table that
+    // breaks the invariant must not spawn a child the reference would not spawn.
+    auto invocations = std::make_shared<int>(0);
+    class Counter final : public Process {
+    public:
+        explicit Counter(std::shared_ptr<int> n) : n_(std::move(n)) {
+            def_.model = "ipv6_nd";
+            def_.initial = "idle";
+            def_.states = {{"idle", false, "", "handle", ""}};
+            def_.transitions = {{"idle", "idle", "", "", "tr_0"}};
+        }
+        const FsmDef& fsm() const override { return def_; }
+        void bind(Binder& b) override { b.exec("handle", &Counter::handle); }
+
+    private:
+        void handle() { ++*n_; }
+        std::shared_ptr<int> n_;
+        FsmDef def_;
+    };
+    Fixture fx;
+    fx.set_sim_efficiency(false);
+    (void)fx.net().models().add("ipv6_nd", [invocations] {
+        return std::unique_ptr<Process>(std::make_unique<Counter>(invocations));
+    });
+    HostSpec sa;
+    sa.name = "A";
+    sa.ip = ip("10.0.0.1");
+    sa.mac = 1;
+    sa.ipv6 = false;  // the physical interface has no IPv6 ...
+    Subinterface s0;
+    s0.primary = IpAddressRange{ip("10.1.0.1"), 24};
+    s0.vid = 10;
+    s0.ipv6_active = true;  // ... but a sub-interface claims it
+    sa.subinterfaces = {s0};
+    Host& a = fx.add_host(sa);
+    fx.connect_all(us(20));
+    fx.script(a, {});
+    REQUIRE(fx.run(sec(1.0)));
+    CHECK(*invocations == 0);
+    REQUIRE(fx.arp_of(a)->interface());
+    CHECK(!fx.arp_of(a)->interface()->physical.nd_prohandle.valid());
 }
 
 TEST_CASE("a link-aggregation PDU goes straight up to IP", "[arp][acceptance]") {
@@ -832,6 +915,30 @@ TEST_CASE("a non-positive Timer Granularity ends the simulation instead of hangi
         CHECK(fx.net().end_message().find("Timer Granularity") != std::string::npos);
         CHECK(fx.arp_of(a)->counters().sweeps == 0);
     }
+}
+
+TEST_CASE("a cache that can hold nothing ends the simulation when an entry is needed",
+          "[arp][acceptance][errors]") {
+    // The third fatal path of the model, reachable with `Cache Size` 0 (or a cache of untried
+    // pending entries): the replacement scan finds no entry it may free. It was covered in the
+    // cache unit test only; this is the end-to-end case.
+    Fixture fx;
+    fx.set_sim_efficiency(false);
+    CacheConfig p;
+    p.cache_size = 0;
+    HostSpec sa;
+    sa.name = "A";
+    sa.ip = ip("10.0.0.1");
+    sa.mac = 1;
+    sa.arp_params = p;
+    Host& a = fx.add_host(sa);
+    fx.connect_all(us(20));
+    fx.script(a, {IpRequest{sec(1.0), ip("10.0.0.2"), 300}});
+    REQUIRE(fx.run(sec(2.0)));
+    CHECK(fx.net().sim_ended());
+    CHECK(fx.net().end_message().find("no entry that may be replaced") != std::string::npos);
+    CHECK(fx.arp_of(a)->counters().requests_sent == 0);
+    CHECK(a.mac_hooks->sent.empty());
 }
 
 TEST_CASE("ARP survives IP appending to its interface table while the run is going",

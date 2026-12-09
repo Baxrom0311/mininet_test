@@ -7,7 +7,10 @@
 #include <fstream>
 #include <iterator>
 #include <string>
+#include <system_error>
 #include <vector>
+
+#include <unistd.h>
 
 #include "netlab/kernel/simulation.hpp"
 #include "netlab/kernel/trace.hpp"
@@ -18,11 +21,30 @@ using namespace netlab::kernel;
 using namespace netlab::kernel::testing;
 
 namespace {
-std::filesystem::path tmp(const std::string& name) {
-    auto dir = std::filesystem::temp_directory_path() / "netlab_kernel_trace_tests";
-    std::filesystem::create_directories(dir);
-    return dir / name;
+// The trace files of one test run live in a directory of their own. Several agents build and
+// test this tree at the same time on a shared machine, and a single shared directory under
+// /tmp made two concurrent runs overwrite each other's trace files: the comparison of two
+// traces then failed for a reason that has nothing to do with the kernel. The directory is
+// named after this process and removed when the process ends.
+const std::filesystem::path& trace_dir() {
+    struct Dir {
+        std::filesystem::path path;
+        Dir() {
+            path = std::filesystem::temp_directory_path() /
+                   ("netlab_kernel_trace_tests_" + std::to_string(static_cast<long>(::getpid())));
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+            std::filesystem::create_directories(path, ec);
+        }
+        ~Dir() {
+            std::error_code ec;
+            std::filesystem::remove_all(path, ec);
+        }
+    };
+    static const Dir d;
+    return d.path;
 }
+std::filesystem::path tmp(const std::string& name) { return trace_dir() / name; }
 std::vector<char> slurp(const std::filesystem::path& p) {
     std::ifstream f(p, std::ios::binary);
     return {std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>()};

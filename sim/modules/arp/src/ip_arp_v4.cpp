@@ -473,10 +473,17 @@ void IpArpV4::arp_init() {
             found->physical.nd_prohandle = ipv6_nd_;
             for (auto& s : found->subinterfaces) s.nd_prohandle = ipv6_nd_;
             // The real model invokes the child once right after creating it, handing it the
-            // initialisation record (interface, streams, the MAC ICI, the VLAN table). The
-            // record's contents belong to the IPv6 wave; the invocation itself is what makes the
-            // child's first invocation its own initialisation rather than a hand-off.
-            (void)op_pro_invoke(ipv6_nd_, nullptr);
+            // initialisation record (interface, streams, the MAC ICI, the VLAN table), which is
+            // what makes the child's first invocation its own initialisation rather than a
+            // hand-off. The record is borrowed for the duration of the (synchronous) call.
+            Ipv6NdInitInfo info;
+            info.table = ip_table_;
+            info.interface_index = local_intf_index_;
+            info.strm_to_ip = outstrm_to_ip_;
+            info.strm_to_mac = outstrm_to_mac_;
+            info.mac_ici = &mac_ici_;
+            info.subintf_to_vlan = &subintf_to_vlan_;
+            (void)op_pro_invoke(ipv6_nd_, &info);
         }
 
     if (arp_sim_eff_) {

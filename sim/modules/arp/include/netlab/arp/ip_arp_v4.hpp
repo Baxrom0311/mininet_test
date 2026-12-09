@@ -55,6 +55,19 @@ struct ArpCounters {
     std::uint64_t ipv6_dropped = 0;         // ... or destroyed because there is no child
 };
 
+// The initialisation record the ARP hands to the IPv6 neighbour-discovery child on its first
+// invocation, mirroring the reference model's. `ipv6_nd` belongs to the IPv6 wave; what the child
+// does with the record is its business, but the record itself is part of this hand-off point.
+// Everything in it is borrowed and valid only for the duration of the invocation.
+struct Ipv6NdInitInfo {
+    IpInterfaceTable* table = nullptr;          // IP's interface table
+    std::int32_t interface_index = -1;          // the physical interface in that table
+    std::int32_t strm_to_ip = -1;
+    std::int32_t strm_to_mac = -1;
+    const packet::Ici* mac_ici = nullptr;       // the ICI template towards the lower layer
+    const std::vector<std::int32_t>* subintf_to_vlan = nullptr;  // sub-interface index -> VID
+};
+
 class IpArpV4 final : public process::Process {
 public:
     static const process::FsmDef& table();
