@@ -82,6 +82,7 @@ mentioned only where they touch this path.
 26. Deliberate simplifications and deviations (OPNET vs the RFCs, and ours vs OPNET)
 27. Acceptance tests our C++ implementation must pass (53 numbered cases)
 28. What I could NOT verify, and why
+29. Corrections and clarifications from building the C++ implementation
 
 ---------------------------------------------------------------------------------------------------
 
@@ -4621,3 +4622,193 @@ the **same** hash table as the physical ones, built from `PIM Parameters → Int
 which does not contain the subinterface rows. **To close:** read
 `ip_rte_proto_intf_attr_objid_table_build` to see whether it descends into
 `Subinterface Information`.
+
+---------------------------------------------------------------------------------------------------
+
+## 29. Corrections and clarifications from building the C++ implementation
+
+Written while implementing `sim/modules/multicast`. Every item was checked against the same
+read-only installation (`/home/user/opnet_std/std/ip/`); the tag **[V]** means I read the named
+file and the note says what I saw.
+
+### 29.1 Section 5.1's lower-layer branch, in full (it was elided as "…")
+
+The lower-layer half of `ip_rte_mcast_datagram_dest_get` is where a class-D datagram from the
+wire is accepted or dropped, and section 5.1 cut it short. The complete rule is
+[V `ip_rte_support.ex.c`, the `else` branch of that function, read in full]:
+
+```
+i = intf_recvd_index                                  (a recoverable error when -1)
+if dest == the IPv6 all-nodes link-local group:  deliver up, output index 0
+if dest == the MANET IMEP group:                 deliver up
+if interface[i] is not multicast-enabled:
+      count IP.Multicast Traffic Dropped (packets/sec) and (bits/sec);  FAIL
+if protocol == RSVP and RSVP is enabled on the node:  deliver up
+if MANET is enabled and protocol in {DSR, GRP, AODV}: deliver up
+if the node is a multicast router
+   or the node is HAIPE
+   or accept(dest, i, IP_MCAST_NO_PORT):               deliver up
+otherwise:                                             FAIL  ("not filtered by the DLL")
+```
+
+Two consequences matter.
+
+**The membership filter runs before the protocol dispatch of section 4.5.** "Deliver up" is what
+invokes `ip_rte_datagram_higher_layer_forward`, and that function is where the IGMP / PIM / data
+split lives. So a node that is neither a multicast router nor a registered member of the group on
+the receiving interface never reaches that split at all.
+
+**Section 4.5's "fatal configuration error" is therefore unreachable in a correctly built
+scenario.** As section 4.5 stands, a host that shares a segment with a PIM-SM router would end the
+simulation on the first Hello: IP multicast rides Ethernet *broadcast* (section 5.2), so the host
+does receive the frame, its destination is class D and its protocol is PIM, which is exactly the
+branch that ends with `ipnl_cfgerr_pim_sm_child_process_not_created` and `ip_dispatch_error`
+[V `ip_dispatch.pr.c`, the `else` arm of the PIM branch]. No stock scenario could survive that.
+What saves it is the filter above: the host is not a member of `224.0.0.13`, so the datagram is
+dropped in the forwarding core. Our implementation applies the filter first and keeps the fatal
+error as the unreachable guard it is.
+
+**The branch order inside section 4.5's case 2 is also worth stating exactly** [V the same
+`else` arm]: a PIM control packet goes to PIM-SM; otherwise a group this router is itself a
+registered member of goes **up to the higher layer** (this is how HSRP-style control traffic
+reaches its process on a router); otherwise the datagram goes to the multicast routing child.
+
+### 29.2 A multicast datagram's TTL is never decremented on this path
+
+`ip_rte_datagram_route` decrements the TTL only for a packet **from the lower layer** and only
+when it is **not** being delivered to the higher layer; a packet from a child process is never
+decremented at all [V `ip_rte_support.ex.c`, the `PACKET FROM LOWER LAYER - TTL CHECK` block and
+the `IpC_Pk_Instrm_Child` test above it].
+
+Every multicast datagram from the wire is delivered to the higher layer (section 29.1), and every
+copy PIM-SM forwards comes back as a child packet. So a multicast datagram's TTL is never
+decremented anywhere on the multicast path, and nothing bounds how many times one datagram may
+cross the same segment.
+
+That matters for acceptance test 41's topology C. "One segment carrying R1 and R2, both with a
+route to a source behind R1, and a receiver host on the segment" gives the router that is the DR
+on the segment an incoming interface *and* an outgoing interface on that same segment (its RPF
+towards the RP points across it, and IGMP puts its oif on it), and the RP's own (\*,G) entry has
+`in_intf = OPC_INT_UNDEF`, which accepts a datagram from any interface. Each copy therefore comes
+back and is forwarded again, for ever. Acceptance test 41 as worded ("the receiver receives each
+datagram **exactly twice**") is not reachable in that topology.
+
+It is not reachable in any topology built purely from PIM-SM's own actions either: two routers can
+only both hold an oif on one segment if one of them learned it from IGMP (which only the DR does)
+and the other from a Join received on that segment (which requires the sender's RPF to point
+across it, i.e. the same loop). So our test for 41 builds the second forwarder's downstream oif
+through the route-table API -- exactly the record a Join would have installed -- in a topology
+whose two forwarders have disjoint incoming interfaces, and then pins the duplicate delivery and
+the RPF-check discard of each other's copy. The property under test, "no Assert, so both
+forward", is unchanged.
+
+### 29.3 With `IGMP Sim Efficiency` enabled a leave still emits one group-specific query
+
+Section 12.2 and acceptance test 15 say that a leave with simulation efficiency on "removes the
+group immediately -- no last-member query at all" and that R sends **0** group-specific queries.
+The exit executive does destroy the child in that event, but the FSM then still evaluates the
+`MEMBERS PRESENT` transition conditions, `LEAVE_RECVD` is true, and the `LEAVE_RECVD` state's
+enter executive runs: it restarts the group timer with `timer*`, starts the retransmit timer and
+**sends one group-specific query** [V `ip_igmp_rte_grp.pr.c`: the `state1_exit_exec` block calls
+`ip_igmp_rte_grp_destroy_self` and is followed by the unconditional `FSM_INIT_COND (REPORT_RECVD)`
+/ `FSM_TEST_COND (LEAVE_RECVD)` / `FSM_TRANSIT_SWITCH` sequence]. `op_pro_destroy` on self takes
+effect when the invocation returns, so nothing stops that transition.
+
+So the corrected expectation is **exactly one** group-specific query, at the moment of the leave,
+and the two timers that transition starts are delivered to a process that no longer exists and are
+dropped. Our acceptance test 15 pins that.
+
+### 29.4 The invoke-mode naming, which every executive depends on
+
+Sections 10.2, 11.2, 12.2, 15.3 and 15.7 describe the two ways a process is entered as "invoked
+directly by the kernel" and "invoked indirectly (by the parent IP process)". Those words are the
+opposite way round from the constants: `op_pro_invoker` reports `OPC_PROINV_INDIRECT` when the
+Simulation Kernel delivered an interrupt to the process and `OPC_PROINV_DIRECT` when another
+process called `op_pro_invoke` on it. `netlab::process` spells the same two cases
+`InvokeMode::Indirect` and `InvokeMode::Direct`, so:
+
+| the spec's words | the constant | `netlab::process` |
+|---|---|---|
+| "invoked directly by the kernel" (a self interrupt, the start interrupt) | `OPC_PROINV_INDIRECT` | `InvokeMode::Indirect` |
+| "invoked indirectly, by the parent" (IP hands over a packet, IGMP notifies PIM) | `OPC_PROINV_DIRECT` | `InvokeMode::Direct` |
+
+`woken_by_kernel()` and `invoked_by_parent()` in `netlab/multicast/igmp.hpp` pin the mapping down.
+
+### 29.5 Where the code lives, and the root process
+
+Section 25.1 names the module `sim/modules/mcast`. It is `sim/modules/multicast`, library
+`netlab_multicast`, namespace `netlab::multicast`.
+
+Section 25.1 also puts the five process models under `ip_dispatch`. They are children of their own
+root process `ip_mcast_dispatch` instead, which does exactly the work `ip_dispatch` does on the
+multicast path and nothing else (the start-time draw and its clamp, the child creation order, the
+well-known group registrations, the application join/leave path, the three-way split of an
+arriving datagram, the multicast branch of the forwarding decision, the registration list and the
+four IP multicast statistics). Reproducing the real structure would mean rewriting
+`sim/modules/ip`'s root process, which this module may not do; adopting it later is a matter of
+calling the same functions from there. The module's interface streams are indexed by the
+interface-table index and the stream one past the last interface is the higher layer.
+
+### 29.6 `ip_rte_req_v4` really does carry `mcast_type`
+
+Section 7.1 lists `mcast_type` (default `OPC_INT_UNDEF`) and our `ip` module's format definition
+omitted it, so an application join could not be expressed. The real ICI declares, in this order:
+`multicast_major_port`, `multicast_group_address`, `type` (default 0), `RSVP Packet Route Info`,
+`RSVP Traffic Control Request`, `multicast_minor_port`, `mcast_type` (default `OPC_INT_UNDEF`),
+`multicast_application_port` (default −1), `out_intf_index` (default −50), `src_mac_addr`
+(default −1) [V `ip/ip_rte_req_v4.ic.m` strings, which encode each attribute as
+`name@type@default@`]. The attribute is added to `sim/modules/ip` in its real position; the two
+RSVP structures stay out of scope.
+
+### 29.7 Our rule for the N registrations of one `IGMP Router.*` statistic name (closes 28.5)
+
+Section 13.1 flags that a router with N IGMP interfaces registers the same local statistic name N
+times and that what the reference collector does with that was not determined. Our rule:
+`op_stat_reg` is idempotent in (name, dimension index, scope), so the N registrations return **one
+handle and one series per module**, and every interface process and every per-group child writes
+into it. A two-interface router's `IGMP Router.IGMP Traffic Sent (packets/sec)` therefore counts
+the queries of both interfaces, which is the only reading under which the samples add up to the
+hand-counted traffic.
+
+### 29.8 Routing convergence
+
+Section 20.3's facility is the OMS convergence service, which `sim/modules/results` does not have
+(section 25.3 lists it as required and shared with OSPF/RIP/BGP). Until it exists:
+
+- the dimension index of a group is assigned **per node, in first-seen order**, and never
+  renumbered -- deterministic, because a node's own event order is;
+- `PIM-SM.Router Convergence Activity` gets one "1 then 0" sample per table change, at the time of
+  the change, for all eight trigger sites of section 20.3;
+- `PIM-SM.Router Convergence Duration` is written once at end of simulation, as the span from the
+  group's first table change to its last;
+- the two network-wide series are left to the `results` module.
+
+### 29.9 The group-to-RP hash
+
+Section 17.4 reproduces OPNET's expression, which evaluates the RFC 2362 formula in `double` and
+reduces only the final value, where the intermediate products exceed a double's 53-bit mantissa.
+We compute the same formula exactly in 64-bit arithmetic with each product reduced mod 2^31. The
+difference is unobservable in OPNET-compatible mode, because OPNET's own hash tie-break can never
+fire (defect 26.3b computes both hash values from the same RP address), and under the
+`rfc_bsr_priority` switch the exact computation is the one that is wanted.
+
+### 29.10 Two acceptance tests need the join away from a query
+
+Acceptance test 10 expects the two unsolicited reports at `t = 20` and "exactly `t = 30`", and
+test 13 expects exactly one report after the `t = 80` query. Both hold only when no query shares
+the group's single delay timer in between. With the default startup schedule the router's second
+startup query is at `t = 20` -- the same instant as the join -- and section 10.5.1's rule then
+reschedules the pending repeat to `20 + uniform(0, 1]` instead of leaving it at 30, so the second
+report is not at 30 and the number of reports depends on the event order inside that instant. Our
+tests join at `t = 40`, which is clear of the queries at 5, 20 and 80 and pins both numbers
+exactly.
+
+### 29.11 A failed node neither sends nor receives
+
+Section 20.1 describes what `node_fail` does to PIM-SM's own state and says nothing about the
+node's packet paths, because in the reference simulator the kernel disables every module of a
+failed node. Without modelling that, a neighbour's Hello or a downstream router's periodic
+Join/Prune rebuilds the state of a node that is supposed to be down, and acceptance test 42's
+"**0** further Hellos, Join/Prunes or RPF updates are scheduled until recovery" is not observable.
+Our root process therefore drops everything arriving at, and everything leaving, a failed node
+until it recovers.
