@@ -385,7 +385,8 @@ the reference's mean sits 6.6e-16 s above the exact `(1000 + 208)/1e7 + 2.5e-7` 
 below it. Three of the four statistics are bit-identical across the two simulators.
 
 What it establishes, and what it does not, is in `sim/docs/ethernet.md` section 7. The short form:
-it pins the frame geometry (a 192- or 224-bit MAC header would have shown as a 3 us difference),
+it pins the frame geometry (counting the 64-bit preamble or not - 144 bits of header instead of
+208 - would have shown as a 6.4 us difference on a 121.05 us quantity),
 the span of the delay statistic, the tap-to-tap propagation, the two load statistics' definitions,
 losslessness across a bus and the reception filter - and it exercises none of the contention
 machinery, because at this operating point there are no collisions. The loaded point is the next

@@ -160,8 +160,9 @@ even bracket the exact closed form: the reference's mean sits 6.6e-16 s above
 What this does and does not establish:
 
 * it **does** establish, against the reference simulator rather than against our own arithmetic:
-  the frame geometry (payload + 208 bits on the wire, the 64-bit preamble included - a 192-bit or
-  224-bit header would have shown as a 3 us difference), that the delay statistic spans MAC
+  the frame geometry (payload + 208 bits on the wire, the 64-bit preamble included - counting the
+  preamble or not is a 64-bit difference, which would have shown as 6.4 us on a 121.05 us
+  quantity), that the delay statistic spans MAC
   encapsulation to MAC decapsulation and contains exactly one tap-to-tap propagation, that the
   offered load statistic counts the payload the MAC was handed and the received-traffic statistic
   counts the decapsulated payload, that nothing is lost or duplicated across a bus, that an idle
