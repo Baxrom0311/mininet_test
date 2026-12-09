@@ -39,6 +39,17 @@ not show). Unmarked rows of a table inherit the marking stated for the table.
 | `[igrp]` | `igrp/igrp_message.pk.m`, `igrp/igrp_timer.ic.m`, `igrp/igrp.pr.c` | read as cited |
 | `inferred` | not in the files | marked UNVERIFIED everywhere it appears |
 
+**Fact-check pass.** This document was afterwards checked claim by claim against the same files by a
+second reader who did not write it. That pass re-read both FSM blocks, `eigrp_metric_support.ex.c`,
+`eigrp_msg_support.ex.c`, `eigrp_redist_support.ex.c`, `eigrp_support.ex.c`, both sort procedures and
+the binary search in `eigrp_table_support.ex.c`, the log-init and log-writer block of
+`eigrp_notif_log_support.ex.c`, every DUAL / message / failure function in `eigrp_as.pr.c` cited
+below, the full attribute-string dump of `eigrp.pr.m`, both packet formats, both IP ICI formats, and
+re-read the GDF file off the live Windows install. It corrected the places noted inline (most
+substantially §9.4, §11.6/§12.2, §14.1, §16.1, §18.1–18.3 and acceptance test 21.35), added
+deviations 19.28–19.31, and resolved two of §22's open items. Where it could not confirm something it
+left or added an UNVERIFIED mark rather than a guess.
+
 Four facts are worth stating before anything else, because they shape the whole port.
 
 1. **EIGRP in OPNET 14.5 is two process models, not five.** `eigrp` is the root (one per `eigrp`
@@ -224,7 +235,7 @@ Four states, all unforced (red); the root blocks after every state's enter execu
 
 | # | state | kind | enter executives | exit executives |
 |---|---|---|---|---|
-| 0 | `INIT` | unforced, initial | `eigrp_sv_init_start()`; then **disable** `OPC_INTRPT_FAIL` and `OPC_INTRPT_RECOVER` | read `op_intrpt_type()`/`op_intrpt_code()`; if the interrupt is a stream interrupt, destroy the packet and its contents (`eigrp_msg_destroy`) |
+| 0 | `INIT` | unforced, initial | `eigrp_sv_init_start()`; then **disable** `OPC_INTRPT_FAIL` and `OPC_INTRPT_RECOVER` | read `op_intrpt_type()`/`op_intrpt_code()`; on a stream interrupt, pull the packet off stream 0 and free it together with the ICI (`eigrp_msg_destroy`) |
 | 1 | `WAIT` | unforced | — | read type and code |
 | 2 | `SHUTDOWN` | unforced | — (all EIGRP activity has ended for the rest of the run) | if a stream interrupt arrives, destroy the packet |
 | 3 | `IMPORT` | unforced | disable fail and recover interrupts | — |
@@ -239,11 +250,15 @@ Transition table **VERIFIED** `[root.c]` (condition order is the evaluation orde
 | `WAIT` | `SHUTDOWN` | self interrupt **and** code = `EIGRPC_SHUTDOWN` | `eigrp_intrpt_disable()` | `SHUTDOWN` |
 | `WAIT` | `PKT_RCVD` | stream interrupt | `eigrp_pkt_to_as_process_forward()` | `WAIT` |
 | `WAIT` | `FAIL_REC` | `OPC_INTRPT_FAIL` or `OPC_INTRPT_RECOVER` | `eigrp_fail_rec_intrpt_process(type)` | `WAIT` |
-| `SHUTDOWN` | forced, unconditional | — | — | `SHUTDOWN` |
-| `IMPORT` | forced, unconditional | — | — | `IMPORT` |
+| `SHUTDOWN` | single unconditional edge | — | — | `SHUTDOWN` |
+| `IMPORT` | single unconditional edge | — | — | `IMPORT` |
 
 `WAIT` has **no default transition**: an interrupt matching none of the three conditions leaves the
 process in `WAIT` with nothing executed. **VERIFIED** `[root.c]`.
+
+The last two rows are emitted as `FSM_TRANSIT_FORCE` only because each is its state's *only* edge;
+both states are still unforced and still block after their enter executives. Do not read the macro
+name as "forced state". **VERIFIED** `[root.c]` (`FSM_STATE_ENTER_UNFORCED` for states 2 and 3).
 
 ### 3.1 `eigrp_sv_init_start` (INIT enter)
 
@@ -272,7 +287,11 @@ process in `WAIT` with nothing executed. **VERIFIED** `[root.c]`.
    error and a log entry; zero matches sets `gateway_status = OPC_FALSE` (the node is a host and
    EIGRP does nothing); one match fetches the registry pointer attribute `module data` into
    `module_memory.ip_module_data_ptr`.
-2. `module_memory.debug_mode = op_sim_debug()`.
+2. `eigrp_notification_log_init()` — creates the four log handles and registers the two packet
+   structure print procedures, once per simulation under a static flag (§18.1); then, also once per
+   simulation under a global flag, `eigrp_metric_component_table_create()` — reads and sorts the
+   data-rate → delay table out of the GDF file (§7.5). Both happen in `eigrp_ip_notif_process`
+   *before* it calls `eigrp_sv_init_complete`. Then `module_memory.debug_mode = op_sim_debug()`.
 3. Register the node-level and global statistics (§17).
 4. `oms_routing_convergence_register(OmsC_Protocol_EIGRP, node, …)` with the two statistic-name sets
    `{"EIGRP.Router Convergence Duration", "EIGRP.Router Convergence Activity"}` and
@@ -346,7 +365,10 @@ else:
 ```
 
 Two details to copy: the `found` flag is **not** reset between ASes, so once one AS matches, every
-later AS is invoked too with that AS's own interface index (an oddity, not a feature — test for it);
+later AS is invoked too — carrying whatever value `i` holds when *that* AS's own scan ends. For a
+later AS that also has an interface on the link, `i` is that AS's correct index, because the scan
+breaks on the match. For one that does not, the scan runs to completion and `event_info.intf_index`
+is `num_interfaces` or more, i.e. **out of range** (an oddity, not a feature — test for it);
 and a link event is delivered with the interface index already resolved, so the child never
 re-searches. **VERIFIED** `[root.c]`.
 
@@ -444,6 +466,12 @@ Three things to copy exactly:
   interface) is what every later metric computation in this invocation reads. **VERIFIED** `[as.c]`,
   `[met.c]`.
 
+A fourth thing to *not* copy: `op_ici_destroy(intrpt_ici_ptr)` sits in the success branch only. On
+both error paths (`received_intf_info_ptr == nil` and `eigrp_used == false`) the child calls
+`eigrp_destroy_pkt`, which destroys the packet and, for an Update/Query/Reply, a copy of its TLV
+list — but **never the ICI**. The `ip_encap_ind_v4` ICI that came with the packet is leaked.
+**VERIFIED** `[as.c]`, `[msg.c]` (`eigrp_destroy_pkt` touches only the packet). Deviation 19.14.
+
 ### 4.2 `WAIT` transition table
 
 All eleven transitions return to `WAIT`. Condition order is the evaluation order; first true wins.
@@ -516,7 +544,7 @@ kept **sorted by (destination address, mask)** so a binary search works. **VERIF
 | `fd` | `double` | feasible distance |
 | `best_cost` | `double` | cost of the current best route; may differ from `fd` |
 | `dest_net_addr` | `IpT_Address` | |
-| `query_neighbor` | `IpT_Address` | the neighbour whose query made this destination active, or `IPC_ADDR_INVALID` |
+| `query_neighbor` | `IpT_Address` | address of the neighbour whose Query drove this destination active (so it knows whom to answer), or `IPC_ADDR_INVALID` |
 | `route_lptr` | `List*` of `EigrpT_Route` | routes, **sorted by ascending `cost`** |
 
 `EigrpT_Route` **VERIFIED** `[eigrp.h]`:
@@ -594,6 +622,13 @@ component lists in one forward scan (§11.6). **VERIFIED** `[tbl.c]`, `[sum.c]`.
 A port using an ordered container should therefore key on
 `(address, prefix_length, summary_rank)` with `summary_rank` = 0 for auto summary, 1 for manual
 summary, 2 for explicit.
+
+That decoding is confirmed independently by `eigrp_topology_table_binary_tree_search`, which is a
+plain binary search over the same list: it moves `low` up when the entry's address is *below* the
+key and again when the entry's prefix length is *below* the key's, so the list is ascending in both;
+and for `EigrpC_Dest_Type_Explicit` it moves `low` up once more when the entry it landed on turns out
+to be a summary, i.e. it expects the explicit entry to sit *after* every summary sharing the same
+(address, prefix length). **VERIFIED** `[tbl.c]`, read in full.
 
 ### 5.3.2 `eigrp_support_more_neighbors_exist`
 
@@ -793,7 +828,8 @@ if load == 256:
 elif K5 == 0:
     metric = K1*bandwidth + (K2*bandwidth)/(256 - load) + K3*delay
     if K2 == 0 and K3 == 0 and K4 == 0 and K5 == 0:
-        return 1.0                           # note: K1 is NOT tested
+        return 1.0        # returns HERE, so K1 is NOT tested AND the x256 scaling and the
+                          # clamp below are both skipped: the metric handed back is 1, not 256
 elif reliability == 0:
     metric = EIGRPC_INFINITE_METRIC
 else:
@@ -814,9 +850,11 @@ Four facts about this code that an implementation must decide about explicitly:
   default `K5 = 0` the branch is dead, which is why the discrepancy survives. **VERIFIED** `[met.c]`
   (the expression, parenthesised as written above), `[attr]` (the help text's formula).
   Deviation 19.1.
-- **The "all Ks are zero ⇒ metric 1" special case omits K1 from its test.** With the defaults
-  `K1 = 1, K3 = 1` it is not reached; with `K1 = 1, K3 = 0` and everything else 0 it returns 1.0,
-  although the bandwidth term is non-zero. **VERIFIED** `[met.c]`. Deviation 19.2.
+- **The "all Ks are zero ⇒ metric 1" special case omits K1 from its test, and returns before the
+  scaling.** With the defaults `K1 = 1, K3 = 1` it is not reached; with `K1 = 1, K3 = 0` and
+  everything else 0 it returns `1.0`, although the bandwidth term is non-zero. Because the return
+  is taken from inside the `K5 == 0` branch, `floor(metric × 256)` and the clamp never run, so the
+  value that reaches the route is **1**, not 256. **VERIFIED** `[met.c]`. Deviation 19.2.
 - The early-out when every component is `IpC_Invalid_Metric` lets a redistributed route with no
   configured metric propagate as "invalid" rather than as a number. **VERIFIED** `[met.c]`, `[as.c]`
   `eigrp_redist_metrics_resolve`.
@@ -937,7 +975,9 @@ table exist, and `eigrp_offsets_apply(tlv, intf_info, direction)` is called on e
 `EigrpC_Metric_Offset_In`) and on every outbound TLV (in `eigrp_message_send`, direction
 `EigrpC_Metric_Offset_Out`). **VERIFIED** `[eigrp.h]`, `[as.c]` (the four call sites),
 `[root.c]` (`eigrp_offset_lists_read` reads `Access List`, `Direction`, `Offset` per row).
-The trace label is `eigrp_offsets`. **VERIFIED** `[as.c]`.
+A trace macro `EIGRP_OFFSETS_TRACE_ACTIVE` for the label `eigrp_offsets` is defined in `[as.c]` but
+is **never evaluated anywhere**, so nothing is ever printed under that label. **VERIFIED** `[as.c]`
+(the `#define` has no use site).
 
 `eigrp_offsets_apply(tlv, intf_info, direction)` **VERIFIED** `[as.c]`:
 
@@ -1120,10 +1160,11 @@ return summary_list
 So the very first route to a destination sets `FD = best_cost = cost` with no feasibility test at
 all — there is nothing to compare against. **VERIFIED** `[as.c]`.
 
-### 8.5 A new route to a known destination
+### 8.5 A second route to a destination we already know
 
 `eigrp_new_route_from_tlv_add(dest, tlv, intf_index, topo_index) -> bool` **VERIFIED** `[as.c]`,
 read in full. Returns true when the best cost changed (⇒ the destination goes into `updated`).
+This is the path a TLV takes when the destination exists but no stored route has the TLV's next hop.
 
 ```
 if tlv.cost >= dest->fd:  return false                    # infeasible: not even stored
@@ -1224,9 +1265,22 @@ the newly computed (worse) cost. The FIB entry is *updated in place* to the infe
 metric rather than withdrawn, so traffic keeps using the old next hop while DUAL runs. **VERIFIED**
 `[as.c]`. The port's own choice (withdraw or keep) is deviation 19.5; keeping it reproduces OPNET.
 
-A real bug to know about: in the `route_count == 1` branch, `port_info` is passed to
-`Ip_Cmn_Rte_Table_Entry_Update` **uninitialised** — it is never assigned on that path. **VERIFIED**
-`[as.c]` (no assignment to `port_info` before the call). Our port must compute it; deviation 19.6.
+Three real bugs to know about in this one function:
+
+- in the `route_count == 1` branch, `port_info` is passed to `Ip_Cmn_Rte_Table_Entry_Update`
+  **uninitialised** — it is never assigned on that path. **VERIFIED** `[as.c]` (no assignment to
+  `port_info` before the call). Our port must compute it; deviation 19.6.
+- in the `route_count > 1` branch, the Minimum-traffic-share re-add loop decides the protocol id and
+  the administrative distance from `route_ptr->ext_data_ptr` — but `route_ptr` is the route that
+  `eigrp_route_remove` has just removed *and destroyed* (`eigrp_route_destroy` frees the external
+  data and then the record). That is a **use-after-free**, and the value it reads decides whether the
+  re-added entries go in as internal or external EIGRP routes. **VERIFIED** `[as.c]`, `[tbl.c]`
+  (`eigrp_route_destroy`). Deviation 19.29.
+- on the `old_cost == infinite` re-add path (a destination that became reachable again), the FIB add
+  is made with `eigrp_unique_proc_id` and `admin_distance` **unconditionally**, so an *external*
+  route is reinstalled as an internal one with distance 90 instead of 170. Every other add site in
+  the model picks the external ids when `ext_data_ptr` is set. **VERIFIED** `[as.c]`.
+  Deviation 19.29.
 
 ### 8.7 `eigrp_route_move_up` — a route's cost fell
 
@@ -1334,6 +1388,8 @@ if route_index < dest->successor_count:
     if (traffic_share == Balanced or route.cost == dest->best_cost)
        and route.successor_addr != IpI_Default_Addr:
         delete it from IP's FIB
+        # the delete names ext_eigrp_unique_proc_id when route.ext_data != nil and
+        # eigrp_unique_proc_id otherwise — every delete site in the model makes that choice
 remove the entry from the topology list ; dest->route_count-- ; destroy the route
 
 if route_index == 0 and dest->route_count > 0:
@@ -1492,10 +1548,43 @@ REPLY, all_routes = false)`. If the neighbour has meanwhile disappeared, nothing
 **VERIFIED** `[as.c]`.
 
 `eigrp_delayed_replies_send(replied)` is the path used when a destination becomes passive *later*
-(after the last reply arrived, or after a failure resolved an SIA). It groups the destinations by
-`query_neighbor`, so one reply message per neighbour carries every destination that neighbour is
-waiting for. **VERIFIED** `[as.c]` (function present, grouping by neighbour over
-`intf_info->neighbors_lptr`).
+(after the last reply arrived, or after a failure resolved an SIA). **VERIFIED** `[as.c]`, read in
+full:
+
+```
+group = []
+while replied is non-empty:
+    id   = remove the HEAD of replied
+    dest = topology_table->dest_lptr[id]
+    append id to group
+
+    # find the neighbour this destination owes a reply to: interfaces in index order,
+    # then that interface's neighbours in list order; the FIRST address match wins
+    found = false
+    for i in 0 .. num_interfaces-1:
+        for j, nbr in enumerate(interface_table[i]->neighbors_lptr):
+            if nbr.address == dest->query_neighbor:
+                found = true
+                dest->query_neighbor = IPC_ADDR_INVALID
+                # sweep the rest of `replied` for destinations owed to the SAME neighbour,
+                # in their existing order, and move them into this message
+                for k over the remaining elements of replied:
+                    if topology[replied[k]]->query_neighbor == nbr.address:
+                        move replied[k] into group ; clear that dest's query_neighbor
+                    else: k++
+                break
+        if found: break
+
+    if found:
+        eigrp_message_send(nbr, interface_table[i], i, group, nil, REPLY, all_routes = false)
+    # if not found the querying neighbour has gone down in the meantime: nothing is sent and
+    # that destination's query_neighbor is left pointing at the dead neighbour
+    free the elements of group and reuse it
+```
+
+So: one Reply per neighbour; destinations inside one Reply keep the order they had in `replied`;
+interface and neighbour iteration are both in index/list order, hence deterministic; and
+`query_neighbor` is cleared exactly for the destinations that actually make it into a message.
 
 ### 9.5 Processing a Reply
 
@@ -1592,9 +1681,21 @@ leading `if successor_count == 0` branch covers the common case. An implementati
 `successor_count = 1` before calling it so the result cannot depend on pre-DUAL history.
 Deviation 19.8. **VERIFIED** `[as.c]` (no reset).
 
-Also note `query_neighbor` is never cleared when the reply is finally sent; only
-`eigrp_stuck_in_active_check` clears it, and only for the failed neighbour. **VERIFIED** `[as.c]`.
-Deviation 19.9.
+`query_neighbor` *is* cleared when the delayed reply actually goes out —
+`eigrp_delayed_replies_send` sets it to `IPC_ADDR_INVALID` for every destination it puts into the
+message — and `eigrp_stuck_in_active_check` clears it for a failed awaited neighbour. It is left
+**stale** only when `eigrp_delayed_replies_send` can no longer find the querying neighbour (it went
+down while DUAL ran): then no reply is sent and the field keeps the dead neighbour's address, so the
+next DUAL on that destination will queue a reply for a neighbour that no longer exists (and
+`eigrp_delayed_replies_send` will again find nothing and send nothing). **VERIFIED** `[as.c]`, both
+functions read in full. Deviation 19.9.
+
+One more thing about the tail of the function: the final `if dest->fd == EIGRPC_INFINITE_METRIC`
+block is **unreachable**. `fd` was just set to the surviving head route's cost, every
+infinite-cost reply was removed above, and neither `eigrp_feasibility_check` (which starts at index
+1 and therefore always leaves route 0) nor `eigrp_successors_update` touches `fd`. Treat it as
+defensive code and do not port it as live logic. **VERIFIED** `[as.c]` by inspection of every
+assignment to `fd` on this path.
 
 ### 9.7 Stuck-in-active resolution
 
@@ -1691,7 +1792,7 @@ OPNET's own IP uses the same 1/metric weighting for EIGRP routes specifically.
 | `Administrative Weight (Internal)` | **90** | `as_params->admin_distance` | internal EIGRP routes |
 | `Administrative Weight (External)` | **170** | `as_params->ext_admin_distance` | routes carrying `ext_data` |
 | `Administrative Weight (Prefix)` | `None` (empty table) | per-prefix override array | one weight per prefix, overriding both |
-| `EIGRPC_SUMMARY_ADMIN_WEIGHT` = 5 | — | compile-time constant | summary routes |
+| `EIGRPC_SUMMARY_ADMIN_WEIGHT` = 5 | — | compile-time constant | summary routes, which go into the FIB with a Null0 next hop and metric 0 (§11.5) |
 
 The two defaults are **VERIFIED** `[attr]`: the attribute records at byte offsets 66878 and 67687
 carry the default strings `90` and `170`, which are Cisco's internal and external EIGRP distances.
@@ -1831,10 +1932,21 @@ per-AS loop). Deviation 19.12 — our port should keep it per AS.
 
 `Interface Information → Summary Addresses` is a table of `{ AS, Address, Mask }` rows read by
 `eigrp_manual_summary_addr_tables_add` per interface. Each row creates a topology destination and a
-route-table destination tagged `EigrpC_Summary_Manual_Addr`, with an FIB entry whose administrative
-distance is `EIGRPC_SUMMARY_ADMIN_WEIGHT` = 5. `as_params->manual_summary_status` records that at
-least one exists, purely so the advertise check can be skipped when none do. **VERIFIED**
-`[root.c]`, `[sum.h]`, `[eigrp.h]`.
+route-table destination tagged `EigrpC_Summary_Manual_Addr`, and inserts the configuring interface's
+index at the **head** of that destination's `out_ifaces_lptr` (the whitelist of §11.2); a second
+interface configuring the same summary adds its index to the existing destination instead of making
+a new one. `as_params->manual_summary_status` records that at least one manual summary exists,
+purely so the advertise check can be skipped when none do. **VERIFIED** `[root.c]`, `[sum.h]`,
+`[eigrp.h]`.
+
+**Both kinds of summary are installed into IP's FIB as a discard route.** The FIB entry a summary
+creates has next hop `IpI_Null0_Next_Hop_Addr`, port info
+`ip_rte_port_info_create(IPC_INTF_TBL_INDEX_NULL0, ip_null0_intf_name)`, metric **0**, the
+**internal** EIGRP protocol id, and administrative distance `EIGRPC_SUMMARY_ADMIN_WEIGHT` = 5 — i.e.
+the same Null0 summary route Cisco installs, so that traffic to a covered-but-absent subnet is
+dropped locally rather than following a less specific route elsewhere. This is the only place in the
+model that uses a Null0 next hop. **VERIFIED** `[root.c]` (manual summaries) and `[tbl.c]`
+(auto summaries) — the only two uses of `EIGRPC_SUMMARY_ADMIN_WEIGHT` in the suite.
 
 ### 11.6 Keeping summaries in step with their components
 
@@ -1859,10 +1971,16 @@ that the summary changed. If only the summary's own entry remains, the summary's
 lists; it merges the summary indices it touches into `updated` so they are advertised together with
 the components. **VERIFIED** `[as.c]`.
 
-An auto-summary route is always advertised **as an internal EIGRP route**, even when every component
-it summarises is external. **VERIFIED** `[msg.c]` `eigrp_internal_route_tlv_create` (the external
-data is attached only when `summary_status != EigrpC_Summary_Manual_Addr` — see §12.2 for the
-consequence).
+The model's stated intent is that a summary is always advertised **as an internal EIGRP route**,
+even when every component it summarises is external — and that is what the comment in
+`eigrp_internal_route_tlv_create` says. The code does **not** do that. The condition it actually
+tests is `route->ext_data_ptr != nil && dest->summary_status != EigrpC_Summary_Manual_Addr`, so
+external data is suppressed for a **manual** summary and **kept** for an **auto** summary. Since the
+TLV for a summary destination is built from the chosen component's own `EigrpT_Route`, an auto
+summary whose best component is external goes out as an *external* route, with the originating
+router, the external protocol id and the external metric attached. **VERIFIED** `[msg.c]` (the exact
+condition), `[as.c]` `eigrp_message_send` (summary destinations use
+`summary_route_ptr->route_ptr`). Deviation 19.28.
 
 ---
 
@@ -1931,7 +2049,7 @@ operation (the FIB is handled by the caller). It uses `advertised_cost > fd` for
 | field | type | meaning |
 |---|---|---|
 | `orig_router` | `IpT_Address` | the router that originated the route into EIGRP |
-| `ext_prot_metric` | `double` | the external protocol's own metric — the comment says it is used only for redistribution from IGRP |
+| `ext_prot_metric` | `double` | the external protocol's own metric; the header notes that the only source that actually uses it is IGRP redistribution |
 | `ext_prot_id` | `EigrpT_Ext_Protocol_ID` | which protocol it came from (§2) |
 
 The TLV carries a pointer to this structure when the route is external and nil when it is internal
@@ -1946,11 +2064,12 @@ external protocol metric, external protocol id, flags). **VERIFIED** `[msg.c]`
 other TLV constant exists). Deviation 19.16: our wire format must either add the real 0x0103 TLV or
 keep OPNET's size, and the acceptance tests pin OPNET's size.
 
-An auto-summary (`Summary_Auto_Addr`) route is advertised **without** external data even when the
-routes it summarises are external, because `eigrp_internal_route_tlv_create` attaches external data
-only when `summary_status != EigrpC_Summary_Manual_Addr`; combined with the fact that an auto summary
-is created from connected routes, the net effect is that a summary is always internal. A manual
-summary of an external route keeps the external data. **VERIFIED** `[msg.c]` (the exact condition).
+The summary case is the opposite way round from what the source comment claims (§11.6):
+`eigrp_internal_route_tlv_create` attaches the external data when
+`summary_status != EigrpC_Summary_Manual_Addr`, so a **manual** summary of an external route is
+advertised with the external data stripped (and therefore as internal), while an **auto** summary
+whose chosen component is external keeps it and is advertised as external. **VERIFIED** `[msg.c]`
+(the exact condition). Deviation 19.28.
 
 ### 12.3 Internal always beats external
 
@@ -1972,8 +2091,9 @@ filled in".
 
 ```
 if delay == bandwidth == reliability == load == mtu == 256:
-    return 256                           # the static-route case: the API handed back 256 for all
-                                         # five, so use an absolute metric of 256 and no formula
+    return 256               # the static-route case: the redistribution API filled all five
+                             # components with 256, which the model reads as "skip the formula,
+                             # the metric is simply 256"
 
 if all five are IpC_Invalid_Metric:
     copy IpC_Invalid_Metric into all five route fields
@@ -2293,10 +2413,14 @@ Resulting packet sizes **VERIFIED** `[msg.c]`, `[as.c]`:
 An IP header of up to `EIGRPC_MAX_IP_HEADER_SIZE` = 32 bytes is assumed on top when the sender
 decides how many TLVs fit (§14.4).
 
-The `Opcode` field has a registered print procedure (`eigrp_pkt_field_opcode_print`) that renders
-1/3/4/5 as `Update` / `Query` / `Reply` / `Hello`, and the two structure fields have print procedures
-registered at log-init time (`eigrp_pkt_parameter_tlv_print`, `eigrp_pkt_route_tlvs_print`).
-**VERIFIED** `[log.c]`.
+Only the **two structure fields** get print procedures, and they are registered at log-init time:
+`op_pk_format_print_proc_set("eigrp_message", "Parameters TLV", eigrp_pkt_parameter_tlv_print)` and
+the same for `"Route TLVs"` with `eigrp_pkt_route_tlvs_print`. A third function,
+`eigrp_pkt_field_opcode_print`, which would render 1/3/4/5 as `Update` / `Query` / `Reply` /
+`Hello`, is declared in `[log.c]`'s header and defined in `[log.c]` but is **never registered and
+never called** — the `Opcode` field prints as a plain integer. **VERIFIED** `[log.c]`,
+`eigrp_notif_log_support.h`, and a `grep` over the whole suite finding only the declaration and the
+definition; the `.pk.m` field record names no print procedure either.
 
 ### 14.2 The TLVs
 
@@ -2330,7 +2454,7 @@ external routes. **VERIFIED** `[eigrp.h]`, `[msg.c]`:
 | `load` | `double` | yes | maximum load, 0…255 (256 = infinite) |
 | `next_hop` | `IpT_Address` | yes | **the sending interface's own address** (never 0.0.0.0) |
 | `destination` | `IpT_Address` | yes | the destination network |
-| `cost` | `double` | **no** (modelling shortcut) | the sender's own composite metric, so the receiver need not recompute it; the model states this field does not exist in the real TLV and does not change the TLV's size |
+| `cost` | `double` | **no** (modelling shortcut) | the sender's own composite metric, so the receiver need not recompute it; the header is explicit that the real TLV has no such field and that carrying it leaves the declared TLV size alone |
 | `ext_data_ptr` | `EigrpT_External_Data*` | **no** (modelling shortcut) | nil for an internal route; §12.2 |
 
 `eigrp_internal_route_tlv_create(rte_dest, route, intf_address)` fills it **VERIFIED** `[msg.c]`:
@@ -2339,8 +2463,10 @@ external routes. **VERIFIED** `[eigrp.h]`, `[msg.c]`:
 route-table destination; `cost` = the route's own `cost`; `ext_data` attached only when the route has
 it **and** the destination is not a manual summary.
 
-The infinite-metric reply TLV, built by `eigrp_msg_reply_unreach_dest_tlv_add` **VERIFIED**
-`[msg.c]`:
+The infinite-metric reply TLV, built by `eigrp_msg_reply_unreach_dest_tlv_add`, which pops the
+query's unreachable-TLV list from its **tail** and appends each answer at the tail of the outgoing
+list — so the unreachable answers appear in a Reply in the **reverse** of the order the Query listed
+them in, after all the answers for prefixes we do know. **VERIFIED** `[msg.c]`, read in full:
 
 | field | value |
 |---|---|
@@ -2520,8 +2646,10 @@ Full field list **VERIFIED** `ip/ip_encap_ind_v4.ic.m`; the ones EIGRP reads are
 | `incoming_intf_index` | integer | −50 | no |
 | `vrf_index` | integer | −1 | no |
 
-The ICI is destroyed by the child after the metric update, except on the two error paths where the
-packet is discarded (there the root or the child destroys it). **VERIFIED** `[as.c]`, `[root.c]`.
+The ICI is destroyed by the child after the metric update. The root destroys it on its own discard
+path (a packet for an unsupported AS). The child's two discard paths — the receiving interface is
+not in this AS's table, or it is but does not run EIGRP — destroy the packet with
+`eigrp_destroy_pkt` and **leak the ICI** (§4.1). **VERIFIED** `[as.c]`, `[root.c]`, `[msg.c]`.
 
 ### 15.3 The redistribution ICI
 
@@ -2578,7 +2706,7 @@ EIGRP Parameters
 │           │   ├── Interface               default "Specify..."
 │           │   └── Stub                    default "Enabled"  (does NOT affect sim)
 │           ├── Stub                        default "Disabled" (does NOT affect sim; §19.25)
-│           ├── Default Information         default "Not Configured"
+│           ├── Default Information         default "Not Configured" (not read by any code)
 │           ├── Redistribution              default "Disabled"  (§12.5)
 │           ├── Administrative Weight (Internal)  default 90
 │           ├── Administrative Weight (External)  default 170
@@ -2586,16 +2714,49 @@ EIGRP Parameters
 │           ├── Route Filters               default "None"
 │           └── Offset Lists                default "None"
 │               └── per row: Access List, Direction, Offset
-└── Interface Information                   (table, one row per interface; also Loopback
-    │                                        Interfaces and Tunnel Interfaces)
-    ├── Hello Interval                      per-AS table; default 5.0 s
-    ├── Hold Time                           per-AS table; default "3 Hello Times" (sentinel −1)
-    ├── Bandwidth Percent                   per-AS table (does NOT affect sim)
-    ├── Split Horizon                       per-AS table; default "Enabled"
-    ├── Summary Addresses                   default "None"; per row AS, Address, Mask
-    ├── Route Filters                       default "None"
-    └── Offset Lists                        default "None"
+├── Interface Information                   (table, one row per interface)
+│   ├── Name                                read-only (does NOT affect sim)
+│   ├── Status                              read-only, default "Disabled"; set from IP's
+│   │                                        per-interface routing-protocol list
+│   ├── Hello Interval                      per-AS table; default 5.0 s
+│   ├── Hold Time                           per-AS table; default "3 Hello Times" (sentinel −1)
+│   ├── Bandwidth Percent                   per-AS table (does NOT affect sim)
+│   ├── Split Horizon                       per-AS table; default "Enabled"
+│   ├── Summary Addresses                   default "None"; per row AS, Address, Mask
+│   │                                        (Mask symbols 255.255.255.0 / 255.255.0.0 / 255.0.0.0)
+│   ├── Authentication                      per-AS table, default "Disabled" (does NOT affect sim)
+│   │   ├── Mode                            default "None"; only "MD5" otherwise
+│   │   └── Key Chain                       default "None"
+│   ├── AS(es)                              which ASes send updates on this interface
+│   ├── Route Filters                       default "None" (Send Filter / Receive Filter)
+│   ├── Offset Lists                        default "None"
+│   ├── Next Hop Self                       per-AS table, default "Enabled" (does NOT affect sim)
+│   ├── Subinterface Information            default "None" (same shape as this row)
+│   └── Aggregate Interfaces                default "None" (same shape, with its own
+│                                            Subinterface Information)
+├── Loopback Interfaces                     (same shape as Interface Information)
+└── Tunnel Interfaces                       (same shape as Interface Information)
 ```
+
+The names the code actually reads are exactly these 51, and nothing else — **VERIFIED** by
+extracting every string literal from every `op_ima_obj_attr_get*` call in `[root.c]` and `[as.c]`:
+`process model`, `EIGRP Parameters`, `Process Parameters`, `Process ID`,
+`Address Family Parameters`, `VRF Name`, `Start Time`, `Autonomous System`, `Router ID`, `Variance`,
+`Administrative Weight (Internal)`, `Administrative Weight (External)`, `Metric Parameters`,
+`K1`…`K5`, `Route Filters`, `Route Filter`, `Offset Lists`, `Access List`, `Direction`, `Offset`,
+`Auto Summary`, `Traffic Share`, `Passive Interfaces`, `Interface Name`, `Interface Information`,
+`Name`, `Hello Interval`, `Hold Time`, `Split Horizon`, `Summary Addresses`, `Address`, `Mask`,
+`AS`, `AS(es)`, `AS Number`, `Redistribution`, `Redistribution Type`, `Default Metric`, `Metric`,
+`Bandwidth`, `Delay`, `Reliability`, `Load`, `MTU`, `Process Tag`,
+`Route Map / Route Policy`, `Routing Protocols`.
+
+Everything else in the tree is configuration the model stores nowhere: `Address Family`,
+`Network Information`, `Active Time`, `Multipath Routes Threshold`, `Holddown`, `Maximum Hops`,
+`Type of Service`, `Neighbors` (and its `IP Address`, `Interface`, `Stub`), the process-level `Stub`,
+`Default Information`, `Bandwidth Percent`, `Authentication` (and its `Mode` and `Key Chain`),
+`Next Hop Self`, `Status`, and the `Subinterface Information` / `Aggregate Interfaces` tables.
+`Administrative Weight (Prefix)` is read indirectly, by
+`ip_rte_support_per_prefix_admin_weights_parse`, which is handed the address-family objid.
 
 Every default above is **VERIFIED** `[attr]`: the string defaults are readable with `strings`, and
 `Hello Interval`'s numeric default was decoded by hand as the IEEE-754 big-endian double
@@ -2646,10 +2807,13 @@ the "invalid passive interface name" log with the row number. **VERIFIED** `[roo
 | `EIGRP Low-Level Log Message Limit` | integer | 32 | read but never used for a handle |
 | `IP Routing Table Export/Import` | — (IP's) | — | `Import` sends the root to the `IMPORT` state |
 
-Two defects in the limit handling, **VERIFIED** `[log.c]`: the results, protocol and low-level
-limits are all read from `EIGRPC_CONF_LOG_LIMIT`'s *name* in three of the four `op_ima_sim_attr_get`
-calls, so only the configuration limit is ever honoured; and the protocol and low-level limits are
-never passed to a log handle at all.
+Two defects in the limit handling, **VERIFIED** `[log.c]`: each of the four limits is guarded by an
+`op_ima_sim_attr_exists` call on its own attribute name, but the `op_ima_sim_attr_get` for the
+*results* and the *low-level* limits reads `EIGRPC_CONF_LOG_LIMIT` instead of its own name — so
+setting `EIGRP Results Log Message Limit` enables the read but the value that lands in the results
+handle comes from `EIGRP Configuration Log Message Limit`; and the protocol and low-level limits,
+whose reads are otherwise correct and incorrect respectively, are never passed to any log handle at
+all.
 
 **The single most important default for anyone comparing against OPNET**: with simulation efficiency
 left at its default, **EIGRP goes completely silent at t = 365 s** (or at `latest_start_time + 125`,
@@ -2679,7 +2843,10 @@ the same simulation time, which is OPNET's convention for a rate collector.
 ### 17.2 Per-AS (registered by the root, written by the child)
 
 Each is registered with the AS's array index as the statistic index, and renamed with
-`op_stat_rename` to `"<base> [AS <as_id>]"`. Registration is skipped when the index is outside the
+`op_stat_rename` to the *bare* statistic name plus the AS id, **without** the `EIGRP AS.` group
+prefix — e.g. a handle registered as `EIGRP AS.Traffic Sent (bits/sec)` is renamed
+`Traffic Sent (bits/sec) [AS 100]`, and the routing-table-size handle becomes
+`Routing Table Size [AS 100]`. **VERIFIED** `[root.c]` (the five `sprintf` format strings). Registration is skipped when the index is outside the
 statistic's declared dimension size (queried with `op_stat_dim_size_get`), which is why every write
 is guarded by `op_stat_valid`.
 
@@ -2744,13 +2911,24 @@ a reporting feature our port replaces with its own results files.
 | `eigrp_results_log_handle` | Results | `EIGRP` | `Performance` | `EIGRP Results Log Message Limit`, default 128 |
 | `eigrp_route_import_log_handle` | Configuration | `EIGRP` | `Routing Table` | configuration limit |
 
-The same function registers the three packet print procedures (§14.1). **VERIFIED** `[log.c]`.
+The same function registers the **two** packet structure print procedures (§14.1). **VERIFIED**
+`[log.c]`.
+
+There is a **fifth** log, and it is not one of these four and not created here:
+`eigrp_as_intf_mismatch_log_write` lives in `[as.c]`, not in `[log.c]`, and lazily creates its own
+`OmsT_Log_Handle` (an `oms` log with a header, a footer, and one appended row per occurrence giving
+the node that received the packet, the interface it arrived on, and the AS number the packet
+carried). **VERIFIED** `[as.c]`.
 
 ### 18.2 The log writers
 
-Every one of them is `static`-guarded by a `log_displayed` flag, so **each message appears at most
-once per simulation**, not once per occurrence. **VERIFIED** `[log.c]` (the pattern is in every
-writer).
+Only **two** of them are `static`-guarded by a `log_displayed` flag and therefore appear at most
+once per simulation: `eigrp_sim_eff_log_write` and
+`eigrp_msg_rcvd_from_unknown_neighbor_log_write`. Every other writer in `[log.c]` writes an entry
+on **every** call, and is capped only by its handle's message limit (§16.3).
+`eigrp_as_intf_mismatch_log_write` is different again: it appends one row to its own `oms` log per
+occurrence. **VERIFIED** `[log.c]` (`grep` finds exactly three `static Boolean`s: the two guards and
+`eigrp_notif_log_initialized`), `[as.c]`.
 
 | writer | handle | what it reports |
 |---|---|---|
@@ -2763,7 +2941,7 @@ writer).
 | `eigrp_invalid_passive_interface_name_log_write(name, row)` | attribute settings | a `Passive Interfaces` row names an interface that does not exist |
 | `eigrp_neg_start_time_log_write(bad)` | attribute settings | the sampled start time was ≤ 0 and has been replaced by 5 s |
 | `eigrp_pkt_from_unsupp_as_rcvd(intf, as, objid)` | attribute settings | a packet arrived for an AS this node does not run |
-| `eigrp_as_intf_mismatch_log_write(addr, as, node, iprmd)` | attribute settings | a packet arrived on an interface that is not in this AS's interface table |
+| `eigrp_as_intf_mismatch_log_write(addr, as, node, iprmd)` | **its own `oms` log handle, created lazily in `[as.c]`** | a packet arrived on an interface that is not in this AS's interface table; one appended row per occurrence |
 | `eigrp_msg_rcvd_from_unknown_neighbor_log_write(type, intf, src)` | results | an Update / Query / Reply arrived from a node with which no adjacency exists, most likely because a Hello was lost; names the opcode as `an Update` / `a Query` / `a Reply` / `an Unknown` |
 | `eigrp_route_table_import_line_error_log_write(line, entry, column)` | routing table | a malformed line in an imported route table |
 | `eigrp_route_table_import_diff_ntwrk_log_write()` | routing table | the imported table belongs to a different network |
@@ -2774,24 +2952,37 @@ writer).
 
 ### 18.3 ODB trace labels
 
-Five labels, each additionally gated by `op_sim_debug()` and by the module's `debug_mode`.
-`eigrp_all` enables every one of them. **VERIFIED** `[as.c]`:
+`grep` over the whole suite finds **eleven** distinct labels, of which nine are EIGRP-named.
+**VERIFIED** `[as.c]`, `[root.c]`, `[tbl.c]`.
+
+Four of them go through a trace macro that *also* requires `op_sim_debug()` and the module's
+`debug_mode`, and each of those macros accepts `eigrp_all` as an alias:
+
+| label | macro | what it prints |
+|---|---|---|
+| `eigrp` | `EIGRP_TRACE_ACTIVE` | one site only: the failed-neighbour list on a hold-timer expiry |
+| `eigrp_hello` | `EIGRP_HELLO_TRACE_ACTIVE` | each Hello sent (multicast and unicast), each Hello that refreshes a neighbour, each first-time neighbour |
+| `eigrp_failure_recovery` | `EIGRP_FAILURE_RECOVERY_TRACE_ACTIVE` | node failure, node recovery, link failure, link recovery, neighbour removal, first-time neighbours |
+| `eigrp_msg` | `EIGRP_MSG_TRACE_ACTIVE` | the contents of every Update / Query / Reply, sent and received, via `eigrp_pkt_print_debug` |
+| `eigrp_all` | all four macros | everything above |
+
+`eigrp_offsets` has a macro (`EIGRP_OFFSETS_TRACE_ACTIVE`) and **no use site at all**, so the label
+exists and prints nothing (§7.6).
+
+Four more labels are tested directly, without the `debug_mode` gate:
 
 | label | what it prints |
 |---|---|
-| `eigrp` | general: the neighbour-down trace |
-| `eigrp_hello` | each Hello sent (multicast and unicast), each Hello received, each first-time neighbour |
-| `eigrp_failure_recovery` | node failure, node recovery, link failure, link recovery, first-time neighbours |
-| `eigrp_msg` | the contents of every Update / Query / Reply, sent and received, via `eigrp_pkt_print_debug` |
-| `eigrp_offsets` | offset-list application |
-| `eigrp_all` | all of the above |
-
-Two further labels appear outside that family **VERIFIED** `[as.c]`, `[root.c]`:
-
-| label | what it prints |
-|---|---|
-| `eigrp_acl` | every route dropped by an inbound or outbound filter, with the prefix |
+| `eigrp_acl` | every route dropped by an inbound or outbound filter, with the prefix — five sites |
+| `eigrp_ot` | the simulation-report route-table export (§17.4) — three sites in `[root.c]` |
+| `eigrp_debug` | one `printf` of the address of every route record as it is freed, in `eigrp_route_destroy` |
 | `per_prefix_distance` | the parsing of per-prefix administrative weights |
+
+and one label belongs to IP's redistribution family rather than EIGRP's:
+
+| label | what it prints |
+|---|---|
+| `ip_redist` | the four redistribution sites in `[as.c]`: a route added from redistribution, and three sites inside `eigrp_as_redistribute` |
 
 `eigrp_pkt_print_debug(tlvs, msg_type)` prints a header naming the message type followed by one line
 per TLV. **VERIFIED** `[log.c]`.
@@ -2837,9 +3028,13 @@ and note it in the test. **VERIFIED** `[as.c]`.
 the result can depend on the pre-DUAL successor count. *Port:* set it to 1 first.
 **VERIFIED** `[as.c]`.
 
-**19.9 `query_neighbor` is never cleared after the delayed reply is sent.** Only the SIA path clears
-it. A destination that goes active a second time overwrites it, so nothing visible breaks, but the
-field is stale. *Port:* clear it when the reply goes out. **VERIFIED** `[as.c]`.
+**19.9 `query_neighbor` is left stale when the querying neighbour disappears.** It *is* cleared on
+the normal path (`eigrp_delayed_replies_send` clears it for every destination it puts into a Reply)
+and by `eigrp_stuck_in_active_check` for a failed awaited neighbour. But when the querier itself has
+gone down before DUAL finished, `eigrp_delayed_replies_send` finds no matching neighbour, sends
+nothing and leaves the field pointing at the dead address — so the destination will queue a reply to
+a non-existent neighbour on every later DUAL completion. *Port:* clear it whenever the reply is
+resolved, delivered or not. **VERIFIED** `[as.c]`, both functions read in full.
 
 **19.10 There is no stuck-in-active timer.** `Active Time` is inert. A neighbour that neither replies
 nor fails leaves the destination active forever. *Port:* reproduce by default; offer a real SIA timer
@@ -2858,10 +3053,14 @@ last one read wins. *Port:* store it per AS. **VERIFIED** `[root.c]`.
 invariant that every binary search depends on, and the redistribution path does not sort.
 *Port:* insert in sorted position. **VERIFIED** `[as.c]`.
 
-**19.14 TLV lists leak** when a message arrives from an unknown neighbour (the list is extracted from
-the packet, then the FSM takes the default edge), and infinite-metric replies dropped in
-`eigrp_dual_computation_complete` are removed from the list but never destroyed. *Port:* owning
-containers, no leaks. **VERIFIED** `[as.c]`.
+**19.14 Four leaks.** (a) The TLV list leaks when an Update/Query/Reply arrives from an unknown
+neighbour: the list is extracted from the packet, the packet is destroyed, and the FSM then takes the
+default edge with nobody owning the list. (b) Infinite-metric replies dropped in
+`eigrp_dual_computation_complete` are removed from the route list but never destroyed. (c) The
+`ip_encap_ind_v4` ICI leaks on both of the child's packet-discard paths, because `eigrp_destroy_pkt`
+touches only the packet (§4.1). (d) `eigrp_redist_new_best_route_from_redistr_add` prunes infeasible
+routes out of both lists and discards the pointers without freeing them. *Port:* owning containers,
+no leaks. **VERIFIED** `[as.c]`, `[msg.c]`, `[red.c]`.
 
 **19.15 Route-table entries alias the topology-table route objects.** *Port:* hold successors as
 indices into the topology entry. **VERIFIED** `[as.c]`.
@@ -2901,14 +3100,27 @@ the convergence time. *Port:* reproduce OPNET as the default so comparison runs 
 **19.23 No per-interface bandwidth limit on EIGRP traffic.** `Bandwidth Percent` is inert.
 **VERIFIED** `[attr]`.
 
-**19.24 No holddown, no maximum hop count, no maximum-paths limit, no authentication, no graceful
-restart, no route tag, no IPv6, no IPX/AppleTalk.** `Holddown`, `Maximum Hops`,
-`Multipath Routes Threshold`, `Type of Service`, `Bandwidth Percent`, `Active Time`, `Neighbors` and
-`Stub` are all attributes whose own help text says they do not affect simulation behaviour; the rest
-have no attribute at all. A `grep` of the whole EIGRP suite for `authent`, `md5` and `key chain`
-returns zero hits, and the only TLV type constants that exist are `0x0001` and `0x0102` (§14.2).
-**VERIFIED** `[attr]`, and `grep` over `~/opnet_std/std/eigrp/` and
-`~/opnet_std/std/include/eigrp*.h`. *Port:* leave them out; `Stub` is deviation 19.25 below.
+**19.24 No holddown, no maximum hop count, no maximum-paths limit, no working authentication, no
+graceful restart, no route tag, no IPv6, no IPX/AppleTalk.** `Holddown`, `Maximum Hops`,
+`Multipath Routes Threshold`, `Type of Service`, `Bandwidth Percent`, `Active Time`,
+`Network Information`, `Neighbors`, `Next Hop Self`, `Authentication` and `Stub` are all attributes
+whose own help text says they do not affect simulation behaviour; `Default Information` and
+`Address Family` have no such marker but are read by no code either; the rest have no attribute at
+all.
+
+Authentication deserves its own sentence, because it is **configurable and inert, not absent**:
+`Interface Information → Authentication` is a per-AS table (default `Disabled`) with `Mode`
+(default `None`, the only other symbol being `MD5`, with the help text stating that only MD5 is
+supported) and `Key Chain` (default `None`), carrying the CLI mappings
+`ip authentication mode eigrp` and `ip authentication key-chain eigrp` — and the table's own help
+text ends with the model's standard marker that it does not affect simulation behaviour. The same
+table is repeated under `Subinterface Information`, `Aggregate Interfaces`, `Loopback Interfaces`
+and `Tunnel Interfaces`. A `grep` of `~/opnet_std/std/eigrp/*.c` and
+`~/opnet_std/std/include/eigrp*.h` for `authent`, `md5` and `key chain` returns **zero** hits, so no
+code reads any of it; there is no authentication TLV and the only TLV type constants that exist are
+`0x0001` and `0x0102` (§14.2). **VERIFIED** `[attr]` (byte offsets 78228 and 90542 and their help
+text) and that `grep`. *Port:* store the attributes so a configuration round-trips, leave them
+inert; `Stub` is deviation 19.25 below.
 
 **19.25 Stub routing is configurable but completely inert.** Two attributes exist, and both say so in
 their own help text:
@@ -2919,8 +3131,8 @@ their own help text:
   other three and that the other three combine freely, and the CLI mapping `eigrp stub`. The help
   ends with the model's standard marker that the attribute does not affect simulation behaviour.
 - `Address Family Parameters → Neighbors → Stub`, default **Enabled** (`Enabled` / `Disabled`),
-  "whether this neighbour is a stub router", CLI mapping `neighbor`. The whole `Neighbors` table is
-  itself marked as not affecting simulation behaviour.
+  described in its help text as recording that the listed neighbour is a stub router, CLI mapping
+  `neighbor`. The whole `Neighbors` table is itself marked as not affecting simulation behaviour.
 
 There is **no** stub flag anywhere in the code: no stub field in `EigrpT_AS_Params`, no stub TLV, no
 query suppression towards a stub neighbour, and no route filtering by stub mode. A `grep` of
@@ -2946,6 +3158,35 @@ is discarded. *Port:* keep the metric static; the recomputation side effect on
 **19.27 EIGRP goes silent at `EIGRP Stop Time` by default** (365 s, raised to
 `latest_start_time + 125` if lower). See §16.3. *Port:* same switch, same default.
 **VERIFIED** `[root.c]`.
+
+**19.28 The summary external-data test is inverted relative to its own comment.** The comment in
+`eigrp_internal_route_tlv_create` says an auto summary is always advertised as internal even when it
+summarises only external routes; the condition tests
+`summary_status != EigrpC_Summary_Manual_Addr`, so it is the **manual** summary that loses its
+external data and the **auto** summary that keeps it. *Port:* implement what Cisco does and the
+comment intends — a summary is advertised as internal, whatever its components are — and record the
+divergence in the test (§11.6, §12.2). **VERIFIED** `[msg.c]`, `[as.c]`.
+
+**19.29 Two defects in `eigrp_route_from_tlv_update`'s infeasible-route branch.** The
+Minimum-traffic-share re-add loop reads `route_ptr->ext_data_ptr` after `eigrp_route_remove` has
+already destroyed `route_ptr` (use-after-free), and the "destination became reachable again" re-add
+installs the entry with the *internal* protocol id and the *internal* administrative distance even
+for an external route. *Port:* capture the external-ness before the removal, and pick the ids from
+the route actually being installed. **VERIFIED** `[as.c]` (§8.6).
+
+**19.30 Three print and trace hooks are dead.** `eigrp_pkt_field_opcode_print` is defined and never
+registered, so `Opcode` prints as a bare integer; `EIGRP_OFFSETS_TRACE_ACTIVE` is defined and never
+evaluated, so the `eigrp_offsets` label prints nothing; and `EigrpC_Attr_Hold_Time` is defined and
+never passed, so the hold-time configuration log claims to be about the hello interval (§16.2).
+*Port:* wire all three up correctly; none of them changes protocol behaviour.
+**VERIFIED** `[log.c]`, `[as.c]`, `[root.c]`.
+
+**19.31 Log limits are mostly ignored and most log messages are not deduplicated.** Only the
+configuration limit is read from its own attribute; the results and low-level limits read the
+configuration attribute's value and the protocol and low-level limits are never applied to a handle.
+Only two of the fifteen writers are guarded to fire once per simulation. *Port:* one limit per
+category, honoured, and an explicit once-per-simulation flag where the message is advisory.
+**VERIFIED** `[log.c]` (§16.3, §18.2).
 
 ---
 
@@ -3028,7 +3269,7 @@ The KPs EIGRP uses that the process module **does not have yet**, from
 | `op_prg_gdf_read` | unimplemented | reads `eigrp_metric_compute_support.gdf`, the data-rate → delay table of §7.5 | implement it: a GDF file is a list of text lines with `#` comments; the one EIGRP uses is two integer columns. Pair it with `op_prg_str_decomp`, which is already implemented |
 | `op_stat_dim_size_get` | unimplemented | guards per-AS statistic registration, so an AS index beyond the declared dimension registers nothing and every write is skipped | implement it; without it we cannot reproduce the "statistic silently absent for AS 4" behaviour |
 | `op_stat_rename` | unimplemented | renames each per-AS handle to `"<base> [AS <id>]"`, which is what appears in the results | implement it as a per-handle display name on the statistic sink |
-| `op_pk_format_print_proc_set` | unimplemented | registers the three print procedures for `Opcode`, `Parameters TLV` and `Route TLVs` | needed only for ODB/packet tracing; may stay unimplemented if our tracing prints fields generically, but then §18.3's `eigrp_msg` output will not match |
+| `op_pk_format_print_proc_set` | unimplemented | registers the two structure print procedures, for `Parameters TLV` and `Route TLVs` (the `Opcode` one exists but is never registered — §14.1) | needed only for ODB/packet tracing; may stay unimplemented if our tracing prints fields generically, but then §18.3's `eigrp_msg` output will not match |
 | `op_prg_pmo_define` / `op_prg_pmo_alloc` | unimplemented | the `"EIGRP TLV"` pool (50 objects per block) that every route TLV is allocated from | our port should allocate TLVs from the packet pool or a `std::pmr` arena instead and leave these two unimplemented; record that as a deliberate substitution |
 
 Support packages EIGRP uses that are **not** `op_*` KPs and have no equivalent yet:
@@ -3197,7 +3438,9 @@ whole interface is not excluded.
 
 **21.22 Auto summary at a class boundary.** `R1` has connected networks `10.1.1.0/24` and
 `172.16.1.0/24`. Expect auto-summarisation to produce **2** summary addresses, `10.0.0.0/8` and
-`172.16.0.0/16`, each tagged `EigrpC_Summary_Auto_Addr` with administrative distance 5.
+`172.16.0.0/16`, each tagged `EigrpC_Summary_Auto_Addr` and each installed in the FIB as a discard
+route: next hop Null0, metric **0**, administrative distance **5**, internal EIGRP protocol id
+(§11.5).
 
 **21.23 Auto summary suppressed inside one class.** `R1` has only `10.1.1.0/24` and `10.2.2.0/24`.
 Expect `eigrp_summary_auto_addr_find` to return **nothing** (one subnet address, no already-classful
@@ -3254,9 +3497,12 @@ sent after 130 s, and any packet arriving after 130 s to be destroyed rather tha
 of 21.1 to come out as 281600 unchanged.
 
 **21.35 All-zero-K special case.** Configure `K1 = 0, K2 = 0, K3 = 0, K4 = 0, K5 = 0`. Expect every
-metric to be exactly `floor(1.0 × 256) = 256`.
-*Note:* with `K1 = 1` and the rest 0 OPNET also returns 1.0 before scaling, i.e. 256 — that is
-deviation 19.2. The test should assert OPNET's answer (256) and reference the deviation.
+metric to be exactly **1**, not 256.
+*Derivation:* the special case is `FRET (1.0)` taken from *inside* the `K5 == 0` branch, so
+`metric = floor(metric × EIGRPC_METRIC_COEFFICIENT)` and the `MIN` clamp are both skipped (§7.1).
+*Note:* the same early return fires with `K1 = 1, K2 = K3 = K4 = K5 = 0`, i.e. a non-zero bandwidth
+term still yields 1 — that is deviation 19.2. The test should assert OPNET's answer (1) on both
+configurations and reference the deviation.
 
 **21.36 Load 256 is infinity.** Feed a TLV with `load = 256`. Expect the computed cost to be exactly
 `4294967295`, and the route to be dropped as unreachable rather than installed.
@@ -3310,17 +3556,23 @@ FIB metric equals `(1000 + 100·hops_to_destination_network) × 256`.
    `eigrp_summary_auto_ifaces_list_set`, `eigrp_summary_init_complete`,
    `eigrp_summary_dest_route_update_dest_deleted`), but not the exact cost arithmetic a summary
    inherits from its components on every update path.
-6. **`eigrp_delayed_replies_send`'s grouping order.** I verified that it groups destinations by
-   `query_neighbor` and sends one Reply per neighbour, but not the iteration order over interfaces
-   and neighbours, which matters for packet ordering within one event.
-7. **`eigrp_table_support.ex.c` in full.** I read the header, both sort procedures in full (§5.3.1)
-   and the functions the DUAL paths call, but 1918 lines of table and printing code were read
-   selectively. In particular `eigrp_dest_delete`'s exact handling of a list of indices while the
-   list shifts underneath it, and `eigrp_topology_table_binary_tree_search`'s behaviour when several
-   entries share an address and prefix length but differ in summary role, are stated from their call
-   sites rather than from their bodies. `eigrp_topo_table_dest_insert_sorted` is covered by the sort
-   order of §5.3.1 only insofar as it uses the same comparison; that it does is an inference from the
-   name and the invariant the rest of the model assumes.
+6. ~~**`eigrp_delayed_replies_send`'s grouping order.**~~ **Resolved by the fact-check pass:** the
+   function was read in full. Interfaces are scanned in index order and each interface's neighbours
+   in list order, the first address match wins, destinations keep their order inside one Reply, and
+   `query_neighbor` is cleared for every destination that reaches a message. See §9.4. Nothing about
+   it is unverified any more.
+7. **`eigrp_table_support.ex.c` in full.** The header, both sort procedures (§5.3.1),
+   `eigrp_route_destroy`, `eigrp_topology_table_binary_tree_search` and the head of
+   `eigrp_topo_table_dest_insert_sorted` were read in full; the remainder of its 1918 lines of table
+   and printing code was read selectively. The binary search's handling of several entries sharing
+   an address and prefix length but differing in summary role is now **verified** (it skips summaries
+   when the caller asks for `EigrpC_Dest_Type_Explicit` by moving `low` past them, and returns the
+   first entry it lands on for `EigrpC_Dest_Type_Any`, which for a summary/explicit pair is
+   whichever the midpoint hits). Still unverified: `eigrp_dest_delete`'s exact handling of a list of
+   indices while the list shifts underneath it, and the tail of
+   `eigrp_topo_table_dest_insert_sorted` (its first three special cases were read and they key on
+   address then prefix length only, with summary role **not** considered — so a freshly inserted
+   destination can land on the wrong side of a same-prefix summary until the next full sort).
 8. **IGRP beyond its packet format and its shared metric.** The task asked for IGRP "where it shares
    code"; what it shares is the metric algebra (§7.7), which is verified. IGRP's own FSM, its three
    timers, holddown, poison reverse and periodic updates are **not** covered here and would need
