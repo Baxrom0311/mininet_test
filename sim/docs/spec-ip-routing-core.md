@@ -1323,11 +1323,11 @@ re-checked against the recursive-lookup function for this spec]. A 0/0 route can
 the resolution, because the default is only reachable through the tree-miss branch of 9.1 and the
 resolution explicitly rejects a default entry (section 10.2).
 
-The function's own header states the rule the earlier draft of this section missed: *"unless the
-route entry itself is asked, the next hop returned is guaranteed to be directly connected; if the
-route entry itself is asked, the recursion runs until a route with either a directly connected
-next hop **or multiple next hops** is encountered."* When the caller asks for the entry, each level
-additionally does this:
+The function's own header documents a second stopping rule that the earlier draft of this section
+missed. In my own words: when the caller does *not* ask for the route entry, the next hop that comes
+back is guaranteed to be directly connected; when the caller *does* ask for the entry, the recursion
+also stops at an entry with **more than one** next hop. So when the caller asks for the entry, each
+level additionally does this:
 
 ```
 n = hop_num(table, entry)                        # the CAPPED count of 9.3
@@ -1340,10 +1340,10 @@ if n > 1:
 # then the ordinary test: if *port_info is defined, return SUCCESS
 ```
 
-VERIFIED [ip_cmn_rte_table.ex.c, the recursive-lookup function's multi-next-hop branch and its own
-comment: *"we are not returning any directly connected next hop present in this entry because
-there is no way to tell the calling function that only one/some of the next hops must be used"*].
-Two details that change results:
+VERIFIED [ip_cmn_rte_table.ex.c, the recursive-lookup function's multi-next-hop branch; its own
+comment gives the reason, which in my own words is that the return convention has no way to say
+"use only these hops of this entry", so the function either hands over an entry whose hops are all
+usable or keeps recursing]. Two details that change results:
 
 * the hop the recursion follows is the **first** unresolved one in list order, not the one the
   level's own weighted draw picked, so the resolution can end somewhere else entirely;
