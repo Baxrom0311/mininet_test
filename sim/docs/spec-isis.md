@@ -310,7 +310,7 @@ reachability test behind it. **VERIFIED** `[ls.ex]`, `[sys.ex]`.
 | `ISISC_DEFAULT_SYS_ID` | the string `00.0000.0000.0000.0000.00` | placeholder DIS system id at FSM init |
 | `ISISC_DEFAULT_START_TIME` | 10 | seconds; also the floor on the configured start time |
 | `ISISC_WAIT_MULTIPLIER` | 1.5 | wait interval = hello interval × 1.5 |
-| `ISISC_DEFAULT_ID_LEN` | −1 | "compare the whole id" |
+| `ISISC_DEFAULT_ID_LEN` | −1 | "compare over the **shorter** of the two ids" — a *prefix* comparison, **not** a whole-id comparison (§3.1) |
 | `ISISC_PDU_HEADER_LEN` | 64 | **bits**; size of the packet's `Header` field |
 | `ISISC_TLV_LSP_ENTRIES_LEN` | 8 | bytes per LSP entry, before the LSP-ID length is added |
 
@@ -338,8 +338,22 @@ IsisT_Area_Id = IsisT_Id ;  IsisT_System_Id = IsisT_Id
 Constructors: `isis_id_create`, `isis_id_from_str_create(str)`,
 `isis_id_lan_id_create(system_id, circuit_id)` (appends one byte),
 `isis_id_lsp_id_create(system_id, pseudonode_number, lsp_number)` (appends two bytes).
-Comparisons: `isis_id_compare(a, b, len)` with `len = ISISC_DEFAULT_ID_LEN` meaning "whole id", and
-`isis_id_and_id_length_compare(a, b)` which also compares the lengths. Predicates
+Comparisons — **VERIFIED** `isis_id_support.ex.c`, read in full, and this is the single easiest
+thing to get wrong in a port:
+
+* `isis_id_compare(a, b, len)` compares the two *character strings* with `strncmp` and normalises the
+  result to −1 / 0 / +1. `len` is a **modelled** length in bytes and is doubled before use. The
+  sentinel `len = ISISC_DEFAULT_ID_LEN` (−1) does **not** mean "the whole id": it means
+  `min(strlen(a), strlen(b))`, i.e. compare only as far as the **shorter** id goes. Two ids of
+  different length where one is a prefix of the other therefore compare **equal**. That is
+  load-bearing, not incidental: it is what lets a 7-byte LAN id in an IS-Neighbours entry find the
+  8-byte pseudonode LSP id in the SPF graph (§14.1), and it is why `isis_system_route_table_calc`
+  has to build the full local LSP id before looking the root vertex up (§3.3).
+* `isis_id_and_id_length_compare(a, b)` compares the **lengths first** (shorter id sorts first) and
+  only falls through to a string comparison when the lengths are equal. This, not `isis_id_compare`,
+  is what orders the LSP database (§11.1).
+
+Predicates
 `isis_id_is_psn_id`, `isis_id_is_psn_lsp_id`. **VERIFIED** `[id.h]`.
 
 ### 3.2 NET parsing — **VERIFIED** `[sys.ex]` (`isis_system_net_parse`)
@@ -1147,7 +1161,8 @@ Properties a port must reproduce:
   a LAN converges through "everybody claims to be DIS while alone", then re-elects as adjacencies
   come up.
 * **Higher priority wins; ties break towards the greater system id** (`isis_id_compare` over the
-  whole id, i.e. a byte-wise comparison of the upper-case hex strings). There is no SNPA/MAC
+  shorter of the two ids, which for two system ids of the configured length is the whole id — a
+  byte-wise comparison of the upper-case hex strings). There is no SNPA/MAC
   tiebreak, because IS-IS here has no link-layer address of its own.
 * The comparison is a strict improvement test against the current best, evaluated in neighbour-list
   order, so the result is order-independent for distinct (priority, system id) pairs.
@@ -1529,7 +1544,7 @@ level-control process that does not exist; I found no use of it. **VERIFIED** `[
 IsisT_LSP_Database      { List* area_lsp_dbase_lptr; }        # one process-wide singleton
 IsisT_Area_LSP_Dbase    { IsisT_Level level;
                           List* area_addr_lptr;               # the area ids this DB belongs to
-                          List* lsp_lptr;                     # IsisT_PDU, sorted by LSP id
+                          List* lsp_lptr;                     # IsisT_PDU, sorted by (id length, LSP id)
                           PrgT_Graph* area_graph_ptr[2];      # per topology (IPv4, IPv6)
                           unsigned char dirty_flag[2];
                           PrgT_Graph* te_graph_ptr;    unsigned char te_dirty_flag;
@@ -1545,7 +1560,10 @@ found by (level, area). A port should give each node its own database and index 
 the area list as a filter, which is behaviourally identical and avoids the shared global; §21 notes
 it as a deliberate structural change.
 
-`lsp_lptr` is kept **sorted by LSP id** (`isis_system_lsp_insert`), which is what makes the merge
+`lsp_lptr` is kept sorted by `isis_system_lsp_compare`, which is `isis_id_and_id_length_compare`
+over the LSP ids — so the order is **id length first, then the hex string** (§3.1). With a fixed
+system-id length every LSP id is the same length and this degenerates to plain lexicographic order,
+which is what makes the merge
 walk of §12.4 and the CSNP range of §9.3 well defined. **VERIFIED** `[sys.ex]`.
 
 ### 11.2 Lookup, insert, install — **VERIFIED** `[sys.ex]`
@@ -1553,7 +1571,10 @@ walk of §12.4 and the CSNP range of §9.3 well defined. **VERIFIED** `[sys.ex]`
 * `isis_system_area_lsp_dbase_lookup(db, level, area_addr_lptr)` returns the list of area databases
   matching the level and sharing an area address.
 * `isis_system_lsp_lookup(db, level, areas, lsp_id, remove?)` walks every matching area database and
-  every LSP in it, skipping PDUs that are not L1/L2 LSPs, and compares the full LSP id. On a hit it
+  every LSP in it, skipping PDUs that are not L1/L2 LSPs, and compares the LSP ids with
+  `isis_id_compare(..., ISISC_DEFAULT_ID_LEN)` — a **prefix** comparison over the shorter of the two
+  ids (§3.1), *not* a full-id comparison, so a lookup by a short id matches any longer id that
+  starts with it. On a hit it
   marks the area database **dirty** (so the SPF graph is rebuilt) and optionally removes the LSP.
   Note the dirty flag is set on a *lookup*, not only on a change — a conservative over-invalidation
   our port can keep or tighten; tightening it changes no result, only run time.
