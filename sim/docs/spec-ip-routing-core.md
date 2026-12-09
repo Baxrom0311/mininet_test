@@ -341,8 +341,38 @@ So the wake-up interrupt is *scheduled* during phase 2 while the connected route
 a later phase of the same instant. VERIFIED [ip_dispatch.pr.c] that the wake-up is scheduled in
 phase 2 and that connected routes are inserted in the following phase. UNVERIFIED which of the two
 the kernel delivers first; both are at the same simulation time, so the order is decided by the
-kernel's event ordering. An implementation must pick one order and state it; section 25 test 2
+kernel's event ordering. An implementation must pick one order and state it; section 25 test 70
 pins down the order we choose (connected routes first).
+
+### 4.1 One process per protocol per node — never per interface
+
+The wake-up is **per node, per protocol**, not per interface. The scan builds the node-wide
+protocol bitmask by ORing the protocols of *every* interface (5.3), and then, for each bit that is
+set, discovers the **single** process registered in this node under that protocol's name and
+schedules **one** interrupt to its module. The names used in the discovery are exactly
+`rip`, `igrp`, `ospf`, `bgp`, `eigrp`, `isis`, `ripng`, indexed by bit position, and the query is
+`{node objid = this node, protocol = <name>}`. VERIFIED [ip_dispatch.pr.c, the name array and the
+discovery call].
+
+| Question | Answer |
+|---|---|
+| how many processes per protocol per node? | exactly one; zero or several is a configuration fault (a protocol-warning log entry, except for BGP) |
+| how many wake-up interrupts does a protocol get? | one, even if it runs on eight interfaces |
+| what tells it which interfaces it owns? | nothing in the interrupt — it reads the interface table itself and filters on each interface's `routing_protocols_lptr` |
+| which bits are scanned? | 5 down to 0, i.e. IS-IS, EIGRP, BGP, OSPF, IGRP, RIP, in that order |
+| what about RIPng (bit 6)? | it shares RIP's module: if the RIPng bit is set the RIP bit is set too, and only RIP is woken; RIPng's registry handle is still cached |
+| what about BGP? | its bit is also set from the node's own BGP configuration, independently of any interface; and a missing BGP process is **not** logged |
+| what about custom protocols? | each active custom label is discovered by its own label and woken with code 0, on a router only; zero or several matches **ends the simulation** |
+| what about the MANET protocols (bits 8–11)? | they are outside the 0–5 scan and are started by their own path |
+
+VERIFIED [ip_dispatch.pr.c, the whole wake-up function: the maximum bit position is set to 5 with
+the comment that RIP and RIPng share a module; the RIPng bit ORs in the RIP bit; the per-protocol
+registry handles are cached into the structure the route table later uses for backup promotion
+(8.3.1); the BGP exemption is an explicit string comparison; the custom-protocol loop runs only
+when the node is a router and ends the simulation on a bad match count].
+
+A protocol must therefore not assume that being woken means "run on every interface". It is woken
+because *at least one* interface named it.
 
 Second wake-up path: after the whole route table has been seeded, the IP root calls the table's
 "redistribute everything" entry point once per router, which walks both address-family trees and
@@ -818,6 +848,42 @@ VERIFIED [ip_cmn_rte_table.ex.c]. The "equal distance, different protocol" row i
 easily got wrong: the comparison in the code is `cur.admin_distance > admin_distance` for the
 replace branch, so equality falls into the *backup* branch.
 
+### 7.5 Route summarisation and aggregation — where it is *not*
+
+An implementer looking for an aggregation step in the routing core will not find one, and that is
+the fact to record. The common route table has **no** notion of a summary: no "install this
+summary and suppress the components it covers", no automatic classful summarisation at a major
+network boundary, no supernet collapsing. A grep of the route table's 310 kB for *summary*,
+*aggregate* and *supernet* returns nothing. VERIFIED (the grep).
+
+Summarisation happens entirely inside each protocol, and reaches the routing core as **one more
+ordinary prefix**:
+
+| Step | Where |
+|---|---|
+| decide that a set of prefixes should be advertised as one | the protocol's own tables |
+| advertise the summary to neighbours | the protocol |
+| install the summary locally | an ordinary `add()` call on the common route table |
+| keep the component prefixes out of the way | nothing is done — longest-prefix match handles it |
+
+The canonical example is EIGRP's auto-summary, and it is worth copying because it shows the shape
+every protocol uses: the summary is installed with next hop **Null0**, port info naming the Null0
+pseudo-interface (index −10), **metric 0** and the administrative weight **5**. VERIFIED
+[eigrp_table_support.ex.c, the summary installation; eigrp_summary_support.h, the weight constant].
+That is Cisco's "summary with a discard route": a packet to an address inside the summary but not
+inside any component prefix matches the summary, is sent to Null0 and is dropped, instead of
+following a default route back out.
+
+Two consequences for our implementation:
+
+* nothing has to be built in the routing core for summarisation beyond (a) accepting a route whose
+  port info is the Null0 pseudo-interface without a connectivity check — which section 7.1 already
+  requires — and (b) longest-prefix match, which already prefers a /24 component over a /16
+  summary for the component's own addresses;
+* the *order* in which a protocol installs a summary and withdraws its components is the
+  protocol's business and is visible in the statistics of section 19, so a protocol spec must pin it
+  down rather than leave it to the table.
+
 ---------------------------------------------------------------------------------------------------
 
 ## 8. Route withdrawal and backup promotion
@@ -948,6 +1014,37 @@ VERIFIED [ip_cmn_rte_table.ex.c, the entry-update function]. There is also a hel
 exactly one named next hop and deletes all the others; it raises a *recoverable* simulation error
 if that leaves the list empty. VERIFIED [ip_cmn_rte_table.ex.c, the next-hop-list-update function,
 error text "Error in Entry Update"].
+
+### 8.5 Route ageing — there is none
+
+The routing core has **no ageing and no expiry**. A route entry's `route_insert_time` and each next
+hop's `route_insert_time` are recorded and are exported (column 8 of section 16.3), but nothing
+ever reads them to decide that a route is stale. There is no timer, no sweep and no garbage
+collection. VERIFIED: the two insert-time fields are written in the entry-create, next-hop-add and
+entry-replace functions and read only by the export writer and the route-map match callbacks; the
+whole route table schedules exactly one event, the redistribution interrupt of 13.6 (section 21).
+
+A route therefore leaves the table through exactly four doors, and an implementation that adds a
+fifth will diverge:
+
+| Door | Caller | Section |
+|---|---|---|
+| the owning protocol withdraws one next hop | the protocol's own expiry/SPF/decision process | 8.1 |
+| the owning protocol withdraws the whole route | the protocol | 8.2 |
+| a non-owner withdraws, removing its backup | the protocol | 8.2 |
+| an interface or link goes down, deleting the connected and local routes of that physical interface and all its sub-interfaces | the IP root, from an observer event | 5.5, 12 |
+
+plus the whole-family clear, which is a configuration/teardown operation rather than a routing
+event. VERIFIED [ip_cmn_rte_table.h, the clear function; ip_cmn_rte_table.ex.c, it clears the tree
+with the entry-free procedure and destroys the destination cache].
+
+So every ageing constant an implementer may be looking for — RIP's 30 s update / 180 s invalid /
+120 s flush, OSPF's 3600 s MaxAge and 1800 s LSRefresh, BGP's 60/180 s keepalive and hold, EIGRP's
+hold time — belongs in that protocol's own spec, and each protocol must call one of the two
+withdrawal entry points when its own timer fires. The core's only contribution to convergence
+timing is that the withdrawal is **synchronous**: by the time the protocol's call returns, the
+backup has been promoted (8.3) and the redistribution interrupts for the current instant have been
+scheduled.
 
 ---------------------------------------------------------------------------------------------------
 
@@ -3053,6 +3150,35 @@ Each test states the expected number. Unless said otherwise the topology is buil
     byte-identical result digest for 1/2/4 partitions and 1/2/4/8 threads.
 69. The next-hop draw comes from the calling process's stream: forwarding the same packet sequence
     through the same node gives the same hop sequence regardless of what other nodes did first.
+
+**Start-up order and wake-up**
+
+70. **Initialisation order (our chosen order, section 4).** A router with two /24 interfaces and a
+    RIP process: when the RIP process runs its first invocation, the FIB already holds the **4**
+    connected and local entries and the static routes. The test asserts the entry count is 4 at the
+    protocol's first invocation, and 0 before the IP root's route-table phase.
+71. A node whose interfaces name RIP on one and OSPF on three sends exactly **2** wake-up
+    interrupts, one per protocol, each with code **0**. A node whose interfaces name OSPF on eight
+    interfaces sends exactly **1**.
+72. Bit order: a node naming RIP, OSPF, BGP, EIGRP and IS-IS receives the five wake-ups in the
+    order IS-IS, EIGRP, BGP, OSPF, RIP.
+73. A node naming only RIPng sends **1** wake-up, to the RIP module, and **0** to a separate RIPng
+    module.
+74. A node naming OSPF on an interface but with no OSPF process registered writes **1**
+    protocol-warning log entry and sends **0** interrupts. The same with BGP writes **0** log
+    entries.
+75. With the import flag set, every wake-up carries code **1** instead of 0, and the forwarding
+    table is imported after the wake-ups were scheduled.
+
+**Summarisation and ageing (negative tests)**
+
+76. Installing a /16 with next hop Null0 (interface index −10), metric 0, administrative weight 5
+    alongside a /24 component: a lookup inside the /24 returns the /24's next hop; a lookup inside
+    the /16 but outside the /24 returns the Null0 port info. The table performs **no** suppression:
+    both entries are present and `Size` counts both.
+77. A route installed at simulation time 0 and never withdrawn is still present, with its original
+    `insert_time`, after 10 000 simulated seconds with no protocol activity: the table ages
+    nothing.
 
 ---------------------------------------------------------------------------------------------------
 
