@@ -103,7 +103,12 @@ statistics are written as the value followed by an extra `0.0` sample, as the re
 
 ## Tests
 
-`ctest -R netlab_apps_tests`. Acceptance tests 7, 8 and 10 to 31 of spec section 19 are covered
-(items 1–6 and 9 belong to the `udp` module), plus the shipped configuration tables, the attribute
-round trip through the three configuration objects, distribution checks with fixed seeds against
-closed forms, and the determinism sweep.
+`ctest -R netlab_apps_tests` (121 test cases). Acceptance tests 7, 8 and 10 to 31 of spec section
+19 are covered (items 1-6 and 9 belong to the `udp` module), plus the shipped configuration tables,
+the attribute round trip through the three configuration objects, distribution checks with fixed
+seeds against closed forms (exponential interarrivals and sizes, the duty cycle of a
+silence-suppressed call, the server service time, the segment counts, the E-model MOS value, the
+0.75/0.25 popularity split), and the determinism sweep.
+
+Green under GCC 15 + ASan/UBSan, Clang 21 + ASan/UBSan and GCC + TSAN
+(`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`).
