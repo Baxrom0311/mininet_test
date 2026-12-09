@@ -52,7 +52,10 @@ kernel::Priority ProcessorModule::kernel_priority() const {
     return p;
 }
 
-SimTime ProcessorModule::now() const { return kctx_ ? kctx_->now() : net_->now(); }
+SimTime ProcessorModule::now() const {
+    if (now_ovr_) return *now_ovr_;
+    return kctx_ ? kctx_->now() : net_->now();
+}
 
 // ---- processes -------------------------------------------------------------------------------
 
@@ -69,7 +72,8 @@ KpStatus ProcessorModule::init_root() {
 KpResult<ProHandle> ProcessorModule::create_process(std::string_view model, void* parmem, ProHandle parent) {
     const ProcessFactory* f = net_->models().find(model);
     if (!f) {
-        net_->report(RunError{RunError::Kind::Kp, self_, hname_ + ": unknown process model '" + std::string(model) + "'"});
+        net_->report(
+            RunError{RunError::Kind::Kp, self_, hname_ + ": unknown process model '" + std::string(model) + "'", now()});
         return kp_fail(KpError::NotFound);
     }
     std::unique_ptr<Process> proc = (*f)();
@@ -94,7 +98,7 @@ KpResult<ProHandle> ProcessorModule::create_process(std::string_view model, void
     p.bind(*p.binder_);
     auto eng = FsmEngine::compile(p.fsm(), *p.binder_);
     if (!eng) {
-        net_->report(RunError{RunError::Kind::Fsm, self_, hname_ + ": " + eng.error().message});
+        net_->report(RunError{RunError::Kind::Fsm, self_, hname_ + ": " + eng.error().message, now()});
         s.proc.reset();
         s.alive = false;
         ++s.gen;
@@ -125,7 +129,7 @@ std::size_t ProcessorModule::live_processes() const {
 }
 
 void ProcessorModule::report_fsm_error(const Process& p, const FsmError& e) {
-    net_->report(RunError{RunError::Kind::Fsm, self_, hname_ + " [" + p.fsm().model + "]: " + e.message});
+    net_->report(RunError{RunError::Kind::Fsm, self_, hname_ + " [" + p.fsm().model + "]: " + e.message, now()});
 }
 
 KpStatus ProcessorModule::run_process(Process& p, InvokeMode mode, ProHandle invoker, void* argmem) {
@@ -156,7 +160,8 @@ void ProcessorModule::dispatch(const Interrupt& in, ProHandle target) {
     if (!target.valid()) target = root_;
     Process* p = process(target);
     if (!p) {
-        net_->log(hname_ + ": " + std::string(to_string(in.type)) + " interrupt for a destroyed process dropped");
+        net_->log(hname_ + ": " + std::string(to_string(in.type)) + " interrupt for a destroyed process dropped",
+                  self_, in.time);
         return;
     }
     (void)run_process(*p, InvokeMode::Indirect, ProHandle{}, nullptr);
@@ -235,10 +240,9 @@ std::shared_ptr<ProcessorModule::Envelope> ProcessorModule::make_envelope(Intrpt
 
 KpResult<Evhandle> ProcessorModule::post(ProcessorModule& dest, SimTime at, std::shared_ptr<Envelope> env) {
     if (!kctx_) return kp_fail(KpError::NoContext);
-    if (net_->sim_ended()) return kp_fail(KpError::SimEnded);
     const SimTime now = kctx_->now();
     if (at < now) {
-        net_->report(RunError{RunError::Kind::Kp, self_, hname_ + ": interrupt scheduled in the past"});
+        net_->report(RunError{RunError::Kind::Kp, self_, hname_ + ": interrupt scheduled in the past", now});
         return kp_fail(KpError::Kernel);
     }
     env->ev_owner = self_;
@@ -253,7 +257,8 @@ KpResult<Evhandle> ProcessorModule::post(ProcessorModule& dest, SimTime at, std:
     auto r = kctx_->send(dest.kid_, at - now, std::move(msg), dest.kernel_priority());
     if (!r) {
         net_->report(RunError{RunError::Kind::Kernel, self_,
-                              hname_ + ": kernel refused to schedule: " + std::string(kernel::to_string(r.error()))});
+                              hname_ + ": kernel refused to schedule: " + std::string(kernel::to_string(r.error())),
+                              now});
         return kp_fail(KpError::Kernel);
     }
     Evhandle h;
@@ -360,7 +365,7 @@ void ProcessorModule::schedule_regular() {
 KpStatus ProcessorModule::deliver_now(ProcessorModule& dest, Interrupt in, packet::Packet* pk, ProHandle target) {
     if (!kctx_) return kp_fail(KpError::NoContext);
     if (dest.part_ != part_) return kp_fail(KpError::CrossPartition);
-    if (net_->sim_ended()) return kp_fail(KpError::SimEnded);
+    if (net_->after_end(kctx_->now())) return kp_fail(KpError::SimEnded);
     if (dest.disabled_) return kp_fail(KpError::Disabled);
     auto ctx2 = kctx_->rebind(dest.kid_);
     if (!ctx2) return kp_fail(KpError::CrossPartition);
@@ -392,7 +397,7 @@ void ProcessorModule::handle(kernel::Context& ctx, const kernel::Message& msg) {
         if (owner && owner->part_ == part_) owner->mark_delivered(env->ev_id);
     }
     if (disabled_) return;
-    if (net_->sim_ended() && env->type != IntrptType::EndSim) return;
+    if (env->type != IntrptType::EndSim && net_->after_end(ctx.now())) return;
     if (!intrpt_enabled(env->type, env->index)) return;
 
     Interrupt in;
@@ -405,6 +410,12 @@ void ProcessorModule::handle(kernel::Context& ctx, const kernel::Message& msg) {
     in.ev_owner = env->ev_owner;
     in.ev_id = env->ev_id;
     in.stat_value = env->stat_value;
+    // An endsim interrupt after op_sim_end is reported at the time the simulation ended, not at
+    // the horizon the kernel was still running towards.
+    if (env->type == IntrptType::EndSim && net_->sim_ended()) {
+        in.time = net_->end_time();
+        now_ovr_ = in.time;
+    }
     if (env->type == IntrptType::Stream || env->type == IntrptType::Access) in.strm = env->index;
     if (env->type == IntrptType::Stat) in.stat = env->index;
 
@@ -413,7 +424,7 @@ void ProcessorModule::handle(kernel::Context& ctx, const kernel::Message& msg) {
     switch (env->type) {
         case IntrptType::Stream: {
             if (env->index < 0 || static_cast<std::size_t>(env->index) >= in_.size()) {
-                net_->report(RunError{RunError::Kind::Kp, self_, hname_ + ": packet for an unknown input stream"});
+                net_->report(RunError{RunError::Kind::Kp, self_, hname_ + ": packet for an unknown input stream", in.time});
                 break;
             }
             in_[static_cast<std::size_t>(env->index)].queue.push_back(std::move(env->pk));
@@ -448,6 +459,7 @@ void ProcessorModule::handle(kernel::Context& ctx, const kernel::Message& msg) {
             break;
     }
     if (--nesting_ == 0) reap();
+    now_ovr_.reset();
 }
 
 // ---- streams -----------------------------------------------------------------------------------

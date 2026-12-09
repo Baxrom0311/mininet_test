@@ -403,10 +403,66 @@ TEST_CASE("op_sim_end stops processing; endsim still runs") {
     REQUIRE(net.run_until(sec(5)));
     CHECK(net.sim_ended());
     CHECK(net.end_message() == "done early");
+    CHECK(net.end_time() == sec(1));
     REQUIRE(log.size() == 2);
     CHECK(log[0].code == 1);
     CHECK(log[1].type == IntrptType::EndSim);
-    CHECK(log[1].time == sec(5));
+    // endsim runs at the time the simulation ended, not at the horizon the kernel ran towards
+    CHECK(log[1].time == sec(1));
+}
+
+TEST_CASE("op_sim_end does not refuse interrupts of its own time") {
+    Network net({.seed = 1});
+    std::vector<Event> log;
+    auto a = add_scripted(net, "a", &log);
+    add_proc(net, "n", "a", "a");
+    a->on_init = [&](Process&) { REQUIRE(op_intrpt_schedule_self(sec(1), 1)); };
+    a->on_intrpt = [&](Process&, const Interrupt& in) {
+        if (in.code != 1) return;
+        REQUIRE(op_sim_end("done"));
+        // same time as the end: still delivered (the end is a time, not a latch)
+        REQUIRE(op_intrpt_schedule_self(sec(1), 7));
+        // later than the end: accepted by the kernel, dropped on delivery
+        REQUIRE(op_intrpt_schedule_self(sec(2), 8));
+    };
+    REQUIRE(net.run_until(sec(5)));
+    REQUIRE(log.size() == 2);
+    CHECK(log[0].code == 1);
+    CHECK(log[1].code == 7);
+    CHECK(log[1].time == sec(1));
+}
+
+TEST_CASE("op_sim_end in one partition does not drop earlier events of another") {
+    auto run = [](std::uint32_t parts, std::uint32_t threads) {
+        Network net({.seed = 1, .partitions = parts, .threads = threads});
+        std::vector<Event> log;
+        auto a = add_scripted(net, "a", &log);
+        auto b = add_scripted(net, "b", &log);
+        const ObjId am = add_proc(net, "na", "a", "a", 0);
+        const ObjId bm = add_proc(net, "nb", "b", "b", parts > 1 ? 1 : 0);
+        REQUIRE(net.add_stream(am, bm, StreamAttrs{0, 0, ms(1), IntrptMethod::Scheduled}));
+        a->on_init = [](Process&) { REQUIRE(op_intrpt_schedule_self(sec(2), 1)); };
+        b->on_init = [](Process&) {
+            for (int i : {1, 3, 6, 10}) REQUIRE(op_intrpt_schedule_self(SimTime::from_ms(i * 500), i));
+        };
+        a->on_intrpt = [](Process&, const Interrupt& in) {
+            if (in.code == 1) REQUIRE(op_sim_end("a is done"));
+        };
+        REQUIRE(net.run_until(sec(9)));
+        std::vector<std::pair<std::string, std::int64_t>> out;
+        for (const Event& e : log) out.emplace_back(e.module + ":" + std::to_string(e.code), e.time.ps());
+        CHECK(net.end_time() == sec(2));
+        return out;
+    };
+    const auto one = run(1, 1);
+    // b's 0.5 s and 1.5 s interrupts ran, its 3 s and 5 s ones did not; a ended at 2 s
+    REQUIRE(one.size() == 3);
+    CHECK(one[0].first == "nb.b:1");
+    CHECK(one[1].first == "nb.b:3");
+    CHECK(one[2].first == "na.a:1");
+    CHECK(run(2, 2) == one);
+    CHECK(run(2, 4) == one);
+    CHECK(run(1, 4) == one);
 }
 
 TEST_CASE("an FSM error inside a module is reported and the process stops") {

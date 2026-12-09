@@ -79,6 +79,7 @@ struct RunError {
     enum class Kind { Fsm, SimError, Kp, Kernel } kind;
     ObjId module = kInvalidObjId;
     std::string message;
+    SimTime time = SimTime::max();  // simulation time of the event that produced it
 };
 
 struct ScalarRecord {
@@ -301,6 +302,7 @@ private:
 
     // execution state
     kernel::Context* kctx_ = nullptr;
+    std::optional<SimTime> now_ovr_;  // endsim after op_sim_end: now() is the end time
     const Interrupt* cur_intrpt_ = nullptr;
     Process* cur_proc_ = nullptr;
     std::optional<packet::Ici> installed_ici_;
@@ -363,13 +365,20 @@ public:
     bool finished() const { return finished_; }
 
     // errors / messages
-    std::vector<RunError> errors() const;
-    bool sim_ended() const { return ended_.load(); }
+    std::vector<RunError> errors() const;  // sorted by (time, module, order)
+    // op_sim_end: the simulation ends at the simulation time of the earliest call. Interrupts
+    // whose event time is later than end_cutoff() are not delivered any more.
+    bool sim_ended() const { return end_ps_.load(std::memory_order_relaxed) != SimTime::max().ps(); }
+    SimTime end_time() const { return SimTime::from_ps(end_ps_.load(std::memory_order_relaxed)); }
+    SimTime end_cutoff() const;  // end_time() + the cross-partition grace (0 for one partition)
+    bool after_end(SimTime event_time) const { return sim_ended() && event_time > end_cutoff(); }
+    ObjId end_module() const;
     std::string end_message() const;
-    void end_simulation(ObjId module, std::string message);
+    void end_simulation(ObjId module, std::string message, SimTime at);
     void report(RunError e);
-    void log(std::string line);
-    std::vector<std::string> logs() const;
+    void log(std::string line, ObjId module = kInvalidObjId, SimTime at = SimTime::max());
+    void log_at(const ProcessorModule& m, std::string line);  // tags the line with (module, now)
+    std::vector<std::string> logs() const;  // sorted by (time, module, order)
 
     // objects
     const Object& object(ObjId id) const { return objects_.at(id); }
@@ -432,11 +441,20 @@ private:
     std::map<ObjId, WireRec> wires_;
     std::map<std::pair<kernel::ModuleId, kernel::ModuleId>, SimTime> lookahead_;
     std::vector<packet::PacketIdGenerator> pk_ids_;
+    struct LogEntry {
+        SimTime time = SimTime::max();
+        ObjId module = kInvalidObjId;
+        std::uint64_t seq = 0;
+        std::string text;
+    };
     mutable std::mutex mu_;  // guards errors_, log_, end_message_ (written from any partition)
     std::vector<RunError> errors_;
-    std::vector<std::string> log_;
+    std::vector<LogEntry> log_;
+    std::uint64_t log_seq_ = 0;
     std::string end_message_;
-    std::atomic<bool> ended_{false};
+    ObjId end_module_ = kInvalidObjId;
+    std::atomic<std::int64_t> end_ps_{SimTime::max().ps()};
+    SimTime grace_{};  // set once when the run starts; read without a lock afterwards
     bool started_ = false;
     bool finished_ = false;
 };

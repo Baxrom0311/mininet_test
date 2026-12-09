@@ -215,6 +215,11 @@ KpStatus Network::run_until(SimTime end, bool final) {
     if (end < sim_->now()) return kp_fail(KpError::InvalidArgument);
     if (!started_) {
         started_ = true;
+        // Cross-partition grace for op_sim_end: inside the lookahead window that contains the
+        // call, other partitions may already have run events past the end time. Allowing every
+        // event up to end + Lmin keeps the outcome independent of the thread count (see spec).
+        const SimTime la = sim_->min_cross_lookahead();
+        grace_ = (cfg_.partitions > 1 && la != SimTime::max()) ? la : SimTime{};
         const SimTime t0 = sim_->now();
         for (auto& m : mods_) {
             if (m->disabled_) continue;
@@ -231,7 +236,7 @@ KpStatus Network::run_until(SimTime end, bool final) {
         report(RunError{RunError::Kind::Kernel, kInvalidObjId, std::string("kernel: ") + std::string(kernel::to_string(r.error()))});
         return kp_fail(KpError::Kernel);
     }
-    if (final || ended_.load()) {
+    if (final || sim_ended()) {
         const SimTime t = sim_->now();
         for (auto& m : mods_) {
             if (m->disabled_ || !m->intrpts_.endsim) continue;
@@ -249,32 +254,60 @@ KpStatus Network::run_until(SimTime end, bool final) {
 
 std::vector<RunError> Network::errors() const {
     std::lock_guard lk(mu_);
-    return errors_;
+    std::vector<RunError> out = errors_;
+    std::stable_sort(out.begin(), out.end(), [](const RunError& a, const RunError& b) {
+        if (a.time != b.time) return a.time < b.time;
+        return a.module < b.module;
+    });
+    return out;
+}
+SimTime Network::end_cutoff() const { return end_time() + grace_; }
+ObjId Network::end_module() const {
+    std::lock_guard lk(mu_);
+    return end_module_;
 }
 std::string Network::end_message() const {
     std::lock_guard lk(mu_);
     return end_message_;
 }
-void Network::end_simulation(ObjId module_id, std::string message) {
+// The earliest call wins (ties by module objid), so the end time does not depend on which
+// partition's thread got there first.
+void Network::end_simulation(ObjId module_id, std::string message, SimTime at) {
     std::lock_guard lk(mu_);
-    if (!ended_.load()) {
+    const SimTime cur = end_time();
+    const bool first = cur == SimTime::max();
+    if (first || at < cur || (at == cur && module_id < end_module_)) {
         end_message_ = std::move(message);
-        log_.push_back((module_id != kInvalidObjId ? hname(module_id) : std::string("(external)")) +
-                       ": simulation ended: " + end_message_);
-        ended_.store(true);
+        end_module_ = module_id;
+        end_ps_.store(at.ps(), std::memory_order_relaxed);
     }
+    log_.push_back(LogEntry{at, module_id, log_seq_++,
+                            (module_id != kInvalidObjId ? hname(module_id) : std::string("(external)")) +
+                                ": simulation ended: " + end_message_});
 }
 void Network::report(RunError e) {
     std::lock_guard lk(mu_);
     errors_.push_back(std::move(e));
 }
-void Network::log(std::string line) {
+void Network::log_at(const ProcessorModule& m, std::string line) { log(std::move(line), m.objid(), m.now()); }
+void Network::log(std::string line, ObjId module_id, SimTime at) {
     std::lock_guard lk(mu_);
-    log_.push_back(std::move(line));
+    log_.push_back(LogEntry{at, module_id, log_seq_++, std::move(line)});
 }
 std::vector<std::string> Network::logs() const {
     std::lock_guard lk(mu_);
-    return log_;
+    std::vector<const LogEntry*> rows;
+    rows.reserve(log_.size());
+    for (const LogEntry& e : log_) rows.push_back(&e);
+    std::sort(rows.begin(), rows.end(), [](const LogEntry* a, const LogEntry* b) {
+        if (a->time != b->time) return a->time < b->time;
+        if (a->module != b->module) return a->module < b->module;
+        return a->seq < b->seq;
+    });
+    std::vector<std::string> out;
+    out.reserve(rows.size());
+    for (const LogEntry* e : rows) out.push_back(e->text);
+    return out;
 }
 
 // ---- objects ---------------------------------------------------------------------------------

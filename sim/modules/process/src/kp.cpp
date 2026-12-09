@@ -415,7 +415,7 @@ KpStatus op_pk_format_print_proc_set() { return kp_fail(KpError::Unimplemented);
 KpStatus op_pk_print(const packet::Packet& pk) {
     NETLAB_KP_CTX(m);
     if (!pk.valid()) return kp_fail(KpError::InvalidArgument);
-    m->network().log(m->hname() + ": packet " + std::to_string(pk.id()) + " format='" +
+    m->network().log_at(*m, m->hname() + ": packet " + std::to_string(pk.id()) + " format='" +
                      (pk.format() ? pk.format()->name() : std::string{}) + "' size=" + std::to_string(pk.size_bits()) +
                      " created=" + to_string(pk.creation_time()));
     return {};
@@ -758,7 +758,7 @@ KpResult<std::string> op_ici_format(const packet::Ici& ici) {
 }
 KpStatus op_ici_print(const packet::Ici& ici) {
     NETLAB_KP_CTX(m);
-    m->network().log(m->hname() + ": ici format='" + (ici.format() ? ici.format()->name() : std::string{}) + "'");
+    m->network().log_at(*m, m->hname() + ": ici format='" + (ici.format() ? ici.format()->name() : std::string{}) + "'");
     return {};
 }
 KpResult<std::uint64_t> op_ici_id(const packet::Ici&) { return kp_fail(KpError::Unimplemented); }
@@ -830,12 +830,12 @@ KpResult<double> op_sim_time_sec() {
 }
 KpStatus op_sim_end(std::string_view line1, std::string_view line2, std::string_view line3, std::string_view line4) {
     NETLAB_KP_CTX(m);
-    m->network().end_simulation(m->objid(), join({line1, line2, line3, line4}));
+    m->network().end_simulation(m->objid(), join({line1, line2, line3, line4}), m->now());
     return {};
 }
 KpStatus op_sim_message(std::string_view line1, std::string_view line2) {
     NETLAB_KP_CTX(m);
-    m->network().log(m->hname() + ": " + join({line1, line2}));
+    m->network().log_at(*m, m->hname() + ": " + join({line1, line2}));
     return {};
 }
 KpStatus op_sim_error(SimErrorKind kind, std::string_view line1, std::string_view line2) {
@@ -843,14 +843,15 @@ KpStatus op_sim_error(SimErrorKind kind, std::string_view line1, std::string_vie
     const std::string text = join({line1, line2});
     switch (kind) {
         case SimErrorKind::Abort:
-            m->network().report(RunError{RunError::Kind::SimError, m->objid(), m->hname() + ": " + text});
-            m->network().end_simulation(m->objid(), "error: " + text);
+            m->network().report(RunError{RunError::Kind::SimError, m->objid(), m->hname() + ": " + text, m->now()});
+            m->network().end_simulation(m->objid(), "error: " + text, m->now());
             break;
         case SimErrorKind::Recover:
-            m->network().report(RunError{RunError::Kind::SimError, m->objid(), m->hname() + ": (recoverable) " + text});
+            m->network().report(
+                RunError{RunError::Kind::SimError, m->objid(), m->hname() + ": (recoverable) " + text, m->now()});
             break;
-        case SimErrorKind::Warning: m->network().log(m->hname() + ": warning: " + text); break;
-        case SimErrorKind::Diagnostic: m->network().log(m->hname() + ": diagnostic: " + text); break;
+        case SimErrorKind::Warning: m->network().log_at(*m, m->hname() + ": warning: " + text); break;
+        case SimErrorKind::Diagnostic: m->network().log_at(*m, m->hname() + ": diagnostic: " + text); break;
     }
     return {};
 }
@@ -960,7 +961,7 @@ KpResult<ProcessorModule::LogHandle> op_prg_log_handle_create(int severity, std:
 }
 KpStatus op_prg_log_entry_write(const ProcessorModule::LogHandle& h, std::string_view text) {
     NETLAB_KP_CTX(m);
-    m->network().log(m->hname() + " [" + h.category + "/" + h.subcategory + "] " + std::string(text));
+    m->network().log_at(*m, m->hname() + " [" + h.category + "/" + h.subcategory + "] " + std::string(text));
     return {};
 }
 KpStatus op_prg_log_entry_write_t() { return kp_fail(KpError::Unimplemented); }
@@ -968,12 +969,12 @@ KpStatus op_prg_log_entry_write_options() { return kp_fail(KpError::Unimplemente
 KpStatus op_prg_log_handle_severity_set() { return kp_fail(KpError::Unimplemented); }
 KpStatus op_prg_odb_print_major(std::string_view line1, std::string_view line2, std::string_view line3) {
     NETLAB_KP_CTX(m);
-    m->network().log(m->hname() + ": " + join({line1, line2, line3}));
+    m->network().log_at(*m, m->hname() + ": " + join({line1, line2, line3}));
     return {};
 }
 KpStatus op_prg_odb_print_minor(std::string_view line1, std::string_view line2, std::string_view line3) {
     NETLAB_KP_CTX(m);
-    m->network().log(m->hname() + ":   " + join({line1, line2, line3}));
+    m->network().log_at(*m, m->hname() + ":   " + join({line1, line2, line3}));
     return {};
 }
 bool op_prg_odb_ltrace_active(std::string_view) { return false; }
