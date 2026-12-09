@@ -43,6 +43,17 @@ TEST_CASE("acceptance 7: with the forwarding table imported RIP does nothing at 
     CHECK(s->route_timeouts == 0);
     CHECK(s->global().rip_rte_table.size() == 0);
     for (const RteEntry* e : s->global().rip_rte_table.entries()) CHECK_FALSE(e->route_change_flag);
+    // `import_rte_table` is generated with no transition at all (spec 3.2), so the end-of-
+    // simulation interrupt that reaches a process parked there is reported as a missing
+    // transition - which is exactly what the reference's generated code does, and the reason the
+    // state is terminal in practice. The error is recorded against the rip module and nothing
+    // else is.
+    const auto errors = t.net().errors();
+    for (const process::RunError& e : errors) {
+        CHECK(e.module == t.node("R1").rip);
+        CHECK(e.kind == process::RunError::Kind::Fsm);
+    }
+    CHECK(errors.size() <= 1);
 }
 
 TEST_CASE("acceptance 8: a plain host parks in idle, binds port 520 and leaks nothing") {
