@@ -133,9 +133,11 @@ public:
     SweepReport sweep();
 
     // Age a resolved entry gets on creation and on every use, and the wait a pending entry gets.
+    // Both truncate, because the attributes are doubles while an age is a whole second. The
+    // granularity is deliberately not offered as an integer: the sweep subtracts the double and
+    // truncates the difference, which is not the same as subtracting a truncated granularity.
     std::int32_t resolved_age() const { return to_int_seconds(cfg_.age_timeout); }
     std::int32_t pending_age() const { return to_int_seconds(cfg_.response_wait_time); }
-    std::int32_t granularity_seconds() const { return to_int_seconds(cfg_.timer_granularity); }
 
     // Destroys everything the cache holds (used when the module is torn down).
     void clear();

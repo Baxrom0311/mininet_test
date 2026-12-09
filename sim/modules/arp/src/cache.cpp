@@ -105,7 +105,12 @@ std::vector<QueuedPacket> ArpCache::take_queue(std::size_t index) {
 
 ArpCache::SweepReport ArpCache::sweep() {
     SweepReport r;
-    const std::int32_t gran = granularity_seconds();
+    // The age is a whole number of seconds and the granularity is a double, so the subtraction
+    // happens in floating point and the result truncates: with a granularity of 2.5 an age of
+    // 600 becomes 597, not 598.
+    const auto decay = [gran = cfg_.timer_granularity](std::int32_t age) {
+        return to_int_seconds(static_cast<double>(age) - gran);
+    };
     std::size_t n = entries_.size();
     std::size_t i = 0;
     while (i < n) {
@@ -116,7 +121,7 @@ ArpCache::SweepReport ArpCache::sweep() {
                 ++i;
                 continue;
             case EntryState::Resolved: {
-                e.age -= gran;
+                e.age = decay(e.age);
                 if (e.age <= 0) {
                     r.packets_dropped += e.queue.size();
                     ++r.resolved_expired;
@@ -128,7 +133,7 @@ ArpCache::SweepReport ArpCache::sweep() {
                 continue;
             }
             case EntryState::Pending: {
-                e.age -= gran;
+                e.age = decay(e.age);
                 if (e.age > 0) {
                     ++i;
                     continue;

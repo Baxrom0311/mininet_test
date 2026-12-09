@@ -99,6 +99,11 @@ AddressTable* find_address_table(const process::Network& net) {
 bool publish_ip_module_data(process::Network& net, process::ProHandle h, process::ObjId module,
                             IpInterfaceTable& table) {
     process::ProcessRegistry& reg = net.registry();
+    // Register first: the registry keys its attributes on a registered handle.
+    if (!reg.entry(h)) {
+        const process::ObjId node = net.valid(module) ? net.object(module).parent : process::kInvalidObjId;
+        reg.register_process(node, module, h, "ip_dispatch");
+    }
     if (!reg.set_attr(h, "protocol", process::AttrValue{std::string("ip")})) return false;
     if (!reg.set_attr(h, "module objid", process::AttrValue{static_cast<std::int64_t>(module)})) return false;
     return reg.set_attr(h, "module data", process::AttrValue{to_handle(&table)});

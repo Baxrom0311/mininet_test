@@ -576,6 +576,13 @@ void IpArpV4::ip_packet_handle() {
         return;
     }
     ++counters_.from_ip;
+    // No interface record means this ARP serves an interface that is not connected at the
+    // network level, so IP is not expected to send anything down here at all. The real model
+    // would dereference the missing record; we destroy the packet and stay idle.
+    if (!local_intf_) {
+        (void)op_pk_destroy(pk);
+        return;
+    }
 
     const std::int32_t family =
         op_ici_attr_get_int32(*ici, ici_attr::next_addr_family).value_or(kAddrFamilyV4);
