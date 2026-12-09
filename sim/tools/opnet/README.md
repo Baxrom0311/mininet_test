@@ -14,15 +14,23 @@ The simulator runs inside a Windows VM. `winrun '<cmd.exe command>' [timeout]` d
 into a shared folder, a poller inside the VM runs it and the output comes back as a text file. So
 every step here is a command string:
 
-1. `op_runsim -net_name <project>-<scenario> -duration <d> -seed <s> -ov_file ... -log_file ...`
-   runs the scenario and writes its output-vector container.
-2. `op_cvov -m <container> -vector_data -vector_data_format HOS# -output_file_path ...` converts
-   that container to tab-separated text (or `-vector_header` with `-vector_header_format
-   HOSF#tT-vsmM` for one summary row per statistic; or `op_cvov -scalar` for the scalars, which
-   live in the same container - `op_cvos` reads a separate `.os` file that a batch run never
-   produces; see sim/docs/validation.md).
+1. `cd <model dir> && op_runsim -net_name <project>-<scenario> -duration <d> -seed <s>
+   -ov_file <name> -log_file <name> -record_gstats TRUE -noprompt` runs the scenario and writes
+   its output-vector container. Three measured details, each of which cost a wasted run:
+   `-ov_file` is a result-set **name** resolved against the model directory and not a path (given
+   a path the run completes and writes nothing); `-record_gstats TRUE` is what makes it record
+   anything at all, and it records **global statistics only**; `-probe <file>` aborts the run.
+2. `cd <model dir> && op_cvov -m <name> -vector_data -vector_data_format HOS#
+   -vector_patterns "<statistic>" -output_file_path <path>` converts that container to
+   tab-separated text. `-m` is a *base* name, also without a directory or extension. The pattern
+   is mandatory: the converter aborts when asked for every vector. (Or `-vector_header` with
+   `-vector_header_format HOSF#tT-vsmM` for one summary row per statistic, which does work for all
+   vectors at once; or `op_cvov -scalar` for the scalars, which live in the same container -
+   `op_cvos` reads a separate `.os` file that a batch run never produces.)
 3. `fetch_reference.sh` prepends our own provenance block and writes the result as a *staging
-   file*, which `netlab-validate parse-export` turns into a reference file of numbers.
+   file*, which `netlab-validate parse-export` turns into a reference file of numbers. It then
+   deletes the run's container, log and tables from the model directory, because that is the only
+   directory the simulator looks in and a seed list would fill it.
 
 The column-format strings are pinned in `lib.sh` and recorded in the staging file's header, so the
 parser never guesses a layout. `netlab-validate parse-export --case <id> --out <file> <staging
@@ -36,10 +44,19 @@ export NETLAB_OPNET_TOOLS=$PWD/sim/tools/opnet
 sim/tools/opnet/probe_vm.sh 20
 for s in 1001 1002 1003; do
   sim/tools/opnet/fetch_reference.sh myproj-mm1 $s 2000 vector_data \
-      '...sink.Traffic Sink.End-to-End Delay (seconds)' /tmp/stage/seed-$s.txt
+      '...sink.Traffic Sink.End-to-End Delay (seconds)' /tmp/stage/seed-$s.txt 1800 gstats
 done
+netlab-validate inspect-export /tmp/stage/seed-*.txt      # what did it actually record?
 netlab-validate parse-export --case mm1-queue --out sim/validation/reference/mm1-queue/opnet.ref \
     /tmp/stage/seed-*.txt
+```
+
+Before a case exists for a scenario, a mapping can be given on the command line instead - which is
+the order the work really happens in, since what the export holds decides what a case can compare:
+
+```sh
+netlab-validate parse-export --map 'Ethcoax.Delay (sec)=oracle|Ethcoax.Delay (sec)|mean' \
+    --window 110:300 --out /tmp/oracle.ref /tmp/stage/seed-*.txt
 ```
 
 `NETLAB_DRY_RUN=1` makes both scripts print the batch commands instead of running them, which is
@@ -48,14 +65,16 @@ how the command construction is tested without a VM
 
 ## Status and caveats
 
-* The command lines are built from the batch tools' own built-in preference help, read on the real
-  installation (see the table in `sim/docs/validation.md`). The **text layouts that the converters
-  emit have not yet been observed**: at the time of writing the poller inside the VM is not
-  running, so no scenario could be captured. The parsers are written against the documented column
-  vocabulary and the pinned format strings, they are strict (a row whose column count does not
-  match the declared format is an error with a line number), and they are tested against staging
-  samples we wrote ourselves. Expect to adjust `parse_vector_data_body` once the first real export
-  is in hand, and re-parse the staging files rather than re-run the VM.
+* These scripts **have** been run against the real simulator (2026-12-09): ten seeds of one of its
+  own scenarios were captured and parsed end to end. The text layouts the converters emit are now
+  measured, not inferred, and are recorded in section 12 of `sim/docs/validation.md`; the parsers
+  check the converter's own column labels against the declared format, so a layout that does not
+  match is a parse error with a line number rather than numbers read out of the wrong column, and
+  three of the fixtures are excerpts of real exports.
+* What is still inferred rather than measured: the hierarchical name of a **local** (per-module)
+  statistic. No capture route reaches one, because `-record_gstats TRUE` records only globals and
+  the probe route aborts the run (`sim/docs/ethernet.md`, issues E-V2 and E-V3). A global
+  statistic's name is measured: `<group>.<statistic>`, with no node path.
 * A scenario of ours has to exist in the reference simulator before a case can be captured. The
   case definitions carry the description of the scenario to build in their `opnet_note`.
 * Nothing from the VM except numbers may enter this repository: no model, no project, no result

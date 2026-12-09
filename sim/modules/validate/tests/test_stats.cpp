@@ -417,3 +417,37 @@ TEST_CASE("calibration: the analytic branch has the same error rates", "[validat
     CHECK(fail == 0);
     CHECK(pass > 950);
 }
+
+TEST_CASE("a sample with no spread is recognised as having no spread", "[validate][stats]") {
+    // The mean of n identical values x is fl(n*x)/n, which is x itself only when n*x is exactly
+    // representable. For the coax case's frame delay (1.2105e-4 s) and n = 3 it is one unit in the
+    // last place away, so the two-pass variance formula reported a standard deviation of 1.66e-20
+    // for three bit-identical numbers - and a non-zero standard error makes the equivalence test
+    // "defined", which silently moved a deterministic quantity off the exact branch of the verdict
+    // rule onto a Welch/TOST pair on two degrees of freedom whose p-values mean nothing.
+    // The value the coax case actually measures - the mean of 36000 picosecond-derived samples, so
+    // not the nearest double to 1.2105e-4. Searching from it keeps the test independent of the
+    // literal: what is pinned is the condition, not one number.
+    double x = 0.00012104999999996998;
+    for (int i = 0; i < 64 && (x + x + x) / 3.0 == x; ++i) x = std::nextafter(x, 1.0);
+    REQUIRE((x + x + x) / 3.0 != x);  // the condition that used to break it
+    const std::vector<double> three{x, x, x};
+    auto s = summarize(three);
+    REQUIRE(s.has_value());
+    CHECK(s->mean == x);  // exactly x, not fl(3x)/3
+    CHECK(s->stddev == 0.0);
+    CHECK(s->stderr_mean == 0.0);
+
+    // ... and the verdict takes the exact branch, which is what the doc promises for it.
+    EquivalenceBand band{.absolute = 1e-15, .relative = 1e-12};
+    const Comparison c = compare_to_analytic("k", *s, x, band, 0.95);
+    CHECK_FALSE(c.equivalence_test.defined);
+    CHECK(c.verdict == Verdict::Pass);
+    CHECK(c.note.find("deterministic") != std::string::npos);
+
+    // A sample that really does have spread is unaffected.
+    const std::vector<double> uneven{x, x * 1.01, x};
+    auto spread = summarize(uneven);
+    REQUIRE(spread.has_value());
+    CHECK(spread->stddev > 0);
+}

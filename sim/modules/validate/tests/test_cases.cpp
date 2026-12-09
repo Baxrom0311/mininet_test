@@ -12,6 +12,7 @@
 
 #include "netlab/ethernet/constants.hpp"
 #include "netlab/validate/case.hpp"
+#include "netlab/validate/opnet_export.hpp"
 #include "netlab/validate/reference.hpp"
 #include "netlab/validate/runner.hpp"
 
@@ -299,4 +300,55 @@ TEST_CASE("the statistic names we compare are the attested spellings", "[validat
             }
         }
     CHECK(checked >= 6);  // the ready cases alone contribute this many
+}
+
+TEST_CASE("a reference-side pattern that selects everything is refused", "[validate][cases]") {
+    // `op_cvov -vector_data` aborts when asked for every vector, so a case may not declare a
+    // pattern that selects everything - the capture script refuses the same patterns, and catching
+    // it in the case definition means it can never be written that way.
+    CHECK(pattern_selects_everything("*"));
+    CHECK(pattern_selects_everything("..."));
+    CHECK(pattern_selects_everything("...*..."));
+    CHECK(pattern_selects_everything("...*.*..."));
+    CHECK(pattern_selects_everything("*.*"));
+    CHECK_FALSE(pattern_selects_everything("Ethcoax.Delay (sec)"));
+    CHECK_FALSE(pattern_selects_everything("...sink.Traffic Sink.End-to-End Delay (seconds)"));
+    CHECK_FALSE(pattern_selects_everything("top.*.sink"));
+
+    ValidationCase c = minimal();
+    c.stats[0].opnet_pattern = "...";
+    auto r = c.validate();
+    REQUIRE_FALSE(r.has_value());
+    INFO(r.error().message);
+    CHECK(r.error().message.find("selects every statistic") != std::string::npos);
+    c.stats[0].opnet_pattern = "a.b.c";
+    CHECK(c.validate().has_value());
+}
+
+TEST_CASE("a statistic with no reachable reference counterpart must say so", "[validate][cases]") {
+    // The batch runner records global statistics only and the probe route aborts the run, so a
+    // local statistic of the reference model cannot be captured at all. A case may still compare
+    // it against theory, but it has to declare that rather than leave the pattern empty silently.
+    ValidationCase c = minimal();
+    c.stats[0].opnet_pattern.clear();
+    c.stats[0].opnet_unreachable = true;
+    auto no_reason = c.validate();
+    REQUIRE_FALSE(no_reason.has_value());
+    INFO(no_reason.error().message);
+    CHECK(no_reason.error().message.find("without saying") != std::string::npos);
+
+    c.stats[0].comment = "registered OPC_STAT_LOCAL in the reference model; no capture route";
+    CHECK(c.validate().has_value());
+
+    c.stats[0].opnet_pattern = "a.b";
+    auto both = c.validate();
+    REQUIRE_FALSE(both.has_value());
+    INFO(both.error().message);
+    CHECK(both.error().message.find("still") != std::string::npos);
+
+    c.stats[0].opnet_pattern.clear();
+    c.stats[0].derived = true;
+    auto derived_too = c.validate();
+    REQUIRE_FALSE(derived_too.has_value());
+    CHECK(derived_too.error().message.find("cannot be both") != std::string::npos);
 }
