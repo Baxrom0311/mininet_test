@@ -281,6 +281,8 @@ void apply_config(Network& net, ObjId ip_module, const NodeIpConfig& cfg) {
     net.set_attr(ip_module, "gateway", AttrValue{to_i(cfg.gateway)});
     net.set_attr(ip_module, "lan node", AttrValue{to_i(cfg.lan_node)});
     net.set_attr(ip_module, "strict ping pattern key", AttrValue{to_i(cfg.compat.strict_ping_pattern_key)});
+    net.set_attr(ip_module, "IP Routing Table Export/Import",
+                 AttrValue{std::string(cfg.import_routing_table ? "Import" : "Not Used")});
     net.set_attr(ip_module, "rfc icmp errors", AttrValue{to_i(cfg.compat.rfc_icmp_errors)});
 
     const char* params_name = cfg.gateway ? "ip router parameters" : "ip host parameters";
@@ -414,6 +416,7 @@ NodeIpConfig read_config(ObjId ip_module) {
     cfg.gateway = get_int(ip_module, "gateway", 0) != 0;
     cfg.lan_node = get_int(ip_module, "lan node", 0) != 0;
     cfg.compat.strict_ping_pattern_key = get_int(ip_module, "strict ping pattern key", 0) != 0;
+    cfg.import_routing_table = get_str(ip_module, "IP Routing Table Export/Import", "Not Used") == "Import";
     cfg.compat.rfc_icmp_errors = get_int(ip_module, "rfc icmp errors", 0) != 0;
     cfg.loopbacks.clear();
 

@@ -52,6 +52,7 @@ private:
     void wait_exit();
     void phase2_exit();
     void distribute_routing_info();
+    void wake_routing_protocols();
     void init_too_exit();
     void inactive_enter();
     void inactive_default();

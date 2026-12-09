@@ -84,6 +84,9 @@ struct NodeIpConfig {
     std::string default_route = "Auto Assigned";  // host attribute `Default Route`
     std::int32_t multipath_threshold = -1;
     int load_balancing = 1;  // 0 packet-based, 1 destination-based
+    // `IP Routing Table Export/Import` = Import: the routing protocols are woken with the
+    // "stall, the table will be imported" code instead of "operate" (spec 6.5).
+    bool import_routing_table = false;
     ProcessingInfo processing{};
     std::vector<PingDemandConfig> ping_demands;
     std::vector<PingPatternConfig> ping_patterns;

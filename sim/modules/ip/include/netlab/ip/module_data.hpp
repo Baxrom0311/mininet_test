@@ -239,6 +239,8 @@ struct ModuleData {
     // object whose transmission pipeline destroys them; `IP.Traffic Sent` has already counted
     // them and no drop statistic is written (deviation 20.25).
     std::uint64_t link_lost_packets = 0;
+    // Routing protocols this node woke, in wake-up order (spec 6.5).
+    std::vector<std::string> woken_routing_protocols;
 };
 
 }  // namespace netlab::ip

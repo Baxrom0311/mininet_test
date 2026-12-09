@@ -69,11 +69,48 @@ inline constexpr std::int32_t eigrp = 88;
 inline constexpr std::int32_t ospf = 89;
 inline constexpr std::int32_t pim = 103;
 inline constexpr std::int32_t isis = 124;
+inline constexpr std::int32_t dsr = 200;
+inline constexpr std::int32_t aodv = 201;
+inline constexpr std::int32_t tora = 254;
 inline constexpr std::int32_t custom_base = 500;
 // Routing-protocol packets bypass the per-queue limits of the output queues (spec 14.3 check 2)
 // and are dropped at a host by ip_encap (spec 7.3 rule 3).
 constexpr bool is_routing_protocol(std::int32_t p) { return p == ospf || p == igrp || p == eigrp; }
+// The *other* control-traffic predicate: which datagrams are excluded from the `IP.Number of
+// Hops` statistics (spec 8 step 4, 11 step 3). It is deliberately not the same set as the one
+// above -- IGRP counts here, and `connection_class == 1` (the control-traffic marker a transport
+// may set in the encapsulation ICI) excludes a datagram whatever its protocol.
+constexpr bool is_routing_packet_ext(std::int32_t p, std::uint32_t connection_class) {
+    return p == ospf || p == eigrp || p == aodv || p == tora || p == dsr || connection_class == 1;
+}
 }  // namespace proto
+
+// ---- `Routing Protocol(s)` bitmask of an interface row (spec 6.5) ----------------------------
+// The bit positions the interface row uses and `ip_dispatch` scans from the highest down, so the
+// wake-up order is IS-IS, EIGRP, BGP, OSPF, IGRP, RIP. RIPng shares the RIP module.
+namespace rte_proto_bit {
+inline constexpr std::uint32_t rip = 1u << 0;
+inline constexpr std::uint32_t igrp = 1u << 1;
+inline constexpr std::uint32_t ospf = 1u << 2;
+inline constexpr std::uint32_t bgp = 1u << 3;
+inline constexpr std::uint32_t eigrp = 1u << 4;
+inline constexpr std::uint32_t isis = 1u << 5;
+inline constexpr std::uint32_t ripng = 1u << 6;
+inline constexpr std::uint32_t highest_woken = 5;  // RIPng is woken through RIP
+// The registry name of the process that owns bit `k`.
+constexpr std::string_view name_of_bit(std::uint32_t k) {
+    switch (k) {
+        case 0: return "rip";
+        case 1: return "igrp";
+        case 2: return "ospf";
+        case 3: return "bgp";
+        case 4: return "eigrp";
+        case 5: return "isis";
+        case 6: return "ripng";
+        default: return {};
+    }
+}
+}  // namespace rte_proto_bit
 
 // ---- ICMP message types the model uses (spec 4.2) --------------------------------------------
 namespace icmp {

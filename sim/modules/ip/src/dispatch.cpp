@@ -213,8 +213,11 @@ void IpDispatch::build_interface_table(const NodeIpConfig& cfg) {
     ModuleData& md = *md_;
     std::int32_t addr_index = 0;
     auto add_rows = [&](const std::vector<IfaceConfig>& rows, bool logical) {
+        std::int32_t row_index = -1;
         for (const IfaceConfig& c : rows) {
+            ++row_index;
             Iface f;
+            f.config_row = logical ? -1 : row_index;
             f.name = c.name;
             f.status = logical ? IfaceStatus::Loopback : status_from(c.status);
             f.mtu = std::max(c.mtu, kMinMtu);
@@ -330,11 +333,14 @@ void IpDispatch::phase2_exit() {
     // The table is created with threshold 1 and the router then overwrites it (spec 13.1).
     md.fib.set_usage_threshold(md.gateway ? cfg_.multipath_threshold : 1);
     md.fib.set_load_type(cfg_.load_balancing);
-    // CAR profiles the interfaces name.
+    // CAR profiles the interfaces name. The profile is looked up by the CONFIGURATION ROW the
+    // record came from: a row whose address does not parse contributes no record, so the table
+    // index and the row index part company after it.
     for (std::size_t k = 0; k < md.ifaces.size(); ++k) {
         const auto index = static_cast<std::int32_t>(k);
-        if (static_cast<std::size_t>(index) >= cfg_.interfaces.size()) break;
-        const IfaceConfig& c = cfg_.interfaces[static_cast<std::size_t>(index)];
+        const std::int32_t row = md.ifaces.at(index).config_row;
+        if (row < 0 || static_cast<std::size_t>(row) >= cfg_.interfaces.size()) continue;
+        const IfaceConfig& c = cfg_.interfaces[static_cast<std::size_t>(row)];
         auto find_profile = [this](std::string_view name) -> std::optional<CarProfile> {
             for (const CarProfile& pr : cfg_.car_profiles) {
                 if (pr.name == name) return pr;
@@ -473,11 +479,51 @@ void IpDispatch::process_default_route(const NodeIpConfig& cfg) {
     }
 }
 
+void IpDispatch::wake_routing_protocols() {
+    ModuleData& md = *md_;
+    // Only a router (or a passive-RIP host) runs routing protocols (spec 6.5).
+    if (!md.gateway && !md.passive_rip) return;
+    std::uint32_t protos = 0;
+    for (const Iface& f : md.ifaces.all()) protos |= f.routing_protocols;
+    // RIPng lives in the RIP module, so enabling it wakes RIP.
+    if ((protos & rte_proto_bit::ripng) != 0) protos |= rte_proto_bit::rip;
+    const int code = cfg_.import_routing_table ? kCodeRoutingWakeImport : kCodeRoutingWakeOperate;
+    const SimTime now = op_sim_time().value_or(SimTime{});
+    // Highest bit first: IS-IS, EIGRP, BGP, OSPF, IGRP, RIP.
+    for (std::uint32_t bit = rte_proto_bit::highest_woken + 1; bit-- > 0;) {
+        if ((protos & (1u << bit)) == 0) continue;
+        const std::string name(rte_proto_bit::name_of_bit(bit));
+        auto handles = oms::oms_pr_process_discover(md.node, name, {{"protocol", AttrValue{name}}});
+        if (!handles || handles->size() != 1) {
+            // BGP is configured on the node, not on an interface, so a missing process is
+            // normal there; for every other protocol it is a configuration error.
+            if (name != "bgp") {
+                (void)op_sim_error(
+                    OPC_SIM_ERROR_WARNING,
+                    std::format("{}: no single process registered for routing protocol \"{}\"",
+                                md.node_name, name),
+                    "");
+            }
+            continue;
+        }
+        md.woken_routing_protocols.push_back(name);
+        (void)op_intrpt_schedule_remote(now, code, handles->front().module);
+    }
+}
+
 void IpDispatch::distribute_routing_info() {
     ModuleData& md = *md_;
     if (md.gateway || md.passive_rip) insert_connected_routes();
     process_default_route(cfg_);
     if (md.gateway) parse_static_routes(cfg_);
+    // The route table and the stream to ip_encap are published now that they exist, so a woken
+    // protocol finds them in the registry (spec 6.6).
+    (void)oms::oms_pr_attr_set(self(), "ip route table", AttrValue{static_cast<std::int64_t>(md.module)});
+    (void)oms::oms_pr_attr_set(self(), "instrm from ip_encap",
+                               AttrValue{static_cast<std::int64_t>(md.instrm_from_ip_encap)});
+    // The interface table and the connected and static routes now exist, which is the moment the
+    // routing protocols are told they may run (spec 6.5).
+    wake_routing_protocols();
     // The ICMP child is created here, after the routing information exists (spec 6.4).
     if (auto h = op_pro_create(kModelIcmp, md_.get())) {
         md.icmp_child = *h;

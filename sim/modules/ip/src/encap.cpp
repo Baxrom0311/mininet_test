@@ -199,7 +199,21 @@ void IpEncap::encap_enter() {
     }
     if (auto v = ici->get_int("Type of Service")) d.tos = static_cast<std::uint32_t>(*v);
     if (auto v = ici->get_int("connection_class")) d.connection_class = static_cast<std::uint32_t>(*v);
-    if (auto v = ici->get_int("TTL")) d.ttl = static_cast<std::int32_t>(*v);
+    if (auto v = ici->get_int("TTL")) {
+        const auto ttl = static_cast<std::int32_t>(*v);
+        // Only a real TTL or the "unset" sentinel are accepted. -1 means "let IP choose 32", so
+        // any other out-of-range value must not sneak in: it would otherwise be read as unset at
+        // the next hop and the datagram would be given a fresh 32 hops (or circulate for ever).
+        if (ttl == kTtlUnset || (ttl >= 0 && ttl <= 255)) {
+            d.ttl = ttl;
+        } else {
+            (void)op_sim_error(OPC_SIM_ERROR_WARNING,
+                               std::format("ip_encap: TTL {} is out of range; the datagram is sent "
+                                           "with the default", ttl),
+                               "");
+            d.ttl = kTtlUnset;
+        }
+    }
     if (auto v = ici->get_int("ECN")) d.ect = *v != 0;
     if (auto v = ici->get_int("DF")) d.df = *v != 0;
     std::int32_t out_intf = kIfaceInvalid;

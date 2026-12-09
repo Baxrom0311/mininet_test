@@ -635,3 +635,184 @@ TEST_CASE("the outbound hold queue capacity caps the aggregate packet limit") {
     CHECK(topo.node("B").hooks->rx.size() == 2);
     CHECK(md->drops_by_reason.at(DropReason::QueueOverflow) == 1);
 }
+
+namespace {
+
+// What a stub routing process saw when IP woke it (spec 6.5).
+struct RoutingStubHooks {
+    int wakes = 0;
+    int code = -1;
+    SimTime at{};
+    std::size_t interfaces = 0;
+    std::size_t routes = 0;
+    bool connected_route = false;
+};
+
+// The wave-4 contract from the protocol's side: register under the protocol name, wait for the
+// remote interrupt, then read the interface table and the route table.
+class RoutingStub final : public netlab::process::Process {
+public:
+    RoutingStub(std::shared_ptr<RoutingStubHooks> h, std::string name)
+        : hooks_(std::move(h)), name_(std::move(name)) {
+        def_.model = "ip_routing_stub";
+        def_.initial = "init";
+        def_.states = {{"init", true, "", "init", ""}, {"wait", false, "", "wake", ""}};
+        def_.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "", "", "tr_1"}};
+        def_.intrpts.begsim = true;
+    }
+    const netlab::process::FsmDef& fsm() const override { return def_; }
+    void bind(netlab::process::Binder& b) override {
+        b.exec("init", &RoutingStub::init_exit);
+        b.exec("wake", &RoutingStub::wake_exit);
+    }
+
+private:
+    void init_exit() {
+        using namespace netlab::process::kp;
+        const ObjId module = op_id_self().value_or(netlab::process::kInvalidObjId);
+        const ObjId node = op_id_parent(module).value_or(netlab::process::kInvalidObjId);
+        (void)netlab::process::oms::oms_pr_process_register(node, module, self(), name_);
+        (void)netlab::process::oms::oms_pr_attr_set(self(), "protocol", AttrValue{name_});
+        (void)netlab::process::oms::oms_pr_attr_set(self(), "module objid",
+                                                    AttrValue{static_cast<std::int64_t>(module)});
+    }
+    void wake_exit() {
+        using namespace netlab::process::kp;
+        if (op_intrpt_type().value_or(IntrptType::Invalid) != IntrptType::Remote) return;
+        ++hooks_->wakes;
+        hooks_->code = op_intrpt_code().value_or(-1);
+        hooks_->at = op_sim_time().value_or(SimTime{});
+        const ObjId module = op_id_self().value_or(netlab::process::kInvalidObjId);
+        const ObjId node = op_id_parent(module).value_or(netlab::process::kInvalidObjId);
+        RouteApi api = RouteApi::attach(node);
+        if (!api.attached()) return;
+        hooks_->interfaces = api.interfaces().size();
+        hooks_->routes = api.routes().size();
+        hooks_->connected_route =
+            api.fib().find(netaddr::Ipv4Prefix::parse("10.0.1.0/24").value()) != nullptr;
+    }
+
+    std::shared_ptr<RoutingStubHooks> hooks_;
+    std::string name_;
+    netlab::process::FsmDef def_;
+};
+
+// Puts a stub for `protocol` into `node` of `topo`.
+std::shared_ptr<RoutingStubHooks> add_routing_stub(Topology& topo, const std::string& node,
+                                                   const std::string& protocol) {
+    auto hooks = std::make_shared<RoutingStubHooks>();
+    const std::string model = "ip_routing_stub_" + node + "_" + protocol;
+    (void)topo.net().models().add(model, [hooks, protocol] {
+        return std::unique_ptr<netlab::process::Process>(std::make_unique<RoutingStub>(hooks, protocol));
+    });
+    netlab::process::ModuleAttrs attrs;
+    attrs.process_model = model;
+    (void)topo.net().add_module(topo.node(node).node, protocol, netlab::process::ModuleKind::Processor, attrs);
+    return hooks;
+}
+
+}  // namespace
+
+TEST_CASE("IP wakes the routing protocols its interfaces name, once, with the table ready") {
+    // Spec 6.5. The contract routing_api.hpp documents used to be unimplemented: nothing ever
+    // sent the wake-up interrupt, so a wave-4 protocol had no defined moment at which the
+    // interface table and the connected routes existed.
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    r.interfaces[0].routing_protocols = rte_proto_bit::ospf | rte_proto_bit::rip;
+    // EIGRP is named too but has no process registered, which must not stop the others.
+    r.interfaces[1].routing_protocols = rte_proto_bit::isis | rte_proto_bit::eigrp;
+    topo.add("R", r);
+    auto ospf = add_routing_stub(topo, "R", "ospf");
+    auto rip = add_routing_stub(topo, "R", "rip");
+    auto isis = add_routing_stub(topo, "R", "isis");
+    REQUIRE(topo.run(sec(2)).has_value());
+
+    for (const auto& h : {ospf, rip, isis}) {
+        CHECK(h->wakes == 1);
+        CHECK(h->code == kCodeRoutingWakeOperate);
+        CHECK(h->at == SimTime{});                 // during initialisation, at time 0
+        CHECK(h->interfaces == 3);                 // two physical plus the loopback
+        CHECK(h->connected_route);                 // the connected routes are already there
+        CHECK(h->routes >= 4);                     // two connected plus two Local /32
+    }
+    // The wake-up order is the bit order of spec 6.5: IS-IS, EIGRP, BGP, OSPF, IGRP, RIP.
+    const ModuleData* rd = topo.data("R");
+    REQUIRE(rd != nullptr);
+    CHECK(rd->woken_routing_protocols == std::vector<std::string>{"isis", "ospf", "rip"});
+}
+
+TEST_CASE("a node that imports its forwarding table stalls the routing protocols instead") {
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0")});
+    r.interfaces[0].routing_protocols = rte_proto_bit::ospf;
+    r.import_routing_table = true;
+    topo.add("R", r);
+    auto ospf = add_routing_stub(topo, "R", "ospf");
+    REQUIRE(topo.run(sec(2)).has_value());
+    CHECK(ospf->wakes == 1);
+    CHECK(ospf->code == kCodeRoutingWakeImport);
+}
+
+TEST_CASE("a host runs no routing protocol even when an interface names one") {
+    Topology topo;
+    NodeIpConfig h = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    h.interfaces[0].routing_protocols = rte_proto_bit::ospf;
+    topo.add("H", h);
+    auto ospf = add_routing_stub(topo, "H", "ospf");
+    REQUIRE(topo.run(sec(2)).has_value());
+    CHECK(ospf->wakes == 0);
+    CHECK(topo.data("H")->woken_routing_protocols.empty());
+}
+
+TEST_CASE("CAR profiles follow the configuration row, not the interface-table index") {
+    // Regression: an interface row whose address does not parse contributes no table entry, and
+    // the CAR loop indexed the configuration with the TABLE index, so every policer after such a
+    // row landed on the wrong interface and the last one was lost altogether.
+    Topology topo;
+    CarProfile drop_all;
+    drop_all.name = "DropAll";
+    CarClass c;
+    c.match = {MatchRule{MatchKind::Any, 0, {}}};
+    c.average_rate = 0;
+    c.conform_burst = 0;
+    c.excess_burst = 0;
+    c.conform_action = CarAction::Transmit;
+    c.exceed_action = CarAction::Drop;
+    drop_all.classes = {c};
+
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("not an address", "255.255.255.0"),
+                             iface("10.0.3.1", "255.255.255.0")});
+    r.car_profiles = {drop_all};
+    r.interfaces[2].car_inbound = "DropAll";  // the third ROW, which is the second table entry
+    NodeIpConfig a = host({iface("10.0.1.2", "255.255.255.0")}, "10.0.1.1");
+    NodeIpConfig b = host({iface("10.0.3.2", "255.255.255.0")}, "10.0.3.1");
+    topo.add("R", r);
+    topo.add("A", a);
+    topo.add("B", b);
+    topo.connect("R", 0, "A", 0, SimTime::from_ms(1));
+    topo.connect("R", 2, "B", 0, SimTime::from_ms(1));
+
+    SendSpec from_a;  // arrives on the row-0 interface, which has no policer
+    from_a.at = 1.0;
+    from_a.dest = "10.0.3.2";
+    SendSpec from_b;  // arrives on the row-2 interface, whose policer drops everything
+    from_b.at = 2.0;
+    from_b.dest = "10.0.1.2";
+    topo.node("A").hooks->sends = {from_a};
+    topo.node("B").hooks->sends = {from_b};
+    REQUIRE(topo.run(sec(5)).has_value());
+
+    const ModuleData* rd = topo.data("R");
+    REQUIRE(rd != nullptr);
+    // The invalid row contributed no interface, so the table is IF0, IF2 and the loopback, and
+    // the policer sits on the row-2 interface (table index 1).
+    REQUIRE(rd->ifaces.size() == 3);
+    CHECK(rd->ifaces.at(1).config_row == 2);
+    CHECK(rd->car_in.count(1) == 1);
+    CHECK(rd->car_in.count(0) == 0);
+    // A's datagram crossed; B's was policed away on arrival.
+    CHECK(topo.node("B").hooks->rx.size() == 1);
+    CHECK(topo.node("A").hooks->rx.empty());
+    CHECK(rd->drops_by_reason.at(DropReason::CarPolicyViolation) == 1);
+}

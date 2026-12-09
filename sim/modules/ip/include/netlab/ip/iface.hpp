@@ -46,13 +46,17 @@ struct Iface {
     IfaceType type = IfaceType::Dumb;
     LowerLayer lower = LowerLayer::Unspecified;
     std::int32_t addr_index = 0;     // row in `Interface Information` = the record's major port
+    // Row of `Interface Information` this record was built from, or -1 for a logical interface.
+    // Rows with an unusable address contribute no record, so the table index and the row index
+    // part company and anything read from the configuration later must use this.
+    std::int32_t config_row = -1;
     std::int32_t out_strm = kPortNumInvalid;
     std::int32_t in_strm = kPortNumInvalid;
     bool link_up = true;             // link `condition`; no link => up
     double link_bandwidth = 0;       // bps, 0 = unknown
     double load_bps = 0;
     double reliability = 1.0;
-    std::uint32_t routing_protocols = 0;  // bit per RouteProto for `Routing Protocol(s)`
+    std::uint32_t routing_protocols = 0;  // `Routing Protocol(s)` bits, see rte_proto_bit
     IfaceQos qos{};
     std::int32_t slot_index = kIfaceInvalid;
 

@@ -536,3 +536,121 @@ TEST_CASE("a failed link loses what is transmitted into it") {
     CHECK(c.topo.stat_count("R2", stat_name::traffic_received) == 0);
     CHECK(c.topo.node("H2").hooks->rx.empty());
 }
+
+namespace {
+
+// Two routers whose static routes for 10.9.9.0/24 point at each other over a 1 ms link: every
+// datagram for that prefix bounces until its TTL runs out.
+struct TtlLoop {
+    Topology topo;
+    TtlLoop() {
+        NodeIpConfig r1 = router({iface("10.0.2.1", "255.255.255.0")});
+        r1.static_routes = {StaticRouteConfig{"10.9.9.0", "255.255.255.0", "10.0.2.2", 1}};
+        NodeIpConfig r2 = router({iface("10.0.2.2", "255.255.255.0")});
+        r2.static_routes = {StaticRouteConfig{"10.9.9.0", "255.255.255.0", "10.0.2.1", 1}};
+        topo.add("R1", r1);
+        topo.add("R2", r2);
+        topo.connect("R1", 0, "R2", 0, SimTime::from_ms(1));
+    }
+    // Sends one datagram with `ttl` at t = 1 s and runs to t = 2 s.
+    void send(std::int32_t ttl) {
+        SendSpec s;
+        s.at = 1.0;
+        s.dest = "10.9.9.9";
+        s.ttl = ttl;
+        topo.node("R1").hooks->sends = {s};
+        REQUIRE(topo.run(sec(2)).has_value());
+    }
+    std::uint64_t forwarded() const {
+        return topo.data("R1")->forwarded_packets + topo.data("R2")->forwarded_packets;
+    }
+    std::uint64_t loops() const {
+        auto count = [](const ModuleData* m) {
+            const auto it = m->drops_by_reason.find(DropReason::RoutingLoop);
+            return it == m->drops_by_reason.end() ? std::uint64_t{0} : it->second;
+        };
+        return count(topo.data("R1")) + count(topo.data("R2"));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("TTL expiry is tested before the decrement and never reads a stale sentinel") {
+    // Regression: the guard was `d.ttl -= 1; if (d.ttl == 0)`, so a TTL of 0 became -1 and was
+    // read as "unset" at the next hop (a fresh 32 hops), and anything below -1 circulated until
+    // the run ended and would eventually overflow the counter. Spec 9.6.
+    SECTION("an unset TTL gets the default 32 and dies after 32 hops") {
+        TtlLoop net;
+        net.send(kTtlUnset);
+        CHECK(net.forwarded() == 32);  // the origination plus 31 transits
+        CHECK(net.loops() == 1);
+    }
+    SECTION("TTL 5 survives exactly four transits") {
+        TtlLoop net;
+        net.send(5);
+        CHECK(net.forwarded() == 5);
+        CHECK(net.loops() == 1);
+    }
+    SECTION("TTL 1 dies at the first transit node") {
+        TtlLoop net;
+        net.send(1);
+        CHECK(net.forwarded() == 1);
+        CHECK(net.loops() == 1);
+    }
+    SECTION("TTL 0 dies at the first transit node instead of being refilled") {
+        TtlLoop net;
+        net.send(0);
+        CHECK(net.forwarded() == 1);
+        CHECK(net.loops() == 1);
+    }
+    SECTION("a negative TTL from the higher layer is refused and replaced by the default") {
+        TtlLoop net;
+        net.send(-2);
+        CHECK(net.forwarded() == 32);
+        CHECK(net.loops() == 1);
+    }
+    SECTION("a TTL above 255 is refused and replaced by the default") {
+        TtlLoop net;
+        net.send(100000);
+        CHECK(net.forwarded() == 32);
+        CHECK(net.loops() == 1);
+    }
+}
+
+TEST_CASE("the higher layer can force a datagram out one named interface") {
+    // Spec 8 step 13: an installed `ip_rte_req_v4` ICI bypasses the lookup. Without it the
+    // wave-4 protocols cannot send a hello out one interface; the ICI used to be built, carried
+    // and then discarded.
+    Topology topo;
+    NodeIpConfig r = router({iface("10.0.1.1", "255.255.255.0"), iface("10.0.2.1", "255.255.255.0")});
+    NodeIpConfig peer = host({iface("10.0.2.2", "255.255.255.0")}, "10.0.2.1");
+    topo.add("R", r);
+    topo.add("P", peer);
+    topo.connect("R", 1, "P", 0, SimTime::from_ms(1));
+
+    SendSpec forced;
+    forced.at = 1.0;
+    forced.dest = "10.0.9.9";  // no route anywhere
+    forced.out_intf = 1;
+    SendSpec unrouted = forced;
+    unrouted.at = 2.0;
+    unrouted.out_intf = kIfaceInvalid;
+    SendSpec bad = forced;
+    bad.at = 3.0;
+    bad.out_intf = 7;  // no such interface
+    topo.node("R").hooks->sends = {forced, unrouted, bad};
+    REQUIRE(topo.run(sec(5)).has_value());
+
+    const ModuleData* rd = topo.data("R");
+    const ModuleData* pd = topo.data("P");
+    REQUIRE(rd != nullptr);
+    REQUIRE(pd != nullptr);
+    // The forced datagram left over IF1 although nothing in the table matches 10.0.9.9...
+    CHECK(rd->forwarded_packets == 1);
+    CHECK(topo.stat_count("R", stat_name::traffic_sent) == 1);
+    CHECK(pd->drops_by_reason.at(DropReason::DroppedOnNonRoutingNode) == 1);
+    // ...the one without the ICI found no route...
+    CHECK(rd->drops_by_reason.at(DropReason::NoRouteToDestination) == 1);
+    // ...and an index that names no interface is refused rather than used.
+    CHECK(rd->drops_by_reason.at(DropReason::InvalidOutputInterface) == 1);
+}

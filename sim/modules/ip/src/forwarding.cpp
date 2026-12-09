@@ -308,6 +308,7 @@ ArrivalResult packet_arrival(ModuleData& md, packet::Packet& pk, std::int32_t in
     Dgram d = *maybe;
     const bool from_higher = instrm == md.instrm_from_ip_encap || instrm == kPortNumInvalid;
 
+    std::int32_t forced_out_iface = kIfaceInvalid;
     std::int32_t in_iface = kIfaceInvalid;
     if (!from_higher) {
         in_iface = md.ifaces.by_in_stream(instrm);
@@ -341,9 +342,19 @@ ArrivalResult packet_arrival(ModuleData& md, packet::Packet& pk, std::int32_t in
         rec.iface_index = md.ifaces.first_loopback();
         rec.in_iface_name = "Local";
         rec.force_fwd = md.lan_node;
+        // Spec 8 step 9: an `ip_rte_req_v4` ICI installed by the higher layer names the output
+        // interface this datagram must leave by (a routing protocol sending a hello out one
+        // named interface, or an IS-IS PDU).
+        if (const packet::Ici* req = op_intrpt_ici().value_or(nullptr);
+            req != nullptr && req->format() != nullptr && req->format()->name() == fmt_name::rte_req_v4) {
+            if (auto v = req->get_int("out_intf_index")) {
+                forced_out_iface = static_cast<std::int32_t>(*v);
+            }
+        }
         // The source node keeps the handle of its own hop statistic in the header so that the
         // destination can write it (spec 11 step 3).
-        if (d.src_hops_module == kInvalidObjId && !proto::is_routing_protocol(d.protocol) &&
+        if (d.src_hops_module == kInvalidObjId &&
+            !proto::is_routing_packet_ext(d.protocol, d.connection_class) &&
             d.protocol != proto::background) {
             d.src_hops_module = md.module;
         }
@@ -390,7 +401,32 @@ ArrivalResult packet_arrival(ModuleData& md, packet::Packet& pk, std::int32_t in
     // TTL default (spec 8 step 10).
     if (d.ttl == kTtlUnset) d.ttl = kDefaultTtl;
 
-    datagram_dest_get(md, d, rec);
+    if (forced_out_iface != kIfaceInvalid) {
+        // Spec 8 step 13: the lookup is bypassed, the next hop is the destination itself and the
+        // broadcast flag is set when the destination is the broadcast address of that
+        // interface's range (index -1 means "all interfaces", spec 9.1/9.4).
+        rec.dest = d.dest;
+        rec.next_hop = d.dest;
+        if (forced_out_iface == kIfaceAll) {
+            rec.out_iface = kIfaceAll;
+            rec.broadcast = true;
+            rec.dest_type = PktDestType::Broadcast;
+        } else if (!md.ifaces.valid(forced_out_iface)) {
+            (void)dgram_set(pk, d);
+            discard(md, pk, DropReason::InvalidOutputInterface);
+            return ArrivalResult::Dropped;
+        } else {
+            rec.out_iface = forced_out_iface;
+            rec.out_minor_port = 0;
+            const AddressRange* range = md.ifaces.range_containing(forced_out_iface, d.dest);
+            if (d.dest.is_limited_broadcast() || (range != nullptr && range->is_subnet_broadcast(d.dest))) {
+                rec.broadcast = true;
+                rec.dest_type = PktDestType::Broadcast;
+            }
+        }
+    } else {
+        datagram_dest_get(md, d, rec);
+    }
 
     if (rec.destroy_pkt) {
         const DropReason reason = rec.drop == DropReason::None ? DropReason::RoutingBlackhole : rec.drop;
@@ -446,12 +482,14 @@ void broadcast_procedure(ModuleData& md, packet::Packet pk) {
     }
     Dgram d = *maybe;
     if (rec->out_iface == kIfaceAll) {
-        if (d.ttl == kTtlUnset || d.ttl > 1) d.ttl = 1;
+        // Only an unset TTL is filled in; an all-interfaces broadcast whose TTL the higher layer
+        // chose keeps it (the clamp belongs to the subnet-directed branch below, spec 9.4).
+        if (d.ttl == kTtlUnset) d.ttl = 1;
         (void)dgram_set(pk, d);
         for (std::size_t k = 0; k < md.ifaces.size(); ++k) {
             const auto index = static_cast<std::int32_t>(k);
             const Iface& f = md.ifaces.at(index);
-            if (f.is_loopback() || f.status != IfaceStatus::Active || !f.link_up || !f.has_address) continue;
+            if (f.is_loopback() || f.status != IfaceStatus::Active || !f.has_address) continue;
             if (f.out_strm == kPortNumInvalid) continue;
             auto copy = op_pk_copy(pk);
             if (!copy) continue;
@@ -503,8 +541,10 @@ void interface_forward_direct(ModuleData& md, packet::Packet pk) {
     }
     Dgram d = *maybe;
     if (!rec->from_higher_layer && !rec->higher_layer) {
-        d.ttl -= 1;
-        if (d.ttl == 0) {
+        // Tested BEFORE the decrement and with a non-strict comparison: a header that arrives
+        // with a TTL of 1 or less has nothing left to spend, and `== 0` after the decrement let
+        // every value below 0 circulate for ever (and eventually overflow the counter).
+        if (d.ttl <= 1) {
             (void)dgram_set(pk, d);
             log_line(std::format("{}: discarding packet with expired TTL, destination {}", md.node_name,
                                  d.dest.to_string()));
@@ -512,6 +552,7 @@ void interface_forward_direct(ModuleData& md, packet::Packet pk) {
             discard(md, pk, DropReason::RoutingLoop);
             return;
         }
+        d.ttl -= 1;
     }
     if (rec->from_higher_layer && d.src.is_unspecified()) d.src = src_address_determine(md, *rec);
     if (md.ifaces.valid(rec->out_iface)) {
@@ -847,7 +888,9 @@ void deliver_to_higher_layer(ModuleData& md, packet::Packet pk) {
     // races on, so the sample set would depend on the partition count -- forbidden by
     // CONTRACT.md. We therefore write only the destination-local and the global series and
     // leave the source-side one empty (recorded as deviation 20.26 in the spec).
-    if (d.src_hops_module != kInvalidObjId && !proto::is_routing_protocol(d.protocol)) {
+    // The source node already applied the control-traffic predicate when it decided to store
+    // its statistic handle, so the presence of the handle is the whole test here.
+    if (d.src_hops_module != kInvalidObjId) {
         const double hops = static_cast<double>(kHopStatBase - d.ttl);
         (void)op_stat_write(md.stats.hops_dest, hops);
         (void)op_stat_write(md.stats.hops_global, hops);
