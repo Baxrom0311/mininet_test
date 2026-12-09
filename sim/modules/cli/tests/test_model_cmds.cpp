@@ -76,6 +76,21 @@ TEST_CASE("dump and pack error paths") {
     CHECK(run_cli({"dump", fake}).code == cli::ExitCode::BadModel);
 }
 
+TEST_CASE("a write that cannot be done is exit code 1, not a model error") {
+    TempDir tmp("model_write_fail");
+    const auto nlm = write_model(chain_model(), tmp / "chain.nlm");
+    const auto unwritable = (tmp / "no_such_dir" / "out.json").string();
+    const auto d = run_cli({"dump", nlm, "--out", unwritable});
+    CHECK(d.code == cli::ExitCode::Failed);
+    CHECK(d.err.find("cannot open for writing") != std::string::npos);
+
+    const auto json_path = (tmp / "chain.json").string();
+    write_model(chain_model(), json_path);
+    const auto p = run_cli({"pack", json_path, "--out", (tmp / "no_such_dir" / "out.nlm").string()});
+    CHECK(p.code == cli::ExitCode::Failed);
+    CHECK_FALSE(p.err.empty());
+}
+
 TEST_CASE("verify accepts a good model and reports counts") {
     TempDir tmp("verify_ok");
     const auto nlm = write_model(chain_model(), tmp / "chain.nlm");

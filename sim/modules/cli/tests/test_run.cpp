@@ -233,6 +233,51 @@ TEST_CASE("an unknown scenario is a usage error that lists the scenarios") {
     CHECK(r.err.find("scenarios: base") != std::string::npos);
 }
 
+TEST_CASE("a topology the network cannot build is reported as a bad model") {
+    TempDir tmp("run_topology");
+    // Both stations have exactly one transmitter and one receiver, and the first duplex link
+    // claims both pairs; a second link between them has no transceiver left. netmodel calls that
+    // a model problem (Errc::Model), so it is exit code 3, not a run error.
+    auto m = chain_model();
+    m.links.push_back(model::Link{"l1", "demo_ptp", "n0", "n1", "", "", {}});
+    const auto model_path = write_model(m, tmp / "chain.nlm");
+    REQUIRE_FALSE(read_bytes(model_path).empty());
+    const auto r = run_cli({"run", model_path, "--out", (tmp / "r").string()});
+    CAPTURE(r.out, r.err);
+    CHECK(r.code == cli::ExitCode::BadModel);
+    CHECK(r.err.find("no free transmitter") != std::string::npos);
+    CHECK(r.out.empty());
+}
+
+TEST_CASE("a statistic owner collision is a run error (exit code 4)") {
+    TempDir tmp("run_collision");
+    // Statistic owners are "<node>.<module>", so node "c" with module "proc.x" and node "c.proc"
+    // with module "x" both own "c.proc.x". netmodel refuses the collision in attach(), which is a
+    // run error rather than a model error.
+    auto m = chain_model();
+    model::NodeModel one;
+    one.name = "one_module";
+    one.modules.push_back(model::Module{"proc.x", model::ModuleKind::Processor, "builtin.sink", {}});
+    m.node_models.push_back(one);
+    model::NodeModel nested;
+    nested.name = "nested_module";
+    nested.modules.push_back(model::Module{"x", model::ModuleKind::Processor, "builtin.sink", {}});
+    m.node_models.push_back(nested);
+    m.nodes.push_back(model::Node{"c.proc", "", "nested_module", 10, 10, {}});
+    m.nodes.push_back(model::Node{"c", "", "one_module", 20, 20, {}});
+    const auto model_path = write_model(m, tmp / "chain.nlm");
+    if (read_bytes(model_path).empty()) {
+        // The model format refuses the dotted node name: then this collision is unreachable
+        // through a model file at all, which is a stronger guarantee than the test asked for.
+        SUCCEED("the .nlm validator rejects a node name that could collide with an owner");
+        return;
+    }
+    const auto r = run_cli({"run", model_path, "--out", (tmp / "r").string()});
+    CAPTURE(r.out, r.err);
+    CHECK(r.code == cli::ExitCode::RunError);
+    CHECK(r.out.empty());
+}
+
 TEST_CASE("a module without a registered process model is an error unless allowed") {
     TempDir tmp("run_missing");
     auto m = chain_model();

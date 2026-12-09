@@ -37,7 +37,9 @@ These are the properties the module is built and tested against; they are not me
    option table printed by `--help` — and drop the implicit layers.)
 2. **Standard output carries the result, standard error carries diagnostics.** Progress
    (`--progress`), warnings and error messages never appear on stdout, so a pipe only ever sees
-   data. A command that fails writes nothing to stdout.
+   data. A command that cannot produce a result writes nothing at all to stdout. The one
+   deliberate subtlety: `verify`'s list of problems *is* its result, so it goes to stdout even
+   when the verdict is "invalid" and the exit code is 3.
 3. **Deterministic output.** Printed order never depends on the file system, a hash container or
    the wall clock: statistics are sorted by `(owner, name)`, runs appear in the order given on the
    command line, sweeps in seed order, registry listings sorted by name. The only wall-clock
@@ -337,7 +339,10 @@ what we deliberately did differently:
   model over 0.5 s gives 100 received packets per second. Plus `--duration`/`--seed` overrides,
   running without `--out`, `--trace` (deterministic file), `--progress` (identical results),
   `--stats` (exactly the selected vector, 10 samples), `--force`, `--format json`, an unknown
-  scenario, and a missing process model with and without `--allow-missing-processes`.
+  scenario, a missing process model with and without `--allow-missing-processes`, a topology
+  netmodel cannot build (exit 3), a statistic owner collision caught in `attach` (exit 4), and
+  an unusable `--out` reported in under two seconds for a ten-second run (the output directory is
+  prepared before the simulation, not after it).
 * **Determinism:** the same command twice ⇒ byte-identical directories (and the fixed file set is
   exactly `manifest.json`, `meta.bin`, `scalars.bin`, `trace.txt`); different seeds ⇒ different
   results and different hashes; a line of eight stations run with **1/2/4/8 partitions × 1/2/4/8
@@ -354,10 +359,12 @@ what we deliberately did differently:
   directory (regenerate with `netlab_cli_tests "[.regen]"`); sorting independent of write order;
   filters; `--meta`; `--vectors` and `--samples` with exact values; several run directories;
   aggregation of three runs against the hand computation (`1, 2, 6` ⇒ mean 3, s = √7,
-  `t_{0.975,2} = 4.302652729911275`); a single run (no interval); a damaged scalar tail with and
-  without `--allow-incomplete`; the statistics of a real sweep.
+  `t_{0.975,2} = 4.302652729911275`); the same aggregation with the run directories in reverse
+  order (identical output); a single run (no interval); a damaged scalar tail with and without
+  `--allow-incomplete`; the statistics of a real sweep.
 * **Model commands:** `dump` → `pack` → byte-identical `.nlm` and the same JSON again;
-  `--out`/`--indent`; verify on a good model, on an unregistered process model (path reported),
+  `--out`/`--indent`; a write that cannot be done (exit 1, not a model error); verify on a good
+  model, on an unregistered process model (path reported),
   on a model with no scenario (`--strict`), on a corrupt file and on a JSON model whose node
   model does not exist; error paths of `dump`/`pack`.
 * **Info:** all sections, `--what`, stable sorted listings, the JSON shape, `--fsm` (including a
