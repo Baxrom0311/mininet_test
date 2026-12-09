@@ -417,6 +417,9 @@ KpStatus ProcessorModule::deliver_now(ProcessorModule& dest, Interrupt in, packe
     auto ctx2 = kctx_->rebind(dest.kid_);
     if (!ctx2) return kp_fail(KpError::CrossPartition);
     in.time = kctx_->now();
+    // Every synchronous delivery runs while this module is suspended inside the call, so the
+    // ICI it installed is still live and the receiver may answer through it (op_intrpt_ici_mut).
+    if (installed_ici_) in.ici_owner = self_;
     const int index = in.type == IntrptType::Stat ? in.stat : in.strm;
     // A disabled interrupt is not delivered, but a packet still belongs in the input stream (the
     // destination reads it later with op_pk_get); anything else loses it.

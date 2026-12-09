@@ -151,6 +151,13 @@ KpResult<int> op_intrpt_stat();    // WrongInterrupt unless Stat
 KpResult<double> op_intrpt_stat_value();  // our addition: value carried by a Stat interrupt
 KpResult<ObjId> op_intrpt_source();
 KpResult<const packet::Ici*> op_intrpt_ici();  // nullptr when none
+// The current interrupt's ICI, writable, for the synchronous request/status idiom: a receiver of
+// op_intrpt_force_remote (or of a forced send / op_pk_deliver_forced / op_strm_access) writes
+// its answer into the very ICI the caller installed, and the caller reads it back when the call
+// returns. KpError::NotFound for a scheduled interrupt, whose ICI is only a snapshot, and for an
+// interrupt that carries no ICI. Reads of the answer must also go through this pointer: the
+// snapshot op_intrpt_ici() returns keeps the values the ICI had when the call started.
+KpResult<packet::Ici*> op_intrpt_ici_mut();
 KpResult<void*> op_intrpt_state_ptr_get();
 KpResult<Evhandle> op_intrpt_schedule_self(SimTime at, int code);
 KpResult<Evhandle> op_intrpt_schedule_self(double at_seconds, int code);

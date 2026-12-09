@@ -30,6 +30,13 @@ struct Interrupt {
     int stat = -1;                 // input statistic index (Stat)
     ObjId source = kInvalidObjId;  // module (or node for fail/recover) that caused it
     std::optional<packet::Ici> ici;
+    // Module whose installed-ICI slot still holds the very ICI this interrupt carries, set only
+    // for a synchronous same-partition delivery (op_intrpt_force_remote, a forced send,
+    // op_pk_deliver_forced). While such a delivery runs, the installer is suspended inside the
+    // call, so the receiver may write into that ICI and the installer reads the answer back when
+    // the call returns - the synchronous request/status idiom of op_intrpt_force_remote.
+    // kInvalidObjId for a scheduled interrupt, whose `ici` is a snapshot.
+    ObjId ici_owner = kInvalidObjId;
     SimTime time{};
     double stat_value = 0;           // Stat
     void* state = nullptr;           // op_ev_state_install / op_intrpt_state_ptr_get (non-owning)

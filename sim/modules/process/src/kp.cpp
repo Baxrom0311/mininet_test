@@ -232,6 +232,17 @@ KpResult<const packet::Ici*> op_intrpt_ici() {
     if (!in) return kp_fail(KpError::NoContext);
     return in->ici ? &*in->ici : nullptr;
 }
+KpResult<packet::Ici*> op_intrpt_ici_mut() {
+    NETLAB_KP_CTX(m);
+    const Interrupt* in = m->current_interrupt();
+    if (!in) return kp_fail(KpError::NoContext);
+    if (in->ici_owner == kInvalidObjId) return kp_fail(KpError::NotFound);
+    ProcessorModule* owner = m->network().module(in->ici_owner);
+    if (!owner) return kp_fail(KpError::NotFound);
+    packet::Ici* ici = owner->installed_ici_mut();
+    if (!ici) return kp_fail(KpError::NotFound);
+    return ici;
+}
 KpResult<void*> op_intrpt_state_ptr_get() {
     NETLAB_KP_CTX(m);
     const Interrupt* in = m->current_interrupt();

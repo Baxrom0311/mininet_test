@@ -195,6 +195,9 @@ public:
     bool executing() const { return kctx_ != nullptr; }
     void install_ici(std::optional<packet::Ici> ici) { installed_ici_ = std::move(ici); }
     const std::optional<packet::Ici>& installed_ici() const { return installed_ici_; }
+    // The installed ICI, writable: the receiver of a synchronous delivery answers through it
+    // (see Interrupt::ici_owner). nullptr when nothing is installed.
+    packet::Ici* installed_ici_mut() { return installed_ici_ ? &*installed_ici_ : nullptr; }
     void install_state(void* s) { installed_state_ = s; }
     void* installed_state() const { return installed_state_; }
     Evhandle current_evhandle() const;
