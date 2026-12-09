@@ -30,7 +30,8 @@ add_executable(netlab_rtesupport_tests
     tests/test_processes.cpp
     tests/test_attributes.cpp
     tests/test_determinism.cpp
-    tests/test_acceptance.cpp)
+    tests/test_acceptance.cpp
+    tests/test_regressions.cpp)
 target_include_directories(netlab_rtesupport_tests PRIVATE tests)
 target_link_libraries(netlab_rtesupport_tests PRIVATE netlab_rtesupport Catch2::Catch2WithMain)
 add_test(NAME netlab_rtesupport_tests COMMAND netlab_rtesupport_tests)

@@ -349,8 +349,35 @@ void CommonRouteTable::run_recheck(Family f) {
     }
 }
 
+void CommonRouteTable::detach_shared_hops(const RouteEntry& going) {
+    // A default-network candidate whose resolver is leaving the tree becomes unresolved again. It
+    // keeps no copy of the hops it is losing: its own next-hop list is empty, which is what makes
+    // an unresolved candidate unusable for forwarding.
+    for (std::size_t i = 0; i < resolved_defaults_.size();) {
+        RouteEntry* cand = resolved_defaults_[i];
+        if (cand->hop_share != &going) {
+            ++i;
+            continue;
+        }
+        resolved_defaults_.erase(resolved_defaults_.begin() + static_cast<std::ptrdiff_t>(i));
+        cand->hop_share = nullptr;
+        cand->admin_distance = kAdminDistanceInfinity;
+        unresolved_defaults_.push_back(cand);
+        // The gateway is NOT recomputed here: `resolved_routes_check`, which runs at the point of
+        // the withdrawal where the real model recomputes it, does that and writes the stamp.
+        defaults_dirty_ = true;
+    }
+    // Belt and braces: a candidate that is on neither list must not keep the pointer either.
+    for (auto& owned : default_storage_) {
+        if (owned->hop_share == &going) owned->hop_share = nullptr;
+    }
+}
+
 void CommonRouteTable::resolved_routes_check(const RouteEntry& going) {
-    if (cfg_.vrf) return;
+    if (cfg_.vrf) {
+        defaults_dirty_ = false;
+        return;
+    }
     if (going.flag(entry_flag::kStatic) && static_table_ != nullptr) {
         for (Family f : {Family::Ipv4, Family::Ipv6}) {
             auto& resolved = static_table_->resolved(f);
@@ -369,7 +396,11 @@ void CommonRouteTable::resolved_routes_check(const RouteEntry& going) {
         std::vector<RouteEntry*> demote;
         for (RouteEntry* cand : resolved_defaults_) {
             if (cand->is_default_network()) {
-                if (cand->hop_share == &going || !resolvable_without_default(Address::v4(cand->dest_prefix.a4))) {
+                // `detach_shared_hops` has already demoted a candidate whose resolver left the
+                // tree, so a candidate still on the resolved list either kept its resolver or
+                // never had one; the latter is unusable and demoted here.
+                if (cand->hop_share == nullptr ||
+                    !resolvable_without_default(Address::v4(cand->dest_prefix.a4))) {
                     demote.push_back(cand);
                 }
                 continue;
@@ -384,7 +415,16 @@ void CommonRouteTable::resolved_routes_check(const RouteEntry& going) {
             cand->hop_share = nullptr;
             unresolved_defaults_.push_back(cand);
         }
-        if (!demote.empty()) gateway_of_last_resort_update();
+        if (!demote.empty() || defaults_dirty_) {
+            defaults_dirty_ = false;
+            gateway_of_last_resort_update();
+        }
+    }
+    // A candidate demoted by `detach_shared_hops` has to be accounted for even when the entry
+    // that left the tree carried neither flag.
+    if (defaults_dirty_) {
+        defaults_dirty_ = false;
+        gateway_of_last_resort_update();
     }
 }
 

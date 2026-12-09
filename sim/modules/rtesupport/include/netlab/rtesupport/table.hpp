@@ -482,6 +482,8 @@ private:
     void default_network_route_update(const RouteEntry& resolver);
     void unresolved_routes_check(Family f, const RouteEntry& fresh);
     void resolved_routes_check(const RouteEntry& going);
+    // Before an entry is destroyed: no default-network candidate may keep a pointer into it.
+    void detach_shared_hops(const RouteEntry& going);
     bool resolvable_without_default(const Address& a) const;
     void drop_default_candidate(RouteEntry* cand);
 
@@ -514,6 +516,9 @@ private:
     std::vector<RouteEntry*> unresolved_defaults_;
     RouteEntry* golr_ = nullptr;
     RouteEntry* bdr_ = nullptr;
+    // Set by `detach_shared_hops` when it demoted a candidate, so that the gateway is recomputed
+    // (and the stamp written) at the point in the withdrawal where the real model recomputes it.
+    bool defaults_dirty_ = false;
 
     StaticRouteTable* static_table_ = nullptr;
 

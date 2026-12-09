@@ -177,6 +177,10 @@ RouteEntry* CommonRouteTable::tree_insert(const Prefix& prefix, std::unique_ptr<
 }
 
 void CommonRouteTable::tree_erase(const Prefix& prefix) {
+    // The single choke point through which an entry leaves a tree, and therefore the only safe
+    // place to break the pointers into it: a default-network candidate borrows its resolver's
+    // next-hop list by pointer (spec 10.4), so it must be demoted BEFORE the resolver is freed.
+    if (const RouteEntry* e = lookup_exact(prefix); e != nullptr) detach_shared_hops(*e);
     if (prefix.family == Family::Ipv4) {
         (void)t4_.erase(prefix.masked().as_v4());
     } else {
