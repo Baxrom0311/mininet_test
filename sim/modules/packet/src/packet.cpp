@@ -18,6 +18,7 @@ struct Packet::Body {
     std::optional<std::uint64_t> abstract;
     std::optional<Packet> payload;
     std::optional<Ici> ici;
+    Attrs attrs;
     bool tracing = false;
     std::vector<TraceEntry> trace;
 };
@@ -51,6 +52,11 @@ PacketId Packet::parent_id() const { return body_->parent; }
 SimTime Packet::creation_time() const { return body_->ctime; }
 const std::shared_ptr<const Format>& Packet::format() const { return body_->rec.format(); }
 const Record& Packet::rec() const { return body_->rec; }
+const Attrs& Packet::attrs() const { return body_->attrs; }
+Attrs& Packet::attrs_mut() {
+    detach();
+    return body_->attrs;
+}
 Record& Packet::rec_mut() {
     detach();
     return body_->rec;

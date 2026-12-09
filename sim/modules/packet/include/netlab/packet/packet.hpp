@@ -37,6 +37,20 @@ struct TraceEntry {
     std::string what;
 };
 
+inline constexpr std::uint64_t kNoOwner = ~std::uint64_t{0};  // Attrs::stamp_owner / creator unset
+
+// Attributes the simulator keeps with a packet rather than in its fields: the scheduling
+// priority, the last stamp (time + the module that stamped it) and the creating module.
+// A copy shares them (same logical packet); clone() keeps them with the new identity.
+struct Attrs {
+    double priority = 0;
+    SimTime stamp_time{};
+    SimTime queue_time = SimTime::max();  // when a queue last took it in (max = never queued)
+    std::uint64_t stamp_owner = kNoOwner;
+    std::uint64_t creator = kNoOwner;
+    bool operator==(const Attrs&) const = default;
+};
+
 // Packet = cheap copy-on-write handle. Copies share one immutable body; the first mutation of a
 // shared body detaches a private copy (recursively for the encapsulated payload).
 //
@@ -80,6 +94,10 @@ public:
     Packet* payload_mut();                // detaches this layer; nullptr if none
     std::optional<Packet> decapsulate();  // removes and returns the payload
     std::size_t depth() const;            // number of nested payload layers below this one
+
+    // Simulator-side attributes (priority, stamp, creator).
+    const Attrs& attrs() const;
+    Attrs& attrs_mut();  // detaches if shared
 
     // ICI.
     void set_ici(Ici ici);
