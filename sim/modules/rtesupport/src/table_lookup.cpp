@@ -182,6 +182,41 @@ LookupResult CommonRouteTable::lookup_recursive(const Address& dest, const Unifo
             r.steps = step + 1;
             return r;
         }
+        // The route entry is part of our result, so the recursion takes the model's
+        // "entry was asked for" branch: it stops at an entry whose (capped) next hops are ALL
+        // directly connected, so that the caller can load-balance over all of them, and
+        // otherwise follows the FIRST hop that is not -- in list order, with no random draw
+        // (spec 9.5).
+        if (const RouteEntry* e = hit.entry; e != nullptr) {
+            const std::size_t n = hop_count(*e);
+            if (n == 0) {
+                r = hit;
+                r.found = false;
+                r.steps = step + 1;
+                return r;
+            }
+            if (n > 1) {
+                const NextHop* unresolved = nullptr;
+                for (std::size_t i = 0; i < n; ++i) {
+                    const NextHop* h = hop_get(*e, i);
+                    if (h == nullptr) continue;
+                    if (!(h->port.is_real() || iface_skips_connectivity_check(h->port.iface))) {
+                        unresolved = h;
+                        break;
+                    }
+                }
+                if (unresolved == nullptr) {
+                    // Every eligible hop is directly connected: return the entry untouched.
+                    r = hit;
+                    r.steps = step + 1;
+                    return r;
+                }
+                // Only the next-hop address is replaced. The port info stays the one the inner
+                // lookup wrote for the hop IT picked, which is what the real model leaves in
+                // place -- and which is why the test below can still end the recursion here.
+                hit.next_hop = unresolved->next_hop.valid() ? unresolved->next_hop : target;
+            }
+        }
         r = hit;
         r.steps = step + 1;
         if (hit.port.is_real() || iface_skips_connectivity_check(hit.port.iface)) return r;

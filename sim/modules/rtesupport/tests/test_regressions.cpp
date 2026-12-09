@@ -768,4 +768,79 @@ TEST_CASE("regression: a rejected insertion writes no simulation-log entry") {
     CHECK(f.logs().empty());
 }
 
+TEST_CASE("regression: the recursive lookup's multi-next-hop branch") {
+    // The recursion stops at an entry whose capped hops are all directly connected, so the
+    // caller can load-balance over all of them; otherwise it follows the FIRST hop that is not,
+    // in list order and with no random draw (spec 9.5).
+    Fixture f;
+    f.add_local(0, "10.0.0.0", 24);
+    f.table().set_usage_threshold(-1);
+    std::size_t draws = 0;
+    const Uniform u = [&draws](double limit) {
+        ++draws;
+        return 0.99 * limit;  // the LAST hop, so following the first unresolved one is visible
+    };
+
+    SECTION("every hop resolved: the entry is returned for load balancing") {
+        REQUIRE(f.install(p4("172.16.0.0", 16), h4("10.0.0.2"), RouteProto::Rip, 120, 1).ok);
+        REQUIRE(f.install(p4("172.16.0.0", 16), h4("10.0.0.3"), RouteProto::Rip, 120, 1).ok);
+        const LookupResult r = f.table().lookup_recursive(h4("172.16.5.5"), u);
+        REQUIRE(r.found);
+        CHECK(r.steps == 1);
+        REQUIRE(r.entry != nullptr);
+        CHECK(r.entry->dest_prefix == p4("172.16.0.0", 16).masked());
+        CHECK(f.table().hop_count(*r.entry) == 2);
+    }
+
+    SECTION("two unresolved hops: the recursion follows the FIRST one, not the drawn one") {
+        // Both hops point at addresses no interface covers, and each is resolved by its own
+        // route. The draw picks the LAST hop; the recursion must still follow the first.
+        auto add_hop = [&f](std::string_view hop_addr) {
+            AddRequest hop;
+            hop.prefix = p4("172.16.0.0", 16);
+            hop.next_hop = h4(hop_addr);
+            hop.metric = 1;
+            hop.proto = routeproc_id(RouteProto::Rip);
+            hop.admin_distance = 120;
+            return f.table().add(hop).outcome;
+        };
+        REQUIRE(add_hop("192.0.2.9") == AddOutcome::Created);
+        REQUIRE(add_hop("198.51.100.9") == AddOutcome::HopAdded);
+        REQUIRE(f.install(p4("192.0.2.0", 24), h4("10.0.0.7"), RouteProto::Ospf, 110, 1).ok);
+        REQUIRE(f.install(p4("198.51.100.0", 24), h4("10.0.0.8"), RouteProto::Ospf, 110, 1).ok);
+        const RouteEntry* e = f.table().find(p4("172.16.0.0", 16));
+        REQUIRE(e != nullptr);
+        REQUIRE(e->next_hop_list.size() == 2);
+        REQUIRE_FALSE(e->next_hop_list[0].port.is_real());
+        REQUIRE_FALSE(e->next_hop_list[1].port.is_real());
+
+        const LookupResult r = f.table().lookup_recursive(h4("172.16.5.5"), u);
+        REQUIRE(r.found);
+        CHECK(r.steps == 2);
+        // The first hop's resolver, not the drawn second hop's.
+        CHECK(r.next_hop == h4("10.0.0.7"));
+        CHECK(r.port.iface == 0);
+    }
+
+    SECTION("a resolved hop before an unresolved one keeps the picked hop's port info") {
+        // The model replaces only the next-hop ADDRESS and leaves the port info the inner lookup
+        // wrote for the hop it picked, so a drawn hop that is directly connected ends the
+        // recursion with the first unresolved hop's address and the drawn hop's interface. The
+        // quirk is reproduced deliberately.
+        REQUIRE(f.install(p4("172.16.0.0", 16), h4("10.0.0.2"), RouteProto::Rip, 120, 1).ok);
+        AddRequest hop;
+        hop.prefix = p4("172.16.0.0", 16);
+        hop.next_hop = h4("192.0.2.9");
+        hop.metric = 1;
+        hop.proto = routeproc_id(RouteProto::Rip);
+        hop.admin_distance = 120;
+        REQUIRE(f.table().add(hop).outcome == AddOutcome::HopAdded);
+        const LookupResult r = f.table().lookup_recursive(h4("172.16.5.5"), Fixture::fixed(0.0));
+        REQUIRE(r.found);
+        CHECK(r.steps == 1);
+        CHECK(r.next_hop == h4("192.0.2.9"));
+        CHECK(r.port.iface == 0);
+    }
+}
+
 }  // namespace netlab::rtesupport::testing

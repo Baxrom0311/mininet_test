@@ -1317,11 +1317,41 @@ A route whose next hop is not directly connected ("recursive route": the classic
 route whose next hop is learned from an IGP) is resolved by repeating the lookup on the next hop
 until the port info names a real interface. The recursion carries the *lookup index* so that each
 level gets its own cache entry. The limits are a loop check (the same next hop seen twice) and a
-maximum lookup index of 14, i.e. at most 15 resolution steps; exceeding either logs an "invalid
-routing table" entry and fails the lookup. VERIFIED [spec-ip-icmp 13.3, which I re-checked against
-the recursive-lookup function for this spec]. A 0/0 route cannot take part in the resolution,
-because the default is only reachable through the tree-miss branch of 9.1 and the resolution
-explicitly rejects a default entry (section 10.2).
+maximum lookup index of 14, i.e. at most 15 resolution steps; exceeding either logs the
+recursive-lookup entry of section 20 and fails the lookup. VERIFIED [spec-ip-icmp 13.3, which I
+re-checked against the recursive-lookup function for this spec]. A 0/0 route cannot take part in
+the resolution, because the default is only reachable through the tree-miss branch of 9.1 and the
+resolution explicitly rejects a default entry (section 10.2).
+
+The function's own header states the rule the earlier draft of this section missed: *"unless the
+route entry itself is asked, the next hop returned is guaranteed to be directly connected; if the
+route entry itself is asked, the recursion runs until a route with either a directly connected
+next hop **or multiple next hops** is encountered."* When the caller asks for the entry, each level
+additionally does this:
+
+```
+n = hop_num(table, entry)                        # the CAPPED count of 9.3
+if n == 0: return FAILURE
+if n > 1:
+    find the first i in 0 .. n-1 whose hop's port info is NOT defined   # list order, no draw
+    if there is none:
+        return SUCCESS with the entry            # every hop is on-link: the caller load-balances
+    *next_hop = hop(i).next_hop                  # only the ADDRESS is replaced
+# then the ordinary test: if *port_info is defined, return SUCCESS
+```
+
+VERIFIED [ip_cmn_rte_table.ex.c, the recursive-lookup function's multi-next-hop branch and its own
+comment: *"we are not returning any directly connected next hop present in this entry because
+there is no way to tell the calling function that only one/some of the next hops must be used"*].
+Two details that change results:
+
+* the hop the recursion follows is the **first** unresolved one in list order, not the one the
+  level's own weighted draw picked, so the resolution can end somewhere else entirely;
+* only the next-hop *address* is replaced. The port info is still the one the level's lookup wrote
+  for the hop **it** picked, so if that hop happened to be directly connected the recursion ends
+  right there and returns the first unresolved hop's address beside the picked hop's interface.
+  That is a defect of the original, but it is not switchable here: it is the only behaviour, and a
+  caller that wants a guaranteed-connected next hop asks for the next hop instead of the entry.
 
 ---------------------------------------------------------------------------------------------------
 
