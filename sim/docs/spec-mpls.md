@@ -445,10 +445,19 @@ TTL rules, all VERIFIED `[mgr.c]`:
 1. On a **push onto an existing stack** the new entry inherits the TTL of the entry that was on top
    (not the IP TTL), then decrements. On a push onto an empty stack it inherits the IP TTL, then
    decrements.
-2. On a **pop** the popped entry's TTL is captured *before* its own decrement, and that captured
-   value is written either into the IP header (stack became empty) or into the new top entry, which
-   is then decremented again. A pop therefore consumes **two** label-TTL decrements when labels
-   remain below and one when the stack empties. Section 23 records this as a deviation.
+2. On a **pop** the popped entry's TTL is captured *before* its own decrement (`temp_ttl`), the
+   popped entry is then decremented and tested, and `temp_ttl` — the **un**decremented value — is
+   what propagates:
+   - labels remain below: the new top entry is set to `temp_ttl` and then decremented once, so the
+     observable label TTL falls by exactly 1 per pop;
+   - the stack empties: the IP TTL is set to `temp_ttl` with **no** decrement at all, so a packet
+     leaving the MPLS domain keeps the TTL the last label carried.
+
+   The popped entry's own decrement therefore never reaches the packet; it only feeds the drop
+   test, which means the same value is tested twice (once as `temp_ttl - 1` on the discarded entry
+   and once as `temp_ttl - 1` on the new top). The consequence our port must reproduce: a pop that
+   empties the stack **does not decrement anything**, and a packet whose last label had TTL 1 is
+   dropped even though the stack is about to empty. Section 23 records this as a deviation.
 3. On a **swap** only the top entry's TTL is decremented; the IP TTL is untouched.
 4. The IP TTL is restored from the label only on the pop that empties the stack.
 5. The drop test is `<= 0`, not `== 0`, and it is applied to both the IP TTL and the top label TTL
@@ -3336,9 +3345,10 @@ compare.
 3. Penultimate-hop popping is encoded as "the NHLFE's outgoing label is 3" rather than as an
    implicit-null advertisement with its own semantics; label 3 is used both as the advertised null
    label and as the fast-reroute dummy label. VERIFIED `[h.mpls] [lspmgr.c] [rsvp.c]`.
-4. A pop spends **two** label-TTL decrements when labels remain below it (section 3.4 rule 2).
-   RFC 3443 has the label TTL decremented once per hop. This is a genuine arithmetic artefact; our
-   port copies it, and acceptance test 6 pins the number.
+4. A pop that **empties** the stack performs no TTL decrement at all: the popped label's
+   undecremented TTL is written straight into the IP header, although the drop test was applied to
+   that value minus one (section 3.4 rule 2). RFC 3443's uniform model decrements once per hop in
+   both directions. Our port copies OPNET; acceptance test 7 pins both halves.
 5. Labels are allocated as a strictly increasing integer from 16 upwards per label space, with a
    LIFO free list; there is no platform label range and no label block management. VERIFIED
    `[lib.c]`.
@@ -3593,8 +3603,10 @@ LSPs and with explicit routes whose hops are all strict.
 ## 25. Acceptance tests
 
 Each test states the expected number, not a direction. "Our" means the NetLab implementation.
-Tests 1–20 need no reference capture; 21–31 are either reference comparisons or need a live-OPNET
-observation first (marked).
+Tests 1 to 37 are self-contained: they need no reference capture and can be written before any
+OPNET run, except tests 21 and 24, which are marked because they depend on an open question in
+section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.ref`
+(`sim/docs/validation.md`).
 
 **Label information base**
 
@@ -3605,21 +3617,30 @@ observation first (marked).
 3. **Freed labels are reused LIFO.** Allocate 16, 17, 18; free 17 then 18; allocate twice. Expect
    `18` then `17`, and the next allocation after that is `19`. (Section 4.2.)
 4. **FEC name format.** `fec_compute(tos=-1, protocol=6, src=10.0.0.1, dest=10.0.1.1,
-   src_port=-1, dest_port=80, in_iface=2)` returns exactly
-   `"-1#6#167772161#167772417#-1#80#2"`. (Section 5.1; the two integers are the big-endian IPv4
-   values 10.0.0.1 = 167772161 and 10.0.1.1 = 167772417.)
+   src_port=-1, dest_port=80, in_iface=2)` returns a seven-field `#`-separated string whose first,
+   second, fifth, sixth and seventh fields are exactly `-1`, `6`, `-1`, `80`, `2`, and whose third
+   and fourth fields are the two addresses printed as unsigned 32-bit decimals. With the
+   most-significant-octet-first interpretation that is exactly
+   `"-1#6#167772161#167772417#-1#80#2"`. (Section 5.1. The field order, the separator and the
+   `%u` formatting are VERIFIED; which octet order the stored `IpT_Address` uses is item 26.26, so
+   our implementation fixes one order, asserts it in this test, and the reference comparison of
+   test 38 confirms it — the choice only has to be *consistent*, because the string is never
+   parsed back.)
 5. **Null ranges become 0.** The same call with both address ranges null returns
    `"-1#6#0#0#-1#80#2"`.
 
 **Forwarding plane**
 
 6. **TTL accounting across a three-label stack.** A packet arrives with IP TTL 64 and a stack
-   whose top entry has TTL 10 and two entries below. Perform one POP at a node whose NHLFE has a
-   valid outgoing interface. Expect the new top entry's TTL to be exactly `8` (the popped entry's
-   TTL 10 is captured, written to the new top, then decremented once; the popped entry's own
-   decrement does not reach the packet) and the IP TTL still `64`. (Section 3.4 rule 2.)
-7. **TTL returns to IP only on the emptying pop.** A packet with IP TTL 64 and a single label of
-   TTL 10 is popped. Expect IP TTL exactly `10` and no shim-header field on the packet.
+   whose top entry has TTL 10 and two entries below (TTLs 11 and 12, which must be ignored).
+   Perform one POP at a node whose NHLFE has a valid outgoing interface. Expect the new top
+   entry's TTL to be exactly `9`, the entry below it still `12`, and the IP TTL still `64`.
+   (Section 3.4 rule 2.)
+7. **The emptying pop does not decrement, but still drops at 1.** A packet with IP TTL 64 and a
+   single label of TTL 10 is popped: expect IP TTL exactly `10` — not 9 — and no shim-header field
+   on the packet. The same packet with the single label's TTL set to `1`: expect it dropped with
+   the TTL notification and `0` packets forwarded, even though the pop would have emptied the
+   stack. (Section 3.4 rule 2.)
 8. **Packet size per label.** An IP datagram of 1000 bits gains exactly `32` bits per push:
    after one push `1032`, after two `1064`, after a pop back to `1032`. (Section 4.4.)
 9. **Push onto an existing stack inherits the label TTL.** Stack top TTL 7, IP TTL 64; push.
@@ -3653,11 +3674,11 @@ observation first (marked).
 17. **Adjacency key count.** After one hello from peer `R2` on interface 3, the adjacency table
     contains the *same* adjacency under exactly `5` keys, one of which is the string `"R2-3"`.
     (Section 8.4.)
-18. **Role selection.** On nodes named `R1` and `R2`: `R1` is Active and `R2` is Passive
-    (`strcmp("R2","R1") > 0` makes `R1` see a peer that sorts after it, hence Passive for the
-    *peer's* view — concretely, `role("R2")` evaluated on `R1` returns `Passive` and `role("R1")`
-    evaluated on `R2` returns `Active`). Exactly one TCP connect is attempted, by `R2`.
-    (Section 7.9. Note this inverts the intuitive reading; the test exists to pin it.)
+18. **Role selection.** On nodes named `R1` and `R2`, the node whose own name sorts *earlier* is
+    the **passive** one: on `R1`, `role("R2")` returns `Passive` because `strcmp("R2","R1") > 0`;
+    on `R2`, `role("R1")` returns `Active`. So `R1` is passive, `R2` is active, and exactly `1` TCP
+    connect is attempted, by `R2`. (Section 7.9. The test exists because the sense is the opposite
+    of the intuitive reading.)
 19. **Handshake message count.** Two LDP peers with keepalives disabled exchange exactly `2`
     Initialization messages and `2` KeepAlive messages before both sessions are `operational`, and
     the passive side reaches `operational` strictly before the active side. (Section 9.2.)
@@ -3876,4 +3897,16 @@ needs the live simulator. Each item says what would settle it.
     Parameters` attribute subtree exist; nothing in the data path reads them in the files examined.
 25. **Flow Analysis.** Several attribute descriptions refer to what Flow Analysis optimises; that
     is a separate static-analysis tool, not part of the discrete-event model, and is out of scope.
+
+**One more decoding uncertainty, called out separately because an acceptance test depends on it**
+
+26. **Which octet order the integer in a FEC name uses.** `mpls_fec_compute` formats the two
+    addresses with `%u` on an `IpT_Address` (section 5.1). The *format* — seven `#`-separated
+    fields, `%u` for the two addresses — is VERIFIED from the `sprintf` call. What is not verified
+    is whether the stored `IpT_Address` holds 10.0.0.1 as 167772161 (most significant octet first)
+    or as 16777226 (least significant octet first), because `ip_addr_v4.h` was not read. It does
+    not affect behaviour: the string is only ever used as a hash key and is never parsed back, so
+    any consistent choice works. It does affect test 4's literal, and it would affect a
+    byte-for-byte comparison of an exported FEC name against OPNET's. Settle it by reading
+    `ip_address_create` in `ip_addr_v4`, or by printing one FEC name in the VM.
 
