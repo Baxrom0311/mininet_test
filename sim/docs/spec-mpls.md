@@ -10,6 +10,14 @@ implementation must expose the same names.
 The reader is assumed to be an engineer implementing this on the NetLab process/FSM engine
 (`sim/docs/process.md`) without ever looking at OPNET.
 
+Clean-room note: the only strings reproduced verbatim are **identifiers** our implementation has to
+expose for a results comparison to mean anything — state, attribute, statistic, field, ICI and
+constant names, the short discard-reason labels that appear in IP's drop accounting
+(`"Dropped by MPLS (no NHLFE for FEC)"`, `"Null0 next hop"`, `"Routing Loop"`), and the error label
+`"Unknown LDP message type"`. Every log-message *body*, every code comment and every attribute
+description is summarised in our own words: where this document says what a message says, it is a
+paraphrase, and an implementer should write their own wording.
+
 ## Honesty convention
 
 Every claim carries one of:
@@ -722,9 +730,9 @@ parse_static_lsps():
             elif j == |hops| - 1:     build NHLFE as MplsC_Node_Type_Egress, then build the ILM
             else:                     build NHLFE as MplsC_Node_Type_Transit, then build the ILM
         if not name_found:
-            end the simulation with a fatal configuration error:
-              "Node '<node>' did not find its name in passing LSP '<lsp>'",
-              "Please Check Static MPLS Configuration"
+            end the simulation with a fatal configuration error whose first line names this node
+            and the LSP it could not find itself in, and whose second line tells the user to check
+            the static MPLS configuration
     return found_any
 ```
 
@@ -2365,8 +2373,8 @@ send_label_request(lsp, code):
                                      RSVPC_LSP_RETRY_ON_TIMER_EXPIRY,
                                      rsvp_start_lsp_switchover, lsp)
             statistics: Path messages sent += n
-        else: log "route not found: outgoing interface does not support the resource class"
-    else:   log "route not found: outgoing interface is invalid"
+        else: log "route not found", reason: the outgoing interface's resource class does not match
+    else:     log "route not found", reason: the outgoing interface is not a usable IP interface
 ```
 
 Two rules, VERIFIED `[rsvp.c]`: the path state's expiry is set to **one refresh interval**, not
@@ -2452,7 +2460,7 @@ at a transit LSR, on a Resv carrying outgoing_label:
     next_dest = ps.previous_hop                 # Resv retraces the Path, hop by hop
     (next_hop, out_intf_index) = unicast_route_query (next_dest)
     if next_dest != next_hop:
-        end the simulation: "RSVP next hop is not directly connected"
+        end the simulation with an error saying the RSVP next hop is not directly connected
     in_iface  = out_intf_index                  # the LSP's incoming interface
     out_iface = the interface this Resv arrived on
     rs.next_hop = next_dest
@@ -3124,11 +3132,11 @@ three-part shape and the same cause/remedy counts, which are recorded here per m
 
 | writer | raised when | shape |
 |---|---|---|
-| `mpls_invalid_binding_object_log_write (name, type)` | a FEC, trunk or LSP named in a binding does not exist | configuration; "could not locate specification for `<type>`: `<name>`"; 1 cause, 2 actions (one of which notes that a dummy trunk with default configuration will be installed and will carry all the traffic) |
+| `mpls_invalid_binding_object_log_write (name, type)` | a FEC, trunk or LSP named in a binding does not exist | configuration; the headline says the named object of that type could not be located; 1 cause, 2 actions (one of which notes that a dummy trunk with default configuration will be installed and will carry all the traffic) |
 | `mpls_no_route_found (node, dest, lsp)` | CSPF found no route from `node` to `dest` for `lsp` | signalling; 4 causes (destination unreachable through failures; insufficient resources on the outgoing link, CSPF only; CSPF selected but neither OSPF nor IS-IS enabled on this router; loopback interfaces along the path not running OSPF or IS-IS) |
 | `mpls_lsp_setup_failed (node, lsp, next_attempt_t, attempts_left)` | an LSP setup attempt failed | signalling; states the next attempt time and how many retries remain |
 | `mpls_discovery_not_configured ()` | LDP is needed but discovery is not configured | configuration |
-| `mpls_remote_next_hop_not_supported_log_write (addr)` | an explicit route names a next hop that is not directly attached | configuration; "adjacencies to remote next hops are not supported by this implementation of LDP" |
+| `mpls_remote_next_hop_not_supported_log_write (addr)` | an explicit route names a next hop that is not directly attached | configuration; the body states that this LDP implementation does not support adjacencies to next hops that are not directly connected, and names the address |
 | `mpls_per_iface_label_space_not_supported_log_write ()` | topology LDP on a node with an interface-specific label space (section 11.4) | configuration; action: configure global label space allocation |
 | `mpls_invalid_label_space_log_write ()` | the label space handle could not be resolved | configuration |
 | `mpls_bypass_tunnel_not_eligible (tunnel, lsp, code)` | the bypass tunnel cannot protect the LSP; `code` is an `MplsT_Bypass_Tunnel_Err_Code` | configuration |
@@ -3136,7 +3144,7 @@ three-part shape and the same cause/remedy counts, which are recorded here per m
 | `mpls_bypass_tunnel_bw_not_sufficient (tunnel, lsp)` | the bypass offers less bandwidth than the protected LSP needs | configuration; action: configure a bypass with equal or more bandwidth |
 | `mpls_bypass_tunnel_does_not_exist (tunnel, node)` | the named bypass tunnel is not in the network | configuration |
 | `mpls_bypass_tunnel_egress_does_not_use_gla (tunnel, lsp)` | the bypass tunnel's egress (merge) node does not use global label space, which is required | configuration; action: configure global label space on that node |
-| `mpls_notify_fast_reroute_with_ldp ()` | fast reroute is configured on some node while the dynamic-LSP signalling protocol is CR-LDP | warning; "fast reroute will not be used to protect any LSP"; action: either remove the fast-reroute configuration or use RSVP-TE |
+| `mpls_notify_fast_reroute_with_ldp ()` | fast reroute is configured on some node while the dynamic-LSP signalling protocol is CR-LDP | warning; the body says fast reroute will protect no LSP in this run; action: either remove the fast-reroute configuration or switch the signalling protocol to RSVP-TE |
 | `mpls_notify_lsp_path_configured_not_found (lsp)` | the LSP names a configured path that does not exist | configuration; 2 causes (path details not configured; configured path names on the LSP do not match) |
 | `mpls_single_hop_lsp_interference_log_write (lsp)` | a single-hop LSP interferes with another LSP's label assignment | results / `LSP Setup` |
 | `mpls_pkt_drop_at_ttl_zero (...)` | a labelled packet's TTL reached zero (section 3.4) | the packet is discarded through IP's discard path with the reason `"Routing Loop"` (`[mgr.c]`) |
@@ -3151,13 +3159,13 @@ VERIFIED `[rlog.c] [rsvp.c]` — the ones reachable from the code read:
 
 | writer | raised when |
 |---|---|
-| `rsvp_log_route_not_found (addr, extra)` | the route query for an explicit-route hop failed; `extra` is null, `"Outgoing interface does not support the resource class"` or `"Out going interface is invalid"` |
+| `rsvp_log_route_not_found (addr, extra)` | the route query for an explicit-route hop failed. `extra` is one of three values: null (no route at all), a reason naming a resource-class mismatch on the outgoing interface, or a reason saying the outgoing interface is not usable |
 | `rsvp_notif_log_higher_max_res_bw_log_write (objid)` | an interface's `Maximum Reservable BW` resolves above 75 |
 | `rsvp_error (msg1, msg2, msg3)` | a memory allocation failed; ends the simulation |
 | `rsvp_process_error (msg1, msg2, msg3)` | an internal protocol error |
 
 VERIFIED `[rsvp.c]`: the one `op_sim_end` in the RSVP data path is
-`"RSVP next hop is not directly connected"` (section 15.5), which fires when the Resv's previous hop
+the one saying the RSVP next hop is not directly connected (section 15.5), which fires when the Resv's previous hop
 is not the route query's next hop.
 
 ### 20.4 ODB trace labels
@@ -3490,7 +3498,7 @@ compare.
     RSVP-TE is in use. VERIFIED `[rsup.c]`.
 31. A strict explicit-route hop is assumed directly connected and is never run through CSPF; if it
     is not directly connected, the Resv path ends the simulation with
-    `"RSVP next hop is not directly connected"`. VERIFIED `[rsvp.c]`.
+    an error saying the RSVP next hop is not directly connected. VERIFIED `[rsvp.c]`.
 32. `RsvpC_Set_LSP` (message type 8) is an internal marker, not a wire message. VERIFIED
     `[rsvp.c]`.
 33. CSPF depends on **OSPF or IS-IS being configured on the node**: the graph is read out of the
