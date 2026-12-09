@@ -194,7 +194,10 @@ void CommonRouteTable::gateway_of_last_resort_update() {
     }
     if (golr_ != old) {
         stamp_last_update({});  // a stamp with no reason, which still samples the time between
-        if (old != nullptr && !old->is_default_network()) cache_.clear();
+        // Only the flows that were resolved through the OLD gateway are invalidated, and only
+        // when it was a true 0/0 route -- not the whole cache: a cache entry resolved through the
+        // gateway carries the gateway candidate's own prefix as its key (spec 10.3).
+        if (old != nullptr && !old->is_default_network()) purge_cache_of(old->dest_prefix);
     }
 }
 

@@ -104,15 +104,16 @@ LookupResult CommonRouteTable::lookup(const Address& dest, const Uniform& u, con
                 // The cache may be stale: re-resolve and rewrite the entry in place.
                 best = resolve();
                 if (best == nullptr) {
-                    cache_.erase(it);
+                    (void)cache_erase(it);
                     return r;
                 }
                 if (!(best->dest_prefix == v.entry_key)) {
                     const NextHop* h = pick(best);
                     if (h == nullptr) {
-                        cache_.erase(it);
+                        (void)cache_erase(it);
                         return r;
                     }
+                    cache_rekey(key, v.entry_key, best->dest_prefix);
                     v.entry_key = best->dest_prefix;
                     v.hop = h->next_hop;
                     v.port = h->port;
@@ -137,7 +138,7 @@ LookupResult CommonRouteTable::lookup(const Address& dest, const Uniform& u, con
         best = resolve();
         hop = pick(best);
         if (best == nullptr || hop == nullptr) return r;
-        if (cache_.size() >= kCacheLimit) cache_.clear();
+        if (cache_.size() >= kCacheLimit) cache_clear();
         CacheVal v;
         v.entry_key = best->dest_prefix;
         v.hop = hop->next_hop;
@@ -145,7 +146,7 @@ LookupResult CommonRouteTable::lookup(const Address& dest, const Uniform& u, con
         v.proto = best->route_src_proto;
         v.creation_time = now();
         v.via_default = best == golr_;
-        cache_.emplace(key, v);
+        cache_insert(key, v);
     } else {
         best = resolve();
         hop = pick(best);

@@ -378,4 +378,127 @@ TEST_CASE("regression: a cyclic route-map next-map chain is reported, not fatal"
     }
 }
 
+TEST_CASE("regression: a gateway change invalidates only the flows that used the old gateway") {
+    // The whole destination cache used to be cleared, so every unrelated per-destination flow had
+    // to re-resolve -- and a flow with several next hops then spent one extra draw of its
+    // process's RNG stream, shifting every later draw of that process (spec 10.3).
+    Fixture f;
+    f.add_local(0, "10.0.0.0", 24);
+    f.table().set_load_type(1);
+    f.table().set_usage_threshold(-1);
+    std::size_t draws = 0;
+    const Uniform u = [&draws](double limit) {
+        ++draws;
+        return 0.25 * limit;
+    };
+    // The connected route the default candidates resolve through.
+    REQUIRE(f.install(p4("10.0.0.0", 24), h4("10.0.0.1"), RouteProto::DirectlyConnected, 0, 0).ok);
+    const Prefix p = p4("172.16.0.0", 16);
+    REQUIRE(f.install(p, h4("10.0.0.2"), RouteProto::Rip, 120, 1).outcome == AddOutcome::Created);
+    REQUIRE(f.install(p, h4("10.0.0.3"), RouteProto::Rip, 120, 1).outcome == AddOutcome::HopAdded);
+    // A RIP 0/0 default, which becomes the gateway of last resort.
+    REQUIRE(f.install(p4("0.0.0.0", 0), h4("10.0.0.9"), RouteProto::Rip, 120, 1).outcome ==
+            AddOutcome::DefaultStored);
+
+    LookupOptions flow;
+    flow.src_fast_addr = 1;
+    flow.dest_fast_addr = 2;
+    LookupOptions deflt;
+    deflt.src_fast_addr = 1;
+    deflt.dest_fast_addr = 3;
+
+    f.advance(1.0);
+    REQUIRE(f.table().lookup(h4("172.16.5.5"), u, flow).found);
+    REQUIRE(draws == 1);
+    const LookupResult via_golr = f.table().lookup(h4("9.9.9.9"), u, deflt);
+    REQUIRE(via_golr.found);
+    REQUIRE(via_golr.via_default);
+    REQUIRE(f.table().hop_cache_size() == 2);
+    draws = 0;
+    REQUIRE(f.table().lookup(h4("172.16.5.5"), u, flow).found);
+    CHECK(draws == 0);  // a hit
+
+    // A better default takes the gateway over.
+    REQUIRE(f.install(p4("0.0.0.0", 0), h4("10.0.0.8"), RouteProto::Ospf, 110, 1).outcome ==
+            AddOutcome::DefaultStored);
+    // Only the flow that went through the old gateway lost its entry.
+    CHECK(f.table().hop_cache_size() == 1);
+    draws = 0;
+    REQUIRE(f.table().lookup(h4("172.16.5.5"), u, flow).found);
+    CHECK(draws == 0);  // still a hit, so the multipath flow spends no extra draw
+    const LookupResult again = f.table().lookup(h4("9.9.9.9"), u, deflt);
+    CHECK(again.found);
+    CHECK(again.next_hop == h4("10.0.0.8"));
+}
+
+TEST_CASE("regression: invalidating one prefix leaves the other prefixes' flows cached") {
+    // The reverse index must stay in step with the cache through replacement, hop addition,
+    // in-place update and withdrawal.
+    Fixture f;
+    f.add_local(0, "10.0.0.0", 24);
+    f.table().set_load_type(1);
+    f.table().set_usage_threshold(-1);
+    const Uniform u = Fixture::fixed(0.0);
+    const Prefix a = p4("172.16.0.0", 16);
+    const Prefix b = p4("192.168.0.0", 16);
+    REQUIRE(f.install(a, h4("10.0.0.2"), RouteProto::Rip, 120, 1).ok);
+    REQUIRE(f.install(b, h4("10.0.0.3"), RouteProto::Rip, 120, 1).ok);
+    LookupOptions fa;
+    fa.src_fast_addr = 1;
+    fa.dest_fast_addr = 2;
+    LookupOptions fb;
+    fb.src_fast_addr = 1;
+    fb.dest_fast_addr = 3;
+
+    auto fill = [&] {
+        REQUIRE(f.table().lookup(h4("172.16.5.5"), u, fa).found);
+        REQUIRE(f.table().lookup(h4("192.168.5.5"), u, fb).found);
+        REQUIRE(f.table().hop_cache_size() == 2);
+    };
+
+    SECTION("a further next hop of A") {
+        fill();
+        REQUIRE(f.install(a, h4("10.0.0.4"), RouteProto::Rip, 120, 1).outcome == AddOutcome::HopAdded);
+        CHECK(f.table().hop_cache_size() == 1);
+    }
+    SECTION("a better protocol replaces A") {
+        fill();
+        REQUIRE(f.install(a, h4("10.0.0.5"), RouteProto::Ospf, 110, 1).outcome == AddOutcome::Replaced);
+        CHECK(f.table().hop_cache_size() == 1);
+    }
+    SECTION("A is updated in place") {
+        fill();
+        REQUIRE(f.table().entry_update(a, h4("10.0.0.2"), routeproc_id(RouteProto::Rip), h4("10.0.0.6"),
+                                       PortInfo{0, 0}, 9, nullptr));
+        CHECK(f.table().hop_cache_size() == 1);
+    }
+    SECTION("A is withdrawn") {
+        fill();
+        REQUIRE(f.table().route_delete(a, routeproc_id(RouteProto::Rip)));
+        CHECK(f.table().hop_cache_size() == 1);
+        // And the surviving entry is still B's, not a stale pointer to A.
+        const LookupResult r = f.table().lookup(h4("192.168.5.5"), u, fb);
+        CHECK(r.found);
+        CHECK(r.next_hop == h4("10.0.0.3"));
+    }
+    SECTION("re-resolving a flow onto another prefix moves its index entry") {
+        // A more specific route appears, so A's flow re-resolves onto it; invalidating the old
+        // prefix must then no longer touch that flow, and invalidating the new one must.
+        fill();
+        f.advance(1.0);
+        REQUIRE(f.install(p4("172.16.5.0", 24), h4("10.0.0.7"), RouteProto::Ospf, 110, 1).ok);
+        const LookupResult r = f.table().lookup(h4("172.16.5.5"), u, fa);
+        REQUIRE(r.found);
+        REQUIRE(r.next_hop == h4("10.0.0.7"));
+        REQUIRE(f.table().hop_cache_size() == 2);
+        // Touching the /16 leaves the flow alone now.
+        REQUIRE(f.table().entry_update(a, h4("10.0.0.2"), routeproc_id(RouteProto::Rip), h4("10.0.0.2"),
+                                       PortInfo{0, 0}, 4, nullptr));
+        CHECK(f.table().hop_cache_size() == 2);
+        // Touching the /24 drops it.
+        REQUIRE(f.table().route_delete(p4("172.16.5.0", 24), routeproc_id(RouteProto::Ospf)));
+        CHECK(f.table().hop_cache_size() == 1);
+    }
+}
+
 }  // namespace netlab::rtesupport::testing

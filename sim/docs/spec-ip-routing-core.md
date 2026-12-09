@@ -1225,6 +1225,27 @@ VERIFIED [ip_cmn_rte_table.ex.c, the cached lookup function]. Three things to ca
   precision at long simulation times. UNVERIFIED whether that is deliberate; it is observable and
   recorded as deviation 22.6.
 
+**Invalidation is per next hop, never a scan.** Every next hop carries the list of cache keys that
+currently resolve to it (`table_key_lptr`, section 6.3), and every write path that changes a next
+hop drops exactly that hop's keys: the hop deletion, the hop-list collapse of 8.4, the entry
+replacement of 7.3, and — for every hop of the entry at once — the entry withdrawal of 8.3 and the
+gateway change of 10.3. So the cost of a route change is the number of flows cached *on that route*
+and not the size of the cache, and a route change never disturbs a flow that resolved to a
+different prefix. VERIFIED [ip_cmn_rte_table.ex.c, the key-list add and the two removal helpers,
+and their six call sites]. Our implementation keeps the reverse index per *prefix* rather than per
+next hop, which coincides with the model everywhere the model clears a whole entry's hops; the two
+sites that clear one hop's keys (the hop deletion and the hop-list collapse) therefore invalidate
+the prefix's other flows as well, one unnecessary re-resolution each. Those flows re-resolve to the
+same prefix, so they keep their next hop and spend no RNG draw, and the result is unchanged.
+
+Two consequences an implementation must not get wrong, because both change results:
+
+* a **whole-cache clear** on any route change makes every unrelated per-destination flow
+  re-resolve. A flow whose entry has several next hops then spends one extra draw of its calling
+  process's RNG stream, which shifts every later draw of that process;
+* a **gateway-of-last-resort change** clears only the old gateway's own next hops' key lists, and
+  only when the old gateway was a true 0/0 route — not the whole cache.
+
 ### 9.3 Next-hop selection (equal and unequal cost multipath)
 
 ```

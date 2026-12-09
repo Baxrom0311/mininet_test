@@ -475,7 +475,16 @@ private:
     // only if the promotion really re-added a route. If it did not, it is still poisoned.
     void finish_promotion(const Prefix& prefix, RouteProcId proto);
     bool delete_backup(RouteProcId proto, RouteEntry& e);
-    void purge_cache_of(const Prefix& prefix);
+    // The cache's four mutators. Every one of them keeps `cache_index_` in step, so that
+    // invalidating one prefix costs the number of cache entries that point at it and not the size
+    // of the whole cache (spec 9.2).
+    void purge_cache_of(const Prefix& prefix) const;
+    void cache_insert(const CacheKey& k, const CacheVal& v) const;
+    // Erases `it` and returns the iterator that follows it.
+    std::map<CacheKey, CacheVal>::iterator cache_erase(std::map<CacheKey, CacheVal>::iterator it) const;
+    // Moves a key from the bucket of `from` to the bucket of `to`.
+    void cache_rekey(const CacheKey& k, const Prefix& from, const Prefix& to) const;
+    void cache_clear() const;
 
     // defaults
     AddResult default_route_add(const AddRequest& req);
@@ -548,6 +557,10 @@ private:
     // contents a pure function of the lookup order.
     static constexpr std::size_t kCacheLimit = 100'000;
     mutable std::map<CacheKey, CacheVal> cache_;
+    // The reverse index of spec 9.2's per-next-hop key list: for each prefix the cache keys that
+    // currently resolve to it. Ordered, and only ever looked up by prefix, so no iteration of it
+    // can reach a result.
+    mutable std::map<Prefix, std::vector<CacheKey>> cache_index_;
     // Re-checking the unresolved lists can install routes, which re-checks again: the queue
     // keeps the recursion depth at one, so a chain of N recursive static routes costs N
     // resolutions and not N stack frames.

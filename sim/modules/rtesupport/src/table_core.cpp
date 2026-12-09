@@ -208,7 +208,7 @@ void CommonRouteTable::clear_family(Family f) {
         t6_.clear();
     }
     num_entries_ -= std::min(num_entries_, n);
-    cache_.clear();
+    cache_clear();
     if (f == Family::Ipv4) {
         resolved_defaults_.clear();
         unresolved_defaults_.clear();
@@ -332,10 +332,44 @@ void CommonRouteTable::entry_replace(RouteEntry& e, const AddRequest& req) {
     next_hop_append(e, req.next_hop, req.metric, req.port, e.route_insert_time);
 }
 
-void CommonRouteTable::purge_cache_of(const Prefix& prefix) {
-    for (auto it = cache_.begin(); it != cache_.end();) {
-        it = it->second.entry_key == prefix ? cache_.erase(it) : std::next(it);
+void CommonRouteTable::purge_cache_of(const Prefix& prefix) const {
+    const auto bucket = cache_index_.find(prefix);
+    if (bucket == cache_index_.end()) return;
+    for (const CacheKey& k : bucket->second) cache_.erase(k);
+    cache_index_.erase(bucket);
+}
+
+void CommonRouteTable::cache_insert(const CacheKey& k, const CacheVal& v) const {
+    const auto [it, fresh] = cache_.emplace(k, v);
+    if (!fresh) return;
+    cache_index_[v.entry_key].push_back(k);
+}
+
+std::map<CommonRouteTable::CacheKey, CommonRouteTable::CacheVal>::iterator CommonRouteTable::cache_erase(
+    std::map<CacheKey, CacheVal>::iterator it) const {
+    const auto bucket = cache_index_.find(it->second.entry_key);
+    if (bucket != cache_index_.end()) {
+        auto& keys = bucket->second;
+        keys.erase(std::remove(keys.begin(), keys.end(), it->first), keys.end());
+        if (keys.empty()) cache_index_.erase(bucket);
     }
+    return cache_.erase(it);
+}
+
+void CommonRouteTable::cache_rekey(const CacheKey& k, const Prefix& from, const Prefix& to) const {
+    if (from == to) return;
+    const auto bucket = cache_index_.find(from);
+    if (bucket != cache_index_.end()) {
+        auto& keys = bucket->second;
+        keys.erase(std::remove(keys.begin(), keys.end(), k), keys.end());
+        if (keys.empty()) cache_index_.erase(bucket);
+    }
+    cache_index_[to].push_back(k);
+}
+
+void CommonRouteTable::cache_clear() const {
+    cache_.clear();
+    cache_index_.clear();
 }
 
 // ---- insertion (spec 7) -----------------------------------------------------------------------
