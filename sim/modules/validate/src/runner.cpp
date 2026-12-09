@@ -9,6 +9,9 @@
 #include <memory>
 #include <system_error>
 
+#include "netlab/ethernet/builder.hpp"
+#include "netlab/ethernet/constants.hpp"
+#include "netlab/ethernet/shared.hpp"
 #include "netlab/kernel/simulation.hpp"
 #include "netlab/model/io.hpp"
 #include "netlab/netmodel/behaviours.hpp"
@@ -422,6 +425,92 @@ Result<RunOutcome> run_aloha_bus(const RunRequest& rq) {
     return out;
 }
 
+// ---- case 4: a shared coaxial Ethernet segment (CSMA/CD) --------------------------------------
+// N stations tapped onto one 10Base2 coax segment, built from the ethernet module's own process
+// models (`ethernet_mac_v2` on a bus, `eth_defer_v2`, `eth_bus_tx/rx`, `eth_bus_medium`) through
+// `EthBuilder`, i.e. exactly the node model a reference `ethcoax_station` is assembled from.
+//
+// The operating point is deliberately *schedule-collision-free*: every station offers a periodic
+// stream and the streams are staggered by interval/N, which is far more than one frame time plus
+// the propagation span, so no two transmissions ever overlap on the medium. That makes all three
+// compared numbers exact rather than statistical, which is what a first comparison needs: a
+// disagreement with the reference simulator is then a modelling difference and not noise. The
+// collision regime of the same scenario has no closed form and is the operating point to compare
+// once the reference side exists (see the case's description).
+Result<RunOutcome> run_eth_coax_bus(const RunRequest& rq) {
+    const ValidationCase& c = *rq.kase;
+    const double stations_d = param_or(c.model.params, "stations", 4);
+    if (!(stations_d >= 2 && stations_d <= 256))
+        return fail(Errc::InvalidArgument, "parameter 'stations' must be in [2, 256]");
+    const auto stations = static_cast<int>(stations_d);
+    const double rate = param_or(c.model.params, "data_rate_bps", ethernet::kRate10M);
+    const double tap_delay = param_or(c.model.params, "tap_delay_s", 2.5e-7);
+    const double payload = param_or(c.model.params, "payload_bits", 1000);
+    const double interval = param_or(c.model.params, "interval_s", 0.01);
+    const double start = param_or(c.model.params, "start_s", 0.1);
+    if (!(rate > 0 && tap_delay >= 0 && payload > 0 && interval > 0))
+        return fail(Errc::InvalidArgument,
+                    "the coax case needs positive data_rate_bps, payload_bits and interval_s and a non-negative "
+                    "tap_delay_s");
+    // The stagger has to keep the periodic streams apart: one frame on the wire, plus the whole
+    // propagation span of the segment, plus one interframe gap, must fit into interval/N.
+    const double frame_s = (payload + static_cast<double>(ethernet::kMacHeaderSize)) / rate;
+    const double span_s = tap_delay * static_cast<double>(stations - 1);
+    const double ifs_s = static_cast<double>(ethernet::kIfsSize) / rate;
+    const double slot_s = interval / static_cast<double>(stations);
+    if (!(slot_s > frame_s + span_s + ifs_s))
+        return fail(Errc::InvalidArgument,
+                    "this operating point is not collision-free by construction: interval/stations must exceed one "
+                    "frame time plus the propagation span plus one interframe gap");
+
+    process::Network net({.seed = rq.seed, .partitions = 1, .threads = rq.threads});
+    ethernet::EthShared shared;
+    ethernet::EthBuilder b(net, shared);
+    // The medium and every tap must share a partition: the lookahead between taps is the tap
+    // distance, which is microseconds at most, so the partitioner keeps them together anyway.
+    auto bus = b.add_bus("coax", stations, rate, 0);
+    std::vector<ethernet::CoaxStation> st;
+    st.reserve(static_cast<std::size_t>(stations));
+    for (int i = 0; i < stations; ++i) {
+        b.set_tap_offset(bus, i, SimTime::from_seconds(tap_delay * static_cast<double>(i)));
+        ethernet::StationOptions opt;
+        opt.address = 10 + i;  // explicit, so a destination can be named instead of guessed
+        opt.with_traffic_stack = true;
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "constant (%.17g)", interval);
+        opt.interarrival = buf;
+        std::snprintf(buf, sizeof buf, "constant (%.17g)", payload);
+        opt.packet_size = buf;
+        // Station i starts one slot after station i-1, which is what keeps the streams apart.
+        opt.start_time = start + slot_s * static_cast<double>(i);
+        st.push_back(b.add_coax_station("s" + std::to_string(i), bus, i, opt, 0));
+    }
+    // Every station sends to its right-hand neighbour, the last one to its left-hand neighbour, so
+    // every frame travels exactly one tap spacing and the propagation term of the delay is the same
+    // for all of them. Pinning both ends of the destination range to one address removes the
+    // random destination choice of the generic LLC.
+    for (int i = 0; i < stations; ++i) {
+        const std::int64_t dest = 10 + (i + 1 < stations ? i + 1 : i - 1);
+        net.set_attr(st[static_cast<std::size_t>(i)].mac_if, "low dest address", process::AttrValue{dest});
+        net.set_attr(st[static_cast<std::size_t>(i)].mac_if, "high dest address", process::AttrValue{dest});
+    }
+
+    if (auto r = net.run_until(SimTime::from_seconds(c.duration_s)); !r)
+        return fail(Errc::Run, "the coax bus run was refused by the engine");
+    const auto errors = net.errors();
+    if (!errors.empty()) return fail(Errc::Run, "the coax bus run reported an error: " + errors.front().message);
+
+    auto w = make_writer(rq);
+    if (!w) return std::unexpected(w.error());
+    if (auto r = net.write_results(*w); !r) return fail(Errc::Io, "writing results failed: " + r.error().message);
+    if (auto r = w->close(); !r) return fail(Errc::Io, "closing the run directory failed: " + r.error().message);
+    RunOutcome out;
+    out.seed = rq.seed;
+    out.dir = rq.out_dir;
+    out.events = net.sim().events_executed();
+    return out;
+}
+
 }  // namespace
 
 void RunnerRegistry::add(std::string name, CaseRunner r) { runners_[std::move(name)] = std::move(r); }
@@ -443,6 +532,7 @@ RunnerRegistry builtin_runners() {
     r.add("ptp-link", run_ptp_link);
     r.add("mm1-queue", run_mm1);
     r.add("aloha-bus", run_aloha_bus);
+    r.add("eth-coax-bus", run_eth_coax_bus);
     r.add("nlm", run_nlm_file);
     return r;
 }

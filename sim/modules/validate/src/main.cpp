@@ -8,6 +8,9 @@
 #include <string>
 #include <vector>
 
+#include <unistd.h>
+
+#include "netlab/results/reader.hpp"
 #include "netlab/validate/opnet_export.hpp"
 #include "netlab/validate/report.hpp"
 #include "netlab/validate/runner.hpp"
@@ -36,6 +39,7 @@ int usage() {
         "  parse-export --case <id> --out <file> <staging file>...\n"
         "                                  turn staging files into a reference file\n"
         "  inspect-export <staging file>...  what a staging file holds (statistics, counts, window)\n"
+        "  run-stats <case> [--seed <n>]   run one seed and list every statistic it recorded\n"
         "\n"
         "options for run:\n"
         "  --reference-root <dir>   checked-in reference numbers (default: the build-time path)\n"
@@ -315,6 +319,74 @@ int cmd_capture(const CaseCatalogue& cat, const std::vector<std::string>& args) 
     return 0;
 }
 
+// What our own side recorded, for one seed of one case. Writing a case means naming statistics
+// that exist on both sides; this prints the ones that exist on ours.
+int cmd_run_stats(const CaseCatalogue& cat, const std::vector<std::string>& args) {
+    std::string seed_arg, work_arg;
+    Options o;
+    o.value("--seed", &seed_arg);
+    o.value("--work-dir", &work_arg);
+    if (!o.parse(args)) return 64;
+    if (o.positional().size() != 1) return usage();
+    const ValidationCase* c = cat.find(o.positional()[0]);
+    if (!c) {
+        std::fprintf(stderr, "netlab-validate: no case '%s'\n", o.positional()[0].c_str());
+        return 64;
+    }
+    if (c->seeds.empty()) {
+        std::fprintf(stderr, "netlab-validate: case '%s' has no seeds\n", c->id.c_str());
+        return 1;
+    }
+    const std::uint64_t seed = seed_arg.empty() ? c->seeds.front() : std::strtoull(seed_arg.c_str(), nullptr, 10);
+    const RunnerRegistry runners = builtin_runners();
+    const CaseRunner* runner = runners.find(c->model.builder);
+    if (!runner) {
+        std::fprintf(stderr, "netlab-validate: no runner '%s'\n", c->model.builder.c_str());
+        return 1;
+    }
+    std::error_code ec;
+    const fs::path work = work_arg.empty()
+                              ? fs::temp_directory_path(ec) / ("netlab-run-stats-" + std::to_string(::getpid()))
+                              : fs::path(work_arg);
+    fs::create_directories(work, ec);
+    RunRequest rq;
+    rq.kase = c;
+    rq.seed = seed;
+    rq.partitions = c->partitions;
+    rq.threads = c->threads;
+    rq.out_dir = work / ("seed-" + std::to_string(seed));
+    auto outcome = (*runner)(rq);
+    if (!outcome) return die(outcome.error());
+    auto reader = netlab::results::RunReader::open(outcome->dir);
+    if (!reader) {
+        std::fprintf(stderr, "netlab-validate: cannot open %s\n", outcome->dir.string().c_str());
+        return 1;
+    }
+    std::printf("case %s  seed %llu  %llu events  window [%.9g, %.9g) s\n", c->id.c_str(),
+                static_cast<unsigned long long>(seed), static_cast<unsigned long long>(outcome->events),
+                c->warmup_s, c->duration_s);
+    const Window w = c->window();
+    for (const auto& v : reader->vectors()) {
+        auto vec = reader->open_vector(v.owner, v.name);
+        std::vector<Sample> samples;
+        if (vec)
+            vec->for_each([&](std::int64_t t_ps, double value) {
+                samples.push_back(Sample{netlab::SimTime::from_ps(t_ps), value});
+            });
+        std::printf("  %-28s %-46s %6zu samples", v.owner.c_str(), v.name.c_str(), samples.size());
+        if (!samples.empty())
+            std::printf("  t [%.12g, %.12g] s", samples.front().time.seconds(), samples.back().time.seconds());
+        std::printf("\n");
+        for (const Reduction r : {Reduction::Mean, Reduction::SumPerTime, Reduction::Sum, Reduction::Count}) {
+            auto red = reduce(r, samples, w);
+            if (red) std::printf("      %-14s %.17g\n", std::string(to_string(r)).c_str(), *red);
+        }
+    }
+    std::error_code rm;
+    if (work_arg.empty()) fs::remove_all(work, rm);
+    return 0;
+}
+
 // What a staging file holds, before any case exists for it. This is the step that makes the next
 // case cheap: it prints the hierarchical names the export actually carries, so a case's
 // `opnet_pattern` can be written against observed names instead of guessed ones.
@@ -416,6 +488,7 @@ int main(int argc, char** argv) {
     if (cmd == "capture-reference") return cmd_capture(cat, rest);
     if (cmd == "parse-export") return cmd_parse_export(rest);
     if (cmd == "inspect-export") return cmd_inspect_export(rest);
+    if (cmd == "run-stats") return rest.empty() ? usage() : cmd_run_stats(cat, rest);
     if (cmd == "-h" || cmd == "--help" || cmd == "help") {
         usage();
         return 0;

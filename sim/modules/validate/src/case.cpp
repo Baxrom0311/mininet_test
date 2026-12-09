@@ -86,6 +86,19 @@ Result<void> ValidationCase::validate() const {
         // measured to abort when asked for every vector, and a pattern matching more than one
         // statistic is refused by build_reference() anyway. Catching it here means a case can
         // never be written that way, instead of failing after a run has been paid for.
+        if (s.opnet_unreachable) {
+            if (!s.opnet_pattern.empty())
+                return fail(Errc::InvalidArgument, "case '" + id + "': statistic '" + k +
+                                                       "' is marked unreachable on the reference side but still "
+                                                       "declares a pattern");
+            if (s.comment.empty())
+                return fail(Errc::InvalidArgument, "case '" + id + "': statistic '" + k +
+                                                       "' is marked unreachable on the reference side without saying "
+                                                       "why");
+            if (s.derived)
+                return fail(Errc::InvalidArgument, "case '" + id + "': statistic '" + k +
+                                                       "' cannot be both harness-derived and unreachable");
+        }
         if (!s.opnet_pattern.empty() && pattern_selects_everything(s.opnet_pattern))
             return fail(Errc::InvalidArgument,
                         "case '" + id + "': the reference-side pattern '" + s.opnet_pattern + "' for '" + k +

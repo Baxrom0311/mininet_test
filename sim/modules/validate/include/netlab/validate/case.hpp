@@ -49,6 +49,13 @@ struct StatTarget {
     // quantity spanning two modules, say. Such a number has no single counterpart on the reference
     // side either, so the capture step skips it and `comment` must say how it is built.
     bool derived = false;
+    // True when the reference simulator does have this statistic but no capture route we trust can
+    // export it. The batch runner records only *global* statistics unless it is given a probe file,
+    // and passing a probe file was measured to abort the run; a statistic the model registers
+    // locally is therefore unreachable today. Such a target keeps its analytic reference, is
+    // skipped by the capture step, and must say in `comment` what makes it unreachable and what
+    // would make it reachable. `opnet_pattern` must be empty: there is nothing to match.
+    bool opnet_unreachable = false;
     std::string comment;
 };
 

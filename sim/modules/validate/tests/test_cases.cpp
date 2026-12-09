@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "netlab/ethernet/constants.hpp"
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/reference.hpp"
 #include "netlab/validate/runner.hpp"
@@ -43,6 +44,15 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         // does. For M/M/1 that is rho/(1-rho) plus lambda * the stream delay.
         out["mm1|Harness.Mean number in system (packets)|time-average"] =
             lambda * (1.0 / (mu - lambda) + p.at("stream_delay_s"));
+    } else if (c.id == "eth-coax-bus-csmacd") {
+        // Every number recomputed from the case's own parameters, independently of the file.
+        const double payload = p.at("payload_bits");
+        const double rate = p.at("data_rate_bps");
+        const double frame = payload + static_cast<double>(ethernet::kMacHeaderSize);
+        out["(global)|Ethcoax.Delay (sec)|mean"] = frame / rate + p.at("tap_delay_s");
+        out["s0.mac|Ethcoax.Load (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
+        out["s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
+        out["s0.mac|Ethcoax.Transmission Attempts|mean"] = 1.0;
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -73,8 +83,8 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
     const CaseCatalogue cat = builtin_cases();
     std::vector<std::string> ids;
     for (const auto& c : cat.all()) ids.push_back(c.id);
-    CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "ip-forward-chain", "mm1-queue",
-                                          "ptp-link-throughput-delay", "tcp-transfer"});
+    CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "ip-forward-chain",
+                                          "mm1-queue", "ptp-link-throughput-delay", "tcp-transfer"});
     std::size_t ready = 0, pending = 0;
     for (const auto& c : cat.all()) {
         INFO(c.id);
@@ -90,10 +100,16 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             // Every statistic must name its counterpart on the reference side, otherwise the
             // OPNET capture cannot be reproduced later - unless it is a number the harness derives
             // from several statistics, which has no single counterpart and must say so.
-            if (t.derived)
+            // Every statistic must either name its counterpart on the reference side or say why it
+            // has none: it is a number the harness derives from several statistics, or the
+            // reference simulator registers it locally and the only route to a local statistic
+            // (a probe file) aborts the run.
+            if (t.derived || t.opnet_unreachable) {
                 CHECK_FALSE(t.comment.empty());
-            else
+                CHECK(t.opnet_pattern.empty());
+            } else {
                 CHECK_FALSE(t.opnet_pattern.empty());
+            }
         }
         if (c.state == CaseState::Pending) {
             ++pending;
@@ -107,7 +123,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 3);
+    CHECK(ready == 4);
     CHECK(pending == 2);
     CHECK(cat.find("no-such-case") == nullptr);
 }
@@ -127,7 +143,8 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
             CHECK(c.blocked_by.find("module") != std::string::npos);
         }
     }
-    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "mm1-queue", "nlm", "ptp-link"});
+    CHECK(runners.names() ==
+          std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm", "ptp-link"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -153,7 +170,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 8);
+    CHECK(checked == 12);
 }
 
 TEST_CASE("a case definition that cannot be compared is refused", "[validate][cases]") {
