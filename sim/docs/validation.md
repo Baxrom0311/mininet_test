@@ -911,6 +911,7 @@ Cross-checks that now hold on real data:
   provenance inside each file. The bucketed one carries our own network and node names - the
   layout and the numbers are measured, the example project's object names are its model content
   and are not reproduced.
+
 ---
 
 ## 13. Building the comparable scenario BY PROGRAM: the EMA recipe (2026-12-10)
