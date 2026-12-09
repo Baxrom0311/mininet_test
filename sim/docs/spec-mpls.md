@@ -1899,6 +1899,1264 @@ classification of a received Label Request, derived from whether the ER TLV is e
 
 ---
 
+## 13. `rsvp` — the RSVP-TE process
+
+### 13.1 State table
+
+VERIFIED `[rsvp.c]` — three states; all real work happens on self-loops out of `idle`.
+
+| # | state | kind | enter executive |
+|---|---|---|---|
+| 2 | `init1` | forced | initialise state variables and register in the process registry (`protocol = "rsvp"`, `module id`, `RSVP Status` as a pointer to the status flag); register the record-route callback for the `"rsvp"` format (once per simulation) |
+| 0 | `init2` | unforced | (empty) |
+| 1 | `idle` | unforced | (empty) |
+
+| from | to | condition | action |
+|---|---|---|---|
+| `init1` | `init2` | default (forced) | — |
+| `init2` | `idle` | `IP_OR_MPLS_NOTIF` | — |
+| `init2` | `init2` | default | — |
+| `idle` | `idle` | `PATH` | `rsvp_process_path_msg ()` |
+| `idle` | `idle` | `RESV` | `rsvp_process_resv_msg ()` |
+| `idle` | `idle` | `WAIT` | — (nothing; just absorbs the event) |
+| `idle` | `idle` | `SEND_LABEL` | `rsvp_send_label ()` |
+| `idle` | `idle` | `FAIL_REC` | `rsvp_lsp_fail_rec ()` |
+| `idle` | `idle` | `REFRESH` | `rsvp_send_refresh_msg ()` |
+| `idle` | `idle` | `ERR_CONFIRM` | `rsvp_process_err_con_msg ()` |
+| `idle` | `idle` | `SENDER` | `rsvp_sender_start_session ()` |
+| `idle` | `idle` | `TEAR` | `rsvp_process_tear_msg ()` |
+
+**The evaluation order of the nine `idle` conditions is exactly as listed** (`PATH`, `RESV`,
+`WAIT`, `SEND_LABEL`, `FAIL_REC`, `REFRESH`, `ERR_CONFIRM`, `SENDER`, `TEAR`) and there is **no
+default arc**, so an event matching none of them is an engine-level error. VERIFIED `[rsvp.c]`.
+
+### 13.2 Transition conditions
+
+All VERIFIED `[rsvp.c]`. `event_info` is the `RsvpT_Event_Info` record filled by the `idle` exit
+executive (section 13.4).
+
+| macro | definition |
+|---|---|
+| `IP_OR_MPLS_NOTIF` | remote interrupt with code `RsvpC_Ip_Notif` (0) **or** `RsvpC_Mpls_Notif` (101) |
+| `SENDER` | remote interrupt, code `RsvpC_Sender`, **and** `Ingress_LER == false` |
+| `PATH` | stream interrupt and arrived message type is `RsvpC_Path` |
+| `RESV` | (stream, `RsvpC_Resv`, interface supports RSVP) **or** (remote, `RsvpC_Reserve`) **or** (stream, `RsvpC_Resv`, `resv_message_with_label == true`) |
+| `PATH_TEAR` | (stream, `RsvpC_Path_Tear`) **or** (remote, `RsvpC_Path_Release`) |
+| `RESV_TEAR` | (stream, `RsvpC_Resv_Tear`, interface supports RSVP) **or** (remote, `RsvpC_Resv_Release`) **or** (stream, `RsvpC_Resv_Tear`, `lsps_exist == true`) |
+| `TEAR` | `PATH_TEAR` or `RESV_TEAR` |
+| `NO_INTF_SUPPORT` | stream, interface does **not** support RSVP, message is `Resv` or `Resv_Tear`, and `resv_message_with_label == false` |
+| `RESV_ERROR` | stream, `RsvpC_Resv_Error` |
+| `RESV_CONF` | stream, `RsvpC_Resv_Conf` |
+| `ERR_CONFIRM` | `RESV_CONF` or `NO_INTF_SUPPORT` or `RESV_ERROR` |
+| `SEND_LABEL_REQUEST` | self with `RsvpC_Setup_Lsp`, or self with `RsvpC_Reroute_LSP`, or self with `RsvpC_Setup_Bypass_Tunnel`, or remote with `RsvpC_Setup_Lsp` |
+| `WAIT` | remote interrupt with code `RsvpC_Wait` |
+| `SIGNAL_LSP` | `SEND_LABEL_REQUEST` or `WAIT` (defined but **not used as a transition condition**) |
+| `SEND_LABEL` | self interrupt with code `RsvpC_Send_Label` |
+| `REFRESH` | self interrupt with code `RsvpC_State_Refresh` |
+| `FAIL_REC` | interrupt type `OPC_INTRPT_FAIL` or `OPC_INTRPT_RECOVER` |
+
+Note the consequences, all VERIFIED `[rsvp.c]`:
+
+- `SEND_LABEL_REQUEST` and `SIGNAL_LSP` have no arc in the FSM. LSP setup is driven entirely by
+  `op_intrpt_schedule_call` callbacks (`rsvp_send_label_request`), which run **outside** an
+  ordinary interrupt context; the callback therefore initialises `event_info` itself with
+  `intrpt_type = OPC_INTRPT_PROCEDURE`. Our engine needs the same "scheduled call" mechanism and
+  the same convention.
+- `RESV` and `RESV_TEAR` accept a message **even on an interface with RSVP disabled** when it
+  carries a label (`resv_message_with_label`) or when MPLS LSPs exist. That is how RSVP-TE keeps
+  working on interfaces where classical RSVP was turned off (section 15.6).
+- `SENDER` is suppressed on a node that is an ingress LER, so a node signalling LSPs ignores
+  classical application sender requests.
+
+### 13.3 Interrupt codes (`RsvpT_Intrpt_Type`)
+
+VERIFIED `[h.rsvp]`, in declaration order:
+
+| value | name | meaning |
+|---|---|---|
+| 0 | `RsvpC_Ip_Notif` | IP has finished its interface-table init and RSVP is enabled somewhere |
+| 1 | `RsvpC_Sender` | application downcall: start a sender |
+| 2 | `RsvpC_Reserve` | application downcall: make a reservation |
+| 3 | `RsvpC_Resv_Release` | application downcall: release a reservation |
+| 4 | `RsvpC_Path_Release` | application downcall: release a path |
+| 5 | `RsvpC_State_Refresh` | self: refresh timer |
+| 6 | `RsvpC_Resv_State_Refresh` | (declared, not used as a code in the files read) |
+| 7 | `RsvpC_Setup_Lsp` | set up an LSP |
+| 8 | `RsvpC_Send_Label` | self: egress should answer a label request |
+| 9 | `RsvpC_Lsps_exist` | (declared) |
+| 10 | `RsvpC_Wait` | wait, LSP start time has not arrived yet |
+| 11 | `RsvpC_Intrpt_Invalid` | |
+| 12 | `RsvpC_Reroute_LSP` | retry/reroute an LSP |
+| 13 | `RsvpC_Setup_Bypass_Tunnel` | signal a bypass tunnel |
+| 14 | `RsvpC_Lsp_End` | LSP end time reached |
+| 100 | `RsvpC_Mpls_Ingress_Ler_Notif` | from `mpls_mgr`: this node is an ingress LER |
+| 101 | `RsvpC_Mpls_Notif` | from `mpls_mgr`: generic notification |
+
+Note the enumerator ordering quirk in the header: a comment sits between `RsvpC_Setup_Bypass_Tunnel`
+and `RsvpC_Lsp_End`, so `RsvpC_Lsp_End` is 14, not 13 — read the values from the order, not from the
+comment placement. VERIFIED `[h.rsvp]`.
+
+The two codes 100 and 101 match `MplsC_Ingress_Ler_Intrpt` = 100 and `MplsC_Rsvp_TE_Intrpt` = 101
+on the MPLS side (section 1.3), so the two modules share one code space. VERIFIED `[h.mpls]
+[h.rsvp]`.
+
+### 13.4 `init2` exit executive
+
+VERIFIED `[rsvp.c]`. On `IP_OR_MPLS_NOTIF`:
+
+1. Register `"rsvp"` with IP as a higher-layer protocol with id `IpC_Protocol_Rsvp`.
+2. Get pointers to the IP common routing table and the IP interface table.
+3. Get a pointer to the multicast routing table.
+4. Finish state-variable initialisation (section 13.5).
+5. Find the application/RSVP interface process's module id.
+6. Initialise the notification log handles.
+7. Schedule the first refresh (`rsvp_refresh_schedule`).
+
+On a **stream** interrupt in `init2` (a packet arriving before initialisation): the packet is read
+off the stream and destroyed, and the accompanying ICI destroyed. Any other interrupt type does
+nothing. VERIFIED `[rsvp.c]`.
+
+### 13.5 State the process owns, and the refresh jitter
+
+VERIFIED `[rsvp.c]`, `rsvp_sv_init`.
+
+At `OPC_INTRPT_BEGSIM` (state `init1`): process model name `"rsvp"`; `rsvp_status = false`; learn
+module, node and subnet objid and the node's hierarchical name; register in the process registry
+with `protocol = "rsvp"`, `module id` and a pointer to `rsvp_status`; null the two
+downstream-hop hash tables; `te_graphs_obtained = false`.
+
+At the IP/MPLS notification: `rsvp_status = true`; create the four state lists
+(`path_state_list_ptr`, `resv_state_list_ptr`, `traffic_cntrl_state_list_ptr`,
+`blockade_state_list_ptr`); `number_success_resv = number_reject_resv = 0`; read the
+`RSVP Protocol Parameters` compound's row 0 and from it
+
+```
+lifetime_multiplier  = row."Lifetime Multiplier"
+blockade_multiplier  = row."Blockade Multiplier"
+waiting_time         = row."Waiting Time"
+refresh_timer        = row."Refresh Interval"
+refresh_timer        = (0.5 + uniform(0,1)) * refresh_timer       # RFC 2205 section 3.7 jitter
+```
+
+then register the 13 local and 2 global statistics (section 19.3), write 0 into the path-state and
+resv-state counters, and decide `lsps_exist` =
+(`LSP Signaling Protocol` == RSVP **and** some dynamic LSP exists in the scenario).
+
+If `lsps_exist` or the interrupt code was `RsvpC_Mpls_Notif`, RSVP additionally: creates its dynamic
+LSP detail list; clears `mpls_initialized` and `mpls_mgr_enabled`; registers for
+`OPC_INTRPT_FAIL` and `OPC_INTRPT_RECOVER`; sets the module attributes `failure intrpts` and
+`recovery intrpts` to `OPC_INTRPT_NETWORK_WIDE`; sets `Ingress_LER = false`; and schedules an
+end-of-simulation callback that exports the LSP routes.
+
+**The `refresh_timer` jitter draw is a single `uniform(0,1)` per node at initialisation**, so the
+whole network's refresh phases are decorrelated but each node's own interval is constant for the
+run. VERIFIED `[rsvp.c]`. Our port must take that draw from a named, per-node RNG stream
+(section 24).
+
+### 13.6 `idle` exit executive: event classification
+
+VERIFIED `[rsvp.c]`:
+
+```
+on event in idle:
+    rsvp_event_info_init ()                      # clears the whole RsvpT_Event_Info
+    event_info.intrpt_type = interrupt type
+    event_info.intrpt_code = interrupt code
+    switch type:
+      SELF:
+        if code == RsvpC_State_Refresh: (only tracing)
+        if code == RsvpC_Send_Label:    (nothing; the arc does the work)
+      REMOTE:
+        if code == RsvpC_Mpls_Ingress_Ler_Notif:
+            rsvp_handle_mpls_intrpt_at_ingress ()         # section 15.1
+        else if code == RsvpC_Ip_Notif or RsvpC_Mpls_Notif:
+            event_info.intrpt_code = RsvpC_Wait           # rewritten, so the WAIT arc is taken
+        else:                                            # application downcall
+            event_info.appl_rsvp_ici = the interrupt ICI
+            event_info.session_ptr   = ici."Session"
+      STREAM:
+        rsvp_process_incoming_packet ()                  # fills message_type, in_interface,
+                                                         # session, sender, addresses,
+                                                         # intf_supports_rsvp
+```
+
+The deliberate **rewrite of the interrupt code to `RsvpC_Wait`** for a late IP/MPLS notification is
+how RSVP absorbs a second notification without re-initialising. VERIFIED `[rsvp.c]`.
+
+---
+
+## 14. RSVP messages and objects
+
+### 14.1 The packet format `rsvp`
+
+VERIFIED `[pk.rsvp]` — exactly two fields:
+
+| # | field | type | declared size (bits) | content |
+|---|---|---|---|---|
+| 0 | `header` | structure | 64 | `RsvpT_Header` |
+| 1 | `fields` | structure | 896 | `RsvpT_Message_Fields` |
+
+Both sizes are overridden per message when the packet is built: the header field is set to
+`RSVP_MSG_HEADER_SIZE * 8` and the fields field to `(packet_size - RSVP_MSG_HEADER_SIZE) * 8`, then
+`op_pk_total_size_set` sets the whole packet to `packet_size * 8` bits. VERIFIED `[rmsg.c]`,
+`rsvp_msg_packet_create`.
+
+So the 896-bit figure in the format is only the editor's placeholder; the real size is computed
+(section 14.4). The format also installs ODB print procedures for both fields. VERIFIED
+`[rlog.c]`.
+
+### 14.2 Header and message types
+
+VERIFIED `[h.rsvp]`:
+
+```
+RsvpT_Header = { message_type: RsvpT_Message_Type, message_length: int }   # length in BYTES
+```
+
+| value | name |
+|---|---|
+| 1 | `RsvpC_Path` |
+| 2 | `RsvpC_Resv` |
+| 3 | `RsvpC_Path_Error` |
+| 4 | `RsvpC_Resv_Error` |
+| 5 | `RsvpC_Path_Tear` |
+| 6 | `RsvpC_Resv_Tear` |
+| 7 | `RsvpC_Resv_Conf` |
+| 8 | `RsvpC_Set_LSP` |
+| -1 | `RsvpC_Message_Type_Undef` |
+
+`RsvpC_Set_LSP` (8) is an OPNET-internal marker written into `event_info.message_type`, never put
+on the wire. VERIFIED `[rsvp.c]`, `rsvp_handle_mpls_intrpt_at_ingress`. Section 23.
+
+### 14.3 Objects, field by field
+
+VERIFIED `[h.rsvp]`. The "size" column is the per-object byte count stated in the packet format's
+own field comments where one is given, and the size constant actually used in the arithmetic
+otherwise; the two agree except where noted.
+
+`RsvpT_Message_Fields` (the body of every RSVP message):
+
+| member | type | size | present in |
+|---|---|---|---|
+| `session_ptr` | `RsvpT_Session*` | 12 bytes | every message |
+| `hop` | `IpT_Address` | 12 bytes | every Path and Resv message (previous hop for Path, next hop for Resv) |
+| `time_values` | double | 8 bytes | every Path and Resv message (the sender's refresh period R) |
+| `explicit_route_obj_ptr` | `RsvpT_Explicit_Route*` | 8 bytes | Path, when signalling an LSP |
+| `label_request_obj_ptr` | `RsvpT_Label_Request*` | 28 bytes | Path, when signalling an LSP |
+| `error_spec_ptr` | `RsvpT_Error*` | 12 bytes | PathErr, ResvErr, ResvConf |
+| `scope_list_ptr` | list of `IpT_Address` | 4 bytes per address + 4 | Resv (multicast wildcard scope) |
+| `style` | `RsvpT_Style` | 8 bytes | every Resv message |
+| `nd_to_confirm` | `IpT_Address` | 8 bytes | Resv, ResvConf |
+| `sender_descr_list_ptr` | list of `RsvpT_Sender_Descr*` | see section 14.4 | every message |
+| `in_tspec_ptr` | `RsvpT_Tspec*` | **0** (simulation only) | Path |
+| `sender_nd_objid` | `Objid` | **0** (simulation only) | |
+| `downstream_nd_objid` | `Objid` | **0** (simulation only) | |
+| `msg_tunnel_type` | `RsvpT_Tunnel_Type` | **0** (simulation only) | |
+| `route_data_lptr` | list | **0** (simulation only) | |
+
+The last five members are explicitly documented in the header as OPNET-specific and as not
+contributing to the packet size — our port must keep them out of its size accounting. VERIFIED
+`[h.rsvp]`.
+
+Sub-objects:
+
+```
+RsvpT_Session        = { dest_address, dest_port, protocol_id, lsp_id_ptr, fast_reroute_flags: char }
+RsvpT_Sender         = { sender_addr, sender_port, lsp_id_ptr }      # = SENDER_TEMPLATE / FILTER_SPEC
+RsvpT_LSP_Identifier = { lsp_name, lsp_objid }
+RsvpT_Tspec          = { bucket_rate, bucket_size, delay, lsp_label }  # = SENDER_TSPEC / FLOWSPEC
+RsvpT_Sender_Descr   = { traff_spec_ptr, sender_list_ptr, record_route_obj_ptr }
+RsvpT_Explicit_Route = { explicit_routes_lptr }                       # list of RsvpT_Route_Hop
+RsvpT_Record_Route   = { record_routes_lptr }                         # list of RsvpT_Route_Hop
+RsvpT_Route_Hop      = { L, type, hop_address, node_name, incoming_label, frr_flags: char }
+RsvpT_Label_Request  = { type, layer_3_protocol_id, atm_label_range_ptr, fr_label_range_ptr }
+RsvpT_ATM_label      = { M, min_vci, max_vci, min_vpi, max_vpi }
+RsvpT_FR_label       = { min_dlci, max_dlci }
+RsvpT_Error          = { node_address, error_code, in_place_flag }
+```
+
+`RsvpT_Route_Hop.type` is documented as 1 = IPv4 prefix, 2 = IPv6 prefix, 32 = AS number; `L` is
+the loose bit (`STRICT_HOP` = 0, `LOOSE_HOP` = 1 in `[rsvp.c]`). `RsvpT_Label_Request.type` is
+0 = no range, 1 = ATM, 2 = Frame Relay. VERIFIED `[h.rsvp] [rsvp.c]`.
+
+**The label itself travels in `RsvpT_Tspec.lsp_label`**, i.e. inside the flowspec of the Resv
+message, not in a separate LABEL object. `RsvpT_LSP_Label` is an `unsigned int`. VERIFIED
+`[h.rsvp] [rsvp.c]`. Section 23.
+
+Reservation styles, VERIFIED `[h.rsvp]`: `RsvpC_Style_Undef` = 0, `RsvpC_Wild_Card` = 1,
+`RsvpC_Fixed_Filter` = 2, `RsvpC_Shared_Explicit` = 3.
+
+Error codes, VERIFIED `[h.rsvp]` (note the gap at 2, which is never used):
+
+| value | name |
+|---|---|
+| 0 | `RsvpC_Err_Confirmation` |
+| 1 | `RsvpC_Err_Admis_Cntrl_Fail` |
+| 3 | `RsvpC_Err_No_Path_Inf` |
+| 4 | `RsvpC_Err_No_Sender` |
+| 5 | `RsvpC_Err_Confl_Resv_Style` |
+| 6 | `RsvpC_Err_LSPs_Not_Supported` |
+| 7 | `RsvpC_Err_LSP_Res_Not_Avail` |
+| -1 | `RsvpC_Err_Not_Used` |
+
+Fast-reroute flag bits, VERIFIED `[h.rsvp]`:
+
+| bit | in `RsvpT_Session.fast_reroute_flags` | in `RsvpT_Route_Hop.frr_flags` |
+|---|---|---|
+| 0 (0x01) | `RSVPC_LOCAL_PROTECTION_DESIRED` | `RSVPC_LOCAL_PROTECTION_AVAILABLE` |
+| 1 (0x02) | `RSVPC_LABEL_RECORDING_DESIRED` | `RSVPC_LOCAL_PROTECTION_IN_USE` |
+| 2 (0x04) | `RSVPC_BANDWIDTH_PROTECTION_DESIRED` | `RSVPC_BANDWIDTH_PROTECTION` |
+| 3 (0x08) | `RSVPC_NODE_PROTECTION_DESIRED` | `RSVPC_NODE_PROTECTION` |
+
+with `RSVPC_INITIALIZE_FLAGS` = 0. Other constants: `RSVP_ANY_SENDER_OBJID` = -1,
+`RSVP_TIMER_UNDEF` = -1.0, `RSVPC_NOT_USED` = -1. VERIFIED `[h.rsvp]`.
+
+### 14.4 Message sizes (bytes)
+
+VERIFIED `[rmsg.c]` and the constants in `include/rsvp_msg_support.h`:
+
+| constant | bytes |
+|---|---|
+| `RSVP_MSG_HEADER_SIZE` | 8 |
+| `RSVP_MSG_PATH_SIZE` | 112 |
+| `RSVP_MSG_PATH_TEAR_SIZE` | 76 |
+| `RSVP_MSG_RESV_FIXED_PART_SIZE` | 48 |
+| `RSVP_MSG_RESV_ERR_FIXED_PART_SIZE` | 52 |
+| `RSVP_MSG_RESV_TEAR_FIXED_PART_SIZE` | 40 |
+| `RSVP_MSG_RESV_CONF_FIXED_PART_SIZE` | 48 |
+| `RSVP_MSG_OBJECT_HEADER_SIZE` | 4 |
+| `RSVP_MSG_SCOPE_ADDR_SIZE` | 4 |
+| `RSVP_MSG_RESV_CONFIRM_OBJ_SIZE` | 8 |
+| `RSVP_MSG_TSPEC_SIZE` | 32 |
+| `RSVP_MSG_SENDER_TEMPLATE_SIZE` | 12 |
+
+```
+msg_size(type, fields) -> bytes:
+    if type == Path:        return 112                     # fixed; NOTHING is added
+    if type == Path_Tear:   return 76                      # fixed; NOTHING is added
+    total = 0
+    if type == Resv:
+        if fields.scope_list non-empty: total  = 4 + 4 * |scope_list|
+        if fields.nd_to_confirm valid:   total += 8
+        total += 48
+    elif type == Resv_Error:
+        if fields.scope_list non-empty: total  = 4 + 4 * |scope_list|
+        total += 52
+    elif type == Resv_Tear:
+        if fields.scope_list non-empty: total  = 4 + 4 * |scope_list|
+        total += 40
+    elif type == Resv_Conf:
+        total = 48
+    total += sum over each sender descriptor of ( 32 + 12 * |sender_list| )
+    return total
+```
+
+Two facts to copy exactly, both VERIFIED `[rmsg.c]`: the Path and PathTear sizes **return early**,
+so the sender-descriptor contribution is *not* added to them — a Path message is always 112 bytes
+however many senders or explicit-route hops it carries; and the scope-object size **replaces**
+`total` rather than adding to it (assignment, not `+=`), which is harmless only because `total` is
+0 at that point. Section 23.
+
+### 14.5 ICIs
+
+VERIFIED `[ici]`, `rsvp/rsvp_req.ic.m` — the application-to-RSVP request ICI has seven fields:
+
+| field | type | default |
+|---|---|---|
+| `Session` | structure | null |
+| `Sender` | structure | null |
+| `Flow` | structure | null |
+| `Incoming Traffic` | structure | null |
+| `Style` | integer | **0** |
+| `Sender Descriptor` | structure | null |
+| `RSVP Profile` | structure | null |
+
+VERIFIED `[ici]`, `mpls/mpls_dyn_lsps.ic.m` — one field, `dynamic_lsps` (structure, default null):
+the list of `MplsT_LSP_Detail` (`{ lsp_name[256], weight }`) that `mpls_mgr` hands to LDP or RSVP.
+
+VERIFIED `[rsvp.c]`: RSVP talks to IP's traffic-control side through the ICI format
+`ip_rte_req_v4`, setting `RSVP Traffic Control Request` to an `RsvpT_TC_Ici_Struct` and `type` to
+`IpC_Rte_Rsvp_Ici`; and it routes its own packets by giving IP an `RsvpT_Rte_Ici_Struct`
+(`{ intf_index, next_hop_addr }`). VERIFIED `[h.rsvp] [rsvp.c]`.
+
+---
+
+## 15. RSVP-TE algorithms
+
+### 15.1 Ingress: from the MPLS notification to the first Path message
+
+VERIFIED `[rsvp.c]`, `rsvp_handle_mpls_intrpt_at_ingress`:
+
+```
+on remote interrupt, code RsvpC_Mpls_Ingress_Ler_Notif:
+    Ingress_LER = true
+    my_dynamic_lsps_details = interrupt ICI."dynamic_lsps"
+    destroy that ICI
+    rsvp_lsp_info_list_init ()                        # turn the name list into path-info pointers
+    rsvp_lsps_sort_and_schedule ()
+    event_info.message_type = RsvpC_Set_LSP
+    event_info.intrpt_code  = RsvpC_Wait              # so the WAIT arc absorbs this event
+```
+
+VERIFIED `[rsvp.c]`, `rsvp_lsps_sort_and_schedule`:
+
+```
+sort_and_schedule():
+    if the sorted bypass-tunnel list has not been built: build it
+    for each dynamic LSP of this node:
+        if bypass tunnels exist and this LSP is one of them: skip it
+            # a bypass tunnel is signalled only when a primary LSP asks for it
+        schedule_call(attrs.start_time, RsvpC_Setup_Lsp, rsvp_send_label_request, lsp)
+        if attrs.end_time >= 0.0:
+            schedule_call(attrs.end_time, RsvpC_Lsp_End, rsvp_end_lsp, lsp.name)
+```
+
+### 15.2 `rsvp_send_label_request` — building and sending the Path message
+
+VERIFIED `[rsvp.c]` (function at line 5837):
+
+```
+send_label_request(lsp, code):
+    rsvp_event_info_init(); event_info.intrpt_type = OPC_INTRPT_PROCEDURE
+    event_info.intrpt_code = code
+    if code == RsvpC_Wait: return                       # start time not reached yet
+    if not mpls_initialized: rsvp_initialize_mpls (); mpls_initialized = true
+    ps = new path state
+    ps.label_request_obj  = new label request object
+    ps.explicit_route_obj = new explicit route object
+    attrs = lsp.path_attrs
+    attrs.lsp_active = false
+    if attrs.estab_start_time == 0: attrs.fail_time = 0.0
+    attrs.estab_start_time = now                       # start of the setup-time measurement
+    rsvp_path_state_build (ps, lsp)                    # fills session, sender, tspec, ERO (15.3)
+    ps.exp_time = now + refresh_timer                  # the LSP must come up within one refresh
+    if code == RsvpC_Setup_Bypass_Tunnel: ps.mpls_tunnel_type = MplsC_Bypass_Tunnel
+    if attrs.tunnel_type == MplsC_VPN_Tunnel: ps.mpls_tunnel_type = MplsC_VPN_Tunnel
+
+    hop = (|ps.explicit_route_obj.routes| > 0) ? routes[0] : null
+    if hop == null:
+        free ps; rsvp_start_lsp_switchover (lsp, RSVPC_LSP_RETRY_BEFORE_TIMER_EXPIRY); return
+
+    if hop.hop_address is not multicast:
+        (next_hop, out_iface) = unicast_route_query (hop.hop_address)
+    if the query failed:
+        log "route not found"
+    else:
+        set the path state's outgoing-interface list to { out_iface, next_hop }
+    insert ps at the HEAD of path_state_list
+    node = node objid of next_hop
+    if node valid and the outgoing interface has MPLS info:
+        ok = cspf_rc_constraint_conformance_check (iface.supported_resource_class,
+                                                   attrs.constraints.include_rc_bit_stream,
+                                                   attrs.constraints.exclude_rc_bit_stream)
+        if ok:
+            route_data = new list; add the initial route info
+            n = rsvp_msg_path_send (ps, RsvpC_Path, invalid in-iface, refresh_timer, route_data)
+            attrs.retry_evhandle = schedule_call (now + attrs.retry_timer,
+                                     RSVPC_LSP_RETRY_ON_TIMER_EXPIRY,
+                                     rsvp_start_lsp_switchover, lsp)
+            statistics: Path messages sent += n
+        else: log "route not found: outgoing interface does not support the resource class"
+    else:   log "route not found: outgoing interface is invalid"
+```
+
+Two rules, VERIFIED `[rsvp.c]`: the path state's expiry is set to **one refresh interval**, not
+`refresh * lifetime_multiplier`, while the LSP is being set up — so an LSP that does not come up
+within one refresh interval loses its path state; and the resource-class check is applied to
+**every** first hop, strict or loose, with a comment saying the hop-type field cannot be trusted.
+
+### 15.3 Path-state construction and CSPF
+
+VERIFIED `[rsvp.c]`, `rsvp_explicit_route_to_dest_get`:
+
+```
+explicit_route_to_dest(lsp) -> ERO:
+    read the CSPF (OSPF) and IS-IS TE graphs once
+    attrs = lsp.path_attrs
+    bandwidth = attrs.constraints.bandwidth
+    delay     = attrs.constraints.delay
+    include_rc = attrs.constraints.include_rc_bit_stream
+    exclude_rc = attrs.constraints.exclude_rc_bit_stream
+    include_rc_type = attrs.constraints.include_all ? RC_Include_All : RC_Include_Any
+    route = highest-priority configured route all of whose hops are currently valid
+    if route == null: log "no route found" (node, dest, lsp name); return
+    drop a redundant last hop (last strict hop and LSP destination are the same node
+                               reached through two different addresses)
+    src = attrs.source_address, or this node's first loopback if unset/default
+    for each configured hop H of the route:
+        if H's address is local to this node: remove H from the route and continue
+        dst = H.hop_ip_address
+        if H.hop_type == strict:
+            path = [ dst ]                              # assumed directly connected
+        else if IS-IS TE is present:
+            path = isis_te_cspf_rte_compute (src, dst,
+                       Bandwidth = bandwidth, Delay = delay,
+                       include_rc_type = include_rc, RC_Exclude = exclude_rc)
+        else if the CSPF (OSPF) graph is present:
+            path = cspf_rte_compute (src, dst, same four constraints)
+        else: path = null
+        if |path| == 0: break                            # give up on this route
+        append every hop of path to the ERO (with its TPAL node name)
+    return the ERO
+```
+
+Three VERIFIED facts: **IS-IS TE is preferred over OSPF CSPF when both exist** (with a comment that
+its CSPF computation is more comprehensive); **a strict hop is never run through CSPF** — it is
+taken as given and assumed directly connected, with the bandwidth and resource-class checks done
+later; and a configured hop that is one of this node's own addresses is silently dropped, so
+configuring the source node as the first hop is tolerated.
+
+The constraint types passed to CSPF are, VERIFIED `include/cspf_defs.h`:
+`CspfC_Resource_Type_Bandwidth` = 1, `_Delay` = 2, `_Hop_Count` = 3, `_RC_Include_Any` = 4,
+`_RC_Include_All` = 5, `_RC_Exclude` = 6; and the metric choice is
+`CspfC_Metric_Cost` = 0 or `CspfC_Metric_Delay` = 1.
+
+### 15.4 Egress: answering with a label
+
+VERIFIED `[rsvp.c]`, `rsvp_send_label`:
+
+```
+send_label():                                  # on the self interrupt RsvpC_Send_Label
+    ps = TAIL of path_state_list                # the state just created by the Path message
+    rs = new resv state built from ps
+    traversing_lsp_objid/name = ps.sender.lsp_id.{lsp_objid, lsp_name}
+    rs.next_hop    = ps.previous_hop
+    out_iface      = ps.in_intf                 # answer on the interface the Path arrived on
+    rs.lsp_label = rs.flowspec.lsp_label = MPLSC_NULL_LABEL (3)
+        # the egress builds NO ILM; label 3 tells the penultimate hop to pop
+    insert rs at the HEAD of resv_state_list
+    if ps.session.fast_reroute_flags has LABEL_RECORDING_DESIRED:
+        record the label in the record-route object
+    fields = resv message from (rs, ps)
+    fields.route_data_lptr   = copy of ps.route_data   # for LSP path visualisation
+    fields.downstream_nd_objid = this node
+    send it to ps.previous_hop on out_iface
+    statistics: Resv messages sent += 1
+```
+
+### 15.5 Transit: label allocation and the ILM
+
+VERIFIED `[rsvp.c]`, `rsvp_process_resv_msg_for_lsp_at_transit`:
+
+```
+at a transit LSR, on a Resv carrying outgoing_label:
+    next_dest = ps.previous_hop                 # Resv retraces the Path, hop by hop
+    (next_hop, out_intf_index) = unicast_route_query (next_dest)
+    if next_dest != next_hop:
+        end the simulation: "RSVP next hop is not directly connected"
+    in_iface  = out_intf_index                  # the LSP's incoming interface
+    out_iface = the interface this Resv arrived on
+    rs.next_hop = next_dest
+    if no matching resv state yet:
+        ls = label space of in_iface
+        rs.lsp_label = rs.flowspec.lsp_label = allocate_new_label (ls)
+        operation = (outgoing_label == MPLSC_NULL_LABEL) ? POP : SWAP
+        nhlfe = create NHLFE(MplsC_Lsp_Type_Dyn_Elsp, outgoing_label, out_iface, operation,
+                             bandwidth = LSP constraint bandwidth, lsp objid, lsp name)
+        nhlfe.next_hop_address = first entry of ps.out_intf_list
+        if ps.session.fast_reroute_flags has LOCAL_PROTECTION_DESIRED:
+            node_protection = flags has NODE_PROTECTION_DESIRED
+            bypass = handle_local_protection_request (ps.record_route, node_protection)
+            if bypass: nhlfe.bypass_tunnel_name = that name;
+                       associate this NHLFE with the bypass tunnel's NHLFE
+        build the ILM entry (in_iface, rs.lsp_label) -> nhlfe
+    forward the Resv upstream with rs.lsp_label as the new label
+```
+
+VERIFIED `[rsvp.c]`, `rsvp_process_resv_msg_for_lsp_at_dest` (the ingress):
+
+```
+at the ingress LER, on the Resv that carries the label for the first hop:
+    rs.next_hop = invalid                       # we are the head end
+    if ps.session.fast_reroute_flags has LABEL_RECORDING_DESIRED:
+        node_protection = flags has NODE_PROTECTION_DESIRED
+        bypass = handle_local_protection_request (ps.record_route, node_protection)
+    lsp_state = the LSP's state info (TE bindings and weights)
+    attrs     = the LSP's path attributes
+    cancel attrs.retry_evhandle if pending       # the LSP is up
+    out_iface = the interface this Resv arrived on
+    nhlfe = create NHLFE(MplsC_Lsp_Type_Dyn_Elsp, outgoing_label, out_iface,
+                         Label_Operation_Push, bandwidth, lsp objid, lsp name)
+    nhlfe.next_hop_address = first entry of ps.out_intf_list
+    if bypass: set bypass name and associate the two NHLFEs
+    for each TE binding of the LSP, with its weight:
+        for each bound incoming interface:
+            mpls_support_ftn_build (binding, nhlfe, ip_fecs, weight,
+                                    num_interfaces, global_label_space)
+```
+
+Note the asymmetry that our port must reproduce: **at the ingress the "outgoing interface" of the
+push NHLFE is the interface the Resv arrived on** — which is the same physical interface the Path
+left by, so it is correct, but it is derived from the Resv, not from the route query.
+
+### 15.6 Admission control
+
+VERIFIED `[rsvp.c]`. RSVP does not hold a bandwidth counter itself; it issues a **synchronous
+downcall** to the local IP process:
+
+```
+traff_cntrl_downcall(type, tcsb, tspec, sender) -> Compcode:
+    ici = create "ip_rte_req_v4"
+    d = new RsvpT_TC_Ici_Struct
+    d.intf_index  = tcsb.resv_interface
+    d.call_status = FAILURE                       # the callee overwrites this
+    d.call_type   = type
+    switch type:
+      Add_Flowspec: d.session = tcsb.session; d.tspec = tspec
+      Mod_Flowspec: d.tspec = tspec;  d.tc_handle = tcsb.rhandle
+      Del_Flowspec: d.tc_handle = tcsb.rhandle
+      Add_Filter / Del_Filter: d.tc_handle = tcsb.rhandle; d.sender = sender
+    ici."RSVP Traffic Control Request" = d
+    ici."type" = IpC_Rte_Rsvp_Ici
+    install the ICI
+    op_intrpt_force_remote (type, ip_process_id)   # runs IP's handler NOW, nested
+    status = d.call_status                         # read back out of the shared struct
+    if status == SUCCESS and type == Add_Flowspec: tcsb.rhandle = d.tc_handle
+    free d; destroy the ICI; uninstall the ICI
+    return status
+```
+
+Downcall types, VERIFIED `[h.rsvp]`: `RsvpC_TC_Add_Flowspec` = 1, `_Mod_Flowspec` = 2,
+`_Del_Flowspec` = 3, `_Add_Filter` = 4, `_Del_Filter` = 5, `RsvpC_Invalid` = -1.
+
+On a failed Add or Mod, VERIFIED `[rsvp.c]`: `number_reject_resv` is incremented and written to
+`RSVP.Number of Rejected Requests`; a ResvErr with `RsvpC_Err_Admis_Cntrl_Fail` and
+`in_place_flag = true` is sent towards the next hop; and any Resv-Confirm request on the active RSB
+is cleared.
+
+The per-interface limits come from the interface attributes, VERIFIED `[rsup.c]`,
+`rsvp_support_iface_rsvp_info_set`:
+
+```
+for each IP interface:
+    if MPLS is enabled on the interface AND the node's rsvp_te_status is on:
+        force this interface's classical RSVP status to DISABLED
+        # so that classical RSVP sessions cannot eat the bandwidth the LSPs need
+    if RSVP is enabled on the interface:
+        max_res_bw = resolve ("Maximum Reservable BW",
+                              gateway ? iface.user_metrics.bandwidth
+                                      : iface.link_bandwidth)
+        if max_res_bw > 75.0: write the "max reservable bandwidth too high" log message
+        if "Maximum Bandwidth Per Flow" == "-1":
+            per-flow limit = the overall limit
+        else:
+            per-flow limit = resolve (that string, the same bandwidth basis)
+        store both as PERCENTAGES in the interface's RSVP info
+```
+
+Two VERIFIED facts: enabling MPLS on an interface silently **disables classical RSVP on it** when
+RSVP-TE is in use; and both limits are stored as percentages, with a value given in bit/s converted
+to a percentage of the interface bandwidth, so the stored quantity is a fraction of the link rate.
+The comparison `max_res_bw > 75.0` is against the resolved value, which for a percentage-style
+setting is the percentage — a bit/s-style setting therefore trips the warning for any link above
+75 bit/s. UNVERIFIED consequence; listed in section 26.
+
+### 15.7 Refresh and cleanup
+
+VERIFIED `[rsvp.c]`, `rsvp_send_refresh_msg` — the whole state-maintenance machine runs in one
+self interrupt. In this order:
+
+```
+A. Path states.
+   for each path state (by index, with the list compacted in place):
+       if state.exp_time < now:                        # expired
+           if not state.local_only_flag:               # a forwarding state
+               rs = first resv state matching the session
+               if rs != null:
+                   if rs.style == Wild_Card: rsvp_rstate_wc_update (state)
+                   else:                     rsvp_rstate_ff_se_update (state)
+           delete the path state
+       else:
+           if not state.local_only_flag:
+               if state.label_request_obj != null:     # this state is signalling an LSP
+                   state.exp_time = now + refresh_timer * lifetime_multiplier
+               n = rsvp_msg_path_send (state, Path, refresh_timer)
+               statistics: Path messages sent += n
+
+B. Blockade states.
+   delete every blockade state whose exp_time < now.
+
+C. Resv states.
+   if this node is NOT a gateway (a host):
+       for each resv state:
+           if state.exp_time != +infinity: skip        # created from a message, not refreshable
+           find the matching path state (by sender for FF/SE, by session for WF)
+           build a Resv with time_values = refresh_timer, one sender descriptor
+               (flowspec copy + sender list copy)
+           send it to path_state.previous_hop on path_state.in_intf
+           statistics: Resv messages sent += 1
+   else (a router):
+       for each resv state:
+           if state.exp_time < now:
+               rsvp_tcstate_update (state)             # tell traffic control
+               delete the resv state
+       refreshed = empty list
+       for each path state:
+           rs = first resv state matching the session
+           if rs != null and path_state.in_intf != RSVP_INTF_UNDEF:
+               if no entry in `refreshed` matches (session, previous_hop)
+                  AND path_state.label_request_obj == null:
+                   rsvp_resv_intf_refresh (session, previous_hop,
+                                           rs.resv_interface_addr, in_intf, rs.style, Resv)
+                   append path_state to `refreshed`
+           if rs != null and path_state.label_request_obj != null:
+               rs.exp_time = now + refresh_timer * lifetime_multiplier
+
+D. schedule the next refresh at now + refresh_timer
+   write RSVP.Number of Path States, Number of Resv States, Number of Blockade States
+```
+
+Four rules to copy exactly, all VERIFIED `[rsvp.c]`:
+
+- **A state created to signal an LSP is kept alive by the refresh itself**, not by received
+  refreshes: both the path state and the matching resv state get
+  `exp_time = now + refresh_timer * lifetime_multiplier` on every local refresh tick. So an
+  RSVP-TE LSP never times out from the head end's own inactivity.
+- **Resv refresh messages are *not* sent for LSP states** (the `label_request_obj == null` guard).
+  Only the Path refresh goes out for a signalled LSP; the Resv direction is refreshed implicitly by
+  the expiry-time reset above. Section 23.
+- A resv state whose `exp_time` is `+infinity` was created by the local application and is the only
+  kind a **host** refreshes; a router refreshes per `(session, previous hop)` pair, at most once per
+  pair per tick.
+- The expiry test is strictly `<`, and it is evaluated against the time at the *start* of the
+  function, so a state expiring exactly at the refresh instant survives one more interval.
+
+State lifetimes, VERIFIED `[rsvp.c]`:
+
+| state | expiry set to |
+|---|---|
+| path state, from a received Path | `now + msg.time_values * lifetime_multiplier` |
+| path state, while setting up an LSP | `now + refresh_timer` (section 15.2) |
+| path state, LSP, on each local refresh | `now + refresh_timer * lifetime_multiplier` |
+| resv state, from a received Resv | `now + msg.time_values * lifetime_multiplier` |
+| resv state, from the local application | `+infinity` |
+| resv state, LSP, on each local refresh | `now + refresh_timer * lifetime_multiplier` |
+| blockade state | `now + refresh_timer * blockade_multiplier` |
+
+`waiting_time` is used for exactly one thing, VERIFIED `[rsvp.c]`: when a routing change is
+detected, the local-repair Path send is deferred by `waiting_time` seconds
+(`schedule_call (now + waiting_time, 0, rsvp_msg_path_local_repair, ...)`) instead of being sent
+immediately, to avoid a flood of Path messages.
+
+### 15.8 Tear and error messages
+
+VERIFIED `[rsvp.c]`, `rsvp_process_tear_msg`: a PathTear arriving on a stream, or a
+`RsvpC_Path_Release` downcall, goes to `rsvp_process_path_tear_message`; everything else that
+matched `TEAR` goes to `rsvp_process_resv_tear_message`. Note that `TEAR` is one arc, so the
+discrimination is repeated inside the action with the same test as the macro.
+
+VERIFIED `[rsvp.c]`, `rsvp_process_err_con_msg`: one arc handles all three of ResvConf, ResvErr and
+"the interface does not support RSVP", and the function re-tests which it was.
+
+VERIFIED `[rsvp.c]`: on a ResvErr whose code is `RsvpC_Err_Admis_Cntrl_Fail`, a blockade state is
+created with `exp_time = now + refresh_timer * blockade_multiplier`, and the application gets a
+`RsvpC_Appl_Resv_Error` upcall. Upcall types, VERIFIED `[h.rsvp]`:
+`RsvpC_Appl_Path_Event` = 1, `RsvpC_Appl_Resv_Error` = 4.
+
+### 15.9 Make-before-break, retry and reroute
+
+VERIFIED `[rsvp.c]`, `rsvp_start_lsp_switchover`:
+
+```
+start_lsp_switchover(lsp, code):
+    attrs = the LSP's path attributes
+    rsvp_pstate_tear_for_lsp (lsp)                 # remove local state and PathTear downstream
+    if this node is a PE: mark the LSP's VRF entries inactive
+    write the "LSP setup failed" log message (node, lsp, next attempt time, attempts left)
+    if attrs.retry_evhandle is valid and pending: cancel it
+    if attrs.max_attempts > 0:
+        if attrs.next_attempt_rte != 0  OR  code == RSVPC_LSP_RETRY_ON_TIMER_EXPIRY:
+            attrs.start_time = now                 # another configured route to try, or the
+                                                   # retry timer has already elapsed
+        else:
+            attrs.start_time = now + attrs.retry_timer
+        schedule_call (attrs.start_time, RsvpC_Reroute_LSP, rsvp_send_label_request, lsp)
+        if attrs.next_attempt_rte == 0:            # we wrapped to the top of the route list
+            attrs.max_attempts -= 1
+```
+
+with `RSVPC_LSP_RETRY_ON_TIMER_EXPIRY` = 0 and `RSVPC_LSP_RETRY_BEFORE_TIMER_EXPIRY` = 1, and the
+macro `RSVP_LSP_RETRY_AT_TOP_OF_ROUTE_LIST(attrs)` = `(attrs->next_attempt_rte == 0)`. VERIFIED
+`[rsvp.c]`.
+
+So the retry policy is: walk the configured routes in priority order, immediately; when the list
+wraps, wait one `retry_timer` and decrement the remaining attempt count. An LSP with
+`max_attempts` exhausted is simply never retried again.
+
+VERIFIED `[rsvp.c]`, `[lspmgr.c]`: the **make-before-break** step is in the *new* LSP's
+establishment, not in the teardown. When an LSP manager (CR-LDP) or RSVP path state was created for
+a switchover, reaching the established state first re-enables the new mappings
+(`mpls_support_lsp_mappings_reset (..., MPLSC_LSP_RECOVERY, ...)`) and only then tells the old
+LSP's manager to release its label (`MplsC_LDP_Mgr_Start_Label_Release`). So traffic moves onto the
+new LSP before the old one is torn down. VERIFIED `[lspmgr.c]` (`estab` enter executive) and
+`[rsvp.c]` (`rsvp_start_lsp_switchover` tears the state only for the *failed* LSP).
+
+### 15.10 Simulation-efficiency mode
+
+VERIFIED `[rsvp.c]`: a state variable `rsvp_sim_efficiency`, read by `rsvp_sim_eff_sim_attr_get`,
+gates whether the refresh self interrupt is scheduled at all — `rsvp_refresh_schedule` is called
+from `init2` only, and its own comment says it schedules a refresh "if RSVP sim efficiency is
+disabled". UNVERIFIED: the name of the simulation attribute that sets it and its default; listed in
+section 26.
+
+---
+
+## 16. CSPF and the constraint attributes
+
+### 16.1 The constraint record
+
+VERIFIED `[h.path]`:
+
+```
+MplsT_Constraint_Info = { bandwidth: double,              # bit/s
+                          delay: double,                  # seconds
+                          max_hop_count: int,
+                          include_rc_bit_stream: int,      # 32-bit resource-class mask
+                          exclude_rc_bit_stream: int,      # 32-bit resource-class mask
+                          include_all: Boolean }           # all-of vs any-of for the include mask
+```
+
+VERIFIED `[h.path]`, the LSP's own attribute block:
+
+```
+MplsT_Path_Attrs = { lsp_name, source_address, dest_address, lsp_type,
+                     start_time, estab_start_time, end_time,
+                     constraint_info_ptr, retry_timer, max_attempts,
+                     lsp_active, fail_time, tunnel_type,
+                     lsp_metric_type, lsp_metric_value, igp_shortcuts,
+                     next_attempt_rte, retry_evhandle }
+```
+
+with `MPLSC_METRIC_RELATIVE` = 0, `MPLSC_METRIC_ABSOLUTE` = 1, `MPLSC_LSP_DISABLED` = 0,
+`MPLSC_LSP_ENABLED` = 1. VERIFIED `[h.path]`.
+
+VERIFIED `[h.path]`, a configured route:
+
+```
+MplsT_Route_Info = { route_name, route_type: MplsT_Route_Type, priority, path_details_lptr }
+MplsT_Route_Type : MplsC_Route_Dynamic = 0, MplsC_Route_Explicit = 1
+MplsT_Static_Hop_Info = { node_name, link_name, hop_ip_address, intf_out, label_out,
+                          intf_in, label_in, label_op, hop_type, exp_to_phb[64] }
+MplsT_Rc_Info         = { rc_name, rc_bit_num }
+```
+
+So one LSP can carry **several routes**, each with a priority, and `next_attempt_rte` indexes them
+(section 15.9). The hop record is shared between static LSP configuration (where `label_in`,
+`label_out` and `label_op` matter) and dynamic explicit routes (where only `node_name`,
+`hop_ip_address` and `hop_type` matter). VERIFIED `[h.path] [mgr.c] [rsvp.c]`.
+
+### 16.2 Resource classes
+
+VERIFIED `[prm]` (`mpls_mgr`): a node carries a `Resource Class Configuration` table mapping names
+to bit numbers, with 32 predefined names `Resource_Class_0` .. `Resource_Class_31`, and the
+per-interface attribute `Supported Resource Classes` (default `Unspecified`, alternative symbol
+`None`) names which of them an interface offers. The CLI mappings are
+`traffic-eng attribute-flags` / `admin-group` on the interface and `admin-groups` / `group-name` on
+the resource-class table.
+
+VERIFIED `[h.mpls]`: `mpls_support_rc_bit_num_get (ingress_node_id, rc_string)` resolves a name to a
+bit and `mpls_support_resource_class_bit_string_get (rc_string, node_id)` builds the 32-bit mask
+from a comma-separated list, so the include/exclude masks in the constraint record are plain
+32-bit words.
+
+VERIFIED `include/cspf_defs.h`:
+`cspf_rc_constraint_conformance_check (intf_rc, lsp_include_rc, lsp_exclude_rc)` is the single
+predicate used at every hop (section 15.2).
+
+### 16.3 Where the CSPF graph comes from
+
+VERIFIED `[ldpmgr.c] [rsvp.c]`: the CSPF graph is **not** built by MPLS. It is the OSPF process's
+`CSPF Graph` registry attribute (`cspf_djk_graphs_build (ospf_router)` populates it), or the IS-IS
+system pointer when IS-IS TE is present. A node with neither OSPF nor IS-IS cannot compute a
+constrained route: the LDP manager treats a missing OSPF process as a fatal error, while RSVP logs
+"route not found". Section 23.
+
+VERIFIED `[h.mpls]`: `mpls_support_lsp_routing_mode_get ()` exists to report the routing mode
+(CSPF versus plain IGP) but is not read anywhere in the files inspected. UNVERIFIED which
+simulation attribute backs it; listed in section 26.
+
+### 16.4 The TE link cost
+
+VERIFIED `[prm]` (`mpls_mgr`), the per-interface attribute `TE Link Cost`: a 24-bit optional link
+cost, default **`Unspecified`**, which the model documents as "use the normal IGP link cost"
+(IS-IS default administrative cost 10; OSPF default derived from the link bandwidth). Higher is
+less desirable. CLI `traffic-eng administrative-weight` / `cost`.
+
+VERIFIED `[prm]` (`mpls_mgr`), the per-interface `Flooding Thresholds` compound, default
+`Default`, whose two rows are
+
+| row | default |
+|---|---|
+| `Up` | `5, 30, 45, 60, 75, 80, 85, 90, 95, 97, 98, 99, 100` |
+| `Down` | `100, 99, 98, 97, 96, 95, 90, 85, 80, 75, 60, 45, 30, 15` |
+
+documented as reserved-bandwidth percentages at which MPLS-TE link management re-advertises the
+link, with up to sixteen values of which the first is mandatory. UNVERIFIED: no code in the files
+read consumes these; listed in section 26.
+
+---
+
+## 17. Timers
+
+Every timer the three protocols own. "Clamp" is the correction OPNET applies to a dangerous
+configured value.
+
+| timer | owner | default | clamp | what expiry does |
+|---|---|---|---|---|
+| LDP link hello interval | `mpls_discovery_mgr` | 20.0 s | `<= 0` becomes 20.0 | send the next hello; stop if `now + interval >= LDP Discovery End Time` |
+| LDP link hello hold time | `mpls_ldp_mgr` per adjacency | 1000000.0 s | `<= 0` becomes 1000000.0 | `mpls_ldp_mgr_timer_expires`: tear the adjacency down. Restarted on every hello with `min(local, remote)` |
+| LDP targeted hello interval / hold time | `mpls_discovery_mgr` | 0.0 / 0.0 | none | (both defaults are 0 and are documented as not affecting DES performance) |
+| LDP keepalive interval | `mpls_session_mgr` | 0.0, symbol `No Keepalive Messages` | `== 0.0` becomes -1.0, which disables keepalives entirely | send a KeepAlive and reschedule |
+| LDP keepalive hold time | `mpls_ldp_mgr` per adjacency | 0.0, symbol `None` | `== 0.0` becomes -1.0 | `mpls_ldp_mgr_timer_expires`: tear the session down. Restarted on every KeepAlive, but only when the hold time is `> 0` |
+| LDP backoff initial / maximum delay | configuration only | 15 s / 120 s | none | UNVERIFIED: no code read uses them |
+| LDP session protection duration | configuration only | `24 Hrs` | none | UNVERIFIED: no code read uses it |
+| LSP retry timer (CR-LDP) | `mpls_ldp_mgr` | simulation attribute `CSPF Retry Timer`, default 45.0 s | none | retry the LSP with the next configured route |
+| LSP retry timer (RSVP-TE) | `rsvp`, per LSP | `MplsT_Path_Attrs.retry_timer`; the node attribute `Retry Timer` defaults to 120 s | none | `rsvp_start_lsp_switchover` with `RSVPC_LSP_RETRY_ON_TIMER_EXPIRY` |
+| RSVP refresh interval | `rsvp` | `Refresh Interval` = 30 s, then scaled once by `0.5 + uniform(0,1)` | none | the whole refresh/cleanup pass of section 15.7, then reschedule |
+| RSVP state lifetime | derived | `Lifetime Multiplier` = 3 | none | a path or resv state is deleted when `exp_time < now` at a refresh tick |
+| RSVP blockade lifetime | derived | `Blockade Multiplier` = 1.0 | none | the blockade state is deleted |
+| RSVP waiting time | `rsvp` | `Waiting Time` = 1.0 s | none | run `rsvp_msg_path_local_repair` after a routing change |
+| RSVP graceful-restart refresh interval / restart time | configuration only | 5000 ms / 120 s | none | UNVERIFIED: no code read uses them |
+| RSVP authentication life time | configuration only | 1800 s | none | UNVERIFIED: no code read uses it |
+| Reoptimization time | configuration only | 3600 s | none | UNVERIFIED |
+| Reoptimization cleanup / installation delay | configuration only | 20 s / 20 s | none | UNVERIFIED |
+| LDP discovery start / end time | simulation attributes | -1.0 (meaning "do not start") / 250.0 s | none | gate when hellos may be sent |
+| LSP start time | simulation attribute | 150.0 s | none | the default `start_time` of a dynamic LSP |
+
+All defaults in this table are VERIFIED: the clamps and the simulation-attribute defaults from
+`[ldpmgr.c] [disc.c] [sup.c]`, the attribute defaults from `[prm]`.
+
+---
+
+## 18. Attributes and defaults
+
+### 18.1 `MPLS_Config` node attributes
+
+VERIFIED `[nd]`. Five promoted attributes:
+
+| attribute | promoted as | default |
+|---|---|---|
+| `EXP <--> Drop Precedence` | `mpls_config.EXP <--> Drop Precedence` | `Standard Mappings` |
+| `EXP <--> PHB` | `mpls_config.EXP <--> PHB` | `Standard Mappings` |
+| `FEC Specifications` | `mpls_config.FEC Specifications` | `None` |
+| `LSP Specification File` | `mpls_config.LSP Specification File` | `Not Used` |
+| `Traffic Trunk Profiles` | `mpls_config.Traffic Trunk Definitions` | `None` |
+
+(Note the deliberate rename: the attribute is called `Traffic Trunk Profiles` locally and promoted
+under the name `Traffic Trunk Definitions`.) The node also carries the standard OPNET node
+attributes `altitude`, `condition`, `financial cost` (`0.00`), `phase`, `priority`, `role`,
+`user id`, `TIM source` (`none`), and `machine type` = `Utilities`.
+
+### 18.2 Simulation attributes
+
+VERIFIED `[sup.c]` (each is read once, lazily, through `op_ima_sim_attr_exists` then
+`op_ima_sim_attr_get`, and cached in a static):
+
+| attribute | type | default | meaning |
+|---|---|---|---|
+| `LDP Discovery Start Time` | double | **-1.0** | negative means "do not start LDP discovery at all" |
+| `LDP Discovery End Time` | double | **250.0** | hellos stop before this time |
+| `LSP Start Time` | double | **150.0** | default establishment time of a dynamic LSP |
+| `CSPF Retry Timer` | double | **45.0** | CR-LDP LSP retry period |
+| `LSP Signaling Protocol` | integer | **0** = CR-LDP | 1 = RSVP |
+| `MPLS Configuration Log Message Limit` | integer | **64** | `[notif.c]` |
+| `MPLS LDP Log Message Limit` | integer | **128** | `[notif.c]` |
+
+### 18.3 Node attribute `MPLS Parameters`
+
+VERIFIED `[prm]` (`mpls_mgr`) for the names, symbol lists and defaults; VERIFIED `[mgr.c]
+[ldpmgr.c] [rsup.c]` for which of them any code actually reads (marked "read" below).
+
+| attribute | default | symbols | read |
+|---|---|---|---|
+| `Status` | `Disabled` | Enabled, Disabled | yes (`[ldpmgr.c]`) |
+| `Label Space Allocation` | `Global (GLA)` | `Global`, `Interface Specific` | yes (via the IP module's global-label-space flag) |
+| `EXP <--> PHB` | `Standard Mappings` | (named maps from `MPLS_Config`) | yes |
+| `EXP <--> Drop Precedence` | `Standard Mappings` | | yes |
+| `Fast Reroute Status` | `Use LSP Configuration` | Enabled, Disabled, `Use LSP Configuration` | yes (`[rsvp.c]`) |
+| `Traffic Mapping Configuration` | (compound) | | yes (`[mgr.c]`) |
+| `Interface Information` | (compound, per interface) | | yes |
+| `Resource Class Configuration` | 32 rows `Resource_Class_0..31` | | yes |
+| `Announce IGP Shortcuts` | — | | yes (`[mgr.c]`) |
+| `Traffic Engineering Configuration` | (compound) | | yes (`[rsvp.c]`) |
+| `DiffServ TE Parameters` | `Default` / `Not Configured` | | no |
+| `Revert Timer` | `Use LSP Configuration` | `Indefinite`, seconds | no (documented as Juniper-only) |
+| `Traffic Engineering` | `bgp` | bgp, bgp-igp, bgp-igp-both-ribs, mpls-forwarding | no (Juniper-only) |
+| `Reoptimization Parameters` | `Default` | | no |
+| `Reoptimization Parameters.Reoptimization Time` | 3600 s | | no |
+| `Reoptimization Parameters.Delay.Cleanup Delay` | 20 s | | no |
+| `Reoptimization Parameters.Delay.Installation Delay` | 20 s | | no |
+| `Retry Timer` | 120 s (range 30..600) | | yes (`[rsvp.c]`, per LSP) |
+| `Layer 2 Switching` | `None` | | no |
+
+Per-interface rows of `MPLS Parameters.Interface Information`, VERIFIED `[prm]`:
+
+| attribute | default | symbols |
+|---|---|---|
+| `Name` | (read-only) | |
+| `Status` | `Enabled` | Enabled, Disabled (CLI `disable`) |
+| `TE Link Cost` | `Unspecified` | (CLI `traffic-eng administrative-weight` / `cost`) |
+| `Supported Resource Classes` | `Unspecified` | `None` (CLI `traffic-eng attribute-flags` / `admin-group`) |
+| `Bypass Tunnel Configuration` | `Not Used` | compound with up to 5 rows of `LSP Name` (CLI `traffic-eng backup-path tunnel`) |
+| `SRLG Membership` | `Not Configured` | `All Groups` (CLI `mpls traffic-eng srlg`) |
+| `Passive Interface` | `Not Configured` | compound: `Status` (default `Disabled`), `Neighbor IP Address` (`Not Configured`), `IGP` (`OSPF`, alternative `IS-IS`), `Sys ID` (`Not Configured`) |
+| `Flooding Thresholds` | `Default` | see section 16.4 |
+| `Subinterface Information` | `None` | the same per-interface attributes repeated for subinterfaces |
+
+VERIFIED `[prm]`: the interface `Status` symbol list is also exposed through the CLI keywords
+`mpls ip` and `mpls traffic-eng tunnels`.
+
+### 18.4 Node attribute `LDP Parameters`
+
+VERIFIED `[prm]` (`mpls_ldp_mgr`). Compound, one row; `Default` is the row's preset name.
+
+| attribute | default | symbols / notes | read |
+|---|---|---|---|
+| `Status` | `Disabled` | Enabled, Disabled (CLI `label`, `protocol`); documented as not affecting CR-LDP | yes |
+| `Router ID` | `Not Specified` | CLI `router-id` | no |
+| `Discovery Configuration` | `Default` (alt. `No Discovery`) | | yes |
+| `.Link Hellos` | `Enabled` | Enabled, Disabled (CLI `hello`, `strict-targeted-hellos`) | yes |
+| `.Link Hello Message Interval` | **20.0** s | CLI `interval` | yes |
+| `.Link Hello Hold Time` | **1000000.0** s | CLI `holdtime` | yes |
+| `.Targeted Hellos` | `Disabled` | Enabled, Disabled (CLI `strict-targeted-hellos`, `targeted-hellos`) | yes (as a compound; see below) |
+| `.Targeted Hello Message Interval` | 0.0 | documented as not affecting DES | no |
+| `.Targeted Hello Hold Time` | 0.0 | | no |
+| `.Targeted Hello Receive Filters` | `None` | CLI `accept`, `from` | no |
+| `.Backoff Delay` | `Default` | `Initial Delay` 15 s, `Maximum Delay` 120 s (CLI `discovery`) | no |
+| `Session Configuration` | `Default` (alt. `No Keepalive Messages`) | | yes |
+| `.Keepalive Interval` | **0.0**, symbol `No Keepalive Messages` | CLI `keepalive-interval` | yes |
+| `.Hold Time/Timeout` | **0.0**, symbol `None` | CLI `holdtime`, `keepalive-timeout` | yes |
+| `.Protection` | `Disabled` | `Status` Disabled, `Duration` `24 Hrs` (alt. `Infinite`), `For LDP Peers` `All LDP Peers` | no |
+| `Recovery Configuration` | `Default` | | yes |
+| `.Link Failure Detection` | `Through Loss of Signal` | alt. `Through Keepalives` | yes |
+| `.Node Failure Detection` | `Immediate` | alt. `Through Keepalives` | yes |
+| `Label Configuration` | `Default` | | no |
+| `.Default Route Label` | `Null` | alt. `Non-Null` | no |
+| `.Explicit Null` | `None` | rows `For Route` (`None` / `All Directly Connected Routes`), `To Peer` (`None` / `All LDP Peers`) | no |
+| `.Accept Label` | `All` | rows `For Prefix ACL` (`All`), `From Peer` (`All`) | no |
+| `.Advertise Label` | `All` | rows `Status` `Enabled`, `For Route` (`None` / `All Known Prefixes`), `To Peer` | no |
+| `Advertisement Policies` | `None` | | no |
+| `Interface Information` | `None` | per-interface `Status`, read by `mpls_ldp_mgr_get_iface_status` | yes |
+
+The model's own description string says it is based on RFC 3036 and
+`draft-ietf-mpls-cr-ldp-05.txt`. VERIFIED `[prm]`.
+
+**A discrepancy our port must decide on.** VERIFIED `[prm]`: in 14.5 the `Targeted Hellos`
+attribute inside `Discovery Configuration` is an **Enabled/Disabled toggle** with no sub-rows.
+VERIFIED `[ldpmgr.c]`: the discovery initialisation reads it as a *compound* objid and iterates its
+generic children, reading `Target LSR Name` and `Hello Mode` from each. UNVERIFIED consequence: in
+the shipped 14.5 model that iteration finds zero rows, so **no targeted-hello discovery child is
+ever created**, and `Target LSR Name` / `Hello Mode` have no attribute definition to read a default
+from. Listed in section 26; an acceptance test (test 24) pins whichever behaviour the live
+simulator shows.
+
+### 18.5 Module attribute `RSVP Protocol Parameters`
+
+VERIFIED `[prm]` (`rsvp`). Compound, one row.
+
+| attribute | default | symbols | read by `[rsvp.c]` |
+|---|---|---|---|
+| `Waiting Time` | **1.0** s | 0.5, 1.0, 2.0, 5.0 | yes |
+| `Refresh Interval` | **30** s | 10, 20, 30, 40, 50 (CLI `refresh-time`) | yes |
+| `Lifetime Multiplier` | **3** | 1, 2, 3, 4 (CLI `keep-multiplier`) | yes |
+| `Blockade Multiplier` | **1.0** | 0.1, 0.2, 0.5, 1.0, 2.0, 3.0 | yes |
+| `Preemption` | `Normal` | `Aggressive`, `Disabled`, `Normal` (CLI `preemption`) | **no** |
+| `Authentication` | `Disabled` | `Status` `Disabled`/`Enabled`, `Key-Source Key-Chain` `None`, `Life Time` 1800 s, `Window Size` 1 | **no** |
+| `Neighbor Configuration` | `Not Configured` | per-neighbour `Neighbor Address` and the same Authentication block | **no** |
+| `Graceful Restart` | `Disabled` | `Status` `Disabled`, `Restart Time` 120 s, `Interface Based` `Disabled`, `Refresh Interval` 5000 ms, `Refresh Misses` 3 | **no** |
+| `Prefix Filtering` | `Not Configured` | `Access List Name`, `Default Deny Action` `Do Not Drop` (alt. `Drop`) | **no** |
+| `Interface Information` | (per interface) | see below | yes |
+
+Per-interface rows, VERIFIED `[prm] [rsup.c]`:
+
+| attribute | default | symbols | read |
+|---|---|---|---|
+| `Name` | (read-only) | | |
+| `RSVP Status` | **`Disabled`** | Enabled, Disabled (CLI `disable`) | yes |
+| `Maximum Reservable BW` | **`75%`** | `75%`, `100%`; a bit/s value may be given instead | yes |
+| `Maximum Bandwidth Per Flow` | **`-1`**, shown as `Maximum Reservable Bandwidth` | a percentage of `Maximum Reservable BW`, or bit/s | yes |
+
+So **RSVP is off on every interface by default**, and the five compounds `Preemption`,
+`Authentication`, `Neighbor Configuration`, `Graceful Restart` and `Prefix Filtering` are
+configuration-only in 14.5: no code in `rsvp.pr.c` or any RSVP support file reads them. Section 23.
+
+### 18.6 LSP path-object attributes
+
+VERIFIED `[mgr.c] [rsvp.c] [prm]` for the names (the ones the code reads by name are listed; the
+defaults of a path object's own attributes are not stored in any `.pr.m` and are therefore
+UNVERIFIED, see section 26):
+
+`LSP Type`, `LSP Tag`, `LSP Metric`, `Start Time`, `End Time`, `Path Details` (rows of
+`Node Name`, `Interface In`, `Interface Out`, `Label In`, `Label Out`, `Label Operation`,
+`Hop Type`, `EXP <--> PHB`), `Configured Paths`, `Explicit Routes` (rows of
+`Node Name/IP Address`, `Hop Type`, `Priority`, `Used Link Name`), `Setup Parameters`
+(`Retry Timer`, `Number of Attempts`), `Recovery Parameters`, `Traffic Information`
+(`Traffic Intensity`, `Traffic Trunk`), `TE Parameters` (`Bandwidth`, `Min Bandwidth`,
+`Max Delay`, `Hop Limit`, `Priority`, `Resource Class Strings` with
+`Resource Class String A` / `Resource Class String B`), `Primary LSPs`, `Backup LSPs`, `Weight`,
+`Fast Reroute Status`, `Bypass Tunnel Configuration`, `Traffic Mapping Configuration`,
+`Address - Source`, `Address - Destination`, `FEC/Destination Prefix`, `A -> B`, `Bit Number`,
+`Value`, `Type`, `LSP`, `LSP Name`.
+
+---
+
+## 19. Statistics
+
+### 19.1 MPLS object statistics
+
+VERIFIED `[lib.c] [mgr.c] [lspmgr.c]` — all registered with `op_stat_obj_reg`, i.e. they are
+*object* statistics attached to the LSP path object or to the link, not module statistics.
+
+| name | units | registered on | written when |
+|---|---|---|---|
+| `LSP.Traffic In (bits/sec)` | bit/s | the LSP object, at the ingress | on every push, with the packet size; and 0 at the end of simulation to close the rate |
+| `LSP.Traffic In (packets/sec)` | packet/s | " | " |
+| `LSP.Traffic Out (bits/sec)` | bit/s | the LSP object, at the egress | on every pop |
+| `LSP.Traffic Out (packets/sec)` | packet/s | " | " |
+| `LSP.Delay (seconds)` | s | the LSP object, at the egress | on every pop, as `now - packet."MPLS Info".tx_time` |
+| `LSP.Utilization` | fraction | the LSP object | only for a **dynamic** LSP (the code registers it conditionally) |
+| `LSP.Setup Time (seconds)` | s | the LSP object | when the LSP reaches the established state, as `now - attrs.estab_start_time` |
+| `LSP.LSP Recovery Time (seconds)` | s | the LSP object | when a failed LSP is re-established |
+| `LSP.Traffic Reroute Time (seconds)` | s | the LSP object | when traffic moves to another LSP |
+| `Flows.Flow Traffic In (bits/sec)` | bit/s | per flow on an LSP | ingress |
+| `Flows.Flow Traffic In (packets/sec)` | packet/s | " | ingress |
+| `Flows.Flow Traffic Out (bits/sec)` | bit/s | " | egress |
+| `Flows.Flow Traffic Out (packets/sec)` | packet/s | " | egress |
+| `Flows.Flow Delay (seconds)` | s | " | egress |
+| `Flows.Flow Utilization` | fraction | " | |
+| `Flows.Throughput (bits/sec)` | bit/s | per flow on an outgoing link | |
+
+VERIFIED `[lib.c]`: the flow statistics are kept in two per-NHLFE string hash tables
+(`nhlfe_in_flows_hash_table_ptr`, `nhlfe_out_flows_hash_table_ptr`, each created with 20 buckets /
+100 items) keyed by the flow name, and annotated with `op_stat_annotate`.
+
+VERIFIED `[h.mpls]`: the per-VPN statistics are dimensioned statistics named
+`VPN Load (bits/sec)`, `VPN Throughput (bits/sec)` plus delay and packet-rate variants held in
+`MplsT_Vpn_Stat_Info`. Out of scope for this document.
+
+### 19.2 How the MPLS rate statistics are written
+
+VERIFIED `[mgr.c]`, `mpls_mgr_packet_in_stats_write` / `mpls_mgr_packet_out_stats_write`: each
+NHLFE keeps `last_in_stat_update_time` and `last_out_stat_update_time`, and the writer emits a 0
+sample before the new value when the rate bucket has gone stale, so the plotted rate falls to zero
+between bursts instead of holding the last value. At the end of the simulation
+`mpls_mgr_end_of_sim_in_stats_write` / `..._out_stats_write` close every used NHLFE's rate
+statistics. VERIFIED `[mgr.c]`.
+
+### 19.3 RSVP module statistics
+
+VERIFIED `[rsvp.c]`, `rsvp_sv_init` — 13 local and 2 global, all registered with `op_stat_reg` and
+`OPC_STAT_INDEX_NONE`:
+
+| name | scope | units | written when |
+|---|---|---|---|
+| `RSVP.Path Messages Sent (packets/sec)` | local | packet/s | each time Path messages are sent, with the count |
+| `RSVP.Path Messages Received (packets/sec)` | local | packet/s | on each Path arrival |
+| `RSVP.Resv Messages Sent (packets/sec)` | local | packet/s | |
+| `RSVP.Resv Messages Received (packets/sec)` | local | packet/s | |
+| `RSVP.Resv Conf Messages Sent (packets/sec)` | local | packet/s | |
+| `RSVP.Resv Conf Messages Received (packets/sec)` | local | packet/s | |
+| `RSVP.Total RSVP Traffic Sent (packets/sec)` | local | packet/s | every send |
+| `RSVP.Total RSVP Traffic Received (packets/sec)` | local | packet/s | every receive |
+| `RSVP.Number of Successful Requests` | local | count | on each successful reservation, as the running total |
+| `RSVP.Number of Rejected Requests` | local | count | on each admission-control failure, as the running total |
+| `RSVP.Number of Path States` | local | count | initialised to 0, rewritten at the end of every refresh pass |
+| `RSVP.Number of Resv States` | local | count | " |
+| `RSVP.Number of Blockade States` | local | count | rewritten at the end of every refresh pass (not initialised to 0) |
+| `RSVP.RSVP Control Traffic Sent (packets/sec)` | **global** | packet/s | every send |
+| `RSVP.RSVP Control Traffic Received (packets/sec)` | **global** | packet/s | every receive |
+
+VERIFIED `[rsvp.c]`: only the path-state and resv-state counters are written to 0 at
+initialisation; the blockade counter is not, so its first sample appears at the first refresh.
+
+---
+
+## 20. Log messages
+
+### 20.1 Handles and limits
+
+VERIFIED `[notif.c]`: MPLS creates two log handles, both under the class `"MPLS"`:
+
+| category | subclass | limit | simulation attribute that overrides the limit |
+|---|---|---|---|
+| `OpC_Log_Category_Configuration` | `Configuration` | 64 | `MPLS Configuration Log Message Limit` |
+| `OpC_Log_Category_Protocol` | `LSP Signaling` | 128 | `MPLS LDP Log Message Limit` |
+
+and one more on demand, `OpC_Log_Category_Results` / `"MPLS"` / `"LSP Setup"`, for the
+single-hop-LSP interference message.
+
+VERIFIED `[rlog.c]`: RSVP creates six handles, class `"RSVP"`:
+
+| category | subclass | limit |
+|---|---|---|
+| Configuration | `Model_Configuration_Error` | 25 |
+| Configuration | `Model_Protocol_Error` | 25 |
+| Configuration | `Model_Configuration_Warning` | 25 |
+| Results | `Unexpected_Results` | 25 |
+| Results | `Results` | 50 |
+| Results | `Protocol_Warning` | 50 |
+
+and installs ODB print procedures for the `rsvp` format's `header` and `fields`.
+
+### 20.2 The MPLS notification messages
+
+VERIFIED `[h.mpls] [notif.c]` — every message writer, with the condition that raises it. The
+message bodies are structured as a short headline, an `ERROR(S):` or `WARNING:` block of numbered
+causes and an `ACTION(S):` block of numbered remedies; our implementation should keep the same
+three-part shape and the same cause/remedy counts, which are recorded here per message.
+
+| writer | raised when | shape |
+|---|---|---|
+| `mpls_invalid_binding_object_log_write (name, type)` | a FEC, trunk or LSP named in a binding does not exist | configuration; "could not locate specification for `<type>`: `<name>`"; 1 cause, 2 actions (one of which notes that a dummy trunk with default configuration will be installed and will carry all the traffic) |
+| `mpls_no_route_found (node, dest, lsp)` | CSPF found no route from `node` to `dest` for `lsp` | signalling; 4 causes (destination unreachable through failures; insufficient resources on the outgoing link, CSPF only; CSPF selected but neither OSPF nor IS-IS enabled on this router; loopback interfaces along the path not running OSPF or IS-IS) |
+| `mpls_lsp_setup_failed (node, lsp, next_attempt_t, attempts_left)` | an LSP setup attempt failed | signalling; states the next attempt time and how many retries remain |
+| `mpls_discovery_not_configured ()` | LDP is needed but discovery is not configured | configuration |
+| `mpls_remote_next_hop_not_supported_log_write (addr)` | an explicit route names a next hop that is not directly attached | configuration; "adjacencies to remote next hops are not supported by this implementation of LDP" |
+| `mpls_per_iface_label_space_not_supported_log_write ()` | topology LDP on a node with an interface-specific label space (section 11.4) | configuration; action: configure global label space allocation |
+| `mpls_invalid_label_space_log_write ()` | the label space handle could not be resolved | configuration |
+| `mpls_bypass_tunnel_not_eligible (tunnel, lsp, code)` | the bypass tunnel cannot protect the LSP; `code` is an `MplsT_Bypass_Tunnel_Err_Code` | configuration |
+| `mpls_bypass_tunnel_hop_not_eligible (tunnel, lsp, code)` | a specific hop of the bypass is not eligible (the merge node is not the next or next-next hop of the primary) | configuration |
+| `mpls_bypass_tunnel_bw_not_sufficient (tunnel, lsp)` | the bypass offers less bandwidth than the protected LSP needs | configuration; action: configure a bypass with equal or more bandwidth |
+| `mpls_bypass_tunnel_does_not_exist (tunnel, node)` | the named bypass tunnel is not in the network | configuration |
+| `mpls_bypass_tunnel_egress_does_not_use_gla (tunnel, lsp)` | the bypass tunnel's egress (merge) node does not use global label space, which is required | configuration; action: configure global label space on that node |
+| `mpls_notify_fast_reroute_with_ldp ()` | fast reroute is configured on some node while the dynamic-LSP signalling protocol is CR-LDP | warning; "fast reroute will not be used to protect any LSP"; action: either remove the fast-reroute configuration or use RSVP-TE |
+| `mpls_notify_lsp_path_configured_not_found (lsp)` | the LSP names a configured path that does not exist | configuration; 2 causes (path details not configured; configured path names on the LSP do not match) |
+| `mpls_single_hop_lsp_interference_log_write (lsp)` | a single-hop LSP interferes with another LSP's label assignment | results / `LSP Setup` |
+| `mpls_pkt_drop_at_ttl_zero (...)` | a labelled packet's TTL reached zero (section 3.4) | the packet is discarded through IP's discard path with the reason `"Routing Loop"` (`[mgr.c]`) |
+
+VERIFIED `[mgr.c]`, the two discard reasons MPLS passes to IP's discard helper:
+`"Dropped by MPLS (no NHLFE for FEC)"` and `"Null0 next hop"`, plus `"Routing Loop"` for TTL
+expiry.
+
+### 20.3 The RSVP messages
+
+VERIFIED `[rlog.c] [rsvp.c]` — the ones reachable from the code read:
+
+| writer | raised when |
+|---|---|
+| `rsvp_log_route_not_found (addr, extra)` | the route query for an explicit-route hop failed; `extra` is null, `"Outgoing interface does not support the resource class"` or `"Out going interface is invalid"` |
+| `rsvp_notif_log_higher_max_res_bw_log_write (objid)` | an interface's `Maximum Reservable BW` resolves above 75 |
+| `rsvp_error (msg1, msg2, msg3)` | a memory allocation failed; ends the simulation |
+| `rsvp_process_error (msg1, msg2, msg3)` | an internal protocol error |
+
+VERIFIED `[rsvp.c]`: the one `op_sim_end` in the RSVP data path is
+`"RSVP next hop is not directly connected"` (section 15.5), which fires when the Resv's previous hop
+is not the route query's next hop.
+
+### 20.4 ODB trace labels
+
+Our implementation should expose the same trace labels so that a user's trace configuration carries
+over. VERIFIED from the `op_prg_odb_ltrace_active` calls:
+
+| label | module |
+|---|---|
+| `mpls_data`, `mpls_ip`, `ldp_topo_data` | `[mgr.c]` |
+| `mpls_lsp`, `mpls_hello`, `ldp_topo_adj` | `[ldpmgr.c] [lspmgr.c]` |
+| `ldp_topo`, `ldp_topo_redist`, `ldp_topo_lmap`, `ldp_topo_lreq`, `ldp_topo_lib`, `ldp_topo_status` | `[ldptopo.c]` |
+| `rsvp`, `rsvp_msg`, `rsvp_resv`, `rsvp_path`, `rsvp_request`, `rsvp_sender`, `lsp_rsvp`, and the LSP's own name as a label | `[rsvp.c]` |
+
+---
+
 ## 21. The IP forwarding path and the QoS/EXP mapping
 
 ### 21.1 Where MPLS sits
