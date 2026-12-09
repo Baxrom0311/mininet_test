@@ -253,3 +253,80 @@ TEST_CASE("Label Withdraw and Label Abort Request are received and silently disc
     CHECK(s->discarded_withdraws == 0);
     CHECK(s->unknown_message_types == 0);
 }
+
+// ---- teardown: the hold timers and the LSP end time -------------------------------------------
+TEST_CASE("an adjacency whose hellos stop is torn down when its hold time runs out") {
+    Scenario sc;
+    sc.add_router("R1");
+    sc.add_router("R2");
+    sc.connect("R1", 0, "R2", 0);
+    sc.configure([](Router& r) {
+        r.setup.ldp_discovery_start_time = 1.0;
+        // Hellos stop at 20 s while the hold time is 10 s, so the adjacency starves after the
+        // last hello plus its hold time.
+        r.setup.ldp_discovery_end_time = 20.0;
+        r.setup.discovery.link_hello_interval = 5.0;
+        r.setup.discovery.link_hello_hold_time = 10.0;
+        r.data->ldp_topo_enabled = true;
+    });
+    sc.publish();
+    REQUIRE(sc.run(sec(18), false).has_value());
+    LdpShared* s = sc.ldp_of("R1");
+    REQUIRE(s != nullptr);
+    REQUIRE(s->adjacencies.size() == 1);
+    CHECK(s->adjacencies_torn_down == 0);
+    CHECK(s->adjacencies.all().front().session_up);
+
+    // The last hello goes out at 16 s (21 would be past the end time), so the hold timer armed by
+    // it expires at 26 s.
+    REQUIRE(sc.run(sec(40)).has_value());
+    CHECK(s->adjacencies_torn_down == 1);
+    CHECK_FALSE(s->adjacencies.all().front().session_up);
+    CHECK(sc.ldp_of("R2")->adjacencies_torn_down == 1);
+}
+
+TEST_CASE("an LSP with a finite end time releases its label from the head end") {
+    Scenario sc;
+    sc.add_router("A");
+    sc.add_router("B");
+    sc.add_router("C");
+    sc.connect("A", 0, "B", 0);
+    sc.connect("B", 1, "C", 0);
+
+    PathObject lsp;
+    lsp.lsp_name = "L1";
+    lsp.attrs.lsp_name = "L1";
+    lsp.attrs.lsp_type = MplsC_Lsp_Type_Dyn_Elsp;
+    lsp.attrs.start_time = 20.0;
+    lsp.attrs.end_time = 60.0;  // the LSP tears itself down from the head
+    lsp.attrs.weight = 1.0;
+    lsp.attrs.dest_address = Scenario::addr_of("C", 0);
+    lsp.hops.resize(3);
+    lsp.hops[0].node_name = "A";
+    lsp.hops[1].node_name = "B";
+    lsp.hops[2].node_name = "C";
+    lsp.binding.bound_ifaces = {0};
+    lsp.binding.bound_fecs = {fec_info_create(-1, -1, std::nullopt, std::nullopt, -1, -1, -1)};
+    sc.add_lsp(lsp);
+    sc.configure([](Router& r) {
+        r.setup.ldp_discovery_start_time = 1.0;
+        r.setup.ldp_discovery_end_time = 200.0;
+        r.setup.discovery.link_hello_interval = 5.0;
+        r.setup.discovery.link_hello_hold_time = 1000.0;
+    });
+    sc.publish();
+
+    // Before the end time the LSP is up and nothing has been released.
+    REQUIRE(sc.run(sec(50), false).has_value());
+    CHECK(sc.ldp_of("A")->sent_count(LdpMessageType::MplsC_Ldp_Label_Release) == 0);
+    const LabelSpace& bls = *sc.router("B").data->spaces.find(0);
+    CHECK(bls.ilm_entry(16) != nullptr);
+
+    REQUIRE(sc.run(sec(100)).has_value());
+    // A sent exactly one Label Release downstream and B saw it.
+    CHECK(sc.ldp_of("A")->sent_count(LdpMessageType::MplsC_Ldp_Label_Release) == 1);
+    CHECK(sc.ldp_of("B")->received_count(LdpMessageType::MplsC_Ldp_Label_Release) == 1);
+    // B released its own label, which goes back onto the free list for reuse.
+    CHECK(bls.freed_labels().size() == 1);
+    CHECK(bls.freed_labels().front() == 16);
+}

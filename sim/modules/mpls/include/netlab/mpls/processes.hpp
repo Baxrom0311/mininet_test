@@ -156,6 +156,7 @@ struct LdpShared {
     std::vector<std::string> operational_order;
     std::uint64_t unknown_message_types = 0;
     std::uint64_t discarded_withdraws = 0;
+    std::uint64_t adjacencies_torn_down = 0;
 
     std::uint64_t sent_count(LdpMessageType t) const;
     std::uint64_t received_count(LdpMessageType t) const;
@@ -302,6 +303,8 @@ private:
     void act_open_passive();
     void act_end_process();
     void act_check_source();
+    // `mpls_ldp_mgr_timer_expires`: a hello or keepalive hold time ran out.
+    void timer_expires();
 
     void discovery_init();
     void start_lsps();
@@ -414,6 +417,7 @@ private:
     void idle_exit();
     void response_exit();
     void estab_enter();
+    void estab_exit();
     bool cond_ldp_mapping();
     bool cond_error();
     bool cond_ldp_request_1();

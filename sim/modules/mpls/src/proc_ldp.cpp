@@ -218,8 +218,36 @@ void MplsLdpMgr::wait_exit() {
         case process::IntrptType::Stream:
             incoming_packet_process();
             break;
+        case process::IntrptType::Self:
+            // The hello and keepalive hold timers both land here, and both tear the adjacency
+            // down (spec 17, `mpls_ldp_mgr_timer_expires`).
+            if (in.code == MPLSC_LDP_SESSION_ESTABLISHED || in.code == MplsC_Keepalive_Expire) timer_expires();
+            break;
         default:
             break;
+    }
+}
+
+void MplsLdpMgr::timer_expires() {
+    if (shared_ == nullptr) return;
+    const process::Evhandle current = module().current_evhandle();
+    for (HelloAdjacency& adj : shared_->adjacencies.all()) {
+        const bool mine = op_ev_equal(adj.hello_timer, current) || op_ev_equal(adj.keepalive_timer, current);
+        if (!mine) continue;
+        // Our port marks the adjacency down and destroys its session manager. The reference model
+        // also removes it from the five key spaces; ours keeps the record so that a later hello
+        // from the same peer refreshes it rather than building a second one (see the open items
+        // in sim/docs/mpls.md).
+        adj.session_up = false;
+        if (op_pro_valid(adj.session_mgr_prohandle)) {
+            LdpSessionInfo destroy;
+            destroy.shared = shared_.get();
+            destroy.command = LdpMgrCommand::MplsC_LDP_Mgr_Internal_Destroy;
+            (void)op_pro_invoke(adj.session_mgr_prohandle, &destroy);
+            adj.session_mgr_prohandle = {};
+        }
+        ++shared_->adjacencies_torn_down;
+        return;
     }
 }
 

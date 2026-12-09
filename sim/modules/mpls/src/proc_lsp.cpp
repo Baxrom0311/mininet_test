@@ -35,7 +35,7 @@ const process::FsmDef& MplsLspMgr::fsm() const {
             {"init", true, "init", "", "read the start parameters"},
             {"idle", false, "idle", "idle_exit", "send the request, or answer as the egress"},
             {"response", false, "", "response_exit", "the label mapping comes back"},
-            {"estab", false, "estab", "", "the LSP is up"},
+            {"estab", false, "estab", "estab_exit", "the LSP is up"},
             // Unreachable: both guards into it are the constant 0 (spec 10.1).
             {"release", false, "", "", "unreachable in 14.5"},
         };
@@ -65,6 +65,7 @@ void MplsLspMgr::bind(process::Binder& b) {
     b.exec("idle_exit", &MplsLspMgr::idle_exit);
     b.exec("response_exit", &MplsLspMgr::response_exit);
     b.exec("estab", &MplsLspMgr::estab_enter);
+    b.exec("estab_exit", &MplsLspMgr::estab_exit);
     b.cond("LDP_MAPPING", &MplsLspMgr::cond_ldp_mapping);
     b.cond("ERROR", &MplsLspMgr::cond_error);
     b.cond("LDP_REQUEST_1", &MplsLspMgr::cond_ldp_request_1);
@@ -182,6 +183,29 @@ void MplsLspMgr::estab_enter() {
         (void)op_intrpt_schedule_self(SimTime::from_seconds(info_.end_time), MPLSC_LSP_END);
     }
     (void)op_pro_tag_set(self(), info_.lsp_id.lsp_name);
+}
+
+void MplsLspMgr::estab_exit() {
+    const process::Interrupt& in = intrpt();
+    // The ingress LER's own end-time timer, and the two commands that release a label: the
+    // manager relaying a Label Release from downstream, and the new LSP of a switchover telling
+    // this one to let go (make before break, spec 15.9).
+    if (in.type == process::IntrptType::Self && in.code == MPLSC_LSP_END) {
+        ldp_release_send();
+        transition_ = LDP_RELEASE_TRUE;
+        return;
+    }
+    const auto* cmd = static_cast<const LspManagerInfo*>(argmem());
+    if (cmd == nullptr) return;
+    if (cmd->command == LdpMgrCommand::MplsC_LDP_Mgr_Start_Label_Release) {
+        ldp_release_send();
+        transition_ = LDP_RELEASE_TRUE;
+        return;
+    }
+    if (cmd->command == LdpMgrCommand::MplsC_LDP_Mgr_Label_Release) {
+        // A release arriving from downstream: let the label go without sending another one.
+        transition_ = LDP_RELEASE_TRUE;
+    }
 }
 
 bool MplsLspMgr::cond_ldp_mapping() { return transition_ == LDP_MAPPING_TRUE && !cond_error(); }
