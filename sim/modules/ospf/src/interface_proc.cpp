@@ -327,7 +327,10 @@ void virtual_hello_timer_set(OspfInterface& intf) {
     intf.hello_timer = Evhandle{};
     if (md.sim_efficiency && (now + intf.hello_interval) >= md.stop_time) return;
     packet::Packet pk = message_hello_create(intf);
-    if (pk.valid()) interface_hello_message_send(intf, std::move(pk));
+    if (pk.valid()) {
+        if (md.setup.record_history) intf.hello_times.push_back(op_sim_time().value_or(SimTime{}));
+        interface_hello_message_send(intf, std::move(pk));
+    }
     // Spec 10.8 / 13: no jitter at all on a virtual interface.
     auto h = op_intrpt_schedule_call(
         now + intf.hello_interval, 0,

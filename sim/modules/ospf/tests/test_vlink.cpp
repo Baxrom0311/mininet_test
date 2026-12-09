@@ -180,6 +180,48 @@ TEST_CASE("acceptance 60: the V bit appears once the virtual neighbour is Full")
     (void)in_process_at(std::move(script), 5.0);
 }
 
+TEST_CASE("acceptance 61: a virtual interface's Hello timer has no jitter at all") {
+    auto fx = std::make_shared<VlinkFixture>();
+    fx->md.setup.record_history = true;
+    fx->md.sim_efficiency = false;  // let the timer run to the end of the run
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [fx] {
+        fx->configure_vlink();
+        fx->install_transit_lsdb(10);
+        fx->router.table.dirty_flag = true;
+        routing_table_calc(fx->router);
+        REQUIRE(fx->vlink->virtual_interface_up);
+    });
+    (void)in_process_at(std::move(script), 1200.0);
+    const OspfInterface& vi = *fx->vlink->virtual_intf;
+    // About 1200 / 10 Hellos, every one exactly HelloInterval after the previous: variance 0.
+    CHECK(vi.hello_interval == 10.0);
+    REQUIRE(vi.hello_times.size() > 100);
+    for (std::size_t k = 1; k < vi.hello_times.size(); ++k) {
+        CHECK((vi.hello_times[k] - vi.hello_times[k - 1]).seconds() == vi.hello_interval);
+    }
+}
+
+TEST_CASE("simulation efficiency silences a virtual interface too") {
+    auto fx = std::make_shared<VlinkFixture>();
+    fx->md.setup.record_history = true;
+    fx->md.sim_efficiency = true;
+    fx->md.stop_time = 260.0;
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [fx] {
+        fx->configure_vlink();
+        fx->install_transit_lsdb(10);
+        fx->router.table.dirty_flag = true;
+        routing_table_calc(fx->router);
+    });
+    (void)in_process_at(std::move(script), 600.0);
+    const OspfInterface& vi = *fx->vlink->virtual_intf;
+    REQUIRE(!vi.hello_times.empty());
+    for (const netlab::SimTime t : vi.hello_times) CHECK(t.seconds() < 260.0);
+    // The reschedule stops as soon as now + HelloInterval reaches the stop time.
+    CHECK(vi.hello_times.back().seconds() <= 250.0);
+}
+
 TEST_CASE("acceptance 62: a backbone packet on a non-backbone interface needs two areas") {
     auto fx = std::make_shared<VlinkFixture>();
     ScheduledProcess::Script script;
