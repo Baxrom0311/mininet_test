@@ -750,8 +750,8 @@ exactly like `Query Interval` (`0x3c`), `Query Response Time` (`0x0a`), `Last Me
 (`0x3e8`) and `Robustness Variable` (`0x02`). The three auto-calculated timers instead hold the
 value 0 followed by the label `Auto-Calculate` (`Startup Query Interval` at 0x944f0,
 `Startup Query Count`, `Group Membership Interval` at 0x949d4). So the effective default of
-`Querier Timeout` is the literal **120 s**, not the auto-calculated 125 s. [V the five labelled and
-five unlabelled records read out of `ip_dispatch.pr.m`]
+`Querier Timeout` is the literal **120 s**, not the auto-calculated 125 s. [V the three labelled
+and five unlabelled records read out of `ip_dispatch.pr.m`]
 
 One more reading rule, easy to miss: `ip_igmp_read_attributes` resolves the interface row by
 matching `intf_name` against each `Interface Information` row's `Name` and then each of that row's
