@@ -988,42 +988,44 @@ interarrival, packet size and start time on the command line.
 
 ### The minimum recipe
 
-**1. Write `<base>.em.c`.** The suffix matters: `op_mkema` recognises an EMA application by
-`.em.c` / `.em.cpp`. The file includes `ema.h` (plus `opnet.h`, `opnet_emadefs.h` and
-`opnet_constants.h` for the `OPC_*` constants) and carries the `EMA_EXT_DECS` macro once, which
-declares the two globals every call sets: `EmaS_Oper_Status`
-(`EMAC_COMPCODE_SUCCESS` / `EMAC_COMPCODE_FAILURE`) and `EmaS_Error_Condition` (the message).
-Checking those two after each call is the whole error handling.
+The programs are outside this repository, with the reference tooling, in
+`~/netlab-oracles/opnet/ema/`; the `README.md` there carries the **call-level** recipe - which
+function sets what, with which constants and type codes, and the verbatim text of the two
+diagnostics below - because that is the reference simulator's own API surface and
+`sim/CONTRACT.md` keeps it out of the product. What belongs here is what we measured: the steps,
+the traps and the numbers.
 
-**2. `Ema_Init (mode, argc, argv)` first.** Two traps, both paid for:
+**1. One source file per program, with the suffix the EMA compiler recognises** (`.em.c` /
+`.em.cpp`), holding an ordinary `main`. Error handling is two globals the API sets after every
+call - a status and a message - and checking them after each call is all of it.
 
-* the `argc`/`argv` it takes are *preference* arguments, not the program's own. Handing it a plain
-  argument aborts the program with "command line flag (...) not preceded by a '-'". An EMA program
-  that wants its own command line calls `Ema_Init (mode, 0, (char **) 0)` and reads `argv` itself.
-* `OPC_NIL` is not declared by `ema.h` alone, so that null pointer is written as a plain one.
+**2. Initialise the API first, with an EMPTY preference list.** Two traps, both paid for:
 
-`EMAC_MODE_ERR_PRINT` is the mode to use: a failing call prints why and returns instead of killing
-the program.
+* the arguments the initialisation call takes are the *simulator's preferences*, not the
+  program's. Handing it our own `argv` makes it reject the first argument that is not a `-flag`
+  and abort. A program that wants its own command line initialises with zero preference arguments
+  and parses `argv` itself.
+* the API's own null-pointer constant is not declared by its EMA header alone, so a plain null
+  pointer is what we pass.
 
-**3. Create the model and its objects.** `Ema_Model_Create (MOD_NETWORK)` returns a model id;
-`Ema_Object_Create (model, <type>)` returns an object id. The network-domain types we need are
-`OBJ_NT_SUBNET_FIX`, `OBJ_NT_SUBNET_VIEW`, `OBJ_NT_NODE_FIXED`, `OBJ_NT_BU_LINK`, `OBJ_NT_TAP` and
-`OBJ_NT_POS` (a point, used for link paths).
+Of the initialisation modes, the one to use prints why a call failed and returns, instead of
+ending the program on the first failure.
 
-**4. Set attributes in ACV trios.** `Ema_Object_Attr_Set (model, object, <name>, <component>,
-<value>, ..., EMAC_EOL)` - attribute name, which *component* of it, and the value, repeated, closed
-by `EMAC_EOL`. `COMP_CONTENTS` is the value itself; `COMP_ARRAY_CONTENTS(i)` indexes an array
-attribute; `COMP_CONTENTS_TYPE` declares the type of a polymorphic attribute; `COMP_TOGGLE` sets an
-enabled/disabled attribute. A `textlist` attribute takes a `Prg_List*` from `prg_list_create()`,
-even when it is empty - and an empty one is still *required*, which is the fourth trap: a network
-model whose model-level attributes are unset is refused at write time with "unwritable due to
-incomplete model array (attr='view subnet')". `Ema_Model_Attr_Set (model, "ext fileset", ...,
-"keywords list", ..., "view subnet", <the subnet object>, "view index list", ..., EMAC_EOL)` is the
-minimum.
+**3. Create a model of the network domain, then one object per thing in it.** The object types
+this scenario needs are: a fixed subnet and its view object, fixed nodes, a bus link, a tap per
+node, and plain points for the bus link's path.
 
-**5. `Ema_Model_Write (model, "<base>")`** writes `<base>.nt.m` into the *primary model directory*
-and appends the path and the suffix itself; a path in the name is a mistake, exactly as with
-`-ov_file`. It returns `EMAC_COMPCODE_FAILURE` and says why.
+**4. Set attributes as (name, component, value) trios**, terminated by an end-of-list marker. The
+*component* says which part of the attribute is being written: the value itself, one element of an
+array attribute, the declared type of a polymorphic attribute, or the enabled/disabled toggle. A
+list-valued attribute takes a list object - and an **empty** list is still required, which is the
+fourth trap: a network model whose model-level attributes are unset is refused at write time, with
+a message naming the first one missing (for us, the attribute that names the view subnet). Setting
+the handful of model-level attributes - the file set, the keyword list, the view subnet and the
+view index list - is the minimum.
+
+**5. Write the model under a BASE NAME**, not a path: the write call appends the model directory
+and the type suffix itself, exactly like `-ov_file`. It reports failure and says why.
 
 **6. Compile and run, inside the VM:**
 
@@ -1036,13 +1038,12 @@ moment the program has run. `op_mkema -num_err <n>` prints the compiler's own er
 
 ### The learning tool: let the simulator write the EMA code
 
-The single most useful call is **`Ema_Model_Code_Gen (model, "<out base>")`**: it reads an existing
-model and writes an EMA program that recreates it, object by object and attribute by attribute,
-into `<out base>.em.c`. A 20-line program that reads a model by name and calls it answers
-"which calls set this attribute, with which component and which value type" by *measurement*,
-without guessing from the manual - for the network domain, for a node model, for a process model
-and for a probe list alike. Every attribute name, type code and value form in the recipe below was
-read out of generated code, not inferred.
+The most useful thing the API does is read an existing model and write out a program that
+recreates it, object by object and attribute by attribute. A 20-line wrapper around that one call
+(`nlgen.em.c`) answers "which call sets this attribute, with which value type" by *measurement*,
+for the network domain, a node model, a process model and a probe list alike - without guessing
+from the manual. Every attribute name, type code and value form in the recipe below was read out
+of such generated code, not inferred.
 
 It is also how the three facts below were established, each of which would have cost an afternoon
 of guessing:
@@ -1056,19 +1057,14 @@ of guessing:
 ### Setting a node's promoted attributes, including a compound one
 
 A fixed node object has only built-in attributes (`name`, `model`, `x position`, `subnet`, ...).
-Everything a node model *promotes* has to be declared on the object first:
+Everything a node model *promotes* has to be **declared on the object first** - with a properties
+record giving the attribute's units, default value, comments, flags and data type - and only then
+can a value be set on it. The declared name and type must match what the node model promotes
+exactly: the simulator silently discards a value for a promoted attribute it cannot match, which
+is a trap worth naming because the scenario then runs and produces plausible, wrong numbers.
 
-    Ema_Object_Prom_Attr_Set (model, node, "<attribute>", <properties object>);
-    Ema_Object_Attr_Set      (model, node, "<attribute>", COMP_CONTENTS, <value>, EMAC_EOL);
-
-The properties object is `OBJ_ATTR_PROPS` with `units`, `default value` (type and value),
-`comments` (a `Prg_List*`), `flags`, and `data type` - whose codes are **0 integer, 3 string,
-5 compound**. The names must match what the node model promotes exactly; the simulator discards
-values for promoted attributes it cannot match.
-
-A **compound** attribute's value is an `OBJ_ATTR_COMP_VALUE` object holding `count` and a `list`
-array of `OBJ_ATTR_COMP_OBJ` row objects, and each row gets its own fields the same way
-(`Ema_Object_Prom_Attr_Set` with a properties object, then `Ema_Object_Attr_Set`). Compounds nest:
+A **compound** attribute's value is a table: a row count plus an array of row objects, each row's
+fields declared and set the same way as a node's. Compounds nest:
 the traffic generator's parameters are one row with `Start Time`, `ON State Time`,
 `OFF State Time` and `Packet Generation Arguments`, and that last field is itself a compound value
 with one row carrying `Interarrival Time` and `Packet Size`. All four leaves are **distribution
@@ -1083,16 +1079,16 @@ what said so, and it said so in the delay statistic to 17 digits.
 
 ### The probe list, and the end of the bucket-grid caveat
 
-A probe list is a model like any other: `Ema_Model_Create (MOD_PROBES)`, model attribute
-`network name` = the network's base name, then one object per probe, written with
-`Ema_Model_Write` under the **same base name as the network** so that `-probe <name>` finds it.
+A probe list is a model of its own domain: one model-level attribute names the network (its base
+name), then one object per probe, and the whole list is written under the **same base name as the
+network** so that `-probe <name>` finds it.
 
-* `OBJ_PB_GSPROBE` (a global statistic): `group` + `statistic` as *separate* attributes -
+* a probe for a **global** statistic carries `group` and `statistic` as *separate* attributes -
   `"Ethcoax"` and `"Delay (sec)"`, not the composed `"Ethcoax.Delay (sec)"`.
-* `OBJ_PB_SPROBE` (a node statistic): `subnet`, `node`, `module`, `group`, `statistic`, each its
-  own attribute. `"*"` is accepted as a wildcard in `subnet`/`node`.
-* both take `vector data` (toggle), `draw style`, a `pos` (`OBJ_PB_POS`) and - the one that
-  matters - **`capture mode`**.
+* a probe for a **node** statistic carries `subnet`, `node`, `module`, `group` and `statistic`,
+  each its own attribute. `"*"` is accepted as a wildcard in `subnet` and `node`.
+* both also carry a vector-data toggle, a draw style, a position - and the one that matters,
+  **`capture mode`**.
 
 `capture mode` settles the caveat section 12 left open. Its values are `"normal"`,
 `"sample/<n>"`, `"bucket/<n>/<mode>"` and `"glitch removal"`, and **`"normal"` records every
@@ -1136,10 +1132,10 @@ into byte-for-byte the layout of one multi-statistic export, and the parser need
 `nlcoax.em.c <base> <bus delay s/m> <spacing m> <stations> <interarrival s> <packet bytes> <start s>`
 builds, for the arguments `NETLAB-ethcoax4 5e-9 50 4 0.01 125 0.1`:
 
-* a top-level global subnet `top`, and inside it a fixed subnet `seg` whose **grid unit is metres**
-  (`OPC_GRID_UNIT_METER`). The grid unit is load-bearing: the bus propagation delay is the link's
-  per-metre `delay` times the distance the kernel measures *along the bus*
-  (`OPC_TDA_BU_DISTANCE`), so the geometry has to be in units we chose;
+* a top-level global subnet `top`, and inside it a fixed subnet `seg` whose **grid unit is
+  metres**. The grid unit is load-bearing: the bus propagation delay is the link's per-metre
+  `delay` attribute times the distance the kernel measures *along the bus*, so the geometry has to
+  be in units we chose;
 * four nodes `s0..s3` of model `nl_ethcoax_station` at x = 0, 50, 100, 150 m, y = 0;
 * one `eth_coax` bus link along y = 0 from x = -1 to x = 151 m, 10 Mbit/s, `delay` 5e-9 s/m, so
   two adjacent taps are **250 ns** apart - the case's `tap_delay_s`;
@@ -1167,10 +1163,11 @@ that number.
 
 ### One installed model had to be repaired first
 
-The first run of the scenario aborted:
-
-    Multiple true transitions from state (DISCARD)
-    T (0.100821), EV (70), MOD (top.seg.s1.sink), PROC (sim_pro_err_transit)
+The first run of the scenario aborted. Its abort message says that the FSM of one module had
+more than one true transition out of a state called `DISCARD`, and names the instant
+(t = 0.100821 s), the event number, the module - the `sink` of station s1 - and the kernel
+procedure that caught it. (The wording here is ours; the reference's own text is quoted only in
+`~/netlab-oracles/opnet/ema/README.md`, outside this repository.)
 
 The `sink` process model of this installation is damaged. It carries two states that no sink needs
 (`st_12`, `st_13`) and a second **unconditional** transition out of `DISCARD` beside the original

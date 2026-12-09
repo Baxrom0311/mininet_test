@@ -198,8 +198,8 @@ the scenario is written in C and compiled. Three programs, all **outside** this 
 `~/netlab-oracles/opnet/ema/` with a README:
 
 * `nlgen.em.c` - reads any model (network / node / process / probe list) and emits an EMA program
-  that recreates it (`Ema_Model_Code_Gen`). This is the learning tool: every attribute name, type
-  code and value form used below was read out of generated code instead of guessed.
+  that recreates it. This is the learning tool: every attribute name, type code and value form
+  used below was read out of generated code instead of guessed.
 * `nlfix.em.c` - writes repaired copies of two installed models into the model directory.
 * `nlcoax.em.c` - builds `NETLAB-ethcoax4.nt.m` (the network) and `NETLAB-ethcoax4.pb.m` (the probe
   list), parameterised by station count, bus geometry, interarrival and packet size.
@@ -207,10 +207,11 @@ the scenario is written in C and compiled. Three programs, all **outside** this 
 The recipe in our own words is `sim/docs/validation.md` section 13. The six facts that cost the
 most time:
 
-1. `Ema_Init` parses the `argc`/`argv` it is given as *preferences*; an EMA program with its own
-   command line must pass `(0, (char **) 0)` and read `argv` itself.
-2. a network model's model-level attributes (`view subnet` among them) are **required** at write
-   time - without them `Ema_Model_Write` fails with "unwritable due to incomplete model array".
+1. the API's initialisation call parses the `argc`/`argv` it is given as *preferences*; an EMA
+   program with its own command line must initialise with an empty preference list and read
+   `argv` itself.
+2. a network model's model-level attributes (the one naming the view subnet among them) are
+   **required** at write time - without them the write fails, naming the one it is missing.
 3. the generator's `Packet Size` is in **BYTES**, not bits as the station model's own documentation
    says: `constant (1000)` gives an 8208-bit frame, `constant (125)` the 1208-bit one we wanted.
 4. a probe's `capture mode` takes `"normal"`, which records **every sample**. The 101-point bucket
@@ -226,8 +227,8 @@ most time:
 ### A defect on the reference side (issue E-V4, `sim/docs/ethernet.md`)
 
 The installed `sink` process model is damaged: two stray states and a second *unconditional*
-transition out of `DISCARD`, so every node containing a `sink` module aborts the run with
-"Multiple true transitions from state (DISCARD)". `std/base/sink.pr.m` is the only process model in
+transition out of `DISCARD`, so every node containing a `sink` module aborts the run,
+reporting more than one true transition out of that state. `std/base/sink.pr.m` is the only process model in
 the library whose header names this machine and revision 2 instead of the vendor's build host and
 revision 1, and no shipped scenario uses a node model containing a `sink`, which is why nothing had
 hit it before. `nlfix.em.c` writes repaired **copies** (`nl_sink`, and `nl_ethcoax_station` =

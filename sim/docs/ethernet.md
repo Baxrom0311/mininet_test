@@ -350,10 +350,11 @@ station scenario, so it is written down here.
 model is `sink`. The installed `sink.pr.m` carries two states no sink needs (`st_12`, `st_13`) and
 a second **unconditional** transition out of `DISCARD` beside the original `DISCARD -> DISCARD`
 self transition. Two transitions with an empty condition leave the same state, so the FSM is
-ambiguous and the run aborts on the first packet the sink receives:
-
-    Multiple true transitions from state (DISCARD)
-    T (0.100821), EV (70), MOD (top.seg.s1.sink), PROC (sim_pro_err_transit)
+ambiguous and the run aborts on the first packet the sink receives. The abort reports that more
+than one transition out of `DISCARD` was true, and names the instant (t = 0.100821 s), the event
+number, the module (the `sink` of s1) and the kernel procedure that caught it. (That is our
+wording: the reference's own message text is quoted only outside this repository, in
+`~/netlab-oracles/opnet/ema/README.md`.)
 
 Evidence that the file was modified in place rather than shipped this way: of every process model
 in the installed `std/base` library, `sink.pr.m` is the only one whose tfile header names this
