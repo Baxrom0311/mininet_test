@@ -1640,16 +1640,577 @@ OPNET's own IP uses the same 1/metric weighting for EIGRP routes specifically.
 
 ### 10.3 Administrative distance
 
-| attribute | stored in | used for |
-|---|---|---|
-| `Administrative Weight (Internal)` | `as_params->admin_distance` | internal EIGRP routes |
-| `Administrative Weight (External)` | `as_params->ext_admin_distance` | routes carrying `ext_data` |
-| `EIGRPC_SUMMARY_ADMIN_WEIGHT` = 5 | compile-time constant | summary routes |
+| attribute | default | stored in | used for |
+|---|---|---|---|
+| `Administrative Weight (Internal)` | **90** | `as_params->admin_distance` | internal EIGRP routes |
+| `Administrative Weight (External)` | **170** | `as_params->ext_admin_distance` | routes carrying `ext_data` |
+| `Administrative Weight (Prefix)` | `None` (empty table) | per-prefix override array | one weight per prefix, overriding both |
+| `EIGRPC_SUMMARY_ADMIN_WEIGHT` = 5 | — | compile-time constant | summary routes |
+
+The two defaults are **VERIFIED** `[attr]`: the attribute records at byte offsets 66878 and 67687
+carry the default strings `90` and `170`, which are Cisco's internal and external EIGRP distances.
+Lower wins in IP's common route table.
 
 plus a per-prefix override array parsed by `ip_rte_support_per_prefix_admin_weights_parse` and
 passed to every FIB add. Internal and external routes are installed under **different protocol
 ids** (`IPC_DYN_RTE_EIGRP` vs `IPC_DYN_RTE_EXT_EIGRP`, each combined with the AS number), so IP sees
 them as two protocols. **VERIFIED** `[root.c]`, `[as.c]`, `[sum.h]`.
 
-**UNVERIFIED**: the numeric defaults of the two administrative-weight attributes. I did not locate
-them in `[attr]`; Cisco uses 90 internal / 170 external. See §22.
+---
+
+## 11. Split horizon, summarisation and the automatic class boundary
+
+### 11.1 Split horizon
+
+Per interface, per AS, attribute `Split Horizon`, default **Enabled**, stored in
+`EigrpT_Interface_Info.split_hor_flag`. **VERIFIED** `[attr]`, `[eigrp.h]`, `[root.c]`.
+
+It is consulted in exactly **one** place: the triggered-update send at the end of
+`eigrp_as_update_process`. If the receiving interface has split horizon enabled, that interface is
+passed as `excluded_intf_index`, so no neighbour on it gets the update; otherwise `−1` is passed and
+every neighbour does. **VERIFIED** `[as.c]`.
+
+Consequences to copy or deviate from deliberately:
+
+- **Queries ignore split horizon**: every DUAL query goes out on every interface (§9.2).
+- **Replies ignore split horizon**: a reply is unicast to the querier regardless.
+- **Updates triggered by anything other than a received update ignore split horizon**: the failure,
+  recovery, redistribution and DUAL-completion paths all call
+  `eigrp_messages_to_neighbors_send(−1, …)`. **VERIFIED** `[as.c]`
+  (`eigrp_triggered_updates_and_queries_send`, `eigrp_as_reply_process`, `eigrp_as_query_process`,
+  `eigrp_new_redistr_route_msg_to_neighbors_send`).
+- There is no poison reverse at all: a withdrawn route is advertised as an infinite-metric TLV only
+  when the destination has no routes left (§9.6) or when a reply must carry infinity (§9.3).
+
+That is deviation 19.11; reproducing OPNET means applying split horizon only on the
+update-triggered-by-update path.
+
+### 11.2 The three summary roles
+
+`EigrpT_Summary` tags each destination with one of four values (§2). The resulting rules
+**VERIFIED** `[sum.c]` `eigrp_summary_dest_advertise`, read in full:
+
+```
+eigrp_summary_dest_advertise(as, module, rte_dest, intf_addr) -> bool:
+    if not as->manual_summary_status and not module->auto_summary_status:  return true
+    if rte_dest == nil:                                                    return false
+    if rte_dest->summary_status == Summary_None:                           return true
+
+    if rte_dest->summary_status == Summary_Manual_Addr and rte_dest->route_count == 1:
+        return false          # a manual summary that summarises nothing is not advertised
+
+    intf_index = index of the interface whose address == intf_addr
+
+    if summary_status in {Summary_Auto_Addr, Summary_Manual_Addr}:
+        # a SUMMARY is advertised only ON the interfaces in its list
+        return rte_dest->route_count > 0 and intf_index in rte_dest->out_ifaces_lptr
+
+    if summary_status == Summarized_Addr:
+        # a SUMMARISED component is advertised only on interfaces NOT in its list
+        return intf_index not in rte_dest->out_ifaces_lptr
+
+    return true
+```
+
+So `out_ifaces_lptr` means opposite things for the two roles: for a summary it is a whitelist, for a
+summarised component it is a blacklist. `eigrp_summary_dest_advertise` is called from
+`eigrp_message_send` **only when the message type is UPDATE**, so queries and replies are never
+suppressed by summarisation. **VERIFIED** `[as.c]`, `[sum.c]`.
+
+Note also that the fast path at the top returns true immediately when neither manual nor automatic
+summarisation is in use anywhere on the node, which is why the per-TLV cost of this check is
+negligible in the common case. **VERIFIED** `[sum.c]`.
+
+### 11.3 Which interfaces go into the list
+
+`eigrp_summary_auto_ifaces_list_set(as, new_summary_rte_dest)` **VERIFIED** `[sum.c]`:
+
+```
+for each destination d in route_table->dest_lptr, in index order:
+    if d is itself a manual or auto summary: continue
+    subnet = d.dest_net_addr masked to new_summary.dest_net_mask
+    if subnet != new_summary.dest_net_addr:          # d is OUTSIDE the summary's range
+        append d's best route's intf_index to new_summary.out_ifaces_lptr
+```
+
+In other words: the summary is advertised on every interface through which some *other* network
+(outside the summary range) is reached — which is exactly the set of interfaces facing "away" from
+the summarised block. Duplicate indices are appended without de-duplication. **VERIFIED** `[sum.c]`
+(plain `eigrp_integer_list_insert` at the tail, no containment test).
+
+### 11.4 The automatic class boundary
+
+`eigrp_summary_auto_addr_find(as)` decides whether automatic summarisation happens at all and
+returns the list of summary addresses. **VERIFIED** `[sum.c]`, read in full:
+
+```
+if topology_table->num_destinations < 2:  return nil     # nothing to summarise
+
+subnets           = []
+other_network_found = false
+
+for each topology destination d:
+    if d.summary_status == Summary_Manual_Addr: continue      # never auto-summarise a manual one
+
+    class_mask     = ip_default_smask_create(d.dest_net_addr)   # /8, /16 or /24 by first octet
+    class_mask_len = number of 1 bits in it
+
+    if class_mask_len == d.dest_net_mask:
+        other_network_found = true                              # d is already classful
+        continue
+
+    subnet = d.dest_net_addr masked with class_mask
+    if subnet not in subnets: append it
+
+if len(subnets) < 2 and not other_network_found:
+    return nil                                                  # only one class present ⇒ no boundary
+return subnets
+```
+
+Read that the way the model means it: automatic summarisation is performed **only when the node sits
+on a boundary**, i.e. when it knows subnets of at least two different classful networks, or knows
+subnets of one classful network *and* at least one already-classful network. A router whose every
+destination is a subnet of a single class A/B/C network does not summarise. **VERIFIED** `[sum.c]`.
+
+The classful mask itself comes from IP's `ip_default_smask_create`, i.e. the historical class A/B/C
+boundaries at /8, /16, /24. **UNVERIFIED** in detail — I did not read `ip_addr_v4`'s implementation;
+the name and the way the length is counted make the intent unambiguous.
+
+`Auto Summary` is a per-AS attribute, default **Enabled**, but it is stored in the **module-wide**
+`EigrpT_Module_Sv.auto_summary_status`, so with several ASes on one node the last AS read wins.
+**VERIFIED** `[root.c]` (the assignment target is `module_memory.auto_summary_status` inside the
+per-AS loop). Deviation 19.12 — our port should keep it per AS.
+
+### 11.5 Manual summaries
+
+`Interface Information → Summary Addresses` is a table of `{ AS, Address, Mask }` rows read by
+`eigrp_manual_summary_addr_tables_add` per interface. Each row creates a topology destination and a
+route-table destination tagged `EigrpC_Summary_Manual_Addr`, with an FIB entry whose administrative
+distance is `EIGRPC_SUMMARY_ADMIN_WEIGHT` = 5. `as_params->manual_summary_status` records that at
+least one exists, purely so the advertise check can be skipped when none do. **VERIFIED**
+`[root.c]`, `[sum.h]`, `[eigrp.h]`.
+
+### 11.6 Keeping summaries in step with their components
+
+A summary destination's `route_lptr` does not hold `EigrpT_Route` but `EigrpT_Summary_Route`
+(`{ route_ptr, dest_net_mask, dest_net_addr }`), where element 0 is the summary's own chosen best and
+elements 1… are one entry per summarised component. **VERIFIED** `[eigrp.h]`, `[sum.c]`.
+
+`eigrp_summary_init_complete(as, module)` builds those lists once, after the connected and manual
+entries exist. It exploits the sorted order: a summary's entry always precedes the entries it
+summarises, so it scans forward from each summary until it meets an address outside the range, and
+then resumes either just after the last examined destination or at the first intervening summary.
+**VERIFIED** `[sum.c]`, read in full. It returns immediately if neither manual nor automatic
+summarisation is in use.
+
+`eigrp_summary_dest_route_update_dest_deleted(...)` removes a component's entry and, if the removed
+component was the summary's current best, re-selects the minimum-cost component (scanning from index
+1 upward and calling `eigrp_summary_topo_dest_update` each time a better one is found) and reports
+that the summary changed. If only the summary's own entry remains, the summary's route is reset.
+**VERIFIED** `[sum.c]`, read in full.
+
+`eigrp_summary_update(updated, deleted)` is the wrapper every handler calls after it has built its
+lists; it merges the summary indices it touches into `updated` so they are advertised together with
+the components. **VERIFIED** `[as.c]`.
+
+An auto-summary route is always advertised **as an internal EIGRP route**, even when every component
+it summarises is external. **VERIFIED** `[msg.c]` `eigrp_internal_route_tlv_create` (the external
+data is attached only when `summary_status != EigrpC_Summary_Manual_Addr` — see §12.2 for the
+consequence).
+
+---
+
+## 12. Redistribution and the external route fields
+
+### 12.1 How a redistributed route arrives
+
+IP's common route table notifies every other routing process in the node whenever a protocol
+installs, changes or withdraws an entry. The notification is a **process interrupt** with code
+`IPC_EXT_RTE_REMOTE_INTRPT_CODE` carrying an ICI whose `redist info` attribute is an
+`IpT_Redist_Ici_Info` holding the route-table entry pointer and the redistribution type.
+**VERIFIED** `[as.c]` `eigrp_as_redistribute`, and the `EXT_ROUTE` condition in both FSMs.
+
+`eigrp_as_redistribute()` then **VERIFIED** `[as.c]`, read in part:
+
+```
+ici        = op_intrpt_ici()
+redist     = ici["redist info"]
+ip_route   = redist->rte_table_entry
+redist_type= redist->redist_type
+dest, mask, mask_length = from the IP route-table entry
+
+dest_ptr, dest_index = binary search the topology table (Dest_Type_Explicit)
+
+if dest_ptr != nil:
+    current_index, current_route = the first route of dest whose successor_addr == IpI_Default_Addr
+    #  a next hop of 0.0.0.0 is how the model marks "this route came from redistribution"
+
+best = eigrp_redist_get_best_route(redist_type, ip_route, &ext_src_proto)
+#   applies the per-protocol route map and route filter; returns nil for a withdrawal
+#   or when nothing passes
+
+if dest_ptr == nil:
+    if best == nil: nothing to do
+    else:
+        create a topology destination with status 'P', successor_count 1, route_count 1,
+            fd = best_cost = best->cost          #  the CONFIGURED redistribution metric,
+                                                 #  not the external protocol's metric
+        insert it at the HEAD of the topology list (index 0) and export it to the route table
+        with eigrp_from_topo_table_to_rte_table_export, which also inserts at the head
+else:
+    … eigrp_new_route_from_redistr_add / _update / removal, then
+      eigrp_redist_new_best_route_from_redistr_add when it becomes the best
+…
+eigrp_new_redistr_route_msg_to_neighbors_send(updated)     # unbounded: excluded_intf = -1
+```
+
+Two structural facts matter more than the details:
+
+- **a redistributed route is recognised by `successor_addr == IpI_Default_Addr`** (0.0.0.0), and
+  every FIB-touching site is guarded by `!= IpI_Default_Addr` (spelled `update_ip_table` in
+  `eigrp_dual_computation_complete` and `eigrp_down_route_process`) so EIGRP never withdraws an entry
+  that the *other* protocol owns. **VERIFIED** `[as.c]`, §8.10 and §9.6.
+- the new destination is inserted at the **head** of both lists, which breaks the sorted invariant
+  until the next sort; the redistribution path does not sort. **VERIFIED** `[as.c]`. Deviation 19.13.
+
+`eigrp_redist_new_best_route_from_redistr_add(dest, rte_dest, new_best, variance)` is the same
+"promote to best, re-apply FC, recount successors under variance" body as §8.5, minus every FIB
+operation (the FIB is handled by the caller). It uses `advertised_cost > fd` for the FC prune.
+**VERIFIED** `[red.c]`, read in full.
+
+### 12.2 External route data on the wire
+
+`EigrpT_External_Data` **VERIFIED** `[eigrp.h]`:
+
+| field | type | meaning |
+|---|---|---|
+| `orig_router` | `IpT_Address` | the router that originated the route into EIGRP |
+| `ext_prot_metric` | `double` | the external protocol's own metric — the comment says it is used only for redistribution from IGRP |
+| `ext_prot_id` | `EigrpT_Ext_Protocol_ID` | which protocol it came from (§2) |
+
+The TLV carries a pointer to this structure when the route is external and nil when it is internal
+(`EIGRP_NO_EXT_DATA` is `OPC_NIL`). **VERIFIED** `[red.h]`, `[eigrp.h]`.
+
+Important: OPNET does **not** use a separate external-route TLV type. Both internal and external
+routes travel as `EIGRPC_TYPE_IP_INTERNAL_ROUTE` (0x0102) with the same 224-bit length; the
+external-ness is carried by the attached structure, which contributes **nothing** to the packet size.
+Real EIGRP uses type 0x0103 with a longer TLV (originating router, originating AS, arbitrary tag,
+external protocol metric, external protocol id, flags). **VERIFIED** `[msg.c]`
+(`eigrp_internal_route_tlv_create` sets type 0x0102 and length 224 unconditionally), `[as.h]` (no
+other TLV constant exists). Deviation 19.16: our wire format must either add the real 0x0103 TLV or
+keep OPNET's size, and the acceptance tests pin OPNET's size.
+
+An auto-summary (`Summary_Auto_Addr`) route is advertised **without** external data even when the
+routes it summarises are external, because `eigrp_internal_route_tlv_create` attaches external data
+only when `summary_status != EigrpC_Summary_Manual_Addr`; combined with the fact that an auto summary
+is created from connected routes, the net effect is that a summary is always internal. A manual
+summary of an external route keeps the external data. **VERIFIED** `[msg.c]` (the exact condition).
+
+### 12.3 Internal always beats external
+
+On receiving an update for a destination that currently has **any** external route, an internal route
+for the same prefix wins unconditionally — the whole destination is deleted and recreated from the
+internal TLV, regardless of metrics, and regardless of the feasible distance. The only exception is
+an internal TLV with an infinite cost, which is discarded. **VERIFIED** `[as.c]`
+`eigrp_as_update_process`.
+
+The scan that looks for an external route starts at index 0 normally, but at index **1** for a manual
+summary (its element 0 is the summary's own route, not a component) and is skipped entirely for an
+auto summary. **VERIFIED** `[as.c]`.
+
+### 12.4 Resolving the redistribution metric
+
+`eigrp_redist_metrics_resolve(route, redist_set)` **VERIFIED** `[as.c]`, read in full. It returns
+either an "absolute metric" to use directly or −1 meaning "compute from the components it has just
+filled in".
+
+```
+if delay == bandwidth == reliability == load == mtu == 256:
+    return 256                           # the static-route case: the API handed back 256 for all
+                                         # five, so use an absolute metric of 256 and no formula
+
+if all five are IpC_Invalid_Metric:
+    copy IpC_Invalid_Metric into all five route fields
+    return IpC_Invalid_Metric            # route-map metric must supply them instead
+
+if none of the five is IpC_Use_Interface_Info_Metric:
+    route.delay       = redist_set.delay
+    route.bandwidth   = 1e7 / redist_set.bandwidth       # normalise, bandwidth in kbit/s
+    route.reliability = 255                              # NOTE: the configured value is ignored
+    route.mtu         = redist_set.mtu
+    route.load        = redist_set.load
+    return -1
+
+# at least one component says "use the interface" (or is unconfigured): take ALL of them
+# from the interface the route points at, falling back to the per-media defaults
+ip_iface = ip interface[route.intf_index]
+(dci_mtu, dci_delay, dci_bw) = ip_rte_support_dci_iface_info_get(ip_iface)     # defaults: 1500, -1, -1
+
+route.delay       = ip_iface.user_metrics.delay if set (!= -1.0) else dci_delay / 10
+route.bandwidth   = 1e7 / ip_iface.user_metrics.bandwidth if set else 1e7 / dci_bw
+route.load        = ip_iface.user_metrics.load        if 0 <= it <= 255 else 255
+route.reliability = ip_iface.user_metrics.reliability if 0 <= it <= 255 else 255
+route.mtu         = ip_iface.mtu if ip_iface.mtu > 20 else dci_mtu
+return -1
+```
+
+Note that the explicitly-configured branch **hard-codes reliability to 255** and ignores
+`redist_set.reliability`, while the interface branch honours the interface's value. With the default
+`K4 = K5 = 0` this is invisible. **VERIFIED** `[as.c]`. Deviation 19.17.
+
+### 12.5 Redistribution attributes
+
+Under `Address Family Parameters → Redistribution` **VERIFIED** `[root.c]`, `[attr]`:
+
+| attribute | default | note |
+|---|---|---|
+| `Default Metric` | `Not Configured` | compound with `Bandwidth`, `Delay`, `Reliability`, `MTU`, `Load`, each also `Not Configured` |
+| `Routing Protocols` | one child per source protocol | |
+| … `Redistribution` | `Disabled` | per source protocol |
+| … `Process Tag` | — | for OSPF / IS-IS sources: which process's routes to take |
+| … `AS Number` | — | for an EIGRP source: which AS's routes to take |
+| … `Metric` | compound, all five `Not Configured` | overrides `Default Metric` for this source |
+| … `Redistribution Type` | — | BGP only |
+| … `Route Map / Route Policy` | — | |
+| … `Route Filter` | — | |
+
+The help text states that if `Default Metric` is `Not Configured` **and** an individual protocol's
+metric is set to use the default metric, redistribution does not happen for that protocol.
+**VERIFIED** `[attr]`.
+
+---
+
+## 13. Failure and recovery
+
+### 13.1 Node failure — `eigrp_as_down_node_process`
+
+**VERIFIED** `[as.c]`, read in full:
+
+```
+if the eigrp_failure_recovery trace is active: print a major ODB message
+
+num_summary = 0
+while topology_table->num_destinations > num_summary:
+    dest = remove topology_table->dest_lptr[num_summary]
+    if dest is a manual or auto summary:
+        put it back at the same index
+        rte_dest = route_table->dest_lptr[num_summary]
+        eigrp_summary_node_down_topo_routes_reset(dest)      # drop its component routes
+        eigrp_summary_node_down_rte_routes_reset(rte_dest)
+        num_summary++ ; continue
+
+    rte_dest = remove route_table->dest_lptr[num_summary]
+    route    = head of rte_dest->route_lptr
+    Ip_Cmn_Rte_Table_Route_Delete(prefix, internal or external proc id depending on route)
+    destroy dest ; destroy rte_dest
+    topology_table->num_destinations-- ; route_table->num_destinations--
+
+for each interface i, for each neighbour (removed from the TAIL):
+    cancel its hold timer if valid ; destroy its address ; free it
+
+if the route-table-size statistic is collected: write EIGRP AS.Routing Table Size
+```
+
+So a failed node keeps **only** its summary destinations (with empty route lists) and loses every
+other destination, including its own connected networks, plus every neighbour. No message is sent.
+**VERIFIED** `[as.c]`.
+
+### 13.2 Node recovery — `eigrp_as_node_recover`
+
+**VERIFIED** `[as.c]`, read in full:
+
+```
+if the eigrp_failure_recovery trace is active: print a major ODB message
+
+for each interface i:
+    ip_iface = ip interface[i]
+    if eigrp_used:
+        eigrp_intf_init(as, ip_iface, i, curr_metric_elements, ip table, primary address range)
+        for each secondary address range: eigrp_intf_init(... that range)
+    elif ip_iface is a loopback:
+        build the interface-name → attribute-row lookup table once
+            (ip_rte_proto_intf_attr_objid_table_build over the EIGRP Parameters subtree, which
+             covers Interface Information, Loopback Interfaces and Tunnel Interfaces)
+        if the IP interface's routing-protocol set contains IpC_Rte_Eigrp:
+            row = lookup(ip_iface)
+            if row is invalid or eigrp_intf_as_is_supported(as_id, row):
+                eigrp_intf_init(... primary range)       # an invalid row means "use defaults"
+    if eigrp_used:
+        eigrp_as_hello_send(i, schedule_next = true)     # restart the periodic chain
+
+eigrp_summary_init_complete(as, module)                  # rebuild the summary component lists
+sort topology_table->dest_lptr and route_table->dest_lptr
+if the route-table-size statistic is collected: write EIGRP AS.Routing Table Size
+```
+
+Note that a loopback has `eigrp_used == false` precisely so that no Hello is ever sent on it, which
+is why it needs this separate re-initialisation path. **VERIFIED** `[as.c]` (the comment states that
+intent and the code matches it).
+
+Also note the `INIT` state's `EIGRP_START` condition has a second disjunct, `OPC_INTRPT_RECOVER &&
+op_sim_time() > start_time`: a node that failed before its start time and recovers afterwards starts
+EIGRP from the recovery interrupt instead of from the (never delivered) start interrupt. **VERIFIED**
+`[as.c]`.
+
+### 13.3 Link failure — `eigrp_down_link_process`
+
+**VERIFIED** `[as.c]`, read in full:
+
+```
+if the eigrp_failure_recovery trace is active: print a major ODB message naming the interface
+more_neighbors = eigrp_support_more_neighbors_exist(as, module, intf_index, nil)
+                 #  nil means "treat the whole interface as gone"
+
+for i in 0 .. ip_rte_num_subinterfaces_get(ip interface[intf_index]):
+    eigrp_down_interface_process(intf_index + i, updated, dual, replied, delete, summary,
+                                 more_neighbors)
+
+if dual is non-empty:
+    eigrp_support_active_destinations_exclude(updated, topology_table)
+    #  a destination that went active while another neighbour was being processed must NOT
+    #  appear in the triggered UPDATE; it will be advertised when DUAL completes
+sort updated with eigrp_int_ptr_sort_proc
+```
+
+`eigrp_down_interface_process(intf_index, …)` **VERIFIED** `[as.c]`, read in full:
+
+```
+for each neighbour of this interface (removed from the HEAD until empty):
+    eigrp_down_neighbor_process_many(neighbour, <updated or a temp list>, dual, replied,
+                                     delete, summary, more_neighbors)
+    #  the temp list is used once `updated` is non-empty and then merged into it with
+    #  eigrp_integer_lists_merge, which drops duplicates
+    cancel the neighbour's hold timer if valid
+
+dest, topo_index = binary search for (intf_info->dest_net_addr, length(intf_info->intf_mask))
+if dest == nil: fatal internal error
+
+if more_neighbors:
+    dest->status = 'A'
+    dest->fd = dest->best_cost = EIGRPC_INFINITE_METRIC
+    route = head of dest->route_lptr
+    route->advertised_cost = route->cost = route->delay = EIGRPC_INFINITE_METRIC
+    Ip_Cmn_Rte_Table_Entry_Update(prefix, route->successor_addr, proto, port_info,
+                                  (int) dest->best_cost, rte_dest)     # port_info UNINITIALISED
+    dual += topo_index ; sort dual
+else:
+    route = head of dest->route_lptr ; route->cost = EIGRPC_INFINITE_METRIC
+    eigrp_dual_computation_complete(dest, replied, updated, delete, topo_index)
+```
+
+So the **connected network** behind a failed link is itself put into DUAL when other neighbours
+exist, on the reasoning that a LAN may still be reachable through another router. **VERIFIED**
+`[as.c]` (the comment says exactly that).
+
+`eigrp_down_neighbor_process_many(neighbour, …)` **VERIFIED** `[as.c]`, read in full:
+
+```
+for i over every topology destination:
+    if dest is a manual or auto summary:                     continue   # handled by the summary pass
+    if dest->fd == infinite and dest->status == 'P':         continue   # already unreachable
+    if dest->status == 'A':
+        eigrp_stuck_in_active_check(dest, neighbour, replied, updated, delete, i)   # §9.7
+        continue
+    rte_dest = route_table->dest_lptr[i]
+    eigrp_down_route_process(dest, rte_dest, neighbour->address, &i, updated, dual,
+                             replied, delete, summary, neighbour_exists)
+```
+
+`eigrp_down_route_process` is the per-destination worker. Its shape **VERIFIED** `[as.c]`, read in
+full:
+
+```
+find the single route j whose successor_addr == neighbour address (there can be at most one)
+
+if dest->route_count == 1 and neighbour_exists:
+    dual += dest_index ; dest->status = 'A'
+    dest->fd = dest->best_cost = infinite
+    route.advertised_cost = route.cost = route.delay = infinite
+    if route.successor_addr != IpI_Default_Addr:
+        resolve port_info with ip_rte_addr_local_network(route.successor_addr, …)
+        Ip_Cmn_Rte_Table_Entry_Update(prefix, route.successor_addr, proto, port_info,
+                                      (int) best_cost, rte_dest)
+elif dest->route_count == 1 and not neighbour_exists:
+    eigrp_dual_computation_complete(dest, replied, updated, delete, *dest_index)
+    (*dest_index)--                    # DUAL removed the destination; keep the caller's loop sane
+else:
+    remove route j from the topology list ; route_count--
+    if j < successor_count:
+        remove it from the route-table list ; route_count-- ; successor_count--
+        if (traffic_share == Balanced or best_cost == route.cost)
+           and route.successor_addr != IpI_Default_Addr:
+            delete it from IP's FIB
+        if j == 0:
+            old_least_cost = route.cost ; best_route_removed = true
+            summary += dest_index
+    destroy the route
+
+if best_route_removed:
+    route = head of the topology list
+    if successor_count > 0:
+        least_cost_changed = (route.cost != old_least_cost)
+    elif traffic_share == Balanced:
+        successor_count++ ; insert route at the HEAD of the route-table list ; route_count++
+        add it to IP's FIB (unless it is a redistributed route)
+        least_cost_changed = true        # variance >= 1, so one successor means the cost moved
+    else:                                # Minimum mode with no successors left
+        least_cost_changed = true
+
+    if least_cost_changed:
+        updated += dest_index
+        dest->best_cost = route.cost
+        first = successor_count if traffic_share == Balanced else 0
+        old_successor_count = successor_count
+        for k = first .. route_count-1:
+            r = topology list[k]
+            if r.cost <= best_cost * variance:
+                if k >= old_successor_count: append r to the route-table list ; route_count++
+                if traffic_share == Balanced or r.cost <= best_cost:
+                    successor_count++
+                    add r to IP's FIB (unless redistributed)
+```
+
+Note this re-selection loop **does not break** when a route fails the variance test, unlike
+`eigrp_successors_update`; it keeps scanning. Since the list is cost-ordered the outcome is the same,
+only slower. **VERIFIED** `[as.c]`.
+
+### 13.4 Link recovery — `eigrp_link_recovery_process`
+
+**VERIFIED** `[as.c]`, read in full:
+
+```
+if the eigrp_failure_recovery trace is active: print a major ODB message
+for i in 0 .. ip_rte_num_subinterfaces_get(ip interface[intf_index]), advancing intf_index:
+    eigrp_network_recovery_process(intf_index, primary address range, updated)
+    for each secondary address range:
+        eigrp_network_recovery_process(intf_index, that range, updated)
+```
+
+and the caller (`eigrp_as_link_fail_rec`) then sends **one immediate Hello** on the recovered
+interface with `schedule_next = false`, because the periodic chain was never interrupted.
+**VERIFIED** `[as.c]`.
+
+`eigrp_network_recovery_process(intf_index, addr_range, updated)` recreates the route to the
+connected network: it recomputes the interface metric, builds a route, inserts it at the **head** of
+the topology list and (when the destination is not active) at the head of the route-table list,
+calls `eigrp_feasibility_check` if the destination previously had a finite metric, adds an FIB entry
+and appends the destination index — plus any summary index it changed — to `updated`. **VERIFIED**
+`[as.c]`, read in full.
+
+One oddity: the FIB add on this path passes a **metric of 0**, not the recomputed cost. **VERIFIED**
+`[as.c]` (the literal `0` in the `Eigrp_Support_Cmn_Rte_Table_Entry_Add` call). Deviation 19.18.
+
+`eigrp_as_link_fail_rec` re-sorts both destination lists only on the recovery branch, because only
+recovery inserts destinations. **VERIFIED** `[as.c]`.
+
+### 13.5 Summary of what each failure event does
+
+| event | neighbours | connected network | other destinations | messages sent |
+|---|---|---|---|---|
+| hold timer expiry on interface *i* | every stale neighbour of *i* removed | untouched | re-successor or go active | delayed replies, triggered updates, queries |
+| link failure on interface *i* | **all** neighbours of *i* and of its sub-interfaces removed | goes active (or DUAL completes immediately if no other neighbour) | re-successor or go active | delayed replies, triggered updates, queries |
+| link recovery on interface *i* | none added (a Hello is sent) | reinstalled with a fresh metric | untouched | one Hello, then triggered updates |
+| node failure | all removed everywhere | deleted | deleted; summaries kept but emptied | none |
+| node recovery | none (Hellos sent on every EIGRP interface) | reinstalled | start from empty | Hellos only; peers' Hellos then trigger full updates |
+
+**VERIFIED** `[as.c]`, all rows, from the functions above.
