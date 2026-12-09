@@ -70,8 +70,8 @@ CustomMrpTable* custom_mrp_table_of(ObjId module) {
 }
 
 CustomMrp::~CustomMrp() {
-    if (node_ == nullptr) return;
-    const auto it = tables().find(node_->module);
+    if (module_ == kInvalidObjId) return;
+    const auto it = tables().find(module_);
     if (it != tables().end() && it->second == table_.get()) tables().erase(it);
 }
 
@@ -108,8 +108,9 @@ void CustomMrp::init_enter() {
         (void)op_sim_end("ip_custom_mrp: no parent-to-child memory was installed");
         return;
     }
+    module_ = node_->module;
     table_ = std::make_unique<CustomMrpTable>();
-    tables()[node_->module] = table_.get();
+    tables()[module_] = table_.get();
     (void)op_pro_registry_register("custom_mrp");
     (void)op_pro_registry_attr_set(self(), "protocol", AttrValue{std::string("custom_mrp")});
 }

@@ -67,6 +67,9 @@ private:
     void send_enter();
 
     McastNode* node_ = nullptr;
+    // Kept here rather than read back through node_: the root process (which owns McastNode) may
+    // be destroyed before this child when the module goes away.
+    process::ObjId module_ = process::kInvalidObjId;
     std::unique_ptr<CustomMrpTable> table_;
     std::optional<packet::Packet> dgram_;
     McastPortInfo in_port_{};

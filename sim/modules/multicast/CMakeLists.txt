@@ -14,6 +14,7 @@ target_link_libraries(netlab_multicast PUBLIC netlab_core netlab_kernel netlab_p
     netlab_rng netlab_results netlab_ip netlab_warnings)
 
 add_executable(netlab_multicast_tests
+    tests/test_acceptance.cpp
     tests/test_formats.cpp
     tests/test_igmp.cpp
     tests/test_igmp_attrs.cpp
