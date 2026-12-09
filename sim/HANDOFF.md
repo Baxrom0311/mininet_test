@@ -156,6 +156,24 @@ the last bit), so the verdict is the exact check `|d| <= Delta`, not a t-test. T
 difference is floating-point accumulation over ~36000 additions and the two means bracket the exact
 closed form. `netlab-validate run eth-coax-bus-csmacd`: 4 pass, 0 fail, 0 inconclusive.
 
+### The one real disagreement it found (issue E-V5, `sim/docs/ethernet.md`)
+
+No compared number disagrees, but the raw series does. The reference writes the falling edge of
+`Ethcoax.Load (bits/sec)` at the **end of the frame's transmission** - 120.8 us after the rising
+edge, at the same instant as that frame's `Transmission Attempts` - so its `Load` is a level held
+for as long as the frame occupies the medium. `EthernetMac::write_load_stats` writes the value and
+the 0 back to back, so ours is an impulse, and `spec-ethernet-arp.md` section 5.3 specifies it that
+way, so the spec is wrong too. `sum`, `count`, `mean` and `sum-per-time` are identical either way -
+which is why the case passes honestly - but a `time-average` is 12.08 bits/s on their side and 0 on
+ours, and `time average` is the default capture mode of the shipped probe files. Quantified, left
+unfixed, smallest reproduction written down (one station, one frame). `Traffic Received` is an
+impulse on both sides and `Transmission Attempts` is written at the same instant on both, so this
+is specific to `Load`.
+
+The general lesson for every case after this one: four numbers agreeing over a window is not the
+same claim as four signals agreeing. A statistic's shape has to be checked on the series, which the
+probe route now makes possible.
+
 ### What unblocked it: the scenario is a PROGRAM
 
 The blocker was never the VM and in the end it was not the GUI either. The installation ships

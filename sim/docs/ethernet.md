@@ -134,6 +134,10 @@ and the case's `opnet.ref` holds ten runs of it. The numbers are in
 of them exactly, and the two sides are deterministic at this operating point so the verdict is the
 exact check `|d| <= Delta` and not a t-test.
 
+It also found one real modelling difference of ours, in a part of a statistic that no reduction of
+this case looks at: `Ethcoax.Load` is a held level on the reference side and an impulse on ours
+(issue **E-V5** below). It is quantified and left unfixed.
+
 ### The first comparison, and what it says
 
 `netlab-validate run eth-coax-bus-csmacd`, ten seeds on each side (1, 9001, 17001, ..., 73001),
@@ -171,7 +175,90 @@ What this does and does not establish:
 * it does **not** establish anything about the contention mechanisms. Backoff, the jam signal, the
   collision counter and the deference timer are not exercised at an operating point that is
   collision-free by construction. That is the next case and it needs no new tooling: the scenario
-  builder takes the interarrival as an argument, so the loaded point is one command on each side.
+  builder takes the interarrival as an argument, so the loaded point is one command on each side;
+* and it does **not** establish that the two sides write these statistics at the same *times*. Four
+  numbers agreeing over a window is not the same claim as four signals agreeing, and the raw
+  series - which the probe route gives us now - says they do not. See E-V5.
+
+### Issue E-V5 (open, OURS): `Ethcoax.Load` is an impulse here and a held level there
+
+This is the one real modelling difference the first comparison found. It does not make the case
+fail - it is invisible to every reduction the case uses - and it is written up rather than fixed,
+because fixing a model to make a comparison look better is the one thing this harness exists to
+prevent. It is a defect of ours all the same.
+
+**What the reference does.** Measured in the raw sample series of
+`seg.s0.mac.Ethcoax.Load (bits/sec)` (capture mode `"normal"`, so these are the writes themselves,
+not a bucket grid):
+
+    0                      Undefined
+    0.10000000000000001    1000
+    0.10012080000000001    0
+    0.1100000000000...     1000
+    0.11012080000000...    0
+    ...
+
+The rising edge is written when the MAC accepts the payload from the layer above; the falling edge
+is written **120.8 us later**, which is `(1000 + 208)/1e7` - exactly the frame's transmission time -
+and is the same instant at which that frame's `Ethcoax.Transmission Attempts` is written. So on the
+reference side `Ethcoax.Load` is a *level*, held for as long as the frame occupies the medium.
+
+**What we do.** `EthernetMac::write_load_stats` (`sim/modules/ethernet/src/mac.cpp`) writes the
+value and the 0 back to back at the accept instant, for all four `Load` statistics:
+
+    op_stat_write (load_bitsec_, bits);
+    op_stat_write (load_bitsec_, 0.0);
+
+so our `Ethcoax.Load` is an *impulse* of zero width. `sim/docs/spec-ethernet-arp.md` section 5.3
+specifies it that way ("write 1.0 then 0.0", "size-of-payload then 0.0"), so the spec is what is
+wrong, not just the code - and the spec row says in its own header that the write sequence "matters
+for OPNET's bucket/sum-time capture modes", which is exactly the sensitivity it then gets wrong.
+
+**Which reductions it changes, with the numbers at this operating point** (4 stations, 1000-bit
+payloads every 10 ms, 10 Mbit/s, window [10, 100) s, so 9000 frames and 120.8 us of transmission
+each):
+
+| reduction of `s0.mac Ethcoax.Load (bits/sec)` | reference | ours | difference |
+|---|---|---|---|
+| `sum` | 9e6 | 9e6 | none - the same values are written, only at different times |
+| `count` | 18000 | 18000 | none |
+| `mean` | 500 | 500 | none - equally many 1000s and 0s either way |
+| `sum-per-time` (what the case compares) | 100000 | 100000 | **none** |
+| `time-average` | 1000 x 9000 x 120.8e-6 / 90 = **12.08** | **0** | 100 %, and it is the whole quantity |
+| any bucket capture mode with `time average` | 12.08 | 0 | the same 100 % |
+
+The case compares `sum-per-time`, which is why its verdict is `pass` and why that verdict is not
+papering over anything: the two statistics really do carry the same values with the same multiplicity
+in the same window. What they do not carry is the same *signal*, and the moment a case asks for a
+time average - or reads a scalar the reference collected with a `time average` capture mode, which
+is the default capture mode of the shipped probe files - the two sides disagree completely.
+
+**Smallest reproduction.** One station and one frame. A single 1000-bit payload handed to a coax MAC
+at 10 Mbit/s produces, on the reference side, two rows 120.8 us apart, and on ours two rows at the
+same instant. No bus, no second station and no traffic pattern are needed; `test_bus.cpp` could
+assert the 120.8 us gap directly from a one-frame scenario.
+
+**What is not measured.** Only `Load (bits/sec)` was probed. Whether `Load (bits)`,
+`(packets)` and `(packets/sec)` have the same shape on the reference side is untested - the
+scenario's probe list does not carry probes for them - and so is the corresponding
+`Ethernet.Load` of the non-coax MAC, which is a different process model. Both are one probe each
+to settle, and the fix should not be applied to the three unmeasured statistics on the assumption
+that they behave like the measured one.
+
+**Also measured, and NOT a difference:** `Ethcoax.Traffic Received (bits/sec)` is an impulse on
+both sides (the reference writes its 1000 and its 0 at the same timestamp, `0.10012105` twice), and
+`Ethcoax.Transmission Attempts` is written at the end of transmission on both sides. So this is
+specific to `Load`, not a general disagreement about how statistics are written.
+
+### A capture-boundary artifact, measured so it is not mistaken for a model difference
+
+In the 100 s runs the reference's last `Load` sample is at t = 99.99 and ours at t = 100.0 exactly,
+which looks like our generator firing one extra time. It is not. Re-run with `-duration 100.01`
+and the reference's generator does fire at `100.00000000001425`; in the 100 s run the probe simply
+records no sample at exactly t = duration, because that instant carries the series' `Vector end`
+terminator. Either way it is outside the half-open measurement window `[warmup, duration)` and
+cannot reach a compared number. Worth knowing because the first reading of it was "their generator
+stops early", which would have been a real difference if true.
 
 ### Issue E-V1 (closed 2026-12-10): no shipped scenario is a comparable Ethernet scenario - so one was written
 

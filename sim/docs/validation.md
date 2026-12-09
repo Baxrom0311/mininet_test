@@ -386,10 +386,21 @@ the verdict takes the exact branch of section 2's rule (`|d| <= Delta`) and no t
 That is the strongest statement this harness can make, and it is available only because the
 operating point was chosen to be collision-free.
 
-**There is no disagreement to report.** The one non-zero difference is the frame delay, 6.9e-16 s
-on 1.2105e-4 s, which is the floating-point accumulation of ~36000 additions of the same value:
-the reference's mean sits 6.6e-16 s above the exact `(1000 + 208)/1e7 + 2.5e-7` and ours 3e-17 s
-below it. Three of the four statistics are bit-identical across the two simulators.
+**No compared number disagrees.** The one non-zero difference among them is the frame delay,
+6.9e-16 s on 1.2105e-4 s, which is the floating-point accumulation of ~36000 additions of the same
+value: the reference's mean sits 6.6e-16 s above the exact `(1000 + 208)/1e7 + 2.5e-7` and ours
+3e-17 s below it. Three of the four statistics are bit-identical across the two simulators.
+
+**One real modelling difference did come out of it**, in a property of a statistic that none of
+this case's reductions looks at, and it is a defect of ours. The raw series - which the probe route
+gives us for the first time - shows that the reference writes the falling edge of
+`Ethcoax.Load (bits/sec)` at the *end of the frame's transmission*, 120.8 us after the rising edge,
+while we write both at the same instant. Their `Load` is a held level, ours an impulse. `sum`,
+`count`, `mean` and `sum-per-time` are all identical either way, which is why the case passes and
+why its pass is not hiding anything; a `time-average` of the same statistic is 12.08 bits/s on
+their side and 0 on ours. It is quantified, left unfixed and written up as issue **E-V5** in
+`sim/docs/ethernet.md` - with the note that a statistic's *shape* has to be compared on the series,
+not on a reduction, which is a lesson for every case after this one.
 
 What it establishes, and what it does not, is in `sim/docs/ethernet.md` section 7. The short form:
 it pins the frame geometry (counting the 64-bit preamble or not - 144 bits of header instead of
