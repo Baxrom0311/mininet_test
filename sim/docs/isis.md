@@ -136,6 +136,12 @@ time), T-15 (three CSNPs, not four) and T-33 (95.000 on a LAN).
    administrative-weight table beyond a wildcard match, and IPv6** are all out of scope above.
 6. **Multiple IS-IS processes per node** are not supported, as in the model (§19.18); the
    attribute tree allows them and row 0 is the only one read.
-7. **The level-2 external-reachability TLV's modelled length** is ours (§9.4, §23.3): OPNET
+7. **A node failed by the kernel before the IS-IS start time is not detected.** §4.1 reads the
+   node's `condition` attribute, which OPNET's kernel maintains; ours does not, so the check
+   reads the attribute if a configuration set one (the test harness does) and otherwise assumes
+   the node is up. A node that the kernel failed before the start time therefore starts IS-IS,
+   whose first PDU then goes nowhere. The `ip` module would have to keep a node-failed flag for
+   this to be exact (§21.4 assumes it does).
+8. **The level-2 external-reachability TLV's modelled length** is ours (§9.4, §23.3): OPNET
    computes it with the IP-internal setter over a structure that is not layout-compatible, so the
    number it produces is not predictable from the sources.

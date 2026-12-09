@@ -286,6 +286,8 @@ void IsisInterfaceFsm::p2p_message_process() {
         }
         InvokeInfo info{intersects ? code::kIihRcvd : code::kKillNbr, event_pdu_.release()};
         (void)op_pro_invoke(nbr->proc, &info);
+        // The neighbour process clears `data` when it takes the PDU; anything left is ours.
+        event_pdu_.reset(static_cast<Pdu*>(info.data));
         return;
     }
     message_received(std::move(event_pdu_));

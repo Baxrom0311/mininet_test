@@ -235,21 +235,23 @@ void lan_iih_pdu_rcvd(IntfFsm& fsm, std::unique_ptr<Pdu> pdu) {
     System& sys = *fsm.system;
     const Id nbr_id = pdu->source_id;
     const int invoke_code = iih_is_two_way(sys, *fsm.intf, *pdu) ? code::kLanTwoWay : code::kLanOneWay;
+    // Hands the PDU to the neighbour process, which takes ownership of it and clears `data`;
+    // anything left over is ours to destroy.
+    const auto hand_over = [&](Neighbor& nbr) {
+        if (!nbr.proc.valid()) return;
+        InvokeInfo info{invoke_code, pdu.release()};
+        (void)op_pro_invoke(nbr.proc, &info);
+        pdu.reset(static_cast<Pdu*>(info.data));
+    };
     Neighbor* nbr = fsm.find_neighbor(nbr_id);
     if (nbr != nullptr) {
-        if (nbr->proc.valid()) {
-            InvokeInfo info{invoke_code, pdu.release()};  // the neighbour FSM frees the PDU
-            (void)op_pro_invoke(nbr->proc, &info);
-        }
+        hand_over(*nbr);
         return;
     }
     nbr = neighbor_create(fsm, nbr_id);
     if (invoke_code == code::kLanTwoWay) {
         // A brand-new neighbour whose first IIH already lists us goes straight to `Up`.
-        if (nbr->proc.valid()) {
-            InvokeInfo info{invoke_code, pdu.release()};
-            (void)op_pro_invoke(nbr->proc, &info);
-        }
+        hand_over(*nbr);
         return;
     }
     // The one-way branch absorbs the IIH's information here, because the FSM would discard it,

@@ -155,8 +155,36 @@ TEST_CASE("T-3: a level-1-2 point-to-point circuit doubles the FSMs but not the 
     CHECK(t.lsp("A", Level::L1, Id::lsp_id(sysid("111111111111"), 0, 0))->lsp_bit_fields ==
           lsp_bits_of_system(Level::L1L2));
     // But the ISH and point-to-point IIH chains are per INTERFACE, so there is exactly one of
-    // each on the wire: 5 ISHs and 5 IIHs per router over [10, 60] (spec 6.2, T-3).
+    // each on the wire: 5 ISHs and 5 IIHs per router over [10, 60) (spec 6.2, T-3).
     REQUIRE(t.run(sec(60.0)));
+    for (const char* name : {"A", "B"}) {
+        CHECK(t.count_sent(name, PduType::P2PIsh, 10.0, 60.0) == 5);
+        CHECK(t.count_sent(name, PduType::P2PIih, 10.0, 60.0) == 5);
+        // The CSNP and PSNP timers are per (interface, level), so they DO double: one CSNP
+        // chain per level, each firing at 10, 20, 30, 40 and 50 -- and the one at 10.000 sends
+        // nothing, because the database is still empty then (§12.5, correction 24.9).
+        CHECK(t.count_sent(name, PduType::L1Csnp, 10.0, 60.0) == 4);
+        CHECK(t.count_sent(name, PduType::L2Csnp, 10.0, 60.0) == 4);
+        // And both levels' PSNP ticks ran: 50 ticks each, so the retransmission counter has
+        // wrapped round ten times and sits back near zero.
+        CHECK(t.fsm(name, 0, Level::L1)->retrans_count < 5);
+        CHECK(t.fsm(name, 0, Level::L2)->retrans_count < 5);
+    }
+    CHECK(t.errors().empty());
+}
+
+TEST_CASE("T-2: a level-1 point-to-point link sends one ISH and one IIH every 10 s") {
+    IsisNet t;
+    two_routers(t);
+    REQUIRE(t.run(sec(60.0)));
+    for (const char* name : {"A", "B"}) {
+        CHECK(t.count_sent(name, PduType::P2PIsh, 10.0, 60.0) == 5);
+        CHECK(t.count_sent(name, PduType::P2PIih, 10.0, 60.0) == 5);
+        CHECK(t.count_sent(name, PduType::L1Csnp, 10.0, 60.0) == 4);
+        CHECK(t.count_sent(name, PduType::L2Csnp, 10.0, 60.0) == 0);
+        // One LSP each, generated once and never refreshed.
+        CHECK(t.counters(name).lsp_generated == 1);
+    }
     CHECK(t.errors().empty());
 }
 
