@@ -78,7 +78,8 @@ private:
     bool is_on_to_off() const;
 
     DistAttr on_time_, off_time_, interarrival_, size_;
-    double start_ = 5.0, stop_ = kNever, segmentation_ = -1;
+    // `Segmentation Size` is read and carried but not applied yet (see sim/docs/apps.md).
+    double stop_ = kNever, segmentation_ = -1;
     SimTime off_state_start_{};
     Stathandle status_, bits_, bits_sec_, pkts_, pkts_sec_;
     Stathandle gbits_, gbits_sec_, gpkts_, gpkts_sec_;
