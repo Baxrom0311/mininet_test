@@ -234,28 +234,31 @@ Scenarios on the ring workload, 2048 modules, 64 partitions, 16 tokens/module, 4
 
 | scenario | threads | before: events/s | speed-up | after: events/s | speed-up | after/before |
 |---|---|---|---|---|---|---|
-| work | 1 | 3.87 M | 1.00 | 4.13 M | 1.00 | 1.07 |
-| work | 2 | 6.94 M | 1.79 | 7.71 M | 1.87 | 1.11 |
-| work | 4 | 12.37 M | 3.19 | 14.96 M | 3.62 | 1.21 |
-| work | 6 | 17.35 M | 4.48 | 21.31 M | 5.16 | 1.23 |
-| work | 8 | 22.32 M | 5.76 | 27.87 M | 6.74 | 1.25 |
-| raw | 1 | 8.35 M | 1.00 | 9.67 M | 1.00 | 1.16 |
-| raw | 2 | 13.66 M | 1.64 | 17.44 M | 1.80 | 1.28 |
-| raw | 4 | 21.95 M | 2.63 | 32.36 M | 3.35 | 1.47 |
-| raw | 6 | 29.66 M | 3.55 | 46.53 M | 4.81 | 1.57 |
-| raw | 8 | 36.46 M | 4.36 | 56.90 M | 5.88 | 1.56 |
-| hetero | 1 | n/a | | 7.56 M | 1.00 | |
-| hetero | 4 | n/a | | 24.89 M | 3.29 | |
-| hetero | 8 | n/a | | 33.06 M (7 thr: 40.44 M) | 4.37 | |
-| cancel | 1 | n/a | | 6.22 M | 1.00 | |
-| cancel | 4 | n/a | | 25.44 M | 4.09 | |
-| cancel | 8 | n/a | | 43.19 M | 6.94 | |
+| work | 1 | 3.87 M | 1.00 | 4.03 M | 1.00 | 1.04 |
+| work | 2 | 6.94 M | 1.79 | 7.65 M | 1.90 | 1.10 |
+| work | 4 | 12.37 M | 3.19 | 14.48 M | 3.60 | 1.17 |
+| work | 6 | 17.35 M | 4.48 | 20.84 M | 5.18 | 1.20 |
+| work | 8 | 22.32 M | 5.76 | 26.71 M | 6.63 | 1.20 |
+| raw | 1 | 8.35 M | 1.00 | 9.07 M | 1.00 | 1.09 |
+| raw | 2 | 13.66 M | 1.64 | 16.58 M | 1.83 | 1.21 |
+| raw | 4 | 21.95 M | 2.63 | 31.25 M | 3.44 | 1.42 |
+| raw | 6 | 29.66 M | 3.55 | 43.66 M | 4.81 | 1.47 |
+| raw | 8 | 36.46 M | 4.36 | 56.98 M | 6.28 | 1.56 |
+| hetero | 1 | n/a | | 7.19 M | 1.00 | |
+| hetero | 4 | n/a | | 24.22 M | 3.37 | |
+| hetero | 8 | n/a | | 38.96 M | 5.42 | |
+| cancel | 1 | n/a | | 6.87 M | 1.00 | |
+| cancel | 4 | n/a | | 24.03 M | 3.50 | |
+| cancel | 8 | n/a | | 45.64 M | 6.64 | |
 
 Trace hashes are identical before/after for the two scenarios the old kernel can run (`work`
-b852c8364c769527, `raw` 24225f5c72838f87): the new window rule changes only *when* a partition runs
-an event, never the order. 400 windows in all homogeneous scenarios (4 ms / 10 us), 199 with the larger
-heterogeneous lookaheads. Gains: single barrier per window and no second parallel merge pass (most visible
-in `raw`, +16% at 1 thread, +56% at 8), streamlined heap top handling in `Scheduler::run_before`. The
+b852c8364c769527, `raw` 24225f5c72838f87) and have stayed identical through every later change (window
+budget, edge-indexed outboxes, new cancellation rule): the window rule changes only *when* a partition runs
+an event, never the order. `netlab_kernel_bench -b N` overrides `max_events_per_window` (the budget never
+binds in these scenarios: 433 events per partition and window).
+400 windows in all homogeneous scenarios (4 ms / 10 us), 199 with the larger heterogeneous lookaheads.
+Gains: single barrier per window and no second parallel merge pass (most visible in `raw`, +9% at 1 thread,
++56% at 8), streamlined heap top handling in `Scheduler::run_before`. The
 `hetero` row shows the window-imbalance limitation (below). `hetero`/`cancel` need the new workload options
 and have no "before" number.
 
@@ -269,12 +272,17 @@ profile comes from a `-pg` build in a scratch directory.
 Ordering/tie-break, cancellation, stale handles, randomized scheduler-vs-reference, lookahead/zero-lookahead
 validation, cross-partition delivery, ring workload hash equality for 1/2/4/8 threads and 50 repeats, partition
 invariance, 512-module stress, `Function` semantics (move-only captures, inline/boxed storage, exactly one
-destruction, `std::function` interop), remote cancellation (same window, anti-message, exactly-`L` boundary,
-between runs, foreign/stale handles, expiry, parallel ring with cancellations for 1..8 threads and 1..12
-partitions), per-partition lookahead (distance matrix incl. cycles, idle partition not throttling, asymmetric
-ping-pong, heterogeneous ring for threads and partitions, 30 repeated parallel runs), trace (hash/file
-identity, canonical diff, record contents, time window, format/i/o errors), completion and `SimTime::max()`
-edge cases, and M/M/1 (below). Wall time: ASan+UBSan ~30 s, TSAN ~40 s (GCC 15, Clang 21; all clean).
+destruction, `std::function` interop, non-void targets in a void signature, calls through a const reference),
+remote cancellation (same window, anti-message, exactly-`L` boundary, between runs, foreign/stale handles,
+expiry, the rule evaluated at cancel time after `connect` raised a lookahead, a shorter chain of links making
+a late cancel legitimate, batch release behind a "never" event, bounded records/batches/outbox sampled across
+twenty run slices, strict-link-cancel discipline incl. one trace hash for 1/2/6/12 partitions, parallel ring
+with cancellations for 1..8 threads and 1..12 partitions), per-partition lookahead (distance matrix incl.
+cycles, idle partition not throttling, asymmetric ping-pong, heterogeneous ring for threads and partitions,
+30 repeated parallel runs, a feed-forward source paced by the window budget with the unbudgeted behaviour
+pinned as a contrast), trace (hash/file identity, canonical diff, record contents, time window, format/i/o
+errors), completion and `SimTime::max()` edge cases, and M/M/1 (below). Wall time: ASan+UBSan ~30 s,
+TSAN ~40 s (GCC 15, Clang 21; all clean).
 
 ### M/M/1 tolerance audit
 `test_mm1.cpp` runs an M/M/1 queue (lambda = 0.5 or 0.8, mu = 1) and compares L, W, utilisation and throughput
