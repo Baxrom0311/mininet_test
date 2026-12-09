@@ -68,6 +68,7 @@ Id Id::with_byte(std::uint8_t v) const {
 }
 
 int Id::compare(const Id& a, const Id& b, int len) {
+    if (a.empty() || b.empty()) return kIncomparable;
     // kDefaultIdLen (-1) means "as far as the shorter id goes" -- a prefix comparison.
     std::size_t n = len < 0 ? std::min(a.len_, b.len_) : static_cast<std::size_t>(len);
     n = std::min(n, static_cast<std::size_t>(std::min(a.len_, b.len_)));
@@ -86,6 +87,7 @@ int Id::compare(const Id& a, const Id& b, int len) {
 }
 
 int Id::compare_with_length(const Id& a, const Id& b) {
+    if (a.empty() || b.empty()) return a.empty() && b.empty() ? 0 : kIncomparable;
     if (a.len_ != b.len_) return a.len_ < b.len_ ? -1 : 1;
     for (std::size_t i = 0; i < a.len_; ++i) {
         if (a.b_[i] != b.b_[i]) return a.b_[i] < b.b_[i] ? -1 : 1;

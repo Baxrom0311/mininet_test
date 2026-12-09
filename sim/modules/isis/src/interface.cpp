@@ -317,7 +317,7 @@ void psnp_timer_set(IntfFsm& fsm) {
     ++fsm.retrans_count;
     // A short compared against a double, so it behaves as "every ceil(Retransmit Interval)
     // seconds" (spec 5.8).
-    if (static_cast<double>(fsm.retrans_count) >= fsm.intf->retrans_interval) {
+    if (static_cast<double>(fsm.retrans_count) >= fsm.retrans_interval) {
         ls_lsp_retransmit(sys, fsm);
         fsm.retrans_count = 0;
     }

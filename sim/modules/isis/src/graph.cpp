@@ -28,6 +28,9 @@ std::size_t Graph::add_es(const netaddr::Ipv4Prefix& prefix, const void* state) 
 }
 
 std::size_t Graph::find_is(const Id& lsp_id) const {
+    // A prefix comparison over the shorter of two ids makes an EMPTY id equal to everything, so
+    // an empty needle would match the first vertex. OPNET never builds one; we refuse it.
+    if (lsp_id.empty()) return kNoVertex;
     for (std::size_t i = 0; i < v_.size(); ++i) {
         if (v_[i].kind != NodeKind::Is) continue;
         if (Id::compare(v_[i].id, lsp_id, kDefaultIdLen) == 0) return i;

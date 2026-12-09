@@ -173,11 +173,6 @@ void hops_merge(std::vector<RteNextHop>& into, const std::vector<RteNextHop>& ad
     }
 }
 
-bool belongs_to(RteType t, Level level) {
-    if (level == Level::L1) return t == RteType::L1Internal;
-    return t == RteType::L2Internal || t == RteType::External;
-}
-
 }  // namespace
 
 bool route_install(System& sys, RteType type, const netaddr::Ipv4Prefix& dest, std::uint64_t cost,
@@ -240,20 +235,8 @@ bool route_install(System& sys, RteType type, const netaddr::Ipv4Prefix& dest, s
     return true;
 }
 
-std::size_t route_table_prune(System& sys, Level level, SimTime now) {
-    RteTable& table = sys.rte_table;
-    std::size_t removed = 0;
-    for (std::size_t i = table.entries.size(); i-- > 0;) {
-        const RteEntry& e = *table.entries[i];
-        if (!belongs_to(e.rte_type, level)) continue;
-        if (e.last_update_time == now) continue;
-        table.entries.erase(table.entries.begin() + static_cast<std::ptrdiff_t>(i));
-        ++removed;
-    }
-    return removed;
-}
-
 std::int64_t admin_weight_for(const System& sys, const netaddr::Ipv4Prefix& dest) {
+    // The per-prefix table wins over the process-wide `Administrative Weight` (spec 14.5).
     for (const ProcessConfig::PrefixWeight& w : sys.cfg.process.prefix_weights) {
         const auto addr = netaddr::Ipv4Address::parse(w.address);
         const auto wild = netaddr::Ipv4Address::parse(w.wildcard);
@@ -264,63 +247,72 @@ std::int64_t admin_weight_for(const System& sys, const netaddr::Ipv4Prefix& dest
     return sys.rte_table.admin_weight;
 }
 
-PushCounts routes_push_to_ip(System& sys) {
+namespace {
+
+// One entry's next hops into IP, with the administrative distance of spec 14.5.
+void install_hops(System& sys, const RteEntry& e) {
+    for (const RteNextHop& h : e.next_hops) {
+        ip::RouteSpec spec;
+        spec.prefix = e.dest;
+        spec.next_hop = h.address;
+        spec.out_iface = h.intf_index;
+        spec.metric = static_cast<double>(e.cost);
+        spec.proto = ip::RouteProto::Isis;
+        spec.source_id = 0;
+        spec.admin_distance = static_cast<std::uint32_t>(admin_weight_for(sys, e.dest));
+        (void)sys.ip.install(spec);
+    }
+}
+
+}  // namespace
+
+PushCounts old_routes_update(System& sys, Level level, bool changed, SimTime now) {
     PushCounts counts;
-    if (!sys.ip.attached()) return counts;
-    // Everything IS-IS currently has in the IP table, so that a prefix that disappeared from the
-    // IS-IS table can be withdrawn.
-    std::vector<netaddr::Ipv4Prefix> still_present;
-    still_present.reserve(sys.rte_table.entries.size());
-    for (const std::unique_ptr<RteEntry>& e : sys.rte_table.entries) {
-        still_present.push_back(e->dest);
-        const bool changed = !e->existed_before || e->cost_before != e->cost || e->type_before != e->rte_type ||
-                             e->hops_before != e->next_hops;
-        if (!changed) continue;
-        if (e->existed_before) {
-            // A cost or next-hop change is pushed as a withdrawal and a fresh installation, so
-            // that a next hop that disappeared cannot survive in the FIB. Spec 23.1 records that
-            // OPNET's own choice here is unverified.
-            (void)sys.ip.withdraw(e->dest, ip::RouteProto::Isis, 0);
-            ++counts.changed;
-        } else {
-            ++counts.added;
+    const bool l1_changed = level == Level::L1 && changed;
+    const bool l2_changed = level == Level::L2 && changed;
+    RteTable& table = sys.rte_table;
+    for (std::size_t i = 0; i < table.entries.size();) {
+        RteEntry& e = *table.entries[i];
+        if (e.last_update_time != now) {
+            // Not recomputed in this run. It only goes if its own level's table changed.
+            const bool level_changed = e.rte_type == RteType::L1Internal ? l1_changed : l2_changed;
+            if (!level_changed) {
+                ++counts.skipped;
+                ++i;
+                continue;
+            }
+            if (sys.ip.attached()) (void)sys.ip.withdraw(e.dest, ip::RouteProto::Isis, 0);
+            table.entries.erase(table.entries.begin() + static_cast<std::ptrdiff_t>(i));
+            ++counts.deleted;
+            continue;
         }
-        for (const RteNextHop& h : e->next_hops) {
-            ip::RouteSpec spec;
-            spec.prefix = e->dest;
-            spec.next_hop = h.address;
-            spec.out_iface = h.intf_index;
-            spec.metric = static_cast<double>(e->cost);
-            spec.proto = ip::RouteProto::Isis;
-            spec.source_id = 0;
-            spec.admin_distance = static_cast<std::uint32_t>(admin_weight_for(sys, e->dest));
-            spec.indirect_next_hop = false;
-            (void)sys.ip.install(spec);
+        if (sys.ip.attached()) {
+            if (e.existed_before) {
+                // The model deletes and re-adds in every case, whether the entry changed or not.
+                (void)sys.ip.withdraw(e.dest, ip::RouteProto::Isis, 0);
+                install_hops(sys, e);
+                ++counts.changed;
+            } else {
+                install_hops(sys, e);
+                ++counts.added;
+            }
         }
-        // The entry has now been pushed: its "before" image becomes its current contents.
-        e->existed_before = true;
-        e->cost_before = e->cost;
-        e->type_before = e->rte_type;
-        e->hops_before = e->next_hops;
+        e.existed_before = true;
+        e.cost_before = e.cost;
+        e.type_before = e.rte_type;
+        e.hops_before = e.next_hops;
+        ++i;
     }
-    for (const netaddr::Ipv4Prefix& p : sys.pushed_prefixes) {
-        if (std::find(still_present.begin(), still_present.end(), p) != still_present.end()) continue;
-        (void)sys.ip.withdraw(p, ip::RouteProto::Isis, 0);
-        ++counts.deleted;
-    }
-    sys.pushed_prefixes = std::move(still_present);
     return counts;
 }
 
 std::size_t routes_delete_from_ip(System& sys) {
-    if (!sys.ip.attached()) return 0;
     std::size_t n = 0;
-    for (const netaddr::Ipv4Prefix& p : sys.pushed_prefixes) {
-        (void)sys.ip.withdraw(p, ip::RouteProto::Isis, 0);
-        ++n;
-    }
-    sys.pushed_prefixes.clear();
     for (const std::unique_ptr<RteEntry>& e : sys.rte_table.entries) {
+        if (sys.ip.attached() && e->existed_before) {
+            (void)sys.ip.withdraw(e->dest, ip::RouteProto::Isis, 0);
+            ++n;
+        }
         e->existed_before = false;
         e->hops_before.clear();
     }
@@ -351,6 +343,7 @@ IntfFsm* interface_fsm_create(System& sys, Interface& intf, IntfLevel level) {
         fsm->lan_dis_iih_interval = cfg->hello_interval / static_cast<double>(fsm->hello_multiplier);
         fsm->wait_interval = cfg->hello_interval * kWaitMultiplier;
         fsm->csnp_interval = cfg->csnp_interval;
+        fsm->retrans_interval = intf.retrans_interval;
         // The configured metric, clamped to this level's link limit and logged when it is too
         // large (spec 14.3). The model's level-2 call site passes level 1's values to the
         // logger; our message names the real level, which is a cosmetic correction.

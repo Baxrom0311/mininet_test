@@ -70,9 +70,13 @@ public:
     bool is_psn_lsp_id() const { return len_ > 1 && b_[len_ - 2] != 0; }
 
     // -1 / 0 / +1 over the first `len` bytes; `kDefaultIdLen` = over the shorter of the two.
+    // An EMPTY id is incomparable and both functions then return `kIncomparable`, which is what
+    // the model returns when either identifier pointer is null: it matters because a prefix
+    // comparison would otherwise make an empty id equal to every other one.
     static int compare(const Id& a, const Id& b, int len);
     // Length first (a shorter id sorts first), then the bytes. Orders the LSP database.
     static int compare_with_length(const Id& a, const Id& b);
+    static constexpr int kIncomparable = 255;
 
     // Exact equality (length and bytes), which is what a typed port wants almost everywhere.
     friend bool operator==(const Id& a, const Id& b) { return compare_with_length(a, b) == 0; }

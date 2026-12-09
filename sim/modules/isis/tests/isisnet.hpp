@@ -55,6 +55,51 @@ struct IfaceSpec {
 };
 
 
+
+// ---- the LAN hub -------------------------------------------------------------------------------
+// A shared medium: the `ip` module has exactly one input and one output stream per interface, so
+// N routers on one LAN cannot be wired to each other directly. The hub is a module with one
+// stream pair per member that copies every arriving packet to every other member, which is what
+// a bus link does. The members keep one interface each, as they would on a real LAN.
+class LanHub final : public Process {
+public:
+    LanHub() {
+        def_.model = "isis_test_lan_hub";
+        def_.initial = "init";
+        // `init` is forced, so the begin-simulation invocation falls straight through into
+        // `idle`; every later invocation is a packet arrival handled by `idle`'s exit executive.
+        def_.states = {{"init", true, "", "", ""},
+                       {"idle", false, "", "forward", "copy the packet to every other member"}};
+        def_.transitions = {{"init", "idle", "", "", "tr_0"}, {"idle", "idle", "", "", "tr_1"}};
+        def_.intrpts.begsim = true;
+    }
+    const FsmDef& fsm() const override { return def_; }
+    void bind(Binder& b) override { b.exec("forward", &LanHub::forward); }
+
+private:
+    void forward() {
+        using namespace kp;
+        if (op_intrpt_type().value_or(IntrptType::Invalid) != IntrptType::Stream) return;
+        const int in = op_intrpt_strm().value_or(-1);
+        if (in < 0) return;
+        const int max_out = op_strm_max_index_out().value_or(-1);
+        // Drain the stream: an arrival that coincided with another one must not be left behind.
+        while (!op_strm_empty(in).value_or(true)) {
+            auto pk = op_pk_get(in);
+            if (!pk) break;
+            for (int out = 0; out <= max_out; ++out) {
+                if (out == in) continue;
+                auto copy = op_pk_copy(*pk);
+                if (!copy) continue;
+                (void)op_pk_send(std::move(*copy), out);
+            }
+            (void)op_pk_destroy(*pk);
+        }
+    }
+
+    FsmDef def_;
+};
+
 // ---- the PDU injector --------------------------------------------------------------------------
 // A module with no streams that delivers prepared PDUs into a node's `isis` module with an
 // `ip_encap_ind_v4` ICI carrying the receiving interface index -- exactly what `ip_encap` does
@@ -339,13 +384,25 @@ public:
         if (s2) net_.set_attr(*s2, "ip addr index dest", AttrValue{static_cast<std::int64_t>(a_if)});
     }
 
-    // A LAN: every pair of the listed (router, interface) endpoints is connected, which is how
-    // the `ip` module models a shared medium (one stream pair per pair of attached interfaces).
-    void lan(const std::vector<std::pair<std::string, std::int32_t>>& members, SimTime delay = SimTime{}) {
-        for (std::size_t i = 0; i < members.size(); ++i) {
-            for (std::size_t j = i + 1; j < members.size(); ++j) {
-                connect(members[i].first, members[i].second, members[j].first, members[j].second, delay);
-            }
+    // A LAN: every member keeps one interface and is wired to a hub node that copies each
+    // packet to the other members, which is how a shared medium behaves.
+    void lan(const std::vector<std::pair<std::string, std::int32_t>>& members, SimTime delay = SimTime{},
+             kernel::PartitionId partition = 0) {
+        const std::string name = "lan" + std::to_string(++lan_count_);
+        const ObjId node = *net_.add_node(name, partition);
+        (void)net_.models().add("isis_test_lan_hub",
+                                [] { return std::unique_ptr<Process>(std::make_unique<LanHub>()); });
+        ModuleAttrs attrs;
+        attrs.process_model = "isis_test_lan_hub";
+        const ObjId hub = *net_.add_module(node, "hub", ModuleKind::Processor, attrs);
+        for (std::size_t k = 0; k < members.size(); ++k) {
+            Router& r = routers_.at(members[k].first);
+            const std::int32_t f = members[k].second;
+            const auto index = static_cast<std::int32_t>(k);
+            auto up = net_.add_stream(r.ip, hub, StreamAttrs{f + 1, index, delay, IntrptMethod::Scheduled});
+            auto down = net_.add_stream(hub, r.ip, StreamAttrs{index, f + 1, delay, IntrptMethod::Scheduled});
+            if (up) net_.set_attr(*up, "ip addr index", AttrValue{static_cast<std::int64_t>(f)});
+            if (down) net_.set_attr(*down, "ip addr index dest", AttrValue{static_cast<std::int64_t>(f)});
         }
     }
 
@@ -471,6 +528,7 @@ private:
     Network net_;
     std::map<std::string, Router> routers_;
     std::map<std::string, std::shared_ptr<InjectHooks>> inject_hooks_;
+    std::size_t lan_count_ = 0;
 };
 
 // ---- shorthands --------------------------------------------------------------------------------

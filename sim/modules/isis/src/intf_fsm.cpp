@@ -123,6 +123,11 @@ void IsisInterfaceFsm::init_enter() {
     if (intf_ != nullptr && intf_->type == IntfType::Broadcast) {
         // The placeholder DIS system id of spec 5.1 and the derived DIS hello interval.
         fsm_->dis_sysid = Id::from_hex(kDefaultSysIdStr).value_or(Id{});
+        // And our own LAN id, which is what a router alone on a LAN advertises until the first
+        // election runs. The spec does not say so explicitly, but without it the first IIHs
+        // carry an empty LAN ID field and a neighbour latches that empty id in `Up`, so the
+        // election that follows installs an empty LAN id as the pseudonode (sim/docs/isis.md).
+        if (sys_ != nullptr) fsm_->lan_id = Id::lan_id(sys_->system_id, intf_->circuit_id());
         fsm_->lan_iih_send_interval = fsm_->lan_iih_interval;
         fsm_->lan_dis_iih_interval =
             fsm_->lan_iih_interval / static_cast<double>(fsm_->hello_multiplier == 0 ? 1 : fsm_->hello_multiplier);

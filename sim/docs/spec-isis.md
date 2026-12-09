@@ -99,6 +99,7 @@ Table of contents
 21. How this plugs into the existing NetLab modules; missing `op_*` KPs
 22. Acceptance tests
 23. What I could not verify, and why
+24. Corrections from the implementation (wave 4)
 
 ---
 
@@ -3045,11 +3046,23 @@ with the greatest system id (C). (b) Set A's `Priority.Level-1 = 100`: A becomes
 30 s later than B and C: C is DIS from 25.000; when A's adjacencies come up, the next election
 makes **A** the DIS — there is no stickiness and no priority boost (§8.1), so the DIS changes.
 
-**T-6 DIS hello and hold times.** On the LAN of T-4: C (the DIS) sends IIHs at **25.000, 28.3333…,
-31.6667…** (interval 10/3 s) and advertises Holding Time **10**; A and B send IIHs every **10 s**
-and advertise Holding Time **30**. Kill C's interface at t = 40.000 without any notification: A and
-B declare C dead when C's hold timer expires, i.e. **10 s** after C's last IIH. Kill A's interface
-instead: C declares A dead **30 s** after A's last IIH.
+**T-6 DIS hello and hold times.** **CORRECTED while implementing — the original prediction below
+was wrong.** The `DIS` state's exit executive restores `lan_iih_send_interval = lan_iih_interval`
+on *every* event, and `ISIS_MESSAGE_RCVD` is a DIS → DIS self loop (tr_65), so the derived
+interval survives only until the first PDU the DIS receives on that circuit. On the LAN of T-4
+the DIS therefore sends exactly **one** IIH at the fast rate — the one its `DIS` enter executive
+sends at **25.000**, which advertises Holding Time **10** — and is back on the 10 s rate as soon
+as A's and B's own elections have sent their IIHs in the same event. Its next IIHs go out at
+**28.3333…** (the interval the timer was armed with) and then every **10 s**, each advertising
+Holding Time **30**. A and B send IIHs every 10 s and advertise 30 throughout.
+
+So: kill C's interface at t = 40.000 without any notification. C's last IIH went out at
+**38.3333…** advertising 30, and A and B declare C dead at **68.3333…**, not 10 s after the last
+IIH. Kill A's interface instead and C declares A dead 30 s after A's last IIH, as predicted.
+
+The mechanism, and not only the number, is what the test has to assert: `lan_dis_iih_interval`
+is hello ÷ multiplier, entering `DIS` installs it, and the first event in `DIS` takes it away
+again. Verified in `[intf.c]` (the `DIS` exit executive and the `FSM_CASE_TRANSIT` for tr_65).
 
 **T-7 Wait interval.** On the LAN of T-4 set `Hello Interval.Level-1 = 4.0`: the wait timer fires at
 10.000 + 4.0 × 1.5 = **16.000**, and the DIS hello interval becomes 4/3 = **1.3333… s**.
@@ -3337,3 +3350,80 @@ Still open:
     is a prediction from this reading, not an observation. The validation harness
     (`sim/docs/validation.md`, and step 1 of `sim/HANDOFF.md`) has to produce the first `opnet.ref`
     before §22 can be called passed against OPNET rather than against itself.
+
+---
+
+## 24. Corrections from the implementation (wave 4)
+
+Everything in this section was found while building `sim/modules/isis` and then **verified in the
+reference sources** (same clean-room rule: facts, not expression). Each item says what §1–§23
+said, what the model really does, and what our port does.
+
+1. **The DIS's hello rate and advertised holding time (§5.6, T-6).** The `DIS` exit executive
+   restores the slow interval on *every* event, including the DIS → DIS self loop a received PDU
+   takes, and the enter executive only re-applies the fast one when the FSM has just arrived
+   from `Calc DIS`. A DIS on a live LAN therefore sends exactly one IIH at hello ÷ multiplier
+   and advertises Holding Time 10 exactly once; everything after that is the slow rate and 30.
+   T-6 is rewritten above. Our port reproduces it.
+2. **A point-to-point IIH's level (§4.5).** "The PDU's own level" is, for `IsisC_PDU_P2P_IIH`,
+   the IIH's own **Circuit Type** field: `isis_pdu_level_get` returns
+   `p2p_iih_pdu_ptr->circuit_type` for that type and the level-derived value for every other.
+   That is what makes one IIH on a level-1-2 point-to-point circuit raise the adjacency at both
+   levels, which T-3 requires. Our port uses the Circuit Type field.
+3. **The LAN id before the first election (§5.1, §8.1).** `isis_interface_fsm_sv_init` does not
+   set `lan_id_ptr`, and `isis_interface_create` sets it to nil; the only assignment in the whole
+   library is in `isis_interface_dis_elect`. So every IIH a broadcast circuit sends while it is
+   in `Waiting` carries a **nil LAN ID field**, and a neighbour that reaches `Up` before the
+   first election latches that nil id (§6.5). A router that then elects such a neighbour as the
+   DIS copies the nil id into its own `lan_id_ptr` and advertises a nil pseudonode in its LSP,
+   where `isis_id_compare` returns 255 (see item 4) and the SPF simply finds no vertex, so that
+   router contributes no router→pseudonode edge at all. Our port initialises a broadcast
+   circuit's LAN id to its own `lan_id(system id, circuit id)` at FSM init, which is the value
+   the election would compute for a router alone on the LAN; the modelled PDU size does not
+   change, because the LAN ID field is `L` bytes either way.
+4. **The comparison functions' null answer (§3.1).** `isis_id_compare` and
+   `isis_id_and_id_length_compare` return **255** — not 0, not ±1 — when either identifier
+   pointer, or either `id` string, is nil. Callers that test `== 0` therefore read "not equal",
+   which is what keeps a nil id out of a vertex lookup; a caller that tests `> 0` (the DIS
+   election) would read "greater". Also verified there: the `ISISC_DEFAULT_ID_LEN` case uses
+   `isis_id_str_len`, i.e. the **hex-string** length, so the prefix comparison really is over
+   `min(strlen(a), strlen(b))` characters as §3.1 says. Our `Id::compare` and
+   `Id::compare_with_length` return `Id::kIncomparable` (255) for an empty id.
+5. **`isis_system_old_routes_update` (§14.5, open item 23.1 — now closed).** After the
+   calculation of one level, the model walks the whole route table once, filtered by address
+   family, and for each entry:
+   * if the entry was **not** recomputed in this run (`last_calc_rte_entry_ptr == nil`) and its
+     own level's table did not change — level 1 for `IsisC_Rte_L1_Internal`, level 2 for every
+     other type — it is **skipped**. That is what stops a level-2 calculation from deleting the
+     level-1 routes, and it is why the caller passes `(l1_changed, OPC_FALSE)` for a level-1 code
+     and `(OPC_FALSE, l2_changed)` for a level-2 one;
+   * otherwise, if `last_update_time < now`, the route is deleted from the IS-IS table **and**
+     from the IP common route table;
+   * otherwise the entry was recomputed: if it had a previous-run entry it is pushed as an IP
+     **delete followed by an add** — in both branches of the comparison, so a cost-only change
+     and an unchanged entry are both re-installed that way — and if it had none it is added.
+   Our port implements exactly this in `old_routes_update`.
+6. **`retrans_interval` is per (interface, level)** (§5.8): the PSNP tick compares
+   `intf_fsm_ptr->retrans_count` against `intf_fsm_ptr->retrans_interval`, both on the interface
+   FSM, not on the shared interface. Everything else about the tick is as §5.8 describes,
+   including the absence of an efficiency guard and the `op_sim_time() + 1` re-arming.
+7. **A parked interrupt loses its ICI (§4.1).** The replay of §4.1 runs inside
+   `isis_start_processing`, where the current interrupt is the start interrupt, so
+   `op_intrpt_ici()` no longer returns the indication ICI that carried the receiving interface.
+   OPNET's `isis_message_receive` reads the interface out of that ICI, so a PDU parked in `Wait`
+   is dropped on replay in the reference model. Our port latches the receiving interface index
+   with the rest of the event and parks it too, so the very first ISH of a run — the one that
+   arrives before the peer has started — is delivered, and a point-to-point adjacency comes up
+   at the start time instead of one hello interval later. The difference is observable in T-2.
+8. **The modelled packet size is not settled (§9.1).** The model sets the `PDU Fields` structure
+   field with `op_pk_nfd_set (pk, "PDU Fields", pdu, copy, destroy, pdu_ptr->pdu_len)` — a size
+   argument the kernel documents in **bits** while the model passes a byte count — and then sets
+   the bulk size to `pdu_len * 8 - 64`. Depending on whether a structure field's set size counts
+   towards `op_pk_total_size_get`, and in which unit, an IS-IS PDU on the wire is `pdu_len * 8`
+   bits (§9.1's reading, and ours), `pdu_len * 9` bits, or `2 * pdu_len * 8` bits. The relative
+   sizes are the same in all three readings, and only a reference capture can settle it; T-17
+   asserts the modelled `pdu_len` field by field, which is the part that is certain, plus our
+   `pdu_len * 8`.
+9. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
+   OPNET. Our port gives `Stop` a default self loop that destroys an arriving PDU, so one
+   misconfigured node cannot end a whole simulation run; the node stays as dead as the model's.

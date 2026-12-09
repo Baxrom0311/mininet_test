@@ -224,13 +224,9 @@ void rte_table_calc_new(System& sys, RteCalcCode code) {
     const SimTime now = op_sim_time().value_or(SimTime{});
     const CalcResult r = route_table_calc(sys, level, topo);
     if (r.ran) {
-        // Entries of this level that this run did not recompute no longer exist. OPNET decides
-        // this inside `isis_system_old_routes_update`, which the spec could not read (23.1);
-        // ours is the explicit form of the same rule.
-        if (route_table_prune(sys, level, now) > 0) {
-            // A deletion is a change even when nothing was installed.
-        }
-        (void)routes_push_to_ip(sys);
+        // The adds, the updates and the deletions, with the level's own "changed" flag deciding
+        // whether an entry this run did not recompute may be deleted (spec 14.5).
+        (void)old_routes_update(sys, level, r.changed, now);
         // A level-1-2 router whose level-1 table changed regenerates its level-2 LSP at once, in
         // the same event and with no damping, so that the new level-1 routes appear in it
         // (spec 13.4, 13.7).

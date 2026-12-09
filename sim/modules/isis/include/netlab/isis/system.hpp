@@ -37,16 +37,23 @@ std::size_t lsp_count(const System& sys, Level level);
 // been touched in this run.
 bool route_install(System& sys, RteType type, const netaddr::Ipv4Prefix& dest, std::uint64_t cost,
                    const std::vector<RteNextHop>& next_hops, SimTime now);
-// Removes every entry of `level`'s route types that was not touched at `now` -- the deletion
-// half of `isis_system_old_routes_update` (spec 14.5, and spec correction 23.1).
-std::size_t route_table_prune(System& sys, Level level, SimTime now);
-// Pushes adds, changes and deletions into IP's common route table, in route-table order.
+// `isis_system_old_routes_update` (spec 14.5, and spec correction 23.1, read from the reference
+// model): after a calculation of one level, walk the whole route table once and
+//
+//  * skip an entry that this run did not recompute when its own level's table did not change
+//    (which is what stops a level-2 calculation from deleting the level-1 routes);
+//  * delete an entry that this run did not recompute when its level's table DID change, from
+//    the IS-IS table and from IP;
+//  * re-install an entry that this run did recompute: when it existed before, as a withdrawal
+//    followed by an installation -- the model pushes every update that way, changed or not.
 struct PushCounts {
     std::size_t added = 0;
     std::size_t changed = 0;
     std::size_t deleted = 0;
+    std::size_t skipped = 0;
 };
-PushCounts routes_push_to_ip(System& sys);
+PushCounts old_routes_update(System& sys, Level level, bool changed, SimTime now);
+
 // Deletes every IS-IS route from the IP table (a node failure, spec 4.4).
 std::size_t routes_delete_from_ip(System& sys);
 // The administrative distance a prefix is installed with: `Administrative Weight`, optionally

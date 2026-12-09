@@ -85,7 +85,10 @@ struct IntfFsm {
     std::uint32_t hello_multiplier = kDefaultHelloMultiplier;
 
     bool psnp_required = false;
-    std::int16_t retrans_count = 0;  // a short compared against a double (spec 5.8)
+    // `Timers.Retransmit Interval`, per (interface, level) as the model keeps it: a short tick
+    // count compared against a double (spec 5.8).
+    double retrans_interval = kDefaultRetransmitInterval;
+    std::int16_t retrans_count = 0;
     std::size_t num_up_neighbors = 0;
 
     process::Evhandle lan_iih_timer{};
@@ -252,9 +255,6 @@ struct System {
     LspDatabase db;
     RteTable rte_table;
     std::vector<IpReach> ext_routes;  // the redistributed routes of spec 15.4
-    // The prefixes IS-IS currently holds in IP's common route table, so that one that leaves the
-    // IS-IS table can be withdrawn (spec 14.5).
-    std::vector<netaddr::Ipv4Prefix> pushed_prefixes;
 
     IsisConfig cfg;
     SimAttrs sim;
