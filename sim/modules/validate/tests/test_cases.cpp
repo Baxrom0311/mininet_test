@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "netlab/ethernet/constants.hpp"
+#include "netlab/ip/types.hpp"
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/opnet_export.hpp"
 #include "netlab/validate/reference.hpp"
@@ -101,6 +102,27 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         // One forwarded copy per frame, one flow per station: nothing flooded, nothing lost.
         out["sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time"] = stations / interval;
         out["sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time"] = stations * frame / interval;
+    } else if (c.id == "ip-forward-chain") {
+        // Written out here from the parameters alone, deliberately NOT through
+        // ip_forward_chain_closed_form(): if both the file and the test went through the same
+        // helper, a mistake in the helper would check out against itself.
+        const double routers = p.at("routers");
+        const double links = routers + 1.0;
+        const double dgram = 8.0 * p.at("payload_bytes") + static_cast<double>(ip::kIpv4HeaderBits);
+        // What a PPP interface puts on the wire is the datagram plus one 56-bit PPP header, on
+        // both sides: MEASURED as 4 * 56 bits = 224 us of the reference's end-to-end delay.
+        const double frame = dgram + static_cast<double>(ip::kPppHeaderBits);
+        const double hop = p.at("prop_delay_s") + frame / p.at("link_rate_bps");
+        const double service = 1.0 / p.at("forwarding_rate_pps");
+        const double interval = p.at("interval_s");
+        out["(global)|IP.Number of Hops|mean"] = routers + 1.0;
+        out["h2.traf_gen|IP Traffic Generator.Delay (secs)|mean"] = links * hop + routers * service;
+        out["h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time"] =
+            8.0 * p.at("payload_bytes") / interval;
+        out["h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time"] = 1.0 / interval;
+        out["r2.ip|IP.Processing Delay (sec)|mean"] = service;
+        out["r2.ip|IP.Traffic Received (packets/sec)|sum-per-time"] = 1.0 / interval;
+        out["r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time"] = 1.0 / interval;
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -224,8 +246,11 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 7);
-    CHECK(pending == 1);
+    CHECK(ready == 8);
+    // Every shipped case is ready as of this integration: the last pending one
+    // (`ip-forward-chain`) acquired its runner and its reference numbers. The pending branch above
+    // is kept, because the next case to be written starts there.
+    CHECK(pending == 0);
     CHECK(cat.find("no-such-case") == nullptr);
 }
 
@@ -244,9 +269,9 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
             CHECK(c.blocked_by.find("module") != std::string::npos);
         }
     }
-    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "eth-coax-bus", "eth-coax-collisions",
-                                                      "eth-switched-lan", "mm1-queue", "nlm", "ptp-link",
-                                                      "tcp-transfer"});
+    CHECK(runners.names() ==
+          std::vector<std::string>{"aloha-bus", "eth-coax-bus", "eth-coax-collisions", "eth-switched-lan",
+                                   "ip-forward-chain", "mm1-queue", "nlm", "ptp-link", "tcp-transfer"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -287,7 +312,8 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 24);  // 12 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6
+    CHECK(checked == 31);  // 12 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6
+                           // + ip-forward-chain 7
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",
@@ -833,12 +859,21 @@ TEST_CASE("the statistic names we compare are the attested spellings", "[validat
         "Generator.Traffic Sent (bits/sec)",
         "Generator.Traffic Sent (packets)",
         "Generator.Traffic Sent (packets/sec)",
+        // ip/ip_traf_gen.pr.m registers exactly these five, all OPC_STAT_LOCAL, and spells the
+        // delay "(secs)" - the group's own spelling, and the one near miss that would make the
+        // ip-forward-chain patterns match nothing in a real export.
+        "IP Traffic Generator.Delay (secs)",
+        "IP Traffic Generator.Traffic Sent (bits/sec)",
+        "IP Traffic Generator.Traffic Sent (packets/sec)",
+        "IP Traffic Generator.Traffic Received (bits/sec)",
+        "IP Traffic Generator.Traffic Received (packets/sec)",
     };
     const auto is_attested = [&](const std::string& name) {
         return std::find(attested.begin(), attested.end(), name) != attested.end();
     };
     const auto guarded = [](const std::string& name) {
-        return name.starts_with("Traffic Sink.") || name.starts_with("Generator.");
+        return name.starts_with("Traffic Sink.") || name.starts_with("Generator.") ||
+               name.starts_with("IP Traffic Generator.");
     };
 
     std::size_t checked = 0;
@@ -851,10 +886,17 @@ TEST_CASE("the statistic names we compare are the attested spellings", "[validat
             }
             // The same for the reference-side pattern: its last items are owner-qualified, so
             // check the tail that starts at the guarded prefix.
-            for (const char* prefix : {"Traffic Sink.", "Generator."}) {
+            // The longest prefix first, so that "IP Traffic Generator." is never read as the
+            // standard generator's "Generator." - the substring is inside it, and taking the tail
+            // from there would check "Generator.Delay (secs)", which is attested nowhere and is
+            // not what the pattern says.
+            for (const char* prefix : {"Traffic Sink.", "IP Traffic Generator.", "Generator."}) {
                 const std::size_t at = t.opnet_pattern.find(prefix);
                 if (at == std::string::npos) continue;
                 const std::string tail = t.opnet_pattern.substr(at);
+                // A group name is preceded by the module name and a '.', never by a space: that is
+                // what tells "...traf_gen.IP Traffic Generator.X" apart from a bare "Generator.X".
+                if (at > 0 && t.opnet_pattern[at - 1] != '.') continue;
                 INFO(c.id << " / pattern " << t.opnet_pattern);
                 CHECK(is_attested(tail));
                 ++checked;

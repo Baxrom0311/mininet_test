@@ -7,6 +7,8 @@
 #include "netlab/validate/case.hpp"
 #include "case_tcp_transfer.hpp"
 
+#include "case_ip_forward_chain.hpp"
+
 namespace netlab::validate {
 namespace {
 
@@ -357,45 +359,13 @@ ValidationCase eth_coax_bus() {
     return c;
 }
 
-// ---- 5. pending: IP forwarding chain ----------------------------------------------------------
-ValidationCase ip_forward_chain() {
-    ValidationCase c;
-    c.id = "ip-forward-chain";
-    c.title = "IP forwarding chain (pending)";
-    c.description =
-        "A four-hop chain h1 - r1 - r2 - r3 - h2 of point-to-point links, one UDP-ish constant-bit-rate "
-        "flow from h1 to h2, static routes. Checks per-hop delay accumulation, the number of hops and "
-        "that no packet is lost in an uncongested chain; the analytic ground truth is the sum of the "
-        "transmission and propagation delays of the four links plus the forwarding delay of the three "
-        "routers, and the packet rate equals the offered rate. Enable by registering an 'ip-forward-chain' "
-        "runner that builds the chain from the ip module's process models and by confirming the statistic "
-        "owners and names below against that module.";
-    c.state = CaseState::Pending;
-    c.blocked_by = "the ip module (IP forwarding process model and its statistics) is not available yet";
-    c.model.kind = ModelKind::Builtin;
-    c.model.builder = "ip-forward-chain";
-    c.model.params = {{"hops", 4.0}, {"link_rate_bps", 1e6}, {"prop_delay_s", 1e-3}, {"packet_bits", 8000.0},
-                      {"interval_s", 0.02}};
-    c.seeds = seed_range(3001, 10);
-    c.duration_s = 100.0;
-    // Pending, and the window still has to be placed before it is enabled: 10 s is an exact
-    // multiple of `interval_s`, which is the one arrangement that lets a few picoseconds of the
-    // reference simulator's clock drift decide a whole sample (step 4 of "adding a case" in
-    // sim/docs/validation.md, and section 6, "The window edge"). Offset both ends by the same
-    // amount - 10.01 / 100.01 for a 20 ms source - when the runner lands, while the reference
-    // numbers are still unwritten and nothing has to be re-captured.
-    c.warmup_s = 10.0;
-    c.stats = {
-        stat("h2.ip", "IP.End-to-end Delay (sec)", Reduction::Mean, "end-to-end delay", "sec",
-             EquivalenceBand{.relative = 0.05}, "...h2.ip.IP.End-to-end Delay (sec)",
-             "sum of the four links' transmission + propagation delays"),
-        stat("h2.ip", "IP.Traffic Received (packets/sec)", Reduction::Mean, "received packet rate", "packets/sec",
-             EquivalenceBand{.relative = 0.02}, "...h2.ip.IP.Traffic Received (packets/sec)",
-             "equals the offered rate: an uncongested chain loses nothing"),
-    };
-    c.opnet_note = "Reference scenario to build: four ppp links, three routers with static routes, one CBR flow.";
-    return c;
-}
+// ---- 5. IP forwarding chain -------------------------------------------------------------------
+// `ip_forward_chain()` used to be defined here as a Pending placeholder with no runner. It is now
+// a ready case and lives in its own file, `case_ip_forward_chain.cpp`, together with the runner
+// that builds exactly the topology its parameter table describes - so that neither can move
+// without the other, and so that a new case needs no edit to this file beyond the include above
+// and the call in builtin_cases() below (which did not have to change at all, because the
+// function kept its name).
 
 }  // namespace
 

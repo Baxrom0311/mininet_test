@@ -75,6 +75,12 @@ Result<std::vector<std::filesystem::path>> fetch_opnet_exports(const FetchReques
 Result<std::filesystem::path> capture_reference(const ValidationCase& c, const std::filesystem::path& reference_root,
                                                 const VmOptions& opt = default_vm_options());
 
+// How the case tells the batch runner to record statistics at all, as a captured reference file's
+// `meta statistic-selection` line states it. One definition, used by `capture_reference` and by
+// the offline `parse-export` route, so a reference derived from staging files carries the same
+// provenance as one captured in one go.
+std::string opnet_statistic_selection(const ValidationCase& c);
+
 // Exposed for tests: runs `argv` (no shell), captures stdout+stderr, enforces `timeout_s`.
 struct CommandResult {
     int exit_code = -1;

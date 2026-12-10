@@ -1,0 +1,29 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case ip-forward-chain
+source analytic
+meta derivation Closed form. One constant-bit-rate flow h1 -> h2 over a chain of 4 point-to-point hops and 3 statically routed transit routers. Nothing is random: a constant 20 ms interarrival of constant 500-byte payloads, static routes, no routing protocol on any interface and therefore no control traffic, and an operating point at 21.1 % of a link and 0.05 % of a forwarding CPU, so every queue in the chain is empty whenever a datagram reaches it.
+meta geometry One datagram is 500 bytes of payload plus the 160-bit IPv4 header = 4160 bits, and an IP layer that puts it on a PPP point-to-point interface adds a 56-bit PPP header, so 4216 bits go on the wire. At 1 Mbit/s that is a transmission time of 4.216 ms per hop; the propagation delay is 1 ms per hop; so a hop costs 5.216 ms. Each of the 3 routers pays one forwarding-CPU service of 1/100000 s = 10 us. End-to-end delay = 4 * 5.216 ms + 3 * 10 us = 20.894 ms exactly. Nothing else contributes: the intra-node streams (traf_gen - ip_encap - ip) carry no delay, neither host's IP layer charges a processing delay (MEASURED on the reference side too: the fixed part of its delay is exactly 4 hops and 3 services, not 5), and no datagram ever waits.
+meta ppp-header The 56 bits are not an assumption. MEASURED 2026-12-10 on the reference scenario: its end-to-end delay is 20.894 ms with the forwarding rate set to 100000 packets/s and 21.164 ms at 10000, so the part that does not depend on the forwarding rate is 20.864 ms = 4 * (1 ms + 4216/1e6 s). A 4160-bit frame would make it 20.64 ms. Our own ip module adds the same 56 bits on an interface whose lower layer is PPP (ip::kPppHeaderBits, spec-ip-routing-core.md 10.3), and the tcp-transfer case measured the same 7 bytes of framing independently - but note that in THIS case our model's framing reaches no compared number: the case has no transmitter module, so the 56 bits enter our side only through this closed form, as part of the constant per-hop stream delay. They are guarded on the model itself in sim/modules/ip/tests/test_ppp_framing.cpp, as a size on the wire.
+meta window The measurement window [10.005, 100.005) s is 90 s long, which is exactly 4500 interarrivals, and its edges are offset by a quarter of an interarrival from every write instant of the generator (which fires at 1.0 + 0.02k). So the window holds exactly 4500 datagrams generated, 4500 delivered and 4500 forwarded by each router, and every sum and count over it is exact rather than approximate. The offset is the design rule of sim/docs/validation.md section 6: a window edge on a write instant is where a few picoseconds of the reference converter's own clock drift decide a whole sample.
+meta hops IP writes the hop count at delivery as 33 - TTL. The default TTL is 32 and each of the 3 transit routers decrements it once, so the TTL at h2 is 29 and the hop count is exactly 4 - one more than the number of routers. This is the TTL decrement made observable: a router that forgot to decrement would make it 3, one that decremented twice 5.
+meta rates The sink's generator counts the packet it is handed by ip_encap, which has stripped both the IP header and the PPP header, so the throughput is the payload rate 4000 bits / 0.02 s = 200000 bits/s and the packet rate 1 / 0.02 s = 50 packets/s. The middle router counts 50 packets/s in and 50 packets/s out; the pair is what says the forwarding path neither drops nor duplicates.
+meta bands The bands are numerical, not statistical, because both sides are deterministic at this operating point. The two time quantities (end-to-end delay, per-hop forwarding delay) are each the difference of two absolute simulation times held as DOUBLES, so a sample carries up to ulp(t) of rounding and the difference of the two sides' window means at most 2 * ulp(duration_s) = 2 * 2^-46 = 2.84e-14 s for a 100.005 s run - rounded up to 3e-14 s, with no relative term because the noise is ulp(TIME) and is unrelated to the size of the delay. That band still refuses everything the case exists to catch: one bit of datagram size is 1e-6 s, one missing router service 1e-5 s, the PPP header 5.6e-5 s per hop, one missing hop 5.216e-3 s - eight to eleven orders of magnitude above it. The four rate quantities are sums of 4500 impulses divided by the window and are exact in binary, so their band is numerical noise only (1e-9 absolute, 1e-12 relative). The hop count is an integer, so 1e-12 accepts nothing but 4.
+meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes every number here from the case's own parameters, independently of ip_forward_chain_closed_form(), so a hand edit of this file cannot drift away from the stated derivation.
+meta author netlab validate module, 2026-12-10
+
+value "(global)|IP.Number of Hops|mean" 4
+
+value "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 0.020893999999999999
+
+value "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 200000
+
+value "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 50
+
+value "r2.ip|IP.Processing Delay (sec)|mean" 1.0000000000000001e-05
+
+value "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 50
+
+value "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 50

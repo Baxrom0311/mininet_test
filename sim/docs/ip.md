@@ -149,6 +149,100 @@ picosecond, TTL, host rules, broadcast, shutdown interfaces, statistics semantic
 configuration round trip, the processing models) and `test_determinism.cpp` (a byte-identical
 digest for 1/2/4 partitions and 1/2/4/8 threads).
 
+## Validation against the reference simulator (2026-12-10)
+
+`sim/validation` has one IP case, `ip-forward-chain`: one constant-bit-rate flow over four
+point-to-point hops and three statically routed routers, `h1 - r1 - r2 - r3 - h2`, at an operating
+point below congestion so that every compared number is exact. **The IP forwarding path is now
+compared with the reference simulator**: ten paired seeds on each side, seven statistics, all
+seven pass, five of them bit-identical, and the closed form agrees with both. The seven statistics
+carry four quantities, and on the delay our side and the closed form are not independent parties -
+see below and the case notes, which say what each row is worth. The numbers, the bands and the
+provenance are in `sim/docs/validation.md` section 14 and
+`sim/validation/cases/ip-forward-chain.md`.
+
+What the comparison pins: the static-route lookup, the TTL decrement (as `IP.Number of Hops` =
+33 - TTL at delivery, which is `routers + 1` = 4), one forwarding-CPU service per transit router,
+per-hop losslessness (50 packets/s in and 50 out at the middle router), and that the end-to-end
+delay accumulates exactly four hops and three services and nothing else.
+
+What it does **not** pin, though the first write-up of it said otherwise: **our** 56-bit PPP
+header, or any part of our per-hop serialisation. That case has no transmitter module, so it gives
+every hop a constant stream delay it computes itself as
+`prop + (dgram_bits + kPppHeaderBits)/rate`, and with `qos_scheme = None` no `ip_output_iface`
+child is spawned, so nothing in our model puts a datagram on a wire at a bit rate; 99.86 % of the
+compared 20.894 ms is that constant. MEASURED: with the case's interfaces set back to
+`LowerLayer::Unspecified` every compared number is bit-identical and the case still passes 7/7. The
+56 bits are pinned instead by `tests/test_ppp_framing.cpp`, as a size on the wire, with the add
+path and the strip path isolated from each other; the reference side's own 56 bits are measured by
+its delay (see the capture's decomposition). The case also reaches no queue at all - no
+forwarding-CPU queue, no output interface queue, no QoS discipline, no drop - no fragmentation, no
+TTL expiry, no ICMP and no multipath.
+
+### What was MEASURED about the reference IP model
+
+Each of these was read off a real run rather than inferred, and each one is a fact our own model or
+our own scenario had to match:
+
+| what | measured |
+|---|---|
+| the forwarding CPU's service | ONE service per forwarded datagram, of `1/Datagram Forwarding Rate`. Confirmed by setting the attribute to 10000 and to 100000 packets/s and reading `IP.Processing Delay (sec)` back as 1.0e-4 and 1.0e-5 s |
+| `Datagram Forwarding Rate` | the `ip_dispatch` **process** model's default is 100,000 packets/s, but the router **node** model overrides it: a router left alone serves at 50,000. Measured twice over, by two routes: a reference run of a router with the attribute untouched reported `IP.Processing Delay (sec)` = 2.0e-5 s, and the node model read back from the written model promotes `Processing Scheme` = Central Processing with `Datagram Forwarding Rate` = 50000. A comparison that trusts the documented default is trusting a guess |
+| `IP.Processing Delay (sec)` | the latency through the IP layer, written once per forwarded datagram as `now - the instant the datagram arrived at IP` (so with an empty CPU queue it is exactly one service time), and registered `OPC_STAT_LOCAL` only |
+| the host's IP layer | charges no processing delay for a locally originated or delivered datagram. Two independent readings: the fixed part of the end-to-end delay is exactly 4 hops and **3** services, not 5; and the host node model of the scenario declares its own `Datagram Forwarding Rate` as **Infinity** (read back from the written model, 2026-12-10 - the attribute is promoted with that symbol, against the 100,000 the generator sets on each router), so the host charges nothing by construction rather than by configuration |
+| PPP framing | 56 bits per datagram on a point-to-point interface, in the delay of every hop of **theirs**: with the forwarding rate set to 10000 and to 100000 packets/s, the part of their end-to-end delay that does not depend on it is 0.020864 s = 4 * (1 ms + 4216/1e6 s), i.e. 4216 bits and not 4160 on the wire. `ip::kPppHeaderBits` already had the value; this is the first time it was measured in an end-to-end delay rather than in a fragment size. It is a measurement of the reference simulator: our own framing does not enter that case's numbers at all, and is guarded by `tests/test_ppp_framing.cpp` instead |
+| rate statistics' shape | a sample followed by a zero **at the same instant**, which is what our `stats.hpp` already does: the router's `IP.Traffic Received`/`Sent (packets/sec)` series carry 9900 samples for 4950 forwarded datagrams - two per datagram - and end at the instant of the last one, as does the generator's `Traffic Received (bits/sec)` (9900 samples, min 0, max 4000). So a `time-average` of these statistics agrees too, unlike the Ethernet `Load` of issue E-V5 |
+| IP's local statistic set | packets only: `Traffic Sent`/`Received`/`Dropped (packets/sec)` plus their multicast and broadcast variants, `Processing Delay (sec)`, `Number of Hops <--`/`-->`, `Background Traffic Delay <-- (sec)`. There is no unicast bits-per-second statistic in it - the one `bits/sec` name is `Multicast Traffic Dropped (bits/sec)` - so a per-hop throughput in bits cannot be compared at IP on either side |
+| statistic names | `IP.Number of Hops` is global and appears with no node path; the local ones are `<subnet>.<node>.<module>.<group>.<statistic>`, e.g. `chain.r2.ip.IP.Processing Delay (sec)`. IP's own delay is spelled `(sec)` while the traffic generator's is `(secs)` |
+
+### Issue I-V1 (open, OURS, cosmetic): the host writes a processing delay of zero
+
+Our `ip_dispatch` registers and writes `IP.Processing Delay (sec)` on a host that has no forwarding
+CPU configured: h1 writes 4951 samples of 0.0 over a 100 s run. The reference's own hosts were not
+probed for it in this capture, so this is not a measured disagreement - it is a statistic of ours
+that may be publishing a number where the reference publishes nothing, and it is the reason the
+host processing delay is left out of the case's comparison instead of compared badly ("zero against
+unmeasured" is not a comparison).
+
+The question this leaves open is narrower than first written. Whether their host charges a service
+is **not** open: the host node model of that scenario declares its own `Datagram Forwarding Rate`
+as Infinity (read back from the written model, 2026-12-10, and now in the table above; it promotes
+no `Processing Scheme` value at all, unlike the router model), which says the same thing as the
+delay decomposition. The one question a probe
+would answer is whether their host **writes the statistic at all** - that is, whether our 4951
+zeros have a counterpart or are a statistic we publish and they do not. It costs one probe on a
+reference host in the next IP capture. Nothing compared today depends on it: no reduction of the
+case reads it.
+
+### Issue I-V2 (open, OURS, a coverage limit rather than a defect): no capture reaches our per-hop serialisation
+
+`ip-forward-chain` is the only captured IP case, and it cannot compare the cost of one hop on our
+side, only the number of hops: with no transmitter module in the process engine the case hands
+every hop the constant stream delay `prop + (dgram_bits + kPppHeaderBits)/rate`, and at
+`qos_scheme = None` no `ip_output_iface` child is spawned, so nothing in this module serialises a
+datagram at a bit rate in that scenario. MEASURED (2026-12-10, while settling the review of that
+case): setting its interfaces back to `LowerLayer::Unspecified` leaves every compared number
+bit-identical.
+
+Consequences, all of them limits on what may be claimed rather than wrong behaviour:
+
+* our PPP framing and our per-hop serialisation are pinned by unit tests only:
+  `tests/test_ppp_framing.cpp` for the 56 bits as a size on the wire (both places IP adds them -
+  the forwarding core's send site and `ip_output_iface`'s - and the strip on arrival), and
+  `tests/test_acceptance.cpp` for the output queue that paces departures at the rate configured
+  for it (there an absolute `Maximum Reserved Bandwidth`, not the link's own rate).
+  Both framing sites are mutation-checked: disabling either one fails `test_ppp_framing.cpp` and
+  nothing else, the ip-forward-chain comparison included.
+  Whether that queue's service time counts the 56 bits is not compared with the reference
+  simulator at all;
+* a reference comparison of the *forwarding-CPU queue* needs the link rate raised or the payload
+  cut together with the interarrival, and a comparison of a *link or output-interface queue* needs
+  the transmitter module (or a per-hop output queue) first;
+* a case with a variable frame size cannot be built the way this one is at all.
+
+Closing it is a kernel/process-engine task (a transmitter model), not an IP one, which is why it
+is recorded here as a limit on the IP validation rather than as an IP defect.
+
 ## Known gaps
 
 Listed as deviation 20.31 in the spec: the Slot Based processing scheme, the IP cloud, multicast,

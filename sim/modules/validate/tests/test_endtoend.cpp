@@ -557,8 +557,17 @@ TEST_CASE("one unmeasurable statistic costs its own comparison, not the report",
 
 TEST_CASE("a pending case is reported but not run", "[validate][e2e]") {
     const CaseCatalogue cat = builtin_cases();
-    for (const char* id : {"ip-forward-chain"}) {
-        const ValidationCase& c = shipped(cat, id);
+    // Every SHIPPED case is ready now that ip-forward-chain has its runner and its reference
+    // numbers, so the pending path is exercised on a case built here instead of on a catalogue
+    // entry that happens to be unfinished. The case keeps a real statistic list and a real
+    // `blocked_by`, and is given a builder name no registry holds - which is a stronger version
+    // of what the shipped pending case used to provide, since that one's runner merely did not
+    // exist YET.
+    for (const char* id : {"eth-coax-bus-csmacd"}) {
+        ValidationCase c = shipped(cat, id);
+        c.state = CaseState::Pending;
+        c.blocked_by = "the imaginary module";
+        c.model.builder = "no-such-runner";
         // Its runner does not exist, so reaching the run would fail; it must not be reached.
         auto r = run_case(c, builtin_runners(), options("e2e-pending", shipped_reference_root()));
         REQUIRE(r.has_value());
@@ -725,7 +734,14 @@ TEST_CASE("the numbers are identical for 1/2/4 partitions and 1/2/4/8 threads", 
         auto r = check_determinism(c, builtin_runners(), options("det-one", shipped_reference_root()), {{1, 1}});
         REQUIRE_FALSE(r.has_value());
         CHECK(r.error().message.find("at least two configurations") != std::string::npos);
-        auto p = check_determinism(shipped(cat, "ip-forward-chain"), builtin_runners(),
+        // And a PENDING case is refused before anything runs. No shipped case is pending any
+        // more - ip-forward-chain was the last one, and it stood here - so the pending case is
+        // built here, from a real one, exactly as in "a pending case is reported but not run".
+        ValidationCase blocked = shipped(cat, "ptp-link-throughput-delay");
+        blocked.state = CaseState::Pending;
+        blocked.blocked_by = "the imaginary module";
+        blocked.model.builder = "no-such-runner";
+        auto p = check_determinism(blocked, builtin_runners(),
                                    options("det-pending", shipped_reference_root()), configs);
         REQUIRE_FALSE(p.has_value());
         CHECK(p.error().message.find("pending") != std::string::npos);

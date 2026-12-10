@@ -1,0 +1,102 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case ip-forward-chain
+source opnet
+meta tool op_cvov
+meta mode vector_data
+meta net_name NLIP-chain3
+meta window 10.005000..100.005000 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
+meta runs 10
+meta selection probe=NLIP-chain3
+meta exported 2026-12-10T09:00:59Z
+meta command one op_cvov -vector_data invocation per pattern of result set NLIPc3_s17002; see nlipchain_capture.sh
+meta captured-by netlab-validate parse-export
+meta statistic-selection probe NLIP-chain3
+meta case-duration 100.005000 s
+
+value "(global)|IP.Number of Hops|mean" 4
+sample "(global)|IP.Number of Hops|mean" 2 4
+sample "(global)|IP.Number of Hops|mean" 9002 4
+sample "(global)|IP.Number of Hops|mean" 17002 4
+sample "(global)|IP.Number of Hops|mean" 25002 4
+sample "(global)|IP.Number of Hops|mean" 33002 4
+sample "(global)|IP.Number of Hops|mean" 41002 4
+sample "(global)|IP.Number of Hops|mean" 49002 4
+sample "(global)|IP.Number of Hops|mean" 57002 4
+sample "(global)|IP.Number of Hops|mean" 65002 4
+sample "(global)|IP.Number of Hops|mean" 73002 4
+
+value "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 2 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 9002 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 17002 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 25002 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 33002 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 41002 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 49002 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 57002 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 65002 0.020894000000010179
+sample "h2.traf_gen|IP Traffic Generator.Delay (secs)|mean" 73002 0.020894000000010179
+
+value "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 2 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 9002 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 17002 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 25002 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 33002 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 41002 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 49002 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 57002 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 65002 200000
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (bits/sec)|sum-per-time" 73002 200000
+
+value "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 2 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 9002 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 17002 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 25002 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 33002 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 41002 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 49002 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 57002 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 65002 50
+sample "h2.traf_gen|IP Traffic Generator.Traffic Received (packets/sec)|sum-per-time" 73002 50
+
+value "r2.ip|IP.Processing Delay (sec)|mean" 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 2 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 9002 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 17002 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 25002 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 33002 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 41002 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 49002 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 57002 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 65002 1.000000000230162e-05
+sample "r2.ip|IP.Processing Delay (sec)|mean" 73002 1.000000000230162e-05
+
+value "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 2 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 9002 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 17002 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 25002 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 33002 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 41002 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 49002 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 57002 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 65002 50
+sample "r2.ip|IP.Traffic Received (packets/sec)|sum-per-time" 73002 50
+
+value "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 2 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 9002 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 17002 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 25002 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 33002 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 41002 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 49002 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 57002 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 65002 50
+sample "r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time" 73002 50

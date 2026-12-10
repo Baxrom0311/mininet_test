@@ -1,6 +1,7 @@
 #include "netlab/validate/runner.hpp"
 
 #include "case_eth_switched_lan.hpp"
+#include "case_ip_forward_chain.hpp"
 
 #include <unistd.h>
 
@@ -544,6 +545,7 @@ RunnerRegistry builtin_runners() {
     r.add("eth-coax-bus", run_eth_coax_bus);
     r.add("eth-coax-collisions", run_eth_coax_collisions);  // src/case_eth_coax_collisions.cpp
     r.add("eth-switched-lan", run_eth_switched_lan);  // src/case_eth_switched_lan.cpp
+    r.add("ip-forward-chain", run_ip_forward_chain);
     register_tcp_transfer_runner(r);  // sim/modules/validate/src/case_tcp_transfer.{hpp,cpp}
     r.add("nlm", run_nlm_file);
     return r;
