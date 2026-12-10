@@ -115,6 +115,55 @@ TEST_CASE("E-V5: the coax Load level is held for the frame's time on the wire", 
     CHECK(stat_sum(c.s.n(), c.st[0].mac, "Ethcoax.Load (bits)") == 1000.0);
 }
 
+TEST_CASE("E-V5: the coax Load level falls when the frame COMPLETES, not a frame time after accept",
+          "[bus][stats][shape]") {
+    // The measurement that fixes the rule rather than a plausible guess: on the reference install
+    // 123 of 172 frames of a loaded segment show exactly 820.8 us between the rising and the
+    // falling edge, and the other 49 show 847.2 us to 2.8 ms - the frames that deferred or
+    // collided. So the falling edge marks the instant the frame is done with the medium, and the
+    // held interval is a transmission TIME, not a frame length. A second consequence is that the
+    // pairs interleave: the MAC takes the next payload from its higher layer while the current
+    // frame is still queued, so a frame's 0 can land after the next frame's rising edge.
+    //
+    // Here S0 transmits an 8000-bit payload and S1 is handed one in the middle of it, so S1
+    // defers: its level must be held for the remaining frame time plus the interframe gap plus
+    // its own transmission, and its two rows must straddle S0's second rising edge.
+    const std::uint64_t payload = 8000;
+    const SimTime frame = bit_time(payload + kMacHeaderSize, kRate10M);
+    const SimTime gap = bit_time(kIfsSize, kRate10M);
+    OneCoax c;
+    for (int i = 0; i < 2; ++i)
+        set_injector(c.s.n(), c.st[static_cast<std::size_t>(i)].mac_if, payload, (i + 1) % 2, kProtoIp);
+    const SimTime t0 = SimTime::from_seconds(1.0);
+    const SimTime offset = SimTime::from_seconds(4e-4);
+    inject(c.s.n(), c.st[0].mac_if, t0, 1);
+    inject(c.s.n(), c.st[0].mac_if, t0 + frame + gap + frame, 1);  // S0's second frame
+    inject(c.s.n(), c.st[1].mac_if, t0 + offset, 1);
+    REQUIRE(c.s.n().run_until(SimTime::from_seconds(1.1)).has_value());
+    REQUIRE(c.s.n().errors().empty());
+
+    // S0's first frame went out unimpeded: exactly one frame time.
+    const Rows s0 = rows_of(c.s.n(), c.st[0].mac, "Ethcoax.Load (bits/sec)");
+    REQUIRE(s0.size() == 4);
+    CHECK(s0.at(0) == t0);
+    CHECK(s0.at(1) == t0 + frame);
+
+    // S1 deferred. Its level is held from the accept instant until its own transmission ends,
+    // which is (frame end - accept) + gap + frame - strictly longer than one frame time, and the
+    // test says so both ways: the exact arithmetic, and the inequality the measurement showed.
+    const Rows s1 = rows_of(c.s.n(), c.st[1].mac, "Ethcoax.Load (bits/sec)");
+    REQUIRE(s1.size() == 2);
+    CHECK(s1.value(0) == 8000.0);
+    CHECK(s1.at(0) == t0 + offset);
+    CHECK(s1.value(1) == 0.0);
+    CHECK(s1.at(1) == t0 + frame + gap + frame);
+    CHECK(s1.at(1) - s1.at(0) > frame);
+
+    // And the pairs interleave: S0's second rising edge falls strictly inside S1's held level.
+    CHECK(s0.at(2) > s1.at(0));
+    CHECK(s0.at(2) <= s1.at(1));
+}
+
 TEST_CASE("E-V5: a point-to-point or hub MAC's Load stays an impulse", "[hdx][stats][shape]") {
     // Measured on the reference side and not a defect: the non-coax MAC writes the value and the
     // 0 at the same instant, on all four variants. The fix for E-V5 is mode-dependent and this is

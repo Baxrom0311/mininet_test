@@ -376,14 +376,18 @@ building before fixing the first one.
 
 | statistic | rows per frame, coax | rows per frame, point-to-point / hub |
 |---|---|---|
-| `Load (bits/sec)`, `(packets/sec)` | 2: the value when the payload is accepted, 0 one frame transmission time later | 2, both at the accept instant |
+| `Load (bits/sec)`, `(packets/sec)` | 2: the value when the payload is accepted, 0 when that frame's transmission **completes** - one frame time later if it went out first try, longer if it deferred or collided | 2, both at the accept instant |
 | `Load (bits)`, `(packets)` | **1**: the value when the payload is accepted | 2, both at the accept instant |
 | `Traffic Received (bits/sec)`, `(packets/sec)` | 2, both at the reception instant | 3 on a decapsulating reception, 2 on a relayed one (E-V7) |
 | `Traffic Received (bits)`, `(packets)` | **1**, at the reception instant | 2, both at the reception instant |
 
 `FRM_END` is reached once per frame - after a successful transmission and after a frame the
 16-attempt limit or a late collision discarded - so there is exactly one falling edge per rising
-edge. The two paths in `accept_from_llc` that drop a frame *after* the rising edge has been written
+edge. Two consequences of putting the falling edge at *completion* rather than at
+`accept + frame time`, both confirmed against the reference install (see the measurement below):
+the interval varies with deference and backoff, and **the pairs interleave** - a frame's 0 can
+land after the next frame's rising edge, because the MAC takes the next payload from its higher
+layer while the current one is still queued or in flight. The two paths in `accept_from_llc` that drop a frame *after* the rising edge has been written
 (an oversized payload, a failed queue insertion) close the level explicitly, because a level that
 only ever rises would make every later time average meaningless.
 
@@ -397,6 +401,22 @@ with `sum` (`eth-coax-collisions`, `eth-coax-bus-csmacd`, `eth-switched-lan`), a
 reader in the tree is the isolation harness of `test_case_eth_coax_collisions.cpp`, which sums
 `Ethcoax.Load (packets)` to count frames - a sum over one row per frame instead of two, with the
 same answer. **No case's reduction had to change.**
+
+#### The fix, measured against the reference install (2026-12-10)
+
+The three shapes the original capture could not see were probed directly afterwards, on the same
+two reference scenarios, seed 1, with the series exported unclipped at 17 digits. All three agree
+with the fix as shipped:
+
+| probed | measured | matches |
+|---|---|---|
+| coax `Load (packets)` | **one** row of 1.0 per frame, at the accept instant, no terminating zero, and nothing at `t = duration` | yes |
+| coax `Load (packets/sec)` | 1.0 at the accept instant, 0.0 at the instant the frame's transmission **completes**: exactly 820.8 us for 123 of 172 frames and 847.2 us to 2.8159 ms for the other 49, which are the ones that deferred or collided. Pairs interleave. Nothing at `t = duration`, and a 2.9995 s run of the same scenario simply loses the last frame's 0.0 rather than flushing it | yes |
+| station `Load (packets)` | **two** rows per frame, 1.0 then 0.0, at the same instant - the packet twin of the bits variant, and NOT the coax single-row shape | yes |
+
+The middle row is the one that mattered: it rules out "accept plus one frame time" as the rule and
+establishes completion, which is what `FRM_END` is. The third refutes a plausible guess - that the
+cumulative `(packets)` variant is a single row everywhere - and confines that shape to the coax MAC.
 
 **Also measured, and NOT a difference:** `Ethcoax.Traffic Received (bits/sec)` is an impulse on
 both sides (the reference writes its 1000 and its 0 at the same timestamp, `0.10012105` twice), and
@@ -485,6 +505,10 @@ shared update helper - so a switch port that relays a data frame without decapsu
 row's unconditional wording would have given a switch port three as well, which is a shape
 difference we would have introduced while fixing another one. Section 5.3 of the spec now carries
 the condition, and `test_stat_shape.cpp` has a case for each side of it.
+
+Measured on the reference install, 2026-12-10, on the `(packets/sec)` twin the original capture
+did not probe: **three rows per received frame, 1.0 then 0.0 then 0.0, all at the same instant** -
+101 triples, none malformed. The row count and the shape are exactly the fix's.
 
 Three rows per frame on `(bits/sec)` and `(packets/sec)`, two on `(bits)` and `(packets)`, all at
 the same instant - the statistic is an impulse on both sides, and only its row count differed. The
@@ -588,9 +612,15 @@ per group, with an empty packet and a size of 0 - so it writes the *ordinary* pa
 | `Load (packets)`, `(packets/sec)`, `Traffic Received (packets)`, `(packets/sec)` | **1.0 then 0.0** |
 
 The four bit-counting variants are exactly the "two rows of value 0" the `eth-switched-lan` capture
-measured, so the measurement and the mechanism agree where they overlap. The four packet-counting
-variants were never probed, and on them the flush carries a phantom **packet count of one** per MAC
-per group. That is a wart of the reference's, not of ours, and we reproduce it because this is a
+measured, so the measurement and the mechanism agree where they overlap. **The phantom 1.0 was then
+probed directly and is confirmed** (2026-12-10, same scenario, seed 1): `Ethernet.Load
+(packets/sec)` and `(packets)` both end `1` then `0` at exactly `t = duration`, at three different
+offsets from the generator grid over runs of 6.0005 s, 6.503 s and 6 s - so it is a flush and not a
+frame. `Traffic Received (packets/sec)` ends with **two** rows there, not the three a real reception
+writes, which is the same thing said from the other side: the flush runs the shared helper and the
+third row belongs to the decapsulation branch. And `Ethcoax.Load (packets)` / `(packets/sec)` have
+**nothing** at `t = duration`, which is the measurement that keeps the flush off the coax MAC. So
+the flush carries a phantom **packet count of one** per MAC per group. That is a wart of the reference's, not of ours, and we reproduce it because this is a
 1:1 rebuild; it is called out here because a reader who sums a packet count over a window that
 *includes* `duration` would otherwise be one packet out and blame the generator.
 
