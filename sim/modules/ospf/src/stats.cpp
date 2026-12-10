@@ -94,7 +94,7 @@ void register_global_stats(GlobalStats& out) {
     }
 }
 
-void account_sent(ProcessStats& ps, GlobalStats& gs, SentKind kind, std::uint64_t bits) {
+void account_sent(ProcessStats& ps, GlobalStats& gs, SentKind kind, std::uint64_t bits, bool rxmt) {
     // Spec 6.14: the traffic statistics are written only after time 0.
     const SimTime now = op_sim_time().value_or(SimTime{});
     if (now <= SimTime{}) return;
@@ -104,6 +104,14 @@ void account_sent(ProcessStats& ps, GlobalStats& gs, SentKind kind, std::uint64_
     write_rate(gs.traffic_sent, b);
     write_rate(gs.total_sent_bits, b);
     write_rate(gs.total_sent_pkts, 1.0);
+    if (rxmt) {
+        // Spec 14.3: the only write site of the Retransmission series is the resend of the
+        // stored Database Description / LS Request copy, and that resend does NOT also count
+        // towards its own message type's series.
+        write_rate(gs.rxmt_bits, b);
+        write_rate(gs.rxmt_pkts, 1.0);
+        return;
+    }
     switch (kind) {
         case SentKind::Hello:
             write_rate(ps.hello_bits, b);

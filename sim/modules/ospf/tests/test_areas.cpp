@@ -499,3 +499,70 @@ TEST_CASE("a type-1 external beats a type-2 external, and equal costs give both 
         }
     }
 }
+
+TEST_CASE("a configured external route row originates nothing at start") {
+    // Spec 10.7 item 1: an `External Route Information` row is read with the rest of the
+    // attribute tree. It puts a type-5 LSA on the router-wide AS-external list and a separate
+    // copy on the static list, and sets the ASBR option bit -- nothing more. It does not install
+    // the LSA into an area's database, does not flood it and does not re-originate a router-LSA
+    // before any interface is up. Each of those would burn LSA sequence numbers and write
+    // `LSA Installation Rate` samples that the reference never writes, shifting every later
+    // sequence number on this router relative to a capture.
+    Topology topo;
+    const netlab::netaddr::Ipv4Prefix ext{a4("172.16.0.0"), 16};
+    NodeSpec r1 = p2p_router("R1", {{"10.0.1.1", "255.255.255.0"}}, "1.1.1.1");
+    r1.externals = {ExternalRouteConfig{ext, 20, ExternalMetricType::Type2, Ipv4Address{}}};
+    topo.add(r1);
+    topo.add(p2p_router("R2", {{"10.0.1.2", "255.255.255.0"}}, "2.2.2.2"));
+    topo.connect(Link{"R1", 0, "R2", 0, 1.0});
+    REQUIRE(topo.run(200.0).has_value());
+
+    OspfRouter* a = topo.router("R1");
+    REQUIRE(a != nullptr);
+    // One type-5 LSA on the router-wide list and one independent copy on the static list: the
+    // reference keeps two objects, so ageing the installed instance cannot mutate the copy
+    // re-origination reads back.
+    REQUIRE(a->as_external_lsas.size() == 1);
+    REQUIRE(a->static_as_external_lsas.size() == 1);
+    CHECK(a->as_external_lsas.front().get() != a->static_as_external_lsas.front().get());
+    CHECK(a->as_external_lsas.front()->header.link_state_id == a4("172.16.0.0"));
+    // The ASBR bit was set at read time, so the very first router-LSA already carries the E bit.
+    CHECK(a->is_asbr());
+    const std::vector<LsaRef>* mine = lsas(*a, Ipv4Address{}, LsaType::RouterLinks);
+    REQUIRE(mine != nullptr);
+    const LsaRef* self = nullptr;
+    for (const LsaRef& l : *mine) {
+        if (l && l->header.router_id == a4("1.1.1.1")) self = &l;
+    }
+    REQUIRE(self != nullptr);
+    CHECK(((*self)->router.router_options & router_lsa_flag::kAsbr) != 0);
+    // The one type-5 LSA took sequence number 0 when the row was read.
+    CHECK(a->as_external_lsas.front()->header.sequence_num == 0);
+
+    // The differential: the identical network without the row. The configured row must add
+    // exactly one LSA creation (its own type-5, which takes sequence number 0 and shifts every
+    // later number by one) and not a single installation.
+    Topology plain;
+    plain.add(p2p_router("R1", {{"10.0.1.1", "255.255.255.0"}}, "1.1.1.1"));
+    plain.add(p2p_router("R2", {{"10.0.1.2", "255.255.255.0"}}, "2.2.2.2"));
+    plain.connect(Link{"R1", 0, "R2", 0, 1.0});
+    REQUIRE(plain.run(200.0).has_value());
+    OspfRouter* b = plain.router("R1");
+    REQUIRE(b != nullptr);
+    const std::vector<LsaRef>* theirs = lsas(*b, Ipv4Address{}, LsaType::RouterLinks);
+    REQUIRE(theirs != nullptr);
+    const LsaRef* plain_self = nullptr;
+    for (const LsaRef& l : *theirs) {
+        if (l && l->header.router_id == a4("1.1.1.1")) plain_self = &l;
+    }
+    REQUIRE(plain_self != nullptr);
+    CHECK((*self)->header.sequence_num == (*plain_self)->header.sequence_num + 1);
+    CHECK(a->lsas_installed == b->lsas_installed);
+
+    // And the route still reaches the neighbour: the type-5 LSA travels in the database summary
+    // of the first exchange (spec 6.6), not in a flood at start time.
+    const RteEntry* e = entry_of(*topo.router("R2"), "172.16.0.0", 16);
+    REQUIRE(e != nullptr);
+    CHECK(e->cost == 20);
+    CHECK(e->path_type == PathType::Type2External);
+}

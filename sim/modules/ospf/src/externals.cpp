@@ -64,13 +64,24 @@ void asbr_announcement_originate(OspfRouter& router) {
 }
 
 void external_routes_originate(OspfRouter& router) {
+    // Spec 10.7 item 1: an `External Route Information` row is read at init. Each row becomes a
+    // type-5 LSA on the router-wide AS-external list plus an independent copy on the static list
+    // that re-origination reads, and the ASBR option bit is set once at the end if there was any
+    // row at all. Nothing is installed into an area's database, nothing is flooded and no
+    // router-LSA is re-originated here: the ASBR bit is what puts the E bit into the router-LSA
+    // the first Intf_Up originates, and the type-5 LSAs reach the neighbours through the
+    // database summary of the first exchange (spec 6.6). Installing and flooding them here would
+    // burn LSA sequence numbers before any interface is up and would write one
+    // `LSA Installation Rate` sample per configured row that the reference never writes.
     if (router.cfg.external_routes.empty()) return;
-    asbr_announcement_originate(router);
     for (const ExternalRouteConfig& ec : router.cfg.external_routes) {
         LsaRef lsa = make_external_lsa(router, ec.prefix, ec.cost, ec.metric_type, ec.forwarding_address);
-        router.static_as_external_lsas.push_back(lsa);
-        external_lsa_install_and_flood(router, lsa);
+        router.as_external_lsas.push_back(lsa);
+        // A separate copy, so that ageing the installed instance cannot mutate the one
+        // re-origination reads back.
+        router.static_as_external_lsas.push_back(std::make_shared<Lsa>(*lsa));
     }
+    router.options |= router_lsa_flag::kAsbr;
 }
 
 void default_route_lsa_originate(OspfRouter& router) {

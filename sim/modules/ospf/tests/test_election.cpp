@@ -5,6 +5,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "ospffix.hpp"
+#include "ospfnet.hpp"
 
 #include "netlab/ospf/processes.hpp"
 
@@ -300,4 +301,44 @@ TEST_CASE("an adjacency always forms on a point-to-point, multipoint or virtual 
             CHECK(neighbor_adj_eval(n));
         }
     });
+}
+
+TEST_CASE("an election that changes nothing leaves no state-change trace and no history entry") {
+    // Four routers on one segment, started two seconds apart, so that every arrival raises
+    // `Nbr_Change` on the routers that are already up. A `DR Other` interface answers each of
+    // those with the self-loop `DR Other -> Calc DR -> DR Other`, and when the election returns
+    // the same DR that is not a state change: spec 5.10 puts the trace line and the recorded
+    // history entry inside the trigger condition, so neither is written.
+    Topology topo;
+    for (int k = 0; k < 4; ++k) {
+        const std::string n = std::to_string(k + 1);
+        NodeSpec s = bcast_router("R" + n, {{"10.0.0." + n, "255.255.255.0"}}, n + "." + n + "." + n + "." + n);
+        s.start_time = 5.0 + 2.0 * k;
+        topo.add(s);
+    }
+    topo.add_segment("LAN", {{"R1", 0}, {"R2", 0}, {"R3", 0}, {"R4", 0}});
+    // The module memory exists once the run has begun, so the trace tag is enabled after a first
+    // short slice and before the elections happen.
+    REQUIRE(topo.run(1.0, false).has_value());
+    topo.enable_trace(trace_tag::state);
+    REQUIRE(topo.run(200.0).has_value());
+
+    for (const char* name : {"R1", "R2", "R3", "R4"}) {
+        OspfRouter* r = topo.router(name);
+        REQUIRE(r != nullptr);
+        REQUIRE(r->interfaces.size() == 1);
+        const std::vector<InterfaceState>& h = r->interfaces.front()->state_history;
+        REQUIRE(!h.empty());
+        // Every recorded entry is a real change of this interface's state.
+        for (std::size_t i = 1; i < h.size(); ++i) {
+            INFO(name << " entry " << i << " is " << to_string(h[i]));
+            CHECK(h[i] != h[i - 1]);
+        }
+        // The elections really did run and really did settle on one DR.
+        CHECK(r->interfaces.front()->elections > 1);
+        CHECK(r->interfaces.front()->dr_id == a4("4.4.4.4"));
+    }
+    // R1 and R2 were DR Other throughout and went Waiting -> DR Other once.
+    CHECK(topo.router("R1")->interfaces.front()->state_history.size() == 2);
+    CHECK(topo.router("R2")->interfaces.front()->state_history.size() == 2);
 }

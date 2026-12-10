@@ -122,6 +122,8 @@ struct NodeSpec {
     bool spf_lsa_driven = true;
     double spf_delay = 5.0;
     double spf_hold_time = 10.0;
+    // Statically configured `Neighbor List` rows, per interface index (NBMA / point-to-multipoint).
+    std::map<std::int32_t, std::vector<InterfaceConfig::StaticNeighbor>> static_neighbors;
 };
 
 struct NodeHandles {
@@ -222,6 +224,10 @@ public:
             ic.router_dead_interval = spec.dead_interval;
             ic.transmit_delay = spec.transmit_delay;
             ic.retransmit_interval = spec.retransmit_interval;
+            if (const auto it = spec.static_neighbors.find(static_cast<std::int32_t>(k));
+                it != spec.static_neighbors.end()) {
+                ic.neighbors = it->second;
+            }
             setup.interfaces.push_back(ic);
         }
         set_ospf_setup(h.ospf, std::move(setup));

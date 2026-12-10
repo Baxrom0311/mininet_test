@@ -50,6 +50,11 @@ void interface_state_change(OspfInterface& intf, InterfaceState new_state, Inter
     const InterfaceState old_state = intf.oper_state;
     const bool trigger = (old_state != new_state) || (intf.dr_id != intf.prev_dr_id);
     intf.oper_state = new_state;
+    // Spec 5.10: the trace line sits inside the two mutually exclusive trigger branches, so a
+    // `DR Other -> Calc DR -> DR Other` self-loop -- which every Nbr_Change with an unchanged DR
+    // produces -- leaves no trace line and no history entry. The recorded state sequence of a
+    // DR-Other interface on a busy segment is otherwise longer than the reference's.
+    if (!trigger) return;
     if (intf.router != nullptr && intf.router->module_data != nullptr) {
         OspfModuleData& md = *intf.router->module_data;
         ospf_trace(md, trace_tag::state,
@@ -59,7 +64,6 @@ void interface_state_change(OspfInterface& intf, InterfaceState new_state, Inter
             intf.state_times.push_back(op_sim_time().value_or(SimTime{}));
         }
     }
-    if (!trigger) return;
     if (lazy_interface(intf)) {
         schedule_lazy(intf, kIntfLsaOriginateCode);
         return;
@@ -111,20 +115,21 @@ void neighbor_state_change(OspfNeighbor& nbr, NeighborState new_state, NeighborE
     if (area == nullptr) return;
     std::vector<LsaRef> flood;
     (void)area_router_links_lsa_originate(*area, flood, false);
+    // Spec 10.8: a virtual-link endpoint also re-originates the transit area's router-LSA -- but
+    // it goes into the SAME list, and the one flood that follows walks the interfaces of this
+    // interface's own area, which for a virtual interface is the backbone. The transit-area LSA
+    // therefore leaves through the backbone's interfaces, not the transit area's. That is the
+    // reference model's single `ospf_area_flood` call site and it is reproduced deliberately;
+    // the RFC-correct scope would be the transit area (spec 20.7).
+    if (intf.is_virtual() && intf.vlink != nullptr && intf.vlink->transit_area != nullptr) {
+        (void)area_router_links_lsa_originate(*intf.vlink->transit_area, flood, false);
+    }
     if (intf.oper_state == InterfaceState::Dr) (void)interface_network_links_originate(intf, flood, false);
     if (!flood.empty()) {
         FloodContext ctx;
         ctx.self_orig = true;
         ctx.originated_intf = &intf;
         area_flood(*area, flood, ctx);
-    }
-    if (intf.is_virtual() && intf.vlink != nullptr && intf.vlink->transit_area != nullptr) {
-        std::vector<LsaRef> transit_flood;
-        if (area_router_links_lsa_originate(*intf.vlink->transit_area, transit_flood, false)) {
-            FloodContext ctx;
-            ctx.self_orig = true;
-            area_flood(*intf.vlink->transit_area, std::move(transit_flood), ctx);
-        }
     }
     // The MPLS/TE significant-change registration is nested here in the reference model; MPLS is
     // out of scope for this module (spec 17.6), so the hook is a documented no-op and the

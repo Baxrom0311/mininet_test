@@ -156,3 +156,70 @@ TEST_CASE("OSPF does not start before its Start Time") {
     REQUIRE(r->interfaces.size() == 1);
     CHECK(r->interfaces.front()->neighbors.front()->state == NeighborState::Full);
 }
+
+TEST_CASE("the interface's neighbour list is ordered by neighbour router id, not by arrival") {
+    // Three routers on one segment, brought up in descending router-id order, so that the
+    // Hellos arrive in the reverse of the order the list must end up in. The order is directly
+    // observable: a Hello lists its neighbour ids in list order, and flooding, the LoadDone test
+    // and the NBMA successive-unicast loop all walk the list (spec 6.17).
+    Topology topo;
+    NodeSpec a = bcast_router("A", {{"10.0.0.1", "255.255.255.0"}}, "1.1.1.1");
+    NodeSpec b = bcast_router("B", {{"10.0.0.2", "255.255.255.0"}}, "2.2.2.2");
+    NodeSpec c = bcast_router("C", {{"10.0.0.3", "255.255.255.0"}}, "3.3.3.3");
+    a.start_time = 45.0;  // the lowest id starts last
+    b.start_time = 25.0;
+    c.start_time = 5.0;
+    topo.add(a);
+    topo.add(b);
+    topo.add(c);
+    topo.add_segment("LAN", {{"A", 0}, {"B", 0}, {"C", 0}});
+    REQUIRE(topo.run(200.0).has_value());
+
+    OspfRouter* b_router = topo.router("B");
+    REQUIRE(b_router != nullptr);
+    REQUIRE(b_router->interfaces.size() == 1);
+    const OspfInterface& intf = *b_router->interfaces.front();
+    REQUIRE(intf.neighbors.size() == 2);
+    CHECK(intf.neighbors[0]->nbr_id == a4("1.1.1.1"));
+    CHECK(intf.neighbors[1]->nbr_id == a4("3.3.3.3"));
+
+    // And on the router that saw both of its neighbours after itself, the same order holds.
+    OspfRouter* c_router = topo.router("C");
+    REQUIRE(c_router != nullptr);
+    const OspfInterface& c_intf = *c_router->interfaces.front();
+    REQUIRE(c_intf.neighbors.size() == 2);
+    CHECK(c_intf.neighbors[0]->nbr_id == a4("1.1.1.1"));
+    CHECK(c_intf.neighbors[1]->nbr_id == a4("2.2.2.2"));
+}
+
+TEST_CASE("a statically configured NBMA neighbour is a real neighbour process in Attempt") {
+    // One NBMA interface with a single `Neighbor List` row and nothing on the other side. The row
+    // must become a neighbour process that `Start` has taken Down -> Attempt, with its inactivity
+    // timer running; otherwise the whole `Attempt` row of the dispatch table is unreachable from
+    // configuration and the election's `Start` for a priority-0 NBMA neighbour is a no-op
+    // (spec 12.4, 6.1).
+    Topology topo;
+    NodeSpec r1 = bcast_router("R1", {{"10.0.0.1", "255.255.255.0"}}, "1.1.1.1");
+    r1.type = InterfaceType::NonBroadcast;
+    r1.static_neighbors[0] = {InterfaceConfig::StaticNeighbor{a4("10.0.0.2"), 7}};
+    topo.add(r1);
+    // Start Time is 5 s and RouterDeadInterval 40 s, so at 20 s the row is in Attempt and its
+    // inactivity timer has not yet fired.
+    REQUIRE(topo.run(20.0, false).has_value());
+
+    OspfRouter* r = topo.router("R1");
+    REQUIRE(r != nullptr);
+    REQUIRE(r->interfaces.size() == 1);
+    const OspfInterface& intf = *r->interfaces.front();
+    REQUIRE(intf.neighbors.size() == 1);
+    const OspfNeighbor* nbr = intf.neighbors.front().get();
+    CHECK(nbr->ip_address == a4("10.0.0.2"));
+    CHECK(nbr->proc_handle.valid());
+    CHECK(nbr->state == NeighborState::Attempt);
+    // The row's priority column is not read: a static neighbour's router priority is 1.
+    CHECK(nbr->priority == 1);
+    // The inactivity timer the `Down` exit executive armed does fire, because nothing ever
+    // answers: by 60 s the neighbour is back in Down (spec 6.8).
+    REQUIRE(topo.run(60.0).has_value());
+    CHECK(nbr->state == NeighborState::Down);
+}

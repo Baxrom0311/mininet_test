@@ -173,3 +173,42 @@ TEST_CASE("a virtual interface's Hello timer has no jitter (acceptance 61, formu
     for (int k = 0; k < 1000; ++k) sum += ospf_uniform(&r, 1.0);
     CHECK(sum > 0.0);  // the physical path really does draw
 }
+
+TEST_CASE("the first inactivity timer is armed unconditionally; only the reset is guarded") {
+    // Spec 6.8: the `Down` exit executive and the `Hello_Rcvd` dispatch cell are two different
+    // entry points. The first arms the timer with no simulation-efficiency test at all, so a
+    // neighbour that leaves Down within RouterDeadInterval of `OSPF Stop Time` is still torn down
+    // at that expiry; the second cancels and then declines to re-arm once the stop time is in
+    // reach, which is what stops the Hello/timer churn at the end of a run.
+    struct Fix {
+        OspfModuleData md;
+        OspfRouter router;
+        OspfInterface intf;
+        OspfNeighbor nbr;
+    };
+    auto fx = std::make_shared<Fix>();
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [fx] {
+        fx->md.sim_efficiency = true;
+        fx->md.stop_time = 30.0;
+        fx->router.module_data = &fx->md;
+        fx->router.router_id = a4("1.1.1.1");
+        fx->intf.router = &fx->router;
+        fx->intf.router_dead_interval = 40.0;
+        fx->nbr.interface = &fx->intf;
+        fx->nbr.nbr_id = a4("2.2.2.2");
+    });
+    script.emplace_back(5.0, [fx] {
+        // now + dead interval = 45 s, past the 30 s stop time -- and it is armed anyway.
+        neighbor_inactive_timer_start(fx->nbr);
+        REQUIRE(kp::op_ev_valid(fx->nbr.inactive_timer));
+        CHECK(kp::op_ev_pending(fx->nbr.inactive_timer).value_or(false));
+        CHECK(fx->nbr.last_hello.seconds() == 5.0);
+    });
+    script.emplace_back(6.0, [fx] {
+        // The reset cancels it and, because the stop time is in reach, arms nothing.
+        neighbor_inactive_reset(fx->nbr);
+        CHECK(!kp::op_ev_valid(fx->nbr.inactive_timer));
+    });
+    (void)in_process_at(std::move(script), 10.0);
+}

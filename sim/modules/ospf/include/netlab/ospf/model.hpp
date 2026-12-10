@@ -381,7 +381,11 @@ void lsa_self_orig_rcvd(OspfRouter& router, OspfArea& area, OspfInterface& intf,
 // ---- sending (spec 6.14, 8.15, 5.7) -----------------------------------------------------------
 // Unicast to one neighbour; `rxmt_message` arms the per-message retransmission timer and stores
 // the copy the timer resends.
-void neighbor_message_send(OspfNeighbor& nbr, packet::Packet pk, bool rxmt_message);
+// Sends one packet to a neighbour. `rxmt_message` stores a copy and arms the per-message
+// retransmission timer (spec 6.14); `is_retransmission` says this packet IS that stored copy
+// going out again, which is what decides the statistics it is counted in (spec 14.3).
+void neighbor_message_send(OspfNeighbor& nbr, packet::Packet pk, bool rxmt_message,
+                           bool is_retransmission = false);
 // Out of one interface to the right multicast group, or as successive unicasts (spec 8.15).
 void interface_message_adj_send(OspfInterface& intf, packet::Packet pk);
 // The Hello send path of spec 5.7.
@@ -404,6 +408,7 @@ void neighbor_state_change(OspfNeighbor& nbr, NeighborState new_state, NeighborE
 // ---- adjacency helpers (spec 6.3, 6.6, 6.12) --------------------------------------------------
 bool neighbor_adj_eval(const OspfNeighbor& nbr);
 void neighbor_dbase_summary_list(OspfNeighbor& nbr);
+OspfNeighbor& interface_neighbor_add(OspfInterface& intf, std::unique_ptr<OspfNeighbor> nbr);
 void neighbor_rxmt_list_release(OspfNeighbor& nbr);
 void neighbor_adj_tear(OspfNeighbor& nbr);
 void neighbor_lsa_rxmt_add(OspfNeighbor& nbr, const LsaRef& lsa);

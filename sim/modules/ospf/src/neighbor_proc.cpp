@@ -10,15 +10,11 @@ using namespace netlab::process;
 using namespace netlab::process::kp;
 
 // ---- the timers (spec 6.8, 6.11) --------------------------------------------------------------
-void neighbor_inactive_reset(OspfNeighbor& nbr) {
+namespace {
+
+Evhandle inactive_timer_arm(OspfNeighbor& nbr) {
     OspfInterface& intf = *nbr.interface;
-    OspfModuleData& md = *intf.router->module_data;
-    (void)op_ev_cancel_if_pending(nbr.inactive_timer);
-    nbr.inactive_timer = Evhandle{};
-    const double now = op_sim_time_sec().value_or(0.0);
-    const double at = now + intf.router_dead_interval;  // no jitter
-    nbr.last_hello = SimTime::from_seconds(now);
-    if (md.sim_efficiency && at >= md.stop_time) return;
+    const double at = op_sim_time_sec().value_or(0.0) + intf.router_dead_interval;  // no jitter
     auto h = op_intrpt_schedule_call(
         at, 0,
         [](void* arg) {
@@ -28,7 +24,32 @@ void neighbor_inactive_reset(OspfNeighbor& nbr) {
             neighbor_invoke(*n, NeighborEvent::InactiveTimer);
         },
         &nbr);
-    nbr.inactive_timer = h.value_or(Evhandle{});
+    return h.value_or(Evhandle{});
+}
+
+}  // namespace
+
+// Spec 6.8: the two entry points differ, and the difference is observable. This one is the `Down`
+// exit executive's: it arms the timer with no simulation-efficiency test at all, so a neighbour
+// that first leaves `Down` within RouterDeadInterval of `OSPF Stop Time` still gets an inactivity
+// timer and is still torn down at its expiry.
+void neighbor_inactive_timer_start(OspfNeighbor& nbr) {
+    nbr.last_hello = SimTime::from_seconds(op_sim_time_sec().value_or(0.0));
+    nbr.inactive_timer = inactive_timer_arm(nbr);
+}
+
+// And this one is the `Hello_Rcvd` dispatch cell's: it cancels any pending timer first and does
+// carry the efficiency guard, so once the stop time is in reach no further timer is armed.
+void neighbor_inactive_reset(OspfNeighbor& nbr) {
+    OspfInterface& intf = *nbr.interface;
+    OspfModuleData& md = *intf.router->module_data;
+    (void)op_ev_cancel_if_pending(nbr.inactive_timer);
+    nbr.inactive_timer = Evhandle{};
+    const double now = op_sim_time_sec().value_or(0.0);
+    const double at = now + intf.router_dead_interval;
+    nbr.last_hello = SimTime::from_seconds(now);
+    if (md.sim_efficiency && at >= md.stop_time) return;
+    nbr.inactive_timer = inactive_timer_arm(nbr);
 }
 
 void neighbor_message_rxmt(OspfNeighbor& nbr) {
@@ -37,9 +58,12 @@ void neighbor_message_rxmt(OspfNeighbor& nbr) {
     if (!nbr.last_message) return;
     auto copy = op_pk_copy(*nbr.last_message);
     if (!copy) return;
-    // `rxmt_message = true` keeps the timer running until the message is acknowledged.
+    // `rxmt_message = true` keeps the timer running until the message is acknowledged, and
+    // `is_retransmission = true` puts the packet in the Retransmission series rather than in its
+    // own message type's series -- this resend of the stored Database Description / LS Request
+    // copy is the reference model's only write site for those two statistics (spec 14.3).
     (void)intf;
-    neighbor_message_send(nbr, std::move(*copy), true);
+    neighbor_message_send(nbr, std::move(*copy), true, true);
 }
 
 void neighbor_lsa_rxmt(OspfNeighbor& nbr) {
@@ -88,7 +112,9 @@ void neighbor_lsa_rxmt(OspfNeighbor& nbr) {
             f.hdr.instance_id = router.instance_id;
             f.lsas = std::move(batch);
             if (auto pk = build_ls_update(f)) {
-                account_retransmission(md.stats, pk->size_bits());
+                // Spec 14.3: a retransmitted LS Update is counted as ordinary LS Update
+                // (Unicast) traffic -- the per-area `LSA Retransmission Rate` written above is
+                // the only retransmission statistic this path touches.
                 // Sent with rxmt_message = false: only the periodic timer drives it.
                 neighbor_message_send(nbr, std::move(*pk), false);
             }
@@ -201,7 +227,7 @@ void OspfNeighborProc::bind(Binder& b) {
     b.exec("lsa_regenerate", &OspfNeighborProc::lsa_regenerate);
     b.exec("down_exit", [this] {
         refresh_event();
-        if (nbr_ != nullptr) neighbor_inactive_reset(*nbr_);
+        if (nbr_ != nullptr) neighbor_inactive_timer_start(*nbr_);
     });
     b.cond("START", &OspfNeighborProc::start_event);
     b.cond("HELLO_RECEIVED", &OspfNeighborProc::hello_received);

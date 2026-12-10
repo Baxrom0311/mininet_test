@@ -144,8 +144,9 @@ void hello_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address rcv_
         fresh->interface = &intf;
         fresh->ip_address = src_addr;
         fresh->priority = fields->router_priority;
-        nbr = fresh.get();
-        intf.neighbors.push_back(std::move(fresh));
+        // The id is set before the insert, because the list is ordered by it (spec 6.17).
+        fresh->nbr_id = fields->hdr.router_id;
+        nbr = &interface_neighbor_add(intf, std::move(fresh));
         if (!neighbor_process_create(*nbr)) return;
         nbr->nbr_id = fields->hdr.router_id;
         nbr->ip_address = src_addr;

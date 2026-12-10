@@ -142,11 +142,14 @@ void register_process_stats(ProcessStats& out, std::int32_t tag, int index);
 void register_global_stats(GlobalStats& out);
 
 // One sent packet: the per-process, module-local and global series of spec 14 (only when
-// `op_sim_time() > 0`).
-void account_sent(ProcessStats& ps, GlobalStats& gs, SentKind kind, std::uint64_t bits);
+// `op_sim_time() > 0`). With `rxmt` the packet is a resent copy of a Database Description or an
+// LS Request: it lands in the per-process, module and global totals and in the Retransmission
+// series instead of in `kind`'s own per-type series, which is where the reference model puts it
+// (spec 14.3). `kind` is still used for the trace and for nothing else in that case.
+void account_sent(ProcessStats& ps, GlobalStats& gs, SentKind kind, std::uint64_t bits, bool rxmt = false);
 // A received packet: the module-local `OSPF.Traffic Received (bits/sec)` series.
 void account_received(GlobalStats& gs, std::uint64_t bits);
-// A retransmitted LS Update (spec 14.3's Retransmission series).
+// Spec 14.3's Retransmission series on their own.
 void account_retransmission(GlobalStats& gs, std::uint64_t bits);
 
 }  // namespace netlab::ospf

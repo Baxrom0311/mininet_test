@@ -100,6 +100,11 @@ void OspfProcessModel::start_process() {
     router.ospf_active = true;
     ospf_trace(md, trace_tag::start, msg::ospf_starting());
 
+    // The configured `External Route Information` rows are read with the rest of the attribute
+    // tree, before any interface exists: they only fill the AS-external lists and set the ASBR
+    // option bit, which is what puts the E bit into the first router-LSA (spec 10.7).
+    external_routes_originate(router);
+
     const ip::IfaceTable* ifaces = md.ip.attached() ? &md.ip.interfaces() : nullptr;
     // The loopback interfaces of each area (spec 12.2), used by the router-LSA.
     for (const LoopbackConfig& lc : md.setup.loopbacks) {
@@ -203,29 +208,33 @@ void OspfProcessModel::start_process() {
         md.ip.subscribe_events(md.module);
     }
 
-    // The configured external routes and the default route (spec 10.7).
-    external_routes_originate(router);
-    default_route_lsa_originate(router);
+    // Spec 4 / 10.7: `ospf_start_processing` does exactly four things, in this order. The order
+    // matters because it fixes the order in which this router's LSAs are created and therefore
+    // every sequence number that follows.
 
-    // Bring every interface up.
+    // 1. In periodic style the process drives the calculation itself (spec 9.6). A process with
+    //    no area arms nothing.
+    if (router.spf_calc_delay == -1 && !router.areas.empty()) {
+        const double at = op_sim_time_sec().value_or(0.0) + router.spf_hold_time;
+        (void)op_intrpt_schedule_self(at, kSpfCalcCode);
+        router.table.next_sched_time = SimTime::from_seconds(at);
+    }
+
+    // 2. Bring every interface up.
     for (const auto& intf : router.interfaces) {
         if (intf->is_virtual()) continue;
         if (intf->parent_area == nullptr) continue;
         if (intf->proc_handle.valid()) interface_invoke(*intf, InterfaceEvent::IntfUp);
     }
 
-    // Replay the cached redistributions.
+    // 3. Replay the redistributions that arrived before `Start Time`.
     for (const CachedRedist& c : cache_) {
         redistributed_route(router, c.prefix, c.metric, c.type, c.withdraw);
     }
     cache_.clear();
 
-    // In periodic style the process drives the calculation itself (spec 9.6).
-    if (router.spf_calc_delay == -1) {
-        const double at = op_sim_time_sec().value_or(0.0) + router.spf_hold_time;
-        (void)op_intrpt_schedule_self(at, kSpfCalcCode);
-        router.table.next_sched_time = SimTime::from_seconds(at);
-    }
+    // 4. And only now the default route, which really does originate and flood a type-5 LSA.
+    default_route_lsa_originate(router);
 }
 
 void OspfProcessModel::ext_route() {

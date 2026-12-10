@@ -51,6 +51,7 @@ bool neighbor_process_create(OspfNeighbor& nbr);
 // ---- timers (spec 13) -------------------------------------------------------------------------
 void interface_hello_timer_set(OspfInterface& intf);
 void interface_wait_timer_set(OspfInterface& intf);
+void neighbor_inactive_timer_start(OspfNeighbor& nbr);
 void neighbor_inactive_reset(OspfNeighbor& nbr);
 void neighbor_lsa_rxmt(OspfNeighbor& nbr);
 void neighbor_message_rxmt(OspfNeighbor& nbr);

@@ -49,7 +49,7 @@ SentKind kind_of(MsgType t, bool multicast) {
 }
 
 // The one place a packet leaves the module.
-void send_to_ip(OspfInterface& intf, packet::Packet pk, Ipv4Address dest, bool multicast) {
+void send_to_ip(OspfInterface& intf, packet::Packet pk, Ipv4Address dest, bool multicast, bool rxmt = false) {
     OspfRouter& router = *intf.router;
     OspfModuleData& md = *router.module_data;
     const MsgType type = packet_type(pk).value_or(MsgType::Hello);
@@ -64,12 +64,12 @@ void send_to_ip(OspfInterface& intf, packet::Packet pk, Ipv4Address dest, bool m
     }
     (void)op_ici_install(std::nullopt);
     ++md.packets_sent;
-    account_sent(router.stats, md.stats, kind_of(type, multicast), bits);
+    account_sent(router.stats, md.stats, kind_of(type, multicast), bits, rxmt);
 }
 
 }  // namespace
 
-void neighbor_message_send(OspfNeighbor& nbr, packet::Packet pk, bool rxmt_message) {
+void neighbor_message_send(OspfNeighbor& nbr, packet::Packet pk, bool rxmt_message, bool is_retransmission) {
     OspfInterface& intf = *nbr.interface;
     OspfRouter& router = *intf.router;
     OspfModuleData& md = *router.module_data;
@@ -100,7 +100,7 @@ void neighbor_message_send(OspfNeighbor& nbr, packet::Packet pk, bool rxmt_messa
     // Spec 6.14: on an unnumbered interface the packet goes to AllSPFRouters instead.
     const bool multicast = intf.intf_unnumbered;
     const Ipv4Address dest = multicast ? all_spf_routers() : nbr.ip_address;
-    send_to_ip(intf, std::move(pk), dest, multicast);
+    send_to_ip(intf, std::move(pk), dest, multicast, is_retransmission);
 }
 
 void interface_message_adj_send(OspfInterface& intf, packet::Packet pk) {

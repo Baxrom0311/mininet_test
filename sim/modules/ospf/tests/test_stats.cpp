@@ -123,3 +123,41 @@ TEST_CASE("the per-area LSA statistics are written during a run") {
     CHECK(nonzero(orig) > 0);
     CHECK(nonzero(inst) > 0);
 }
+
+TEST_CASE("the Retransmission series is written by the DD resend, not by the LSA resend") {
+    auto stats = std::make_shared<std::pair<ProcessStats, GlobalStats>>();
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [stats] {
+        register_process_stats(stats->first, 1, 0);
+        register_global_stats(stats->second);
+    });
+    script.emplace_back(2.0, [stats] {
+        // Spec 14.3: the reference model's only write site for the two Retransmission series is
+        // the resend of the stored Database Description / LS Request copy, and that resend does
+        // NOT also count towards the Database Description series. A retransmitted LS Update, by
+        // contrast, is counted as ordinary LS Update (Unicast) traffic and touches only the
+        // per-area `LSA Retransmission Rate`.
+        account_sent(stats->first, stats->second, SentKind::DbaseDesc, 400, /*rxmt=*/false);
+        account_sent(stats->first, stats->second, SentKind::DbaseDesc, 400, /*rxmt=*/true);
+        account_sent(stats->first, stats->second, SentKind::LsUpdateUnicast, 500, /*rxmt=*/false);
+    });
+    auto net = in_process_at(std::move(script), 3.0);
+    REQUIRE(net != nullptr);
+    auto samples = [&net](std::string_view name, int index = kStatIndexNone) {
+        const auto* s = net->local_stat(2, name, index);
+        return s == nullptr ? std::vector<Sample>{} : *s;
+    };
+    auto global = [&net](std::string_view name) { return net->global_stat(name); };
+    // Two Database Descriptions went out; only the first is in the DD series.
+    CHECK(nonzero(samples(stat_name::proc_dd_pkts, 0)) == 1);
+    CHECK(nonzero(global(stat_name::adv_dd_pkts)) == 1);
+    // The resend is in the Retransmission series instead.
+    CHECK(nonzero(global(stat_name::adv_rxmt_pkts)) == 1);
+    CHECK(nonzero(global(stat_name::adv_rxmt_bits)) == 1);
+    // All three packets are in the per-process and total series.
+    CHECK(nonzero(samples(stat_name::proc_traffic_sent_pkts, 0)) == 3);
+    CHECK(nonzero(global(stat_name::total_sent_pkts)) == 3);
+    // And the LS Update is in its own series and not in the Retransmission one.
+    CHECK(nonzero(samples(stat_name::proc_lsu_ucast_pkts, 0)) == 1);
+    CHECK(nonzero(global(stat_name::adv_lsu_ucast_pkts)) == 1);
+}

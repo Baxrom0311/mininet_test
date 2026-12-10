@@ -274,7 +274,7 @@ void interface_sv_init(OspfInterface& intf, const ip::Iface& f, double reference
         intf.cost = intf.cfg.cost;  // never clamped
     }
 
-    // Statically configured neighbours of an NBMA / point-to-multipoint interface.
+    // Statically configured neighbours of an NBMA / point-to-multipoint interface (spec 12.4).
     if (intf.interface_type == InterfaceType::NonBroadcast ||
         intf.interface_type == InterfaceType::PtToMultiPt) {
         for (const InterfaceConfig::StaticNeighbor& sn : intf.cfg.neighbors) {
@@ -282,8 +282,17 @@ void interface_sv_init(OspfInterface& intf, const ip::Iface& f, double reference
             auto nbr = std::make_unique<OspfNeighbor>();
             nbr->interface = &intf;
             nbr->ip_address = sn.address;
-            nbr->priority = sn.priority;
-            intf.neighbors.push_back(std::move(nbr));
+            // The reference model reads only `Neighbor Address` from the row and hard-codes the
+            // router priority of a static neighbour to 1; `StaticNeighbor::priority` is carried
+            // for the attribute tree's sake and is deliberately not read (spec 12.4).
+            nbr->priority = 1;
+            OspfNeighbor& added = interface_neighbor_add(intf, std::move(nbr));
+            // A configured row is a real neighbour process, invoked with `Start` so that it
+            // reaches `Attempt` and the polling the NBMA election relies on begins. Without
+            // this the row has no process, every invocation is a silent no-op and the whole
+            // `Attempt` row of the dispatch table is unreachable from configuration.
+            if (!neighbor_process_create(added)) continue;
+            neighbor_invoke(added, NeighborEvent::Start);
         }
     }
 }
@@ -474,6 +483,24 @@ void neighbor_dbase_summary_list(OspfNeighbor& nbr) {
     offer(area->asbr_summary_lsas);
     // Spec 6.6: the AS-external pass is skipped entirely in a stub or totally stub area.
     if (!area->stubby()) offer(area->router->as_external_lsas);
+}
+
+// Spec 6.17: an interface's neighbour list is kept in ascending neighbour-router-id order, not
+// in Hello-arrival order. The order is observable -- a Hello lists its neighbour ids in list
+// order, and flooding, the LoadDone test and the NBMA successive-unicast loop all walk the list
+// -- so appending would make the packets and the intra-timestamp event sequence depend on the
+// jitter draws instead of on the ids. Rows whose id is not known yet (a statically configured
+// NBMA neighbour, whose id arrives with its first Hello) all compare equal and so keep their
+// configured order, which is what the reference model's sorted insert does with them too.
+OspfNeighbor& interface_neighbor_add(OspfInterface& intf, std::unique_ptr<OspfNeighbor> nbr) {
+    const Ipv4Address id = nbr->nbr_id;
+    auto at = std::lower_bound(intf.neighbors.begin(), intf.neighbors.end(), id,
+                               [](const std::unique_ptr<OspfNeighbor>& e, Ipv4Address key) {
+                                   return e->nbr_id < key;
+                               });
+    OspfNeighbor* raw = nbr.get();
+    intf.neighbors.insert(at, std::move(nbr));
+    return *raw;
 }
 
 void neighbor_rxmt_list_release(OspfNeighbor& nbr) {

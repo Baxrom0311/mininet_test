@@ -108,6 +108,9 @@ struct InterfaceConfig {
     // Statically configured neighbours of an NBMA / point-to-multipoint interface.
     struct StaticNeighbor {
         Ipv4Address address{};
+        // Carried for the attribute tree's sake and deliberately NOT read: the reference model
+        // reads only `Neighbor Address` from a `Neighbor List` row and hard-codes the static
+        // neighbour's router priority to 1 (spec 12.4).
         int priority = 1;
     };
     std::vector<StaticNeighbor> neighbors;

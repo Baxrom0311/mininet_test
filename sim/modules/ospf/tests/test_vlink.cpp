@@ -301,3 +301,66 @@ TEST_CASE("an adjacency over a virtual link is always formed") {
         raw->neighbors.push_back(std::move(n));
     });
 }
+
+TEST_CASE("the transit area's router-LSA is flooded out of the backbone, not the transit area") {
+    // Spec 10.8: a virtual-link endpoint whose neighbour reaches Full re-originates both its own
+    // area's router-LSA and the transit area's, but the reference model puts both into ONE list
+    // and issues ONE flood, over the interfaces of the virtual interface's own area -- which for
+    // a virtual interface is the backbone. The transit-area router-LSA therefore leaves through
+    // the backbone's interfaces. Ours is not the RFC-correct scope; it is the reference's, and
+    // the LSDB digests and per-area `LSA Origination Rate` samples of a capture depend on it.
+    auto fx = std::make_shared<VlinkFixture>();
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [fx] {
+        fx->configure_vlink();
+        fx->install_transit_lsdb(10);
+        fx->router.table.dirty_flag = true;
+        routing_table_calc(fx->router);
+        OspfInterface& vi = *fx->vlink->virtual_intf;
+        REQUIRE(vi.neighbors.size() == 1);
+        // A neighbour on the backbone interface, so that the backbone flood has somewhere to go.
+        OspfNeighbor* backbone_nbr = fx->add_neighbor(*fx->backbone_intf, "9.9.9.9", "10.0.0.9",
+                                                      NeighborState::Full);
+        OspfNeighbor* transit_nbr = fx->transit_intf->neighbors.front().get();
+        for (OspfNeighbor* n : {backbone_nbr, transit_nbr}) {
+            n->ls_transmit_list.clear();
+        }
+
+        (void)backbone_nbr;
+        (void)transit_nbr;
+    });
+    script.emplace_back(20.0, [fx] {
+        // Well past MinLSInterval, so the re-origination is not suppressed (spec 8.7).
+        OspfInterface& vi = *fx->vlink->virtual_intf;
+        OspfNeighbor* backbone_nbr = fx->backbone_intf->neighbors.front().get();
+        OspfNeighbor* transit_nbr = fx->transit_intf->neighbors.front().get();
+        backbone_nbr->ls_transmit_list.clear();
+        transit_nbr->ls_transmit_list.clear();
+
+        // The virtual neighbour reaches Full.
+        OspfNeighbor& vnbr = *vi.neighbors.front();
+        vnbr.state = NeighborState::ExStart;
+        neighbor_state_change(vnbr, NeighborState::Full, NeighborEvent::LoadDone);
+
+        auto carries = [](const OspfNeighbor& n, Ipv4Address area_lsid, LsaType t) {
+            for (const LsaRef& l : n.ls_transmit_list) {
+                if (l && l->header.type == t && l->header.link_state_id == area_lsid) return true;
+            }
+            return false;
+        };
+        // Both router-LSAs went out of the BACKBONE interface ...
+        CHECK(carries(*backbone_nbr, a4("2.2.2.2"), LsaType::RouterLinks));
+        // ... and nothing at all went out of the transit area's interface.
+        CHECK(transit_nbr->ls_transmit_list.empty());
+        // Both instances were re-originated, so both are in their own area's database.
+        const std::vector<LsaRef>* t_list = fx->transit->list_for(LsaType::RouterLinks);
+        REQUIRE(t_list != nullptr);
+        std::size_t mine = 0;
+        for (const LsaRef& l : *t_list) {
+            if (l && l->header.router_id == a4("2.2.2.2")) ++mine;
+        }
+        CHECK(mine == 1);
+        CHECK((*t_list)[0] != nullptr);
+    });
+    (void)in_process_at(std::move(script), 25.0);
+}
