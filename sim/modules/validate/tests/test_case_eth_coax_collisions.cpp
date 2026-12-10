@@ -402,6 +402,11 @@ struct BusProbe {
     std::vector<double> collisions;  // per station, number of Collision Count samples
     std::vector<double> frames;      // per station, frames handed to the MAC
     std::vector<double> attempts;    // per station, mean attempts per transmitted frame
+    // Per station, the length of every completed deference interval. The deference process writes
+    // one sample per interval, so this says how long a station waited each time it found the
+    // medium busy - which is how the audit below tells "never sensed the carrier" apart from
+    // "sensed it again at the instant its own deference expired".
+    std::vector<std::vector<double>> deference_s;
 };
 
 // `offsets` gives each station's generator start relative to 0.1 s, so a station can be made to
@@ -446,6 +451,11 @@ BusProbe run_forced_bus(const std::vector<double>& offsets, double interval_s, d
         if (att != nullptr)
             for (const auto& s : *att) sum += s.value;
         out.attempts.push_back(att == nullptr || att->empty() ? 0.0 : sum / static_cast<double>(att->size()));
+        const auto* def = net.local_stat(st[static_cast<std::size_t>(i)].defer, "Ethcoax.Deference Time (sec)");
+        std::vector<double> intervals;
+        if (def != nullptr)
+            for (const auto& s : *def) intervals.push_back(s.value);
+        out.deference_s.push_back(std::move(intervals));
     }
     return out;
 }
@@ -515,12 +525,20 @@ TEST_CASE("deferring stations collide only when they are equidistant from the tr
     // right value in both is the same 1.64 collisions per frame as above; ours is 0.
     //
     // What goes wrong, in one sentence: the deferring station is released by its own
-    // deference-off self interrupt, and the other station's carrier is signalled to it with no
-    // propagation delay, so whenever the carrier arrives at EXACTLY the instant the deference
-    // expires our event order lets the carrier win and the station defers again instead of
-    // transmitting into the collision. A station cannot sense a carrier that has not reached it
-    // yet, and at the instant it arrives 802.3 says both stations are already transmitting: the
-    // collision is the defining event, not something to be avoided by a tie-break.
+    // deference-off self interrupt, and whenever the other station's carrier reaches its tap at
+    // EXACTLY the instant that deference expires, our event order lets the carrier win, the
+    // deference process cancels its own pending release, and the station defers again instead of
+    // transmitting into the collision. At the instant the carrier arrives 802.3 says both stations
+    // are already transmitting: the collision is the defining event of that instant, not something
+    // to be avoided by a tie-break.
+    //
+    // NOT a missing propagation delay, which an earlier wording of this comment claimed and the
+    // audit below falsifies: `BusMedium` schedules each tap's carrier boundary at `now + |tap
+    // offset difference|`, so carrier sense really is delayed by the tap-to-tap distance (the test
+    // "the medium delays carrier sense by the tap-to-tap distance" measures it). What has no delay
+    // is the statistic wire from the medium to the deference process once the carrier HAS arrived,
+    // and that is correct - a tap's own carrier state cannot lag itself. The defect is purely the
+    // tie, and the tie is reached for a geometric reason, not a numerical one.
     //
     // The two geometries where that tie is reached are not exotic. They are (1) taps at the same
     // place, and (2) the earlier-released station lying BETWEEN the transmitter and the later one
@@ -549,4 +567,88 @@ TEST_CASE("deferring stations collide only when they are equidistant from the tr
         CHECK(p.collisions[1] == 0.0);  // should be about 1.64 * frames
         CHECK(p.collisions[2] == 0.0);  // should be about 1.64 * frames
     }
+}
+
+// ---- the independent audit of E-V6's stated cause (2026-12-10) ----------------------------------
+//
+// The write-up of E-V6 used to say that the medium signals the carrier to a station "with no
+// propagation delay". These two tests were written to check that claim rather than to repeat it,
+// and the first one FALSIFIES it: the per-tap carrier boundary really is scheduled at the tap-to-
+// tap distance. What is left is a same-instant tie, which the second test observes directly in the
+// suppressed station's deference intervals - it is not that the station never senses the carrier,
+// it is that it senses it exactly when its own deference expires and therefore defers again.
+TEST_CASE("the medium delays carrier sense by the tap-to-tap distance",
+          "[validate][cases][collisions][isolation]") {
+    // Two stations, 20 us of cable apart, the second firing 10 us into the first one's frame. A
+    // model that signalled the carrier instantly would have the second station DEFER (it would
+    // sense a carrier that is still 10 us of cable away) and never collide. A model that delays
+    // carrier sense by the distance has it transmit, because at 10 us the carrier has not arrived
+    // yet, and the two collide. 10 us is inside one slot time (51.2 us), so the collision is not a
+    // late one on either side.
+    const int periods = 40;
+    const double interval = 0.01;
+    const double run_s = 0.1 + periods * interval + 0.005;
+
+    const BusProbe far_apart = run_forced_bus({0.0, 1e-5}, interval, run_s, 2e-5);
+    INFO("20 us apart: s0 " << far_apart.collisions[0] << "/" << far_apart.frames[0] << ", s1 "
+                            << far_apart.collisions[1] << "/" << far_apart.frames[1]);
+    REQUIRE(far_apart.frames[0] >= periods - 1);
+    CHECK(far_apart.collisions[0] > 0.5 * far_apart.frames[0]);
+    CHECK(far_apart.collisions[1] > 0.5 * far_apart.frames[1]);
+
+    // The control, which is the same scenario with the two taps in the same place: now the carrier
+    // IS there the moment it is emitted, the second station defers, and nothing collides.
+    const BusProbe co_located = run_forced_bus({0.0, 1e-5}, interval, run_s, 0.0);
+    INFO("co-located: s0 " << co_located.collisions[0] << ", s1 " << co_located.collisions[1]);
+    REQUIRE(co_located.frames[1] >= periods - 1);
+    CHECK(co_located.collisions[0] == 0.0);
+    CHECK(co_located.collisions[1] == 0.0);
+}
+
+TEST_CASE("the suppressed station defers through the whole frame it should have collided with",
+          "[validate][cases][collisions][isolation]") {
+    // The "between" geometry of E-V6, read through the deference statistic instead of through the
+    // collision counter. s0 (tap 0) transmits an 820.8 us frame, s1 (tap 1) and s2 (tap 2) arrive
+    // 400 us into it and defer. With F the frame time, g the interframe gap and d = 150 ns the hop:
+    //
+    //   * s2's carrier goes on at 2d and off at F + 2d, so a CORRECT model releases it at
+    //     F + 2d + g and its deference interval is F + g = 830.4 us. It then transmits into s1's
+    //     frame, which started at F + d + g, and both record a collision;
+    //   * ours suppresses that release, because s1's carrier reaches s2 at (F + d + g) + d, the
+    //     same instant. s2 stays deferring until s1's frame has also finished and its carrier has
+    //     cleared s2's tap one more gap later: the interval becomes 2F + 2g = 1660.8 us.
+    //
+    // So the measured interval says which of the two happened, and it is 2F + 2g: the station does
+    // sense the carrier and defers a second time. A model that simply never sensed s1 at all would
+    // show F + g here and still no collision, and that is the reading this test rules out.
+    const int periods = 40;
+    const double interval = 0.01;
+    const double run_s = 0.1 + periods * interval + 0.005;
+    const BusProbe p = run_forced_bus({0.0, 4e-4, 4e-4}, interval, run_s, 1.5e-7);
+
+    const double frame_s = (8000.0 + static_cast<double>(ethernet::kMacHeaderSize)) / ethernet::kRate10M;
+    const double gap_s = static_cast<double>(ethernet::kIfsSize) / ethernet::kRate10M;
+    const double one_frame = frame_s + gap_s;           // 830.4 us: the correct release
+    const double two_frames = 2 * frame_s + 2 * gap_s;  // 1660.8 us: what ours does
+
+    REQUIRE(p.deference_s.size() == 3);
+    REQUIRE(p.deference_s[2].size() >= static_cast<std::size_t>(periods - 1));
+    // s2 records two deference intervals per period and they are both exactly predictable: the
+    // 2F + 2g one above, and an F + g one while s2 itself transmits - a tap's own carrier is
+    // signalled to it like anybody else's, which is what carrier sense means. So the assertion is
+    // that the long interval happens once per period, and that nothing else does.
+    int long_intervals = 0;
+    int self_intervals = 0;
+    for (double v : p.deference_s[2]) {
+        if (std::fabs(v - two_frames) < 1e-9)
+            ++long_intervals;
+        else if (std::fabs(v - one_frame) < 1e-9)
+            ++self_intervals;
+    }
+    INFO("s2 deference intervals: " << p.deference_s[2].size() << ", of which " << long_intervals
+                                    << " are 2F + 2g = " << two_frames << " s and " << self_intervals
+                                    << " are F + g = " << one_frame << " s");
+    CHECK(long_intervals >= periods - 1);
+    CHECK(static_cast<std::size_t>(long_intervals + self_intervals) == p.deference_s[2].size());
+    CHECK(p.collisions[2] == 0.0);  // PINNED DEFECT E-V6, as in the sections above
 }
