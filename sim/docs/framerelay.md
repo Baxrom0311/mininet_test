@@ -658,14 +658,26 @@ pointer or address, no `std::hash`-dependent ordering, nothing reading a wall cl
 cached across runs, and no floating-point accumulation whose order changes with the partitioning
 (the per-PVC and per-module Welford accumulators are private to one module, which is one
 partition, by construction — that is what deviation FR-D3 buys). The module cancels no event, so
-`late_cancels()` is structurally zero. It creates no event whose delay is shorter than the
-lookahead the kernel assumes: it only schedules self interrupts, which stay inside a partition,
-and sends over declared streams at their declared delay, and `process::Network::add_stream`
-already refuses a zero-delay cross-partition stream (`KpError::CrossPartition`) before
-`Builder::link`'s own check gets there. Nothing crosses a partition boundary outside the kernel's
-channels: the only shared mutable state the module touches is the `Network`'s log and error
-vectors, which are mutex-protected and canonically sorted by `(time, module, sequence)` on
-readout.
+`late_cancels()` is structurally zero.
+
+**It cannot create an event earlier than the lookahead it declared**, and this one is structural
+rather than empirical. The module's entire repertoire for reaching another module is the plain
+`op_pk_send`, three calls of it in the whole module; its only other scheduling call is
+`op_intrpt_schedule_self`, which by construction stays inside the module and so inside the
+partition. A plain `op_pk_send` arrives at `now + the stream's own delay` exactly
+(`ProcessorModule::pk_send` adds only a non-negative extra delay, and the module always passes
+zero), and that same delay is what `Network::connect_kernel` hands the kernel as the lookahead —
+reduced to the minimum if a module pair has two streams of different delays. So the declared
+lookahead is exactly tight, never optimistic. The module uses none of the four calls that could
+get round it: no `op_pk_send_forced`, no `op_pk_send_quiet`, no `op_pk_deliver*`, no remote
+interrupt scheduling. For completeness the kernel's own doors are shut too:
+`Network::add_stream` refuses a zero-delay or forced cross-partition stream outright
+(`KpError::CrossPartition`), before `Builder::link`'s own check gets there, and `pk_send`'s
+zero-delay fast path is guarded by `dest->part_ == part_`.
+
+Nothing crosses a partition boundary outside the kernel's channels: the only shared mutable state
+the module touches is the `Network`'s log and error vectors, which are mutex-protected and
+canonically sorted by `(time, module, sequence)` on readout.
 
 Two more that were worth checking because they are easy to get wrong here. The policer's `double`
 arithmetic is not an accumulation: `Bc` and `Be` are doubles because the reference's attributes
