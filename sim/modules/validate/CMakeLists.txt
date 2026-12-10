@@ -59,7 +59,7 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
 #   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
-#   + rip-convergence 47 = 59.
+#   + rip-convergence 72 = 84.
 # Adding a ready case (or a statistic to one) means raising it, which is the point.
 add_test(NAME netlab_validate_suite
   COMMAND netlab-validate run
@@ -67,11 +67,12 @@ add_test(NAME netlab_validate_suite
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          # 64 = ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 +
-          # eth-coax-bus-csmacd 4 + rip-convergence 52. The last is the first case compared
+          # 84 = ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 +
+          # eth-coax-bus-csmacd 4 + rip-convergence 72. The last is the first case compared
           # against the reference simulator through two channels (probes and the OT routing-table
-          # report), and 40 of its 52 are hop counts in a forwarding table.
-          --require-pass 64)
+          # report), and 60 of its 72 are metrics in a forwarding table, read at three instants:
+          # converged, mid-break with the poisoned routes still held, and final.
+          --require-pass 84)
 # The server is shared by many agents, so the wall-clock budget is generous: the suite itself runs
 # in about 90 s on an idle machine.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)

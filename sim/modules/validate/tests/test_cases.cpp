@@ -75,6 +75,15 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
             if ((i < broken) != (k < broken)) return kRipAbsentMetric;  // across the partition
             return pre(i, k);
         };
+        // The mid-run table: the failed link's own connected route is gone at both of its
+        // routers, a prefix on the router's own side of the partition is untouched, and an
+        // unreachable prefix is RIP's infinity where the router was TOLD about the break and
+        // absent where it detected the failure itself.
+        const auto mid = [&](int i, int k) {
+            if (k == i || k == i + 1) return k == broken ? kRipAbsentMetric : 0.0;
+            if (k != broken && (i < broken) == (k < broken)) return pre(i, k);
+            return (i == broken - 1 || i == broken) ? kRipAbsentMetric : kRipPoisonMetric;
+        };
         // How many interfaces router i has (1 at the two ends, 2 inside), how many of them still
         // carry traffic, and how many entries its post-break route table holds.
         const auto ifaces = [&](int i) { return (i >= 1 ? 1 : 0) + (i + 1 <= routers - 1 ? 1 : 0); };
@@ -115,6 +124,8 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
                 const std::string prefix = "192.0." + std::to_string(k - 1) + ".0/24";
                 out["r" + std::to_string(i) + ".ip|Harness.FIB metric " + prefix + " (pre-break)|last"] =
                     pre(i, k);
+                out["r" + std::to_string(i) + ".ip|Harness.FIB metric " + prefix + " (poisoned)|last"] =
+                    mid(i, k);
                 out["r" + std::to_string(i) + ".ip|Harness.FIB metric " + prefix + " (post-break)|last"] =
                     post(i, k);
             }
@@ -244,7 +255,10 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 59);
+    // 79 = ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 +
+    // eth-coax-bus-csmacd 4 + rip-convergence 67. Raising it is how a closed form that silently
+    // stopped being recomputed here gets noticed.
+    CHECK(checked == 79);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",
@@ -505,4 +519,107 @@ TEST_CASE("a statistic with no reachable reference counterpart must say so", "[v
     auto derived_too = c.validate();
     REQUIRE_FALSE(derived_too.has_value());
     CHECK(derived_too.error().message.find("cannot be both") != std::string::npos);
+}
+
+TEST_CASE("the poisoned snapshot tells a held metric-16 route apart from an absent one",
+          "[validate][cases][rip]") {
+    // The state the break propagates INTO, which the final table has already lost. Checked
+    // against the shape of a line rather than against the reference file: the point of these
+    // assertions is that the closed form says what the capture measured, not the other way round.
+    constexpr std::size_t R = 5, B = 2;  // r0..r4, the r1-r2 link fails
+
+    SECTION("the two routers that own an end of the broken link are the detectors") {
+        CHECK_FALSE(rip_hears_poison(R, B - 1, B));  // r1
+        CHECK_FALSE(rip_hears_poison(R, B, B));      // r2
+        CHECK(rip_hears_poison(R, 0, B));
+        CHECK(rip_hears_poison(R, 3, B));
+        CHECK(rip_hears_poison(R, 4, B));
+    }
+
+    SECTION("the whole table, router by router") {
+        // One row per router: the metric it holds for links 1..4 at the mid-run snapshot.
+        const double expect[R][R - 1] = {
+            {0, 16, 16, 16},  // r0: its own link, then everything behind the break, poisoned
+            {0, -1, -1, -1},  // r1: a detector - the dead link's own route and the far side go
+            {-1, -1, 0, 1},   // r2: the other detector, keeping its own side untouched
+            {16, 16, 0, 0},   // r3: told, so it holds infinity for the far side
+            {16, 16, 1, 0},   // r4: told as well, two hops out
+        };
+        for (std::size_t i = 0; i < R; ++i)
+            for (std::size_t link = 1; link <= R - 1; ++link) {
+                INFO("r" << i << " -> " << rip_link_prefix(link));
+                CHECK(rip_metric_poisoned(R, i, link, B) == expect[i][link - 1]);
+            }
+    }
+
+    SECTION("a poisoned route is held and an absent one is not, and the two never collide") {
+        // kRipPoisonMetric must stay outside the ordinary metric range and away from the absent
+        // marker, or "unreachable but still in the table" and "not in the table" become the same
+        // number and the snapshot stops saying anything.
+        CHECK(kRipPoisonMetric != kRipAbsentMetric);
+        CHECK(kRipPoisonMetric > static_cast<double>(R - 1));
+        CHECK(kRipAbsentMetric < 0.0);
+        for (std::size_t i = 0; i < R; ++i)
+            for (std::size_t link = 1; link <= R - 1; ++link) {
+                const double m = rip_metric_poisoned(R, i, link, B);
+                CHECK((m == kRipAbsentMetric || m == kRipPoisonMetric ||
+                       (m >= 0.0 && m <= static_cast<double>(R - 1))));
+            }
+    }
+
+    SECTION("every prefix that survives the break was already right before it") {
+        // The mid-run table may differ from the pre-break one only by the break: a prefix the
+        // router can still reach keeps the hop count it had, so a stray re-computation here
+        // cannot hide behind the partition.
+        for (std::size_t i = 0; i < R; ++i)
+            for (std::size_t link = 1; link <= R - 1; ++link) {
+                const double m = rip_metric_poisoned(R, i, link, B);
+                if (m == kRipAbsentMetric || m == kRipPoisonMetric) continue;
+                INFO("r" << i << " -> " << rip_link_prefix(link));
+                CHECK(m == rip_metric_pre_break(R, i, link));
+                CHECK(m == rip_metric_post_break(R, i, link, B));
+            }
+    }
+
+    SECTION("the snapshot tags are the ones the reference staging files carry") {
+        // These strings are a contract with the capture scripts: the tag in a staging file's
+        // #@snapshot is matched against the tail of the statistic name.
+        CHECK(rip_snapshot_tag(RipSnapshot::PreBreak) == "pre-break");
+        CHECK(rip_snapshot_tag(RipSnapshot::Poisoned) == "poisoned");
+        CHECK(rip_snapshot_tag(RipSnapshot::PostBreak) == "post-break");
+        CHECK(rip_fib_metric_key(3, 2, RipSnapshot::Poisoned) ==
+              "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last");
+        CHECK(rip_poison_time_key(4) == "r4.ip|Harness.RIP convergence time (poisoned)|last");
+    }
+
+    SECTION("a line of three, broken in the middle, has no hearer on one side") {
+        // The smallest topology this arithmetic has to survive: r0-r1-r2 with link 2 broken
+        // leaves r1 and r2 as the detectors and r0 as the only router that is told.
+        CHECK(rip_hears_poison(3, 0, 2));
+        CHECK(rip_metric_poisoned(3, 0, 1, 2) == 0.0);
+        CHECK(rip_metric_poisoned(3, 0, 2, 2) == kRipPoisonMetric);
+        CHECK(rip_metric_poisoned(3, 1, 2, 2) == kRipAbsentMetric);
+        CHECK(rip_metric_poisoned(3, 2, 1, 2) == kRipAbsentMetric);
+        CHECK(rip_metric_poisoned(3, 2, 2, 2) == kRipAbsentMetric);
+    }
+
+    SECTION("the snapshot instant sits inside the interval in which the state is held") {
+        // The whole comparison depends on reading the table while every router still holds the
+        // poisoned entry. MEASURED on the reference side: a route is flushed exactly 60 s after
+        // it was poisoned, and the news takes one uniform(1, 5) s delay per hop. So the snapshot
+        // must be later than the slowest arrival and earlier than the earliest flush.
+        const CaseCatalogue cat = builtin_cases();
+        const ValidationCase* c = cat.find("rip-convergence");
+        REQUIRE(c != nullptr);
+        const double break_time = c->model.params.at("break_time_s");
+        const double snap = c->model.params.at("poison_snapshot_s");
+        constexpr double kDelayLo = 1.0, kDelayHi = 5.0, kRouteTimeout = 60.0;
+        const double hops = 2.0;  // r4 is the furthest router from the broken link
+        CHECK(snap > break_time + hops * kDelayHi);
+        CHECK(snap < break_time + kDelayLo + kRouteTimeout);
+        // And it must not reach into the measurement window, or the snapshot runs would be
+        // comparing a different interval from the statistics runs.
+        CHECK(snap < c->warmup_s);
+        CHECK(snap > c->model.params.at("snapshot_s"));
+    }
 }
