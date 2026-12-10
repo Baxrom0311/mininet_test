@@ -132,6 +132,17 @@ reference simulator and we can all be put beside each other.
   series inflates the variance of the estimator by a factor of 53. That factor is the reason this
   case needs sixty runs and a long window rather than either alone: halving the standard error by
   the window costs four times the run, and the reference side has to pay it too.
+* **The bands come from the variance of the estimator, declared as a rule before the reference
+  numbers existed.** The rule, fixed here while the capture was still running: a band is **four
+  times the standard error of the difference of the two 60-run means**, rounded UP to the next whole
+  per cent, and never loosened afterwards. Four standard errors, because the equivalence test
+  (TOST, alpha 0.05) needs the band to exceed about 1.65 standard errors before it can conclude
+  anything at all, and twice that leaves room for a real difference to be seen as one rather than
+  swallowed. The standard error of each side is its own measured per-run sd over 60 runs divided by
+  sqrt(60), and the two are added in quadrature; for the derived occupancy, which has no reference
+  counterpart, it is our side's standard error alone. The arithmetic is in section 18 of
+  sim/docs/validation.md. What this rule explicitly does NOT do is pick a band after looking at the
+  difference, which is why it is written down here first.
 * **The window is not placed off a write instant** (the rule of validation.md 8.4), because there
   are no write instants to avoid: the source is Poisson, so the probability that a sample lands on
   200 s or 2000 s is zero. A periodic source would need 200.005/2000.005.
