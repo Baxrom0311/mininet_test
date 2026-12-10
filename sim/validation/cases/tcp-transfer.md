@@ -1,0 +1,249 @@
+# Case notes: `tcp-transfer`
+
+The case itself is **data in code** (`sim/modules/validate/src/case_tcp_transfer.cpp`, its own
+translation unit; `cases.cpp` carries one line for it and `runner.cpp` one line for its runner).
+This file is the long form of its justification - every parameter of the two scenarios set against
+the other one - plus the recipe for the reference side.
+
+## What the case is
+
+One TCP connection carries a bulk transfer over a bandwidth-limited serial link with a real
+propagation delay, on a **lossless** path:
+
+```
+client ------------- 1 Mbit/s, 25 ms one way ------------- server
+  app                                                        app
+  tcp   (tcp_manager_v3 / tcp_conn_v3, the real model)       tcp
+  ip    (the harness's relay and link transmitter)           ip
+```
+
+The client opens the connection at t = 1 s, sends a 512-byte request, the server answers with
+584 000 bytes in 73 application packets of 8 000 bytes followed by an 8-byte end marker, and both
+sides close. Runner: `tcp-transfer` in `case_tcp_transfer.cpp`.
+
+What it exercises, in one run: the three-way handshake, segmentation of a byte stream into
+1460-byte segments, the receiver's delayed-ACK grid, **slow start from an initial window of
+2 × MSS up to `ssthresh` = 65535 and congestion avoidance beyond it**, the receive-window limit,
+the send-delay accounting (CWND- then RCV-WND-limited), the Jacobson RTT estimator (measured but
+never acted on, because nothing is lost), and the graceful close.
+
+## Why this operating point and not a lossy one
+
+The case's whole value rests on both sides being **deterministic**: constant sizes, a fixed start
+time, no random loss, no random destination. Ten seeds on each side then exist to *prove* that
+(every run must give the same number to the last bit) rather than to average anything, and the
+verdict takes the exact branch `|d| <= Δ` of `sim/docs/validation.md` section 2 - the strongest
+statement the harness can make. A disagreement at this operating point is therefore a modelling
+difference and nothing else.
+
+A lossy point is the obvious next case and it is **not** done here. If it is added, the loss
+pattern must be deterministic - a fixed drop at a fixed segment, or a fixed-interval dropper -
+never a random one, or the comparison measures the two random-number generators instead of the two
+models. The reference side already has the machinery: the installation ships a `tcp_traffic_analyzer`
+node that discards segments **by arrival sequence** ("drop the 5th and the 10th segment"), and four
+scenarios built on it (`TCP-Default_with_one_drop`, `-Tahoe-`, `-Reno-`, `-SACK-`); our side has a
+deterministic drop hook in the `tcp` module's own test harness. That is a second case, not a change
+to this one, because this one's exactness is what makes it a regression gate.
+
+## The correspondence problem, stated before the parameters
+
+The reference side drives TCP through its application framework: an **FTP get** defined in an
+`Application Config` node, scheduled by a `Profile Config` node, carried by the
+`gna_ftp_cli`/`gna_clsvr_mgr` pair over TPAL (`tpal_intf_tcp_v3`) to `tcp_manager_v3`.
+
+Our `apps` module implements that framework - the configuration objects, the profile manager, the
+FTP manager and client, TPAL and its session statistics - but **not its TCP transport interface**:
+`tpal_intf_tcp_v3` is an open item (`sim/docs/apps.md`, "Transport"), and every test of that module
+runs over Direct Delivery. So our side cannot run FTP over TCP today.
+
+What the harness does instead is reproduce, exactly, **what the framework puts on the connection**,
+and compare at the TCP layer. From `sim/docs/spec-udp-apps.md` §6.2, §9.1 and `sim/docs/spec-tcp.md`
+§12.2, an FTP get over TPAL/TCP is:
+
+| what the framework does | our harness application |
+|---|---|
+| one TCP connection per file, to port 20 | the same |
+| client sends a request of `FTP_GET_REQUEST_SIZE` = 512 bytes with `command` = CLOSE | one 512-byte application packet |
+| TPAL wraps each application packet in a **zero-size** wrapper, so nothing is added to the byte stream | nothing is added |
+| server segments the response by `Application: Segment Size` (64 000 bits = 8 000 bytes) into whole application packets | 73 packets of 8 000 bytes, in one event |
+| server then sends a 64-bit (8-byte) CLOSE_CONFIRM packet, then issues CLOSE to TCP | an 8-byte packet, then CLOSE |
+| client issues CLOSE when the marker arrives | the same |
+
+Three things that correspondence does **not** carry, and what each costs:
+
+1. **The application-layer statistics are not comparable.** `Client Ftp.Traffic Received
+   (bytes/sec)`, `Download File Size (bytes)` and the `Ftp.*` globals are written by a model we do
+   not have. Only the transfer time is compared across the application boundary, and it is
+   compared as a *quantity* under two different names (below).
+2. **The server's service time is assumed to be zero.** Their generic server computes
+   `O + size/(8·P)` from the `Server: Advanced Server Configuration` of the node, and the shipped
+   scenario leaves that attribute at its default. If that default is not "no delay", their first
+   data segment leaves later than ours by exactly that service time, and it shows up in the
+   transfer time and nowhere else. The captured series settles it: the gap between the request's
+   arrival and the first data segment is measured in the capture section below.
+3. **`TCP.Load (packets)` and the per-connection packet counts differ in meaning if the
+   application packet sizes ever differ.** They do not here (73 × 8 000 + 8), which is why
+   `file_bytes` is required to be a whole number of `app_segment_bytes` as well as of `mss_bytes`;
+   the runner and the reference-side builder both refuse anything else. The packet counts are
+   nevertheless not compared, because they are a property of the application layer and not of TCP.
+
+## Every parameter, and why it has that value
+
+| parameter | value | why, and how it corresponds |
+|---|---|---|
+| `link_rate_bps` | 1e6 | A round 1 Mbit/s instead of the shipped scenario's DS1 (1 544 000 bit/s) for one measured reason: our time grid is integer picoseconds, so a transmission time is `llround(bits/rate)` and at 1 Mbit/s **every** frame of this case is a whole number of picoseconds (1 bit = 1 000 000 ps, a 1500-byte datagram = 12 ms exactly). At 1 544 000 bit/s one bit is 647 668.39 ps and every frame carries up to half a picosecond of rounding, which accumulates over ~1200 frames. The rate is low enough that the link is the bottleneck by a wide margin and high enough that the run is 15 s of simulated time. |
+| `prop_delay_s` | 0.025 | A **real** round-trip time: 50 ms of propagation, which is what makes slow start visible as a staircase instead of a step. The shipped scenario leaves the link's `delay` attribute at the symbol "Distance Based", which in it is about 100 m of distance, i.e. a third of a microsecond - the round trip there is pure serialisation. The reference-side builder sets the attribute to this number. |
+| `mss_bytes` | 1460 | Pinned explicitly on **both** sides rather than left at "Auto-Assigned". Auto-assignment reads an interface MTU on each side (ours: the node attribute `first interface mtu`, 1500 if absent, minus 40; theirs: the IP interface of a PPP node), and two MTU defaults that happen to agree are not a parameter of the case. 1460 = 1500 - 20 (IP) - 20 (TCP), the Ethernet-sized value their own symbol map calls "Ethernet". |
+| `ip_header_bytes` | 20 | The IP header the link carries per segment. Their link's `packet formats` attribute is `ip_dgram_v4` and nothing else is added below IP on a PPP interface, so the frame on the wire is exactly 20 + 20 + payload bytes. Our relay adds the same 20 bytes; it models no other header, because there is no other header. |
+| `recv_buffer_bytes` | 65535 | The shipped scenario's own choice, kept. It is also the largest window reachable without window scaling (disabled on both sides), and it equals the initial `ssthresh` the model sets when the first SYN goes out - so slow start runs all the way to the window limit and congestion avoidance takes over there, which is the trajectory this case is about. The bandwidth-delay product is 1e6 × (0.05 + 0.012) / 8 ≈ 7 750 bytes, so the window is about 8.5 times the pipe and a standing queue forms at the bottleneck. That queue is deterministic and is part of what is compared. |
+| `file_bytes` | 584 000 | `lcm(1460, 8000) × 50 = 584 000`: a whole number of maximum-sized segments (400) **and** a whole number of 8 000-byte application packets (73), so the segment count and the application-packet count are both exact and neither side has a short last segment to argue about. Both the runner and the reference-side builder refuse a `file_bytes` that breaks either divisibility. The size costs 4.80 s of serialisation, which leaves the whole connection inside a 15 s run. |
+| `request_bytes` | 512 | `FTP_GET_REQUEST_SIZE` of their FTP client, measured from the model and recorded in `spec-udp-apps.md` §9.1. Not a free parameter: it is what their scenario sends. |
+| `close_confirm_bytes` | 8 | The 64-bit CLOSE_CONFIRM packet their server sends after the response (`spec-udp-apps.md` §7, "A 1-byte packet with `command` = CLOSE ... a CLOSE_CONFIRM packet is sent (format `gna`, size 64 bits)"). It is 8 bytes of the byte stream and it is why the compared total is 584 **008** and not 584 000, and why the server sends 401 data segments and not 400. Also not a free parameter. |
+| `app_segment_bytes` | 8000 | Their `Application: Segment Size` default, 64 000 **bits**. The attribute is in bits and the model reads it unconverted, which is recorded in `spec-udp-apps.md` §6.2; 8 000 bytes is the same number in the unit the harness works in. |
+| `server_port` | 20 | The FTP well-known port of their service table (`spec-udp-apps.md` §6.3). RFC 959 assigns 20 to the FTP *data* connection, which is the one their model opens. |
+| `start_s` | 1.0 | The transfer starts one second into the run: late enough that the window's warm-up edge sits in silence, early enough that a 15 s run holds the whole connection with room to spare. On the reference side this is the profile's `Start Time` = `constant (1)` with the application's `Start Time Offset` = `constant (0)`; the shipped scenario used 100 and 1, which would have cost 100 s of simulated time per seed for nothing. |
+| `duration_s` / `warmup_s` | 15 / 0.5 | The window `[0.5, 15)` s must contain the **whole** connection, because the transfer time is written when it closes. Nothing is written before t = 1 s or after about 6.6 s, so both edges sit in silence - which is what step 4 of "adding a case" in `sim/docs/validation.md` asks for: a window edge must never fall on a write instant, where a few picoseconds of the reference simulator's own clock drift decide a whole sample. (The coax case had an edge exactly on one and documents its own violation; this case has none, and the measured drift envelope there was ±14 ps against 500 ms of margin here.) |
+| `seeds` | 1, 9001, ..., 73001 | Ten widely separated seeds, the same list on both sides so the replications are paired. The model draws no random numbers at all at this operating point, so all ten must be bit-identical on each side; separated rather than consecutive because that is the form the reference simulator's seed stream was checked in (`sim/docs/validation.md` section 12). |
+| `partitions` / `threads` | 2 / 2 | Two nodes, one link, nothing shared, so the model really occupies two partitions and the gate exercises the parallel engine. The cross-partition stream delay is the 25 ms propagation, a comfortable lookahead. `RunOutcome::partitions` reports 2, so the determinism gate's coverage claim is the coverage it ran. |
+
+### The TCP parameters, row by row
+
+The reference scenario's two hosts both carry the `TCP Parameters` compound. The whole 32-row
+value was read out of the shipped scenario by generating EMA code for it
+(`Ema_Model_Code_Gen`, 2026-12-10) and is reproduced on our side by the runner. Measured, it is
+the compound's own `Default` symbol with six rows overridden:
+
+| row | reference value | ours |
+|---|---|---|
+| Maximum Segment Size | Auto-Assigned → **1460** (set by this case) | `TCP Parameters.Maximum Segment Size` = 1460 |
+| Receive Buffer | **65535** | `TCP Parameters.Receive Buffer` = 65535 |
+| Fast Retransmit | **Disabled** | `TCP Parameters.Fast Retransmit` = Disabled |
+| Fast Recovery | **Disabled** | `TCP Parameters.Fast Recovery` = Disabled |
+| Initial RTO | **1.0** | `TCP Parameters.Initial RTO` = 1.0 |
+| Minimum RTO | **0.5** | `TCP Parameters.Minimum RTO` = 0.5 |
+| everything else | the `Default` symbol | preset `"Default"` |
+
+And the `Default` symbol itself, measured from the installation and compared row by row with
+`tcp_preset("Default")` plus the base defaults of `TcpParams`: Version/Flavor Unspecified,
+Receive Buffer 8760, Receive Buffer Adjustment None, Receive Buffer Usage Threshold 0.0, Delayed
+ACK Mechanism Segment/Clock Based, Maximum ACK Delay 0.200, Maximum ACK Segments 2, Slow-Start
+Initial Count 2, Fast Retransmit Enabled, Duplicate ACK Threshold 3, Fast Recovery Reno, Window
+Scaling Disabled, Selective ACK Disabled, ECN Disabled, Segment Send Threshold MSS Boundary,
+Active Connection Threshold Unlimited, Nagle Algorithm Disabled, Karn's Algorithm Enabled,
+Timestamp Disabled, Initial Sequence Number Auto Compute, Retransmission Thresholds Attempts
+Based, Initial RTO 3.0, Minimum RTO 1.0, Maximum RTO 64, RTT Gain 0.125, Deviation Gain 0.25, RTT
+Deviation Coefficient 4, Timer Granularity 0.5, Persistence Timeout 1, Connection Information Do
+Not Print, Acceleration Disabled. **Every row agrees with ours.** That is a fidelity check of
+`sim/modules/tcp/src/params.cpp` that passed before a single number was compared, and it is worth
+recording as such: the preset table was written from the model's own files, and the shipped
+scenario is an independent copy of the same table.
+
+Fast Retransmit and Fast Recovery being Disabled is the shipped scenario's choice and it is kept.
+It cannot matter at this operating point - nothing is lost, so no duplicate acknowledgement is ever
+generated - and keeping it means one fewer difference from the scenario the reference numbers come
+from.
+
+## What cannot be made to correspond, and what it costs
+
+* **The transfer time is published under two different names.** Theirs is `Client Ftp.Download
+  Response Time (sec)`, written by their FTP client and defined as *now minus the instant the
+  session open was requested*, connection set-up and tear-down included (`spec-udp-apps.md` §9.1,
+  "Common client behaviour" and §9.1 FTP). Ours is `Harness.Transfer Response Time (sec)`, written
+  by the harness's own application between exactly those two instants: the OPEN command it issues
+  at `start_s`, and the CLOSED status indication TCP hands it. The case maps the one pattern onto
+  the other, which the case API supports (the statistic key is ours, `opnet_pattern` is theirs).
+  The cost is that the two names cannot be checked against each other by a reader of the run
+  directory - only this paragraph ties them together - and that the quantity includes two
+  application-layer hops (their TPAL session open → TCP OPEN, and TCP CLOSED → TPAL → FTP client)
+  which are zero simulation time but are *their* code and not ours. Publishing their statistic name
+  for a number a different process computed would have been worse: the run directory would then
+  claim an FTP model we do not have.
+* **Retransmission counts are not compared, because neither side writes one.** `TCP.Retransmission
+  Count` is a `sum` statistic written only when a retransmission happens, and at this operating
+  point none does. A statistic that was never written still gets a summary row in their export and
+  the harness **refuses** to read that as a zero (`sim/docs/validation.md` section 12), which is
+  the right behaviour and makes "0 retransmissions" uncomparable through the reference file. The
+  claim is instead *checked on our side and asserted*: the runner refuses the run unless both TCPs
+  wrote zero retransmission samples, and the reference side is checked once by hand in the capture
+  below. The honest comparison of retransmission counts needs the lossy case.
+* **The congestion window is compared through three reductions of its series, not sample by
+  sample.** The harness reduces a series to one number per run; a trajectory is a sequence. The
+  three reductions (`count`, `max`, `mean`) pin the number of updates, the peak and the area, which
+  together are a strong but not complete test; the sample-by-sample comparison is done by hand
+  against the staged series and reported in the capture section. That is the lesson the coax case
+  left behind - "a statistic's *shape* has to be compared on the series, not on a reduction".
+* **The bottleneck queue is ours, not theirs.** Their IP output interface has a real subqueue with
+  its own statistics and a configurable size; our relay's wire has an unbounded FIFO. At this
+  operating point the standing queue is about 57 kB and their default output queue does not
+  overflow (checked: their run writes no retransmission and the delivered byte count is exact), so
+  the two agree - but a case that pushed the queue to its limit could not be compared this way.
+
+## The reference side
+
+Built **by program**, never in the GUI: `nltcp.em.c` in `~/netlab-oracles/opnet/ema/` (outside this
+repository, with the reference tooling). The program reads the installation's own shipped TCP
+example scenario `slow_start_and_congestion_avoidance` - which is already exactly this topology, a
+ppp workstation and a ppp server on one serial link driven by an FTP get - locates the five objects
+it has to touch **by name**, sets this case's six parameters on them, and writes the result under a
+new base name. The installation is never written to, and the diff against the shipped scenario is
+exactly the program's argument list:
+
+```
+nltcp.em.x NLTCP-ssref NLTCP-xfer 0.025 584000 1460 65535 1.0 0.0
+```
+
+(`NLTCP-ssref` is a copy of the shipped scenario under this case's VM name prefix.) What it sets:
+the link's `delay`, the two hosts' `Maximum Segment Size` and `Receive Buffer`, the FTP `File
+Size`, the profile `Start Time` and the application `Start Time Offset`. Everything else is the
+shipped scenario's own value - including the TCP rows tabulated above, the `Command Mix` of 100 %
+(every FTP command is a get, so the bulk flow is server → client), the `Inter-Request Time` of
+`constant (3600)` (so exactly one transfer happens in a 15 s run), the `Repeatability` of "Once at
+Start Time", and the `PPP_DS1_int` link model with its `packet formats` of `ip_dgram_v4`.
+
+The probe list is written under the same base name, with one probe per compared statistic and
+`capture mode "normal"` on every one of them, so a probe-collected series is the raw sample series
+and reduces with exactly our own arithmetic.
+
+### Two measured traps, both of which silently produce a wrong scenario
+
+1. **`mod_dirs` and EMA.** The installation's `mod_dirs` preference names the user model directory
+   only. The simulation kernel finds the shipped node and link models anyway - a scenario that
+   names them runs - but EMA does not. `Ema_Model_Write` then reports *"There are missing model
+   files. Be advised that the current network model will be missing attribute data"* and, read back
+   through `Ema_Model_Code_Gen`, the written model has lost the **deepest leaves** of every promoted
+   compound attribute (the FTP file size, the profile start time, the subnet's grid unit and span)
+   while the shallow ones survive - so the file still loads, still runs, and means something else.
+   Whether the loss is in the write or in the read-back cannot be told from the code generation
+   alone, because that read suffers the same shortage; the decisive test is to run the scenario and
+   check the configured quantities in its own statistics, which is what the capture section does.
+   Passing `mod_dirs` to `Ema_Init` does **not** work around it: measured 2026-12-10, a
+   comma-separated list is taken as one directory name and the program aborts, and element 0 of the
+   preference array is skipped as a program name (passing `-mod_dirs` there makes the parser read
+   the value as a flag and abort with *"command line flag (...) not preceded by a '-'"*).
+2. **The old model names.** The shipped scenario's nodes name `ppp_wkstn`, `ppp_server`,
+   `Application Config`, `Profile Config` and `Reachability_Info_Config`, and its link
+   `PPP_DS1_int`. Those models exist in the installation as `.nd.d` / `.lk.d` files, not as the
+   `.nd.m` / `.lk.m` files the extracted read-only copy of the standard library holds, which is why
+   a search of that copy finds only the `_adv` variants and suggests, wrongly, that the scenario
+   names models that no longer exist.
+
+### The capture
+
+NOT YET CAPTURED at the time of writing. This section is filled in from the capture, and until then
+the case compares against `analytic.ref` alone: three exact byte/rate numbers pass, the transfer
+time and the three congestion-window numbers report `no-reference` with the reason, and
+`sim/docs/validation.md` records the case as analytic-only.
+
+## The numbers
+
+| statistic | reduction | our value (all ten seeds identical) | derivation |
+|---|---|---|---|
+| `client.tcp` `TCP.Traffic Received (bytes)` | sum | 584008 | `file_bytes + close_confirm_bytes`, exact |
+| `client.tcp` `TCP.Traffic Received (bytes/sec)` | sum/time | 40276.413793103449 | 584008 / (15 - 0.5) s, exact; the throughput **of the window**, not of the connection |
+| `server.tcp` `TCP.Load (bytes)` | sum | 584008 | the same bytes counted where they enter TCP; the pair says nothing was lost, duplicated or added |
+| `client.app` `Harness.Transfer Response Time (sec)` | mean | 5.4043840 | no closed form; inside the two-sided bound [4.850384, 7.77] s that `analytic.ref` derives from the parameters |
+
+`sim/modules/validate/tests/test_cases.cpp` recomputes every analytic value from the case's own
+parameters, checks that the statistics *without* an analytic value are exactly the ones the
+reference file says have no closed form, and pins the response time's bound and the case's
+divisibility invariants.

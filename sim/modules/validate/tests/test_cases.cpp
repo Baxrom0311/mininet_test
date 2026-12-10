@@ -55,6 +55,13 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["s0.mac|Ethcoax.Load (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s0.mac|Ethcoax.Transmission Attempts|mean"] = 1.0;
+    } else if (c.id == "tcp-transfer") {
+        // Only the exact arithmetic. The transfer TIME and the congestion-window trajectory have
+        // no closed form, and `no_closed_form()` below says so by name rather than by omission.
+        const double total = p.at("file_bytes") + p.at("close_confirm_bytes");
+        out["client.tcp|TCP.Traffic Received (bytes)|sum"] = total;
+        out["client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time"] = total / (c.duration_s - c.warmup_s);
+        out["server.tcp|TCP.Load (bytes)|sum"] = total;
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -62,6 +69,18 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["mon.rx.channel [0]|bus receiver.packet loss ratio|mean"] = 1.0 - std::exp(-2.0 * g);
     }
     return out;
+}
+
+// The statistics of a case that deliberately have NO closed form, with the reason. A case may
+// not simply omit one: the test below checks that the analytic file covers every statistic
+// except exactly these, so a statistic that quietly lost its reference number is a failure.
+std::map<std::string, std::string> no_closed_form(const ValidationCase& c) {
+    if (c.id != "tcp-transfer") return {};
+    return {
+        {"client.app|Harness.Transfer Response Time (sec)|mean",
+         "the time a TCP transfer takes is the outcome of slow start, the delayed-ACK grid and a "
+         "growing bottleneck queue; analytic.ref carries a two-sided bound instead"},
+    };
 }
 
 ValidationCase minimal() {
@@ -124,8 +143,8 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 4);
-    CHECK(pending == 2);
+    CHECK(ready == 5);
+    CHECK(pending == 1);
     CHECK(cat.find("no-such-case") == nullptr);
 }
 
@@ -144,8 +163,8 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
             CHECK(c.blocked_by.find("module") != std::string::npos);
         }
     }
-    CHECK(runners.names() ==
-          std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm", "ptp-link"});
+    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm",
+                                                      "ptp-link", "tcp-transfer"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -161,7 +180,16 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
         auto bundle = load_reference_bundle(reference_root(), c.id);
         REQUIRE(bundle.has_value());
         REQUIRE(bundle->analytic.has_value());
-        CHECK(expected.size() == c.stats.size());
+        const auto unprovable = no_closed_form(c);
+        CHECK(expected.size() + unprovable.size() == c.stats.size());
+        for (const auto& [key, why] : unprovable) {
+            INFO(c.id << " / " << key << ": " << why);
+            // Declared as a statistic of the case, and deliberately without an analytic value:
+            // an invented number here would be a closed form that is not one.
+            CHECK(c.find_stat(key) != nullptr);
+            const ReferenceEntry* e = bundle->analytic->find(key);
+            CHECK((e == nullptr || !e->value.has_value()));
+        }
         for (const auto& [key, value] : expected) {
             INFO(c.id << " / " << key);
             const ReferenceEntry* e = bundle->analytic->find(key);
@@ -171,7 +199,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 12);
+    CHECK(checked == 15);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",
@@ -251,6 +279,120 @@ TEST_CASE("the coax case's captured reference is paired with our seeds and exact
             INFO("seed " << seed << ": reference " << v << " vs closed form " << expect);
             CHECK(std::abs(v - expect) <= tol);
         }
+    }
+}
+
+TEST_CASE("the tcp-transfer case's arithmetic and its bands come from its own parameters",
+          "[validate][cases][tcp]") {
+    const CaseCatalogue cat = builtin_cases();
+    const ValidationCase* c = cat.find("tcp-transfer");
+    REQUIRE(c != nullptr);
+    const Params& p = c->model.params;
+
+    // ---- the divisibility invariants the two scenario builders both enforce ----
+    // The file has to be a whole number of maximum-sized segments AND of application packets, or
+    // the segment count and the application-packet count below stop being exact. The runner
+    // refuses a parameter set that breaks either, and so does the reference-side EMA program; this
+    // pins the parameters themselves, which is where such an edit would start.
+    const double file = p.at("file_bytes");
+    const double mss = p.at("mss_bytes");
+    const double seg = p.at("app_segment_bytes");
+    CHECK(std::fmod(file, mss) == 0.0);
+    CHECK(std::fmod(file, seg) == 0.0);
+    CHECK(file / seg == 73.0);
+    CHECK(file / mss == 400.0);
+
+    // ---- the byte stream ----
+    // 584000 bytes of file plus the 8-byte end marker their server sends after the response
+    // (spec-udp-apps.md section 7: a 64-bit CLOSE_CONFIRM packet). That marker is the reason the
+    // compared total is 584008 and the reason the server sends 401 data segments, not 400.
+    const double total = file + p.at("close_confirm_bytes");
+    CHECK(total == 584008.0);
+    const double data_segments = std::ceil(total / mss);
+    CHECK(data_segments == 401.0);
+    // One SYN-ACK, the data segments, one FIN (separate, because Send FIN with Data is Disabled)
+    // and one pure ACK of the client's FIN. The request's acknowledgement rides on the first data
+    // segment, so it costs no segment of its own.
+    CHECK(1.0 + data_segments + 1.0 + 1.0 == 404.0);
+    // The application packets the client's TCP delivers: 73 of the file plus the marker.
+    CHECK(file / seg + 1.0 == 74.0);
+
+    // ---- the window ----
+    // Both edges must sit in silence: nothing is written before the transfer starts, and the
+    // transfer is over long before the run ends. A window edge on a write instant is the one place
+    // where a few picoseconds of the reference simulator's clock drift decide a whole sample
+    // (sim/docs/validation.md section 6, "The window edge").
+    CHECK(c->warmup_s < p.at("start_s"));
+    CHECK(c->duration_s > c->warmup_s);
+
+    // ---- the serialisation bound, which is also why the link rate is 1 Mbit/s ----
+    const double wire_bytes = total + data_segments * (p.at("ip_header_bytes") + 20.0);
+    CHECK(wire_bytes == 600048.0);
+    const double serialisation = wire_bytes * 8.0 / p.at("link_rate_bps");
+    CHECK_THAT(serialisation, WithinRel(4.800384, 1e-12));
+    // Lower bound on the transfer time: the serialisation plus one propagation round trip.
+    const double lower = serialisation + 2.0 * p.at("prop_delay_s");
+    CHECK_THAT(lower, WithinRel(4.850384, 1e-12));
+    // Upper bound: at most five window doublings from 2*MSS past the receive buffer, each costing
+    // at most one propagation round trip plus a full window of serialisation, plus one more round
+    // trip for the close.
+    const double doublings = std::ceil(std::log2(p.at("recv_buffer_bytes") / (2.0 * mss)));
+    CHECK(doublings == 5.0);
+    const double round_trip = 2.0 * p.at("prop_delay_s") + p.at("recv_buffer_bytes") * 8.0 / p.at("link_rate_bps");
+    const double upper = lower + doublings * round_trip + 2.0 * p.at("prop_delay_s");
+    CHECK(upper > 7.0);
+    CHECK(upper < 8.0);
+    // At 1 Mbit/s every frame of this case is a whole number of picoseconds, which is why the rate
+    // is not the shipped scenario's DS1: 1 bit = 1e6 ps, so a 1500-byte datagram is exactly 12 ms.
+    CHECK(1e12 / p.at("link_rate_bps") == 1000000.0);
+
+    // ---- the bands ----
+    for (const auto& t : c->stats) {
+        INFO(t.key.to_string());
+        CHECK(t.band.declared());
+        if (t.key.name.find("(bytes)") != std::string::npos && t.key.reduction == Reduction::Sum) {
+            // A whole-byte count on both sides: half a byte refuses a one-byte difference and
+            // accepts nothing else. A relative term here would be the wrong shape.
+            CHECK(t.band.absolute == 0.5);
+            CHECK(t.band.relative == 0.0);
+        }
+    }
+    {
+        const StatTarget* resp = c->find_stat("client.app|Harness.Transfer Response Time (sec)|mean");
+        REQUIRE(resp != nullptr);
+        // The band is the two sides' TIME arithmetic, not a spread: ours is integer picoseconds
+        // (half a picosecond per frame over about 1200 frames, so under a nanosecond of drift),
+        // theirs is a double clock (ulp(t) near t = 6 s is 1.8e-15 s). A few nanoseconds covers
+        // it; the declared band is that rounded up by three orders of magnitude and must still be
+        // far smaller than one segment time on this link, which is the finest modelling difference
+        // this case could produce.
+        const double one_segment_s = (mss + 40.0) * 8.0 / p.at("link_rate_bps");
+        CHECK(one_segment_s == 0.012);
+        CHECK(resp->band.absolute > 1e-8);                  // comfortably above the arithmetic
+        CHECK(resp->band.absolute < one_segment_s / 10.0);  // comfortably below a modelling difference
+        CHECK(resp->band.relative == 0.0);
+    }
+
+    // ---- the reference side is named, and named as a name and not a path ----
+    CHECK(c->opnet_scenario == "NLTCP-xfer");
+    CHECK(c->opnet_probe == "NLTCP-xfer");
+    CHECK_FALSE(c->opnet_record_gstats);  // the probe route: the local statistics need it
+    CHECK(c->opnet_probe.find('\\') == std::string::npos);
+    CHECK(c->opnet_probe.find('/') == std::string::npos);
+    CHECK(c->opnet_probe.find(".pb.m") == std::string::npos);
+    // Every pattern is a local statistic's, so every one has to carry the module: MEASURED, a
+    // probe-collected local statistic is <subnet>.<node>.<module>.<group>.<statistic> when the
+    // probe names a module, and a pattern written without it matches nothing.
+    for (const auto& t : c->stats) {
+        INFO(t.key.to_string());
+        REQUIRE(t.opnet_pattern.rfind("...", 0) == 0);
+        // leading "..." only: a pattern with both a leading and a trailing "..." exports nothing
+        // at all and says nothing about it (sim/docs/validation.md section 13).
+        CHECK(t.opnet_pattern.substr(3).find("...") == std::string::npos);
+        const std::string node = t.key.owner.substr(0, t.key.owner.find('.'));
+        const std::string module = t.key.owner.substr(t.key.owner.find('.') + 1);
+        CHECK(t.opnet_pattern.find("..." + node + ".") == 0);
+        if (module == "tcp") CHECK(t.opnet_pattern.find("." + module + ".") != std::string::npos);
     }
 }
 
