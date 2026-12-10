@@ -183,11 +183,15 @@ from.
   at `start_s`, and the CLOSED status indication TCP hands it. The case maps the one pattern onto
   the other, which the case API supports (the statistic key is ours, `opnet_pattern` is theirs).
   The cost is that the two names cannot be checked against each other by a reader of the run
-  directory - only this paragraph ties them together - and that the quantity includes two
-  application-layer hops (their TPAL session open → TCP OPEN, and TCP CLOSED → TPAL → FTP client)
-  which are zero simulation time but are *their* code and not ours. Publishing their statistic name
-  for a number a different process computed would have been worse: the run directory would then
-  claim an FTP model we do not have.
+  directory - only this paragraph ties them together - and that the quantity includes everything
+  their application framework does between those two instants and ours does not. MEASURED, that is
+  exactly one thing and it is 1.0887e-6 s: the overhead term of their generic server's service
+  time. The 0.584 s bulk of that service time our side reproduces; the two TPAL hops (their session
+  open → TCP OPEN, and TCP CLOSED → TPAL → FTP client) really are zero simulation time, which the
+  decomposition in `analytic.ref` confirms to 5e-16 s. That 1.0887e-6 s is what the 1e-5 s band
+  covers and the whole reason this statistic has a band five orders looser than the TCP-level
+  duration's. Publishing their statistic name for a number a different process computed would have
+  been worse: the run directory would then claim an FTP model we do not have.
 * **Retransmission counts are not compared, because neither side writes one - now measured on
   both.** `TCP.Retransmission Count` is written only when a retransmission happens, and at this
   operating point none does. A statistic that was never written still gets a summary row in their
