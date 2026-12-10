@@ -17,15 +17,22 @@ client ------------- 1 Mbit/s, 25 ms one way ------------- server
   ip    (the harness's relay and link transmitter)           ip
 ```
 
-The client opens the connection at t = 1 s, sends a 512-byte request, the server answers with
-584 000 bytes in 73 application packets of 8 000 bytes followed by an 8-byte end marker, and both
+The client opens the connection at t = 1 s and sends a 512-byte request; the server spends its
+service time (0.584 s - a measured parameter of the reference scenario, see below) and then answers
+with 584 000 bytes in 73 application packets of 8 000 bytes followed by an 8-byte end marker; both
 sides close. Runner: `tcp-transfer` in `case_tcp_transfer.cpp`.
 
 What it exercises, in one run: the three-way handshake, segmentation of a byte stream into
-1460-byte segments, the receiver's delayed-ACK grid, **slow start from an initial window of
+1460-byte segments, the receiver's delayed-ACK clock (including the standalone acknowledgement it
+forces out when the server has no data to carry it), **slow start from an initial window of
 2 × MSS up to `ssthresh` = 65535 and congestion avoidance beyond it**, the receive-window limit,
 the send-delay accounting (CWND- then RCV-WND-limited), the Jacobson RTT estimator (measured but
 never acted on, because nothing is lost), and the graceful close.
+
+What it does **not** exercise, and the case is only as good as this sentence is honest: anything a
+loss triggers. Fast retransmit, fast recovery, the RTO timer, SACK and the whole
+duplicate-acknowledgement path are untouched - measured on both sides, neither writes a single
+`TCP.Retransmission Count` sample.
 
 ## Why this operating point and not a lossy one
 
