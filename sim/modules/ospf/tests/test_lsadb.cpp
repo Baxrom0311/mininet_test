@@ -535,3 +535,57 @@ TEST_CASE("the MaxAge purge walks exactly three lists") {
     });
     (void)in_process_at(std::move(script), 3.0);
 }
+
+TEST_CASE("tearing an adjacency down gives the retransmission count back") {
+    auto fx = std::make_shared<LsaFixture>("1.1.1.1");
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [fx] {
+        OspfInterface& i = fx->add_iface("10.0.0.1", "255.255.255.0", InterfaceState::Dr);
+        OspfNeighbor& n = fx->add_neighbor(i, "2.2.2.2", "10.0.0.2", NeighborState::Full);
+        std::vector<LsaRef> flood;
+        REQUIRE(area_router_links_lsa_originate(fx->area(), flood, true));
+        REQUIRE(fx->area().router_lsas.size() == 1);
+        const LsaRef lsa = fx->area().router_lsas.front();
+        lsa->header.age = kMaxAge;
+        neighbor_lsa_rxmt_add(n, lsa);
+        REQUIRE(lsa->rxmt_count == 1);
+
+        // `adj_tear` is the action on four live arcs of the neighbour FSM, taken whenever an
+        // Adj_OK finds the adjacency no longer wanted -- which is what a broadcast election does
+        // when it moves both DR and BDR away from the two ends of an existing adjacency. It must
+        // release the count, or the LSA is left claiming to sit on a list it has left and can
+        // never leave the database again (spec 8.11, 8.14).
+        neighbor_adj_tear(n);
+        CHECK(n.ls_transmit_list.empty());
+        CHECK(lsa->rxmt_count == 0);
+        lsa_max_age_purge(fx->router);
+        CHECK(fx->area().router_lsas.empty());
+    });
+    (void)in_process_at(std::move(script), 3.0);
+}
+
+TEST_CASE("the MaxAge purge arms the next SPF run even when it removed nothing") {
+    auto fx = std::make_shared<LsaFixture>("1.1.1.1");
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [fx] {
+        auto h = kp::op_pro_create("ospf_test_scheduled", nullptr);
+        REQUIRE(h.has_value());
+        fx->router.proc_handle = *h;
+        fx->router.spf_calc_delay = 5.0;
+        fx->router.spf_hold_time = 10.0;
+        OspfInterface& i = fx->add_iface("10.0.0.1", "255.255.255.0", InterfaceState::Dr);
+        (void)fx->add_neighbor(i, "2.2.2.2", "10.0.0.2", NeighborState::Full);
+    });
+    script.emplace_back(20.0, [fx] {
+        // Nothing is at MaxAge, so the purge removes nothing -- and must still dirty the table
+        // and arm the calculation, because the hand-over a neighbour schedules on reaching Full
+        // is what turns a finished database exchange into routes (spec 8.14, 6.9).
+        fx->router.table.dirty_flag = false;
+        fx->router.table.next_sched_time = netlab::SimTime{};
+        REQUIRE(fx->area().router_lsas.empty());
+        lsa_max_age_purge(fx->router);
+        CHECK(fx->router.table.dirty_flag);
+        CHECK(fx->router.table.next_sched_time.seconds() == 25.0);
+    });
+    (void)in_process_at(std::move(script), 30.0);
+}

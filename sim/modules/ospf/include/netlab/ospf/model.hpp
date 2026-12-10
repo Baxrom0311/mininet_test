@@ -404,6 +404,7 @@ void neighbor_state_change(OspfNeighbor& nbr, NeighborState new_state, NeighborE
 // ---- adjacency helpers (spec 6.3, 6.6, 6.12) --------------------------------------------------
 bool neighbor_adj_eval(const OspfNeighbor& nbr);
 void neighbor_dbase_summary_list(OspfNeighbor& nbr);
+void neighbor_rxmt_list_release(OspfNeighbor& nbr);
 void neighbor_adj_tear(OspfNeighbor& nbr);
 void neighbor_lsa_rxmt_add(OspfNeighbor& nbr, const LsaRef& lsa);
 bool neighbor_lsa_rxmt_remove(OspfNeighbor& nbr, const LsaHeader& h);

@@ -476,8 +476,22 @@ void neighbor_dbase_summary_list(OspfNeighbor& nbr) {
     if (!area->stubby()) offer(area->router->as_external_lsas);
 }
 
-void neighbor_adj_tear(OspfNeighbor& nbr) {
+void neighbor_rxmt_list_release(OspfNeighbor& nbr) {
+    // Spec 8.11: `rxmt_count` counts the neighbour retransmission lists an LSA sits on, and a
+    // MaxAge LSA leaves the database only when that count reaches zero. Every site that empties
+    // a retransmission list must therefore give the count back, which is why all four of them
+    // go through this one function. The reference model's own list-clear does not decrement
+    // (`ospf_neighbor_ls_list_clear`, used by the teardown and by adj_tear alike), so a torn
+    // adjacency pins every LSA it was still retransmitting in the database for the rest of the
+    // run -- recorded as a deliberate deviation in spec 20.9 and sim/docs/ospf.md.
+    for (const LsaRef& l : nbr.ls_transmit_list) {
+        if (l && l->rxmt_count > 0) --l->rxmt_count;
+    }
     nbr.ls_transmit_list.clear();
+}
+
+void neighbor_adj_tear(OspfNeighbor& nbr) {
+    neighbor_rxmt_list_release(nbr);
     nbr.dbase_sum_list.clear();
     nbr.ls_request_list.clear();
     nbr.pending_req.clear();

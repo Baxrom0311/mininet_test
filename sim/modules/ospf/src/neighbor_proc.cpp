@@ -268,10 +268,7 @@ void OspfNeighborProc::down_enter() {
     nbr.master_status = false;
     nbr.dr_id = Ipv4Address{};
     nbr.backup_dr_id = Ipv4Address{};
-    for (const LsaRef& l : nbr.ls_transmit_list) {
-        if (l && l->rxmt_count > 0) --l->rxmt_count;
-    }
-    nbr.ls_transmit_list.clear();
+    neighbor_rxmt_list_release(nbr);
     nbr.dbase_sum_list.clear();
     nbr.ls_request_list.clear();
     nbr.pending_req.clear();
@@ -301,10 +298,7 @@ void OspfNeighborProc::init_enter() {
     neighbor_state_change(nbr, NeighborState::Init, event_);
     (void)op_ev_cancel_if_pending(nbr.lsa_rxmt_timer);
     nbr.lsa_rxmt_timer = Evhandle{};
-    for (const LsaRef& l : nbr.ls_transmit_list) {
-        if (l && l->rxmt_count > 0) --l->rxmt_count;
-    }
-    nbr.ls_transmit_list.clear();
+    neighbor_rxmt_list_release(nbr);
     nbr.dbase_sum_list.clear();
     nbr.ls_request_list.clear();
     nbr.pending_req.clear();
@@ -320,10 +314,7 @@ void OspfNeighborProc::ex_start_enter() {
     neighbor_state_change(nbr, NeighborState::ExStart, event_);
     (void)op_ev_cancel_if_pending(nbr.lsa_rxmt_timer);
     nbr.lsa_rxmt_timer = Evhandle{};
-    for (const LsaRef& l : nbr.ls_transmit_list) {
-        if (l && l->rxmt_count > 0) --l->rxmt_count;
-    }
-    nbr.ls_transmit_list.clear();
+    neighbor_rxmt_list_release(nbr);
     nbr.dbase_sum_list.clear();
     nbr.ls_request_list.clear();
     nbr.pending_req.clear();

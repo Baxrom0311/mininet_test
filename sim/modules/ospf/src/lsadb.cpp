@@ -113,7 +113,6 @@ void lsa_flush(OspfArea& area, const LsaRef& lsa) {
 }
 
 void lsa_max_age_purge(OspfRouter& router) {
-    bool removed = false;
     for (const auto& area : router.areas) {
         // Spec 8.14: exactly these three lists are walked.
         for (std::vector<LsaRef>* list : {&area->router_lsas, &area->network_lsas, &area->summary_lsas}) {
@@ -121,12 +120,15 @@ void lsa_max_age_purge(OspfRouter& router) {
                 const LsaRef& l = (*list)[i - 1];
                 if (l && l->header.age == kMaxAge && l->rxmt_count == 0) {
                     list->erase(list->begin() + static_cast<std::ptrdiff_t>(i - 1));
-                    removed = true;
                 }
             }
         }
     }
-    if (!removed) return;
+    // Spec 8.14: the table is dirtied and the SPF run armed whether or not anything was actually
+    // removed. The purge's main caller is the hand-over a neighbour schedules on reaching Full
+    // (spec 6.9), where there is usually no MaxAge LSA to remove at all -- and it is exactly
+    // there that the SPF run this arms is what turns the finished exchange into routes. Guarding
+    // it on "something was removed" delayed convergence by up to one SPF delay or hold interval.
     router.table.dirty_flag = true;
     if (router.spf_calc_delay != -1) lsa_spf_calc_schedule(router);
 }
