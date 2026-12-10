@@ -2867,11 +2867,11 @@ Everything else in the tree is configuration the model stores nowhere: `Address 
 `Administrative Weight (Prefix)` is read indirectly, by
 `ip_rte_support_per_prefix_admin_weights_parse`, which is handed the address-family objid. Its two
 columns are an address and a **wildcard mask**, i.e. a row names a set of prefixes rather than one
-prefix, and the attribute's help text asks for the rows to be entered from the least to the most
-specific network because a later row overrides an earlier one where they overlap. So the matching
-rule is containment in configured order, last match wins -- not an exact match, and not
-longest-prefix-first. **VERIFIED** `[attr]` (the row's column names and the ordering note are in
-the attribute's own records). *Port:* containment in configured order over a list of
+prefix, and its documentation asks for the rows to be ordered by increasing specificity, because
+where two rows overlap the later one takes effect. So the matching rule is containment in
+configured order, last match wins -- not an exact match, and not longest-prefix-first.
+**VERIFIED** `[attr]` (the row's column names and the ordering note are in the attribute's own
+records). *Port:* containment in configured order over a list of
 `(prefix, weight)`; the non-contiguous wildcard form is not modelled (§10.3).
 
 Every default above is **VERIFIED** `[attr]`: the string defaults are readable with `strings`, and

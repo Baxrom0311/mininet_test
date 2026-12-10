@@ -238,8 +238,8 @@ summarisation has its own tests.
   `Offset Lists` and redistribution route maps onto it is the right long-term answer and is not done.
 * **`Administrative Weight (Prefix)` is matched by containment in configured order**: a row applies
   to every prefix inside it and a later row overrides an earlier one where they overlap, which is
-  the rule the attribute's own help text states when it asks for the rows to be entered from the
-  least to the most specific network. What is still not modelled is the row's second column, a
+  the rule the attribute's own documentation describes — and why it asks for the rows to be ordered
+  by increasing specificity. What is still not modelled is the row's second column, a
   wildcard mask rather than a prefix length, so a non-contiguous mask cannot be expressed
   (`prefix_admin_weights` is a list of `(prefix, weight)`; the routing core records the same gap,
   spec-ip-routing-core 26.3).

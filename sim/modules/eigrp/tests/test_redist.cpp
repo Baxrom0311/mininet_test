@@ -335,10 +335,10 @@ TEST_CASE("19.13 the reference inserts a redistributed destination at the head",
 TEST_CASE("10.3 a per-prefix administrative weight covers the prefixes inside its row",
           "[eigrp][config]") {
     // The row applies to every prefix inside it and the rows are taken in configured order, so a
-    // later, more specific row overrides an earlier one -- which is what the attribute's help
-    // text asks the user to arrange by entering the rows from the least to the most specific
-    // network (spec 10.3, 16.1). Matching the row's prefix exactly meant a /8 row never applied
-    // to anything at all.
+    // later, more specific row overrides an earlier one -- the rule the attribute's own
+    // documentation describes, and why it asks for the rows to be ordered by increasing
+    // specificity (spec 10.3, 16.1). Matching the row's prefix exactly meant a /8 row never
+    // applied to anything at all.
     AsConfig cfg;
     cfg.auto_summary = false;
     cfg.prefix_admin_weights.emplace_back(prefix("10.0.0.0/8"), 120u);

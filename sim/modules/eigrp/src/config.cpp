@@ -35,10 +35,10 @@ const RedistSource* RedistConfig::source(std::string_view protocol) const {
 std::uint32_t AsConfig::admin_for(const Ipv4Prefix& p, bool external) const {
     // `Administrative Weight (Prefix)` overrides both defaults for the prefixes a row covers
     // (spec 10.3). A row applies to every prefix inside it, the rows are taken in configured
-    // order, and a later row wins where two overlap -- which is what the attribute's own help
-    // text tells the user when it says to enter the rows from the least to the most specific
-    // network or risk some of them being overridden (spec 16.1). Matching the row's prefix
-    // exactly, as this did, means a /8 row never applies to anything inside it.
+    // order, and a later row wins where two overlap: that is the rule the attribute's own
+    // documentation describes, which is also why it asks for the rows to be ordered by
+    // increasing specificity (spec 16.1). Matching the row's prefix exactly, as this did, means
+    // a /8 row never applies to anything inside it.
     const std::pair<Ipv4Prefix, std::uint32_t>* best = nullptr;
     for (const auto& row : prefix_admin_weights) {
         if (row.first.contains(p)) best = &row;
