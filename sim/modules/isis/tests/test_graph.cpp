@@ -181,3 +181,51 @@ TEST_CASE("the computation is a pure function of the graph, whatever the inserti
     CHECK(build(false).first == 20);
     CHECK(build(false).second == 6);
 }
+
+TEST_CASE("the IS lookup returns the lowest vertex among every prefix match") {
+    // The index behind `find_is` must answer exactly what a scan over the vertex vector answered:
+    // the FIRST vertex whose id matches the needle over the shorter of the two lengths. Several
+    // vertices can match at once -- the vertex vector is in LSP-id order, which is not the order
+    // the lookup walks -- so the equivalence is pinned here rather than assumed.
+    const Id sys = id("111111111111");
+    SECTION("two vertices sharing a 7-byte prefix: the lower index wins") {
+        Graph g;
+        const std::size_t first = g.add_is(Id::lsp_id(sys, 3, 0), nullptr);
+        const std::size_t second = g.add_is(Id::lsp_id(sys, 3, 1), nullptr);
+        CHECK(second == first + 1);
+        CHECK(g.find_is(Id::lan_id(sys, 3)) == first);
+        // The full ids still find their own vertex.
+        CHECK(g.find_is(Id::lsp_id(sys, 3, 0)) == first);
+        CHECK(g.find_is(Id::lsp_id(sys, 3, 1)) == second);
+    }
+    SECTION("insertion order decides, not byte order") {
+        Graph g;
+        const std::size_t high = g.add_is(Id::lsp_id(sys, 3, 7), nullptr);
+        (void)g.add_is(Id::lsp_id(sys, 3, 1), nullptr);
+        CHECK(g.find_is(Id::lan_id(sys, 3)) == high);
+    }
+    SECTION("a vertex whose id is shorter than the needle matches as a prefix too") {
+        Graph g;
+        const std::size_t shortv = g.add_is(Id::lan_id(sys, 3), nullptr);
+        (void)g.add_is(Id::lsp_id(sys, 3, 0), nullptr);
+        CHECK(g.find_is(Id::lsp_id(sys, 3, 0)) == shortv);
+    }
+    SECTION("an empty id neither matches nor is matched") {
+        Graph g;
+        (void)g.add_is(Id{}, nullptr);
+        const std::size_t real = g.add_is(Id::lsp_id(sys, 0, 0), nullptr);
+        CHECK(g.find_is(Id{}) == kNoVertex);
+        CHECK(g.find_is(Id::lsp_id(sys, 0, 0)) == real);
+        CHECK(g.find_is(Id::lan_id(sys, 0)) == real);
+    }
+    SECTION("the ES lookup also returns the lowest vertex, and distinguishes the length") {
+        Graph g;
+        const std::size_t a = g.add_es(p4("10.0.0.0/24"), nullptr);
+        const std::size_t b = g.add_es(p4("10.0.0.0/16"), nullptr);
+        const std::size_t again = g.add_es(p4("10.0.0.0/24"), nullptr);
+        CHECK(again == b + 1);
+        CHECK(g.find_es(p4("10.0.0.0/24")) == a);
+        CHECK(g.find_es(p4("10.0.0.0/16")) == b);
+        CHECK(g.find_es(p4("10.0.1.0/24")) == kNoVertex);
+    }
+}

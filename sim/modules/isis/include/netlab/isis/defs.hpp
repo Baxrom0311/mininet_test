@@ -226,6 +226,9 @@ struct RteTable {
     // (spec 14.4).
     std::vector<std::unique_ptr<RteEntry>> entries;
     std::int64_t admin_weight = kDefaultAdminWeight;
+    static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    // The position of a destination, or `npos`: a binary search on the order the inserts keep.
+    std::size_t index_of_dest(const netaddr::Ipv4Prefix& p) const;
     RteEntry* find(const netaddr::Ipv4Prefix& p);
     const RteEntry* find(const netaddr::Ipv4Prefix& p) const;
 };

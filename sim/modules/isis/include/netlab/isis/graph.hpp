@@ -18,7 +18,10 @@
 #include <cstdint>
 #include <functional>
 #include <limits>
+#include <map>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "netlab/isis/id.hpp"
@@ -88,6 +91,13 @@ private:
     std::vector<Vertex> v_;
     std::vector<Edge> e_;
     std::vector<std::vector<std::size_t>> out_;  // outgoing edge indices, insertion order
+    // Two ordered indices over the same vectors, so that the two lookups the rebuild performs
+    // once per advertised neighbour and once per advertised prefix are not O(V) scans. They
+    // change no observable order: the vectors, the insertion order, the equal-cost edge order
+    // and every tie-break stay exactly as they were, and each index maps a key to the LOWEST
+    // vertex that carries it, which is the vertex the old scan returned (spec 21.7).
+    std::map<std::string, std::size_t> is_index_;                          // LSP id bytes
+    std::map<std::pair<std::uint32_t, unsigned>, std::size_t> es_index_;  // (network, length)
     ConsiderProc consider_{};
     friend class Spf;
 };

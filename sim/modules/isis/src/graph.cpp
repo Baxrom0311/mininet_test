@@ -2,10 +2,19 @@
 
 #include <algorithm>
 #include <deque>
+#include <ranges>
 
 namespace netlab::isis::graph {
 
 const std::vector<PathPrefix> Spf::kEmpty{};
+
+namespace {
+
+std::string id_key(const Id& id) {
+    return std::string(reinterpret_cast<const char*>(id.data()), id.len());
+}
+
+}  // namespace
 
 std::size_t Graph::add_is(const Id& lsp_id, const void* state) {
     Vertex v;
@@ -14,6 +23,11 @@ std::size_t Graph::add_is(const Id& lsp_id, const void* state) {
     v.state = state;
     v_.push_back(v);
     out_.emplace_back();
+    // An empty id stays out of the index: `Id::compare` answers `kIncomparable` for it, so such
+    // a vertex never matched the scan either, and as a map key "" would be a prefix of
+    // everything. `emplace` keeps the first vertex with a given id, which is the one the scan
+    // returned.
+    if (!lsp_id.empty()) is_index_.emplace(id_key(lsp_id), v_.size() - 1);
     return v_.size() - 1;
 }
 
@@ -24,6 +38,7 @@ std::size_t Graph::add_es(const netaddr::Ipv4Prefix& prefix, const void* state) 
     v.state = state;
     v_.push_back(v);
     out_.emplace_back();
+    es_index_.emplace(std::pair{prefix.network().value(), prefix.length()}, v_.size() - 1);
     return v_.size() - 1;
 }
 
@@ -31,19 +46,27 @@ std::size_t Graph::find_is(const Id& lsp_id) const {
     // A prefix comparison over the shorter of two ids makes an EMPTY id equal to everything, so
     // an empty needle would match the first vertex. OPNET never builds one; we refuse it.
     if (lsp_id.empty()) return kNoVertex;
-    for (std::size_t i = 0; i < v_.size(); ++i) {
-        if (v_[i].kind != NodeKind::Is) continue;
-        if (Id::compare(v_[i].id, lsp_id, kDefaultIdLen) == 0) return i;
+    // The model's comparison is `Id::compare(vertex_id, needle, kDefaultIdLen) == 0`: the two
+    // agree over min(len(vertex_id), len(needle)) bytes. The matching keys are therefore the
+    // ones that START WITH the needle (a contiguous range of the ordered index) together with
+    // the at most len(needle)-1 keys that are proper PREFIXES of it, and the answer is the
+    // lowest vertex among them -- which is what the scan over the vertex vector returned.
+    const std::string needle = id_key(lsp_id);
+    std::size_t best = kNoVertex;
+    for (std::size_t l = 1; l < needle.size(); ++l) {
+        const auto it = is_index_.find(needle.substr(0, l));
+        if (it != is_index_.end() && it->second < best) best = it->second;
     }
-    return kNoVertex;
+    for (auto it = is_index_.lower_bound(needle); it != is_index_.end(); ++it) {
+        if (it->first.compare(0, needle.size(), needle) != 0) break;
+        if (it->second < best) best = it->second;
+    }
+    return best;
 }
 
 std::size_t Graph::find_es(const netaddr::Ipv4Prefix& prefix) const {
-    for (std::size_t i = 0; i < v_.size(); ++i) {
-        if (v_[i].kind != NodeKind::Es) continue;
-        if (v_[i].prefix == prefix) return i;
-    }
-    return kNoVertex;
+    const auto it = es_index_.find(std::pair{prefix.network().value(), prefix.length()});
+    return it == es_index_.end() ? kNoVertex : it->second;
 }
 
 std::size_t Graph::add_edge(std::size_t from, std::size_t to, std::uint32_t weight, const void* state) {
@@ -65,22 +88,32 @@ void Spf::compute(const Graph& g, std::size_t root) {
     if (root >= n) return;
     dist_[root] = 0;
 
-    // Pass 1: the distances, by Dijkstra over a settled set. Ties are broken by vertex index,
-    // which makes the order of the relaxations a pure function of the graph.
+    // Pass 1: the distances, by Dijkstra over a settled set, with a binary heap of
+    // (distance, vertex) and lazy deletion. The heap's order is distance first and then vertex
+    // index, which is exactly what the scan over all vertices picked (it kept the lowest index
+    // on a tie), so the sequence of settled vertices -- and therefore `dist_` -- is unchanged;
+    // only the O(V^2) selection is gone (spec 21.7).
     std::vector<bool> settled(n, false);
-    for (std::size_t step = 0; step < n; ++step) {
-        std::size_t best = kNoVertex;
-        for (std::size_t v = 0; v < n; ++v) {
-            if (settled[v] || dist_[v] == kUnreachable) continue;
-            if (best == kNoVertex || dist_[v] < dist_[best]) best = v;
-        }
-        if (best == kNoVertex) break;
+    using HeapItem = std::pair<std::uint64_t, std::size_t>;
+    std::vector<HeapItem> heap;
+    const auto worse = [](const HeapItem& a, const HeapItem& b) { return a > b; };  // a min-heap
+    heap.push_back(HeapItem{0, root});
+    while (!heap.empty()) {
+        std::ranges::pop_heap(heap, worse);
+        const std::size_t best = heap.back().second;
+        const std::uint64_t at = heap.back().first;
+        heap.pop_back();
+        if (settled[best] || at != dist_[best]) continue;  // a stale entry
         settled[best] = true;
         for (const std::size_t ei : g.out_[best]) {
             const Edge& e = g.edge(ei);
             if (g.consider_proc() && !g.consider_proc()(e)) continue;
             const std::uint64_t cand = dist_[best] + e.weight;
-            if (cand < dist_[e.to]) dist_[e.to] = cand;
+            if (cand < dist_[e.to]) {
+                dist_[e.to] = cand;
+                heap.push_back(HeapItem{cand, e.to});
+                std::ranges::push_heap(heap, worse);
+            }
         }
     }
 

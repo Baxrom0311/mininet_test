@@ -29,8 +29,33 @@ const Neighbor* IntfFsm::find_neighbor(const Id& system_id) const {
 }
 
 std::size_t AreaLspDb::find(const Id& lsp_id) const {
-    for (std::size_t i = 0; i < lsps.size(); ++i) {
-        if (Id::compare(lsps[i]->lsp_id, lsp_id, kDefaultIdLen) == 0) return i;
+    // The answer is the LOWEST position whose id matches the needle over the shorter of the two
+    // lengths -- the first match of the model's linear scan (spec 11.2). `lsp_install` keeps the
+    // vector ordered by `compare_with_length`, i.e. length-major and then byte-wise, so the
+    // entries of one length form a contiguous block and the blocks ascend by length. Within a
+    // block the matching entries are contiguous too, because the comparison is over a fixed
+    // number of leading bytes. So: walk the blocks in ascending position order, binary-search
+    // each, and stop at the first block that matches. In practice one length is in use and this
+    // is a single binary search, instead of a scan of the whole database per lookup (spec 21.7).
+    if (lsp_id.empty()) return npos;  // `Id::compare` answers kIncomparable, so nothing matches
+    std::size_t i = 0;
+    while (i < lsps.size()) {
+        const std::size_t len = lsps[i]->lsp_id.len();
+        // The end of this length's block.
+        const auto block_end = std::lower_bound(
+            lsps.begin() + static_cast<std::ptrdiff_t>(i), lsps.end(), len,
+            [](const std::unique_ptr<Pdu>& a, std::size_t l) { return a->lsp_id.len() <= l; });
+        const auto block_begin = lsps.begin() + static_cast<std::ptrdiff_t>(i);
+        // Inside the block every id has the same length, so the model's comparison is over a
+        // fixed `min(len, lsp_id.len())` leading bytes and the block is sorted by them.
+        const auto hit = std::lower_bound(block_begin, block_end, lsp_id,
+                                          [](const std::unique_ptr<Pdu>& a, const Id& b) {
+                                              return Id::compare(a->lsp_id, b, kDefaultIdLen) < 0;
+                                          });
+        if (hit != block_end && Id::compare((*hit)->lsp_id, lsp_id, kDefaultIdLen) == 0) {
+            return static_cast<std::size_t>(hit - lsps.begin());
+        }
+        i = static_cast<std::size_t>(block_end - lsps.begin());
     }
     return npos;
 }
@@ -54,18 +79,34 @@ AreaLspDb* LspDatabase::get(Level level, const std::vector<Id>& areas) {
     return dbs.back().get();
 }
 
+// The table is sorted in DESCENDING prefix order, because the model's comparator swaps its
+// arguments (spec 14.4).
+namespace {
+bool prefix_greater(const netaddr::Ipv4Prefix& a, const netaddr::Ipv4Prefix& b) {
+    if (a.network() != b.network()) return a.network().value() > b.network().value();
+    return a.length() > b.length();
+}
+}  // namespace
+
+// The position of `p` in the table, by binary search on the same order the inserts maintain.
+// A destination appears at most once, so the first candidate is the only one (spec 21.7).
+std::size_t RteTable::index_of_dest(const netaddr::Ipv4Prefix& p) const {
+    const auto it = std::lower_bound(entries.begin(), entries.end(), p,
+                                     [](const std::unique_ptr<RteEntry>& a, const netaddr::Ipv4Prefix& b) {
+                                         return prefix_greater(a->dest, b);
+                                     });
+    if (it == entries.end() || (*it)->dest != p) return npos;
+    return static_cast<std::size_t>(it - entries.begin());
+}
+
 RteEntry* RteTable::find(const netaddr::Ipv4Prefix& p) {
-    for (const std::unique_ptr<RteEntry>& e : entries) {
-        if (e->dest == p) return e.get();
-    }
-    return nullptr;
+    const std::size_t i = index_of_dest(p);
+    return i == npos ? nullptr : entries[i].get();
 }
 
 const RteEntry* RteTable::find(const netaddr::Ipv4Prefix& p) const {
-    for (const std::unique_ptr<RteEntry>& e : entries) {
-        if (e->dest == p) return e.get();
-    }
-    return nullptr;
+    const std::size_t i = index_of_dest(p);
+    return i == npos ? nullptr : entries[i].get();
 }
 
 // ---- the LSP database --------------------------------------------------------------------------
@@ -119,19 +160,34 @@ std::unique_ptr<Pdu> lsp_remove(System& sys, Level level, const Id& lsp_id) {
 std::unique_ptr<Pdu> lsp_install(System& sys, Level level, std::unique_ptr<Pdu> lsp) {
     AreaLspDb* db = lsp_dbase_get(sys, level);
     if (db == nullptr || lsp == nullptr) return nullptr;
-    std::unique_ptr<Pdu> old = lsp_remove(sys, level, lsp->lsp_id);
     lsp->flags_resize(sys.num_interfaces());
     // Insert in (id length, id) order, which is what makes the CSNP range and the merge walk of
     // spec 12.4 well defined.
     const Id id = lsp->lsp_id;
-    auto pos = std::lower_bound(db->lsps.begin(), db->lsps.end(), id,
-                                [](const std::unique_ptr<Pdu>& a, const Id& b) {
-                                    return Id::compare_with_length(a->lsp_id, b) < 0;
-                                });
     const SimTime now = op_sim_time().value_or(SimTime{});
     const IpSupport support = lsp->ip_support;
     const std::uint32_t seq = lsp->sequence_num;
-    db->lsps.insert(pos, std::move(lsp));
+    std::unique_ptr<Pdu> old;
+    const std::size_t at = db->find(id);
+    if (at != AreaLspDb::npos && Id::compare_with_length(db->lsps[at]->lsp_id, id) == 0) {
+        // The entry being replaced has exactly this id, so its sort position is the one it
+        // already occupies: swapping it out in place is the same result as the model's
+        // remove-and-reinsert without the two O(L) vector shuffles. The exact-length test
+        // matters -- a prefix-only match has a different id and a different position, so it
+        // takes the path below (spec 11.1, 21.7).
+        old = std::move(db->lsps[at]);
+        db->lsps[at] = std::move(lsp);
+    } else {
+        if (at != AreaLspDb::npos) {
+            old = std::move(db->lsps[at]);
+            db->lsps.erase(db->lsps.begin() + static_cast<std::ptrdiff_t>(at));
+        }
+        auto pos = std::lower_bound(db->lsps.begin(), db->lsps.end(), id,
+                                    [](const std::unique_ptr<Pdu>& a, const Id& b) {
+                                        return Id::compare_with_length(a->lsp_id, b) < 0;
+                                    });
+        db->lsps.insert(pos, std::move(lsp));
+    }
     invalidate(*db);
     // `last_update_time` advances only for the topologies the LSP's own support covers, so
     // installing a header-only placeholder (whose support is None) advances nothing (spec 14.1).
@@ -162,13 +218,6 @@ std::size_t lsp_count(const System& sys, Level level) {
 
 namespace {
 
-// The table is sorted in DESCENDING prefix order, because the model's comparator swaps its
-// arguments (spec 14.4).
-bool prefix_greater(const netaddr::Ipv4Prefix& a, const netaddr::Ipv4Prefix& b) {
-    if (a.network() != b.network()) return a.network().value() > b.network().value();
-    return a.length() > b.length();
-}
-
 void hops_merge(std::vector<RteNextHop>& into, const std::vector<RteNextHop>& add) {
     for (const RteNextHop& h : add) {
         if (std::find(into.begin(), into.end(), h) == into.end()) into.push_back(h);
@@ -185,9 +234,12 @@ bool route_install(System& sys, RteType type, const netaddr::Ipv4Prefix& dest, s
     RteType type_before = type;
     std::vector<RteNextHop> hops_before;
 
-    for (std::size_t i = 0; i < table.entries.size(); ++i) {
-        RteEntry& found = *table.entries[i];
-        if (found.dest != dest) continue;
+    // The model scans the whole table for the destination; the table is kept sorted, a
+    // destination appears at most once, and the entry this binary search finds is therefore the
+    // same one the scan found (spec 14.4, 21.7).
+    const std::size_t at = table.index_of_dest(dest);
+    if (at != RteTable::npos) {
+        RteEntry& found = *table.entries[at];
         // A numerically smaller route type is better and simply wins (spec 14.4).
         if (static_cast<std::uint8_t>(found.rte_type) < static_cast<std::uint8_t>(type)) {
             found.last_update_time = now;
@@ -215,8 +267,19 @@ bool route_install(System& sys, RteType type, const netaddr::Ipv4Prefix& dest, s
             type_before = found.rte_type;
             hops_before = found.next_hops;
         }
-        table.entries.erase(table.entries.begin() + static_cast<std::ptrdiff_t>(i));
-        break;
+        // The replacement keeps the same destination, so its sort position is the one it
+        // already occupies: the model's erase-and-reinsert is two vector shuffles that cannot
+        // move it (spec 21.7). Overwriting in place leaves the table contents and order
+        // identical. `hops_before` was copied out above, so the assignments below are safe.
+        found.cost = cost;
+        found.rte_type = type;
+        found.last_update_time = now;
+        found.next_hops = next_hops;
+        found.existed_before = existed_before;
+        found.cost_before = cost_before;
+        found.type_before = type_before;
+        found.hops_before = std::move(hops_before);
+        return true;
     }
 
     auto entry = std::make_unique<RteEntry>();
