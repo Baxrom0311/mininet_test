@@ -329,6 +329,24 @@ numbers come from running the binary in this tree, not from memory.
 | `test_determinism.cpp` | the fingerprint invariant over partitions and threads, with cross-partition load |
 | `test_review_fidelity.cpp` | the eight defects the fidelity review of this branch found, each pinned against the reference fact that settles it: the EIFS after an undecodable reception, measured off the air; the indication's `src_addr` and `protocol_type`, direct and relayed; reassembly staleness and the MSDU's restored size; a refused zero threshold; the per-receiver reception-power threshold; `Accept` against the association bit; the whole-frame air-time charge; the backoff statistic's shape; a 1e300 antenna boresight; a zero-length run and a station nobody can hear |
 
+### 6.0 What was actually built and run, and when
+
+Measured on this branch (`sim/wireless-review-fidelity`), 11 December 2026, each build in its own
+fresh directory so the warning count is a from-scratch count and not an incremental one:
+
+| Build | Result |
+|---|---|
+| GCC 14, `-Werror` with ASan and UBSan, from scratch | 752/752 targets, **0 warnings**; `ctest` 30/30 suites pass |
+| Clang, `-Werror` with ASan and UBSan, from scratch | 752/752 targets, **0 warnings**; `ctest` 30/30 suites pass |
+| GCC, `NETLAB_SANITIZE=OFF NETLAB_TSAN=ON`, from scratch | 0 warnings; the wireless suite and the kernel suite both pass with **0 ThreadSanitizer reports** |
+
+`netlab_wireless_tests` itself: 66 cases, 16 166 assertions under GCC, 16 176 under TSAN (the
+difference is the TSAN build's own partition sweep), 190 s under Clang and 366 s under GCC with
+three other builds competing for the machine. The kernel suite under TSAN is 73 cases and
+235 741 assertions. ASan's leak detector is on in the first two rows, and the reassembly test
+deliberately ends a run with fragments still held in a reassembly buffer, so nothing leaks on
+teardown either.
+
 ### 6.1 Saturated throughput against the published analysis
 
 Bianchi's saturation analysis (IEEE JSAC 18(3), 2000, equations 7, 9 and 15) for basic access
