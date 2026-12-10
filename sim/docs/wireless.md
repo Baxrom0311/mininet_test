@@ -336,8 +336,11 @@ Stated as plainly as what is.
 * **No CLI or model-file support.** A wireless scenario has to be built in C++ through
   `WlanBuilder`. There is no `.nlm` node-model support and no CLI verb, so the module cannot yet
   be driven from a scenario file like the `ethernet` or `ip` modules can.
-* **Not compared against the reference simulator.** No run was obtained from the Windows VM, so
-  there is no `validation.md` section for this module and no reference numbers for any statistic.
+* **Not compared against the reference simulator.** A run WAS attempted: three probe requests
+  were queued to the shared Windows VM through `~/bin/winrun` and none was consumed - the
+  queue directory held unprocessed requests from other agents too, so the VM's poller was not
+  running during this session. There is therefore no `validation.md` section for this module and
+  no reference number for any statistic.
   Everything in this document is measured either from this model or from the installed model
   files; the saturation comparison is against a published analysis, not against the reference.
 * **The radio KPs are still stubs.** `op_radio_txch_rxgroup_get/set`, `op_tbl_modulation_get`,
@@ -454,9 +457,12 @@ whose results looked wrong and going back to check.
    partition, so the determinism sweep over partition counts exercises the kernel's parallel
    machinery with non-radio load but never with radio load. Lifting it needs a lookahead bound
    for a medium whose propagation delays change with position - the same problem netmodel has.
-2. **No comparison against the reference simulator.** No VM run was obtained, so no statistic of
-   this module has been compared with the reference's and there is no `validation.md` section for
-   it. Section 6.1's comparison is against a published analysis.
+2. **No comparison against the reference simulator.** No VM run was obtained - the shared VM's
+   poller did not consume any queued request during this session, including requests already
+   waiting from other agents - so no statistic of this module has been compared with the
+   reference's and there is no `validation.md` section for it. Section 6.1's comparison is
+   against a published analysis. This is the largest single gap in the module's evidence and the
+   first thing the next session should attempt.
 3. **Closure is planar range.** `earth_line_of_sight` is a flag nothing reads; there is no
    terrain, diffraction, multipath, fading or shadowing.
 4. **Antenna gain is nearest-neighbour.** No interpolation between tabulated directions.
