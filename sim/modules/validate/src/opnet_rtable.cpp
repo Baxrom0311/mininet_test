@@ -342,4 +342,54 @@ Result<std::size_t> add_rtable_samples(const ValidationCase& c, const RtableRepo
     return added;
 }
 
+Result<std::size_t> add_rtable_time_samples(const ValidationCase& c, const RtableReport& r,
+                                            const RtableTimeMapping& m, ReferenceSet& out) {
+    if (!r.header.case_id.empty() && r.header.case_id != c.id)
+        return fail(Errc::InvalidArgument, "this export was captured for case '" + r.header.case_id +
+                                               "', not for '" + c.id + "'");
+    if (!r.header.has_seed)
+        return fail(Errc::InvalidArgument, "the export carries no #@seed, so its numbers cannot be a replication");
+    if (r.header.snapshot.empty())
+        return fail(Errc::InvalidArgument,
+                    "the export carries no #@snapshot, so which of the case's routing-table "
+                    "snapshots it holds is unknown");
+
+    const std::string want = m.name + " (" + r.header.snapshot + ")";
+    std::size_t added = 0;
+    for (const StatTarget& t : c.stats) {
+        if (!t.derived) continue;
+        if (t.key.name != want) continue;
+        if (!t.key.owner.ends_with(m.owner_suffix))
+            return fail(Errc::InvalidArgument, "statistic owner '" + t.key.owner + "' does not end with '" +
+                                                   m.owner_suffix + "', so its node cannot be named");
+        const std::string node = t.key.owner.substr(0, t.key.owner.size() - m.owner_suffix.size());
+        auto table = r.table_of(node, m.table_name_part);
+        if (!table) return std::unexpected(table.error());
+        double latest = 0;
+        bool found = false;
+        for (const RtableRow& row : (*table)->rows) {
+            const std::string* proto = row.cell(m.proto_column);
+            if (proto == nullptr || *proto != m.proto_value) continue;
+            const std::string* when = row.cell(m.time_column);
+            if (when == nullptr)
+                return fail(Errc::Parse, "a " + m.proto_value + " row of " + node + " has no '" +
+                                             m.time_column + "' cell");
+            auto v = to_double(*when);
+            if (!v)
+                return fail(Errc::Parse, "the '" + m.time_column + "' cell of a " + m.proto_value + " row of " +
+                                             node + " is not a number: '" + *when + "'");
+            if (!found || *v > latest) latest = *v;
+            found = true;
+        }
+        // No route of this protocol at all is not "converged at time 0": there is no install time
+        // to read, and inventing one would drag a timing distribution towards zero.
+        if (!found)
+            return fail(Errc::InvalidArgument, "the table of " + node + " holds no " + m.proto_value +
+                                                   " row, so it has no install time for '" + want + "'");
+        out.add_sample(t.key.to_string(), r.header.seed, latest);
+        ++added;
+    }
+    return added;
+}
+
 }  // namespace netlab::validate

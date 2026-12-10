@@ -53,7 +53,7 @@ meta rtable-command pre-break seed 81001 op_res_to_xml -res NLRIP5-DES-<n>.ot -x
 meta rtable-command pre-break seed 89001 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 89001)
 meta rtable-command pre-break seed 9001 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 9001)
 meta rtable-command pre-break seed 97001 op_res_to_xml -res NLRIP5-DES-<n>.ot -xml <path> (run at -duration 50 -seed 97001)
-meta rtable-channel The routing-table numbers in this file do NOT come from a probe. Every `ip` module of the reference run exports its forwarding table into the run's OT report file when the simulation attribute "IP Routing Table Export/Import" is 1; op_res_to_xml converts that file to XML and netlab-validate parse-rtables reads the DestAddr and RouteMetric cells out of it. A prefix with no row becomes -1. Snapshots in this file: post-break, pre-break. Seeds: 105001 113001 121001 129001 137001 145001 153001 17001 1 25001 33001 41001 49001 57001 65001 73001 81001 89001 9001 97001 105001 113001 121001 129001 137001 145001 153001 17001 1 25001 33001 41001 49001 57001 65001 73001 81001 89001 9001 97001.
+meta rtable-channel The routing-table numbers in this file do NOT come from a probe. Every `ip` module of the reference run exports its forwarding table into the run's OT report file when the simulation attribute "IP Routing Table Export/Import" is 1; op_res_to_xml converts that file to XML and netlab-validate parse-rtables reads the DestAddr and RouteMetric cells out of it. A prefix with no row becomes -1. The install-time numbers, where the case asks for them, are the LATEST InsertTime over that node's RIP-owned rows - the instant its table last changed. Snapshots in this file: post-break, pre-break. Seeds: 105001 113001 121001 129001 137001 145001 153001 17001 1 25001 33001 41001 49001 57001 65001 73001 81001 89001 9001 97001 105001 113001 121001 129001 137001 145001 153001 17001 1 25001 33001 41001 49001 57001 65001 73001 81001 89001 9001 97001.
 
 value "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 70.400000000000006
 sample "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 1 70.400000000000006
@@ -267,6 +267,27 @@ sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 137001 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 145001 3
 sample "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 153001 3
 
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 1 10.576000000000001
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 9001 9.8789999999999996
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 17001 12.112
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 25001 12.715999999999999
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 33001 15.782
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 41001 18.265999999999998
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 49001 14.069000000000001
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 57001 14.484
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 65001 12.635999999999999
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 73001 16.875
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 81001 13.602
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 89001 14.388
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 97001 8.7129999999999992
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 105001 10.090999999999999
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 113001 17.472000000000001
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 121001 9.9570000000000007
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 129001 9.8049999999999997
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 137001 9.6519999999999992
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 145001 14.744999999999999
+sample "r0.ip|Harness.RIP convergence time (pre-break)|last" 153001 15.94
+
 value "r0.rip|RIP.Traffic Received (packets/sec)|sum" 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 1 6
 sample "r0.rip|RIP.Traffic Received (packets/sec)|sum" 9001 6
@@ -479,6 +500,27 @@ sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 137001 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 145001 2
 sample "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 153001 2
 
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 1 9.0129999999999999
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 9001 7.444
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 17001 8.827
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 25001 10.920999999999999
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 33001 11.337
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 41001 13.827999999999999
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 49001 9.3610000000000007
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 57001 10.625999999999999
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 65001 9.7370000000000001
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 73001 12.906000000000001
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 81001 9.8949999999999996
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 89001 10.952
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 97001 7.6619999999999999
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 105001 9.0449999999999999
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 113001 14.039
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 121001 6.8120000000000003
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 129001 8.1959999999999997
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 137001 9.5790000000000006
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 145001 13.561999999999999
+sample "r1.ip|Harness.RIP convergence time (pre-break)|last" 153001 11.648999999999999
+
 value "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 1 12
 sample "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 9001 12
@@ -669,6 +711,27 @@ sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 137001 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 145001 1
 sample "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 153001 1
 
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 1 8.5169999999999995
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 9001 7.0949999999999998
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 17001 6.9420000000000002
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 25001 7.766
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 33001 8.8330000000000002
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 41001 9.9000000000000004
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 49001 6.3310000000000004
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 57001 7.0339999999999998
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 65001 8.1010000000000009
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 73001 9.1679999999999993
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 81001 5.7210000000000001
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 89001 6.3019999999999996
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 97001 7.3689999999999998
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 105001 8.4359999999999999
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 113001 9.5030000000000001
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 121001 9.9570000000000007
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 129001 9.8049999999999997
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 137001 9.6519999999999992
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 145001 9.4990000000000006
+sample "r2.ip|Harness.RIP convergence time (pre-break)|last" 153001 9.8379999999999992
+
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 1 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 9001 -1
 sample "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 17001 -1
@@ -836,6 +899,27 @@ sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 129001 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 137001 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 145001 0
 sample "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 153001 0
+
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 1 9.0129999999999999
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 9001 7.444
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 17001 8.8279999999999994
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 25001 10.920999999999999
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 33001 11.337
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 41001 7.9779999999999998
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 49001 9.3610000000000007
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 57001 10.625999999999999
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 65001 7.1280000000000001
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 73001 8.5120000000000005
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 81001 9.8949999999999996
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 89001 6.2789999999999999
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 97001 7.6619999999999999
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 105001 9.0449999999999999
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 113001 5.4290000000000003
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 121001 13.609
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 129001 12.189
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 137001 12.355
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 145001 13.561999999999999
+sample "r3.ip|Harness.RIP convergence time (pre-break)|last" 153001 11.65
 
 value "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 12
 sample "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 1 12
@@ -1026,6 +1110,27 @@ sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 129001 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 137001 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 145001 0
 sample "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 153001 0
+
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 1 10.515000000000001
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 9001 11.613
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 17001 10.914999999999999
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 25001 12.983000000000001
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 33001 15.904
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 41001 9.9000000000000004
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 49001 12.111000000000001
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 57001 12.493
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 65001 8.1010000000000009
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 73001 9.1679999999999993
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 81001 11.295999999999999
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 89001 6.3019999999999996
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 97001 9.7699999999999996
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 105001 12.971
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 113001 9.5030000000000001
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 121001 17.268999999999998
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 129001 12.577999999999999
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 137001 13.609999999999999
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 145001 16.379000000000001
+sample "r4.ip|Harness.RIP convergence time (pre-break)|last" 153001 15.727
 
 value "r4.rip|RIP.Traffic Received (packets/sec)|sum" 6
 sample "r4.rip|RIP.Traffic Received (packets/sec)|sum" 1 6

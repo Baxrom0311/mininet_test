@@ -10,6 +10,9 @@
 // interface with the reference model's own defaults, one link broken mid-run, and the converged
 // routing tables plus the steady-state RIP traffic compared against the same scenario in the
 // reference simulator. See `sim/validation/cases/rip-convergence.md`.
+#include <string>
+#include <string_view>
+
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/runner.hpp"
 
@@ -33,6 +36,16 @@ std::string rip_fib_metric_key(std::size_t router, std::size_t link, bool pre_br
 // The dotted prefix of link `link` (1-based): 192.0.<link-1>.0/24. The reference numbers its
 // links from zero; see dotted() in case_rip_convergence.cpp.
 std::string rip_link_prefix(std::size_t link);
+
+// The one statistic of this case that is NOT exact: the instant a router's table reached the
+// converged state, i.e. the latest install time over the routes RIP owns in it. It is random on
+// both sides and the two simulators share no random stream, so it is compared as a distribution
+// over the seeds and not seed by seed. The name is shared with the reference-side mapping
+// (RtableTimeMapping in netlab/validate/opnet_rtable.hpp), which reads the same reduction out of
+// the reference's own `InsertTime` column; the snapshot tag in it is what ties the two together.
+inline constexpr std::string_view kRipConvergenceTimeStat = "Harness.RIP convergence time (pre-break)";
+// Its statistic key for router `router`.
+std::string rip_convergence_time_key(std::size_t router);
 
 // What a missing route reads as. It has to be a number, because the harness compares numbers, and
 // it has to be outside the metric range 0..15 so that "no route" can never be confused with a

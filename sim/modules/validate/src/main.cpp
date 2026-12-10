@@ -582,6 +582,15 @@ int cmd_parse_rtables(const std::vector<std::string>& args) {
     }
 
     const RtableMapping mapping;
+    const RtableTimeMapping time_mapping;
+    // A case may declare install-time statistics for one snapshot only, so a file that matches
+    // none of them is not an error - but a case that declares them and matches none in ANY file
+    // is: that is a renamed snapshot tag or a capture of the wrong runs, and adding nothing
+    // silently would read as success.
+    const bool wants_times = std::any_of(c->stats.begin(), c->stats.end(), [&](const StatTarget& t) {
+        return t.derived && t.key.name.starts_with(time_mapping.name + " (");
+    });
+    std::size_t time_samples = 0;
     std::size_t added = 0;
     std::vector<std::string> snapshots, seeds;
     for (const auto& f : files) {
@@ -590,12 +599,23 @@ int cmd_parse_rtables(const std::vector<std::string>& args) {
         auto n = add_rtable_samples(*c, *r, mapping, ref);
         if (!n) return die(n.error());
         added += *n;
+        auto tn = add_rtable_time_samples(*c, *r, time_mapping, ref);
+        if (!tn) return die(tn.error());
+        added += *tn;
+        time_samples += *tn;
         if (std::find(snapshots.begin(), snapshots.end(), r->header.snapshot) == snapshots.end())
             snapshots.push_back(r->header.snapshot);
         seeds.push_back(std::to_string(r->header.seed));
         ref.meta.emplace_back("rtable-command " + r->header.snapshot + " seed " +
                                   std::to_string(r->header.seed),
                               r->header.command.empty() ? std::string("(not recorded)") : r->header.command);
+    }
+    if (wants_times && time_samples == 0) {
+        std::fprintf(stderr,
+                     "netlab-validate: case '%s' declares '%s (...)' statistics but not one of the %zu "
+                     "exports holds a snapshot they name\n",
+                     case_id.c_str(), time_mapping.name.c_str(), files.size());
+        return 1;
     }
     std::string snaps;
     for (const auto& sn : snapshots) snaps += (snaps.empty() ? "" : ", ") + sn;
@@ -607,7 +627,9 @@ int cmd_parse_rtables(const std::vector<std::string>& args) {
                           "report file when the simulation attribute \"IP Routing Table Export/Import\" "
                           "is 1; op_res_to_xml converts that file to XML and netlab-validate "
                           "parse-rtables reads the DestAddr and RouteMetric cells out of it. A prefix "
-                          "with no row becomes -1. Snapshots in this file: " + snaps +
+                          "with no row becomes -1. The install-time numbers, where the case asks for "
+                          "them, are the LATEST InsertTime over that node's RIP-owned rows - the "
+                          "instant its table last changed. Snapshots in this file: " + snaps +
                               ". Seeds: " + seedlist + ".");
     if (auto r = save_reference(ref, out); !r) return die(r.error());
     std::printf("wrote %s (%zu statistics, %zu samples added from %zu exports)\n", out.string().c_str(),

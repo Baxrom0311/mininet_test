@@ -92,6 +92,10 @@ StatTarget derived_stat(std::string owner, std::string name, Reduction red, std:
 
 std::string rip_link_prefix(std::size_t link) { return dotted(link, 0) + "/24"; }
 
+std::string rip_convergence_time_key(std::size_t router) {
+    return "r" + std::to_string(router) + ".ip|" + std::string(kRipConvergenceTimeStat) + "|last";
+}
+
 std::string rip_fib_metric_key(std::size_t router, std::size_t link, bool pre_break) {
     return "r" + std::to_string(router) + ".ip|Harness.FIB metric " + rip_link_prefix(link) + " (" +
            (pre_break ? "pre-break" : "post-break") + ")|last";
@@ -218,6 +222,29 @@ std::vector<double> fib_metrics(process::Network& net, process::ObjId ip_module,
     return out;
 }
 
+// The instant router `ip_module`'s table last changed: the latest install time over the routes
+// RIP owns. It is the same quantity the reference's own `InsertTime` column gives, reduced the
+// same way (sim/modules/validate/include/netlab/validate/opnet_rtable.hpp, RtableTimeMapping).
+// The only prefixes RIP can own here are the link prefixes, so looking those up is the whole
+// table. Returns a negative value when the router owns no RIP route at all, which the caller must
+// refuse rather than report as 0.
+double fib_rip_convergence_time(process::Network& net, process::ObjId ip_module, std::size_t routers) {
+    const process::ProcessorModule* m = net.module(ip_module);
+    if (m == nullptr) return -1.0;
+    const auto* md = static_cast<const ip::ModuleData*>(m->modmem());
+    if (md == nullptr) return -1.0;
+    double latest = -1.0;
+    for (std::size_t link = 1; link <= routers - 1; ++link) {
+        const auto prefix = netaddr::Ipv4Prefix::parse(rip_link_prefix(link));
+        if (!prefix) continue;
+        const ip::RouteEntry* e = md->fib.find(*prefix);
+        if (e == nullptr || e->proto != ip::RouteProto::Rip) continue;
+        const double t = e->insert_time.seconds();
+        if (t > latest) latest = t;
+    }
+    return latest;
+}
+
 }  // namespace
 
 Result<RunOutcome> run_rip_convergence(const RunRequest& rq) {
@@ -322,7 +349,17 @@ Result<RunOutcome> run_rip_convergence(const RunRequest& rq) {
     if (auto r = net.run_until(SimTime::from_seconds(snapshot), false); !r)
         return fail(Errc::Run, "the RIP run was refused by the engine before the snapshot");
     std::vector<std::vector<double>> pre(routers);
-    for (std::size_t i = 0; i < routers; ++i) pre[i] = fib_metrics(net, ip_mod[i], routers);
+    std::vector<double> converged_at(routers, -1.0);
+    for (std::size_t i = 0; i < routers; ++i) {
+        pre[i] = fib_metrics(net, ip_mod[i], routers);
+        converged_at[i] = fib_rip_convergence_time(net, ip_mod[i], routers);
+        // Every router in a line of three or more learns at least one route, so no RIP route at
+        // the snapshot means the run did not converge at all - a failure to report, not a zero to
+        // average into a timing distribution (the reference side refuses the same case).
+        if (converged_at[i] < 0.0)
+            return fail(Errc::Run, "router r" + std::to_string(i) + " holds no RIP route at the " +
+                                       "pre-break snapshot, so it never converged");
+    }
 
     if (auto r = net.run_until(SimTime::from_seconds(c.duration_s), true); !r)
         return fail(Errc::Run, "the RIP run was refused by the engine");
@@ -348,11 +385,13 @@ Result<RunOutcome> run_rip_convergence(const RunRequest& rq) {
     // model occupies one partition however many are requested.
     out.partitions = 1;
     out.threads = rq.threads == 0 ? 1u : rq.threads;
-    for (std::size_t i = 0; i < routers; ++i)
+    for (std::size_t i = 0; i < routers; ++i) {
         for (std::size_t link = 1; link <= routers - 1; ++link) {
             out.derived[rip_fib_metric_key(i, link, true)] = pre[i][link];
             out.derived[rip_fib_metric_key(i, link, false)] = post[i][link];
         }
+        out.derived[rip_convergence_time_key(i)] = converged_at[i];
+    }
     return out;
 }
 
@@ -500,6 +539,38 @@ ValidationCase rip_convergence_case() {
                         rip_link_prefix(link),
                     "hops", EquivalenceBand{.absolute = 1e-9}, buf));
             }
+
+    // The one comparison of this case that is statistical rather than exact: WHEN each router's
+    // table reached the converged state, read on both sides as the latest install time over the
+    // routes RIP owns in the pre-break table. It is random on both sides - a start time drawn
+    // from uniform(5, 10) per router, plus one uniform(1, 5) triggered-update delay per hop the
+    // news travels - and the two simulators share no random stream, so seed 1 means nothing in
+    // common and only the DISTRIBUTION the twenty seeds sample can be compared.
+    //
+    // The band, sized from the measured spread of the REFERENCE side alone and written down
+    // before our own numbers were looked at (MEASURED 2026-12-10, 20 seeds): the per-router
+    // standard deviation runs from 1.38 s (r2, the middle router, which hears from both sides)
+    // to 2.92 s (r0, three hops from the far end), and the means from 8.29 s to 13.09 s. With
+    // n = 20 per side the 95% confidence interval of a difference of means is about
+    // t * sqrt(2) * sd / sqrt(20) = 2.02 * 1.414 * 2.92 / 4.47 = 1.87 s wide at the worst router,
+    // so a band below that could never conclude equivalence however well the two agreed - the
+    // case would be inconclusive by construction. 2.5 s is 1.34 x that figure, and half the 5 s
+    // width of the start-time window that generates the spread in the first place. It is a weak
+    // claim and says so: it can detect a mean that is off by more than half an update-start
+    // window, and nothing finer.
+    for (std::size_t i = 0; i < routers; ++i) {
+        std::snprintf(buf, sizeof buf,
+                      "no closed form: the sum of a uniform(5, 10) start and one uniform(1, 5) "
+                      "triggered-update delay per hop. Compared as a distribution over the 20 "
+                      "seeds, not seed by seed. Reference side: the latest InsertTime over r%zu's "
+                      "RIP rows in the OT forwarding-table export at the 50 s snapshot; our side: "
+                      "the same reduction over our own FIB's insert times.",
+                      i);
+        c.stats.push_back(derived_stat("r" + std::to_string(i) + ".ip",
+                                       std::string(kRipConvergenceTimeStat), Reduction::Last,
+                                       "r" + std::to_string(i) + " converged at", "s",
+                                       EquivalenceBand{.absolute = 2.5}, buf));
+    }
 
     c.opnet_scenario = "NLRIP5";
     c.opnet_probe = "NLRIP5";

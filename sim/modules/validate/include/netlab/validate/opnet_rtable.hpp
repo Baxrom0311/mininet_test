@@ -123,4 +123,44 @@ struct RtableMapping {
 Result<std::size_t> add_rtable_samples(const ValidationCase& c, const RtableReport& r,
                                        const RtableMapping& m, ReferenceSet& out);
 
+// The second thing the OT report can answer, and the only timing the reference publishes about a
+// routing table: WHEN each route was installed. One statistic per node rather than per prefix -
+// the latest install time over the rows a given protocol owns, which is the instant that node's
+// table last changed, i.e. the instant it reached the converged state the snapshot shows.
+//
+// This is a DISTRIBUTIONAL comparison and not an exact one. The instant is random on both sides
+// (each router starts its update chain at a time drawn from a continuous distribution, and every
+// triggered update adds another draw), the two simulators do not share a random number stream,
+// and nothing makes seed 1 mean the same thing on both. What can be compared is the distribution
+// the seeds sample - which is why the case has to declare a band sized from the measured spread.
+struct RtableTimeMapping {
+    // The statistic owner of node `r0` is "r0" + owner_suffix.
+    std::string owner_suffix = ".ip";
+    // A statistic this mapping understands is named exactly "<name><tail>", where the tail is
+    // " (<snapshot>)" - there is one such statistic per node, not one per prefix.
+    std::string name = "Harness.RIP convergence time";
+    std::string table_name_part = "IP Forwarding Table";
+    // Which rows count, and which cell of them is read.
+    std::string proto_column = "SrcProto";
+    std::string proto_value = "RIP";
+    std::string time_column = "InsertTime";
+};
+
+// Adds one sample per matching derived statistic of `c`, as `add_rtable_samples` does.
+//
+// It returns 0 WITHOUT an error when the case declares no such statistic for this report's
+// snapshot: a case may well capture two snapshots and ask for an install time from only one of
+// them (after a partition, a router can hold no route of the protocol at all, and then there is
+// no install time to read - not a zero). The caller is what must notice that a case declaring
+// these statistics never matched any file; `parse-rtables` does.
+//
+// What it refuses rather than guesses:
+//  * a report whose `#@case` is not `c.id`, or that carries no seed or no snapshot tag;
+//  * a statistic whose node has no table in the report;
+//  * a time cell that is not a number;
+//  * a node whose table holds NO row of the protocol, which has no install time at all. Reading
+//    that as 0 would put a converged-at-the-start outlier into a timing distribution.
+Result<std::size_t> add_rtable_time_samples(const ValidationCase& c, const RtableReport& r,
+                                            const RtableTimeMapping& m, ReferenceSet& out);
+
 }  // namespace netlab::validate
