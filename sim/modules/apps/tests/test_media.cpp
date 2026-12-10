@@ -237,6 +237,32 @@ TEST_CASE("video conferencing: frame rate, frame size and segmentation", "[media
     for (double v : e2e) CHECK(v >= 0.001);
 }
 
+TEST_CASE("video conferencing: the called party's frames are the INCOMING size", "[media][video]") {
+    // The two directions of a video conference are configured by two different fields, and which
+    // one drives the called party matters outside this module: the `udp-app-throughput` validation
+    // case switches its reverse stream off through the incoming parameters, and issue A-V1 in
+    // sim/docs/apps.md is about a value written there. A symmetric configuration (which every
+    // other test here uses) cannot tell the two fields apart, so this one is asymmetric.
+    AppDefinition app = video_app("vconf", "constant (0.1)", "constant (1000)");
+    app.video.incoming_frame_size = "constant (500)";
+    AppScenario sc(media_options(app, 1.0));
+    sc.run(200);
+    CHECK(sc.net().errors().empty());
+    int calling_1000 = 0, calling_500 = 0, called_500 = 0, called_1000 = 0;
+    for (double v : sc.values(sc.client.app, "Video Calling Party.Traffic Sent (bytes/sec)", 0)) {
+        if (v == 1000) ++calling_1000;
+        if (v == 500) ++calling_500;
+    }
+    for (double v : sc.values(sc.server.app, "Video Called Party.Traffic Sent (bytes/sec)", 0)) {
+        if (v == 500) ++called_500;
+        if (v == 1000) ++called_1000;
+    }
+    CHECK(calling_1000 >= 9);
+    CHECK(called_500 >= 8);
+    CHECK(calling_500 == 0);
+    CHECK(called_1000 == 0);
+}
+
 TEST_CASE("video signalling: the SETUP is 64 bits and the CONNECT 512 bits", "[media][video]") {
     // acceptance test 29c
     AppScenario sc(media_options(video_app("vconf", "constant (0.1)", "constant (1000)"), 0.5));
