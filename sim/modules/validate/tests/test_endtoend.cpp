@@ -488,6 +488,32 @@ TEST_CASE("the numbers are identical for 1/2/4 partitions and 1/2/4/8 threads", 
         INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
         CHECK(r.has_value());
     }
+    SECTION("the TCP bulk transfer, the one case compared against the reference simulator") {
+        // Six of this case's eight verdicts take the exact `|d| <= band` branch, and that branch
+        // rests on our side giving the same number on every run - a claim about the engine as
+        // much as about the tcp module (CONTRACT.md: same seed => bit-identical results,
+        // independent of the thread count). Nothing in ctest checked it for this case until the
+        // review of 2026-12-10 pointed out that the case had been removed from this test when it
+        // stopped being the pending example; `netlab-validate determinism tcp-transfer` checked
+        // it by hand and reported six effective configurations identical.
+        //
+        // Two seeds are enough, because this case is deterministic BY CONSTRUCTION - no loss, no
+        // random sizes, a fixed start time - so here a seed is a repetition and the
+        // configuration is the variable. Its duration and warmup are left alone, unlike the
+        // other sections': the transfer needs the whole 15 s window, and the runner refuses a
+        // run in which the transfer did not complete exactly once.
+        ValidationCase c = shipped(cat, "tcp-transfer");
+        c.seeds = {1, 9001};
+        auto r = check_determinism(c, builtin_runners(), options("det-tcp", shipped_reference_root()),
+                                   {{1, 1}, {2, 2}, {2, 8}});
+        INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
+        REQUIRE(r.has_value());
+        // Two nodes and one link, so the second partition really is occupied and the comparison
+        // crosses it; the statistics compared against the reference come out of both.
+        CHECK(r->max_partitions == 2);
+        CHECK(r->duplicates == 0);
+        CHECK(r->configurations == std::vector<std::string>{"1p/1t", "2p/2t", "2p/8t"});
+    }
     SECTION("the report names the configurations that really ran, not the ones requested") {
         // The coax case cannot be cut: its medium and every tap must share a partition, so all
         // seven requested configurations collapse onto four effective ones (1p with 1/2/4/8
