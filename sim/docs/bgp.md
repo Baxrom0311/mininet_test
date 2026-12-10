@@ -110,7 +110,7 @@ One structural divergence remains, with no protocol effect:
 
 ## Tests
 
-`netlab_bgp_tests`, 187 cases. Every acceptance test of spec 20 has one except test 75, the
+`netlab_bgp_tests`, 188 cases. Every acceptance test of spec 20 has one except test 75, the
 run against the real simulator (an open item).
 
 | File | Covers |
@@ -263,28 +263,39 @@ recovery interrupt posted at exactly the start time always loses the event-order
   member from the `tcp` module's own constant, with static_asserts.
 * **`BGP_START` accepted a recovery interrupt at exactly the start time**, where the reference
   requires strictly later.
+* **A message that arrived while the node was down stayed queued on the stream.** The reference
+  pulls it off, destroys it and writes the "packet being ignored" log entry; ours ignored the
+  stream interrupt, so the packet was handed to the FSM as if it were fresh once the node was
+  back, with the ICI of a connection that no longer existed. An IGP route indication in that state
+  was ignored too, and its payload leaked.
+* **`bgp_node_recovery_handle` was missing most of its body** (see below): it restarted every
+  connection whatever state it was in, left the stale transport id and learned BGP identifier in
+  place, never set `locally_initiated`, and poked the children with a scheduled process interrupt
+  instead of invoking them inside the recovery-wait event.
 * **Four route-table paths were quadratic** inside a single event: the initial table dump inserted
   every route at Adj-RIB-Out position 0 (1974 ms -> 131 ms for an 8000-prefix dump), the two
   hand-off drains erased the head of a vector per route (2222 ms -> 16 ms), and
   `all_exchanged_rte_withdraw` did it twice over (2491 ms -> 1 ms). All four are linear now, with
   the same contents and the same order.
 
-### A model limitation this exposed
+### A "model limitation" that turned out to be ours
 
-Chain the guards together and a session can stay down for good after a node failure:
+An earlier round of this module recorded, as the reference's behaviour, that a session can stay
+down for good after a node failure: the original collision reaps each end's **configured** (locally
+initiated) record (spec 3.7), so both ends hold only the record the *peer* opened; the catch-all
+teardown branch of spec 4.4 arms no Restart timer for such a record; and the periodic scan
+re-connects only from the initiating side (spec 12.4). The chain is real, but its conclusion was
+not, because the port's `bgp_node_recovery_handle` was missing most of its body. The reference's
+version walks the connection list and, for every connection **in `Idle`**, resets the transport
+connection id and the learned BGP identifier and **sets `locally_initiated`** -- its own stated
+reason being that a collision occurring afterwards would otherwise resolve against that record --
+before invoking the child directly. With that, the recovered node's record opens actively and the
+session comes back; the `3.8 a node failure ...` test now follows it all the way to a
+re-established session with both prefixes back in the Loc-RIB.
 
-* the original connection collision reaps each end's **configured** (locally initiated) record
-  (spec 3.7), so both ends are left holding only the record the *peer* opened;
-* when the recovered node re-opens, the peer — whose own session is still established — closes the
-  new connection as a duplicate, which records `Cease`, and the catch-all teardown branch of
-  spec 4.4 arms **no** Restart timer;
-* the periodic scan re-connects only from the initiating side (spec 12.4), so it skips a
-  peer-initiated record for ever.
-
-The `3.8 a node failure ...` test asserts exactly that chain, so the behaviour is pinned rather
-than hidden. It is the reference model's behaviour, not an artefact of this port: every step of the
-chain was read in the reference sources. If a future version wants sessions to recover, the fix
-belongs in the collision path (keep the configured record) and should be a `Deviations` flag.
+Ours restarted every connection whatever state it was in, left the stale transport id and BGP
+identifier in place, never set `locally_initiated`, and poked the children with a scheduled process
+interrupt instead of invoking them inside the recovery-wait event.
 
 ## Open items
 

@@ -850,6 +850,22 @@ void Bgp::node_failure_enter() {
     if (rt_ == nullptr) return;
     const IntrptType t = op_intrpt_type().value_or(IntrptType::Invalid);
     const SimTime now = op_sim_time().value_or(SimTime{});
+    if (t == IntrptType::Stream) {
+        // A message that was already in flight when the node went down. It is pulled off the
+        // stream and destroyed, with a log entry: leaving it queued would hand it to the FSM as
+        // if it were fresh once the node is back, with the wrong ICI (3.8).
+        if (auto pk = op_pk_get(op_intrpt_strm().value_or(0))) message_destroy(*pk);
+        rt_->local.log(LogKind::PktBeingIgnored, "received while the node is down");
+        return;
+    }
+    if (ip_rte_ind()) {
+        // An IGP route indication while the node is down is accepted exactly as in `Active`: the
+        // reference's own note is that the Loc-RIB holds nothing but this router's own routes
+        // here, so the decision process cannot reject it -- and the indication's payload has to
+        // be freed either way (3.8).
+        ext_rte_ind_active();
+        return;
+    }
     if (t == IntrptType::Fail) {
         // The whole body runs only on the FIRST failure (3.8). A second one, while the speaker is
         // still waiting out the first, only cancels the pending recovery-wait event: without that
@@ -903,15 +919,26 @@ void Bgp::node_failure_ribs_purge() {
     }
 }
 
+// 3.8: the RESTART transition's own executive. Only an `Idle` connection is restarted, and each
+// one is given a fresh identity first: no transport, no learned BGP identifier, and
+// `locally_initiated` set -- the reference's reason for that last one is that a collision which
+// happens afterwards would otherwise resolve against this record for ever. The child is invoked
+// DIRECTLY, inside the recovery-wait interrupt, so its own `RECOVERY` condition sees that
+// interrupt's type and code (4.1).
 void Bgp::node_recovery_handle() {
     if (rt_ == nullptr) return;
     rt_->state = SpeakerState::Active;
     failure_time_.reset();
     passive_transport_conn_open();
     for (const ConnInfoPtr& c : rt_->local.conn_list) {
+        if (c->bgp_connection_state != ConnState::Idle) continue;
         if (!c->bgp_connection_prohandle.valid()) continue;
-        (void)op_intrpt_schedule_process(c->bgp_connection_prohandle, op_sim_time().value_or(SimTime{}),
-                                         BGPC_RECOVERY_WAIT_EXPIRY);
+        c->tcp_connection_id = -1;
+        c->tcp_local_key = -1;
+        c->transport_gone = false;
+        c->neighbor_bgp_id = netaddr::Ipv4Address{};
+        c->locally_initiated = true;
+        (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
     }
 }
 

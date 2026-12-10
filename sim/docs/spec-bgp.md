@@ -753,7 +753,18 @@ The exit executives decide what the interrupt means:
 - `NODE_FAILURE` (the node fails again while the wait is pending) cancels that event if it is still
   valid, and **leaves `failure_time` alone** -- the reference says so explicitly. Without the
   cancel the pending event would pull the speaker back to `Active` while the node is down.
-- `RESTART` re-opens the passive TCP listen and resets `failure_time = 0.0`.
+- `RESTART` re-opens the passive TCP listen and resets `failure_time = 0.0`. The transition itself
+  runs `bgp_node_recovery_handle()`, which walks the connection list and, for every connection
+  whose state is `Idle`:
+  - resets `tcp_connection_id` to `TCPC_CONN_ID_UNSPEC` and `neighbor_bgp_id` to the default
+    address, so a fresh transport and a fresh identity are negotiated;
+  - sets `locally_initiated = TRUE` -- the reference gives its reason: a connection collision after
+    the recovery would otherwise resolve against this record. This is also what lets a record that
+    the *peer* originally opened re-open at all (see §12.4);
+  - invokes the child **directly**, inside the recovery-wait interrupt, so the child's `RECOVERY`
+    condition sees that interrupt's own type and code.
+
+  **VERIFIED** `[bgp.c]` `bgp_node_recovery_handle`, read in full.
 - a stream interrupt pulls the packet off the stream, destroys it and writes the
   "packet being ignored" log entry; `IP_RTE_IND` is handled with the state argument
   `BgpC_State_Node_Failure`.
@@ -2910,11 +2921,13 @@ The two conditions worth spelling out, because they decide whether a session eve
   itself put the speaker back into `Active`, so a scan that ran in between would re-open sessions
   the node cannot yet serve.
 
-Together with §3.7 (the collision loser is reaped) that has a consequence a port should know
-about: after a connection collision each end is left holding only the record the *peer* opened, so
-neither the Restart timer (armed only when `locally_initiated`, §4.4) nor the scan will ever
-re-open it, and a node-failure/recovery cycle on such a session leaves it down. Recorded as a
-model limitation in `sim/docs/bgp.md`.
+Together with §3.7 (the collision loser is reaped) that has a consequence a port should know about:
+after a connection collision each end is left holding only the record the *peer* opened, and neither
+the Restart timer (armed only when `locally_initiated`, §4.4) nor the scan will re-open such a
+record. What rescues it is `bgp_node_recovery_handle` (§3.8), which marks every `Idle` connection
+`locally_initiated` on the way out of `Node failure` -- so the rule to carry over is that a
+peer-initiated record is skipped by the Restart timer and the scan *until a node recovery turns it
+into a locally initiated one*.
 
 The metric part propagates with `BGPC_REDIST_ROUTE_PEER_ID` (−2): the scan feeds its routes in
 exactly as redistribution does, on the grounds that it is a narrower case of the same thing.

@@ -553,31 +553,27 @@ TEST_CASE("3.8 a node failure takes every session down and a recovery brings the
     REQUIRE(net.run(106.0, false));
     CHECK(r1->state == SpeakerState::Active);
     CHECK(child->active_opens() == 1);
+    // The record the recovery restarted is the one the PEER opened before the failure (the
+    // collision of 3.7 reaped this node's own configured record). `bgp_node_recovery_handle`
+    // gives every Idle connection a fresh identity -- no transport, no learned BGP identifier --
+    // and marks it locally initiated, which is what lets it open at all and what keeps a later
+    // collision from resolving against it for ever (3.8).
+    const ConnInfoPtr& restarted = r1->local.conn_list.front();
+    CHECK(restarted->locally_initiated);
 
+    // And the session comes back and stays up.
     REQUIRE(net.run(600.0));
     CHECK(r1->state == SpeakerState::Active);
-    REQUIRE(r1->local.conn_list.size() == 1);
-    const ConnInfoPtr& after = r1->local.conn_list.front();
-    child = net.child("r1", "10.0.0.2");
-    REQUIRE(child != nullptr);
-
-    // And then the session stays down, which is this model's behaviour rather than a defect of
-    // the port. The chain of guards that produces it:
-    //   * the original collision reaped each side's CONFIGURED (locally initiated) record (3.7),
-    //     leaving both ends holding only the record the PEER opened;
-    //   * the peer answers the recovered node's new open by closing it as a duplicate of its own
-    //     still-established session, which records `Cease` -- and the catch-all teardown branch
-    //     of 4.4 arms no Restart timer;
-    //   * the periodic scan re-connects an Idle session only from the initiating side (12.4),
-    //     so it skips a peer-initiated record for ever.
-    // Recorded as a model limitation in sim/docs/bgp.md.
-    CHECK_FALSE(after->locally_initiated);
-    CHECK(after->error_code == ErrorCode::Cease);
-    CHECK_FALSE(child->restart_timer_set());
-    CHECK(net.established("r1") == 0);
+    CHECK(net.established("r1") == 1);
+    LocalSystemInfo* l1 = &r1->local;
+    REQUIRE(l1->loc_rib.size() == 2);  // its own prefix and the peer's, re-advertised
+    CHECK(find(*l1, "192.168.0.0/16") != nullptr);
+    CHECK(find(*l1, "172.16.0.0/16") != nullptr);
     SpeakerRuntime* r2 = net.speaker("r2");
     REQUIRE(r2 != nullptr);
-    CHECK(r2->scan_passes > 0);  // the scan did run, and deliberately did nothing
+    CHECK(net.established("r2") == 1);
+    CHECK(r2->scan_passes > 0);
+    CHECK(net.net().errors().empty());
 }
 
 TEST_CASE("a four-router line converges one hop per link delay, with a hand-computed time") {
@@ -871,5 +867,31 @@ TEST_CASE("12.4 a quiet FIB means the scan does nothing at all") {
     REQUIRE(net.run(400.0));
     CHECK(r1->scan_bodies > bodies_before);
     CHECK(r1->scan_passes > passes_quiet);
+    CHECK(net.net().errors().empty());
+}
+
+TEST_CASE("3.8 a message that arrives while the node is down is destroyed and logged") {
+    // The reference's Node failure exit executives pull a stream interrupt's packet off the
+    // stream, destroy it and write the "packet being ignored" log entry. Leaving it queued would
+    // hand it to the FSM as if it were fresh once the node is back, with the ICI of a connection
+    // that no longer exists.
+    BgpNet net;
+    BgpSetup s = speaker_setup(65001, {"192.168.0.0/16"});
+    s.config.router.start_time = 1.0;
+    s.config.neighbors.push_back(peer_row("10.0.0.2", 65002));
+    net.add("r1", "10.0.0.1", std::move(s));
+    net.add_injector("r1");
+    HalfClosedInjector::at() = 40.0;  // while the node is down
+    HalfClosedInjector::claim_conn_id() = 4242;
+    net.wake_all();
+    REQUIRE(net.run(30.0, /*final=*/false));
+    SpeakerRuntime* rt = net.speaker("r1");
+    REQUIRE(rt != nullptr);
+    REQUIRE(net.net().fail(net.node("r1").node, SimTime::from_seconds(35.0)));
+    REQUIRE(net.run(50.0));
+    CHECK(rt->state == SpeakerState::NodeFailure);
+    const auto ignored = std::count_if(rt->local.logs.begin(), rt->local.logs.end(),
+                                       [](const LogEntry& e) { return e.kind == LogKind::PktBeingIgnored; });
+    CHECK(ignored == 1);
     CHECK(net.net().errors().empty());
 }
