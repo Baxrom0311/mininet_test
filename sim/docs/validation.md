@@ -376,15 +376,19 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**Eight of the eleven cases are now compared against the real reference simulator** (all
+**Nine of the eleven cases are now compared against the real reference simulator** (all
 2026-12-10): `eth-coax-bus-csmacd`, the first in the project, `eth-switched-lan`,
 `eth-coax-collisions`, `ip-forward-chain` (section 14), `udp-app-throughput` (section 15),
-`tcp-transfer`, `rip-convergence` (section 16) and `ospf-convergence` (section 17). Each one's
+`tcp-transfer`, `rip-convergence` (section 16), `ospf-convergence` (section 17) and
+`aloha-bus-collisions` (section 18). Each one's
 reference numbers come from runs of a scenario that exists on the reference side, built by an EMA
-program rather than by hand (section 13) - ten runs each, twenty for the loaded coax case and sixty
-for the RIP case (section 12.2 measures why twenty was not enough for its five distributional
-comparisons). Seven of the eight agree on every compared statistic; the loaded coax case does not,
-and that disagreement (E-V6) is the most valuable thing these captures have produced.
+program rather than by hand (section 13) - ten runs each, twenty for the loaded coax case,
+twenty-four for the ALOHA bus and sixty for the RIP case (section 12.2 measures why twenty was not
+enough for its five distributional comparisons). Eight of the nine agree on every compared
+statistic; the loaded coax case does not, and that disagreement (E-V6) is the most valuable thing
+these captures have produced. `aloha-bus-collisions` (section 18) is the case that bounded it: the
+same medium with the deference machinery taken out of the picture agrees on all twelve, which is
+what confines E-V6 to deference.
 
 `rip-convergence` is the first comparison in the project that is about a *protocol's decisions*
 rather than a link's arithmetic: 60 of its 72 compared numbers are metrics in a forwarding table,
@@ -1181,13 +1185,14 @@ list over seven requested configurations, which is why every determinism gate li
 
 ## 11. Known gaps
 
-* Two of the eleven ready cases still have no `opnet.ref`: `aloha-bus-collisions`,
+* **Two of the eleven ready cases still have no `opnet.ref`**, and they are now only
+  `ptp-link-throughput-delay` and `mm1-queue`. The other nine - `aloha-bus-collisions`,
   `eth-coax-bus-csmacd`, `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`,
-  `ospf-convergence`, `rip-convergence`, `tcp-transfer` and `udp-app-throughput` are compared
-  against the reference simulator, `ptp-link-throughput-delay` and `mm1-queue` are not. Nothing
-  blocks them that blocked the coax case - the scenario builder route of section 13 applies to
-  both - but each needs its own scenario written, and both need the reference-side statistic names
-  confirmed first (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
+  `ospf-convergence`, `rip-convergence`, `tcp-transfer` and `udp-app-throughput` - are compared
+  against the reference simulator. Nothing blocks the two that blocked the coax case - the
+  scenario-builder route of section 13 applies to both - but each needs its own scenario written,
+  and both need the reference-side statistic names confirmed first (`Traffic Sink.*` is attested,
+  the link throughput's direction suffix is not).
 * **The TCP comparison covers one operating point only, and it is the lossless one.** Fast
   retransmit, fast recovery, the RTO timer, SACK and the whole duplicate-acknowledgement path are
   untouched by it: nothing is lost, so neither side writes a single `TCP.Retransmission Count`

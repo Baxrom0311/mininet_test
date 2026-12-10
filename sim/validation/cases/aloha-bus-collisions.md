@@ -44,13 +44,50 @@ Three properties, each checked rather than assumed:
   rule and matters only at measure zero here.
 
 So loss ratio `1 - exp(-2G')` and useful throughput `S = G exp(-2G')`, with `G` the offered load in
-packets per packet time. The dash on `G'` is the one refinement that matters:
+packets per packet time. **Slotted** ALOHA would give `S = G exp(-G')` and `1 - exp(-G')` instead,
+because a station that may only start on a slot edge is exposed for one packet time and not two;
+the capture tells the two apart on its own, and by a margin no band here could absorb:
+
+| load | slotted `1 - exp(-G')` | unslotted `1 - exp(-2G')` | the capture's 24-run mean (se) |
+|---|---|---|---|
+| `G = 0.25` | 0.219575 | 0.390937 | **0.390095** (0.001755) |
+| `G = 0.5` | 0.390937 | 0.629042 | **0.629375** (0.000795) |
+| `G = 1` | 0.629042 | 0.862390 | **0.863457** (0.000470) |
+
+The captured loss ratio is `+0.22 %`, `-0.05 %` and `-0.12 %` from the unslotted form - 0.48, 0.42
+and 2.27 standard errors of its own mean - and `-43.7 %`, `-37.9 %` and `-27.2 %` from the slotted
+one, which is 97, 300 and 499 standard errors. The structural argument above and the capture agree,
+and neither rests on the other.
+
+The dash on `G'` is the one refinement that matters:
 
 **`G' = G(N-1)/N`, not `G`.** A tagged packet cannot be destroyed by its own station: a station's
 packets are serialised by its own transmitter, so the interfering load is the other `N-1` stations'
 share. At `N = 120` that is a correction of `-0.42% / +0.65%`, `-0.83% / +0.49%` and `-1.65% /
 +0.26%` on throughput / loss at the three load points - which is 2 to 6 standard errors of a
-24-run mean, so it is not cosmetic. The capture confirms the finite-`N` form (section 6).
+24-run mean, so it is not cosmetic.
+
+**And the capture resolves it, at two of the three loads.** Measured against the 24-run standard
+error of the reference mean, the self-exclusion form is the one the reference simulator agrees with
+at the two lighter loads and the textbook `N -> infinity` form is not:
+
+| load | statistic | distance from `G(N-1)/N` form | distance from `G` form |
+|---|---|---|---|
+| `G = 0.25` | loss ratio | **-0.48** se | -1.92 se |
+| `G = 0.25` | accepted packets | **+0.91** se | +2.48 se |
+| `G = 0.5` | loss ratio | **+0.42** se | -3.45 se |
+| `G = 0.5` | accepted packets | **-0.93** se | +3.54 se |
+| `G = 1` | loss ratio | +2.27 se | -2.57 se |
+| `G = 1` | accepted packets | -2.56 se | +3.36 se |
+
+At `G = 1` the capture sits *between* the two forms and so decides nothing between them; what it
+does show there is a residual of `+0.0009` on the loss ratio and `-0.65 %` on the accepted count
+against the self-exclusion form, 2.5 standard errors and about a quarter of the band. It is not
+the self-exclusion factor - conditioning each run on **its own** measured offered count rather than
+on the nominal one leaves the residual unchanged (`+0.00088`, t = 2.49; `-0.646 %`, t = -2.48) - so
+it is the second of the two approximations the next paragraph declares, the one of order `G/N`,
+which is 0.83 % at this load. It is recorded rather than removed: a closed form is shipped with
+the error it has, and this one is inside every band it enters.
 
 Two approximations are left and both are stated in `analytic.ref`: the offered process on the wire
 is a superposition of renewal processes rather than a Poisson process (perturbed at order `G/N`,
