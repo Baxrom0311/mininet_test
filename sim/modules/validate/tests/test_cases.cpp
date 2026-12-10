@@ -38,8 +38,17 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
     std::map<std::string, double> out;
     if (c.id == "ptp-link-throughput-delay") {
         const double bits = p.at("packet_bits");
-        out["l1|point-to-point.throughput (bits/sec) -->|sum-per-time"] = bits / p.at("interval_s");
-        out["r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = bits / p.at("link_rate_bps") + p.at("prop_delay_s");
+        const double interval = p.at("interval_s");
+        const double tx = bits / p.at("link_rate_bps");
+        out["l1|point-to-point.throughput (bits/sec) -->|sum-per-time"] = bits / interval;
+        out["l1|point-to-point.throughput (packets/sec) -->|sum-per-time"] = 1.0 / interval;
+        // Percent, on both sides: the fraction of each interval the transmitter is busy.
+        out["l1|point-to-point.utilization -->|time-average"] = 100.0 * tx / interval;
+        out["r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean"] = tx + p.at("prop_delay_s");
+        // Every sample of the delay series is the same number, so the worst is the mean.
+        out["r1.sink|Traffic Sink.End-to-End Delay (seconds)|max"] = tx + p.at("prop_delay_s");
+        out["r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time"] = 1.0 / interval;
+        out["s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time"] = 1.0 / interval;
     } else if (c.id == "mm1-queue") {
         const double lambda = p.at("lambda");
         const double size = p.at("mean_size_bits");
@@ -477,13 +486,13 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    // 108 = ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 +
+    // 113 = ptp-link-throughput-delay 7 + mm1-queue 4 + aloha-bus-collisions 2 +
     // eth-coax-bus-csmacd 4 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6 +
     // ip-forward-chain 7 + udp-app-throughput 9 + rip-convergence 68 (67 exact numbers plus r2's
     // convergence-time mean, which 2026-12-10 showed to have a closed form after all) +
     // ospf-convergence 5 of its 8. Raising it is how a closed form that silently stopped being
     // recomputed here gets noticed.
-    CHECK(checked == 113);
+    CHECK(checked == 118);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",

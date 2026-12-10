@@ -92,19 +92,27 @@ TEST_CASE("the point-to-point case reproduces its exact reference numbers", "[va
     auto r = run_case(c, builtin_runners(), options("e2e-ptp", shipped_reference_root()));
     REQUIRE(r.has_value());
     expect_pass(*r);
-    REQUIRE(r->comparisons.size() == 2);
+    REQUIRE(r->comparisons.size() == 7);
     for (const auto& cmp : r->comparisons) {
-        CHECK(cmp.kind == ReferenceKind::Analytic);
+        INFO(cmp.stat);
+        // The case is compared against a real capture of the reference simulator, not against its
+        // own closed forms: the analytic file is still there and still checked by test_cases.cpp,
+        // but it is no longer what the case rests on.
+        CHECK(cmp.kind == ReferenceKind::Opnet);
         CHECK(cmp.ours.n == c.seeds.size());
         // Deterministic model: every seed gives the same number, so there is nothing to average.
         CHECK(cmp.ours.stddev == 0.0);
-        CHECK(cmp.note.find("deterministic quantity") != std::string::npos);
     }
+    // In the order the case declares them.
     CHECK_THAT(r->comparisons[0].ours.mean, WithinRel(100000.0, 1e-9));  // bits/s on the link
-    CHECK_THAT(r->comparisons[1].ours.mean, WithinRel(0.003, 1e-9));     // end-to-end delay
-    // The warning tells the reader this is theory, not a measurement of the reference simulator.
-    CHECK(r->warnings.size() == 2);
-    for (const auto& w : r->warnings) CHECK(w.find("analytic ground truth") != std::string::npos);
+    CHECK_THAT(r->comparisons[1].ours.mean, WithinRel(100.0, 1e-9));     // packets/s on the link
+    CHECK_THAT(r->comparisons[2].ours.mean, WithinRel(10.0, 1e-9));      // percent utilization
+    CHECK_THAT(r->comparisons[3].ours.mean, WithinRel(0.003, 1e-9));     // mean end-to-end delay
+    CHECK_THAT(r->comparisons[4].ours.mean, WithinRel(0.003, 1e-9));     // worst end-to-end delay
+    CHECK_THAT(r->comparisons[5].ours.mean, WithinRel(100.0, 1e-9));     // packets delivered
+    CHECK_THAT(r->comparisons[6].ours.mean, WithinRel(100.0, 1e-9));     // packets offered
+    // Nothing is compared against theory any more, so the warning that used to say so is gone.
+    CHECK(r->warnings.empty());
 }
 
 TEST_CASE("the M/M/1 case agrees with queueing theory", "[validate][e2e]") {
@@ -536,10 +544,12 @@ TEST_CASE("one unmeasurable statistic costs its own comparison, not the report",
     auto r = run_case(c, builtin_runners(), options("e2e-one-bad-stat", shipped_reference_root()));
     REQUIRE(r.has_value());
     INFO(render_text(summarize_suite({*r})));
-    REQUIRE(r->comparisons.size() == 3);
-    CHECK(r->comparisons[0].verdict == Verdict::Pass);
-    CHECK(r->comparisons[1].verdict == Verdict::Pass);
-    const Comparison& bad = r->comparisons[2];
+    REQUIRE(r->comparisons.size() == c.stats.size());
+    for (std::size_t i = 0; i + 1 < r->comparisons.size(); ++i) {
+        INFO(r->comparisons[i].stat);
+        CHECK(r->comparisons[i].verdict == Verdict::Pass);
+    }
+    const Comparison& bad = r->comparisons.back();
     CHECK(bad.verdict == Verdict::Error);
     INFO(bad.note);
     CHECK(bad.note.find("is not in the results") != std::string::npos);
@@ -549,7 +559,7 @@ TEST_CASE("one unmeasurable statistic costs its own comparison, not the report",
     // The suite still renders and the exit status says "a failure or an error".
     const SuiteResult suite = summarize_suite({*r});
     CHECK(suite.errored == 1);
-    CHECK(suite.passed == 2);
+    CHECK(suite.passed == c.stats.size() - 1);
     CHECK(suite_exit_code(suite) == 1);
     CHECK_FALSE(render_text(suite).empty());
     CHECK(render_ci(suite).find("\terror\n") != std::string::npos);

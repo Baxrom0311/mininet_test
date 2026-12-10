@@ -15,6 +15,7 @@ simulator. One file per case, named after its id.
 | `udp-app-throughput.md` | one application's traffic over UDP over IP across a router: the whole stack above the link |
 | `rip-convergence.md` | RIP on a line of five routers: converged tables, a mid-run link break read while the poisoned routes are still held, update traffic |
 | `ospf-convergence.md` | four routers in one OSPF area over five point-to-point links; one link fails at 120 s and the network re-converges |
+| `ptp-link-throughput-delay.md` | one periodic source over one point-to-point link: the smallest case in the suite, and the one that settled how a duplex link statistic is named |
 
 The other cases' arguments live in their `description`, `comment` and `opnet_note` fields and in
 the `meta` lines of their reference file, which is enough for them; a case only needs a file here

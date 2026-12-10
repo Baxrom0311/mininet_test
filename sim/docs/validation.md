@@ -330,7 +330,7 @@ ones and the parsers now check their own column labels against the declared form
 
 | case | what it checks | reference | verdict today |
 |---|---|---|---|
-| `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: link throughput and end-to-end delay. Also covers the `.nlm` path (the model is written, read back and instantiated). | analytic, **exact** (100000 bits/s; 1 ms transmission + 2 ms propagation) | pass |
+| `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: the link's bit rate, packet rate and utilization, the mean and worst end-to-end delay, and the offered and delivered packet rates as controls. Also covers the `.nlm` path (the model is written, read back and instantiated). | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath - everything is exact (100000 bits/s, 100 packets/s, 10 % utilization; 1 ms transmission + 2 ms propagation) | **pass** - see section 18 |
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
@@ -1128,13 +1128,13 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 122`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 127`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
-a hundred and twenty-two passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. A hundred and twenty-two is the total of the statistics of the ready cases that AGREE with
-their reference (2 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8); adding such a case, or a statistic to
+a hundred and twenty-seven passing comparisons into zero and the test would still exit 0 having compared nothing at
+all. A hundred and twenty-seven is the total of the statistics of the ready cases that AGREE with
+their reference (7 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8); adding such a case, or a statistic to
 one, means raising it. `ospf-convergence` contributes all 8 of its statistics only because it has
 a capture: three of them are counts of jittered Hellos, have no closed form at all
 (`StatTarget::no_closed_form`) and could never pass against theory.
@@ -1181,14 +1181,13 @@ list over seven requested configurations, which is why every determinism gate li
 
 ## 11. Known gaps
 
-* Three of the eleven ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
+* Two of the eleven ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
   `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`, `ospf-convergence`,
-  `rip-convergence`, `tcp-transfer` and `udp-app-throughput` are compared against the reference
-  simulator, `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions` are not. Nothing
-  blocks them that blocked the coax case - the scenario builder route of section 13 applies to all
-  three - but each needs its own scenario written, and the point-to-point and M/M/1 cases need the
-  reference-side statistic names confirmed first (`Traffic Sink.*` is attested, the link
-  throughput's direction suffix is not).
+  `ptp-link-throughput-delay`, `rip-convergence`, `tcp-transfer` and `udp-app-throughput` are
+  compared against the reference simulator, `mm1-queue` and `aloha-bus-collisions` are not.
+  Nothing blocks them that blocked the coax case - the scenario builder route of section 13
+  applies to both - but each needs its own scenario written. The naming question that used to
+  block the point-to-point and M/M/1 cases is settled for both by section 18.
 * **The TCP comparison covers one operating point only, and it is the lossless one.** Fast
   retransmit, fast recovery, the RTO timer, SACK and the whole duplicate-acknowledgement path are
   untouched by it: nothing is lost, so neither side writes a single `TCP.Retransmission Count`
@@ -2726,3 +2725,135 @@ the capture. `add_case_provenance` is now shared by both routes and pinned by a 
 assembler is not a shortcut around the harness: it calls `nl_stage_header` out of
 `sim/tools/opnet/lib.sh`, so its staging files and the harness's cannot drift apart, and the
 numbers are derived by the same `parse-export`.
+
+## 18. The point-to-point link comparison: `ptp-link-throughput-delay` (2026-12-10)
+
+This is the smallest case in the suite and the last one whose reference-side statistic names were
+open. One host sends one 1000-bit packet every 10 ms over a 1 Mbit/s point-to-point link with a
+2 ms propagation delay, and the peer sinks them: no protocol, no queue, no contention, nothing
+random on either side. A disagreement here could only be the link pipeline itself. Every parameter
+of the two scenarios is justified against the other in
+`sim/validation/cases/ptp-link-throughput-delay.md`; what belongs here is what was measured and
+what it establishes.
+
+### The verdict
+
+Ten sampled seeds on each side - the first ten four-digit decimal blocks of pi, the same list in
+the same order, so the samples are paired - window `[10.005, 100.005)` s, the reference side
+through `-probe NLPTP-link1` and no simulation attribute at all:
+
+| statistic | reduction | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `l1` `point-to-point.throughput (bits/sec) -->` | sum/time | 100000 | 100000 | 0 | 1e-4 | pass |
+| `l1` `point-to-point.throughput (packets/sec) -->` | sum/time | 100 | 100 | 0 | 1e-6 | pass |
+| `l1` `point-to-point.utilization -->` | time-average | 10.000000000012609 | 10.000000000001512 | -1.1097e-11 | 1e-6 | pass |
+| `r1.sink` `Traffic Sink.End-to-End Delay (seconds)` | mean | 0.0030000000000001133 | 0.003000000000000101 | -1.2143e-17 s | 3e-14 s | pass |
+| `r1.sink` `Traffic Sink.End-to-End Delay (seconds)` | max | 0.00300000000000011 | 0.003 | -1.0972e-16 s | 3e-14 s | pass |
+| `r1.sink` `Traffic Sink.Traffic Received (packets/sec)` | sum/time | 100 | 100 | 0 | 1e-6 | pass |
+| `s1.src` `Traffic Source.Traffic Sent (packets/sec)` | sum/time | 100 | 100 | 0 | 1e-6 | pass |
+
+`summary: 7 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`. Four of the seven are
+exactly equal as doubles; the other three differ by the double-grid artefact every case in this
+document has met, three orders inside bands sized from the arithmetic before the capture was taken.
+
+Both sides are deterministic and that is measured: the reference executes 60,005 events in every
+one of the ten runs with byte-identical exports, and our side reports `sd = 0` on all seven.
+
+### What this case settles for every other case: how a link statistic is named
+
+A link statistic is the **kernel's**. It is registered in no model of the installed library - there
+is not one link model file in it, and the installed point-to-point link model's own text contains
+no statistic names either - so no amount of reading sources can produce its name. Section 6's rule
+("export the `-vector_header` summary of one run first and read the names out of it") is not a
+convenience here; it is the only method.
+
+The case shipped for a year with an *unverified* pattern and a comment asserting the opposite
+conclusion from a grep of the process models. It was settled by putting ten candidate spellings
+into one probe file and running the scenario with `-probe_error_enable TRUE`, which names every
+probe it cannot bind and why. The result:
+
+| group + statistic (+ channel) | outcome |
+|---|---|
+| `point-to-point` + `throughput (bits/sec) -->` | **accepted** |
+| `point-to-point` + `throughput (bits/sec) <--` | **accepted** |
+| `point-to-point` + `throughput (bits/sec)`, no suffix | rejected - a duplex link's split statistics cannot sit on a transmitter |
+| `point-to-point` + `throughput (bits/sec)  -->`, two spaces | rejected - invalid statistic name |
+| `point-to-point` + `throughput (bits/sec) ->` | rejected - invalid statistic name |
+| unsuffixed statistic on channel `channel [0] -->` | rejected - the same split-statistics message |
+| group `pt`, group `point to point` | rejected - invalid statistic for the object |
+| `point-to-point` + `utilization -->`, `throughput (packets/sec) -->`, `queuing delay (sec) -->` | **accepted** |
+
+and the composed hierarchical name the summary export then prints is
+
+```
+net.l1 [0].point-to-point.throughput (bits/sec) -->
+```
+
+So, to add to section 6's list of composed names: a **duplex link direction** statistic is
+`<subnet>.<link> [<channel>].<group>.<statistic> <direction>`. The channel index belongs to the
+**link** component, and the direction arrow - one space, two hyphens and `>` - is appended to the
+**whole name after the statistic**, not to the statistic itself: the summary's own `Statistic`
+column reads `point-to-point.throughput (bits/sec)` with no arrow in it. `-probe_error_enable TRUE`
+is the cheapest instrument in the toolbox for this and should be on in every capture: it turns a
+silently empty vector into a named diagnostic before a simulation is paid for.
+
+### A window edge that had been sitting on a write instant since the case was written
+
+The capture measured the write instants of every compared series, and three of the six are written
+at exactly `k * 10 ms`: the link's throughput and utilization (at the transmission start, on the
+reference side) and the generator's sent rate (on both). The case's window was `[10, 100)`. Both
+edges were therefore on a write instant, which is the hazard of section 8 step 4 - 25.6 % of
+measured write instants drift more than half a picosecond early, and a sample on the edge is
+inside the window on one side and outside it on the other, for a one-packet difference that no
+reduction can distinguish from a model difference.
+
+It never fired, for a reason that is itself a defect: our side writes the link's throughput 1 ms
+later than theirs (issue **N-V1** in `sim/docs/netmodel.md`). The window is now
+`[10.005, 100.005)`, both edges moved together so the window is still a whole number of source
+intervals, every closed form is unchanged, and the nearest write instant of any series is 2 ms
+away. **The lesson generalises: a case that has no capture has not had its window checked**, because
+the only way to know where the reference writes is to export its series. The two remaining
+uncaptured cases should be assumed to have the same problem until measured.
+
+### What the capture found: two statistics that do not mean the same thing
+
+Both are ours, both are recorded in `sim/docs/netmodel.md` with their numbers, and both are left
+unfixed - the same treatment as the Ethernet side's E-V5, E-V7 and E-V8, and for the same reason:
+the write instant of a statistic is observable behaviour, and adjusting a model while its
+comparison is being written is what this harness exists to prevent.
+
+* **N-V1**: a link direction's `throughput` is one impulse at the END of a transmission for us and
+  a held level that starts at its BEGINNING for them (20002 rows against 10000, in-window `count`
+  18000 against 9000, `mean` 500 against 1000). `sum` and `sum/time` agree exactly, which is why
+  those are what the case compares. The same link's `utilization` already has their shape in our
+  code, so the inconsistency is internal to ours.
+* **N-V2**: `point-to-point.queuing delay (sec)` is the waiting time for us (0 at this load) and
+  the waiting time plus the service time for them (exactly 1 ms, the transmission time of a
+  1000-bit packet at 1 Mbit/s). The case collects it and does not compare it: two definitions are
+  not a disagreement.
+
+### Three properties of the installation that the next scenario builder will meet
+
+All three cost real time on this case and all three are now in the EMA README beside the generator:
+
+1. **The installed point-to-point link model cannot be used in a small scenario.** It declares the
+   whole routing/MPLS/background-utilisation package set, and a scenario whose only other models
+   are two small node models of ours cannot resolve those symbols - the object repository fails to
+   link with 67 unresolved externals, under both kernels. The code generator does not emit a
+   model's package list, so it cannot be stripped by reading the model and writing it back. A link
+   model built from scratch carries no package list at all, and that is the way through.
+2. **A model's package list is not reachable through the model-access API.** Fifteen plausible
+   attribute names were tried on the installed link model and every one was refused. When a
+   from-scratch model needs a support file - here the propagation-delay stage's distance-based
+   branch, which this scenario never takes - the place to declare it is the **network** model's
+   external file set, which other scenarios here already set (to an empty list). The pipeline stage
+   itself stays the installation's own.
+3. **A module's process-model attributes are attributes of the MODULE.** Setting them as node-model
+   attribute assignments is accepted without a word and stored nowhere: the written model's whole
+   assignment list comes back disabled and the run uses the process model's defaults - one
+   1024-bit packet per second from t = 10 s, which is 64 events in a 15 s run instead of 1500
+   packets, with no diagnostic anywhere. They have to be declared on the module object first, with
+   a properties object whose data type matches the process model's own definition, or the value is
+   discarded silently as well. This is the same family as the promoted-attribute trap of section
+   13, and it is the single most expensive mistake available in this API: it produces a scenario
+   that runs, finishes, exports and is wrong.

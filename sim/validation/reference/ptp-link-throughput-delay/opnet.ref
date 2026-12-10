@@ -1,0 +1,104 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case ptp-link-throughput-delay
+source opnet
+meta tool op_cvov
+meta mode vector_data
+meta net_name NLPTP-link1
+meta window 10.005000..100.005000 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
+meta runs 10
+meta selection probe=NLPTP-link1
+meta run-duration 100.005 s (-duration of every run)
+meta exported 2026-12-10T17:50:18Z
+meta command cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_runsim.exe" -net_name "NLPTP-link1" -duration 100.005 -seed 1415 -kernel_type optimized -ov_file "NLPTPs1415" -log_file "NLPTPs1415" -noprompt -probe "NLPTP-link1" -probe_error_enable TRUE ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.1.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.throughput (bits/sec) -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.2.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.throughput (packets/sec) -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.3.txt" -time_precision 17 -data_precision 17 -vector_patterns "...l1 [0].point-to-point.utilization -->" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.4.txt" -time_precision 17 -data_precision 17 -vector_patterns "...r1.sink.Traffic Sink.End-to-End Delay (seconds)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.5.txt" -time_precision 17 -data_precision 17 -vector_patterns "...r1.sink.Traffic Sink.Traffic Received (packets/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLPTPs1415" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nlptp\NLPTPser-s1415.6.txt" -time_precision 17 -data_precision 17 -vector_patterns "...s1.gen.Generator.Traffic Sent (packets/sec)"
+meta captured-by netlab-validate parse-export
+meta derived-by netlab-validate parse-export --case ptp-link-throughput-delay
+meta statistic-selection probe NLPTP-link1
+meta case-duration 100.005000 s
+
+value "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 1415 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 1971 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 2643 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 2884 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 3589 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 3832 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 3846 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 7932 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 7950 100000
+sample "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 9265 100000
+
+value "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 1415 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 1971 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 2643 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 2884 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 3589 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 3832 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 3846 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 7932 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 7950 100
+sample "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 9265 100
+
+value "l1|point-to-point.utilization -->|time-average" 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 1415 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 1971 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 2643 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 2884 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 3589 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 3832 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 3846 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 7932 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 7950 10.000000000012609
+sample "l1|point-to-point.utilization -->|time-average" 9265 10.000000000012609
+
+value "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 1415 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 1971 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 2643 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 2884 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 3589 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 3832 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 3846 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 7932 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 7950 0.0030000000000001098
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 9265 0.0030000000000001098
+
+value "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 1415 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 1971 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 2643 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 2884 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3589 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3832 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 3846 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 7932 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 7950 0.0030000000000001133
+sample "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 9265 0.0030000000000001133
+
+value "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 1415 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 1971 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 2643 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 2884 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3589 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3832 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 3846 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7932 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 7950 100
+sample "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 9265 100
+
+value "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 1415 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 1971 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 2643 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 2884 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 3589 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 3832 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 3846 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 7932 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 7950 100
+sample "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 9265 100
