@@ -703,6 +703,21 @@ ValidationCase tcp_transfer() {
     // coax case settled on after the reference simulator's seed stream was checked for an
     // ordering effect (sim/docs/validation.md section 12).
     c.seeds = {1, 9001, 17001, 25001, 33001, 41001, 49001, 57001, 65001, 73001};
+    // The lattice gate of `validate()` (sim/docs/validation.md section 12.1). Six of the eight
+    // compared statistics have zero spread on both sides, so for them the seeds prove
+    // reproducibility and there is nothing to bias. The two TIMES are the exception and are
+    // bounded instead of waved away:
+    c.seeds_arithmetic_ok =
+        "six of the eight compared statistics are bit-identical across all ten runs on both "
+        "sides, so no distribution is estimated from them. The two times are not: the reference's "
+        "TCP-level duration spans 1e-15 s over the ten runs (its own double clock) and its "
+        "response time 2.81e-7 s, which is the whole support of the one random quantity in the "
+        "scenario - their generic server's per-byte service overhead. A rank-1 lattice of first "
+        "draws can at worst place the mean of that overhead anywhere inside its own support, i.e. "
+        "move the compared mean by at most 2.81e-7 s, which is 36 times smaller than the 1e-5 s "
+        "band on that statistic and 1e5 times larger than nothing it could do to the other six. "
+        "So the lattice cannot decide any verdict of this case. It is still a worse seed list than "
+        "a sampled one, and a RE-capture of this case should use one.";
     c.duration_s = 15.0;
     // The window has to contain the whole connection, because the transfer time is written when
     // it closes. Nothing is written before t = 1 s (the client opens then) or after about 6.6 s,

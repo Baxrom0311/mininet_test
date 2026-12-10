@@ -620,6 +620,17 @@ ValidationCase ip_forward_chain() {
     // - rather than to average anything. Separated rather than consecutive, which is the form the
     // reference simulator's seed-stream check settled on (sim/docs/validation.md section 12).
     c.seeds = {2, 9002, 17002, 25002, 33002, 41002, 49002, 57002, 65002, 73002};
+    // The lattice gate of `validate()` (sim/docs/validation.md section 12.1): an arithmetic seed
+    // list makes the reference simulator's first draw a rank-1 lattice, so a case that estimates
+    // anything from the spread of such a list may not use one. This case may, and the reason is
+    // measured rather than argued:
+    c.seeds_arithmetic_ok =
+        "every statistic this case compares has ZERO spread on both sides - all ten samples of all "
+        "seven statistics in opnet.ref are bit-identical, and our own side is deterministic by "
+        "construction. The seed list therefore PROVES reproducibility instead of estimating a "
+        "distribution, so the lattice of first draws an arithmetic list produces on the reference "
+        "side has no mean, no spread and no p-value of this case to bias. A case that compares one "
+        "random quantity cannot reuse this argument.";
     // The window edge is placed OFF the generator's write instants, which is step 4 of "adding a
     // case": the generator fires at 1.0 + 0.02k, so a whole-second warm-up would put a write
     // exactly on the edge, where a few picoseconds of the reference converter's own clock drift

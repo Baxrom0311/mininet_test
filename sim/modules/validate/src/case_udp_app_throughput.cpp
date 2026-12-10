@@ -158,6 +158,17 @@ ValidationCase udp_app_throughput() {
     // list the coax case uses (and the same list the reference side is captured over, so the two
     // samples are paired). They are there to PROVE the determinism, not to average anything.
     c.seeds = {1, 9001, 17001, 25001, 33001, 41001, 49001, 57001, 65001, 73001};
+    // The lattice gate of `validate()` (sim/docs/validation.md section 12.1): an arithmetic seed
+    // list makes the reference simulator's first draw a rank-1 lattice, so a case that estimates
+    // anything from the spread of such a list may not use one. This case may, and the reason is
+    // measured rather than argued:
+    c.seeds_arithmetic_ok =
+        "every statistic this case compares has ZERO spread on both sides - all ten samples of all "
+        "nine statistics in opnet.ref are bit-identical, and our own side is deterministic by "
+        "construction. The seed list therefore PROVES reproducibility instead of estimating a "
+        "distribution, so the lattice of first draws an arithmetic list produces on the reference "
+        "side has no mean, no spread and no p-value of this case to bias. A case that compares one "
+        "random quantity cannot reuse this argument.";
     // The window is offset off the source's write instants, which is the rule
     // `eth-coax-bus-csmacd` had to learn the hard way (sim/docs/validation.md section 6, "The
     // window edge"): writes happen at start + k * 0.1 s, the edges at .005 s past a tenth of a

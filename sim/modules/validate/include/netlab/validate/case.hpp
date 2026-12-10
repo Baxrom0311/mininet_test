@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "netlab/validate/reduction.hpp"
@@ -20,6 +21,24 @@ using Params = std::map<std::string, double>;
 
 double param_or(const Params& p, const std::string& key, double fallback);
 Result<double> param(const Params& p, const std::string& key);
+
+// The longest run of EQUAL successive differences in the seed list, counted in differences: a run
+// of n means n+1 consecutive seeds sit on one arithmetic ladder. Written as a run rather than as
+// "the whole list is a progression" because the list this check exists for is not one - the seeds
+// 1, 9001, 17001, ..., 153001 step by 9000 once and by 8000 eighteen times, and a whole-list test
+// let it through. That mistake is in the history of this function on purpose.
+std::size_t longest_arithmetic_run(const std::vector<std::uint64_t>& seeds);
+
+// True when that run reaches `min_run` (default 4, i.e. five consecutive seeds on one ladder).
+//
+// Why a case cares. MEASURED 2026-12-10 (sim/docs/validation.md section 12.1): the reference
+// simulator's seeding is affine in the seed, so seeds on a ladder make the first draw of each run
+// an arithmetic progression modulo the draw's support - a rank-1 lattice. A lattice is not a
+// sample: at one router of `rip-convergence` it covered 61 % of a uniform(5, 10) support, never
+// sampled a 2.25 s interval of it, and biased the twenty-run mean draw by 0.39 s. Both tests of
+// section 2 assume independent replications on each side, so a reference captured over such a
+// list cannot carry the confidence the harness prints for it.
+bool seeds_contain_arithmetic_run(const std::vector<std::uint64_t>& seeds, std::size_t min_run = 4);
 
 // Where the model comes from.
 enum class ModelKind : std::uint8_t {
@@ -79,6 +98,14 @@ struct ValidationCase {
     ModelSource model;
 
     std::vector<std::uint64_t> seeds;
+    // Why an arithmetic seed list is harmless for THIS case, or empty when it is not. A case with
+    // a reference scenario and an arithmetic seed list is refused by validate() unless this is
+    // filled in, because of the lattice measured in section 12.1 of sim/docs/validation.md. The
+    // only honest reason to fill it in is that every statistic the case compares is deterministic
+    // on both sides, so the seeds prove reproducibility and no distribution is estimated from
+    // them; the field holds that argument in the case's own words so it can be read and
+    // disagreed with.
+    std::string seeds_arithmetic_ok;
     double duration_s = 0;  // simulated time of one run
     double warmup_s = 0;    // discarded transient; the measurement window is [warmup, duration]
     std::uint32_t partitions = 1;
@@ -105,6 +132,15 @@ struct ValidationCase {
     // module matches nothing.
     std::string opnet_probe;
     bool opnet_record_gstats = false;
+    // Simulation attributes the reference run has to be given, as (name, value) pairs; each one
+    // becomes a `-"<name>" <value>` preference on the batch runner's command line. A case whose
+    // model is configured by a simulation attribute cannot be captured without them, and the
+    // difference is not subtle: `RIP Sim Efficiency` 0 is what separates a RIP scenario whose
+    // update chain runs for the whole simulation from one that goes silent at 65 s, and
+    // `IP Routing Table Export/Import` 1 is what makes every router write its forwarding table
+    // into the run's OT report at all. They are part of the case definition because they are part
+    // of the scenario, and the staging file records them so that a capture can be audited.
+    std::vector<std::pair<std::string, std::string>> opnet_sim_attrs;
     std::string opnet_note;
 
     Window window() const;

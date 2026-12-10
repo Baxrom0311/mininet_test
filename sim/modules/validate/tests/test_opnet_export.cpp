@@ -2,9 +2,11 @@
 // ourselves (tests/data/export_*.txt - synthetic, with a provenance note inside each file).
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "netlab/validate/opnet_export.hpp"
 
@@ -586,4 +588,62 @@ TEST_CASE("every format letter our export scripts pin has an attested label", "[
     REQUIRE_FALSE(bad.has_value());
     INFO(bad.error().message);
     CHECK(bad.error().message.find("'Annotation'") != std::string::npos);
+}
+
+TEST_CASE("build_reference warns when a captured sample is a seed lattice", "[validate][export][lattice]") {
+    // The capture-time half of the seed-lattice check (sim/docs/validation.md 12.1). Written
+    // against synthetic exports, because the real one that produced the finding is a property of
+    // the reference simulator's seeding and no file of it may enter this repository: the
+    // VALUES here are an arithmetic ladder of the shape that capture had, nothing more.
+    const auto doc = [](std::uint64_t seed, double value) {
+        char buf[768];
+        std::snprintf(buf, sizeof buf,
+                      "#!netlab-opnet-export 1\n#@tool op_cvov\n#@mode vector_data\n"
+                      "#@format HOS#\n#@net_name demo\n#@seed %llu\n#@selection gstats\n"
+                      "\nHierarchical name\ttop.n.Stat.Draw (sec)\nObject\tn\n"
+                      "Statistic\tStat.Draw (sec)\nNumber of values\t1\nSim time\tValue\n"
+                      "500\t%.17g\n",
+                      static_cast<unsigned long long>(seed), value);
+        auto d = parse_export(buf);
+        REQUIRE(d.has_value());
+        return *d;
+    };
+    const std::vector<StatMapping> mappings{
+        {"...n.Stat.Draw (sec)", StatKey{"n", "Stat.Draw (sec)", Reduction::Mean}}};
+    const std::string key = "n|Stat.Draw (sec)|mean";
+
+    SECTION("a ladder is named, with its step") {
+        std::vector<ExportDocument> docs;
+        for (int i = 0; i < 8; ++i) docs.push_back(doc(1 + 8000ull * static_cast<unsigned>(i), 5.0 + 0.25 * i));
+        auto ref = build_reference("demo", docs, mappings, win(200, 2000));
+        REQUIRE(ref.has_value());
+        const std::string w = ref->meta_value("lattice-warning");
+        INFO(w);
+        CHECK(w.find(key) != std::string::npos);
+        CHECK(w.find("seed lattice") != std::string::npos);
+        CHECK(w.find("0.25") != std::string::npos);
+        // The numbers themselves are written anyway: a warning must not cost a capture.
+        const ReferenceEntry* e = ref->find(key);
+        REQUIRE(e != nullptr);
+        CHECK(e->samples.size() == 8);
+    }
+
+    SECTION("a sample with structureless values is not warned about") {
+        const double v[8] = {5.31, 7.02, 5.88, 9.41, 6.17, 8.73, 5.02, 7.95};
+        std::vector<ExportDocument> docs;
+        for (int i = 0; i < 8; ++i) docs.push_back(doc(1415 + static_cast<unsigned>(i) * 977, v[i]));
+        auto ref = build_reference("demo", docs, mappings, win(200, 2000));
+        REQUIRE(ref.has_value());
+        CHECK(ref->meta_value("lattice-warning").empty());
+    }
+
+    SECTION("a deterministic statistic is not a lattice") {
+        // Every exact statistic of every case: same number on every seed. Warning on those would
+        // put one on all 67 exact numbers of rip-convergence.
+        std::vector<ExportDocument> docs;
+        for (int i = 0; i < 8; ++i) docs.push_back(doc(1415 + static_cast<unsigned>(i) * 977, 99.2));
+        auto ref = build_reference("demo", docs, mappings, win(200, 2000));
+        REQUIRE(ref.has_value());
+        CHECK(ref->meta_value("lattice-warning").empty());
+    }
 }

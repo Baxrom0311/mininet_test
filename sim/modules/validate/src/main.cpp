@@ -12,6 +12,7 @@
 
 #include "netlab/results/reader.hpp"
 #include "netlab/validate/opnet_export.hpp"
+#include "netlab/validate/opnet_rtable.hpp"
 #include "netlab/validate/report.hpp"
 #include "netlab/validate/runner.hpp"
 #include "netlab/validate/vm.hpp"
@@ -40,8 +41,12 @@ int usage() {
         "                                  turn staging files into a reference file\n"
         "  parse-export --map '<pattern>=<owner>|<name>|<reduction>' --window <a>:<b> --out <file> <file>...\n"
         "                                  the same, for staging files that have no case yet\n"
+        "  parse-rtables --case <id> --out <file> [--merge] <staging file>...\n"
+        "                                  turn OT routing-table exports into reference samples\n"
         "  inspect-export <staging file>...  what a staging file holds (statistics, counts, window)\n"
-        "  run-stats <case> [--seed <n>]   run one seed and list every statistic it recorded\n"
+        "  inspect-rtable <staging file>...  what an OT routing-table export holds, per object\n"
+        "  run-stats <case> [--seed <n>]   run one seed and list every statistic it recorded,\n"
+        "                                  including the values its runner derived\n"
         "\n"
         "options for run:\n"
         "  --reference-root <dir>   checked-in reference numbers (default: the build-time path)\n"
@@ -56,6 +61,7 @@ int usage() {
         "  --no-reference-is-failure  exit 1 when a ready case has a comparison without a reference\n"
         "\n"
         "options for determinism: --work-dir <dir>, --reference-root <dir>\n"
+        "options for parse-rtables: --merge adds to the reference file instead of replacing it\n"
         "options for capture-reference: --reference-root <dir>\n"
         "Every option also takes the --name=value form; an unknown option is a usage error.\n"
         "\n"
@@ -401,6 +407,21 @@ int cmd_run_stats(const CaseCatalogue& cat, const std::vector<std::string>& args
             if (red) std::printf("      %-14s %.17g\n", std::string(to_string(r)).c_str(), *red);
         }
     }
+    // The run's DERIVED values - the numbers the runner computed itself because no statistic of
+    // any module publishes them (a route's metric, the instant a table last changed). They are
+    // not in the results directory, so the loop above cannot see them, and a runner may publish
+    // one the case does not compare: `rip-convergence` publishes the poisoned snapshot's install
+    // time for inspection precisely because the case must NOT compare it (issue R-V2 in
+    // sim/docs/rip.md). Printing them here is what makes that evidence reproducible with the
+    // shipped tools instead of with a private driver.
+    if (!outcome->derived.empty()) {
+        std::printf("  derived values the runner published (%zu)\n", outcome->derived.size());
+        for (const auto& [key, value] : outcome->derived) {
+            const StatTarget* t = c->find_stat(key);
+            std::printf("      %-72s %.17g%s\n", key.c_str(), value,
+                        t == nullptr ? "   [not compared by this case]" : "");
+        }
+    }
     std::error_code rm;
     if (work_arg.empty()) fs::remove_all(work, rm);
     return 0;
@@ -544,9 +565,133 @@ int cmd_parse_export(const std::vector<std::string>& args) {
         ref->meta.emplace_back("statistic-selection", opnet_statistic_selection(*c));
         ref->meta.emplace_back("case-duration", std::to_string(c->duration_s) + " s");
     }
+    // The capture-time seed-lattice check. It is written into the file's meta block as well, but
+    // the capture is the moment someone can still do something about it.
+    for (const auto& [k, v] : ref->meta)
+        if (k == "lattice-warning") std::fprintf(stderr, "netlab-validate: WARNING %s\n", v.c_str());
     if (out.empty()) out = reference_file(default_reference_root(), case_id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, out); !r) return die(r.error());
     std::printf("wrote %s (%zu statistics, %zu runs)\n", out.string().c_str(), ref->entries.size(), docs.size());
+    return 0;
+}
+
+int cmd_parse_rtables(const std::vector<std::string>& args) {
+    std::string case_id, out_arg;
+    bool merge = false;
+    const CaseCatalogue cat = builtin_cases();
+    Options o;
+    o.value("--case", &case_id);
+    o.value("--out", &out_arg);
+    o.flag("--merge", &merge);
+    if (!o.parse(args)) return 64;
+    std::vector<fs::path> files;
+    for (const auto& f : o.positional()) files.emplace_back(f);
+    if (files.empty() || case_id.empty()) return usage();
+    const ValidationCase* c = cat.find(case_id);
+    if (!c) {
+        std::fprintf(stderr, "netlab-validate: no case '%s'\n", case_id.c_str());
+        return 64;
+    }
+    fs::path out = out_arg.empty() ? reference_file(default_reference_root(), case_id, ReferenceKind::Opnet)
+                                   : fs::path(out_arg);
+
+    // --merge keeps everything the vector-statistic capture already wrote into the same file, so
+    // that one opnet.ref can carry both channels: the probe-collected statistics and the routing
+    // tables the OT report gives. Without it the file is replaced, which is what a fresh capture
+    // wants.
+    ReferenceSet ref;
+    if (merge) {
+        auto loaded = load_reference(out);
+        if (!loaded) return die(loaded.error());
+        ref = std::move(*loaded);
+        if (ref.case_id != case_id) {
+            std::fprintf(stderr, "netlab-validate: %s holds case '%s', not '%s'\n", out.string().c_str(),
+                         ref.case_id.c_str(), case_id.c_str());
+            return 64;
+        }
+    } else {
+        ref.case_id = case_id;
+        ref.kind = ReferenceKind::Opnet;
+    }
+
+    const RtableMapping mapping;
+    const RtableTimeMapping time_mapping;
+    // A case may declare install-time statistics for one snapshot only, so a file that matches
+    // none of them is not an error - but a case that declares them and matches none in ANY file
+    // is: that is a renamed snapshot tag or a capture of the wrong runs, and adding nothing
+    // silently would read as success.
+    const bool wants_times = std::any_of(c->stats.begin(), c->stats.end(), [&](const StatTarget& t) {
+        return t.derived && t.key.name.starts_with(time_mapping.name + " (");
+    });
+    std::size_t time_samples = 0;
+    std::size_t added = 0;
+    std::vector<std::string> snapshots, seeds;
+    for (const auto& f : files) {
+        auto r = load_rtable_export(f);
+        if (!r) return die(r.error());
+        auto n = add_rtable_samples(*c, *r, mapping, ref);
+        if (!n) return die(n.error());
+        added += *n;
+        auto tn = add_rtable_time_samples(*c, *r, time_mapping, ref);
+        if (!tn) return die(tn.error());
+        added += *tn;
+        time_samples += *tn;
+        if (std::find(snapshots.begin(), snapshots.end(), r->header.snapshot) == snapshots.end())
+            snapshots.push_back(r->header.snapshot);
+        seeds.push_back(std::to_string(r->header.seed));
+        ref.meta.emplace_back("rtable-command " + r->header.snapshot + " seed " +
+                                  std::to_string(r->header.seed),
+                              r->header.command.empty() ? std::string("(not recorded)") : r->header.command);
+    }
+    if (wants_times && time_samples == 0) {
+        std::fprintf(stderr,
+                     "netlab-validate: case '%s' declares '%s (...)' statistics but not one of the %zu "
+                     "exports holds a snapshot they name\n",
+                     case_id.c_str(), time_mapping.name.c_str(), files.size());
+        return 1;
+    }
+    std::string snaps;
+    for (const auto& sn : snapshots) snaps += (snaps.empty() ? "" : ", ") + sn;
+    std::string seedlist;
+    for (const auto& sd : seeds) seedlist += (seedlist.empty() ? "" : " ") + sd;
+    ref.meta.emplace_back("rtable-channel",
+                          "The routing-table numbers in this file do NOT come from a probe. Every `ip` "
+                          "module of the reference run exports its forwarding table into the run's OT "
+                          "report file when the simulation attribute \"IP Routing Table Export/Import\" "
+                          "is 1; op_res_to_xml converts that file to XML and netlab-validate "
+                          "parse-rtables reads the DestAddr and RouteMetric cells out of it. A prefix "
+                          "with no row becomes -1. The install-time numbers, where the case asks for "
+                          "them, are the LATEST InsertTime over that node's RIP-owned rows - the "
+                          "instant its table last changed. Snapshots in this file: " + snaps +
+                              ". Seeds: " + seedlist + ".");
+    if (auto r = save_reference(ref, out); !r) return die(r.error());
+    std::printf("wrote %s (%zu statistics, %zu samples added from %zu exports)\n", out.string().c_str(),
+                ref.entries.size(), added, files.size());
+    return 0;
+}
+
+int cmd_inspect_rtable(const std::vector<std::string>& args) {
+    Options o;
+    if (!o.parse(args)) return 64;
+    if (o.positional().empty()) return usage();
+    for (const auto& f : o.positional()) {
+        auto r = load_rtable_export(f);
+        if (!r) return die(r.error());
+        std::printf("%s\n  case %s  snapshot %s  seed %s  duration %s\n", f.c_str(),
+                    r->header.case_id.empty() ? "(none)" : r->header.case_id.c_str(),
+                    r->header.snapshot.empty() ? "(none)" : r->header.snapshot.c_str(),
+                    r->header.has_seed ? std::to_string(r->header.seed).c_str() : "(none)",
+                    r->header.has_duration ? std::to_string(r->header.duration).c_str() : "(none)");
+        for (const auto& t : r->tables) {
+            std::printf("  %-28s %-12s %-44s %zu rows\n", t.node.c_str(), t.category.c_str(), t.name.c_str(),
+                        t.rows.size());
+            for (const auto& row : t.rows) {
+                std::string line;
+                for (const auto& [k, v] : row.cells) line += (line.empty() ? "" : "  ") + k + "=" + v;
+                std::printf("      %s\n", line.c_str());
+            }
+        }
+    }
     return 0;
 }
 
@@ -569,6 +714,8 @@ int main(int argc, char** argv) {
     if (cmd == "probe-vm") return cmd_probe();
     if (cmd == "capture-reference") return cmd_capture(cat, rest);
     if (cmd == "parse-export") return cmd_parse_export(rest);
+    if (cmd == "parse-rtables") return cmd_parse_rtables(rest);
+    if (cmd == "inspect-rtable") return cmd_inspect_rtable(rest);
     if (cmd == "inspect-export") return cmd_inspect_export(rest);
     if (cmd == "run-stats") return rest.empty() ? usage() : cmd_run_stats(cat, rest);
     if (cmd == "-h" || cmd == "--help" || cmd == "help") {

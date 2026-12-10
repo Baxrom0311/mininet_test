@@ -330,6 +330,7 @@ ones and the parsers now check their own column labels against the declared form
 | `ip-forward-chain` | one CBR flow over four point-to-point hops and three statically routed `ip_dispatch` routers, built from the `ip` module's own process models with a raw IP traffic generator above `ip_encap`. Below congestion by construction (21.1 % of a link, 0.05 % of a forwarding CPU, and the runner refuses the case if that stops holding), so the end-to-end delay, the per-hop forwarding delay, the hop count and the four packet/bit rates are all exact. Checks the forwarding path itself: the static-route lookup, the TTL decrement (as `IP.Number of Hops` = 33 - TTL), the per-hop forwarding-CPU service, per-hop losslessness and that the end-to-end delay accumulates exactly four hops and three services. It does NOT check our own PPP framing or per-hop serialisation: with no transmitter module the per-hop delay is a constant the case computes, so 99.86 % of the compared delay is that constant (section 14; `sim/modules/ip/tests/test_ppp_framing.cpp` guards the framing instead). The seven statistics carry four quantities. Runs on 4 partitions / 4 threads, so it is the first *protocol* model the gate cuts four ways | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - 7 of 7, 5 of them bit-identical; see below |
 | `tcp-transfer` | one 584008-byte TCP transfer over a 1 Mbit/s serial link with a 25 ms one-way propagation delay, lossless by construction: the delivered and offered byte counts, the window throughput, the number of segments the server sent, the highest sequence number it sent, the peak congestion window, the TCP-level duration of the transfer and the application-level response time. Exercises the handshake, segmentation, the delayed-ACK clock, slow start to `ssthresh` = 65535 and congestion avoidance beyond it, the receive-window limit and the graceful close. Exercises nothing a loss triggers | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath for four of the seven | **pass** - see below |
 | `udp-app-throughput` | one application's traffic carried end to end by UDP over IP across a router: a video-conferencing source with a CONSTANT 1000-byte frame every 100 ms, through `gna_clsvr_mgr`/`gna_video_*`, `tpal_v3`, `rip_udp_v3`, `ip_encap_v4` and `ip_dispatch` on three nodes, the router with the Central Processing CPU at its measured 50000 packets/s. The first case with the whole stack above the link in the path. Nine numbers in three layers (application bytes and packets, UDP bytes, TPAL session bytes and session delay) plus the end-to-end delay at the receiving application; the layering is what pins the UDP and IP header sizes the delay arithmetic depends on. Runs on 2 partitions / 2 threads. One declared non-correspondence: our link is a pure-delay stream and theirs an Ethernet MAC (see `sim/validation/cases/udp-app-throughput.md`) | **the reference simulator, 10 seeds** (`opnet.ref`, scenario `NLUDP-vconf`), and analytic underneath | **pass** - 9 of 9, sd = 0 on every statistic on both sides; see below |
+| `rip-convergence` | the project's first routing-protocol comparison. Five pure serial routers in a line, RIP on every connected interface with the reference model's own defaults, link 2 broken at 60 s. Compares the forwarding table of every router at **three** instants - converged, mid-break with the poisoned routes still held, and final (60 metrics, each of which must agree exactly) - the update traffic the network generates and the part of it that is delivered, the message counts of three senders and two receivers, and - as a distribution - when each router's table reached the converged state | **the reference simulator, 60 seeds** (`opnet.ref`, two channels: probes and the OT routing-table report), and analytic underneath - including a closed form for `r2`'s convergence time | **pass**, 72 of 72 - see sections 12.1, 12.2 and 16 and `sim/validation/cases/rip-convergence.md`. Of its two open disagreements R-V1 is now closed as not reproducible (it was measured against a seed lattice) and R-V2 stands: `sim/docs/rip.md` |
 
 **Which names were actually checked.** `Traffic Sink.Traffic Received (bits)`, `(bits/sec)`,
 `(packets)`, `(packets/sec)` and `Traffic Sink.End-to-End Delay (seconds)` are registered exactly
@@ -365,14 +366,20 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**Five cases are now compared against the real reference simulator** (all 2026-12-10):
+**Six cases are now compared against the real reference simulator** (all 2026-12-10):
 `eth-coax-bus-csmacd`, the first in the project, `eth-switched-lan`, `eth-coax-collisions`,
-`ip-forward-chain` (section 14) and `tcp-transfer`. Each one's reference numbers come from runs of a
-scenario that exists on the reference side, built by an EMA program rather than by hand
-(section 13) - ten runs each, twenty for the loaded coax case. Four of the five agree on every
-compared statistic; the loaded coax case does not, and that disagreement (E-V6) is the most
-valuable thing these captures have produced. The remaining ready cases are still checked against
-closed-form theory only, which is a
+`ip-forward-chain` (section 14), `tcp-transfer` and `rip-convergence`. Each one's reference numbers
+come from runs of a scenario that exists on the reference side, built by an EMA program rather than
+by hand (section 13) - ten runs each, twenty for the loaded coax case and sixty for the RIP case
+(section 12.2 measures why twenty was not enough for its five distributional comparisons). Five of
+the six agree on every compared statistic; the loaded coax case does not, and that disagreement
+(E-V6) is the most valuable thing these captures have produced.
+
+`rip-convergence` is the first comparison in the project that is about a *protocol's decisions*
+rather than a link's arithmetic: 60 of its 72 compared numbers are metrics in a forwarding table,
+read at three instants - converged, mid-break while the poisoned routes are still held, and
+final - and they have to agree exactly or not at all (section 16). The remaining ready cases are
+still checked against closed-form theory only, which is a
 strong check of our arithmetic and of the mechanisms (transmission and propagation delay, queueing,
 collision detection, the random streams) but says nothing about *fidelity to OPNET's choices* where
 OPNET had a choice. The reports say which of the two each line rests on.
@@ -990,13 +997,29 @@ confidence.
    of intervals and the sum stays exact: `warmup_s = 10.005`, `duration_s = 100.005` for a 10 ms
    source. (`eth-coax-bus-csmacd` predates the rule and documents its own violation; the 1 ns
    `kReferenceEdgeTolerance` protects a capture either way, but it is a net and not a design.)
-5. **Check it runs**: `netlab-validate run <id>`, then
+5. **Choose the seed list so that it is a sample, and size it from the power you need.** Two
+   rules, both measured (section 12.1 and 12.2):
+   * **No arithmetic structure** in a case that has a reference scenario. The reference
+     simulator's seeding is affine in the seed, so seeds on a ladder - evenly separated ones as
+     much as consecutive ones - make its first draw of every run an arithmetic progression
+     modulo the draw's support. `ValidationCase::validate()` refuses such a list unless the case
+     fills in `seeds_arithmetic_ok` with the reason it cannot matter there, and the only honest
+     reason is that every compared statistic is deterministic on both sides. Use a list fixed by
+     something outside the project (`rip-convergence` uses pi's four-digit decimal blocks) and
+     declare it in writing before the capture, so the history shows the order.
+   * **Count the replications the band needs, before capturing.** For a statistic with spread,
+     the equivalence test can conclude only while the observed difference stays below
+     `band - t(0.95, df) * se(difference)`. Write that number down: `rip-convergence` shipped
+     with 20 runs a side, where its 2.5 s band was decidable only up to a 1.05 s difference, and
+     its verdict moved with the seed list until the sample was 60 (section 12.2). Fixing it by
+     widening the band instead is forbidden - the band is the claim.
+6. **Check it runs**: `netlab-validate run <id>`, then
    `netlab-validate determinism <id>`.
-6. **Write the scenario on the reference side**, as a program - section 13 is the recipe and
+7. **Write the scenario on the reference side**, as a program - section 13 is the recipe and
    `nlcoax.em.c` the worked example. This is the step that used to block every case, and it is now
    the cheapest part: an EMA program, `op_mkema -m <base>`, run it, and both model files are in the
    simulator's model directory.
-7. **Capture the reference numbers.** Besides `opnet_scenario` the case must say how that run
+8. **Capture the reference numbers.** Besides `opnet_scenario` the case must say how that run
    records its statistics - `opnet_probe` (the probe list's base **name**, not a path) or
    `opnet_record_gstats = true` - because the batch runner records nothing without one of them.
    Prefer the probe route: it reaches local statistics too, and with `capture mode "normal"` on
@@ -1057,14 +1080,14 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 42`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 114`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
-forty-two passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. Forty-two is the total of the statistics of the ready cases that AGREE with their
-reference (2 + 4 + 4 + 2 + 8 + 6 + 7 + 9); adding such a case, or a statistic to one, means
-raising it.
+a hundred and fourteen passing comparisons into zero and the test would still exit 0 having compared nothing at
+all. A hundred and fourteen is the total of the statistics of the ready cases that AGREE with
+their reference (2 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72); adding such a case, or a statistic to one,
+means raising it.
 `eth-coax-collisions` is not in that total and not in that gate: it disagrees on purpose, and its
 own ctest asserts its exact verdict instead (section 10 below, and the comment in
 `sim/modules/validate/CMakeLists.txt`).
@@ -1096,10 +1119,10 @@ gate for both lives in `netlab_validate_tests` on reduced variants rather than i
 
 ## 11. Known gaps
 
-* Three of the nine ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
-  `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`, `tcp-transfer` and
-  `udp-app-throughput` are compared against the reference simulator, `ptp-link-throughput-delay`, `mm1-queue` and
-  `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case - the scenario
+* Three of the ten ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
+  `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`, `rip-convergence`,
+  `tcp-transfer` and `udp-app-throughput` are compared against the reference simulator,
+  `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case - the scenario
   builder route of section 13 applies to all three - but each needs its own scenario written, and
   the point-to-point and M/M/1 cases need the reference-side statistic names confirmed first
   (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
@@ -1443,7 +1466,10 @@ window, captured through the same script (`~/netlab-oracles/opnet/coax-lan-sprea
 | lag-1 serial correlation, seed order | +0.557 | +0.555 |
 | mean delay vs offered frame rate | r = +0.934 | r = +0.986 |
 
-Conclusion: **no seed-stream dependence is detectable, and the harness keeps `seed_range()`.** The
+Conclusion: **no seed-stream dependence is detectable in the output, and the harness keeps
+`seed_range()`.** CORRECTED 2026-12-10 - this check settled on "widely separated seeds", and that
+is the choice that creates a lattice in the reference's *first draws*: see section 12.1, which
+measures it and replaces the recommendation. The
 monotone run of six does not recur with separated seeds (longest run 2), so it was a coincidence of
 ordering. The lag-1 correlation is *the same* in a set whose consecutive seeds are 8000 apart as in
 the consecutive set, which is the decisive point: at n = 10 that estimator is dominated by the
@@ -1492,6 +1518,233 @@ Cross-checks that now hold on real data:
   provenance inside each file. The bucketed one carries our own network and node names - the
   layout and the numbers are measured, the example project's object names are its model content
   and are not reproduced.
+
+### 12.1 "Widely separated seeds" is a LATTICE, not a sample (2026-12-10, correction)
+
+The check above looked for a seed-stream effect in the *output* of ten runs, found none, and
+settled on **widely separated seeds** - in practice an arithmetic progression with step 8000. That
+recommendation is wrong at the only place it matters, and this subsection is the correction. The
+statement it replaces is "no seed-stream dependence is detectable": that remains true of what it
+measured (the per-run mean delay, at n = 10, where the lag-1 estimator is dominated by the shape
+of the distribution). It is not true of the *draws*.
+
+**Measured, from the first capture's 20 staging exports of `rip-convergence`** - which live
+outside the repo, in `~/netlab-oracles/opnet/ema/refroot/rip-convergence/staging/`, since only
+numbers come in here. That case's reference
+side draws each router's RIP start time once, from uniform(5, 10) s, as the first draw of the run;
+it is observable as the instant that router's `RIP.Traffic Sent (packets/sec)` series first goes
+non-zero. Normalising to `u = (t - 5)/5` and taking the successive differences in seed order, over
+seeds 1, 9001, 17001, ..., 153001:
+
+| router | successive difference in `u`, seeds 9001..153001 | distinct values |
+|---|---|---|
+| `r0` | +0.6054, eighteen times | 1 |
+| `r1` | +0.9695, eighteen times | 1 |
+| `r3` | +0.2134, eighteen times | 1 |
+
+Eighteen consecutive increments that agree to four decimals is not a sample from a continuous
+distribution. The reference's seeding is **affine in the seed** over this range, so an arithmetic
+seed list produces an arithmetic progression of first draws modulo the support: a rank-1 lattice.
+(Seed 1 is off the line - its increment to 9001 is +0.7156 where every later one is +0.9695 - so
+the map is affine over the separated range but not through the small seeds.)
+
+What that costs is not academic. `r1`'s step is -0.0305 per 8000 seeds, so its twenty draws walk
+monotonically 7.0947 -> 5.1099 s, wrap, and walk 9.9572 -> 9.3465 s: the interval (7.10, 9.35) s
+of its own uniform(5, 10) support is **never sampled**, the sample covers 61 % of the support, and
+the twenty-run sample mean start time is 7.11 s against the model's 7.50 s. A 0.39 s bias in one
+router's start time is the same order as the differences of means the case reports (0.12 - 0.63 s).
+A lattice sample also has nothing like `n - 1` degrees of freedom: its mean is a stratified
+estimate when it covers the support and a biased one when it does not, and the Welch/TOST pair of
+section 2 - which assumes independent replications on both sides - is not computing what its
+`p` says it is.
+
+**Two rules follow, and they are now checked rather than recommended.**
+
+1. A case that has a reference scenario must not use a seed list in arithmetic progression.
+   `ValidationCase::validate()` refuses one unless the case fills in `seeds_arithmetic_ok` with
+   the reason it is harmless there, which is honest only when every compared statistic of that
+   case is deterministic on both sides. `eth-coax-bus-csmacd` fills it in for exactly that reason;
+   `rip-convergence` does not and must not.
+2. `build_reference` warns when a captured sample's successive values in seed order have a
+   constant difference (the same signature at one remove), so a lattice that reaches the
+   *statistic* is visible in the capture rather than in a review six weeks later.
+
+#### The replacement seed list for `rip-convergence`: declared here BEFORE it was measured
+
+This subsection is committed before the first new reference run of the re-capture, so that the
+order of events is in the history and not in anybody's word (the problem finding 5 of the review
+raises about the equivalence band). What follows is fixed from this commit on.
+
+* **The equivalence band does not move.** It stays 2.5 s absolute for the five convergence times,
+  whatever the re-capture turns out to say. A band is never widened to make a case pass; if the
+  new reference spread makes 2.5 s inconclusive by construction, that is reported as the result.
+* **The only diagnostic the seed choice may look at is the first draw** - the start-time instants
+  above - measured by `~/netlab-oracles/opnet/ema/src/nlrip_startdraw_probe.sh` in a **12 s** run
+  per seed. Twelve seconds is after the start times (support ends at 10 s) and 48 s before the
+  break; no compared statistic of the case exists in such a run. No convergence time, no routing
+  table and no traffic figure is looked at before the list is fixed.
+* **Candidate lists, in this order.** The first one that passes the criterion below is the case's
+  new seed list. Every candidate measured is written up here with its numbers, whether it passed
+  or failed.
+  1. `C1`, "nothing up my sleeve": the first twenty four-digit blocks of the decimal expansion of
+     pi after the point - 1415 9265 3589 7932 3846 2643 3832 7950 2884 1971 6939 9375 1058 2097
+     4944 5923 783 1640 6286 2089. Not an arithmetic progression at any lag, fixed by a definition
+     outside this project, and reproducible by anyone.
+  2. `C2`: the first twenty primes - 2 3 5 7 11 13 17 19 23 29 31 37 41 43 47 53 59 61 67 71.
+  3. `C3`: twenty consecutive seeds, 1..20.
+* **The criterion**, applied to all five routers' draws `u = (t - 5)/5` in seed-list order:
+  * **L1, no lattice**: no run of five or more consecutive successive differences
+    (`u[i+1] - u[i]` mod 1) that agree within 1e-3. The present list fails this with a run of 18.
+  * **L2, coverage**: every gap between adjacent order statistics of the twenty `u` values,
+    counting the wrap-around gap, is at most 0.30 of the support. An iid sample of 20 passes this
+    about 98 % of the time (`P(max gap > x) ~ n(1-x)^(n-1)`); the present list fails it at `r1`
+    with a gap of 0.45.
+  * Nothing else. In particular the sample mean of the draws is *reported* but is not a criterion,
+    because a criterion on the mean of the draws would be a criterion on a strong predictor of the
+    compared statistic.
+* If all three candidates fail, the list is **not** chosen by searching further: that outcome
+  would mean the reference's seeding cannot produce twenty draws that behave like a sample, which
+  is a result about the reference simulator and would be written up as one, with the case's
+  distributional comparison narrowed to say so.
+
+#### The measurement: `C1` passes, and is the list
+
+Measured immediately after the commit above, 20 runs of 12 s, five draws each
+(`startdraw-C1-pi.txt` beside the probe script). `C2` and `C3` were never run, because the rule
+says the first list that passes is the list:
+
+| router | L1 longest run of equal successive differences (needs < 5) | L2 largest gap (needs <= 0.30) | mean of `u` | sd of `u` |
+|---|---|---|---|---|
+| `r0` | 1 | 0.275 | 0.431 | 0.238 |
+| `r1` | 1 | 0.213 | 0.605 | 0.297 |
+| `r2` | 1 | 0.118 | 0.553 | 0.296 |
+| `r3` | 1 | 0.124 | 0.524 | 0.322 |
+| `r4` | 1 | 0.128 | 0.537 | 0.302 |
+
+No two successive differences agree even once anywhere in the five sequences (the old list had
+runs of eighteen), the worst gap is 0.275 of the support against the old list's 0.45, and all five
+sample standard deviations sit within 12 % of `1/sqrt(12) = 0.2887`, the value a uniform sample
+has. `r1`'s mean is the furthest off 0.5, by 1.63 standard errors. The five routers' draws are now
+the case's twenty reference seeds:
+
+    1415 9265 3589 7932 3846 2643 3832 7950 2884 1971 6939 9375 1058 2097 4944 5923 783 1640 6286 2089
+
+Everything the case reports from this point on - the reference capture, our own 20 runs, and both
+sides of the five convergence-time comparisons - is over that list.
+
+**A transcription slip in it, disclosed.** Blocks 17 to 20 of pi are 0781, 6406, 2862, 0899, and
+the list first committed above carried 783, 1640, 6286, 2089 in those four places - written out by
+hand and wrong. Both lists were captured in full (three snapshots, 60 runs each) and the case uses
+the CORRECT one, because that is what the declared rule says; the slip list's own numbers are kept
+in this document's section 12.2 so that the choice can be audited rather than taken on trust. The
+sixteen blocks they share are right in both. Nothing was re-chosen: the corrected seeds are what
+pi's digits say, not what any result preferred - and, as section 12.2 records, the corrected list
+is the one with the *weaker* verdict of the two.
+
+### 12.2 Twenty runs a side do not decide this statistic (measured 2026-12-10)
+
+The re-capture produced a result that no amount of rewording can soften: **the verdict of the five
+convergence-time comparisons depends on which twenty seeds the reference side is captured over.**
+Three captures of the same scenario, 20 runs each, read identically:
+
+| statistic | arithmetic list (a lattice) | pi list, slip in 4 of 20 | pi list, corrected | ours, 200 runs |
+|---|---|---|---|---|
+| `r0` mean | 13.088 | 12.329 | 12.587 | 12.373 (se 0.178) |
+| `r1` mean | 10.270 | 9.840 | 9.955 | 9.751 (se 0.128) |
+| `r2` mean | 8.288 | 8.776 | 8.762 | 8.211 (se 0.088) |
+| `r3` mean | 9.641 | 10.345 | 10.719 | 9.615 (se 0.147) |
+| `r4` mean | 11.955 | 12.941 | 13.615 | 12.174 (se 0.197) |
+| `r4` sd | 2.870 | 2.638 | 2.657 | 2.789 (CI 2.53-3.08) |
+| verdict of the five | 5 pass | 5 pass | **4 pass, 1 inconclusive** | - |
+
+The three reference estimates of `r4` straddle ours (11.96, 12.94, 13.62 against 12.17) and their
+spread is what 20 runs of a quantity with sd 2.7 does: the standard error of each is 0.59 s.
+Nothing is wrong with any of the captures. What is wrong is the claim that twenty runs a side
+settle this comparison, and the arithmetic that says so was always available:
+
+| router | sd (ref / ours) | standard error of the difference, n = 20 a side | the TOST decides only if the observed difference is below |
+|---|---|---|---|
+| `r0` | 2.94 / 2.52 | 0.865 | 1.04 s |
+| `r1` | 2.08 / 1.81 | 0.618 | 1.46 s |
+| `r2` | 1.02 / 1.24 | 0.359 | 1.89 s |
+| `r3` | 1.87 / 2.08 | 0.627 | 1.44 s |
+| `r4` | 2.66 / 2.79 | 0.861 | 1.05 s |
+
+(`2.5 - t(0.95, 38) * se`: a 2.5 s band cannot conclude equivalence once the point estimate eats
+more than that.) The observed difference at `r4` is 1.70 s, so it lands outside the decidable
+range and the comparison is `inconclusive` - which is the harness reporting its own resolution
+honestly, not a disagreement between the two simulators.
+
+**The fix is replications, and it is declared here before it is run.** The band stays 2.5 s. The
+case's reference sample is extended to **sixty** runs a side, by the same rule and in the same
+order: pi's first sixty four-digit blocks, of which the twenty already captured are the first
+twenty, computed this time rather than transcribed (blocks 21-60 are 8628 348 2534 2117 679 8214
+8086 5132 8230 6647 938 4460 9550 5822 3172 5359 4081 2848 1117 4502 8410 2701 9385 2110 5559
+6446 2294 8954 9303 8196 4428 8109 7566 5933 4461 2847 5648 2337 8678 3165). Sixty runs a side
+halve the standard error of the difference and move the decidable range at `r4` from 1.05 s to
+1.68 s. No seed is dropped, none is chosen, and the extension is by a published rule rather than
+by taste - which is the only form of "more seeds" that is not the same thing as capturing until
+the answer is liked. If the 60-run comparison is inconclusive or fails, that is the result and it
+stays in the report.
+
+#### The 60-run result
+
+Captured 2026-12-10: 40 more seeds x three snapshots = 120 more reference runs, 180 in all, and
+our own 60 over the same list. `netlab-validate run rip-convergence`: **72 pass, 0 fail, 0
+inconclusive.**
+
+| router | reference mean (n=60) | our mean (n=60) | difference | ref sd | our sd | difference-test p | equivalence p |
+|---|---|---|---|---|---|---|---|
+| `r0` | 12.303 | 12.000 | -0.302 | 2.683 | 2.650 | 0.536 | 7.6e-06 |
+| `r1` | 9.754 | 9.550 | -0.204 | 1.876 | 1.961 | 0.561 | 7.8e-10 |
+| `r2` | 8.559 | 8.012 | -0.547 | 1.034 | 1.277 | 0.011 | 1.0e-15 |
+| `r3` | 10.164 | 9.588 | -0.576 | 1.784 | 1.964 | 0.095 | 6.7e-08 |
+| `r4` | 12.680 | 12.205 | -0.475 | 2.517 | 2.838 | 0.334 | 3.4e-05 |
+
+What the extra replications bought, in the two places it matters:
+
+* **`r4` is decided.** Its point estimate was 1.70 s at twenty runs and is 0.475 s at sixty -
+  which is what the 200-run estimate of our own side had already said the gap was. The 20-run
+  reading was three quarters noise.
+* **Issue R-V1 does not survive.** Our standard deviation is now the LARGER one at four of the
+  five routers (ratios ours/theirs 0.99, 1.05, 1.24, 1.10, 1.13) where the lattice capture had it
+  smaller at all five (0.60, 0.85, 0.65, 0.75, 0.93). The only ratio near significance is `r2`'s
+  variance ratio of 1.52 (F(59,59), p about 0.06), and it points the other way. "Our convergence
+  distribution is narrower than theirs" was an artefact of the reference sample being a lattice.
+
+What it did NOT buy, and this is the honest residue: all five differences of means have the same
+sign - our tables settle 0.20 to 0.58 s earlier than theirs at every router - and at `r2` that
+difference is resolvable (difference-test p = 0.011). The five are not independent (one run's five
+numbers share the same five start draws), so five-of-five is not 1/32. It is inside the
+equivalence band everywhere, and `sim/docs/rip.md` R-V1 records it with its numbers as the open
+part.
+
+#### `r2`'s convergence time has a closed form after all, and both sides match it
+
+Found while chasing that residue, and it turns one of the five statistical comparisons into an
+anchored one. `r2` is one hop from both of its neighbours, and the first update either neighbour
+sends carries that neighbour's connected prefix, so `r2`'s "latest install time over its RIP
+routes" is just `max(start[r1], start[r3])` - *if* a route is installed the instant the update
+carrying it arrives. On the reference side that last condition is MEASURED, not assumed: over the
+twenty seeds whose start draws were also measured, `r2`'s install time minus the neighbour's own
+first-send instant is
+
+    n = 40 one-hop observations, mean +0.00012 s, sd 0.00036 s, largest |lag| 0.00054 s
+
+i.e. zero to the last digit the `InsertTime` column prints (three decimals). The same check against
+`max(start[r1], start[r3])` per seed agrees to 0.00054 s on every one of the twenty. So the
+distribution is the maximum of two independent uniform(5, 10) draws: **mean 25/3 = 8.3333 s, sd
+5/sqrt(18) = 1.1785 s**, now carried in `analytic.ref` and recomputed by `test_cases.cpp`.
+
+| | mean | sd |
+|---|---|---|
+| closed form | 8.3333 | 1.1785 |
+| reference, n = 60 | 8.559 (+1.69 se) | 1.034 (-1.3 se) |
+| ours, n = 60 | 8.012 (-1.95 se) | 1.277 (+0.9 se) |
+| ours, n = 1000 | see `sim/docs/rip.md` R-V1 | |
+
+Both sides straddle the same third number, which is a better statement than either side's
+agreement with the other.
 
 ---
 
@@ -2046,3 +2299,103 @@ turned into rules: redirect everything to a file in the shared folder rather tha
 round trip's stdout, because a `winrun` that times out deletes the output it was waiting for; and
 name every scratch file with the case's own prefix, because the model directory is the only
 directory the simulator searches and it is shared with every other agent.
+
+---
+
+## 16. A routing table is not a statistic: the OT channel, and the RIP comparison (2026-12-10)
+
+Everything in sections 12 and 13 is about *vector* statistics: a probe collects a series of
+(time, value) samples and the converter turns it into text. The first routing-protocol case,
+`rip-convergence`, needed something that route has no answer for. **A routing table is not a
+series.** No probe can collect it, nothing about it is a sample, and the strongest single piece of
+evidence a routing comparison can produce - "both simulators converged to the same table, metric
+for metric" - is therefore not reachable through the probe route at all.
+
+The reference publishes it somewhere else: every `ip` module writes its forwarding table into the
+run's **object table (OT) report file** when the simulation attribute
+`IP Routing Table Export/Import` is 1, and the installation ships a converter, `op_res_to_xml`,
+which turns that file into XML. So the harness grew a second capture channel beside the first.
+
+### How it is captured
+
+    op_runsim ... -"IP Routing Table Export/Import" 1 -"RIP Sim Efficiency" 0
+    op_res_to_xml -res <net>-DES-<n>.ot -xml <path>
+
+and the XML, behind a provenance block of ours, is a *staging file* exactly as a converted vector
+export is. Parsing is a separate offline step (`netlab-validate parse-rtables`), so a parser fix
+re-applies to an old capture without touching the VM - the same rule section 12 states for the
+vector channel.
+
+**MEASURED: a simulation attribute IS settable from a batch run.** An unknown `-name value` pair
+on the batch runner's command line becomes a model preference, which is where the kernel's
+simulation-attribute lookup reads from. That is what makes both of the preferences above possible,
+and it is why `ValidationCase::opnet_sim_attrs` exists: a case can declare the attributes its
+reference run needs, the VM driver appends them last (so nothing the harness sets can be
+overridden by accident) and the captured file records them in its header.
+
+**MEASURED: the report is written at the END of the simulation and nowhere else.** There is no
+periodic export and no way to ask for one mid-run. A case that wants the table at *n* instants -
+`rip-convergence` wants three: before its link break, while the break is still propagating, and
+at the end - must therefore run each seed *n* times, at those durations, with every other
+preference identical. Each shorter run is bit-for-bit the first part of the longest one, which is
+what makes the snapshots comparable with each other as well as with ours.
+
+**MEASURED: what a row carries.** `DestAddr`, `RouteMetric`, `NextHopAddr`, `NextHopNode`,
+`OutgoingIfc`, `SrcProto`, `AdminDist`, `InsertTime` - which is the whole of what a routing
+protocol's correctness is about, *including when each route was installed*. The scanner also has
+to survive a nested `NextHopNode.HOTLINK` element that is not a cell, blank filler rows, and a
+trailing "gateway of last resort" row that is not a route.
+
+### What the channel can and cannot time
+
+`InsertTime` timestamps route **installs**. Reduced per node - the latest install time over the
+rows one protocol owns - it is the instant that node's table last changed, i.e. when it reached
+the converged state the snapshot shows, and `rip-convergence` compares exactly that against our
+own FIB's insert times.
+
+It does **not** timestamp withdrawals. That looked at first like the end of the matter for a link
+break - re-convergence is mostly withdrawal - and it is not, because **a poisoning is an
+install**. MEASURED 2026-12-10 with a duration grid: when a triggered update arrives carrying
+metric 16 for a prefix a router already holds, the reference re-installs that row at metric 16 and
+re-stamps its `InsertTime` with the instant the update arrived, then flushes it exactly one route
+timeout (60 s) later. So for the whole of that timeout the propagation of the break is in the
+table *and* timestamped, and the way to read it is a third snapshot taken inside the interval -
+which is what `rip-convergence` does, and how it came to measure the reference's own
+triggered-update delay distribution instead of assuming it. **A snapshot is cheap**: one run per
+seed at the chosen duration, about 0.8 s of VM time each, so a case wanting a mid-run table should
+take one rather than reason around its absence.
+
+Two limits remain. A router that **detected** the failure itself deletes what it had learned
+through the dead interface without poisoning anything, so it publishes no instant at all - and a
+missing install time must be refused rather than read as 0, which `add_rtable_time_samples` does,
+because a zero would drag a timing distribution towards the start of the run. And the column is
+only comparable where both simulators mean the same thing by it: ours keeps a changed route's
+original stamp (issue R-V2 in `sim/docs/rip.md`), so for that one statistic `rip-convergence`
+compares the metrics and not the times. What it establishes about re-convergence with and without
+them is in `sim/validation/cases/rip-convergence.md`.
+
+### The trap: a result-set name can make the converter write nothing
+
+**MEASURED, and it cost three complete captures.** With `-net_name NLRIP5`, a result set named
+`NLRIP5-s<seed>` makes `op_cvov` export **nothing at all** - no output file, no diagnostic, exit
+status 0 - in **both** `-vector_data` and `-vector_header` mode, from a container that an
+otherwise identical run had just produced in the same directory. The same run recorded into
+`NLRIP5s<seed>` or `NLRIP5_s<seed>` exports normally, and `op_res_to_xml` writing to the same
+output directory worked throughout, which is what ruled out a permissions or path problem.
+
+This is **not** simply "a hyphen": the eth case's `NETLAB-ethcoax4-s1` works, and that is the name
+`sim/tools/opnet/fetch_reference.sh` builds (`${net_name}-s${seed}`). The trigger is not
+characterised. What is certain is the failure mode, and it is the dangerous kind - a silent empty
+export rather than an error - so:
+
+* a capture must check that every export file it expected is non-empty before assembling a staging
+  file (the RIP capture script does, and that is how this was caught);
+* when a conversion produces nothing, **suspect the result-set name before the pattern**. The
+  pattern was the first suspect here and it was innocent.
+
+### The two-channel reference file
+
+One `opnet.ref` carries both: `parse-export` writes the probe-collected statistics, then
+`parse-rtables --merge` adds the routing-table numbers to the same file. Each channel records its
+own provenance in `meta` lines, including the exact converter command line per seed and per
+snapshot, so which number came from which channel is never a guess.

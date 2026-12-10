@@ -1,0 +1,155 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case rip-convergence
+source analytic
+meta derivation Closed form. Five pure serial routers r0..r4 in a line, link k (k = 1..4) joining r(k-1) and r(k) and carrying 192.0.(k-1).0/24 - the reference simulator numbers its links from zero and we follow it, so link 2 (r1-r2, the one that is broken) is the prefix 192.0.1.0/24. RIP on every connected interface with the reference model's shipped defaults (Version 1, split horizon with poison reverse, cost 1, update interval 30 s, start time uniform(5,10) s) and simulation efficiency DISABLED. Link 2 is broken at 60 s, which partitions the line into {r0,r1} and {r2,r3,r4}. Nothing in the compared numbers is random: the start times decide only where in the window each update round falls.
+meta tables A metric is a hop count and is exact. Before the break router i holds 0 for the two links it touches and the hop distance to the nearer end of any other link, so the 20 (router, prefix) pairs carry 8 zeros and 12 hop counts between 1 and 3. After the break three things go to -1 ('the forwarding table holds no route'): the broken link's own prefix on both of its routers, because a failed interface's connected route leaves the table; every prefix on the far side of the partition, because the learned route is poisoned by a triggered update and flushed 60 s later; and nothing else. 192.0.3.0/24 at r2 (metric 1) and 192.0.2.0/24 at r4 (metric 1) survive unchanged, which is what says the break was localised and not over-propagated.
+meta traffic In steady state each router sends one message per ACTIVE interface every update interval, and under split horizon with poison reverse that message carries EVERY entry of the router's route table (poisoned where the entry was learned on the outgoing interface), so it is 32 + 160 x entries bits (spec-rip.md 6.1, 10.2). Post-break entry counts are r0 1, r1 2, r2 3, r3 2, r4 2; active interface counts are 1, 2, 2, 2, 1. A FAILED interface is still active: rip_link_fail poisons the routes learned on it and leaves its operational mode Active (spec-rip.md 13.3), so r1 and r2 keep broadcasting onto the dead wire. That gives 2976 bits per round sent and 2112 bits per round delivered; the window is 180 s = exactly 6 update intervals, so 99.2 and 70.4 bits/s.
+meta counts Messages sent by router i over the window = active interfaces x 6; messages received = interfaces that still carry traffic x 6. r1 is in the list because it owns one end of the broken link: 12 and not 6 is the arithmetic test of the 'a failed interface keeps sending' rule above.
+meta window [150.005, 330.005) s. The break is at 60 s and the last poisoned route is flushed by about 130 s, so the window sees the post-break steady state only. Its length is a whole number of update intervals, which is what makes the message count per router exact however the random start times fall; and neither edge can coincide with an update instant, because those are start_i + 30k with start_i drawn from a continuous uniform(5, 10) (step 4 of 'adding a case' in sim/docs/validation.md).
+meta bands Numerical, not statistical. Every number here is an integer or a ratio of integers that is exact in binary, and both sides are deterministic across all 20 seeds, so the comparison takes the exact branch |d| <= band. 1e-9 absolute on the counts and the metrics (a hop count differing by one would be 10^9 times the band); 1e-9 absolute plus 1e-12 relative on the two bits/s figures, where the sum of 160-bit multiples divided by 180 is exact in binary on both sides. Nothing here is sized from a measured spread because there is no spread to measure: the first thing the capture has to establish is that the reference side has none either.
+meta absent-encoding A route the forwarding table does not hold is reported as -1, which is outside the metric range 0..15 and outside anything the reference's own Metric column can show, so 'no route' can never be read as a real metric.
+meta not-in-this-file The TIME at which each route is installed is random on both sides (start time uniform(5,10) per router, triggered-update delay uniform(1,5) per hop) and has no closed form at four of the five routers, so it is not an analytic number there. Those four are compared against the reference simulator's own insert times instead - see sim/validation/cases/rip-convergence.md.
+meta r2-convergence-time The FIFTH one does have a closed form, added 2026-12-10. r2 is one hop from both of its neighbours and the first update a neighbour sends carries that neighbour's connected prefix, so the latest install time over r2's RIP routes is max(start[r1], start[r3]) - PROVIDED a route is installed the instant the update carrying it arrives. On the reference side that proviso is MEASURED and not assumed: over the 20 seeds whose start-time draws were also measured, r2's install time minus the sending neighbour's own first-send instant is n = 40, mean +0.00012 s, sd 0.00036 s, worst |lag| 0.00054 s - zero to the last digit the InsertTime column prints. The maximum of two independent uniform(5, 10) draws has mean 5 + 5 x 2/3 = 25/3 = 8.33333... s and standard deviation 5 x sqrt(1/18) = 1.1785 s. The equivalence band is the case's 2.5 s, unchanged: this value is an anchor for a quantity the case already compared against the reference, not a new tolerance.
+meta no-closed-form "r0.ip|Harness.RIP convergence time (pre-break)|last" "r1.ip|Harness.RIP convergence time (pre-break)|last" "r3.ip|Harness.RIP convergence time (pre-break)|last" "r4.ip|Harness.RIP convergence time (pre-break)|last"
+meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes all 67 numbers from the case parameters, independently of this file.
+meta author netlab validate module, 2026-12-10
+meta poisoned-snapshot The third table, read at 95 s. MEASURED 2026-12-10 and a closed form: a router that HEARS about the break installs the prefix again at metric 16 - RIP's infinity, a route the table still holds - and flushes it exactly 60 s later, while the two routers that own an end of the broken link saw the interface go down themselves and DELETED what they had learned through it, so they show no metric-16 row at all. The failed link's own connected route leaves the table at both of its routers, and a prefix on the router's own side of the partition keeps its pre-break hop count. The snapshot sits at the centre of [70, 121] s, the interval in which every router holds that full state on every seed: no earlier than break + 2 x the 5 s triggered-update bound, no later than break + the 1 s lower bound + the 60 s route timeout.
+
+value "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 70.400000000000006
+
+value "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 99.200000000000003
+
+value "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 0
+
+value "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 0
+
+value "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 0
+
+value "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 16
+
+value "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
+
+value "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1
+
+value "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 16
+
+value "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" -1
+
+value "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2
+
+value "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 16
+
+value "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" -1
+
+value "r0.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 3
+
+value "r0.rip|RIP.Traffic Received (packets/sec)|sum" 6
+
+value "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 6
+
+value "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 0
+
+value "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 0
+
+value "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 0
+
+value "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" -1
+
+value "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
+
+value "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 0
+
+value "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" -1
+
+value "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" -1
+
+value "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1
+
+value "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" -1
+
+value "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" -1
+
+value "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2
+
+value "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 12
+
+value "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" -1
+
+value "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" -1
+
+value "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1
+
+value "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" -1
+
+value "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
+
+value "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 0
+
+value "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 0
+
+value "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 0
+
+value "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 0
+
+value "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1
+
+value "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1
+
+value "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1
+
+value "r2.ip|Harness.RIP convergence time (pre-break)|last" 8.3333333333333339
+
+value "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 16
+
+value "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" -1
+
+value "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2
+
+value "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 16
+
+value "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
+
+value "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1
+
+value "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 0
+
+value "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 0
+
+value "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 0
+
+value "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 0
+
+value "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 0
+
+value "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 0
+
+value "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 12
+
+value "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 16
+
+value "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" -1
+
+value "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3
+
+value "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 16
+
+value "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
+
+value "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2
+
+value "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1
+
+value "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1
+
+value "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1
+
+value "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 0
+
+value "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 0
+
+value "r4.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 0
+
+value "r4.rip|RIP.Traffic Received (packets/sec)|sum" 6

@@ -329,6 +329,27 @@ ValidationCase eth_coax_collisions_case() {
                       {"probe_station", 2.0}};
     c.seeds = {1,     4001,  8001,  12001, 16001, 20001, 24001, 28001, 32001, 36001,
                40001, 44001, 48001, 52001, 56001, 60001, 64001, 68001, 72001, 76001};
+    // The lattice gate of `validate()` (sim/docs/validation.md section 12.1) binds this case and
+    // this is the ONE shipped case whose argument is not "nothing here has a spread". Everything
+    // it compares has one, so the honest answer is a bound and an open item rather than a
+    // dismissal:
+    c.seeds_arithmetic_ok =
+        "NOT because nothing here is random - everything this case compares is. The bound instead. "
+        "What section 12.1 measured is a lattice in the FIRST draw of each run: with seeds on a "
+        "ladder the reference's first draw walks an arithmetic progression modulo its support, "
+        "which decided rip-convergence because the statistic compared there IS essentially that "
+        "one draw per router. Here every compared number is a sum or a mean over the 1488 (segment "
+        "a) or 3472 (segment b) frames one run offers, each costing its own draw, so the single "
+        "draw the lattice is measured to control contributes O(1/n) of it. The capture also "
+        "behaves like a sample and not like a lattice where that can be checked: the 20 offered "
+        "loads have a relative sd of 2.56 % on segment a against the 2.59 % that 1488 independent "
+        "Poisson arrivals would give, and 2.07 % on segment b against 1.70 % for 3472. And the "
+        "disagreements this case reports are 6.5x effects, two orders above the 8 %-of-support "
+        "bias section 12.1 measured. What is NOT excluded is a correlation between runs in the "
+        "later draws, which nothing has measured either way, so the right fix stands as an open "
+        "item: re-capture these 20 runs over a sampled seed list and check that the verdict is "
+        "the same 4 pass / 5 fail / 1 inconclusive. Until then the four passes and the one "
+        "inconclusive verdict are the parts to distrust; the five failures are not close calls.";
     c.duration_s = 30.0;
     c.warmup_s = 5.0;
     c.partitions = 2;

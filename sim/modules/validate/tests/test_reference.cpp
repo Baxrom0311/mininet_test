@@ -194,7 +194,7 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Analytic);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(analytic_files == 9);
+    CHECK(analytic_files == 10);
 }
 
 // A captured reference is only comparable against the window and the run length it was reduced
@@ -234,8 +234,9 @@ TEST_CASE("every shipped captured reference declares the window and run length i
             CHECK(e.samples.size() >= 2);
         }
     }
-    CHECK(captured_files == 6);  // eth-coax-bus-csmacd, eth-coax-collisions, eth-switched-lan,
-                                 // ip-forward-chain, tcp-transfer and udp-app-throughput
+    CHECK(captured_files == 7);  // eth-coax-bus-csmacd, eth-coax-collisions, eth-switched-lan,
+                                 // ip-forward-chain, rip-convergence, tcp-transfer and
+                                 // udp-app-throughput
 }
 
 TEST_CASE("every captured reference says what it was captured from", "[validate][reference]") {
@@ -285,7 +286,7 @@ TEST_CASE("every captured reference says what it was captured from", "[validate]
     // How many cases have been compared against the reference simulator. The count is here so
     // that a capture which quietly disappears from the tree is a failure and not a silent
     // downgrade to "compared against theory only".
-    CHECK(captured == 6);
+    CHECK(captured == 7);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

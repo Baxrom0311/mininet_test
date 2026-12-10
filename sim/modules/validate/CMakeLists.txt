@@ -4,6 +4,7 @@ add_library(netlab_validate
   src/stats.cpp
   src/reference.cpp
   src/opnet_export.cpp
+  src/opnet_rtable.cpp
   src/case.cpp
   src/cases.cpp
   src/case_tcp_transfer.cpp
@@ -12,6 +13,7 @@ add_library(netlab_validate
   src/case_ip_forward_chain.cpp
   src/case_udp_app_throughput.cpp
   src/udp_app_bridge.cpp
+  src/case_rip_convergence.cpp
   src/run_support.cpp
   src/runner.cpp
   src/report.cpp
@@ -19,7 +21,7 @@ add_library(netlab_validate
 target_include_directories(netlab_validate PUBLIC include)
 target_link_libraries(netlab_validate PUBLIC
   netlab_core netlab_kernel netlab_rng netlab_results netlab_model netlab_packet netlab_netmodel netlab_process
-  netlab_ethernet netlab_ip netlab_tcp netlab_udp netlab_apps
+  netlab_ethernet netlab_ip netlab_tcp netlab_udp netlab_apps netlab_rip netlab_netaddr
   netlab_warnings)
 
 # Default locations of the checked-in reference tree and of the OPNET-side scripts, so the CLI
@@ -40,6 +42,7 @@ add_executable(netlab_validate_tests
   tests/test_stats.cpp
   tests/test_reference.cpp
   tests/test_opnet_export.cpp
+  tests/test_opnet_rtable.cpp
   tests/test_cases.cpp
   tests/test_case_eth_coax_collisions.cpp
   tests/test_case_ip_forward_chain.cpp
@@ -65,7 +68,8 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
 #   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
-#   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9 = 42.
+#   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9
+#   + rip-convergence 72 = 114.
 # Adding a ready case (or a statistic to one) means raising it, which is the point.
 # tcp-transfer contributes all 8 of its statistics since 2026-12-10: three of them have a closed
 # form and five do not, and the five that do not are compared against the reference simulator's
@@ -90,12 +94,16 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 add_test(NAME netlab_validate_suite
   COMMAND netlab-validate run
           ptp-link-throughput-delay mm1-queue aloha-bus-collisions eth-coax-bus-csmacd
-          ip-forward-chain tcp-transfer eth-switched-lan
+          eth-switched-lan ip-forward-chain tcp-transfer udp-app-throughput rip-convergence
           --reference-root "${NETLAB_VALIDATE_REFERENCE_DIR}"
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          --require-pass 42)
+          # Of the 114, rip-convergence contributes 72 - the first case compared against the
+          # reference simulator through two channels (probes and the OT routing-table report),
+          # and 60 of its 72 are metrics in a forwarding table, read at three instants:
+          # converged, mid-break with the poisoned routes still held, and final.
+          --require-pass 114)
 
 # `eth-coax-collisions` has its own gate, and it is a gate on a DISAGREEMENT. The loaded coaxial
 # case compares ten numbers against twenty runs of the reference simulator: four of them pass, one
@@ -136,3 +144,17 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 # fit. The comment this replaced said "about 90 s", which was already ~5x wrong before
 # eth-switched-lan was added to the suite.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)
+
+# A runner may publish a DERIVED value that its case deliberately does not compare -
+# rip-convergence publishes the install time of the poisoned snapshot, which is the evidence for
+# issue R-V2 in sim/docs/rip.md. For six weeks the case's own comment said that value could be
+# read with `run-stats` and no CLI path printed it: cmd_run_stats walked the results directory,
+# where a derived value by definition is not. This test is that claim, as a test.
+add_test(NAME netlab_validate_run_stats_derived
+  COMMAND netlab-validate run-stats rip-convergence --seed 1415
+          --work-dir "${CMAKE_CURRENT_BINARY_DIR}/run-stats-work")
+set_tests_properties(netlab_validate_run_stats_derived PROPERTIES
+  # One line of the output, so no newline has to be matched: the key, its value and the marker
+  # that says the case does not compare it all sit on the same line.
+  PASS_REGULAR_EXPRESSION "RIP convergence time \\(poisoned\\).*not compared by this case"
+  TIMEOUT 300)

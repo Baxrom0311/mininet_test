@@ -61,6 +61,8 @@ struct FetchRequest {
     // "record every global statistic". Without one the run records no vectors at all.
     std::string probe_file;
     bool record_gstats = false;
+    // Simulation attributes for the run, (name, value); each becomes `-"<name>" <value>`.
+    std::vector<std::pair<std::string, std::string>> sim_attrs;
     std::filesystem::path staging_dir;  // where the staging files are written
 };
 

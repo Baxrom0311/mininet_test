@@ -35,6 +35,8 @@
 
 #include "case_udp_app_throughput.hpp"
 
+#include "case_rip_convergence.hpp"
+
 namespace netlab::validate {
 namespace {
 
@@ -551,6 +553,7 @@ RunnerRegistry builtin_runners() {
     r.add("udp-app-throughput", run_udp_app_throughput);
     register_tcp_transfer_runner(r);  // sim/modules/validate/src/case_tcp_transfer.{hpp,cpp}
     r.add("nlm", run_nlm_file);
+    r.add("rip-convergence", run_rip_convergence);
     return r;
 }
 
