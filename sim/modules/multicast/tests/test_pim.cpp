@@ -1081,3 +1081,58 @@ TEST_CASE("29.15: an Infinity PIM-SM Source Threshold never switches to the SPT"
     CHECK(p->data_rate_ticks() >= 1);  // the timer runs
     CHECK(p->spt_switchovers() == 0);  // but no measured rate can exceed the threshold
 }
+
+// The reference holds `RPF Interval Configuration -> Interval` in an `int` and divides it by
+// 1000 with no cast, where the join/prune period, the data timeout and the hello period all cast
+// to double first, so the RPF period alone is TRUNCATED to whole seconds. We divided in floating
+// point, so 10500 ms gave a 10.5 s period and every periodic RPF update after the first landed at
+// a different instant from the reference's (deviation 26.4j, now only about the zero case).
+TEST_CASE("26.4j: the RPF update interval is truncated to whole seconds") {
+    const auto period_for = [](std::int32_t ms) {
+        Net net;
+        McastSetup r = router_setup({{"10.0.7.1", 24}});
+        r.pim_sim_efficiency = false;
+        r.rpf_interval_ms = {ms};
+        add_static_rp(r, "10.0.7.1");
+        net.add_node("R", r);
+        net.add_node("H", host_setup({{"10.0.7.2", 24}}));
+        net.link("R", 0, "H", 0);
+        net.run_to(20.0);
+        const PimSm* p = net.pim("R");
+        REQUIRE(p != nullptr);
+        return p->timers().rpf_update_period;
+    };
+    CHECK(period_for(10000) == 10.0);
+    CHECK(period_for(10500) == 10.0);   // not 10.5
+    CHECK(period_for(10999) == 10.0);
+    CHECK(period_for(11000) == 11.0);
+    // Below a second the reference truncates to 0 and then reschedules at a zero delay for ever;
+    // we treat that as "no periodic RPF update" instead.
+    CHECK(is_infinite(period_for(500)));
+    CHECK(is_infinite(period_for(0)));
+}
+
+// The periodic update really does run on the truncated period: with 10500 ms the ticks are 50 s
+// after the start time and then every 10 s, not every 10.5 s.
+TEST_CASE("26.4j: the RPF ticks follow the truncated period") {
+    Net net;
+    McastSetup r = router_setup({{"10.0.7.1", 24}});
+    r.pim_sim_efficiency = false;
+    r.rpf_interval_ms = {10500};
+    add_static_rp(r, "10.0.7.1");
+    net.add_node("R", r);
+    net.add_node("H", host_setup({{"10.0.7.2", 24}}));
+    net.link("R", 0, "H", 0);
+    net.run_to(5.0);
+    const PimSm* p = net.pim("R");
+    REQUIRE(p != nullptr);
+    // The first tick is the constant 50 s after the start time (5 s), i.e. t = 55 s.
+    net.run_to(54.9);
+    CHECK(p->rpf_updates() == 0);
+    net.run_to(55.1);
+    CHECK(p->rpf_updates() == 1);
+    // Then one every 10 s: the 11th tick is at 55 + 100 = 155 s, where a 10.5 s period would
+    // only have reached the 10th.
+    net.run_to(155.1);
+    CHECK(p->rpf_updates() == 11);
+}

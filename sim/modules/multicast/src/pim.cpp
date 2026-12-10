@@ -261,13 +261,16 @@ void PimSm::read_timer_attrs() {
     } else {
         timer_info_.join_prune_holdtime = static_cast<double>(t.join_prune_holdtime_ms) / 1000.0;
     }
-    // `RPF Interval Configuration`: zero rows disable the periodic RPF update. OPNET divides by
-    // 1000 in an `int`, so anything under a second becomes a zero-delay loop; we keep the value
-    // in seconds and refuse a non-positive one (deviation 26.4j).
+    // `RPF Interval Configuration`: zero rows disable the periodic RPF update. The reference
+    // holds this one attribute in an `int` and divides it by 1000 WITHOUT a cast -- unlike the
+    // three conversions above, which all cast first -- so the period is truncated to whole
+    // seconds: 10500 ms is a 10 s period, not 10.5 s. We truncate the same way, and then refuse
+    // a non-positive result rather than rescheduling at a zero delay for ever, which is what the
+    // reference does with any interval below 1000 ms (deviation 26.4j).
     if (node_->setup.rpf_interval_ms.empty()) {
         timer_info_.rpf_update_period = kInfiniteHoldtime;
     } else {
-        const double seconds = static_cast<double>(node_->setup.rpf_interval_ms.front()) / 1000.0;
+        const double seconds = static_cast<double>(node_->setup.rpf_interval_ms.front() / 1000);
         timer_info_.rpf_update_period = seconds > 0.0 ? seconds : kInfiniteHoldtime;
     }
 }

@@ -4287,7 +4287,7 @@ Against RFC 2236 (IGMPv2), RFC 2362 (PIM-SM v2) and RFC 3376 (IGMPv3):
 | 26.4g | the convergence handle array is a fixed 20 entries and is indexed without a bound check (20.3) | a dynamically sized container |
 | 26.4h | `data_pkt` can discard an already-forwarded (and freed) datagram when the RP mapping is missing (19.3) | return before forwarding |
 | 26.4i | `rte_minus` indexes `dr_array[-5]` for a static membership (18.2) | reject `-5` explicitly |
-| 26.4j | `rpf_update_period` is truncated by integer division, so a sub-second interval becomes a zero-delay loop (15.6) | keep the value in `SimTime` picoseconds and reject 0 |
+| 26.4j | `rpf_update_period` is truncated by integer division, so a sub-second interval becomes a zero-delay loop (15.6) | truncate as the reference does -- 10500 ms is a 10 s period -- and then treat a non-positive result as "no periodic RPF update" rather than rescheduling at a zero delay for ever |
 | 26.4k | two discard reasons differ by one word ("No host joined **the** multicast group" / "No host joined multicast group") (20.4) | one spelling |
 | 26.4l | `transition_code_get` can return an uninitialised transition code (15.7) | initialise to `Invalid` |
 | 26.4m | `ip_igmp_rte_grp` ends the whole simulation on a group-specific query or a leave received in `CHECKING MEMBERS` (section 12.1) | ignore the message and write a log entry |
