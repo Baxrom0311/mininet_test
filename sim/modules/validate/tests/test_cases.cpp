@@ -182,8 +182,14 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
         REQUIRE(bundle->analytic.has_value());
         const auto unprovable = no_closed_form(c);
         CHECK(expected.size() + unprovable.size() == c.stats.size());
+        // The file has to declare the same set, in its `meta no-closed-form` line: this test and
+        // the file are written independently on purpose, so if they disagree one of them is wrong.
+        const std::string declared = bundle->analytic->meta_value("no-closed-form");
+        CHECK(std::count(declared.begin(), declared.end(), '"') ==
+              2 * static_cast<long>(unprovable.size()));
         for (const auto& [key, why] : unprovable) {
             INFO(c.id << " / " << key << ": " << why);
+            CHECK(declared.find('"' + key + '"') != std::string::npos);
             // Declared as a statistic of the case, and deliberately without an analytic value:
             // an invented number here would be a closed form that is not one.
             CHECK(c.find_stat(key) != nullptr);
