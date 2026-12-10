@@ -1,3 +1,6 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
 version 1
 case ptp-link-throughput-delay
 source analytic
@@ -9,10 +12,17 @@ meta delay transmission delay 1000 bits / 1 Mbit/s = 1 ms, plus 2 ms propagation
 meta bands The equivalence bands are not statistical here but numerical: 3e-14 s on the two delay reductions, which is 2 * ulp(100.005) and bounds the difference of two window means formed from absolute times held as doubles, and 1e-6 on the rates and the utilization, whose sums are exact in binary.
 meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes all seven numbers from the case parameters, independently of this file.
 meta author netlab validate module, 2026-12-09, extended 2026-12-10 when the reference capture was taken
+
 value "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 100000
+
 value "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 100
+
 value "l1|point-to-point.utilization -->|time-average" 10
-value "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 0.0030000000000000001
+
 value "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 0.0030000000000000001
+
+value "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 0.0030000000000000001
+
 value "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 100
+
 value "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 100
