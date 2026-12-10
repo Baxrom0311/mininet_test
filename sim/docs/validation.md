@@ -269,9 +269,18 @@ netlab-validate parse-export --map '<pattern>=<owner>|<name>|<reduction>' \
 converts the result container to text inside the VM, and writes a **staging file**: the converter's
 output, unmodified, behind a provenance block of ours that records the exact command and - crucially
 - the column-format string the converter was given (`#@format`), how the run was told to record
-statistics at all (`#@selection`: `probe=<file>` or `gstats`) and, for a summary or scalar export,
-the interval it was clipped to (`#@window`). So the parser never has to guess a layout and a
-reviewer can see what produced each number.
+statistics at all (`#@selection`: `probe=<file>` or `gstats`), the `-duration` the run was given
+(`#@duration`) and, for a summary or scalar export, the interval it was clipped to (`#@window`).
+So the parser never has to guess a layout and a reviewer can see what produced each number.
+
+`#@duration` is the one field the numbers themselves cannot stand in for, and it was added on
+2026-12-10 after the `ospf-convergence` review: a reference run given a shorter duration than the
+case's fills only part of the measurement window, and the samples that should be in the rest are
+*absent*, not marked, so the series parses, reduces and compares exactly like a complete one.
+`parse-export` and `capture-reference` refuse a staging file whose declared duration is not the
+case's, one that ends before the window closes, and a set of runs of differing lengths
+(`check_export_run_duration`). Staging files written before the field existed are accepted, and
+`parse-export` says how many of them could not be checked.
 Parsing is then a separate, offline step (`netlab-validate parse-export`), which means a staging
 file can be re-parsed after a parser fix without touching the VM again.
 
