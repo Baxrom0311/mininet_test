@@ -374,7 +374,9 @@ installed model registers, so a near miss cannot come back.
 
 Every term of the delay has a closed form only while no datagram ever waits, and that is what makes
 a disagreement with the reference simulator a *modelling* difference rather than noise: no band has
-to be argued statistically, and the case doubles as a three-way check against theory. The runner
+to be argued statistically, and the case doubles as a check against theory - with the one
+qualification that on the delay row our number is mostly the theory itself, so there the check is
+theory against the reference simulator (see "what our side's delay is made of"). The runner
 enforces the regime rather than trusting the parameter table - it refuses the case if the framed
 load exceeds half the link rate, if two forwarding services do not fit into one interarrival, or if
 a datagram would be fragmented - so a parameter edit cannot quietly move the case into a regime

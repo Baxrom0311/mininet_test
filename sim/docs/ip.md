@@ -155,9 +155,11 @@ digest for 1/2/4 partitions and 1/2/4/8 threads).
 point-to-point hops and three statically routed routers, `h1 - r1 - r2 - r3 - h2`, at an operating
 point below congestion so that every compared number is exact. **The IP forwarding path is now
 compared with the reference simulator**: ten paired seeds on each side, seven statistics, all
-seven pass, five of them bit-identical, and the closed form agrees with both - a three-way
-agreement. The numbers, the bands and the provenance are in `sim/docs/validation.md` section 14
-and `sim/validation/cases/ip-forward-chain.md`.
+seven pass, five of them bit-identical, and the closed form agrees with both. The seven statistics
+carry four quantities, and on the delay our side and the closed form are not independent parties -
+see below and the case notes, which say what each row is worth. The numbers, the bands and the
+provenance are in `sim/docs/validation.md` section 14 and
+`sim/validation/cases/ip-forward-chain.md`.
 
 What the comparison pins: the static-route lookup, the TTL decrement (as `IP.Number of Hops` =
 33 - TTL at delivery, which is `routers + 1` = 4), one forwarding-CPU service per transit router,

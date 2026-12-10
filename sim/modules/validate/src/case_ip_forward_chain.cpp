@@ -5,8 +5,11 @@
 // One constant-bit-rate flow runs h1 -> h2. Every router forwards it on a static route, decrements
 // the TTL and pays one forwarding-CPU service per datagram. The operating point is deliberately
 // well below congestion (21 % of a link and 0.05 % of a forwarding CPU), so every compared
-// number has a closed form and the case compares THREE things rather than two: the closed form,
-// the reference simulator and us.
+// number has a closed form, so every comparison has a third column: the closed form, the
+// reference simulator and us. On six of the seven statistics the three are three parties; on the
+// end-to-end delay ours and the closed form are not independent, because 99.86 % of that number
+// is the per-hop constant this case supplies to the engine (see `hop_delay` below and
+// sim/validation/cases/ip-forward-chain.md, "what our side's delay is made of").
 //
 // What this covers that no other case does: the IP forwarding path itself - the static-route
 // lookup, the TTL decrement (through `IP.Number of Hops`, which is 33 - TTL at delivery), the
@@ -582,8 +585,11 @@ ValidationCase ip_forward_chain() {
         "congestion - 21.1 % of a link and 0.05 % of a forwarding CPU - so the end-to-end delay is "
         "exactly the sum of four propagation delays, four transmission times and three CPU "
         "services, the sink's packet rate is exactly the offered rate, and every compared number "
-        "has a closed form. The case therefore compares three things, not two: the closed form, "
-        "the reference simulator and us. What it exercises that no other case does is the IP "
+        "has a closed form, so every comparison carries a third column: the closed form, the "
+        "reference simulator and us - three independent parties on every statistic but the "
+        "end-to-end delay, where our own number is mostly the per-hop constant the case supplies "
+        "to the engine, there being no transmitter module to serialise a frame. What it exercises "
+        "that no other case does is the IP "
         "forwarding path itself: the static-route lookup, the TTL decrement (visible as "
         "IP.Number of Hops = 33 - TTL at delivery, which is exactly one more than the number of "
         "transit routers), the per-hop forwarding statistics IP registers locally, and the "
