@@ -1,0 +1,371 @@
+// Determinism, concurrency and cost, audited rather than asserted.
+//
+// tests/test_determinism.cpp already compares digests across partition and thread counts, but it
+// constructs its network with `NetworkConfig::end_lookahead` left at its default of zero, which
+// sets the kernel's `max_run_ahead` to zero as well: in that mode partitions of a parallel run
+// only ever execute *simultaneous* events together, so a parallel run walks the same global time
+// line as a serial one and a real run-ahead bug cannot show. The cases here re-run the same kind
+// of scenario with the run-ahead both finite (one link delay) and unbounded, which is where
+// partitions genuinely diverge in simulation time, and they go up to 8 partitions and 8 threads.
+//
+// They also check two things no digest comparison can:
+//   - that an independent half of the network added beside another half changes nothing about the
+//     first half (the "adding a node must not perturb another node" requirement; this module draws
+//     no random numbers, so the statement is about statistics, not streams);
+//   - that the policer's interval lattice survives a frame and its own Tc timer landing on the
+//     same picosecond in either order, which is a tie the FSM resolves one way and the reference
+//     may resolve the other;
+//   - that the policing result does not change when the module above the FRAD is registered
+//     before the FRAD rather than after it. The event key is (time, priority, source_id,
+//     sequence_no), so at a tie between the FRAD's own Tc self interrupt and a frame arriving from
+//     the module above, the smaller module id wins - which is decided by the order a model builder
+//     happened to create the two modules in. That order is not part of the model, so no measured
+//     quantity may depend on it.
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <format>
+#include <memory>
+#include <string>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "frnet.hpp"
+
+using namespace netlab;
+using namespace netlab::framerelay;
+using namespace netlab::framerelay::testing;
+
+namespace {
+
+// Everything a run produced, as text, keyed by the hierarchical NAME of each module rather than
+// by its position in the registration order, and sorted - so two networks built in a different
+// order are still comparable. Includes the reported errors, which `logs()` does not carry.
+std::string digest(process::Network& net, const std::string& only_prefix = {}) {
+    std::vector<std::string> blocks;
+    for (const auto& m : net.modules()) {
+        const std::string name = m->hname();
+        if (!only_prefix.empty() && name.find(only_prefix) == std::string::npos) continue;
+        std::string out = std::format("module {}\n", name);
+        std::vector<std::string> stats;
+        for (const auto& st : m->stats()) {
+            std::string s = std::format("  stat {} [{}] {}\n", st.name, st.dim_index,
+                                        st.scope == process::StatScope::Local ? "local" : "global");
+            for (const auto& sm : st.samples) s += std::format("    {} {}\n", sm.time.ps(), sm.value);
+            stats.push_back(std::move(s));
+        }
+        std::sort(stats.begin(), stats.end());
+        for (const std::string& s : stats) out += s;
+        for (const auto& sc : m->scalars()) out += std::format("  scalar {} {}\n", sc.name, sc.value);
+        blocks.push_back(std::move(out));
+    }
+    std::sort(blocks.begin(), blocks.end());
+    std::string all;
+    for (const std::string& b : blocks) all += b;
+    if (only_prefix.empty()) {
+        for (const std::string& name : net.global_stat_names()) {
+            all += std::format("global {}\n", name);
+            for (const auto& sm : net.global_stat(name)) all += std::format("  {} {}\n", sm.time.ps(), sm.value);
+        }
+        for (const std::string& line : net.logs()) all += std::format("log {}\n", line);
+        for (const auto& e : net.errors()) all += std::format("err {} {}\n", e.time.ps(), e.message);
+    }
+    return all;
+}
+
+// One "cell": two FRADs, a switch they share, and a second switch behind a DS0 bottleneck, with
+// four PVCs covering every rate-enforcement mode the module has. `tag` prefixes every node name
+// so two cells can live in one network without colliding, and `part` decides the partitions.
+//
+//   <tag>a --T1--\                                   /--T1-- <tag>c
+//                 <tag>s1 --DS0-- <tag>s2 --T1-- <tag>s3
+//   <tag>b --T1--/                                   \--T1-- <tag>d
+struct Cell {
+    ObjId a{}, b{}, c{}, d{}, s1{}, s2{}, s3{};
+
+    Cell(Net& net, const std::string& tag, const std::vector<std::uint32_t>& part, std::size_t base) {
+        auto P = [&](std::size_t i) { return part[(base + i) % part.size()]; };
+
+        AccessConfig ca;  // policed well above its CIR: tags and drops
+        ca.pvcs = {pvc(16, 64'000, 6400, 3200, 0, tag + " a to c")};
+        ca.default_rate_bps = kRateT1;
+        AccessConfig cb;  // zero CIR: every frame tagged, none dropped
+        cb.pvcs = {pvc(17, 0, 0, 0, 0, tag + " b to d")};
+        cb.default_rate_bps = kRateT1;
+        AccessConfig cc;  // shaped with a bounded queue: frames wait, and some are refused
+        {
+            AccessPvc p = pvc(300, 64'000, 6400, 3200, 0, tag + " c to a");
+            p.traffic_shaping = true;
+            p.shaping_queue_frames = 8;
+            cc.pvcs = {p};
+        }
+        cc.default_rate_bps = kRateT1;
+        AccessConfig cd;  // generously policed
+        cd.pvcs = {pvc(301, 1'000'000, 100'000, 0, 0, tag + " d to b")};
+        cd.default_rate_bps = kRateT1;
+
+        // The send instants are deliberately chosen so that some of them land exactly on a Tc
+        // boundary (Tc is 100 ms for a, c and d): 0.100 s for a, 0.200 s for c and for d. That is
+        // the frame-versus-timer tie the policer has to survive.
+        a = net.add_access(tag + "a", ca, 1, {SendSpec{0.10, 120, 0.0005, 928, 0}}, P(0)).fr;
+        b = net.add_access(tag + "b", cb, 1, {SendSpec{0.12, 80, 0.001, 1928, 0}}, P(1)).fr;
+        c = net.add_access(tag + "c", cc, 1, {SendSpec{0.15, 40, 0.002, 928, 0}}, P(2)).fr;
+        d = net.add_access(tag + "d", cd, 1, {SendSpec{0.17, 60, 0.001, 428, 0}}, P(3)).fr;
+
+        SwitchConfig c1;
+        c1.port_count = 3;
+        c1.port_rate_bps = {kRateT1, kRateT1, kRateDs0};
+        c1.default_rate_bps = kRateT1;
+        c1.buffer_capacity_bits = 60'000;
+        c1.table = {{0, 16, 2, 400}, {1, 17, 2, 401}, {2, 400, 0, 16}, {2, 401, 1, 17}};
+        SwitchConfig c2;
+        c2.port_count = 2;
+        c2.port_rate_bps = {kRateDs0, kRateT1};
+        c2.default_rate_bps = kRateT1;
+        c2.buffer_capacity_bits = 60'000;
+        c2.table = {{0, 400, 1, 500}, {0, 401, 1, 501}, {1, 500, 0, 400}, {1, 501, 0, 401}};
+        SwitchConfig c3;
+        c3.port_count = 3;
+        c3.default_rate_bps = kRateT1;
+        c3.buffer_capacity_bits = 60'000;
+        c3.table = {{0, 500, 1, 300}, {0, 501, 2, 301}, {1, 300, 0, 500}, {2, 301, 0, 501}};
+
+        s1 = net.add_switch(tag + "s1", c1, P(4));
+        s2 = net.add_switch(tag + "s2", c2, P(5));
+        s3 = net.add_switch(tag + "s3", c3, P(6));
+
+        REQUIRE(net.link(a, 0, s1, 0, sec(0.001)));
+        REQUIRE(net.link(b, 0, s1, 1, sec(0.001)));
+        REQUIRE(net.link(s1, 2, s2, 0, sec(0.002)));
+        REQUIRE(net.link(s2, 1, s3, 0, sec(0.002)));
+        REQUIRE(net.link(s3, 1, c, 0, sec(0.001)));
+        REQUIRE(net.link(s3, 2, d, 0, sec(0.001)));
+    }
+};
+
+struct RunSpec {
+    std::uint32_t partitions = 1;
+    std::uint32_t threads = 1;
+    SimTime run_ahead{};  // NetworkConfig::end_lookahead, i.e. kernel::Config::max_run_ahead
+    int cells = 2;
+    bool reverse_order = false;
+};
+
+std::string run(const RunSpec& r, const std::string& only_prefix = {}) {
+    std::vector<std::uint32_t> part(14);
+    for (std::size_t i = 0; i < part.size(); ++i) part[i] = static_cast<std::uint32_t>(i) % r.partitions;
+    Net net(process::NetworkConfig{7, r.partitions, r.threads, r.run_ahead});
+    std::vector<std::string> tags;
+    for (int k = 0; k < r.cells; ++k) tags.push_back(std::format("x{}", k));
+    if (r.reverse_order) std::reverse(tags.begin(), tags.end());
+    for (std::size_t k = 0; k < tags.size(); ++k) {
+        // The partition base walks with the tag the cell actually carries, not with the order the
+        // cells happen to be built in, so reversing the build order keeps every node's partition.
+        const std::size_t cell_index = r.reverse_order ? tags.size() - 1 - k : k;
+        Cell cell(net, tags[k], part, cell_index * 7);
+        (void)cell;
+    }
+    REQUIRE(net.run(sec(1.0)));
+    // A refused cancellation is a result that could depend on the partitioning even if these runs
+    // happen to agree.
+    CHECK(net.network().late_cancels() == 0);
+    return digest(net.network(), only_prefix);
+}
+
+}  // namespace
+
+// ---- the policer's lattice under a frame/timer tie ---------------------------------------------
+
+TEST_CASE("the Tc timer and a frame on the same picosecond leave the same lattice either way",
+          "[framerelay][determinism][policer]") {
+    // Bc = 1000 at CIR 1000 is a one-second interval anchored at t = 0. A frame at 0.5 s, then a
+    // frame AND the interval timer both at 1.0 s. The FSM can see those two in either order (the
+    // timer is a self interrupt and the frame a stream interrupt, so the kernel's event key
+    // decides), and the reference's own order is not established - so neither order may corrupt
+    // the lattice or lose the frame's bits.
+    const auto drive = [](bool timer_first) {
+        Policer p(PvcRate{1000, 1000, 0}, SimTime{});
+        (void)p.offer(SimTime::from_seconds(0.5), 900);
+        std::uint64_t sample = 0;
+        if (timer_first) {
+            sample = p.close_interval(SimTime::from_seconds(1.0));
+            (void)p.offer(SimTime::from_seconds(1.0), 900);
+        } else {
+            (void)p.offer(SimTime::from_seconds(1.0), 900);
+            sample = p.close_interval(SimTime::from_seconds(1.0));
+        }
+        return std::tuple{sample, p.bit_usage_counter(), p.interval_start(), p.next_interval_start()};
+    };
+    const auto first = drive(true);
+    const auto second = drive(false);
+    // The sample the `Bit Usage Counter` statistic gets is the closed interval's 900 bits, the
+    // counter in progress holds the new frame's 900, and the lattice sits on the 1 s point.
+    CHECK(std::get<0>(first) == 900);
+    CHECK(std::get<1>(first) == 900);
+    CHECK(std::get<2>(first) == SimTime::from_seconds(1.0));
+    CHECK(second == first);
+}
+
+TEST_CASE("a frame on a Tc boundary does not push the lattice past the clock",
+          "[framerelay][determinism][policer]") {
+    // The failure this guards against is not a single wrong sample: once the lattice is a whole
+    // interval ahead of the simulation clock, `now` never reaches `next_interval_start()` again,
+    // so the lazy path is dead for the rest of the run and every later interval is measured
+    // against the wrong window.
+    Policer p(PvcRate{1000, 1000, 0}, SimTime{});
+    (void)p.offer(SimTime::from_seconds(1.0), 900);  // the frame first
+    (void)p.close_interval(SimTime::from_seconds(1.0));
+    CHECK(p.interval_start() == SimTime::from_seconds(1.0));
+    CHECK(p.next_interval_start() == SimTime::from_seconds(2.0));
+    for (int k = 2; k <= 5; ++k) {
+        const SimTime mid = SimTime::from_seconds(static_cast<double>(k) - 0.5);
+        const SimTime edge = SimTime::from_seconds(static_cast<double>(k));
+        (void)p.offer(mid, 900);
+        CHECK(p.interval_start() == SimTime::from_seconds(static_cast<double>(k) - 1.0));
+        (void)p.close_interval(edge);
+        CHECK(p.interval_start() == edge);
+    }
+}
+
+// ---- determinism with the run-ahead actually open ----------------------------------------------
+
+TEST_CASE("the result is bit-identical for 1, 2, 4 and 8 partitions and threads, with the "
+          "kernel's run-ahead open",
+          "[framerelay][determinism]") {
+    // 1 ms is the smallest delay on any link in the scenario, and SimTime::max() leaves the
+    // run-ahead unbounded: between them they cover a window that is a single link hop wide and a
+    // window bounded only by the lookahead graph. Nothing here calls `op_sim_end`, so neither
+    // value may change which interrupts are delivered - only how the work is cut into windows.
+    for (const SimTime run_ahead : {SimTime{}, sec(0.001), SimTime::max()}) {
+        const std::string base = run(RunSpec{1, 1, run_ahead, 2, false});
+        REQUIRE_FALSE(base.empty());
+        // The scenario has to exercise the module, or this would pass on an empty run.
+        CHECK(base.find("Frame Relay PVC.Bit Usage Counter") != std::string::npos);
+        CHECK(base.find("Frame Relay.Network Congestion Status") != std::string::npos);
+        CHECK(base.find("Frame Relay PVC.DE Status") != std::string::npos);
+        for (const std::uint32_t partitions : {1u, 2u, 4u, 8u}) {
+            for (const std::uint32_t threads : {1u, 2u, 4u, 8u}) {
+                INFO("run_ahead=" << run_ahead.ps() << " partitions=" << partitions << " threads=" << threads);
+                CHECK(run(RunSpec{partitions, threads, run_ahead, 2, false}) == base);
+            }
+        }
+    }
+}
+
+TEST_CASE("the configurations run in a different order still agree", "[framerelay][determinism]") {
+    // Nothing may be cached across runs inside one process: the same six configurations, visited
+    // in two different sequences, have to produce the same six digests.
+    const std::vector<RunSpec> specs = {
+        {1, 1, SimTime::max(), 2, false}, {8, 8, SimTime::max(), 2, false}, {2, 4, sec(0.001), 2, false},
+        {4, 2, sec(0.001), 2, false},     {8, 1, SimTime{}, 2, false},      {1, 8, SimTime{}, 2, false},
+    };
+    std::vector<std::string> forwards;
+    for (const RunSpec& s : specs) forwards.push_back(run(s));
+    std::vector<std::string> backwards(specs.size());
+    for (std::size_t k = specs.size(); k-- > 0;) backwards[k] = run(specs[k]);
+    CHECK(forwards == backwards);
+    // And every one of them is the same result, which is the point of the whole exercise.
+    for (const std::string& d : forwards) CHECK(d == forwards.front());
+}
+
+TEST_CASE("the build order of the network does not change its results", "[framerelay][determinism]") {
+    // The two cells are built in the opposite sequence, which gives every object a different
+    // objid while leaving each node's name, configuration and partition alone. Any ordering that
+    // leaked an objid or a registration index into a result would show here.
+    CHECK(run(RunSpec{4, 4, SimTime::max(), 2, true}) == run(RunSpec{4, 4, SimTime::max(), 2, false}));
+}
+
+TEST_CASE("a second, independent cell does not perturb the first", "[framerelay][determinism]") {
+    // The module draws no random numbers, so "each process draws from its own stream" has no
+    // content here; the statement that does have content is that adding seven nodes in their own
+    // partitions leaves the first seven nodes' statistics bit-identical. A shared counter, a
+    // shared lattice or an accumulation whose order depended on the other half would break it.
+    const std::string one = run(RunSpec{4, 4, SimTime::max(), 1, false}, "x0");
+    const std::string two = run(RunSpec{4, 4, SimTime::max(), 2, false}, "x0");
+    REQUIRE_FALSE(one.empty());
+    CHECK(one == two);
+}
+
+// ---- the module-registration order must not change a measurement -------------------------------
+
+namespace {
+
+// One FRAD and its traffic source, built so that the two modules can be created in either order.
+// `app_first` registers the traffic source before the FRAD, which gives it the smaller module id
+// and therefore the earlier place in the event key at any tie.
+struct OrderRig {
+    process::Network net;
+    Builder b;
+    std::shared_ptr<AppHooks> hooks = std::make_shared<AppHooks>();
+    ObjId fr = kInvalidObjId;
+
+    OrderRig(bool app_first, const AccessPvc& p, std::vector<SendSpec> sends)
+        : net(process::NetworkConfig{7, 1, 1, SimTime::max()}), b(net) {
+        hooks->sends = std::move(sends);
+        auto h = hooks;
+        (void)net.models().add("order_app", [h] { return std::unique_ptr<Process>(std::make_unique<TestApp>(h)); });
+        AccessConfig cfg;
+        cfg.pvcs = {p};
+        cfg.default_rate_bps = kRateT1;
+        const ObjId node = net.add_node("n", 0).value_or(kInvalidObjId);
+        REQUIRE(node != kInvalidObjId);
+        ModuleAttrs app_attrs;
+        app_attrs.process_model = "order_app";
+        ObjId app = kInvalidObjId;
+        if (app_first) {
+            app = net.add_module(node, "app", ModuleKind::Processor, app_attrs).value_or(kInvalidObjId);
+            fr = b.attach_access(node, "fr", cfg, 1, 0);
+        } else {
+            fr = b.attach_access(node, "fr", cfg, 1, 0);
+            app = net.add_module(node, "app", ModuleKind::Processor, app_attrs).value_or(kInvalidObjId);
+        }
+        REQUIRE(app != kInvalidObjId);
+        REQUIRE(fr != kInvalidObjId);
+        (void)net.add_stream(app, fr, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Scheduled});
+        (void)net.add_stream(fr, app, StreamAttrs{0, 0, SimTime{}, IntrptMethod::Scheduled});
+    }
+
+    const FrAccess* access() const {
+        const ProcessorModule* m = net.module(fr);
+        return m == nullptr ? nullptr : dynamic_cast<const FrAccess*>(m->process(m->root()));
+    }
+};
+
+}  // namespace
+
+TEST_CASE("the order the FRAD and the module above it were registered in changes nothing",
+          "[framerelay][determinism][policer]") {
+    // CIR 64 kbit/s with Bc 6400 is a 100 ms interval; 1000-bit frames every 5 ms put exactly 20
+    // of them in each interval, and the frames at 0.100, 0.200, 0.300 and 0.400 s land exactly on
+    // a Tc boundary. At each of those four instants the FRAD sees its own Tc self interrupt and
+    // the frame from the module above at the same picosecond, in the order their module ids give.
+    const AccessPvc p = pvc(16, 64'000, 6400, 3200);
+    const std::vector<SendSpec> sends = {SendSpec{0.0, 100, 0.005, 928, 0}};
+    std::vector<std::string> shapes;
+    std::vector<std::vector<double>> buc;
+    for (const bool app_first : {false, true}) {
+        OrderRig r(app_first, p, sends);
+        REQUIRE(r.net.run_until(sec(0.6), true));
+        const FrAccess* a = r.access();
+        REQUIRE(a != nullptr);
+        const PolicerCounters& c = a->policer_counters(0);
+        shapes.push_back(std::format("offered {} conforming {} tagged {} discarded {} forwarded {} lattice {}",
+                                     c.frames_offered, c.frames_conforming, c.frames_tagged, c.frames_discarded,
+                                     c.bits_forwarded, a->policer(0)->interval_start().ps()));
+        std::vector<double> v;
+        const auto* s = r.net.local_stat(r.fr, stat_name::kPvcBitUsageCounter, 0);
+        if (s != nullptr) {
+            for (const auto& sm : *s) v.push_back(sm.value);
+        }
+        buc.push_back(std::move(v));
+    }
+    INFO("fr first:  " << shapes[0]);
+    INFO("app first: " << shapes[1]);
+    CHECK(shapes[0] == shapes[1]);
+    CHECK(buc[0] == buc[1]);
+    // And the measurement itself has to be the right one: 20 frames of 1000 bits in each of the
+    // five intervals the traffic covers, whichever order the tie came out in.
+    REQUIRE(buc[0].size() >= 5);
+    for (std::size_t k = 0; k < 5; ++k) CHECK(buc[0][k] == 20'000.0);
+}
