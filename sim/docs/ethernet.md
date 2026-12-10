@@ -141,13 +141,15 @@ E-V1 - and each case's `opnet.ref` holds ten runs of its own. The numbers are in
 agree, each of them exactly, and the two sides are deterministic at both operating points, so the
 verdict is the exact check `|d| <= Delta` and not a t-test.
 
-Each capture also found one real modelling difference of ours, and both are in a part of a
-statistic that no reduction of either case looks at: `Ethcoax.Load` is a held level on the
-reference side and an impulse on ours (issue **E-V5**), and the station MAC's
+Each capture also found real modelling differences of ours - three in all - and every one of them
+is in a part of a statistic that no reduction of either case looks at: `Ethcoax.Load` is a held
+level on the reference side and an impulse on ours (issue **E-V5**), the station MAC's
 `Ethernet.Traffic Received (bits/sec)` carries three rows per received frame there and two here
-(issue **E-V7**). Both are quantified and left unfixed. That both captures found a difference in
-the *shape* of a statistic while every reduction agreed is the standing lesson of this section: a
-capture has to be read as a series before it is reduced.
+(issue **E-V7**), and their station and switch-port MAC rate vectors end with a pair of zeros at
+exactly `t = duration` while ours end at their last real write (issue **E-V8**). All three are
+quantified and left unfixed. That the captures found differences in the *shape* of a statistic
+while every reduction agreed is the standing lesson of this section: a capture has to be read as a
+series before it is reduced.
 
 ### The first comparison, and what it says
 
@@ -395,6 +397,13 @@ but that is a reading of their model and not a measurement, and the fix must not
 frames), so this is specific to the station MAC's reception path and not a general rule about their
 per-second statistics.
 
+The same series also carries a second, independent shape difference that is **not** part of this
+issue: a terminal pair of zeros at exactly `t = duration`, which their station and switch-port MAC
+rate vectors write and ours do not (issue **E-V8** below). It is outside the half-open measurement
+window, so no reduction this case uses can see it, but it is not inert for `last`. The two issues
+together account for every row of difference between the two sides in this capture, with nothing
+left over.
+
 **Smallest reproduction.** One station receiving one frame: the reference writes three rows and we
 write two. No switch, no second pair and no traffic pattern are needed.
 
@@ -403,15 +412,107 @@ not this case's to change, and a model edited to make a comparison look better i
 exists to prevent. The fix is one `op_stat_write` of 0.0 to each of the two per-second
 `Traffic Received` statistics on the reception path, which is what the spec row already says.
 
+### Issue E-V8 (open, OURS): their MAC rate vectors end with a pair of zeros at `t = duration`
+
+Found by re-reading the `eth-switched-lan` capture as a series, which is the third time that
+reading has produced an issue (E-V5, E-V7, this one). It is the smallest of the three and it is
+inert for every reduction either Ethernet case uses - which is exactly why it has to be written
+down, because the next case to use `last` or `time-average` on one of these statistics would read
+it as a model difference.
+
+**What is measured.** In every one of the ten `eth-switched-lan` runs (duration 100.0005 s), the
+three station/switch-port MAC rate vectors end with **two rows of value 0 at exactly
+`t = duration`**, before the `Vector end` terminator:
+
+    100.00000000001431     1000      <- the last real write
+    100.00000000001431     0
+    100.0005               0         <- these two
+    100.0005               0
+    100.0005               Vector end
+
+and the other three captured vectors do **not**:
+
+| captured vector | rows at `t = duration` | value rows, theirs | ours | difference |
+|---|---|---|---|---|
+| `lan.s0.mac.Ethernet.Load (bits/sec)` | 2, both 0 | 19004 | 19002 | +2 |
+| `lan.s1.mac.Ethernet.Traffic Received (bits/sec)` | 2, both 0 | 28505 | 19002 | +9503 |
+| `lan.sw.mac_1.Ethernet.Load (bits/sec)` | 2, both 0 | 19008 | 19006 | +2 |
+| `(global) Ethernet.Delay (sec)` | none | 38001 | 38001 | 0 |
+| `lan.sw.eth_switch.Bridge.Traffic Forwarded (packets/sec)` | none | 76010 | 76010 | 0 |
+| `lan.sw.eth_switch.Bridge.Traffic Forwarded (bits/sec)` | none | 76010 | 76010 | 0 |
+
+("value rows" excludes the one `Undefined` row at t = 0 that five of their six vectors carry and
+ours never does, and the `Vector end` terminator. On that count the whole difference on the three
+MAC vectors is this pair, except for `s1.mac`, whose +9503 is 9501 received frames x the extra row
+of E-V7 plus this pair - so the two issues together account for every row of difference in the
+capture, with nothing left over.)
+
+**Why it is inert here.** Our measurement window is half-open at the top
+(`sim/docs/validation.md` section 1), so a row at exactly `duration` is excluded, and the in-window
+row counts then agree exactly on five of the six: 36000/36000, 18000/18000, 18000/18000,
+72000/72000, 72000/72000, the sixth being E-V7's 27000 against 18000. No reduction this case
+declares can see the pair.
+
+**Where it is not inert.** `last` and `time-average` are about the level of the signal at the
+closing instant rather than about the sample set, and section 1 of `sim/docs/validation.md` says
+they do look at a sample sitting exactly on `duration`. A future case that reduces one of these
+statistics with `last` over a window ending at the run length would compare their flush value (0)
+against our real last write, and a `time-average` whose window ends there would carry a different
+closing level. Both would be our defect, not theirs.
+
+**Scope: this is NOT a general rule about their per-second statistics,** and the limit is measured
+rather than assumed:
+
+* the two `Bridge.Traffic Forwarded` rate vectors, captured in the same runs, have no such pair;
+* `seg.s0.mac.Ethcoax.Load (bits/sec)` and `seg.s1.mac.Ethcoax.Traffic Received (bits/sec)` in the
+  `eth-coax-bus-csmacd` capture have none either: their last rows are `99.990120800014253  0` and
+  `99.990121050014253  0`, then `100  Vector end`.
+
+**Which of the two candidate causes it is, measured.** The pair could have been a property of the
+statistic (the non-coax MAC's) or of the run geometry (a 100 s run whose last write falls a few
+hundred microseconds before the end). Two 10 s runs of the same scenario, one VM batch, settle it -
+the whole mechanism is the statistic:
+
+| run | last real write | rows at `t = duration` |
+|---|---|---|
+| `-duration 10.000500`, `s0.mac Ethernet.Load (bits/sec)` | `9.9999999999998934` | **2, both 0** at 10.0005 |
+| `-duration 10.000000`, the same vector | `9.9999999999998934` | **2, both 0** at 10 |
+| `-duration 10.000500`, `s1.mac Ethernet.Traffic Received (bits/sec)` | `10.000244599999894` | **2, both 0** at 10.0005 |
+| `-duration 10.000500`, `sw.eth_switch Bridge.Traffic Forwarded (packets/sec)` | `10.000123299999894` | **none** |
+
+So it is an end-of-run flush written by the station/port MAC model to its own per-second
+`Ethernet.*` statistics, in a 10 s run exactly as in a 100 s one, whether or not the run length
+falls on a write instant - and not by the bridge's dispatch, nor by the coax MAC. It must still not
+be assumed for a statistic that has not been captured: what is measured is these three vectors and
+these three only.
+
+**Smallest reproduction.** The 10 s run above, one conversion: `-duration 10` on the switched
+scenario, export `...s0.mac.Ethernet.Load (bits/sec)`, and the series ends `9.9999999999998934
+1000 / 9.9999999999998934 0 / 10 0 / 10 0 / 10 Vector end` against our last row at t = 100's
+equivalent write. No 100 s run, no second pair of stations and no measurement window are needed;
+one station transmitting would do, which is a node model this capture did not build.
+
+Left **unfixed**, for the same reason as E-V5 and E-V7: the ethernet module's code is not this
+case's to change, and a model edited to make a comparison look better is what this harness exists
+to prevent. The fix, now that the cause is known, is one write of 0 to each per-second `Ethernet.*`
+statistic of `EthernetMac` when the simulation ends - and it must NOT be given to the bridge's
+dispatch or to the coax MAC, which measurably do not do it.
+
 ### A capture-boundary artifact, measured so it is not mistaken for a model difference
 
-In the 100 s runs the reference's last `Load` sample is at t = 99.99 and ours at t = 100.0 exactly,
-which looks like our generator firing one extra time. It is not. Re-run with `-duration 100.01`
-and the reference's generator does fire at `100.00000000001425`; in the 100 s run the probe simply
-records no sample at exactly t = duration, because that instant carries the series' `Vector end`
-terminator. Either way it is outside the half-open measurement window `[warmup, duration)` and
-cannot reach a compared number. Worth knowing because the first reading of it was "their generator
-stops early", which would have been a real difference if true.
+In the 100 s coax runs the reference's last `Ethcoax.Load` sample is at t = 99.99 and ours at
+t = 100.0 exactly, which looks like our generator firing one extra time. It is not. Re-run with
+`-duration 100.01` and the reference's generator does fire at `100.00000000001425`; in the 100 s
+run the probe records no sample at exactly t = duration. Either way it is outside the half-open
+measurement window `[warmup, duration)` and cannot reach a compared number. Worth knowing because
+the first reading of it was "their generator stops early", which would have been a real difference
+if true.
+
+The *explanation* first offered for it - that the instant `t = duration` carries the `Vector end`
+terminator and so cannot also carry a sample - is **wrong**, and the `eth-switched-lan` capture is
+what disproves it: there three vectors carry two samples at exactly `t = duration` and the
+terminator at the same instant (issue **E-V8**). The observation above stands; only its mechanism
+was a guess, and it is withdrawn.
 
 ### Issue E-V1 (closed 2026-12-10): no shipped scenario is a comparable Ethernet scenario - so one was written
 
