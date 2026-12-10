@@ -78,10 +78,29 @@ struct XferParams {
     std::uint64_t close_confirm_bytes = 8;
     std::uint64_t app_segment_bytes = 8000;
     std::uint64_t ip_header_bytes = 20;
+    // The link framing the reference's PPP interface adds to every datagram. MEASURED from the
+    // reference run and then confirmed against the installation's own constant: a SYN's one-way
+    // segment delay is 25.408 ms on a 1 Mbit/s link with 25 ms of propagation, so the frame is
+    // 51 bytes = 24 (TCP with the MSS option) + 20 (IP) + 7; a full data segment's is 37.056 ms,
+    // so 1507 = 1460 + 20 + 20 + 7; and `IPC_PPP_HEADER_SIZE_BITS` is 56 bits in the installed
+    // headers. Without these 7 bytes our wire carries 2807 bytes less over the 401 data segments,
+    // which is 22.456 ms of serialisation that the reference pays and we would not - a difference
+    // in the SCENARIO, not in TCP, and it would land in every compared time.
+    std::uint64_t link_header_bytes = 7;
     std::uint64_t mss_bytes = 1460;
     std::uint64_t recv_buffer_bytes = 65535;
     double start_s = 1.0;
     int server_port = 20;
+    // The service time the reference's generic server spends before it hands the file to TCP,
+    // per byte of the file. MEASURED on the reference run: the 512-byte request reaches the
+    // server's application at t = 1.080664 s and the server hands all 584008 bytes to TCP in one
+    // instant at t = 1.6646650886677068 s, so the service time is 0.5840010886677068 s for
+    // 584000 bytes = 1e-6 s/byte plus a 1.09 us overhead that moves with the seed (see below).
+    // It is a parameter of THEIR scenario that ours has to reproduce, because it decides whether
+    // the server still has an un-acknowledged request to acknowledge when its data is ready -
+    // which is one whole segment in the count - and because the compared transfer time starts
+    // before it.
+    double server_service_s_per_byte = 1e-6;
 };
 
 // Statistic the client's application writes, once, when its connection reaches CLOSED. It is the
@@ -131,7 +150,7 @@ private:
     // interrupt, i.e. with TCP still on the invocation stack) is deferred to a self interrupt at
     // the same simulation time. Simulation-time results are unaffected; only the order of events
     // inside the instant changes.
-    enum : int { kOpen = 1, kListen = 2, kAfterEstab = 3 };
+    enum : int { kOpen = 1, kListen = 2, kAfterEstab = 3, kRespond = 4 };
 
     void init_enter() {
         (void)api_.attach();
@@ -186,8 +205,26 @@ private:
                 if (cfg_->client) send_packet(cfg_->p.request_bytes);
                 (void)api_.receive(conn_, 1);
                 break;
+            case kRespond: respond(); break;
             default: break;
         }
+    }
+
+    // The server's answer: the file in whole application packets exactly as the reference's
+    // sender splits it, then the end marker, then CLOSE. It runs `server_service_s_per_byte *
+    // file_bytes` after the request arrived, which is the service time measured on the reference
+    // run - see XferParams. Issuing it from a self interrupt rather than from inside the stream
+    // interrupt also keeps the engine's re-entrancy rule.
+    void respond() {
+        const XferParams& p = cfg_->p;
+        std::uint64_t left = p.file_bytes;
+        while (left > 0) {
+            const std::uint64_t n = std::min(left, p.app_segment_bytes);
+            send_packet(n);
+            left -= n;
+        }
+        send_packet(p.close_confirm_bytes);
+        (void)api_.close(conn_);
     }
 
     void on_status(int status) {
@@ -216,18 +253,11 @@ private:
         (void)api_.receive(conn_, 1);
         const XferParams& p = cfg_->p;
         if (!cfg_->client) {
-            // The whole request has arrived: answer with the file, split into whole application
-            // packets exactly as the reference's sender does, then the end marker, then close.
+            // The whole request has arrived: schedule the answer one service time from now.
             if (!responded_ && rx_bytes_ >= p.request_bytes) {
                 responded_ = true;
-                std::uint64_t left = p.file_bytes;
-                while (left > 0) {
-                    const std::uint64_t n = std::min(left, p.app_segment_bytes);
-                    send_packet(n);
-                    left -= n;
-                }
-                send_packet(p.close_confirm_bytes);
-                (void)api_.close(conn_);
+                const double service_s = p.server_service_s_per_byte * static_cast<double>(p.file_bytes);
+                (void)op_intrpt_schedule_self(module().now() + SimTime::from_seconds(service_s), kRespond);
             }
             return;
         }
@@ -271,8 +301,12 @@ public:
             d.attributes = {
                 AttrDef{"ip address", AttrValue{std::int64_t{0}}, "", "IPv4 address of this node", {}},
                 AttrDef{"link rate", AttrValue{1e6}, "bits/sec", "serialisation rate of the outgoing wire", {}},
-                AttrDef{"prop delay", AttrValue{0.0}, "seconds", "one-way propagation delay of the wire", {}},
                 AttrDef{"ip header bytes", AttrValue{std::int64_t{20}}, "bytes", "IP header added per segment", {}},
+                AttrDef{"link header bytes",
+                        AttrValue{std::int64_t{7}},
+                        "bytes",
+                        "link framing added per frame, on top of the IP header",
+                        {}},
             };
             return d;
         }();
@@ -289,9 +323,11 @@ private:
         const ObjId me = module().objid();
         if (auto v = op_ima_obj_attr_get_int32(me, "ip address")) addr_ = static_cast<std::uint32_t>(*v);
         if (auto v = op_ima_obj_attr_get_dbl(me, "link rate")) rate_ = *v;
-        if (auto v = op_ima_obj_attr_get_dbl(me, "prop delay")) prop_ = SimTime::from_seconds(*v);
-        if (auto v = op_ima_obj_attr_get_int32(me, "ip header bytes"))
-            hdr_bits_ = static_cast<std::uint64_t>(*v) * 8;
+        std::uint64_t ip_bytes = 20, link_bytes = 7;
+        if (auto v = op_ima_obj_attr_get_int32(me, "ip header bytes")) ip_bytes = static_cast<std::uint64_t>(*v);
+        if (auto v = op_ima_obj_attr_get_int32(me, "link header bytes"))
+            link_bytes = static_cast<std::uint64_t>(*v);
+        hdr_bits_ = (ip_bytes + link_bytes) * 8;
     }
 
     void event_exit() {
@@ -319,16 +355,25 @@ private:
             const auto s = static_cast<std::uint32_t>(in.ici->get_uint("src_addr").value_or(0));
             if (s != 0) src = s;
         }
-        // A work-conserving FIFO wire: the frame starts when the wire next goes idle and the peer
-        // sees it one propagation delay after its last bit. `next_free_` is per module, so each
-        // direction of the full-duplex link has its own transmitter, and it is only ever advanced
-        // by this module's own events, which a partition executes in time order.
+        // A work-conserving FIFO wire: the frame starts when the wire next goes idle, and this
+        // module hands it to the outgoing stream at the instant its LAST BIT leaves.
+        // `next_free_` is per module, so each direction of the full-duplex link has its own
+        // transmitter, and it is only ever advanced by this module's own events, which a
+        // partition executes in time order.
+        //
+        // The propagation delay is NOT added here: it is the delay of the stream that connects
+        // the two IP modules (see `run_tcp_transfer`), where it is also the parallel engine's
+        // lookahead. Adding it in both places - which this runner did until 2026-12-10 - makes
+        // the one-way delay `serialisation + 2 * prop_delay_s`, i.e. a 100.7 ms round trip on a
+        // scenario that declares 50.4 ms, and a doubled round trip makes slow start take twice as
+        // long to fill the pipe. It was found by comparing a SYN's one-way delay against the
+        // reference's: 50.352 ms here against 25.408 ms there.
         const SimTime now = module().now();
         const std::uint64_t bits = pk.size_bits() + hdr_bits_;
         const SimTime tx = SimTime::from_seconds(static_cast<double>(bits) / rate_);
         const SimTime start = std::max(now, next_free_);
         next_free_ = start + tx;
-        const SimTime delay = (next_free_ - now) + prop_;
+        const SimTime delay = next_free_ - now;
 
         auto ind = op_ici_create(tcp::kEncapIndIci);
         if (!ind) {
@@ -352,8 +397,7 @@ private:
 
     std::uint32_t addr_ = 0;
     double rate_ = 1e6;
-    SimTime prop_{};
-    std::uint64_t hdr_bits_ = 160;
+    std::uint64_t hdr_bits_ = (20 + 7) * 8;
     SimTime next_free_{};
 };
 
@@ -373,11 +417,15 @@ XferParams read_params(const Params& p) {
         static_cast<std::uint64_t>(param_or(p, "app_segment_bytes", static_cast<double>(x.app_segment_bytes)));
     x.ip_header_bytes =
         static_cast<std::uint64_t>(param_or(p, "ip_header_bytes", static_cast<double>(x.ip_header_bytes)));
+    x.link_header_bytes =
+        static_cast<std::uint64_t>(param_or(p, "link_header_bytes", static_cast<double>(x.link_header_bytes)));
     x.mss_bytes = static_cast<std::uint64_t>(param_or(p, "mss_bytes", static_cast<double>(x.mss_bytes)));
     x.recv_buffer_bytes =
         static_cast<std::uint64_t>(param_or(p, "recv_buffer_bytes", static_cast<double>(x.recv_buffer_bytes)));
     x.start_s = param_or(p, "start_s", x.start_s);
     x.server_port = static_cast<int>(param_or(p, "server_port", static_cast<double>(x.server_port)));
+    x.server_service_s_per_byte =
+        param_or(p, "server_service_s_per_byte", x.server_service_s_per_byte);
     return x;
 }
 
@@ -421,8 +469,8 @@ Result<Host> add_host(Network& net, const std::string& name, const AppConfig& cf
     h.ip = *ip_mod;
     net.set_attr(h.ip, "ip address", AttrValue{static_cast<std::int64_t>(cfg.local.value())});
     net.set_attr(h.ip, "link rate", AttrValue{p.link_rate_bps});
-    net.set_attr(h.ip, "prop delay", AttrValue{p.prop_delay_s});
     net.set_attr(h.ip, "ip header bytes", AttrValue{static_cast<std::int64_t>(p.ip_header_bytes)});
+    net.set_attr(h.ip, "link header bytes", AttrValue{static_cast<std::int64_t>(p.link_header_bytes)});
 
     auto shared = std::make_shared<const AppConfig>(cfg);
     const std::string model = "nltcp_xfer_app_" + name;
@@ -581,8 +629,9 @@ ValidationCase tcp_transfer() {
     c.model.params = {
         {"link_rate_bps", 1e6},   {"prop_delay_s", 0.025},    {"file_bytes", 584000.0},
         {"request_bytes", 512.0}, {"close_confirm_bytes", 8.0}, {"app_segment_bytes", 8000.0},
-        {"ip_header_bytes", 20.0}, {"mss_bytes", 1460.0},     {"recv_buffer_bytes", 65535.0},
-        {"start_s", 1.0},         {"server_port", 20.0},
+        {"ip_header_bytes", 20.0}, {"link_header_bytes", 7.0}, {"mss_bytes", 1460.0},
+        {"recv_buffer_bytes", 65535.0}, {"start_s", 1.0},       {"server_port", 20.0},
+        {"server_service_s_per_byte", 1e-6},
     };
     // Deterministic on both sides: the seeds are there to PROVE that (every run must give the
     // same number to the last bit) rather than to average anything, and the list is the same on
