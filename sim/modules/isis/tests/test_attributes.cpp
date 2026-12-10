@@ -436,3 +436,26 @@ TEST_CASE("the log limits of spec 16.3 cap the entries per category") {
     CHECK(t.system("A")->isis_active);
     CHECK(t.errors().empty());
 }
+
+TEST_CASE("T-40: a Retransmit Interval beyond the tick counter's reach is clamped") {
+    // `psnp_timer_set` counts one tick a second and compares the count against the interval, so
+    // an interval the counter can never reach disables LSP retransmission for the whole run --
+    // and the signed 16-bit counter the model keeps overflowed on the way there, which is
+    // undefined behaviour (spec 5.8, 24.19).
+    IsisNet t;
+    IfaceSpec f = p2p("10.0.0.1", "255.255.255.252", Level::L1);
+    f.retransmit = 1e9;
+    t.add("A", router("1111.1111.1111", {f}, Level::L1));
+    t.add("B", router("2222.2222.2222", {p2p("10.0.0.2", "255.255.255.252", Level::L1)}, Level::L1));
+    t.connect("A", 0, "B", 0);
+    REQUIRE(t.run(sec(40.0)));
+    const Interface* intf = t.system("A")->interface(0);
+    REQUIRE(intf != nullptr);
+    CHECK(intf->retrans_interval == kMaxRetransmitInterval);
+    const IntfFsm* fsm = t.fsm("A", 0, Level::L1);
+    REQUIRE(fsm != nullptr);
+    // Thirty ticks have been counted, with no overflow and no reset.
+    CHECK(fsm->retrans_count > 0);
+    CHECK(fsm->retrans_count < static_cast<std::uint32_t>(kMaxRetransmitInterval));
+    CHECK(t.errors().empty());
+}

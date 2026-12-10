@@ -88,7 +88,11 @@ struct IntfFsm {
     // `Timers.Retransmit Interval`, per (interface, level) as the model keeps it: a short tick
     // count compared against a double (spec 5.8).
     double retrans_interval = kDefaultRetransmitInterval;
-    std::int16_t retrans_count = 0;
+    // The counter is only ever incremented, compared and zeroed, so its width is not observable
+    // -- but a signed 16-bit one overflows (undefined behaviour) for a configured interval above
+    // 32767, where the reset condition is never reached (spec 5.8, 24.19). The attribute itself
+    // is clamped to `kMaxRetransmitInterval` where it is read.
+    std::uint32_t retrans_count = 0;
     std::size_t num_up_neighbors = 0;
 
     process::Evhandle lan_iih_timer{};

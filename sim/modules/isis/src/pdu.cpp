@@ -1,5 +1,6 @@
 #include "netlab/isis/pdu.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <format>
@@ -629,7 +630,9 @@ std::optional<Pdu> decode(const std::vector<std::uint8_t>& bytes) {
     p.pdu_len = r.u32();
     p.source_id = r.id();
     p.circuit_type = static_cast<Level>(r.u8() & 0x03);
-    p.holding_time = r.u32();
+    // Clamped to the 16-bit width of the standard's field: an unbounded value would overflow
+    // the hold timer's SimTime arithmetic (spec 24.19).
+    p.holding_time = std::min<std::uint32_t>(r.u32(), kMaxHoldingTime);
     p.priority = r.u32();
     p.lan_id = r.id();
     p.circuit_id = r.u8();

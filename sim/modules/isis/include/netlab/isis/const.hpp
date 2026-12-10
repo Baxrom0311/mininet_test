@@ -230,6 +230,14 @@ inline constexpr double kDefaultSpfMinInterval = 5.0;
 inline constexpr double kDefaultLspGenInterval = 5.0;
 inline constexpr double kDefaultRedistMetric = 20.0;
 inline constexpr int kLogLimitDefault = 25;
+// The Holding Time field is 16 bits wide in ISO 10589 and in the reference model's PDU, which
+// never serialises it; our wire encoding uses 32 bits, so the decoder clamps to the field width
+// the model can represent. Without the clamp a crafted IIH drives `SimTime::from_seconds` past
+// int64 (signed overflow) and leaves the neighbour with no hold timer at all (spec 24.19).
+inline constexpr std::uint32_t kMaxHoldingTime = 65535;
+// `Timers.Retransmit Interval` is counted in whole seconds by a counter the model keeps in a
+// 16-bit field, so a configured value is clamped to what that counter can reach (spec 5.8).
+inline constexpr double kMaxRetransmitInterval = 65535.0;
 
 // ---- trace keys (spec 20.4) -------------------------------------------------------------------
 // `op_prg_odb_ltrace_active` is always false in our engine; the keys are kept so the same

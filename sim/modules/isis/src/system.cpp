@@ -1,6 +1,7 @@
 #include "netlab/isis/system.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 
 #include "netlab/isis/log.hpp"
@@ -432,8 +433,13 @@ void hold_timer_expired(void* arg) {
 bool sim_efficiency_check(const System& sys, double interval) {
     if (!sys.sim.sim_efficiency) return true;
     const double now = op_sim_time_sec().value_or(0.0);
-    // The model's parameter is an int, so the interval is truncated.
-    return now + static_cast<double>(static_cast<int>(interval)) < sys.sim.stop_time;
+    // The model's parameter is an `int`, so the interval is truncated towards zero. The clamp
+    // before the conversion is ours: a double outside the destination type's range makes the
+    // conversion undefined, and every caller's interval comes from an unvalidated attribute or
+    // from the wire (spec 24.19). Clamping at the int range cannot change the answer, because
+    // any interval that large is far beyond any run length.
+    const double truncated = std::trunc(std::clamp(interval, -2147483648.0, 2147483647.0));
+    return now + truncated < sys.sim.stop_time;
 }
 
 Interface* intf_from_index(System& sys, std::int32_t index) { return sys.interface(index); }

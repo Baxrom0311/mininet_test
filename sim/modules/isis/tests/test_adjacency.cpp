@@ -293,3 +293,33 @@ TEST_CASE("T-10: a level-2 LAN IIH is accepted between different areas with no a
     CHECK(l2->neighbors.front()->state == NbrState::Up);
     CHECK(t.errors().empty());
 }
+
+TEST_CASE("T-39: a Holding Time above the field width is clamped, and the hold timer still arms") {
+    // The field is 16 bits wide in the standard and in the reference model's PDU structure, which
+    // is never serialised. Our 32-bit wire encoding used to pass the raw value into
+    // `SimTime::from_seconds`, which overflowed int64 for anything above ~9.2e6 s: the neighbour
+    // came up with NO hold timer and never aged out, and the result depended on what the
+    // platform's `llround` does with an out-of-range double.
+    for (const std::uint32_t hold : {std::uint32_t{65535}, std::uint32_t{9223372}, std::uint32_t{4294967295}}) {
+        IsisNet t;
+        t.add("A", router("1111.1111.1111", {bcast("10.0.0.1")}, Level::L1));
+        // A two-way LAN IIH from a router that is not there, listing A, so A's neighbour goes
+        // straight to Up and latches the holding time.
+        t.inject("A", 0, 12.0,
+                 make_lan_iih(sysid("222222222222"), Level::L1, Level::L1, {sysid("490001")},
+                              a4("10.0.0.2"), {sysid("111111111111")}, kDefaultPriority, hold));
+        REQUIRE(t.run(sec(40.0)));
+        CHECK(t.errors().empty());
+        const IntfFsm* f = t.fsm("A", 0, Level::L1);
+        REQUIRE(f != nullptr);
+        REQUIRE(f->neighbors.size() == 1);
+        CHECK(f->num_up_neighbors == 1);
+        // The timer is armed, at the clamped holding time rather than at a value no SimTime can
+        // represent.
+        const Evhandle& timer = f->neighbors.front()->hold_timer;
+        REQUIRE(netlab::process::kp::op_ev_valid(timer));
+        // Armed at the clamped holding time counted from the IIH, not at a value no SimTime can
+        // represent (and not in the past, which is what the overflow produced here).
+        CHECK(secs(netlab::process::kp::op_ev_time(timer)) == 12.0 + static_cast<double>(kMaxHoldingTime));
+    }
+}

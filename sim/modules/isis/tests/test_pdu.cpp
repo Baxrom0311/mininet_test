@@ -281,3 +281,25 @@ TEST_CASE("SRM and SSN are per-interface bit arrays on the database copy (spec 1
     p.flag_set(LspFlag::Srm, 100);
     CHECK(!p.flag(LspFlag::Srm, 100));
 }
+
+TEST_CASE("T-39b: the decoder clamps a Holding Time wider than the standard's field") {
+    // 16 bits is the width of the field in ISO 10589 and of the value the reference model's PDU
+    // structure ever carries, so nothing legitimate is lost; an unbounded value would overflow
+    // the hold timer's SimTime arithmetic (spec 24.19).
+    Pdu p = pdu_create(PduType::L1LanIih, kDefaultSystemIdLen, kDefaultMaxAreaAddrs);
+    p.source_id = *Id::from_hex("111111111111");
+    p.holding_time = 0xFFFFFFFFu;
+    const std::vector<std::uint8_t> wire = encode(p);
+    const std::optional<Pdu> back = decode(wire);
+    REQUIRE(back.has_value());
+    CHECK(back->holding_time == kMaxHoldingTime);
+    // A value inside the field is carried through untouched.
+    p.holding_time = 65535;
+    const std::optional<Pdu> ok = decode(encode(p));
+    REQUIRE(ok.has_value());
+    CHECK(ok->holding_time == 65535);
+    p.holding_time = 30;
+    const std::optional<Pdu> small = decode(encode(p));
+    REQUIRE(small.has_value());
+    CHECK(small->holding_time == 30);
+}
