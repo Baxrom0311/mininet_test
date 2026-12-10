@@ -636,11 +636,11 @@ void EigrpAs::wait_exit() {
     ev_type_ = ev->ev_type;
     ev_intf_ = ev->intf_index;
     if (ev->pkt == nullptr || !ev->pkt->valid() || eng_ == nullptr) return;
-    const RxMessage rx = read_message(*ev->pkt, ev->ici);
+    RxMessage rx = read_message(*ev->pkt, ev->ici);
     // The packet is destroyed here, as the reference destroys it before dispatching an
     // Update/Query/Reply; its TLV list has already been read out.
     (void)op_pk_destroy(*ev->pkt);
-    rx_ = eng_->prepare_receive(rx);
+    rx_ = eng_->prepare_receive(std::move(rx));
 }
 
 bool EigrpAs::node_fail() const { return mode_ == kParentInvoked && ev_type_ == EventType::NodeFail; }
@@ -691,10 +691,10 @@ void EigrpAs::link_fail_rec_action() {
     if (eng_ != nullptr) eng_->link_fail_rec(ev_type_, ev_intf_);
 }
 void EigrpAs::reply_process() {
-    if (eng_ != nullptr) eng_->reply_process(rx_.tlvs, rx_.intf_index);
+    if (eng_ != nullptr) eng_->reply_process(std::move(rx_.tlvs), rx_.intf_index);
 }
 void EigrpAs::query_process() {
-    if (eng_ != nullptr) eng_->query_process(rx_.tlvs, rx_.intf_index, rx_.src_addr, rx_.neighbour_index);
+    if (eng_ != nullptr) eng_->query_process(std::move(rx_.tlvs), rx_.intf_index, rx_.src_addr, rx_.neighbour_index);
 }
 void EigrpAs::hello_process() {
     if (eng_ == nullptr || !rx_.params.has_value()) return;
@@ -707,7 +707,7 @@ void EigrpAs::neighbor_down_process() {
     if (eng_ != nullptr) eng_->neighbor_down_process(code_);
 }
 void EigrpAs::update_process() {
-    if (eng_ != nullptr) eng_->update_process(rx_.tlvs, rx_.intf_index, rx_.neighbour_index);
+    if (eng_ != nullptr) eng_->update_process(std::move(rx_.tlvs), rx_.intf_index, rx_.neighbour_index);
 }
 void EigrpAs::sia_timeout_action() {
     if (eng_ != nullptr) eng_->sia_timeout(code_);

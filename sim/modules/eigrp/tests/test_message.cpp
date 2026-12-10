@@ -362,3 +362,25 @@ TEST_CASE("an inbound route filter drops a prefix and an outbound one suppresses
         for (const RouteTlv& t : m.tlvs) CHECK(t.destination != addr("172.16.9.0"));
     }
 }
+
+TEST_CASE("the received-message trace lists the TLVs the packet carried", "[eigrp][message]") {
+    // `prepare_receive` hands its parsed TLV list straight to the handler rather than copying it,
+    // so the trace has to be written from the list that now owns them. A trace of an empty TLV
+    // list is what a move out from under it looks like.
+    AsConfig cfg;
+    cfg.auto_summary = false;
+    Fixture f{{iface(0, "10.0.0.1", 24, 10'000'000.0)}, cfg};
+    f.host.traces.push_back(std::string(trace::msg));
+    f.start();
+    f.discover(0, "10.0.0.2");
+    f.receive(Opcode::Update, 0, "10.0.0.2",
+              {Fixture::tlv("192.168.7.0", 24, "10.0.0.2", 0, 2000, 1000, 1)});
+    bool found = false;
+    for (const auto& [label, text] : f.host.trace_lines) {
+        if (label != trace::msg) continue;
+        if (text.find("Update") != std::string::npos && text.find("192.168.7.0") != std::string::npos) {
+            found = true;
+        }
+    }
+    CHECK(found);
+}

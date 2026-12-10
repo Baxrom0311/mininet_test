@@ -373,7 +373,7 @@ void AsEngine::neighbour_remove(std::int32_t intf_index, std::size_t pos) {
 
 // ---- the common receive path (spec 4.1) -------------------------------------------------------
 
-RxPrepared AsEngine::prepare_receive(const RxMessage& rx) {
+RxPrepared AsEngine::prepare_receive(RxMessage rx) {
     RxPrepared p;
     p.src_addr = rx.src_addr;
     const std::int32_t intf = ifaces_.by_address(rx.iface_received);
@@ -412,7 +412,7 @@ RxPrepared AsEngine::prepare_receive(const RxMessage& rx) {
     }
     (void)intf_metric_update(rx.sample, intf);
     p.opcode = rx.opcode;
-    p.tlvs = rx.tlvs;
+    p.tlvs = std::move(rx.tlvs);
     p.params = rx.params;
     p.have_neighbour = ni.has_value();
     p.neighbour_index = ni.value_or(0);
@@ -433,7 +433,9 @@ RxPrepared AsEngine::prepare_receive(const RxMessage& rx) {
     }
     if ((rx.opcode == Opcode::Update || rx.opcode == Opcode::Query || rx.opcode == Opcode::Reply) &&
         host_->trace_active(trace::msg)) {
-        host_->trace(trace::msg, print_message(rx.opcode, rx.tlvs));
+        // `p.tlvs` owns the list now: the parsed TLVs are moved into it rather than copied,
+        // because this is on every Update, Query and Reply.
+        host_->trace(trace::msg, print_message(rx.opcode, p.tlvs));
     }
     return p;
 }

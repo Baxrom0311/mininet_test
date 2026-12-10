@@ -129,7 +129,9 @@ public:
     // ---- the common receive path and the message handlers ------------------------------------
     // spec 4.1. Returns the parsed state the FSM's conditions test; `opcode == Invalid` means
     // the message was discarded (and the reason logged).
-    RxPrepared prepare_receive(const RxMessage& rx);
+    // Taken by value so the FSM can hand over its parsed TLV list instead of copying it; a
+    // caller with an lvalue it still needs is unaffected.
+    RxPrepared prepare_receive(RxMessage rx);
     // spec 6.2 / 6.3 / 6.4
     void hello_send(std::int32_t intf_index, bool schedule_next);
     void unicast_hello_send(const Neighbour& n, std::int32_t intf_index);
