@@ -28,12 +28,14 @@ std::string format_number(double v, int precision = kReportPrecision);
 std::string format_exact(double v);
 
 // True when printing `value` at `kReportPrecision` significant digits cannot resolve `band`: the
-// reference and our mean then print as the same string, and `reference - ours` recomputed from a
-// report does not reproduce the `difference` the verdict was taken on - it can come out with the
-// wrong sign and a thousand times the real magnitude. A report answers this by printing those
-// four numbers with `format_exact` as well, so that every verdict in it is auditable from the
-// artefact alone. Both eth-coax-bus-csmacd's and eth-switched-lan's whole claim is such a
-// difference (about 1e-15 s against a 3e-14 s band on a 2.4e-4 s quantity).
+// reference and our mean then print as the same string, and `ours - reference` recomputed from
+// the report does not reproduce the `difference` the verdict was taken on. Measured on
+// eth-switched-lan, whose whole claim is a 1.2171253588e-15 s difference against a 3e-14 s band
+// on a 2.4e-4 s quantity: at six digits both columns read 0.0002446, so the recomputed difference
+// is 0; at the twelve digits the JSON rendering used, 0.000244599999999 against 0.0002446, it is
+// 1e-15, which is 18 % out. Seventeen are needed, so a report prints those four numbers with
+// `format_exact` as well and every verdict in it is auditable from the artefact alone.
+// eth-coax-bus-csmacd has the same shape (6.92e-16 s against 3e-14 s).
 bool band_below_print_resolution(double value, double band);
 
 std::string render_text(const SuiteResult& s);
