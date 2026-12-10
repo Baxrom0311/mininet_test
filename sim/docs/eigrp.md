@@ -164,7 +164,11 @@ as from `out_intf_index`. Without it a Hello could neither leave nor arrive.
 `read_config(ObjId)` reads it back; the process model only ever reads attributes. Two layout
 differences from the reference, for the same reason `sim/modules/ip` has its own (ip spec 20.32):
 a per-AS sub-table (`Hello Interval`, `Hold Time`, `Split Horizon`, `Bandwidth Percent`) is a column
-of the interface row plus an `AS(es)` list rather than a nested compound, and the metric inputs an
+of the interface row rather than a nested compound — the column holds either one value for every AS
+of the interface or a string of `<as>:<value>` rows, and each of the three is resolved by its own
+row lookup with its own fallback and its own log entry, as the reference resolves them (§16.2);
+`AS(es)` says which ASes send updates on the interface and is not part of that lookup — and the
+metric inputs an
 interface contributes are columns of the row instead of being read out of IP's user-metric record,
 which a process cannot reach. Every attribute §16.1 lists is stored, including the inert ones, so a
 configuration round-trips; a test asserts that.

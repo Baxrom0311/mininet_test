@@ -61,24 +61,66 @@ ResolvedIface resolve_iface(const IfaceConfig* row, std::int32_t as_id, bool loo
     }
     const bool for_this_as = row->ases.empty() ||
                              std::find(row->ases.begin(), row->ases.end(), as_id) != row->ases.end();
-    if (!for_this_as) {
-        // The row exists but carries no sub-row for this AS: each of the three attributes falls
-        // back and logs. The reference passes `EigrpC_Attr_Hello_Int` for the hold-time entry
-        // too, which is a copy-paste defect (19.30); we name the right attribute.
-        out.hello_period = kDefaultHelloInterval;
-        log.emplace_back(ConfigLog::NoConfForAs, AttrKind::HelloInt);
-        out.hold_time = kDefaultHoldTimeFactor * out.hello_period;
-        log.emplace_back(ConfigLog::NoConfForAs, AttrKind::HoldTime);
-        out.split_horizon = true;
-        log.emplace_back(ConfigLog::NoConfForAs, AttrKind::SplitHor);
-        return out;
+    // spec 16.2: `Hello Interval`, `Hold Time` and `Split Horizon` are three separate tables
+    // indexed by AS number, each resolved by its own row lookup with its own fallback and its own
+    // log entry. `AS(es)` is a different attribute -- which ASes send updates on this interface --
+    // and is used for `eigrp_used`, not as a substitute for the three lookups. A row list left
+    // empty means the row's single value applies to every AS of this interface. The reference
+    // passes `EigrpC_Attr_Hello_Int` for the hold-time entry too, which is a copy-paste defect
+    // (19.30); we name the right attribute.
+    bool hello_found = false;
+    out.hello_period = kDefaultHelloInterval;
+    if (!row->hello_interval_rows.empty()) {
+        for (const auto& r : row->hello_interval_rows) {
+            if (r.first != as_id) continue;
+            out.hello_period = r.second;
+            hello_found = true;
+            break;
+        }
+    } else if (for_this_as) {
+        out.hello_period = row->hello_interval;
+        hello_found = true;
     }
-    out.hello_period = row->hello_interval;
-    out.hold_time = row->hold_time == kHoldTimeThreeHelloTimes ? kDefaultHoldTimeFactor * out.hello_period
-                                                               : row->hold_time;
-    out.split_horizon = row->split_horizon;
+    if (!hello_found) log.emplace_back(ConfigLog::NoConfForAs, AttrKind::HelloInt);
+
+    bool hold_found = false;
+    double hold_raw = kHoldTimeThreeHelloTimes;
+    if (!row->hold_time_rows.empty()) {
+        for (const auto& r : row->hold_time_rows) {
+            if (r.first != as_id) continue;
+            hold_raw = r.second;
+            hold_found = true;
+            break;
+        }
+    } else if (for_this_as) {
+        hold_raw = row->hold_time;
+        hold_found = true;
+    }
+    // A missing row and the symbol "3 Hello Times" both mean three times whatever hello interval
+    // was resolved above.
+    out.hold_time = (!hold_found || hold_raw == kHoldTimeThreeHelloTimes)
+                        ? kDefaultHoldTimeFactor * out.hello_period
+                        : hold_raw;
+    if (!hold_found) log.emplace_back(ConfigLog::NoConfForAs, AttrKind::HoldTime);
+
+    bool split_found = false;
+    out.split_horizon = true;
+    if (!row->split_horizon_rows.empty()) {
+        for (const auto& r : row->split_horizon_rows) {
+            if (r.first != as_id) continue;
+            out.split_horizon = r.second;
+            split_found = true;
+            break;
+        }
+    } else if (for_this_as) {
+        out.split_horizon = row->split_horizon;
+        split_found = true;
+    }
+    if (!split_found) log.emplace_back(ConfigLog::NoConfForAs, AttrKind::SplitHor);
+
     if (loopback) return out;
-    // spec 16.2: the values are NOT corrected, only reported.
+    // spec 16.2: the values are NOT corrected, only reported -- and the comparison is made after
+    // both fallbacks, so a fallback value that happens to violate it is reported too.
     if (out.hello_period >= out.hold_time) {
         log.emplace_back(ConfigLog::HelloGreaterThanHold, AttrKind::HelloInt);
     }

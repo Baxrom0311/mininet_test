@@ -366,3 +366,68 @@ TEST_CASE("10.3 a per-prefix administrative weight covers the prefixes inside it
     CHECK(f.host.table.at(prefix("10.2.0.0/24")).front().admin == 120u);
     CHECK(f.host.table.at(prefix("172.16.3.0/24")).front().admin == kDefaultAdminInternal);
 }
+
+TEST_CASE("16.2 the three per-AS interface attributes resolve independently", "[eigrp][config]") {
+    // `Hello Interval`, `Hold Time` and `Split Horizon` are three tables indexed by AS number, so
+    // one interface can serve several ASes with different timers, and each attribute falls back
+    // and logs on its own. They used to be one triple per interface whose fallback was driven by
+    // `AS(es)`, a different attribute, so two ASes on one node necessarily shared all three.
+    IfaceConfig row;
+    row.name = "IF0";
+    row.runs_eigrp = true;
+    row.hello_interval_rows = {{100, 5.0}, {200, 20.0}};
+    row.hold_time_rows = {{100, 15.0}};  // AS 200 has no row of its own
+    row.split_horizon_rows = {{200, false}};
+
+    std::vector<std::pair<ConfigLog, AttrKind>> log100;
+    const ResolvedIface a = resolve_iface(&row, 100, false, log100);
+    CHECK(a.hello_period == 5.0);
+    CHECK(a.hold_time == 15.0);
+    CHECK(a.split_horizon);  // no row for AS 100: the default, with its own log entry
+    CHECK(log100 == std::vector<std::pair<ConfigLog, AttrKind>>{
+                        {ConfigLog::NoConfForAs, AttrKind::SplitHor}});
+
+    std::vector<std::pair<ConfigLog, AttrKind>> log200;
+    const ResolvedIface b = resolve_iface(&row, 200, false, log200);
+    CHECK(b.hello_period == 20.0);
+    CHECK(b.hold_time == 60.0);  // three times its own hello interval, not AS 100's
+    CHECK_FALSE(b.split_horizon);
+    CHECK(log200 == std::vector<std::pair<ConfigLog, AttrKind>>{
+                        {ConfigLog::NoConfForAs, AttrKind::HoldTime}});
+
+    // An AS with no row in any of the three tables falls back three times and reports it three
+    // times, and the hello-against-hold comparison is still made afterwards.
+    std::vector<std::pair<ConfigLog, AttrKind>> log300;
+    const ResolvedIface c = resolve_iface(&row, 300, false, log300);
+    CHECK(c.hello_period == kDefaultHelloInterval);
+    CHECK(c.hold_time == kDefaultHoldTimeFactor * kDefaultHelloInterval);
+    CHECK(c.split_horizon);
+    CHECK(log300.size() == 3);
+
+    // A fallback that does violate the hello-against-hold rule is reported, which it was not
+    // while the comparison sat after an early return.
+    IfaceConfig slow;
+    slow.name = "IF1";
+    slow.runs_eigrp = true;
+    slow.hello_interval_rows = {{100, 30.0}};
+    slow.hold_time_rows = {{100, 10.0}};
+    std::vector<std::pair<ConfigLog, AttrKind>> slow_log;
+    const ResolvedIface d = resolve_iface(&slow, 100, false, slow_log);
+    CHECK(d.hello_period == 30.0);
+    CHECK(d.hold_time == 10.0);
+    CHECK(slow_log == std::vector<std::pair<ConfigLog, AttrKind>>{
+                          {ConfigLog::HelloGreaterThanHold, AttrKind::HelloInt}});
+
+    // A row with no per-AS tables keeps the single-value behaviour, for every AS it serves.
+    IfaceConfig plain;
+    plain.name = "IF2";
+    plain.runs_eigrp = true;
+    plain.hello_interval = 7.0;
+    plain.split_horizon = false;
+    std::vector<std::pair<ConfigLog, AttrKind>> plain_log;
+    const ResolvedIface e = resolve_iface(&plain, 100, false, plain_log);
+    CHECK(e.hello_period == 7.0);
+    CHECK(e.hold_time == kDefaultHoldTimeFactor * 7.0);  // "3 Hello Times"
+    CHECK_FALSE(e.split_horizon);
+    CHECK(plain_log.empty());
+}

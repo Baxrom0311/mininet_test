@@ -447,3 +447,39 @@ TEST_CASE("a packet for an unsupported AS is counted and logged, not processed",
     REQUIRE(ea != nullptr);
     CHECK(ea->interfaces().at(0).neighbours.empty());
 }
+
+TEST_CASE("16.2 the per-AS interface tables round-trip through the attribute tree",
+          "[eigrp][process]") {
+    // `Hello Interval`, `Hold Time` and `Split Horizon` are per-AS tables (spec 16.2). The
+    // flattened interface row carries one as a string of "<as>:<value>" rows, so a configuration
+    // with two ASes on one interface survives the write/read pair the process model performs.
+    Topology topo;
+    NodeConfig cfg = no_sim_efficiency();
+    AsConfig as;
+    as.process_id = 100;
+    as.auto_summary = false;
+    cfg.processes.push_back(as);
+    IfaceConfig row;
+    row.name = "IF0";
+    row.runs_eigrp = true;
+    row.hello_interval_rows = {{100, 5.0}, {200, 20.0}};
+    row.hold_time_rows = {{100, 15.0}};
+    row.split_horizon_rows = {{100, true}, {200, false}};
+    cfg.interfaces.push_back(row);
+    topo.add("R", {nif("10.0.0.1")}, 100, cfg);
+    REQUIRE(topo.run(sec(20)).has_value());
+
+    ModuleMemory* mm = topo.memory("R");
+    REQUIRE(mm != nullptr);
+    REQUIRE(mm->cfg.interfaces.size() == 1);
+    const IfaceConfig& back = mm->cfg.interfaces.front();
+    CHECK(back.hello_interval_rows == row.hello_interval_rows);
+    CHECK(back.hold_time_rows == row.hold_time_rows);
+    CHECK(back.split_horizon_rows == row.split_horizon_rows);
+    // And the running interface took AS 100's row, not AS 200's.
+    AsEngine* e = topo.engine("R");
+    REQUIRE(e != nullptr);
+    CHECK(e->interfaces().at(0).hello_period == 5.0);
+    CHECK(e->interfaces().at(0).hold_time == 15.0);
+    CHECK(e->interfaces().at(0).split_hor_flag);
+}

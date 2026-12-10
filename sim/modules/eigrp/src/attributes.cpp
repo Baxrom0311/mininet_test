@@ -4,7 +4,8 @@
 //
 // Two layout differences from the reference, for the same reason the ip module has them
 // (ip spec 20.32): a per-AS sub-table (`Hello Interval` and friends) is a column of the
-// interface row plus an `AS(es)` list rather than a nested compound, and the metric inputs an
+// interface row rather than a nested compound -- one value for every AS of the interface, or a
+// string of "<as>:<value>" rows -- and the metric inputs an
 // interface contributes (`delay`, `bandwidth`, `load`, `reliability`) are columns of the row
 // instead of being read out of IP's own user-metric record, which a process cannot reach.
 #include <format>
@@ -60,6 +61,33 @@ std::vector<std::int32_t> split_ints(const std::string& s) {
     for (const std::string& tok : op_prg_str_decomp(s)) {
         try {
             out.push_back(static_cast<std::int32_t>(std::stol(tok)));
+        } catch (...) {  // NOLINT: a malformed column is simply ignored, as the reference does
+            continue;
+        }
+    }
+    return out;
+}
+
+// A per-AS column: either one value for every AS of this interface, or "<as>:<value>" rows
+// separated by spaces, which is how the flattened interface row carries the per-AS tables of
+// spec 16.2.
+template <class T>
+std::string as_rows_text(const std::vector<std::pair<std::int32_t, T>>& rows) {
+    std::string out;
+    for (const auto& [as, value] : rows) {
+        if (!out.empty()) out += " ";
+        out += std::format("{}:{}", as, static_cast<double>(value));
+    }
+    return out;
+}
+std::vector<std::pair<std::int32_t, double>> as_rows_parse(const std::string& s) {
+    std::vector<std::pair<std::int32_t, double>> out;
+    for (const std::string& tok : op_prg_str_decomp(s)) {
+        const auto colon = tok.find(':');
+        if (colon == std::string::npos) continue;
+        try {
+            out.emplace_back(static_cast<std::int32_t>(std::stol(tok.substr(0, colon))),
+                             std::stod(tok.substr(colon + 1)));
         } catch (...) {  // NOLINT: a malformed column is simply ignored, as the reference does
             continue;
         }
@@ -253,9 +281,23 @@ void apply_config(Network& net, ObjId eigrp_module, const NodeConfig& cfg) {
         if (!row) continue;
         net.set_attr(*row, attr::name, AttrValue{f.name});
         net.set_attr(*row, attr::status, AttrValue{std::string(f.runs_eigrp ? "Enabled" : "Disabled")});
-        net.set_attr(*row, attr::hello_interval, AttrValue{f.hello_interval});
-        net.set_attr(*row, attr::hold_time, AttrValue{f.hold_time});
-        net.set_attr(*row, attr::split_horizon, AttrValue{to_i(f.split_horizon)});
+        // A per-AS table is written as a string of "<as>:<value>" rows; a single value means it
+        // applies to every AS of this interface (spec 16.2, and the layout note above).
+        if (f.hello_interval_rows.empty()) {
+            net.set_attr(*row, attr::hello_interval, AttrValue{f.hello_interval});
+        } else {
+            net.set_attr(*row, attr::hello_interval, AttrValue{as_rows_text(f.hello_interval_rows)});
+        }
+        if (f.hold_time_rows.empty()) {
+            net.set_attr(*row, attr::hold_time, AttrValue{f.hold_time});
+        } else {
+            net.set_attr(*row, attr::hold_time, AttrValue{as_rows_text(f.hold_time_rows)});
+        }
+        if (f.split_horizon_rows.empty()) {
+            net.set_attr(*row, attr::split_horizon, AttrValue{to_i(f.split_horizon)});
+        } else {
+            net.set_attr(*row, attr::split_horizon, AttrValue{as_rows_text(f.split_horizon_rows)});
+        }
         net.set_attr(*row, attr::bandwidth_percent, AttrValue{f.bandwidth_percent});
         net.set_attr(*row, attr::next_hop_self, AttrValue{to_i(f.next_hop_self)});
         net.set_attr(*row, attr::ases, AttrValue{join_ints(f.ases)});
@@ -429,6 +471,11 @@ NodeConfig read_config(ObjId eigrp_module) {
         f.hello_interval = get_dbl(row, attr::hello_interval, kDefaultHelloInterval);
         f.hold_time = get_dbl(row, attr::hold_time, kHoldTimeThreeHelloTimes);
         f.split_horizon = get_int(row, attr::split_horizon, 1) != 0;
+        f.hello_interval_rows = as_rows_parse(get_str(row, attr::hello_interval));
+        f.hold_time_rows = as_rows_parse(get_str(row, attr::hold_time));
+        for (const auto& [as, value] : as_rows_parse(get_str(row, attr::split_horizon))) {
+            f.split_horizon_rows.emplace_back(as, value != 0.0);
+        }
         f.bandwidth_percent = get_dbl(row, attr::bandwidth_percent, 50.0);
         f.next_hop_self = get_int(row, attr::next_hop_self, 1) != 0;
         f.ases = split_ints(get_str(row, attr::ases));

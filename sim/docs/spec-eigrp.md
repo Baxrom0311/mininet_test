@@ -2900,6 +2900,15 @@ Fallbacks, in `eigrp_intf_info_read` **VERIFIED** `[root.c]`:
 **VERIFIED** `[root.c]`, `[log.c]` (the enum `EigrpT_Attr` has all three values but only two are
 ever passed).
 
+Two consequences an implementer must keep: the three lookups are **independent** -- an AS can have
+a `Hello Interval` row and no `Hold Time` row, and then only the hold time falls back and only its
+log entry is written -- and the `hello_period >= hold_time` comparison is made **after** both
+fallbacks, so a fallback value that violates it is reported too. `AS(es)` is a different attribute
+(which ASes send updates on this interface, used for `eigrp_used`) and takes no part in resolving
+these three. *Port:* `IfaceConfig` carries the three tables as `(AS number, value)` lists, each
+resolved on its own in `resolve_iface`; an empty list means the row's single value applies to every
+AS of the interface.
+
 Interface **delay** is not an EIGRP attribute at all: it is read from the IP interface's
 `user_metrics->delay`, and when that is `-1.0` ("Default") it comes from the delay table of §7.5.
 **VERIFIED** `[root.c]`.

@@ -141,6 +141,15 @@ struct IfaceConfig {
     // `Hold Time`: kHoldTimeThreeHelloTimes (-1) is the symbol "3 Hello Times".
     double hold_time = kHoldTimeThreeHelloTimes;
     bool split_horizon = true;
+    // Each of those three attributes is its own table indexed by AS number in the reference
+    // (spec 16.2), so one interface can serve several ASes with different timers and each
+    // attribute falls back -- and logs -- on its own when it has no row for an AS. A non-empty
+    // list here is that table: `(AS number, value)` rows, resolved independently of the other
+    // two and of `AS(es)`. An empty list means the single value above applies to every AS of
+    // this interface, which is all a one-process node needs.
+    std::vector<std::pair<std::int32_t, double>> hello_interval_rows;
+    std::vector<std::pair<std::int32_t, double>> hold_time_rows;
+    std::vector<std::pair<std::int32_t, bool>> split_horizon_rows;
     bool passive = false;
     std::vector<SummaryAddressRow> summary_addresses;
     std::string send_filter;     // `Route Filters`.`Send Filter`
