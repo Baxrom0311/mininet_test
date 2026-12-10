@@ -522,8 +522,37 @@ Plainly, so that nobody has to discover it from a failing run:
 An independent review of this branch (branch `sim/framerelay-review-determinism`) rebuilt it from
 scratch in three configurations and attacked the determinism claim. What it found and changed:
 
-**Builds, full repository suite, this branch with the review's own changes.** Figures are in
-section 7; the review's own re-runs are the ones quoted there for 69 cases.
+**Builds and suites.** Three clean build directories, `-j4`, on a machine carrying a load average
+of 48–62 from other work, so every time below is an upper bound and every rate a floor. The branch
+as submitted:
+
+| configuration | repository suite | time | ThreadSanitizer |
+|---|---|---|---|
+| Clang 21.1.8 + ASan/UBSan | 30 of 30 passed | 1 813 s | — |
+| GCC 15.2.0 + ASan/UBSan | 29 of 30 passed, 1 failed | 2 563 s | — |
+| GCC 15.2.0 + TSAN (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`) | 29 of 30 passed, 1 failed | 2 581 s | **no warning of any kind** |
+
+The one failure in each is the same test and is not this module's:
+`netlab_validate_case_eth_coax_collisions` hit its own `TIMEOUT 2400` (the test contains no Frame
+Relay code; Clang completed it in 1 690 s on the same tree, so it is this machine's load, not a
+regression). That answers open item 9 in the affirmative for Frame Relay: `netlab_framerelay_tests`
+passes under TSAN — 7.8 s before this review's additions, 75.0 s after — with zero
+`WARNING: ThreadSanitizer` across the whole repository run.
+
+This module's own suite, with the review's changes, in four configurations:
+
+| build | result |
+|---|---|
+| GCC + ASan/UBSan | 73 cases, 117 170 assertions, all passed |
+| Clang + ASan/UBSan | passed (58 s in the repository run) |
+| GCC + TSAN | 73 cases, 117 170 assertions, all passed, no race reported |
+| GCC `-O2 -DNDEBUG`, no sanitizers | 73 cases, 117 170 assertions, all passed |
+
+The builder's figure was 61 cases / 115 674 assertions. Nothing was removed, weakened or
+re-banded; the twelve extra cases are additions. All three sanitizer builds compile the module
+with zero warnings under `-Werror -Wconversion`. Six consecutive runs of the module suite in
+randomised case order (`--order rand`, seeds 1–6) gave the same 117 170 assertions each time, so
+none of the new cases depends on another having run first.
 
 **The determinism evidence was taken in the easiest mode.** `tests/test_determinism.cpp` builds
 its network with `NetworkConfig::end_lookahead` left at zero, which sets the kernel's
