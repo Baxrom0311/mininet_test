@@ -120,7 +120,8 @@ ValidationCase udp_app_throughput() {
     //  start_s 0.5             - the profile's `Start Time`. The first frame leaves one video
     //                            SETUP/CONNECT round trip later, which is about 0.8 ms; the
     //                            measurement window starts 9.5 s after that, and the window
-    //                            edges sit 4.2 ms from the nearest write instant either way, so
+    //                            edges sit 4.2 ms from the nearest write instant either way (4.5296
+    //                            ms as later MEASURED on the reference side), so
     //                            the exact value of that round trip cannot move a number.
     c.model.params = {{"frame_bytes", 1000.0},
                       {"frame_interval_s", 0.1},
@@ -138,7 +139,8 @@ ValidationCase udp_app_throughput() {
     // The window is offset off the source's write instants, which is the rule
     // `eth-coax-bus-csmacd` had to learn the hard way (sim/docs/validation.md section 6, "The
     // window edge"): writes happen at start + k * 0.1 s, the edges at .005 s past a tenth of a
-    // second, so the nearest write is 4.2 ms away - eight orders of magnitude outside the
+    // second, so the nearest write is 4.2 ms away (4.5296 ms measured) - eight orders of
+    // magnitude outside the
     // reference converter's own clock drift. Both ends are offset by the same 5 ms, so the
     // window length stays a whole number of frame intervals (900) and every sum is exact.
     c.duration_s = 100.005;
