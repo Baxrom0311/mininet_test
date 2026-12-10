@@ -94,6 +94,48 @@ TEST_CASE("the LDP-bind marker replaces the interface index and is reversible") 
     CHECK_FALSE(fib.ldp_bind_set(*netaddr::Ipv4Prefix::parse("10.9.9.0/24"), 1, "x"));
 }
 
+TEST_CASE("the FEC of a label mapping binds to the longest-prefix match, not to an aggregate") {
+    // The two primitives topology LDP's Label Mapping handling now rests on (spec-mpls.md 11.7).
+    // Its first version walked `entries()` and stopped at the first prefix that *contained* the
+    // FEC's address; that list is in (network, length) order, i.e. least specific first, so an
+    // aggregate swallowed the LSP of a more specific prefix -- or, when the aggregate left by
+    // another interface, the bind failed, the loop broke anyway and the right prefix was never
+    // tried.
+    Fib fib;
+    const netaddr::Ipv4Prefix aggregate = *netaddr::Ipv4Prefix::parse("10.0.0.0/8");
+    const netaddr::Ipv4Prefix specific = *netaddr::Ipv4Prefix::parse("10.0.5.0/24");
+    NextHop via2;
+    via2.addr = netaddr::Ipv4Address{10, 1, 0, 3};
+    via2.port.iface = 2;
+    NextHop via1;
+    via1.addr = netaddr::Ipv4Address{10, 1, 0, 2};
+    via1.port.iface = 1;
+    REQUIRE(fib.add(aggregate, via2, RouteProto::Ospf, 7).outcome != AddOutcome::Rejected);
+    REQUIRE(fib.add(specific, via1, RouteProto::Ospf, 7).outcome != AddOutcome::Rejected);
+
+    // The entry order is what made the walk pick the wrong prefix.
+    const std::vector<RouteEntry> all = fib.entries();
+    REQUIRE(all.size() >= 2);
+    CHECK(all.front().prefix == aggregate);
+
+    // The table's own lookup answers the specific route, which is the one that gets the mark.
+    const netaddr::Ipv4Address fec{10, 0, 5, 0};
+    const RouteEntry* m = fib.match(fec);
+    REQUIRE(m != nullptr);
+    CHECK(m->prefix == specific);
+    REQUIRE(fib.ldp_bind_set(m->prefix, 1, "10.0.5.0"));
+    REQUIRE(fib.find(specific) != nullptr);
+    CHECK(fib.find(specific)->hops[0].is_ldp_bound());
+    CHECK(fib.find(specific)->hops[0].ldp_bound_iface == 1);
+    // And the aggregate is untouched, which is what keeps all of 10/8 on plain IP forwarding.
+    REQUIRE(fib.find(aggregate) != nullptr);
+    CHECK_FALSE(fib.find(aggregate)->hops[0].is_ldp_bound());
+
+    // A mapping that came back on an interface the matched route has no hop for is refused, so
+    // the caller can report it instead of silently building an LSP nothing uses.
+    CHECK_FALSE(fib.ldp_bind_set(aggregate, 1, "10.0.5.0"));
+}
+
 TEST_CASE("the marker is not part of a next hop's identity") {
     NextHop a;
     a.addr = netaddr::Ipv4Address{10, 0, 2, 2};
