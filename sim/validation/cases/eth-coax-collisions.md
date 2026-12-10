@@ -217,9 +217,49 @@ is not a scenario comes back empty and silent. `fetch_reference.sh` builds `${ne
 so the harness is on the working side of this - but a conversion run by hand is not, and this cost
 half an hour of looking for a fault in the scenario that was not there.
 
-## 6. The comparison
+## 6. The bands, sized from the measurement before the verdict was looked at
 
-See section 8 for the verdict table and section 7 for the disagreement it found.
+Both sides were run for the case's twenty seeds first and reduced; then each band was computed
+from the two spreads by one rule, applied mechanically to all ten:
+
+    band = 3 * se(difference) / |reference mean|,
+    se(difference) = sqrt(sd_ours^2 + sd_reference^2) / sqrt(20)
+
+Three standard errors because a band below that would call the two samples' own noise a
+disagreement, and a band above it would stop discriminating. Nothing in the rule looks at the
+difference of the two means, so the bands were fixed before the verdict existed; the measured
+inputs are below, rounded to four significant figures as the case declares them.
+
+| statistic | offered load | reference mean | sd (ref) | sd (ours) | **band** |
+|---|---|---|---|---|---|
+| `Ethcoax.Load (bits/sec)` sum | 29.7 % | 11 964 000 | 2.559 % | 3.107 % | **2.696 %** |
+| `Ethcoax.Traffic Received (bits/sec)` sum | 29.7 % | 11 971 200 | 3.018 % | 3.252 % | **2.981 %** |
+| `Ethcoax.Collision Count` sum | 29.7 % | 221.75 | 11.02 % | 18.96 % | **7.631 %** |
+| `Ethcoax.Transmission Attempts` mean | 29.7 % | 1.14691 | 1.363 % | 0.400 % | **0.9452 %** |
+| `Ethcoax.Delay (sec)` mean | 29.7 % | 1.00551 ms | 1.638 % | 0.985 % | **1.278 %** |
+| `Ethcoax.Load (bits/sec)` sum | 69.2 % | 27 731 200 | 2.069 % | 1.505 % | **1.717 %** |
+| `Ethcoax.Traffic Received (bits/sec)` sum | 69.2 % | 27 887 600 | 1.723 % | 2.158 % | **1.855 %** |
+| `Ethcoax.Collision Count` sum | 69.2 % | 3753.75 | 4.729 % | 6.760 % | **3.249 %** |
+| `Ethcoax.Transmission Attempts` mean | 69.2 % | 2.08218 | 1.855 % | 0.992 % | **1.299 %** |
+| `Ethcoax.Delay (sec)` mean | 69.2 % | 4.5054 ms | 15.91 % | 2.331 % | **10.69 %** |
+
+The bands differ by a factor of eleven between the tightest and the loosest, and that is the
+measurement talking rather than a judgement about which quantity matters. Two of the spreads are
+worth reading on their own:
+
+* the **offered load** spreads (2.6 % and 2.1 % on the reference side) are what a count of a
+  Poisson process has to have: 1/sqrt(1488) = 2.59 % and 1/sqrt(3472) = 1.70 % over a 25 s window.
+  A band tighter than that would have rejected the two generators for being random;
+* the **loaded-point frame delay** has a reference-side spread of **15.9 %** over twenty seeds -
+  six times ours. That is the single widest number in the case and it is a result in itself: at
+  69 % offered load the reference simulator's own answer varies by that much between replications,
+  which is what a system close to its knee looks like, and it is why this comparison needed twenty
+  seeds and not three.
+
+`tests/test_case_eth_coax_collisions.cpp` re-derives a lower bound for every band from the captured
+sample itself (`3 * sd_reference / (|mean| sqrt(20))`, which is a true lower bound on three
+standard errors of the difference whatever our spread is), so none of the ten can later be widened
+without the test saying so.
 
 ## 7. Issue E-V6, found by this case
 
@@ -230,9 +270,53 @@ is quantified, it is isolated to a three-station scenario, and it is **not fixed
 model so that a comparison looks better is the one thing this harness exists to prevent, and the
 fix belongs to the ethernet module with its own tests.
 
-## 8. Verdict
+## 8. Verdict: 4 pass, 5 fail, 1 inconclusive
 
-See `sim/docs/validation.md` section 6 for the table in the project-wide form.
+`netlab-validate run eth-coax-collisions`, 2026-12-10, twenty paired seeds, window [5, 30) s:
+
+| statistic | offered load | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `Ethcoax.Load (bits/sec)` sum | 29.7 % | 11 964 000 | 11 933 200 | -0.257 % | 2.696 % | pass |
+| `Ethcoax.Traffic Received (bits/sec)` sum | 29.7 % | 11 971 200 | 12 004 800 | +0.281 % | 2.981 % | pass |
+| `Ethcoax.Collision Count` sum | 29.7 % | 221.75 | 33.15 | **-85.05 %** | 7.631 % | **fail** |
+| `Ethcoax.Transmission Attempts` mean | 29.7 % | 1.14691 | 1.02221 | **-10.87 %** | 0.9452 % | **fail** |
+| `Ethcoax.Delay (sec)` mean | 29.7 % | 1.00551 ms | 0.993598 ms | -1.185 % | 1.278 % | inconclusive |
+| `Ethcoax.Load (bits/sec)` sum | 69.2 % | 27 731 200 | 27 759 200 | +0.101 % | 1.717 % | pass |
+| `Ethcoax.Traffic Received (bits/sec)` sum | 69.2 % | 27 887 600 | 27 943 600 | +0.201 % | 1.855 % | pass |
+| `Ethcoax.Collision Count` sum | 69.2 % | 3753.75 | 582.1 | **-84.49 %** | 3.249 % | **fail** |
+| `Ethcoax.Transmission Attempts` mean | 69.2 % | 2.08218 | 1.16784 | **-43.91 %** | 1.299 % | **fail** |
+| `Ethcoax.Delay (sec)` mean | 69.2 % | 4.5054 ms | 1.70002 ms | **-62.27 %** | 10.69 % | **fail** |
+
+**What passes is the control.** The traffic each MAC is handed and the traffic each MAC
+decapsulates agree to within 0.3 % at both operating points, with equivalence established at
+p < 0.006 in all four. So the two simulators offer the same Poisson traffic, build the same frames
+and carry the same load over the same medium; the failures are not a difference in the generators,
+in the frame geometry or in the medium's capacity.
+
+**What fails is the contention machinery, by a factor.** Our stations collide 6.7 and 6.4 times
+less often than the reference's, the excess of the attempts per frame over 1 is 15 % of theirs, and
+at the loaded point our mean frame delay is 2.6 times smaller. The difference tests reject at
+p < 1e-19 on every one of the five - these are not marginal.
+
+**One line reads `inconclusive` and it is the honest answer.** The light segment's frame delay
+differs by 1.185 % against a band of 1.278 %: the point estimate is inside the band, so the
+comparison may not call it a failure, but the difference test rejects (p = 0.0091) and the
+equivalence test does not (p = 0.41). The two means are distinguishable and the band is not quite
+tight enough to establish equivalence either. That is section 2 of `sim/docs/validation.md` working
+as designed, and it is left as it is: widening the band would turn it into a pass and tightening it
+into a failure, and both would be decided by the author rather than by the data.
+
+**No choice of band could have changed the five failures.** The smallest of them is 10.9 % against
+a 0.945 % band and the largest 85 % against 7.6 %; to make them pass, the bands would have to be
+multiplied by between 11 and 26.
+
+### Determinism
+
+`netlab-validate determinism eth-coax-collisions` and the reduced variant in
+`tests/test_case_eth_coax_collisions.cpp` run seven requested configurations and report the
+effective ones. This case reaches **two** partitions, which no other shared-medium case in the
+catalogue can: the medium and its taps of one segment must stay together, but the two segments
+exchange no events. Every number is bit-identical across all of them.
 
 ## 9. Cost
 
