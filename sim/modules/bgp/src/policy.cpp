@@ -92,15 +92,12 @@ std::optional<bool> rte_entry_match(const RteEntry& e, const rtesupport::MatchIn
         }
         case rtesupport::MatchProperty::AsPath: {
             if (m.condition == rtesupport::MatchCondition::AsPathList) {
-                // An array of AS-path lists: any one matching is a match.
-                if (ctx.path_lists == nullptr) return false;
-                const std::vector<std::string> names = m.text.empty() ? std::vector<std::string>{}
-                                                                      : std::vector<std::string>{m.text};
-                for (const std::string& n : names) {
-                    const PathList* l = ctx.path_lists->find(n);
-                    if (l != nullptr && l->permits(a, ctx.dev.as_path_match_head_segment_only)) return true;
-                }
-                return false;
+                // One named AS-path list, matched against the route's path. `PathLists::find`
+                // takes a string_view against a map with a transparent comparator, so the name
+                // needs no copy and the clause no container.
+                if (ctx.path_lists == nullptr || m.text.empty()) return false;
+                const PathList* l = ctx.path_lists->find(m.text);
+                return l != nullptr && l->permits(a, ctx.dev.as_path_match_head_segment_only);
             }
             MatchCondition cond = MatchCondition::Contains;
             switch (m.condition) {
