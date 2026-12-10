@@ -87,7 +87,10 @@ int Id::compare(const Id& a, const Id& b, int len) {
 }
 
 int Id::compare_with_length(const Id& a, const Id& b) {
-    if (a.empty() || b.empty()) return a.empty() && b.empty() ? 0 : kIncomparable;
+    // 255 whenever EITHER id is nil, both included, which is correction 24.4's reading of the
+    // model's null guard. It is only a sentinel for callers that test `== 0`; the ORDER that
+    // sorted containers and `std::lower_bound` need is `Id::operator<`, which is total.
+    if (a.empty() || b.empty()) return kIncomparable;
     if (a.len_ != b.len_) return a.len_ < b.len_ ? -1 : 1;
     for (std::size_t i = 0; i < a.len_; ++i) {
         if (a.b_[i] != b.b_[i]) return a.b_[i] < b.b_[i] ? -1 : 1;

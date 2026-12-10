@@ -182,9 +182,12 @@ std::unique_ptr<Pdu> lsp_install(System& sys, Level level, std::unique_ptr<Pdu> 
             old = std::move(db->lsps[at]);
             db->lsps.erase(db->lsps.begin() + static_cast<std::ptrdiff_t>(at));
         }
+        // `Id::operator<` is the same (length, bytes) order for every pair of non-empty ids,
+        // and unlike `compare_with_length` it is a strict weak ordering for every pair, which
+        // is what `lower_bound` requires of its predicate.
         auto pos = std::lower_bound(db->lsps.begin(), db->lsps.end(), id,
                                     [](const std::unique_ptr<Pdu>& a, const Id& b) {
-                                        return Id::compare_with_length(a->lsp_id, b) < 0;
+                                        return a->lsp_id < b;
                                     });
         db->lsps.insert(pos, std::move(lsp));
     }

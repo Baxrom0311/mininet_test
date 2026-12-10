@@ -93,6 +93,16 @@ void Logger::init(const SimAttrs& attrs) {
 
 int Logger::limit_of(LogCategory c) const { return limits_[static_cast<std::size_t>(c)]; }
 
+bool Logger::would_write(LogKind kind) {
+    const LogCategory c = category_of(handle_of(kind));
+    const std::size_t n = written_[static_cast<std::size_t>(c)];
+    if (limit_of(c) >= 0 && n >= static_cast<std::size_t>(limit_of(c))) {
+        ++suppressed_;
+        return false;
+    }
+    return true;
+}
+
 void Logger::write(LogKind kind, std::string text) {
     const LogHandleId h = handle_of(kind);
     const LogCategory c = category_of(h);
@@ -188,6 +198,9 @@ void isisnl_node_failed_at_start(Logger& log, std::string_view node) {
 }
 
 void isisnl_discard_packet(Logger& log, std::string_view node, const PduHeader& header, std::string_view reason) {
+    // The only writer with a per-packet caller, so the only one whose message is worth not
+    // building past the limit; the other seven fire at most once per configuration row.
+    if (!log.would_write(LogKind::DiscardPacket)) return;
     log.write(LogKind::DiscardPacket,
               std::format("Node {}: an IS-IS PDU was discarded: {}. Header: type {}, header length {}, system id "
                           "length {}, maximum area addresses {}.",

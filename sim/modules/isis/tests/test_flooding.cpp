@@ -355,3 +355,76 @@ TEST_CASE("T-20: several changes inside one damping window produce one LSP") {
     CHECK(t.counters("A").lsp_generated - before == 1);
     CHECK(t.errors().empty());
 }
+
+TEST_CASE("T-42: an SNP entry or an LSP with a malformed LSP id never enters the database") {
+    // Spec 3.3 defines one shape for an LSP id: system id + pseudonode byte + LSP number. The
+    // reference model never validates it, because it passes PDUs around as structures and
+    // decodes nothing off a wire; ours decodes, so a crafted id can arrive. One that does used
+    // to create a database entry no lookup could ever find again -- `AreaLspDb::find` answers
+    // `kIncomparable` for an empty id -- so it could not be replaced by the real LSP, could not
+    // be removed, and was re-advertised in every CSNP this node sent (spec 24.20).
+    auto pair_p2p = [](IsisNet& t) {
+        t.add("A", router("1111.1111.1111",
+                          {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.0.1")}, Level::L1));
+        t.add("B", router("2222.2222.2222",
+                          {p2p("10.0.1.2", "255.255.255.252", Level::L1), bcast("10.2.0.1")}, Level::L1));
+        t.connect("A", 0, "B", 0);
+    };
+    SECTION("five CSNPs, each advertising one empty LSP id") {
+        IsisNet t;
+        pair_p2p(t);
+        for (int k = 0; k < 5; ++k) {
+            LspEntry e;
+            e.lsp_id = Id{};
+            e.sequence_num = 7;
+            e.remaining_life = 0;
+            t.inject("A", 0, 40.0 + k, make_csnp(sysid("222222222222"), Level::L1, {e}));
+        }
+        REQUIRE(t.run(sec(39.0)));
+        const std::size_t before = t.lsp_count("A", Level::L1);
+        REQUIRE(before == 2);
+        REQUIRE(t.run(sec(60.0)));
+        CHECK(t.lsp_count("A", Level::L1) == before);
+        CHECK(t.system("A")->log.count(LogKind::DiscardPacket) >= 5);
+        // The database and the routes are untouched.
+        REQUIRE(t.cost("A", "10.2.0.0/24").has_value());
+        CHECK(t.errors().empty());
+    }
+    SECTION("a CSNP entry whose id is one byte short is dropped, the well-formed one is not") {
+        IsisNet t;
+        pair_p2p(t);
+        LspEntry bad;
+        bad.lsp_id = Id::lan_id(sysid("333333333333"), 0);  // 7 bytes, not 8
+        bad.sequence_num = 4;
+        LspEntry good;
+        good.lsp_id = Id::lsp_id(sysid("444444444444"), 0, 0);
+        good.sequence_num = 4;
+        t.inject("A", 0, 40.0, make_csnp(sysid("222222222222"), Level::L1, {bad, good}));
+        REQUIRE(t.run(sec(60.0)));
+        // Exactly one placeholder: the well-formed entry.
+        CHECK(t.lsp("A", Level::L1, Id::lsp_id(sysid("444444444444"), 0, 0)) != nullptr);
+        CHECK(t.lsp_count("A", Level::L1) == 3);
+        for (const auto& p : lsp_dbase_find(*t.system("A"), Level::L1)->lsps) {
+            CHECK(p->lsp_id.len() == t.system("A")->system_id_len + 2);
+        }
+        CHECK(t.errors().empty());
+    }
+    SECTION("an LSP whose own id is one byte short is discarded and evicts nothing") {
+        IsisNet t;
+        pair_p2p(t);
+        Pdu shortid = make_lsp(sysid("222222222222"), Level::L1, 99, {sysid("490001")}, {}, {});
+        shortid.lsp_id = Id::lan_id(sysid("222222222222"), 0);  // 7 bytes, not 8
+        t.inject("A", 0, 40.0, std::move(shortid));
+        REQUIRE(t.run(sec(39.0)));
+        REQUIRE(t.cost("A", "10.2.0.0/24").has_value());
+        const std::uint64_t before = *t.cost("A", "10.2.0.0/24");
+        const std::size_t count_before = t.lsp_count("A", Level::L1);
+        REQUIRE(t.run(sec(70.0)));
+        // B's real LSP is still there, with its own content, and the route is unchanged.
+        CHECK(t.lsp_count("A", Level::L1) == count_before);
+        CHECK(t.lsp("A", Level::L1, Id::lsp_id(sysid("222222222222"), 0, 0)) != nullptr);
+        REQUIRE(t.cost("A", "10.2.0.0/24").has_value());
+        CHECK(*t.cost("A", "10.2.0.0/24") == before);
+        CHECK(t.errors().empty());
+    }
+}

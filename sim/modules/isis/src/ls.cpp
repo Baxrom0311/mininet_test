@@ -103,8 +103,27 @@ std::size_t ls_flood(System& sys, Pdu& lsp) {
 
 // ---- receiving an LSP --------------------------------------------------------------------------
 
+namespace {
+
+// Spec 3.3 defines exactly one shape for an LSP id: the system id, the pseudonode byte and the
+// LSP number. The reference model never validates it, because it hands PDUs around as structures
+// and never decodes an id off a wire; ours does, so an id of any other length can arrive. One
+// that does must not reach the database: `AreaLspDb::find` looks entries up with the model's
+// prefix comparison, which answers `kIncomparable` for an empty id, so a database entry built
+// from one can never be found, replaced or aged out again -- and it would be re-advertised in
+// every CSNP this node sends, so each neighbour would materialise its own copy (spec 24.20).
+bool lsp_id_well_formed(const System& sys, const Id& lsp_id) {
+    return lsp_id.len() == sys.system_id_len + 2;
+}
+
+}  // namespace
+
 void ls_lsp_pdu_rcvd(System& sys, IntfFsm& fsm, std::unique_ptr<Pdu> lsp) {
     if (lsp == nullptr || fsm.intf == nullptr) return;
+    if (!lsp_id_well_formed(sys, lsp->lsp_id)) {
+        isisnl_discard_packet(sys.log, sys.node_name, lsp->header, "malformed LSP id");
+        return;
+    }
     const Level level = lsp->level();
     const auto rcvd_ix = static_cast<std::size_t>(fsm.intf->index);
     const bool rcvd_p2p = fsm.intf->type == IntfType::P2P;
@@ -186,11 +205,27 @@ void ls_snp_pdu_rcvd(System& sys, IntfFsm& fsm, const Pdu& snp) {
     AreaLspDb* db = lsp_dbase_get(sys, level);
     if (db == nullptr) return;
 
+    // Every entry whose LSP id is not of the one shape spec 3.3 defines leaves the list before
+    // the merge: such an id cannot name any LSP, and letting it take part would both create a
+    // database entry nothing can ever find again and, through the "we have it, they do not"
+    // branch, set SRM on LSPs the neighbour did in fact list. The reference model never sees
+    // one, because it hands PDUs around as structures and decodes nothing (spec 24.20).
+    std::vector<LspEntry> wire;
+    wire.reserve(entries->size());
+    for (const LspEntry& e : *entries) {
+        if (lsp_id_well_formed(sys, e.lsp_id)) {
+            wire.push_back(e);
+        } else {
+            isisnl_discard_packet(sys.log, sys.node_name, snp.header, "malformed LSP id in an SNP entry");
+        }
+    }
+    if (wire.empty()) return;
+
     // The ordered merge of spec 12.4: both lists are sorted by LSP id.
     std::vector<LspEntry> new_lsps;
     std::size_t i = 0;
     std::size_t j = 0;
-    const std::size_t n_entries = entries->size();
+    const std::size_t n_entries = wire.size();
     while (i < n_entries || j < db->lsps.size()) {
         int cmp;
         if (j >= db->lsps.size()) {
@@ -198,17 +233,17 @@ void ls_snp_pdu_rcvd(System& sys, IntfFsm& fsm, const Pdu& snp) {
         } else if (i >= n_entries) {
             cmp = 1;
         } else {
-            cmp = Id::compare_with_length((*entries)[i].lsp_id, db->lsps[j]->lsp_id);
+            cmp = Id::compare_with_length(wire[i].lsp_id, db->lsps[j]->lsp_id);
         }
         if (cmp < 0) {
             // The neighbour has an LSP we do not: materialise a header-only placeholder with
             // sequence number 0 so that the next PSNP asks for it.
-            new_lsps.push_back((*entries)[i]);
+            new_lsps.push_back(wire[i]);
             fsm.psnp_required = true;
             ++i;
         } else if (cmp == 0) {
             Pdu& local = *db->lsps[j];
-            const std::uint32_t remote_seq = (*entries)[i].sequence_num;
+            const std::uint32_t remote_seq = wire[i].sequence_num;
             if (local.sequence_num == remote_seq) {
                 local.flag_clear(LspFlag::Srm, rcvd_ix);
             } else if (local.sequence_num > remote_seq) {

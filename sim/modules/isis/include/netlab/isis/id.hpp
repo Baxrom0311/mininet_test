@@ -12,6 +12,7 @@
 //     the other compare EQUAL. That is load-bearing (spec 3.1, 12.3, 14.1).
 //   * `compare_with_length(a, b)` compares the LENGTHS first and only then the bytes. That, not
 //     `compare`, is what orders the LSP database (spec 11.1).
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <expected>
@@ -78,9 +79,23 @@ public:
     static int compare_with_length(const Id& a, const Id& b);
     static constexpr int kIncomparable = 255;
 
-    // Exact equality (length and bytes), which is what a typed port wants almost everywhere.
-    friend bool operator==(const Id& a, const Id& b) { return compare_with_length(a, b) == 0; }
-    friend bool operator<(const Id& a, const Id& b) { return compare_with_length(a, b) < 0; }
+    // Exact equality (length and bytes), which is what a typed port wants almost everywhere, and
+    // a STRICT WEAK ORDERING over the same equivalence. These deliberately do NOT go through
+    // `compare_with_length`: that function models `isis_id_and_id_length_compare`, whose answer
+    // for a nil identifier is the sentinel `kIncomparable` (255), and a 255 makes both `a < b`
+    // and `b < a` false while `a == b` is false too -- incomparable but not equivalent, which
+    // every ordered container and `std::lower_bound` forbid. With an empty id in play that
+    // silently lost elements from a `std::set<Id>`. The order here is length first and then the
+    // bytes, which is the same order `compare_with_length` gives for every pair of non-empty
+    // ids, so nothing that sorts real identifiers changes.
+    friend bool operator==(const Id& a, const Id& b) {
+        return a.len_ == b.len_ && std::equal(a.b_.begin(), a.b_.begin() + a.len_, b.b_.begin());
+    }
+    friend bool operator<(const Id& a, const Id& b) {
+        if (a.len_ != b.len_) return a.len_ < b.len_;
+        return std::lexicographical_compare(a.b_.begin(), a.b_.begin() + a.len_, b.b_.begin(),
+                                            b.b_.begin() + b.len_);
+    }
 
 private:
     std::array<std::uint8_t, kIdCapacity> b_{};

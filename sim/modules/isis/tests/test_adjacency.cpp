@@ -348,3 +348,48 @@ TEST_CASE("T-41: area ids of different lengths overlap when one is a prefix of t
     REQUIRE(t.cost("B", "10.1.0.0/24").has_value());
     CHECK(*t.cost("B", "10.1.0.0/24") == 20);
 }
+
+TEST_CASE("T-43: a point-to-point MT mismatch kills the adjacency and leaves the entry behind") {
+    // The model's two kill paths are NOT symmetric, and this pins the asymmetry rather than
+    // tidying it away. On an address-family mismatch the interface FSM invokes the neighbour
+    // with KILL_NBR directly (isis_interface_fsm.pr.c, the P2P_IIH branch); the neighbour's
+    // `Down` state cancels the hold timer, posts the state change and destroys its own process,
+    // and NOTHING removes the `IsisT_Neighbor` from the interface's neighbour list -- unlike the
+    // hold-timer path, which goes through `isis_interface_seek_and_destroy_neighbor`. The
+    // circuit is then stuck until the interface itself goes down: the peer's ISH finds one
+    // neighbour with a matching system id and has "nothing to do", and every later IIH is handed
+    // to a neighbour whose process is gone. We reproduce it, defect and all (spec 24.21); only
+    // the silent `op_pro_invoke` failure is ours, where OPNET invokes a destroyed process.
+    //
+    // The path is unreachable between our own routers, because `intf_info_parse` sets every
+    // interface to IPv4 and the intersection is therefore always non-empty; an injected peer
+    // reaches it.
+    IsisNet t;
+    t.add("A", router("1111.1111.1111", {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.0.1")},
+                      Level::L1));
+    t.add("B", router("2222.2222.2222", {p2p("10.0.1.2", "255.255.255.252", Level::L1)}, Level::L1));
+    t.connect("A", 0, "B", 0);
+    Pdu bad = make_p2p_iih(sysid("222222222222"), Level::L1, {sysid("490001")}, a4("10.0.1.2"), 30, 1);
+    for (Tlv& tv : bad.tlvs) {
+        if (tv.type == TlvType::IihMt) tv.value = MtInfo{IpSupport::Ipv6, IpSupport::None};
+    }
+    t.inject("A", 0, 30.0, std::move(bad));
+    REQUIRE(t.run(sec(29.0)));
+    IntfFsm* a = t.fsm("A", 0, Level::L1);
+    REQUIRE(a != nullptr);
+    REQUIRE(a->neighbors.size() == 1);
+    CHECK(a->num_up_neighbors == 1);
+    REQUIRE(t.run(sec(31.0)));
+    // The adjacency is down, the entry is still in the list, and its process is gone.
+    REQUIRE(a->neighbors.size() == 1);
+    CHECK(a->num_up_neighbors == 0);
+    CHECK(a->neighbors.front()->state == NbrState::Down);
+    // B keeps sending; nothing changes, and nothing errors.
+    REQUIRE(t.run(sec(60.0)));
+    CHECK(a->neighbors.size() == 1);
+    CHECK(a->num_up_neighbors == 0);
+    CHECK(a->neighbors.front()->state == NbrState::Down);
+    CHECK(t.errors().empty());
+    // The circuit itself never left Point-to-Point.
+    CHECK(a->state == IntfState::P2P);
+}

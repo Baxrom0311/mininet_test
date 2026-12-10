@@ -437,6 +437,29 @@ TEST_CASE("the log limits of spec 16.3 cap the entries per category") {
     CHECK(t.errors().empty());
 }
 
+TEST_CASE("the packet-discard limit counts every suppressed discard, formatted or not") {
+    // `isisnl_discard_packet` tests the limit before building its ~200-character message, which
+    // is the only writer with a per-packet caller. The accounting must be exactly what it was
+    // when the message was always built and then thrown away: `entries()` keeps the limit, and
+    // `suppressed()` counts every discard past it.
+    IsisNet t;
+    t.net().set_sim_attr("ISISC_CONF_LOG_LIMIT", netlab::process::AttrValue{std::int64_t{3}});
+    t.net().set_sim_attr("ISISC_RESULTS_LOG_LIMIT", netlab::process::AttrValue{std::int64_t{3}});
+    RouterSpec a = router("1111.1111.1111", {p2p("10.0.0.1", "255.255.255.252", Level::L1)}, Level::L1);
+    a.node_up = false;  // IS-IS never starts, so every PDU B sends arrives on a Down interface
+    t.add("A", a);
+    t.add("B", router("2222.2222.2222", {p2p("10.0.0.2", "255.255.255.252", Level::L1)}, Level::L1));
+    t.connect("A", 0, "B", 0);
+    REQUIRE(t.run(sec(200.0)));
+    CHECK(t.system("A")->sim.results_log_limit == 3);
+    // Three kept of each category, and far more than three discards happened: B sends an ISH
+    // every 10 s for the whole run.
+    CHECK(t.system("A")->log.count(LogKind::DiscardPacket) == 3);
+    CHECK(t.counters("B").ish_sent > 10);
+    CHECK(t.system("A")->log.suppressed() > 10);
+    CHECK(t.errors().empty());
+}
+
 TEST_CASE("T-40: a Retransmit Interval beyond the tick counter's reach is clamped") {
     // `psnp_timer_set` counts one tick a second and compares the count against the interval, so
     // an interval the counter can never reach disables LSP retransmission for the whole run --

@@ -1,6 +1,9 @@
 // Identifiers and NET parsing (spec-isis.md section 3).
 #include <catch2/catch_test_macros.hpp>
 
+#include <set>
+#include <vector>
+
 #include "netlab/isis/id.hpp"
 
 using namespace netlab::isis;
@@ -151,5 +154,44 @@ TEST_CASE("NET parsing follows the model's rules exactly (spec 3.2)") {
         REQUIRE(r.has_value());
         CHECK(r->system.hex() == "11112222");
         CHECK(r->area.hex() == "490001");
+    }
+}
+
+TEST_CASE("the ordering operators are a strict weak ordering, even with an empty id (spec 3.1)") {
+    const Id a = id("111111111111");
+    const Id longer = id("11111111111100");
+    const Id empty{};
+    // The comparison FUNCTIONS keep the model's sentinel: 255 whenever either id is nil, which
+    // every caller reads as "not equal" (correction 24.4).
+    CHECK(Id::compare(a, longer, kDefaultIdLen) == 0);
+    CHECK(Id::compare(empty, a, kDefaultIdLen) == Id::kIncomparable);
+    CHECK(Id::compare(a, empty, 6) == Id::kIncomparable);
+    CHECK(Id::compare_with_length(empty, a) == Id::kIncomparable);
+    CHECK(Id::compare_with_length(empty, empty) == Id::kIncomparable);
+    // The OPERATORS must not inherit that sentinel: 255 is neither `< 0` nor `== 0`, so an
+    // empty id used to be incomparable-but-not-equivalent to every other one, and a sorted
+    // container silently swallowed it.
+    CHECK(empty == Id{});
+    CHECK_FALSE(empty == a);
+    CHECK(empty < a);
+    CHECK_FALSE(a < empty);
+    CHECK_FALSE(empty < empty);
+    // A prefix is a DIFFERENT id for the operators, which compare the length first.
+    CHECK_FALSE(a == longer);
+    CHECK(a < longer);
+    CHECK_FALSE(longer < a);
+    // Three distinct ids are three distinct keys.
+    std::set<Id> s{a, longer, empty};
+    CHECK(s.size() == 3);
+    // Irreflexivity, asymmetry and transitivity over the whole set.
+    const std::vector<Id> all{empty, a, longer, id("11"), id("1111")};
+    for (const Id& x : all) {
+        CHECK_FALSE(x < x);
+        for (const Id& y : all) {
+            CHECK((x < y) + (y < x) + (x == y) == 1);
+            for (const Id& z : all) {
+                if (x < y && y < z) CHECK(x < z);
+            }
+        }
     }
 }

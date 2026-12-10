@@ -65,6 +65,13 @@ class Logger {
 public:
     void init(const SimAttrs& attrs);
     void write(LogKind kind, std::string text);
+    // True when `write` would keep an entry of this kind. A false answer ACCOUNTS the
+    // suppression exactly as `write` does, so a hot writer can skip formatting its message
+    // without changing `entries()`, the handle writes or `suppressed()`. It exists because the
+    // packet-discard message is built once per discarded PDU -- for every hello of every other
+    // member of a LAN whose hub keeps forwarding after one circuit goes down, for the rest of
+    // the run -- and was formatted and then thrown away past the limit.
+    bool would_write(LogKind kind);
     const std::vector<LogEntry>& entries() const { return entries_; }
     std::size_t count(LogKind k) const;
     std::size_t count(LogHandleId h) const;
