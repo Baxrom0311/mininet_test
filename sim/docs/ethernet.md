@@ -134,16 +134,20 @@ statistical:
   on each side of a bridge port (6 numbers). This is the case that reaches the bridge processes,
   which a shared medium cannot.
 
-**The Ethernet layer is now compared with the reference simulator.** The comparable scenario
-exists on its side - built by an EMA program rather than in the GUI, which is what closed E-V1 -
-and the case's `opnet.ref` holds ten runs of it. The numbers are in
-`sim/docs/validation.md` sections 6 and 13; the short form is that all four statistics agree, each
-of them exactly, and the two sides are deterministic at this operating point so the verdict is the
-exact check `|d| <= Delta` and not a t-test.
+**The Ethernet layer is now compared with the reference simulator, on BOTH cases.** The comparable
+scenarios exist on its side - built by EMA programs rather than in the GUI, which is what closed
+E-V1 - and each case's `opnet.ref` holds ten runs of its own. The numbers are in
+`sim/docs/validation.md` sections 6 and 13; the short form is that all ten compared statistics
+agree, each of them exactly, and the two sides are deterministic at both operating points, so the
+verdict is the exact check `|d| <= Delta` and not a t-test.
 
-It also found one real modelling difference of ours, in a part of a statistic that no reduction of
-this case looks at: `Ethcoax.Load` is a held level on the reference side and an impulse on ours
-(issue **E-V5** below). It is quantified and left unfixed.
+Each capture also found one real modelling difference of ours, and both are in a part of a
+statistic that no reduction of either case looks at: `Ethcoax.Load` is a held level on the
+reference side and an impulse on ours (issue **E-V5**), and the station MAC's
+`Ethernet.Traffic Received (bits/sec)` carries three rows per received frame there and two here
+(issue **E-V7**). Both are quantified and left unfixed. That both captures found a difference in
+the *shape* of a statistic while every reduction agreed is the standing lesson of this section: a
+capture has to be read as a series before it is reduced.
 
 ### The first comparison, and what it says
 
@@ -193,6 +197,56 @@ What this does and does not establish:
 * and it does **not** establish that the two sides write these statistics at the same *times*. Four
   numbers agreeing over a window is not the same claim as four signals agreeing, and the raw
   series - which the probe route gives us now - says they do not. See E-V5.
+
+### The second comparison: the switched LAN, and what it says
+
+`netlab-validate run eth-switched-lan`, ten seeds on each side (1, 9001, 17001, ..., 73001),
+window [10.0005, 100.0005) s, reference numbers from
+`sim/validation/reference/eth-switched-lan/opnet.ref`:
+
+| statistic | reduction | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `(global)` `Ethernet.Delay (sec)` | mean | 0.00024459999999876112 s | 0.00024459999999997824 s | 1.21713e-15 s (+4.976e-12 relative) | 3e-14 s | pass |
+| `s0.mac` `Ethernet.Load (bits/sec)` | sum/time | 100000 | 100000 | 0 (bit-identical) | 1e-7 | pass |
+| `s1.mac` `Ethernet.Traffic Received (bits/sec)` | sum/time | 100000 | 100000 | 0 (bit-identical) | 1e-7 | pass |
+| `sw.mac_1` `Ethernet.Load (bits/sec)` | sum/time | 120800 | 120800 | 0 (bit-identical) | 1.208e-7 | pass |
+| `sw.eth_switch` `Bridge.Traffic Forwarded (packets/sec)` | sum/time | 400 | 400 | 0 (bit-identical) | 1e-9 | pass |
+| `sw.eth_switch` `Bridge.Traffic Forwarded (bits/sec)` | sum/time | 483200 | 483200 | 0 (bit-identical) | 4.832e-7 | pass |
+
+Both sides are deterministic here too, and the delay's 1.2e-15 s is the same double-grid
+arithmetic as the coax case's 6.9e-16 s - the reference's in-window samples take four distinct
+values, one per binade of `t`, the largest 0.71 ulp(t) off the closed form, and their
+count-weighted mean reproduces the captured number (`sim/docs/validation.md` section 6 has the
+table).
+
+What this one establishes, against the reference simulator and not against our own arithmetic:
+
+* **the delay through a bridge is store-and-forward and the submit instant survives the switch.**
+  244.6 us is `2 x 1208/1e7 + 2 x 5e-7 + 1/500000` and nothing else: a cut-through bridge, or one
+  that restarted the delay statistic at the ingress port, reads 121.3 us - a factor of two away,
+  so this is a structural check and not a tolerance. It also pins the *number of times* the frame
+  is transmitted and propagated, and that the relay's `Packet Service Rate` default (500000
+  packets/s) means one service time of 2 us per frame on both sides;
+* **which object owns the MAC header.** The station MAC's `Load` counts the 1000-bit payload its
+  LLC handed it; the switch's egress port MAC's `Load` counts the whole 1208-bit frame, because
+  what the relay hands a port is a frame and the port does not re-encapsulate it. The ratio
+  1208/1000 is bit-identical on the two sides;
+* **the filtering database.** `Bridge.Traffic Forwarded` is 400 frames/s = one copy per frame, so
+  every destination was learned and nothing was flooded (flooding to the other three ports would
+  read 1200), and 483200 bits/s beside it says no frame changed size crossing the bridge;
+* **that the statistics the relay and the spanning-tree entity register are reachable under the
+  dispatch module's name.** Measured: they are child processes of the dispatch, so `Bridge.*` is
+  named `<subnet>.<node>.eth_switch.Bridge.<statistic>`, which is where our own registration puts
+  them too.
+
+What it does **not** establish: anything that needs a *busy* bridge. The case is built so that the
+relay is never busy when a frame arrives (the builder refuses the parameters otherwise), so the
+output-port queues, `Switch Output Port.Queuing Delay (sec)`, `Buffer Usage` and
+`Bridge.Traffic Dropped (packets)` are all untouched - and the first two are exactly what section 6
+of this document lists as not implemented here. It also does not establish anything about the
+spanning tree beyond "it has converged by 5 s": the case steps over the convergence transient
+deliberately, and `Bridge.Traffic Filtered (packets)` is never written by either side at this
+operating point (measured; `sim/docs/validation.md` section 6 has both exports).
 
 ### Issue E-V5 (open, OURS): `Ethcoax.Load` is an impulse here and a held level there
 

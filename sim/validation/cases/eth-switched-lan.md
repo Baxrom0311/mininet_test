@@ -100,11 +100,15 @@ filtered if both sides register it". They register it - both name it exactly
 `Bridge.Traffic Filtered (packets)`, `OPC_STAT_LOCAL`, on the dispatch's module - but in this
 scenario **neither side ever writes it**, and that is measured rather than assumed:
 
-* on the reference side, a 15 s run of the scenario (seed 1, the probe route) produces a summary
-  row for it with **every column empty**, which is one of the three "registered but never written"
-  shapes `build_reference` refuses by name (`sim/docs/validation.md` section 12). Our own run
-  directory simply holds no vector for it. A comparison would be a confident `0` on one side
-  against an `error` on the other;
+* on the reference side, a 15 s run of the scenario (seed 1, the probe route) was exported **twice**
+  for this one statistic, because the two exports say different things and the weaker one came
+  first. The summary row exists with **every column empty**, the element count included, which is
+  one of the three "registered but never written" shapes `build_reference` refuses by name
+  (`sim/docs/validation.md` section 12) - but a summary cannot tell "never written" from "one
+  sample of 0 at t = 0". The series export of the same vector settles it: `Number of values 2`,
+  which is one `Undefined` row at t = 0 and the `Vector end` terminator, i.e. **zero samples**.
+  Our own run directory simply holds no vector for it. A comparison would be a confident `0` on
+  one side against an `error` on the other;
 * and the reason it is never written is structural, not accidental. Reading the reference's relay
   and ours side by side: a frame is counted as filtered when it arrives on a port whose
   spanning-tree state is **Blocking, Learning, Listening or Disabled**, or when it is rejected by
@@ -135,8 +139,58 @@ destined for the LAN it arrived from.
 does not implement the QoS output-port queues those belong to (`sim/docs/ethernet.md` section 6),
 and at this uncongested operating point they would all be zero or empty anyway. They are the
 numbers the *loaded* switched case needs, which is why that case needs the model extended first.
+For `Bridge.Traffic Dropped (packets)` there is one more honest limit to record: this capture says
+**nothing** about it either way. The scenario's probe list carries no probe for it, so the
+conversion that asked for it came back with a column header and no row - the "pattern matched
+nothing" outcome, not a measurement. (Our side does write it, 36000 zeros over the window and a
+sum of 0; reading the two dispatch models side by side says theirs writes zeros on the
+non-dropping paths as well, so the two shapes are expected to agree, but expected is not measured
+and this case does not claim it.)
 
-## The reference side
+**`Ethernet.Traffic Received (bits/sec)` is compared with `sum-per-time` and that is not an
+accident.** The same capture showed that its *series* disagrees: three rows per received frame on
+the reference side against our two (issue **E-V7** in `sim/docs/ethernet.md`). `sum` and
+`sum-per-time` are identical; `count` differs by 1.5x and `mean` by 50 %. The reduction this case
+declares was chosen before the capture, for the reason given in the table above (it is the carried
+load, which is a sum over the window), and it is left as it is - but a future case must not reduce
+that statistic with `mean` or `count` and read the result as a disagreement about traffic.
+
+## The reference side: CAPTURED (2026-12-10)
+
+All six numbers are captured from the reference simulator, from ten runs of a scenario that exists
+on its side, and all six agree:
+
+| statistic | reduction | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `(global)` `Ethernet.Delay (sec)` | mean | 0.00024459999999876112 s | 0.00024459999999997824 s | 1.21713e-15 s | 3e-14 s | pass |
+| `s0.mac` `Ethernet.Load (bits/sec)` | sum/time | 100000 | 100000 | 0, bit-identical | 1e-7 | pass |
+| `s1.mac` `Ethernet.Traffic Received (bits/sec)` | sum/time | 100000 | 100000 | 0, bit-identical | 1e-7 | pass |
+| `sw.mac_1` `Ethernet.Load (bits/sec)` | sum/time | 120800 | 120800 | 0, bit-identical | 1.208e-7 | pass |
+| `sw.eth_switch` `Bridge.Traffic Forwarded (packets/sec)` | sum/time | 400 | 400 | 0, bit-identical | 1e-9 | pass |
+| `sw.eth_switch` `Bridge.Traffic Forwarded (bits/sec)` | sum/time | 483200 | 483200 | 0, bit-identical | 4.832e-7 | pass |
+
+Every one of the ten runs on each side gives the same number to the last bit - zero spread on
+*both* sides - so the verdict takes the exact branch of the rule (`|d| <= Delta`) and no t-test is
+involved. The band argument was written before the capture and is not revisited by it: the five
+rate statistics are integer counts of integer bit totals over a window that is a whole number of
+picoseconds, so their bands only absorb the export's formatting, and the delay's 3e-14 s is
+`2 x ulp(duration_s)`, which the measured 1.2e-15 s clears by 24.6x. What the capture *added* to
+that argument is a confirmation of its mechanism in a second, independent scenario: the reference's
+36000 in-window delay samples take exactly four distinct values, one per binade of `t`, the largest
+0.71 ulp(t) off the closed form (0.72 in the coax capture), and their count-weighted mean
+reproduces the captured number to 8e-19. The table and the derivation are in
+`sim/docs/validation.md` section 6; `sim/validation/reference/eth-switched-lan/opnet.ref` holds
+the numbers and their provenance.
+
+How each one is reached: `Ethernet.Delay (sec)` is the one statistic the installed station MAC
+registers **globally** as well as locally, and the global one appears under the bare hierarchical
+name with no node path; the other five are **local** and the probe route reaches them, with the
+module in the name (`...s0.mac.Ethernet.Load (bits/sec)`,
+`...sw.mac_1.Ethernet.Load (bits/sec)`,
+`...sw.eth_switch.Bridge.Traffic Forwarded (packets/sec)` and so on). All six patterns matched on
+the first capture.
+
+### The scenario, and how it was built
 
 ### The scenario, and how it is rebuilt
 
