@@ -1,5 +1,6 @@
 // The text scenario format: a scenario written and run without a line of C++, and every way of
 // writing it wrong reported with the line it is on.
+#include <set>
 #include <string>
 #include <vector>
 
@@ -122,6 +123,19 @@ TEST_CASE("a scenario is identical under 1, 2 and 4 partitions and 1 and 4 threa
     };
     const std::string want = signature(1, 1);
     REQUIRE(want.size() > 10000);
+    // The claim is only worth something if the nodes really are spread over the partitions, so
+    // check that they are rather than assuming it.
+    {
+        clear_atm_setups();
+        std::string text(kSimple);
+        text += "\npartitions 3\n";
+        auto s = ok(text);
+        std::set<kernel::PartitionId> parts;
+        for (const std::string& n : {std::string("sw"), std::string("src"), std::string("dst")}) {
+            parts.insert(s->partition_of(n));
+        }
+        CHECK(parts.size() == 3);
+    }
     for (std::uint32_t parts : {1u, 2u, 4u}) {
         for (std::uint32_t threads : {1u, 4u}) {
             INFO("partitions " << parts << " threads " << threads);

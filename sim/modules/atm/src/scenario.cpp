@@ -140,6 +140,17 @@ public:
 private:
     Scenario& s_;
 
+    // Nodes go round the partitions in declaration order, so a scenario run with more than one
+    // partition really is spread over them rather than all landing in partition 0 and making a
+    // determinism claim that proves nothing. Every link in such a scenario needs a positive
+    // delay, or the conservative kernel has no lookahead to work with.
+    kernel::PartitionId next_partition() {
+        if (s_.partitions_ <= 1) return 0;
+        return static_cast<kernel::PartitionId>(nodes_created_++ % s_.partitions_);
+    }
+
+    std::uint32_t nodes_created_ = 0;
+
     static std::unexpected<ScenarioError> err(const Line& l, std::string m) {
         return std::unexpected(ScenarioError{l.number, std::move(m)});
     }
@@ -341,7 +352,7 @@ private:
             return err(l, std::format("\"{}\" is not a key=value", k->positional.front()));
         }
 
-        SwitchNode sw = s_.builder_->add_switch(name, static_cast<int>(*ports), o);
+        SwitchNode sw = s_.builder_->add_switch(name, static_cast<int>(*ports), o, next_partition());
         if (sw.module == process::kInvalidObjId) return err(l, "the switch could not be created");
         s_.switches_.emplace(name, sw);
         return {};
@@ -371,7 +382,7 @@ private:
             return err(l, std::format("\"{}\" is not a key=value", k->positional.front()));
         }
 
-        HostNode h = s_.builder_->add_host(name, o);
+        HostNode h = s_.builder_->add_host(name, o, next_partition());
         if (h.module == process::kInvalidObjId) return err(l, "the host could not be created");
         s_.builder_->set_host_strict_mapping(h, strict);
         s_.hosts_.emplace(name, h);
@@ -670,6 +681,13 @@ std::vector<std::string> Scenario::switch_names() const {
     std::vector<std::string> v;
     for (const auto& [name, sw] : switches_) v.push_back(name);
     return v;
+}
+
+kernel::PartitionId Scenario::partition_of(const std::string& name) const {
+    if (net_ == nullptr) return 0;
+    if (auto it = switches_.find(name); it != switches_.end()) return net_->partition_of_node(it->second.node);
+    if (auto it = hosts_.find(name); it != hosts_.end()) return net_->partition_of_node(it->second.node);
+    return 0;
 }
 
 std::vector<std::string> Scenario::host_names() const {

@@ -446,7 +446,9 @@ only a source's `stop` may be negative, where -1 is the source model's "Infinity
 
 A scenario in this form was checked against the equivalent C++: the same 503 PDUs, 1006 cells and
 zero loss, and bit-identical results under one, two and four partitions crossed with one and four
-threads.
+threads. Nodes go round the partitions in declaration order, and the test checks that they really
+did land in three different partitions rather than assuming it — so every link in a partitioned
+scenario needs a positive delay, or the conservative kernel has no lookahead to work with.
 
 ## 13. Determinism
 
@@ -467,7 +469,7 @@ partitions never changes which node is which.
 ## 14. Measured numbers in this document, and what measured them
 
 Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 15 and Clang at
-`-O0` with ASan and UBSan on, and the whole module is 73 test cases and 3399 assertions:
+`-O0` with ASan and UBSan on, and the whole module is 73 test cases and 3400 assertions:
 
 | Figure | Where |
 |---|---|

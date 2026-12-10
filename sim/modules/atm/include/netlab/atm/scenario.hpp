@@ -77,6 +77,9 @@ public:
 
     std::vector<std::string> switch_names() const;
     std::vector<std::string> host_names() const;
+    // The partition a named switch or host landed in; nodes go round the partitions in
+    // declaration order. kInvalidPartition-free: an unknown name gives 0.
+    kernel::PartitionId partition_of(const std::string& name) const;
 
 private:
     Scenario();
