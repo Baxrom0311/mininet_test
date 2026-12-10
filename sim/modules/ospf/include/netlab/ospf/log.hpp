@@ -158,6 +158,7 @@ std::string lsr_inconsistent_header();
 std::string lsu_inconsistent_header();
 std::string lsack_inconsistent_header();
 std::string invalid_lsa_type();
+std::string packet_decode_failed(std::string_view kind);
 std::string unknown_lsa_type_in_dd();
 std::string self_orig_unknown_type();
 std::string lsa_older_than_database(std::int32_t seq, std::string_view intf);

@@ -111,6 +111,31 @@ Each one is also listed in spec §20.7.
    reproduced exactly.
 10. **The routing table's two-version swap happens even when no IP module is attached**, so a unit
     fixture (and a node whose IP module is absent) still ends a calculation with a current table.
+11. **A summary or AS-external installation dirties the routing table only when this router did
+    not originate the LSA** (spec §20.11). The reference answers such an installation with a
+    single-LSA incremental route add and schedules nothing; we have no incremental pass, so a
+    *received* type-3/4/5 LSA dirties the table and a full calculation picks the route up, and a
+    *self-originated* summary does not -- which is what makes an ABR quiesce instead of
+    re-originating its whole summary set once per SPF hold interval for the rest of the run.
+12. **The external pass applies the type-1 preference both ways and rewrites `path_type` on a
+    win** (spec §20.8). The reference tests the preference in one direction only and never
+    reassigns `path_type`, which makes the winner depend on which type-5 LSA arrived first.
+13. **The intra-area pass keeps the cheaper of two areas' routes** (spec §20.10), where the
+    reference lets the last area walked take the prefix-tree node, so the table depended on the
+    order of the configured areas.
+14. **`neighbor_rxmt_list_release` gives `rxmt_count` back wherever a retransmission list is
+    emptied** (spec §20.9). No site in the reference does; a torn adjacency there pins every LSA
+    it was still retransmitting in the database for the whole run.
+15. **Every diagnostic text is ours**, not the reference model's (see §4a). Tags and writer names
+    are the interface and are reproduced exactly.
+16. **`ospf_setup_of` returns the setup by value.** It used to return a pointer into the
+    process-wide setup map after releasing the mutex that guards it, and the caller dereferences
+    it on a BeginSim interrupt, which in a partitioned run runs on several threads.
+17. **`lsa_lookup` answers from a position index** beside each LSA list (`LsaIndex`), and
+    `Graph::edge_exists` from an edge-key set, instead of scanning. Neither changes an order:
+    the lists and the edge vector are untouched, the indexes are ordered `std::map`/`std::set`
+    (never a hash, never iterated), and the LSA index validates every hit against the list, so
+    it can only ever be slow, not wrong.
 
 ## 4. What is not implemented
 
@@ -125,6 +150,18 @@ Each one is also listed in spec §20.7.
   and they survive the encoding, but nothing sets them, the significant-change registration of
   §6.10 is a documented no-op and the `SIG_CHANGE` arc of §6.4 is never taken. The root's MPLS
   arc (code 60, process index 0 only) is implemented.
+* **`transit_area_rtes_add` (RFC 2328 §16.3)**, which spec §9.7 runs twice between the inter-area
+  pass and the "clear entries with no valid next hop" pass and §10.5 specifies. The cost: an
+  inter-area destination whose ABR is reachable only through a transit area -- the virtual-link
+  case -- keeps the infinite cost `node_entries_add` gave it and is then erased by the clear pass,
+  instead of being repaired. `area.transit_capability` is computed and, for routing, unread.
+* **Per-LSA skip-and-warn on a malformed packet.** Our decoder is strict: `decode_header_from`
+  rejects an LSA type outside 1..5, so `parse_dbase_desc` / `parse_ls_update` fail and the whole
+  packet is discarded (now with a `packet_decode_failed` warning in the journal, where it used to
+  be silent). Spec §8.12 asks for the offending LSA to be skipped with a warning and the rest of
+  the update processed, and §6.18's fatal error for an unknown type in a Database Description is
+  specified; both are therefore unreachable in our port while the parser stays strict. The branches
+  are kept, because they are the specified behaviour and a looser decoder would make them live.
 * **Route maps** on redistribution and the per-prefix administrative weights of §12.3.
 * **The LSDB text export** of §9.11 and the `Oms_Dim_Stat` rendering question of §19.1 item 5.
 * **Authentication, graceful restart and demand circuits** are not implemented because the
@@ -152,7 +189,7 @@ paraphrase.
 
 ## 5. Tests
 
-`netlab_ospf_tests`, 118 cases. Three harnesses:
+`netlab_ospf_tests`, 141 cases. Three harnesses:
 
 * `tests/ospffix.hpp` — `in_process(fn)` runs one function inside a real process invocation (the
   packet builders, the statistic writers and every KP need one); `in_process_at(script, until)`
@@ -164,6 +201,15 @@ paraphrase.
 * `tests/ospfpeer.hpp` — a programmable module in `ip_encap`'s place, so a test can deliver a
   hand-crafted packet to a running process and read back exactly what it sends down. This is what
   the database-exchange and LSA-arrival rules need.
+
+Beyond the acceptance tests, the wave-4 review added regression tests for each defect it found:
+the summary-LSA flush, ABR quiescence and area-order independence (`test_areas.cpp`), external
+route selection over both LSA orders (`test_areas.cpp`), the retransmission-count release and the
+unconditional purge schedule and the LSA index (`test_lsadb.cpp`), the sorted neighbour list and
+the static NBMA row (`test_bringup.cpp`), the Retransmission statistic (`test_stats.cpp`), the
+self-loop state trace (`test_election.cpp`), the two inactivity-timer entry points
+(`test_timers.cpp`), the virtual-link flood scope (`test_vlink.cpp`) and three further
+determinism scenarios (`test_determinism.cpp`).
 
 Coverage of the 75 acceptance tests of spec §18: 1-10 (`test_packets.cpp`), 11-13 and 44-45
 (`test_graph.cpp`, `test_lsadb.cpp`), 14-20 (`test_election.cpp`), 21-22, 30, 67
@@ -198,3 +244,18 @@ neighbour schedules on reaching Full). All three are in spec §20.
 6. **The per-process statistic registration is not gated on a dimension size.** §14.2 says the
    reference model registers them only while `process_index < op_stat_dim_size_get(...)`, and
    `op_stat_dim_size_get` is unimplemented in our KP layer; we register for every process.
+7. **The OSPF routing table is still scanned linearly.** `OspfRteTable::find_next` /
+   `find_next_mut` and `entry_add` walk `table.next`, and `push_into_ip` walks `table.current`
+   once per entry of `table.next`, so building an N-entry table costs O(N^2). Measured on a
+   three-router chain with one ASBR over 200 s in a release build: 3200 externals 0.043 s, 6400
+   0.150 s, 12800 0.587 s — cleanly quadratic. The same `LsaIndex` trick does not transfer
+   directly, because `find_next` matches `additional_route_dest_type` as well as
+   `route_dest_type`, so one entry answers two keys; an index would have to carry both and be
+   updated when `node_entries_add` assigns the second. The LSA-list scan, which was the other
+   half of the same problem and the one that made *receiving* a database quadratic, is fixed.
+   `lsa_neighbor_rxmt_list_purge` also still walks every interface's every neighbour's whole
+   retransmission list on every `lsa_install`.
+8. **The equal-cost tie-break on the ASBR's own cost (RFC 2328 §16.4 (6) (d)) is not
+   implemented.** When two type-5 LSAs give a destination the same external cost, our port merges
+   the two ASBRs' next hops; the reference first prefers the ASBR that is itself cheaper to reach
+   and only merges on an exact tie there too (spec §20.8).

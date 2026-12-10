@@ -232,6 +232,10 @@ std::string invalid_lsa_type() {
     return "advertisement skipped: its type is outside the five types OSPFv2 defines";
 }
 
+std::string packet_decode_failed(std::string_view kind) {
+    return std::format("a {} packet could not be decoded and was discarded whole", kind);
+}
+
 std::string unknown_lsa_type_in_dd() {
     return "a Database Description listed an advertisement whose type is outside the five types OSPFv2 defines";
 }

@@ -141,7 +141,11 @@ NextHopResult next_hop_of(OspfRouter& router, const AreaGraph& ag, std::size_t e
     if (e.client < 0 || static_cast<std::size_t>(e.client) >= ag.edge_link.size()) return out;
     const RouterLink& link = ag.edge_link[static_cast<std::size_t>(e.client)];
     OspfInterface* intf = router.find_interface_by_address(link.link_data);
-    if (intf == nullptr) return out;  // this is what makes the infinite-cost case happen
+    // No local interface carries the advertising router's address on that link, so there is no
+    // next hop: the caller turns the cost into OPC_INT_INFINITY. In the reference model the
+    // transit-area pass of RFC 2328 16.3 then gets a chance to repair the entry; that pass is
+    // not implemented here (sim/docs/ospf.md section 4), so the entry is erased instead.
+    if (intf == nullptr) return out;
     const OspfNeighbor* nbr = intf->find_neighbor_by_router_id(far.key.link_state_id);
     if (nbr == nullptr) return out;
     out.next_hop = nbr->ip_address;
@@ -210,6 +214,11 @@ void node_entries_add(OspfRouter& router, OspfArea& area, const AreaGraph& ag, c
         }
 
         const NextHopResult first = next_hop_of(router, ag, hops.front());
+        // Spec 9.8: an unreachable first hop does not delete the entry, it makes its cost
+        // infinite, so that the transit-area pass can still improve it. Without that pass the
+        // entry is erased by the "clear entries with no valid next hop" loop below; the
+        // infinite-cost entry is kept here anyway, because the erase loop is where the
+        // reference model drops it too (sim/docs/ospf.md section 4).
         if (!first.valid) cost = kIntInfinity;
         // The paths are built before the entry is touched, so that a destination reachable in two
         // of this router's areas can be judged on cost rather than on which area was walked last.
@@ -586,6 +595,10 @@ void routing_table_calc(OspfRouter& router) {
     // Spec 9.7: type-4 first, then type-3, so that an external route can be costed.
     inter_area_rtes_add(router, LsaType::AsbrSummaryLinks);
     inter_area_rtes_add(router, LsaType::NetworkSummaryLinks);
+    // Spec 9.7 and 10.5 put `transit_area_rtes_add` (RFC 2328 16.3) here, twice. It is not
+    // implemented: see sim/docs/ospf.md section 4 for what that costs -- an inter-area
+    // destination whose ABR is reachable only through a transit area is lost rather than
+    // repaired, which is the virtual-link case.
     // Clear entries with no valid next hop before the external pass.
     for (std::size_t i = router.table.next.size(); i > 0; --i) {
         const RteEntry& e = router.table.next[i - 1];

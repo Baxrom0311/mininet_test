@@ -817,8 +817,11 @@ adjacency changes in the same instant into one router-LSA, because a pending eve
 rescheduled. Our port must model it as a zero-delay deferred call, not as an in-line call.
 **VERIFIED** `[intf.c]`, and the identical rule in `[nbr.c]` `ospf_neighbor_state_change`.
 
-The trace tag for the state-change line is `ospf_state`, and the text names the interface address,
-the old operational state and the new one (§15).
+The trace tag for the state-change line is `ospf_state`, and the line reports the interface
+address and the two operational states (§15.4). It sits **inside** the two mutually exclusive
+branches above, so a state change that the trigger condition rejects -- every
+`DR Other -> Calc DR -> DR Other` self-loop with an unchanged DR -- writes no line.
+**VERIFIED** `[intf.c]` 566 and 603, both inside their branch, with no trace outside them.
 
 ### 5.11 Interface attribute read and auto cost
 
@@ -1153,10 +1156,19 @@ Three facts to carry over:
 | message retransmission (`rxmt_timer`) | `ospf_neighbor_message_send(..., rxmt_message = true)` | `now + Uniform(0,1.0) + interface.retransmit_interval` | `ospf_neighbor_message_rxmt` — resends the **stored copy of the last message** | entering `Down`; `ospf_neighbor_adj_tear()` |
 | LSA retransmission (`lsa_rxmt_timer`) | `Exchng` enter executive, then re-armed by its own handler | `now + Uniform(0,1.0) + interface.retransmit_interval` | `ospf_neighbor_lsa_rxmt` — §6.11 | entering `Down`, `Init` or `ExStart` |
 
-`ospf_neighbor_inactive_reset` first cancels the pending timer, then re-arms it **only if**
-simulation efficiency is disabled or `now + router_dead_interval < Ospf_Stop_Time`. The inactivity
-timer carries **no jitter** — unlike the wait timer and the retransmission timers.
-**VERIFIED** `[nbr.ex]`.
+The inactivity timer has **two distinct entry points, and only one of them is guarded**:
+
+- `ospf_neighbor_inactive_timer_start` (`[nbr.c]` 472-492), called from the `Down` **exit**
+  executive (`[nbr.c]` 942), schedules at `now + router_dead_interval` with no simulation-
+  efficiency test and no `Ospf_Stop_Time` test at all, and does not cancel anything first.
+- `ospf_neighbor_inactive_reset` (`[nbr.ex]` 1318-1352), the `Hello_Rcvd` dispatch cell, cancels
+  the pending timer and then re-arms it **only if** simulation efficiency is disabled or
+  `now + router_dead_interval < Ospf_Stop_Time`.
+
+So a neighbour that first leaves `Down` within RouterDeadInterval of `Ospf_Stop_Time` does get an
+inactivity timer and is torn down at its expiry, even though no later Hello will re-arm one. The
+inactivity timer carries **no jitter** — unlike the wait timer and the retransmission timers.
+**VERIFIED** `[nbr.c]`, `[nbr.ex]`.
 
 ### 6.9 `Full` enter executive
 
@@ -1363,7 +1375,11 @@ else:
 if intf is MANET: run the MANET hello processing and return
 if nbr == nil:
     nbr := create a neighbour at the source address, priority = fields.router_priority,
-           created with event Hello_Rcvd, and append it to intf's neighbour list
+           created with event Hello_Rcvd, and insert it into intf's neighbour list in
+           ASCENDING neighbour-router-id order (`ospf_interface_neighbor_add` is the only way in
+           and it uses `op_prg_list_insert_sorted`; **VERIFIED** `[intf.ex]` 1119-1145). The
+           order is observable: a Hello emits its neighbour ids in list order, flooding, the
+           LoadDone test and the NBMA successive-unicast loop all walk the list
 invoke nbr with Hello_Rcvd                       # Down->Init, Attempt->Init, or no arc at all
 
 # --- two-way test ---
@@ -2269,8 +2285,16 @@ send path while direct acks go out **unicast**.
 (type, Link State ID, Advertising Router) in the right per-area list (or the router-wide AS-external
 list for type 5), sets `timestamp = now`, writes the "LSA Installation Rate" statistic, purges
 equal-or-older copies from every neighbour's retransmission list
-(`ospf_lsa_neighbor_rxmt_list_purge`), marks the routing table dirty, and schedules SPF when SPF is
-LSA-driven.
+(`ospf_lsa_neighbor_rxmt_list_purge`), and then does something different per LSA type.
+
+Only the `Router_Links` and `Network_Links` arms (and OSPFv3's `Intra_Area_Prefix_Links`) mark the
+routing table dirty and schedule SPF when SPF is LSA-driven. A `Network_Summary_Links`,
+`ASBR_Summary_Links` or `AS_External_Links` installation instead calls the single-LSA form of
+`ospf_rte_table_inter_area_rtes_add` / `..._inter_area_external_rtes_add`, which updates the
+**current** version of the route and IP's table directly and schedules no calculation; a MaxAge
+instance, or a summary this router originated itself, does not even do that. **VERIFIED**
+`[area.ex]`, read in full. §20.11 says what our port does instead, and why the difference matters
+for whether an ABR ever settles.
 
 ### 8.18 Deferred ("lazy") origination
 
@@ -2519,7 +2543,7 @@ clear route entries with no valid next hop
 inter_area_external_rtes_add()      ; corroborate                     # type 5
 clear stale entries (v4 then v6)
 dirty_flag := false
-flush summary LSAs whose destinations are gone
+flush summary LSAs whose destinations are gone       # ospf_rte_table_summary_lsa_flush, §10.4
 if this router is an ABR: generate the summary LSAs                   # §10.4
 ```
 
@@ -2852,6 +2876,16 @@ An adjacency over a virtual link is always formed (`adj_eval` returns true for
 when such a neighbour changes to/from `Full` a router-LSA is also originated in the **transit
 area** (§6.10).
 
+The **flood scope** of that transit-area router-LSA is a quirk worth stating. `ospf_neighbor_state_change`
+appends it to the *same* list as the parent area's router-LSA and then issues **one**
+`ospf_area_flood` on `parent_interface_ptr->parent_area_ptr` (`[nbr.c]` 408-432, read in full), and
+`ospf_area_flood` walks only that area's own interface list (`[area.ex]` 1104-1106). A virtual
+interface's parent area is the **backbone**, so the transit area's router-LSA leaves through the
+backbone's interfaces, not the transit area's. That is not the RFC-correct scope; it is what the
+reference model does, and the set of LSAs each neighbour receives — and therefore the LSDB digests
+and the per-area `LSA Origination Rate` samples of a capture — depends on it. Our port reproduces
+it (one list, one flood).
+
 ---
 
 ## 11. Authentication, graceful restart, demand circuits
@@ -3033,7 +3067,7 @@ before its start time and recovers afterwards re-schedules the start for `now`.
 | `Timers.Hello Interval` | seconds | **10.0** | — | §5.7 |
 | `Timers.Router Dead Interval` | seconds | **40.0** | — | §5.8, §6.8 |
 | `Timers.Retransmission Interval` | seconds | **5.0** | — | §6.8, §6.11, §8.16 |
-| `Neighbor List` | — | `None` | rows of `Neighbor Address` and neighbour priority | only meaningful for `Non-Broadcast` and `Point To Multipoint` |
+| `Neighbor List` | — | `None` | rows of `Neighbor Address`; **only that column is read** — the row's router priority is the literal **1** (`ospf_neighbor_create(addr, Start, 1, intf)`, **VERIFIED** `[nbr.ex]` 340-381) | only meaningful for `Non-Broadcast` and `Point To Multipoint`. Each row becomes a real neighbour **process**, invoked with `Start`, so it reaches `Attempt` and its inactivity timer runs |
 
 When the row is **missing** from the table, the hard-coded fallbacks of §5.11 apply (they match
 these defaults, except `Area ID` which becomes 0.0.0.0 and `Type` which becomes `Pt_To_Pt`), and a
@@ -4100,3 +4134,106 @@ next reader finds them in one place, and in full in `sim/docs/ospf.md`.
    §10.3 describes.
 8. **The notification log reads the results and low-level limits under their own names**, fixing
    the copy-paste bug of §12.1 / §16 item 30.
+9. **Every diagnostic text is ours, not the reference model's.** A trace or warning sentence is
+   expression, not interface: `sim/CONTRACT.md` forbids reproducing it, so §15.3 and §15.4 record
+   what each entry reports and the `msg::` function that writes our wording, and a test asserts
+   the trace tag and the writer name. Statistic, attribute, constant and log-subcategory names
+   *are* interface and are reproduced exactly.
+10. **The intra-area pass keeps the cheaper of two areas' routes** (§20.10).
+11. **An external path type is compared both ways and is rewritten on a win** (§20.8).
+12. **A torn adjacency releases its retransmission counts** (§20.9).
+13. **A summary or AS-external installation dirties the routing table only when this router did
+    not originate the LSA** (§20.11).
+
+### 20.8 §10.6 — the external pass compares, and the type-1 preference is applied both ways
+
+§10.6's pseudo-code ends at "add/replace the routing-table entry", which is too loose, and the
+reference model's own comparison (`[rte.ex]` 2150-2260, read in full) is asymmetric. What it
+actually does, before `ospf_rte_paths_incremental_add`:
+
+```
+if existing.path_type in {Intra_Area, Inter_Area}: continue          # RFC 2328 16.4 (6)(a)
+if existing.path_type == Type_1_External:
+    if candidate is Type_2_External: continue                        # 16.4 (6)(b)
+    if existing.cost <  candidate.cost: continue
+else:                                       # existing is Type_2_External
+    if existing.cost <  candidate.cost: continue
+    if existing.cost == candidate.cost: compare the cost to the two ASBRs   # 16.4 (6)(d)
+incremental_add: cheaper -> overwrite cost and paths, equal -> merge the paths
+```
+
+Two things follow that matter. The type-1 preference is tested in **one direction only**: an
+existing E1 is kept against an E2 candidate, but an existing E2 is given up for an E1 candidate
+only when the E1 is also cheaper. So with one ASBR announcing E1 and another E2, the winner
+depends on which type-5 LSA the router saw first. And `ospf_rte_paths_incremental_add` never
+assigns `path_type`: a cheaper candidate rewrites the cost and the paths and leaves the entry
+labelled with the metric type of whichever LSA created it.
+
+**Our port deviates on both points**, deliberately: the type-1 preference is applied both ways
+(RFC 2328 16.4 (6)(b) says "always"), and a candidate that wins also writes its `path_type`. The
+result is then a function of the network and not of LSA arrival order. Both external types carry
+the same administrative distance, so nothing outside the OSPF table can tell. The equal-cost tie
+merges the two ASBRs' next hops, as the reference does; the reference's further tie-break on the
+cost to the ASBR itself (16.4 (6)(d)) is not implemented, because an exact tie in both the
+external cost and the ASBR cost makes the two exits equally good.
+
+### 20.9 §6.12, §6.13 and §8.11 — nothing in the reference gives `rxmt_count` back on a list clear
+
+§8.11 defines `rxmt_count` as the number of neighbour retransmission lists an LSA sits on, and
+§8.14 removes a MaxAge LSA only at zero. The only two sites in the reference that decrement it
+are `ospf_neighbor_lsa_rxmt_remove` (`[nbr.ex]` 1589) and `ospf_lsa_neighbor_rxmt_list_purge`
+(`[lsa.ex]` 1045) — **VERIFIED** by `grep -n rxmt_count ospf/*.c`, which finds no other. In
+particular `ospf_neighbor_ls_list_clear` (`[nbr.ex]` 952) only removes the cells, and it is what
+both `ospf_neighbor_adj_tear` (`[nbr.c]` 757) and the `Down` enter executive (`[nbr.c]` 875) use.
+So in the reference a torn adjacency, or a neighbour going down, leaks one count per LSA it was
+still retransmitting, and since OPNET never ages an LSA with time (§8.4) that LSA is pinned in
+the database for the rest of the run.
+
+**Our port deviates**: one `neighbor_rxmt_list_release` decrements and clears, and all four sites
+(`neighbor_adj_tear` and the `Down`, `Init` and `ExStart` enter executives) call it, so the count
+always equals the number of lists the LSA is on.
+
+### 20.10 §9.8 — the prefix-tree node, and what happens to a destination reachable in two areas
+
+§9.8's `entry_add` is keyed on (destination, mask, destination type) and §9.2 keeps `area_id` on
+the entry, which reads as though the area were part of the key. It is not: the key is the
+prefix-tree node plus the destination-type pair, and `ospf_rte_in_ptree_entry_add` (`[rte.ex]`
+2950-3010, read in full) stores a second route for the same node in the existing route's
+`new_rte_entry_ptr` — last writer wins. Since `ospf_rte_table_calc` walks the areas in area-list
+order, a destination this router can reach in two of its areas takes the cost of whichever area
+is walked last, however much worse that is, and the inter-area pass then costs the backbone's
+summaries against it.
+
+**Our port deviates**: the paths are built before the entry is touched, and the cheaper of the
+two costs is kept, with equal costs merged into one multipath entry. The same network therefore
+always gives the same table.
+
+### 20.11 §8.17 — which LSA installations dirty the routing table
+
+§8.17 reads as though every installation set `dirty_flag` and armed the SPF timer. It does not:
+`ospf_area_lsa_install` (`[area.ex]`, read in full) sets them in the `Router_Links`,
+`Network_Links` and (v3) `Intra_Area_Prefix_Links` arms only. A `Network_Summary_Links`,
+`ASBR_Summary_Links` or `AS_External_Links` installation instead answers with a single-LSA
+incremental route add (`ospf_rte_table_inter_area_rtes_add` or
+`..._inter_area_external_rtes_add` with a `dest_id`), which updates the current version of the
+route and IP's table directly and schedules no calculation at all.
+
+That is load-bearing: `ospf_rte_table_summary_lsa_generate` re-originates and installs an ABR's
+whole summary set on every SPF run, and if those installations armed the next run the ABR would
+never settle.
+
+**Our port has no incremental pass**, so a summary or AS-external installation dirties the table
+and arms the calculation — but only when this router did **not** originate the LSA. A
+self-originated summary changes nothing in this router's own table (the inter-area pass skips its
+own LSAs), so suppressing it there costs nothing and is what makes an ABR quiesce.
+
+### 20.12 §6.11 — one LSA per packet boundary is skipped, and that is the reference's behaviour
+
+The batching loop of §6.11 breaks out of the inner `for` at index `ctr` when the next LSA would
+not fit the MTU, **without** adding `ls_transmit_list[ctr]`, and then advances with
+`lsa_index := ctr + 1`. The LSA that triggered the break is therefore dropped from that whole
+pass and waits a full RxmtInterval, and its age is not advanced by TransmitDelay either. That is
+exactly what `ospf_neighbor_lsa_rxmt` does (`[nbr.ex]` 1443-1520, read in full: `lsa_index =
+ctr+1`), and the sibling batcher in `ospf_area_flood` does **not** do it. Our port reproduces the
+quirk; it is not a defect of ours. Reaching it needs more than 20 eligible LSAs on one
+retransmission list at the default 1500-byte MTU.

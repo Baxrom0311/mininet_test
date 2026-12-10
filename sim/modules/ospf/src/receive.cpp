@@ -85,7 +85,13 @@ OspfInterface* rcvd_pkt_header_check(OspfRouter& router, const PktHeader& hdr, I
 void hello_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address rcv_intf_addr, Ipv4Address src_addr) {
     OspfModuleData& md = *router.module_data;
     auto fields = parse_hello(pk);
-    if (!fields) return;
+    if (!fields) {
+        // The decoder is strict: a malformed field block, or an LSA header whose type is
+        // outside 1..5, fails the whole packet rather than one LSA (sim/docs/ospf.md
+        // section 4). The drop is at least written down, instead of being silent.
+        ospf_warn(md, "packet_decode_failed", msg::packet_decode_failed("hello"));
+        return;
+    }
     OspfInterface* intf_ptr = rcvd_pkt_header_check(router, fields->hdr, rcv_intf_addr, src_addr);
     // The LLS / MANET gate of spec 6.17.
     if ((fields->options & msg_option::kLls) != 0) {
@@ -207,7 +213,13 @@ void dbase_desc_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address
                              Ipv4Address src_addr) {
     OspfModuleData& md = *router.module_data;
     auto fields = parse_dbase_desc(pk);
-    if (!fields) return;
+    if (!fields) {
+        // The decoder is strict: a malformed field block, or an LSA header whose type is
+        // outside 1..5, fails the whole packet rather than one LSA (sim/docs/ospf.md
+        // section 4). The drop is at least written down, instead of being silent.
+        ospf_warn(md, "packet_decode_failed", msg::packet_decode_failed("dbase_desc"));
+        return;
+    }
     OspfInterface* intf_ptr = rcvd_pkt_header_check(router, fields->hdr, rcv_intf_addr, src_addr);
     if (intf_ptr == nullptr) {
         ospf_warn(md, "dd_inconsistent_header", msg::dd_inconsistent_header());
@@ -431,7 +443,13 @@ void link_state_request_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv
                                      Ipv4Address src_addr) {
     OspfModuleData& md = *router.module_data;
     auto fields = parse_ls_request(pk);
-    if (!fields) return;
+    if (!fields) {
+        // The decoder is strict: a malformed field block, or an LSA header whose type is
+        // outside 1..5, fails the whole packet rather than one LSA (sim/docs/ospf.md
+        // section 4). The drop is at least written down, instead of being silent.
+        ospf_warn(md, "packet_decode_failed", msg::packet_decode_failed("ls_request"));
+        return;
+    }
     OspfInterface* intf_ptr = rcvd_pkt_header_check(router, fields->hdr, rcv_intf_addr, src_addr);
     if (intf_ptr == nullptr) {
         ospf_warn(md, "lsr_inconsistent_header", msg::lsr_inconsistent_header());
@@ -474,7 +492,13 @@ void link_state_update_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4
                                     Ipv4Address src_addr, bool is_dest_multicast) {
     OspfModuleData& md = *router.module_data;
     auto fields = parse_ls_update(pk);
-    if (!fields) return;
+    if (!fields) {
+        // The decoder is strict: a malformed field block, or an LSA header whose type is
+        // outside 1..5, fails the whole packet rather than one LSA (sim/docs/ospf.md
+        // section 4). The drop is at least written down, instead of being silent.
+        ospf_warn(md, "packet_decode_failed", msg::packet_decode_failed("ls_update"));
+        return;
+    }
     OspfInterface* intf_ptr = rcvd_pkt_header_check(router, fields->hdr, rcv_intf_addr, src_addr);
     if (intf_ptr == nullptr) {
         ospf_warn(md, "lsu_inconsistent_header", msg::lsu_inconsistent_header());
@@ -495,7 +519,13 @@ void link_state_ack_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Add
                                  Ipv4Address src_addr) {
     OspfModuleData& md = *router.module_data;
     auto fields = parse_ls_ack(pk);
-    if (!fields) return;
+    if (!fields) {
+        // The decoder is strict: a malformed field block, or an LSA header whose type is
+        // outside 1..5, fails the whole packet rather than one LSA (sim/docs/ospf.md
+        // section 4). The drop is at least written down, instead of being silent.
+        ospf_warn(md, "packet_decode_failed", msg::packet_decode_failed("ls_ack"));
+        return;
+    }
     OspfInterface* intf_ptr = rcvd_pkt_header_check(router, fields->hdr, rcv_intf_addr, src_addr);
     if (intf_ptr == nullptr) {
         ospf_warn(md, "lsack_inconsistent_header", msg::lsack_inconsistent_header());
