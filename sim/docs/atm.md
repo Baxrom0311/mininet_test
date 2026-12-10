@@ -505,6 +505,18 @@ Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 
 | 22 cells for a 1028-octet UDP/IP datagram, `UDP.Session Delay (sec)` to 5 ns | `test_udpoveratm.cpp` |
 | 503 PDUs / 1006 cells from the text scenario | `test_scenario.cpp` |
 
+The whole tree, not only this module, was built and run under both compilers at this commit.
+GCC 15: `100% tests passed, 0 tests failed out of 30`, 1962.69 s. Clang 21.1.8:
+`100% tests passed, 0 tests failed out of 30`, 1618.57 s. Both builds are warning-free under
+`-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror` with ASan and UBSan on. The per-test
+wall-clock limit was raised from ctest's default 1500 s to 4000 s for those two runs, because
+the machine was carrying a load average near 50 from other work; that limit is a stopwatch, not
+an assertion, and nothing a test checks was changed.
+
+The module has **not** been run under ThreadSanitizer. The four-thread path is exercised by the
+determinism tests under ASan and UBSan, which is not the same thing as a race check; see open
+item 18.
+
 ## 15. Confirmed against the real install
 
 Eighteen behavioural facts were read out of the reference install read-only, and the install was
@@ -600,3 +612,8 @@ Said as plainly as what is.
     sustained tags) are tested through a running switch; the other seven are exercised only by
     the unit tests of the buckets they are built from. If a scenario depends on CBR0, CBR0TAG,
     VBR2, VBR3, ABR or UBR1 specifically, check the pairing before trusting the numbers.
+18. **No ThreadSanitizer run.** The module is built and tested under AddressSanitizer and
+    UndefinedBehaviorSanitizer, and the determinism tests do run the four-thread path, but no
+    TSAN build of `netlab_atm_tests` has been made. The module's own mutable state is per-module
+    and the setup registries are written before the run and read-only during it, which is the
+    house pattern, but that is an argument rather than a measurement.
