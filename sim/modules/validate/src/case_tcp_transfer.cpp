@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -405,27 +406,83 @@ private:
 // the runner
 // =================================================================================================
 
-XferParams read_params(const Params& p) {
+// Reads parameters into their fields and keeps the FIRST failure, so the reader below stays a
+// list of parameters instead of a ladder of early returns.
+class ParamReader {
+public:
+    explicit ParamReader(const Params& p) : p_(p) {}
+
+    // A double that `SimTime` or the wire arithmetic will use. A non-finite value here is worse
+    // than wrong: NaN passes every `<=` and `>=` test the runner makes afterwards.
+    void real(double& field, const std::string& key) {
+        const double v = param_or(p_, key, field);
+        if (!std::isfinite(v)) {
+            keep(key, v, "a finite number");
+            return;
+        }
+        field = v;
+    }
+
+    // A byte count. 2^53 is where a double stops representing every integer, so it is the honest
+    // ceiling for a count read out of one.
+    void whole(std::uint64_t& field, const std::string& key) {
+        const double v = param_or(p_, key, static_cast<double>(field));
+        constexpr double kMaxExact = 9007199254740992.0;  // 2^53
+        if (!std::isfinite(v) || v < 0.0 || v > kMaxExact || std::trunc(v) != v) {
+            keep(key, v, "a whole non-negative number of at most 2^53");
+            return;
+        }
+        field = static_cast<std::uint64_t>(v);
+    }
+
+    // The port is an `int` on the TCP API, so it carries the narrower range of the two.
+    void port(int& field, const std::string& key) {
+        const double v = param_or(p_, key, static_cast<double>(field));
+        if (!std::isfinite(v) || v < 0.0 || v > 65535.0 || std::trunc(v) != v) {
+            keep(key, v, "a TCP port number");
+            return;
+        }
+        field = static_cast<int>(v);
+    }
+
+    const std::optional<Error>& error() const { return err_; }
+
+private:
+    void keep(const std::string& key, double v, const char* want) {
+        if (err_) return;
+        err_ = Error{Errc::InvalidArgument,
+                     "case parameter '" + key + "' must be " + want + ", not " + std::to_string(v)};
+    }
+
+    const Params& p_;
+    std::optional<Error> err_;
+};
+
+// Converting a double that is negative, NaN, infinite or too large to an unsigned integer is
+// UNDEFINED BEHAVIOUR, and a negative one that survived the conversion would read as a huge
+// positive and walk straight through the `> 0` guards in the runner - so the guards run on the
+// DOUBLE, before the cast. The runner's own validation cannot do this job: by the time it sees
+// the value, the conversion has already happened. Not reachable today (these parameters are
+// catalogue constants and no option overrides them), which is exactly why it is worth closing
+// now rather than after the option that does override them exists; `server_service_s_per_byte`,
+// the one parameter that stays a double, has carried its guard since commit 967761f.
+Result<XferParams> read_params(const Params& p) {
     XferParams x;
-    x.link_rate_bps = param_or(p, "link_rate_bps", x.link_rate_bps);
-    x.prop_delay_s = param_or(p, "prop_delay_s", x.prop_delay_s);
-    x.file_bytes = static_cast<std::uint64_t>(param_or(p, "file_bytes", static_cast<double>(x.file_bytes)));
-    x.request_bytes = static_cast<std::uint64_t>(param_or(p, "request_bytes", static_cast<double>(x.request_bytes)));
-    x.close_confirm_bytes =
-        static_cast<std::uint64_t>(param_or(p, "close_confirm_bytes", static_cast<double>(x.close_confirm_bytes)));
-    x.app_segment_bytes =
-        static_cast<std::uint64_t>(param_or(p, "app_segment_bytes", static_cast<double>(x.app_segment_bytes)));
-    x.ip_header_bytes =
-        static_cast<std::uint64_t>(param_or(p, "ip_header_bytes", static_cast<double>(x.ip_header_bytes)));
-    x.link_header_bytes =
-        static_cast<std::uint64_t>(param_or(p, "link_header_bytes", static_cast<double>(x.link_header_bytes)));
-    x.mss_bytes = static_cast<std::uint64_t>(param_or(p, "mss_bytes", static_cast<double>(x.mss_bytes)));
-    x.recv_buffer_bytes =
-        static_cast<std::uint64_t>(param_or(p, "recv_buffer_bytes", static_cast<double>(x.recv_buffer_bytes)));
-    x.start_s = param_or(p, "start_s", x.start_s);
-    x.server_port = static_cast<int>(param_or(p, "server_port", static_cast<double>(x.server_port)));
-    x.server_service_s_per_byte =
-        param_or(p, "server_service_s_per_byte", x.server_service_s_per_byte);
+    ParamReader r(p);
+    r.real(x.link_rate_bps, "link_rate_bps");
+    r.real(x.prop_delay_s, "prop_delay_s");
+    r.whole(x.file_bytes, "file_bytes");
+    r.whole(x.request_bytes, "request_bytes");
+    r.whole(x.close_confirm_bytes, "close_confirm_bytes");
+    r.whole(x.app_segment_bytes, "app_segment_bytes");
+    r.whole(x.ip_header_bytes, "ip_header_bytes");
+    r.whole(x.link_header_bytes, "link_header_bytes");
+    r.whole(x.mss_bytes, "mss_bytes");
+    r.whole(x.recv_buffer_bytes, "recv_buffer_bytes");
+    r.real(x.start_s, "start_s");
+    r.port(x.server_port, "server_port");
+    r.real(x.server_service_s_per_byte, "server_service_s_per_byte");
+    if (r.error()) return std::unexpected(*r.error());
     return x;
 }
 
@@ -498,7 +555,9 @@ std::size_t stat_samples(const Network& net, ObjId module, std::string_view name
 
 Result<RunOutcome> run_tcp_transfer(const RunRequest& rq) {
     const ValidationCase& c = *rq.kase;
-    const XferParams p = read_params(c.model.params);
+    auto params = read_params(c.model.params);
+    if (!params) return std::unexpected(params.error());
+    const XferParams p = *params;
 
     if (!(p.link_rate_bps > 0 && p.prop_delay_s >= 0 && p.file_bytes > 0 && p.mss_bytes > 0 &&
           p.recv_buffer_bytes > 0 && p.app_segment_bytes > 0 && p.server_service_s_per_byte >= 0))
@@ -674,7 +733,12 @@ ValidationCase tcp_transfer() {
                "This is the throughput of the WINDOW, not of the connection: the connection's own average rate is "
                "file bytes / response time and is compared through the response time below. Note that our side "
                "writes this statistic as the value followed by an extra 0.0 sample, as the reference model does, so "
-               "the sum is unaffected. " +
+               "the sum is unaffected. IT IS NOT INDEPENDENT EVIDENCE: both models write the byte count into this "
+               "statistic and into `TCP.Traffic Received (bytes)` from the same place, so this reduction is "
+               "identically that statistic's sum divided by the window length on both sides and cannot disagree "
+               "unless the byte sum already does. It is a formatting check on the same samples - that a rate "
+               "statistic written as value-then-zero reduces the way both models intend - and the case's eight "
+               "comparisons are therefore six independent quantities, not eight. " +
                    kBandNote),
         target("server.tcp", "TCP.Load (bytes)", Reduction::Sum, "bytes the server handed to TCP", "bytes",
                EquivalenceBand{.absolute = 0.5}, "...server.TCP.Load (bytes)",
@@ -698,6 +762,31 @@ ValidationCase tcp_transfer() {
                "one segment and accepts nothing else. This is the discrete test of the send path - segmentation, "
                "the handshake, the delayed-ACK clock and the close all contribute to it, and no two of them can "
                "cancel. " +
+                   kBandNote),
+        // ---- the LAST sequence number of that same series -------------------------------------
+        // `count` is the one reduction of this series that cannot see WHICH sequence numbers the
+        // segments carried, and the first review of this case found a real disagreement hiding
+        // there: our last segment's sequence number was one higher than the reference's, on both
+        // connections and on every seed, because the reference turns a pure acknowledgement
+        // offered one past an unacknowledged FIN back into that FIN and we did not (issue 16 of
+        // sim/docs/tcp.md). So the series is now compared through a reduction that CAN see it.
+        // `max` is that reduction: the series is monotonically non-decreasing here apart from
+        // the handshake, so its maximum is the highest sequence number the server ever put on
+        // the wire - the initial sequence number plus every byte and every control that occupied
+        // sequence space - and it moves by one if a single segment is numbered differently.
+        target("server.tcp", "TCP Connection.Sent Segment Sequence Number [1]", Reduction::Max,
+               "highest sequence number the server sent", "bytes", EquivalenceBand{.absolute = 0.5},
+               "...server.TCP Connection.Sent Segment Sequence Number <Conn 1 [Ftp]: (Port 20) <-> "
+               "Logical_Network_client (Port 1024)>",
+               "The highest sequence number the server put on the wire: 840360 on both sides, which is its initial "
+               "sequence number 256351 plus the 584008 bytes of the stream plus the SYN - and NOT one more for the "
+               "FIN, because the last segment of the close repeats the FIN's own sequence number rather than "
+               "advancing past it. A whole number on both sides, so the band is half a unit: it refuses a "
+               "difference of one sequence number and accepts nothing else. It is reduced from the SAME samples as "
+               "the segment count above and is not a second measurement of the count - it is the measurement of a "
+               "different property of the same series, and the one the count is blind to. Both are needed: the "
+               "count sees a segment that should not exist, the maximum sees a segment numbered wrongly, and "
+               "neither sees the other. " +
                    kBandNote),
         // ---- the peak congestion window -------------------------------------------------------
         target("server.tcp", "TCP Connection.Congestion Window Size (bytes) [1]", Reduction::Max,
@@ -745,11 +834,13 @@ ValidationCase tcp_transfer() {
                "transport interface yet. There is no closed form; the analytic file carries a two-sided bound. "
                "THE BAND, 10 us, IS SIZED FROM THE ONE NON-CORRESPONDENCE THIS CASE CANNOT REMOVE, not from the "
                "arithmetic: their generic server spends `1e-6 s per byte of the file` plus a small overhead "
-               "before it hands the data to TCP, and that overhead is a draw of their generator - measured at "
-               "1.0887e-6 s with a spread of 1.4e-7 s over the ten seeds. Our side reproduces the 0.584 s but "
+               "before it hands the data to TCP, and that overhead is a draw of their generator - MEASURED over "
+               "the ten captured runs, as their response time minus ours: mean 1.000e-6 s, range 8.94e-7 .. "
+               "1.17e-6 s (2.81e-7 s wide), sd 8.31e-8 s. Our side reproduces the 0.584 s but "
                "deliberately not the overhead, because inventing a distribution for it would be modelling their "
                "random number stream rather than their protocol. So the two response times differ by that "
-               "overhead by construction, the band is ten times it, and the quantity that is free of it - the "
+               "overhead by construction, the band covers its mean 10.0x and its largest observed draw 8.5x, and "
+               "the quantity that is free of it - the "
                "TCP-level duration above - carries a band 1e5 times tighter. Sizing a band from a known "
                "non-correspondence is only honest when the non-correspondence is MEASURED and named, which is "
                "what this paragraph is."),

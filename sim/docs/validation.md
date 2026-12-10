@@ -326,7 +326,7 @@ ones and the parsers now check their own column labels against the declared form
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
-| `tcp-transfer` | one 584008-byte TCP transfer over a 1 Mbit/s serial link with a 25 ms one-way propagation delay, lossless by construction: the delivered and offered byte counts, the window throughput, the number of segments the server sent, the peak congestion window, the TCP-level duration of the transfer and the application-level response time. Exercises the handshake, segmentation, the delayed-ACK clock, slow start to `ssthresh` = 65535 and congestion avoidance beyond it, the receive-window limit and the graceful close. Exercises nothing a loss triggers | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath for four of the seven | **pass** - see below |
+| `tcp-transfer` | one 584008-byte TCP transfer over a 1 Mbit/s serial link with a 25 ms one-way propagation delay, lossless by construction: the delivered and offered byte counts, the window throughput, the number of segments the server sent, the highest sequence number it sent, the peak congestion window, the TCP-level duration of the transfer and the application-level response time. Exercises the handshake, segmentation, the delayed-ACK clock, slow start to `ssthresh` = 65535 and congestion avoidance beyond it, the receive-window limit and the graceful close. Exercises nothing a loss triggers | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath for four of the seven | **pass** - see below |
 
 **Which names were actually checked.** `Traffic Sink.Traffic Received (bits)`, `(bits/sec)`,
 `(packets)`, `(packets/sec)` and `Traffic Sink.End-to-End Delay (seconds)` are registered exactly
@@ -596,7 +596,9 @@ Caveats recorded in the reference files themselves:
 
 Ten seeds on each side (the same list, so the samples are paired), window [0.5, 15) s, our side
 through the runner in `src/case_tcp_transfer.cpp`, the reference side through
-`-probe NLTCP-xfer`. Seven statistics, seven passes:
+`-probe NLTCP-xfer`. Eight statistics, eight passes - which is **six independent quantities**,
+because the window throughput is the client's byte sum divided by the window length, reduced from
+the same samples on both sides, and the two byte sums are the same stream counted at the two ends:
 
 | statistic | reduction | reference | ours | difference | band |
 |---|---|---|---|---|---|
@@ -604,23 +606,42 @@ through the runner in `src/case_tcp_transfer.cpp`, the reference side through
 | `client.tcp` `TCP.Traffic Received (bytes/sec)` | sum/time | 40276.413793103449 | the same | 0, bit-identical | 1e-6 |
 | `server.tcp` `TCP.Load (bytes)` | sum | 584008 | 584008 | 0, bit-identical | 0.5 |
 | `server.tcp` `TCP Connection.Sent Segment Sequence Number` | count | 405 | 405 | 0, bit-identical | 0.5 |
+| `server.tcp` `TCP Connection.Sent Segment Sequence Number` | max | 840360 | 840360 | 0, bit-identical | 0.5 |
 | `server.tcp` `TCP Connection.Congestion Window Size (bytes)` | max | 70622 | 70622 | 0, bit-identical | 0.5 |
 | `(global)` `TCP.Delay (sec)` | max | 4.9649520000000376 s | 4.9649520000000003 s | 3.7e-14 s, -7.5e-15 relative | 1e-10 s |
 | `client.app` the transfer's response time | mean | 5.6807449998710746 s | 5.6807439999999998 s | 1.0e-6 s, -1.8e-7 relative | 1e-5 s |
 
-Five of the seven are bit-identical and take the exact `|d| <= Delta` branch; the two times take
-TOST, because the reference side has a spread there (8.3e-8 s of standard deviation on the
+Six of the eight are bit-identical and take the exact `|d| <= Delta` branch; the two times take
+TOST, because the reference side has a spread there (8.31e-8 s of standard deviation on the
 response time) while ours has none. Beyond the reductions, the two trajectories were compared
-sample by sample: the server puts out the same 405 segments with the same sequence numbers, the
+sample by sample: the server puts out the same 405 segments with the same sequence numbers - all
+405 values, 0 mismatches, each instant within the 1.0887e-6 s service overhead, and **that claim
+was false until 2026-12-10**: the 405th differed by one and the `count` reduction could not see
+it (issue 16, below). The
 SYN-ACK leaves at 1.0254080 s on both sides, the standalone acknowledgement of the request leaves
 at 1.2 s exactly on both sides (the absolute 200 ms delayed-ACK clock grid), and the congestion
 window runs 2920/4380/5840/... in 1460-byte steps 24.112 ms apart to a peak of 70622.
 
-**Three differences were found, none of them in a compared number.** The first is in a property no
+**Four differences have come out of this case. Three were found by the capture; the fourth was
+found by an independent review three days later, INSIDE a compared number, and it is the one to
+read first.** Issue **16** of `sim/docs/tcp.md`: the segment that acknowledges the peer's FIN
+while our own FIN is unacknowledged went out as a pure ACK one past the FIN, where the reference
+re-sends the FIN itself at the FIN's own sequence number. Our last segment's sequence number was
+therefore one higher than theirs on both connections and on every seed - and the case passed 7/0
+anyway, because the reduction it compared on that series was `count`, the only reduction of it
+that cannot see a sequence number. The model now follows the reference (that is a deliberate
+deviation from RFC 793 §3.9, recorded in `spec-tcp.md` §13 item 22), and the case compares `max`
+of the same series so the quantity cannot hide again. **The rule this produces for every case in
+this document: for each compared series, name the property the chosen reduction cannot see, and
+compare a second reduction that can.** A `count` sees a segment that should not exist; a `max`
+sees a segment numbered wrongly; neither sees the other.
+
+The first of the capture's three is in a property no
 reduction of this case looks at except the two it deliberately avoids: our model writes `TCP Connection.Congestion Window Size (bytes)`
 once more than theirs, at connection establishment, with the initial window. Their series has 208
 samples beginning at 4380; ours has 209, beginning at 2920, and the 208 after that are identical.
-So `count` is high by exactly 1 and `mean` by -0.45 % here, while `max`, `min` and `last` are
+So `count` is high by exactly 1 and `mean` by -0.456 % here (their mean is 61285.918269230766
+over 208 samples, ours 61006.65550239234 over 209), while `max`, `min` and `last` are
 untouched - which is why the case compares `max` and says in its notes why not the other two. It
 is written up as issue **14** in `sim/docs/tcp.md` with its smallest reproducing scenario. Exactly
 like E-V5 on the coax case, it is a *shape* difference that only the series shows, which is now
@@ -638,18 +659,27 @@ drags the smoothed estimate and the RTO down by the full gain. Nothing this case
 downstream of it, which is exactly why it is worth recording: the only reason it was seen is that
 the two series were laid side by side rather than reduced.
 
-**The third is the same class as the first and rests on one seed**, so it is recorded inside issue
-14 rather than numbered: the reference writes `TCP Connection.Flight Size (bytes)` 871 times over
-the run and we write it 609, while its maximum is 64240 bytes on both sides exactly - so the peak
-amount of unacknowledged data agrees and only the write frequency differs. It is not in the
-comparison because a captured entry needs at least two samples and it was converted for seed 1
-only; one more conversion per seed fixes that and is the obvious addition to the next capture.
+**The third is a write-count difference too, but NOT the same shape as the first**, so it is
+recorded inside issue 14 with its magnitudes rather than numbered. Measured over all ten seeds of
+both sides (not one, as it first said): the reference writes `TCP Connection.Flight Size (bytes)`
+871 times at the server against our 609 and 482 times at the client against our 3, while the
+maximum is 64240 and 512 bytes on both sides exactly - so the peak amount of unacknowledged data
+agrees and only the write frequency differs, by -262 and -479 rather than by the +1 of issue 14.
+The cause is the write points: the reference also writes it at the end of its send-buffer
+processing, which fires on a reception that sends nothing. The global `TCP.Segment Delay (sec)`
+is a fourth write-count difference of the same kind, 616 samples against our 617, and ours equals
+the 405 + 212 segments the two sides sent. None of them is in the comparison because a captured
+entry needs a sample series and these were exported only as summaries; one more conversion per
+seed fixes that and is the obvious addition to the next capture.
 
 The procedural lesson: **export every statistic the two sides both register, not only the ones the
-case compares.** This capture carried seven patterns for seven compared statistics and a
-`-vector_header` summary of every run. The summary is what found this - it costs one conversion
+case compares.** This capture carried seven patterns - eight compared statistics now reduce from
+them, since two reductions of one series are compared - and a
+`-vector_header` summary of every run. The summary is what found these - it costs one conversion
 per seed, it lists every statistic with its sample count, mean, variance, minimum and maximum, and
-a count that differs by one between the two sides is visible in it at a glance.
+a count that differs by one between the two sides is visible in it at a glance. Its limit is
+visible here too: a summary cannot say WHICH sample differs, which is why the fourth difference
+needed the series and why the series is now reduced two ways in the case itself.
 
 ### What this case cost us: three things our side had wrong, and no test of ours could have said so
 
@@ -828,13 +858,20 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 19`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 20`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
 twelve passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. Nineteen is the total of the five ready cases' statistics (2 + 4 + 4 + 2 + 7); adding a ready
+all. Twenty is the total of the five ready cases' statistics (2 + 4 + 4 + 2 + 8); adding a ready
 case, or a statistic to one, means raising it.
+
+It counts **comparisons, not independent agreements**, and the two are not the same number: a
+case may compare two reductions that are each other's arithmetic image. `tcp-transfer` does -
+its window throughput is its byte sum divided by the window length, reduced from the same
+samples on both sides - so its eight comparisons are six independent quantities. Both numbers
+are worth stating when a case's verdict is quoted; the gate needs the first and a reader of the
+verdict needs the second.
 
 The suite's cost is dominated by two cases: M/M/1 (20 seeds x 2000 simulated seconds) and, since
 the coax case was paired with its ten captured reference runs, `eth-coax-bus-csmacd`

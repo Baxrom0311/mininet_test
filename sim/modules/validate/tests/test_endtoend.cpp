@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <string>
 
 #include "netlab/validate/case.hpp"
@@ -269,6 +270,34 @@ TEST_CASE("the harness refuses to invent numbers", "[validate][e2e]") {
         REQUIRE_FALSE(r.has_value());
         CHECK(r.error().code == Errc::InvalidArgument);
     }
+    SECTION("a parameter a byte count cannot hold is a named error, not undefined behaviour") {
+        // Every case parameter is a double and most of tcp-transfer's are byte counts. Until
+        // 2026-12-10 the runner cast them to `std::uint64_t` BEFORE validating them, so a
+        // negative or non-finite value was undefined behaviour rather than a refusal - and had
+        // it survived the cast it would have read as a huge positive and passed the `> 0` guards
+        // that follow. Not reachable from the catalogue, which is why it is tested here.
+        const ValidationCase& tcp = shipped(cat, "tcp-transfer");
+        struct Bad {
+            const char* key;
+            double value;
+        };
+        for (const Bad& bad : {Bad{"file_bytes", -584000.0}, Bad{"mss_bytes", 1460.5},
+                               Bad{"recv_buffer_bytes", std::numeric_limits<double>::quiet_NaN()},
+                               Bad{"link_header_bytes", 1e300}, Bad{"server_port", 70000.0},
+                               Bad{"start_s", std::numeric_limits<double>::infinity()}}) {
+            ValidationCase c = tcp;
+            c.model.params[bad.key] = bad.value;
+            auto r = run_case(c, builtin_runners(), options("e2e-bad-param", shipped_reference_root()));
+            INFO(bad.key);
+            REQUIRE_FALSE(r.has_value());
+            CHECK(r.error().code == Errc::InvalidArgument);
+            INFO(r.error().message);
+            // The refusal has to be the parameter reader's own, naming the parameter: a later
+            // guard that happens to mention the same parameter (the divisibility check names
+            // `file_bytes` too) would not say that the value was rejected rather than used.
+            CHECK(r.error().message.find("case parameter '" + std::string(bad.key) + "'") != std::string::npos);
+        }
+    }
     SECTION("a broken reference file stops the comparison") {
         const auto root = work_dir("e2e-bad-ref");
         const auto file = reference_file(root, base.id, ReferenceKind::Analytic);
@@ -487,6 +516,32 @@ TEST_CASE("the numbers are identical for 1/2/4 partitions and 1/2/4/8 threads", 
         auto r = check_determinism(c, builtin_runners(), options("det-bus", shipped_reference_root()), configs);
         INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
         CHECK(r.has_value());
+    }
+    SECTION("the TCP bulk transfer, the one case compared against the reference simulator") {
+        // Six of this case's eight verdicts take the exact `|d| <= band` branch, and that branch
+        // rests on our side giving the same number on every run - a claim about the engine as
+        // much as about the tcp module (CONTRACT.md: same seed => bit-identical results,
+        // independent of the thread count). Nothing in ctest checked it for this case until the
+        // review of 2026-12-10 pointed out that the case had been removed from this test when it
+        // stopped being the pending example; `netlab-validate determinism tcp-transfer` checked
+        // it by hand and reported six effective configurations identical.
+        //
+        // Two seeds are enough, because this case is deterministic BY CONSTRUCTION - no loss, no
+        // random sizes, a fixed start time - so here a seed is a repetition and the
+        // configuration is the variable. Its duration and warmup are left alone, unlike the
+        // other sections': the transfer needs the whole 15 s window, and the runner refuses a
+        // run in which the transfer did not complete exactly once.
+        ValidationCase c = shipped(cat, "tcp-transfer");
+        c.seeds = {1, 9001};
+        auto r = check_determinism(c, builtin_runners(), options("det-tcp", shipped_reference_root()),
+                                   {{1, 1}, {2, 2}, {2, 8}});
+        INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
+        REQUIRE(r.has_value());
+        // Two nodes and one link, so the second partition really is occupied and the comparison
+        // crosses it; the statistics compared against the reference come out of both.
+        CHECK(r->max_partitions == 2);
+        CHECK(r->duplicates == 0);
+        CHECK(r->configurations == std::vector<std::string>{"1p/1t", "2p/2t", "2p/8t"});
     }
     SECTION("the report names the configurations that really ran, not the ones requested") {
         // The coax case cannot be cut: its medium and every tap must share a partition, so all

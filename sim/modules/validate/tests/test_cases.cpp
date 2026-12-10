@@ -94,6 +94,12 @@ std::map<std::string, std::string> no_closed_form(const ValidationCase& c) {
         {"server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max",
          "the peak congestion window depends on exactly when every acknowledgement arrived, so no "
          "closed form produces it; it is compared against the reference simulator alone"},
+        {"server.tcp|TCP Connection.Sent Segment Sequence Number [1]|max",
+         "the highest sequence number the server sent is its initial sequence number plus the "
+         "584008 bytes plus the SYN; the sum is exact but the initial sequence number is the "
+         "model's 250 kHz sequence clock sampled at the instant the connection is created, which "
+         "this case's parameters do not fix - the exact part, max - min = 584009, is checked "
+         "below against the capture"},
     };
 }
 
@@ -424,6 +430,20 @@ TEST_CASE("the tcp-transfer case's arithmetic and its bands come from its own pa
         REQUIRE(r->value.has_value());
         CHECK(*r->value > resp_lower);
         CHECK(*r->value < resp_upper);
+        // The highest sequence number the server put on the wire. Its absolute value is not a
+        // closed form (the initial sequence number is the 250 kHz sequence clock at the instant
+        // the connection is created), but its distance from the lowest sample IS: the 584008
+        // bytes of the stream plus one for the SYN, and NOT one more for the FIN - the segment
+        // that acknowledges the client's FIN repeats the FIN's own sequence number instead of
+        // advancing past it (issue 16 of sim/docs/tcp.md). 256351 is the MEASURED initial
+        // sequence number, identical on both sides; this check is what would catch a capture of
+        // a scenario whose stream is not 584008 bytes long.
+        const ReferenceEntry* hi =
+            bundle->opnet->find("server.tcp|TCP Connection.Sent Segment Sequence Number [1]|max");
+        REQUIRE(hi != nullptr);
+        REQUIRE(hi->value.has_value());
+        CHECK(*hi->value == 840360.0);
+        CHECK(*hi->value - 256351.0 == total + 1.0);
         // The response time is the TCP-level duration with the two exact terms around it, which
         // is a stronger statement than either bound: it says the difference between the two
         // compared times is the handshake, the service time and the close, and nothing else.
@@ -474,7 +494,13 @@ TEST_CASE("the tcp-transfer case's arithmetic and its bands come from its own pa
         // a draw of their generator and which our side deliberately does not reproduce. The band
         // has to cover it with room and still be far below a modelling difference, and it has to
         // be far LOOSER than the band on the quantity that is free of it.
-        const double service_overhead_s = 1.0887e-6;  // measured, see analytic.ref `meta server-service`
+        // MEASURED over the ten captured runs as their response time minus ours, see analytic.ref
+        // `meta server-service`: mean 9.998711e-7 s, largest draw 1.174502e-6 s (seed 41001).
+        // An earlier version of this check used 1.0887e-6 s, which is seed 1's draw.
+        const double service_overhead_s = 9.998711e-7;
+        const double largest_overhead_s = 1.174502e-6;
+        CHECK(resp->band.absolute > 10.0 * service_overhead_s);
+        CHECK(resp->band.absolute > 8.0 * largest_overhead_s);
         CHECK(resp->band.absolute > 5.0 * service_overhead_s);
         CHECK(resp->band.absolute < one_segment_s / 10.0);
         CHECK(resp->band.relative == 0.0);
