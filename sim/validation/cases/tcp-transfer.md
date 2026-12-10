@@ -437,8 +437,12 @@ side had been self-consistent and wrong about all three, and no test of ours cou
 ## When each band was declared, and on what argument
 
 This is the one part of a validation case that cannot be checked by a test, so it is written down
-in full and a reviewer can hold the git history against it. No band here was widened, and none was
-chosen after seeing whether it passes.
+in full and a reviewer can hold the git history against it. No band here was ever widened, and
+none was chosen *so that* it would pass. One of them - the last one added, on the highest
+sequence number - was declared after its verdict was known, and the verdict it gave was FAIL;
+what changed afterwards was the model, towards the reference's behaviour, with the band left
+where it was and the failing state recorded in the commit. That is the only direction this file
+allows that to go.
 
 | band | declared | the argument, and whether it mentions the observed difference |
 |---|---|---|
@@ -454,9 +458,8 @@ The four bands declared after a reference number was known are the ones to be su
 the suspicion is answered the only way it can be: three of them are the unique defensible value
 for a whole-number quantity, and the fourth is derived from a property of the reference's clock
 and the run's event count with no reference to what the two sides actually produced. All of them
-are
-recomputed from the case's own parameters in `tests/test_cases.cpp`, where a later edit to any of
-them has to survive the same arithmetic.
+are recomputed from the case's own parameters in `tests/test_cases.cpp`, where a later edit to any
+of them has to survive the same arithmetic.
 
 What was NOT done, and would have been the dishonest version of this case: the first comparison
 missed by 276 ms against a 1e-5 s band. Widening the band to 1 s would have turned that into a
