@@ -204,20 +204,28 @@ here:
   value. The Sample Mean is the mean of the 2957, so `mean x count` - which is how a `sum` is taken
   from a summary (`header_value()`) - is high by one mean sample. The exact window sum is
   11 824 000 bits (1478 frames x 8000) against the 11 827 998.647 in `opnet.ref`. It is a
-  systematic bias, not noise, and it is bounded by `1 / (count - 1)` per statistic:
+  systematic bias, not noise, and it is bounded by `1 / (count - 1)` per statistic. It adds to the
+  edge effect of the bullet above, which also has a measured value now: the one pre-window sample
+  the clip includes contributes **its own value** to the sum, which for a collision count is always
+  1 and for a load is 0 or one payload depending on which member of the frame's pair it is (in seed
+  1 it is a 0, so the Load sums carry the marker and nothing else). Both measured on seed 1:
 
-  | statistic | count | bias on the `sum` | band |
-  |---|---|---|---|
-  | `Load (bits/sec)` 29.7 % | 2958 | +0.0338 % | 2.696 % |
-  | `Traffic Received (bits/sec)` 29.7 % | 3118 | +0.0321 % | 2.981 % |
-  | `Collision Count` 29.7 % | 196 | **+0.513 %** | 7.631 % |
-  | `Load (bits/sec)` 69.2 % | 6912 | +0.0145 % | 1.717 % |
-  | `Traffic Received (bits/sec)` 69.2 % | 7164 | +0.0140 % | 1.855 % |
-  | `Collision Count` 69.2 % | 3766 | +0.0266 % | 3.249 % |
+  | statistic | count | true in-window sum | in `opnet.ref` | bias | band |
+  |---|---|---|---|---|---|
+  | `Load (bits/sec)` 29.7 % | 2958 | 11 824 000 | 11 827 998.65 | +0.0338 % | 2.696 % |
+  | `Collision Count` 29.7 % | 196 | 194 | 196 | **+1.031 %** | 7.631 % |
+  | `Traffic Received (bits/sec)` 29.7 % | 3118 | - | - | +0.032 % to +0.10 % | 2.981 % |
+  | `Load (bits/sec)` 69.2 % | 6912 | - | - | +0.015 % to +0.044 % | 1.717 % |
+  | `Traffic Received (bits/sec)` 69.2 % | 7164 | - | - | +0.014 % to +0.042 % | 1.855 % |
+  | `Collision Count` 69.2 % | 3766 | - | - | +0.053 % | 3.249 % |
+
+  The four rows without a hand-summed value were not exported as series during the audit; their
+  bias is the marker (`1 / (count - 1)`) plus, for a load, one payload in the window sum if the
+  pre-window sample happens to be a payload rather than a 0.
 
   The `mean` reductions - the attempts per frame and the frame delay - are untouched, because the
   mean column is the mean of the real samples. No verdict in section 8 moves: the largest of the
-  six is 0.51 % against a 7.6 % band on a comparison that fails by 85 %, and correcting the four
+  six is 1.03 % against a 7.6 % band on a comparison that fails by 85 %, and correcting the four
   passing `sum` numbers downwards moves their differences from -0.257 %, +0.281 %, +0.101 % and
   +0.201 % to -0.223 %, +0.313 %, +0.116 % and +0.215 %, all still inside their bands. It is left
   uncorrected rather than patched, because a summary row cannot say whether its count includes the
@@ -455,9 +463,11 @@ clipped to the same window. Results:
 * the probed station's window sum, **summed by hand from the 2957 raw values**, is 11 824 000 bits:
   1478 pairs of {8000, 0} and one leading 0. `opnet.ref` holds 11 827 998.647, high by exactly one
   mean sample - the element-count defect of section 5, which is where it was found;
-* the collision count re-derives as a plain count: 196 elements, every one of value 1 (variance 0,
-  min 1, max 1), of which one is the end-of-vector marker, so 195 collisions where `opnet.ref`
-  holds 196. The seed-1 sample in the file is 196;
+* the collision count re-derives as a plain count, from its own raw series exported the same way:
+  196 elements, every one of value 1 (variance 0, min 1, max 1), of which one is the end-of-vector
+  marker and one sits at 4.89503 s, before the window. So the station took part in **194**
+  collisions inside [5, 30) s where `opnet.ref` holds 196 - the two edge artefacts of section 5,
+  each worth one collision here, and 1.03 % together on a comparison that fails by 85 %;
 * the delay mean (0.00101554177333654 s) and the attempts mean (1.1311697092630155) are the
   converter's own mean columns, unaffected, and both appear unchanged in the file.
 

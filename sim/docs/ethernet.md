@@ -684,8 +684,8 @@ one would.** Against the capture:
 
 | offered load | reference collisions per offered frame | 20 % of it | ours, measured |
 |---|---|---|---|
-| 29.7 % | 0.148 | 0.030 | **0.022** |
-| 69.2 % | 1.083 | 0.217 | **0.168** |
+| 29.7 % | 0.147 | 0.029 | **0.022** |
+| 69.2 % | 1.082 | 0.216 | **0.168** |
 
 One geometric mechanism, counted without reference to either simulator, predicts the whole factor
 at both operating points to within 1.3x - and it predicts it from ABOVE, which is the right
@@ -693,7 +693,7 @@ direction for a count that assumes exactly two deferring stations when three or 
 defer together. It also puts the reference's own rate where first principles put it: at the light
 point a frame finds the medium busy with probability about 0.297, another of the five stations
 arrives during that frame with probability `1 - (1 - 820.8 us / 16.8 ms)^5 = 0.222`, and a forced
-two-station event costs 1.64 collisions, which gives 0.108 collisions per frame against the 0.148
+two-station event costs 1.64 collisions, which gives 0.108 collisions per frame against the 0.147
 measured on the reference side and the 0.022 measured on ours. So the reference is in the right
 place for a 1-persistent CSMA/CD segment and we are a factor of five to seven below it, for the
 reason above.
@@ -732,9 +732,11 @@ and nothing about the magnitude. Two of its findings are worth repeating in this
   agreeing with each other on each side is a *check on the pairing* rather than a second
   disagreement: whatever "Collision Count" means on the reference side, it is counting the same
   retransmissions its own attempts statistic counts, and so is ours;
-* the reference-side collision counts in the table above are each **one too high** (221.75 should
-  be 220.75 and 3753.75 should be 3752.75), because the summary export's element count includes
-  the converter's own "Vector end" row. It is 0.5 % and 0.03 % on a disagreement of 85 %.
+* the reference-side collision counts in the table above are each **two too high** (221.75 should
+  be about 219.75 and 3753.75 about 3751.75), because the summary export's element count includes
+  the converter's own "Vector end" row and the clip also pulls in the one collision sample
+  immediately before the window. Measured on seed 1: 196 in the file, 194 inside [5, 30) s. It is
+  1.0 % and 0.05 % on a disagreement of 85 %.
 
 ### Issue E-V2 (withdrawn): local statistics ARE capturable, and as raw samples
 
