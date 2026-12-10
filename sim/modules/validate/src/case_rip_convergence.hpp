@@ -30,7 +30,8 @@ Result<RunOutcome> run_rip_convergence(const RunRequest& rq);
 // prefix of link `link` (1-based, as the addressing names it), in the pre-break snapshot or in
 // the post-break final table. Absent routes are reported as kRipAbsentMetric.
 std::string rip_fib_metric_key(std::size_t router, std::size_t link, bool pre_break);
-// The dotted prefix of link `link` (1-based): 192.0.<link>.0/24.
+// The dotted prefix of link `link` (1-based): 192.0.<link-1>.0/24. The reference numbers its
+// links from zero; see dotted() in case_rip_convergence.cpp.
 std::string rip_link_prefix(std::size_t link);
 
 // What a missing route reads as. It has to be a number, because the harness compares numbers, and

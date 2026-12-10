@@ -26,8 +26,9 @@ namespace {
 
 // ---- the shape of the topology -----------------------------------------------------------------
 // R routers r0..r(R-1) in a line. Link k (1-based, k = 1..R-1) joins r(k-1) and r(k) and carries
-// the prefix 192.0.k.0/24; r(k-1) sits at 192.0.k.1 on its interface named IF1 and r(k) at
-// 192.0.k.2 on its interface named IF0. The two end routers therefore have one IP interface each
+// the prefix 192.0.(k-1).0/24 - the reference numbers its links from zero, see dotted() below;
+// r(k-1) sits at 192.0.(k-1).1 on its interface named IF1 and r(k) at 192.0.(k-1).2 on its
+// interface named IF0. The two end routers therefore have one IP interface each
 // (named IF1 on r0, IF0 on the last) and the inner ones two. The NAMES are the reference node
 // model's own interface names, so that a route's outgoing interface needs no translation table;
 // the INDEX of an interface in our own configuration is its position in the list, which is 0 on
@@ -46,9 +47,15 @@ std::size_t links_of(std::size_t routers, std::size_t router, std::size_t out[2]
     return n;
 }
 
+// MEASURED 2026-12-10 from the reference's own forwarding-table export: its IP auto-addressing
+// numbers the links from ZERO in link-creation order, so the first link carries 192.0.0.0/24, the
+// second 192.0.1.0/24 and so on. Our link numbering is 1-based (link k joins r(k-1) and r(k)),
+// which makes the third octet k-1. The two sides have to agree on this or a prefix names a
+// different link on each of them and the table comparison means nothing. Every caller passes
+// link >= 1.
 std::string dotted(std::size_t link, unsigned host) {
     char buf[32];
-    std::snprintf(buf, sizeof buf, "192.0.%zu.%u", link, host);
+    std::snprintf(buf, sizeof buf, "192.0.%zu.%u", link - 1, host);
     return std::string(buf);
 }
 
