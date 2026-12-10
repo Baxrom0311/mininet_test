@@ -821,7 +821,11 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                           "%.17g: it looks like a seed lattice, not %zu independent replications - check the "
                           "case's seed list for an arithmetic progression (validation.md 12.1)",
                           l.longest_run + 1, v.size(), l.step, v.size());
-            out.meta.emplace_back("lattice-warning " + key, buf);
+            // The statistic goes in the VALUE and not in the key: a `meta` key is one token
+            // (reference.cpp), so a key with a space in it survives a write but comes back from
+            // the parser split differently - and this file is written once by parse-export and
+            // again by parse-rtables --merge.
+            out.meta.emplace_back("lattice-warning", key + ": " + buf);
         }
     }
     return out;

@@ -385,8 +385,8 @@ propagation (the first capture's 20 seeds are in brackets, as an independent rep
 | `r4` | 2 | 65.726 s (65.691) | 1.425 (1.665) | 66.000, sd 1.633 |
 
 **At one hop the delay distribution is identified**: both means are inside 1.1 standard errors of
-the closed form, both standard deviations inside 2 % of it, and the eighty one-hop draws span
-[1.005, 4.978] s without once leaving the support. The reference's shipped triggered-update delay
+the closed form, both standard deviations inside 2 % of it, and the 160 one-hop draws of
+the two captures (two routers x eighty seeds) span [1.005, 4.978] s without once leaving the support. The reference's shipped triggered-update delay
 **is** uniform(1, 5) s with one independent draw per hop - until now a default this spec asserted
 and no case had checked.
 

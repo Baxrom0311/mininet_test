@@ -213,8 +213,8 @@ and over the first capture's twenty seeds: `r0` 3.047 (sd 1.206), `r3` 3.050 (1.
 (1.665).
 
 **At one hop the distribution is identified**, not merely bounded: both means are inside 1.1
-standard errors of 3.000 s, both standard deviations inside 2 % of 1.155, and the eighty one-hop
-draws span [1.005, 4.978] without once leaving the support. So the triggered-update delay is
+standard errors of 3.000 s, both standard deviations inside 2 % of 1.155, and the 160 one-hop draws of the two
+captures (two routers x eighty seeds) span [1.005, 4.978] without once leaving the support. So the triggered-update delay is
 uniform(1, 5) s with one independent draw per hop - a default our spec had only asserted.
 
 **At two hops the agreement is weaker and the case says so.** `r4`'s mean is 0.27 s below the

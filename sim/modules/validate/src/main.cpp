@@ -561,8 +561,7 @@ int cmd_parse_export(const std::vector<std::string>& args) {
     // The capture-time seed-lattice check. It is written into the file's meta block as well, but
     // the capture is the moment someone can still do something about it.
     for (const auto& [k, v] : ref->meta)
-        if (k.starts_with("lattice-warning "))
-            std::fprintf(stderr, "netlab-validate: WARNING %s: %s\n", k.substr(16).c_str(), v.c_str());
+        if (k == "lattice-warning") std::fprintf(stderr, "netlab-validate: WARNING %s\n", v.c_str());
     if (out.empty()) out = reference_file(default_reference_root(), case_id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, out); !r) return die(r.error());
     std::printf("wrote %s (%zu statistics, %zu runs)\n", out.string().c_str(), ref->entries.size(), docs.size());
