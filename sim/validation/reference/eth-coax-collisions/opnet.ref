@@ -1,0 +1,236 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case eth-coax-collisions
+source opnet
+meta tool op_cvov
+meta mode vector_header
+meta net_name NLCOL-load2
+meta window 5.000000..30.000000 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
+meta runs 20
+meta selection probe=NLCOL-load2
+meta export-window 5..30 s
+meta exported 2026-12-10T06:01:33Z
+meta command cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_runsim.exe" -net_name "NLCOL-load2" -duration 30 -seed 12001 -kernel_type optimized -ov_file "NLCOL-load2-s12001" -log_file "NLCOL-load2-s12001" -noprompt -probe "NLCOL-load2" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLCOL-load2-s12001" -vector_header -vector_header_format HOSF#tT-vsmM -output_file_path "\\172.30.0.1\Data\validate\NLCOL-load2-s12001.txt" -time_precision 17 -data_precision 17 -vector_min_time 5 -vector_max_time 30
+
+value "a2.mac|Ethcoax.Collision Count|sum" 221.75
+sample "a2.mac|Ethcoax.Collision Count|sum" 1 196
+sample "a2.mac|Ethcoax.Collision Count|sum" 4001 198
+sample "a2.mac|Ethcoax.Collision Count|sum" 8001 251
+sample "a2.mac|Ethcoax.Collision Count|sum" 12001 257
+sample "a2.mac|Ethcoax.Collision Count|sum" 16001 249
+sample "a2.mac|Ethcoax.Collision Count|sum" 20001 196
+sample "a2.mac|Ethcoax.Collision Count|sum" 24001 251
+sample "a2.mac|Ethcoax.Collision Count|sum" 28001 270
+sample "a2.mac|Ethcoax.Collision Count|sum" 32001 188
+sample "a2.mac|Ethcoax.Collision Count|sum" 36001 226
+sample "a2.mac|Ethcoax.Collision Count|sum" 40001 215
+sample "a2.mac|Ethcoax.Collision Count|sum" 44001 199
+sample "a2.mac|Ethcoax.Collision Count|sum" 48001 216
+sample "a2.mac|Ethcoax.Collision Count|sum" 52001 238
+sample "a2.mac|Ethcoax.Collision Count|sum" 56001 211
+sample "a2.mac|Ethcoax.Collision Count|sum" 60001 224
+sample "a2.mac|Ethcoax.Collision Count|sum" 64001 237
+sample "a2.mac|Ethcoax.Collision Count|sum" 68001 204
+sample "a2.mac|Ethcoax.Collision Count|sum" 72001 196
+sample "a2.mac|Ethcoax.Collision Count|sum" 76001 213
+
+value "a2.mac|Ethcoax.Delay (sec)|mean" 0.0010055149508007642
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 1 0.00101554177333654
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 4001 0.0010134687996776299
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 8001 0.00098841766228941006
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 12001 0.0010379350837226599
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 16001 0.0010056835472739901
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 20001 0.00099935014064397995
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 24001 0.00100352126298943
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 28001 0.00103793700689793
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 32001 0.00099358881319804005
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 36001 0.00100517331360573
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 40001 0.00098854448457919995
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 44001 0.00099365185531400009
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 48001 0.0010101877244706101
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 52001 0.00101079399775911
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 56001 0.0009874158419049101
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 60001 0.00098442060593621002
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 64001 0.0010349861031470899
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 68001 0.00099275500419647011
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 72001 0.0010113037426822699
+sample "a2.mac|Ethcoax.Delay (sec)|mean" 76001 0.00099562225239007004
+
+value "a2.mac|Ethcoax.Load (bits/sec)|sum" 11963998.798608275
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 1 11827998.647277648
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 4001 11787998.642687479
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 8001 12043998.671537695
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 12001 12363998.705920415
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 16001 11931998.659068052
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 20001 12195998.688094458
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 24001 11540000
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 28001 12619998.732171157
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 32001 11899998.655462185
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 36001 11443998.601887451
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 40001 12267998.695793936
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 44001 11779998.641765704
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 48001 12123998.680303531
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 52001 11971998.66354828
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 56001 11859998.650927488
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 60001 11731998.636208661
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 64001 11860000
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 68001 11595998.620213866
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 72001 11955998.661759786
+sample "a2.mac|Ethcoax.Load (bits/sec)|sum" 76001 12475998.717537671
+
+value "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 11971198.662327327
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 1 12467998.71671479
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 4001 11963998.662654631
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 8001 11867998.651836872
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 12001 11763998.639918396
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 16001 11987998.665331999
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 20001 11419998.598949211
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 24001 12899998.759689922
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 28001 12035998.670654703
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 32001 11835998.648191957
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 36001 12211998.689813299
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 40001 11699998.632478632
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 44001 11579998.618307427
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 48001 12403998.710093517
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 52001 11723998.635278063
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 56001 11675998.629667694
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 60001 12291998.698340384
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 64001 11579998.618307427
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 68001 12275998.696643859
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 72001 11867998.651836872
+sample "a2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 76001 11867998.651836872
+
+value "a2.mac|Ethcoax.Transmission Attempts|mean" 1.1469123734993303
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 1 1.1311697092630155
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 4001 1.1329715061058345
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 8001 1.1653386454183268
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 12001 1.1649417852522639
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 16001 1.1655495978552279
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 20001 1.1272131147540985
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 24001 1.1725571725571726
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 28001 1.1698352344740177
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 32001 1.125
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 36001 1.1565338923829489
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 40001 1.1388526727509778
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 44001 1.1344195519348268
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 48001 1.1411609498680739
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 52001 1.1576486305945224
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 56001 1.1409305461901551
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 60001 1.1513292433537832
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 64001 1.1584625758597438
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 68001 1.1393103448275863
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 72001 1.1297658862876254
+sample "a2.mac|Ethcoax.Transmission Attempts|mean" 76001 1.1352564102564102
+
+value "b2.mac|Ethcoax.Collision Count|sum" 3753.75
+sample "b2.mac|Ethcoax.Collision Count|sum" 1 3766
+sample "b2.mac|Ethcoax.Collision Count|sum" 4001 3921
+sample "b2.mac|Ethcoax.Collision Count|sum" 8001 3986
+sample "b2.mac|Ethcoax.Collision Count|sum" 12001 3658
+sample "b2.mac|Ethcoax.Collision Count|sum" 16001 3693
+sample "b2.mac|Ethcoax.Collision Count|sum" 20001 4092
+sample "b2.mac|Ethcoax.Collision Count|sum" 24001 3914
+sample "b2.mac|Ethcoax.Collision Count|sum" 28001 3557
+sample "b2.mac|Ethcoax.Collision Count|sum" 32001 3607
+sample "b2.mac|Ethcoax.Collision Count|sum" 36001 3860
+sample "b2.mac|Ethcoax.Collision Count|sum" 40001 3539
+sample "b2.mac|Ethcoax.Collision Count|sum" 44001 3479
+sample "b2.mac|Ethcoax.Collision Count|sum" 48001 3933
+sample "b2.mac|Ethcoax.Collision Count|sum" 52001 3911
+sample "b2.mac|Ethcoax.Collision Count|sum" 56001 3597
+sample "b2.mac|Ethcoax.Collision Count|sum" 60001 3829
+sample "b2.mac|Ethcoax.Collision Count|sum" 64001 3900
+sample "b2.mac|Ethcoax.Collision Count|sum" 68001 3618
+sample "b2.mac|Ethcoax.Collision Count|sum" 72001 3587
+sample "b2.mac|Ethcoax.Collision Count|sum" 76001 3628
+
+value "b2.mac|Ethcoax.Delay (sec)|mean" 0.0045053995281840757
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 1 0.0045563508990994397
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 4001 0.0052279341422757199
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 8001 0.0051964493357771297
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 12001 0.0038028432070209301
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 16001 0.0040785623335219097
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 20001 0.0058093341736450603
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 24001 0.0052751089355567299
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 28001 0.0042508913136737802
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 32001 0.0042269041780063597
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 36001 0.0047037923669069701
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 40001 0.00355638534623083
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 44001 0.0044438498072829902
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 48001 0.0046564964123315096
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 52001 0.0049264740208317202
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 56001 0.0056005397388937299
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 60001 0.0043926876585888503
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 64001 0.0030853614045545101
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 68001 0.0048263762019845804
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 72001 0.00363391020485582
+sample "b2.mac|Ethcoax.Delay (sec)|mean" 76001 0.0038577388826429499
+
+value "b2.mac|Ethcoax.Load (bits/sec)|sum" 27731199.621502258
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 1 27643999.421212558
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 4001 28211999.432865448
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 8001 28755999.443594381
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 12001 27684000
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 16001 27147999.410637986
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 20001 28276000
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 24001 28028000
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 28001 27027999.408021312
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 32001 27988000.571837027
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 36001 27611997.104386855
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 40001 27340000
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 44001 26876000
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 48001 28220000
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 52001 27315999.414262701
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 56001 28059999.429793298
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 60001 28348000
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 64001 28572000.560145639
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 68001 27443999.416994609
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 72001 27283999.41357572
+sample "b2.mac|Ethcoax.Load (bits/sec)|sum" 76001 26787999.402717635
+
+value "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 27887599.426108472
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 1 28651999.44157476
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 4001 28523999.439068854
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 8001 27747999.423381865
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 12001 27491999.418012511
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 16001 27851999.425534971
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 20001 28899999.446366783
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 24001 28435999.437332958
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 28001 27907999.426687688
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 32001 28563999.439854361
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 36001 27555999.419364203
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 40001 27443999.416994609
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 44001 27891999.426358812
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 48001 28115999.430929009
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 52001 27675999.421881773
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 56001 27443999.416994609
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 60001 27451999.417164505
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 64001 27491999.418012511
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 68001 27539999.41902687
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 72001 27771999.423880167
+sample "b2.mac|Ethcoax.Traffic Received (bits/sec)|sum" 76001 27291999.413747616
+
+value "b2.mac|Ethcoax.Transmission Attempts|mean" 2.0821840036866162
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 1 2.0902777777777777
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 4001 2.1114261411964841
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 8001 2.1082058414464533
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 12001 2.0577867668303957
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 16001 2.0875073659398939
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 20001 2.1576117713638938
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 24001 2.1156151869825863
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 28001 2.0529742527374961
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 32001 2.0300171526586621
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 36001 2.1183449074074074
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 40001 2.0348156816851959
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 44001 2.0354272104793094
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 48001 2.1136943578111711
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 52001 2.1446559297218157
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 56001 2.0250783699059562
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 60001 2.0801354401805869
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 64001 2.0918767507002802
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 68001 2.0539201399009035
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 72001 2.0515977719143947
+sample "b2.mac|Ethcoax.Transmission Attempts|mean" 76001 2.082711257091669

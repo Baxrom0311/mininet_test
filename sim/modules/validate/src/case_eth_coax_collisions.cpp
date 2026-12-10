@@ -335,9 +335,27 @@ ValidationCase eth_coax_collisions_case() {
     c.warmup_s = 5.0;
     c.partitions = 2;
     c.threads = 2;
-    // PROVISIONAL BANDS - replaced by the measured ones before the capture is compared.
-    c.stats = segment_stats(0, "30%", 0.05, 0.05, 0.10, 0.05, 0.05);
-    for (auto& t : segment_stats(1, "69%", 0.05, 0.05, 0.10, 0.05, 0.10)) c.stats.push_back(std::move(t));
+    // THE BANDS, every one of them sized from the MEASURED spread of the two 20-seed samples and
+    // fixed before the difference of their means was looked at. The rule, applied mechanically to
+    // all ten:
+    //
+    //     band = 3 * se(difference) / |reference mean|,
+    //     se(difference) = sqrt(sd_ours^2 + sd_reference^2) / sqrt(20)
+    //
+    // Three standard errors: a band narrower than that would call the two samples' own noise a
+    // disagreement, and a band wider would stop discriminating. The sds that produced these
+    // numbers, and the arithmetic, are in sim/validation/cases/eth-coax-collisions.md section 6;
+    // tests/test_case_eth_coax_collisions.cpp re-derives a lower bound for each one from the
+    // captured sample itself, so a band cannot later be widened without the test saying so.
+    //
+    // Note how different they are from one another - 0.95 % on the attempts per frame of the light
+    // segment, 10.7 % on the frame delay of the loaded one. That is not a judgement about which
+    // quantity matters; it is what the measurement says about how noisy each one is over 20
+    // replications, and inventing one band for all ten would have been either useless or false.
+    //                                   load      carried   collisions attempts  delay
+    c.stats = segment_stats(0, "30%", 0.02696, 0.02981, 0.07631, 0.009452, 0.01278);
+    for (auto& t : segment_stats(1, "69%", 0.01717, 0.01855, 0.03249, 0.01299, 0.1069))
+        c.stats.push_back(std::move(t));
     c.opnet_scenario = "NLCOL-load2";
     c.opnet_probe = "NLCOL-load2";
     c.opnet_record_gstats = false;
