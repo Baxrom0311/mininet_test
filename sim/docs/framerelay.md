@@ -377,8 +377,8 @@ open item 9.
 
 A clean-room self-check compared every file of the module and this document against every file of
 the reference's Frame Relay directory and its `frms_*` headers, as n-grams of alphanumeric tokens
-with comments and string literals included (41 642 tokens here against 135 476 distinct reference
-8-grams). **Five** 8-grams are shared and **no** 12-gram is:
+with comments and string literals included (43 937 tokens here against 135 476 distinct reference
+8-grams). **Five** 8-grams are shared, **two** 10-grams, and **no** 12-gram:
 
 * `stop discarding all frames stop discarding de frames` — two consecutive attribute names in a
   list. Attribute names are facts and are meant to match.
@@ -534,9 +534,9 @@ Plainly, so that nobody has to discover it from a failing run:
     `Start discarding all frames` is below 1.0, because the ladder refuses a frame before the
     buffer can reach the limit. With the threshold configured at 1.0 the subqueue refuses the
     frame instead, which this module counts as `dropped_queue_refused` rather than as
-    `dropped_buffer_full`. The reference does the same thing: the attribute's own description says
-    "the total number of bits stored in any single subqueue must not exceed this value", the
-    module sets every subqueue's capacity from it, **and** the six fractions are taken of it. Its
+    `dropped_buffer_full`. The reference does the same thing: the attribute is documented as a
+    ceiling no one subqueue's stored bits may pass, the module sets every subqueue's capacity from
+    it, **and** the six fractions are taken of it. Its
     decision function opens with a separate exactly-`== buffer_capacity` branch for the full case
     and bounds its discard-all branch above by `< buffer_capacity`, which only makes sense if
     occupancy can equal the capacity — so this double use is the reference's design, not a
