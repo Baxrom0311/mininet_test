@@ -539,6 +539,12 @@ regression). That answers open item 9 in the affirmative for Frame Relay: `netla
 passes under TSAN — 7.8 s before this review's additions, 75.0 s after — with zero
 `WARNING: ThreadSanitizer` across the whole repository run.
 
+The repository suite was then run again on the branch *with* the review's changes, from the same
+clean build directories rebuilt from scratch. Clang + ASan/UBSan: **30 of 30 passed, 0 failed,
+2 331 s** — so the module's three fixes and twelve added cases leave the whole repository green in
+the one configuration this machine's load lets complete. Nothing outside `modules/framerelay/`
+names the Frame Relay library (checked), so no other target can be affected by them in any case.
+
 This module's own suite, with the review's changes, in four configurations:
 
 | build | result |
