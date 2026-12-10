@@ -1705,10 +1705,10 @@ acceptance test can assert.
 | EXTENDED COMMUNITIES (16) | yes | shares `community_set_ptr` | tagged by the top two octets of the 64-bit value |
 
 **ATOMIC_AGGREGATE and AGGREGATOR are absent because route aggregation is not implemented.** The
-model says so in its own words in two places and acts on it: the AS-path parser throws away any
-AS_SET component it finds in a route file "because we do not support address aggregation", and the
-Adj-RIB-In insert path has a note that overlapping-route search would have to be added when
-aggregation support arrives. **VERIFIED** `[sup.c]` `bgp_support_as_path_parse`, `[conn.c]`
+reference states that twice and acts on it: the AS-path parser throws away any AS_SET component it
+finds in a route file, giving the lack of aggregation support as the reason, and the Adj-RIB-In
+insert path records that a search for overlapping routes would have to be added before aggregation
+could work. **VERIFIED** `[sup.c]` `bgp_support_as_path_parse`, `[conn.c]`
 `bgp_conn_route_entry_process`.
 
 `num_references` on `BgpT_Path_Attrs` is a reference count: one path-attribute block is shared by
@@ -2807,10 +2807,11 @@ reschedule self after another scan_period           # unconditionally
 
 The two conditions worth spelling out, because they decide whether a session ever comes back:
 
-- **a neighbour is re-connected only from the initiating side**; the model says so in its own
-  words next to the test. A connection whose `locally_initiated` is false is skipped for ever.
-- **nothing is revived while the node is in `Node failure`**, because the transition from that
-  state back to `Active` is not immediate with the recovery interrupt.
+- **a neighbour is re-connected only from the initiating side**, which the reference states as the
+  reason for the test. A connection whose `locally_initiated` is false is skipped for ever.
+- **nothing is revived while the node is in `Node failure`**: the recovery interrupt does not by
+  itself put the speaker back into `Active`, so a scan that ran in between would re-open sessions
+  the node cannot yet serve.
 
 Together with §3.7 (the collision loser is reaped) that has a consequence a port should know
 about: after a connection collision each end is left holding only the record the *peer* opened, so
@@ -2818,8 +2819,8 @@ neither the Restart timer (armed only when `locally_initiated`, §4.4) nor the s
 re-open it, and a node-failure/recovery cycle on such a session leaves it down. Recorded as a
 model limitation in `sim/docs/bgp.md`.
 
-The metric part propagates with `BGPC_REDIST_ROUTE_PEER_ID` (−2): "scanning is just a selective
-form of redistribution", in the model's own words.
+The metric part propagates with `BGPC_REDIST_ROUTE_PEER_ID` (−2): the scan feeds its routes in
+exactly as redistribution does, on the grounds that it is a narrower case of the same thing.
 
 The scan period comes from a per-node attribute; `BGPC_TIMER_SCAN_NOT_USED` = −1 is the "Not Used"
 symbol-map value. The scan is disabled entirely in simulation-efficiency mode. **VERIFIED**

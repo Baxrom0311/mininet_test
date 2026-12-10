@@ -165,8 +165,8 @@ changed; the details are in the spec's own fact-check record.
 8. **12.4** — the periodic scan's neighbour revival carries two guards the draft did not have:
    it re-connects an Idle session **only from the initiating side**, and it revives nothing at all
    while the node is in `Node failure`. Its metric part runs first and propagates the changed
-   `network` routes with the redistributed peer id (−2), because "scanning is just a selective
-   form of redistribution".
+   `network` routes with the redistributed peer id (−2), on the grounds that the scan is a
+   narrower case of redistribution and feeds its routes in the same way.
 9. **9.11 / 9.12** — `bgp_new_routes_propagate` was one sentence in the draft ("walks every other
    connection") and `bgp_support_unreachable_routes_list_prune` was absent. Both are now in the
    spec in full. Two things follow that the one-liner hid: the source-peer skip is **per route**,

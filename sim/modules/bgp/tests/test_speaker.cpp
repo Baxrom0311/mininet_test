@@ -407,7 +407,7 @@ TEST_CASE("12.4 the periodic scan: a quiet FIB costs nothing, and it watches NLR
 
     // A peer-initiated session is skipped, however reachable it is, and nothing at all is
     // revived while the node is in "Node Failure" -- because the transition out of that state is
-    // not immediate with the recovery interrupt (12.4).
+    // the recovery interrupt does not by itself put the speaker back into Active (12.4).
     peer.locally_initiated = false;
     CHECK(periodic_scan(f.local, true).peers_up_again.empty());
     peer.locally_initiated = true;
@@ -659,7 +659,7 @@ TEST_CASE("5.5 a delayed route starts a fresh MRAI interval as it goes out") {
     CHECK(store.check(mp("192.168.0.0/16"), env, rte) == BGPC_MRAI_COMPLIANT);
 }
 
-TEST_CASE("9.11 an iBGP replacement for an eBGP route is a delete followed by an add") {
+TEST_CASE("9.11 an iBGP replacement for an eBGP route is removed and re-added in IP") {
     SpeakerFixture f(65001, "1.1.1.1");
     f.igp.add("10.0.0.0/8", 1);
     f.igp.add("172.16.0.0/16", 5);

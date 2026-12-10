@@ -125,9 +125,9 @@ std::size_t unfeasible_routes_process(LocalSystemInfo& local, std::vector<MpPref
         RteEntryPtr replacement = replacement_route_find(local, *old);
         // The three cases, as the reference picks them: no replacement is a plain delete; a
         // replacement with the SAME admin distance is an in-place update, which leaves IP's entry
-        // alone except for its next hop; a replacement with a different one is a delete followed
-        // by an add, because IP keys its entry by protocol id and the two distances are two
-        // different protocols (BGP and iBGP).
+        // alone except for its next hop; a replacement with a different one has to be removed and
+        // re-added, because IP keys its entry by protocol id and the two distances belong to two
+        // different route protocols (BGP and iBGP).
         LocalSystemInfo::IpUpdate up;
         up.old_rte = old;
         up.new_rte = replacement;
@@ -385,9 +385,9 @@ ScanResult periodic_scan(LocalSystemInfo& local, bool fib_changed_recently, bool
         if (local.convergence_hook) local.convergence_hook();
     }
     // Then the neighbour part, under THREE guards: the session is Idle, the neighbour address is
-    // in the IP route table, and this node is not in "Node Failure" -- because the transition
-    // out of that state is not immediate with the recovery interrupt. And a reachable neighbour
-    // is re-connected only from the INITIATING side (12.4).
+    // in the IP route table, and this node is not in "Node Failure" -- the recovery interrupt
+    // does not by itself put the speaker back into Active. And a reachable neighbour is
+    // re-connected only from the INITIATING side (12.4).
     if (node_in_failure) return out;
     for (const ConnInfoPtr& conn : local.conn_list) {
         if (conn->bgp_connection_state != ConnState::Idle) continue;

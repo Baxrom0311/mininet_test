@@ -416,8 +416,8 @@ void Bgp::run_scan(double period) {
     ++rt_->scan_passes;
     const ScanResult r = periodic_scan(local, /*fib_changed_recently=*/true,
                                        rt_->state == SpeakerState::NodeFailure);
-    // The changed-metric routes go to every established neighbour, with the REDISTRIBUTED peer
-    // id, exactly as a redistribution would: the scan is a selective form of it.
+    // The changed-metric routes go to every established neighbour with the REDISTRIBUTED peer
+    // id, i.e. they are fed in exactly as a redistributed route is (12.4).
     const std::size_t n = local.new_rte_list.size();
     if (n > 0) {
         (void)new_routes_propagate(local, nullptr, n, BGPC_REDIST_ROUTE_PEER_ID);
