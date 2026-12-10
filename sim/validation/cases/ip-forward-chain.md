@@ -211,6 +211,17 @@ impulse - invisible to every reduction that case used). Checked here, and this t
   samples of zero; the reference's hosts were not probed for it. It is not in the case because
   "zero against unmeasured" is not a comparison. The claim that neither side charges a host
   service is carried by the delay decomposition instead.
+* **The per-hop throughput in BITS.** It cannot be compared, and not because of our side:
+  MEASURED in the installed `ip_dispatch`, the reference's IP module registers no unicast
+  bits-per-second statistic at all - its local set is `Traffic Sent`/`Received`/`Dropped
+  (packets/sec)` and their multicast and broadcast variants, and the only `bits/sec` name in it is
+  `Multicast Traffic Dropped (bits/sec)`. So the per-hop comparison is in packets, and the bit rate
+  is compared where both sides do register it: at the sink's generator.
+* **`IP.Traffic Dropped (packets/sec)` at any hop.** Both sides register it and neither writes it
+  here, because nothing is dropped - and a statistic that was never written must be refused rather
+  than read as 0 (`sim/docs/validation.md` section 12). So "nothing is dropped" is carried by the
+  in/out pair at the middle router and by the sink's rate, not by the drop counter. Our side's
+  silence is additionally asserted by the case's own tests.
 * **A `time-average` of any statistic.** The evidence above says it would agree, but it is
   evidence about the series, not a captured comparison; adding the reduction would mean re-running
   both sides, and no number of this case depends on it.
