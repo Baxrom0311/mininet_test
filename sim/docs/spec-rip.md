@@ -1453,7 +1453,7 @@ of the entry still carries the real gateway in its Next Hop slot (§10.3), and
 
 Our port must also not touch IP's table at all when the entry being poisoned is a
 **redistributed** one: RIP never installed it (§8.5), so installing a metric-16 entry with an
-invalid next hop for it creates a RIP-owned black hole for a prefix RIP does not own (§18.12s).
+invalid next hop for it creates a RIP-owned black hole for a prefix RIP does not own (§18.14.2).
 
 ### 9.4 Simulation-efficiency mode
 
@@ -2225,7 +2225,7 @@ table).
 |---|---|---|---|---|
 | `Routing Instance / VRF Name` | string | — | `Global` | selects the IP routing table; `Global` means the common table |
 | `Start Time` | distribution string | the full OPNET distribution menu | `uniform (5, 10)` | absolute time of this instance's first regular update; an outcome ≤ 0 is replaced by 5.0 with a log entry |
-| `Update Interval` | double, seconds | `30` → 30.0; minimum 0, no maximum | **30.0** | the regular-update period; no jitter. The attribute's own minimum of 0 is **not** a usable value: the reference schedules the next regular update at `now + interval`, so 0 schedules it at the current instant and the simulation livelocks. Our port validates it like `Start Time` — a value that is not positive is replaced by 30.0 with an Attribute Settings log entry (§18.12r) |
+| `Update Interval` | double, seconds | `30` → 30.0; minimum 0, no maximum | **30.0** | the regular-update period; no jitter. The attribute's own minimum of 0 is **not** a usable value: the reference schedules the next regular update at `now + interval`, so 0 schedules it at the current instant and the simulation livelocks. Our port validates it like `Start Time` — a value that is not positive is replaced by 30.0 with an Attribute Settings log entry (§18.12q) |
 | `Route Invalid` | double, seconds | `NOT_USED` → 1e100, `180` → 180.0 | **180.0** | the route-invalid (timeout) timer |
 | `Flush` | double, seconds | `NOT_USED` → 1e100, `120` → 120.0, `240` → 240.0 | **240.0** | absolute flush time; `GAR_COLL_VAL` = `Flush` − `Route Invalid` = **60.0** by default |
 | `Holddown` | double, seconds | `130` → 130.0, `180` → 180.0 | **180.0** | **no effect on the simulation**; not read by any code, and its own description says so |
@@ -2400,13 +2400,13 @@ package derives both durations from them — the local one over the node's own w
 one over the whole network's. Our port has no such package yet (§22.11), so it writes the local
 `RIP.Router Convergence Duration` itself at the end of the simulation and leaves
 `RIP.Network Convergence Duration (sec)` unwritten rather than filling it with N copies of
-N different per-node windows (§18.12w). The two **activity** statistics are written at each of
+N different per-node windows (§18.14.5). The two **activity** statistics are written at each of
 the four sites, exactly as the reference does.
 
 Note that site 4 is **one** event: the reference's withdrawal branch triggers it and then sets
 `metric`, `route_change_flag` and `garbage_collection_started` inline — it does not call
 `rip_rte_deletion_process_start`. Our fixed branch (§18.12c) does call it, so the explicit trigger
-belongs to the fidelity branch only, or the withdrawal is counted twice (§18.12x).
+belongs to the fidelity branch only, or the withdrawal is counted twice (§18.14.4).
 
 ### 15.4 OT (Object Table) report export
 
