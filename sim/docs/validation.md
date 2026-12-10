@@ -852,9 +852,14 @@ means raising it.
 The suite's cost is dominated by three cases: M/M/1 (20 seeds x 2000 simulated seconds) and the two
 Ethernet cases that are paired with ten captured reference runs each, `eth-coax-bus-csmacd` and
 `eth-switched-lan` (10 seeds x 100 s apiece; the switched one is the more expensive of the two,
-about 950 000 events per seed). The ten seeds are not there to average anything
-- both cases are deterministic on both sides - but each comparison is paired against ten reference
-runs, and the harness runs the case's seed list on our side. `netlab-validate determinism` on
+about 950 000 events per seed). MEASURED 2026-12-10, GCC 15 + ASan/UBSan: the suite is **469 s**
+with nothing else running and **602 s** inside a full `ctest -j4`, of which `netlab-validate run
+eth-switched-lan` alone is **185 s**. The ctest TIMEOUT is 2400 s, so about 4x the loaded figure is
+still free; the comment in `sim/modules/validate/CMakeLists.txt` that used to say "about 90 s" was
+~5x wrong even before the switched case was added, and it now carries these numbers. The ten seeds
+are not there to average anything - at these two operating points the seed is inert on both sides
+(section 6) - but each comparison is paired against ten reference runs, and the harness runs the
+case's seed list on our side. `netlab-validate determinism` on
 either case pays the same list over seven requested configurations, which is why the determinism
 gate for both lives in `netlab_validate_tests` on reduced variants rather than in the suite.
 

@@ -65,6 +65,15 @@ add_test(NAME netlab_validate_suite
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
           --require-pass 18)
-# The server is shared by many agents, so the wall-clock budget is generous: the suite itself runs
-# in about 90 s on an idle machine.
+# The server is shared by many agents, so the wall-clock budget is generous - but the figure has to
+# be the measured one, because the next person adding a ten-seed, 100 s case needs to know how much
+# of it is left. MEASURED 2026-12-10 on this machine, GCC 15 + ASan/UBSan:
+#
+#   this test alone, nothing else running          469 s
+#   of which `netlab-validate run eth-switched-lan`  185 s   (10 seeds x 100 s, the dearest case)
+#   the same test inside a full `ctest -j4`        602 s      (measured by the case's reviewer)
+#
+# So the whole 2400 s budget is about 4x the loaded figure, and a second case of the switched LAN's
+# size would still fit. The comment this replaced said "about 90 s", which was already ~5x wrong
+# before eth-switched-lan was added to the suite.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)
