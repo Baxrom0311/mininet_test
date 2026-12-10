@@ -181,17 +181,19 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 # start together and then share the machine with whatever the other agents are doing - about 30
 # concurrent `netlab-validate` processes while this was measured:
 #
-#                                             alone (GCC)   concurrent under ctest -j4 (Clang)
-#   netlab_validate_suite                        1219 s                   1925 s
-#   netlab_validate_case_eth_coax_collisions     1256 s                   2276 s
+#                                             alone (GCC)   concurrent under ctest -j4
+#   netlab_validate_suite                        1219 s        1925 s Clang / 1526 s GCC
+#   netlab_validate_case_eth_coax_collisions     1256 s        2276 s Clang / 1709 s GCC
 #
-# Both passed under Clang at those times - 2276 s is 95 % of a 2400 s budget - and under GCC the
-# same two tests were both killed at 2400 s on the same tree, then both passed when re-run one at
-# a time. So the old claim here, "about 4x of headroom ... and about 3x", was wrong: measured
-# concurrently it was 1.25x and 1.05x, and a contention case is exactly the test whose runtime
-# moves most with the load. The budget is now 5400 s, which is 2.4x the measured 2276 s worst case
-# and about 4.3x the figure for a run on a quiet machine. Nothing about either test's assertions
-# changed - this is the wall-clock allowance only, and the pass criteria are untouched.
+# The Clang pair passed - 2276 s is 95 % of a 2400 s budget - while on the same tree under GCC
+# both were first KILLED at 2400 s, then both passed when re-run one at a time, and then both
+# passed concurrently again at 1526/1709 s once the budget was 5400 s. That spread, 1526 s to over
+# 2400 s for the same test on the same tree, IS the measurement: it is set by what the other
+# agents happen to be doing, and a contention case is exactly the test whose runtime moves most
+# with the load. So the old claim here, "about 4x of headroom ... and about 3x", was wrong:
+# measured concurrently the worst case left 1.05x. The budget is now 5400 s, which is 2.4x that
+# worst case and about 4.3x a quiet-machine run. Nothing about either test's assertions changed -
+# this is the wall-clock allowance only, and the pass criteria are untouched.
 #
 # The earlier comment here recorded 469 s for a suite of five cases, of which
 # `netlab-validate run eth-switched-lan` alone was 185 s - which is the rate to estimate a new

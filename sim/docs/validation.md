@@ -1194,20 +1194,23 @@ figures above were taken with each test run *alone* and `ctest` does not run the
 `ctest -j4` the two start together and then share the machine with the other agents - about 30
 concurrent `netlab-validate` processes when this was measured:
 
-| test | alone (GCC) | concurrent under `ctest -j4` (Clang) |
+| test | alone (GCC) | concurrent under `ctest -j4` |
 |---|---|---|
-| `netlab_validate_suite` | 1219 s | **1925 s** |
-| `netlab_validate_case_eth_coax_collisions` | 1256 s | **2276 s** |
+| `netlab_validate_suite` | 1219 s | **1925 s** Clang / **1526 s** GCC |
+| `netlab_validate_case_eth_coax_collisions` | 1256 s | **2276 s** Clang / **1709 s** GCC |
 
-2276 s is 95 % of a 2400 s budget. Both tests passed under Clang at those times; on the same tree
-under GCC both were killed at 2400 s, and both then passed when re-run one at a time (1219 s with
-`summary: 132 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`, and 1256 s with the
-collisions gate's exact line). So the claim this paragraph used to make - "about 4x of headroom
-and the collisions gate about 3x" - was an artefact of measuring alone: concurrently it was 1.25x
-and 1.05x. A contention case is exactly the test whose runtime moves most with the load, which is
-why it was the one with none left. 5400 s is 2.4x the measured 2276 s and about 4.3x a quiet-machine
-run. **No assertion, band, regex or pass criterion changed**: this is the wall-clock allowance only,
-and a timeout is a statement about the machine rather than about the simulator. The comment in
+2276 s is 95 % of a 2400 s budget. The Clang pair passed at those times; on the same tree under
+GCC both were *killed* at 2400 s, both then passed when re-run one at a time (1219 s with
+`summary: 132 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`, and 1256 s matching the
+collisions gate's exact line), and both then passed concurrently again at 1526 s and 1709 s once
+the budget was 5400 s. That spread - 1526 s to over 2400 s for the same test on the same tree - is
+itself the measurement: the figure is set by what the other agents happen to be doing. So the claim
+this paragraph used to make, "about 4x of headroom and the collisions gate about 3x", was an
+artefact of measuring alone; concurrently the worst case left 1.05x. A contention case is exactly
+the test whose runtime moves most with the load, which is why it was the one with none left.
+5400 s is 2.4x the measured 2276 s and about 4.3x a quiet-machine run. **No assertion, band, regex
+or pass criterion changed**: this is the wall-clock allowance only, and a timeout is a statement
+about the machine rather than about the simulator. The comment in
 `sim/modules/validate/CMakeLists.txt` that used to say "about 90 s" was ~5x wrong even before any
 of these cases were added, and it now carries all of these measured numbers.
 
