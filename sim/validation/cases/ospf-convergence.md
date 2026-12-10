@@ -235,6 +235,16 @@ goes out at `now + 10 + uniform (0, 1)` s, so the number of Hellos a 180 s windo
 18 per interface depending on phase. Our mean gap and theirs are the same; which side gets the
 extra Hello is the draw.
 
+**The histogram reproduces the compared sums exactly**, which is what makes this more than a
+side-check: `20·352 + 520·384 + 20·608 + 20·800 = 234880`, over ten seeds, is the reference's
+compared mean of 23488 to the last digit, and `20·352 + 515·384 + 20·608 + 20·800 = 232960` is
+our 23296; `30·352 + 514·384 + 10·608 + 20·800 = 230016` is their 23001.6 and
+`30·352 + 520·384 + 10·608 + 20·800 = 232320` is our 23232. Twice the packet count is the write
+count, 116 and 115. So the three traffic comparisons have exactly **one** degree of freedom
+between the two simulators - how many jittered Hellos the window holds - and every other term is
+identical. The -0.82 % is not a packet-size error, a missing acknowledgement or a double-counted
+update; the arithmetic rules all three out rather than an argument doing it.
+
 ### The converged routing tables, read off the reference side
 
 The reference's own `IP Routing Table Export/Import` = 1 writes every router's converged common

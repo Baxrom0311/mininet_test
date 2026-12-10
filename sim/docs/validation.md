@@ -1398,9 +1398,20 @@ single neighbour, so the pair pins the Hello's geometry and its 32-bit neighbour
 800 bits are the LS Updates of the re-convergence, and their counts matching to the unit - 20 sent
 and 10 received of one size, 20 each way of the other, over ten runs - says the flooding carries
 the same LSA bodies in the same number of packets at both ends. The 384-bit column differs by 5
-packets in 520, which is the random quantity the seeds exist to average: a steady-state Hello goes
-at `now + 10 + uniform (0, 1)` s, so a 180 s window holds 17 or 18 of them per interface depending
-on phase.
+packets in 520 one way and 6 the other, which is the random quantity the seeds exist to average: a
+steady-state Hello goes at `now + 10 + uniform (0, 1)` s, so a 180 s window holds 17 or 18 of them
+per interface depending on phase.
+
+**The histogram reproduces the compared sums exactly, which closes the loop.**
+`20·352 + 520·384 + 20·608 + 20·800 = 234880`, over ten seeds, is 23488 - the reference's own
+compared mean to the last digit; `20·352 + 515·384 + 20·608 + 20·800 = 232960` is our 23296;
+`30·352 + 514·384 + 10·608 + 20·800 = 230016` is their 23001.6 and
+`30·352 + 520·384 + 10·608 + 20·800 = 232320` is our 23232. And twice the packet count is the
+write count, 116 and 115. So the three traffic comparisons have exactly **one** degree of freedom
+between the two simulators - how many jittered Hellos the window happens to hold - and every other
+term in them is identical. A 0.8 % difference that could have been a packet-size error, a missing
+acknowledgement or a double-counted update is none of those: it is the Hello phase, and the
+arithmetic says so rather than the argument.
 
 ### The costs, which had to be exact, are exact
 
