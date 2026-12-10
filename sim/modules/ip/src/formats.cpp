@@ -23,9 +23,11 @@ FormatDef dgram_def() {
         FieldDef::uint_("src_hops_module", 32),
         // MPLS (sim/docs/spec-mpls.md 4.4, 21.1): the label stack is a field of the IP datagram,
         // four bytes per entry, so its declared size is 32 bits per label; "MPLS Info" carries
-        // the transmit timestamp the egress uses for the LSP delay statistic. Both are unset on
-        // a datagram no MPLS node has touched and contribute nothing to its size.
-        FieldDef::bytes("MPLS Shim Header"), FieldDef::real("MPLS Info"),
+        // the transmit timestamp the egress uses for the LSP delay statistic, as an integer
+        // count of SimTime picoseconds rather than a double of seconds, so the delay sample does
+        // not depend on the absolute simulation time (sim/CONTRACT.md, spec 24.1). Both are
+        // unset on a datagram no MPLS node has touched and contribute nothing to its size.
+        FieldDef::bytes("MPLS Shim Header"), FieldDef::int_("MPLS Info", 64),
     };
     return d;
 }
@@ -155,8 +157,9 @@ std::optional<Dgram> dgram_get(const packet::Packet& pk) {
     if (gi("icmp_type", s)) d.icmp_type = static_cast<std::int32_t>(s);
     if (gu("encap_count", t)) d.encap_count = narrow32(t);
     if (gu("src_hops_module", t)) d.src_hops_module = narrow32(t);
-    if (auto shim = r.get_bytes("MPLS Shim Header")) {
-        d.shim_entries = narrow32(shim->size() / 4);
+    // The length only: `bytes_size` does not copy the field, and this runs on every datagram.
+    if (auto shim = r.bytes_size("MPLS Shim Header")) {
+        d.shim_entries = narrow32(*shim / 4);
     }
     return d;
 }

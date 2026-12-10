@@ -426,13 +426,13 @@ bool Fib::ldp_bind_set(const netaddr::Ipv4Prefix& prefix, std::int32_t iface, st
     RouteEntry* e = tree_.find(prefix);
     if (e == nullptr) return false;
     for (NextHop& h : e->hops) {
-        if (h.port.iface == kIfaceLdpBind && h.ldp_bound_iface == iface) {
-            h.ldp_fec_name = std::move(fec_name);
-            return true;
+        // `effective_iface` so that marking a hop twice is idempotent and so that the physical
+        // interface, not the marker, decides which hop is meant.
+        if (h.effective_iface() != iface) continue;
+        if (!h.is_ldp_bound()) {
+            h.ldp_bound_iface = iface;
+            h.port.iface = kIfaceLdpBind;
         }
-        if (h.port.iface != iface) continue;
-        h.ldp_bound_iface = iface;
-        h.port.iface = kIfaceLdpBind;
         h.ldp_fec_name = std::move(fec_name);
         return true;
     }
@@ -444,7 +444,7 @@ bool Fib::ldp_bind_clear(const netaddr::Ipv4Prefix& prefix, std::string_view fec
     if (e == nullptr) return false;
     bool cleared = false;
     for (NextHop& h : e->hops) {
-        if (h.port.iface != kIfaceLdpBind || h.ldp_fec_name != fec_name) continue;
+        if (!h.is_ldp_bound() || h.ldp_fec_name != fec_name) continue;
         h.port.iface = h.ldp_bound_iface;
         h.ldp_bound_iface = kIfaceInvalid;
         h.ldp_fec_name.clear();

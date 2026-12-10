@@ -54,9 +54,13 @@ TEST_CASE("dgram_get derives the label count from the shim field and dgram_set l
     CHECK(dgram_get(pk)->shim_entries == 2);
     CHECK(dgram_own_bits(*dgram_get(pk)) == kIpv4HeaderBits + 64);
 
-    // "MPLS Info" is an ordinary double field, which is what the egress reads back.
-    REQUIRE(pk.set_double("MPLS Info", 1.25));
-    CHECK(*pk.get_double("MPLS Info") == 1.25);
+    // "MPLS Info" carries SimTime picoseconds, so the delay sample the egress computes does not
+    // lose resolution as the absolute simulation time grows.
+    REQUIRE(pk.set_int("MPLS Info", SimTime::from_seconds(1.25).ps()));
+    CHECK(*pk.get_int("MPLS Info") == SimTime::from_seconds(1.25).ps());
+
+    // The length accessor reads the shim field's size without copying it.
+    CHECK(*pk.bytes_size("MPLS Shim Header") == 8u);
 }
 
 TEST_CASE("the LDP-bind marker replaces the interface index and is reversible") {
@@ -98,6 +102,46 @@ TEST_CASE("the marker is not part of a next hop's identity") {
     NextHop b = a;
     b.ldp_fec_name = "10.0.6.0";
     CHECK(a == b);
+
+    // Nor is the marker itself: a marked hop and the unmarked hop it was made from are the same
+    // next hop, which is what keeps an IGP refresh from appending a duplicate.
+    NextHop plain;
+    plain.addr = a.addr;
+    plain.port.iface = 1;
+    NextHop marked = plain;
+    marked.port.iface = kIfaceLdpBind;
+    marked.ldp_bound_iface = 1;
+    CHECK(marked == plain);
+    CHECK(marked.effective_iface() == 1);
+}
+
+TEST_CASE("an IGP refresh of a marked route does not append a duplicate next hop") {
+    // The defect this pins: `ldp_bind_set` writes the marker into `port.iface`, so if the marker
+    // were part of the hop's identity the next SPF run's re-announcement of the very same route
+    // would no longer match the marked hop, `Fib::add` would dedupe nothing, and the prefix
+    // would silently become multipath -- about half its traffic bypassing the LSP.
+    Fib fib;
+    const netaddr::Ipv4Prefix p = *netaddr::Ipv4Prefix::parse("10.0.5.0/24");
+    NextHop h;
+    h.addr = netaddr::Ipv4Address{10, 1, 0, 2};
+    h.port.iface = 1;
+    REQUIRE(fib.add(p, h, RouteProto::Ospf, 7).outcome != AddOutcome::Rejected);
+    REQUIRE(fib.ldp_bind_set(p, 1, "10.0.5.0"));
+
+    // What every SPF run does: re-announce the identical route.
+    (void)fib.add(p, h, RouteProto::Ospf, 7);
+    const RouteEntry* e = fib.find(p);
+    REQUIRE(e != nullptr);
+    CHECK(e->hops.size() == 1);
+    CHECK(e->hops[0].is_ldp_bound());
+    CHECK(e->hops[0].ldp_fec_name == "10.0.5.0");
+
+    // And after the mark is taken off again, still one hop.
+    REQUIRE(fib.ldp_bind_clear(p, "10.0.5.0"));
+    (void)fib.add(p, h, RouteProto::Ospf, 7);
+    REQUIRE(fib.find(p) != nullptr);
+    CHECK(fib.find(p)->hops.size() == 1);
+    CHECK(fib.find(p)->hops[0].port.iface == 1);
 }
 
 TEST_CASE("the routing record carries the FEC and VRF names MPLS reads") {

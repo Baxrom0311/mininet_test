@@ -45,7 +45,17 @@ struct NextHop {
     // physical interface is still needed to undo the binding.
     std::string ldp_fec_name;
     std::int32_t ldp_bound_iface = kIfaceInvalid;
-    bool operator==(const NextHop& o) const { return addr == o.addr && port == o.port; }
+    // True while the LDP-bind marker sits in `port.iface`.
+    bool is_ldp_bound() const { return port.iface == kIfaceLdpBind; }
+    // The physical interface this hop leaves by, marked or not. The LDP-bind marker is a label
+    // the MPLS module puts on an existing hop and takes off again, so it must not change the
+    // hop's identity: otherwise the next IGP re-announcement of the same route would not match
+    // the marked hop and `Fib::add` would append a duplicate, silently making the prefix
+    // multipath (sim/docs/spec-mpls.md 11.7).
+    std::int32_t effective_iface() const { return is_ldp_bound() ? ldp_bound_iface : port.iface; }
+    bool operator==(const NextHop& o) const {
+        return addr == o.addr && port.minor_port == o.port.minor_port && effective_iface() == o.effective_iface();
+    }
 };
 
 // A route another protocol lost to the current owner; promoted when the owner withdraws.

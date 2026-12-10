@@ -37,6 +37,10 @@ public:
     Result<std::string> get_string(std::string_view f) const;
     Result<Bytes> get_bytes(std::string_view f) const;
     Result<Packet> get_packet(std::string_view f) const;
+    // The byte count of a `bytes` field without copying its value: a caller that only needs the
+    // length (MPLS reads the shim header's depth on every forwarded packet) must not pay for a
+    // copy of the whole field.
+    Result<std::size_t> bytes_size(std::string_view f) const;
 
     const Value& at(std::size_t index) const { return values_[index]; }
     Status set_at(std::size_t index, Value v);  // validated against the field definition
@@ -65,6 +69,7 @@ struct FieldAccess {
     Result<double> get_double(std::string_view f) const { return self().rec().get_double(f); }
     Result<std::string> get_string(std::string_view f) const { return self().rec().get_string(f); }
     Result<Bytes> get_bytes(std::string_view f) const { return self().rec().get_bytes(f); }
+    Result<std::size_t> bytes_size(std::string_view f) const { return self().rec().bytes_size(f); }
     // Templated so Packet may be incomplete when the mixin is instantiated (Packet derives from it).
     template <class P = Packet>
     Result<P> get_packet(std::string_view f) const { return self().rec().get_packet(f); }

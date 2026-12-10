@@ -35,7 +35,7 @@ inline constexpr std::int32_t kIfaceAll = -1;        // "broadcast on all interf
 // IPC_INTF_TBL_INDEX_LDP_BIND: a next hop whose traffic goes into an LSP. Topology-driven LDP
 // writes it in place of the interface index and parks the FEC name beside it, which is how IP
 // later knows to invoke MPLS (sim/docs/spec-mpls.md 11.7).
-inline constexpr std::int32_t kIfaceLdpBind = -11;
+inline constexpr std::int32_t kIfaceLdpBind = -30;
 inline constexpr std::int32_t kPortNumInvalid = -1;  // logical interfaces have no stream
 inline constexpr std::int32_t kMinorPortPhysical = -1;
 inline constexpr std::int32_t kMinorPortInvalid = -50;
