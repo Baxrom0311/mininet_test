@@ -76,3 +76,17 @@ add_test(NAME netlab_validate_suite
 # The server is shared by many agents, so the wall-clock budget is generous: the suite itself runs
 # in about 90 s on an idle machine.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)
+
+# A runner may publish a DERIVED value that its case deliberately does not compare -
+# rip-convergence publishes the install time of the poisoned snapshot, which is the evidence for
+# issue R-V2 in sim/docs/rip.md. For six weeks the case's own comment said that value could be
+# read with `run-stats` and no CLI path printed it: cmd_run_stats walked the results directory,
+# where a derived value by definition is not. This test is that claim, as a test.
+add_test(NAME netlab_validate_run_stats_derived
+  COMMAND netlab-validate run-stats rip-convergence --seed 1415
+          --work-dir "${CMAKE_CURRENT_BINARY_DIR}/run-stats-work")
+set_tests_properties(netlab_validate_run_stats_derived PROPERTIES
+  # One line of the output, so no newline has to be matched: the key, its value and the marker
+  # that says the case does not compare it all sit on the same line.
+  PASS_REGULAR_EXPRESSION "RIP convergence time \\(poisoned\\).*not compared by this case"
+  TIMEOUT 300)
