@@ -570,6 +570,82 @@ TEST_CASE("and a node driving OUT of range keeps being reached", "[wireless][det
     CHECK(rx_power_writes(s, b) > 50);
 }
 
+// ---- how far the determinism claim reaches across platforms ----------------------------------
+//
+// `sim/docs/netmodel.md` already records that the radio path (Friis `pow`, `log10` for SNR,
+// `exp`/`log` curve interpolation) and the binomial sampler depend on the platform's libm, so bit
+// identity is claimed for one platform only. This module is the heaviest user of that path and
+// the one where a last-bit difference has somewhere to go: `ber` feeds an integer error count,
+// which feeds `accept`, which decides whether a frame is delivered, which decides the whole ACK
+// and retry sequence after it. So the question is whether a one-ulp difference in `ber`
+// AMPLIFIES into a different run or is absorbed.
+//
+// MEASURED below: it is absorbed. The error count is a thresholded integer, so a one-ulp change
+// in `p` only changes it when a uniform draw lands inside a sliver of width ~1e-16, and over a
+// run's worth of draws that does not happen. What a different libm would still change is the
+// recorded value of the SNR and BER statistics themselves, which are doubles.
+TEST_CASE("a one-ulp difference in the bit-error rate is absorbed, not amplified",
+          "[wireless][determinism][review]") {
+    std::uint64_t accepted = 0, rejected = 0;
+    auto run = [&accepted, &rejected](bool perturb) {
+        Scenario s(11, 1, 1);
+        if (perturb) {
+            const netmodel::Stage base = stages::ber();
+            const auto r = s.s().pipeline().replace(
+                "ber", [base](TransmissionData& td, const StageContext& c) {
+                    base(td, c);
+                    // The smallest representable increase: what a differently rounded
+                    // `exp`/`erfc` in the modulation curve could plausibly produce.
+                    if (td.ber > 0.0 && td.ber < 1.0) td.ber = std::nextafter(td.ber, 1.0);
+                });
+            REQUIRE(r.has_value());
+        }
+        // Near the measured range cliff, so the bit-error rate is small but definitely not zero
+        // and the error stage really does draw.
+        StationOptions a;
+        a.address = 1;
+        a.position = Position{0, 0, 0};
+        a.data_rate_bps = 11'000'000.0;
+        a.traffic_destination = 2;
+        a.packet_size = "constant (8184)";
+        a.interarrival = "constant (0.002)";
+        a.start_time = 0.1;
+        const StationNode sa = s.b().add_station("a", a);
+        StationOptions b = a;
+        b.address = 2;
+        b.position = Position{900, 0, 0};
+        b.traffic_destination = 1;
+        b.interarrival = "constant (1000.0)";
+        b.start_time = -1.0;
+        const StationNode sb = s.b().add_station("b", b);
+        REQUIRE(s.n().run_until(SimTime::from_seconds(1.0)).has_value());
+        accepted = s.s().receptions_accepted();
+        rejected = s.s().receptions_rejected();
+        std::ostringstream out;
+        out << accepted << ' ' << rejected << ' ';
+        for (const StationNode& n : {sa, sb}) {
+            const WlanMac* m = s.mac_of(n);
+            out << (m ? m->msdus_delivered() : 0) << ' ' << (m ? m->retries() : 0) << ' '
+                << (m ? m->frames_sent() : 0) << ' ';
+        }
+        // And the SNR statistic itself, bit for bit: this is the part a different libm WOULD move.
+        for (const double v : s.stat_values(sb.rx, stat::kRadioRxSnr)) {
+            append_bits(out, v);
+            out << ',';
+        }
+        return out.str();
+    };
+    const std::string plain = run(false);
+    // The error stage really was exercised: at 900 m some receptions decode and some do not, so
+    // the bit-error rate is neither 0 nor 1 and the binomial sampler really draws.
+    REQUIRE(accepted > 0);
+    REQUIRE(rejected > 0);
+    const std::string nudged = run(true);
+    REQUIRE(plain.size() > 100);
+    // Identical: the integer error count absorbs a one-ulp change in its probability.
+    CHECK(nudged == plain);
+}
+
 TEST_CASE("a radio in another partition than the medium is reported, not silently dropped",
           "[wireless][determinism][review]") {
     // The builder puts every radio node in the medium's partition, so this cannot happen through

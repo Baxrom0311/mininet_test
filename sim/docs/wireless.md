@@ -316,7 +316,7 @@ resident. Of that, the review's sixteen-configuration double sweep is about 160 
 | `test_bss.cpp` | beacons on their interval; association and relaying; two BSSs on one channel; the ICI contract the existing `ip` and `arp` modules rely on; the retry-threshold drop statistics |
 | `test_mobility.cpp` | the trajectory as a function of time; the link lost and gained through the measured cliff; the propagation delay following the node |
 | `test_determinism.cpp` | the fingerprint invariant over partitions and threads, with real cross-partition load (`min_cross_lookahead`, `windows_executed` and `late_cancels` asserted) |
-| `test_determinism_review.cpp` | the same invariant over 1/2/4/8 partitions by 1/2/4/8 threads on the largest scenario and on a BSS, over every statistic the module registers; order independence; per-stream isolation; the receiver group frozen at the first transmission; a radio in the wrong partition reported rather than silently dropped; a `WirelessShared` refused for a second run |
+| `test_determinism_review.cpp` | the same invariant over 1/2/4/8 partitions by 1/2/4/8 threads on the largest scenario and on a BSS, over every statistic the module registers; the same again with the run-ahead cap raised so the partitions leave lockstep, and the window counts that prove they do; order independence; per-stream isolation; a one-ulp perturbation of `ber` absorbed; the receiver group frozen at the first transmission; a radio in the wrong partition reported rather than silently dropped; a `WirelessShared` refused for a second run |
 
 ### 6.1 Saturated throughput against the published analysis
 
@@ -574,7 +574,7 @@ whose results looked wrong and going back to check.
     Bianchi charges, and unverified against the reference.
 
 The following were added by the determinism/concurrency/cost review (see section 11 for the
-measurements behind 16 and 19).
+measurements behind 16 and 20).
 
 14. **The receiver group is computed once per transmitter and never recomputed.** `kRxGroupRecompute`
     is defined and handled and `recompute_groups()` exists, but nothing in the module ever
@@ -613,7 +613,21 @@ measurements behind 16 and 19).
     raised them, so with more than one partition their ORDER depends on the threads. Both
     determinism tests only ever assert the list is empty, and the review's fingerprint records
     only its size, which is safe; a future test that indexes into it would be flaky under threads.
-19. **Nothing in this tree is ever built optimised.** `sim/CMakeLists.txt` sets no
+19. **Bit identity is claimed for one platform, and this is the module where that matters most.**
+    `sim/docs/netmodel.md` already records that the radio path (`pow` for Friis, `log10` for SNR,
+    `exp`/`log` curve interpolation, `erfc` when the textbook curves are generated) and the
+    binomial sampler depend on the platform's libm. Section 5 of this document did not say so,
+    and this module is where a last-bit difference has somewhere to go: `ber` feeds an integer
+    error count, which feeds `accept`, which decides whether a frame is delivered and so the whole
+    ACK and retry sequence after it. MEASURED (`test_determinism_review.cpp`): a `std::nextafter`
+    one-ulp increase in `ber`, applied to every segment of every reception in a two-station run
+    at 900 m where receptions are both accepted and rejected, changes NOTHING - the integer error
+    count absorbs it, because it only moves when a uniform draw lands in a sliver of width about
+    1e-16. So the amplification risk is real in principle and not observable in practice. What a
+    different libm WOULD still move is the recorded value of the SNR and BER statistics
+    themselves, which are doubles, so a cross-platform comparison of this module's statistics is
+    not bit-for-bit. No test covers a second platform.
+20. **Nothing in this tree is ever built optimised.** `sim/CMakeLists.txt` sets no
     `CMAKE_BUILD_TYPE` and adds no `-O` flag, so every ctest timing and every cost figure in this
     document and in the module's history is `-O0`, with ASan/UBSan on top by default. The review
     measured the cost on a separate `-DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF` build to
@@ -626,7 +640,7 @@ Every figure here is MEASURED by a standalone harness
 which no part of the module may do) linked against a
 `-DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF` build of the libraries. That configuration is
 not one the project has: `sim/CMakeLists.txt` sets no build type and adds no `-O` flag, so every
-ctest timing in this repository is `-O0` with ASan/UBSan on top (open item 19). The machine was
+ctest timing in this repository is `-O0` with ASan/UBSan on top (open item 20). The machine was
 shared with other agents at a load average above 40 throughout, so wall times are a floor, not a
 benchmark; the event, reception, sample and memory counts are exact and load-independent.
 
