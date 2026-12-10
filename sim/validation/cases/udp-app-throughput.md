@@ -223,10 +223,14 @@ a different case for the reason in "Why one direction and not two".
   frame more or less in the window would move the byte rate by 11.1** - seven orders of magnitude
   outside the band - so the band refuses any difference that could possibly be a model.
 * the two delays: `3e-14 s` absolute, no relative term. This is the `2 * ulp(duration_s)` bound
-  `eth-coax-bus-csmacd` argued and `sim/docs/validation.md` section 6 derives: both simulators form
-  the delay as the difference of two absolute simulation times held as **doubles**, so each sample
-  lands on the double grid at its own instant and carries up to `ulp(t)`, and a window mean of such
-  samples carries up to `ulp(duration)`. `tests/test_udp_app_case.cpp` checks the declared band
+  `eth-coax-bus-csmacd` argued and `sim/docs/validation.md` section 6 derives: a simulator that
+  forms the delay as the difference of two absolute simulation times held as **doubles** lands each
+  sample on the double grid at its own instant, so a sample carries up to `ulp(t)` and a window mean
+  up to `ulp(duration)`. That is the reference's arithmetic; for our side the bound is conservative,
+  because our times are int64 picoseconds (`SimTime`) converted to a double once. The measurement
+  says exactly that: the reference's mean is 5.27909e-15 s off the closed form and ours
+  3.41524e-18 s, three orders of magnitude apart. The band has to cover the looser of the two, and
+  one bound for both sides is also what keeps it independent of which side is which. `tests/test_udp_app_case.cpp` checks the declared band
   against `2 * ulp(duration_s)` so it cannot be left behind by a duration change, and also checks
   that it stays below 1e-12 s - our own time grid - so it can never accept a difference that *is* a
   model. Against the smallest modelling difference this case could make (one byte of header, 80 ns
