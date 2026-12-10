@@ -1168,10 +1168,16 @@ The suite's cost. Ten cases now run in `netlab_validate_suite` and an eleventh,
 integration. MEASURED on this machine, GCC 15 + ASan/UBSan, each one alone with the rest of the
 suite idle:
 
-| run | wall clock |
-|---|---|
-| `netlab_validate_suite` (the ten agreeing cases, full seed lists) | **572 s** |
-| `netlab_validate_case_eth_coax_collisions` (20 seeds x 30 s, two loaded segments) | **768 s** |
+| run | 2026-12-10 | re-measured alone, 2026-12-11 |
+|---|---|---|
+| `netlab_validate_suite` (the ten agreeing cases, full seed lists) | **572 s** | **1219 s** |
+| `netlab_validate_case_eth_coax_collisions` (20 seeds x 30 s, two loaded segments) | **768 s** | **1256 s** |
+
+Both roughly doubled between the two days, and neither is a regression in the simulator: the suite
+grew because `aloha-bus-collisions` went from 2 statistics on one bus to 12 over three (about 190 s
+of it), and both figures were taken while a dozen other agents were building and running validation
+on the same machine, which the next paragraph puts a factor on. "Alone" here means no *other test of
+this tree* was running, not that the machine was quiet.
 
 Where it goes: M/M/1 (20 seeds x 2000 simulated seconds), `eth-switched-lan` (10 seeds x 100 s,
 about 950 000 events per seed, 185 s of the total when it was measured alone on this branch),
@@ -1181,10 +1187,29 @@ suite, and the 590/536/452 s and 475/347/320 s it cost inside a full `ctest -j4`
 Clang - were measured when the suite held five cases, and are kept only as the record of how the
 number grows: a ten-seed, 100 s case costs about 185 s of it. The machine is shared with other
 agents and the figure moves with their load by a factor of about 1.5, so the number to plan against
-is about 1.5x the largest seen. The `TIMEOUT` on both tests is 2400 s, which leaves the suite about
-4x of headroom and the collisions gate about 3x; the comment in
+is about 1.5x the largest seen.
+
+The `TIMEOUT` on both tests was raised from 2400 s to **5400 s on 2026-12-11**, because the
+figures above were taken with each test run *alone* and `ctest` does not run them alone. Under
+`ctest -j4` the two start together and then share the machine with the other agents - about 30
+concurrent `netlab-validate` processes when this was measured:
+
+| test | alone (GCC) | concurrent under `ctest -j4` (Clang) |
+|---|---|---|
+| `netlab_validate_suite` | 1219 s | **1925 s** |
+| `netlab_validate_case_eth_coax_collisions` | 1256 s | **2276 s** |
+
+2276 s is 95 % of a 2400 s budget. Both tests passed under Clang at those times; on the same tree
+under GCC both were killed at 2400 s, and both then passed when re-run one at a time (1219 s with
+`summary: 132 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`, and 1256 s with the
+collisions gate's exact line). So the claim this paragraph used to make - "about 4x of headroom
+and the collisions gate about 3x" - was an artefact of measuring alone: concurrently it was 1.25x
+and 1.05x. A contention case is exactly the test whose runtime moves most with the load, which is
+why it was the one with none left. 5400 s is 2.4x the measured 2276 s and about 4.3x a quiet-machine
+run. **No assertion, band, regex or pass criterion changed**: this is the wall-clock allowance only,
+and a timeout is a statement about the machine rather than about the simulator. The comment in
 `sim/modules/validate/CMakeLists.txt` that used to say "about 90 s" was ~5x wrong even before any
-of these cases were added, and it now carries the measured numbers.
+of these cases were added, and it now carries all of these measured numbers.
 
 Why the seed lists are paid in full: a comparison is PAIRED against the reference runs, so the
 harness runs the case's own seed list on our side whatever the seed does to the numbers (for five

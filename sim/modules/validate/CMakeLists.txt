@@ -76,6 +76,11 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 #   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 12 + eth-coax-bus-csmacd 4
 #   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9
 #   + rip-convergence 72 + ospf-convergence 8 = 132.
+# RECOMPUTED FROM A RUN, 2026-12-11, rather than trusted: the per-case pass counts were read back
+# out of --json for exactly this command line and came to 2 + 4 + 12 + 4 + 6 + 7 + 8 + 9 + 72 + 8
+# = 132, with no comparison in any other verdict - no fail, no inconclusive, no no-reference and
+# no error. The arithmetic above and the number passed to --require-pass are the same number as
+# the run produces, which is the only way this gate is worth anything.
 # aloha-bus-collisions contributes all 12 since its capture of 2026-12-10: four numbers at each of
 # three offered loads, every one of them with a closed form as well as a captured reference, and
 # all twelve PASS - the two simulators are within 0.31 % of each other on every one. That case is
@@ -154,7 +159,9 @@ add_test(NAME netlab_validate_case_eth_coax_collisions
           --json "${CMAKE_CURRENT_BINARY_DIR}/collisions-report.json")
 set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
   PASS_REGULAR_EXPRESSION "summary: 4 pass, 5 fail, 1 inconclusive, 0 without reference, 0 error"
-  TIMEOUT 2400)
+  # 5400 s, not 2400 s: see the measurement below. This test was killed at 2400 s under
+  # `ctest -j4` on 2026-12-11 and passed in 1256 s when re-run on its own.
+  TIMEOUT 5400)
 
 # The server is shared by many agents, so the wall-clock budget is generous - but the figure has to
 # be the measured one, because the next person adding a case needs to know how much of it is left.
@@ -166,16 +173,31 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 # and MEASURED 2026-12-10 when aloha-bus-collisions grew from 2 statistics to 12: that case alone,
 # 24 seeds x 45 s over three buses of 120 transmit-only stations each, is 148 s with other agents
 # on the machine and 193 s re-measured the same day with a dozen of them building and running
-# validation at once - it was 2 statistics on one bus before, so the suite should be read as about
-# 720 s now. 407092 events per run of it, which is where the time goes.
+# validation at once - it was 2 statistics on one bus before. 407092 events per run of it, which
+# is where the time goes.
 #
-# The figure moves with the other agents' load by a factor of about 1.5, so the number to plan
-# against is about 1.5x those. The earlier comment here recorded 469 s for a suite of five cases,
-# of which `netlab-validate run eth-switched-lan` alone was 185 s - which is the rate to estimate
-# a new ten-seed, 100 s case by. The 2400 s budget leaves the suite about 4x of headroom and the
-# collisions gate about 3x; the comment this replaced said "about 90 s", which was ~5x wrong even
-# before any of these cases existed.
-set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)
+# RE-MEASURED 2026-12-11, and the budget had to go up, because the figures above were all taken
+# with the test run ALONE and ctest does not run them alone. Under `ctest -j4` these two tests
+# start together and then share the machine with whatever the other agents are doing - about 30
+# concurrent `netlab-validate` processes while this was measured:
+#
+#                                             alone (GCC)   concurrent under ctest -j4 (Clang)
+#   netlab_validate_suite                        1219 s                   1925 s
+#   netlab_validate_case_eth_coax_collisions     1256 s                   2276 s
+#
+# Both passed under Clang at those times - 2276 s is 95 % of a 2400 s budget - and under GCC the
+# same two tests were both killed at 2400 s on the same tree, then both passed when re-run one at
+# a time. So the old claim here, "about 4x of headroom ... and about 3x", was wrong: measured
+# concurrently it was 1.25x and 1.05x, and a contention case is exactly the test whose runtime
+# moves most with the load. The budget is now 5400 s, which is 2.4x the measured 2276 s worst case
+# and about 4.3x the figure for a run on a quiet machine. Nothing about either test's assertions
+# changed - this is the wall-clock allowance only, and the pass criteria are untouched.
+#
+# The earlier comment here recorded 469 s for a suite of five cases, of which
+# `netlab-validate run eth-switched-lan` alone was 185 s - which is the rate to estimate a new
+# ten-seed, 100 s case by. The comment that one replaced said "about 90 s", which was ~5x wrong
+# even before any of these cases existed.
+set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 5400)
 
 # A runner may publish a DERIVED value that its case deliberately does not compare -
 # rip-convergence publishes the install time of the poisoned snapshot, which is the evidence for
