@@ -629,6 +629,21 @@ confirmed to be the real one: the byte sizes of three of its compiled process mo
 through the simulator's own Windows VM, match the extracted copies exactly
 (`ams_aal5_conn_v3` 54,110, `ams_atm_layer_v3` 145,354, `ams_atm_sw_v3` 241,418).
 
+A later review re-read twelve of the eighteen against the install from scratch. Ten held exactly
+as written, including the 424-bit cell and its value-then-zero impulse, the AAL5 padding
+arithmetic, the 600-second reassembly flush, the strict `<` in the GCRA with its SCR limit of BT
+alone, the bucket pairing of all nine UPC schemes, the fatal error on a buffer scheme that is not
+round-robin, the payload-type constants 0/1/9/17/33 with their masks `&1` and `&57`, the AAL5
+model writing only the UU field, the statistic names, and the lookup delay being a real delay.
+Two did not hold and the rows below were rewritten: F15 (a delay-variation value is the variance,
+and the names are registered local *and* global) and F17 (the cell-loss denominator is counted
+once per cell by the injecting node, in counters global to the simulation). Three further facts
+- the dimensioning of the switch statistics, the units of the EPD/PPD thresholds, and
+`Cell Latency` being a drawn rather than a measured latency - turned out to differ from what this
+module does and are now open items 21 and 22. Two more could not be settled from the install at
+all, because the reference computes them inside a library that ships as a header and a binary:
+the queue-delay jitter and the EFCI threshold.
+
 | | Fact | What was found |
 |---|---|---|
 | F1 | cell geometry and link load | 424 bits a cell, 384 of payload; the five-octet header **is** counted in link load |
