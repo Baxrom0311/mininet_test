@@ -92,6 +92,8 @@ public:
     // The reservation the last CTS this station sent carried.
     SimTime last_cts_duration() const { return cts_duration_; }
     std::uint64_t backoff_arms() const { return backoff_arms_; }
+    // MSDUs this station took off the air and put back on it for another member of its BSS.
+    std::uint64_t relayed() const { return relayed_; }
     std::uint64_t backoff_freezes() const { return backoff_freezes_; }
     std::uint64_t backoff_completions() const { return backoff_completions_; }
     bool associated() const { return ap_address_ != kApUnconnected; }
@@ -134,6 +136,8 @@ private:
     void process_data_frame(packet::Packet& pk, FrameType type);
     void process_control_frame(packet::Packet& pk, FrameType type);
     void deliver_to_higher(packet::Packet body, SimTime arrival, std::uint64_t bits);
+    void enqueue_relay(packet::Packet body, std::int64_t final_dest, SimTime arrival,
+                       std::uint64_t bits);
     void prepare_next_frame();
     void fragment_current();
     void report_fragment_overflow(std::uint64_t wanted);
@@ -205,6 +209,9 @@ private:
         SimTime arrival;
         std::uint64_t bits = 0;
         std::uint64_t id = 0;
+        // Set when this MSDU came off the air and is being relayed by an access point, so its
+        // arrival time (and so the Delay it eventually produces) is the original sender's.
+        bool relayed = false;
     };
     std::deque<Msdu> hld_;                  // higher-layer data queue
     std::optional<Msdu> current_;           // the MSDU being transmitted
@@ -239,6 +246,7 @@ private:
     // it measures idleness and the medium is still busy when the frame is handed to us.
     SimTime response_due_{};
     std::uint64_t nav_updates_ = 0;
+    std::uint64_t relayed_ = 0;
     // Set when a running backoff is frozen and cleared when it is armed again. It has to be a
     // flag of its own and not "backoff_pending_ is false": the transition condition is evaluated
     // AFTER the exit executive that freezes, so a condition written on backoff_pending_ sees the
@@ -248,7 +256,6 @@ private:
     std::uint64_t backoff_freezes_ = 0;
     std::uint64_t backoff_completions_ = 0;
     SimTime cts_duration_{};                // the reservation a CTS we owe must carry
-    std::vector<std::int64_t> relay_pending_;  // access point: frames to relay onwards
     std::map<std::int64_t, std::vector<packet::Packet>> reassembly_;  // per source
     bool sending_response_ = false;
     bool sending_beacon_ = false;

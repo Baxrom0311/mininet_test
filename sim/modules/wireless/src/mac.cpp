@@ -559,6 +559,12 @@ void WlanMac::process_data_frame(packet::Packet& pk, FrameType type) {
     const std::uint64_t msdu_bits = pk.get_uint(fd::kMsduBits).value_or(0);
     const std::uint64_t msdu_id = pk.get_uint(fd::kMsduId).value_or(0);
 
+    // An access point whose BSS holds the final destination relays the MSDU instead of handing
+    // it up: in an infrastructure BSS every frame between two members crosses the air twice.
+    // The relayed MSDU goes on the AP's own transmit queue and contends like any other.
+    const bool relay = role_ == BssRole::AccessPoint && for_us && a3 != my_address_ &&
+                       a3 != kUnsetAddr && a3 != kBroadcastAddr;
+
     if (body) {
         if (more_frag || !reassembly_[a2].empty()) {
             auto& buf = reassembly_[a2];
@@ -570,20 +576,54 @@ void WlanMac::process_data_frame(packet::Packet& pk, FrameType type) {
                 buf.clear();
                 reassembly_.erase(a2);
                 whole.set_abstract_size(std::nullopt);
-                deliver_to_higher(std::move(whole), arrival, msdu_bits);
+                if (relay)
+                    enqueue_relay(std::move(whole), a3, arrival, msdu_bits);
+                else
+                    deliver_to_higher(std::move(whole), arrival, msdu_bits);
             }
+        } else if (relay) {
+            enqueue_relay(std::move(*body), a3, arrival, msdu_bits);
         } else {
             deliver_to_higher(std::move(*body), arrival, msdu_bits);
         }
     }
     (void)msdu_id;
-
-    // An access point relays a frame whose final destination is another station of its BSS.
-    if (role_ == BssRole::AccessPoint && for_us && a3 != my_address_ && a3 != kUnsetAddr &&
-        associated_stations_.count(a3) != 0) {
-        relay_pending_.push_back(a3);
-    }
     op_pk_destroy(pk);
+}
+
+void WlanMac::enqueue_relay(packet::Packet body, std::int64_t final_dest, SimTime arrival,
+                            std::uint64_t bits) {
+    const std::uint64_t n = bits != 0 ? bits : body.size_bits();
+    // The relayed MSDU keeps the ORIGINAL sender's stamp, so the Delay statistic the receiving
+    // station writes measures the whole path - station to AP to station - and not just the
+    // second hop. That is what an end-to-end delay has to mean in an infrastructure BSS.
+    if (buffer_bits_ != 0) {
+        std::uint64_t queued = 0;
+        for (const Msdu& q : hld_) queued += q.bits;
+        if (queued + n > buffer_bits_) {
+            ++dropped_overflow_;
+            if (drop_of_bits_.valid()) {
+                op_stat_write(drop_of_bits_, static_cast<double>(n));
+                op_stat_write(drop_of_bits_, 0.0);
+            }
+            if (drop_of_pk_.valid()) {
+                op_stat_write(drop_of_pk_, 1.0);
+                op_stat_write(drop_of_pk_, 0.0);
+            }
+            op_pk_destroy(body);
+            return;
+        }
+    }
+    Msdu q;
+    q.body = std::move(body);
+    q.dest = final_dest;
+    q.arrival = arrival;
+    q.bits = n;
+    q.id = ++msdu_counter_;
+    q.relayed = true;
+    hld_.push_back(std::move(q));
+    ++relayed_;
+    if (queue_size_.valid()) op_stat_write(queue_size_, static_cast<double>(hld_.size()));
 }
 
 void WlanMac::deliver_to_higher(packet::Packet body, SimTime arrival, std::uint64_t bits) {
@@ -1166,7 +1206,7 @@ SimTime WlanMac::rts_duration(std::uint64_t data_mac_bits, bool more_frag,
 
 bool WlanMac::c_frame_to_transmit() const {
     return response_to_send_ != FrameType::None || sending_beacon_ || sending_association_ ||
-           current_.has_value() || !hld_.empty() || !relay_pending_.empty();
+           current_.has_value() || !hld_.empty();
 }
 
 bool WlanMac::c_medium_is_idle() const { return medium_idle_now(); }
