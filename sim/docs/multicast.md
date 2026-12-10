@@ -223,16 +223,16 @@ written as one consolidated entry per (kind, text) with its occurrence count at 
 
 ## 11. Tests
 
-`netlab_multicast_tests`, 150 cases:
+`netlab_multicast_tests`, 173 cases:
 
 | File | Covers |
 |---|---|
 | `test_formats.cpp` | the two packet formats, the body store, the datagram builders (acceptance 1–8, 20) |
-| `test_registry.cpp` | the class-D test, the registration list and its asymmetric lookup (49, 50) |
+| `test_registry.cpp` | the class-D test, the registration list and its asymmetric lookup (49, 50), the one address relation of the two elections, and that the shared RP configuration outlives the registry it came from |
 | `test_igmp_attrs.cpp` | the attribute trees, the two magic values, the auto-calculate formulas |
-| `test_mroute.cpp` | entry classification, the three lookups, insertion order, the oif rules |
-| `test_pim_nbr.cpp` | the neighbour list, the expiry sweep and the DR election (21–23) |
-| `test_rp.cpp` | the configuration readers, the selection rules, the hash, the memo cache |
+| `test_mroute.cpp` | entry classification, the three lookups, insertion order, the oif rules, and that the table stays usable with thousands of (S,G) entries |
+| `test_pim_nbr.cpp` | the neighbour list, the expiry sweep and the DR election (21–23), including the address pair that tells its relation apart from a numeric comparison |
+| `test_rp.cpp` | the configuration readers, the selection rules, the hash (known answers, and that its reduction order cannot be observed), the memo cache |
 | `test_igmp.cpp` | topology A in a live network (9–18, 47–50) |
 | `test_pim.cpp` | topology B in a live network (19–44) |
 | `test_pim_state.cpp` | every branch of the join/prune receiver, driven by a stub PIM neighbour |
@@ -267,7 +267,9 @@ and program families, plus the `oms_pr_` process registry.
 5. **Subinterfaces.** The IGMP attribute tree reads `Subinterface Information` rows, but the
    interface table this module is given has no subinterface rows, so `link_fail` covers a single
    interface index rather than an interface and its logical children, and PIM's per-subinterface
-   rows are never reached (spec unverified item 28.12).
+   rows are never reached (spec unverified item 28.12). The custom hook's out-port minor port now
+   travels with its datagram into the IP shared memory, as the reference puts it there, but no
+   model acts on it while this is open.
 6. **Acceptance test 41 is a white-box test.** The second forwarder's downstream oif is installed
    through the route-table API, because PIM-SM's own rules cannot produce two forwarders on one
    segment without making a router's incoming and outgoing interface the same, which loops the
@@ -282,3 +284,25 @@ and program families, plus the `oms_pr_` process registry.
    `show ip mroute` and `show ip pim rp-mapping` in the `cli` module.
 10. **Nothing has been compared against a run of the real simulator.** Every number in the tests
     comes from the spec and from reading the installation, as spec 28.8 says.
+11. **`PimBodyStore` has one process-wide mutex, and sharding it is not worth doing yet.** Every
+    `put`, `get` and `size` takes it, which a reviewer raised as serialising all PIM control
+    traffic in a parallel run. Measured on a structural replica of the store (one mutex, a
+    `std::map` keyed by handle, a `shared_ptr` per entry, the per-module eviction ring): 60 ns per
+    put+get uncontended, ~1.1 us with 8 threads doing nothing else, and a ceiling of about 0.9 M
+    put+get per second however many threads run. A scenario's control-message volume is nowhere
+    near that: 50 routers with four interfaces each produce roughly 8 control messages per
+    simulated second (a Hello per interface per 30 s, a Join/Prune per 60 s), so a two-hour run
+    spends about 64 ms in total inside this lock. The Register path is the only per-data-packet
+    user, and only while a first-hop DR is registering.
+    The reviewer's proposed fix -- a per-module store held in `McastNode` and touched only by that
+    module's partition thread -- cannot work: a handle names the SENDER's module, and a receiver
+    on a shared segment that spans partitions reads a body its own thread did not write (which is
+    exactly what acceptance 51 does with R1 and R2 on different partitions). Cross-partition reads
+    are inherent, so the store has to be globally reachable and synchronised. What would help, if
+    the volume ever rose by some four orders of magnitude, is sharding the mutex by module objid,
+    which the handle layout `(module << 32) | counter` already supports.
+12. **A failed node's IGMP timers re-arm rather than being cancelled.** See spec 29.11: the
+    reference kernel disables the module, so the interrupt is never delivered and the reference
+    model has no failure code of its own to compare against. PIM-SM cancels and restarts, the
+    three IGMP models suppress and re-arm, so the two differ in which instants the first message
+    after recovery lands on.
