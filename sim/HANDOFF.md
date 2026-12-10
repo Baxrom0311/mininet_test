@@ -112,9 +112,7 @@ Two ctest gates, and the second one is a gate on that disagreement:
   `PASS_REGULAR_EXPRESSION`, so a model change that makes the five failures pass fails the test
   until someone updates the line with the case notes. MEASURED: 768 s alone.
 
-Other open disagreements the captures produced: **E-V5**, **E-V7**, **E-V8**
-(`sim/docs/ethernet.md`, all three shape differences inside statistics no reduction compares),
-**I-V2** (`sim/docs/ip.md`), **A-V1** (`sim/docs/apps.md`), **issues 14-16**
+Other open disagreements the captures produced: **I-V2** (`sim/docs/ip.md`), **A-V1** (`sim/docs/apps.md`), **issues 14-16**
 (`sim/docs/tcp.md`), **R-V2** (`sim/docs/rip.md`, R-V1 closed as not reproducible) and **O-V2**
 (`sim/docs/ospf.md`). `sim/docs/validation.md` is the index: section 6 holds the four comparisons
 written up inline, sections 14-17 the four that also established something about the capture route
@@ -145,9 +143,13 @@ Access (`op_mkema`), not in the GUI: the generators live in `~/netlab-oracles/op
 in this repo. `sim/validation/reference/eth-coax-bus-csmacd/opnet.ref` holds the first real
 reference numbers (10 seeds), and `netlab-validate run eth-coax-bus-csmacd` reports 4 pass,
 0 fail against them. `sim/docs/validation.md` sections 6 and 13 record what was measured.
-Open disagreement E-V5 (sim/docs/ethernet.md): their `Ethcoax.Load` is a level held for the frame
-transmission time, ours is an impulse. Invisible to sum/mean, 100% wrong under time-average,
-which is the default capture mode of their shipped probes. Our spec says it wrongly too.
+**E-V5, E-V7 and E-V8 are FIXED (2026-12-10, branch `sim/ethernet-fidelity-fixes`)**: the three
+shape differences the captures found inside statistics that no reduction compares - the coax `Load`
+level, the station MAC's third `Traffic Received` row, and the end-of-run flush of the rate
+statistics. All three are pinned by row, value and instant in
+`sim/modules/ethernet/tests/test_stat_shape.cpp`, and no case's reduction had to change (every
+reader in the tree uses `sum` or `sum-per-time`, both invariant under all three). The lesson they
+share is still the standing one: **read a capture as a series before reducing it.**
 ns-3 3.46 is installed on the server as a second, independent oracle; its probes also live
 outside the repo (GPL), only numbers come in.
 
