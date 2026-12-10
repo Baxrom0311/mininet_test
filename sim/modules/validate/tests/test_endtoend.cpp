@@ -138,6 +138,104 @@ TEST_CASE("the shared-bus case agrees with the ALOHA formula", "[validate][e2e]"
     CHECK(loss->ours.mean < 0.7);
 }
 
+TEST_CASE("the switched-LAN case reproduces its store-and-forward closed form", "[validate][e2e]") {
+    const CaseCatalogue cat = builtin_cases();
+    // A short variant of the shipped case: both window ends keep the 0.0005 s offset off the
+    // sources' write instants and the window stays a whole number of intervals (10 s = 1000 of
+    // them), which is what makes the four sums exact. The relative band is irrelevant here - the
+    // numbers are exact - but shrink() needs one.
+    //
+    // The warm-up has to clear more than the start transient, and the amount is measured rather
+    // than guessed: the FIRST frame of each pair is flooded, because the bridge has not learned
+    // its destination yet. With start_s = 5 s those are s0's frame at 5.0 and s2's at 5.005, and
+    // a warm-up of 5.0005 s - past the first but not the second - makes the bridge's forwarded
+    // frame rate read 400.2 instead of 400 and port 1's load 120920.8 instead of 120800, because
+    // s2's flooded frame costs three forwarded copies instead of one and puts one of them on
+    // port 1. 6.0005 s clears both. (The shipped case's 10.0005 s clears them with room to
+    // spare; this is what the margin is for.)
+    const ValidationCase c = shrink(shipped(cat, "eth-switched-lan"), 3, 6.0005, 16.0005, 1e-9);
+    auto r = run_case(c, builtin_runners(), options("e2e-switch", shipped_reference_root()));
+    REQUIRE(r.has_value());
+    expect_pass(*r);
+    REQUIRE(r->comparisons.size() == 6);
+
+    const auto find = [&](std::string_view needle) -> const Comparison* {
+        for (const auto& cmp : r->comparisons)
+            if (cmp.stat.find(needle) != std::string::npos) return &cmp;
+        return nullptr;
+    };
+    // The three claims the case exists for, asserted on the numbers rather than on the verdict.
+    //
+    // 1. The delay is a STORE-AND-FORWARD delay: two transmissions, two propagations and one
+    //    relay service time. A one-hop delay (what a model that restarted the submit instant at
+    //    the bridge port, or that cut through instead of storing, would report) is 121.3 us, and
+    //    half of 244.6 us is 122.3 us - both are a factor of two away, so this is not a tolerance
+    //    check but a structural one.
+    const Comparison* delay = find("Ethernet.Delay (sec)");
+    REQUIRE(delay != nullptr);
+    const double frame_s = (1000.0 + 208.0) / 1e7;
+    CHECK_THAT(delay->ours.mean, WithinRel(2 * frame_s + 2 * 5e-7 + 1.0 / 500000, 1e-12));
+    CHECK(delay->ours.stddev == 0.0);  // every frame takes the same time: the switch never queues
+    CHECK(delay->ours.mean > 2 * frame_s);
+
+    // 2. `Load` counts a PAYLOAD at the station and a whole FRAME at the switch port, so the two
+    //    differ by exactly the 208-bit MAC header. The ratio is the claim; a model that handed the
+    //    relay a payload, or that re-encapsulated on the egress port, would break it.
+    const Comparison* st_load = find("s0.mac|Ethernet.Load");
+    const Comparison* sw_load = find("sw.mac_1|Ethernet.Load");
+    REQUIRE(st_load != nullptr);
+    REQUIRE(sw_load != nullptr);
+    CHECK_THAT(sw_load->ours.mean / st_load->ours.mean, WithinRel(1208.0 / 1000.0, 1e-12));
+
+    // 3. One forwarded copy per frame: every destination was learned, so nothing was flooded.
+    //    Flooding to the other three ports would treble the frame rate, and the ratio of the
+    //    bridge's forwarded bit rate to its frame rate is the frame size, which says no frame
+    //    changed size crossing the bridge.
+    const Comparison* fwd_pk = find("Traffic Forwarded (packets/sec)");
+    const Comparison* fwd_bit = find("Traffic Forwarded (bits/sec)");
+    REQUIRE(fwd_pk != nullptr);
+    REQUIRE(fwd_bit != nullptr);
+    CHECK_THAT(fwd_pk->ours.mean, WithinRel(4.0 * st_load->ours.mean / 1000.0, 1e-12));
+    CHECK_THAT(fwd_bit->ours.mean / fwd_pk->ours.mean, WithinRel(1208.0, 1e-12));
+}
+
+TEST_CASE("the switched-LAN builder refuses an operating point its reference cannot describe",
+          "[validate][e2e]") {
+    const CaseCatalogue cat = builtin_cases();
+    const RunnerRegistry runners = builtin_runners();
+    const CaseRunner* run = runners.find("eth-switched-lan");
+    REQUIRE(run != nullptr);
+
+    const auto refuse = [&](auto mutate) {
+        ValidationCase c = shrink(shipped(cat, "eth-switched-lan"), 2, 6.0005, 8.0005, 1e-9);
+        mutate(c);
+        RunRequest rq;
+        rq.kase = &c;
+        rq.seed = 1;
+        rq.out_dir = std::filesystem::temp_directory_path() / "netlab-switch-refuse";
+        auto r = (*run)(rq);
+        REQUIRE_FALSE(r.has_value());
+        return r.error().message;
+    };
+
+    // The analytic reference is only true while the switch is never busy when a frame arrives.
+    // An interarrival that no longer guarantees that has to be refused, or the case would keep
+    // reporting a closed form that stopped describing it.
+    INFO(refuse([](ValidationCase& c) { c.model.params["interval_s"] = 1e-4; }));
+    CHECK(refuse([](ValidationCase& c) { c.model.params["interval_s"] = 1e-4; })
+              .find("congestion-free") != std::string::npos);
+    // ... and a start time inside the spanning tree's convergence would put filtered frames in
+    // the window.
+    CHECK(refuse([](ValidationCase& c) { c.model.params["start_s"] = 1.0; }).find("forward delay") !=
+          std::string::npos);
+    // ... and a warm-up inside the flooding transient would count a flooded frame's extra copies.
+    CHECK(refuse([](ValidationCase& c) { c.warmup_s = 5.0005; }).find("flooding") != std::string::npos);
+    // The pairing needs an even station count, and the port map an integral one.
+    CHECK(refuse([](ValidationCase& c) { c.model.params["stations"] = 3; }).find("pairs") != std::string::npos);
+    CHECK(refuse([](ValidationCase& c) { c.model.params["stations"] = 4.5; }).find("whole number") !=
+          std::string::npos);
+}
+
 TEST_CASE("a case can take its model from an .nlm file on disk", "[validate][e2e]") {
     const CaseCatalogue cat = builtin_cases();
     const ValidationCase& base = shipped(cat, "ptp-link-throughput-delay");
@@ -487,6 +585,24 @@ TEST_CASE("the numbers are identical for 1/2/4 partitions and 1/2/4/8 threads", 
         auto r = check_determinism(c, builtin_runners(), options("det-bus", shipped_reference_root()), configs);
         INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
         CHECK(r.has_value());
+    }
+    SECTION("a switched LAN, where the stations are cut away from the bridge") {
+        // This is the Ethernet model that the partitioner CAN cut, which the coax case cannot be:
+        // the switch's modules share the bridge's state and stay together, but each station sits
+        // behind a full-duplex point-to-point link and may live on a partition of its own. One
+        // simulated second only - the inter-partition lookahead is the 500 ns link delay, so a
+        // conservative cut is expensive per simulated second and the point here is the cut, not
+        // the length of the run.
+        ValidationCase c = shrink(shipped(cat, "eth-switched-lan"), 2, 6.0005, 7.0005, 1e-9);
+        auto r = check_determinism(c, builtin_runners(), options("det-switch", shipped_reference_root()),
+                                   {{1, 1}, {2, 2}, {4, 4}});
+        INFO((r.has_value() ? std::string{"deterministic"} : r.error().message));
+        REQUIRE(r.has_value());
+        // Four stations, so four partitions really are occupied: this is partition coverage of an
+        // Ethernet model, which the other Ethernet case cannot provide.
+        CHECK(r->max_partitions == 4);
+        CHECK(r->configurations == std::vector<std::string>{"1p/1t", "2p/2t", "4p/4t"});
+        CHECK(r->duplicates == 0);
     }
     SECTION("the report names the configurations that really ran, not the ones requested") {
         // The coax case cannot be cut: its medium and every tap must share a partition, so all

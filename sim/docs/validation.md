@@ -325,6 +325,7 @@ ones and the parsers now check their own column labels against the declared form
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
+| `eth-switched-lan` | four stations on four full-duplex 10 Mbit/s links into the four ports of one learning bridge, built through `EthBuilder` (station MAC in full duplex, point-to-point transceivers, bridge dispatch + MAC relay entity + spanning-tree entity). The stations talk in pairs, so every frame crosses the switch between two different ports; the streams are staggered and the runner refuses the case if the switch could ever be busy when a frame arrives, so all six numbers are exact. Checks the store-and-forward delay (two transmissions, two propagations, one relay service time - 244.6 us), that the delay statistic is NOT restarted at the bridge port, what `Load` counts on each side of the bridge (payload at the station, whole frame at the switch port) and that one forwarded copy per frame means nothing was flooded and nothing was lost | REFERENCE_CELL | VERDICT_CELL |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
@@ -725,12 +726,12 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 12`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 18`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
 twelve passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. Twelve is the total of the four ready cases' statistics (2 + 4 + 4 + 2); adding a ready case
+all. Eighteen is the total of the five ready cases' statistics (2 + 4 + 4 + 2 + 6); adding a ready case
 means raising it.
 
 The suite's cost is dominated by two cases: M/M/1 (20 seeds x 2000 simulated seconds) and, since

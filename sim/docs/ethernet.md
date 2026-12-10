@@ -123,9 +123,16 @@ module.
 
 ## 7. Validation against the reference simulator (status 2026-12-10, second session)
 
-`sim/validation` has one Ethernet case, `eth-coax-bus-csmacd`: four stations on one 10Base2
-coaxial segment built through `EthBuilder`, at a deliberately collision-free operating point so
-that all four compared numbers are exact.
+`sim/validation` has two Ethernet cases, both built through `EthBuilder` and both at a
+deliberately uncontended operating point so that every compared number is exact rather than
+statistical:
+
+* `eth-coax-bus-csmacd` - four stations on one 10Base2 coaxial segment: the shared medium, the
+  tap geometry, the frame geometry and the attempt counter (4 numbers);
+* `eth-switched-lan` - four stations on four full-duplex 10 Mbit/s links into the four ports of
+  one learning bridge: the store-and-forward delay, the filtering database and what `Load` counts
+  on each side of a bridge port (6 numbers). This is the case that reaches the bridge processes,
+  which a shared medium cannot.
 
 **The Ethernet layer is now compared with the reference simulator.** The comparable scenario
 exists on its side - built by an EMA program rather than in the GUI, which is what closed E-V1 -
@@ -247,10 +254,26 @@ assert the 120.8 us gap directly from a one-frame scenario.
 
 **What is not measured.** Only `Load (bits/sec)` was probed. Whether `Load (bits)`,
 `(packets)` and `(packets/sec)` have the same shape on the reference side is untested - the
-scenario's probe list does not carry probes for them - and so is the corresponding
-`Ethernet.Load` of the non-coax MAC, which is a different process model. Both are one probe each
-to settle, and the fix should not be applied to the three unmeasured statistics on the assumption
-that they behave like the measured one.
+scenario's probe list does not carry probes for them - so the fix should not be applied to those
+three on the assumption that they behave like the measured one.
+
+**The non-coax MAC is now measured, and it is NOT affected** (`eth-switched-lan`, 2026-12-10).
+`Ethernet.Load (bits/sec)` of the installed `ethernet_mac_v2` is an **impulse** on the reference
+side exactly as it is on ours: the raw series of a station MAC offering 1000-bit payloads every
+10 ms reads
+
+    0                      Undefined
+    5                      1000
+    5                      0
+    5.0099999999999998     1000
+    5.0099999999999998     0
+
+- the 1000 and the 0 at the same printed instant, 120.8 us before the end of the transmission
+rather than at it. So this issue is specific to the **coax** MAC, which is a different process
+model there (ours is one process model in two modes, so the fix has to be mode-dependent: write
+the falling edge at the end of the transmission in bus mode and at the accept instant in
+point-to-point mode). That halves the issue's scope and is the reason a second case was worth
+building before fixing the first one.
 
 **Also measured, and NOT a difference:** `Ethcoax.Traffic Received (bits/sec)` is an impulse on
 both sides (the reference writes its 1000 and its 0 at the same timestamp, `0.10012105` twice), and

@@ -261,6 +261,17 @@ Result<RunOutcome> run_eth_switched_lan(const RunRequest& rq) {
         return fail(Errc::InvalidArgument,
                     "start_s must be past the spanning tree's two 2 s forward delays, or the first frames are "
                     "filtered by a port that is not forwarding yet");
+    // And the warm-up has to clear the FLOODING transient, which is the one that is easy to miss:
+    // the first frame of each pair is flooded, because the bridge has not learned its destination
+    // yet, and a flooded frame costs one forwarded copy per other port instead of one. Measured:
+    // a window that starts between the first and the second flood reads 400.2 forwarded frames/s
+    // instead of 400 and 120920.8 bits/s on the egress port instead of 120800. The last first
+    // frame leaves at start + slot * (stations - 1) and is forwarded one residence time later.
+    const double last_flood_s = start + slot_s * static_cast<double>(stations - 1) + residence_s;
+    if (!(c.warmup_s > last_flood_s))
+        return fail(Errc::InvalidArgument,
+                    "warmup_s must be past the flooding transient: the first frame of each pair is flooded until "
+                    "the bridge has learned its destination, and a flooded frame is forwarded once per other port");
 
     const std::uint32_t want_partitions = rq.partitions == 0 ? 1u : rq.partitions;
     process::Network net({.seed = rq.seed, .partitions = want_partitions, .threads = rq.threads});
