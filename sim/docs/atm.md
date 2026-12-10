@@ -23,6 +23,14 @@ the per-class statistic-name tables. There is no prose, code or comment overlap,
 text, code or file is in the repository. The check was run from a scratch script, not committed;
 the paragraph above is enough to reproduce it.
 
+A review re-ran the same check independently, over the same four trees, before it changed
+anything: it counted the long literals slightly differently (334 against 271, a different
+threshold for what counts as one string) and reached the same conclusion — every hit is a
+statistic name or the `Packet Interarrival Time` attribute, and nothing else overlaps. It then
+re-checked its own additions: the literals, identifiers and comments this review added appear
+nowhere in the install. The counts above are the builder's and were not re-measured after those
+additions, so read them as the shape of the result rather than as a current census.
+
 ## 1. What is here, and what runs
 
 | Piece | Header | What it is |
