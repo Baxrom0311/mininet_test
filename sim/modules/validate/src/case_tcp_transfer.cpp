@@ -501,10 +501,10 @@ Result<RunOutcome> run_tcp_transfer(const RunRequest& rq) {
     const XferParams p = read_params(c.model.params);
 
     if (!(p.link_rate_bps > 0 && p.prop_delay_s >= 0 && p.file_bytes > 0 && p.mss_bytes > 0 &&
-          p.recv_buffer_bytes > 0 && p.app_segment_bytes > 0))
+          p.recv_buffer_bytes > 0 && p.app_segment_bytes > 0 && p.server_service_s_per_byte >= 0))
         return fail(Errc::InvalidArgument,
                     "the tcp-transfer case needs a positive link rate, file size, MSS, receive buffer and "
-                    "application segment size and a non-negative propagation delay");
+                    "application segment size and a non-negative propagation delay and server service time");
     // The case's own invariant, and the reason its segment count is exact: the file is a whole
     // number of maximum-sized segments and a whole number of application packets. The reference
     // scenario builder refuses the same thing, so neither side can drift into a short last

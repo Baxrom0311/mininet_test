@@ -338,6 +338,11 @@ TEST_CASE("the tcp-transfer case's arithmetic and its bands come from its own pa
     const double service_s = p.at("server_service_s_per_byte") * file;
     CHECK(service_s == 0.584);
     CHECK(service_s > 0.200);
+    // Every parameter the runner turns into a SimTime has to be non-negative, and the runner
+    // refuses the run if one is not; this pins the declared values so an edit cannot sneak a
+    // negative service time or propagation delay past it.
+    CHECK(p.at("server_service_s_per_byte") >= 0.0);
+    CHECK(p.at("prop_delay_s") >= 0.0);
     CHECK(1.0 + 1.0 + data_segments + 1.0 + 1.0 == 405.0);
     // The application packets the client's TCP delivers: 73 of the file plus the marker.
     CHECK(file / seg + 1.0 == 74.0);
