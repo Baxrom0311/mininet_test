@@ -312,7 +312,9 @@ moot, which is why that restriction exists rather than being a convenience.
 
 ## 6. Tests (`netlab_wireless_tests`)
 
-52 test cases, 11 626 assertions.
+66 test cases, 16 166 assertions (GCC, 11 December 2026). The pristine branch, before the
+fidelity review added `test_review_fidelity.cpp`, was 52 cases and 11 626 assertions; both
+numbers come from running the binary in this tree, not from memory.
 
 | File | What it establishes |
 |---|---|
