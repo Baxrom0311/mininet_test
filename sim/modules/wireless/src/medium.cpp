@@ -140,7 +140,14 @@ WirelessShared* WirelessShared::of(const process::Network& net) {
     const std::size_t index = static_cast<std::size_t>(*i - 1);
     std::lock_guard lk(g_instances_mu);
     if (index >= g_instances.size()) return nullptr;
-    return g_instances[index];
+    WirelessShared* found = g_instances[index];
+    // The handle is an index into a process-wide table whose slots are REUSED once an instance is
+    // destroyed, so a handle left in an old network's attributes can name a different, live
+    // instance. Check that the instance agrees it belongs to this network: the alternative is a
+    // run that silently drives somebody else's radio registry. `reset()` clears `installed_in_`,
+    // so a reset instance fails this too, which is right - the old network's radios are gone.
+    if (found != nullptr && found->installed_in_ != &net) return nullptr;
+    return found;
 }
 
 std::size_t WirelessShared::add_radio(RadioRegistration r) {

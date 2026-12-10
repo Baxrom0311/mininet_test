@@ -598,12 +598,20 @@ measurements behind 16, 20 and 25).
     `test_determinism_review.cpp` pins both: a station driving from 5 km in to 50 m behind a
     1000 m group threshold is never heard, and one driving from 50 m out to 5 km keeps being
     reached. **Both of those tests must be inverted when the recomputation interval is built.**
-15. **A `WirelessShared` belongs to one network and one run.** It holds the radio registry, the
+15. **A `WirelessShared` belongs to one network and one run,** and the handle that finds it is
+    checked both ways. It holds the radio registry, the
     receiver-group cache, every receiver's reception state and every receiver's RNG stream, and
     before the review nothing stopped it being installed into a second network, where all of that
     would carry over and the second run's answer would depend on the first. `try_install` now
     refuses it and names the reason, `install` reports the refusal on the network, and `reset()`
-    is the deliberate way to reuse the object.
+    is the deliberate way to reuse the object. The handle `install` writes into the network's
+    attributes is an index into a process-wide table, and the review also made that table reuse
+    the slots destroyed instances leave behind, so a long-lived process that builds many scenarios
+    does not grow it without bound - which means a handle left in an old network can now NAME a
+    live instance, so `of()` additionally checks that the instance it finds agrees it belongs to
+    the network asking. Without that check a network whose shared state had been destroyed
+    resolved to the NEXT scenario's registry (measured: the review's test fails with the check
+    removed), which is a cached value surviving a run in the worst possible way.
 16. **The medium does O(N) work per transmission with no spatial pruning in the shipped defaults.**
     `PipelineDefaults` leaves the closure range, the group distance threshold and the group
     pathloss threshold all at infinity, so every transmission fans out to every receiver channel

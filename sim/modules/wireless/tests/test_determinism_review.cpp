@@ -553,6 +553,37 @@ TEST_CASE("a WirelessShared cannot be silently reused for a second run",
     CHECK(shared.transmissions() == 0);
     CHECK(shared.radio_count() == 0);
     CHECK(WirelessShared::try_install(second, shared).has_value());
+    // The reset network can no longer be resolved: its handle is still in its attributes, but the
+    // instance now belongs to `second`, and `of` must say "nothing installed" rather than hand
+    // the first network somebody else's registry.
+    CHECK(WirelessShared::of(*first) == nullptr);
+    CHECK(WirelessShared::of(second) == &shared);
+}
+
+TEST_CASE("a stale wireless handle resolves to nothing, not to the next scenario's state",
+          "[wireless][determinism][review]") {
+    // The handle `install` writes into the network is an index into a process-wide table, and the
+    // review made that table reuse the slots destroyed instances leave behind, so it cannot grow
+    // without bound over a process that builds many scenarios. That reuse means a handle left in
+    // an old network can NAME a different, live instance - which would be a cached value
+    // surviving a run in the worst possible way. `of` checks the instance agrees it belongs to
+    // the network asking.
+    process::NetworkConfig cfg;
+    cfg.seed = 5;
+    auto outlives = std::make_unique<process::Network>(cfg);
+    {
+        WirelessShared first_shared;
+        REQUIRE(WirelessShared::try_install(*outlives, first_shared).has_value());
+        REQUIRE(WirelessShared::of(*outlives) == &first_shared);
+    }  // first_shared dies here and frees its slot; the handle stays in `outlives`.
+    CHECK(WirelessShared::of(*outlives) == nullptr);
+
+    process::Network next(cfg);
+    WirelessShared second_shared;
+    REQUIRE(WirelessShared::try_install(next, second_shared).has_value());
+    // The reused slot must not make the dead network resolve to the live scenario's state.
+    CHECK(WirelessShared::of(*outlives) == nullptr);
+    CHECK(WirelessShared::of(next) == &second_shared);
 }
 
 TEST_CASE("an unvalidated antenna boresight cannot hang the gain lookup",
