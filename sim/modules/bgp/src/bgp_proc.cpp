@@ -822,6 +822,10 @@ void Bgp::open_confirm_enter() {
         return;
     }
     if (st == TcpConnStatus::Closed || st == TcpConnStatus::Aborted) {
+        // The transport is gone for good. Recorded on the shared record as well as in the child,
+        // so an UPDATE that the speaker's own propagation builds for this connection before the
+        // child has run is destroyed rather than handed to a dead transport (6.5).
+        conn->transport_gone = true;
         if (conn->bgp_connection_state != ConnState::Idle) {
             (void)op_pro_invoke(conn->bgp_connection_prohandle, nullptr);
             collect_child_withdrawals(*conn);

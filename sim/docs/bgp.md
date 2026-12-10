@@ -110,7 +110,7 @@ One structural divergence remains, with no protocol effect:
 
 ## Tests
 
-`netlab_bgp_tests`, 177 cases. Every acceptance test of spec 20 has one except test 75, the
+`netlab_bgp_tests`, 187 cases. Every acceptance test of spec 20 has one except test 75, the
 run against the real simulator (an open item).
 
 | File | Covers |
@@ -189,7 +189,11 @@ changed; the details are in the spec's own fact-check record.
 
 ### Bugs the fidelity re-read found in our own port
 
-These were our mistakes, not the spec's. Each one is now a test that fails without the fix.
+These were our mistakes, not the spec's. Each one is now a test that fails without the fix, with
+two exceptions noted where they appear: the quadratic paths are pinned by equivalence tests rather
+than by timing, and the `BGP_START` boundary cannot be reached through the test harness, because a
+recovery interrupt posted at exactly the start time always loses the event-order tie to the
+`BGPC_PROCESS_START` self interrupt scheduled during Init.
 
 * **The decision comparator was called with its arguments swapped.** Its fall-through returns
   "the first one", so it is not antisymmetric, and the spec says so. Both of our callers put the
@@ -219,6 +223,51 @@ These were our mistakes, not the spec's. Each one is now a test that fails witho
   `transport_gone` once BGP knows its transport is closed, aborted or closed by BGP itself, and
   an UPDATE built for such a connection is destroyed after its statistics are written instead of
   being handed to a transport that cannot carry it.
+* **`install_route` took IP's route protocol from the advertising AS** while every
+  add / update / delete decision is taken on the administrative distance. The two disagree for a
+  confederation-eBGP route -- a member AS with the *iBGP* distance -- so a replacement added the
+  new entry under one protocol and never withdrew the old one under the other: two FIB entries for
+  one prefix, the stale one with a dead next hop. The reference derives the protocol from the
+  distance in both halves of its IP update, which is the same quantity the decision uses.
+* **The node-failure body did too little and ran too often.** The reference wraps it in
+  `if (0.0 == failure_time)`; inside, it deletes every Loc-RIB route a peer advertised (out of IP
+  as well), invokes only the children that are not already `Idle`, and clears every connection's
+  Adj-RIB-In and Adj-RIB-Out. Ours kept the whole stale Loc-RIB across the outage and invoked
+  every child. A second failure also rewrote `failure_time` and left the pending recovery-wait
+  event armed, so that event pulled the speaker back to `Active` while the node was still down.
+* **The recovery wait dropped the reference's 70 s IGP allowance**: it is
+  `MAX(failure_time + router hold time, now + 70)`, so a node that failed at 100 s with the
+  default 180 s hold and recovered at 400 s must wait until 470 s, not 400 s. Every measured
+  post-recovery reconvergence time was wrong by up to 70 s.
+* **The periodic scan's FIB-change early-out was dead code**: the only production caller passed
+  the literal `true`, so a quiet network re-read every `network` route's metric and kept reviving
+  Idle sessions every period. The guard now reads `ip::Fib::last_update()`, which is the
+  reference's `ip_rte_table_ptr->last_update_time`.
+* **Next-hop-self consulted the router-level attribute**, which the reference never reads, and the
+  declared symbol map had `Disabled` and `Disable Inherited` exchanged. Resolution is per
+  neighbour per family (any non-zero value, so `Disable Inherited` enables it), then the
+  neighbour-level value (only `Enabled`), then off.
+* **An accepted inbound connection took `conn_list.size()` as its peer id**, which is not
+  monotonic because records are reaped, so two live connections could share an id -- and the id is
+  the key for the child's report code, a route's owner stamp, the source-peer skip and the
+  Adj-RIB-Out ownership test. Ids now come from the speaker's own counter, as the reference's do.
+  The Idle twin is also reaped by identity rather than by its TCP connection id, which is -1 on a
+  record whose own open never got a connection and would match the wrong record.
+* **Collision resolution copied the neighbour AS number** where the reference copies the whole
+  policy block -- per-family flags, weight, MRAI, filters, the VRF name, the route file, the hold
+  and keepalive timers and the update source -- under the guard "the AS number is still the
+  default", which is precisely how it tells that the copy has not been made yet. A surviving
+  peer-initiated record therefore ran with default policy and timers.
+* **`TcpConnStatus::FinReceived` was 5** where the reference aliases the TCP indication code, which
+  is 9. Nothing depended on the value, but the recorded fact was wrong; the enum now takes every
+  member from the `tcp` module's own constant, with static_asserts.
+* **`BGP_START` accepted a recovery interrupt at exactly the start time**, where the reference
+  requires strictly later.
+* **Four route-table paths were quadratic** inside a single event: the initial table dump inserted
+  every route at Adj-RIB-Out position 0 (1974 ms -> 131 ms for an 8000-prefix dump), the two
+  hand-off drains erased the head of a vector per route (2222 ms -> 16 ms), and
+  `all_exchanged_rte_withdraw` did it twice over (2491 ms -> 1 ms). All four are linear now, with
+  the same contents and the same order.
 
 ### A model limitation this exposed
 
@@ -287,6 +336,12 @@ belongs in the collision path (keep the configured record) and should be a `Devi
   `op_pk_format_print_proc_set` (a packet dump that shows an UPDATE's structure fields),
   `op_prg_log_handle_severity_set` (the configuration-error handle's explicit error severity) and
   `op_prg_log_entry_write_options` (the one summary entry written with no event, time or node).
+* **An UPDATE lost in the network no longer leaks, but the packet layer still has no owning
+  pointer field.** BGP's own payload is encoded into a `Bytes` field the packet owns, which solves
+  it for this module; the general gap remains, and any other model that wants OPNET's
+  `op_pk_nfd_set (pk, field, ptr, copy_proc, destroy_proc, size)` semantics -- a pointer field
+  with a copy and a destroy procedure -- needs `packet` and the `op_pk_nfd_set_ptr` of `process`
+  to grow them. Reported, not worked around here.
 * **The reference comparison of spec 20.12 is not done.** No scenario of ours has been run inside
   the reference simulator yet (see `sim/HANDOFF.md`), so the four scenarios and their 20 seeds
   remain to be captured.
