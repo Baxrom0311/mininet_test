@@ -6,13 +6,15 @@ add_library(netlab_validate
   src/opnet_export.cpp
   src/case.cpp
   src/cases.cpp
+  src/case_tcp_transfer.cpp
+  src/run_support.cpp
   src/runner.cpp
   src/report.cpp
   src/vm.cpp)
 target_include_directories(netlab_validate PUBLIC include)
 target_link_libraries(netlab_validate PUBLIC
   netlab_core netlab_kernel netlab_rng netlab_results netlab_model netlab_packet netlab_netmodel netlab_process
-  netlab_ethernet
+  netlab_ethernet netlab_tcp
   netlab_warnings)
 
 # Default locations of the checked-in reference tree and of the OPNET-side scripts, so the CLI
