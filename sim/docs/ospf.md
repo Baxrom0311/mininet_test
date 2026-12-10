@@ -350,8 +350,11 @@ cold start is and what a single link failure is not.
 **Why it is recorded and not fixed.** Deciding it needs the reference's SPF *scheduling* rule
 rather than its convergence rule - which installation anchors the grid, and what the hold time does
 to the next scheduled time - and that is a separate measurement against the `ospf` module's SPF
-timer, not against this case. The smallest scenario that reproduces it is this one with the window
-moved to [0, 60) s; nothing in our model was changed to make the compared number agree. The
+timer, not against this case. The smallest scenario it is known to reproduce in is this one with
+the window moved to [0, 60) s; it has **not** been minimised further (a two-router, one-link
+scenario would decide whether a cascade of more than one installation is needed at all, and that
+measurement has not been made). Nothing in our model was changed to make the compared number
+agree. The
 bring-up is deliberately outside the case's window, which is why the case passes while this
 stands, and leaving the window where it is was a decision taken before these numbers were read:
 the case exists to compare one convergence cycle whose cause is known.

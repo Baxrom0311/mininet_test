@@ -1535,8 +1535,8 @@ delay - while ours writes a continuous 20.13 to 24.91 s and closes the cycle at 
 t = 30.000000 s in every single run. The re-convergence cycle of the same runs agrees exactly, so
 the difference is in how a *cascade* of LSA installations spread over seconds sets the routing
 table's next scheduled SPF time, not in the convergence rule or the timers. Quantified as issue
-**O-V2** in `sim/docs/ospf.md`, with the smallest reproducing scenario (this one, window moved to
-[0, 60) s). Nothing was tuned and no band was touched.
+**O-V2** in `sim/docs/ospf.md`, with the smallest scenario it is known to reproduce in (this one,
+window moved to [0, 60) s - not minimised further, as the issue says). Nothing was tuned and no band was touched.
 
 Two quantities are **not compared** rather than compared loosely, and the case notes list all
 eight such gaps - including two added on review: the Hello's empty form (and with it the size of a
