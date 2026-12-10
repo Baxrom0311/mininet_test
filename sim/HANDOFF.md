@@ -74,11 +74,12 @@ Merge notes (tag `pre-wave4` is the base):
   subset, so the union needed one more regeneration.
 
 ### Validation status (2026-12-10, after the six validation cases were integrated)
-**Eleven validation cases, eight of them compared against the reference simulator.** Six case
+**Eleven validation cases, nine of them compared against the reference simulator.** Six case
 branches were integrated into `sim/foundation` in this order: `eth-coax-collisions`,
 `eth-switched-lan`, `ip-forward-chain`, `udp-app-throughput`, `rip-convergence`,
-`ospf-convergence`. With `eth-coax-bus-csmacd` and `tcp-transfer`, which were already here, the
-catalogue is:
+`ospf-convergence`; the `mm1-queue` capture is the seventh and is on branch
+`sim/case-mm1-queue`, waiting to be merged with the two other case branches in flight. With
+`eth-coax-bus-csmacd` and `tcp-transfer`, which were already here, the catalogue is:
 
 | case | reference | verdict |
 |---|---|---|
@@ -90,7 +91,8 @@ catalogue is:
 | `tcp-transfer` | reference simulator, 10 seeds | 8 pass |
 | `rip-convergence` | reference simulator, 60 seeds, two channels | 72 pass |
 | `ospf-convergence` | reference simulator, 10 seeds | 8 pass |
-| `ptp-link-throughput-delay`, `mm1-queue`, `aloha-bus-collisions` | analytic only | pass; no reference scenario yet |
+| `mm1-queue` | reference simulator, 60 seeds, and the M/G/1 closed form under all six | 6 pass |
+| `ptp-link-throughput-delay`, `aloha-bus-collisions` | analytic only | pass; no reference scenario yet |
 
 Nothing is pending any more: every shipped case has a runner and an analytic reference.
 
@@ -165,11 +167,13 @@ outside the repo (GPL), only numbers come in.
    tests, and it should be judged against 802.3 rather than against the reference's numbers.
    The next thing that case wants is `Ethcoax.Deference Time (sec)`, which both sides register and
    which would measure the cause directly.
-2. **Three cases still have no reference scenario**, and they are the last three:
-   `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions`. The same program route
-   applies: the first two need their reference-side statistic names confirmed (`Traffic Sink.*` is
-   attested; the link throughput's direction suffix is not), and `aloha-bus-collisions` needs a bus
-   of transmit-only stations, which is `nlcoax.em.c` with a different node model.
+2. **Two cases still have no reference scenario**, and they are the last two:
+   `ptp-link-throughput-delay` and `aloha-bus-collisions`. The same program route applies: the
+   first needs its reference-side statistic names confirmed (`Traffic Sink.*` is attested; the link
+   throughput's direction suffix is not), and `aloha-bus-collisions` needs a bus of transmit-only
+   stations, which is `nlcoax.em.c` with a different node model. `mm1-queue` was the third and is
+   done (sim/docs/validation.md section 18); its scenario is the first of the project to build a
+   NODE model rather than instantiate one, which is what the other two will need as well.
 3. **Two captures should be re-made over a sampled seed list**, not an arithmetic one:
    `eth-coax-collisions` and `ospf-convergence` are the two cases whose compared numbers have a
    real spread AND whose seeds sit on a ladder, which is a lattice of the reference's first draw
