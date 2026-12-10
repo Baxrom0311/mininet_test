@@ -190,6 +190,53 @@ TEST_CASE("udp-app-throughput: the analytic reference matches the recomputed num
     }
 }
 
+TEST_CASE("udp-app-throughput: the captured reference agrees with the closed form", "[udpapp]") {
+    // The measured file and the theory are independent of each other: one came out of the
+    // reference simulator over ten seeds, the other out of the arithmetic above. Checking them
+    // against each other HERE, inside each statistic's own declared band, makes the central claim
+    // of this case a build-time fact rather than a line in a report - and it fails loudly if the
+    // file is ever re-captured from a scenario that no longer corresponds.
+    const std::filesystem::path dir = NETLAB_VALIDATE_REFERENCE_DIR;
+    const std::filesystem::path file = dir / "udp-app-throughput" / "opnet.ref";
+    REQUIRE(std::filesystem::exists(file));
+    auto ref = load_reference(file);
+    REQUIRE(ref);
+    CHECK(ref->kind == ReferenceKind::Opnet);
+    CHECK(ref->case_id == "udp-app-throughput");
+    const UdpAppExpect e = udp_app_expectations(the_case().model.params);
+    const auto expected = [&](const StatTarget& t) -> double {
+        const std::string& n = t.key.name;
+        if (n.find("End-to-End Delay") != std::string::npos) return e.e2e_delay_s;
+        if (n.find("Session Delay") != std::string::npos) return e.e2e_delay_s;
+        if (n.rfind("UDP.Traffic", 0) == 0) return e.udp_bytes_per_s;
+        if (n.find("(packets/sec)") != std::string::npos) return e.app_packets_per_s;
+        return e.app_bytes_per_s;
+    };
+    std::size_t exact = 0;
+    for (const StatTarget& t : the_case().stats) {
+        const std::string key = t.key.to_string();
+        INFO(key);
+        const auto* entry = ref->find(key);
+        REQUIRE(entry != nullptr);
+        REQUIRE(entry->value.has_value());
+        const double theory = expected(t);
+        const double measured = *entry->value;
+        // Inside the band the case declares for that statistic, which is the band the comparison
+        // uses and which was argued before any of this was captured.
+        CHECK(std::fabs(measured - theory) <= t.band.half_width(theory));
+        if (measured == theory) ++exact;
+        // Deterministic on their side too: one sample per seed, and all of them equal.
+        CHECK(entry->samples.size() == the_case().seeds.size());
+        for (const auto& [seed, value] : entry->samples) {
+            (void)seed;
+            CHECK(value == measured);
+        }
+    }
+    // The seven rates are exactly equal as doubles; only the two delays differ at all, and they
+    // differ by the double-grid artefact the band was sized for (5.3e-15 s against 3e-14 s).
+    CHECK(exact == 7);
+}
+
 // ---- the UDP transport bridge ------------------------------------------------------------------
 
 TEST_CASE("the TPAL address book maps both ways and refuses what it does not hold", "[udpapp]") {
