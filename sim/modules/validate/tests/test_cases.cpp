@@ -1033,7 +1033,7 @@ TEST_CASE("the statistic names we compare are the attested spellings", "[validat
     // export and the first capture abort with NotFound, and it would publish one statistic of ours
     // under two names. These are the spellings read off the installed standard models (read-only,
     // ~/opnet_std/std: base/sink.pr.c registers the five sink statistics local and global,
-    // traf_gen/simple_source.pr.m the two generator ones), so a new case cannot reintroduce one.
+    // traf_gen/simple_source.pr.m the four generator ones), so a new case cannot reintroduce one.
     const std::vector<std::string> attested{
         "Traffic Sink.Traffic Received (bits)",
         "Traffic Sink.Traffic Received (bits/sec)",
@@ -1044,6 +1044,13 @@ TEST_CASE("the statistic names we compare are the attested spellings", "[validat
         "Generator.Traffic Sent (bits/sec)",
         "Generator.Traffic Sent (packets)",
         "Generator.Traffic Sent (packets/sec)",
+        // The other two the standard source registers, both OPC_STAT_LOCAL, and both compared by
+        // mm1-queue since its reference capture: they are what pins the arrival process and the
+        // size distribution on the reference side. Note the group's two spellings of the time
+        // unit - the sink says "(seconds)" and the source says "(secs)" - which is exactly the
+        // kind of near miss this list exists for.
+        "Generator.Packet Size (bits)",
+        "Generator.Packet Interarrival Time (secs)",
         // ip/ip_traf_gen.pr.m registers exactly these five, all OPC_STAT_LOCAL, and spells the
         // delay "(secs)" - the group's own spelling, and the one near miss that would make the
         // ip-forward-chain patterns match nothing in a real export.
