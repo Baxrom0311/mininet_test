@@ -349,6 +349,14 @@ TEST_CASE("a cell that is not a cell is refused by the fabric without being coun
     CHECK(r.action == CellAction::DroppedUnknownVc);
     CHECK(sw.counters(p).cells_rcvd == 0);
     CHECK(sw.counters(p).cells_dropped == 1);
+    // Pinned, not endorsed: this is the one path where a port's counters do not reconcile,
+    // because the packet is counted as dropped without first being counted as received, and
+    // 424 bits are charged to `bits_dropped` for a packet whose size nobody read. It cannot
+    // happen in a scenario this module builds - a stream has to be wired by hand to produce it -
+    // and the reference has no answer for it, so the behaviour is recorded rather than changed.
+    // See atm.md open item 27.
+    CHECK(sw.counters(p).bits_dropped == kCellBits);
+    CHECK(sw.counters(p).bits_rcvd == 0);
     // No class was charged, because no connection was ever resolved.
     for (std::size_t i = 0; i < kServiceCategoryCount; ++i) {
         CHECK(sw.clr().offered_count(static_cast<ServiceCategory>(i)) == 0);

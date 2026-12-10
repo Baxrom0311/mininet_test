@@ -804,3 +804,22 @@ where the reference's behaviour is now known and the module does not reproduce i
 26. **`BT` is clamped at zero and the division guarded; the reference does neither.** A contract
     with SCR above PCR gives the reference a negative burst tolerance and a class that carried
     nothing gives it `0/0`. Both of ours are the safer answer and neither is the same answer.
+27. **A packet that is not a cell breaks a port's counter identity.** `AtmSwitch::arrive`
+    increments `cells_dropped` and charges 424 bits to `bits_dropped` without first counting the
+    packet as received, so `cells_rcvd == cells_sent + cells_dropped` fails by one for each such
+    packet, and the 424 bits are invented for something whose size was never read. It cannot
+    happen in a scenario this module builds - a stream has to be wired by hand to produce it -
+    and the reference has no answer for it, so it is pinned by a test and left alone rather than
+    changed on a guess.
+28. **`add_pvc` marks every source connection the host's default.** A host given two PVCs by
+    `add_pvc` therefore has two "defaults", which contradicts the comment that says a host has at
+    most one. `connection_for` returns the first match, so nothing observable changes today, and
+    the scenario parser sets the default explicitly instead - but the invariant is not enforced.
+    `AtmSwitch::add_connection` likewise does not check that a `conn_ref` is unique; duplicates
+    would share one policer, one queue VC and one counter row. `AtmBuilder::next_ref()` is what
+    keeps that from happening, not a check.
+29. **`LeakyBucket` keeps its state in `double` seconds.** The kernel's time is integer
+    picoseconds, but a bucket's `X` and `LCT` are doubles, so bucket arithmetic loses picosecond
+    resolution in a run long enough for the exponent to matter. It is deterministic - the same
+    inputs give the same answer on every partition and thread count, which the determinism tests
+    check - but it is not the kernel's precision.
