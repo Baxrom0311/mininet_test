@@ -183,13 +183,15 @@ is defined and its stream sends zero-byte frames instead.
 
 Quantified: with `Incoming Stream Frame Size` = `constant (0)` and everything else as the
 validation case configures it, our scenario runs its full 10028 events (seed 17001) and writes all
-nine of the case's statistics, the zero changing nothing but the size of one warm-up frame; the reference, given the same value, defines no application, registers every statistic,
-writes none of them and completes a 15 s run in 246 events. Nothing in between - it is a cliff, not
-a difference in a number.
+nine of the case's statistics - the zero changes nothing in that run but the size of one warm-up
+frame, measured: `run-stats --seed 17001` is byte-identical with it and without it. The reference,
+given the same value, defines no application, registers every statistic, writes none of them and
+completes a 15 s run in 246 events. Nothing in between: it is a cliff, not a difference in a
+number, which is why it cannot show up as a failing statistic anywhere.
 
-Not fixed here, because this module's behaviour is the one a validation case must not be tuned to:
-it is written up so that the next reader knows which side is wrong. When it is fixed, the rule
-belongs in the definition reader (a video row whose incoming **or** outgoing frame size is the zero
-constant defines no application), and `sim/modules/validate/src/case_udp_app_throughput.cpp` must
-keep the non-zero reverse frame size it now has - with the rule implemented, a zero there would make
-the case run empty on our side too.
+Not fixed here: the fix is a change to this module's own definition reader (a video row whose
+incoming **or** outgoing frame size is the zero constant defines no application), not to a
+validation case, and it moves no number in any case we run. When it lands,
+`sim/modules/validate/src/case_udp_app_throughput.cpp` must keep the non-zero reverse frame size it
+now has - with the rule implemented, a zero there would make that case run empty on our side too,
+which is exactly what the test in `sim/modules/validate/tests/test_udp_app_case.cpp` pins.
