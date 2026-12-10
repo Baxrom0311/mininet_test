@@ -4064,10 +4064,11 @@ LSPs and with explicit routes whose hops are all strict.
 ## 25. Acceptance tests
 
 Each test states the expected number, not a direction. "Our" means the NetLab implementation.
-Tests 1 to 37 are self-contained: they need no reference capture and can be written before any
-OPNET run, except tests 21 and 24, which are marked because they depend on an open question in
-section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.ref`
-(`sim/docs/validation.md`).
+Tests 1 to 37 and 41 to 50 are self-contained: they need no reference capture and can be written
+before any OPNET run, except tests 21 and 24, which are marked because they depend on an open
+question in section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.ref`
+(`sim/docs/validation.md`). Tests 41 to 50 were added in the review wave, each pinning a defect
+the first implementation of this module had.
 
 **Label information base**
 
