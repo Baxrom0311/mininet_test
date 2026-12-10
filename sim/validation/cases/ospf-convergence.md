@@ -37,7 +37,7 @@ describes), so the OSPF packets really travel through IP.
   re-convergence at r1 is driven purely by flooding. Small enough to run 240 simulated seconds in
   under a second.
 * **No shared segment, so no DR/BDR election.** That is a deliberate gap and it is listed in
-  `not_compared_and_why`: a broadcast segment needs an Ethernet LAN on both sides, and on our side
+  "What is NOT compared against the reference simulator" below: a broadcast segment needs an Ethernet LAN on both sides, and on our side
   the only thing that joins several `ip` modules into one segment today is a *test-only* hub
   process in the ospf module's tests, not a model. Putting the real `ethernet` module under `ip`
   would make this case a test of two modules at once and of the ARP path between them. The
@@ -151,8 +151,11 @@ instead of carrying a verdict from the harness.
 **Why both a sum and a count of one series.** Both models write every rate statistic as a value
 followed by `0.0` at the same instant, so the sum of the values is a number of bits and the number
 of samples is twice the number of packets. Comparing both separates a wrong *packet size* from a
-wrong *packet count*; a bits-only comparison cannot tell them apart, and the Hello packet size
-(352 bits plus 32 per listed neighbour) is exactly the kind of fact worth pinning.
+wrong *packet count*; a bits-only comparison cannot tell them apart, and the Hello packet size -
+384 bits here, the one-neighbour form - is exactly the kind of fact worth pinning. The two are
+**not** two independent agreements, though: in this window they are an exact affine function of
+each other, which the verdict section works out. (The Hello's empty form is 352 bits and its
+neighbour entry 32, but neither is observable in this window - see "What is NOT compared".)
 
 **Why the convergence duration is the interesting timer.** The reference model does not measure
 convergence itself: it registers with a routing-convergence package shared by all its routing
@@ -177,7 +180,7 @@ duration is 5 seconds, as most of it is the SPF calculation delay".
 | network routes after the failure | 4 | the five link prefixes less the failed link's. |
 | sum of r1's route costs | 160 | 10 (l12) + 40 (l13) + 50 (l41) + 60 (l34). |
 | re-convergence at r2 | 5 s | the SPF delay; see above. |
-| re-convergence at r1 | 5 s | the same cycle; the two differ in when they start, not in how long they last. |
+| re-convergence at r1 | 5 s | the same cycle; the two differ in when they start, not in how long they last - so these two rows are one number, not two. |
 
 The three control-traffic numbers have **no** closed form and the case says so
 (`StatTarget::no_closed_form`): the window holds 17 or 18 Hellos per interface depending on the
@@ -458,7 +461,8 @@ numbers this case counts (`Network routes after re-convergence` = 4 and
 `Sum of route costs after re-convergence` = 160) are read on our side out of the **OSPF protocol's
 own routing table**, which holds an entry for every network in the area including the router's own
 stub networks, at the SPF cost. Those are two different tables and the numbers are not comparable;
-they stay analytic-only and are listed in `not_compared_and_why`. Nothing was adjusted to make
+they stay analytic-only and are listed under "What is NOT compared against the reference
+simulator". Nothing was adjusted to make
 them line up: 160 is still what our Dijkstra and our model both say, and the reference's agreement
 on the eighteen remote costs is the part of it that can be checked against the reference at all.
 
@@ -641,10 +645,23 @@ out because comparing it would mean comparing two different things, not because 
    publishes it as a statistic: the reference's OSPF module registers traffic, convergence and
    LSA-rate statistics, not a per-neighbour state timestamp. What the case compares instead is
    what a Full adjacency *produces* and what is observable on both sides: the Hello exchange
-   (352-bit and 384-bit packets, whose counts match packet for packet except for the jitter
-   phase), the database exchange and the SPF result (the costs, which agree exactly), and the
-   re-convergence cycle. The adjacency state machine itself is covered against the specification
-   by the ospf module's own acceptance tests.
+   (384-bit Hellos, whose counts match except for the jitter phase), the acknowledgements it
+   provokes (352-bit, which match packet for packet), the database exchange and the SPF result
+   (the costs, which agree exactly), and the re-convergence cycle. The adjacency state machine
+   itself is covered against the specification by the ospf module's own acceptance tests.
+7. **The Hello packet's empty form, and therefore the size of a neighbour-list entry.** Every
+   Hello in the window carries exactly one neighbour on both sides, so the window holds only the
+   384-bit form; the 352-bit packets in it are acknowledgements, not empty Hellos (see "The packet
+   series"). An empty Hello happens only during the bring-up, which the window excludes on
+   purpose, and the two sides disagree about the bring-up's convergence statistic (O-V2), so
+   moving the window to cover it is a separate case and not a widening of this one. The 32-bit
+   neighbour entry stays covered against the specification by the ospf module's own packet tests.
+8. **The whole bring-up phase** - the database exchange packets, their sizes and counts. The
+   window opens at 60.005 s and the exchange is over by ~35 s in every run. The case's traffic
+   comparison therefore says nothing about Database Description, Link State Request or unicast LS
+   Update packets; our own per-type series record them (18 DD and 4 LSR writes at r1 in seed 1),
+   and the reference's probe list collects the totals, but the 2026-12-10 capture converted only
+   the four compared patterns.
 
 ## Re-deriving the numbers
 

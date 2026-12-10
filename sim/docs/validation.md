@@ -1538,8 +1538,11 @@ table's next scheduled SPF time, not in the convergence rule or the timers. Quan
 **O-V2** in `sim/docs/ospf.md`, with the smallest reproducing scenario (this one, window moved to
 [0, 60) s). Nothing was tuned and no band was touched.
 
-Two quantities are **not compared** rather than compared loosely, and the case's
-`not_compared_and_why` lists all six: the router-LSA count and the route count/cost-sum pair. Ours
+Two quantities are **not compared** rather than compared loosely, and the case notes list all
+eight such gaps - including two added on review: the Hello's empty form (and with it the size of a
+neighbour-list entry, which the window cannot see because every Hello in it carries one neighbour)
+and the whole bring-up exchange. The two quantities are the router-LSA count and the route
+count/cost-sum pair. Ours
 are read out of the OSPF protocol's own routing table; the reference exports its IP *forwarding*
 table, in which a router's own interface prefixes are `Direct` routes of metric 0 and carry no
 OSPF cost at all. Comparing 4 routes against "one OSPF route and three Direct", or a cost sum of
