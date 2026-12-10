@@ -53,7 +53,7 @@ std::uint64_t duration_us(SimTime t) {
 }
 SimTime from_duration_us(std::uint64_t us) { return SimTime::from_us(static_cast<std::int64_t>(us)); }
 
-std::uint64_t bytes_of(std::uint64_t bits) { return (bits + 7) / 8; }
+[[maybe_unused]] std::uint64_t bytes_of(std::uint64_t bits) { return (bits + 7) / 8; }
 
 }  // namespace
 
@@ -114,9 +114,9 @@ const FsmDef& WlanMac::table() {
             {std::string(attr::kAccessPointFunctionality), std::int64_t{0}, "", "1 = this station is the AP", {}},
             {std::string(attr::kPhysicalCharacteristics), std::string("Direct Sequence"), "", "PHY technology", {}},
             {std::string(attr::kDataRate), 1'000'000.0, "bps", "data-frame rate", {}},
-            {std::string(attr::kRtsThreshold), std::int64_t{kDefaultRtsThresholdBytes}, "bytes",
+            {std::string(attr::kRtsThreshold), kDefaultRtsThresholdOctets, "octets",
              "frames above this use RTS/CTS; 0 = never", {}},
-            {std::string(attr::kFragThreshold), std::int64_t{kDefaultFragThresholdBytes}, "bytes",
+            {std::string(attr::kFragThreshold), kDefaultFragThresholdOctets, "octets",
              "MSDUs above this are fragmented", {}},
             {std::string(attr::kShortRetryLimit), std::int64_t{kDefaultShortRetryLimit}, "", "", {}},
             {std::string(attr::kLongRetryLimit), std::int64_t{kDefaultLongRetryLimit}, "", "", {}},
@@ -181,10 +181,10 @@ void WlanMac::read_attributes() {
     // The channel rate the medium charges against. The transmitter channel is configured with
     // the data rate, so that is the denominator of every charged size.
     channel_rate_ = data_rate_;
-    rts_threshold_ = static_cast<std::uint64_t>(std::max<std::int64_t>(
-        0, attr_int(self_, attr::kRtsThreshold, static_cast<std::int64_t>(kDefaultRtsThresholdBytes))));
-    frag_threshold_ = static_cast<std::uint64_t>(std::max<std::int64_t>(
-        0, attr_int(self_, attr::kFragThreshold, static_cast<std::int64_t>(kDefaultFragThresholdBytes))));
+    // MEASURED: the RTS threshold is read in octets and multiplied by 8 exactly as the
+    // fragmentation threshold is, with the same -1 ("None") sentinel.
+    rts_threshold_octets_ = attr_int(self_, attr::kRtsThreshold, kDefaultRtsThresholdOctets);
+    frag_threshold_octets_ = attr_int(self_, attr::kFragThreshold, kDefaultFragThresholdOctets);
     short_retry_limit_ = static_cast<int>(attr_int(self_, attr::kShortRetryLimit, kDefaultShortRetryLimit));
     long_retry_limit_ = static_cast<int>(attr_int(self_, attr::kLongRetryLimit, kDefaultLongRetryLimit));
     // MEASURED (fact 7): the threshold is an attribute in dBm and the model converts it with
@@ -788,10 +788,11 @@ void WlanMac::transmit_enter() {
     const std::uint64_t next_bits =
         more_frag ? kDataHeaderBits + frag_bits_[frag_index_ + 1] : 0;
 
-    // RTS/CTS: the threshold is on the MAC frame's octets. 0 means never. Broadcast frames are
-    // never protected, because there is nobody to send the CTS.
-    const bool want_rts = rts_threshold_ > 0 && bytes_of(mac_bits) > rts_threshold_ &&
-                          current_->dest != kBroadcastAddr && !cts_received_;
+    // RTS/CTS. MEASURED (fact 30, wlan_mac.pr.m): the comparison is
+    // (MSDU size + MPDU header) > threshold, in bits, with the threshold in octets times 8 and
+    // -1 meaning never; it uses the WHOLE MSDU's size and not the fragment's, and a broadcast
+    // MSDU is never protected because there is nobody to send the CTS.
+    const bool want_rts = rts_required_ && !cts_received_;
     if (want_rts && !rts_in_flight_) {
         const SimTime dur = rts_duration(mac_bits, more_frag, next_bits);
         packet::Packet pk = build_control_frame(FrameType::Rts, current_->dest, dur);
@@ -859,34 +860,61 @@ void WlanMac::prepare_next_frame() {
 void WlanMac::fragment_current() {
     fragments_.clear();
     frag_bits_.clear();
+    rts_required_ = false;
     if (!current_) return;
     const std::uint64_t total = current_->bits;
-    const std::uint64_t limit_bits = frag_threshold_ * 8;
-    // The threshold is on the MAC frame, header included, so the body limit is the threshold
-    // less the header. A threshold at or below the header means "do not fragment".
-    const std::uint64_t body_limit =
-        (limit_bits > kDataHeaderBits) ? (limit_bits - kDataHeaderBits) : 0;
-    if (body_limit == 0 || total <= body_limit) {
+    // MEASURED (fact 30): (MSDU size + MPDU header) > threshold, the threshold in octets times 8
+    // with -1 meaning never, and never for a broadcast MSDU - there is nobody to send the CTS.
+    rts_required_ = rts_threshold_octets_ >= 0 && current_->dest >= 0 &&
+                    total + kDataHeaderBits > static_cast<std::uint64_t>(rts_threshold_octets_) * 8;
+    // MEASURED (fact 29, wlan_mac.pr.m): the threshold is an attribute in OCTETS which the model
+    // multiplies by 8 to get bits, -1 means "None", the comparison is against the MSDU's own size
+    // and NOT against the MAC frame's, each fragment but the last carries exactly the threshold
+    // in bits, and a broadcast MSDU is never fragmented whatever its size.
+    const bool fragmenting = frag_threshold_octets_ >= 0 && current_->dest >= 0 &&
+                             total > static_cast<std::uint64_t>(frag_threshold_octets_) * 8;
+    if (!fragmenting) {
         fragments_.push_back(current_->body);
         frag_bits_.push_back(total);
         return;
     }
-    // The first fragment carries the real packet (so the receiver can reassemble by keeping it);
-    // the others are placeholders of the right size, which is what matters for the air time.
-    std::uint64_t left = total;
-    bool first = true;
-    while (left > 0) {
-        const std::uint64_t take = std::min(left, body_limit);
-        packet::Packet frag = current_->body;
-        if (!first) {
-            frag = current_->body.clone(module().network().packet_ids(module().partition()));
-        }
+    const std::uint64_t limit = static_cast<std::uint64_t>(frag_threshold_octets_) * 8;
+    // MEASURED: num_fragments = total / limit, remainder = total - num * limit; a non-zero
+    // remainder adds one more fragment, and a zero remainder makes the last fragment a full one.
+    std::uint64_t num = total / limit;
+    std::uint64_t remainder = total - num * limit;
+    if (remainder != 0)
+        ++num;
+    else
+        remainder = limit;
+    // MEASURED: more than 16 fragments per MSDU is an error in the reference, which prints a
+    // diagnostic naming "Large Packet Processing". Here it drops the MSDU and says so.
+    if (num > kMaxFragmentsPerMsdu) {
+        report_fragment_overflow(num);
+        fragments_.push_back(current_->body);
+        frag_bits_.push_back(total);
+        return;
+    }
+    // The first fragment carries the real packet, so the receiver can reassemble by keeping it;
+    // the rest are clones of the right abstract size, which is what the air time is charged on.
+    for (std::uint64_t i = 0; i < num; ++i) {
+        const std::uint64_t take = (i + 1 == num) ? remainder : limit;
+        packet::Packet frag = (i == 0)
+                                  ? current_->body
+                                  : current_->body.clone(
+                                        module().network().packet_ids(module().partition()));
         frag.set_abstract_size(take);
         fragments_.push_back(std::move(frag));
         frag_bits_.push_back(take);
-        left -= take;
-        first = false;
     }
+}
+
+void WlanMac::report_fragment_overflow(std::uint64_t wanted) {
+    module().network().report({process::RunError::Kind::Kp, self_,
+            "an MSDU needs " + std::to_string(wanted) + " fragments and at most " +
+                std::to_string(kMaxFragmentsPerMsdu) +
+                " are allowed; raise the fragmentation threshold or lower the packet size",
+            module().now()});
 }
 
 packet::Packet WlanMac::build_data_frame(const packet::Packet& body, std::int64_t dest,
@@ -974,7 +1002,9 @@ void WlanMac::frm_end_enter() {
         const bool was_rts = rts_in_flight_;
         rts_in_flight_ = false;
         expected_ = FrameType::None;
-        on_failure(was_rts);
+        // MEASURED (fact 31): a failed RTS, or a failed data frame that did not require RTS,
+        // counts against the SHORT retry limit; only an RTS-protected data frame counts long.
+        on_failure(was_rts || !rts_required_);
         return;
     }
     if (ack_received_) {

@@ -124,9 +124,9 @@ StationNode WlanBuilder::add_station(const std::string& name, const StationOptio
     net_->set_attr(st.mac, attr::kPhysicalCharacteristics, AttrValue{std::string(to_string(opt.phy))});
     net_->set_attr(st.mac, attr::kDataRate, AttrValue{opt.data_rate_bps});
     net_->set_attr(st.mac, attr::kRtsThreshold,
-                   AttrValue{static_cast<std::int64_t>(opt.rts_threshold_bytes)});
+                   AttrValue{opt.rts_threshold_octets});
     net_->set_attr(st.mac, attr::kFragThreshold,
-                   AttrValue{static_cast<std::int64_t>(opt.frag_threshold_bytes)});
+                   AttrValue{opt.frag_threshold_octets});
     net_->set_attr(st.mac, attr::kShortRetryLimit, AttrValue{static_cast<std::int64_t>(opt.short_retry_limit)});
     net_->set_attr(st.mac, attr::kLongRetryLimit, AttrValue{static_cast<std::int64_t>(opt.long_retry_limit)});
     net_->set_attr(st.mac, attr::kRxPowerThreshold, AttrValue{opt.rx_power_threshold_dbm});

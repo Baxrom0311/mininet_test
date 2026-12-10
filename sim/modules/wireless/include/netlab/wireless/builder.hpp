@@ -55,8 +55,8 @@ struct StationOptions {
     double noise_figure = 1.0;
     double ecc_threshold = 0.0;                // highest tolerated fraction of bit errors
     std::string modulation{stages::kDefaultModulation};
-    std::uint64_t rts_threshold_bytes = kDefaultRtsThresholdBytes;
-    std::uint64_t frag_threshold_bytes = kDefaultFragThresholdBytes;
+    std::int64_t rts_threshold_octets = kDefaultRtsThresholdOctets;
+    std::int64_t frag_threshold_octets = kDefaultFragThresholdOctets;
     int short_retry_limit = kDefaultShortRetryLimit;
     int long_retry_limit = kDefaultLongRetryLimit;
     std::uint64_t buffer_bits = 0;             // 0 = unlimited

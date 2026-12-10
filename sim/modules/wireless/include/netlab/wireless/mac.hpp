@@ -128,6 +128,7 @@ private:
     void deliver_to_higher(packet::Packet body, SimTime arrival, std::uint64_t bits);
     void prepare_next_frame();
     void fragment_current();
+    void report_fragment_overflow(std::uint64_t wanted);
     void send_frame(packet::Packet pk, bool control, std::uint64_t mac_bits, std::uint64_t payload_bits,
                     double rate);
     packet::Packet build_data_frame(const packet::Packet& body, std::int64_t dest, std::int64_t final_dest,
@@ -166,8 +167,9 @@ private:
     double data_rate_ = 1'000'000.0;        // the configured Data Rate
     double control_rate_ = 1'000'000.0;     // lowest mandatory rate of the technology
     double channel_rate_ = 1'000'000.0;     // the transmitter channel's rate
-    std::uint64_t rts_threshold_ = kDefaultRtsThresholdBytes;
-    std::uint64_t frag_threshold_ = kDefaultFragThresholdBytes;
+    // Both thresholds are kept in OCTETS and signed, because -1 is the measured "None".
+    std::int64_t rts_threshold_octets_ = kDefaultRtsThresholdOctets;
+    std::int64_t frag_threshold_octets_ = kDefaultFragThresholdOctets;
     int short_retry_limit_ = kDefaultShortRetryLimit;
     int long_retry_limit_ = kDefaultLongRetryLimit;
     double rx_power_threshold_w_ = 0.0;
@@ -216,6 +218,11 @@ private:
     std::int64_t response_to_ = kUnsetAddr;
     double response_rate_ = 1'000'000.0;
     bool rts_in_flight_ = false;
+    // Whether the MSDU in hand is above the RTS threshold, which is what decides WHICH retry
+    // counter a failure increments. MEASURED (fact 31, wlan_mac.pr.m):
+    //   if (last tx was an RTS || the frame did not require RTS) short++; else long++;
+    // so an unprotected data frame counts as SHORT and only an RTS-protected one counts as LONG.
+    bool rts_required_ = false;
     bool cts_received_ = false;
     bool ack_received_ = false;
     bool response_timeout_ = false;

@@ -123,8 +123,17 @@ int channels_for_no_overlap(const PhyParams& p);
 // standard, which is what the reference's station node model ships.
 inline constexpr int kDefaultShortRetryLimit = 7;
 inline constexpr int kDefaultLongRetryLimit = 4;
-inline constexpr std::uint64_t kDefaultRtsThresholdBytes = 0;     // 0 = RTS/CTS never used
-inline constexpr std::uint64_t kDefaultFragThresholdBytes = 1024;
+// MEASURED (wlan_mac.pr.m): both thresholds are attributes in OCTETS which the model multiplies
+// by 8 to get bits, and -1 is the sentinel the model tests for - the value the GUI shows as
+// "None". The RTS threshold is compared against the MSDU size plus the 224-bit MPDU header; the
+// fragmentation threshold is compared against the MSDU size alone. Neither applies to a
+// broadcast MSDU.
+inline constexpr std::int64_t kThresholdNone = -1;
+inline constexpr std::int64_t kDefaultRtsThresholdOctets = kThresholdNone;
+inline constexpr std::int64_t kDefaultFragThresholdOctets = kThresholdNone;
+// MEASURED: the reference refuses an MSDU that needs more than 16 fragments, because the
+// sequence-control field's fragment number is 4 bits wide.
+inline constexpr std::uint64_t kMaxFragmentsPerMsdu = 16;
 inline constexpr double kDefaultRxPowerThresholdDbm = -95.0;
 inline constexpr double kDefaultTransmitPowerW = 0.005;
 inline constexpr SimTime kDefaultBeaconInterval = SimTime::from_ps(20'000'000'000);       // 20 ms
