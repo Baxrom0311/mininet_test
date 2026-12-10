@@ -385,9 +385,11 @@ void inter_area_external_rtes_add(OspfRouter& router) {
             if (have_t1 == cand_t1 && have->cost == cost) {
                 // (d) equal cost: the two exits are equally good, so the destination inherits
                 // both sets of next hops (equal-cost multipath across two ASBRs).
-                RteEntry& entry = *router.table.find_next_mut(prefix, RouteDestType::Network);
                 const std::vector<RtePath> extra = base->path_list;
-                for (const RtePath& p : extra) path_insert(entry, p);
+                if (RteEntry* entry = router.table.find_next_mut(prefix, RouteDestType::Network);
+                    entry != nullptr) {
+                    for (const RtePath& p : extra) path_insert(*entry, p);
+                }
                 continue;
             }
         }
