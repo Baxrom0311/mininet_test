@@ -632,6 +632,12 @@ four busy partitions, a cross-partition stream per chain and twelve independent 
 asserts that the four chains produce different numbers, since a determinism check over identical
 chains would pass for the wrong reason.
 
+`ip-forward-chain` (section 14) is the first *protocol* model in this list that uses the whole
+sweep: a line of five IP nodes with a millisecond of lookahead on every link occupies all four
+requested partitions, so its gate reports seven effective configurations rather than four, and
+every one of them gives bit-identical numbers. It has no randomness either, so it complements the
+four-chain M/M/1 variant rather than replacing it.
+
 Separately, the point-to-point and M/M/1 cases declare 2 partitions and 2 threads, so the suite
 that gates CI runs the parallel engine rather than only the serial one. Every number is
 bit-identical to the single-threaded one - that is the contract - so it costs nothing in
@@ -1408,6 +1414,17 @@ The general lesson is worth stating as a rule: **a default nobody read is not a 
 correspondence.** A process model's documented default is not the node model's, and a comparison
 that rests on one is resting on a guess. Set the attribute, then measure that setting it changed
 what you expected.
+
+### Determinism, with four partitions that are really four
+
+    ip-forward-chain: identical numbers over 7 effective configurations (1p/1t, 1p/2t, 2p/1t,
+    2p/2t, 2p/4t, 4p/4t, 4p/8t)
+
+(verbatim, 2026-12-10.) Every one of the seven requested configurations is effective here, which
+no previous case could say: the coax case is single-partition by construction and reports four, and
+M/M/1 with one chain only ever occupies two. A line of five nodes with a millisecond of lookahead
+on every link is genuinely cuttable, so this is the first *protocol* model the determinism gate
+runs four ways - and all ten seeds in all seven configurations give bit-identical numbers.
 
 ### The shape check, which the coax case made mandatory
 

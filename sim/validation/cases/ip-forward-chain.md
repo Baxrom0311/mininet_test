@@ -151,10 +151,31 @@ nothing about it was changed afterwards:
   both sides; the band is numerical noise only, and both came out exactly zero.
 * the **hop count**: 1e-12, which accepts nothing but the integer 4.
 
+The per-sample noise was then looked at on the series rather than assumed, because that is what
+sized the band. Seed 2's 4950 captured delay samples take **8 distinct values**, spanning
+0.020893999999994861 to 0.020894000000026839 - an envelope of -5.1e-15 to +2.7e-14 around the
+exact 0.020894, i.e. up to 1.9 `ulp(t)` for a sample, which is the difference of two absolute
+times each rounded onto the double grid. Their window mean lands 1.0e-14 above exact, ours
+1.3e-15 below, and the band is on the mean. The same shape appears in their processing delay
+(9.9999999996199998e-06 to 1.000000000317e-05, ±0.5 `ulp(t)` at t ~ 50 s). This is the quantisation
+the coax capture characterised binade by binade; nothing here is new behaviour, and the bound
+`2 * ulp(duration_s)` covers it as derived.
+
 What the time band still refuses, on this scenario: one bit of datagram size is 1e-6 s, one missing
 forwarding-CPU service 1e-5 s, the PPP header 5.6e-5 s per hop, one missing hop 5.216e-3 s - eight
 to eleven orders of magnitude above it. Our own time grid is 1 ps, 33 times the band, so the
 smallest difference that could be a *modelling* difference at all is already outside it.
+
+### Determinism
+
+    ip-forward-chain: identical numbers over 7 effective configurations (1p/1t, 1p/2t, 2p/1t,
+    2p/2t, 2p/4t, 4p/4t, 4p/8t)
+
+(verbatim output of `netlab-validate determinism ip-forward-chain`, 2026-12-10.) All seven
+requested configurations are **effective** here - unlike the coax case, where a shared medium
+forces one partition and three of the seven repeat another - because the chain is a line of five
+nodes with a millisecond of lookahead on every link. So this is the first case in which a protocol
+model is really cut four ways and every per-seed number is still bit-identical.
 
 ### What agrees beyond the reduced numbers
 
