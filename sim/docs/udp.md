@@ -152,6 +152,25 @@ a debugging round and none of them is in the spec:
    module's TPAL must register only `UdpProcess` and `formats::register_all`, or the two
    process-model names clash and a foreign model runs on every node.
 
+### Measured against the reference simulator (2026-12-10)
+
+That case is now compared against the reference simulator over ten seeds, and **both of this
+module's statistics agree exactly**: `UDP.Traffic Sent (Bytes/Sec)` and
+`UDP.Traffic Received (Bytes/Sec)` are 10080 on both sides and on all ten seeds, against an
+application rate of 10000 bytes/s, which pins the 8-byte header per datagram to the byte. No
+disagreement about this module was found.
+
+One behaviour of ours was confirmed rather than assumed, and it is confirmed by an *accident* of
+the reference scenario rather than by anything we asked it: with the reference router's default
+routing protocol left on, its updates arrive at a host on a port nothing is bound to, and the
+reference's UDP **counts the datagram and then discards it** - the measured
+`UDP.Traffic Received (Bytes/Sec)` carries one 52-byte sample (a 44-byte update plus this header)
+at the instant of the update, followed by the log entry that says it was dropped for having no
+listener. `UdpProcess::handle_from_ip` writes both receive statistics at the top of the ARRIVE path
+and only then looks the port up, which is the same order. (The compared capture switches that
+routing protocol off, because our scenario has none; see
+`sim/validation/cases/udp-app-throughput.md`.)
+
 ## Known gaps
 
 - No TCP interface child (`tpal_intf_tcp_v3`): `TpalRoot` knows the protocol name and will create

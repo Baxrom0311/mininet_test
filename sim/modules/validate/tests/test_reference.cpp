@@ -3,6 +3,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <ios>
@@ -165,6 +166,56 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         CHECK(write_reference(ref) == read_text(path));
     }
     CHECK(analytic_files == 5);
+}
+
+TEST_CASE("every captured reference says what it was captured from", "[validate][reference]") {
+    // A measured reference file is only comparable with the case as it stands now if it was
+    // reduced over the same window and came from runs of the same length and the same seeds. The
+    // comparison checks all three at run time and warns or refuses; this test makes a file that
+    // has lost its provenance a build failure instead of a warning on a report nobody reads.
+    const CaseCatalogue cat = builtin_cases();
+    std::size_t captured = 0;
+    for (const auto& c : cat.all()) {
+        auto bundle = load_reference_bundle(reference_root(), c.id);
+        REQUIRE(bundle.has_value());
+        if (!bundle->opnet) continue;
+        ++captured;
+        const auto& ref = *bundle->opnet;
+        INFO(c.id);
+        CHECK(ref.case_id == c.id);
+        CHECK(ref.kind == ReferenceKind::Opnet);
+        // Where the numbers came from, in the reference simulator's own terms.
+        CHECK_FALSE(ref.meta_value("net_name").empty());
+        CHECK_FALSE(ref.meta_value("command").empty());
+        CHECK_FALSE(ref.meta_value("selection").empty());
+        CHECK_FALSE(ref.meta_value("captured-by").empty());
+        // The run length, as a number the comparison can check against the case.
+        const std::string dur = ref.meta_value("case-duration");
+        REQUIRE_FALSE(dur.empty());
+        CHECK_THAT(std::stod(dur), WithinRel(c.duration_s, 1e-12));
+        // The window, written as "<a>..<b> s".
+        const std::string win = ref.meta_value("window");
+        REQUIRE_FALSE(win.empty());
+        const std::size_t dots = win.find("..");
+        REQUIRE(dots != std::string::npos);
+        CHECK_THAT(std::stod(win.substr(0, dots)), WithinRel(c.window().start.seconds(), 1e-12));
+        CHECK_THAT(std::stod(win.substr(dots + 2)), WithinRel(c.window().end.seconds(), 1e-12));
+        // One sample per seed the case runs, for every statistic in the file, so the two sides
+        // are paired and not merely equal on average.
+        CHECK(ref.meta_value("runs") == std::to_string(c.seeds.size()));
+        for (const auto& [key, e] : ref.entries) {
+            INFO(key);
+            CHECK(e.samples.size() == c.seeds.size());
+            for (const auto& [seed, value] : e.samples) {
+                (void)value;
+                CHECK(std::find(c.seeds.begin(), c.seeds.end(), seed) != c.seeds.end());
+            }
+        }
+    }
+    // Two cases have been compared against the reference simulator so far. The count is here so
+    // that a capture which quietly disappears from the tree is a failure and not a silent
+    // downgrade to "compared against theory only".
+    CHECK(captured == 2);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

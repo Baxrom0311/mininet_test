@@ -325,7 +325,7 @@ ones and the parsers now check their own column labels against the declared form
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
-| `udp-app-throughput` | one application's traffic carried end to end by UDP over IP across a router: a video-conferencing source with a CONSTANT 1000-byte frame every 100 ms, through `gna_clsvr_mgr`/`gna_video_*`, `tpal_v3`, `rip_udp_v3`, `ip_encap_v4` and `ip_dispatch` on three nodes, the router with the Central Processing CPU at its measured 50000 packets/s. The first case with the whole stack above the link in the path. Nine numbers in three layers (application bytes and packets, UDP bytes, TPAL session bytes and session delay) plus the end-to-end delay at the receiving application; the layering is what pins the UDP and IP header sizes the delay arithmetic depends on. Runs on 2 partitions / 2 threads. One declared non-correspondence: our link is a pure-delay stream and theirs an Ethernet MAC (see `sim/validation/cases/udp-app-throughput.md`) | analytic, **exact** (10000 and 10080 bytes/s, 10 packets/s, 388.64 us); reference simulator pending the capture of `NLUDP-vconf` | pass against theory, sd = 0 on every statistic over ten seeds |
+| `udp-app-throughput` | one application's traffic carried end to end by UDP over IP across a router: a video-conferencing source with a CONSTANT 1000-byte frame every 100 ms, through `gna_clsvr_mgr`/`gna_video_*`, `tpal_v3`, `rip_udp_v3`, `ip_encap_v4` and `ip_dispatch` on three nodes, the router with the Central Processing CPU at its measured 50000 packets/s. The first case with the whole stack above the link in the path. Nine numbers in three layers (application bytes and packets, UDP bytes, TPAL session bytes and session delay) plus the end-to-end delay at the receiving application; the layering is what pins the UDP and IP header sizes the delay arithmetic depends on. Runs on 2 partitions / 2 threads. One declared non-correspondence: our link is a pure-delay stream and theirs an Ethernet MAC (see `sim/validation/cases/udp-app-throughput.md`) | **the reference simulator, 10 seeds** (`opnet.ref`, scenario `NLUDP-vconf`), and analytic underneath | **pass** - 9 of 9, sd = 0 on every statistic on both sides; see below |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
@@ -745,12 +745,12 @@ in the suite.
 
 ## 11. Known gaps
 
-* Four of the five ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd` is validated
-  against the reference simulator, `ptp-link-throughput-delay`, `mm1-queue`,
-  `aloha-bus-collisions` and `udp-app-throughput` are not. Nothing blocks them that blocked the coax case - the scenario
-  builder route of section 13 applies to all three - but each needs its own scenario written, and
-  the point-to-point and M/M/1 cases need the reference-side statistic names confirmed first
-  (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
+* Three of the five ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd` and
+  `udp-app-throughput` are validated against the reference simulator, `ptp-link-throughput-delay`,
+  `mm1-queue` and `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case -
+  the scenario builder route of section 13 applies to all three - but each needs its own scenario
+  written, and the point-to-point and M/M/1 cases need the reference-side statistic names confirmed
+  first (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
 * **The coax comparison covers one operating point only**, and it is the collision-free one. No
   contention mechanism (backoff, jam, the collision counter, the deference timer) has been compared
   with the reference simulator yet.
@@ -1324,3 +1324,90 @@ destroyed) and `nl_ethcoax_station` (`ethcoax_station_adv` with its sink module'
 attribute pointed at `nl_sink`). The sink only discards packets and registers nothing this case
 compares, so the repair cannot move a compared number - but it is a change to the reference side
 and it is recorded here rather than left as a footnote.
+
+## 14. The second simulator-vs-simulator comparison: `udp-app-throughput` (2026-12-10)
+
+The whole stack above the link, end to end: a video-conferencing application on one node sending a
+constant 1000-byte frame every 100 ms through TPAL, UDP and IP across a router to a peer
+application two hops away. Nine statistics in three layers, ten seeds, **9 pass, 0 fail**, and the
+case's own numbers never moved: they were committed with the analytic reference before the
+reference scenario existed. The case notes are `sim/validation/cases/udp-app-throughput.md`; the
+scenario builder and the capture driver live outside this repository with the rest of the reference
+tooling (`~/netlab-oracles/opnet/ema/src/nludp.em.c`, `nludp_capture.sh`).
+
+### Four things this capture measured that section 13 did not know
+
+1. **A value whose EMA property type does not match the node model's own attribute definition is
+   discarded silently, and the definition's default takes its place.** Section 13 says the names
+   must match; the types must match too, and getting one wrong costs a whole run with no
+   diagnostic anywhere. Measured both ways in one scenario: `Selection Weight` in the destination
+   preference is an *integer* and a double written there read back as the definition's default
+   `10`, while `Service Status` is a *toggle* and an integer 1 written there read back correctly as
+   `Enabled`. The way to find a leaf's type is the same as the way to find its name - generate the
+   EMA code for a shipped model that has it and read the `data type` of its properties object
+   (0 integer, 1 double, 2 toggle, 3 string, 5 compound).
+2. **A destination is matched by transport address, not by node name.** The reference's
+   transport-adaptation layer matches the host name an application asks for against the TPAL
+   address of each registered service, and that address defaults to the node's *hierarchical*
+   name. A scenario that names the node in its destination preferences therefore matches nothing:
+   every statistic is registered, none is ever written, the run completes with no error and 246
+   events in 15 s, and the only trace is one DES log entry at the profile's start time. The fix is
+   to set the server's address attribute explicitly to the name the scenario uses.
+3. **A never-written statistic still gets a summary row, but a never-REGISTERED one does not** -
+   and the difference is the fastest diagnosis in the toolbox. In the failed run the two statistics
+   belonging to the client's application had no row at all in the `-vector_header` export while
+   every other probed statistic had an empty one, which said immediately that the client had
+   created no application instance rather than created one that sent nothing.
+4. **The DES log is readable from Linux without any tool.** `-log_file <tag>` leaves
+   `<tag>.olf.dir` in the model directory, holding one `.ot` table and a `log_info` index; the
+   table is binary but the entry texts inside it are plain, so `type <tag>.olf.dir\*` redirected
+   into the shared folder and read with `strings` gives every ERROR/CAUSE/SUGGESTION block the run
+   wrote. Three of the four facts above came out of that file. A batch run that "completes and
+   records nothing" should be read there first.
+
+### The contamination a default cost, and why it is not a disagreement
+
+The reference's router runs a dynamic routing protocol by default. Its updates reach the hosts over
+UDP, and the host's UDP counts a received datagram *before* it checks whether anything is bound to
+the port, so each update is counted and then discarded. In the first complete ten-seed capture
+exactly one update fell inside the measurement window - at t = 38.272326959878278 s, identically in
+all ten seeds - and moved one compared statistic from 10080 to 10080.577777777778 bytes/s, i.e. by
+one 44-byte update plus its 8-byte UDP header over the 90 s window. The other eight were untouched.
+
+Our scenario has no dynamic routing protocol (the router has both subnets directly connected and
+the hosts use their default route), so this was a scenario non-correspondence and not a model
+difference, and the honest repair is on the reference side: every run in the capture now passes
+`-"IP Dynamic Routing Protocol" None`, which is recorded in the `meta command` line of the
+reference file. Measured: `None` and `BGP` both leave the statistic carrying nothing but the
+application's own datagrams. The ten-seed capture with the default is kept as well, so the 0.5778
+bytes/s is reproducible from staged text without a VM and the decision can be re-examined.
+
+The general lesson is the one this project keeps paying for: **a default on the reference side is a
+parameter of the comparison.** The coax case learned it for the probe capture mode, the TCP case
+for a link's data rate, this one for a routing protocol nobody asked for.
+
+### Two of our own models confirmed by somebody else's numbers
+
+Both were already implemented the way the measurement says, which is the only kind of confirmation
+worth having - the numbers were not consulted while writing them:
+
+* **the 64-byte minimum Ethernet frame, with the preamble outside it.** The application's SETUP
+  packet is 36 bytes with its headers, 496 bits with the MAC overhead - under the minimum. Its
+  measured TPAL session delay is 0.00023151999999993 s, and `2 * (576/1e8 + 1e-4) + 1/50000` is
+  0.00023152: 576 bits = the 512-bit minimum frame plus the 64-bit preamble.
+  `netlab::ethernet::kMinFrameTotal` is 576.
+* **UDP counts a received datagram before the port lookup**, which is what the discarded routing
+  updates show; `sim/modules/udp/src/udp.cpp` writes both receive statistics at the top of its
+  ARRIVE path and only then looks the port up.
+
+### Why one VM batch and not a hundred
+
+The VM is single-threaded and shared. During this capture its queue was eight batches deep and a
+single `winrun` round trip took minutes, so a hundred and ten round trips was not an option. A
+`cmd.exe` line is capped at 8191 characters, which is a quarter of what ten seeds of eleven
+commands need, so `nludp_capture.sh run` writes a **batch file** into the shared folder, and the one
+`winrun` call copies it into the model directory and calls it. Two further habits that this run
+turned into rules: redirect everything to a file in the shared folder rather than relying on the
+round trip's stdout, because a `winrun` that times out deletes the output it was waiting for; and
+name every scratch file with the case's own prefix, because the model directory is the only
+directory the simulator searches and it is shared with every other agent.

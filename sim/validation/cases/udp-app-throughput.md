@@ -91,6 +91,8 @@ so both take the ordinary "a constant distribution" code path rather than a symb
 | `udp_header_bytes` / `ip_header_bytes` / `mac_overhead_bits` | 8 / 20 / 208 | not assumptions but compared quantities (see below). The 208-bit MAC overhead with the 64-bit preamble inside it is the number `eth-coax-bus-csmacd` already pinned against the reference simulator. |
 | `start_s` | 0.5 | the profile's `Start Time`. Late enough that every layer has initialised, early enough that the warm-up still clears the transient. |
 | `duration_s` / `warmup_s` | 100.005 / 10.005 | the window `[10.005, 100.005)` is 90 s = exactly 900 frame intervals, so every sum is exact, and **both ends are offset by 5 ms off the write instants**. That is the rule `eth-coax-bus-csmacd` had to learn the hard way (`sim/docs/validation.md` section 6, "The window edge"): a window edge on a write instant is the one place where a few picoseconds of the reference converter's own clock drift decide a whole sample, and 25.6 % of the write instants measured in that capture drift far enough to lose theirs. Here the nearest write instant is 4.2 ms from either edge - eight orders of magnitude outside the measured drift envelope. |
+| `Server Address` (reference side only) | `server` | the reference matches the host name an application asks for against the *TPAL address* of each registered service, and that address defaults to the node's hierarchical name. Without this the client's first OPEN fails and the whole scenario runs silently empty (see below). Our side has no equivalent parameter: the harness's transport bridge is given the (TPAL address -> IPv4) book directly. Zero cost - no compared number is a function of a name. |
+| `IP Dynamic Routing Protocol` (reference side only) | `None` | our scenario has no dynamic routing protocol, the reference's router runs one by default, and its updates are counted by the host's UDP before being discarded. MEASURED cost of leaving it on: `server.udp UDP.Traffic Received (Bytes/Sec)` reads 10080.577777777778 instead of 10080. See "The one parameter the capture itself forced" below. |
 | `seeds` | 1, 9001, 17001, ..., 73001 | ten widely separated seeds, the same list `eth-coax-bus-csmacd` uses and the same list the reference side is captured over, so the samples are paired. The operating point is deterministic, so they are there to *prove* that (all ten come out bit-identical) rather than to average anything. Measured: standard deviation 0 on every one of the nine statistics. |
 | `partitions` / `threads` | 2 / 2 | three nodes, so two partitions are really occupied and both links cross the boundary; the 184.32 us hop latency is the lookahead. `netlab-validate determinism udp-app-throughput` reports **bit-identical numbers over 6 effective configurations** (1p/1t, 1p/2t, 2p/1t, 2p/2t, 2p/4t, 2p/8t); the seventh requested configuration (4 partitions) collapses onto 2p, because three nodes cannot occupy four partitions. |
 
@@ -285,12 +287,98 @@ The hierarchical name of a probe-collected local statistic is
 nothing, and `build_reference` refuses an export in which a mapping matches nothing, so a wrong
 guess is a named error rather than a silent zero.
 
-### Status of the capture
+### Status of the capture: done, 10 seeds, nine numbers, all pass
 
-See `sim/docs/validation.md` section 6 for where this case stands: what is captured, what the
-measured numbers are, and any disagreement the capture found. Re-deriving the numbers from the
-staged text needs no VM (`netlab-validate parse-export --case udp-app-throughput --out <file>
-<staging files>`); a fresh capture is `netlab-validate capture-reference udp-app-throughput`.
+`sim/validation/reference/udp-app-throughput/opnet.ref` holds the reference simulator's own
+numbers, captured 2026-12-10 from `NLUDP-vconf` over the ten seeds the case runs, and
+`netlab-validate run udp-app-throughput` reports **9 pass, 0 fail** against them. Re-deriving them
+from the staged text needs no VM (`netlab-validate parse-export --case udp-app-throughput --out
+<file> <staging files>`); the staged text is
+`~/netlab-oracles/opnet/ema/refroot/udp-app-throughput/staging/`, and the capture itself is
+`~/netlab-oracles/opnet/ema/src/nludp_capture.sh run|stage|clean`, which does all ten seeds and all
+hundred conversions in ONE VM batch because the VM is shared with the other agents of this sweep.
+
+| statistic | theory | them | us | difference | band |
+|---|---|---|---|---|---|
+| `Video Conferencing.Packet End-to-End Delay (sec)` mean | 0.00038864 | 0.00038864000000527914 | 0.00038864000000000005 | 5.3e-15 s | 3e-14 s |
+| `server.tpal UDP.Session Delay (sec)` mean | 0.00038864 | 0.00038864000000527914 | 0.00038864000000000005 | 5.3e-15 s | 3e-14 s |
+| `server.application Video Conferencing.Traffic Received (bytes/sec)` | 10000 | 10000 | 10000 | 0 | 1e-6 |
+| `server.application Video Conferencing.Traffic Received (packets/sec)` | 10 | 10 | 10 | 0 | 1e-6 |
+| `client.application Video Conferencing.Traffic Sent (bytes/sec)` | 10000 | 10000 | 10000 | 0 | 1e-6 |
+| `client.application Video Conferencing.Traffic Sent (packets/sec)` | 10 | 10 | 10 | 0 | 1e-6 |
+| `client.udp UDP.Traffic Sent (Bytes/Sec)` | 10080 | 10080 | 10080 | 0 | 1e-6 |
+| `server.udp UDP.Traffic Received (Bytes/Sec)` | 10080 | 10080 | 10080 | 0 | 1e-6 |
+| `client.tpal UDP.Session Send Rate (bytes/sec)` | 10000 | 10000 | 10000 | 0 | 1e-6 |
+
+Six of the nine are *exactly* equal as doubles on all three sides. The two delays differ from the
+closed form by 5.3e-15 s on the reference side and by 0 on ours, which is the double-grid artefact
+the band was sized for before any of this was captured: the reference's own samples inside the
+window take seven distinct values spanning 1.4e-14 s, which is `ulp(100 s)`, and the band is
+`2 * ulp(duration_s)` = 3e-14 s. Standard deviation is **0 on every statistic on both sides** over
+the ten seeds, so the comparison takes the harness's exact branch rather than a statistical test:
+at a deterministic operating point an interval test has nothing to work with and the question is
+only whether the two numbers differ by more than the band.
+
+Nothing was tuned to reach this. The one thing that changed on our side between the first capture
+and this one is nothing at all: our nine numbers are the same as they were before the reference
+side existed (the commit that added the case recorded them), and the reference side changed once,
+for the reason in the next section.
+
+### The one parameter the capture itself forced: the router's routing protocol
+
+MEASURED, in the first complete ten-seed capture: the reference's router runs its default dynamic
+routing protocol, and the protocol's updates travel to the hosts over UDP. The host's UDP module
+counts a received datagram **before** it checks whether anything is bound to the port, so each
+update is counted and then discarded with a log entry. Over the window exactly one such update
+landed, in all ten seeds alike at t = 38.272326959878278 s, and it moved one compared statistic:
+
+```
+server.udp UDP.Traffic Received (Bytes/Sec)   10080.577777777778   instead of   10080
+                                              = (900 * 1008 + 52) / 90
+```
+
+52 bytes = a 44-byte routing update plus the 8-byte UDP header. The other eight statistics were
+untouched: the datagram never reaches an application, so the application and TPAL statistics do not
+see it, and the client sends nothing extra.
+
+Our scenario has **no dynamic routing protocol at all** - the router has both subnets directly
+connected and the hosts reach each other through their default route - so the two scenarios did not
+correspond on this parameter, and the 0.5778 bytes/s was a scenario difference pretending to be a
+model difference. The capture therefore passes `-"IP Dynamic Routing Protocol" None` to every run,
+which is recorded in the `meta command` line of `opnet.ref`. Measured: both `None` and `BGP` leave
+the statistic carrying nothing but the application's own 1008-byte datagrams (`BGP` because an
+unconfigured BGP has no neighbour to talk to); `None` is the one used. The run also loses a second
+artefact with it - with the routing protocol on, the FIRST frame of the stream (at t = 0.50063 s,
+inside the warm-up) was delayed 10.4 us more than every other frame, and without it every frame in
+the whole 100 s run has the same delay.
+
+Both numbers are kept: `~/netlab-oracles/opnet/ema/refroot/udp-app-throughput/staging-ripdefault/`
+is the ten-seed capture WITH the default routing protocol, so the 0.5778 bytes/s can be reproduced
+without a VM, and the decision can be re-examined without taking anyone's word for it.
+
+### What the capture confirmed about the layers underneath, independently
+
+Two facts our own modules already implement turned up as measurements of the reference, which makes
+them confirmations rather than assumptions:
+
+* **a short datagram is padded to the 64-byte minimum Ethernet frame, and the preamble is outside
+  that minimum.** The video application's SETUP packet is 8 bytes of payload, so 8 + 8 + 20 = 36
+  bytes = 496 bits with the 208-bit MAC overhead - under the minimum. Its measured TPAL session
+  delay is 0.00023151999999993 s, and `2 * (576/1e8 + 1e-4) + 1/50000 = 0.00023152`: 576 bits, i.e.
+  the 512-bit minimum frame plus the 64-bit preamble. `netlab::ethernet::kMinFrameTotal` is 576 and
+  `pad_to_minimum` pads to it.
+* **the reference's UDP counts a received datagram before the port lookup.** Our `udp` module
+  writes `UDP.Traffic Received (Packets/Sec)` and `(Bytes/Sec)` at the top of its ARRIVE path and
+  only then looks the port up (`sim/modules/udp/src/udp.cpp`), which is what the discarded routing
+  updates show the reference doing too.
+
+### Capture hygiene
+
+`nludp_capture.sh clean` deletes the ten result containers, their logs and their log directories
+from the model directory, which is the only directory the simulator searches and is shared with
+every other agent in the VM. Every file this case creates there - the EMA source `NLUDPmk.em.c`,
+the scenario `NLUDP-vconf.*`, the probe list, the capture batch `NLUDPcap.bat` and the containers
+`NLUDPs<seed>.*` - starts with `NLUDP`.
 
 ### What the first run of the reference scenario measured (2026-12-10)
 
