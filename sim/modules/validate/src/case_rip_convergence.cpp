@@ -1,0 +1,522 @@
+#include "case_rip_convergence.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "netlab/ip/config.hpp"
+#include "netlab/ip/fib.hpp"
+#include "netlab/ip/module_data.hpp"
+#include "netlab/ip/processes.hpp"
+#include "netlab/ip/types.hpp"
+#include "netlab/netaddr/ipv4.hpp"
+#include "netlab/process/module.hpp"
+#include "netlab/results/writer.hpp"
+#include "netlab/rip/attributes.hpp"
+#include "netlab/rip/constants.hpp"
+#include "netlab/rip/rip_v3.hpp"
+#include "netlab/udp/constants.hpp"
+#include "netlab/udp/udp.hpp"
+
+namespace netlab::validate {
+namespace {
+
+// ---- the shape of the topology -----------------------------------------------------------------
+// R routers r0..r(R-1) in a line. Link k (1-based, k = 1..R-1) joins r(k-1) and r(k) and carries
+// the prefix 192.0.k.0/24; r(k-1) sits at 192.0.k.1 on its interface named IF1 and r(k) at
+// 192.0.k.2 on its interface named IF0. The two end routers therefore have one IP interface each
+// (named IF1 on r0, IF0 on the last) and the inner ones two. The NAMES are the reference node
+// model's own interface names, so that a route's outgoing interface needs no translation table;
+// the INDEX of an interface in our own configuration is its position in the list, which is 0 on
+// r0 even though that interface is called IF1.
+
+// Which position in router `router`'s interface list faces router+1 (its "right" interface).
+std::size_t right_index(std::size_t router) { return router == 0 ? 0 : 1; }
+// ... and which faces router-1. Only used for router >= 1, where it is always 0.
+constexpr std::size_t kLeftIndex = 0;
+
+// The links router `router` touches, in ascending order; returns how many there are (1 or 2).
+std::size_t links_of(std::size_t routers, std::size_t router, std::size_t out[2]) {
+    std::size_t n = 0;
+    if (router >= 1) out[n++] = router;                    // the link on its left
+    if (router + 1 <= routers - 1) out[n++] = router + 1;  // the link on its right
+    return n;
+}
+
+std::string dotted(std::size_t link, unsigned host) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "192.0.%zu.%u", link, host);
+    return std::string(buf);
+}
+
+// One message carrying `entries` route entries: 32 bits of header plus 160 bits per entry
+// (sim/docs/spec-rip.md 6.1), which is exactly what `RIP.Traffic Sent (bits/sec)` records.
+double message_bits(std::size_t entries) { return 32.0 + 160.0 * static_cast<double>(entries); }
+
+// Local copies of the two StatTarget builders cases.cpp uses. They are three lines each and
+// duplicating them keeps this case's footprint in cases.cpp down to the single registration line
+// the branch is allowed to add there.
+StatTarget stat(std::string owner, std::string name, Reduction red, std::string title, std::string unit,
+                EquivalenceBand band, std::string opnet_pattern, std::string comment) {
+    StatTarget t;
+    t.key = StatKey{std::move(owner), std::move(name), red};
+    t.title = std::move(title);
+    t.unit = std::move(unit);
+    t.band = band;
+    t.opnet_pattern = std::move(opnet_pattern);
+    t.comment = std::move(comment);
+    return t;
+}
+
+StatTarget derived_stat(std::string owner, std::string name, Reduction red, std::string title,
+                        std::string unit, EquivalenceBand band, std::string comment) {
+    StatTarget t = stat(std::move(owner), std::move(name), red, std::move(title), std::move(unit), band,
+                        {}, std::move(comment));
+    t.derived = true;
+    return t;
+}
+
+}  // namespace
+
+// ---- the arithmetic the case and its tests share -----------------------------------------------
+
+std::string rip_link_prefix(std::size_t link) { return dotted(link, 0) + "/24"; }
+
+std::string rip_fib_metric_key(std::size_t router, std::size_t link, bool pre_break) {
+    return "r" + std::to_string(router) + ".ip|Harness.FIB metric " + rip_link_prefix(link) + " (" +
+           (pre_break ? "pre-break" : "post-break") + ")|last";
+}
+
+double rip_metric_pre_break(std::size_t routers, std::size_t router, std::size_t link) {
+    if (link < 1 || link > routers - 1) return kRipAbsentMetric;
+    // Directly connected on the two routers the link joins, otherwise the hop distance to the
+    // nearer of the two.
+    if (router == link - 1 || router == link) return 0.0;
+    if (router < link - 1) return static_cast<double>(link - 1 - router);
+    return static_cast<double>(router - link);
+}
+
+double rip_metric_post_break(std::size_t routers, std::size_t router, std::size_t link,
+                             std::size_t broken) {
+    if (link < 1 || link > routers - 1) return kRipAbsentMetric;
+    // The broken link's own prefix: its connected route leaves the forwarding table on both of
+    // its routers (the interface is down), and every learned copy of it is poisoned and flushed.
+    if (link == broken) return kRipAbsentMetric;
+    // Routers 0..broken-1 end up on one side of the break, broken..R-1 on the other.
+    const bool router_left = router < broken;
+    const bool link_left = link < broken;
+    if (router_left != link_left) return kRipAbsentMetric;  // across the partition: unreachable
+    return rip_metric_pre_break(routers, router, link);     // inside one side: unchanged
+}
+
+std::size_t rip_table_entries_post_break(std::size_t routers, std::size_t router, std::size_t broken) {
+    std::size_t conn[2];
+    const std::size_t nconn = links_of(routers, router, conn);
+    // A connected entry always stays in the RIP route table: metric 0, or metric 16 when it is
+    // the broken link's own, which `rip_link_fail` poisons without scheduling a flush timer
+    // (spec-rip.md 13.3). Either way it occupies a slot in every message.
+    std::size_t n = nconn;
+    for (std::size_t link = 1; link <= routers - 1; ++link) {
+        bool connected = false;
+        for (std::size_t i = 0; i < nconn; ++i)
+            if (conn[i] == link) connected = true;
+        if (connected) continue;
+        if (rip_metric_post_break(routers, router, link, broken) != kRipAbsentMetric) ++n;
+    }
+    return n;
+}
+
+std::size_t rip_active_interfaces(std::size_t routers, std::size_t router) {
+    std::size_t conn[2];
+    return links_of(routers, router, conn);
+}
+
+std::size_t rip_live_interfaces(std::size_t routers, std::size_t router, std::size_t broken) {
+    std::size_t conn[2];
+    const std::size_t n = links_of(routers, router, conn);
+    std::size_t live = 0;
+    for (std::size_t i = 0; i < n; ++i)
+        if (conn[i] != broken) ++live;
+    return live;
+}
+
+double rip_round_bits_sent(std::size_t routers, std::size_t broken) {
+    double bits = 0;
+    for (std::size_t i = 0; i < routers; ++i)
+        bits += static_cast<double>(rip_active_interfaces(routers, i)) *
+                message_bits(rip_table_entries_post_break(routers, i, broken));
+    return bits;
+}
+
+double rip_round_bits_received(std::size_t routers, std::size_t broken) {
+    double bits = 0;
+    for (std::size_t link = 1; link <= routers - 1; ++link) {
+        if (link == broken) continue;  // nothing crosses the broken link
+        bits += message_bits(rip_table_entries_post_break(routers, link - 1, broken));
+        bits += message_bits(rip_table_entries_post_break(routers, link, broken));
+    }
+    return bits;
+}
+
+// ================================================================================================
+// The runner
+// ================================================================================================
+namespace {
+
+process::ObjId add_proc(process::Network& net, process::ObjId node, const std::string& name,
+                        std::string_view model) {
+    process::ModuleAttrs a;
+    a.process_model = std::string(model);
+    return net.add_module(node, name, process::ModuleKind::Processor, a).value_or(process::kInvalidObjId);
+}
+
+void join(process::Network& net, process::ObjId a, process::ObjId b, std::int32_t a_out,
+          std::int32_t b_in, std::int32_t b_out, std::int32_t a_in) {
+    (void)net.add_stream(a, b, process::StreamAttrs{a_out, b_in, SimTime{}, process::IntrptMethod::Scheduled});
+    (void)net.add_stream(b, a, process::StreamAttrs{b_out, a_in, SimTime{}, process::IntrptMethod::Scheduled});
+}
+
+ip::IfaceConfig rip_iface(const std::string& name, const std::string& address, unsigned len) {
+    ip::IfaceConfig f;
+    f.name = name;
+    f.address = address;
+    const auto a = netaddr::Ipv4Address::parse(address);
+    f.subnet_mask = netaddr::Ipv4Prefix{a.value_or(netaddr::Ipv4Address{}), len}.mask().to_string();
+    f.routing_protocols = ip::rte_proto_bit::rip;
+    f.mtu = 1500;
+    return f;
+}
+
+// The metric router `ip_module` holds for each link prefix, or kRipAbsentMetric. Index `link` of
+// the returned vector is link `link`; index 0 is unused.
+std::vector<double> fib_metrics(process::Network& net, process::ObjId ip_module, std::size_t routers) {
+    std::vector<double> out(routers, kRipAbsentMetric);
+    const process::ProcessorModule* m = net.module(ip_module);
+    if (m == nullptr) return out;
+    const auto* md = static_cast<const ip::ModuleData*>(m->modmem());
+    if (md == nullptr) return out;
+    for (std::size_t link = 1; link <= routers - 1; ++link) {
+        const auto prefix = netaddr::Ipv4Prefix::parse(rip_link_prefix(link));
+        if (!prefix) continue;
+        const ip::RouteEntry* e = md->fib.find(*prefix);
+        if (e == nullptr || e->hops.empty()) continue;
+        // The forwarding table keeps the owning protocol's own metric on the next hop, which is
+        // the number the reference's `Metric` column shows: 0 for a connected route, the RIP hop
+        // count for a learned one.
+        out[link] = e->hops.front().metric;
+    }
+    return out;
+}
+
+}  // namespace
+
+Result<RunOutcome> run_rip_convergence(const RunRequest& rq) {
+    const ValidationCase& c = *rq.kase;
+    const double routers_d = param_or(c.model.params, "routers", 5);
+    if (!(routers_d >= 3 && routers_d <= 12))
+        return fail(Errc::InvalidArgument, "parameter 'routers' must be in [3, 12]");
+    const auto routers = static_cast<std::size_t>(routers_d);
+    const double broken_d = param_or(c.model.params, "break_link", 2);
+    if (!(broken_d >= 1 && broken_d <= routers_d - 1))
+        return fail(Errc::InvalidArgument, "parameter 'break_link' is not one of the links");
+    const auto broken = static_cast<std::size_t>(broken_d);
+    const double break_time = param_or(c.model.params, "break_time_s", 60.0);
+    const double snapshot = param_or(c.model.params, "snapshot_s", 50.0);
+    const double update_interval = param_or(c.model.params, "update_interval_s", 30.0);
+    if (!(snapshot > 0 && snapshot < break_time))
+        return fail(Errc::InvalidArgument, "'snapshot_s' must fall between 0 and 'break_time_s'");
+    if (!(break_time < c.warmup_s))
+        return fail(Errc::InvalidArgument,
+                    "'break_time_s' must fall before the warm-up ends, so that the measurement "
+                    "window sees the post-break steady state only");
+
+    process::Network net({.seed = rq.seed, .partitions = 1, .threads = rq.threads});
+    ip::register_models(net);
+    rip::register_models(net);
+    (void)net.models().add<udp::UdpProcess>(std::string(udp::kUdpModel));
+    // The two simulation attributes `rip_v3` declares, then the one change this case makes to
+    // them: simulation efficiency OFF, so that the route timers run and the regular-update chain
+    // does not stop at 65 s. Everything else is the reference model's shipped default.
+    rip::apply_sim_attr_defaults(net);
+    rip::disable_sim_efficiency(net);
+
+    std::vector<process::ObjId> ip_mod;
+    for (std::size_t i = 0; i < routers; ++i) {
+        ip::NodeIpConfig ipcfg;
+        ipcfg.gateway = true;
+        if (i >= 1) ipcfg.interfaces.push_back(rip_iface("IF0", dotted(i, 2), 24));
+        if (i + 1 <= routers - 1) ipcfg.interfaces.push_back(rip_iface("IF1", dotted(i + 1, 1), 24));
+        ipcfg.loopbacks.push_back(ip::default_loopback());
+        ipcfg.processing.forwarding_rate = -1;  // Efficiency Mode: no CPU delay
+        ipcfg.multipath_threshold = -1;
+
+        rip::RipConfig ripcfg;
+        ripcfg.processes.front().timers.update_interval = update_interval;
+        for (const ip::IfaceConfig& f : ipcfg.interfaces) {
+            rip::IfaceRowConfig row;
+            row.name = f.name;
+            row.status = true;
+            ripcfg.interfaces.push_back(row);
+        }
+
+        const auto node = net.add_node("r" + std::to_string(i), 0);
+        if (!node) return fail(Errc::Run, "cannot create the RIP routers");
+        // Creation order is part of the node model: a module's events at one instant are ordered
+        // by objid, so `udp` must exist before `ip` for UDP's own initialisation to run before
+        // IP's wake-up phases reach RIP (sim/docs/rip.md, "Two facts about the harness").
+        const auto rip_m = add_proc(net, *node, "rip", rip::kModelRipV3);
+        const auto udp_m = add_proc(net, *node, "udp", udp::kUdpModel);
+        const auto encap = add_proc(net, *node, "ip_encap", ip::kModelEncap);
+        const auto ip_m = add_proc(net, *node, "ip", ip::kModelDispatch);
+        if (rip_m == process::kInvalidObjId || udp_m == process::kInvalidObjId ||
+            encap == process::kInvalidObjId || ip_m == process::kInvalidObjId)
+            return fail(Errc::Run, "cannot create a RIP router's modules");
+        join(net, rip_m, udp_m, 0, 0, 0, 0);
+        join(net, udp_m, encap, 1, 0, 0, 1);
+        join(net, encap, ip_m, 1, 0, 0, 1);
+        ip::apply_config(net, ip_m, ipcfg);
+        rip::apply_config(net, rip_m, ripcfg);
+        ip_mod.push_back(ip_m);
+    }
+
+    // The links: one stream pair per direction between two `ip` modules, with the interface index
+    // carried on the stream exactly as sim/modules/ip's own harness does it.
+    for (std::size_t i = 0; i + 1 < routers; ++i) {
+        const auto a_if = static_cast<std::int32_t>(right_index(i));
+        const auto b_if = static_cast<std::int32_t>(kLeftIndex);
+        auto s1 = net.add_stream(
+            ip_mod[i], ip_mod[i + 1],
+            process::StreamAttrs{a_if + 1, b_if + 1, SimTime{}, process::IntrptMethod::Scheduled});
+        auto s2 = net.add_stream(
+            ip_mod[i + 1], ip_mod[i],
+            process::StreamAttrs{b_if + 1, a_if + 1, SimTime{}, process::IntrptMethod::Scheduled});
+        if (!s1 || !s2) return fail(Errc::Run, "cannot connect two RIP routers");
+        net.set_attr(*s1, "ip addr index", process::AttrValue{static_cast<std::int64_t>(a_if)});
+        net.set_attr(*s2, "ip addr index", process::AttrValue{static_cast<std::int64_t>(b_if)});
+        net.set_attr(*s1, "ip addr index dest", process::AttrValue{static_cast<std::int64_t>(b_if)});
+        net.set_attr(*s2, "ip addr index dest", process::AttrValue{static_cast<std::int64_t>(a_if)});
+    }
+
+    // The break: both routers of the link see their interface go down at the same instant, which
+    // is what a duplex link failure is on the reference side.
+    const std::size_t left = broken - 1;
+    if (!ip::post_iface_event(net, ip_mod[left], static_cast<std::int32_t>(right_index(left)), true,
+                              SimTime::from_seconds(break_time)))
+        return fail(Errc::Run, "cannot schedule the link failure on the left router");
+    if (!ip::post_iface_event(net, ip_mod[broken], static_cast<std::int32_t>(kLeftIndex), true,
+                              SimTime::from_seconds(break_time)))
+        return fail(Errc::Run, "cannot schedule the link failure on the right router");
+
+    // Run in two stages so that the pre-break converged table can be read at `snapshot_s`. The
+    // second stage continues the same run: nothing is restarted and no statistic is disturbed.
+    if (auto r = net.run_until(SimTime::from_seconds(snapshot), false); !r)
+        return fail(Errc::Run, "the RIP run was refused by the engine before the snapshot");
+    std::vector<std::vector<double>> pre(routers);
+    for (std::size_t i = 0; i < routers; ++i) pre[i] = fib_metrics(net, ip_mod[i], routers);
+
+    if (auto r = net.run_until(SimTime::from_seconds(c.duration_s), true); !r)
+        return fail(Errc::Run, "the RIP run was refused by the engine");
+    const auto errors = net.errors();
+    if (!errors.empty())
+        return fail(Errc::Run, "the RIP run reported an error: " + errors.front().message);
+
+    std::vector<std::vector<double>> post(routers);
+    for (std::size_t i = 0; i < routers; ++i) post[i] = fib_metrics(net, ip_mod[i], routers);
+
+    auto w = make_run_writer(rq);
+    if (!w) return std::unexpected(w.error());
+    if (auto r = net.write_results(*w); !r)
+        return fail(Errc::Io, "writing results failed: " + r.error().message);
+    if (auto r = w->close(); !r)
+        return fail(Errc::Io, "closing the run directory failed: " + r.error().message);
+
+    RunOutcome out;
+    out.seed = rq.seed;
+    out.dir = rq.out_dir;
+    out.events = net.sim().events_executed();
+    // A line of routers joined by zero-delay streams has no lookahead between neighbours, so the
+    // model occupies one partition however many are requested.
+    out.partitions = 1;
+    out.threads = rq.threads == 0 ? 1u : rq.threads;
+    for (std::size_t i = 0; i < routers; ++i)
+        for (std::size_t link = 1; link <= routers - 1; ++link) {
+            out.derived[rip_fib_metric_key(i, link, true)] = pre[i][link];
+            out.derived[rip_fib_metric_key(i, link, false)] = post[i][link];
+        }
+    return out;
+}
+
+// ================================================================================================
+// The case
+// ================================================================================================
+ValidationCase rip_convergence_case() {
+    ValidationCase c;
+    c.id = "rip-convergence";
+    c.title = "RIP on a line of routers: converged tables, re-convergence and update traffic";
+    c.description =
+        "Five pure serial routers in a line, RIP running on every connected interface with the "
+        "reference model's own defaults (Version 1, split horizon with poison reverse, cost 1, "
+        "update interval 30 s, start time uniform(5, 10) s, triggered-update delay uniform(1, 5) "
+        "s), and simulation efficiency DISABLED so that the update chain and the route timers run "
+        "for the whole run. Link 2 - the one between r1 and r2 - is broken at 60 s, which "
+        "partitions the line; the break propagates by triggered updates and poisoned routes, and "
+        "the measurement window sees the post-break steady state only. What is compared: the "
+        "converged forwarding table of every router BEFORE the break (one hop count per prefix, "
+        "which must agree exactly) and AFTER it, the steady-state RIP traffic the network "
+        "generates and the part of it that is delivered, and the number of update messages three "
+        "routers send and two receive. The traffic numbers are exact rather than statistical: in "
+        "steady state each router sends one message per active interface every update interval, "
+        "and under split horizon with poison reverse that message carries every entry of its "
+        "route table, so the bits per round are a closed form of the converged tables. The random "
+        "start times decide only WHERE in the window each round falls, not how many there are - "
+        "the window is a whole number of update intervals.";
+    c.model.kind = ModelKind::Builtin;
+    c.model.builder = "rip-convergence";
+    // Every parameter and why it has this value: sim/validation/cases/rip-convergence.md.
+    c.model.params = {{"routers", 5.0},
+                      {"break_link", 2.0},
+                      {"break_time_s", 60.0},
+                      {"snapshot_s", 50.0},
+                      {"update_interval_s", 30.0},
+                      {"link_rate_bps", 44736000.0},
+                      {"link_delay_s", 0.0}};
+    // Twenty widely separated seeds. The compared numbers are exact (every seed gives the same
+    // answer on each side), so the seeds prove that rather than average anything - but WHEN the
+    // scenario converges is random, so a list this long is also what makes the claim "no seed
+    // reaches a different converged table" worth making.
+    c.seeds = {1,     9001,  17001,  25001,  33001,  41001,  49001,  57001,  65001,  73001,
+               81001, 89001, 97001,  105001, 113001, 121001, 129001, 137001, 145001, 153001};
+    // The window is six whole update intervals and neither edge can fall on an update instant:
+    // the instants are start_i + 30k with start_i drawn from a continuous uniform(5, 10), so a
+    // coincidence has probability zero - and the 5 ms offset keeps both edges off the whole
+    // seconds a reference clock's own drift is most likely to straddle (step 4 of "adding a case"
+    // in sim/docs/validation.md).
+    c.warmup_s = 150.005;
+    c.duration_s = 330.005;
+    c.partitions = 1;
+    c.threads = 1;
+
+    constexpr std::size_t routers = 5, broken = 2;
+    const double window = c.duration_s - c.warmup_s;
+    const double rounds = window / 30.0;  // exactly 6
+
+    char buf[768];
+    std::snprintf(buf, sizeof buf,
+                  "exact: %.17g bits per update round over the whole network, %g rounds in the "
+                  "%.17g s window, so %.17g bits/s. One message per active interface per round, "
+                  "32 + 160 x (route table entries) bits each. A FAILED interface still sources "
+                  "its message: rip_link_fail poisons the routes learned on it and leaves its "
+                  "operational mode Active (spec-rip.md 13.3), which is why the sent figure "
+                  "exceeds the delivered one.",
+                  rip_round_bits_sent(routers, broken), rounds, window,
+                  rip_round_bits_sent(routers, broken) * rounds / window);
+    c.stats.push_back(stat("(global)", "RIP.Traffic Sent (bits/sec)", Reduction::SumPerTime,
+                           "RIP traffic sent", "bits/sec",
+                           EquivalenceBand{.absolute = 1e-9, .relative = 1e-12},
+                           "RIP.Traffic Sent (bits/sec)", buf));
+    std::snprintf(buf, sizeof buf,
+                  "exact: %.17g bits per update round delivered, %g rounds in the %.17g s window, "
+                  "so %.17g bits/s. The difference from the sent figure is what the two "
+                  "interfaces of the broken link keep putting on a dead wire.",
+                  rip_round_bits_received(routers, broken), rounds, window,
+                  rip_round_bits_received(routers, broken) * rounds / window);
+    c.stats.push_back(stat("(global)", "RIP.Traffic Received (bits/sec)", Reduction::SumPerTime,
+                           "RIP traffic received", "bits/sec",
+                           EquivalenceBand{.absolute = 1e-9, .relative = 1e-12},
+                           "RIP.Traffic Received (bits/sec)", buf));
+
+    // Per-router message counts. `Sum` and not `Count`: the statistic is written as 1.0 followed
+    // by 0.0 at the same instant (the impulse convention of sim/docs/ip.md), so the sum is the
+    // number of messages while the sample count is twice it.
+    for (std::size_t i : {std::size_t{0}, std::size_t{1}, std::size_t{3}}) {
+        std::snprintf(buf, sizeof buf,
+                      "exact: %zu active interfaces x %g rounds = %g messages.%s",
+                      rip_active_interfaces(routers, i), rounds,
+                      static_cast<double>(rip_active_interfaces(routers, i)) * rounds,
+                      i == broken - 1 ? " r1 owns one end of the broken link, so this number is "
+                                        "the case's test of what a failed interface does: it "
+                                        "keeps sourcing updates onto a dead wire."
+                                      : "");
+        c.stats.push_back(stat("r" + std::to_string(i) + ".rip", "RIP.Traffic Sent (packets/sec)",
+                               Reduction::Sum, "messages sent by r" + std::to_string(i), "messages",
+                               EquivalenceBand{.absolute = 1e-9},
+                               "...net.r" + std::to_string(i) + ".rip.RIP.Traffic Sent (packets/sec)",
+                               buf));
+    }
+    for (std::size_t i : {std::size_t{0}, std::size_t{4}}) {
+        std::snprintf(buf, sizeof buf,
+                      "exact: %zu interfaces that still carry traffic x %g rounds = %g messages.",
+                      rip_live_interfaces(routers, i, broken), rounds,
+                      static_cast<double>(rip_live_interfaces(routers, i, broken)) * rounds);
+        c.stats.push_back(
+            stat("r" + std::to_string(i) + ".rip", "RIP.Traffic Received (packets/sec)",
+                 Reduction::Sum, "messages received by r" + std::to_string(i), "messages",
+                 EquivalenceBand{.absolute = 1e-9},
+                 "...net.r" + std::to_string(i) + ".rip.RIP.Traffic Received (packets/sec)", buf));
+    }
+
+    // The routing tables. One derived number per (router, prefix) per snapshot: the metric the
+    // router's forwarding table holds, or -1 when it holds no route for the prefix. This is the
+    // comparison the case exists for - a hop count is an integer and has to agree exactly - and
+    // it is `derived` because no statistic of any module publishes a route's metric. On the
+    // reference side the same numbers come out of the OT report the run writes when the
+    // simulation attribute "IP Routing Table Export/Import" is 1, not out of a vector probe.
+    for (bool pre : {true, false})
+        for (std::size_t i = 0; i < routers; ++i)
+            for (std::size_t link = 1; link <= routers - 1; ++link) {
+                const double expect = pre ? rip_metric_pre_break(routers, i, link)
+                                          : rip_metric_post_break(routers, i, link, broken);
+                std::string what;
+                if (expect == kRipAbsentMetric)
+                    what = "no route";
+                else if (expect == 0.0)
+                    what = "0 (directly connected)";
+                else
+                    what = "metric " + std::to_string(static_cast<int>(expect));
+                std::snprintf(buf, sizeof buf,
+                              "exact: %s. Read out of r%zu's forwarding table %s; -1 means the "
+                              "table holds no route for the prefix, which is what a partitioned "
+                              "line, a poisoned-and-flushed route and a failed interface's own "
+                              "connected route all come to.",
+                              what.c_str(), i,
+                              pre ? "at 50 s, after the initial convergence and before the break"
+                                  : "at the end of the run, after the re-convergence");
+                c.stats.push_back(derived_stat(
+                    "r" + std::to_string(i) + ".ip",
+                    "Harness.FIB metric " + rip_link_prefix(link) + " (" +
+                        (pre ? "pre-break" : "post-break") + ")",
+                    Reduction::Last,
+                    std::string(pre ? "pre " : "post ") + "r" + std::to_string(i) + " -> " +
+                        rip_link_prefix(link),
+                    "hops", EquivalenceBand{.absolute = 1e-9}, buf));
+            }
+
+    c.opnet_scenario = "NLRIP5";
+    c.opnet_probe = "NLRIP5";
+    c.opnet_record_gstats = false;
+    c.opnet_note =
+        "The reference scenario is built by an EMA program, not in the GUI: `nlrip.em.c` under "
+        "~/netlab-oracles/opnet/ema/ writes NLRIP5.nt.m and NLRIP5.pb.m into the model directory. "
+        "What it builds: a fixed subnet 'net' holding five `slip8_gtwy_adv` routers r0..r4 joined "
+        "by four `PPP_DS3` duplex point-to-point links l0..l3 (l<i> joins r<i>'s interface IF1 to "
+        "r<i+1>'s IF0, i.e. the transmitter/receiver pair pt_1_0/pr_1_0 to pt_0_0/pr_0_0), each "
+        "link with an explicit data rate of 44736000 bit/s and an explicit propagation delay of "
+        "0, plus one 'Failure Recovery' controller node whose Link Failure/Recovery Specification "
+        "fails l1 at 60 s. NOTHING on the routers is configured: every RIP and IP attribute is a "
+        "shipped default, which is the point - the netlab side sets those same defaults "
+        "explicitly. The addresses are the ones the reference's IP auto-addressing assigns, "
+        "192.0.<k>.0/24 per link in link-creation order, and the netlab side uses the same ones "
+        "so that a prefix names the same link on both sides. Two preferences must be passed to "
+        "the batch runner: -\"RIP Sim Efficiency\" 0, without which the update chain stops at "
+        "65 s, and -\"IP Routing Table Export/Import\" 1, which makes every router export its "
+        "forwarding table to the OT report file at the end of the simulation - that file, "
+        "converted with op_res_to_xml, is where the reference's routing tables, their metrics and "
+        "their insert times come from. The six vector statistics come through the probe route "
+        "(-probe NLRIP5) with capture mode \"normal\" on every probe.";
+    return c;
+}
+
+}  // namespace netlab::validate

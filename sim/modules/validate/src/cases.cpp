@@ -4,6 +4,8 @@
 
 #include "netlab/validate/case.hpp"
 
+#include "case_rip_convergence.hpp"
+
 namespace netlab::validate {
 namespace {
 
@@ -438,6 +440,7 @@ CaseCatalogue builtin_cases() {
     (void)cat.add(eth_coax_bus());
     (void)cat.add(ip_forward_chain());
     (void)cat.add(tcp_transfer());
+    (void)cat.add(rip_convergence_case());
     return cat;
 }
 

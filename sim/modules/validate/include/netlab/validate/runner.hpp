@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "netlab/results/writer.hpp"
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/reference.hpp"
 #include "netlab/validate/stats.hpp"
@@ -55,6 +56,11 @@ struct RunOutcome {
 };
 
 using CaseRunner = std::function<Result<RunOutcome>(const RunRequest&)>;
+
+// Creates `rq.out_dir` and the results writer the harness will read back: meta.bin carries the
+// seed and a digest of the run configuration. Exposed because a case whose runner lives in its
+// own translation unit has to leave exactly the same run directory as the built-in ones.
+Result<results::RunWriter> make_run_writer(const RunRequest& rq);
 
 class RunnerRegistry {
 public:

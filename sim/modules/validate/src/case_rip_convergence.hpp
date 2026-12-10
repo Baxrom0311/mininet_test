@@ -1,0 +1,66 @@
+#pragma once
+// The `rip-convergence` validation case and its runner, in their own translation unit.
+//
+// Several branches add cases at the same time, so this case keeps its definition out of
+// `cases.cpp` (which gains exactly one line) and out of `runner.cpp` (which gains exactly one
+// registration line). Everything else about the case - the topology, the addressing, the
+// statistics, the derived routing-table numbers - lives here.
+//
+// What the case is, in one paragraph: five pure serial routers in a line, RIP on every connected
+// interface with the reference model's own defaults, one link broken mid-run, and the converged
+// routing tables plus the steady-state RIP traffic compared against the same scenario in the
+// reference simulator. See `sim/validation/cases/rip-convergence.md`.
+#include "netlab/validate/case.hpp"
+#include "netlab/validate/runner.hpp"
+
+namespace netlab::validate {
+
+// The case definition (added to builtin_cases()).
+ValidationCase rip_convergence_case();
+
+// The runner (registered in builtin_runners() under the name "rip-convergence").
+Result<RunOutcome> run_rip_convergence(const RunRequest& rq);
+
+// ---- the arithmetic the case and its tests share -----------------------------------------------
+// Kept out of the case body so that `tests/test_cases.cpp` can recompute every declared number
+// from the parameters instead of trusting the reference file (the rule section 4 of
+// sim/docs/validation.md states for every analytic reference).
+
+// The statistic key of a derived routing-table number: the FIB metric router `r` holds for the
+// prefix of link `link` (1-based, as the addressing names it), in the pre-break snapshot or in
+// the post-break final table. Absent routes are reported as kRipAbsentMetric.
+std::string rip_fib_metric_key(std::size_t router, std::size_t link, bool pre_break);
+// The dotted prefix of link `link` (1-based): 192.0.<link>.0/24.
+std::string rip_link_prefix(std::size_t link);
+
+// What a missing route reads as. It has to be a number, because the harness compares numbers, and
+// it has to be outside the metric range 0..15 so that "no route" can never be confused with a
+// real metric. -1 is what the reference's own `Metric` column can never hold.
+inline constexpr double kRipAbsentMetric = -1.0;
+
+// Closed form for the metric of the link-`link` prefix at router `router` in a line of `routers`
+// routers, before the break: 0 on the two routers the link joins, otherwise the hop distance.
+// Returns kRipAbsentMetric when the prefix is unreachable (which cannot happen pre-break).
+double rip_metric_pre_break(std::size_t routers, std::size_t router, std::size_t link);
+// The same after link `broken` (1-based) has failed, i.e. in the partitioned line. A prefix on
+// the far side of the break, and the broken link's own prefix, are kRipAbsentMetric: the
+// connected route of a failed interface leaves the forwarding table, and a poisoned learned route
+// is flushed.
+double rip_metric_post_break(std::size_t routers, std::size_t router, std::size_t link,
+                             std::size_t broken);
+// Number of RIP route-table entries router `router` holds in the post-break steady state. Under
+// split horizon with poison reverse every entry is advertised (poisoned or not), so this is also
+// the number of route entries in each message the router sends, and the message is
+// 32 + 160 * entries bits (spec-rip.md 6.1).
+std::size_t rip_table_entries_post_break(std::size_t routers, std::size_t router, std::size_t broken);
+// Number of interfaces router `router` sources an update on. A failed interface is NOT excluded:
+// `rip_link_fail` poisons the routes learned on the interface and leaves its operational mode
+// Active, so the router keeps broadcasting on a dead link (spec-rip.md 13.3).
+std::size_t rip_active_interfaces(std::size_t routers, std::size_t router);
+// Number of interfaces router `router` can still RECEIVE an update on after the break.
+std::size_t rip_live_interfaces(std::size_t routers, std::size_t router, std::size_t broken);
+// Bits one update round puts on the wire across the whole network, and bits one round delivers.
+double rip_round_bits_sent(std::size_t routers, std::size_t broken);
+double rip_round_bits_received(std::size_t routers, std::size_t broken);
+
+}  // namespace netlab::validate
