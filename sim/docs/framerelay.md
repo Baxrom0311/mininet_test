@@ -365,9 +365,23 @@ Every figure here came out of a run of this branch's tests; nothing is estimated
 The whole repository's test suite, from this branch, with ASan and UBSan on (the default):
 
 ```
-GCC_RESULT_PLACEHOLDER
-CLANG_RESULT_PLACEHOLDER
+GCC    100% tests passed, 0 tests failed out of 30   Total Test time (real) = 2393.71 sec
+Clang  100% tests passed, 0 tests failed out of 30   Total Test time (real) = 1697.52 sec
 ```
+
+Both from build directories configured and built from scratch on this branch. The wall times are
+not comparable with anything: this machine runs several builds at once and its load average was
+between 13 and 64 while these ran. One earlier GCC run of the same 30 tests reported
+`netlab_validate_case_eth_coax_collisions` as a **timeout at 2400.27 s** against that test's
+2400 s ctest limit, and the run recorded above passed the same test at 2393.69 s. Nothing in this
+module touches `sim/modules/validate`, and the Clang runs passed it at 1697 s and 2327 s — but
+that case is within a second of its limit under load, which is worth someone's attention and is
+not this module's to fix.
+
+The module's own suite was also run with Catch2's `--order rand` under three different seeds: the
+same 80 cases and the same 115 899 assertions pass every time, so no case depends on another's
+state or on a seed.
+
 
 Both builds are warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`.
 A thread-sanitizer build (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`, GCC) builds the module warning-free
