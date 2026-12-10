@@ -55,6 +55,18 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["s0.mac|Ethcoax.Load (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s0.mac|Ethcoax.Transmission Attempts|mean"] = 1.0;
+    } else if (c.id == "eth-coax-collisions") {
+        // ONLY the two offered-load controls have a closed form. The MAC is handed one payload per
+        // generator firing and the generator is Poisson with mean `interval`, so the window's sum
+        // of `Ethcoax.Load (bits/sec)` has expectation payload x window / interval. The four
+        // contention quantities of each segment - the collision count, the carried load, the
+        // attempts per frame and the frame delay - have NO closed form for 1-persistent CSMA/CD
+        // with a Poisson offered process, and a textbook approximation must not be promoted to a
+        // reference here (see sim/validation/cases/eth-coax-collisions.md).
+        const double payload = p.at("payload_bits");
+        const double window = c.duration_s - c.warmup_s;
+        out["a2.mac|Ethcoax.Load (bits/sec)|sum"] = payload * window / p.at("interval_a_s");
+        out["b2.mac|Ethcoax.Load (bits/sec)|sum"] = payload * window / p.at("interval_b_s");
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -85,8 +97,9 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
     const CaseCatalogue cat = builtin_cases();
     std::vector<std::string> ids;
     for (const auto& c : cat.all()) ids.push_back(c.id);
-    CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "ip-forward-chain",
-                                          "mm1-queue", "ptp-link-throughput-delay", "tcp-transfer"});
+    CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "eth-coax-collisions",
+                                          "ip-forward-chain", "mm1-queue", "ptp-link-throughput-delay",
+                                          "tcp-transfer"});
     std::size_t ready = 0, pending = 0;
     for (const auto& c : cat.all()) {
         INFO(c.id);
@@ -124,7 +137,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 4);
+    CHECK(ready == 5);
     CHECK(pending == 2);
     CHECK(cat.find("no-such-case") == nullptr);
 }
@@ -144,8 +157,8 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
             CHECK(c.blocked_by.find("module") != std::string::npos);
         }
     }
-    CHECK(runners.names() ==
-          std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm", "ptp-link"});
+    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "eth-coax-bus", "eth-coax-collisions", "mm1-queue",
+                                                      "nlm", "ptp-link"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -161,7 +174,11 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
         auto bundle = load_reference_bundle(reference_root(), c.id);
         REQUIRE(bundle.has_value());
         REQUIRE(bundle->analytic.has_value());
-        CHECK(expected.size() == c.stats.size());
+        // Usually every statistic of a case has a closed form. `eth-coax-collisions` is the first
+        // one where that is not true and cannot be: four of its five quantities per segment have
+        // no closed form at all, so the rule here is "every closed form a case claims is checked",
+        // with the count pinned per case so a vanished derivation is still noticed.
+        CHECK(expected.size() == (c.id == "eth-coax-collisions" ? std::size_t{2} : c.stats.size()));
         for (const auto& [key, value] : expected) {
             INFO(c.id << " / " << key);
             const ReferenceEntry* e = bundle->analytic->find(key);
@@ -171,7 +188,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 12);
+    CHECK(checked == 14);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",

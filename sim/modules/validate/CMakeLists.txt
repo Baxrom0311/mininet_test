@@ -35,6 +35,7 @@ add_executable(netlab_validate_tests
   tests/test_reference.cpp
   tests/test_opnet_export.cpp
   tests/test_cases.cpp
+  tests/test_case_eth_coax_collisions.cpp
   tests/test_report.cpp
   tests/test_endtoend.cpp
   tests/test_vm.cpp)
