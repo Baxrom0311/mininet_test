@@ -223,7 +223,12 @@ summarisation has its own tests.
 * **`oms_routing_convergence_register` has no equivalent.** The four convergence statistic names are
   registered directly and the two trigger sites of §17.3 are reproduced exactly, but the shared
   convergence machinery OSPF, RIP and BGP will also want belongs in `ip` or a small `oms` module and
-  does not exist yet.
+  does not exist yet. Consequence to know when reading results: the two **Activity** series carry
+  the trigger (1.0 per event) and the two **Duration** series are registered and never written. A
+  Duration sample is the length of a convergence interval, which only that shared machinery
+  delimits; the module used to write the current simulation time into them, which made a named
+  statistic a straight y = x line and would have made a comparison against an OPNET capture
+  meaningless.
 * **Route filters and offset-list access lists are this module's own**, an ordered permit/deny
   prefix list with an implicit deny (`RouteFilter` in `config.hpp`). The routing core's
   `PolicyEngine` owns the full prefix-list and route-map machinery; wiring EIGRP's `Route Filters`,

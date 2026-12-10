@@ -287,9 +287,18 @@ TEST_CASE("21.39 the statistics the node and the AS write", "[eigrp][process][ac
     CHECK(topo.stat_count("A", stat_name::as_rcvd_pkts, 0) == mm->packets_received);
     // The routing-table-size statistic is written whenever a handler changes the tables.
     CHECK_FALSE(topo.stat("A", stat_name::as_table_size, 0).empty());
-    // The convergence statistic was triggered.
+    // The convergence statistic was triggered: the two Activity series carry the trigger itself.
     CHECK(mm->convergence_events > 0);
     CHECK_FALSE(topo.stat("A", stat_name::router_conv_activity).empty());
+    for (const netlab::process::Sample& x : topo.stat("A", stat_name::router_conv_activity)) {
+        CHECK(x.value == 1.0);
+    }
+    // The two Duration series are registered and deliberately never written (spec 17.3): a
+    // sample would be the length of a convergence interval, and only the shared
+    // oms-convergence machinery delimits one. They used to carry the current simulation time,
+    // which made the series a straight y = x line.
+    CHECK(topo.stat("A", stat_name::router_conv_duration).empty());
+    CHECK(topo.stat("A", stat_name::network_conv_duration).empty());
 }
 
 TEST_CASE("an interface takes its configuration row by name, not by position",

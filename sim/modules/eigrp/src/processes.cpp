@@ -935,11 +935,15 @@ void EigrpAs::log(LogKind k, std::string text) {
 void EigrpAs::convergence_event() {
     if (mm_ == nullptr) return;
     ++mm_->convergence_events;
-    const double t = now().seconds();
+    // spec 17.3: EIGRP only signals that its table is about to change; the four series themselves
+    // belong to the shared `oms_routing_convergence` machinery, which decides when a convergence
+    // interval starts and ends. The two Activity series are that signal, so they are written
+    // here. The two Duration series are the *length* of an interval, which nothing in this model
+    // delimits -- writing the current clock into them, as this did, makes the named statistic a
+    // straight y = x line, which is worse than empty for a comparison against a capture. They
+    // stay registered, so the names exist, and unwritten until the shared machinery does.
     (void)op_stat_write(mm_->conv_activity, 1.0);
     (void)op_stat_write(mm_->net_conv_activity, 1.0);
-    (void)op_stat_write(mm_->conv_duration, t);
-    (void)op_stat_write(mm_->net_conv_duration, t);
 }
 
 bool EigrpAs::trace_active(std::string_view label) const {

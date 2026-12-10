@@ -3029,6 +3029,13 @@ That the trigger sits inside `eigrp_messages_to_neighbors_send` means a **query*
 as convergence activity, and a change that produces no message at all does not. Reproduce the call
 sites exactly or the convergence curves will not match. **VERIFIED** `[as.c]`.
 
+*Port:* the two call sites are reproduced and the four names are registered directly, because the
+shared `oms_routing_convergence` module does not exist here. A Duration sample is the *length* of a
+convergence interval, and nothing in this port delimits one, so the two Duration series are
+registered and never written — deliberately empty rather than carrying a number no reader could
+use. The two Activity series carry the trigger itself (1.0 per event), and
+`ModuleMemory::convergence_events` counts them.
+
 ### 17.4 Simulation-report (OT) export
 
 `eigrp_ot_rte_table_export(route_table, iprmd, node_name, code, as_number)` writes the EIGRP route
