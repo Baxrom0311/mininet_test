@@ -166,7 +166,7 @@ routing protocol left on, its updates arrive at a host on a port nothing is boun
 reference's UDP **counts the datagram and then discards it** - the measured
 `UDP.Traffic Received (Bytes/Sec)` carries one 52-byte sample (a 44-byte update plus this header)
 at the instant of the update, followed by the log entry that says it was dropped for having no
-listener. `UdpProcess::handle_from_ip` writes both receive statistics at the top of the ARRIVE path
+listener. `UdpProcess::arrive_enter` writes both receive statistics at the top of the ARRIVE path
 and only then looks the port up, which is the same order. (The compared capture switches that
 routing protocol off, because our scenario has none; see
 `sim/validation/cases/udp-app-throughput.md`.)

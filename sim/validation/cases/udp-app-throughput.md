@@ -312,9 +312,10 @@ hundred conversions in ONE VM batch because the VM is shared with the other agen
 
 Six of the nine are *exactly* equal as doubles on all three sides. The two delays differ from the
 closed form by 5.3e-15 s on the reference side and by 0 on ours, which is the double-grid artefact
-the band was sized for before any of this was captured: the reference's own samples inside the
-window take seven distinct values spanning 1.4e-14 s, which is `ulp(100 s)`, and the band is
-`2 * ulp(duration_s)` = 3e-14 s. Standard deviation is **0 on every statistic on both sides** over
+the band was sized for before any of this was captured: the reference's 900 in-window samples take
+exactly **three** distinct values - 0.00038863999999705 (219 of them), 0.00038864000000416 (320)
+and 0.00038864000001126 (361) - spanning 1.4209987e-14 s, which is `ulp(100 s)` to seven figures,
+and the window mean is their weighted average. The band is `2 * ulp(duration_s)` = 3e-14 s. Standard deviation is **0 on every statistic on both sides** over
 the ten seeds, so the comparison takes the harness's exact branch rather than a statistical test:
 at a deterministic operating point an interval test has nothing to work with and the question is
 only whether the two numbers differ by more than the band.
