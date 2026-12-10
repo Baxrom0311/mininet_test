@@ -193,7 +193,38 @@ here:
   after the upper bound, so a clipped summary covers a window wider by at most one sample at each
   end. On the light segment that is 2 samples in about 5 000 (0.04 %) and on the loaded one 2 in
   about 12 000 (0.02 %) - one to two orders of magnitude below the per-seed spread the bands are
-  sized from, and it does not bias the mean in either direction.
+  sized from, and it does not bias the mean in either direction. The capture itself shows the lower
+  half of this: the probed station's Load series of seed 1 begins at 4.98289 s, the tail of a frame
+  that started before the window.
+* **and the element count is one too many, which biases every `sum` UPWARDS by exactly one mean
+  sample.** MEASURED 2026-12-10 by the audit (section 10), by re-running seed 1 on the reference
+  simulator and exporting the same statistic as a raw series beside the summary: the summary's
+  `# elements` for the probed station's `Load (bits/sec)` is 2958, and the series holds **2957**
+  values plus one trailing row that is the converter's own end-of-vector marker and carries no
+  value. The Sample Mean is the mean of the 2957, so `mean x count` - which is how a `sum` is taken
+  from a summary (`header_value()`) - is high by one mean sample. The exact window sum is
+  11 824 000 bits (1478 frames x 8000) against the 11 827 998.647 in `opnet.ref`. It is a
+  systematic bias, not noise, and it is bounded by `1 / (count - 1)` per statistic:
+
+  | statistic | count | bias on the `sum` | band |
+  |---|---|---|---|
+  | `Load (bits/sec)` 29.7 % | 2958 | +0.0338 % | 2.696 % |
+  | `Traffic Received (bits/sec)` 29.7 % | 3118 | +0.0321 % | 2.981 % |
+  | `Collision Count` 29.7 % | 196 | **+0.513 %** | 7.631 % |
+  | `Load (bits/sec)` 69.2 % | 6912 | +0.0145 % | 1.717 % |
+  | `Traffic Received (bits/sec)` 69.2 % | 7164 | +0.0140 % | 1.855 % |
+  | `Collision Count` 69.2 % | 3766 | +0.0266 % | 3.249 % |
+
+  The `mean` reductions - the attempts per frame and the frame delay - are untouched, because the
+  mean column is the mean of the real samples. No verdict in section 8 moves: the largest of the
+  six is 0.51 % against a 7.6 % band on a comparison that fails by 85 %, and correcting the four
+  passing `sum` numbers downwards moves their differences from -0.257 %, +0.281 %, +0.101 % and
+  +0.201 % to -0.223 %, +0.313 %, +0.116 % and +0.215 %, all still inside their bands. It is left
+  uncorrected rather than patched, because a summary row cannot say whether its count includes the
+  marker - the [10, 20] s export above does NOT include one, its count matching its series exactly
+  - so the only honest fixes are to re-capture these twenty runs with the series route, or to teach
+  the converter's own window to end before the vector does. Recorded as an open item in
+  `sim/docs/validation.md` section 6.
 * **the shape of a statistic cannot be checked from a summary.** The sibling case's E-V5 was found
   in the raw series and would have been invisible here. That lesson is why section 4 lists what is
   not compared instead of assuming the reductions cover everything.
@@ -326,3 +357,156 @@ rest of the validation suite put together. One run of the reference side is 1.8 
 is worth stating plainly: the reference simulator is about twenty times faster than our
 instrumented build on the same scenario, and it is the cost of our own runs, not of the capture,
 that limits how many seeds a stochastic case can afford.
+
+## 10. The independent audit (2026-12-10)
+
+Every other case in the catalogue was audited by somebody who did not write it; this one was not,
+and the question put to the audit was the only one that matters here: **are the five failures real
+differences between the two Ethernet models, or artefacts of the case?** They are real. The verdict
+of section 8 stands unchanged - 4 pass, 5 fail, 1 inconclusive - and the audit changed one
+*explanation* (issue E-V6's stated cause, in `sim/docs/ethernet.md`) and found one small systematic
+mis-parse on the reference side (section 5, the element count), neither of which moves a verdict.
+What follows is what was checked, so that the next reader does not have to repeat it.
+
+### 10.1 Is each compared quantity the same physical quantity on both sides?
+
+Yes, and three independent things say so rather than one.
+
+**The write sites, read on the real installation.** The reference's coax MAC registers and writes
+each of the five exactly where ours does: `Collision Count` is a single sample of value 1.0 written
+once on entry to the collision state, under the same "not a re-entry" guard as ours;
+`Transmission Attempts` is one sample per completed transmission carrying the attempt counter, at
+one site; `Delay (sec)` is one sample per decapsulated frame at the receiver; `Load (bits/sec)` and
+`Traffic Received (bits/sec)` are written as a **pair** per frame - the payload when the frame is
+handed over and a 0 when it is finished - which is the "held level" of issue E-V5. The pair is why
+every rate in this case is compared as a `sum` and never as a `mean`: a `mean` of the reference's
+Load would read *half* the payload per frame, and the comparison would be a factor of two out for a
+reason that has nothing to do with Ethernet. Measured on the seed-1 series: the values are exactly
+{0, 8000} and the two members of a pair are 820.8 us apart, one frame time.
+
+**The arithmetic, on each side separately.** The collision count and the attempts per frame are
+tied together on each side by `collisions = frames x (attempts - 1)`, and both sides satisfy it:
+0.1469 x 1495 = 220 against 221 and 1.0822 x 3466 = 3751 against 3753 on the reference side,
+0.0222 x 1492 = 33.1 against 33.2 and 0.1678 x 3470 = 582.3 against 582.1 on ours. That settles
+the two semantic questions a reader is right to ask. "Collision Count" is per **station and per
+collision it took part in**, not per segment and not cumulative: a station of a six-station segment
+that counted every collision on the medium would read about three times its own excess attempts,
+and it reads them to within half a percent. And "Transmission Attempts" has the same denominator on
+both sides - one sample per frame whose transmission finished - which the counts confirm directly:
+the seed-1 summary has 1480 attempts samples against 2958/2 = 1479 frames offered.
+
+The cost of that consistency is that **the collision count and the attempts per frame are two
+readings of one quantity**, so section 8's five failures are four independent ones. The audit's
+recommendation is not to drop either - they fail for the same reason and each is a check on the
+other's pairing - but to read "5 fail" as what it is.
+
+**The frame geometry and the medium, from the capture.** The reference's minimum frame delay over
+the window is 820.95 us on both segments and in every seed, which is `(8000 + 208) / 1e7 + 1.5e-7`
+to the last digit: it pins the payload at 8000 bits, the wire overhead at 208 bits with the 64-bit
+preamble counted, the rate at 10 Mbit/s and **one tap-to-tap propagation at 150 ns**, which is the
+geometry our side is built with. No pairing in the case depends on an assumption about any of them.
+
+### 10.2 Does our model correspond to the reference scenario, number by number?
+
+Checked against the generator (`NLCOLgen.em.c`, read outside the repository) line by line, and
+against the capture where the capture can see it:
+
+| quantity | reference scenario | ours | checked how |
+|---|---|---|---|
+| segments | 2, independent, 500 m apart in the metre grid | 2 `eth_bus_medium` with no stream between them | generator; the separation cannot matter, there is no path |
+| stations per segment | 6, at x = 30 i m on a straight line | 6, tap offsets 150 ns x i | generator |
+| per-metre delay | 5e-9 s/m x 30 m = 150 ns a hop | 1.5e-7 s a hop | generator **and** the 820.95 us minimum delay |
+| data rate | 10 Mbit/s on the bus link | `kRate10M` | generator |
+| payload | `Packet Size constant (1000)`, in BYTES | 8000 bits | generator (it divides by 8 itself) **and** the minimum delay |
+| interarrival | `exponential (0.0168)` / `exponential (0.0072)`, a MEAN | `exponential (0.0168)` / `(0.0072)` | generator **and** the offered-load control, which agrees to 0.3 % |
+| ON / OFF state | `constant (1e+06)` / `constant (0.0)`: always on | always on | generator |
+| start time | `constant (0.1)`, every station the same instant | 0.1, every station | generator |
+| destination | `s * 6 + (i + 1)`, last one back to `i - 1` | the same expression | generator |
+| probed station | index 2 of each segment, five probes on its `mac` module, capture mode "normal" | station 2 of each segment | generator's probe list |
+| duration / seed | `-duration 30 -seed <s>` | 30 s | the `meta command` line of `opnet.ref` |
+
+Nothing in that table is a mismatch. The two that could not be read off the generator - that
+`exponential` takes a mean and not a rate, and that `Packet Size` is in bytes - are both pinned by
+measurement instead: the offered load agrees within 0.3 % at both operating points, which it cannot
+do if either is wrong by the factors involved (8x and a reciprocal).
+
+### 10.3 Window and aggregation
+
+The same window, with the edge effects of section 5 and nothing else. Ours reduces over
+`[warmup, duration) = [5, 30)` s, half-open, summing or averaging the samples inside it
+(`reduce()` in `src/reduction.cpp`); the reference's summary row is clipped to the same bounds and
+covers `[4.98289, 30]` s in seed 1, one sample wider at the lower edge. The estimators are the same
+arithmetic on both sides - a sum of per-frame samples, or their unweighted mean - which is the point
+of comparing a rate as a window sum rather than as a converter-side rate. The one real defect here
+is the element count, quantified in section 5: `sum` is biased up by one mean sample on the
+reference side, by between 0.014 % and 0.51 % depending on the statistic, and no verdict moves.
+
+### 10.4 Was the reference capture parsed correctly?
+
+**Re-derived from the real simulator, not from the file.** Seed 1 of `NLCOL-load2` was re-run on
+the reference simulator during the audit (3,325,353 events, 0.25 s) and exported twice: the same
+summary the capture used, and the raw sample series of the probed station's `Load (bits/sec)`
+clipped to the same window. Results:
+
+* **all ten of seed 1's numbers reproduce bit for bit** what `opnet.ref` holds for seed 1 - the
+  same 17 digits in every column. So the scenario in the model directory is still the one that was
+  captured, the reference simulator is deterministic in its seed, and the staging files the
+  `.ref` was built from were not corrupted or mixed up between statistics;
+* the probed station's window sum, **summed by hand from the 2957 raw values**, is 11 824 000 bits:
+  1478 pairs of {8000, 0} and one leading 0. `opnet.ref` holds 11 827 998.647, high by exactly one
+  mean sample - the element-count defect of section 5, which is where it was found;
+* the collision count re-derives as a plain count: 196 elements, every one of value 1 (variance 0,
+  min 1, max 1), of which one is the end-of-vector marker, so 195 collisions where `opnet.ref`
+  holds 196. The seed-1 sample in the file is 196;
+* the delay mean (0.00101554177333654 s) and the attempts mean (1.1311697092630155) are the
+  converter's own mean columns, unaffected, and both appear unchanged in the file.
+
+The converter column letters the capture pinned (`HOSF#tT-vsmM`) match the columns the export
+actually carries, in that order, and `build_reference` reads the right ones: `#` for the count, `-`
+for the sample mean, `t`/`T` for the window the capture covered.
+
+### 10.5 Could the arithmetic seed list produce this?
+
+No, and the bound is four orders of magnitude short.
+
+Section 12.1 measures a lattice in the **first** random draw of a reference run, and measures its
+worst bias at about 8 % of that draw's support. Here every compared number is a sum or a mean over
+the 1478 (segment a) or 3466 (segment b) frames one run offers, each with its own draws, so a bias
+confined to the first draw of the run can move a window sum by at most one frame in 1478 - 0.068 %
+- and the collision count by at most one collision in 196, 0.51 %. 8 % of one draw's support is
+0.005 % of the aggregate. The disagreements are 85 %, 11 % and 44 %.
+
+Three further facts point the same way. The twenty captured values are not a lattice and not a
+sweep: Spearman's rank correlation with the position in the seed list is between -0.04 and -0.59
+across the ten statistics, with no monotone run, and the five statistics the case fails on sit at
+-0.11, -0.13, -0.29, -0.35 and -0.30. Their spreads are what independent replications must have
+rather than what a swept lattice would have - the offered load's 2.56 % against the 1/sqrt(1478) =
+2.60 % of a Poisson count, and the collision count's 11.0 % against the 1/sqrt(221) = 6.7 % of a
+Poisson count plus the clustering collisions genuinely have. And both sides use the *same* seed
+list, so a lattice would have to bias the two simulators in opposite directions by a factor of six
+and a half. The open item of `seeds_arithmetic_ok` - re-capture over a sampled seed list and check
+the four passes - stands; it is not an open question about the five failures.
+
+### 10.6 Does our side's explanation hold in the code?
+
+Partly, and the audit corrected it. The *magnitude* and the *geometry* of issue E-V6 hold and are
+now quantified from first principles (`sim/docs/ethernet.md`): our model can collide on 4 of the
+20 (transmitter, partner) pairs the probed station of a six-tap line sees, 20 %, and 20 % of the
+reference's collisions per frame predicts ours to within 1.3x at both operating points. The *stated
+cause* did not hold: the issue said the medium signals carrier "with no propagation delay", and it
+does not - `BusMedium` schedules every tap's carrier boundary at the tap-to-tap distance. Two new
+tests in `tests/test_case_eth_coax_collisions.cpp` measure both halves (two stations 20 us of cable
+apart collide where co-located ones defer; the suppressed station's deference intervals are
+2F + 2g, so it senses the second carrier and defers again rather than never sensing it). The defect
+is the same-timestamp tie alone, and it falls to the source-module term of our event key because
+every module in this model runs at priority 0 and the medium is created before any station.
+
+### 10.7 What the audit did NOT establish
+
+* that the four passing numbers and the inconclusive one are unaffected by the seed lattice. That
+  needs the re-capture `seeds_arithmetic_ok` asks for, and this audit did not run it;
+* that the *shapes* agree. Everything here is a reduction of a summary row, and section 5 already
+  says a summary cannot show a shape. E-V5 was found in a series and would be invisible here;
+* anything about `Deference Time (sec)`, still the first statistic to add, and still the most
+  direct measure of what this case is about - the audit used it on our side only, in the isolation
+  tests.
