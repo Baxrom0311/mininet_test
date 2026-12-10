@@ -14,4 +14,4 @@ meta author netlab validate module, 2026-12-10
 
 value "a2.mac|Ethcoax.Load (bits/sec)|sum" 11904761.904761905
 
-value "b2.mac|Ethcoax.Load (bits/sec)|sum" 27777777.777777778
+value "b2.mac|Ethcoax.Load (bits/sec)|sum" 27777777.77777778

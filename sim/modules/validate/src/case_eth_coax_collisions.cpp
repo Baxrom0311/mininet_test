@@ -2,7 +2,6 @@
 
 #include <cmath>
 #include <cstdio>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -21,11 +20,10 @@ namespace fs = std::filesystem;
 // Two segments, named after the two operating points they carry. "a" is the lightly loaded one.
 constexpr int kSegments = 2;
 constexpr const char* kSegmentPrefix[kSegments] = {"a", "b"};
-// The two segments are 500 m apart in the reference scenario's metre grid, which is far enough
-// that no tap of one bus can be mistaken for a tap of the other. It is recorded here because the
-// netlab model has no geometry - a bus is a list of tap offsets - so the number lives only in the
-// reference-side generator and in the case notes.
-constexpr double kSegmentSeparationM = 500.0;
+// There is no segment-separation constant here, and there cannot be: a netlab bus is a list of tap
+// offsets with no geometry at all, so two media are independent by construction. The reference
+// scenario has to place them, and puts them 500 m apart in its metre grid; that number lives in
+// the generator and in the case notes, not here.
 
 std::string dist_spec(const char* name, double value) {
     char buf[64];
@@ -359,7 +357,43 @@ ValidationCase eth_coax_collisions_case() {
     c.opnet_scenario = "NLCOL-load2";
     c.opnet_probe = "NLCOL-load2";
     c.opnet_record_gstats = false;
-    c.opnet_note = "see sim/validation/cases/eth-coax-collisions.md";
+    c.opnet_note =
+        "The reference scenario is built by an EMA program, not in the GUI: `NLCOLgen.em.c` under "
+        "~/netlab-oracles/opnet/ema/ writes NLCOL-load2.nt.m and NLCOL-load2.pb.m straight into "
+        "the model directory, from the invocation `NLCOLgen.dev32.i0.em.x NLCOL-load2 5e-9 30 6 "
+        "0.0168 0.0072 8000 0.1 2` (base name, bus delay s/m, tap spacing m, stations, "
+        "interarrival A s, interarrival B s, PAYLOAD BITS, start s, probed station index). Every "
+        "file it writes starts with NLCOL, because the VM is shared. What it builds: a fixed "
+        "subnet 'seg' whose grid unit is METRES holding TWO 'eth_coax' bus links at 10 Mbit/s with "
+        "per-metre delay 5e-9 s/m - 'coaxa' along y = 0 and 'coaxb' along y = 500 m - with six "
+        "`nl_ethcoax_station` nodes 30 m apart on each (a0..a5, b0..b5) and one 'eth_tap' per node "
+        "binding <node>.bus_tx0/<node>.bus_rx0 to its own bus at the node's x. Two adjacent taps "
+        "are therefore 150 ns apart and a segment spans 150 m, inside 10Base2's 185 m. Each node "
+        "carries three promoted attribute values: Lowest = Highest Destination Address = the "
+        "neighbour's ADDRESS, and the compound Traffic Generation Parameters set to Start Time "
+        "constant(0.1) - the same instant for every station, unlike the staggered sibling case - "
+        "ON State Time constant(1e6), OFF State Time constant(0), Packet Size constant(1000) and "
+        "Interarrival Time EXPONENTIAL(0.0168) on segment a, exponential(0.0072) on segment b. "
+        "MEASURED and inherited from the sibling case: Packet Size is in BYTES, so 1000 is this "
+        "case's 8000-bit payload. ADDRESSING, which is this scenario's own risk: the station model "
+        "auto-assigns its MAC address through a NETWORK-WIDE rendezvous, so with twelve MACs the "
+        "second segment does not get the addresses 0..5; the generator assumes the k-th MAC "
+        "created gets address k and gives segment s the block [6s, 6s+6). That is checked by "
+        "measurement rather than trusted - a wrong block makes the probed station's Traffic "
+        "Received a statistic the run never writes, which build_reference refuses by name - and "
+        "the first run showed the probed station of each segment receiving its neighbour's full "
+        "offered load. `nl_ethcoax_station` is `ethcoax_station_adv` pointed at the repaired "
+        "`nl_sink` copy (issue E-V4 in sim/docs/ethernet.md), exactly as in the sibling case. The "
+        "probe list of the same base name carries five node probes on the mac module of a2 and of "
+        "b2 and nothing else, all with capture mode \"normal\". CAPTURE: not through "
+        "`netlab-validate capture-reference`, which hardcodes the series export - at this "
+        "operating point that is tens of megabytes per seed - but through "
+        "~/netlab-oracles/opnet/ema/capture-eth-coax-collisions.sh, which builds the same commands "
+        "fetch_reference.sh builds in `vector_header` mode clipped to the window, writes the same "
+        "staging header, and submits the whole seed list as ONE batch because the VM's poller runs "
+        "one batch at a time and is shared. `netlab-validate parse-export --case "
+        "eth-coax-collisions` then turns the twenty staging files into opnet.ref offline. Full "
+        "notes: sim/validation/cases/eth-coax-collisions.md.";
     return c;
 }
 

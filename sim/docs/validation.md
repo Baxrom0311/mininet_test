@@ -325,6 +325,7 @@ ones and the parsers now check their own column labels against the declared form
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
+| `eth-coax-collisions` | the LOADED coaxial segment, and the first case that exercises contention: two independent 10Base2 segments in one model, six stations each, Poisson traffic at about 30 % and 69 % of the channel, so deference, collisions, the truncated binary exponential backoff, the jam and the 16-attempt retransmission limit all fire. Nothing in it is exact: the backoff draws random numbers, so only the aggregate over the seed list is comparable. Compares the collision count, the attempts per frame, the mean frame delay, the carried load and - as the control - the offered load, at both operating points | **the reference simulator, 20 seeds** (`opnet.ref`); analytic only for the two offered loads | **4 pass, 1 inconclusive, 5 fail** - the traffic agrees, the contention does not: issue E-V6 |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
@@ -486,6 +487,75 @@ why its pass is not hiding anything; a `time-average` of the same statistic is 1
 their side and 0 on ours. It is quantified, left unfixed and written up as issue **E-V5** in
 `sim/docs/ethernet.md` - with the note that a statistic's *shape* has to be compared on the series,
 not on a reduction, which is a lesson for every case after this one.
+
+### The second simulator-vs-simulator comparison: the loaded coax, and the first real disagreement
+
+`eth-coax-collisions`, 2026-12-10. Twenty paired seeds on each side (1, 4001, ..., 76001), window
+[5, 30) s, our side through `EthBuilder`, the reference side through `-probe NLCOL-load2`. Two
+independent segments in one model, so each seed measures both operating points at once; the probed
+station of each segment is its station 2.
+
+| statistic | offered load | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `Ethcoax.Load (bits/sec)` sum | 29.7 % | 11 964 000 | 11 933 200 | -0.26 % | 2.696 % | pass |
+| `Ethcoax.Traffic Received (bits/sec)` sum | 29.7 % | 11 971 200 | 12 004 800 | +0.28 % | 2.981 % | pass |
+| `Ethcoax.Collision Count` sum | 29.7 % | 221.75 | 33.15 | **-85.1 %** | 7.631 % | **fail** |
+| `Ethcoax.Transmission Attempts` mean | 29.7 % | 1.14691 | 1.02221 | **-10.9 %** | 0.945 % | **fail** |
+| `Ethcoax.Delay (sec)` mean | 29.7 % | 1.00551 ms | 0.99360 ms | -1.19 % | 1.278 % | inconclusive |
+| `Ethcoax.Load (bits/sec)` sum | 69.2 % | 27 731 200 | 27 759 200 | +0.10 % | 1.717 % | pass |
+| `Ethcoax.Traffic Received (bits/sec)` sum | 69.2 % | 27 887 600 | 27 943 600 | +0.20 % | 1.855 % | pass |
+| `Ethcoax.Collision Count` sum | 69.2 % | 3753.75 | 582.1 | **-84.5 %** | 3.249 % | **fail** |
+| `Ethcoax.Transmission Attempts` mean | 69.2 % | 2.08218 | 1.16784 | **-43.9 %** | 1.299 % | **fail** |
+| `Ethcoax.Delay (sec)` mean | 69.2 % | 4.5054 ms | 1.7000 ms | **-62.3 %** | 10.69 % | **fail** |
+
+**What agrees is the control, and that is what makes the rest a finding.** The traffic each MAC is
+handed and the traffic each MAC decapsulates agree to within 0.3 % at both operating points, so
+the two simulators are offered the same Poisson traffic, build the same frames and carry the same
+load over the same medium. The disagreement is in the contention machinery alone: ours collides
+**6.5 times less often** than the reference's at both loads, and at the loaded point our mean frame
+delay is 2.6 times smaller. It is written up as issue **E-V6** in `sim/docs/ethernet.md`, with the
+three-station isolation that says exactly which tie our event order resolves the wrong way, and it
+is **not fixed** - the harness exists to find this, not to be satisfied.
+
+Two details of the verdict are worth naming rather than glossing:
+
+* the 29.7 % **frame delay** reads `inconclusive`, not `pass`. Its difference (-1.19 %) is inside
+  the band (1.278 %) so the comparison cannot call it a failure, but the difference test does
+  reject at n = 20 - the two means are distinguishable and the band is not quite tight enough to
+  establish equivalence. That is the honest answer for a quantity whose difference is 93 % of its
+  band, and it is the rule of section 2 working as intended rather than a result to round off.
+* the **bands are all different**, from 0.945 % to 10.69 %, because each is `3 * se(difference) /
+  |reference mean|` computed from the two measured 20-seed spreads and nothing else. They were
+  fixed before the difference of the means was looked at, and no choice of band could have changed
+  the five failures: the smallest of them is 10.9 % against a 0.945 % band, the largest 85 %
+  against 7.6 %.
+
+#### What this capture cost, and the two measured facts it produced
+
+The reference side is captured from the **summary** export (`-vector_header`), clipped to the
+measurement window, not from the sample series: at this operating point every statistic has tens of
+thousands of samples per seed, so the series route would be ten conversions and tens of megabytes
+of text per seed for numbers the summary gives as one row each. Two consequences, both measured:
+
+* **every reduction in the case is `sum` or `mean`**, because `header_value()` refuses
+  `sum-per-time`, `count-per-time` and `time-average` from a summary export. A rate is therefore
+  compared as the window's `sum`, which is the same claim divided by a window length both sides
+  share. That restriction is right for an *unclipped* summary and arguably too strong for a clipped
+  one, where the harness already checks `#@window` against the case's window; relaxing it would be
+  a change to the parser and is deliberately not made here.
+* **the clip is not exact at its edges.** MEASURED on a 60 s run clipped to [10, 20] s: the
+  summary's own Min Time came back as 9.9977 s and its Max Time as 20.0085 s. The converter keeps
+  the one sample immediately before the lower bound and the one immediately after the upper bound,
+  so a clipped summary covers a window wider by at most one sample at each end - 2 samples in about
+  5 000 here, one to two orders of magnitude below the spread the bands are sized from.
+
+And one trap that cost half an hour: **`op_cvov -m <name>` can export nothing at all, silently.**
+The same result container copied under four names converted for `NLCOL-load2-s1` and for
+`NLCOLt1`, and produced no file, no message and exit status 0 for `NLCOL-t1` and `NLCOL-tt`. The
+names that work are the scenario's own `net_name` plus a suffix, and a bare name with no hyphen;
+a two-part name whose first part is not a scenario comes back empty. `fetch_reference.sh` builds
+`${net_name}-s${seed}` and is therefore on the working side of this, but a conversion run by hand
+is not.
 
 ### The window edge: 25.6 % of the write instants in this run would have lost their sample
 
@@ -750,9 +820,13 @@ in the suite.
   builder route of section 13 applies to all three - but each needs its own scenario written, and
   the point-to-point and M/M/1 cases need the reference-side statistic names confirmed first
   (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
-* **The coax comparison covers one operating point only**, and it is the collision-free one. No
-  contention mechanism (backoff, jam, the collision counter, the deference timer) has been compared
-  with the reference simulator yet.
+* ~~**The coax comparison covers one operating point only**, and it is the collision-free one.~~
+  **Closed 2026-12-10 by `eth-coax-collisions`**, which compares two loaded operating points and
+  found that the contention machinery does NOT agree (issue E-V6 in `sim/docs/ethernet.md`): our
+  collision count is 6.5x lower than the reference's at both loads and our loaded-point frame delay
+  2.6x smaller, while the offered and carried traffic agree to 0.3 %. The deference TIMER is still
+  not compared - `Ethcoax.Deference Time (sec)` exists on both sides and is the first statistic to
+  add to that case - and neither is the jam, which no statistic exposes directly.
 * The export parsers and the command construction **have** now been run against the real tools
   (section 12), and were wrong in four places, all fixed: both body layouts, the meaning of
   `-ov_file`, the need for a narrowing pattern, and the probe route. Three of the open questions
@@ -787,9 +861,13 @@ in the suite.
   guesses: a case with no statistic selection, a staging file with no seed, a reference with fewer
   than two runs, a summary export that was not clipped to the case's window, and a pattern that
   matches nothing or more than one statistic are all errors that name themselves.
-* A case is one scenario at one operating point. Curves (throughput against offered load, delay
-  against utilisation) would need a sweep dimension in the case definition; today a curve is several
-  cases.
+* A case is one scenario at one operating point, and the case definition still has no sweep
+  dimension. `eth-coax-collisions` gets two points out of one case by putting two independent media
+  in one model, which is honest - both points are measured in the same run from the same seed, so
+  the comparison between them is paired - but it does not generalise: it works because two coaxial
+  segments share nothing, and it costs a statistic (the GLOBAL `Ethcoax.Delay (sec)` mixes the two
+  segments and had to be dropped in favour of the per-station local one). A real sweep dimension is
+  still the right answer for a curve of more than two points.
 
 ---
 

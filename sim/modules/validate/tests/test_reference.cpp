@@ -151,20 +151,33 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         CHECK_FALSE(ref.meta.empty());
         CHECK_FALSE(ref.meta_value("derivation").empty());  // every number must say where it is from
         CHECK_FALSE(ref.meta_value("checked-by").empty());
-        // Every statistic the case compares has a reference number, and nothing else is in the file.
+        // Nothing but the case's own statistics is in the file, and every statistic that is NOT
+        // in it declares in its own comment that it has no closed form. For four of the five
+        // cases that means the file covers all of them, which is the normal state; the fifth,
+        // `eth-coax-collisions`, has a closed form for its two offered-load controls and for
+        // nothing else, because 1-persistent CSMA/CD with a Poisson offered process has none for
+        // the collision count, the attempts per frame, the carried load or the frame delay.
+        // Inventing one - a textbook saturation-throughput approximation, say - would have been
+        // the dishonest way to keep this check as it was.
+        std::size_t with_closed_form = 0;
         for (const auto& t : c.stats) {
             const std::string key = t.key.to_string();
             INFO(c.id << " / " << key);
             const ReferenceEntry* e = ref.find(key);
-            REQUIRE(e != nullptr);
+            if (e == nullptr) {
+                CHECK(t.comment.find("NO analytic reference") != std::string::npos);
+                continue;
+            }
             CHECK(e->value.has_value());
+            ++with_closed_form;
         }
-        CHECK(ref.entries.size() == c.stats.size());
+        CHECK(with_closed_form > 0);
+        CHECK(ref.entries.size() == with_closed_form);
         // The file is exactly what the writer would produce, so a regenerated file diffs to nothing.
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Analytic);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(analytic_files == 4);
+    CHECK(analytic_files == 5);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {
