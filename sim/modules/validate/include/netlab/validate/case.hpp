@@ -22,6 +22,18 @@ using Params = std::map<std::string, double>;
 double param_or(const Params& p, const std::string& key, double fallback);
 Result<double> param(const Params& p, const std::string& key);
 
+// True when the seed list is an arithmetic progression of at least `min_terms` terms - a constant
+// successive difference, including the step-1 case of consecutive seeds.
+//
+// Why a case cares. MEASURED 2026-12-10 (sim/docs/validation.md section 12.1): the reference
+// simulator's seeding is affine in the seed, so an arithmetic seed list makes the first draw of
+// each run an arithmetic progression modulo the draw's support - a rank-1 lattice. A lattice is
+// not a sample: at one router of `rip-convergence` it covered 61 % of a uniform(5, 10) support,
+// never sampled a 2.25 s interval of it, and biased the twenty-run mean draw by 0.39 s. Both
+// tests of section 2 assume independent replications on each side, so a reference captured over
+// such a list cannot carry the confidence the harness prints for it.
+bool seeds_in_arithmetic_progression(const std::vector<std::uint64_t>& seeds, std::size_t min_terms = 4);
+
 // Where the model comes from.
 enum class ModelKind : std::uint8_t {
     Builtin,  // a registered builder constructs (and for some cases emits) the model in code
@@ -80,6 +92,14 @@ struct ValidationCase {
     ModelSource model;
 
     std::vector<std::uint64_t> seeds;
+    // Why an arithmetic seed list is harmless for THIS case, or empty when it is not. A case with
+    // a reference scenario and an arithmetic seed list is refused by validate() unless this is
+    // filled in, because of the lattice measured in section 12.1 of sim/docs/validation.md. The
+    // only honest reason to fill it in is that every statistic the case compares is deterministic
+    // on both sides, so the seeds prove reproducibility and no distribution is estimated from
+    // them; the field holds that argument in the case's own words so it can be read and
+    // disagreed with.
+    std::string seeds_arithmetic_ok;
     double duration_s = 0;  // simulated time of one run
     double warmup_s = 0;    // discarded transient; the measurement window is [warmup, duration]
     std::uint32_t partitions = 1;

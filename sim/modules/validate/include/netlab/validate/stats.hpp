@@ -47,6 +47,31 @@ struct SeriesSummary {
 // (type 7, the usual one): index p*(n-1) into the sorted values.
 Result<SeriesSummary> summarize(std::span<const double> values, double level = 0.95);
 
+// How many of a sample's successive values sit on an arithmetic ladder. MEASURED 2026-12-10
+// (sim/docs/validation.md section 12.1): a simulator whose seeding is affine in the seed turns an
+// arithmetic seed list into an arithmetic progression of draws modulo the draw's support. Such a
+// sample has none of the properties the two tests of section 2 assume - its mean is a stratified
+// estimate at best and a biased one when the ladder does not wrap, and it has nothing like n-1
+// degrees of freedom - so a capture must be able to SAY that it looks like one.
+//
+// The test is on the SORTED sample, which is what makes it independent of the order the capture's
+// files happened to be given in: a rank-1 lattice, sorted, is an arithmetic progression.
+struct LatticeSignature {
+    std::size_t longest_run = 0;  // longest run of equal successive differences, counted in differences
+    double step = 0;              // the repeated difference, 0 when longest_run < 2
+    bool applicable = false;      // false for a sample with a repeated value or no spread
+    bool detected = false;        // applicable and longest_run >= kLatticeRunThreshold
+};
+
+// A run of five is the threshold declared in validation.md 12.1: four coincidences in a row in a
+// continuous sample is already a 1-in-a-very-large-number event, and the measured lattice had 18.
+inline constexpr std::size_t kLatticeRunThreshold = 5;
+
+// `tol_relative` is relative to the sample's range. A sample that repeats a value is reported as
+// not applicable rather than as a lattice: a repeat means a discrete quantity (a hop count, a
+// message count), where equal successive differences of zero say nothing about the seeds.
+LatticeSignature lattice_signature(std::span<const double> values, double tol_relative = 1e-3);
+
 struct TTest {
     double t = 0;
     double df = 0;

@@ -228,11 +228,25 @@ ValidationCase eth_coax_bus() {
                       {"interval_s", 0.01},
                       {"start_s", 0.1}};
     // Deterministic at this operating point on both sides, and the suite checks that our ten runs
-    // agree bit for bit. Ten *widely separated* seeds rather than a consecutive block: the
-    // reference simulator's own seed stream was checked for an ordering effect on 2026-12-10
-    // (sim/docs/validation.md section 12) and separated seeds are the form that check settled on.
-    // The reference side is captured over exactly this list, so the two samples are paired.
+    // agree bit for bit. Ten seeds 8000 apart, and the reference side is captured over exactly
+    // this list, so the two samples are paired.
+    //
+    // CORRECTED 2026-12-10: this list used to be justified as "widely separated, which is the
+    // form the 2026-12-09 seed-stream check settled on". That recommendation is withdrawn -
+    // evenly separated seeds are exactly what makes the reference's first draws a lattice
+    // (sim/docs/validation.md section 12.1), and a new case must not copy this list. It stays
+    // HERE because at this operating point it cannot matter, which is what the next field says;
+    // changing it would mean re-capturing a reference whose every number is a constant.
     c.seeds = {1, 9001, 17001, 25001, 33001, 41001, 49001, 57001, 65001, 73001};
+    c.seeds_arithmetic_ok =
+        "every statistic this case compares is deterministic on both sides - zero variance over "
+        "the ten runs on each side, asserted by tests/test_cases.cpp and by the captured "
+        "opnet.ref, where all ten samples of all four statistics are bit-identical. The ten seeds "
+        "therefore PROVE reproducibility rather than estimate a distribution, and the lattice of "
+        "first draws that an arithmetic list produces on the reference side (validation.md 12.1) "
+        "has nothing to bias: no mean, no spread and no p-value of this case is computed from a "
+        "sample with any spread at all. A case that compares one random quantity cannot use this "
+        "argument.";
     c.duration_s = 100.0;
     // KNOWN WEAKNESS, measured and deliberately not changed here: a warm-up that is an exact
     // multiple of `interval_s` puts a statistic write exactly on the window edge for every

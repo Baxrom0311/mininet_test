@@ -8,6 +8,7 @@
 #include <optional>
 #include <set>
 #include <span>
+#include <cstdio>
 #include <sstream>
 
 namespace netlab::validate {
@@ -804,6 +805,24 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
         auto s = summarize(v);
         if (!s) return std::unexpected(s.error());
         e.value = s->mean;
+        // A captured sample that sits on an arithmetic ladder is the signature of a seed list in
+        // arithmetic progression meeting a simulator whose seeding is affine in the seed
+        // (sim/docs/validation.md section 12.1). It is a WARNING and not an error: the file is
+        // still the capture that was made, and refusing to write it would lose a measurement that
+        // took VM time. The warning goes into the file's own meta block, so it travels with the
+        // numbers instead of scrolling past in a terminal. What it catches is a lattice that
+        // reaches the compared statistic itself; a lattice in a draw that the statistic then adds
+        // noise to is invisible here, which is why the seed list is ALSO gated in
+        // ValidationCase::validate().
+        if (const LatticeSignature l = lattice_signature(v); l.detected) {
+            char buf[320];
+            std::snprintf(buf, sizeof buf,
+                          "%zu of this sample's %zu sorted values are an arithmetic progression with step "
+                          "%.17g: it looks like a seed lattice, not %zu independent replications - check the "
+                          "case's seed list for an arithmetic progression (validation.md 12.1)",
+                          l.longest_run + 1, v.size(), l.step, v.size());
+            out.meta.emplace_back("lattice-warning " + key, buf);
+        }
     }
     return out;
 }

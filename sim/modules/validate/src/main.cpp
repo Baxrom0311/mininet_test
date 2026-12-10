@@ -45,7 +45,8 @@ int usage() {
         "                                  turn OT routing-table exports into reference samples\n"
         "  inspect-export <staging file>...  what a staging file holds (statistics, counts, window)\n"
         "  inspect-rtable <staging file>...  what an OT routing-table export holds, per object\n"
-        "  run-stats <case> [--seed <n>]   run one seed and list every statistic it recorded\n"
+        "  run-stats <case> [--seed <n>]   run one seed and list every statistic it recorded,\n"
+        "                                  including the values its runner derived\n"
         "\n"
         "options for run:\n"
         "  --reference-root <dir>   checked-in reference numbers (default: the build-time path)\n"
@@ -406,6 +407,21 @@ int cmd_run_stats(const CaseCatalogue& cat, const std::vector<std::string>& args
             if (red) std::printf("      %-14s %.17g\n", std::string(to_string(r)).c_str(), *red);
         }
     }
+    // The run's DERIVED values - the numbers the runner computed itself because no statistic of
+    // any module publishes them (a route's metric, the instant a table last changed). They are
+    // not in the results directory, so the loop above cannot see them, and a runner may publish
+    // one the case does not compare: `rip-convergence` publishes the poisoned snapshot's install
+    // time for inspection precisely because the case must NOT compare it (issue R-V2 in
+    // sim/docs/rip.md). Printing them here is what makes that evidence reproducible with the
+    // shipped tools instead of with a private driver.
+    if (!outcome->derived.empty()) {
+        std::printf("  derived values the runner published (%zu)\n", outcome->derived.size());
+        for (const auto& [key, value] : outcome->derived) {
+            const StatTarget* t = c->find_stat(key);
+            std::printf("      %-72s %.17g%s\n", key.c_str(), value,
+                        t == nullptr ? "   [not compared by this case]" : "");
+        }
+    }
     std::error_code rm;
     if (work_arg.empty()) fs::remove_all(work, rm);
     return 0;
@@ -536,6 +552,17 @@ int cmd_parse_export(const std::vector<std::string>& args) {
     }
     auto ref = build_reference(out_case, docs, mappings, window);
     if (!ref) return die(ref.error());
+    // The run length the samples came from, so that `run` can check the capture was made at this
+    // case's duration instead of warning that it cannot. `capture-reference` writes this line and
+    // this command did not, which is why every reference built from staging files - both of the
+    // shipped captured ones - reported "carries no 'meta case-duration' line" on every run.
+    // std::to_string's six decimals, exactly as vm.cpp writes it and runner.cpp reads it.
+    if (c != nullptr) ref->meta.emplace_back("case-duration", std::to_string(c->duration_s) + " s");
+    // The capture-time seed-lattice check. It is written into the file's meta block as well, but
+    // the capture is the moment someone can still do something about it.
+    for (const auto& [k, v] : ref->meta)
+        if (k.starts_with("lattice-warning "))
+            std::fprintf(stderr, "netlab-validate: WARNING %s: %s\n", k.substr(16).c_str(), v.c_str());
     if (out.empty()) out = reference_file(default_reference_root(), case_id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, out); !r) return die(r.error());
     std::printf("wrote %s (%zu statistics, %zu runs)\n", out.string().c_str(), ref->entries.size(), docs.size());

@@ -523,12 +523,34 @@ ValidationCase rip_convergence_case() {
                       {"update_interval_s", 30.0},
                       {"link_rate_bps", 44736000.0},
                       {"link_delay_s", 0.0}};
-    // Twenty widely separated seeds. The compared numbers are exact (every seed gives the same
-    // answer on each side), so the seeds prove that rather than average anything - but WHEN the
-    // scenario converges is random, so a list this long is also what makes the claim "no seed
-    // reaches a different converged table" worth making.
-    c.seeds = {1,     9001,  17001,  25001,  33001,  41001,  49001,  57001,  65001,  73001,
-               81001, 89001, 97001,  105001, 113001, 121001, 129001, 137001, 145001, 153001};
+    // Twenty seeds: pi's first twenty four-digit decimal blocks. Not a pretty list - a
+    // DELIBERATELY structureless one, and the reason is measured.
+    //
+    // The first capture of this case used 1, 9001, ..., 153001, an arithmetic progression, which
+    // is what sim/docs/validation.md section 12 recommended at the time. MEASURED 2026-12-10
+    // (section 12.1): the reference simulator's seeding is affine in the seed, so an arithmetic
+    // seed list makes each router's RIP start time an arithmetic progression modulo its
+    // uniform(5, 10) s support - eighteen consecutive increments equal to four decimals at every
+    // router we can observe. That is a rank-1 lattice, not twenty replications: at r1 it covered
+    // 61 % of the support, never sampled (7.10, 9.35) s, and biased the twenty-run mean start
+    // time to 7.11 s against the model's 7.50 s - a bias the size of the differences this case
+    // reports. The Welch/TOST pair of section 2 assumes independent replications on BOTH sides,
+    // so with that list the convergence times' p-values were not the quantities they were
+    // printed as.
+    //
+    // This list was declared in sim/docs/validation.md section 12.1 and committed BEFORE its own
+    // draws were measured (two commits before the capture), and the measurement it then had to
+    // pass looked only at those draws - a 12 s run per seed, which ends 48 s before the break and
+    // contains no compared statistic of this case. It passed: no two successive differences agree
+    // even once at any of the five routers, the largest gap in the support is 0.275 against the
+    // old list's 0.45, and every sample standard deviation is within 12 % of a uniform sample's.
+    // Nothing here was chosen after a result was seen, and the history is the proof.
+    //
+    // Why four-digit blocks of pi: zero degrees of freedom (anybody can regenerate the list),
+    // no arithmetic structure at any lag, and a range that keeps the seeds small - the one place
+    // the reference's seed map was measured NOT to be affine is around the small seeds.
+    c.seeds = {1415, 9265, 3589, 7932, 3846, 2643, 3832, 7950, 2884, 1971,
+               6939, 9375, 1058, 2097, 4944, 5923, 783,  1640, 6286, 2089};
     // The window is six whole update intervals and neither edge can fall on an update instant:
     // the instants are start_i + 30k with start_i drawn from a continuous uniform(5, 10), so a
     // coincidence has probability zero - and the 5 ms offset keeps both edges off the whole
@@ -735,7 +757,7 @@ ValidationCase rip_convergence_case() {
         "65 s, and -\"IP Routing Table Export/Import\" 1, which makes every router export its "
         "forwarding table to the OT report file at the end of the simulation - that file, "
         "converted with op_res_to_xml, is where the reference's routing tables, their metrics and "
-        "their insert times come from. The six vector statistics come through the probe route "
+        "their insert times come from. The seven vector statistics come through the probe route "
         "(-probe NLRIP5) with capture mode \"normal\" on every probe.";
     return c;
 }

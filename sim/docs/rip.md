@@ -319,7 +319,7 @@ side would point at a *missing* source of randomness or a narrower one: fewer tr
 delays in the chain (news arriving in a scheduled update where the reference sends a triggered
 one), a triggered-update delay drawn once and reused where the reference redraws, or a different
 support for one of the two uniforms. Note that nothing about the *converged result* is affected -
-the 47 exact numbers rule out any difference in what is learned, so this is purely about when.
+the 67 exact numbers rule out any difference in what is learned, so this is purely about when.
 
 **Why it is not resolved here.** Settling it needs more seeds, not more argument: the resolution
 of both the mean and the variance comparison falls as `1/sqrt(n)`, a reference run of this

@@ -69,12 +69,12 @@ The 68th to 72nd are the convergence times, below.
 | pre-break snapshot | `snapshot_s` 50 | a **second run** of the same seed at `-duration 50` | the OT report is written at the end of the simulation and nowhere else, so the pre-break table needs its own run. The short run is bit-for-bit the first 50 s of the long one: every preference is identical but the duration. 50 s is after convergence (the latest install time measured over 20 seeds is 18.3 s) and before the break |
 | poisoned snapshot | `poison_snapshot_s` 95 | a **third run** of the same seed at `-duration 95` | the centre of the interval in which every router, on every seed, holds the full poisoned state. Its lower edge is `break + 2 x 5` = 70 s, the latest the news can reach the furthest router (two hops, each delayed by at most the 5 s triggered-update bound); its upper edge is `break + 1 + 60` = 121 s, the earliest a flush timer can fire (the fastest possible arrival plus the 60 s route timeout). Both edges are **measured**, not assumed - see below - and `tests/test_cases.cpp` asserts that 95 lies between them, so a later change to the timers cannot quietly move the snapshot out of the window |
 | window | `warmup_s` 150.005, `duration_s` 330.005 | `-duration 330.005`, the harness reduces | 180 s = exactly six update intervals, so the message count per router is exact however the random start times fall; the break is at 60 s and the last poisoned route is flushed by about 130 s, so the window sees the post-break steady state only. Neither edge can fall on an update instant (those are `start_i + 30k` with `start_i` continuous), and the 5 ms offset keeps both edges off whole seconds |
-| seeds | 20, fixed in the case | the same 20, passed as `-seed` | chosen before any result was looked at and never changed since. For the 47 exact numbers they prove there is no seed on which either side differs; for the convergence times they are the sample |
+| seeds | 20, fixed in the case | the same 20, passed as `-seed` | chosen before any result was looked at and never changed since. For the 67 exact numbers they prove there is no seed on which either side differs; for the convergence times they are the sample |
 
 ### What could not be made to correspond, and what it costs
 
 * **The random number streams.** The two simulators do not share one, and nothing makes seed 1
-  mean the same thing on both. For the 47 exact quantities this costs nothing - they do not depend
+  mean the same thing on both. For the 67 exact quantities this costs nothing - they do not depend
   on the draws at all, which is why the case was built around them. For the convergence times it
   means the comparison can only be distributional, and with 20 seeds that is a weak claim (below).
 * **The reference's own RIP attribute *values* are read from its defaults, not stated by us.** We

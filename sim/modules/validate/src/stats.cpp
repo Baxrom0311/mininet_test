@@ -102,6 +102,35 @@ Result<SeriesSummary> summarize(std::span<const double> values, double level) {
     return s;
 }
 
+LatticeSignature lattice_signature(std::span<const double> values, double tol_relative) {
+    LatticeSignature r;
+    if (values.size() < kLatticeRunThreshold + 1) return r;
+    std::vector<double> v(values.begin(), values.end());
+    for (double x : v)
+        if (!std::isfinite(x)) return r;
+    std::sort(v.begin(), v.end());
+    const double range = v.back() - v.front();
+    if (!(range > 0)) return r;  // no spread: a deterministic quantity, compared exactly
+    for (std::size_t i = 1; i < v.size(); ++i)
+        if (v[i] == v[i - 1]) return r;  // a repeated value: discrete, not a draw
+    r.applicable = true;
+    const double tol = tol_relative * range;
+    std::size_t run = 1, best = 1;
+    double best_step = v[1] - v[0];
+    for (std::size_t i = 2; i < v.size(); ++i) {
+        const double d = v[i] - v[i - 1], prev = v[i - 1] - v[i - 2];
+        run = std::fabs(d - prev) <= tol ? run + 1 : 1;
+        if (run > best) {
+            best = run;
+            best_step = d;
+        }
+    }
+    r.longest_run = best;
+    r.step = best > 1 ? best_step : 0.0;
+    r.detected = best >= kLatticeRunThreshold;
+    return r;
+}
+
 TTest welch_t_test(const SeriesSummary& a, const SeriesSummary& b) {
     TTest r;
     if (a.n < 2 || b.n < 2) return r;
