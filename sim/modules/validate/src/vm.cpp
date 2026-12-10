@@ -280,6 +280,21 @@ std::string selection_of(const ValidationCase& c) {
 
 }  // namespace
 
+void add_case_provenance(ReferenceSet& ref, const ValidationCase& c) {
+    ref.meta.emplace_back("statistic-selection", selection_of(c));
+    ref.meta.emplace_back("case-duration", std::to_string(c.duration_s) + " s");
+    if (!c.opnet_sim_attrs.empty()) {
+        std::string attrs;
+        for (const auto& [name, value] : c.opnet_sim_attrs) {
+            if (!attrs.empty()) attrs += ", ";
+            attrs += name + " = " + value;
+        }
+        // Part of the provenance: a scenario whose behaviour depends on a simulation attribute is
+        // not reproducible from the model files alone.
+        ref.meta.emplace_back("simulation-attributes", attrs);
+    }
+}
+
 Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& reference_root, const VmOptions& opt) {
     if (auto r = c.validate(); !r) return std::unexpected(r.error());
     if (c.opnet_scenario.empty())
@@ -332,18 +347,7 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
     auto ref = build_reference(c.id, docs, mappings, c.window());
     if (!ref) return std::unexpected(ref.error());
     ref->meta.emplace_back("captured-by", "netlab-validate capture-reference");
-    ref->meta.emplace_back("statistic-selection", selection_of(c));
-    ref->meta.emplace_back("case-duration", std::to_string(c.duration_s) + " s");
-    if (!c.opnet_sim_attrs.empty()) {
-        std::string attrs;
-        for (const auto& [name, value] : c.opnet_sim_attrs) {
-            if (!attrs.empty()) attrs += ", ";
-            attrs += name + " = " + value;
-        }
-        // Part of the provenance: a scenario whose behaviour depends on a simulation attribute is
-        // not reproducible from the model files alone.
-        ref->meta.emplace_back("simulation-attributes", attrs);
-    }
+    add_case_provenance(*ref, c);
     const fs::path file = reference_file(reference_root, c.id, ReferenceKind::Opnet);
     if (auto r = save_reference(*ref, file); !r) return std::unexpected(r.error());
     return file;

@@ -575,6 +575,54 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     CHECK(no_args->exit_code == 64);
 }
 
+// The provenance a reference file carries beyond the converter's own output. Both routes to an
+// opnet.ref must write it: `capture_reference`, which runs the VM, and
+// `netlab-validate parse-export --case <id>`, which re-derives the same numbers offline from
+// staged converter text. The second route used to write none of it, and `run_case` then had to
+// warn that it could not check the capture's run length against the case's - for the rest of that
+// file's life, since nothing downstream can recover a line the writer never wrote.
+TEST_CASE("case provenance is shared by both routes to a captured reference", "[validate][vm]") {
+    const auto value_of = [](const ReferenceSet& b, std::string_view key) {
+        for (const auto& [k, v] : b.meta)
+            if (k == key) return v;
+        return std::string("<absent>");
+    };
+    const auto has = [](const ReferenceSet& b, std::string_view key) {
+        for (const auto& [k, v] : b.meta)
+            if (k == key) return true;
+        return false;
+    };
+
+    ValidationCase c;
+    c.id = "prov";
+    c.duration_s = 240.005;
+    c.warmup_s = 60.005;
+    c.opnet_probe = "NLOSPF-conv4";
+    c.opnet_sim_attrs = {{"IP Dynamic Routing Protocol", "OSPF"}, {"IP Routing Table Export/Import", "1"}};
+
+    ReferenceSet ref;
+    add_case_provenance(ref, c);
+    // The run length run_case compares against: six decimals, the same spelling `meta window`
+    // uses, so a window or duration edit after a capture is a named error and not a silent
+    // mismatch.
+    CHECK(value_of(ref, "case-duration") == "240.005000 s");
+    CHECK(value_of(ref, "statistic-selection") == "probe NLOSPF-conv4");
+    CHECK(value_of(ref, "simulation-attributes") ==
+          "IP Dynamic Routing Protocol = OSPF, IP Routing Table Export/Import = 1");
+
+    // A case with no probe records the other recording route, and a case with no simulation
+    // attributes writes no line at all rather than an empty one.
+    ValidationCase g;
+    g.id = "prov-gstats";
+    g.duration_s = 100.0;
+    g.opnet_record_gstats = true;
+    ReferenceSet gref;
+    add_case_provenance(gref, g);
+    CHECK_FALSE(has(gref, "simulation-attributes"));
+    CHECK(value_of(gref, "statistic-selection") == "record_gstats TRUE");
+    CHECK(value_of(gref, "case-duration") == "100.000000 s");
+}
+
 TEST_CASE("the default VM options follow the environment", "[validate][vm]") {
     EnvGuard w("NETLAB_WINRUN", "/tmp/netlab-test-winrun");
     EnvGuard s("NETLAB_WIN_SHARE", "/tmp/netlab-test-share");

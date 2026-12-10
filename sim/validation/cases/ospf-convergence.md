@@ -209,16 +209,16 @@ What it builds, and the four things that had to be measured to build it:
    `Link Failure/Recovery Specification` (`Name` = the link object's name as a string,
    `Time` = seconds, `Status` = Fail) fails exactly one duplex link at exactly one time.
 
-   The first version of the generator wrote that table and it **never reached the model**, which
-   is the trap `sim/docs/validation.md` §13 names ("the simulator silently discards a value for a
+   The first version of the generator wrote that table and the link **never failed**, which is the
+   trap `sim/docs/validation.md` §13 names ("the simulator silently discards a value for a
    promoted attribute it cannot match, which is a trap worth naming because the scenario then runs
-   and produces plausible, wrong numbers"). MEASURED 2026-12-10, reading the written
-   `NLOSPF-conv4` back with `nlgen` - which emits the EMA program that recreates a model, so it
-   says exactly which attributes a model really carries - the `failrec` node carried **neither**
-   `Failure/Recovery Modeling` **nor** `Link Failure/Recovery Specification`, and the run's own
-   statistics agree: r1's `Traffic Sent` series holds nothing but 384-bit Hellos from t = 115 s to
-   t = 135 s and its `Router Convergence Duration` holds a single sample, the bring-up cycle at
-   t = 33.97 s, and none at all after 120 s. Two mistakes, in one `Ema_Object_Attr_Set` list:
+   and produces plausible, wrong numbers"). MEASURED 2026-12-10 in the run's own statistics, which
+   are the witness that settles it: with the first form, r1's `Traffic Sent` series holds nothing
+   but 384-bit Hellos across t = 120 s and its `Router Convergence Duration` holds a single
+   sample - the bring-up cycle at t = 33.97 s - and none at all afterwards, in a 240 s run whose
+   specification says the link fails at 120 s. With the corrected form, the same scenario and the
+   same seed send two 608-bit and two 800-bit packets at t = 120.0011 s and both compared routers
+   report a cycle that closes at t = 125 s. Two mistakes, in one `Ema_Object_Attr_Set` list:
 
    * `Failure/Recovery Modeling` was declared as a toggle **with** a symbol map and set through
      `COMP_CONTENTS 1`. The installed node model promotes it from `failrec.Failure/Recovery
@@ -230,9 +230,19 @@ What it builds, and the four things that had to be measured to build it:
      toggle - data type 2, no symbol map - and is set with `COMP_TOGGLE EMAC_DISABLED`, which is
      `Fail`.
 
-   Because the first pair of the list did not match, the specification table that followed it in
-   the **same** call was abandoned with it: one wrong pair cost both attributes. That is the
-   measured reason a promoted attribute is now set in its own call per attribute.
+   Which of the two was decisive was not isolated further, because the cost of a controlled
+   experiment is a whole VM round trip on a shared machine and the answer would change nothing:
+   both forms were wrong against what the installation promotes, and the EMA attribute-setting
+   call takes a varargs list, so a pair that fails can take the rest of the list - here the
+   specification table itself - with it. Both are corrected, and each promoted attribute is now
+   set in its own call so that one bad pair can only cost its own attribute.
+
+   **What is NOT evidence here**, recorded because it misled this case once: reading the written
+   model back with `nlgen` and looking for the attribute in the generated code. The generated
+   program is ~250k lines and a promoted attribute appears in it far from its object's own
+   `Ema_Object_Attr_Set` block (`"Link Failure/Recovery Specification", COMP_CONTENTS, obj [...]`
+   near the end, not beside `"name", COMP_CONTENTS, "failrec"`), so "it is not in the object's
+   block" says nothing at all. The run's own statistics are the witness.
 4. **The routing tables come out of the IP module's own OT report.** The simulation attribute
    `IP Routing Table Export/Import` set to **1** makes every router write its IP common route
    table - destination and prefix length, next hop, interface name, **metric**, protocol and

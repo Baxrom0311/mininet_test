@@ -75,6 +75,22 @@ struct FetchRequest {
 // the VM is not running, and callers are expected to fall back to the analytic reference.
 Result<std::vector<std::filesystem::path>> fetch_opnet_exports(const FetchRequest& req, const VmOptions& opt = default_vm_options());
 
+// Adds the provenance lines a captured reference carries that come from the CASE rather than from
+// the converter's own output: how the run was told to record statistics at all, the case's run
+// length - which `run_case` refuses to compare against once it has changed, so that a window or
+// duration edit after a capture is a named error and not a quiet mismatch - and the simulation
+// attributes the scenario needs, because a scenario whose behaviour depends on one is not
+// reproducible from the model files alone.
+//
+// There are two routes to an `opnet.ref` and they must add the same lines: `capture_reference`
+// below, and `netlab-validate parse-export --case <id>`, which re-derives the same numbers offline
+// from staged converter output (a staging file can be re-parsed after a parser fix without
+// touching the VM, and a capture assembled by a batch script outside the repository comes in this
+// way). Before this was shared, the offline route dropped all three, so every reference derived
+// that way carried "the captured reference carries no 'meta case-duration' line" and lost the
+// guard for the rest of its life.
+void add_case_provenance(ReferenceSet& ref, const ValidationCase& c);
+
 // Convenience: fetch, parse, map onto the case's statistics and write the reference file under
 // `reference_root`. The mappings come from the case's `opnet_pattern` fields.
 Result<std::filesystem::path> capture_reference(const ValidationCase& c, const std::filesystem::path& reference_root,

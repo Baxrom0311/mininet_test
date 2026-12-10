@@ -1,0 +1,79 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case ospf-convergence
+source opnet
+meta tool op_cvov
+meta mode vector_data
+meta net_name NLOSPF-conv4
+meta window 60.005000..240.005000 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
+meta runs 10
+meta selection probe=NLOSPF-conv4
+meta exported 2026-12-10T08:50:29Z
+meta command one op_cvov -vector_data invocation per pattern of result set NLOSPF_s17001; see nlospf_capture.sh
+meta derived-by netlab-validate parse-export --case ospf-convergence
+meta statistic-selection probe NLOSPF-conv4
+meta case-duration 240.005000 s
+meta simulation-attributes IP Dynamic Routing Protocol = OSPF, IP Routing Table Export/Import = 1
+
+value "r1.ospf|OSPF.Router Convergence Duration|mean" 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 1 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 9001 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 17001 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 25001 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 33001 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 41001 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 49001 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 57001 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 65001 5
+sample "r1.ospf|OSPF.Router Convergence Duration|mean" 73001 5
+
+value "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 23001.599999999999
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 1 22848
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 9001 23232
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 17001 22848
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 25001 23232
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 33001 22848
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 41001 22848
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 49001 23232
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 57001 23232
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 65001 22848
+sample "r1.ospf|OSPF.Traffic Received (bits/sec)|sum" 73001 22848
+
+value "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 116
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 1 118
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 9001 114
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 17001 114
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 25001 114
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 33001 116
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 41001 118
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 49001 114
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 57001 116
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 65001 118
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|count" 73001 118
+
+value "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 23488
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 1 23872
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 9001 23104
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 17001 23104
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 25001 23104
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 33001 23488
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 41001 23872
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 49001 23104
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 57001 23488
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 65001 23872
+sample "r1.ospf|OSPF.Traffic Sent (bits/sec)|sum" 73001 23872
+
+value "r2.ospf|OSPF.Router Convergence Duration|mean" 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 1 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 9001 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 17001 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 25001 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 33001 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 41001 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 49001 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 57001 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 65001 5
+sample "r2.ospf|OSPF.Router Convergence Duration|mean" 73001 5
