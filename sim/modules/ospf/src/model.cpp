@@ -38,10 +38,17 @@ void clear_ospf_setups() {
     setups().clear();
 }
 
-const OspfSetup* ospf_setup_of(ObjId module) {
+std::optional<OspfSetup> ospf_setup_of(ObjId module) {
+    // The copy is made while the mutex is held. Returning a pointer into the process-wide map
+    // instead would hand the caller an element it then reads unlocked -- and the caller reads it
+    // inside `init_enter`, i.e. on a BeginSim interrupt, which in a partitioned run executes on
+    // several worker threads at once. A concurrent `set_ospf_setup` or `clear_ospf_setups`
+    // (`testing::Topology` calls the latter in both its constructor and its destructor) would be
+    // a torn read or a use-after-free.
     const std::lock_guard<std::mutex> lock(setup_mutex());
     const auto it = setups().find(module);
-    return it == setups().end() ? nullptr : &it->second;
+    if (it == setups().end()) return std::nullopt;
+    return it->second;
 }
 
 OspfModuleData* module_data_of(ObjId module) {
@@ -62,6 +69,8 @@ bool efficiency_blocks(const OspfModuleData& md, double at_seconds) {
 }
 
 // ---- trace / warning --------------------------------------------------------------------------
+bool ospf_tracing(const OspfModuleData& md, std::string_view tag) { return md.journal.trace_active(tag); }
+
 void ospf_trace(OspfModuleData& md, std::string_view tag, std::string text) {
     (void)md.journal.trace(op_sim_time().value_or(SimTime{}), tag, std::move(text));
 }
@@ -107,6 +116,54 @@ std::size_t OspfInterface::count_state(NeighborState s) const {
 std::size_t OspfInterface::count_at_least(NeighborState s) const {
     return static_cast<std::size_t>(
         std::count_if(neighbors.begin(), neighbors.end(), [s](const auto& n) { return n->state >= s; }));
+}
+
+void LsaIndex::rebuild(const std::vector<LsaRef>& list) {
+    pos_.clear();
+    indexed_ = 0;
+    sync(list);
+}
+
+void LsaIndex::sync(const std::vector<LsaRef>& list) {
+    if (indexed_ > list.size()) {
+        // The list shrank, so every position past the erase moved: start again.
+        rebuild(list);
+        return;
+    }
+    for (std::size_t i = indexed_; i < list.size(); ++i) {
+        if (list[i]) pos_[key_of(list[i]->header)] = i;
+    }
+    indexed_ = list.size();
+}
+
+LsaRef LsaIndex::find(const std::vector<LsaRef>& list, const Key& k) {
+    sync(list);
+    auto it = pos_.find(k);
+    if (it != pos_.end() && it->second < list.size()) {
+        const LsaRef& candidate = list[it->second];
+        if (candidate && key_of(candidate->header) == k) return candidate;
+    }
+    if (it == pos_.end() && pos_.size() >= list.size()) return nullptr;
+    // Either the position was stale (an erase and an append cancelled out in the size) or the
+    // index has fewer keys than the list has elements, which only a replace-with-a-new-key or a
+    // forgotten mutation can cause. Rebuild once and answer from the list itself.
+    rebuild(list);
+    it = pos_.find(k);
+    if (it == pos_.end() || it->second >= list.size()) return nullptr;
+    const LsaRef& again = list[it->second];
+    if (again && key_of(again->header) == k) return again;
+    return nullptr;
+}
+
+LsaIndex* OspfArea::index_for(LsaType t) {
+    switch (t) {
+        case LsaType::RouterLinks: return &router_lsa_index;
+        case LsaType::NetworkLinks: return &network_lsa_index;
+        case LsaType::NetworkSummaryLinks: return &summary_lsa_index;
+        case LsaType::AsbrSummaryLinks: return &asbr_summary_lsa_index;
+        case LsaType::AsExternalLinks: return router != nullptr ? &router->as_external_lsa_index : nullptr;
+    }
+    return nullptr;
 }
 
 std::vector<LsaRef>* OspfArea::list_for(LsaType t) {

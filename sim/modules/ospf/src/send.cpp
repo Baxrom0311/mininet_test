@@ -94,9 +94,11 @@ void neighbor_message_send(OspfNeighbor& nbr, packet::Packet pk, bool rxmt_messa
     }
     if (type == MsgType::DbaseDesc) ++nbr.dd_packets_sent;
     if (type == MsgType::LsRequest) ++nbr.ls_request_packets_sent;
-    ospf_trace(md, trace_tag::message_send,
-               msg::unicast_message_sent(to_string(type), nbr.ip_address.to_string(),
-                                         intf.interface_address.to_string()));
+    if (ospf_tracing(md, trace_tag::message_send)) {
+        ospf_trace(md, trace_tag::message_send,
+                   msg::unicast_message_sent(to_string(type), nbr.ip_address.to_string(),
+                                             intf.interface_address.to_string()));
+    }
     // Spec 6.14: on an unnumbered interface the packet goes to AllSPFRouters instead.
     const bool multicast = intf.intf_unnumbered;
     const Ipv4Address dest = multicast ? all_spf_routers() : nbr.ip_address;
@@ -160,8 +162,10 @@ void interface_hello_message_send(OspfInterface& intf, packet::Packet pk) {
                 ++n;
                 neighbor_message_send(*up, std::move(*copy), false);
             }
-            ospf_trace(md, trace_tag::message_hello,
-                       msg::hello_successive_unicasts(n, intf.interface_address.to_string()));
+            if (ospf_tracing(md, trace_tag::message_hello)) {
+                ospf_trace(md, trace_tag::message_hello,
+                           msg::hello_successive_unicasts(n, intf.interface_address.to_string()));
+            }
             (void)op_pk_destroy(pk);
             return;
         }

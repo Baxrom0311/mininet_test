@@ -57,8 +57,10 @@ void interface_state_change(OspfInterface& intf, InterfaceState new_state, Inter
     if (!trigger) return;
     if (intf.router != nullptr && intf.router->module_data != nullptr) {
         OspfModuleData& md = *intf.router->module_data;
-        ospf_trace(md, trace_tag::state,
-                   msg::interface_state_change(intf.interface_address.to_string(), old_state, new_state));
+        if (ospf_tracing(md, trace_tag::state)) {
+            ospf_trace(md, trace_tag::state,
+                       msg::interface_state_change(intf.interface_address.to_string(), old_state, new_state));
+        }
         if (md.setup.record_history) {
             intf.state_history.push_back(new_state);
             intf.state_times.push_back(op_sim_time().value_or(SimTime{}));
@@ -77,8 +79,10 @@ void neighbor_state_change(OspfNeighbor& nbr, NeighborState new_state, NeighborE
     nbr.state = new_state;
     if (intf.router != nullptr && intf.router->module_data != nullptr) {
         OspfModuleData& md = *intf.router->module_data;
-        ospf_trace(md, trace_tag::state,
-                   msg::neighbor_state_change(nbr.nbr_id.to_string(), old_state, new_state, event));
+        if (ospf_tracing(md, trace_tag::state)) {
+            ospf_trace(md, trace_tag::state,
+                       msg::neighbor_state_change(nbr.nbr_id.to_string(), old_state, new_state, event));
+        }
         if (md.setup.record_history) nbr.state_history.push_back(new_state);
     }
 

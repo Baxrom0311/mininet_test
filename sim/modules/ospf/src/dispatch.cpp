@@ -68,8 +68,10 @@ NbrDispatch neighbor_dispatch(NeighborState state, NeighborEvent event) {
 void interface_invoke(OspfInterface& intf, InterfaceEvent event) {
     OspfModuleData* md = intf.router != nullptr ? intf.router->module_data : nullptr;
     if (md != nullptr) {
-        ospf_trace(*md, trace_tag::event,
-                   msg::interface_event(intf.interface_address.to_string(), intf.oper_state, event));
+        if (ospf_tracing(*md, trace_tag::event)) {
+            ospf_trace(*md, trace_tag::event,
+                       msg::interface_event(intf.interface_address.to_string(), intf.oper_state, event));
+        }
     }
     const IntfDispatch d = interface_dispatch(intf.oper_state, event);
     switch (d) {
@@ -107,7 +109,9 @@ void neighbor_invoke(OspfNeighbor& nbr, NeighborEvent event) {
     OspfInterface* intf = nbr.interface;
     OspfModuleData* md = (intf != nullptr && intf->router != nullptr) ? intf->router->module_data : nullptr;
     if (md != nullptr) {
-        ospf_trace(*md, trace_tag::event, msg::neighbor_event(nbr.nbr_id.to_string(), nbr.state, event));
+        if (ospf_tracing(*md, trace_tag::event)) {
+            ospf_trace(*md, trace_tag::event, msg::neighbor_event(nbr.nbr_id.to_string(), nbr.state, event));
+        }
     }
     const NbrDispatch d = neighbor_dispatch(nbr.state, event);
     switch (d) {

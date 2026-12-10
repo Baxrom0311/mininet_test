@@ -28,12 +28,12 @@ std::optional<std::size_t> Graph::find_vertex(const VertexKey& key) const {
 std::size_t Graph::add_edge(std::size_t from, std::size_t to, std::int64_t client, double weight) {
     const std::size_t i = edges_.size();
     edges_.push_back(Edge{from, to, client, weight});
+    edge_keys_.emplace(from, to);
     return i;
 }
 
 bool Graph::edge_exists(std::size_t from, std::size_t to) const {
-    return std::any_of(edges_.begin(), edges_.end(),
-                       [from, to](const Edge& e) { return e.from == from && e.to == to; });
+    return edge_keys_.contains(std::pair<std::size_t, std::size_t>{from, to});
 }
 
 bool ospf_consider(const Graph& g, const Graph::Edge& e) {

@@ -98,7 +98,9 @@ void OspfProcessModel::start_process() {
     if (router.started) return;  // a second start interrupt is ignored
     router.started = true;
     router.ospf_active = true;
-    ospf_trace(md, trace_tag::start, msg::ospf_starting());
+    if (ospf_tracing(md, trace_tag::start)) {
+        ospf_trace(md, trace_tag::start, msg::ospf_starting());
+    }
 
     // The configured `External Route Information` rows are read with the rest of the attribute
     // tree, before any interface exists: they only fill the AS-external lists and set the ASBR

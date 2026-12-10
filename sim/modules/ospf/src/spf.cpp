@@ -432,6 +432,7 @@ void summary_lsa_flush(OspfRouter& router) {
                 const auto it = std::find(area.summary_lsas.begin(), area.summary_lsas.end(), lsa);
                 if (it != area.summary_lsas.end()) {
                     area.summary_lsas.erase(it);
+                    area.summary_lsa_index.invalidate();
                     continue;  // the element at `i` is a different LSA now
                 }
             }
@@ -573,8 +574,10 @@ void routing_table_calc(OspfRouter& router) {
     for (const auto& area_up : router.areas) {
         OspfArea& area = *area_up;
         if (area.interfaces.empty() && area.loopbacks.empty()) continue;
-        ospf_trace(md, trace_tag::rte_table,
-                   msg::spf_calculation(router.router_id.to_string(), area.area_id.to_string()));
+        if (ospf_tracing(md, trace_tag::rte_table)) {
+            ospf_trace(md, trace_tag::rte_table,
+                       msg::spf_calculation(router.router_id.to_string(), area.area_id.to_string()));
+        }
         const AreaGraph ag = build_area_graph(area);
         if (ag.root == kNoVertex) continue;
         const ShortestPaths sp = single_source_compute(ag.g, ag.root, ospf_consider);

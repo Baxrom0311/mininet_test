@@ -51,7 +51,9 @@ void unicast_our_copy(OspfNeighbor& nbr, const LsaRef& db) {
 
 void lsa_self_orig_rcvd(OspfRouter& router, OspfArea& area, OspfInterface& intf, const Lsa& lsa) {
     OspfModuleData& md = *router.module_data;
-    ospf_trace(md, trace_tag::lsa, msg::self_originated_received(intf.interface_address.to_string()));
+    if (ospf_tracing(md, trace_tag::lsa)) {
+        ospf_trace(md, trace_tag::lsa, msg::self_originated_received(intf.interface_address.to_string()));
+    }
     LsaRef db = lsa_lookup(router, &area, lsa.header.type, lsa.header.link_state_id, lsa.header.router_id);
     if (!db) {
         auto copy = std::make_shared<Lsa>(lsa);
@@ -61,7 +63,10 @@ void lsa_self_orig_rcvd(OspfRouter& router, OspfArea& area, OspfInterface& intf,
             std::vector<LsaRef>* list = area.list_for(copy->header.type);
             if (list != nullptr) {
                 const auto it = std::find(list->begin(), list->end(), copy);
-                if (it != list->end()) list->erase(it);
+                if (it != list->end()) {
+                    list->erase(it);
+                    if (LsaIndex* ix = area.index_for(copy->header.type); ix != nullptr) ix->invalidate();
+                }
             }
         }
         return;
@@ -99,10 +104,12 @@ void lsa_list_process(std::vector<Lsa> arriving, OspfArea& area, OspfNeighbor& n
             ospf_warn(md, "invalid_lsa_type", msg::invalid_lsa_type());
             continue;
         }
-        ospf_trace(md, trace_tag::lsa,
-                   msg::lsa_received(lsa.header.sequence_num, static_cast<int>(lsa.header.type),
-                                     intf.interface_address.to_string(), nbr.nbr_id.to_string(),
-                                     lsa.header.router_id.to_string()));
+        if (ospf_tracing(md, trace_tag::lsa)) {
+            ospf_trace(md, trace_tag::lsa,
+                       msg::lsa_received(lsa.header.sequence_num, static_cast<int>(lsa.header.type),
+                                         intf.interface_address.to_string(), nbr.nbr_id.to_string(),
+                                         lsa.header.router_id.to_string()));
+        }
         LsaRef db = lsa_lookup(router, &area, lsa.header.type, lsa.header.link_state_id, lsa.header.router_id);
 
         // ---- case A: a MaxAge LSA for something we do not have

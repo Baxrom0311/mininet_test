@@ -589,3 +589,86 @@ TEST_CASE("the MaxAge purge arms the next SPF run even when it removed nothing")
     });
     (void)in_process_at(std::move(script), 30.0);
 }
+
+TEST_CASE("the LSA lookup index agrees with a scan through installs, replacements and erases") {
+    // `lsa_lookup` answers from a position index beside each list instead of scanning it, which
+    // is what keeps receiving a database of N LSAs from costing O(N^2). The index is a cache and
+    // the list is the authority, so this drives the three mutations that can move positions --
+    // appending, replacing an instance in place, and erasing -- and compares every lookup
+    // against a plain scan of the list after each one.
+    auto fx = std::make_shared<LsaFixture>("1.1.1.1");
+    ScheduledProcess::Script script;
+    script.emplace_back(1.0, [fx] {
+        OspfArea& area = fx->area();
+        auto scan = [&area](LsaType t, Ipv4Address lsid, Ipv4Address adv) -> LsaRef {
+            const std::vector<LsaRef>* list = area.list_for(t);
+            if (list == nullptr) return nullptr;
+            for (const LsaRef& l : *list) {
+                if (l && l->header.type == t && l->header.link_state_id == lsid &&
+                    l->header.router_id == adv) {
+                    return l;
+                }
+            }
+            return nullptr;
+        };
+        auto make = [&fx](std::string_view lsid, std::string_view adv, int cost) {
+            auto lsa = std::make_shared<Lsa>();
+            lsa->header = lsa_header_create(LsaType::NetworkSummaryLinks, a4(adv), a4(lsid),
+                                            fx->router.next_lsa_seq());
+            lsa->summary.network_mask = a4("255.255.255.0");
+            lsa->summary.network_cost = cost;
+            return lsa;
+        };
+        std::vector<std::pair<std::string, std::string>> keys;
+        for (int k = 1; k <= 12; ++k) {
+            const std::string lsid = "10.0." + std::to_string(k) + ".0";
+            const std::string adv = "2.2.2." + std::to_string(k % 3 + 1);
+            keys.emplace_back(lsid, adv);
+            lsa_install(area, make(lsid, adv, k));
+            for (const auto& [l, a] : keys) {
+                const LsaRef indexed = lsa_lookup(area, LsaType::NetworkSummaryLinks, a4(l), a4(a));
+                CHECK(indexed == scan(LsaType::NetworkSummaryLinks, a4(l), a4(a)));
+                CHECK(indexed != nullptr);
+            }
+        }
+        // A key that was never installed is a miss, from both.
+        CHECK(lsa_lookup(area, LsaType::NetworkSummaryLinks, a4("10.9.9.0"), a4("2.2.2.1")) == nullptr);
+
+        // Replacing an instance in place keeps the key and must hand back the NEW object.
+        const LsaRef replacement = make("10.0.5.0", "2.2.2.3", 999);
+        lsa_install(area, replacement);
+        CHECK(lsa_lookup(area, LsaType::NetworkSummaryLinks, a4("10.0.5.0"), a4("2.2.2.3")) == replacement);
+        CHECK(area.summary_lsas.size() == 12);
+
+        // Now erase from the middle, through the purge, and look every surviving key up again.
+        for (const char* gone : {"10.0.2.0", "10.0.3.0", "10.0.7.0"}) {
+            const LsaRef victim = lsa_lookup(area, LsaType::NetworkSummaryLinks, a4(gone),
+                                             scan(LsaType::NetworkSummaryLinks, a4(gone), a4("2.2.2.1"))
+                                                 ? a4("2.2.2.1")
+                                                 : Ipv4Address{});
+            (void)victim;
+        }
+        for (std::size_t i = area.summary_lsas.size(); i > 0; --i) {
+            if (i % 4 == 0) area.summary_lsas[i - 1]->header.age = kMaxAge;
+        }
+        lsa_max_age_purge(fx->router);
+        CHECK(area.summary_lsas.size() < 12);
+        for (const auto& [l, a] : keys) {
+            CHECK(lsa_lookup(area, LsaType::NetworkSummaryLinks, a4(l), a4(a)) ==
+                  scan(LsaType::NetworkSummaryLinks, a4(l), a4(a)));
+        }
+        // An erase followed by an append leaves the list the same size, which is exactly the
+        // case a size-only cache would miss.
+        const std::size_t before = area.summary_lsas.size();
+        area.summary_lsas.erase(area.summary_lsas.begin());
+        area.summary_lsa_index.invalidate();
+        lsa_install(area, make("10.5.5.0", "7.7.7.7", 3));
+        REQUIRE(area.summary_lsas.size() == before);
+        CHECK(lsa_lookup(area, LsaType::NetworkSummaryLinks, a4("10.5.5.0"), a4("7.7.7.7")) != nullptr);
+        for (const auto& [l, a] : keys) {
+            CHECK(lsa_lookup(area, LsaType::NetworkSummaryLinks, a4(l), a4(a)) ==
+                  scan(LsaType::NetworkSummaryLinks, a4(l), a4(a)));
+        }
+    });
+    (void)in_process_at(std::move(script), 3.0);
+}

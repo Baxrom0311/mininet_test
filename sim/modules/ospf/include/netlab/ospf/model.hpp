@@ -15,8 +15,10 @@
 // in an order that depends on a hash or an address.
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -161,6 +163,41 @@ struct OspfInterface {
     bool is_virtual() const { return interface_type == InterfaceType::VirtualLink; }
 };
 
+// A position index over one LSA list, so that `lsa_lookup` is not a scan. The lists themselves
+// stay exactly as they are -- their order drives flooding, the database-summary list and the SPF
+// vertex order -- and this sits beside them.
+//
+// It is a self-validating cache, never an authority: a hit is only believed when the element it
+// points at still carries the key, and the index is rebuilt otherwise. So a mutation site that
+// forgets to tell the index cannot make a lookup wrong, only slow. `std::map`, not
+// `unordered_map`, so no result can depend on a hash.
+//
+// Growing the list by appending leaves every existing position untouched, which is why the usual
+// case -- installing N LSAs and looking each one up -- costs O(log N) each and not a rebuild
+// each: only the new tail is indexed. An erase shifts positions and forces one rebuild.
+class LsaIndex {
+public:
+    using Key = std::tuple<std::uint8_t, std::uint32_t, std::uint32_t>;  // type, link state id, adv router
+    static Key key_of(const LsaHeader& h) {
+        return Key{static_cast<std::uint8_t>(h.type), h.link_state_id.value(), h.router_id.value()};
+    }
+    // The LSA with this key, or nullptr. `list` is the authority.
+    LsaRef find(const std::vector<LsaRef>& list, const Key& k);
+    // Must be called by every site that ERASES from the indexed list, because an erase moves the
+    // positions after it and can leave the list's size unchanged if an append follows. Appends
+    // and in-place replacements (which keep the key) need no call: `find` picks them up itself.
+    void invalidate() {
+        pos_.clear();
+        indexed_ = 0;
+    }
+
+private:
+    void sync(const std::vector<LsaRef>& list);
+    void rebuild(const std::vector<LsaRef>& list);
+    std::map<Key, std::size_t> pos_;
+    std::size_t indexed_ = 0;  // how many leading elements of the list are known to be indexed
+};
+
 // ---- area (spec 10.1) -------------------------------------------------------------------------
 struct OspfArea {
     OspfRouter* router = nullptr;
@@ -184,10 +221,18 @@ struct OspfArea {
 
     process::Evhandle router_lsa_regen{};
 
+    // One index per list of this area; the AS-external one lives on the router, beside its list.
+    LsaIndex router_lsa_index;
+    LsaIndex network_lsa_index;
+    LsaIndex summary_lsa_index;
+    LsaIndex asbr_summary_lsa_index;
+
     bool stubby() const { return area_type == AreaType::Stub || area_type == AreaType::TotallyStub; }
     bool normal() const { return area_type == AreaType::Normal; }
     std::vector<LsaRef>* list_for(LsaType t);
     const std::vector<LsaRef>* list_for(LsaType t) const;
+    // The lookup index that belongs to that list; `nullptr` for a type with no list.
+    LsaIndex* index_for(LsaType t);
 };
 
 // ---- routing-table entry (spec 9.2) -----------------------------------------------------------
@@ -252,6 +297,7 @@ struct OspfRouter {
     std::vector<std::unique_ptr<OspfInterface>> interfaces;
     std::vector<std::unique_ptr<VirtualLink>> vlinks;
     std::vector<LsaRef> as_external_lsas;
+    LsaIndex as_external_lsa_index;
     std::vector<LsaRef> static_as_external_lsas;
 
     OspfRteTable table;
@@ -321,7 +367,9 @@ struct OspfModuleData {
 // The configuration seam: a module's setup is handed over before the run.
 void set_ospf_setup(process::ObjId module, OspfSetup setup);
 void clear_ospf_setups();
-const OspfSetup* ospf_setup_of(process::ObjId module);
+// The configuration of one `ospf` module, BY VALUE: the process-wide map it comes out of is
+// shared between the worker threads, and a pointer into it would be read without the mutex.
+std::optional<OspfSetup> ospf_setup_of(process::ObjId module);
 // The module data of a running module, for the tests.
 OspfModuleData* module_data_of(process::ObjId module);
 
@@ -433,6 +481,11 @@ VirtualLink* virtual_link_find(OspfRouter& router, const OspfArea& transit_area,
 void interface_sv_init(OspfInterface& intf, const ip::Iface& f, double reference_bandwidth);
 
 // ---- trace / warning helpers ------------------------------------------------------------------
+// Is this trace tag switched on? Every `ospf_trace` call site tests this first, because the
+// text is built by the caller: with no tag enabled -- the normal case in a simulation run -- the
+// `std::format` call and its heap allocation would otherwise run for a line that is thrown away
+// (a 32-router chain over 200 s made 9172 of them, 5% of the run's allocations).
+bool ospf_tracing(const OspfModuleData& md, std::string_view tag);
 void ospf_trace(OspfModuleData& md, std::string_view tag, std::string text);
 void ospf_warn(OspfModuleData& md, std::string_view name, std::string text);
 void ospf_config_warn(OspfModuleData& md, std::string_view name, std::string text);

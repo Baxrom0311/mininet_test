@@ -508,9 +508,11 @@ void link_state_ack_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Add
         LsaRef lsa = neighbor_lsa_rxmt_find(*nbr, h);
         if (lsa && lsa_compare(h, lsa->header) == 0) {
             (void)neighbor_lsa_rxmt_remove(*nbr, h);
-            ospf_trace(md, trace_tag::message_ls_ack,
-                       msg::lsa_acknowledged(h.sequence_num, h.router_id.to_string(),
-                                             nbr->nbr_id.to_string()));
+            if (ospf_tracing(md, trace_tag::message_ls_ack)) {
+                ospf_trace(md, trace_tag::message_ls_ack,
+                           msg::lsa_acknowledged(h.sequence_num, h.router_id.to_string(),
+                                                 nbr->nbr_id.to_string()));
+            }
         }
         // An acknowledgement for an instance that is not identical is silently ignored.
     }

@@ -20,6 +20,8 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <set>
+#include <utility>
 #include <optional>
 #include <vector>
 
@@ -66,6 +68,10 @@ public:
     std::size_t add_edge(std::size_t from, std::size_t to, std::int64_t client, double weight);
     bool edge_exists(std::size_t from, std::size_t to) const;
 
+    // True when a simplex edge from `from` to `to` exists. Answered from an ordered index built
+    // in `add_edge`, because the bidirectionality hook asks it once per edge and a transit
+    // network expands into a full mesh: the linear scan this replaces made the one usability
+    // pass of every SPF run O(E^2), which is 75x slower than needed on a large transit LAN.
     std::size_t vertex_count() const { return vertices_.size(); }
     std::size_t edge_count() const { return edges_.size(); }
     const Vertex& vertex(std::size_t i) const { return vertices_[i]; }
@@ -78,6 +84,10 @@ private:
     std::vector<Vertex> vertices_;
     std::vector<Edge> edges_;
     std::map<VertexKey, std::size_t> index_;  // ordered: only ever a lookup, never iterated
+    // The edge keys, likewise ordered and likewise never iterated. Parallel edges collapse to
+    // one key, which is all `edge_exists` asks about; `edges_` keeps every one of them, in
+    // insertion order, because the equal-cost first-hop order depends on it.
+    std::set<std::pair<std::size_t, std::size_t>> edge_keys_;
 };
 
 // The "consider" hook of spec 9.5: may this edge be used at all?

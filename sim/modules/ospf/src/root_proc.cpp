@@ -127,7 +127,7 @@ void OspfRoot::init_enter() {
     data_->module = module_;
     data_->node = node_;
     data_->node_name = op_ima_obj_hname_get(node_).value_or("router");
-    if (const OspfSetup* s = ospf_setup_of(module_); s != nullptr) data_->setup = *s;
+    if (std::optional<OspfSetup> s = ospf_setup_of(module_); s.has_value()) data_->setup = std::move(*s);
     data_->sim_efficiency = data_->setup.sim_efficiency;
     data_->stop_time = data_->setup.stop_time;
     data_->vendor_name = data_->setup.vendor_name;
@@ -243,7 +243,9 @@ void OspfRoot::build_routers() {
         } else {
             start = 5.0;
         }
-        ospf_trace(md, trace_tag::start, msg::start_time_set(start));
+        if (ospf_tracing(md, trace_tag::start)) {
+            ospf_trace(md, trace_tag::start, msg::start_time_set(start));
+        }
         (void)op_intrpt_schedule_process(*h, SimTime::from_seconds(start), kStartCode);
     }
 }
@@ -274,7 +276,9 @@ void OspfRoot::forward_packet() {
         }
     }
     if (owner == nullptr || !owner->started) {
-        ospf_trace(md, trace_tag::message, msg::not_yet_active());
+        if (ospf_tracing(md, trace_tag::message)) {
+            ospf_trace(md, trace_tag::message, msg::not_yet_active());
+        }
         if (auto pk = op_pk_get(kOspfInStrm)) (void)op_pk_destroy(*pk);
         return;
     }

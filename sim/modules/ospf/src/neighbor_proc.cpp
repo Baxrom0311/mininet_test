@@ -100,9 +100,11 @@ void neighbor_lsa_rxmt(OspfNeighbor& nbr) {
             if (area != nullptr && area->area_index < kMaxAreaStat) {
                 write_rate(md.stats.lsa_rxmt[area->area_index], 1.0);
             }
-            ospf_trace(md, trace_tag::lsa_rxmt,
-                       msg::lsa_retransmitted(md.node_name, intf.interface_address.to_string(),
-                                              lsa.header.sequence_num, nbr.nbr_id.to_string()));
+            if (ospf_tracing(md, trace_tag::lsa_rxmt)) {
+                ospf_trace(md, trace_tag::lsa_rxmt,
+                           msg::lsa_retransmitted(md.node_name, intf.interface_address.to_string(),
+                                                  lsa.header.sequence_num, nbr.nbr_id.to_string()));
+            }
         }
         if (!batch.empty()) {
             LsUpdateFields f;

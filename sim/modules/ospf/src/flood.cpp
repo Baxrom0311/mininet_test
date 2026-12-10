@@ -242,9 +242,11 @@ void area_flood(OspfArea& area, std::vector<LsaRef> lsa_list, const FloodContext
                     write_rate(md.stats.lsa_origination[area.area_index], 1.0);
                 }
                 batch.push_back(l);
-                ospf_trace(md, trace_tag::flood,
-                           msg::lsa_flooded(l.header.sequence_num, intf.interface_address.to_string(),
-                                            router.router_id.to_string()));
+                if (ospf_tracing(md, trace_tag::flood)) {
+                    ospf_trace(md, trace_tag::flood,
+                               msg::lsa_flooded(l.header.sequence_num, intf.interface_address.to_string(),
+                                                router.router_id.to_string()));
+                }
                 ++idx;
                 if (idx < out.size() && !next_lsa_fits(intf, batch, *out[idx])) break;
             }
@@ -260,7 +262,10 @@ void area_flood(OspfArea& area, std::vector<LsaRef> lsa_list, const FloodContext
         std::vector<LsaRef>* list = area.list_for(lsa->header.type);
         if (list == nullptr) continue;
         const auto it = std::find(list->begin(), list->end(), lsa);
-        if (it != list->end()) list->erase(it);
+        if (it != list->end()) {
+            list->erase(it);
+            if (LsaIndex* ix = area.index_for(lsa->header.type); ix != nullptr) ix->invalidate();
+        }
     }
 }
 

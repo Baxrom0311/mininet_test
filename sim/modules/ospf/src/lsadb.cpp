@@ -2,6 +2,7 @@
 // and the origination of the router-LSA and the network-LSA
 // (spec-ospf.md sections 8.7, 8.8, 8.14, 8.17, 8.18, 9.6).
 #include <algorithm>
+#include <array>
 #include <utility>
 
 #include "netlab/ospf/processes.hpp"
@@ -38,14 +39,24 @@ LsaRef find_in(const std::vector<LsaRef>& list, LsaType type, Ipv4Address lsid, 
 
 LsaRef lsa_lookup(OspfArea& area, LsaType type, Ipv4Address link_state_id, Ipv4Address adv_router) {
     const std::vector<LsaRef>* list = area.list_for(type);
+    LsaIndex* index = area.index_for(type);
     if (list == nullptr) return nullptr;
+    // The index is a cache over the list and validates every hit against it, so a wrong answer
+    // is not possible; without one, `lsa_list_process` makes receiving a database of N LSAs cost
+    // O(N^2) because it looks each arriving LSA up in the whole per-type list.
+    if (index != nullptr) {
+        return index->find(*list, LsaIndex::Key{static_cast<std::uint8_t>(type), link_state_id.value(),
+                                                adv_router.value()});
+    }
     return find_in(*list, type, link_state_id, adv_router);
 }
 
 LsaRef lsa_lookup(const OspfRouter& router, const OspfArea* area, LsaType type, Ipv4Address link_state_id,
                   Ipv4Address adv_router) {
     if (type == LsaType::AsExternalLinks) {
-        return find_in(router.as_external_lsas, type, link_state_id, adv_router);
+        return const_cast<OspfRouter&>(router).as_external_lsa_index.find(
+            router.as_external_lsas,
+            LsaIndex::Key{static_cast<std::uint8_t>(type), link_state_id.value(), adv_router.value()});
     }
     if (area == nullptr) return nullptr;
     return lsa_lookup(const_cast<OspfArea&>(*area), type, link_state_id, adv_router);
@@ -106,7 +117,9 @@ void lsa_flush(OspfArea& area, const LsaRef& lsa) {
     if (!lsa) return;
     OspfModuleData& md = *area.router->module_data;
     lsa->header.age = kMaxAge;
-    ospf_trace(md, trace_tag::flush, msg::lsa_flushed(lsa->header.sequence_num, area.area_id.to_string()));
+    if (ospf_tracing(md, trace_tag::flush)) {
+        ospf_trace(md, trace_tag::flush, msg::lsa_flushed(lsa->header.sequence_num, area.area_id.to_string()));
+    }
     FloodContext ctx;
     ctx.self_orig = lsa->header.router_id == area.router->router_id;
     area_flood(area, {lsa}, ctx);
@@ -115,11 +128,17 @@ void lsa_flush(OspfArea& area, const LsaRef& lsa) {
 void lsa_max_age_purge(OspfRouter& router) {
     for (const auto& area : router.areas) {
         // Spec 8.14: exactly these three lists are walked.
-        for (std::vector<LsaRef>* list : {&area->router_lsas, &area->network_lsas, &area->summary_lsas}) {
+        const std::array<std::pair<std::vector<LsaRef>*, LsaIndex*>, 3> lists = {{
+            {&area->router_lsas, &area->router_lsa_index},
+            {&area->network_lsas, &area->network_lsa_index},
+            {&area->summary_lsas, &area->summary_lsa_index},
+        }};
+        for (const auto& [list, index] : lists) {
             for (std::size_t i = list->size(); i > 0; --i) {
                 const LsaRef& l = (*list)[i - 1];
                 if (l && l->header.age == kMaxAge && l->rxmt_count == 0) {
                     list->erase(list->begin() + static_cast<std::ptrdiff_t>(i - 1));
+                    index->invalidate();
                 }
             }
         }
@@ -327,7 +346,9 @@ LsaRef interface_network_links_lsa_create(OspfInterface& intf, bool override_tim
         lsa_lookup(*area, LsaType::NetworkLinks, intf.interface_address, router.router_id);
     if (!override_timer_check &&
         min_ls_interval_blocks(*area, installed, intf.network_lsa_regen, &network_lsa_regenerate, &intf)) {
-        ospf_trace(*router.module_data, trace_tag::lsa, msg::network_lsa_suppressed());
+        if (ospf_tracing(*router.module_data, trace_tag::lsa)) {
+            ospf_trace(*router.module_data, trace_tag::lsa, msg::network_lsa_suppressed());
+        }
         return nullptr;
     }
 
@@ -340,9 +361,11 @@ LsaRef interface_network_links_lsa_create(OspfInterface& intf, bool override_tim
     }
     lsa->network.router_list.push_back(router.router_id);  // own router id last
     ++router.lsas_originated;
-    ospf_trace(*router.module_data, trace_tag::lsa,
-               msg::network_lsa_originated(router.router_id.to_string(), lsa->header.sequence_num,
-                                           intf.interface_address.to_string()));
+    if (ospf_tracing(*router.module_data, trace_tag::lsa)) {
+        ospf_trace(*router.module_data, trace_tag::lsa,
+                   msg::network_lsa_originated(router.router_id.to_string(), lsa->header.sequence_num,
+                                               intf.interface_address.to_string()));
+    }
     return lsa;
 }
 

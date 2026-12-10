@@ -91,7 +91,9 @@ public:
 
     void enable_trace(std::string_view tag) { tags_.emplace(tag); }
     void enable_all_traces() { all_tags_ = true; }
-    bool trace_active(std::string_view tag) const { return all_tags_ || tags_.contains(std::string(tag)); }
+    // Heterogeneous lookup through the set's own `std::less<>`, so the predicate does not
+    // materialise a `std::string` for a tag that is almost always absent.
+    bool trace_active(std::string_view tag) const { return all_tags_ || tags_.contains(tag); }
 
     void set_limit(LogSub s, int limit);
     int limit(LogSub s) const;
