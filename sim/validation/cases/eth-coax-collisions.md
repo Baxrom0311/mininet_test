@@ -67,7 +67,7 @@ occupies **two** partitions instead of one.
 | `interval_b_s` | 0.0072 | the loaded point: 6 x 820.8 us / 7.2 ms = **68.4 %** in frames, **69.2 %** with the gap. Both intervals are short exact decimals on purpose, so the identical value can be handed to the reference-side generator verbatim. |
 | `start_s` | 0.1 | every station starts at the same instant. The sibling case staggers the starts by `interval/stations` precisely to make collisions impossible; here they are the subject, and with exponential interarrivals the phases decorrelate by themselves within a few frames. |
 | `probe_station` | 2 | an interior station of each segment: it has neighbours on both sides, it both sends (to station 3) and receives (from station 1), and it is not an end tap. The reference scenario instruments the same station of each segment and nothing else - `capture mode "normal"` keeps every sample, and probing all twelve stations would multiply the result container by six for numbers the case does not compare. |
-| `duration_s` / `warmup_s` | 30 / 5 | the measurement window [5, 30) s holds about 12 500 frames on the light segment and 29 200 on the loaded one. The warm-up is sized from a measurement rather than from a habit: the reference's own window-clipped sub-window means over a 60 s run of this scenario are stationary from 10 s onward to within the run-to-run spread (section 6), and the queue at the loaded point settles within about a second. The duration is a compromise with the cost of the suite: one run of ours is about 40 s and the case runs 20 of them (section 9). |
+| `duration_s` / `warmup_s` | 30 / 5 | the measurement window [5, 30) s holds about 12 500 frames on the light segment and 29 200 on the loaded one. The warm-up is sized from a measurement rather than from a habit: the reference's own window-clipped sub-window means over 60 s runs of this scenario are stationary from the start to within the per-window spread, at both operating points, and the queue at the loaded point settles within about a second. (The first version of that measurement was taken at a 250-byte payload by mistake; the audit re-took it at this case's own 1000-byte geometry over two seeds and the conclusion held - **section 10.3** has both.) The duration is a compromise with the cost of the suite: one run of ours is about 40 s and the case runs 20 of them (section 9). |
 | `seeds` | 1, 4001, 8001, ..., 76001 | twenty widely separated seeds, **fixed before any number of either side was looked at**, the same list on both sides so the replications are paired. Twenty because every quantity here is random on both sides and the bands are divided by sqrt(20); separated rather than consecutive for the reason the sibling case records (`sim/docs/validation.md` section 12, "Are consecutive seeds independent replications?"). |
 | `partitions` / `threads` | 2 / 2 | the medium and its taps of ONE segment must share a partition, but the two segments exchange no events, so this model really is cut in two. `netlab-validate determinism` reports two effective partition counts here where every other shared-medium case reports one. |
 
@@ -440,7 +440,33 @@ do if either is wrong by the factors involved (8x and a reciprocal).
 
 ### 10.3 Window and aggregation
 
-The same window, with the edge effects of section 5 and nothing else. Ours reduces over
+**The warm-up's justification was measured at the wrong frame geometry, and the audit re-measured
+it.** Section 3 says the 5 s warm-up is sized from a 60 s run "of this scenario". The export files
+that sentence quotes - their Min Time of 9.9977 s and Max Time of 20.0085 s are the numbers in
+section 5 - carry a maximum Load value of 2000 and a minimum frame delay of 220.95 us, so they were
+taken when `NLCOL-load2` was generated with a **250-byte** payload: the same two offered loads, but
+a frame four times shorter and a frame rate four times higher, which is exactly what a settling
+time depends on. So the audit re-ran the study at the case's own geometry - two 60 s runs, seeds 1
+and 4001, summary exports clipped to [0.1, 5], [5, 10], [10, 20], [20, 40] and [40, 60] s:
+
+| sub-window | collisions/s, 69.2 % (seed 1 / seed 4001) | attempts per frame, 69.2 % |
+|---|---|---|
+| [0.1, 5] | - / 142.7 | - / 2.095 |
+| [5, 10] | 169.0 / 156.8 | 2.195 / 2.195 |
+| [10, 20] | 146.9 / 159.7 | 2.101 / 2.119 |
+| [20, 40] | 146.6 / 147.7 | 2.051 / 2.067 |
+| [40, 60] | 150.9 / - | 2.102 / - |
+
+No trend in either column, and the earliest sub-window of all - [0.1, 5] s, which contains the
+instant every station starts - sits at the **bottom** of the collision range rather than the top.
+The spread across the nine measurements is about +-8 % on the collisions per second, which is what
+sub-windows of 5 to 20 s have to have given a per-window Poisson spread of 2 to 4 %. So the
+conclusion survives the correction: this scenario is stationary from the start at both operating
+points and 5 s of warm-up is ample. What does not survive is the provenance of the sentence, and
+the general lesson is the one the catalogue keeps relearning - a measurement is about the
+parameters it was taken at.
+
+Otherwise: the same window, with the edge effects of section 5 and nothing else. Ours reduces over
 `[warmup, duration) = [5, 30)` s, half-open, summing or averaging the samples inside it
 (`reduce()` in `src/reduction.cpp`); the reference's summary row is clipped to the same bounds and
 covers `[4.98289, 30]` s in seed 1, one sample wider at the lower edge. The estimators are the same
