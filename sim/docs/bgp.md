@@ -28,7 +28,7 @@ the import path, the decision process and the batching rules without building a 
 | Header | Contents |
 |---|---|
 | `constants.hpp` | the interrupt codes, sentinels, well-known communities, address-family index, every enumeration with its ordinals, the per-family connection flags, the attribute bit sizes, the MRAI key sizes, the four format names, and `Deviations` — the compatibility switch of spec 18.6 |
-| `formats.hpp` | the four packet formats field by field, the message builders, and the UPDATE payload with explicit create / clone / destroy |
+| `formats.hpp` | the four packet formats field by field, the message builders, and the UPDATE payload with its encoding into the packet's own field |
 | `attrs.hpp` | `Addr`, `MpPrefix`, `PathSegment`, `PathAttrs`, the communities, the multiprotocol translation of 7.4.3 and the whole bit-size accounting of 7.4.2 |
 | `rib.hpp` | `RteEntry` and `RteTable`: the prefix-sorted arrays with binary search and the Loc-RIB-only convergence triggers |
 | `decision.hpp` | the pairwise comparator in the reference's exact order, with `best_rte_find_explained` naming the deciding step |
@@ -64,7 +64,7 @@ Each of these is a difference between our framework and the reference's, not a b
 |---|---|
 | `Marker` and the NOTIFICATION `Data` field are fixed-width `Bytes` fields | they are `information` / wide-integer fields in the reference: they occupy bits (128 and 152) and are never read or written. `Bytes` is the only kind of our format layer that can be that wide |
 | `My Autonomous System` and `BGP Identifier` are declared **unsigned** | they carry an AS number up to 65535 and a whole IPv4 address. The reference decodes both slots as "signed, big endian", which cannot represent either value — an AS above 32767 and any identifier above 127.255.255.255 wrap there. Our widths are the reference's; only the sign differs, and nothing in either model reads these fields as negative |
-| the three UPDATE `structure` fields are 0-bit pseudo fields and the payload travels in an `UpdatePayload` | they carry C data, not bits. Ownership is explicit — the sender creates the payload, the receiver destroys it — which is what the reference's copy and destroy procedures do. `update_payload_live_count()` is a test hook: it must be 0 when a scenario finishes, which is how the suite proves no dropped UPDATE leaked its route lists |
+| `Withdrawn Routes` and `Path Attributes` are 0-bit pseudo fields, and `NLR Information` is a **variable-length `Bytes` field holding the whole `UpdatePayload` encoded** | they carry C data, not bits. The reference registers a copy and a destroy procedure on each of its three `structure` fields, so OPNET's own `op_pk_destroy` frees them; our packet module has no such hook for a pointer field, and an owning pointer leaks whenever a message is destroyed by something that is not BGP — a datagram dropped by the network, a reset transport, a teardown. Encoding the payload into a field the packet owns reproduces the reference's ownership exactly: copying the packet copies the payload, destroying it frees it. The encoding is module-internal and costs no modelled bits, because the UPDATE's size comes from the formula of spec 7.4.2. One consequence: the UPDATE format is no longer fixed-width, so its charged 184 bits is the sum of its declared field widths rather than `Format::fixed_bits()` |
 | the UPDATE's size is installed with `op_pk_total_size_set` | our `op_pk_bulk_size_set` *replaces* a packet's own size, while the reference's *adds* to the field sizes. The number is the same either way: `184 + update_size_bits(...)` |
 | the failure and recovery interrupts are declared "local only" on the module and switched **off** in `Init` | our failure interrupts are filtered by that module attribute before they are posted, so the reference's `op_intrpt_enable` pair at the end of `Create_Connection` becomes the matching enable |
 | a child learns an accepted inbound connection's transport key from the passive open | the open indication only names the connection id, and our TCP commands need the key as well. The accepted connection *is* the listening TCB, so it carries the passive open's key |
@@ -105,7 +105,8 @@ One structural divergence remains, with no protocol effect:
   one procedure call per deadline, and the child drains every due route in prefix order when it
   runs. Each due route still becomes its own UPDATE at the same simulated time, in a fixed order;
   only the number of kernel events differs. Both ends of the MRAI contract -- the deadline reset
-  as a route leaves and the replace-not-queue hold -- are reproduced exactly.
+  as a route leaves and the replace-not-queue hold -- are reproduced exactly, and so is the
+  callback's first line: the child is invoked only while the connection is `Established`.
 
 ## Tests
 
@@ -202,6 +203,22 @@ These were our mistakes, not the spec's. Each one is now a test that fails witho
   reachability, which the reference does not do on that path.
 * **Export step 13 compared the copy with the original** instead of tracking the reference's
   `is_edited` flag, so an edit that changed nothing made us share an entry the reference copies.
+* **The MRAI send callback invoked the child whatever state it was in**, where spec 5.5's
+  callback returns at once unless the connection is `Established`. A deadline that fell while the
+  session was down therefore delivered a bare procedure interrupt to `CONNECT`, `ACTIVE`,
+  `OPEN_SENT` or `OPEN_CONFIRM`, none of which has a transition for one: the FSM recorded
+  "no transition for this interrupt" *after* the exit executives had already stopped the
+  ConnectRetry timer, so the connection stayed in `ACTIVE` for ever with no timer armed and the
+  session was dead even if the link came back. The held route needs no event anyway -- a session
+  that comes up again dumps the whole Loc-RIB from scratch.
+* **An UPDATE's payload was an owning raw pointer in a packet field**, so every UPDATE that was
+  destroyed by anything other than a BGP process -- a datagram the network dropped, a message
+  handed to a transport whose TCB had already gone -- leaked its prefixes and path attributes.
+  The payload now rides in a `Bytes` field the packet owns (see the adaptation table), which is
+  what the reference's registered destroy procedure does. A connection also records
+  `transport_gone` once BGP knows its transport is closed, aborted or closed by BGP itself, and
+  an UPDATE built for such a connection is destroyed after its statistics are written instead of
+  being handed to a transport that cannot carry it.
 
 ### A model limitation this exposed
 

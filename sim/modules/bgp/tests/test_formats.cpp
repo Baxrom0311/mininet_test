@@ -4,12 +4,14 @@
 // guards rather than REQUIRE: a REQUIRE throws, and the throw would travel out through the
 // kernel's event handler.
 #include <catch2/catch_test_macros.hpp>
+#include <span>
 #include <vector>
 
 #include "bgpfix.hpp"
 
 using namespace netlab::bgp;
 using namespace netlab::bgp::testing;
+using netlab::packet::Bytes;
 using netlab::packet::FieldKind;
 
 TEST_CASE("7.1 every format starts with Marker, Length, Type") {
@@ -34,10 +36,21 @@ TEST_CASE("20.2 tests 5-8 the charged sizes") {
         if (!f || !f->fixed_bits()) return 0;
         return *f->fixed_bits();
     };
+    // The declared width of every field, which for the UPDATE is its charged size: its three
+    // `structure` fields are modelling slots of width 0, and the one that carries the encoded
+    // payload (7.4) is variable-length, so the format is not fixed-width at all.
+    const auto declared_bits = [&reg](std::string_view name) -> std::uint64_t {
+        auto f = reg.find(name);
+        if (!f) return 0;
+        std::uint64_t total = 0;
+        for (const auto& fd : f->fields()) total += fd.bits;
+        return total;
+    };
     CHECK(bits(BGPC_KEEPALIVE_PACKET) == 152);
     CHECK(bits(BGPC_OPEN_PACKET) == 232);
     CHECK(bits(BGPC_NOTIFICATION_PACKET) == 320);
-    CHECK(bits(BGPC_UPDATE_PACKET) == 184);
+    CHECK(declared_bits(BGPC_UPDATE_PACKET) == 184);
+    CHECK(bits(BGPC_UPDATE_PACKET) == 0);  // not fixed-width: the payload field is variable
     CHECK(kKeepaliveBits == 152);
     CHECK(kOpenBits == 232);
     CHECK(kNotificationBits == 320);
@@ -146,9 +159,8 @@ TEST_CASE("20.2 test 13 the wire type codes, which are not the RFC's") {
     });
 }
 
-TEST_CASE("7.4 the UPDATE builder sets the total size and owns its payload") {
+TEST_CASE("7.4 the UPDATE builder sets the total size and the packet owns its payload") {
     in_process([] {
-        const std::size_t before = update_payload_live_count();
         PathAttrs a = default_path_attrs_create(PathOrigin::Igp);
         a.next_hop = nh("10.0.0.1");
         a.local_pref = BGPC_LOCAL_PREF_UNSET;
@@ -159,33 +171,75 @@ TEST_CASE("7.4 the UPDATE builder sets the total size and owns its payload") {
             return;
         }
         CHECK(packet_type_of(*pk).value_or(PacketType::None) == PacketType::Update);
+        // The modelled size is the formula's, not the length of the encoded payload.
         CHECK(pk->size_bits() == 384);
-        CHECK(update_payload_live_count() == before + 1);
-        UpdatePayload* p = update_payload_of(*pk);
-        CHECK(p != nullptr);
-        if (p != nullptr) {
-            CHECK(p->nlr_information.size() == 1);
-            CHECK(p->nlr_information.front() == mp("10.0.0.0/24"));
-            CHECK(p->withdrawn_routes.empty());
-            CHECK(p->path_attributes.has_value());
-            if (p->path_attributes && p->path_attributes->base) {
-                CHECK(p->path_attributes->base->as_path_length == 1);
-            }
-        }
-        // A deep copy owns its own payload.
-        if (auto copy = update_packet_copy(*pk); copy) {
-            CHECK(update_payload_live_count() == before + 2);
-            UpdatePayload* q = update_payload_of(*copy);
-            CHECK(q != p);
-            if (q != nullptr && p != nullptr) CHECK(q->nlr_information == p->nlr_information);
-            message_destroy(*copy);
-            CHECK(update_payload_live_count() == before + 1);
+        const std::optional<UpdatePayload> p = update_payload_of(*pk);
+        CHECK(p.has_value());
+        if (!p) return;
+        CHECK(p->nlr_information.size() == 1);
+        CHECK(p->nlr_information.front() == mp("10.0.0.0/24"));
+        CHECK(p->withdrawn_routes.empty());
+        CHECK(p->path_attributes.has_value());
+        if (p->path_attributes && p->path_attributes->base) {
+            CHECK(p->path_attributes->base->as_path_length == 1);
+            CHECK(p->path_attributes->base->next_hop == nh("10.0.0.1"));
         } else {
             CHECK(false);
         }
+        // A copy carries an equal payload of its own, and destroying it leaves the original's
+        // payload intact: the field is the packet's, so there is no shared ownership to lose.
+        if (auto copy = update_packet_copy(*pk); copy) {
+            const std::optional<UpdatePayload> q = update_payload_of(*copy);
+            CHECK(q.has_value());
+            if (q) CHECK(*q == *p);
+            CHECK(copy->size_bits() == pk->size_bits());
+            message_destroy(*copy);
+        } else {
+            CHECK(false);
+        }
+        CHECK(update_payload_of(*pk) == p);
         message_destroy(*pk);
-        CHECK(update_payload_live_count() == before);
     });
+}
+
+TEST_CASE("7.4 the payload round-trips through its encoding, every field populated") {
+    UpdatePayload p;
+    p.withdrawn_routes = {mp("10.0.0.0/24"), MpPrefix::vpnv4(p4("10.9.0.0/16"), 0x1122334455667788ull)};
+    p.nlr_information = {mp("192.168.0.0/16"), MpPrefix::of_v6(*netaddr::Ipv6Prefix::parse("2001:db8::/32"))};
+    PathAttrs a = default_path_attrs_create(PathOrigin::Egp);
+    local_as_add(a, 65001, PathSegType::AsSequence);
+    local_as_add(a, 65002, PathSegType::AsSequence);
+    local_as_add(a, 64999, PathSegType::AsConfedSequence);
+    a.next_hop = nh("10.0.0.1");
+    a.multi_exit_disc = 1234;
+    a.local_pref = 77;
+    a.originator_id = a4("1.2.3.4");
+    a.cluster_list = {a4("5.6.7.8"), a4("9.10.11.12")};
+    a.community_set = {std_community(0xFFFFFF01u), 42};
+    MpNlri reach;
+    reach.afi = BGPC_AFI_IPV6;
+    reach.safi = BGPC_SAFI_UNICAST;
+    reach.nhop_address = Addr::v4_mapped(a4("10.0.0.1"));
+    reach.prefixes = {MpPrefix::of_v6(*netaddr::Ipv6Prefix::parse("2001:db8::/32"))};
+    MpNlri unreach;
+    unreach.afi = BGPC_AFI_IPV4;
+    unreach.safi = BGPC_SAFI_VPNV4;
+    unreach.prefixes = {MpPrefix::vpnv4(p4("10.9.0.0/16"), 7)};
+    p.path_attributes = PathAttrsInPkt{a, reach, unreach};
+
+    const Bytes blob = update_payload_encode(p);
+    const std::optional<UpdatePayload> back = update_payload_decode(blob);
+    REQUIRE(back.has_value());
+    CHECK(*back == p);
+    // A truncated or over-long blob decodes to nothing rather than to garbage.
+    CHECK_FALSE(update_payload_decode(std::span<const std::byte>(blob).first(blob.size() - 1)).has_value());
+    Bytes longer = blob;
+    longer.push_back(std::byte{0});
+    CHECK_FALSE(update_payload_decode(longer).has_value());
+    // The empty payload round-trips too.
+    const UpdatePayload empty;
+    REQUIRE(update_payload_decode(update_payload_encode(empty)).has_value());
+    CHECK(*update_payload_decode(update_payload_encode(empty)) == empty);
 }
 
 // ---- RFC known-answer vectors -------------------------------------------------------------------
@@ -286,21 +340,18 @@ TEST_CASE("RFC 4271 known answers: the error codes the reference does NOT send")
 
 TEST_CASE("20.13 test 77 a withdrawal-only UPDATE has no path attributes") {
     in_process([] {
-        const std::size_t before = update_payload_live_count();
         auto pk = update_packet_create({mp("10.0.0.0/24"), mp("10.0.1.0/24")}, {}, std::nullopt, Deviations{});
         if (!pk) {
             CHECK(false);
             return;
         }
         CHECK(pk->size_bits() == 248);
-        UpdatePayload* p = update_payload_of(*pk);
-        CHECK(p != nullptr);
-        if (p != nullptr) {
-            CHECK(p->withdrawn_routes.size() == 2);
-            CHECK(p->nlr_information.empty());
-            CHECK_FALSE(p->path_attributes.has_value());
-        }
+        const std::optional<UpdatePayload> p = update_payload_of(*pk);
+        CHECK(p.has_value());
+        if (!p) return;
+        CHECK(p->withdrawn_routes.size() == 2);
+        CHECK(p->nlr_information.empty());
+        CHECK_FALSE(p->path_attributes.has_value());
         message_destroy(*pk);
-        CHECK(update_payload_live_count() == before);
     });
 }

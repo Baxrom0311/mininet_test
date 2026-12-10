@@ -173,6 +173,14 @@ void BgpConn::read_transport_status() {
     const packet::Ici* ici = op_intrpt_ici().value_or(nullptr);
     if (ici == nullptr) return;
     transp_conn_status_ = status_of(*ici);
+    note_transport_status();
+}
+
+void BgpConn::note_transport_status() {
+    if (conn_ == nullptr) return;
+    if (transp_conn_status_ == TcpConnStatus::Closed || transp_conn_status_ == TcpConnStatus::Aborted) {
+        conn_->transport_gone = true;
+    }
 }
 
 // ---- 5 the timers -------------------------------------------------------------------------------
@@ -317,14 +325,30 @@ void BgpConn::send_notification(ErrorCode code) {
     (void)api()->send(tcp_conn(), std::move(*pk));
 }
 
-void BgpConn::send_update(const UpdateOut& u) {
+void BgpConn::send_update(UpdateOut&& u) {
     if (conn_ == nullptr || conn_->local_info == nullptr) return;
     LocalSystemInfo& local = *conn_->local_info;
-    auto pk = update_packet_create(u.withdrawn, u.nlri, u.attrs, local.deviations);
+    auto pk = update_packet_create(std::move(u.withdrawn), std::move(u.nlri), std::move(u.attrs),
+                                   local.deviations);
     if (!pk) return;
     if (local.stats != nullptr) local.stats->traffic_sent(pk->size_bits(), PacketType::Update);
     ++updates_sent_;
+    // An UPDATE owns its prefixes and path attributes on the heap, and only a BGP process ever
+    // frees them: handing it to a transport that is known to be gone would lose them, because
+    // the transport destroys the packet without knowing about the payload. The statistics above
+    // have already been written, so this is the reference's behaviour minus the leak (6.5).
+    if (transport_known_gone()) {
+        message_destroy(*pk);
+        return;
+    }
     (void)api()->send(tcp_conn(), std::move(*pk));
+}
+
+bool BgpConn::transport_known_gone() const {
+    if (conn_ == nullptr) return true;
+    if (conn_->transport_gone) return true;
+    if (conn_->tcp_connection_id < 0) return true;
+    return transp_conn_status_ == TcpConnStatus::Closed || transp_conn_status_ == TcpConnStatus::Aborted;
 }
 
 void BgpConn::tcp_receive_one() {
@@ -332,7 +356,10 @@ void BgpConn::tcp_receive_one() {
     (void)api()->receive(tcp_conn(), 1);
 }
 
-void BgpConn::tcp_close() { (void)api()->close(tcp_conn()); }
+void BgpConn::tcp_close() {
+    (void)api()->close(tcp_conn());
+    if (conn_ != nullptr) conn_->transport_gone = true;
+}
 
 // ---- Init ---------------------------------------------------------------------------------------
 
@@ -432,6 +459,7 @@ void BgpConn::idle_exit() {
     // Force a fresh TCP connection.
     conn_->tcp_connection_id = -1;
     conn_->tcp_local_key = -1;
+    conn_->transport_gone = false;
 }
 
 // ---- 4.6 / 4.7 CONNECT --------------------------------------------------------------------------
@@ -449,6 +477,7 @@ void BgpConn::connect_enter() {
         if (auto c = api()->open(/*active=*/true, o)) {
             conn_->tcp_connection_id = c->conn_id;
             conn_->tcp_local_key = c->local_key;
+            conn_->transport_gone = false;
         }
         ++active_opens_;
         timer_start(TimerType::ConnectRetry);
@@ -662,7 +691,7 @@ void BgpConn::advertise_initial_table() {
     } else {
         updates = local_tbl_advertise(local, *conn_);
     }
-    for (const UpdateOut& u : updates) send_update(u);
+    for (UpdateOut& u : updates) send_update(std::move(u));
 }
 
 void BgpConn::established_exit() {
@@ -682,6 +711,7 @@ void BgpConn::established_exit() {
             const int id = static_cast<int>(ici->get_int(kIciConnId).value_or(-1));
             if (id == conn_->tcp_connection_id) {
                 transp_conn_status_ = status_of(*ici);
+                note_transport_status();
             } else {
                 // Some OTHER peer's TCP went down.
                 handle_new_route_indication();
@@ -728,8 +758,8 @@ void BgpConn::established_exit() {
 
 void BgpConn::handle_update_message(packet::Packet& pk) {
     if (conn_ == nullptr || conn_->local_info == nullptr) return;
-    const UpdatePayload* payload = update_payload_of(pk);
-    if (payload == nullptr) return;
+    const std::optional<UpdatePayload> payload = update_payload_of(pk);
+    if (!payload) return;
     update_message_handle(*conn_->local_info, *conn_, update_info_get(*payload));
 }
 
@@ -737,7 +767,8 @@ void BgpConn::handle_new_route_indication() {
     if (conn_ == nullptr) return;
     // An MRAI deadline may have arrived; move every due route into the hand-off list first.
     (void)mrai_delayed_process(*conn_, op_sim_time().value_or(SimTime{}));
-    for (const UpdateOut& u : new_route_indication_handle(*conn_)) send_update(u);
+    std::vector<UpdateOut> updates = new_route_indication_handle(*conn_);
+    for (UpdateOut& u : updates) send_update(std::move(u));
 }
 
 }  // namespace netlab::bgp

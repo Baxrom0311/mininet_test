@@ -254,12 +254,16 @@ private:
     void send_open_message();
     void send_keepalive_message();
     void send_notification(ErrorCode code);
-    void send_update(const UpdateOut& u);
+    // Takes ownership: the prefixes and the path-attribute block move into the message (9.12).
+    void send_update(UpdateOut&& u);
     void handle_new_route_indication();
     void handle_update_message(packet::Packet& pk);
     void advertise_initial_table();
     void tcp_receive_one();
     void tcp_close();
+    // True once BGP knows this connection's transport is gone (6.5).
+    bool transport_known_gone() const;
+    void note_transport_status();
     void set_state(ConnState s);
     void tag_set();
     tcp::TcpApi* api() const;

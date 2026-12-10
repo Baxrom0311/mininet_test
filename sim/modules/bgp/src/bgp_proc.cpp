@@ -293,6 +293,12 @@ void Bgp::install_mrai_hook(const ConnInfoPtr& conn) {
                 if (!*alive) return;
                 const ConnInfoPtr c = weak.lock();
                 if (!c || !c->bgp_connection_prohandle.valid()) return;
+                // The deadline can arrive long after the session went down. The child is only
+                // invoked while the session is ESTABLISHED: every other state has no transition
+                // for a bare procedure interrupt, and the delayed route does not need one either
+                // -- a session that comes up again dumps the whole Loc-RIB from scratch, and the
+                // held route's deadline is by then in the past, so the dump is not delayed (5.5).
+                if (c->bgp_connection_state != ConnState::Established) return;
                 (void)op_pro_invoke(c->bgp_connection_prohandle, nullptr);
             },
             nullptr);

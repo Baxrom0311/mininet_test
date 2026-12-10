@@ -59,7 +59,6 @@ TEST_CASE("20.4 test 24 two routers both open, the collision is resolved and one
     CHECK(t.net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS) == 1);
     CHECK(t.net.stat_events("r2", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_NOTIFS) == 1);
     // Every payload the run allocated was freed.
-    CHECK(update_payload_live_count() == 0);
     CHECK(t.net.net().errors().empty());
 }
 
@@ -81,7 +80,6 @@ TEST_CASE("20.4 test 28 the initial dump is one UPDATE per prefix") {
     // this harness has no FIB for, so the next-hop gate is what decides there.
     REQUIRE(l2->conn_list.size() == 1);
     CHECK(l2->conn_list.front()->adj_rib_in.size() == 3);
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("20.4 test 26 an AS mismatch sends one NOTIFICATION with error code 8 and ends in IDLE") {
@@ -109,7 +107,6 @@ TEST_CASE("20.4 test 26 an AS mismatch sends one NOTIFICATION with error code 8 
     // connection record is gone, not merely idle (3.7, 4.4; a correction to 3.7's note that only
     // collision resolution produces `Cease`).
     CHECK(l1->conn_list.empty());
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("20.4 test 25 an inbound session from an unconfigured address is rejected") {

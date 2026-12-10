@@ -1,5 +1,10 @@
 // spec-bgp.md 20.6, 20.7, 20.10 and 20.11: real topologies, teardown and determinism, driven
 // through the two process models over the real TCP module.
+//
+// An UPDATE's prefixes and path attributes are a field of the packet (7.4), so a message dropped
+// by the network, by a dead transport or by a teardown cannot lose them: the leak check these
+// tests used to make by hand (`update_payload_live_count() == 0`) is now the sanitizer's job, and
+// the partition tests below are the cases that would have failed it.
 #include <catch2/catch_test_macros.hpp>
 #include <string>
 #include <vector>
@@ -76,7 +81,6 @@ TEST_CASE("a three-AS chain propagates the originated prefix with the AS path gr
     CHECK(l1->loc_rib.size() == 1);
     CHECK(find(*l1, "192.168.0.0/16") != nullptr);
     CHECK((*find(*l1, "192.168.0.0/16"))->local_adv_receive_peer_id == -1);
-    CHECK(update_payload_live_count() == 0);
     CHECK(c.net.net().errors().empty());
 }
 
@@ -123,7 +127,6 @@ TEST_CASE("20.7 route reflection carries an iBGP route between two clients") {
     // A reflected route keeps its next hop: r1's address, not the reflector's.
     CHECK((*at_r3)->attrs().next_hop == nh("10.0.0.1"));
     CHECK((*at_r3)->admin == 200);  // the iBGP administrative distance
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("11.2 step 2 without a cluster id an iBGP route is not passed between iBGP peers") {
@@ -186,7 +189,6 @@ TEST_CASE("20.10 test 63 a hold-timer expiry sends one NOTIFICATION with error c
     // Only the locally originated prefix is left.
     CHECK(l1->loc_rib.size() == 1);
     CHECK((*find(*l1, "192.168.0.0/16"))->local_adv_receive_peer_id == -1);
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("20.10 test 65 a transport abort records Tcp_Abort and sends no NOTIFICATION") {
@@ -226,7 +228,6 @@ TEST_CASE("20.10 test 65 a transport abort records Tcp_Abort and sends no NOTIFI
           notifs_before);
     // Every route the session carried is withdrawn, so only the local prefix is left.
     CHECK(l1->loc_rib.size() == 1);
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("20.10 test 64 fast external fallover tears the session down without a NOTIFICATION") {
@@ -262,7 +263,6 @@ TEST_CASE("20.10 test 64 fast external fallover tears the session down without a
           notifs_before);
     CHECK(l1->loc_rib.size() == 1);
     // A recovery notification is ignored, so nothing else happens on -9002.
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("20.10 test 67 a message for a connection the speaker no longer has is dropped") {
@@ -287,7 +287,6 @@ TEST_CASE("20.10 test 67 a message for a connection the speaker no longer has is
     CHECK(r1->half_closed_drops == 1);
     CHECK(net.established("r1") == 1);
     CHECK(net.net().errors().empty());
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("20.11 test 73 the result is identical for 1, 2 and 4 partitions and 1, 2, 4 and 8 threads") {
@@ -446,7 +445,6 @@ TEST_CASE("11.5 a confederation hides its member ASes and shows the confederatio
     CHECK(as_path_str_create((*at_r3)->attrs()) == "100");
     // One segment, so step 7 classifies it as a true eBGP route at the receiver.
     CHECK(neighbor_type_determine(**at_r3, 65009) == ConnType::Ebgp);
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("13.2 an outbound prefix list on a live session suppresses one prefix of two") {
@@ -497,7 +495,6 @@ TEST_CASE("13.2 an outbound prefix list on a live session suppresses one prefix 
     CHECK(l2->loc_rib.size() == 1);
     CHECK(net.stat_events("r1", "BGP.Policy Discards") >= 1);
     CHECK(net.stat_events("r1", "BGP.Traffic Sent (packets/sec)", BGPC_TRAF_STAT_INDEX_UPDATES) == 1);
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("3.8 a node failure takes every session down and a recovery brings them back") {
@@ -566,7 +563,6 @@ TEST_CASE("3.8 a node failure takes every session down and a recovery brings the
     SpeakerRuntime* r2 = net.speaker("r2");
     REQUIRE(r2 != nullptr);
     CHECK(r2->scan_passes > 0);  // the scan did run, and deliberately did nothing
-    CHECK(update_payload_live_count() == 0);
 }
 
 TEST_CASE("a four-router line converges one hop per link delay, with a hand-computed time") {
@@ -667,5 +663,110 @@ TEST_CASE("a four-router line converges one hop per link delay, with a hand-comp
     CHECK(sent2 == recv2);
     CHECK(sent3 == recv3);
     CHECK(recv4 - sent1 == SimTime::from_ms(30));
-    CHECK(update_payload_live_count() == 0);
+}
+
+TEST_CASE("an UPDATE lost in a partition takes its payload with it, and the line heals") {
+    // Four routers in a line, r1 -- r2 -- r3 -- r4, with r3 cut off while an UPDATE is in flight
+    // towards it and another is in flight from it. Both messages are destroyed by the relay, and
+    // the path attributes they carry are a field of those packets, so nothing is lost.
+    BgpNet net;
+    const auto mk = [](AsNumber as, std::vector<std::string> nets, std::vector<NeighborConfig> peers) {
+        BgpSetup s = speaker_setup(as, std::move(nets));
+        s.config.router.start_time = 1.0;
+        s.config.router.hold_timer = 60.0;
+        for (const NeighborConfig& p : peers) s.config.neighbors.push_back(p);
+        return s;
+    };
+    net.add("r1", "10.0.0.1", mk(65001, {"192.168.1.0/24"}, {peer_row("10.0.0.2", 65002)}));
+    net.add("r2", "10.0.0.2", mk(65002, {}, {peer_row("10.0.0.1", 65001), peer_row("10.0.0.3", 65003)}));
+    net.add("r3", "10.0.0.3", mk(65003, {}, {peer_row("10.0.0.2", 65002), peer_row("10.0.0.4", 65004)}));
+    net.add("r4", "10.0.0.4", mk(65004, {"192.168.4.0/24"}, {peer_row("10.0.0.3", 65003)}));
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.link("r2", "r3", SimTime::from_ms(10));
+    net.link("r3", "r4", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(90.0, /*final=*/false));
+    LocalSystemInfo* l1 = net.local("r1");
+    LocalSystemInfo* l4 = net.local("r4");
+    REQUIRE(l1 != nullptr);
+    REQUIRE(l4 != nullptr);
+    REQUIRE(find(*l1, "192.168.4.0/24") != nullptr);
+    REQUIRE(find(*l4, "192.168.1.0/24") != nullptr);
+
+    // r3 is cut off: every datagram to or from it is dropped, so the withdrawals r2 and r4 send
+    // towards it, and the UPDATEs r3 sends out as its own sessions die, are all lost in flight.
+    net.relay()->down.push_back(a4("10.0.0.3").value());
+    REQUIRE(net.run(400.0, /*final=*/false));
+    CHECK(find(*l1, "192.168.4.0/24") == nullptr);
+    CHECK(find(*l4, "192.168.1.0/24") == nullptr);
+    CHECK(net.net().errors().empty());
+
+    // And it heals: both prefixes come back over the re-established sessions.
+    net.relay()->down.clear();
+    REQUIRE(net.run(1600.0));
+    CHECK(net.net().errors().empty());
+    CHECK(find(*l1, "192.168.4.0/24") != nullptr);
+    CHECK(find(*l4, "192.168.1.0/24") != nullptr);
+}
+
+TEST_CASE("5.5 an MRAI deadline that falls while the session is down wakes nothing") {
+    // r1 -- r2 -- r3, and r2's neighbour row towards r1 carries a 900 s MRAI. r3's prefix is
+    // withdrawn (which resets that prefix's deadline), re-advertised and then held back by the
+    // MRAI, and r1 is cut off for good, so r2's child for r1 cycles CONNECT/ACTIVE while the
+    // deadline arrives. The child must not be invoked: CONNECT, ACTIVE, OPEN_SENT and
+    // OPEN_CONFIRM have no transition for a bare procedure interrupt (4.2), so an invocation
+    // there is an FSM error that also leaves the connection with no ConnectRetry timer.
+    BgpNet net;
+    BgpSetup s1 = speaker_setup(65001);
+    s1.config.router.start_time = 1.0;
+    s1.config.router.hold_timer = 60.0;
+    s1.config.neighbors.push_back(peer_row("10.0.0.2", 65002));
+    BgpSetup s2 = speaker_setup(65002);
+    s2.config.router.start_time = 1.0;
+    s2.config.router.hold_timer = 60.0;
+    {
+        NeighborConfig n = peer_row("10.0.0.1", 65001);
+        n.families.front().mrai = 900.0;
+        s2.config.neighbors.push_back(n);
+    }
+    s2.config.neighbors.push_back(peer_row("10.0.0.3", 65003));
+    BgpSetup s3 = speaker_setup(65003, {"172.16.0.0/16"});
+    s3.config.router.start_time = 1.0;
+    s3.config.router.hold_timer = 60.0;
+    s3.config.neighbors.push_back(peer_row("10.0.0.2", 65002));
+    net.add("r1", "10.0.0.1", std::move(s1));
+    net.add("r2", "10.0.0.2", std::move(s2));
+    net.add("r3", "10.0.0.3", std::move(s3));
+    net.link("r1", "r2", SimTime::from_ms(10));
+    net.link("r2", "r3", SimTime::from_ms(10));
+    net.link("r1", "r3", SimTime::from_ms(10));
+    net.wake_all();
+    REQUIRE(net.run(60.0, /*final=*/false));
+    REQUIRE(net.local("r1")->loc_rib.size() == 1);
+
+    // r3 goes away, so r2 withdraws the prefix from r1 and resets its MRAI deadline.
+    net.relay()->down.push_back(a4("10.0.0.3").value());
+    REQUIRE(net.run(150.0, /*final=*/false));
+    // r3 comes back: the prefix is re-advertised to r2 and held for the whole MRAI interval.
+    net.relay()->down.clear();
+    REQUIRE(net.run(540.0, /*final=*/false));
+    ConnInfo* towards_r1 = net.conn("r2", "10.0.0.1");
+    REQUIRE(towards_r1 != nullptr);
+    const ConnAddrFamilyInfo* af = towards_r1->af(AddrFamily::Ipv4);
+    REQUIRE(af != nullptr);
+    REQUIRE(af->mrai.next_deadline().has_value());
+    const SimTime deadline = *af->mrai.next_deadline();
+    CHECK(deadline > SimTime::from_seconds(540.0));
+
+    // r1 goes away for good, well before the deadline.
+    net.relay()->down.push_back(a4("10.0.0.1").value());
+    REQUIRE(net.run(deadline.seconds() + 400.0));
+    // No FSM error, and the connection is still retrying its transport rather than wedged in
+    // ACTIVE with no timer armed.
+    CHECK(net.net().errors().empty());
+    const ConnState st = towards_r1->bgp_connection_state;
+    CHECK((st == ConnState::Connect || st == ConnState::Active || st == ConnState::Idle));
+    BgpConn* child = net.child("r2", "10.0.0.1");
+    REQUIRE(child != nullptr);
+    if (st == ConnState::Active || st == ConnState::Connect) CHECK(child->connect_retry_timer_set());
 }

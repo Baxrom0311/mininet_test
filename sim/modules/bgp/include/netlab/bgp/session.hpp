@@ -130,6 +130,14 @@ struct ConnInfo {
     // The second half of our TCP module's connection handle; the reference's single
     // `tcp_intf_handle` carries the same information.
     int tcp_local_key = -1;
+    // Our own, not the reference's: true once BGP knows this connection's transport is gone --
+    // it closed it itself, or TCP told it the connection is Closed or Aborted, or the node
+    // failed. The reference can hand an UPDATE to a dead TCB without consequence, because its
+    // packet owns the prefix/attribute block through the destructor registered with the field;
+    // ours does not, so a message built for a transport that is known to be gone is destroyed
+    // instead of sent -- after its statistics have been written, so nothing observable changes
+    // (6.5, 19.3).
+    bool transport_gone = false;
     std::uint32_t flags = 0;
     bool locally_initiated = false;
     bool fast_external_fallover = true;

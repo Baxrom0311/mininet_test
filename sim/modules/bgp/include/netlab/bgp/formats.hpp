@@ -8,12 +8,19 @@
 //    reference model -- they occupy bits and are never read or written. We declare them as
 //    fixed-width `Bytes` fields of the same width, which is the only kind our format layer has
 //    that can be 128 or 152 bits wide.
-//  * the three UPDATE `structure` fields carry C data, not bits: they are 0-bit pseudo fields
-//    and the real payload travels in an `UpdatePayload` the packet points at, exactly as the
-//    reference hands the route lists and the path-attribute block over with a copy and a destroy
-//    procedure. Ownership is explicit: the sender creates the payload, the receiver destroys it.
+//  * the three UPDATE `structure` fields carry C data, not bits. `Withdrawn Routes` and
+//    `Path Attributes` are 0-bit pseudo fields; `NLR Information` is a VARIABLE-LENGTH `Bytes`
+//    field holding the whole `UpdatePayload` encoded, and the packet owns it. The reference hands
+//    its three C structures over with a copy and a destroy procedure registered on the field, so
+//    OPNET's own `op_pk_destroy` frees them; our packet module has no such hook for a pointer
+//    field, and an owning pointer would leak every time a message is destroyed by something that
+//    is not BGP -- a dropped datagram, a reset transport. Encoding it into a field the packet
+//    owns reproduces the reference's ownership exactly: copying the packet copies the payload,
+//    destroying the packet frees it. The encoding is internal to this module and costs no
+//    modelled bits, because the UPDATE's size is installed with `op_pk_total_size_set` (7.4.2).
 #include <cstddef>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -70,23 +77,21 @@ struct UpdatePayload {
     std::vector<MpPrefix> withdrawn_routes;
     std::vector<MpPrefix> nlr_information;
     std::optional<PathAttrsInPkt> path_attributes;
+
+    bool operator==(const UpdatePayload&) const = default;
 };
 
-// Ownership mirrors the reference's copy/destroy procedures. `update_payload_live_count` is a
-// test hook: it must be 0 once a scenario has finished, which is how the suite proves no UPDATE
-// was dropped without its payload.
-UpdatePayload* update_payload_create();
-UpdatePayload* update_payload_clone(const UpdatePayload& p);
-void update_payload_destroy(UpdatePayload* p);
-std::size_t update_payload_live_count();
+// The payload's own encoding, exposed so a round-trip test can drive it directly. It is a
+// module-internal format with no wire meaning: the modelled size of an UPDATE comes from 7.4.2,
+// never from the length of this blob.
+packet::Bytes update_payload_encode(const UpdatePayload& p);
+std::optional<UpdatePayload> update_payload_decode(std::span<const std::byte> blob);
 
-// Attaches `p` to the packet's `NLR Information` slot (the packet does not own it; the code that
-// destroys the packet must call `message_destroy`).
-process::KpStatus update_payload_attach(packet::Packet& pk, UpdatePayload* p);
-// Borrows the payload of an UPDATE, or nullptr.
-UpdatePayload* update_payload_of(const packet::Packet& pk);
-// Borrows it and clears the field, so the packet no longer references it.
-UpdatePayload* update_payload_take(packet::Packet& pk);
+// Stores `p` encoded in the packet's `NLR Information` field, which the packet owns.
+process::KpStatus update_payload_attach(packet::Packet& pk, const UpdatePayload& p);
+// The payload of an UPDATE, decoded, or nullopt when the packet is not an UPDATE or carries no
+// payload.
+std::optional<UpdatePayload> update_payload_of(const packet::Packet& pk);
 
 // ---- message builders -------------------------------------------------------------------------
 // Each one must run inside a process invocation (they go through op_pk_create_fmt).
@@ -116,8 +121,8 @@ process::KpResult<ErrorCode> notification_error_of(const packet::Packet& pk);
 process::KpResult<packet::Packet> update_packet_create(std::vector<MpPrefix> withdrawn, std::vector<MpPrefix> nlri,
                                                        std::optional<PathAttrs> attrs, const Deviations& dev);
 
-// Destroys a BGP message, freeing an UPDATE's payload first. Every site that drops a received or
-// unsent message goes through this.
+// Destroys a BGP message. Kept as the one entry point every site that drops a received or unsent
+// message goes through; an UPDATE's payload goes with the packet, because the packet owns it.
 void message_destroy(packet::Packet& pk);
 // A deep copy of an UPDATE, payload included (the reference's copy procedure).
 process::KpResult<packet::Packet> update_packet_copy(const packet::Packet& pk);
