@@ -229,7 +229,8 @@ Consequences, all of them limits on what may be claimed rather than wrong behavi
 * our PPP framing and our per-hop serialisation are pinned by unit tests only:
   `tests/test_ppp_framing.cpp` for the 56 bits as a size on the wire (both places IP adds them -
   the forwarding core's send site and `ip_output_iface`'s - and the strip on arrival), and
-  `tests/test_acceptance.cpp` for the output queue that paces departures at the interface rate.
+  `tests/test_acceptance.cpp` for the output queue that paces departures at the rate configured
+  for it (there an absolute `Maximum Reserved Bandwidth`, not the link's own rate).
   Both framing sites are mutation-checked: disabling either one fails `test_ppp_framing.cpp` and
   nothing else, the ip-forward-chain comparison included.
   Whether that queue's service time counts the 56 bits is not compared with the reference
