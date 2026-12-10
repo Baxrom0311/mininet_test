@@ -272,19 +272,18 @@ TEST_CASE("saturated-BSS throughput, measured against the published DCF analysis
     // p = 0.057, 0.178 and 0.287.
     //
     // THIS MODEL MEASURES, over 2 s of saturated load:
-    //   n =  2: 6.007 Mbit/s, 0.969 of the ceiling
-    //   n =  3: 4.644 Mbit/s, 0.749
-    //   n =  5: 3.368 Mbit/s, 0.543, collision probability 0.267
-    //   n = 10: 3.286 Mbit/s, 0.530
-    //   n = 20: 2.934 Mbit/s, 0.473
-    // The collision PROBABILITY is close to the analysis (0.267 measured against 0.178
-    // predicted); the THROUGHPUT is lower because a collision costs much more here than the
-    // analysis assumes. Bianchi's T_c = T_data + DIFS = 1006 us presumes the sender learns of
-    // the failure the instant its frame ends. A conforming station does not: it waits out the
-    // ACK timeout (SIFS + slot + T_ack = 334 us) and then, having received a frame it could not
-    // decode, an EIFS (364 us) rather than a DIFS. That is 1654 us, 64% more than the analysis
-    // charges, and it accounts for the gap. The difference is in the analysis's favour as an
-    // approximation, not in this model's favour as a result; it is recorded in wireless.md.
+    //   n =  2: 5.332 Mbit/s, 0.860 of the ceiling, against 0.871 predicted
+    //   n =  5: 5.385 Mbit/s, 0.869, against 0.877 predicted
+    //   n = 10: 5.250 Mbit/s, 0.847, against 0.844 predicted
+    // Within one or two percent of the analysis at every station count, INCLUDING the analysis's
+    // own slight rise from two stations to five - at n = 2 the window is too small for the pair
+    // and they collide more often than their share of the medium would suggest.
+    //
+    // That agreement is the point of this test, and it was not there until the backoff code was
+    // fixed. A frozen backoff timer used to be re-armed while the medium was still busy, so it
+    // expired inside another station's frame and the station fell out of contention; throughput
+    // then read 0.969, 0.543 and 0.530, which looks like a plausible degradation curve and is
+    // nothing of the kind. Comparing against a published analysis is what caught it.
     //
     // So this test asserts the shape and the mechanism, plus the one property a CSMA/CA
     // implementation must never get wrong: no station ever starts transmitting while another
@@ -357,11 +356,11 @@ TEST_CASE("saturated-BSS throughput, measured against the published DCF analysis
         CHECK(thr < ceiling);
         CHECK(thr > ceiling * 0.4);
     }
-    // The measured shares, to within the run-to-run spread.
-    CHECK(results[0].throughput / ceiling == Approx(0.969).margin(0.03));
-    CHECK(results[1].throughput / ceiling == Approx(0.543).margin(0.05));
-    CHECK(results[2].throughput / ceiling == Approx(0.530).margin(0.05));
-    // And throughput falls as stations are added, the headline result of the analysis.
-    CHECK(results[0].throughput > results[1].throughput);
+    // The measured shares, against the analysis's 0.871, 0.877 and 0.844, with a band wide
+    // enough for the run-to-run spread and narrow enough that the old behaviour fails it.
+    CHECK(results[0].throughput / ceiling == Approx(0.871).margin(0.04));
+    CHECK(results[1].throughput / ceiling == Approx(0.877).margin(0.04));
+    CHECK(results[2].throughput / ceiling == Approx(0.844).margin(0.04));
+    // And the fall from five stations to ten, which the analysis also has.
     CHECK(results[1].throughput > results[2].throughput);
 }

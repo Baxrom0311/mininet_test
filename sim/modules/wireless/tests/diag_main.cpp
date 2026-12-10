@@ -1,8 +1,7 @@
 // Temporary diagnostic driver (removed before the branch is finished).
+#include <algorithm>
 #include <cstdio>
 #include <string>
-#include <algorithm>
-#include <map>
 #include <vector>
 
 #include "test_helpers.hpp"
@@ -12,98 +11,69 @@ using namespace netlab::wireless;
 using namespace netlab::wireless::test;
 
 int main() {
-    const double t_data = 192e-6 + 8408.0 / 11e6;
-    const double t_s = t_data + 10e-6 + 304e-6 + 50e-6;
-    const double ceiling = 8184.0 / t_s;
-    std::printf("ceiling=%.0f\n", ceiling);
-    for (int n : {5}) {
+    for (std::int64_t thr : {(std::int64_t)-1, (std::int64_t)256}) {
         Scenario s;
-        std::vector<StationNode> nodes;
-        StationOptions sink;
-        sink.address = 100;
-        sink.bss_id = kBssidNotUsed;
-        sink.position = Position{0, 0, 0};
-        sink.data_rate_bps = 11000000.0;
-        sink.traffic_destination = 1;
-        sink.interarrival = "constant (1000.0)";
-        sink.start_time = -1.0;
-        StationNode sinknode = s.b().add_station("sink", sink);
-        for (int i = 0; i < n; ++i) {
+        PipelineDefaults d;
+        d.max_range_m = 500.0;
+        s.s().install_standard_pipeline(d);
+        auto sender = [&](const char* name, double x, std::int64_t address) {
             StationOptions o;
-            o.address = i + 1;
+            o.address = address;
             o.bss_id = kBssidNotUsed;
-            o.position = Position{1.0 + static_cast<double>(i) * 0.1, 0, 0};
+            o.position = Position{x, 0, 0};
             o.data_rate_bps = 11000000.0;
-            o.traffic_destination = 100;
-            o.packet_size = "constant (8184)";
+            o.traffic_destination = 3;
+            o.packet_size = "constant (16368)";
             o.interarrival = "constant (0.0005)";
-            o.start_time = 0.1 + static_cast<double>(i) * 1e-6;
+            o.start_time = 0.1;
             o.buffer_bits = 10000000;
-            nodes.push_back(s.b().add_station("st" + std::to_string(i), o));
-        }
-        nodes.push_back(sinknode);
-        (void)s.n().run_until(SimTime::from_seconds(2.1));
-        std::uint64_t bits = 0, drops = 0, ovf = 0;
-        for (const StationNode& nd : nodes) {
-            bits += s.mac_of(nd)->bits_delivered();
-            drops += s.mac_of(nd)->dropped_retry();
-            ovf += s.mac_of(nd)->dropped_overflow();
-        }
-        const double thr = static_cast<double>(bits) / 2.0;
-        std::printf("n=%2d thr=%9.0f ratio=%.4f retry_drops=%llu overflow=%llu errors=%zu\n", n, thr,
-                    thr / ceiling, (unsigned long long)drops, (unsigned long long)ovf,
-                    s.n().errors().size());
-        std::uint64_t sent = 0, retr = 0, deliv = 0;
-        for (const StationNode& nd : nodes) {
-            sent += s.mac_of(nd)->fragments_sent();
-            retr += s.mac_of(nd)->retries();
-            deliv += s.mac_of(nd)->msdus_delivered();
-        }
-        std::printf("  frames_sent=%llu retries=%llu delivered=%llu collision_rate=%.3f\n",
-                    (unsigned long long)sent, (unsigned long long)retr, (unsigned long long)deliv,
-                    static_cast<double>(retr) / static_cast<double>(sent));
-        // Air occupancy: total time any transmitter was busy, over the run.
-        double busy_total = 0.0;
-        for (const StationNode& nd : nodes) {
-            const auto* sm = s.n().local_stat(nd.tx, stat::kRadioTxBusy);
-            if (!sm) continue;
-            SimTime up{};
-            bool on = false;
-            for (const auto& x : *sm) {
-                if (x.value > 0.0 && !on) { up = x.time; on = true; }
-                else if (x.value == 0.0 && on) { busy_total += (x.time - up).seconds(); on = false; }
-            }
-        }
-        std::printf("  tx busy seconds total=%.4f over 2.0 s\n", busy_total);
-        // Every transmission in the network, by start time, to see HOW collisions happen:
-        // simultaneous starts (normal DCF) or a station starting mid-frame (broken sense).
-        std::vector<std::pair<SimTime, SimTime>> all;
-        for (const StationNode& nd : nodes) {
-            const auto* sm = s.n().local_stat(nd.tx, stat::kRadioTxBusy);
-            if (!sm) continue;
-            SimTime up{};
-            bool on = false;
-            for (const auto& x : *sm) {
-                if (x.value > 0.0 && !on) { up = x.time; on = true; }
-                else if (x.value == 0.0 && on) { all.emplace_back(up, x.time); on = false; }
-            }
-        }
-        std::sort(all.begin(), all.end());
-        int simultaneous = 0, midframe = 0, clean = 0;
-        std::map<std::int64_t, int> gap_hist;
-        for (std::size_t i = 0; i + 1 < all.size(); ++i) {
-            if (all[i + 1].first >= all[i].second) { ++clean; continue; }
-            const std::int64_t gap_ps = (all[i + 1].first - all[i].first).ps();
-            if (gap_ps < 1000000) ++simultaneous; else ++midframe;
-            gap_hist[gap_ps / 1000000]++;   // microsecond buckets
-        }
-        std::printf("  transmissions=%zu clean=%d simultaneous=%d midframe=%d\n", all.size(), clean,
-                    simultaneous, midframe);
-        int shown = 0;
-        for (const auto& [us, c] : gap_hist) {
-            std::printf("    overlap start gap %lld us : %d\n", (long long)us, c);
-            if (++shown > 14) break;
-        }
+            o.rts_threshold_octets = thr;
+            return s.b().add_station(name, o);
+        };
+        StationNode a = sender("a", -400.0, 1);
+        StationNode b = sender("b", 400.0, 2);
+        StationOptions ro;
+        ro.address = 3;
+        ro.bss_id = kBssidNotUsed;
+        ro.position = Position{0, 0, 0};
+        ro.data_rate_bps = 11000000.0;
+        ro.traffic_destination = 1;
+        ro.interarrival = "constant (1000.0)";
+        ro.start_time = -1.0;
+        ro.rts_threshold_octets = thr;
+        StationNode r = s.b().add_station("r", ro);
+        (void)s.n().run_until(SimTime::from_seconds(3.1));
+        WlanMac* ma = s.mac_of(a);
+        WlanMac* mb = s.mac_of(b);
+        WlanMac* mr = s.mac_of(r);
+        std::printf("thr=%lld  a.frags=%llu b.frags=%llu r.delivered=%llu r.acks=%llu "
+                    "drops=%llu+%llu rts=%llu+%llu cts=%llu thr_bps=%.0f\n",
+                    (long long)thr, (unsigned long long)ma->fragments_sent(),
+                    (unsigned long long)mb->fragments_sent(),
+                    (unsigned long long)mr->msdus_delivered(), (unsigned long long)mr->acks_sent(),
+                    (unsigned long long)ma->dropped_retry(), (unsigned long long)mb->dropped_retry(),
+                    (unsigned long long)ma->rts_sent(), (unsigned long long)mb->rts_sent(),
+                    (unsigned long long)mr->cts_sent(),
+                    static_cast<double>(mr->bits_delivered()) / 3.0);
+        std::printf("   a state=%s q=%zu cw=%d bo=%g nav=%s busy=%d\n",
+                    std::string(ma->state_name()).c_str(), ma->queue_size(), ma->cw(),
+                    ma->backoff_slots(), to_string(ma->nav()).c_str(), (int)ma->receiver_busy());
+        std::printf("   b state=%s q=%zu cw=%d bo=%g nav=%s busy=%d\n",
+                    std::string(mb->state_name()).c_str(), mb->queue_size(), mb->cw(),
+                    mb->backoff_slots(), to_string(mb->nav()).c_str(), (int)mb->receiver_busy());
+        std::printf("   a arms=%llu freezes=%llu completions=%llu draws=%zu\n",
+                    (unsigned long long)ma->backoff_arms(), (unsigned long long)ma->backoff_freezes(),
+                    (unsigned long long)ma->backoff_completions(),
+                    s.stat_values(a.mac, stat::kBackoffSlots).size());
+        std::printf("   b arms=%llu freezes=%llu completions=%llu draws=%zu\n",
+                    (unsigned long long)mb->backoff_arms(), (unsigned long long)mb->backoff_freezes(),
+                    (unsigned long long)mb->backoff_completions(),
+                    s.stat_values(b.mac, stat::kBackoffSlots).size());
+        std::printf("   rx r accepted=%llu rejected=%llu  a.navs=%llu b.navs=%llu\n",
+                    (unsigned long long)s.rx_of(r)->accepted(),
+                    (unsigned long long)s.rx_of(r)->rejected(),
+                    (unsigned long long)ma->nav_updates_from_others(),
+                    (unsigned long long)mb->nav_updates_from_others());
     }
     return 0;
 }

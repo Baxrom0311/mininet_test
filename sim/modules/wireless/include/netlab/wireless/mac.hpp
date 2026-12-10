@@ -86,6 +86,14 @@ public:
     std::uint64_t bits_delivered() const { return bits_delivered_; }
     std::uint64_t fragments_sent() const { return fragments_sent_; }
     std::uint64_t beacons_sent() const { return beacons_sent_; }
+    // How many times this station's NAV was advanced by a frame addressed to somebody else -
+    // virtual carrier sense doing its job.
+    std::uint64_t nav_updates_from_others() const { return nav_updates_; }
+    // The reservation the last CTS this station sent carried.
+    SimTime last_cts_duration() const { return cts_duration_; }
+    std::uint64_t backoff_arms() const { return backoff_arms_; }
+    std::uint64_t backoff_freezes() const { return backoff_freezes_; }
+    std::uint64_t backoff_completions() const { return backoff_completions_; }
     bool associated() const { return ap_address_ != kApUnconnected; }
     std::int64_t ap_address() const { return ap_address_; }
     const std::vector<double>& drawn_backoffs() const { return drawn_backoffs_; }
@@ -230,6 +238,15 @@ private:
     // frame that triggered it plus a SIFS. The deference clock cannot be used for this, because
     // it measures idleness and the medium is still busy when the frame is handed to us.
     SimTime response_due_{};
+    std::uint64_t nav_updates_ = 0;
+    // Set when a running backoff is frozen and cleared when it is armed again. It has to be a
+    // flag of its own and not "backoff_pending_ is false": the transition condition is evaluated
+    // AFTER the exit executive that freezes, so a condition written on backoff_pending_ sees the
+    // freeze already undone and the station never reaches DEFER.
+    bool backoff_frozen_ = false;
+    std::uint64_t backoff_arms_ = 0;
+    std::uint64_t backoff_freezes_ = 0;
+    std::uint64_t backoff_completions_ = 0;
     SimTime cts_duration_{};                // the reservation a CTS we owe must carry
     std::vector<std::int64_t> relay_pending_;  // access point: frames to relay onwards
     std::map<std::int64_t, std::vector<packet::Packet>> reassembly_;  // per source

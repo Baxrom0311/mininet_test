@@ -151,7 +151,7 @@ void WlanMac::bind(Binder& b) {
     b.cond("c_deference_off", &WlanMac::c_deference_off);
     b.cond("c_perform_backoff", &WlanMac::c_perform_backoff);
     b.cond("c_backoff_completed", &WlanMac::c_backoff_completed);
-    b.cond("c_backoff_frozen", std::function<bool()>([this] { return backoff_pending_ && receiver_busy_; }));
+    b.cond("c_backoff_frozen", std::function<bool()>([this] { return backoff_frozen_; }));
     b.cond("c_transmission_complete", &WlanMac::c_transmission_complete);
     b.cond("c_wait_for_frame", &WlanMac::c_wait_for_frame);
     b.cond("c_response_done", &WlanMac::c_response_done);
@@ -452,7 +452,7 @@ void WlanMac::process_control_frame(packet::Packet& pk, FrameType type) {
     if (rx_addr != my_address_) {
         // Virtual carrier sense: a frame for somebody else still reserves the medium.
         const SimTime until = now + dur;
-        if (until > nav_) nav_ = until;
+        if (until > nav_) { nav_ = until; ++nav_updates_; }
         if (type == FrameType::Rts) {
             // 802.11 9.2.5.4: a NAV set from an RTS is released if no frame follows, so that a
             // station that could not hear the CTS does not stay silent for the whole reservation.
@@ -531,7 +531,7 @@ void WlanMac::process_data_frame(packet::Packet& pk, FrameType type) {
     const bool broadcast = a1 == kBroadcastAddr;
     if (!for_us && !broadcast) {
         const SimTime until = now + from_duration_us(pk.get_uint(fd::kDuration).value_or(0));
-        if (until > nav_) nav_ = until;
+        if (until > nav_) { nav_ = until; ++nav_updates_; }
         op_pk_destroy(pk);
         return;
     }
@@ -684,6 +684,14 @@ void WlanMac::backoff_enter() {
     // Same guard: re-entering must not re-arm the timer, which would stretch the backoff by the
     // remaining slots every time an interrupt arrived.
     if (backoff_pending_) return;
+    // The backoff counter only runs while the medium is idle: arming it during a busy period
+    // would undo the freeze that put us here, and the timer would then expire in the middle of
+    // somebody else's frame. When that happens the station has to go back through DEFER, wait
+    // its interframe space, and resume from there.
+    if (!medium_idle_now()) {
+        backoff_frozen_ = true;
+        return;
+    }
     start_backoff(backoff_slots_ == kBackoffSlotsUnset);
 }
 
@@ -704,11 +712,14 @@ void WlanMac::start_backoff(bool fresh) {
     }
     backoff_target_ = now + SimTime::from_ps(static_cast<std::int64_t>(backoff_slots_) * phy_.slot_time.ps());
     backoff_pending_ = true;
+    backoff_frozen_ = false;
+    ++backoff_arms_;
     if (auto h = op_intrpt_schedule_self(backoff_target_, kBackoffElapsed)) backoff_ev_ = *h;
 }
 
 void WlanMac::freeze_backoff() {
     if (!backoff_pending_) return;
+    ++backoff_freezes_;
     const SimTime now = module().now();
     if (op_ev_valid(backoff_ev_)) (void)op_ev_cancel(backoff_ev_);
     backoff_ev_ = Evhandle{};
@@ -739,6 +750,7 @@ void WlanMac::transmit_enter() {
     const SimTime now = module().now();
     cancel_deference();
     backoff_pending_ = false;
+    backoff_frozen_ = false;
     backoff_slots_ = kBackoffSlotsUnset;
 
     // A pending response has absolute priority: it is why we deferred only a SIFS.
@@ -1175,7 +1187,14 @@ bool WlanMac::c_backoff_completed() const {
     const auto type = op_intrpt_type();
     if (!type || *type != IntrptType::Self) return false;
     if (op_intrpt_code().value_or(-1) != kBackoffElapsed) return false;
-    if (receiver_busy_) return false;
+    ++const_cast<WlanMac*>(this)->backoff_completions_;
+    if (!medium_idle_now()) {
+        // The medium went busy between the arming and the expiry without the station noticing -
+        // it should not be able to, but if it ever does the station defers rather than talks
+        // over the top of somebody.
+        const_cast<WlanMac*>(this)->backoff_frozen_ = true;
+        return false;
+    }
     return true;
 }
 
