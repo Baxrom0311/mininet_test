@@ -314,8 +314,10 @@ impulse - invisible to every reduction that case used). Checked here, and this t
   evidence about the series, not a captured comparison; adding the reduction would mean re-running
   both sides, and no number of this case depends on it.
 * **The queueing delay itself.** This case is deliberately below congestion, so every queue is
-  empty and the queueing term is zero on both sides. It therefore pins the forwarding path's
-  *fixed* costs exactly and says nothing about the queue discipline under load. That is the next
+  empty and the queueing term is zero on both sides. It therefore pins exactly those *fixed* costs
+  of the forwarding path that our model produces - the CPU service per transit router, the hop
+  count, losslessness, and the counts in which they enter the delay - and says nothing about the
+  queue discipline under load. That is the next
   case, and - correcting what this file used to say - lowering `interval_s` alone does not get
   there on either resource:
   * **the forwarding CPU.** Its queue needs `interval_s` near `1/forwarding_rate` = 10 us, but at
