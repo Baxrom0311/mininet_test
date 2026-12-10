@@ -200,8 +200,10 @@ quantities, and the case must not be read as seven checks:
    the reference side the same number *does* measure their serialisation and their framing, so the
    row is a check of **the closed form against the reference simulator**, with our side agreeing
    on the counts.
-2. **the hop count** (row 4) - the TTL decrement, one per transit router. The only row that is
-   purely a model result on both sides and independent of every other row.
+2. **the hop count** (row 4) - the TTL decrement, one per transit router. The one row that is a
+   model result on both sides and shares no mechanism with any other row: it is also the only
+   integer, and the only quantity of the seven that no arithmetic on the parameters could have
+   produced from another row.
 3. **the per-hop forwarding delay** (row 5) - one CPU service of `1/forwarding_rate` at the middle
    router. This is also the 30 us that row 1 contains three times, so rows 1 and 5 share a
    mechanism.
