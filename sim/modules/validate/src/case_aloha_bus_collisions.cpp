@@ -105,7 +105,7 @@ StatTarget stat(std::string owner, std::string name, Reduction red, std::string 
 //    sample-for-sample identical to the monitor receiver's, i.e. it counts accepted receptions
 //    (the union over the bus's receivers) and not transmissions. Our own bus link records that
 //    statistic at the END OF EACH TRANSMISSION instead, which is a different quantity on a lossy
-//    medium; see sim/docs/ethernet.md E-V8. Nothing here is compared through the link, so the
+//    medium; see sim/docs/ethernet.md E-V9. Nothing here is compared through the link, so the
 //    difference does not enter this case's verdicts.
 //
 // `bus receiver.collision status` was rejected as the loss statistic for a measured reason too: it

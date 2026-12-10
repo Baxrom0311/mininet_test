@@ -11,6 +11,7 @@ simulator. One file per case, named after its id.
 
 | file | case |
 |---|---|
+| `aloha-bus-collisions.md` | 120 transmit-only stations and one monitor on a shared bus, at three offered loads: which ALOHA the scenario realises and how that was established, and the second reading on collision behaviour |
 | `eth-coax-bus-csmacd.md` | shared coaxial Ethernet segment, four stations, collision-free operating point |
 | `udp-app-throughput.md` | one application's traffic over UDP over IP across a router: the whole stack above the link |
 | `rip-convergence.md` | RIP on a line of five routers: converged tables, a mid-run link break read while the poisoned routes are still held, update traffic |

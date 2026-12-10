@@ -152,9 +152,9 @@ differently and the difference is a real one:
 * our bus link records it at the **end of each transmission**, accepted or not, which on a lossy
   medium is a different quantity: at `G = 1` it would read 7.3 times larger.
 
-That is a netmodel defect rather than a choice, and it is written up as **E-V8** in
+That is a netmodel defect rather than a choice, and it is written up as **E-V9** in
 `sim/docs/ethernet.md`. It is kept out of this case so that one defect is not tested twice: the
-case is about collisions, and E-V8 is about where a statistic is written.
+case is about collisions, and E-V9 is about where a statistic is written.
 
 The stations' own `bus transmitter.*` statistics are not compared either: there are 360 of them,
 they are local statistics (one probe per station), and they say nothing the control does not.
