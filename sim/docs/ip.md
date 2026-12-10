@@ -149,6 +149,50 @@ picosecond, TTL, host rules, broadcast, shutdown interfaces, statistics semantic
 configuration round trip, the processing models) and `test_determinism.cpp` (a byte-identical
 digest for 1/2/4 partitions and 1/2/4/8 threads).
 
+## Validation against the reference simulator (2026-12-10)
+
+`sim/validation` has one IP case, `ip-forward-chain`: one constant-bit-rate flow over four
+point-to-point hops and three statically routed routers, `h1 - r1 - r2 - r3 - h2`, at an operating
+point below congestion so that every compared number is exact. **The IP forwarding path is now
+compared with the reference simulator**: ten paired seeds on each side, seven statistics, all
+seven pass, five of them bit-identical, and the closed form agrees with both - a three-way
+agreement. The numbers, the bands and the provenance are in `sim/docs/validation.md` section 14
+and `sim/validation/cases/ip-forward-chain.md`.
+
+What the comparison pins, and what it does not: the static-route lookup, the TTL decrement (as
+`IP.Number of Hops` = 33 - TTL at delivery, which is `routers + 1` = 4), one forwarding-CPU service
+per transit router, the 56-bit PPP header on a point-to-point interface, per-hop losslessness
+(50 packets/s in and 50 out at the middle router), and the accumulation of per-hop delays into an
+end-to-end delay of 20.894 ms. It reaches no queue at all - no forwarding-CPU queue, no output
+interface queue, no QoS discipline, no drop - no fragmentation, no TTL expiry, no ICMP and no
+multipath.
+
+### What was MEASURED about the reference IP model
+
+Each of these was read off a real run rather than inferred, and each one is a fact our own model or
+our own scenario had to match:
+
+| what | measured |
+|---|---|
+| the forwarding CPU's service | ONE service per forwarded datagram, of `1/Datagram Forwarding Rate`. Confirmed by setting the attribute to 10000 and to 100000 packets/s and reading `IP.Processing Delay (sec)` back as 1.0e-4 and 1.0e-5 s |
+| `Datagram Forwarding Rate` | the `ip_dispatch` **process** model's default is 100,000 packets/s, but the `slip2_gtwy_adv` **node** model overrides it: a router left alone serves at 50,000. A comparison that trusts the documented default is trusting a guess |
+| `IP.Processing Delay (sec)` | the latency through the IP layer, written once per forwarded datagram as `now - the instant the datagram arrived at IP` (so with an empty CPU queue it is exactly one service time), and registered `OPC_STAT_LOCAL` only |
+| the host's IP layer | charges no processing delay for a locally originated or delivered datagram: the fixed part of the end-to-end delay is exactly 4 hops and **3** services, not 5 |
+| PPP framing | 56 bits per datagram on a point-to-point interface, in the delay of every hop. `ip::kPppHeaderBits` already had the value; this is the first time it was measured in an end-to-end delay rather than in a fragment size |
+| rate statistics' shape | a sample followed by a zero **at the same instant**, which is what our `stats.hpp` already does: their `IP.Traffic Received (bits/sec)` series carries 9900 samples for 4950 datagrams and ends at the instant of the last one. So a `time-average` of these statistics agrees too, unlike the Ethernet `Load` of issue E-V5 |
+| statistic names | `IP.Number of Hops` is global and appears with no node path; the local ones are `<subnet>.<node>.<module>.<group>.<statistic>`, e.g. `chain.r2.ip.IP.Processing Delay (sec)`. IP's own delay is spelled `(sec)` while the traffic generator's is `(secs)` |
+
+### Issue I-V1 (open, OURS, cosmetic): the host writes a processing delay of zero
+
+Our `ip_dispatch` registers and writes `IP.Processing Delay (sec)` on a host that has no forwarding
+CPU configured: h1 writes 4951 samples of 0.0 over a 100 s run. The reference's own hosts were not
+probed for it in this capture, so this is not a measured disagreement - it is a statistic of ours
+that may be publishing a number where the reference publishes nothing, and it is the reason the
+host processing delay is left out of the case's comparison instead of compared badly ("zero against
+unmeasured" is not a comparison). Settling it costs one probe on a reference host and is the first
+thing to add to the next IP capture. Nothing compared today depends on it: no reduction of the case
+reads it, and the end-to-end delay proves the hosts charge no service on either side.
+
 ## Known gaps
 
 Listed as deviation 20.31 in the spec: the Slot Based processing scheme, the IP cloud, multicast,

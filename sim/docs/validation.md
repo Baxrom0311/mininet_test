@@ -325,7 +325,7 @@ ones and the parsers now check their own column labels against the declared form
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
-| `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
+| `ip-forward-chain` | one CBR flow over four point-to-point hops and three statically routed `ip_dispatch` routers, built from the `ip` module's own process models with a raw IP traffic generator above `ip_encap`. Below congestion by construction (21.1 % of a link, 0.05 % of a forwarding CPU, and the runner refuses the case if that stops holding), so the end-to-end delay, the per-hop forwarding delay, the hop count and the four packet/bit rates are all exact. Checks the forwarding path itself: the static-route lookup, the TTL decrement (as `IP.Number of Hops` = 33 - TTL), the per-hop forwarding-CPU service, per-hop losslessness, the PPP framing on a point-to-point interface and the accumulation of per-hop delays. Runs on 4 partitions / 4 threads, so it is the first *protocol* model the gate cuts four ways | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - 7 of 7, 5 of them bit-identical; see below |
 | `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
 
 **Which names were actually checked.** `Traffic Sink.Traffic Received (bits)`, `(bits/sec)`,
@@ -362,13 +362,14 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**One case is now validated against the real reference simulator** (2026-12-10), and it is the
-first in the project: `eth-coax-bus-csmacd`. Its reference numbers come from ten runs of a
-scenario that exists on the reference side, built by an EMA program rather than by hand
-(section 13). The other three cases are still checked against closed-form theory only, which is a
-strong check of our arithmetic and of the mechanisms (transmission and propagation delay, queueing,
-collision detection, the random streams) but says nothing about *fidelity to OPNET's choices* where
-OPNET had a choice. The reports say which of the two each line rests on.
+**Two cases are now validated against the real reference simulator** (2026-12-10):
+`eth-coax-bus-csmacd`, which was the first in the project, and `ip-forward-chain` (section 14).
+Their reference numbers come from ten runs each of scenarios that exist on the reference side,
+built by EMA programs rather than by hand (section 13). The other three cases are still checked
+against closed-form theory only, which is a strong check of our arithmetic and of the mechanisms
+(transmission and propagation delay, queueing, collision detection, the random streams) but says
+nothing about *fidelity to OPNET's choices* where OPNET had a choice. The reports say which of the
+two each line rests on.
 
 ### The first simulator-vs-simulator comparison
 
@@ -683,7 +684,9 @@ confidence.
 
 A case that cannot run yet is written anyway, with `state = Pending` and a `blocked_by` saying what
 it waits for; it appears in every report as `no-reference` with the reason, and its description must
-say how to enable it. That is what the two pending cases are.
+say how to enable it. That is what the one remaining pending case (`tcp-transfer`) is;
+`ip-forward-chain` was the other until its `ip` module landed and it was enabled with its own
+runner.
 
 ## 9. Relationship to the command-line front end
 
@@ -725,13 +728,13 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 12`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 19`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
-twelve passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. Twelve is the total of the four ready cases' statistics (2 + 4 + 4 + 2); adding a ready case
-means raising it.
+nineteen passing comparisons into zero and the test would still exit 0 having compared nothing at
+all. Nineteen is the total of the five ready cases' statistics (2 + 4 + 4 + 2 + 7); adding a ready
+case, or a statistic to one, means raising it.
 
 The suite's cost is dominated by two cases: M/M/1 (20 seeds x 2000 simulated seconds) and, since
 the coax case was paired with its ten captured reference runs, `eth-coax-bus-csmacd`
@@ -744,15 +747,21 @@ in the suite.
 
 ## 11. Known gaps
 
-* Three of the four ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd` is validated
-  against the reference simulator, `ptp-link-throughput-delay`, `mm1-queue` and
-  `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case - the scenario
-  builder route of section 13 applies to all three - but each needs its own scenario written, and
-  the point-to-point and M/M/1 cases need the reference-side statistic names confirmed first
-  (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
-* **The coax comparison covers one operating point only**, and it is the collision-free one. No
-  contention mechanism (backoff, jam, the collision counter, the deference timer) has been compared
-  with the reference simulator yet.
+* Three of the five ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd` and
+  `ip-forward-chain` are validated against the reference simulator, `ptp-link-throughput-delay`,
+  `mm1-queue` and `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case -
+  the scenario builder route of section 13 applies to all three - but each needs its own scenario
+  written, and the point-to-point and M/M/1 cases need the reference-side statistic names confirmed
+  first (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
+* **Both captured comparisons cover one operating point each, and both are the uncontended one.**
+  No contention mechanism of the coax MAC (backoff, jam, the collision counter, the deference
+  timer) and no queue of the IP forwarding path (the forwarding-CPU queue, the output interface
+  queue, a QoS discipline, a drop) has been compared with the reference simulator yet: both cases
+  are deliberately below the point where anything waits, which is what makes their numbers exact
+  and their disagreements unambiguous.
+* `ip-forward-chain` compares no `time-average` reduction. The series evidence (section 14) says
+  the rate statistics' shape agrees, so it would pass, but that is evidence about the series and
+  not a captured comparison.
 * The export parsers and the command construction **have** now been run against the real tools
   (section 12), and were wrong in four places, all fixed: both body layouts, the meaning of
   `-ov_file`, the need for a narrowing pattern, and the probe route. Three of the open questions
@@ -777,9 +786,11 @@ in the suite.
   module originally drove `op_cvos` here; reading the batch tools' help showed that a batch run
   never produces the `.os` container that converter reads, so the scalar mode now goes through
   `op_cvov -scalar`.)
-* The equivalence bands of the two pending cases, and the statistic owners and names they use, are
-  placeholders taken from `spec-ip-icmp.md` and `spec-tcp.md` and must be confirmed against those
-  modules when they land.
+* The equivalence bands of the remaining pending case, and the statistic owners and names it
+  uses, are placeholders taken from `spec-tcp.md` and must be confirmed against that module. (The
+  `ip-forward-chain` placeholders are gone: every name it uses is now attested by a real export,
+  and two of its parameters turned out to be wrong in the same way a placeholder is - see
+  section 14.)
 * The reference side is not reachable at all while the in-VM poller is down, so none of the above
   can be settled from here (it was up throughout 2026-12-10; a ten-seed capture of the coax case
   is about eight minutes of wall clock, most of it the poller's one-second polling interval). Everything downstream of a capture is exercised against a test double
@@ -1323,3 +1334,117 @@ destroyed) and `nl_ethcoax_station` (`ethcoax_station_adv` with its sink module'
 attribute pointed at `nl_sink`). The sink only discards packets and registers nothing this case
 compares, so the repair cannot move a compared number - but it is a change to the reference side
 and it is recorded here rather than left as a footnote.
+
+---
+
+## 14. The second comparison: `ip-forward-chain`, and what a capture is worth (2026-12-10)
+
+The coax case compared one MAC on one shared medium. This one compares the **IP forwarding path**:
+one constant-bit-rate flow over four point-to-point hops and three statically routed routers,
+`h1 - r1 - r2 - r3 - h2`. Seven statistics, ten paired seeds on each side, the probe route, window
+[10.005, 100.005) s. Every parameter of the two scenarios, and every number below, is justified in
+`sim/validation/cases/ip-forward-chain.md`; the scenario is built by `nlipchain.em.c` outside this
+repository and captured by `nlipchain_capture.sh` beside it.
+
+### The verdict
+
+| statistic | reduction | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `h2.traf_gen` `IP Traffic Generator.Delay (secs)` | mean | 0.020894000000010179 s | 0.020893999999998712 s | -1.1467e-14 s, -5.5e-13 relative | 3e-14 s | pass |
+| `h2.traf_gen` `...Traffic Received (packets/sec)` | sum/time | 50 | 50 | 0, bit-identical | 1e-9 | pass |
+| `h2.traf_gen` `...Traffic Received (bits/sec)` | sum/time | 200000 | 200000 | 0, bit-identical | 2e-7 | pass |
+| `(global)` `IP.Number of Hops` | mean | 4 | 4 | 0, bit-identical | 1e-12 | pass |
+| `r2.ip` `IP.Processing Delay (sec)` | mean | 1.000000000230162e-05 s | 1.000000000000069e-05 s | -2.3009e-15 s | 3e-14 s | pass |
+| `r2.ip` `IP.Traffic Received (packets/sec)` | sum/time | 50 | 50 | 0, bit-identical | 1e-9 | pass |
+| `r2.ip` `IP.Traffic Sent (packets/sec)` | sum/time | 50 | 50 | 0, bit-identical | 1e-9 | pass |
+
+Both sides are deterministic - ten runs each, zero variance, and the reference executed exactly
+173,425 events for every one of its seeds - so the verdict takes the exact branch of section 2's
+rule and no t-test is involved. **Five of the seven numbers are bit-identical across the two
+simulators**; the two that are not are the two time quantities, and both differences are below one
+`ulp` of the run length, which is the bound section 6 derived. The bands were declared before the
+capture and not touched afterwards; the measured differences use 38 % and 8 % of the time band.
+
+The closed form is the third party: `4 * (1 ms + 4216/1e6 s) + 3 * 1e-5 s` = 20.894 ms exactly, so
+this case is a **three-way** agreement (theory, them, us) on all seven numbers rather than a
+two-way one.
+
+### What the capture was actually worth: two parameters that were wrong
+
+Both sides had been made to agree with the *same* closed form before the capture, and the case
+passed. The capture still found two mismatches, because our closed form and our scenario were wrong
+in the same two places - which is exactly the failure mode that a theory-only case cannot see:
+
+1. **56 bits of PPP framing per datagram per hop.** Their hosts and routers
+   (`ppp_ip_station_adv`, `slip2_gtwy_adv`) put IP on PPP point-to-point interfaces, where their IP
+   layer adds a 56-bit PPP header. Our `ip` module models exactly that already
+   (`ip::kPppHeaderBits`, and the `tcp-transfer` work measured the same 7 bytes independently), but
+   the case's interfaces were left at `LowerLayer::Unspecified`, so our scenario's links were not
+   the same kind of link. 4 * 56 bits = **224 us** of a 20.894 ms delay, 1.1 %.
+2. **The forwarding-CPU service rate.** The case asserted 100000 packets/s was the installed
+   router's own default and that the reference side needed no attribute for it. 100,000 is the
+   `ip_dispatch` **process** model's documented default (its attribute block lists it with the
+   symbols 5,000 / 50,000 / 100,000 / Infinity / Efficiency Mode); the **node** model overrides it,
+   and a router left alone measured 2.0e-5 s per datagram, i.e. 50000. Now set explicitly on the
+   reference side, so neither side depends on a default nobody read.
+
+Neither fix is a model change: both are parameters of the two scenarios, and the second was
+*verified* rather than assumed. A diagnostic run with the attribute at a deliberately different
+value settles three things at once:
+
+| explicit `Datagram Forwarding Rate` | `IP.Processing Delay (sec)` | end-to-end delay |
+|---|---|---|
+| 10000 | 1.0e-4 s | 0.021164 s |
+| 100000 | 1.0e-5 s | 0.020894 s |
+
+- the attribute takes effect, so it is not among the promoted attributes a value is silently
+  discarded for (section 13's trap);
+- the forwarding CPU charges **one** service per forwarded datagram, not two - the hypothesis that
+  would have explained the measured 2e-5 s just as well at the shipped default;
+- the part of the delay independent of the forwarding rate is 0.020864 s = 4 * (1 ms + 4216/1e6 s),
+  which *is* the PPP framing, measured rather than argued.
+
+The general lesson is worth stating as a rule: **a default nobody read is not a parameter
+correspondence.** A process model's documented default is not the node model's, and a comparison
+that rests on one is resting on a guess. Set the attribute, then measure that setting it changed
+what you expected.
+
+### The shape check, which the coax case made mandatory
+
+Section 6 ended with "a statistic's *shape* has to be compared on the series, not on a reduction"
+(issue E-V5: their `Ethcoax.Load` is a held level, ours an impulse, invisible to every reduction
+that case used). Done here, and this time the two sides agree:
+
+* **the sample instants coincide to the picosecond**: first delivery at t = 1.020894 s on both
+  sides, and r2's processing-delay series spans [1.010452, 99.990452] s on both
+  (`netlab-validate inspect-export` on the staging file against `netlab-validate run-stats` on
+  ours);
+* **both write a rate statistic as a sample followed by a zero at the same instant**: their
+  `Traffic Received (bits/sec)` carries 9900 samples for 4950 datagrams with min 0 and max 4000,
+  and ends at the same instant as the one-per-datagram delay series, so the zero sits on the
+  sample's own instant. Ours carries 9900 over the same span. A `time-average` would therefore
+  agree too - which is what the coax case's `Load` does not;
+* **the counts agree exactly**: 4950 delay samples, 4950 hop counts and 4950 processing delays per
+  router on each side, i.e. 99 s at 50 packets/s.
+
+### What this case does not establish
+
+It is one operating point and the queue-free one: every queue in the chain is empty, so the case
+pins the forwarding path's *fixed* costs (route lookup, TTL decrement, one CPU service per hop,
+PPP framing, per-hop losslessness) and says nothing about the queue discipline under load.
+Fragmentation, TTL expiry, ICMP, multipath and QoS are not reached at all. The loaded point needs
+no new tooling on either side - `interval_s` towards `1/forwarding_rate` on ours and the same
+argument to the generator on theirs - and is the natural next case. One statistic is deliberately
+left out of the comparison rather than compared badly: `IP.Processing Delay (sec)` at the *hosts*,
+which ours registers as 4951 zeros and theirs was not probed for; "zero against unmeasured" is not
+a comparison, and the claim that neither side charges a host service is carried by the delay
+decomposition instead (the fixed part is 4 hops and 3 services, not 5).
+
+### One tool change came out of it
+
+`netlab-validate parse-export --case <id>` now writes the same three provenance lines
+`capture-reference` does - `captured-by`, `statistic-selection` and `case-duration`. Without
+`case-duration` the harness cannot check that a captured reference came from runs of the case's own
+length and says so in a warning on every comparison, so a reference *re-derived offline* from
+staging files was weaker than the capture it reproduces byte for byte. The selection string now has
+one definition (`opnet_statistic_selection`) used by both routes.
