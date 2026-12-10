@@ -202,6 +202,16 @@ Lookup delay is configurable per switch as `vc_lookup` and `vp_lookup`, the VP l
 cheaper of the two (F16). A lookup that fails is charged the VC lookup, because that is the
 lookup that was performed.
 
+**And it is charged as a delay, not only reported.** The reference hands a looked-up cell on to
+its switching module with exactly that delay, so `atm_switch` holds the cell for it before it can
+reach an output queue: a new forced state `lookup`, one self interrupt per cell, drained
+first-in-first-out, and the held time is part of the latency the switch reports for that cell.
+With both delays at their default of zero no extra event is created and the cell is handled on
+arrival. A review of the first version of this module found the two attributes parsed, stored and
+reported by `lookup_delay()` but never charged to anything, so a switch configured with a 6 µs VC
+lookup added exactly nothing to the cell transfer delay; the end-to-end test now measures the
+difference between two runs of the same scenario and requires it to be the delay, once per hop.
+
 ## 6. Policing
 
 ### 6.1 The buckets
@@ -219,6 +229,15 @@ clamped at zero so that an SCR above the PCR cannot produce a negative limit.
 
 A CLP=0 cell advances both the CLP=0 bucket and the aggregate bucket; a CLP=1 cell advances only
 the aggregate.
+
+**How it advances both is the part that is easy to get wrong.** The conformance decision for a
+CLP=0 cell is taken against the CLP=0 bucket *alone*, and then both buckets are set to
+`max(X_1, 0) + their own increment` with `LCT = t`, using that one `X_1`. The aggregate bucket is
+not tested and does not derive an `X_1` of its own, so an aggregate bucket that would itself have
+called the cell non-conforming is still advanced and its last-conformance time still moves. The
+first version of this module tested and committed each bucket separately, which is the same thing
+only while PCR0 equals PCR; a review found it, and a CBR0 trace with PCR0 ten times the PCR now
+pins the difference (the cell the reference discards was being accepted).
 
 ### 6.2 The schemes
 
@@ -284,7 +303,14 @@ cells/s), a 1000 cell/s CBR flow and a 16000 cell/s UBR flow sharing it for one 
 A unit test makes the same claim without a simulation: over 300 service slots with a greedy UBR
 source filling the queue, the number of CBR cells that waited more than one slot is **zero**.
 
-Discard: four thresholds (CLP0/CLP1 × EPD/PPD) as the reference has them (F13). Early packet
+Discard: four thresholds (CLP0/CLP1 × EPD/PPD) as the reference has them (F13), but **not in the
+same units and not against the same occupancy**, which matters before anyone compares a loss
+figure. Ours are fractions of the port's whole cell capacity and a cell is discarded when the
+occupancy is at or above the threshold; the reference's are absolute cell counts compared
+*strictly greater than* against the occupancy of **that VC's own queue**. On a port carrying one
+VC the two differ only on the knife edge; on a port carrying ten, the reference lets each VC fill
+its own queue to the threshold while ours gives up as soon as the port as a whole is that full.
+See open item 22. Early packet
 discard activates only at the first cell of a PDU and then discards every cell of it including
 the AUU cell; partial packet discard keeps the AUU cell so the receiver still sees where the PDU
 ended. Both states, and the "a PDU is in progress" flag, clear together on the AUU cell —
@@ -298,16 +324,19 @@ EFCI is set on the way in, where the queue the cell will wait in is known.
 
 ### 8.1 `atm_switch`
 
-States `init` (forced), `idle`, `arrival` (forced), `transmit` (forced). `init` reads the
-`SwitchSetup` installed for this module, adds the ports and cross-connects, and registers the
-per-port and per-class statistics with their dimensions and annotations.
+States `init` (forced), `idle`, `arrival` (forced), `lookup` (forced), `transmit` (forced).
+`init` reads the `SwitchSetup` installed for this module, adds the ports and cross-connects, and
+registers the per-port and per-class statistics with their dimensions and annotations. `lookup`
+is where a cell waits out its VP/VC lookup delay when the switch has one configured.
 
 Each port is a server. When it is idle and the queue is not empty it takes one cell, holds it for
 one cell time (424 bits over the port rate), and hands it to the link when the last bit has
-gone. So a hop costs one cell serialisation plus the link's propagation delay. Measured over a
-three-switch PVC at OC-3 with 100 µs links: the minimum cell delay is 410.905 µs, which is
-4 × 100 µs + 4 × 2.726 µs, and the maximum is exactly one more cell time, the second cell of
-each two-cell PDU waiting behind the first.
+gone. So a hop costs one cell serialisation plus the link's propagation delay, plus the switch's
+lookup delay when it is configured. Measured over a three-switch PVC at OC-3 with 100 µs links
+and no lookup delay: the minimum cell delay is 410.905 µs, which is 4 × 100 µs + 4 × 2.726 µs,
+and the maximum is exactly one more cell time, the second cell of each two-cell PDU waiting
+behind the first. Measured again over the same three switches with `vc_lookup` at 6 µs: the floor
+is 428.905 µs, exactly 18 µs more, which is the delay once per hop and nothing else.
 
 `arrive` does, in order: bounds and format check; count received, 424 bits; resolve the
 connection (unknown or released → drop, no CLR change); count the cell as offered to its class;
@@ -338,8 +367,27 @@ results comparison against the reference is impossible otherwise.
 ### 9.1 Per cell, at the AAL (F4, F15)
 
 `ATM.Cell Delay (sec)`, `ATM.Cell Delay Variation`, `ATM.AAL5 Delay (sec)`,
-`ATM.AAL5 Delay Variation`. The delay-variation series is the standard deviation of the delay
-series so far, and a test recomputes it from the samples to prove it.
+`ATM.AAL5 Delay Variation`.
+
+**A delay-variation series is the VARIANCE of the delay samples so far, in seconds squared — not
+their standard deviation.** The reference's own helper computes `sum(x^2)/n - mean^2`, clamps a
+rounding-negative result to zero and writes exactly that; nothing takes a square root of it. The
+names corroborate it: every delay name ends in `(sec)` and no variation name carries a unit at
+all. The first version of this module took the square root, which made every `… Delay Variation`
+series wrong by orders of magnitude — at a 2.2 µs spread, 2.2e-6 instead of 4.9e-12. A test now
+recomputes the variance from the samples and separately requires the written value *not* to be
+the deviation.
+
+Each of these four names is registered **twice**, once local and once global, and both handles
+get the same sample on every cell, because that is what the reference does
+(`ete_delay_global_shandle` and `ete_delay_local_shandle` are both written, and so are the
+per-class pair). The first version registered only the local ones, so the global series did not
+exist at all.
+
+Two accumulation differences remain and are not fixed here: the reference accumulates its delay
+samples **per call** — the variance a cell's sample carries is the variance of its own
+connection's delays — while ours accumulates per terminating host (and per class for the
+per-class names); and its global counters are process-wide rather than per node. Open item 20.
 
 ### 9.2 Per service class (F4)
 
@@ -353,6 +401,24 @@ Indexed in the order CBR, RT_VBR, NRT_VBR, ABR, UBR: `ATM.<TAG> Cell Delay (sec)
 `... Received (bits/sec)`, `... Dropped (packets/sec)`, `... Dropped (bits/sec)`,
 `ATM Switch.Buffer Usage (packets)`, `... (bytes)`, `ATM Switch.Queuing Delay (sec)`,
 `ATM Switch.Queue Delay Deviation (sec)`.
+
+The names are the reference's, letter for letter. The **dimension** is not, and the title of this
+section overstates what was reproduced:
+
+* In the reference the ten statistics other than `Cell Latency` are registered per **queue** —
+  the dimension string names the port, the buffer pool and the queue index — so a port with ten
+  per-VC queues has ten instances of each. Ours are registered per **port**, with the port as the
+  dimension and an annotation of our own. A reader looking for one queue's buffer occupancy will
+  not find it.
+* `Traffic Sent`, `Traffic Received`, `Traffic Dropped` and `Cell Latency` also exist in the
+  reference as *undimensioned* whole-device statistics of its ATM **cloud** node (registered at
+  index 0), which is a different device from a switch with ports. Ours at index 0 is port 0 only.
+* `Cell Latency (secs)` is not even the same quantity: in the reference it is a latency *drawn
+  from a configured distribution* and then stretched to keep the port FIFO — an input. Ours is a
+  measurement, from the cell's arrival on an input port to its last bit leaving an output port.
+  A comparison of the two series is meaningless whatever the name says.
+
+Open item 21.
 
 ### 9.4 Per VC
 
@@ -371,10 +437,25 @@ annotations verbatim against the reference will not match.
 CLR = cells discarded / cells offered
 ```
 
-Discarded over **offered**, not over offered plus delivered. This was wrong in the first draft
-of the module and was corrected against the reference's own expression. A cell is counted as
-offered exactly once, immediately after its connection resolves — which is also why a cell on an
-unknown VC is counted nowhere.
+Discarded over **offered**, not over offered plus delivered. That shape is the reference's and a
+cell on an unknown VC is counted in neither term (F3, F17).
+
+**The denominator is not the reference's, and the earlier claim here that it was is withdrawn.**
+The reference increments its "cells sent" counter **once per cell**, in the ATM layer of the node
+that *injects* the cell into the network, into counters that are global to the whole simulation;
+every switch then divides its own discard count by that network-wide total. Ours calls `offered()`
+in each switch the cell crosses, into counters that belong to that switch. Consequences:
+
+* over an N-switch path our denominator is N times the reference's, so our ratio is about N times
+  smaller for the same losses. The three-switch end-to-end scenario is exactly that case.
+* signalling and control-channel cells are excluded from both of the reference's counters and
+  from neither of ours.
+
+Reproducing it needs a counter shared by every node in the network and mutated during the run,
+which this tree forbids: a shared mutable accumulator would make the written series depend on the
+order in which partitions reach it, and the determinism rule is not negotiable for a statistic.
+What is written here is therefore a **per-switch** cell loss ratio under the reference's name.
+Open item 19.
 
 ## 10. The builder
 
@@ -466,6 +547,18 @@ infinity and a NaN are refused everywhere a number is read, because each of them
 narrowing cast or `SimTime::from_seconds` as undefined behaviour rather than as a wrong answer;
 only a source's `stop` may be negative, where -1 is the source model's "Infinity".
 
+**And so is a finite value too large for where it is going**, which the first version of the
+parser was not: a finite double narrowed to an out-of-range integer is exactly the same undefined
+behaviour. `switch a ports=1e20` parsed, was cast, and then sent the switch off to build whatever
+number fell out of that cast — measured at 21 TB of address space and 11 GB resident before the
+test binary was killed. Every key with an integer destination is now range-checked against that
+destination's width before the cast; a time is bounded at **86400 seconds** of simulated time
+(`SimTime` itself runs out near 106 days, so this leaves room to spare); a switch is bounded at
+**1024 ports**, far more than the largest ATM device in the reference's library has; and
+`partitions` and `threads` are bounded the same way. Twelve of those refusals are pinned with
+their line numbers, together with a check that a day of simulated time and a 1024-port switch
+still parse, so the bounds cannot quietly tighten.
+
 A scenario in this form was checked against the equivalent C++: the same 503 PDUs, 1006 cells and
 zero loss, and bit-identical results under one, two and four partitions crossed with one and four
 threads. Nodes go round the partitions in declaration order, and the test checks that they really
@@ -534,15 +627,15 @@ through the simulator's own Windows VM, match the extracted copies exactly
 | F6 | payload type | values 9, 17, 33 masked with `&1` and `&57`; wider than the three-bit field |
 | F7 | AAL5 trailer | the format has UU, CPI, Length, CRC, but AAL5 writes only UU — **no length or CRC check** |
 | F8 | reassembly timer | yes: a **600-second** timed flush with auto-flush |
-| F9 | GCRA | strict `<` against the limit, and the SCR limit is **BT alone**, not BT + CDVT |
-| F10 | UPC | nine schemes, five configurations, three actions, four parameter sets; tagging sets CLP=1 |
+| F9 | GCRA | strict `<` against the limit; the SCR limit is **BT alone**, not BT + CDVT; and a conforming CLP=0 cell writes one `X_1` into both of its buckets |
+| F10 | UPC | nine schemes, five configurations, three actions, four parameter sets; tagging sets CLP=1. **Re-read during review: the bucket pairing of all nine is as implemented** |
 | F11 | translation | VP switching rewrites only the VPI; VC switching rewrites both |
 | F12 | scheduling | round robin and weighted round robin only; anything else is a fatal error |
-| F13 | discard | four thresholds, CLP0/CLP1 × EPD/PPD; EPD takes the whole PDU, PPD keeps the AUU cell |
-| F14 | switch statistics | eleven names, including `Cell Latency (secs)` with that spelling |
-| F15 | AAL5 statistics | `ATM.AAL5 Delay (sec)`, `ATM.AAL5 Delay Variation` |
-| F16 | lookup delays | separate VC and VP lookup delays, the VP lookup cheaper |
-| F17 | cell loss ratio | discarded over **offered**, not over offered plus delivered |
+| F13 | discard | four thresholds, CLP0/CLP1 × EPD/PPD, as absolute cell counts compared strictly greater-than against the **VC's own** queue occupancy; EPD takes the whole PDU, PPD keeps the AUU cell |
+| F14 | switch statistics | eleven names, including `Cell Latency (secs)` with that spelling; ten of them dimensioned per **queue**, and `Cell Latency` is a drawn latency rather than a measured one |
+| F15 | AAL5 statistics | `ATM.AAL5 Delay (sec)`, `ATM.AAL5 Delay Variation`; a "Delay Variation" value is the **variance**, and each name is registered both local and global |
+| F16 | lookup delays | separate VC and VP lookup delays, the VP lookup cheaper, **charged as a real delay** on the way to the switching module |
+| F17 | cell loss ratio | discarded over **offered**, where "offered" is counted once per cell by the node that injects it, in counters global to the whole simulation |
 | F18 | IP over ATM | IP-interface-over-AAL5 with configured PVC/SVC/PVX; ATMARP is an example model with a static table; LANE is a separate suite; CDVT defaults to 1.0 s |
 
 ## 16. What is **not** implemented
@@ -605,15 +698,51 @@ Said as plainly as what is.
     and is never computed, as in the reference.
 16. **Weighted round robin is per-cell, not per-bit.** A VC's weight counts cells, which for
     fixed-size cells is the same thing; there is no deficit accounting and no WFQ.
-17. **Only two of the nine UPC schemes are exercised end to end.** The bucket pairing of all nine
-    - which bucket is bucket 1, which is bucket 2, whether the CLP=0 bucket or the aggregate is
-    consulted, and in which order - was transcribed from reading the reference's scheme table,
-    not measured against it. The CBR scheme (one bucket, discard) and VBR1 (peak discards,
-    sustained tags) are tested through a running switch; the other seven are exercised only by
-    the unit tests of the buckets they are built from. If a scenario depends on CBR0, CBR0TAG,
-    VBR2, VBR3, ABR or UBR1 specifically, check the pairing before trusting the numbers.
-18. **No ThreadSanitizer run.** The module is built and tested under AddressSanitizer and
-    UndefinedBehaviorSanitizer, and the determinism tests do run the four-thread path, but no
-    TSAN build of `netlab_atm_tests` has been made. The module's own mutable state is per-module
-    and the setup registries are written before the run and read-only during it, which is the
-    house pattern, but that is an argument rather than a measurement.
+17. **Only two of the nine UPC schemes are exercised end to end.** The CBR scheme (one bucket,
+    discard) and VBR1 (peak discards, sustained tags) are tested through a running switch; the
+    other seven are exercised only by the unit tests of the buckets they are built from. The
+    *pairing* is no longer in doubt - a review re-read the reference's scheme table and confirmed
+    all nine, including which bucket is bucket 1, whether the CLP=0 bucket or the aggregate is
+    consulted, and the order, and found the pairing as implemented - but running a scheme through
+    a switch is still a different check from reading its table.
+18. **ThreadSanitizer: see section 14.** The module's own mutable state is per-module and the
+    setup registries are written before the run and read-only during it, which is the house
+    pattern; section 14 records what a TSAN run of `netlab_atm_tests` actually reported.
+
+The items below were added by the reference-fidelity review of this branch. Each one is a place
+where the reference's behaviour is now known and the module does not reproduce it.
+
+19. **The cell loss ratio's denominator is per switch, not per network.** The reference counts a
+    cell as "sent" once, where it enters the network, into counters global to the whole
+    simulation; we count it once per switch it crosses, into that switch's own counters. Over an
+    N-switch path our denominator is about N times larger and our ratio correspondingly smaller,
+    and the three-switch end-to-end scenario is exactly that case. The reference's own form needs
+    a network-wide counter mutated during the run, which would make the written series depend on
+    the order partitions reach it; that is not a trade this tree makes for a statistic. Also, the
+    reference leaves signalling and control-channel cells out of both terms and we leave them out
+    of neither. Section 9.5.
+20. **Delay samples are accumulated per host, not per call.** The reference keeps its delay sum
+    and sum of squares on the call descriptor, so the variance a cell's `… Delay Variation`
+    sample carries is the variance of *that connection's* delays; ours is the variance of every
+    cell this host terminated (and, for the per-class names, of that class). With one connection
+    per class the two agree; with several they do not. Its global counters are process-wide where
+    ours are per node. Section 9.1.
+21. **The per-switch statistics are dimensioned per port, not per queue.** The names are the
+    reference's letter for letter, but ten of the eleven are registered per queue there, with a
+    dimension string naming the port, the buffer pool and the queue index. `Cell Latency (secs)`
+    is worse than a dimension mismatch: in the reference it is a latency drawn from a configured
+    distribution, an input, and ours is a measurement. Section 9.3.
+22. **The discard thresholds are fractions of the port, not cell counts on the queue.** The
+    reference compares an absolute cell count, strictly greater-than, against the occupancy of
+    the VC's own queue; we compare a fraction, at-or-above, against the whole port's occupancy.
+    On a port with one VC the difference is a knife edge; on a port with ten it is a different
+    discard policy. Section 7.
+23. **`Policer` fills an unset PCR0 or SCR0 from the aggregate rate; the reference does not.**
+    With the CLP=0 rate left at zero the reference computes an increment of `1/0`, which makes
+    every CLP=0 cell after the first non-conforming on that bucket. Treating the CLP=0 rate as
+    equal to the aggregate one is a deliberate deviation and the better behaviour, but it is a
+    deviation: a scenario that leaves `pcr0` unset under CBR0, CBR0TAG, VBR2 or VBR3 will not
+    match.
+24. **`BT` is clamped at zero and the division guarded; the reference does neither.** A contract
+    with SCR above PCR gives the reference a negative burst tolerance and a class that carried
+    nothing gives it `0/0`. Both of ours are the safer answer and neither is the same answer.
