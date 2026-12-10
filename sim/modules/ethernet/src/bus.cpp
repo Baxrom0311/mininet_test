@@ -332,7 +332,13 @@ const FsmDef& DeferProcess::table() {
         d.states = {{"init", true, "init", "", "register the deference statistic"},
                     {"wait", false, "", "handle", "track the carrier and the interframe spacing"}};
         d.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "", "", "tr_1"}};
-        d.attributes = {{"data rate", process::AttrValue{kRate10M}, "bits/sec", "bus data rate", {}}};
+        d.attributes = {
+            {"data rate", process::AttrValue{kRate10M}, "bits/sec", "bus data rate", {}},
+            // 802.3 clause 4.2.7.2 puts `interFrameSpacingPart1` in the range 0 .. 2/3 of the
+            // gap; see constants.hpp for why 0 is the default.
+            {"interframe spacing part1", process::AttrValue{static_cast<std::int64_t>(kIfsPart1Default)},
+             "bit times", "802.3 interFrameSpacingPart1: the deferring part of the interframe gap", {}},
+        };
         d.intrpts.begsim = true;
         d.doc = "Deference process of the coax MAC: deference goes off one IFS after the carrier.";
         return d;
@@ -349,7 +355,14 @@ void DeferProcess::init_enter() {
     const ObjId self = op_id_self().value_or(process::kInvalidObjId);
     rate_ = attr_dbl(self, "data rate", kRate10M);
     ifs_ = bit_time(kIfsSize, rate_);
-    ifs_part1_ = bit_time(kIfsPart1Size, rate_);
+    std::int64_t part1 = static_cast<std::int64_t>(kIfsPart1Default);
+    (void)op_ima_obj_attr_get(self, "interframe spacing part1", part1);
+    if (part1 < 0 || part1 > static_cast<std::int64_t>(kIfsPart1Max)) {
+        (void)op_sim_end("Ethernet deference: `interframe spacing part1` is outside the range "
+                         "802.3 clause 4.2.7.2 allows (0 .. 2/3 of the interframe gap)");
+        return;
+    }
+    ifs_part1_ = bit_time(static_cast<std::uint64_t>(part1), rate_);
     if (auto h = op_stat_reg("deference", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL)) deference_ = *h;
     if (auto h = op_stat_reg("Ethcoax.Deference Time (sec)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL)) def_time_ = *h;
     (void)op_stat_write(deference_, 0.0);
@@ -359,13 +372,14 @@ void DeferProcess::init_enter() {
 // when it is deasserted the station times one interFrameGap and then transmits. The gap is timed
 // in two parts, and the second part is the whole of this process's subtlety:
 //
-//   * `interFrameSpacingPart1` - the first 2/3 of the gap (64 of the 96 bit times): a carrier
-//     appearing here is deferred to. The pending release is cancelled and the gap will be timed
-//     again from the instant the medium next goes idle;
-//   * `interFrameSpacingPart2` - the last 1/3 (32 bit times): a carrier appearing here is NOT
-//     deferred to. The station finishes the gap and transmits into it. If that produces a
-//     collision, the collision is the correct outcome and the MAC's collision-detect, jam and
-//     backoff path (802.3 clause 4.2.3.2.2 and the backoff of 4.2.3.2.5) deals with it.
+//   * `interFrameSpacingPart1` - a carrier appearing here is deferred to. The pending release is
+//     cancelled and the gap will be timed again from the instant the medium next goes idle;
+//   * `interFrameSpacingPart2`, the remainder - a carrier appearing here is NOT deferred to. The
+//     station finishes the gap and transmits into it, which is what clause 4.2.3.2.1 a) requires
+//     in its own body text: "transmission is initiated independent of the value of carrierSense".
+//     If that produces a collision, the collision is the correct outcome and the MAC's
+//     collision-detect, jam and backoff path (802.3 clauses 4.2.3.2.4 and 4.2.3.2.5) deals with
+//     it. Part 1's length is an attribute, 0 by default: see constants.hpp.
 //
 // The instant the gap expires is the last instant of Part 2, so a carrier that reaches the tap at
 // EXACTLY the instant a station's deference expires can never suppress that station's

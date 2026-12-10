@@ -194,9 +194,20 @@ TEST_CASE("the generic station stack generates and sinks traffic", "[station]") 
     REQUIRE(sink_a != nullptr);
     CHECK(sink_a->received() == 98);
     CHECK(sink_a->bits() == 98 * 1000);
-    // A station never picks its own address as the destination.
-    CHECK(stat_sum(s.n(), a.mac, "Ethernet.Load (packets)") == 100.0);
-    CHECK(stat_sum(s.n(), b.mac, "Ethernet.Traffic Received (packets)") == 100.0);
+    // A station never picks its own address as the destination. The sums are taken over the
+    // half-open run window, because the station MAC closes its rate statistics at `t = duration`
+    // with the ordinary update pattern and that pattern carries a 1.0 on the packet counters
+    // (issue E-V8 in sim/docs/ethernet.md, and the tests in test_stat_shape.cpp). Every
+    // measurement window in sim/validation is half-open at the top for the same reason.
+    const SimTime run_end = SimTime::from_seconds(1.995);
+    auto offered = [&](ObjId mod, std::string_view name) {
+        double total = 0;
+        for (const auto& sm : stat(s.n(), mod, name))
+            if (sm.time < run_end) total += sm.value;
+        return total;
+    };
+    CHECK(offered(a.mac, "Ethernet.Load (packets)") == 100.0);
+    CHECK(offered(b.mac, "Ethernet.Traffic Received (packets)") == 100.0);
 }
 
 TEST_CASE("splitting a gigabit half-duplex pair across partitions is refused",
