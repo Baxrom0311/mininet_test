@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -405,27 +406,92 @@ private:
 // the runner
 // =================================================================================================
 
-XferParams read_params(const Params& p) {
+// Every case parameter is a double and most of this case's are byte counts. Converting a double
+// that is negative, NaN, infinite or too large to an unsigned integer is UNDEFINED BEHAVIOUR, and
+// a negative one that survived it would read as a huge positive and walk straight through the
+// `> 0` guards in the runner - so the guards have to run on the DOUBLE, before the cast. The
+// runner's own validation cannot do this job: by the time it sees the value, the conversion has
+// already happened. Not reachable today (these parameters are catalogue constants and no option
+// overrides them), which is exactly why it is worth closing now rather than after the option that
+// does override them exists; `server_service_s_per_byte`, the one parameter that stays a double,
+// has carried its guard since commit 967761f.
+// Reads parameters into their fields and keeps the FIRST failure, so the reader below stays a
+// list of parameters instead of a ladder of early returns.
+class ParamReader {
+public:
+    explicit ParamReader(const Params& p) : p_(p) {}
+
+    // A double that `SimTime` or the wire arithmetic will use. A non-finite value here is worse
+    // than wrong: NaN passes every `<=` and `>=` test the runner makes afterwards.
+    void real(double& field, const std::string& key) {
+        const double v = param_or(p_, key, field);
+        if (!std::isfinite(v)) {
+            keep(key, v, "a finite number");
+            return;
+        }
+        field = v;
+    }
+
+    // A byte count. 2^53 is where a double stops representing every integer, so it is the honest
+    // ceiling for a count read out of one.
+    void whole(std::uint64_t& field, const std::string& key) {
+        const double v = param_or(p_, key, static_cast<double>(field));
+        constexpr double kMaxExact = 9007199254740992.0;  // 2^53
+        if (!std::isfinite(v) || v < 0.0 || v > kMaxExact || std::trunc(v) != v) {
+            keep(key, v, "a whole non-negative number of at most 2^53");
+            return;
+        }
+        field = static_cast<std::uint64_t>(v);
+    }
+
+    // The port is an `int` on the TCP API, so it carries the narrower range of the two.
+    void port(int& field, const std::string& key) {
+        const double v = param_or(p_, key, static_cast<double>(field));
+        if (!std::isfinite(v) || v < 0.0 || v > 65535.0 || std::trunc(v) != v) {
+            keep(key, v, "a TCP port number");
+            return;
+        }
+        field = static_cast<int>(v);
+    }
+
+    const std::optional<Error>& error() const { return err_; }
+
+private:
+    void keep(const std::string& key, double v, const char* want) {
+        if (err_) return;
+        err_ = Error{Errc::InvalidArgument,
+                     "case parameter '" + key + "' must be " + want + ", not " + std::to_string(v)};
+    }
+
+    const Params& p_;
+    std::optional<Error> err_;
+};
+
+// Converting a double that is negative, NaN, infinite or too large to an unsigned integer is
+// UNDEFINED BEHAVIOUR, and a negative one that survived the conversion would read as a huge
+// positive and walk straight through the `> 0` guards in the runner - so the guards run on the
+// DOUBLE, before the cast. The runner's own validation cannot do this job: by the time it sees
+// the value, the conversion has already happened. Not reachable today (these parameters are
+// catalogue constants and no option overrides them), which is exactly why it is worth closing
+// now rather than after the option that does override them exists; `server_service_s_per_byte`,
+// the one parameter that stays a double, has carried its guard since commit 967761f.
+Result<XferParams> read_params(const Params& p) {
     XferParams x;
-    x.link_rate_bps = param_or(p, "link_rate_bps", x.link_rate_bps);
-    x.prop_delay_s = param_or(p, "prop_delay_s", x.prop_delay_s);
-    x.file_bytes = static_cast<std::uint64_t>(param_or(p, "file_bytes", static_cast<double>(x.file_bytes)));
-    x.request_bytes = static_cast<std::uint64_t>(param_or(p, "request_bytes", static_cast<double>(x.request_bytes)));
-    x.close_confirm_bytes =
-        static_cast<std::uint64_t>(param_or(p, "close_confirm_bytes", static_cast<double>(x.close_confirm_bytes)));
-    x.app_segment_bytes =
-        static_cast<std::uint64_t>(param_or(p, "app_segment_bytes", static_cast<double>(x.app_segment_bytes)));
-    x.ip_header_bytes =
-        static_cast<std::uint64_t>(param_or(p, "ip_header_bytes", static_cast<double>(x.ip_header_bytes)));
-    x.link_header_bytes =
-        static_cast<std::uint64_t>(param_or(p, "link_header_bytes", static_cast<double>(x.link_header_bytes)));
-    x.mss_bytes = static_cast<std::uint64_t>(param_or(p, "mss_bytes", static_cast<double>(x.mss_bytes)));
-    x.recv_buffer_bytes =
-        static_cast<std::uint64_t>(param_or(p, "recv_buffer_bytes", static_cast<double>(x.recv_buffer_bytes)));
-    x.start_s = param_or(p, "start_s", x.start_s);
-    x.server_port = static_cast<int>(param_or(p, "server_port", static_cast<double>(x.server_port)));
-    x.server_service_s_per_byte =
-        param_or(p, "server_service_s_per_byte", x.server_service_s_per_byte);
+    ParamReader r(p);
+    r.real(x.link_rate_bps, "link_rate_bps");
+    r.real(x.prop_delay_s, "prop_delay_s");
+    r.whole(x.file_bytes, "file_bytes");
+    r.whole(x.request_bytes, "request_bytes");
+    r.whole(x.close_confirm_bytes, "close_confirm_bytes");
+    r.whole(x.app_segment_bytes, "app_segment_bytes");
+    r.whole(x.ip_header_bytes, "ip_header_bytes");
+    r.whole(x.link_header_bytes, "link_header_bytes");
+    r.whole(x.mss_bytes, "mss_bytes");
+    r.whole(x.recv_buffer_bytes, "recv_buffer_bytes");
+    r.real(x.start_s, "start_s");
+    r.port(x.server_port, "server_port");
+    r.real(x.server_service_s_per_byte, "server_service_s_per_byte");
+    if (r.error()) return std::unexpected(*r.error());
     return x;
 }
 
@@ -498,7 +564,9 @@ std::size_t stat_samples(const Network& net, ObjId module, std::string_view name
 
 Result<RunOutcome> run_tcp_transfer(const RunRequest& rq) {
     const ValidationCase& c = *rq.kase;
-    const XferParams p = read_params(c.model.params);
+    auto params = read_params(c.model.params);
+    if (!params) return std::unexpected(params.error());
+    const XferParams p = *params;
 
     if (!(p.link_rate_bps > 0 && p.prop_delay_s >= 0 && p.file_bytes > 0 && p.mss_bytes > 0 &&
           p.recv_buffer_bytes > 0 && p.app_segment_bytes > 0 && p.server_service_s_per_byte >= 0))

@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <string>
 
 #include "netlab/validate/case.hpp"
@@ -268,6 +269,34 @@ TEST_CASE("the harness refuses to invent numbers", "[validate][e2e]") {
         auto r = run_case(c, builtin_runners(), options("e2e-bad-case", shipped_reference_root()));
         REQUIRE_FALSE(r.has_value());
         CHECK(r.error().code == Errc::InvalidArgument);
+    }
+    SECTION("a parameter a byte count cannot hold is a named error, not undefined behaviour") {
+        // Every case parameter is a double and most of tcp-transfer's are byte counts. Until
+        // 2026-12-10 the runner cast them to `std::uint64_t` BEFORE validating them, so a
+        // negative or non-finite value was undefined behaviour rather than a refusal - and had
+        // it survived the cast it would have read as a huge positive and passed the `> 0` guards
+        // that follow. Not reachable from the catalogue, which is why it is tested here.
+        const ValidationCase& tcp = shipped(cat, "tcp-transfer");
+        struct Bad {
+            const char* key;
+            double value;
+        };
+        for (const Bad& bad : {Bad{"file_bytes", -584000.0}, Bad{"mss_bytes", 1460.5},
+                               Bad{"recv_buffer_bytes", std::numeric_limits<double>::quiet_NaN()},
+                               Bad{"link_header_bytes", 1e300}, Bad{"server_port", 70000.0},
+                               Bad{"start_s", std::numeric_limits<double>::infinity()}}) {
+            ValidationCase c = tcp;
+            c.model.params[bad.key] = bad.value;
+            auto r = run_case(c, builtin_runners(), options("e2e-bad-param", shipped_reference_root()));
+            INFO(bad.key);
+            REQUIRE_FALSE(r.has_value());
+            CHECK(r.error().code == Errc::InvalidArgument);
+            INFO(r.error().message);
+            // The refusal has to be the parameter reader's own, naming the parameter: a later
+            // guard that happens to mention the same parameter (the divisibility check names
+            // `file_bytes` too) would not say that the value was rejected rather than used.
+            CHECK(r.error().message.find("case parameter '" + std::string(bad.key) + "'") != std::string::npos);
+        }
     }
     SECTION("a broken reference file stops the comparison") {
         const auto root = work_dir("e2e-bad-ref");
