@@ -1117,7 +1117,9 @@ statement it replaces is "no seed-stream dependence is detectable": that remains
 measured (the per-run mean delay, at n = 10, where the lag-1 estimator is dominated by the shape
 of the distribution). It is not true of the *draws*.
 
-**Measured, from the 20 checked-in staging exports of `rip-convergence`.** That case's reference
+**Measured, from the first capture's 20 staging exports of `rip-convergence`** - which live
+outside the repo, in `~/netlab-oracles/opnet/ema/refroot/rip-convergence/staging/`, since only
+numbers come in here. That case's reference
 side draws each router's RIP start time once, from uniform(5, 10) s, as the first draw of the run;
 it is observable as the instant that router's `RIP.Traffic Sent (packets/sec)` series first goes
 non-zero. Normalising to `u = (t - 5)/5` and taking the successive differences in seed order, over
