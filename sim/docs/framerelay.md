@@ -307,6 +307,33 @@ per-packet pass over connections at the switch (its table is an ordered `std::ma
 `ev/s` is given only for the 16-cell row: below that the run is too short (3–66 ms) to time
 against this machine's noise.
 
+Memory per *connection*, with the node count held fixed, is the other half of the picture and the
+half that dominates a realistic cloud. Two FRADs facing one switch, N PVCs configured on each
+side, no traffic, so this is what *configuring* a PVC costs before it carries anything (one
+process per row, `VmHWM`, baseline 4096 kB with no network built):
+
+| PVCs per FRAD | peak kB, per-PVC statistics on | peak kB, off |
+|---|---|---|
+| 1 | 4 880 | 4 860 |
+| 8 | 4 932 | 4 992 |
+| 64 | 5 900 | 5 372 |
+| 256 | 9 456 | 6 940 |
+| 992 | 22 856 | 12 584 |
+
+Linear in both modes. Each PVC is configured on both FRADs, so the marginal cost is
+**≈ 9.1 kB per configured PVC with its own statistic set and ≈ 3.9 kB without** — the per-PVC
+statistic limit is worth about 5 kB per PVC, and it is the one cost knob a model builder has here.
+Note the scale against the node figure above: a FRAD pair at the module's 1024-PVC ceiling costs
+more memory than a hundred idle nodes, so PVC count, not node count, is what sizes a Frame Relay
+run.
+
+Both columns are measured deliberately, not as defaults: `AccessConfig::pvc_statistic_limit`
+**defaults to 64**, matching the reference's own per-connection statistic limit, so an unmodified
+1000-PVC FRAD sits near the cheaper column with only its first 64 PVCs individually instrumented.
+The expensive column is what a model builder gets by raising that limit, and the table says what
+raising it costs. This is the one place in the module where the statistic volume is already
+bounded by default; open item 11 is about everywhere else.
+
 Offered load, at 8 cells (56 nodes), frames per source from 120 to 1920:
 
 | frames/source | events | peak kB | statistic samples |
