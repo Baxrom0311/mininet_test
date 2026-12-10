@@ -488,6 +488,58 @@ The ATM module makes **no random draws at all**. Two tests pin this:
 The partition assignment is a pure function of a node's place in the topology, so adding
 partitions never changes which node is which.
 
+### 13.1 What the determinism review added, and why the earlier evidence was weaker than it looked
+
+Three things were wrong with the evidence above, and all three are fixed in
+`tests/test_determinism.cpp`.
+
+**The signature did not contain the switch statistics.** The eleven `ATM Switch.*` series were in
+no comparison at all, and only the LAST switch's cell loss ratios survived (`r.clr[c]` was
+assigned, not accumulated, inside the loop over switches), so a difference in any earlier switch
+was invisible. `ScenarioResult::full_signature()` now carries every statistic series of every
+switch and every host by name and dimension index, every global series, the per-VC counters of
+every port, the per-switch ratios, and `events_executed` — which is a property of the model and
+must not move with the partitioning.
+
+**The threads were barely doing anything at the same time.** `process::NetworkConfig` leaves
+`end_lookahead` at 0, which the process module hands the kernel as `max_run_ahead = 0`:
+partitions then execute only *simultaneous* events concurrently. Measured on four switches and
+four flows in a release build, a 1-second run is **one** window at one partition and **446 001**
+windows at two or more — one barrier per distinct event time. A "bit-identical under 4 threads"
+result obtained that way says much less than it sounds. The new test repeats the whole comparison
+with a positive run-ahead of 1, 50 and 100 µs (the links are 100 µs, so this is still inside the
+conservative bound) and asserts the windows really did widen; at 100 µs they fall from 446 001 to
+8 001 and the peak outbox rises from 1 to 37, so the partitions really are overlapping.
+
+**No configuration was ever run twice.** A cached value that survives a run, or a static registry
+that is not fully reset, shows up only when one configuration is run again after others have been
+run in between. It is now.
+
+Measured results, all of them identical:
+
+| Comparison | Combinations | Verdict |
+|---|---|---|
+| horizon 0.4 s, partitions 1/2/4/8 x threads 1/2/4/8 | 16 | every statistic identical |
+| horizon 0.2 s, run-ahead 1/50/100 µs x partitions 2/4/8 x threads 1/4/8 | 27 | every statistic identical |
+| horizon 0.2 s with a 5 µs VC and 2 µs VP lookup delay, partitions 2/4/8 x threads 1/4 | 6 | every statistic identical |
+| the same configuration again after three others | 1 | identical |
+| seeds 1 and 123 456 789 | 1 | identical (the module draws no random numbers) |
+| `events_executed` across all of the above | — | 852 022 in every single run |
+
+The two full sweeps (16 and 27 combinations) were run once during the review and are not what is
+committed: they cost about five minutes under AddressSanitizer, which is too much for a gate that
+runs on every build. The committed test walks the corners of each grid at a shorter horizon, and
+the module's suite grows from 78 s to 149 s under GCC with ASan and UBSan as a result.
+
+Four things were looked for specifically and not found: an `unordered_map` or `unordered_set`
+anywhere in the module (there is none; every associative container is `std::map` and every one of
+them is used through `find`, never iterated into a decision); a random draw of any kind; a
+wall-clock read outside the hidden cost tests; and an event scheduled across a partition boundary
+with less delay than the declared lookahead (every cross-module send goes through a stream whose
+delay *is* the lookahead, and every self interrupt stays inside one module). The one ordering by
+address in the module — the setup registries are keyed by `(const Network*, ObjId)` — is reached
+only by `find` and by an erase-if, so the pointer order never reaches a result.
+
 ## 14. Measured numbers in this document, and what measured them
 
 Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 15 and Clang at
@@ -513,9 +565,76 @@ wall-clock limit was raised from ctest's default 1500 s to 4000 s for those two 
 the machine was carrying a load average near 50 from other work; that limit is a stopwatch, not
 an assertion, and nothing a test checks was changed.
 
-The module has **not** been run under ThreadSanitizer. The four-thread path is exercised by the
-determinism tests under ASan and UBSan, which is not the same thing as a race check; see open
-item 18.
+### 14.1 Cost, measured
+
+Measured by `tests/test_cost.cpp`, which is hidden behind the `[.cost]` tag so that no gate ever
+depends on a wall-clock reading. Run it with `netlab_atm_tests "[.cost]"`. The figures below come
+from a build configured `-DNETLAB_SANITIZE=OFF -DCMAKE_BUILD_TYPE=Release`, because the default
+build is `-O0` with ASan and UBSan and its timings say more about the sanitizer than about the
+model. **The machine is shared and was carrying a load average between 12 and 17 while these were
+taken**, so treat the absolute times as a floor and the ratios as the result.
+
+Throughput and how it scales. Each row is a 1-second run; the flow offers 1000 SDUs a second of
+1000 octets, which is 22 cells each.
+
+| Scenario | Events | Wall clock | Events/s | Retained RSS |
+|---|---|---|---|---|
+| 1 switch, 1 flow | 87 007 | 0.094 s | 926 000 | +17.3 MB |
+| 2 switches, 1 flow | 129 008 | 0.142 s | 908 000 | +35.5 MB |
+| 4 switches, 1 flow | 213 010 | 0.282 s | 755 000 | +63.7 MB |
+| 8 switches, 1 flow | 381 014 | 0.493 s | 772 000 | +129.0 MB |
+| 1 switch, 1 flow, 2x load | 174 007 | 0.112 s | 1 551 000 | +36.0 MB |
+| 1 switch, 1 flow, 4x load | 348 002 | 0.230 s | 1 512 000 | +67.8 MB |
+| 1 switch, 8 flows | 696 035 | 0.536 s | 1 298 000 | +150.3 MB |
+
+Events grow linearly in cells and linearly in switches — about **two events per cell per hop** —
+and nothing in the module is quadratic. The per-cell cost against the number of VCs sharing one
+output port, at constant total offered load, is 1 047 000 events/s at 4 VCs and 630 000 at 128,
+so the round-robin scan over a category's VCs costs **1.7x for 32x the VCs**, not 32x: it is
+short-circuited by the port's own occupancy check.
+
+Memory is the real limit, and it is the statistics. The module writes **24.4 statistic samples
+per cell** (513 004 samples for 21 000 cells over one switch and one host) and `op_stat_write`
+keeps every sample for the whole run, so about **850 bytes a cell** is retained and never
+released — linear in cells x switches and in the length of the run. Open item 20 breaks the 24.4
+down. A topology costs about **3.4 kB per switch module** of four ports, measured over twenty
+networks kept alive at once; the cost of a single cross-connect is below what `/proc/self/statm`
+can resolve at this granularity and was not measured.
+
+Partitioning costs time rather than saving it, and open item 21 says why. Four switches, four
+flows, 84 000 cells, same release build, `events_executed` identical at 852 022 in every row:
+
+| Partitions | Threads | Run-ahead | Windows | Wall clock |
+|---|---|---|---|---|
+| 1 | 1 | — | 1 | **0.84 s** |
+| 2 | 1 | 0 | 446 001 | 0.77 s |
+| 2 | 4 | 0 | 446 001 | 2.10 s |
+| 4 | 4 | 0 | 446 001 | 2.81 s |
+| 8 | 1 | 0 | 446 001 | 1.60 s |
+| 8 | 2 | 0 | 446 001 | 2.57 s |
+| 8 | 4 | 0 | 446 001 | 3.32 s |
+| 8 | 8 | 0 | 446 001 | **9.05 s** |
+| 8 | 1 | 10 µs | 65 001 | 1.21 s |
+| 8 | 8 | 10 µs | 65 001 | 2.00 s |
+| 8 | 1 | 100 µs | 8 001 | 0.87 s |
+| 8 | 8 | 100 µs | 8 001 | 1.41 s |
+
+### 14.2 Sanitizers, at the review commit
+
+The whole tree was rebuilt from scratch in three configurations and the full `ctest` suite run in
+each. `netlab_atm_tests` grew from 78 s to 149 s because of the determinism work in section 13.1.
+
+| Configuration | Result | `netlab_atm_tests` | Suite |
+|---|---|---|---|
+| GCC 15.2 + ASan/UBSan | 30 of 30 passed | 885 s (full sweeps) | 2 039 s |
+| Clang 21.1.8 + ASan/UBSan | 30 of 30 passed | 757 s (full sweeps) | 1 435 s |
+| GCC 15.2 + ThreadSanitizer | 29 of 30 passed, **no data race reported anywhere** | 1 021 s (full sweeps) | 2 575 s |
+
+ThreadSanitizer's one failure is `netlab_validate_case_eth_coax_collisions`, and it is a
+**timeout, not an assertion**: that ethernet validation gate takes 768 s unsanitized and 1 556 s
+under ASan, and under TSAN on a loaded machine it exceeded the 9 000 s limit the run allowed it.
+It has nothing to do with this module — no ATM code is on its path — and ThreadSanitizer reported
+no race in any test, this module's included, which is what closes open item 18.
 
 ## 15. Confirmed against the real install
 
@@ -660,7 +779,24 @@ Said as plainly as what is.
     32-port switch compares up to 32 entries per cell. Measured per-cell cost does not blow up
     (section 14.1 shows 4 to 128 VCs on one egress port costing 1.7x, not 32x, so nothing here is
     quadratic) but the scan is avoidable with a stream-to-port map built in `init`.
-24. **The AAL5 CRC serialises the whole SDU twice per PDU, once on each side.** `crc_image`
+24. **`Aal5Reassembler::accept` copies the whole CPCS-PDU out of every cell of a run, where only
+    the closing cell's copy is ever read.** `cell.get_packet(cell_fd::payload)` returns a
+    `Packet` by value, so a 22-cell PDU costs 22 copies on the receive path instead of one. The
+    one-line change — take the copy only when the AUU bit is set — was written, measured and
+    **deliberately reverted**: the difference was 0.96 M against 0.93 M events/s and 17.08 against
+    17.31 MB, both inside the noise of a shared machine at load average 15, and an unmeasurable
+    micro-optimisation to another agent's hot path is not what a review should leave behind. It is
+    recorded here so the next person can take it with a proper measurement.
+25. **The 600-second AAL5 reassembly flush is lazy, not a timer.** `intrpt_code::kReassemblyTimer`
+    is declared and never used: the timeout is evaluated in `Aal5Reassembler::accept`, when the
+    *next* cell on that VC arrives. A VC that goes silent in the middle of a PDU is therefore
+    never flushed, its cells are never added to `cells_discarded_`, and the partial PDU it holds
+    is retained for the rest of the run (bounded by the number of terminated VCs). The reference's
+    buffer uses a timed flush with auto-flush, so its discard statistics move at the timeout
+    instant whether another cell arrives or not. The lazy form is better for determinism — it
+    creates no event at all — and worse for fidelity, and the module document previously called it
+    a timer.
+26. **The AAL5 CRC serialises the whole SDU twice per PDU, once on each side.** `crc_image`
     calls `Packet::to_bytes()`, which allocates and fills a byte vector of the SDU, and the pad
     octets are fed to `crc32_update` one byte at a time in up to 47 separate calls. It is O(SDU)
     per PDU in each direction rather than O(1), which for a 1500-octet SDU is 1500 bytes copied
