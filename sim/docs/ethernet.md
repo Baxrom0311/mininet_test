@@ -281,12 +281,13 @@ So the reference also pads to 512 bits of frame and then prepends 64 bits of pre
 this module does. It is a confirmation, not a disagreement, and it is recorded because the
 alternative reading (preamble inside the minimum) is the common one and is wrong here.
 
-### Issue E-V5 (open, OURS): `Ethcoax.Load` is an impulse here and a held level there
+### Issue E-V5 (FIXED 2026-12-10): `Ethcoax.Load` was an impulse here and is a held level there
 
-This is the one real modelling difference the first comparison found. It does not make the case
-fail - it is invisible to every reduction the case uses - and it is written up rather than fixed,
-because fixing a model to make a comparison look better is the one thing this harness exists to
-prevent. It is a defect of ours all the same.
+This was the one real modelling difference the first comparison found. It never made the case fail
+- it is invisible to every reduction the case uses - and it was written up rather than fixed at the
+time, because fixing a model to make a comparison look better is the one thing this harness exists
+to prevent. It was a defect of ours all the same, and it is now fixed; what follows is the original
+write-up, with the fix and its scope at the end.
 
 **What the reference does.** Measured in the raw sample series of
 `seg.s0.mac.Ethcoax.Load (bits/sec)` (capture mode `"normal"`, so these are the writes themselves,
@@ -304,16 +305,16 @@ is written **120.8 us later**, which is `(1000 + 208)/1e7` - exactly the frame's
 and is the same instant at which that frame's `Ethcoax.Transmission Attempts` is written. So on the
 reference side `Ethcoax.Load` is a *level*, held for as long as the frame occupies the medium.
 
-**What we do.** `EthernetMac::write_load_stats` (`sim/modules/ethernet/src/mac.cpp`) writes the
+**What we did.** `EthernetMac::write_load_stats` (`sim/modules/ethernet/src/mac.cpp`) wrote the
 value and the 0 back to back at the accept instant, for all four `Load` statistics:
 
     op_stat_write (load_bitsec_, bits);
     op_stat_write (load_bitsec_, 0.0);
 
-so our `Ethcoax.Load` is an *impulse* of zero width. `sim/docs/spec-ethernet-arp.md` section 5.3
-specifies it that way ("write 1.0 then 0.0", "size-of-payload then 0.0"), so the spec is what is
-wrong, not just the code - and the spec row says in its own header that the write sequence "matters
-for OPNET's bucket/sum-time capture modes", which is exactly the sensitivity it then gets wrong.
+so our `Ethcoax.Load` was an *impulse* of zero width. `sim/docs/spec-ethernet-arp.md` section 5.3
+specified it that way ("write 1.0 then 0.0", "size-of-payload then 0.0"), so the spec was wrong too,
+not just the code - and the spec row says in its own header that the write sequence "matters
+for OPNET's bucket/sum-time capture modes", which is exactly the sensitivity it then got wrong.
 
 **Which reductions it changes, with the numbers at this operating point** (4 stations, 1000-bit
 payloads every 10 ms, 10 Mbit/s, window [10, 100) s, so 9000 frames and 120.8 us of transmission
@@ -339,10 +340,16 @@ at 10 Mbit/s produces, on the reference side, two rows 120.8 us apart, and on ou
 same instant. No bus, no second station and no traffic pattern are needed; `test_bus.cpp` could
 assert the 120.8 us gap directly from a one-frame scenario.
 
-**What is not measured.** Only `Load (bits/sec)` was probed. Whether `Load (bits)`,
-`(packets)` and `(packets/sec)` have the same shape on the reference side is untested - the
-scenario's probe list does not carry probes for them - so the fix should not be applied to those
-three on the assumption that they behave like the measured one.
+**What the capture did not measure, and what the installed model settles.** Only
+`Load (bits/sec)` was probed, so the other three variants' shapes could not be read off the
+capture. They are not a guess either: the installed coax MAC writes its `Load` rising edge (1.0,
+1.0, size, size) at the instant the payload is accepted and its falling edge (0.0) in state
+`FRM_END`, to the two **per-second** variants only. So `(packets/sec)` is a level exactly like
+`(bits/sec)`, and `(packets)` and `(bits)` carry **one row per frame** with no terminating zero at
+all - which is a second, smaller shape difference against what we used to write, and it is fixed
+with the first. (The same reading settles the coax `Traffic Received`: the value on all four
+variants and a 0.0 on the two per-second ones, so its cumulative pair is one row per frame too.
+That is why the fix below touches six statistics and not two.)
 
 **The non-coax MAC is now measured, and it is NOT affected** (`eth-switched-lan`, 2026-12-10).
 `Ethernet.Load (bits/sec)` of the installed `ethernet_mac_v2` is an **impulse** on the reference
@@ -362,6 +369,55 @@ the falling edge at the end of the transmission in bus mode and at the accept in
 point-to-point mode). That halves the issue's scope and is the reason a second case was worth
 building before fixing the first one.
 
+#### The fix
+
+`write_load_stats` is now mode-dependent, `write_load_falling_edge` writes the falling edge from
+`frm_end_enter`, and `write_received_stats` follows the same split:
+
+| statistic | rows per frame, coax | rows per frame, point-to-point / hub |
+|---|---|---|
+| `Load (bits/sec)`, `(packets/sec)` | 2: the value when the payload is accepted, 0 when that frame's transmission **completes** - one frame time later if it went out first try, longer if it deferred or collided | 2, both at the accept instant |
+| `Load (bits)`, `(packets)` | **1**: the value when the payload is accepted | 2, both at the accept instant |
+| `Traffic Received (bits/sec)`, `(packets/sec)` | 2, both at the reception instant | 3 on a decapsulating reception, 2 on a relayed one (E-V7) |
+| `Traffic Received (bits)`, `(packets)` | **1**, at the reception instant | 2, both at the reception instant |
+
+`FRM_END` is reached once per frame - after a successful transmission and after a frame the
+16-attempt limit or a late collision discarded - so there is exactly one falling edge per rising
+edge. Two consequences of putting the falling edge at *completion* rather than at
+`accept + frame time`, both confirmed against the reference install (see the measurement below):
+the interval varies with deference and backoff, and **the pairs interleave** - a frame's 0 can
+land after the next frame's rising edge, because the MAC takes the next payload from its higher
+layer while the current one is still queued or in flight. The two paths in `accept_from_llc` that drop a frame *after* the rising edge has been written
+(an oversized payload, a failed queue insertion) close the level explicitly, because a level that
+only ever rises would make every later time average meaningless.
+
+**What the fix changes in a reduction, measured** (`test_stat_shape.cpp`, one station, one
+1000-bit payload, 2 s run): the `sum` is 1000 either way, the `sum-per-time` the case compares is
+unchanged to the last bit, and the `time-average` goes from 0 to `1000 x 120.8e-6 / 2` = 0.0604 -
+the whole quantity, as the table above says. Nothing in `sim/validation` or `sim/modules/results`
+reduces any of these six statistics with anything but `sum` or `sum-per-time`, both of which are
+invariant: the three Ethernet cases compare `Load (bits/sec)` and `Traffic Received (bits/sec)`
+with `sum` (`eth-coax-collisions`, `eth-coax-bus-csmacd`, `eth-switched-lan`), and the only other
+reader in the tree is the isolation harness of `test_case_eth_coax_collisions.cpp`, which sums
+`Ethcoax.Load (packets)` to count frames - a sum over one row per frame instead of two, with the
+same answer. **No case's reduction had to change.**
+
+#### The fix, measured against the reference install (2026-12-10)
+
+The three shapes the original capture could not see were probed directly afterwards, on the same
+two reference scenarios, seed 1, with the series exported unclipped at 17 digits. All three agree
+with the fix as shipped:
+
+| probed | measured | matches |
+|---|---|---|
+| coax `Load (packets)` | **one** row of 1.0 per frame, at the accept instant, no terminating zero, and nothing at `t = duration` | yes |
+| coax `Load (packets/sec)` | 1.0 at the accept instant, 0.0 at the instant the frame's transmission **completes**: exactly 820.8 us for 123 of 172 frames and 847.2 us to 2.8159 ms for the other 49, which are the ones that deferred or collided. Pairs interleave. Nothing at `t = duration`, and a 2.9995 s run of the same scenario simply loses the last frame's 0.0 rather than flushing it | yes |
+| station `Load (packets)` | **two** rows per frame, 1.0 then 0.0, at the same instant - the packet twin of the bits variant, and NOT the coax single-row shape | yes |
+
+The middle row is the one that mattered: it rules out "accept plus one frame time" as the rule and
+establishes completion, which is what `FRM_END` is. The third refutes a plausible guess - that the
+cumulative `(packets)` variant is a single row everywhere - and confines that shape to the coax MAC.
+
 **Also measured, and NOT a difference:** `Ethcoax.Traffic Received (bits/sec)` is an impulse on
 both sides (the reference writes its 1000 and its 0 at the same timestamp, `0.10012105` twice), and
 `Ethcoax.Transmission Attempts` is written at the end of transmission on both sides. So this is
@@ -369,7 +425,7 @@ specific to `Load`, not a general disagreement about how statistics are written.
 MAC's `Ethernet.Traffic Received (bits/sec)` is an impulse on both sides too, but it does not carry
 the same number of rows: issue **E-V7** below, found by `eth-switched-lan`.)
 
-### Issue E-V7 (open, OURS): the station MAC's per-second `Traffic Received` is one zero short
+### Issue E-V7 (FIXED 2026-12-10): the station MAC's per-second `Traffic Received` was one zero short
 
 Found by `eth-switched-lan`, in the same place E-V5 was found - the raw series rather than a
 reduction - and it is a defect of ours against **our own spec**, not only against the reference.
@@ -396,13 +452,13 @@ per-second ones only - its own comment says this is to make a sum-over-time redu
 right. The cumulative `(bits)` and `(packets)` therefore keep two rows per frame; the `(bits/sec)`
 and `(packets/sec)` twins get three.
 
-**What we do.** `EthernetMac` writes the value and one zero to each of the four
+**What we did.** `EthernetMac` wrote the value and one zero to each of the four
 (`sim/modules/ethernet/src/mac.cpp`, the reception path): two rows per frame, for all four.
 
-`sim/docs/spec-ethernet-arp.md` section 5.3's statistic table already carries the rule - its
+`sim/docs/spec-ethernet-arp.md` section 5.3's statistic table already carried the rule - its
 `Traffic Received` row ends with "Extra 0.0 written again to `(bits/sec)` and `(packets/sec)`" - so
-unlike E-V5 the spec is right here and the implementation is what drifted from it. That is why this
-is an implementation defect and not a specification defect.
+unlike E-V5 the spec was right here and the implementation was what had drifted from it. That is
+why this was an implementation defect and not a specification defect.
 
 **Which reductions it changes** (`s1.mac`, window [10.0005, 100.0005) s, 9000 received frames,
 seed 1; both sides' numbers measured, ours with `netlab-validate run-stats eth-switched-lan`):
@@ -438,12 +494,29 @@ left over.
 **Smallest reproduction.** One station receiving one frame: the reference writes three rows and we
 write two. No switch, no second pair and no traffic pattern are needed.
 
-It is quantified and left **unfixed**, for the same reason as E-V5: the ethernet module's code is
-not this case's to change, and a model edited to make a comparison look better is what this harness
-exists to prevent. The fix is one `op_stat_write` of 0.0 to each of the two per-second
-`Traffic Received` statistics on the reception path, which is what the spec row already says.
+#### The fix, and the one thing the spec row did not say
 
-### Issue E-V8 (open, OURS): their MAC rate vectors end with a pair of zeros at `t = duration`
+`write_received_stats` now takes the decapsulation flag the reception path already computes and
+writes the third row only when the frame was decapsulated. That condition is **not** in the spec
+row, and it is where the fix could have gone wrong: in the installed station MAC the extra pair of
+zeros sits inside the decapsulation branch, beside the end-to-end delay write, and not in the
+shared update helper - so a switch port that relays a data frame without decapsulating writes
+**two** rows and a station (or a port handing a BPDU or an LACPDU up) writes **three**. The spec
+row's unconditional wording would have given a switch port three as well, which is a shape
+difference we would have introduced while fixing another one. Section 5.3 of the spec now carries
+the condition, and `test_stat_shape.cpp` has a case for each side of it.
+
+Measured on the reference install, 2026-12-10, on the `(packets/sec)` twin the original capture
+did not probe: **three rows per received frame, 1.0 then 0.0 then 0.0, all at the same instant** -
+101 triples, none malformed. The row count and the shape are exactly the fix's.
+
+Three rows per frame on `(bits/sec)` and `(packets/sec)`, two on `(bits)` and `(packets)`, all at
+the same instant - the statistic is an impulse on both sides, and only its row count differed. The
+`sum` and `sum-per-time` the cases use are unchanged to the last bit (the extra row is a zero);
+`count` goes from 18000 to 27000 and `mean` from 500 to 333.33 on the measurement in the table
+above, which is where the reference already was.
+
+### Issue E-V8 (FIXED 2026-12-10): their MAC rate vectors end with a pair of zeros at `t = duration`
 
 Found by re-reading the `eth-switched-lan` capture as a series, which is the third time that
 reading has produced an issue (E-V5, E-V7, this one). It is the smallest of the three and it is
@@ -523,11 +596,45 @@ scenario, export `...s0.mac.Ethernet.Load (bits/sec)`, and the series ends `9.99
 equivalent write. No 100 s run, no second pair of stations and no measurement window are needed;
 one station transmitting would do, which is a node model this capture did not build.
 
-Left **unfixed**, for the same reason as E-V5 and E-V7: the ethernet module's code is not this
-case's to change, and a model edited to make a comparison look better is what this harness exists
-to prevent. The fix, now that the cause is known, is one write of 0 to each per-second `Ethernet.*`
-statistic of `EthernetMac` when the simulation ends - and it must NOT be given to the bridge's
-dispatch or to the coax MAC, which measurably do not do it.
+#### The fix, and the 1.0 nobody had measured
+
+`ethernet_mac_v2` now takes the endsim interrupt and `EthernetMac::flush_endsim_stats` closes both
+rate groups at `t = duration`, once per run, for a connected non-coax MAC and for nothing else -
+not the bridge's dispatch and not the coax MAC, which measurably do not do it.
+
+What the flush writes is **not** two zeros per statistic, and this is the part the capture could not
+see. Reading the installed model shows the flush is one more call of the same shared update helper
+per group, with an empty packet and a size of 0 - so it writes the *ordinary* pattern:
+
+| statistic | flushed at `t = duration` |
+|---|---|
+| `Load (bits)`, `(bits/sec)`, `Traffic Received (bits)`, `(bits/sec)` | **0.0 then 0.0** |
+| `Load (packets)`, `(packets/sec)`, `Traffic Received (packets)`, `(packets/sec)` | **1.0 then 0.0** |
+
+The four bit-counting variants are exactly the "two rows of value 0" the `eth-switched-lan` capture
+measured, so the measurement and the mechanism agree where they overlap. **The phantom 1.0 was then
+probed directly and is confirmed** (2026-12-10, same scenario, seed 1): `Ethernet.Load
+(packets/sec)` and `(packets)` both end `1` then `0` at exactly `t = duration`, at three different
+offsets from the generator grid over runs of 6.0005 s, 6.503 s and 6 s - so it is a flush and not a
+frame. `Traffic Received (packets/sec)` ends with **two** rows there, not the three a real reception
+writes, which is the same thing said from the other side: the flush runs the shared helper and the
+third row belongs to the decapsulation branch. And `Ethcoax.Load (packets)` / `(packets/sec)` have
+**nothing** at `t = duration`, which is the measurement that keeps the flush off the coax MAC. So
+the flush carries a phantom **packet count of one** per MAC per group. That is a wart of the reference's, not of ours, and we reproduce it because this is a
+1:1 rebuild; it is called out here because a reader who sums a packet count over a window that
+*includes* `duration` would otherwise be one packet out and blame the generator.
+
+**It cannot reach a compared number, and that is now a test rather than an argument.** Every
+measurement window in `sim/validation` is half-open at the top (`sim/docs/validation.md` section 1),
+so a row at exactly `duration` is excluded;
+`test_stat_shape.cpp` asserts both halves of that - the flush rows are at `duration`, and the sum
+over `[0, duration)` of `Load (packets)` is the one packet the station really offered. Two of the
+module's own tests did sum over the whole run and moved by exactly this 1.0, and both now sum over
+the half-open window instead, which is the same physical claim.
+
+Where the flush IS visible, and that is the point of it: `last` and `time-average` over a window
+ending at the run length now read the level the signal really has there, zero, instead of the value
+of the last real write.
 
 ### A capture-boundary artifact, measured so it is not mistaken for a model difference
 
@@ -576,22 +683,27 @@ model and its probe list into the simulator's model directory. The recipe is in
 loaded operating point (lower `interval_s`) is now one command away rather than another GUI
 session.
 
-### Issue E-V6 (open, OURS): two stations that DEFER to the same frame usually do not collide
+### Issue E-V6 (FIXED 2026-12-10, one residual left open): two stations that DEFER to the same frame used not to collide
 
-Found by `eth-coax-collisions`, the loaded coaxial case (2026-12-10). It is the first disagreement
-with the reference simulator that **changes a compared number**, and it is large: at the two
-operating points the case measures, our stations collide **6.7 and 6.4 times less often** than the
-reference's, and at the loaded point our mean frame delay is **2.6 times smaller**.
+Found by `eth-coax-collisions`, the loaded coaxial case (2026-12-10). It was the first disagreement
+with the reference simulator that **changed a compared number**, and it was large: at the two
+operating points the case measures, our stations collided **6.7 and 6.4 times less often** than the
+reference's, and at the loaded point our mean frame delay was **2.6 times smaller**. The cause was a
+rule our deference process got wrong at a single instant; it is fixed, the case's five failures are
+gone, and one residual - the loaded-point frame delay, now 10.3 % apart instead of 2.6x - is left
+open below with its own write-up.
 
-It is also **bounded**: `aloha-bus-collisions` ran the same bus medium with no deference process in
-the path at all and agreed with the reference simulator on the collision rate to 0.07 % at three
-offered loads (see "Independent reading" below). The defect is in deference and nowhere else.
+It was also **bounded before it was fixed**: `aloha-bus-collisions` ran the same bus medium with no
+deference process in the path at all and agreed with the reference simulator on the collision rate
+to 0.07 % at three offered loads (see "Independent reading" below). That is what put the defect in
+deference and nowhere else, and it is where the fix went.
 
-#### What was measured
+#### What was measured, before the fix
 
 Twenty paired seeds on each side, window [5, 30) s, six stations per segment, 1000-byte payloads,
 one 10 Mbit/s coaxial segment per operating point. Reference numbers from
-`sim/validation/reference/eth-coax-collisions/opnet.ref`:
+`sim/validation/reference/eth-coax-collisions/opnet.ref`. The "after" column of the same table is
+further down, under *What the loaded case says now*:
 
 | quantity (probed station) | offered load | reference | ours | ours / reference |
 |---|---|---|---|---|
@@ -618,17 +730,20 @@ that sweeps.
 
 #### Isolating it
 
+**The table below is the defect, as it was.** All three geometries now read 1.64; the same tests
+assert that, and the two that used to read 0 are the ones that fail loudly if it ever comes back.
+
 Three scenarios, each three stations on one segment with a constant 10 ms interarrival, run for
 200 periods. s0 fires first; the other two fire 400 us later, in the middle of s0's 820.8 us
 frame, so both of them find the medium busy, both defer, and both are released one interframe gap
 after it goes free. The only difference between the three is where the taps are.
 (`sim/modules/validate/tests/test_case_eth_coax_collisions.cpp`, tag `[isolation]`.)
 
-| geometry | collisions per frame at each deferring station |
-|---|---|
-| the two deferring stations EQUIDISTANT from the transmitter (taps 0 and 2, transmitter at tap 1, 150 ns each way) | **1.677** |
-| the three taps at the SAME place (zero propagation) | **0** |
-| transmitter at tap 0, deferring stations at taps 1 and 2, so the nearer one lies BETWEEN the other two | **0** |
+| geometry | before the fix | after |
+|---|---|---|
+| the two deferring stations EQUIDISTANT from the transmitter (taps 0 and 2, transmitter at tap 1, 150 ns each way) | **1.677** | 1.60 |
+| the three taps at the SAME place (zero propagation) | **0** | 1.60 |
+| transmitter at tap 0, deferring stations at taps 1 and 2, so the nearer one lies BETWEEN the other two | **0** | 1.60 |
 
 1.677 is right: when exactly two stations start at the same instant they collide, each backs off by
 `uniform{0 .. 2^k - 1}` slots after its k-th attempt, and they collide again exactly when they draw
@@ -636,8 +751,8 @@ the same number, so the expected number of collisions one of them records per fo
 `1 + 1/2 + (1/2)(1/4) + (1/2)(1/4)(1/8) + ... = 1.6416`. A separate check in the same file shows
 that two stations whose *generators* fire at the same instant also collide 1.64 times per frame.
 
-So the MAC's collision detection, the jam, the backoff window and the retransmission counter are
-all correct. What is wrong is narrower than any of them.
+So the MAC's collision detection, the jam, the backoff window and the retransmission counter were
+all correct. What was wrong was narrower than any of them.
 
 #### The cause
 
@@ -645,9 +760,9 @@ A deferring station is released by its own deference-off self interrupt, one int
 the carrier left its tap. When the other station's carrier reaches that tap at **exactly** the
 instant the deference expires, the two events carry the same simulation time and our event order -
 `(time, priority, source module, sequence)` - decides which wins. Every one of these modules runs
-at priority 0, so the tie falls through to the source module, and the medium is created before any
-station: the carrier wins, the deference process clears its own pending release, the station defers
-again, and the collision never happens.
+at priority 0, so the tie fell through to the source module, and the medium is created before any
+station: the carrier won, the deference process cleared its own pending release, the station
+deferred again, and the collision never happened.
 
 **It is the tie and nothing else. Corrected 2026-12-10 by the independent audit of the case**: an
 earlier wording of this issue said the carrier was signalled "with no propagation delay", and that
@@ -663,13 +778,14 @@ halves are now measured rather than asserted, in
   scenario with both taps in the same place never collides, because then the carrier IS there the
   moment it is emitted. A model that signalled instantly would show zero collisions in both;
 * *the suppressed station defers through the whole frame it should have collided with* - in the
-  three-station "between" geometry the suppressed station's deference intervals are exactly
-  `2F + 2g = 1660.8 us` once per period, not the `F + g = 830.4 us` a correct release would give.
-  So it does sense the second carrier, at the tie instant, and defers a second time. "It never
-  senses the carrier" would have produced the same zero collisions and a different interval, and
-  that reading is what this test rules out.
+  three-station "between" geometry the suppressed station's deference intervals were exactly
+  `2F + 2g = 1660.8 us` once per period, not the `F + g = 830.4 us` a correct release gives. So it
+  did sense the second carrier, at the tie instant, and deferred a second time. "It never senses
+  the carrier" would have produced the same zero collisions and a different interval, and that
+  reading is what this test ruled out. It is kept, inverted: the long interval must not occur, the
+  `F + g` one must, and the collision must be recorded.
 
-Two geometries reach that tie, and neither is exotic:
+Two geometries reached that tie, and neither is exotic:
 
 * **the taps are at the same place** - zero distance, so the carrier is there the moment it is
   emitted;
@@ -679,7 +795,9 @@ Two geometries reach that tie, and neither is exotic:
   is released at `d(Z,Y) + IFS`. The two instants are equal precisely when
   `d(Z,Y) = d(Z,X) + d(X,Y)`, which on a line is every pair on the same side of Z.
 
-With six taps in a line that is a large share of the deferring pairs, and the share is countable.
+With six taps in a line that is a large share of the deferring pairs, and the share was countable.
+This count is what made the magnitude a prediction rather than an observation, and it is the
+strongest reason to believe the fix addressed the cause and not a symptom:
 Take the probed station, tap 2 of six: for each transmitter Z and each other deferring station X,
 tap 2 collides with X only if Z lies strictly between them or if the two are equidistant from Z.
 Enumerating the 5 x 4 = 20 (Z, X) pairs gives 4 that collide - Z = 1 with X = 0, Z = 3 with
@@ -702,26 +820,183 @@ measured on the reference side and the 0.022 measured on ours. So the reference 
 place for a 1-persistent CSMA/CD segment and we are a factor of five to seven below it, for the
 reason above.
 
-What the model should do instead: at the instant the carrier reaches the tap, both stations are
-already transmitting - in 802.3 the collision is the defining event of that instant, not something
-a tie-break may avoid. The fix is a strict ordering rule and nothing more: a carrier that appears
-at exactly the instant a station's deference expires must not suppress that station's transmission.
-It belongs in `eth_defer_v2` / `EthernetMac`'s DEF_WAIT handling - the natural shape is for the
-deference process to let an already-due release win over a carrier arriving at the same timestamp,
-rather than clearing its own pending self interrupt unconditionally - with the ethernet module's
-own tests. Nothing needs to change in the medium: its boundaries already carry the geometry.
+#### What 802.3 requires at that instant, and the clause that says it
 
-#### Why it is not fixed here
+IEEE 802.3 clause **4.2.3.2.1 "Deference"** is the authority, and it does not leave the instant
+undecided. A half-duplex MAC that has a frame waiting and sees carrierSense deasserted times one
+`interFrameSpacing`, in **two parts** declared in clause **4.2.7.2 "Transmit state variables"** as
+`interFrameSpacingPart1` and `interFrameSpacingPart2`:
 
-Fixing a model so that a comparison looks better is the one thing the validation harness exists to
-prevent, and this was found by a comparison. The defect is quantified, isolated to a three-station
-scenario and pinned by characterisation tests that fail loudly the moment the behaviour changes;
-the fix is the ethernet module's work, under its own test suite, and it should be judged against
-802.3 and against the isolation above rather than against the reference simulator's numbers.
+* a carrier appearing during **Part 1** is deferred to: the gap is abandoned and timed again from
+  the instant the medium next goes idle;
+* a carrier appearing during **Part 2** is **not** deferred to. Clause 4.2.3.2.1 a) says so in its
+  own body text: *"If, at the end of the interFrameSpacing, a frame is waiting to be transmitted,
+  transmission is initiated independent of the value of carrierSense."*
 
-Expect the fix to move more than the collision counter. Collisions lengthen busy periods, which
-makes further stations defer, which produces further collisions, so the frame delay at the loaded
-point - 2.6x apart today - is downstream of the same cause.
+The instant the gap expires is the last instant of Part 2. **A station whose deference expires at
+the very instant a carrier reaches its tap therefore transmits, and the resulting collision is the
+correct outcome**, to be handled by collision detection, the jam and the backoff (clauses 4.2.3.2.3
+to 4.2.3.2.5) - not avoided. That is the physical case too: two stations have each waited out the
+gap and each begins driving the segment; a real 10Base2 segment collides there.
+
+Part 1's **length is not fixed by the standard**. Clause 4.2.7.2 puts it "in the range of 0 to 2/3
+of interFrameSpacing", and the 2/3 figure comes from a NOTE describing the carrier reset as a
+*recommended optional* measure for robustness against a gap shrunk by repeater variability - not
+from the normative requirement, which is the sentence quoted above. **Zero is explicitly inside the
+allowed range**, and zero is what the studied installation's deference process effectively uses: it
+switches both of its statistic-wire interrupts off for the whole gap and then takes the release on
+a waiting frame whatever carrier sense says. So we make it an attribute of `eth_defer_v2`,
+`interframe spacing part1`, in bit times, range-checked against `0 .. 64` at initialisation, and
+default it to **0**. Both ends of the range are tested; the default is the shipped behaviour.
+
+#### The fix
+
+`DeferProcess` (`sim/modules/ethernet/src/bus.cpp`) now remembers that a gap is open and when its
+Part 2 begins. A carrier-on statistic interrupt inside Part 2 returns without touching the pending
+release; inside Part 1 it cancels the release and re-asserts deference as before.
+
+**It is a model rule, not an event-priority convention, and that is deliberate.** Nothing in it
+depends on which of the two same-timestamp events is delivered first:
+
+* carrier first, release second - the carrier is inside Part 2, so the release stays pending and
+  fires;
+* release first, carrier second - the release has already fired; the carrier then finds no gap open
+  and only re-asserts the deference level.
+
+Both orders end in the same state, so the kernel's event key is untouched and the determinism
+contract is unaffected. Changing the tie-break globally would have been the wrong tool: the event
+key's source-module term is what makes every statistic wire, every stream and every forced
+interrupt in the tree reproducible, and a priority convention that let timers beat signals would
+have reordered the hub's collision signalling, the bridge's relay path and every statwire-driven
+process in `sim/modules/process` along with this one.
+
+#### Two latent defects the fix exposed, and why they belong to it
+
+Releasing a station into a live carrier is new behaviour, and it immediately broke two tests that
+had been passing for the wrong reason. Both were real:
+
+1. **The deference level went stale.** Carrier sense is a *level*, and the release above is now
+   taken with the carrier on. Our deference statistic stayed at 0 for the rest of that busy period,
+   because the medium produces no second rising edge while it stays busy - so a station whose
+   **backoff** expired during that period read "medium free" and transmitted into an ongoing frame.
+   802.3 clause 4.2.3.2.1 requires it to defer. `DeferProcess` now re-reads carrier sense
+   immediately after the release and re-asserts the level if it is still on; the MAC has already
+   been released by the preceding write, so this cannot take the transmission away from it.
+2. **A station that STARTS transmitting into a tap already in collision never detected it.** The
+   per-tap collision statistic is a level too, so the rising edge only reaches the stations that
+   were already transmitting when the overlap began. A third station joining an existing collision
+   got no edge, missed collision detection entirely, and drove a full frame on top of the others -
+   in effect an infinitely-late collision. `EthernetMac::tx_start_enter` now raises a collision
+   self interrupt when the tap is already in collision as it starts, and `c_coll_det_high` accepts
+   it.
+
+The first of these is why a saturated four-station segment delivered 20 of its 80 frames while
+the fix was half done; with both, it delivers all 80 again, now with collisions on roughly every
+other frame instead of one or two in the whole run.
+
+What did NOT change, and is worth saying because it is the other half of the rule: a station whose
+frame arrives while the medium is **already** busy still defers. It is not timing a gap at all, so
+Part 2 never comes into it - `test_bus.cpp` has that case to the picosecond on either side of the
+instant the carrier becomes audible, and it was untouched by this work.
+
+#### The tests that prove it, at three levels
+
+All in `sim/modules/ethernet/tests/test_deference.cpp` unless said otherwise.
+
+**1. The rule itself, against a synthetic carrier source.** No bus geometry can place a carrier
+edge at an arbitrary point inside a station's gap - see the exact arithmetic above, which puts
+every edge at the gap's end - so the rule is tested against a one-process test model that writes a
+carrier level at instants an attribute names, wired into a bare `DeferProcess`:
+
+* *802.3 4.2.3.2.1: a carrier inside Part 1 of the interframe gap is deferred to* - with Part 1 at
+  the standard's maximum of 64 bit times, a carrier 2 us into the gap suppresses the release
+  entirely, and the picosecond on either side of the Part 1 / Part 2 boundary is checked;
+* *802.3 4.2.3.2.1: a carrier inside Part 2 is NOT deferred to* - the release lands at exactly the
+  gap's end for carriers at 6.4, 8 and 9.6 us;
+* *802.3 4.2.7.2: Part 1 is a parameter, it is 0 by default, and its range is checked* - at the
+  default the whole gap is non-deferring; 65 bit times ends the simulation with a diagnostic;
+* *the deference level tells the truth again as soon as it is released into a carrier* - the four
+  rows of latent defect 1 above, against a three-row idle control.
+
+**2. The geometry, with every instant computed by hand.**
+
+* *three stations on a line: both deferring stations transmit and collide* - the two deferring
+  stations' first transmissions are asserted to the picosecond at `end + d + gap` and
+  `end + 2d + gap`, the transmitter records no collision, both deferring stations record at least
+  one, and all three frames are delivered;
+* *co-located taps: two stations deferring to the same frame start together and collide*;
+* *a station that starts transmitting into a tap already in collision detects it* - four stations
+  1 us apart, all three deferring ones collide, and all four frames are delivered (latent
+  defect 2).
+
+**3. The attempt distribution, and the loaded segment.**
+
+* *forced collisions: the attempt distribution matches the truncated binary backoff* - 400 forced
+  two-station events. Every frame costs at least two attempts; the mean is 2.6416 +/- 0.25
+  (`1 + 1.6416`); the fraction separating on the first retry is 1/2 +/- 0.08; P(more than 8
+  attempts) < 0.05; the collisions per frame are 1.6416 +/- 0.25; and `collisions / frames` equals
+  `mean attempts - 1` to 1e-9, which is the identity the audit used to pair the two statistics;
+* the three `[isolation]` geometries in `sim/modules/validate/tests/test_case_eth_coax_collisions.cpp`
+  now agree with each other at 1.6416 collisions per frame, where two of the three used to record
+  zero. The audit's deference-interval test is kept and inverted: the `2F + 2g` interval must no
+  longer occur, the `F + g` one must, and the collision must be recorded;
+* the loaded case itself, below.
+
+#### What the loaded case says now
+
+`netlab-validate run eth-coax-collisions`, 20 paired seeds, window [5, 30) s - the same command,
+the same reference file and the same bands as the measurement at the top of this issue:
+
+| quantity (probed station) | offered load | reference | before | after | band |
+|---|---|---|---|---|---|
+| collisions in the window | 29.7 % | 221.75 | 33.15 (**-85.1 %**) | **217.2 (-2.05 %)** | 7.63 % |
+| collisions in the window | 69.2 % | 3753.75 | 582.1 (**-84.5 %**) | **3682.5 (-1.90 %)** | 3.25 % |
+| transmission attempts per frame | 29.7 % | 1.14691 | 1.02221 (**-10.9 %**) | **1.14564 (-0.11 %)** | 0.945 % |
+| transmission attempts per frame | 69.2 % | 2.08218 | 1.16784 (**-43.9 %**) | **2.06112 (-1.01 %)** | 1.30 % |
+| mean frame delay | 29.7 % | 1.00551 ms | 0.993598 ms (-1.19 %) | **1.00870 ms (+0.32 %)** | 1.28 % |
+| mean frame delay | 69.2 % | 4.5054 ms | 1.70002 ms (**-62.3 %**) | **4.03982 ms (-10.3 %)** | 10.7 % |
+
+`summary: 4 pass, 5 fail, 1 inconclusive` became `summary: 6 pass, 0 fail, 4 inconclusive`. The
+four offered- and carried-traffic controls still pass and are unmoved to the digit, which is the
+check that the fix did not buy its collisions by changing the traffic. The light-load frame delay
+went from the case's one `inconclusive` to a `pass`. Nothing fails.
+
+**Part 1's length does not matter on this scenario, and that is a measurement rather than an
+argument.** The whole 20-seed case was run twice, once with `interFrameSpacingPart1` at 0 bit
+times and once at 64, the two ends of the range 802.3 allows, and the two reports are
+**byte-identical**. That is the geometric claim above, confirmed from the other end: on a line of
+taps every carrier that can reach a station at a decisive instant reaches it at the *end* of the
+gap, never inside Part 1, so the parameter is unobservable here. It is still a parameter, because
+the standard says it is one and because a scenario with a different topology could see it.
+
+#### What is still open: the loaded frame delay, 10.3 % low
+
+Four comparisons now read `inconclusive` - neither equivalence nor a difference established at
+twenty seeds. Three of them are thin: the two collision counts are 2.05 % and 1.90 % low against
+bands of 7.63 % and 3.25 %, so the point estimates are comfortably inside, and the loaded attempts
+per frame are 1.01 % low against 1.30 %. Their difference tests do not reject (p = 0.57, 0.13) or
+only just do (p = 0.051); their equivalence tests do not establish equivalence either
+(p = 0.064, 0.14, 0.28). More seeds would settle them in one direction or the other, and the three
+are not independent of each other: the collision count is the frames offered times the excess of
+the attempts per frame over 1, on both sides (section 10.1 of the case notes).
+
+The fourth is a real residual. **Our mean frame delay at 69.2 % offered load is 4.03982 ms against
+the reference's 4.5054 ms, 10.3 % low**, with the difference test rejecting at p = 0.046 and the
+band at 10.69 % only barely covering it. The direction is informative: we now collide at the
+reference's rate but we deliver a frame slightly sooner, so the remaining difference is in **how
+long a frame waits**, not in how often it collides. The candidates, in the order worth testing:
+
+* the **backoff slot** we draw against and the instant we start counting it. A half-slot
+  systematic difference over about one collision per frame would be of this size;
+* **queueing at the MAC's own subqueue**: the delay statistic is written per frame from the instant
+  the payload was accepted, so it carries the queue wait, and the queue is where a 10 % difference
+  can hide without touching the collision count at all;
+* the **jam** and the instant a station is free to retry after one - our `TX_ABORT` to `BACKOFF`
+  path against the standard's `jamSize` and the collision-detect delay.
+
+`Ethcoax.Deference Time (sec)` is the statistic that would separate the first from the second, and
+both sides register it; adding it to the case is the next thing to do, and it is what section 10.7
+of the case notes already asked for before any of this was fixed.
 
 #### What the independent audit of the case changed (2026-12-10)
 
@@ -729,7 +1004,9 @@ point - 2.6x apart today - is downstream of the same cause.
 **stated cause** (the "no propagation delay" sentence above, now corrected and measured both ways)
 and nothing about the magnitude. Two of its findings are worth repeating in this document:
 
-* the two statistics that fail hardest are **not independent evidence**. On each side the collision
+* the two statistics that failed hardest are **not independent evidence**, and they are not
+  independent now that they agree either, which is why "6 pass" is five independent agreements and
+  one corroboration. On each side the collision
   count equals the frames offered times the excess of the attempts per frame over 1, to within half
   a percent on all four measurements - 0.1469 x 1495 = 219.6 against 219.75, 1.0822 x 3466 = 3751
   against 3751.75 on the reference side (its two collision counts corrected for the edge artefacts
@@ -741,8 +1018,13 @@ and nothing about the magnitude. Two of its findings are worth repeating in this
 * the reference-side collision counts in the table above are each **two too high** (221.75 should
   be about 219.75 and 3753.75 about 3751.75), because the summary export's element count includes
   the converter's own "Vector end" row and the clip also pulls in the one collision sample
-  immediately before the window. Measured on seed 1: 196 in the file, 194 inside [5, 30) s. It is
-  1.0 % and 0.05 % on a disagreement of 85 %.
+  immediately before the window. Measured on seed 1: 196 in the file, 194 inside [5, 30) s. It was
+  1.0 % and 0.05 % on a disagreement of 85 %, and now that the disagreement is 2.05 % and 1.90 %
+  it is a third and a thirtieth of what remains - so **our collision counts are closer to the
+  reference's true value than the table says**: 217.2 against about 219.75 is -1.2 %, not -2.05 %,
+  and 3682.5 against about 3751.75 is -1.85 %. The bias is not corrected in `opnet.ref`, because
+  correcting a reference file by hand is worse than recording the bias; it is recorded in section 5
+  of the case notes and it now matters enough to say out loud.
 
 #### Independent reading: the same medium with nothing deferring on it (2026-12-10)
 

@@ -131,24 +131,25 @@ add_test(NAME netlab_validate_suite
           # converged, mid-break with the poisoned routes still held, and final.
           --require-pass 139)
 
-# `eth-coax-collisions` has its own gate, and it is a gate on a DISAGREEMENT. The loaded coaxial
-# case compares ten numbers against twenty runs of the reference simulator: four of them pass, one
-# is inconclusive and five fail, because our stations collide 6.5 times less often than the
-# reference's at the same offered load (issue E-V6 in sim/docs/ethernet.md). That is the finding,
-# not a regression, and it is deliberately not fixed - fixing a model so that a comparison looks
-# better is what this harness exists to prevent.
-#
-# The outcome was INDEPENDENTLY AUDITED on 2026-12-10 - statistic pairing, scenario correspondence
-# against the generator that built the reference scenario, window and estimator, the parse of the
-# capture (re-derived by hand from raw series re-exported from the reference simulator), the seed
-# lattice, and the explanation in our own code. The five failures are real differences between the
-# two Ethernet models and not artefacts of the case; the audit is section 10 of
-# sim/validation/cases/eth-coax-collisions.md, and the line below is unchanged because of it.
+# `eth-coax-collisions` has its own gate, and it is still not a gate on success. The loaded coaxial
+# case compares ten numbers against twenty runs of the reference simulator. Until 2026-12-10 four
+# passed, one was inconclusive and five failed, because our stations collided 6.5 times less often
+# than the reference's at the same offered load; that disagreement was the finding, it was
+# independently audited (section 10 of sim/validation/cases/eth-coax-collisions.md), and it was
+# then traced to a rule our deference process got wrong and FIXED in the ethernet module against
+# IEEE 802.3 clause 4.2.3.2.1 rather than against the numbers below (issue E-V6 in
+# sim/docs/ethernet.md). Six of the ten now pass and four are inconclusive: no comparison fails,
+# and the four that remain are differences the case cannot resolve either way at twenty seeds -
+# the two collision counts (-2.1 % and -1.9 %, both inside their bands), the loaded attempts per
+# frame (-1.0 %) and the loaded frame delay (-10.3 %, the one real residual). They are written up
+# in section 11 of the case notes as a narrowed open item.
 #
 # So this test does not demand success; it demands THAT EXACT OUTCOME, through the report's own
-# summary line, which is byte-stable for a given result. Any movement - a fix that makes the five
-# failures pass, a regression that breaks one of the four passes, a band quietly widened - changes
-# that line and fails the test, which is exactly what a gate on a known disagreement has to do.
+# summary line, which is byte-stable for a given result. Any movement - a fix that makes the four
+# inconclusives pass, a regression that breaks one of the six passes, a band quietly widened -
+# changes that line and fails the test, which is exactly what a gate on a known difference has to
+# do. The case stays OUT of the suite gate above while any of its comparisons is unresolved: `run`
+# exits 2 on an inconclusive verdict, so it could not join that gate even if someone wanted it to.
 # The expected line is updated by hand, with the case notes, by whoever changes the behaviour.
 #
 # PASS_REGULAR_EXPRESSION is what makes the exit status (1, because comparisons failed) irrelevant
@@ -159,10 +160,21 @@ add_test(NAME netlab_validate_case_eth_coax_collisions
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/collisions-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/collisions-report.json")
 set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
-  PASS_REGULAR_EXPRESSION "summary: 4 pass, 5 fail, 1 inconclusive, 0 without reference, 0 error"
-  # 5400 s, not 2400 s: see the measurement below. This test was killed at 2400 s under
-  # `ctest -j4` on 2026-12-11 and passed in 1256 s when re-run on its own.
-  TIMEOUT 5400)
+  PASS_REGULAR_EXPRESSION "summary: 6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error"
+  # Raised from 2400 s to 7200 s on 2026-12-11, for two reasons that compound.
+  # First the E-V6 fix made this case INTRINSICALLY more expensive: our stations now collide at
+  # the reference's rate, and every collision adds a jam, a backoff and a retransmission to
+  # simulate. Second, ctest does not run this test alone - under `-j4` it starts beside the suite
+  # and shares the machine with whatever else is running. MEASURED the same day, 20 seeds x 30 s,
+  # on a machine carrying six other agents (load average 16 to 50), this test run through ctest:
+  #
+  #   GCC 15 + ASan/UBSan    2364 s        Clang 21 + ASan/UBSan    1706 s
+  #
+  # and 3200 s for one standalone run at the top of that load range, against the 768 s this case
+  # measured ALONE before the fix. It timed out at 2400 s under both compilers on the day of the
+  # fix. 7200 s is about 3x the measured loaded figure; if it is ever raised again, measure it
+  # rather than doubling it.
+  TIMEOUT 7200)
 
 # The server is shared by many agents, so the wall-clock budget is generous - but the figure has to
 # be the measured one, because the next person adding a case needs to know how much of it is left.
@@ -200,6 +212,13 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 # `netlab-validate run eth-switched-lan` alone was 185 s - which is the rate to estimate a new
 # ten-seed, 100 s case by. The comment that one replaced said "about 90 s", which was ~5x wrong
 # even before any of these cases existed.
+#
+# RE-MEASURED ONCE MORE 2026-12-11 with the E-V6 fix in and six other agents on the machine: the
+# suite took 2285 s under GCC and 1674 s under Clang on the worst run, and 1456 s under GCC later
+# the same night as the load fell - 2.5x to 4x the 572 s it once measured alone. The 5400 s here
+# still covers that, and nothing in the Ethernet fix makes the SUITE slower; if it starts timing
+# out, that is the shared machine and not a regression. The collisions gate above is the one the
+# fix made intrinsically more expensive, and it has its own figure.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 5400)
 
 # A runner may publish a DERIVED value that its case deliberately does not compare -

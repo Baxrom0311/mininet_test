@@ -97,7 +97,7 @@ branches were integrated into `sim/foundation` in this order: `eth-coax-collisio
 | case | reference | verdict |
 |---|---|---|
 | `eth-coax-bus-csmacd` | reference simulator, 10 seeds | 4 pass |
-| `eth-coax-collisions` | reference simulator, 20 seeds | **4 pass, 5 fail, 1 inconclusive** |
+| `eth-coax-collisions` | reference simulator, 20 seeds | **6 pass, 0 fail, 4 inconclusive** |
 | `eth-switched-lan` | reference simulator, 10 seeds | 6 pass |
 | `ip-forward-chain` | reference simulator, 10 seeds | 7 pass |
 | `udp-app-throughput` | reference simulator, 10 seeds | 9 pass |
@@ -110,27 +110,39 @@ branches were integrated into `sim/foundation` in this order: `eth-coax-collisio
 
 Nothing is pending any more: every shipped case has a runner and an analytic reference.
 
-**The one case that DISAGREES is `eth-coax-collisions`, and that is the result, not a regression.**
-Our stations collide about 6.5x less often than the reference's at the same offered load, the
-attempts per frame are 11 % and 44 % lower and the loaded-point frame delay is 2.6x smaller, while
-the offered and carried traffic agree to 0.3 %. It is written up as issue **E-V6** in
-`sim/docs/ethernet.md` (with the three-station isolation that found the cause: a station deferring
-to a frame only collides in our model when it is equidistant from the transmitter) and in
-`sim/validation/cases/eth-coax-collisions.md`. Deliberately NOT fixed here - that is the ethernet
-module's work, judged against 802.3 rather than against the reference's numbers.
+**The one case that does not fully AGREE is `eth-coax-collisions`, and what is left of it is one
+number.** Until 2026-12-10 our stations collided about 6.5x less often than the reference's at the
+same offered load, the attempts per frame were 11 % and 44 % lower and the loaded-point frame delay
+2.6x smaller, while the offered and carried traffic agreed to 0.3 %. The cause was isolated by the
+audit (case notes section 10) and **fixed on 2026-12-11** in the ethernet module, against IEEE
+802.3 clause 4.2.3.2.1 rather than against the reference's numbers: a station whose interframe gap
+expires at the instant a carrier reaches its tap must transmit, because that instant is the end of
+the gap's Part 2. Issue **E-V6** in `sim/docs/ethernet.md` has the clause, the rule and the tests;
+case notes **section 11** has the before-and-after.
+
+The collision counts went from -85 % to -2 %, the attempts per frame to -0.1 % and -1.0 %, the
+light-load frame delay from the case's one `inconclusive` to a pass, and no band, seed, window,
+reduction or reference file moved. **One residual is open**: the loaded-point frame delay is
+4.03982 ms against 4.5054 ms, 10.3 % low - we now collide at the reference's rate and still deliver
+a frame sooner, so what differs is how long a frame WAITS. Three candidates are ranked in case
+notes section 11, and `Ethcoax.Deference Time (sec)` is the statistic that would separate them;
+adding it to the case is the next piece of work.
 
 Two ctest gates, and the second one is a gate on that disagreement:
 - `netlab_validate_suite` runs the ten agreeing cases over their full seed lists with
   `--require-pass 127` (= 7 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8). The cases are NAMED on the
   command line so that none can join or leave the gate silently. MEASURED: 572 s alone.
 - `netlab_validate_case_eth_coax_collisions` runs the loaded coax case and asserts its exact
-  summary line - `4 pass, 5 fail, 1 inconclusive, 0 without reference, 0 error` - through
-  `PASS_REGULAR_EXPRESSION`, so a model change that makes the five failures pass fails the test
-  until someone updates the line with the case notes. MEASURED: 768 s alone.
+  summary line - `6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error` - through
+  `PASS_REGULAR_EXPRESSION`, so any movement in either direction fails the test until someone
+  updates the line with the case notes. It stays out of the suite gate while any comparison is
+  unresolved: `run` exits 2 on an inconclusive verdict. MEASURED: 768 s alone before the E-V6 fix;
+  after it, through ctest on a machine carrying six other agents, **2364 s under GCC and 1706 s
+  under Clang** (3200 s for a standalone run at the top of that load). The case is intrinsically
+  more expensive now that our stations collide, and its TIMEOUT is 7200 s because 2400 s was not
+  enough under either compiler.
 
-Other open disagreements the captures produced: **E-V5**, **E-V7**, **E-V8**
-(`sim/docs/ethernet.md`, all three shape differences inside statistics no reduction compares),
-**I-V2** (`sim/docs/ip.md`), **A-V1** (`sim/docs/apps.md`), **issues 14-16**
+Other open disagreements the captures produced: **I-V2** (`sim/docs/ip.md`), **A-V1** (`sim/docs/apps.md`), **issues 14-16**
 (`sim/docs/tcp.md`), **R-V2** (`sim/docs/rip.md`, R-V1 closed as not reproducible) and **O-V2**
 (`sim/docs/ospf.md`). `sim/docs/validation.md` is the index: section 6 holds the four comparisons
 written up inline, sections 14-17 the four that also established something about the capture route
@@ -161,26 +173,39 @@ Access (`op_mkema`), not in the GUI: the generators live in `~/netlab-oracles/op
 in this repo. `sim/validation/reference/eth-coax-bus-csmacd/opnet.ref` holds the first real
 reference numbers (10 seeds), and `netlab-validate run eth-coax-bus-csmacd` reports 4 pass,
 0 fail against them. `sim/docs/validation.md` sections 6 and 13 record what was measured.
-Open disagreement E-V5 (sim/docs/ethernet.md): their `Ethcoax.Load` is a level held for the frame
-transmission time, ours is an impulse. Invisible to sum/mean, 100% wrong under time-average,
-which is the default capture mode of their shipped probes. Our spec says it wrongly too.
+**E-V5, E-V7 and E-V8 are FIXED (2026-12-10, branch `sim/ethernet-fidelity-fixes`)**: the three
+shape differences the captures found inside statistics that no reduction compares - the coax `Load`
+level, the station MAC's third `Traffic Received` row, and the end-of-run flush of the rate
+statistics. All three are pinned by row, value and instant in
+`sim/modules/ethernet/tests/test_stat_shape.cpp`, and no case's reduction had to change (every
+reader in the tree uses `sum` or `sum-per-time`, both invariant under all three). The lesson they
+share is still the standing one: **read a capture as a series before reducing it.**
 ns-3 3.46 is installed on the server as a second, independent oracle; its probes also live
 outside the repo (GPL), only numbers come in.
 
 ## Next steps
-1. ~~**The loaded coax operating point.**~~ **DONE 2026-12-10, and it disagrees.**
+1. ~~**The loaded coax operating point.**~~ **DONE 2026-12-10, it disagreed, and the disagreement
+   was FIXED on 2026-12-11 - see the E-V6 paragraph above; what follows is why the case was built
+   and what it found, which is still the record.**
    `eth-coax-collisions` compares two loaded operating points (about 30 % and 69 % of the channel)
    over 20 paired seeds against the scenario `NLCOL-load2`, built by `NLCOLgen.em.c`. The traffic
    offered and the traffic carried agree to within 0.3 %; the collision count is 6.5x lower on our
    side at both loads, the attempts per frame are 11 % and 44 % lower, and the loaded-point frame
    delay is 2.6x smaller. Isolated to a three-station scenario and written up as issue **E-V6** in
-   `sim/docs/ethernet.md`: two stations that defer to the same frame collide in our model only
-   when they are equidistant from the transmitter, because the medium signals carrier with no
-   propagation delay and wins the same-timestamp tie against the expiring deference timer. It is
-   quantified and deliberately NOT fixed - that is the ethernet module's work, under its own
-   tests, and it should be judged against 802.3 rather than against the reference's numbers.
-   The next thing that case wants is `Ethcoax.Deference Time (sec)`, which both sides register and
-   which would measure the cause directly.
+   `sim/docs/ethernet.md`: two stations that defer to the same frame collided in our model only
+   when they were equidistant from the transmitter, because a carrier arriving at a tap at the
+   exact instant that station's deference expired won the same-timestamp tie and suppressed its
+   transmission. (The medium was NOT at fault: it does carry the per-tap propagation delay, which
+   the audit established by measurement after an earlier wording of the issue said otherwise.)
+   **FIXED 2026-12-11 against IEEE 802.3 clause 4.2.3.2.1**, which decides that instant outright:
+   a carrier arriving inside the first part of the interframe gap is deferred to, one arriving in
+   the second part is not, and at the gap's expiry transmission begins independent of carrier
+   sense. The collision count went from 85 % low to 2.05 % and 1.90 % low, and the case from
+   4 pass / 5 fail / 1 inconclusive to **6 pass / 0 fail / 4 inconclusive**. What is left is the
+   loaded-point frame delay, 10.3 % low and inside its band: we now collide at the reference's
+   rate, so what differs is how long a frame WAITS, not how often it fails. The statistic that
+   separates the three candidates is still `Ethcoax.Deference Time (sec)`, which both sides
+   register.
 2. **Every case now has a reference scenario.** The three that were open closed on 2026-12-10
    and -11, and each left something behind that the next scenario builder needs:
    - `ptp-link-throughput-delay` settled the naming question for link statistics: a duplex
@@ -191,8 +216,8 @@ outside the repo (GPL), only numbers come in.
    - `aloha-bus-collisions` agrees on all twelve of its comparisons and is the case that
      BOUNDED E-V6: on transmit-only stations, which never defer, our destroyed receptions per
      offered packet match the reference's to 0.07 % at all three loads, against the 0.149/0.155
-     ratio the coax case reports. The defect is confined to the deference process, which is
-     where the fix is being made. It also completed E-V9.
+     ratio the coax case reported. That is what located the defect in deference, and the fix
+     landed there. It also completed E-V9.
    - `mm1-queue` is the first scenario of the project to BUILD a node model rather than
      instantiate one, because no installed node model has an autonomous-service FIFO. It also
      corrected its own closed form: both sides round the drawn packet size up, so the queue is

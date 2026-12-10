@@ -309,9 +309,40 @@ is quantified, it is isolated to a three-station scenario, and it is **not fixed
 model so that a comparison looks better is the one thing this harness exists to prevent, and the
 fix belongs to the ethernet module with its own tests.
 
-## 8. Verdict: 4 pass, 5 fail, 1 inconclusive
+## 8. Verdict: 6 pass, 0 fail, 4 inconclusive
 
-`netlab-validate run eth-coax-collisions`, 2026-12-10, twenty paired seeds, window [5, 30) s:
+`netlab-validate run eth-coax-collisions`, 2026-12-11, twenty paired seeds, window [5, 30) s,
+after the E-V6 fix. **Section 11 is the before-and-after and what is still open**; the table and
+the commentary below are this case's own reading of the current numbers.
+
+| statistic | offered load | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `Ethcoax.Load (bits/sec)` sum | 29.7 % | 11 964 000 | 11 933 200 | -0.257 % | 2.696 % | pass |
+| `Ethcoax.Traffic Received (bits/sec)` sum | 29.7 % | 11 971 200 | 12 004 800 | +0.281 % | 2.981 % | pass |
+| `Ethcoax.Collision Count` sum | 29.7 % | 221.75 | 217.2 | -2.052 % | 7.631 % | inconclusive |
+| `Ethcoax.Transmission Attempts` mean | 29.7 % | 1.14691 | 1.14564 | -0.111 % | 0.9452 % | pass |
+| `Ethcoax.Delay (sec)` mean | 29.7 % | 1.00551 ms | 1.00870 ms | +0.317 % | 1.278 % | pass |
+| `Ethcoax.Load (bits/sec)` sum | 69.2 % | 27 731 200 | 27 759 200 | +0.101 % | 1.717 % | pass |
+| `Ethcoax.Traffic Received (bits/sec)` sum | 69.2 % | 27 887 600 | 27 956 400 | +0.247 % | 1.855 % | pass |
+| `Ethcoax.Collision Count` sum | 69.2 % | 3753.75 | 3682.5 | -1.898 % | 3.249 % | inconclusive |
+| `Ethcoax.Transmission Attempts` mean | 69.2 % | 2.08218 | 2.06112 | -1.012 % | 1.299 % | inconclusive |
+| `Ethcoax.Delay (sec)` mean | 69.2 % | 4.5054 ms | 4.03982 ms | **-10.33 %** | 10.69 % | inconclusive |
+
+**Nothing fails.** Six comparisons establish equivalence inside the band. Four read
+`inconclusive`, which in this harness means the point estimate is inside the band but TOST cannot
+establish equivalence at twenty seeds; three of those four are thin (-2.05 % against 7.63 %,
+-1.90 % against 3.25 %, -1.01 % against 1.30 %) and the fourth, the loaded-point frame delay, is a
+real residual. Section 11 has the numbers and what to test next. The light-load frame delay, which
+was this case's one `inconclusive` before the fix, is now a pass at +0.317 %.
+
+**What the four `inconclusive` lines are NOT.** They are not four independent open questions. The
+collision count is the frames offered times the excess of the attempts per frame over 1 on both
+sides (section 10.1), so the two collision counts and the loaded attempts per frame are three
+readings of two quantities; and the reference's collision counts are each about two too high
+(section 5), which makes our -2.05 % and -1.90 % closer to -1.2 % and -1.85 % against the true
+in-window values. The loaded frame delay is the one that stands on its own.
+
+### The verdict as it stood before the fix (2026-12-10), kept for the record
 
 | statistic | offered load | reference | ours | difference | band | verdict |
 |---|---|---|---|---|---|---|
@@ -326,9 +357,14 @@ fix belongs to the ethernet module with its own tests.
 | `Ethcoax.Transmission Attempts` mean | 69.2 % | 2.08218 | 1.16784 | **-43.91 %** | 1.299 % | **fail** |
 | `Ethcoax.Delay (sec)` mean | 69.2 % | 4.5054 ms | 1.70002 ms | **-62.27 %** | 10.69 % | **fail** |
 
-**What passes is the control.** The traffic each MAC is handed and the traffic each MAC
+**What passed then was the control.** The traffic each MAC is handed and the traffic each MAC
 decapsulates agree to within 0.3 % at both operating points, with equivalence established at
-p < 0.006 in all four. So the two simulators offer the same Poisson traffic, build the same frames
+p < 0.006 in all four. Three of those four are **unmoved to the digit** by the E-V6 fix, which is
+the check that the collisions it produced were not bought by changing the traffic; the fourth, the
+loaded segment's carried traffic, rose by 12 800 bits over the twenty seeds - 1.6 frames, or 0.08
+of a frame per seed - from +0.201 % to +0.247 % against its 1.855 % band. That is which side of
+the window edge a frame's reception lands on, not a change in what the generators offer: both
+offered-load controls are identical to the digit. So the two simulators offer the same Poisson traffic, build the same frames
 and carry the same load over the same medium; the failures are not a difference in the generators,
 in the frame geometry or in the medium's capacity.
 
@@ -347,7 +383,9 @@ into a failure, and both would be decided by the author rather than by the data.
 
 **No choice of band could have changed the five failures.** The smallest of them is 10.9 % against
 a 0.945 % band and the largest 85 % against 7.6 %; to make them pass, the bands would have to be
-multiplied by between 11 and 26.
+multiplied by between 11 and 26. That is on the record because the fix did make them pass, and it
+did so with **every band untouched**: the bands in the table above are the same numbers, computed
+the same way from the same reference file.
 
 ### Determinism
 
@@ -546,6 +584,13 @@ apart collide where co-located ones defer; the suppressed station's deference in
 is the same-timestamp tie alone, and it falls to the source-module term of our event key because
 every module in this model runs at priority 0 and the medium is created before any station.
 
+**And that reading is what the fix was built on, which is the audit's own vindication**
+(2026-12-11): the tie was resolved in the deference process against IEEE 802.3 clause 4.2.3.2.1,
+the geometric count predicted the magnitude in advance, and the case's five failures became six
+passes and four inconclusives with every band untouched. Had the audit not falsified the "no
+propagation delay" wording, the fix would have been attempted in `BusMedium`, where there was
+nothing wrong.
+
 ### 10.7 What the audit did NOT establish
 
 * that the four passing numbers and the inconclusive one are unaffected by the seed lattice. That
@@ -573,3 +618,79 @@ every module in this model runs at priority 0 and the medium is created before a
 6. **That the collision count and the attempts per frame are two readings of one quantity**
    (section 10.1), so "5 fail" is four independent failures and one corroboration.
 7. Nothing in the model, nothing in a band, nothing in the verdict, and nothing in `opnet.ref`.
+   The model changed the next day, in the ethernet module and against 802.3, and the bands and
+   `opnet.ref` still have not: section 11.
+
+## 11. The E-V6 fix, and what it left open (2026-12-11)
+
+The audit's cause survived contact with the standard, and the defect it named is fixed in the
+ethernet module - `sim/docs/ethernet.md`, issue **E-V6**, which has the clause, the rule, the two
+latent defects the fix exposed and the tests at three levels. What belongs here is only what it
+did to this case.
+
+**Nothing in this case changed.** Not a band, not a seed, not a window, not a reduction, not
+`opnet.ref`. The same command against the same reference file:
+
+| statistic | load | reference | before | after | band | verdict before -> after |
+|---|---|---|---|---|---|---|
+| `Collision Count` sum | 29.7 % | 221.75 | 33.15 (-85.05 %) | 217.2 (-2.05 %) | 7.631 % | fail -> inconclusive |
+| `Transmission Attempts` mean | 29.7 % | 1.14691 | 1.02221 (-10.87 %) | 1.14564 (-0.11 %) | 0.9452 % | fail -> **pass** |
+| `Delay (sec)` mean | 29.7 % | 1.00551 ms | 0.993598 ms (-1.19 %) | 1.00870 ms (+0.32 %) | 1.278 % | inconclusive -> **pass** |
+| `Collision Count` sum | 69.2 % | 3753.75 | 582.1 (-84.49 %) | 3682.5 (-1.90 %) | 3.249 % | fail -> inconclusive |
+| `Transmission Attempts` mean | 69.2 % | 2.08218 | 1.16784 (-43.91 %) | 2.06112 (-1.01 %) | 1.299 % | fail -> inconclusive |
+| `Delay (sec)` mean | 69.2 % | 4.5054 ms | 1.70002 ms (-62.27 %) | 4.03982 ms (-10.33 %) | 10.69 % | fail -> inconclusive |
+
+`summary: 4 pass, 5 fail, 1 inconclusive, 0 without reference, 0 error` became
+`summary: 6 pass, 0 fail, 4 inconclusive, 0 without reference, 0 error`, and the ctest gate's
+pinned line in `sim/modules/validate/CMakeLists.txt` moves with it. The verdict is still not
+`PASS`, so the case still does not join `netlab_validate_suite`: `run` exits 2 on an inconclusive
+verdict.
+
+**The controls.** Three of the four offered- and carried-traffic numbers are identical to the
+digit. The fourth, the loaded segment's carried traffic, rose by 12 800 bits over twenty seeds -
+1.6 frames - from +0.201 % to +0.247 % against a 1.855 % band, which is window-edge placement. The
+two *offered* loads are identical, so the generators were untouched; that is the evidence that the
+collisions were produced rather than purchased.
+
+**One parameter choice, settled by measurement.** 802.3 leaves the length of
+`interFrameSpacingPart1` to the implementer (clause 4.2.7.2: 0 to 2/3 of the gap). The whole
+twenty-seed case was run at both ends of that range and the two reports are **byte-identical**
+(`md5sum` agrees). On a line of taps every carrier that can arrive at a decisive instant arrives at
+the *end* of the gap, never inside Part 1, so this scenario cannot see the parameter - which is the
+case confirming the geometry that the fix was derived from.
+
+### What is still open, and it is one number
+
+Of the four `inconclusive` lines, three are thin and coupled. `inconclusive` here means the point
+estimate is inside the band and TOST cannot establish equivalence at twenty seeds - not that the
+two disagree. The two collision counts are -2.05 % and -1.90 % against bands of 7.63 % and 3.25 %,
+and the reference's own counts are each about two too high (section 5), which puts us at about
+-1.2 % and -1.85 % of the true in-window values. The loaded attempts per frame are -1.01 % against
+1.30 %, and they are the same quantity as the collision count (section 10.1). More seeds would
+resolve all three; the band rule would not have to move.
+
+**The real residual is the loaded-point frame delay: 4.03982 ms against 4.5054 ms, 10.33 % low,
+difference test p = 0.046, equivalence p = 0.47.** It is inside its 10.69 % band by a margin of
+0.36 percentage points, so the case cannot call it a failure, and it is the one line here that is
+not a reading of something else.
+
+Its direction is the information. We now collide at the reference's rate - the collision count and
+the attempts per frame say so at both loads - and we still deliver a frame sooner, so what differs
+is **how long a frame waits**, not how often it fails. Three candidates, in the order worth
+testing, and each is a measurement rather than a guess:
+
+1. **the backoff slot and the instant it starts counting.** Half a slot time (25.6 us) over the
+   1.06 collisions per frame this operating point averages is 27 us against a 466 us gap - of the
+   right order, and the cheapest to check: `Ethcoax.Transmission Attempts` already agrees, so the
+   *number* of backoffs is right and only their *length* could be wrong;
+2. **the MAC's own subqueue.** `Delay (sec)` is written from the instant the payload was accepted,
+   so it carries the queue wait, and at 69 % offered load the queue is where most of 4.5 ms lives.
+   A difference here would not touch the collision count at all, which fits what is observed
+   better than (1) does;
+3. **the jam and the recovery after it** - the instant a station is free to retry, against the
+   standard's `jamSize` and collision-detect delay.
+
+**`Ethcoax.Deference Time (sec)` is still the statistic this case wants**, and it now has a second
+reason: it separates (1) from (2). Both sides register it, our deference process writes it, and
+section 10.7 asked for it before any of this was fixed. Adding it is the next piece of work on this
+case, and it would turn the residual from a ranked list into a measurement.

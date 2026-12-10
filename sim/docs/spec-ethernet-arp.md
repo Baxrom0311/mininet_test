@@ -291,7 +291,8 @@ Local (per MAC) unless stated. "Written when" describes the exact write sequence
 | `Ethernet.Load (packets/sec)` | packets/s | same packet: 1.0 then 0.0 |
 | `Ethernet.Load (bits)` | bits | same: size-of-payload then 0.0 (payload = higher layer packet size before encapsulation/padding) |
 | `Ethernet.Load (bits/sec)` | bits/s | same |
-| `Ethernet.Traffic Received (packets)`, `(packets/sec)`, `(bits)`, `(bits/sec)` | | each frame accepted on reception: 1/size then 0.0; in a station the size is the decapsulated payload size; in a bridge port it is the whole frame size. Extra 0.0 written again to `(bits/sec)` and `(packets/sec)` |
+| `Ethernet.Traffic Received (packets)`, `(packets/sec)`, `(bits)`, `(bits/sec)` | | each frame accepted on reception: 1/size then 0.0; in a station the size is the decapsulated payload size; in a bridge port it is the whole frame size. Extra 0.0 written again to `(bits/sec)` and `(packets/sec)`, **on a decapsulating reception only** - a bridge port relaying a data frame writes two rows, not three `[mac.c: the extra pair sits inside the decapsulation branch, beside the delay write, and not in the shared update helper]` |
+| all eight of the above | | **flushed at the end of the run**: the shared update helper is run once more per group with an empty packet, so `(packets)` and `(packets/sec)` get a 1.0 and a 0.0 and `(bits)` and `(bits/sec)` two 0.0s, all at `t = duration` `[mac.c: an end-of-simulation procedure call registered in INIT]`. The coax MAC does **not** do this |
 | `Ethernet.Collision Count` | count | 1.0 on entering `COLLISION` (first entry only) |
 | `Ethernet.Delay (sec)` (local and global) | s | on every *decapsulating* reception - a station, and a bridge port that hands an STP/LACP frame up (section 5.7 step 5): `now - submit_time` (time the frame was built at the sending MAC) |
 | `Ethernet.Transmission Attempts` | attempts | at successful end of transmission (`XMIT_LOW` in `TXEV_WAIT`): the attempt count of the frame |
@@ -493,6 +494,17 @@ Two states, `Init` and `DISCARD`, joined by the transitions `t2` and `tr_4`, bot
 
 Only an outline; the duplex `ethernet_mac_v2` above is the primary model for wave 3.
 
+- `eth_mac_v2` (ethcoax) statistic shapes, which differ from the `Ethernet.*` table above and are
+  the subject of issue E-V5 in `sim/docs/ethernet.md` `[coax mac.c]`:
+  `Ethcoax.Load` is a **level held for the frame's time on the wire**, not an impulse - the rising
+  edge (1.0 / size-of-payload, on all four variants) is written when the MAC accepts the payload
+  from its higher layer, and the falling edge (0.0) is written in state `FRM_END`, on the two
+  per-second variants only. `FRM_END` is reached once per frame, after a successful transmission
+  and after a frame the attempt limit or a late collision discarded, so there is exactly one
+  falling edge per rising edge. The cumulative `(packets)` and `(bits)` therefore carry **one row
+  per frame**. `Ethcoax.Traffic Received` is an impulse: the value on all four variants and a 0.0
+  on the two per-second ones, all at the same instant - again one row per frame on the cumulative
+  pair. Neither group is flushed at the end of the run.
 - `eth_mac_v2` (ethcoax): same constants (`ATTEMPT_LIMIT 16`, `BACKOFF_LIMIT 10`, `SLOT_TIME 512/bit_rate`, `JAM_SIZE 32`, `MIN_FRAME_SIZE 512`, `PREAMBLE 64`, `MAX_DATA_SIZE 12000`), same state names (`INIT, TX_WAIT, FRM_START, DEF_WAIT, TX_START, TXEV_WAIT, COLLISION, TX_ABORT, BACKOFF, FRM_END`), fixed streams (0 = bus transceivers, 1 = higher layer), three input statistic wires (0 deference, 1 collision detect, 2 transmitting) and one output statistic (`frame waiting`). Deference and collision are read from statistic wires driven by the bus receiver and by the `eth_defer_v2` process. Statistics are named `Ethcoax.*` (`Load` and `Traffic Received` in the four packet/bit variants, `Collision Count`, `Delay (sec)`, `Transmission Attempts`, `Frame Waiting`) - twelve names, and no `Ethcoax.Burst *`: frame bursting is a 1000BaseX feature and the coax MAC runs at 10 Mbps. Attributes `MAC Parameters`: `Address`, `Promiscuous Mode`.
 - `eth_defer_v2`: inputs `frame waiting` (instat 0) and `carrier sense` (instat 1, from the bus receiver), output `deference` (outstat 0). States: FRM_WAIT / BSY_WAIT / FREE_WAIT style: deference := 1 when the channel becomes busy; when the channel becomes free, wait `INTERFRAME_SPACING 9.6e-6` then deference := 0; a frame arriving while the channel is free passes immediately. Statistic: cumulative deference time.
 - Bus pipeline (`dbu_*`) `[ps:dbu]`: `dbu_txdel` = size/rate; `dbu_propdel` = per-unit `delay` attribute x tap distance; `dbu_coll` increments `OPC_TDA_BU_NUM_COLLS` on both packets when a new transmission starts before the previous one's end-of-reception; `dbu_ecc` rejects a packet if it had any collision or node failure, else accepts if `errors/length <= ecc threshold`; `dbu_closure` = always true; `dbu_error` = same binomial draw as `dpt_error`.
@@ -1070,12 +1082,26 @@ change any observable quantity of a scenario; where one could, it is named.
    trigger on duplicate *configured* addresses, which stays fatal, and a search that depended on
    the order in which bridges initialise would make a partitioned run differ from a sequential
    one.
-8. **The coax deference process** reads the carrier-sense wire only. The MAC publishes
+8. **The coax deference process** times the interframe gap in the two parts IEEE 802.3 clause
+   4.2.3.2.1 defines, with `interFrameSpacingPart1` as an attribute in bit times. 802.3 clause
+   4.2.7.2 puts that length "in the range of 0 to 2/3 of interFrameSpacing" and the 2/3 carrier
+   reset is a *recommended optional* measure in a NOTE rather than a requirement; our default is
+   **0**, which is inside the range and is what the studied process does - its `SPACING` state
+   switches off both statistic-wire interrupts for the whole gap and its release is then taken on
+   a waiting frame whatever carrier sense says. The consequence that matters is the same either
+   way: a carrier that reaches a tap at exactly the instant the gap expires does **not** take the
+   transmission away from the station, because that instant is the end of Part 2 and 4.2.3.2.1 a)
+   says transmission is then initiated independent of carrier sense. With a non-zero Part 1 we
+   apply the carrier reset unconditionally and do not implement 802.3's `wasTransmitting`
+   exemption (a station that was itself the transmitter waits out Part 1 without resetting it);
+   at the shipped default of 0 the exemption is unreachable, and a scenario that configures a
+   non-zero Part 1 should know it is not modelled.
+9. **The coax deference process** reads the carrier-sense wire only. The MAC publishes
    `Ethcoax.Frame Waiting` (the statistic the studied `eth_defer_v2` takes on its instat 0), but
    the wire is not connected, because our deference rule derives the "a frame arriving while the
    channel is free passes immediately" case from the carrier alone. Wiring it would add one stat
    interrupt per queue change without changing any deference decision.
-9. **Not implemented** (hooks only): QoS output queues, MSTP/PVST/LACP, SAR segmentation between
+10. **Not implemented** (hooks only): QoS output queues, MSTP/PVST/LACP, SAR segmentation between
    different MAC types, HSRP virtual MACs, bgutil, IPX, packet-analyzer capture and the
    spanning-tree info file written at endsim.
 

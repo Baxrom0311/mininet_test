@@ -19,6 +19,22 @@ inline constexpr std::uint64_t kMinDataSize = 368;           // defined by the m
 inline constexpr std::uint64_t kMacHeaderSize = 208;         // preamble 64 + fields 144
 inline constexpr std::uint64_t kTagSize = 32;                // 802.1Q tag
 inline constexpr std::uint64_t kIfsSize = 96;                // interframe gap, bit times
+// IEEE 802.3 clause 4.2.3.2.1 (Deference) times the interframe gap in TWO parts, declared in
+// clause 4.2.7.2 as `interFrameSpacingPart1` and `interFrameSpacingPart2`. A carrier appearing
+// during Part 1 is deferred to and the gap is timed again; a carrier appearing during Part 2 is
+// not, and the station transmits at the end of the gap - 4.2.3.2.1 a) says so in its own body
+// text, "transmission is initiated independent of the value of carrierSense". The collision that
+// follows is the normal business of 4.2.3.2.4 (detection and enforcement) and 4.2.3.2.5 (backoff).
+//
+// Part 1's length is NOT fixed by the standard: 4.2.7.2 puts it "in the range of 0 to 2/3 of
+// interFrameSpacing" and Part 2 is the remainder, so anything from 0 to 64 bit times conforms and
+// zero is called out as permissible. A non-zero Part 1 is a *recommended optional* robustness
+// measure against a carrier-sense glitch shortening a gap; it is informative, not required. Our
+// default is 0, which is both inside the standard's range and what the studied installation's
+// deference process does, so the whole 96 bit times are non-deferring. It is an attribute of the
+// deference process, so a scenario can ask for any other conforming value.
+inline constexpr std::uint64_t kIfsPart1Default = 0;  // bit times; 802.3 allows 0 .. 2*kIfsSize/3
+inline constexpr std::uint64_t kIfsPart1Max = 2 * kIfsSize / 3;  // 64 bit times
 inline constexpr std::uint64_t kJamSize = 32;                // bits sent after collision detection
 inline constexpr std::uint64_t kBurstLengthBits = 65536;     // frame-burst timer, bit times
 

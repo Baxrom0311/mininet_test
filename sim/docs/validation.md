@@ -334,7 +334,7 @@ ones and the parsers now check their own column labels against the declared form
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: the mean interarrival time and the mean packet size where they are drawn, the sojourn time, the carried bit and packet rates, and the mean number in the system. The cleanest three-way check in the catalogue - every one of the six numbers has an exact closed form - and the one case whose closed form had to be corrected to match the model: both source models round the drawn packet size UP to a whole number of bits, so the service time is a scaled geometric and the queue is M/G/1, whose Pollaczek-Khinchine mean is 0.159 % above the M/M/1 idealisation. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | **the reference simulator, 60 seeds** (`opnet.ref`, scenario `NLMM1-queue`), and the M/G/1 closed form underneath for all six | **pass** - see section 20 and `sim/validation/cases/mm1-queue.md` |
 | `aloha-bus-collisions` | 120 transmit-only stations and one receive-only monitor on a shared bus, all taps at the same position and the medium's per-metre delay zero, at THREE offered loads on three independent buses in one network: `G` = 0.25 (below the throughput peak), 0.5 (at it) and 1 (past it, where 86 % of receptions are destroyed). The stations have no receiver and no MAC, so carrier sense is not disabled but physically impossible and the medium is unslotted ALOHA - which is established from the node models' behaviour rather than from any name (`sim/validation/cases/aloha-bus-collisions.md` section 1). Four numbers per load: the offered packet count as the CONTROL, the loss ratio, and the accepted packets and bits. It is the second independent reading on collision behaviour after `eth-coax-collisions`, and the first with no deference machinery in the picture at all | **the reference simulator, 24 sampled seeds** (`opnet.ref`, scenario `NLAL-aloha3`), and analytic underneath for all twelve - the finite-`N` closed form `1 - exp(-2G(N-1)/N)` and `G exp(-2G(N-1)/N)` | **pass** - 12 of 12, the two simulators within 0.31 % on every number and both within 0.72 % of the closed form. It does NOT reproduce E-V6 (destroyed receptions per offered packet, ours/reference = 0.99986, 0.99955, 0.99936, against 0.149 and 0.155 in `eth-coax-collisions`), which confines that defect to the deference machinery; section 19 |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
-| `eth-coax-collisions` | the LOADED coaxial segment, and the first case that exercises contention: two independent 10Base2 segments in one model, six stations each, Poisson traffic at about 30 % and 69 % of the channel, so deference, collisions, the truncated binary exponential backoff, the jam and the 16-attempt retransmission limit all fire. Nothing in it is exact: the backoff draws random numbers, so only the aggregate over the seed list is comparable. Compares the collision count, the attempts per frame, the mean frame delay, the carried load and - as the control - the offered load, at both operating points | **the reference simulator, 20 seeds** (`opnet.ref`); analytic only for the two offered loads | **4 pass, 1 inconclusive, 5 fail** - the traffic agrees, the contention does not: issue E-V6. Independently audited 2026-12-10 (case notes section 10): verdict stands |
+| `eth-coax-collisions` | the LOADED coaxial segment, and the first case that exercises contention: two independent 10Base2 segments in one model, six stations each, Poisson traffic at about 30 % and 69 % of the channel, so deference, collisions, the truncated binary exponential backoff, the jam and the 16-attempt retransmission limit all fire. Nothing in it is exact: the backoff draws random numbers, so only the aggregate over the seed list is comparable. Compares the collision count, the attempts per frame, the mean frame delay, the carried load and - as the control - the offered load, at both operating points | **the reference simulator, 20 seeds** (`opnet.ref`); analytic only for the two offered loads | **6 pass, 0 fail, 4 inconclusive** since the E-V6 fix of 2026-12-11 (case notes section 11). It read 4 pass, 1 inconclusive, 5 fail until then - the traffic agreed and the contention did not - and the audit of 2026-12-10 (section 10) is what located the cause well enough to fix it. One residual: the loaded-point frame delay is 10.3 % low. Still not in the suite gate, because an inconclusive verdict is not an agreement |
 | `eth-switched-lan` | four stations on four full-duplex 10 Mbit/s links into the four ports of one learning bridge, built through `EthBuilder` (station MAC in full duplex, point-to-point transceivers, bridge dispatch + MAC relay entity + spanning-tree entity). The stations talk in pairs, so every frame crosses the switch between two different ports; the streams are staggered and the runner refuses the case if the switch could ever be busy when a frame arrives, so all six numbers are exact. Checks the store-and-forward delay (two transmissions, two propagations, one relay service time - 244.6 us), that the delay statistic is NOT restarted at the bridge port, what `Load` counts on each side of the bridge (payload at the station, whole frame at the switch port) and that one forwarded copy per frame means nothing was flooded and nothing was lost | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
 | `ip-forward-chain` | one CBR flow over four point-to-point hops and three statically routed `ip_dispatch` routers, built from the `ip` module's own process models with a raw IP traffic generator above `ip_encap`. Below congestion by construction (21.1 % of a link, 0.05 % of a forwarding CPU, and the runner refuses the case if that stops holding), so the end-to-end delay, the per-hop forwarding delay, the hop count and the four packet/bit rates are all exact. Checks the forwarding path itself: the static-route lookup, the TTL decrement (as `IP.Number of Hops` = 33 - TTL), the per-hop forwarding-CPU service, per-hop losslessness and that the end-to-end delay accumulates exactly four hops and three services. It does NOT check our own PPP framing or per-hop serialisation: with no transmitter module the per-hop delay is a constant the case computes, so 99.86 % of the compared delay is that constant (section 14; `sim/modules/ip/tests/test_ppp_framing.cpp` guards the framing instead). The seven statistics carry four quantities. Runs on 4 partitions / 4 threads, so it is the first *protocol* model the gate cuts four ways | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - 7 of 7, 5 of them bit-identical; see below |
 | `tcp-transfer` | one 584008-byte TCP transfer over a 1 Mbit/s serial link with a 25 ms one-way propagation delay, lossless by construction: the delivered and offered byte counts, the window throughput, the number of segments the server sent, the highest sequence number it sent, the peak congestion window, the TCP-level duration of the transfer and the application-level response time. Exercises the handshake, segmentation, the delayed-ACK clock, slow start to `ssthresh` = 65535 and congestion avoidance beyond it, the receive-window limit and the graceful close. Exercises nothing a loss triggers | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath for four of the seven | **pass** - see below |
@@ -395,9 +395,12 @@ program rather than by hand (section 13) - ten runs each, twenty for the loaded 
 twenty-four for the ALOHA bus and sixty for the RIP and M/G/1 cases (section 12.2 measures why
 twenty was not enough for its five distributional comparisons). Ten of the eleven agree on every
 compared statistic; the loaded coax case does not, and that disagreement (E-V6) is the most
-valuable thing these captures have produced. `aloha-bus-collisions` (section 19) is the case that
-bounded it: the same medium with the deference machinery taken out of the picture agrees on all
-twelve, which is what confines E-V6 to deference.
+valuable thing these captures have produced - the more so since it was FIXED the next day against
+IEEE 802.3 clause 4.2.3.2.1, which is what a disagreement is for. The case now reads 6 pass,
+0 fail, 4 inconclusive: the collision count moved from 85 % low to about 2 % low, and what is left
+is the loaded-point frame delay. `aloha-bus-collisions` (section 19) is the case that bounded it
+first: the same medium with the deference machinery taken out of the picture agrees on all twelve,
+which is what confined E-V6 to deference and told the fix where to go.
 
 `rip-convergence` is the first comparison in the project that is about a *protocol's decisions*
 rather than a link's arithmetic: 60 of its 72 compared numbers are metrics in a forwarding table,
@@ -533,9 +536,12 @@ gives us for the first time - shows that the reference writes the falling edge o
 while we write both at the same instant. Their `Load` is a held level, ours an impulse. `sum`,
 `count`, `mean` and `sum-per-time` are all identical either way, which is why the case passes and
 why its pass is not hiding anything; a `time-average` of the same statistic is 12.08 bits/s on
-their side and 0 on ours. It is quantified, left unfixed and written up as issue **E-V5** in
+their side and 0 on ours. It is quantified and written up as issue **E-V5** in
 `sim/docs/ethernet.md` - with the note that a statistic's *shape* has to be compared on the series,
-not on a reduction, which is a lesson for every case after this one.
+not on a reduction, which is a lesson for every case after this one. **Fixed 2026-12-10**, in the
+coax MAC only and on six statistics rather than two: no reduction any case uses moved, because they
+are all `sum` or `sum-per-time` and both are invariant under where in the frame the falling edge is
+written.
 
 ### Simulator-vs-simulator, 2: the loaded coax, and the first real disagreement
 
@@ -550,7 +556,7 @@ re-ran seed 1 on the reference simulator and reproduced all ten of its numbers b
 every parameter of our model against the generator that built the reference scenario, re-derived
 two of the reference numbers by hand from raw series, and bounded the seed lattice at 0.07 % of the
 aggregates against disagreements of 85 %. It changed two things, neither a verdict: the *stated
-cause* of E-V6 (the medium does carry the per-tap propagation delay; the defect is the
+cause* of E-V6 (the medium does carry the per-tap propagation delay; the defect was the
 same-timestamp tie alone) and the element-count bias below. It also found that the collision count
 and the attempts per frame are two readings of one quantity on both sides, so "5 fail" is four
 independent failures and one corroboration.
@@ -574,8 +580,17 @@ the two simulators are offered the same Poisson traffic, build the same frames a
 load over the same medium. The disagreement is in the contention machinery alone: ours collides
 **6.5 times less often** than the reference's at both loads, and at the loaded point our mean frame
 delay is 2.6 times smaller. It is written up as issue **E-V6** in `sim/docs/ethernet.md`, with the
-three-station isolation that says exactly which tie our event order resolves the wrong way, and it
-is **not fixed** - the harness exists to find this, not to be satisfied.
+three-station isolation that says exactly which tie our event order resolved the wrong way.
+
+**Fixed 2026-12-11**, in the ethernet module and against IEEE 802.3 clause 4.2.3.2.1 rather than
+against the numbers below: a station whose interframe gap expires at the instant a carrier reaches
+its tap must transmit, because that instant is the end of the gap's Part 2. The collision counts
+went from -85 % to -2 %, the attempts per frame from -11 % and -44 % to -0.1 % and -1.0 %, the
+light-load frame delay from the case's one `inconclusive` to a pass, and the four traffic controls
+did not move - so `4 pass, 5 fail, 1 inconclusive` became `6 pass, 0 fail, 4 inconclusive` with
+every band, seed and reduction untouched. One residual is open: the loaded-point frame delay, now
+10.3 % low instead of 2.6x, which is about how long a frame WAITS rather than how often it
+collides. Case notes section 11.
 
 Two details of the verdict are worth naming rather than glossing:
 
@@ -954,7 +969,10 @@ that no reduction of this case looks at**: the station MAC's `Ethernet.Traffic R
 carries **three** rows per received frame on the reference side (the value and two zeros, all at
 the same instant) and two on ours. `sum` and `sum-per-time` are identical, `count` differs by 1.5x
 and `mean` by 50 %. It is written up as issue **E-V7** in `sim/docs/ethernet.md`, and it is a
-defect of ours against our own spec, which already asks for the extra zero. That is the second
+defect of ours against our own spec, which already asks for the extra zero. **Fixed 2026-12-10**,
+with one condition the spec row did not carry: the installed model writes the extra pair inside its
+decapsulation branch, so a switch port relaying a data frame keeps two rows and only a station - or
+a port handing a BPDU up - gets three. That is the second
 time the *shape* of a statistic disagreed while every reduction the case compares agreed, which is
 the lesson of E-V5 repeating itself: a capture should always be read as a series before it is
 reduced.
@@ -965,6 +983,11 @@ outside the half-open window and inert for every reduction here; one extra VM ba
 runs showed that it is an end-of-run flush of those statistics and not an artefact of the 100 s
 run geometry, and that the bridge's own rate statistics do not do it. With E-V7's extra row it
 accounts for every row of difference between the two sides' series, with nothing left over.
+**Fixed 2026-12-10.** Reading the installed model showed the flush is one more call of its shared
+rate-statistics helper with an empty packet, so it writes two zeros to the four bit-counting
+variants - the measured part - and a phantom 1.0 to the four packet-counting ones, which were never
+probed. We reproduce both; the half-open window keeps either out of every compared number, and that
+is now an assertion in `sim/modules/ethernet/tests/test_stat_shape.cpp` rather than an argument.
 
 **What this case does NOT compare, measured rather than assumed.**
 `Bridge.Traffic Filtered (packets)` is registered by both sides (identically named, local, on the
@@ -1251,11 +1274,14 @@ list over seven requested configurations, which is why every determinism gate li
   never a random one - or the comparison measures the two generators.
 * ~~**The coax comparison covers one operating point only**, and it is the collision-free one.~~
   **Closed 2026-12-10 by `eth-coax-collisions`**, which compares two loaded operating points and
-  found that the contention machinery does NOT agree (issue E-V6 in `sim/docs/ethernet.md`): our
-  collision count is 6.5x lower than the reference's at both loads and our loaded-point frame delay
-  2.6x smaller, while the offered and carried traffic agree to 0.3 %. The deference TIMER is still
-  not compared - `Ethcoax.Deference Time (sec)` exists on both sides and is the first statistic to
-  add to that case - and neither is the jam, which no statistic exposes directly.
+  found that the contention machinery did NOT agree (issue E-V6 in `sim/docs/ethernet.md`): our
+  collision count was 6.5x lower than the reference's at both loads and our loaded-point frame
+  delay 2.6x smaller, while the offered and carried traffic agreed to 0.3 %. **E-V6 was fixed on
+  2026-12-11** and the case now reads 6 pass, 0 fail, 4 inconclusive, with the loaded-point frame
+  delay 10.3 % low as the one residual. The deference TIMER is still not compared -
+  `Ethcoax.Deference Time (sec)` exists on both sides, is the first statistic to add to that case,
+  and is now also the measurement that would separate two of the three candidate causes of that
+  residual - and neither is the jam, which no statistic exposes directly.
 * **The switched-LAN comparison needs a switch that is never busy**, so nothing that needs a
   *busy* bridge is compared: the case is built so that the relay is idle when every frame arrives,
   which leaves the bridge's per-port queues, its queueing delay and its buffer usage untouched -

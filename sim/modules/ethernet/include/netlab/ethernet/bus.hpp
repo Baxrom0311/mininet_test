@@ -143,11 +143,19 @@ private:
     void init_enter();
     void wait_exit();
 
+    bool in_part2(SimTime now) const { return gap_open_ && now >= gap_part2_start_; }
+    bool carrier_on() const;
+
     double rate_ = kRate10M;
-    SimTime ifs_{};
+    SimTime ifs_{};         // the whole interframe gap
+    SimTime ifs_part1_{};   // 802.3 interFrameSpacingPart1: the deferring part of the gap
     Stathandle deference_{}, def_time_{};
     bool deferring_ = false;
     SimTime defer_start_{};
+    // The interframe gap now being timed, if any: `gap_part2_start_` is the instant from which
+    // 802.3 clause 4.2.3.2.1 forbids deferring to a new carrier.
+    bool gap_open_ = false;
+    SimTime gap_part2_start_{};
 };
 
 void register_bus_models(process::ProcessModelRegistry& reg);

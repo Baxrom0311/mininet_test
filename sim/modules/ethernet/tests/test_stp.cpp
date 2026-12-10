@@ -448,8 +448,11 @@ TEST_CASE("a bridge port writes the end-to-end delay of a BPDU it hands up", "[s
     REQUIRE_FALSE(local.empty());
     // A 576-bit frame on a 100BaseT link with no propagation delay.
     CHECK(local[0].value == bit_time(576, kRate100M).seconds());
-    // `Traffic Received (packets)` writes 1.0 and then 0.0 per frame: one delay sample each.
-    CHECK(2 * local.size() == stat(t.s.n(), t.sw[1].macs[0], "Ethernet.Traffic Received (packets)").size());
+    // `Traffic Received (packets)` writes 1.0 and then 0.0 per frame: one delay sample each. The
+    // two extra rows are the end-of-run flush of the port MAC's rate statistics, written at
+    // `t = duration` (issue E-V8 in sim/docs/ethernet.md, pinned in test_stat_shape.cpp).
+    CHECK(2 * local.size() + 2 ==
+          stat(t.s.n(), t.sw[1].macs[0], "Ethernet.Traffic Received (packets)").size());
     CHECK(local.size() == t.bpe(1)->bpdus_received());
     CHECK_FALSE(t.s.n().global_stat("Ethernet.Delay (sec)").empty());
 }

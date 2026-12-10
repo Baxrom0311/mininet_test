@@ -97,7 +97,9 @@ private:
     double instat_or_zero(int index) const;
     SimTime ifg() const { return ifg_; }
     void write_load_stats(std::uint64_t bits);
-    void write_received_stats(std::uint64_t bits);
+    void write_load_falling_edge();
+    void write_received_stats(std::uint64_t bits, bool decapsulated);
+    void flush_endsim_stats();
     void log(std::string line) const;
 
     EthShared* shared_ = nullptr;
@@ -141,6 +143,7 @@ private:
     SimTime burst_end_time_{};
     std::uint64_t packets_bursted_ = 0;
     bool large_pkt_logged_ = false;
+    bool endsim_flushed_ = false;
     // Our kernel orders equal-time events by (priority, source module, sequence) rather than by
     // OPNET's interrupt generations, so a remote interrupt (a hub's time-0 Deference_Off) can
     // reach the MAC while it still sits in INIT or START. The state then loops back to itself and

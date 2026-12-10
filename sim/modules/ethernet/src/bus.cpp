@@ -332,7 +332,13 @@ const FsmDef& DeferProcess::table() {
         d.states = {{"init", true, "init", "", "register the deference statistic"},
                     {"wait", false, "", "handle", "track the carrier and the interframe spacing"}};
         d.transitions = {{"init", "wait", "default", "", "tr_0"}, {"wait", "wait", "", "", "tr_1"}};
-        d.attributes = {{"data rate", process::AttrValue{kRate10M}, "bits/sec", "bus data rate", {}}};
+        d.attributes = {
+            {"data rate", process::AttrValue{kRate10M}, "bits/sec", "bus data rate", {}},
+            // 802.3 clause 4.2.7.2 puts `interFrameSpacingPart1` in the range 0 .. 2/3 of the
+            // gap; see constants.hpp for why 0 is the default.
+            {"interframe spacing part1", process::AttrValue{static_cast<std::int64_t>(kIfsPart1Default)},
+             "bit times", "802.3 interFrameSpacingPart1: the deferring part of the interframe gap", {}},
+        };
         d.intrpts.begsim = true;
         d.doc = "Deference process of the coax MAC: deference goes off one IFS after the carrier.";
         return d;
@@ -349,34 +355,94 @@ void DeferProcess::init_enter() {
     const ObjId self = op_id_self().value_or(process::kInvalidObjId);
     rate_ = attr_dbl(self, "data rate", kRate10M);
     ifs_ = bit_time(kIfsSize, rate_);
+    std::int64_t part1 = static_cast<std::int64_t>(kIfsPart1Default);
+    (void)op_ima_obj_attr_get(self, "interframe spacing part1", part1);
+    if (part1 < 0 || part1 > static_cast<std::int64_t>(kIfsPart1Max)) {
+        (void)op_sim_end("Ethernet deference: `interframe spacing part1` is outside the range "
+                         "802.3 clause 4.2.7.2 allows (0 .. 2/3 of the interframe gap)");
+        return;
+    }
+    ifs_part1_ = bit_time(static_cast<std::uint64_t>(part1), rate_);
     if (auto h = op_stat_reg("deference", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL)) deference_ = *h;
     if (auto h = op_stat_reg("Ethcoax.Deference Time (sec)", OPC_STAT_INDEX_NONE, OPC_STAT_LOCAL)) def_time_ = *h;
     (void)op_stat_write(deference_, 0.0);
 }
 
+// Deference, per IEEE 802.3 clause 4.2.3.2.1. While carrierSense is asserted the station defers;
+// when it is deasserted the station times one interFrameGap and then transmits. The gap is timed
+// in two parts, and the second part is the whole of this process's subtlety:
+//
+//   * `interFrameSpacingPart1` - a carrier appearing here is deferred to. The pending release is
+//     cancelled and the gap will be timed again from the instant the medium next goes idle;
+//   * `interFrameSpacingPart2`, the remainder - a carrier appearing here is NOT deferred to. The
+//     station finishes the gap and transmits into it, which is what clause 4.2.3.2.1 a) requires
+//     in its own body text: "transmission is initiated independent of the value of carrierSense".
+//     If that produces a collision, the collision is the correct outcome and the MAC's
+//     collision-detect, jam and backoff path (802.3 clauses 4.2.3.2.4 and 4.2.3.2.5) deals with
+//     it. Part 1's length is an attribute, 0 by default: see constants.hpp.
+//
+// The instant the gap expires is the last instant of Part 2, so a carrier that reaches the tap at
+// EXACTLY the instant a station's deference expires can never suppress that station's
+// transmission. That case is not a curiosity: on a line of taps it is the generic one. If Z
+// transmits and X and Y both defer to it with X nearer Z, then X is released
+// `d(Z,X) + gap` after the frame ends and its own carrier needs `d(X,Y)` to reach Y, while Y is
+// released at `d(Z,Y) + gap` - and on a line `d(Z,Y) = d(Z,X) + d(X,Y)` exactly, so X's carrier
+// arrives at Y at the very instant Y is due to start. Without Part 2 every such pair silently
+// avoids the collision that a real segment would have, which is what issue E-V6 of
+// sim/docs/ethernet.md measured: 6.5x too few collisions on a loaded six-station segment.
+//
+// Nothing here depends on the order of two events that carry the same timestamp, which is why the
+// rule is a model rule and not an event-priority convention: the release is kept pending whatever
+// order the carrier interrupt and the release arrive in.
 void DeferProcess::wait_exit() {
     const process::Interrupt& in = intrpt();
     const SimTime now = op_sim_time().value_or(SimTime{});
     if (in.type == IntrptType::Stat && in.stat == 1) {
         if (in.stat_value > 0.0) {
+            // Carrier on. Inside Part 2 of a gap we are committed: leave the pending release
+            // alone and say nothing, so the station starts transmitting as scheduled.
+            if (in_part2(now)) return;
             (void)op_intrpt_clear_self();
+            gap_open_ = false;
             if (!deferring_) {
                 deferring_ = true;
                 defer_start_ = now;
                 (void)op_stat_write(deference_, 1.0);
             }
         } else {
+            // Carrier off: time one whole gap, and remember when its Part 2 begins.
+            gap_open_ = true;
+            gap_part2_start_ = now + ifs_part1_;
             (void)op_intrpt_schedule_self(now + ifs_, kBusDeferOff);
         }
         return;
     }
     if (in.type == IntrptType::Self && in.code == kBusDeferOff) {
+        gap_open_ = false;
         if (deferring_) {
             deferring_ = false;
             (void)op_stat_write(deference_, 0.0);
             (void)op_stat_write(def_time_, (now - defer_start_).seconds());
         }
+        // Carrier sense is a LEVEL, and the release above may have been taken with a carrier on
+        // the tap - that is exactly what Part 2 of the gap allows. Say so again at once, so that
+        // the MAC sees the truth later: it reads this variable when its backoff expires, and a
+        // station whose backoff runs out while the medium is still busy must defer (802.3
+        // clause 4.2.3.2.1), not transmit into it. The MAC has already been released by the 0.0
+        // written above - one statistic interrupt earlier - so re-asserting here cannot take the
+        // transmission away from it.
+        if (carrier_on()) {
+            deferring_ = true;
+            defer_start_ = now;
+            (void)op_stat_write(deference_, 1.0);
+        }
     }
+}
+
+bool DeferProcess::carrier_on() const {
+    auto v = op_stat_local_read(1);
+    if (!v || *v == OPC_DBL_INVALID) return false;
+    return *v > 0.0;
 }
 
 void register_bus_models(process::ProcessModelRegistry& reg) {
