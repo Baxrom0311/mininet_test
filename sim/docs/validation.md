@@ -616,8 +616,8 @@ SYN-ACK leaves at 1.0254080 s on both sides, the standalone acknowledgement of t
 at 1.2 s exactly on both sides (the absolute 200 ms delayed-ACK clock grid), and the congestion
 window runs 2920/4380/5840/... in 1460-byte steps 24.112 ms apart to a peak of 70622.
 
-**One difference was found**, and it is in a property no reduction of this case looks at except
-the two it deliberately avoids: our model writes `TCP Connection.Congestion Window Size (bytes)`
+**Three differences were found, none of them in a compared number.** The first is in a property no
+reduction of this case looks at except the two it deliberately avoids: our model writes `TCP Connection.Congestion Window Size (bytes)`
 once more than theirs, at connection establishment, with the initial window. Their series has 208
 samples beginning at 4380; ours has 209, beginning at 2920, and the 208 after that are identical.
 So `count` is high by exactly 1 and `mean` by -0.45 % here, while `max`, `min` and `last` are
@@ -637,6 +637,13 @@ a sample of **zero** produces: our `rtt_update` takes the elapsed time in whole 
 drags the smoothed estimate and the RTO down by the full gain. Nothing this case compares is
 downstream of it, which is exactly why it is worth recording: the only reason it was seen is that
 the two series were laid side by side rather than reduced.
+
+**The third is the same class as the first and rests on one seed**, so it is recorded inside issue
+14 rather than numbered: the reference writes `TCP Connection.Flight Size (bytes)` 871 times over
+the run and we write it 609, while its maximum is 64240 bytes on both sides exactly - so the peak
+amount of unacknowledged data agrees and only the write frequency differs. It is not in the
+comparison because a captured entry needs at least two samples and it was converted for seed 1
+only; one more conversion per seed fixes that and is the obvious addition to the next capture.
 
 The procedural lesson: **export every statistic the two sides both register, not only the ones the
 case compares.** This capture carried seven patterns for seven compared statistics and a
