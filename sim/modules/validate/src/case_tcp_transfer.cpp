@@ -729,7 +729,8 @@ ValidationCase tcp_transfer() {
                "picoseconds, theirs are doubles on a double clock, so their absolute times accumulate at most "
                "`events * ulp(duration)` = 8546 * ulp(15 s) = 1.5e-11 s of drift over the run; 1e-10 s covers "
                "that with 6.5x. It is still 1.2e8 times smaller than one segment time on this link (12.056 ms), "
-               "2.5e8 times smaller than one propagation delay and 8e4 times smaller than one BIT of frame size, "
+               "2.5e8 times smaller than one propagation delay and 1e4 times smaller than one BIT of frame size "
+               "(1 us at this rate), "
                "so it accepts the arithmetic and refuses every modelling difference this case could produce. " +
                    kBandNote),
         target("client.app", std::string(kRespTimeStat), Reduction::Mean, "transfer response time", "sec",
