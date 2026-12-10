@@ -2097,6 +2097,22 @@ else:               replace the Loc-RIB entry at old_pos with rte
 **IP is updated before the BGP table**, and the add/delete/update decision is made purely on
 (admin distance, next hop) equality. **VERIFIED** `[bgp.c]`.
 
+`bgp_update_ip_tables` itself picks the route protocol each half of the operation is filed under
+from the **administrative distance**, never from the advertising AS:
+
+```
+proto             = (old_rte.admin == ibgp_admin_distance) ? ibgp_proc_id : bgp_proc_id   # the delete
+replacement_proto = (new_rte.admin == ibgp_admin_distance) ? ibgp_proc_id : bgp_proc_id   # the add/update
+```
+
+That is the same quantity the add/delete/update decision above is made on, which is what keeps the
+two consistent: a replacement whose distance is unchanged is an in-place update of an entry that is
+by construction under the same protocol, and a replacement whose distance changed is a delete under
+the old protocol followed by an add under the new one. Reading the protocol off the advertising AS
+instead would differ for a confederation-eBGP route -- which carries a member AS but the iBGP
+distance (9.7, `absorb_new_routes`) -- and would leave IP holding two entries for one prefix.
+**VERIFIED** `[sup.c]` `bgp_update_ip_tables`, read in full.
+
 ### 9.8 Convergence statistics triggers
 
 Every Loc-RIB mutation fires `oms_routing_convergence_event_trigger(OmsC_Protocol_BGP, handle,

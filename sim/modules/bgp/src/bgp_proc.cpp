@@ -225,7 +225,7 @@ void Bgp::disabled_enter() {}
 void Bgp::install_route(const LocalSystemInfo::IpUpdate& u) {
     if (rt_ == nullptr || !rt_->route_api.attached()) return;
     const auto proto_of = [this](const RteEntryPtr& e) {
-        return e->advertising_rtr_as_number == rt_->local.as_number ? ip::RouteProto::Ibgp : ip::RouteProto::Bgp;
+        return route_proto_of(*e, rt_->local.ibgp_admin_distance);
     };
     if (u.del && u.old_rte) {
         (void)rt_->route_api.withdraw(u.old_rte->dest_prefix.as_v4(), proto_of(u.old_rte),

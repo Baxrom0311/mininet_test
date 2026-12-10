@@ -110,6 +110,14 @@ public:
 
     SpeakerRuntime* runtime() const { return rt_.get(); }
 
+    // 9.7 / 14.5: which of IP's two BGP route protocols a route belongs to. The reference reads
+    // it off the route's ADMINISTRATIVE DISTANCE, never off the advertising AS, and the add /
+    // update / delete decision of `unfeasible_routes_process` and `reachable_rte_process` is made
+    // on the same quantity -- so the two can never disagree about which entry IP holds.
+    static ip::RouteProto route_proto_of(const RteEntry& e, int ibgp_admin_distance) {
+        return e.admin == ibgp_admin_distance ? ip::RouteProto::Ibgp : ip::RouteProto::Bgp;
+    }
+
 private:
     // states
     void init_enter();

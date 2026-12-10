@@ -2,6 +2,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "bgpfix.hpp"
+#include "netlab/bgp/processes.hpp"
 
 using namespace netlab::bgp;
 using namespace netlab::bgp::testing;
@@ -752,4 +753,60 @@ TEST_CASE("10.1 a complete tie keeps the incumbent, in both places that compare"
     CHECK(unfeasible_routes_process(f.local, withdrawn, third.peer_id) == 1);
     REQUIRE(f.local.loc_rib.size() == 1);
     CHECK(f.local.loc_rib.at(0)->local_adv_receive_peer_id == first.peer_id);
+}
+
+TEST_CASE("9.7 IP's route protocol follows the admin distance, not the advertising AS") {
+    // A confederation-eBGP route is the case where the two disagree: its advertising AS is a
+    // member AS (not ours), but `absorb_new_routes` stamps it with the iBGP administrative
+    // distance because the connection type is not plain eBGP (9.7). Deriving the protocol from
+    // the advertising AS would file it under RouteProto::Bgp while every add / update / delete
+    // decision was taken on the iBGP distance, so a replacement would add the new entry under
+    // one protocol and never withdraw the old one under the other -- two FIB entries for one
+    // prefix, the stale one with a dead next hop.
+    SpeakerFixture f(65001, "1.1.1.1");
+    f.local.confed_id = 65000;
+    f.local.confed_peers = {65002};
+    f.igp.add("10.0.0.0/8", 1);
+    f.igp.add("172.16.0.0/16", 5);
+    f.refresh_igp();
+    ConnInfo& member = f.add_peer({.remote_as = 65002, .address = "10.0.0.2"});
+    REQUIRE(member.bgp_connection_type == ConnType::ConfedEbgp);
+    ConnInfo& internal = f.add_peer({.remote_as = 65001, .address = "172.16.0.9"});
+
+    auto confed = from_peer("10.1.0.0/16", member.peer_id, 65002, "10.0.0.2", "2.2.2.2", 100);
+    member.adj_rib_in.rte_entry_insert(confed);
+    CHECK(absorb_new_routes(f.local, member) == 0);  // nothing queued yet
+    member.adj_rib_in.new_routes().push_back(confed);
+    member.adj_rib_in.num_new_routes = 1;
+    CHECK(absorb_new_routes(f.local, member) == 1);
+    REQUIRE(f.local.loc_rib.size() == 1);
+    // The connection type, not the AS, decides the distance: the iBGP one.
+    CHECK(f.local.loc_rib.at(0)->admin == f.local.ibgp_admin_distance);
+    CHECK(f.local.loc_rib.at(0)->advertising_rtr_as_number == 65002);
+    CHECK(Bgp::route_proto_of(*f.local.loc_rib.at(0), f.local.ibgp_admin_distance) == netlab::ip::RouteProto::Ibgp);
+
+    // An iBGP replacement has the same distance, so the reference updates IP's entry in place --
+    // and the protocol the update is filed under must be the same one the old entry used.
+    auto backup = from_peer("10.1.0.0/16", internal.peer_id, 65001, "172.16.0.9", "9.9.9.9", 100);
+    backup->admin = f.local.ibgp_admin_distance;
+    internal.adj_rib_in.rte_entry_insert(backup);
+    f.ip_updates.clear();
+    f.local.new_rte_list.clear();
+    std::vector<MpPrefix> withdrawn = {mp("10.1.0.0/16")};
+    CHECK(unfeasible_routes_process(f.local, withdrawn, member.peer_id) == 1);
+    REQUIRE(f.ip_updates.size() == 1);
+    const LocalSystemInfo::IpUpdate& u = f.ip_updates[0];
+    CHECK(u.update);
+    CHECK_FALSE(u.del);
+    CHECK_FALSE(u.add);
+    REQUIRE(u.old_rte != nullptr);
+    REQUIRE(u.new_rte != nullptr);
+    // The invariant: an in-place update is only correct when both routes resolve to the same
+    // protocol, and they do exactly when the protocol is read off the distance.
+    CHECK(Bgp::route_proto_of(*u.old_rte, f.local.ibgp_admin_distance) ==
+          Bgp::route_proto_of(*u.new_rte, f.local.ibgp_admin_distance));
+    // An eBGP route, by contrast, is RouteProto::Bgp.
+    auto ext = from_peer("10.2.0.0/16", 7, 65009, "10.0.0.9", "9.9.9.9", 100);
+    CHECK(ext->admin == 20);
+    CHECK(Bgp::route_proto_of(*ext, f.local.ibgp_admin_distance) == netlab::ip::RouteProto::Bgp);
 }
