@@ -12,6 +12,7 @@
 //               input stream 0, segments them and clocks the cells out of its single port;
 //               reassembles cells arriving on input stream 1 and delivers SDUs up on output
 //               stream 0.
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -41,6 +42,11 @@ inline constexpr int kPortTransmitDone = 0x41'00;  // + port index
 inline constexpr int kSegmentReady = 0x42'00;
 inline constexpr int kReassemblyTimer = 0x43'00;
 inline constexpr int kLookupDone = 0x44'00;
+// `kPortTransmitDone + port` must stay below `kLookupDone`, or a high-numbered port's
+// transmit-done interrupt would be read as a finished connection lookup. `atm_switch` checks it
+// when it initialises.
+inline constexpr std::size_t kMaxSwitchPorts =
+    static_cast<std::size_t>(kLookupDone - kPortTransmitDone);
 }  // namespace intrpt_code
 
 // ---- what a scenario hands the switch process -------------------------------------------------

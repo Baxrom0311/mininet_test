@@ -130,6 +130,14 @@ void AtmSwitchProcess::init_enter() {
                                                  e.in_port, e.in_vpi, e.in_vci));
         }
     }
+    if (sw_.port_count() > intrpt_code::kMaxSwitchPorts) {
+        // Beyond this a port's transmit-done interrupt code would reach into the lookup-done
+        // code and the switch would mistake one for the other. Say so rather than misbehave.
+        module().network().log_at(module(),
+                                 std::format("ATM: {} ports is more than the {} this switch's "
+                                             "interrupt codes can distinguish",
+                                             sw_.port_count(), intrpt_code::kMaxSwitchPorts));
+    }
     port_busy_.assign(sw_.port_count(), false);
     in_flight_.assign(sw_.port_count(), std::nullopt);
     register_statistics();
