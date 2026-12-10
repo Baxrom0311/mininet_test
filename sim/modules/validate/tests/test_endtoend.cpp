@@ -40,6 +40,23 @@ RunOptions options(const char* name, const fs::path& reference_root) {
     return o;
 }
 
+// A reference root holding only the case's ANALYTIC file, for a test that shortens the case.
+// Needed once a case has been captured: `run_case` refuses a captured reference whose `meta
+// window` or `meta case-duration` no longer matches the case (that refusal is itself tested
+// below), and a shortened variant changes both. So a test that wants to compare a shortened run
+// against the closed form has to compare it in a root of its own - which is also what makes it a
+// theory check rather than a check of the capture against itself.
+fs::path analytic_only_root(const char* name, const std::string& case_id) {
+    const auto root = work_dir(name);
+    const auto dst = reference_file(root, case_id, ReferenceKind::Analytic);
+    std::error_code ec;
+    fs::create_directories(dst.parent_path(), ec);
+    fs::copy_file(reference_file(shipped_reference_root(), case_id, ReferenceKind::Analytic), dst,
+                  fs::copy_options::overwrite_existing, ec);
+    REQUIRE_FALSE(ec);
+    return root;
+}
+
 const ValidationCase& shipped(const CaseCatalogue& cat, const char* id) {
     const ValidationCase* c = cat.find(id);
     REQUIRE(c != nullptr);
@@ -154,10 +171,19 @@ TEST_CASE("the switched-LAN case reproduces its store-and-forward closed form", 
     // port 1. 6.0005 s clears both. (The shipped case's 10.0005 s clears them with room to
     // spare; this is what the margin is for.)
     const ValidationCase c = shrink(shipped(cat, "eth-switched-lan"), 3, 6.0005, 16.0005, 1e-9);
-    auto r = run_case(c, builtin_runners(), options("e2e-switch", shipped_reference_root()));
+    // Against the closed form in a root of its own, not against the capture: the shipped root now
+    // holds ten runs of the reference simulator reduced over [10.0005, 100.0005) s, and a captured
+    // reference reduced over another window is rightly refused rather than compared.
+    auto r = run_case(c, builtin_runners(),
+                      options("e2e-switch", analytic_only_root("e2e-switch-ref", c.id)));
     REQUIRE(r.has_value());
     expect_pass(*r);
     REQUIRE(r->comparisons.size() == 6);
+    for (const auto& cmp : r->comparisons) {
+        INFO(cmp.stat);
+        CHECK(cmp.kind == ReferenceKind::Analytic);
+        CHECK(cmp.ours.stddev == 0.0);  // nothing here is statistical: three seeds, one number
+    }
 
     const auto find = [&](std::string_view needle) -> const Comparison* {
         for (const auto& cmp : r->comparisons)

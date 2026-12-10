@@ -290,12 +290,26 @@ export lines up with our owners and names without a translation table.
     NLSWgen.dev32.i0.em.x NLSW-lan4 4 5e-7 0.01 1000 5.0 1e7
 
     # from a checkout, with the staging root OUTSIDE the repository
-    netlab-validate capture-reference eth-switched-lan \
-        --reference-root ~/netlab-oracles/opnet/ema/refroot
+    NETLAB_OPNET_TOOLS=$PWD/sim/tools/opnet \
+        ~/netlab-oracles/opnet/ema/capture-eth-switched-lan.sh
 
-and then copy only `opnet.ref` into `sim/validation/reference/eth-switched-lan/`. The staging
-files are the reference simulator's own converter output and stay outside. Re-deriving the numbers
-needs no VM:
+and then copy only `opnet.ref` into `sim/validation/reference/eth-switched-lan/`.
+
+**Why that script and not `netlab-validate capture-reference eth-switched-lan --reference-root
+~/netlab-oracles/opnet/ema/refroot`, which does the same thing:** the number of VM calls.
+`fetch_reference.sh` makes 1 + 6 + 1 calls per seed, which is 80 queue slots for a ten-seed
+capture, and the in-VM poller is a single-threaded resource shared with other agents - during this
+capture its queue held up to six other agents' batches. The script submits ONE batch per seed (the
+run, the six conversions, the cleanup), and the commands inside it are exactly the ones
+`fetch_reference.sh` builds, checked with `NETLAB_DRY_RUN=1`; each staging file records the
+commands it came from. The three `meta` lines that `capture-reference` would have added
+(`captured-by`, `statistic-selection`, `case-duration`) are written onto `opnet.ref` afterwards,
+and `captured-by` names the script rather than claiming the CLI route. What it cost: nothing the
+harness checks, and `meta case-duration` is what `run_case` needs to refuse a window edit after a
+capture.
+
+The staging files are the reference simulator's own converter output (10 files, 6 MB each) and stay
+outside the repository. Re-deriving the numbers needs no VM:
 
     netlab-validate parse-export --case eth-switched-lan --out <file> <the ten staging files>
 
