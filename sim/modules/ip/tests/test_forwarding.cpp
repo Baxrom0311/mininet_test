@@ -715,3 +715,76 @@ TEST_CASE("an IS-IS PDU is sent out the interface its ICI names") {
     // It reached the peer, which has no route for 10.0.9.9 either and says so.
     CHECK(pd->drops_by_reason.at(DropReason::NoRouteToDestination) == 1);
 }
+
+TEST_CASE("link-local multicast reaches the higher layer only on an interface that joined") {
+    // The minimum IP needs for a link-state routing protocol (OSPF's 224.0.0.5 / 224.0.0.6): a
+    // per-interface set of joined group addresses consulted by the local-delivery test. Nothing
+    // else about multicast is modelled, and a group nobody joined is still refused.
+    const NodeIpConfig a = router({iface("10.0.1.1", "255.255.255.0")});
+    const NodeIpConfig b = router({iface("10.0.1.2", "255.255.255.0")});
+    const Ipv4Address all_spf = *netaddr::Ipv4Address::parse("224.0.0.5");
+    const Ipv4Address all_dr = *netaddr::Ipv4Address::parse("224.0.0.6");
+
+    SendSpec s;
+    s.at = 1.0;
+    s.dest = "224.0.0.5";
+    s.out_intf = 0;  // leave by the named interface, as a routing protocol does
+    s.payload_bits = 352;
+
+    SECTION("nobody joined: the datagram is refused exactly as before") {
+        Topology topo;
+        topo.add("A", a, 0, "ospf");
+        topo.add("B", b, 0, "ospf");
+        topo.connect("A", 0, "B", 0, SimTime::from_ms(1));
+        topo.node("A").hooks->sends = {s};
+        REQUIRE(topo.run(sec(3)).has_value());
+        const ModuleData* bd = topo.data("B");
+        REQUIRE(bd != nullptr);
+        CHECK(topo.node("B").hooks->rx.empty());
+        CHECK(bd->drops_by_reason.at(DropReason::RoutingBlackhole) == 1);
+    }
+
+    SECTION("after the join the datagram is delivered up") {
+        Topology topo;
+        topo.add("A", a, 0, "ospf");
+        topo.add("B", b, 0, "ospf");
+        topo.connect("A", 0, "B", 0, SimTime::from_ms(1));
+        topo.node("A").hooks->sends = {s};
+        // Let begsim build the interface table, then join before the datagram is sent.
+        REQUIRE(topo.run(sec(0.5), false).has_value());
+        auto* bd = const_cast<ModuleData*>(topo.data("B"));
+        REQUIRE(bd != nullptr);
+        RouteApi api(bd);
+        CHECK(!api.multicast_joined(0, all_spf));
+        api.multicast_join(0, all_spf);
+        CHECK(api.multicast_joined(0, all_spf));
+        // Membership is per interface and per group.
+        CHECK(!api.multicast_joined(0, all_dr));
+        CHECK(!api.multicast_joined(1, all_spf));
+        REQUIRE(topo.run(sec(3)).has_value());
+        REQUIRE(topo.node("B").hooks->rx.size() == 1);
+        CHECK(topo.node("B").hooks->rx.front().dest == all_spf);
+        CHECK(topo.node("B").hooks->rx.front().incoming_iface == 0);
+        CHECK(bd->drops_by_reason.find(DropReason::RoutingBlackhole) == bd->drops_by_reason.end());
+        // Leaving the group restores the refusal.
+        api.multicast_leave(0, all_spf);
+        CHECK(!api.multicast_joined(0, all_spf));
+    }
+
+    SECTION("a group the interface did not join is still refused") {
+        Topology topo;
+        topo.add("A", a, 0, "ospf");
+        topo.add("B", b, 0, "ospf");
+        topo.connect("A", 0, "B", 0, SimTime::from_ms(1));
+        SendSpec dr = s;
+        dr.dest = "224.0.0.6";
+        topo.node("A").hooks->sends = {dr};
+        REQUIRE(topo.run(sec(0.5), false).has_value());
+        auto* bd = const_cast<ModuleData*>(topo.data("B"));
+        REQUIRE(bd != nullptr);
+        RouteApi(bd).multicast_join(0, all_spf);  // joined the OTHER group
+        REQUIRE(topo.run(sec(3)).has_value());
+        CHECK(topo.node("B").hooks->rx.empty());
+        CHECK(bd->drops_by_reason.at(DropReason::RoutingBlackhole) == 1);
+    }
+}

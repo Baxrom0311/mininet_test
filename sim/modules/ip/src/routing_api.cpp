@@ -102,6 +102,27 @@ void RouteApi::set_link_state(std::int32_t iface, bool up) {
     });
 }
 
+void RouteApi::multicast_join(std::int32_t iface, netaddr::Ipv4Address group) {
+    if (md_ == nullptr || !group.is_multicast()) return;
+    auto& v = md_->mcast_groups[iface];
+    if (std::find(v.begin(), v.end(), group) == v.end()) v.push_back(group);
+}
+
+void RouteApi::multicast_leave(std::int32_t iface, netaddr::Ipv4Address group) {
+    if (md_ == nullptr) return;
+    const auto it = md_->mcast_groups.find(iface);
+    if (it == md_->mcast_groups.end()) return;
+    auto& v = it->second;
+    v.erase(std::remove(v.begin(), v.end(), group), v.end());
+}
+
+bool RouteApi::multicast_joined(std::int32_t iface, netaddr::Ipv4Address group) const {
+    if (md_ == nullptr) return false;
+    const auto it = md_->mcast_groups.find(iface);
+    if (it == md_->mcast_groups.end()) return false;
+    return std::find(it->second.begin(), it->second.end(), group) != it->second.end();
+}
+
 void RouteApi::subscribe_events(ObjId module) {
     if (md_ == nullptr) return;
     auto& v = md_->fail_rec_clients;

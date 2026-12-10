@@ -96,6 +96,16 @@ public:
     // -9001/-9002 events do): connected and local routes appear or vanish at once.
     void set_link_state(std::int32_t iface, bool up);
 
+    // ---- link-local multicast membership -----------------------------------------------------
+    // A link-state routing protocol receives its protocol packets on a well-known group address
+    // (OSPF's 224.0.0.5 and 224.0.0.6, RIPv2's 224.0.0.9). Full multicast routing is out of
+    // scope, so membership is the minimum IP needs in order to deliver such a datagram upward:
+    // a per-interface set of accepted group addresses consulted by the local-delivery test. A
+    // datagram for a group this interface has not joined is dropped exactly as before.
+    void multicast_join(std::int32_t iface, netaddr::Ipv4Address group);
+    void multicast_leave(std::int32_t iface, netaddr::Ipv4Address group);
+    bool multicast_joined(std::int32_t iface, netaddr::Ipv4Address group) const;
+
     // ---- events ------------------------------------------------------------------------------
     // Registers `module` to be invoked with a forced remote interrupt on every local link or
     // node failure/recovery, with codes -9001..-9004 (spec 12.4).
