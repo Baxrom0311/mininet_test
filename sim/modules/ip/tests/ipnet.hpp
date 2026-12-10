@@ -42,6 +42,9 @@ struct SendSpec {
     std::int32_t ttl = kTtlUnset;
     bool df = false;
     std::int32_t out_intf = kIfaceInvalid;
+    // A routing protocol multicasting to the link-local control block names the outgoing
+    // interface here instead of in `out_intf_index`.
+    std::int32_t mcast_port = -1;
     std::uint32_t src_port = 1024;
     std::uint32_t dest_port = 80;
     int count = 1;
@@ -169,6 +172,7 @@ private:
         (void)op_ici_attr_set_int32(*ici, "TTL", s.ttl);
         (void)op_ici_attr_set_int32(*ici, "ECN", 0);
         (void)op_ici_attr_set_int32(*ici, "out_intf_index", s.out_intf);
+        (void)op_ici_attr_set_int32(*ici, "multicast_major_port", s.mcast_port);
         (void)op_ici_attr_set_int32(*ici, "version", 4);
         (void)op_ici_attr_set_int32(*ici, "DF", s.df ? 1 : 0);
         (void)op_ici_install(std::move(*ici));

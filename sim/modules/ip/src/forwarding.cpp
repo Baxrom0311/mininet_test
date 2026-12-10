@@ -274,14 +274,18 @@ void datagram_dest_get(ModuleData& md, const Dgram& d, RteInfo& rec) {
     rec.dest = d.dest;
     if (d.dest.is_multicast()) {
         rec.dest_type = PktDestType::Multicast;
-        // Multicast routing is out of scope (spec 0). What IS modelled is link-local group
-        // membership: a datagram from below whose group the receiving interface has joined is
-        // delivered upward, so that a link-state routing protocol can receive its own protocol
-        // packets. Everything else is still refused.
-        const auto it = md.mcast_groups.find(rec.iface_index);
-        if (!rec.from_higher_layer && it != md.mcast_groups.end() &&
-            std::find(it->second.begin(), it->second.end(), d.dest) != it->second.end()) {
+        // Multicast routing is out of scope (spec 0). What IS modelled is per-interface group
+        // membership, the mechanism the real model uses as well: ip_rte_default_mcast_addr_register
+        // registers 224.0.0.1 on every multicast-enabled interface and 224.0.0.2 / 224.0.0.13 in
+        // addition on a multicast router, and a routing protocol registers its own group the same
+        // way (224.0.0.5/6 OSPF, 224.0.0.9 RIPv2, 224.0.0.10 EIGRP). A datagram from below whose
+        // group the receiving interface joined is delivered upward; a group nobody joined is
+        // refused, and a multicast datagram from above is refused as before.
+        const auto joined = md.mcast_groups.find(rec.iface_index);
+        if (!rec.from_higher_layer && joined != md.mcast_groups.end() &&
+            std::find(joined->second.begin(), joined->second.end(), d.dest) != joined->second.end()) {
             rec.higher_layer = true;
+            rec.out_iface = rec.iface_index;
             rec.next_hop = d.dest;
             return;
         }

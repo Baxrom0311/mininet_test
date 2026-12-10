@@ -232,6 +232,16 @@ void IpEncap::encap_enter() {
     if (auto v = ici->get_int("DF")) d.df = *v != 0;
     std::int32_t out_intf = kIfaceInvalid;
     if (auto v = ici->get_int("out_intf_index")) out_intf = static_cast<std::int32_t>(*v);
+    // A protocol that multicasts to the link-local control block names the outgoing interface in
+    // `multicast_major_port` instead of in `out_intf_index` (that is what the attribute is for),
+    // so the two are equivalent here: both mean "leave by this interface, do not look the
+    // destination up".
+    if (out_intf == kIfaceInvalid && is_link_local_multicast(d.dest)) {
+        if (auto v = ici->get_int("multicast_major_port")) {
+            const auto port = static_cast<std::int32_t>(*v);
+            if (port >= 0) out_intf = port;
+        }
+    }
 
     if (n->protocol == proto::isis) {
         // IS-IS PDUs do not carry an IP header, so 20 bytes come off the length.
