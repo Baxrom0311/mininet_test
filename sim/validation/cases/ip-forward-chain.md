@@ -198,9 +198,11 @@ impulse - invisible to every reduction that case used). Checked here, and this t
   (`netlab-validate run-stats ip-forward-chain --seed 2` against
   `netlab-validate inspect-export` on the staging file).
 * **both sides write a rate statistic as a sample followed by a zero at the same instant.** Their
-  `Traffic Received (bits/sec)` series carries 9900 samples for 4950 datagrams, with min 0 and
-  max 4000, and ends at the same instant as the one-per-datagram delay series - so the zero is at
-  the sample's own instant and not at the next one. Ours carries 9900 samples over the same span.
+  generator's `IP Traffic Generator.Traffic Received (bits/sec)` series carries 9900 samples for
+  4950 datagrams, with min 0 and max 4000, and the router's two `IP.Traffic ... (packets/sec)`
+  series carry 9900 each with min 0 and max 1; each ends at the same instant as the
+  one-per-datagram delay series beside it - so the zero is at its sample's own instant and not at
+  the next one. Ours carry 9900 over the same spans.
   A `time-average` of these statistics would therefore agree too, where on the coax case it is
   100 % wrong.
 * **the counts agree exactly**: 4950 delay samples, 4950 hop-count samples and 4950 processing

@@ -1442,9 +1442,10 @@ that case used). Done here, and this time the two sides agree:
   (`netlab-validate inspect-export` on the staging file against `netlab-validate run-stats` on
   ours);
 * **both write a rate statistic as a sample followed by a zero at the same instant**: their
-  `Traffic Received (bits/sec)` carries 9900 samples for 4950 datagrams with min 0 and max 4000,
-  and ends at the same instant as the one-per-datagram delay series, so the zero sits on the
-  sample's own instant. Ours carries 9900 over the same span. A `time-average` would therefore
+  generator's `Traffic Received (bits/sec)` carries 9900 samples for 4950 datagrams with min 0 and
+  max 4000, the router's two `(packets/sec)` carry 9900 each with min 0 and max 1, and each ends at
+  the same instant as the one-per-datagram delay series beside it, so the zero sits on its sample's
+  own instant. Ours carry 9900 over the same spans. A `time-average` would therefore
   agree too - which is what the coax case's `Load` does not;
 * **the counts agree exactly**: 4950 delay samples, 4950 hop counts and 4950 processing delays per
   router on each side, i.e. 99 s at 50 packets/s.
