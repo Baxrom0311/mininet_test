@@ -319,3 +319,51 @@ The hierarchical names are confirmed by the same export, and they are the five-p
 `application of net.server`; the global statistic is `Video Conferencing.Packet End-to-End Delay
 (sec)` with annotation `(global)` and no node path. The nine patterns the case declares therefore
 match what the reference writes.
+
+### Why it produced nothing, and the three facts that cost a run each
+
+All three were MEASURED - by reading the written model back through the reference's own code
+generator, and by reading the simulation's own log - not guessed. They are recorded here because
+each of them is silent, and because every one of them is a trap any future case that drives the
+application framework will hit.
+
+1. **A value whose property type does not match the node model's own attribute definition is
+   discarded, and the definition's default takes its place.** No error, no log. `Selection Weight`
+   in the `Actual Name` row of `Application: Destination Preferences` is an *integer* (the
+   installed client/server manager reads it into an `int`, and its definition's default is the
+   symbol `10`); written as a double, it read back as `10` - ours was gone. The *same field name*
+   in `Application: Supported Services` is a *double*, because that one is read into a double.
+   A field's type belongs to the field, not to the name.
+2. **An integer value does survive into a toggle-typed leaf.** `Service Status` is a toggle whose
+   default is `Disabled`, and the integer 1 reads back as the symbol `Enabled`. That one looked
+   like the bug and was not; it is written down so the next reader does not spend a run on it.
+3. **The bug was the destination's name.** The reference's transport-adaptation layer matches the
+   host name the application asks for against the *TPAL address* of each registered service, and
+   that address defaults to the node's HIERARCHICAL name, not its node name. A destination
+   preference naming the node `server` therefore matched nothing: every statistic was registered,
+   none was written, the run executed 246 events in 15 s, and the only trace anywhere was one DES
+   log entry at the profile's start time -
+
+   ```
+   Unable to open transport connection to host: "server"
+   for application: "Video Conferencing" on port number: "100"
+   with the protocol: "udp"
+   ```
+
+   The fix is the one that log itself suggests, and it removes the dependence on a naming
+   convention rather than guessing it: the server carries an explicit `Server Address` of
+   `server`, which is the promotion of its TPAL module's own address attribute. Our side has no
+   equivalent parameter - the address book is given to the harness's transport bridge directly
+   (`sim/modules/validate/src/udp_app_bridge.hpp`) - so this is a reference-side-only parameter
+   whose only job is to make the two scenarios name the same destination.
+
+**One contamination this diagnosis found, and it is in a compared statistic.** The reference's
+router runs its default routing protocol, whose updates reach both hosts over UDP; the host
+discards them (nothing is listening on the protocol's port) but the UDP module counts them first.
+In the 15 s diagnostic run, `net.server.udp.UDP.Traffic Received (Bytes/Sec)` carries one sample
+of **52 bytes at t = 8.272326959878276 s** that is not application traffic. It falls inside the
+warm-up, so the compared window `[10.005, 100.005)` is clean *if* no further update is sent - the
+installed defaults stop the update chain early (the same `RIP Sim Efficiency` default the
+`rip-convergence` case has to switch off to get any updates at all). The capture therefore has to
+*check* the exported series for an off-application sample inside the window rather than assume it;
+see the capture notes below.
