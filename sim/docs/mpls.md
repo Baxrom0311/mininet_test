@@ -169,7 +169,7 @@ the LDP transport and the TE bandwidth counter's home.
 
 ## Tests
 
-`netlab_mpls_tests`, 122 cases. The acceptance tests of spec 25 are named after their numbers:
+`netlab_mpls_tests`, 123 cases. The acceptance tests of spec 25 are named after their numbers:
 
 | Tests | File |
 |---|---|
