@@ -96,10 +96,14 @@ std::string fingerprint(Scenario& s, const std::vector<StationNode>& nodes) {
 // This load fixes that: three simple_source -> sink pairs, with the source and the sink of each
 // pair in DIFFERENT nodes, so the stream between them really can be a cross-partition link. That
 // detail is the whole point and an earlier version of this helper got it wrong: it put the source
-// and its sink in the same node, so the network had no cross-partition link at all,
-// `min_cross_lookahead()` stayed at SimTime::max(), each partition ran the entire simulation in
-// one window, and the sweep proved nothing beyond "the partition count does not move an object
-// id". With the pair split, every partition count above one has real links, real lookahead-bounded
+// and its sink in the same node, so the network had no cross-partition link at all:
+// `min_cross_lookahead()` stayed at SimTime::max() (measured at 1, 2, 4 and 8 partitions), no
+// message ever crossed a partition, the outbox, the message handover, the remote-handle table and
+// the cross-partition cancellation rule were never touched, and the sweep proved nothing beyond
+// "the partition count does not move an object id". The window count was NOT a symptom of this -
+// measured, it was 4752 either way, because with `max_run_ahead` at 0 it is the lockstep cap that
+// cuts the windows, not the links.
+// With the pair split, every partition count above one has real links, real lookahead-bounded
 // windows that have to be re-synchronised, and `Traffic Sink.*` global statistics that really are
 // merged from several partitions in a defined order - which `assert_really_parallel` below checks
 // rather than assumes.
