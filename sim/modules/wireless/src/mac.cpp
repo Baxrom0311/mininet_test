@@ -1,0 +1,1127 @@
+#include "netlab/wireless/mac.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <utility>
+
+namespace netlab::wireless {
+
+using namespace process::kp;
+using process::IntrptType;
+using process::StatScope;
+
+namespace {
+
+constexpr std::string_view kModel = "wlan_mac";
+
+// The reference guards every interframe-space comparison with a small tolerance so that a
+// boundary that should be met exactly is not missed by a floating-point epsilon. Our time is
+// integral picoseconds, so no tolerance is needed and this is zero; it is named because the
+// comparisons below are the reference's and the reader should see where its epsilon sat.
+constexpr SimTime kPrecisionRecovery = SimTime::from_ps(0);
+
+double attr_dbl(ObjId obj, std::string_view name, double fallback) {
+    if (auto r = op_ima_obj_attr_get_dbl(obj, name)) return *r;
+    return fallback;
+}
+std::int64_t attr_int(ObjId obj, std::string_view name, std::int64_t fallback) {
+    std::int64_t v = fallback;
+    if (auto r = op_ima_obj_attr_get(obj, name, v); !r) return fallback;
+    return v;
+}
+std::string attr_str(ObjId obj, std::string_view name, std::string fallback) {
+    if (auto r = op_ima_obj_attr_get_str(obj, name)) return *r;
+    return fallback;
+}
+
+PhyType phy_from_string(std::string_view s) {
+    if (s == "Frequency Hopping" || s == "fhss") return PhyType::Fhss;
+    if (s == "Direct Sequence" || s == "dsss" || s == "11b") return PhyType::DsssLong;
+    if (s == "Direct Sequence Short" || s == "dsss-short") return PhyType::DsssShort;
+    if (s == "Infrared" || s == "infra-red") return PhyType::InfraRed;
+    if (s == "OFDM (802.11a)" || s == "11a") return PhyType::Ofdm11a;
+    if (s == "Extended Rate PHY (802.11g)" || s == "11g" || s == "erp-ofdm") return PhyType::ErpOfdm11g;
+    return PhyType::DsssLong;
+}
+
+// Duration fields are 16 bits of whole microseconds, as in the standard: round up so the
+// reservation is never short.
+std::uint64_t duration_us(SimTime t) {
+    if (t.ps() <= 0) return 0;
+    const std::int64_t us = (t.ps() + 999'999) / 1'000'000;
+    return static_cast<std::uint64_t>(std::min<std::int64_t>(us, 65535));
+}
+SimTime from_duration_us(std::uint64_t us) { return SimTime::from_us(static_cast<std::int64_t>(us)); }
+
+std::uint64_t bytes_of(std::uint64_t bits) { return (bits + 7) / 8; }
+
+}  // namespace
+
+// ---- the FSM table ---------------------------------------------------------------------------
+
+const FsmDef& WlanMac::table() {
+    static const FsmDef def = [] {
+        FsmDef d;
+        d.model = std::string(kModel);
+        d.doc = "IEEE 802.11 DCF. State names and the structure of the deference, backoff and "
+                "frame-end decisions follow the reference's own MAC process model; the code is "
+                "ours. DCF only: no PCF, no 802.11e, no 802.11n.";
+        d.initial = "INIT";
+        d.states = {
+            {"INIT", true, "init_enter", "", "Reads the Wireless LAN Parameters and registers the statistics."},
+            {"BSS_INIT", true, "bss_init_enter", "",
+             "Joins the BSS: an access point starts beaconing, a station waits for a beacon."},
+            {"IDLE", false, "", "idle_exit",
+             "Waits for data from the higher layer or a frame from the PHY."},
+            {"DEFER", false, "defer_enter", "defer_exit",
+             "Defers until the medium has been free for an interframe space (SIFS for a response, "
+             "otherwise DIFS, or EIFS after an erroneous frame) and the NAV has expired."},
+            {"BKOFF_NEEDED", true, "bkoff_needed_enter", "",
+             "Decides whether this frame needs a backoff before it may be sent."},
+            {"BACKOFF", false, "backoff_enter", "backoff_exit",
+             "Counts down the backoff, freezing while the medium is busy."},
+            {"TRANSMIT", false, "transmit_enter", "transmit_exit",
+             "Hands the frame to the transmitter and waits for the busy statistic to fall."},
+            {"FRM_END", true, "frm_end_enter", "",
+             "Decides the next unforced state after a transmission."},
+            {"WAIT_FOR_RESPONSE", false, "", "wait_response_exit",
+             "Waits for the CTS or ACK the frame just sent requires."},
+        };
+        d.transitions = {
+            {"INIT", "BSS_INIT", "", "", "tr_init"},
+            {"BSS_INIT", "IDLE", "", "", "tr_bss_init"},
+            {"IDLE", "TRANSMIT", "c_frame_and_idle", "", "tr_idle_tx"},
+            {"IDLE", "DEFER", "c_frame_to_transmit", "", "tr_idle_defer"},
+            {"IDLE", "IDLE", "default", "", "tr_idle_idle"},
+            {"DEFER", "BKOFF_NEEDED", "c_deference_off", "", "tr_defer_bkoff"},
+            {"DEFER", "DEFER", "default", "", "tr_defer_defer"},
+            {"BKOFF_NEEDED", "BACKOFF", "c_perform_backoff", "", "tr_bkoff_backoff"},
+            {"BKOFF_NEEDED", "TRANSMIT", "default", "", "tr_bkoff_tx"},
+            {"BACKOFF", "TRANSMIT", "c_backoff_completed", "", "tr_backoff_tx"},
+            {"BACKOFF", "DEFER", "c_backoff_frozen", "", "tr_backoff_defer"},
+            {"BACKOFF", "BACKOFF", "default", "", "tr_backoff_backoff"},
+            {"TRANSMIT", "FRM_END", "c_transmission_complete", "", "tr_tx_frm_end"},
+            {"TRANSMIT", "TRANSMIT", "default", "", "tr_tx_tx"},
+            {"FRM_END", "WAIT_FOR_RESPONSE", "c_wait_for_frame", "", "tr_frm_end_wait"},
+            {"FRM_END", "DEFER", "c_frame_to_transmit", "", "tr_frm_end_defer"},
+            {"FRM_END", "IDLE", "default", "", "tr_frm_end_idle"},
+            {"WAIT_FOR_RESPONSE", "FRM_END", "c_response_done", "", "tr_wait_frm_end"},
+            {"WAIT_FOR_RESPONSE", "WAIT_FOR_RESPONSE", "default", "", "tr_wait_wait"},
+        };
+        d.attributes = {
+            {std::string(attr::kAddress), std::int64_t{kUnsetAddr}, "", "MAC address; -2 = auto", {}},
+            {std::string(attr::kBssIdentifier), std::int64_t{kBssidNotUsed}, "", "BSS identifier; -1 = not used", {}},
+            {std::string(attr::kAccessPointFunctionality), std::int64_t{0}, "", "1 = this station is the AP", {}},
+            {std::string(attr::kPhysicalCharacteristics), std::string("Direct Sequence"), "", "PHY technology", {}},
+            {std::string(attr::kDataRate), 1'000'000.0, "bps", "data-frame rate", {}},
+            {std::string(attr::kRtsThreshold), std::int64_t{kDefaultRtsThresholdBytes}, "bytes",
+             "frames above this use RTS/CTS; 0 = never", {}},
+            {std::string(attr::kFragThreshold), std::int64_t{kDefaultFragThresholdBytes}, "bytes",
+             "MSDUs above this are fragmented", {}},
+            {std::string(attr::kShortRetryLimit), std::int64_t{kDefaultShortRetryLimit}, "", "", {}},
+            {std::string(attr::kLongRetryLimit), std::int64_t{kDefaultLongRetryLimit}, "", "", {}},
+            {std::string(attr::kRxPowerThreshold), kDefaultRxPowerThresholdDbm, "dBm",
+             "a reception below this is not decoded and does not signal carrier", {}},
+            {std::string(attr::kBufferSize), std::int64_t{0}, "bits", "higher-layer queue limit; 0 = unlimited", {}},
+            {std::string(attr::kApBeaconInterval), kDefaultBeaconInterval.seconds(), "s", "", {}},
+            {std::string(attr::kMaxReceiveLifetime), kDefaultMaxReceiveLifetime.seconds(), "s", "", {}},
+        };
+        d.intrpts.begsim = true;
+        return d;
+    }();
+    return def;
+}
+
+void WlanMac::bind(Binder& b) {
+    b.exec("init_enter", &WlanMac::init_enter);
+    b.exec("bss_init_enter", &WlanMac::bss_init_enter);
+    b.exec("idle_exit", &WlanMac::idle_exit);
+    b.exec("defer_enter", &WlanMac::defer_enter);
+    b.exec("defer_exit", &WlanMac::defer_exit);
+    b.exec("bkoff_needed_enter", &WlanMac::bkoff_needed_enter);
+    b.exec("backoff_enter", &WlanMac::backoff_enter);
+    b.exec("backoff_exit", &WlanMac::backoff_exit);
+    b.exec("transmit_enter", &WlanMac::transmit_enter);
+    b.exec("transmit_exit", &WlanMac::transmit_exit);
+    b.exec("frm_end_enter", &WlanMac::frm_end_enter);
+    b.exec("wait_response_exit", &WlanMac::wait_response_exit);
+
+    b.cond("c_frame_to_transmit", &WlanMac::c_frame_to_transmit);
+    b.cond("c_frame_and_idle", std::function<bool()>([this] { return c_frame_to_transmit() && c_medium_is_idle(); }));
+    b.cond("c_deference_off", &WlanMac::c_deference_off);
+    b.cond("c_perform_backoff", &WlanMac::c_perform_backoff);
+    b.cond("c_backoff_completed", &WlanMac::c_backoff_completed);
+    b.cond("c_backoff_frozen", std::function<bool()>([this] { return backoff_pending_ && receiver_busy_; }));
+    b.cond("c_transmission_complete", &WlanMac::c_transmission_complete);
+    b.cond("c_wait_for_frame", &WlanMac::c_wait_for_frame);
+    b.cond("c_response_done", &WlanMac::c_response_done);
+}
+
+// ---- INIT / BSS_INIT -------------------------------------------------------------------------
+
+void WlanMac::init_enter() {
+    self_ = op_id_self().value_or(process::kInvalidObjId);
+    node_ = module().node();
+    read_attributes();
+    register_statistics();
+    reset_cw();
+    rcv_idle_time_ = module().now();
+}
+
+void WlanMac::read_attributes() {
+    my_address_ = attr_int(self_, attr::kAddress, kUnsetAddr);
+    if (my_address_ == kUnsetAddr) my_address_ = static_cast<std::int64_t>(self_);
+    bss_id_ = attr_int(self_, attr::kBssIdentifier, kBssidNotUsed);
+    const bool ap = attr_int(self_, attr::kAccessPointFunctionality, 0) != 0;
+    role_ = ap ? BssRole::AccessPoint : (bss_id_ == kBssidNotUsed ? BssRole::AdHoc : BssRole::Station);
+    data_rate_ = attr_dbl(self_, attr::kDataRate, 1'000'000.0);
+    phy_ = phy_params(phy_from_string(attr_str(self_, attr::kPhysicalCharacteristics, "Direct Sequence")),
+                      data_rate_);
+    control_rate_ = phy_.min_mandatory_rate_bps;
+    // The channel rate the medium charges against. The transmitter channel is configured with
+    // the data rate, so that is the denominator of every charged size.
+    channel_rate_ = data_rate_;
+    rts_threshold_ = static_cast<std::uint64_t>(std::max<std::int64_t>(
+        0, attr_int(self_, attr::kRtsThreshold, static_cast<std::int64_t>(kDefaultRtsThresholdBytes))));
+    frag_threshold_ = static_cast<std::uint64_t>(std::max<std::int64_t>(
+        0, attr_int(self_, attr::kFragThreshold, static_cast<std::int64_t>(kDefaultFragThresholdBytes))));
+    short_retry_limit_ = static_cast<int>(attr_int(self_, attr::kShortRetryLimit, kDefaultShortRetryLimit));
+    long_retry_limit_ = static_cast<int>(attr_int(self_, attr::kLongRetryLimit, kDefaultLongRetryLimit));
+    // MEASURED (fact 7): the threshold is an attribute in dBm and the model converts it with
+    // 10^(dBm/10)/1000 before comparing it with the received-power statistic in W.
+    const double dbm = attr_dbl(self_, attr::kRxPowerThreshold, kDefaultRxPowerThresholdDbm);
+    rx_power_threshold_w_ = std::pow(10.0, dbm / 10.0) / 1000.0;
+    buffer_bits_ = static_cast<std::uint64_t>(std::max<std::int64_t>(0, attr_int(self_, attr::kBufferSize, 0)));
+    const double bi = attr_dbl(self_, attr::kApBeaconInterval, kDefaultBeaconInterval.seconds());
+    beacon_interval_ = SimTime::from_seconds(bi);
+    max_receive_lifetime_ =
+        SimTime::from_seconds(attr_dbl(self_, attr::kMaxReceiveLifetime, kDefaultMaxReceiveLifetime.seconds()));
+}
+
+void WlanMac::register_statistics() {
+    auto local = [](std::string_view n) { return op_stat_reg(n, process::kStatIndexNone, StatScope::Local); };
+    auto global = [](std::string_view n) { return op_stat_reg(n, process::kStatIndexNone, StatScope::Global); };
+    if (auto h = local(stat::kLoadBits)) load_bits_ = *h;
+    if (auto h = local(stat::kLoadPackets)) load_pk_ = *h;
+    if (auto h = local(stat::kThroughput)) throughput_ = *h;
+    if (auto h = local(stat::kDelay)) delay_ = *h;
+    if (auto h = local(stat::kMediaAccessDelay)) mac_delay_ = *h;
+    if (auto h = local(stat::kRetransmissionAttempts)) retrans_ = *h;
+    if (auto h = local(stat::kBackoffSlots)) backoff_stat_ = *h;
+    if (auto h = local(stat::kQueueSize)) queue_size_ = *h;
+    if (auto h = local(stat::kDataTrafficSentBits)) data_sent_bits_ = *h;
+    if (auto h = local(stat::kDataTrafficSentPackets)) data_sent_pk_ = *h;
+    if (auto h = local(stat::kDataTrafficRcvdBits)) data_rcvd_bits_ = *h;
+    if (auto h = local(stat::kDataTrafficRcvdPackets)) data_rcvd_pk_ = *h;
+    if (auto h = local(stat::kControlTrafficSentBits)) ctrl_sent_bits_ = *h;
+    if (auto h = local(stat::kControlTrafficSentPackets)) ctrl_sent_pk_ = *h;
+    if (auto h = local(stat::kControlTrafficRcvdBits)) ctrl_rcvd_bits_ = *h;
+    if (auto h = local(stat::kControlTrafficRcvdPackets)) ctrl_rcvd_pk_ = *h;
+    if (auto h = local(stat::kMgmtTrafficSentBits)) mgmt_sent_bits_ = *h;
+    if (auto h = local(stat::kMgmtTrafficSentPackets)) mgmt_sent_pk_ = *h;
+    if (auto h = local(stat::kMgmtTrafficRcvdBits)) mgmt_rcvd_bits_ = *h;
+    if (auto h = local(stat::kMgmtTrafficRcvdPackets)) mgmt_rcvd_pk_ = *h;
+    if (auto h = local(stat::kDroppedRetryBits)) drop_retry_bits_ = *h;
+    if (auto h = local(stat::kDroppedRetryPackets)) drop_retry_pk_ = *h;
+    if (auto h = local(stat::kDroppedOverflowBits)) drop_of_bits_ = *h;
+    if (auto h = local(stat::kDroppedOverflowPackets)) drop_of_pk_ = *h;
+    if (auto h = local(stat::kApConnectivity)) ap_conn_ = *h;
+    if (auto h = global(stat::kGlobalThroughput)) g_throughput_ = *h;
+    if (auto h = global(stat::kGlobalDelay)) g_delay_ = *h;
+    if (auto h = global(stat::kGlobalLoad)) g_load_ = *h;
+    if (auto h = global(stat::kGlobalMediaAccessDelay)) g_mac_delay_ = *h;
+    if (auto h = global(stat::kGlobalRetransmissionAttempts)) g_retrans_ = *h;
+    if (auto h = global(stat::kGlobalDroppedRetryBits)) g_drop_retry_ = *h;
+    if (auto h = global(stat::kGlobalDroppedOverflowBits)) g_drop_of_ = *h;
+    if (queue_size_.valid()) op_stat_write(queue_size_, 0.0);
+    if (ap_conn_.valid()) op_stat_write(ap_conn_, role_ == BssRole::AccessPoint ? 1.0 : 0.0);
+}
+
+void WlanMac::bss_init_enter() {
+    if (role_ == BssRole::AccessPoint && beacon_interval_.ps() > 0) {
+        // The first beacon goes out one interval into the run, as a target beacon transmit time.
+        if (auto h = op_intrpt_schedule_self(module().now() + beacon_interval_, kBeaconTime)) beacon_ev_ = *h;
+    }
+}
+
+// ---- medium state ----------------------------------------------------------------------------
+
+void WlanMac::note_medium_state() {
+    // MEASURED (fact 7): physical carrier sense is "the received-power statistic exceeds the
+    // reception power threshold". The statistic is written by the receiver at the PROPAGATED
+    // time, so a nearer station senses the carrier strictly earlier than a further one.
+    const auto v = op_stat_local_read(kInstatRxPower);
+    if (!v) return;
+    const bool busy = *v > rx_power_threshold_w_;
+    if (busy == receiver_busy_) return;
+    receiver_busy_ = busy;
+    if (!busy) rcv_idle_time_ = module().now();
+}
+
+bool WlanMac::medium_idle_now() const {
+    if (receiver_busy_) return false;
+    const SimTime now = module().now();
+    const SimTime space = (response_to_send_ != FrameType::None)
+                              ? phy_.sifs
+                              : (wait_eifs_ ? eifs(phy_) : phy_.difs());
+    if (now + kPrecisionRecovery < rcv_idle_time_ + space) return false;
+    // The NAV is an absolute time and the station must also wait an interframe space after it.
+    if (now + kPrecisionRecovery < nav_ + phy_.difs()) return false;
+    return true;
+}
+
+SimTime WlanMac::deference_target() const {
+    const SimTime space = (response_to_send_ != FrameType::None)
+                              ? phy_.sifs
+                              : (wait_eifs_ ? eifs(phy_) : phy_.difs());
+    SimTime t = rcv_idle_time_ + space;
+    const SimTime nav_target = nav_ + phy_.difs();
+    if (nav_target > t) t = nav_target;
+    const SimTime now = module().now();
+    return t < now ? now : t;
+}
+
+void WlanMac::schedule_deference() {
+    cancel_deference();
+    if (receiver_busy_ && response_to_send_ != FrameType::Ack && response_to_send_ != FrameType::Cts) {
+        // Nothing to wait for yet: the deference clock restarts when the medium goes idle.
+        return;
+    }
+    const SimTime t = deference_target();
+    if (auto h = op_intrpt_schedule_self(t, kDeferenceOff)) defer_ev_ = *h;
+}
+
+void WlanMac::cancel_deference() {
+    if (op_ev_valid(defer_ev_)) (void)op_ev_cancel(defer_ev_);
+    defer_ev_ = Evhandle{};
+}
+
+// ---- common interrupt handling ---------------------------------------------------------------
+
+void WlanMac::handle_common_interrupt() {
+    const auto type = op_intrpt_type();
+    if (!type) return;
+    switch (*type) {
+        case IntrptType::Stat: {
+            const int index = op_intrpt_stat().value_or(-1);
+            if (index == kInstatRxPower) {
+                const bool was = receiver_busy_;
+                note_medium_state();
+                if (!was && receiver_busy_) {
+                    // The medium just went busy: a running backoff freezes.
+                    if (backoff_pending_) freeze_backoff();
+                } else if (was && !receiver_busy_) {
+                    schedule_deference();
+                }
+            } else if (index == kInstatTxBusy) {
+                const double v = op_stat_local_read(kInstatTxBusy).value_or(0.0);
+                const bool busy = v > 0.5;
+                if (tx_busy_ && !busy) tx_complete_seen_ = true;
+                tx_busy_ = busy;
+            }
+            break;
+        }
+        case IntrptType::Stream: {
+            const int strm = op_intrpt_strm().value_or(-1);
+            if (strm == kStrmFromHigher)
+                accept_from_higher();
+            else if (strm == kStrmFromPhy)
+                accept_from_phy();
+            break;
+        }
+        case IntrptType::Self: {
+            switch (op_intrpt_code().value_or(-1)) {
+                case kBeaconTime:
+                    sending_beacon_ = true;
+                    if (role_ == BssRole::AccessPoint && beacon_interval_.ps() > 0)
+                        if (auto h = op_intrpt_schedule_self(module().now() + beacon_interval_, kBeaconTime))
+                            beacon_ev_ = *h;
+                    break;
+                case kNavReset:
+                    nav_ = module().now();
+                    break;
+                default:
+                    break;
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+// ---- the higher layer ------------------------------------------------------------------------
+
+void WlanMac::accept_from_higher() {
+    auto got = op_pk_get(kStrmFromHigher);
+    if (!got) return;
+    packet::Packet body = std::move(*got);
+    const std::uint64_t bits = body.size_bits();
+
+    // MEASURED (fact 12): Load is written when the frame arrives from the higher layer, as the
+    // value followed immediately by 0.0, so a time-average reduction sees an impulse and not a
+    // level that is held for ever.
+    write_load(bits);
+
+    std::int64_t dest = kBroadcastAddr;
+    int protocol = -1;
+    if (const auto& in = intrpt(); in.ici) {
+        if (auto v = op_ici_attr_get_int64(*in.ici, "dest_addr")) dest = *v;
+        if (auto v = op_ici_attr_get_int64(*in.ici, "protocol_type")) protocol = static_cast<int>(*v);
+    }
+    (void)protocol;
+
+    if (buffer_bits_ != 0) {
+        std::uint64_t queued = 0;
+        for (const Msdu& m : hld_) queued += m.bits;
+        if (queued + bits > buffer_bits_) {
+            ++dropped_overflow_;
+            if (drop_of_bits_.valid()) {
+                op_stat_write(drop_of_bits_, static_cast<double>(bits));
+                op_stat_write(drop_of_bits_, 0.0);
+            }
+            if (drop_of_pk_.valid()) {
+                op_stat_write(drop_of_pk_, 1.0);
+                op_stat_write(drop_of_pk_, 0.0);
+            }
+            if (g_drop_of_.valid()) {
+                op_stat_write(g_drop_of_, static_cast<double>(bits));
+                op_stat_write(g_drop_of_, 0.0);
+            }
+            op_pk_destroy(body);
+            return;
+        }
+    }
+
+    Msdu m;
+    // MEASURED (fact 13): the end-to-end Delay statistic is `now - the packet's stamp time`, so
+    // the clock starts when the MAC takes the MSDU in.
+    (void)op_pk_stamp(body);
+    m.body = std::move(body);
+    m.dest = dest;
+    m.arrival = module().now();
+    m.bits = bits;
+    m.id = ++msdu_counter_;
+    hld_.push_back(std::move(m));
+    if (queue_size_.valid()) op_stat_write(queue_size_, static_cast<double>(hld_.size()));
+}
+
+void WlanMac::write_load(std::uint64_t bits) {
+    if (load_pk_.valid()) {
+        op_stat_write(load_pk_, 1.0);
+        op_stat_write(load_pk_, 0.0);
+    }
+    if (load_bits_.valid()) {
+        op_stat_write(load_bits_, static_cast<double>(bits));
+        op_stat_write(load_bits_, 0.0);
+    }
+    if (g_load_.valid()) {
+        op_stat_write(g_load_, static_cast<double>(bits));
+        op_stat_write(g_load_, 0.0);
+    }
+}
+
+// ---- reception -------------------------------------------------------------------------------
+
+void WlanMac::accept_from_phy() {
+    auto got = op_pk_get(kStrmFromPhy);
+    if (!got) return;
+    packet::Packet pk = std::move(*got);
+    ++frames_received_;
+    const std::string name = pk.format() ? pk.format()->name() : std::string{};
+    const bool control = name == fmt_name::kWlanControl;
+    const auto type_v = control ? pk.get_uint(cfd::kType) : pk.get_uint(fd::kType);
+    const auto type = static_cast<FrameType>(type_v.value_or(static_cast<std::uint64_t>(FrameType::None)));
+    note_rcvd(type, pk.size_bits());
+    if (control)
+        process_control_frame(pk, type);
+    else
+        process_data_frame(pk, type);
+}
+
+void WlanMac::process_control_frame(packet::Packet& pk, FrameType type) {
+    const std::int64_t rx_addr = pk.get_int(cfd::kRxAddr).value_or(kUnsetAddr);
+    const std::int64_t tx_addr = pk.get_int(cfd::kTxAddr).value_or(kUnsetAddr);
+    const SimTime dur = from_duration_us(pk.get_uint(cfd::kDuration).value_or(0));
+    const SimTime now = module().now();
+
+    if (rx_addr != my_address_) {
+        // Virtual carrier sense: a frame for somebody else still reserves the medium.
+        const SimTime until = now + dur;
+        if (until > nav_) nav_ = until;
+        if (type == FrameType::Rts) {
+            // 802.11 9.2.5.4: a NAV set from an RTS is released if no frame follows, so that a
+            // station that could not hear the CTS does not stay silent for the whole reservation.
+            if (op_ev_valid(nav_ev_)) (void)op_ev_cancel(nav_ev_);
+            const SimTime reset = now + phy_.sifs + SimTime::from_ps(phy_.slot_time.ps() * 2) +
+                                  air_time(phy_, kCtsBits, control_rate_, true);
+            if (auto h = op_intrpt_schedule_self(reset, kNavReset)) nav_ev_ = *h;
+        }
+        op_pk_destroy(pk);
+        return;
+    }
+
+    switch (type) {
+        case FrameType::Rts:
+            // Answer with a CTS after SIFS, reserving the rest of the exchange.
+            response_to_send_ = FrameType::Cts;
+            response_to_ = tx_addr;
+            response_rate_ = control_rate_;
+            // The CTS carries the RTS's reservation less the SIFS and the CTS itself.
+            nav_ = now;  // our own reservation, not somebody else's
+            {
+                const SimTime rest = dur - phy_.sifs - air_time(phy_, kCtsBits, control_rate_, true);
+                response_to_send_ = FrameType::Cts;
+                cts_duration_ = rest.ps() > 0 ? rest : SimTime{};
+            }
+            break;
+        case FrameType::Cts:
+            if (rts_in_flight_ && expected_ == FrameType::Cts) {
+                expected_ = FrameType::None;
+                rts_in_flight_ = false;
+                if (op_ev_valid(timeout_ev_)) (void)op_ev_cancel(timeout_ev_);
+                timeout_ev_ = Evhandle{};
+                // The data frame follows after SIFS without a new backoff.
+                rcv_idle_time_ = now;
+                cts_received_ = true;
+            }
+            break;
+        case FrameType::Ack:
+            if (expected_ == FrameType::Ack) {
+                expected_ = FrameType::None;
+                if (op_ev_valid(timeout_ev_)) (void)op_ev_cancel(timeout_ev_);
+                timeout_ev_ = Evhandle{};
+                ack_received_ = true;
+            }
+            break;
+        default:
+            break;
+    }
+    op_pk_destroy(pk);
+}
+
+void WlanMac::process_data_frame(packet::Packet& pk, FrameType type) {
+    const std::int64_t a1 = pk.get_int(fd::kAddress1).value_or(kUnsetAddr);
+    const std::int64_t a2 = pk.get_int(fd::kAddress2).value_or(kUnsetAddr);
+    const std::int64_t a3 = pk.get_int(fd::kAddress3).value_or(kUnsetAddr);
+    const SimTime now = module().now();
+
+    if (type == FrameType::Beacon) {
+        const std::int64_t bss = a3;
+        if (role_ == BssRole::Station && bss == bss_id_ && ap_address_ != a2) {
+            ap_address_ = a2;
+            if (ap_conn_.valid()) op_stat_write(ap_conn_, 1.0);
+            sending_association_ = true;
+        }
+        op_pk_destroy(pk);
+        return;
+    }
+
+    if (type == FrameType::Action) {
+        // The association minimum: an access point records the station.
+        if (role_ == BssRole::AccessPoint && a1 == my_address_) associated_stations_[a2] = true;
+        op_pk_destroy(pk);
+        return;
+    }
+
+    const bool for_us = a1 == my_address_;
+    const bool broadcast = a1 == kBroadcastAddr;
+    if (!for_us && !broadcast) {
+        const SimTime until = now + from_duration_us(pk.get_uint(fd::kDuration).value_or(0));
+        if (until > nav_) nav_ = until;
+        op_pk_destroy(pk);
+        return;
+    }
+
+    // An addressed (not broadcast) data frame is acknowledged after SIFS.
+    if (for_us) {
+        response_to_send_ = FrameType::Ack;
+        response_to_ = a2;
+        response_rate_ = control_rate_;
+    }
+
+    const std::uint32_t seq = static_cast<std::uint32_t>(pk.get_uint(fd::kSequenceControl).value_or(0));
+    const auto prev = last_seq_.find(a2);
+    const bool duplicate = prev != last_seq_.end() && prev->second == seq;
+    last_seq_[a2] = seq;
+    if (duplicate) {
+        op_pk_destroy(pk);
+        return;
+    }
+
+    const bool more_frag = pk.get_uint(fd::kMoreFrag).value_or(0) != 0;
+    auto body = pk.get_packet(fd::kFrameBody);
+    const SimTime arrival = SimTime::from_seconds(pk.get_double(fd::kArrivalTime).value_or(0.0));
+    const std::uint64_t msdu_bits = pk.get_uint(fd::kMsduBits).value_or(0);
+    const std::uint64_t msdu_id = pk.get_uint(fd::kMsduId).value_or(0);
+
+    if (body) {
+        if (more_frag || !reassembly_[a2].empty()) {
+            auto& buf = reassembly_[a2];
+            buf.push_back(std::move(*body));
+            if (!more_frag) {
+                // The whole MSDU has arrived; the first fragment carries the original packet.
+                packet::Packet whole = std::move(buf.front());
+                for (std::size_t i = 1; i < buf.size(); ++i) op_pk_destroy(buf[i]);
+                buf.clear();
+                reassembly_.erase(a2);
+                whole.set_abstract_size(std::nullopt);
+                deliver_to_higher(std::move(whole), arrival, msdu_bits);
+            }
+        } else {
+            deliver_to_higher(std::move(*body), arrival, msdu_bits);
+        }
+    }
+    (void)msdu_id;
+
+    // An access point relays a frame whose final destination is another station of its BSS.
+    if (role_ == BssRole::AccessPoint && for_us && a3 != my_address_ && a3 != kUnsetAddr &&
+        associated_stations_.count(a3) != 0) {
+        relay_pending_.push_back(a3);
+    }
+    op_pk_destroy(pk);
+}
+
+void WlanMac::deliver_to_higher(packet::Packet body, SimTime arrival, std::uint64_t bits) {
+    const SimTime now = module().now();
+    const std::uint64_t n = bits != 0 ? bits : body.size_bits();
+    ++msdus_delivered_;
+    bits_delivered_ += n;
+    // MEASURED (fact 12/13): Throughput is the bits handed to the higher layer, written as the
+    // value then 0.0; Delay is now - the stamp the sending MAC put on the packet.
+    if (throughput_.valid()) {
+        op_stat_write(throughput_, static_cast<double>(n));
+        op_stat_write(throughput_, 0.0);
+    }
+    if (g_throughput_.valid()) {
+        op_stat_write(g_throughput_, static_cast<double>(n));
+        op_stat_write(g_throughput_, 0.0);
+    }
+    SimTime stamped = arrival;
+    if (auto st = op_pk_stamp_time_get(body)) stamped = *st;
+    const double d = (now - stamped).seconds();
+    if (delay_.valid()) op_stat_write(delay_, d);
+    if (g_delay_.valid()) op_stat_write(g_delay_, d);
+
+    if (auto ici = op_ici_create(ici_name::kEthMacInd)) {
+        (void)op_ici_attr_set_int64(*ici, "dest_addr", my_address_);
+        (void)op_ici_attr_set_int64(*ici, "src_addr", kBroadcastAddr);
+        (void)op_ici_attr_set_int32(*ici, "protocol_type", 0);
+        (void)op_ici_install(std::move(*ici));
+    }
+    (void)op_pk_send(std::move(body), kStrmToHigher);
+    (void)op_ici_install(std::nullopt);
+}
+
+void WlanMac::note_sent(FrameType t, std::uint64_t bits) {
+    auto pair = [bits](Stathandle& b, Stathandle& p) {
+        if (b.valid()) {
+            op_stat_write(b, static_cast<double>(bits));
+            op_stat_write(b, 0.0);
+        }
+        if (p.valid()) {
+            op_stat_write(p, 1.0);
+            op_stat_write(p, 0.0);
+        }
+    };
+    if (is_control(t))
+        pair(ctrl_sent_bits_, ctrl_sent_pk_);
+    else if (is_management(t))
+        pair(mgmt_sent_bits_, mgmt_sent_pk_);
+    else
+        pair(data_sent_bits_, data_sent_pk_);
+}
+
+void WlanMac::note_rcvd(FrameType t, std::uint64_t bits) {
+    auto pair = [bits](Stathandle& b, Stathandle& p) {
+        if (b.valid()) {
+            op_stat_write(b, static_cast<double>(bits));
+            op_stat_write(b, 0.0);
+        }
+        if (p.valid()) {
+            op_stat_write(p, 1.0);
+            op_stat_write(p, 0.0);
+        }
+    };
+    if (is_control(t))
+        pair(ctrl_rcvd_bits_, ctrl_rcvd_pk_);
+    else if (is_management(t))
+        pair(mgmt_rcvd_bits_, mgmt_rcvd_pk_);
+    else
+        pair(data_rcvd_bits_, data_rcvd_pk_);
+}
+
+// ---- states ----------------------------------------------------------------------------------
+
+void WlanMac::idle_exit() { handle_common_interrupt(); }
+
+void WlanMac::defer_enter() { schedule_deference(); }
+
+void WlanMac::defer_exit() { handle_common_interrupt(); }
+
+void WlanMac::bkoff_needed_enter() {
+    // MEASURED: a response (ACK or CTS) never backs off, and neither does the first attempt at a
+    // frame that found the medium idle for a DIFS. A backoff is needed when the medium was busy
+    // when we wanted to send, after any failure, and after a successful transmission (the
+    // post-transmission contention window).
+    if (response_to_send_ != FrameType::None) {
+        need_backoff_ = false;
+        return;
+    }
+    if (cts_received_) {
+        // The data frame of an RTS/CTS exchange follows the CTS after SIFS, with no backoff.
+        need_backoff_ = false;
+        return;
+    }
+    need_backoff_ = need_backoff_ || short_retry_count_ + long_retry_count_ > 0;
+}
+
+void WlanMac::backoff_enter() { start_backoff(backoff_slots_ == kBackoffSlotsUnset); }
+
+void WlanMac::backoff_exit() { handle_common_interrupt(); }
+
+void WlanMac::start_backoff(bool fresh) {
+    const SimTime now = module().now();
+    if (fresh) {
+        // MEASURED (fact 14): the slot count is floor(uniform(cw + 1)), i.e. a uniform integer in
+        // [0, cw], drawn from the process's own stream; the drawn value is what the
+        // `Backoff Slots (slots)` statistic records.
+        const double limit = static_cast<double>(cw_) + 1.0;
+        const double u = op_dist_uniform(limit).value_or(0.0);
+        backoff_slots_ = std::floor(u);
+        if (backoff_slots_ < 0.0) backoff_slots_ = 0.0;
+        drawn_backoffs_.push_back(backoff_slots_);
+        if (backoff_stat_.valid()) op_stat_write(backoff_stat_, backoff_slots_);
+    }
+    backoff_target_ = now + SimTime::from_ps(static_cast<std::int64_t>(backoff_slots_) * phy_.slot_time.ps());
+    backoff_pending_ = true;
+    if (auto h = op_intrpt_schedule_self(backoff_target_, kBackoffElapsed)) backoff_ev_ = *h;
+}
+
+void WlanMac::freeze_backoff() {
+    if (!backoff_pending_) return;
+    const SimTime now = module().now();
+    if (op_ev_valid(backoff_ev_)) (void)op_ev_cancel(backoff_ev_);
+    backoff_ev_ = Evhandle{};
+    backoff_pending_ = false;
+    // MEASURED (fact 14): the slots that remain are ceil((target - now) / slot_time): a partly
+    // elapsed slot is kept whole, so the station never gains time from a freeze.
+    const std::int64_t rem_ps = backoff_target_.ps() - now.ps();
+    if (rem_ps <= 0) {
+        backoff_slots_ = 0.0;
+        return;
+    }
+    backoff_slots_ = std::ceil(static_cast<double>(rem_ps) / static_cast<double>(phy_.slot_time.ps()));
+}
+
+void WlanMac::reset_cw() { cw_ = phy_.cw_min; }
+
+void WlanMac::grow_cw() {
+    const int next = cw_ * 2 + 1;
+    cw_ = next > phy_.cw_max ? phy_.cw_max : next;
+}
+
+void WlanMac::transmit_enter() {
+    const SimTime now = module().now();
+    cancel_deference();
+    backoff_pending_ = false;
+    backoff_slots_ = kBackoffSlotsUnset;
+
+    // A pending response has absolute priority: it is why we deferred only a SIFS.
+    if (response_to_send_ != FrameType::None) {
+        const FrameType t = response_to_send_;
+        response_to_send_ = FrameType::None;
+        SimTime dur{};
+        if (t == FrameType::Cts) {
+            dur = cts_duration_;
+            ++cts_sent_;
+        } else {
+            ++acks_sent_;
+        }
+        packet::Packet pk = build_control_frame(t, response_to_, dur);
+        const std::uint64_t bits = t == FrameType::Cts ? kCtsBits : kAckBits;
+        sending_response_ = true;
+        send_frame(std::move(pk), true, bits, 0, control_rate_);
+        note_sent(t, bits);
+        return;
+    }
+
+    if (sending_beacon_) {
+        sending_beacon_ = false;
+        packet::Packet pk = build_beacon();
+        ++beacons_sent_;
+        const std::uint64_t bits = kDataHeaderBits + kBeaconDsParamSetBits + kBeaconSupportedRatesBits;
+        send_frame(std::move(pk), false, bits, 0, control_rate_);
+        note_sent(FrameType::Beacon, bits);
+        return;
+    }
+
+    if (sending_association_) {
+        sending_association_ = false;
+        packet::Packet pk = build_association();
+        const std::uint64_t bits = kDataHeaderBits + 8;
+        send_frame(std::move(pk), false, bits, 0, control_rate_);
+        note_sent(FrameType::Action, bits);
+        return;
+    }
+
+    if (!current_) prepare_next_frame();
+    if (!current_ || fragments_.empty()) return;
+
+    const std::uint64_t body_bits = frag_bits_[frag_index_];
+    const std::uint64_t mac_bits = kDataHeaderBits + body_bits;
+    const bool more_frag = frag_index_ + 1 < fragments_.size();
+    const std::uint64_t next_bits =
+        more_frag ? kDataHeaderBits + frag_bits_[frag_index_ + 1] : 0;
+
+    // RTS/CTS: the threshold is on the MAC frame's octets. 0 means never. Broadcast frames are
+    // never protected, because there is nobody to send the CTS.
+    const bool want_rts = rts_threshold_ > 0 && bytes_of(mac_bits) > rts_threshold_ &&
+                          current_->dest != kBroadcastAddr && !cts_received_;
+    if (want_rts && !rts_in_flight_) {
+        const SimTime dur = rts_duration(mac_bits, more_frag, next_bits);
+        packet::Packet pk = build_control_frame(FrameType::Rts, current_->dest, dur);
+        rts_in_flight_ = true;
+        expected_ = FrameType::Cts;
+        ++rts_sent_;
+        send_frame(std::move(pk), true, kRtsBits, 0, control_rate_);
+        note_sent(FrameType::Rts, kRtsBits);
+        return;
+    }
+
+    cts_received_ = false;
+    const std::int64_t immediate = (role_ == BssRole::Station && ap_address_ != kApUnconnected &&
+                                    current_->dest != kBroadcastAddr)
+                                       ? ap_address_
+                                       : current_->dest;
+    const SimTime dur = current_->dest == kBroadcastAddr ? SimTime{} : data_duration(more_frag, next_bits);
+    packet::Packet pk = build_data_frame(fragments_[frag_index_], immediate, current_->dest, more_frag,
+                                         static_cast<int>(frag_index_), short_retry_count_ + long_retry_count_ > 0,
+                                         dur);
+
+    // MEASURED (fact 15): the media access delay is recorded when the FIRST fragment starts its
+    // FIRST transmission, i.e. the time from the MSDU being handed to the DCF to the moment it
+    // reaches the air. It is written once per MSDU, not once per attempt.
+    if (frag_index_ == 0 && !media_access_measured_) {
+        media_access_measured_ = true;
+        const double md = (now - current_->arrival).seconds();
+        if (mac_delay_.valid()) op_stat_write(mac_delay_, md);
+        if (g_mac_delay_.valid()) op_stat_write(g_mac_delay_, md);
+    }
+
+    expected_ = current_->dest == kBroadcastAddr ? FrameType::None : FrameType::Ack;
+    ++fragments_sent_;
+    send_frame(std::move(pk), false, mac_bits, body_bits, data_rate_);
+    note_sent(FrameType::Data, mac_bits);
+}
+
+void WlanMac::transmit_exit() { handle_common_interrupt(); }
+
+void WlanMac::send_frame(packet::Packet pk, bool control, std::uint64_t mac_bits,
+                         std::uint64_t payload_bits, double rate) {
+    charge_air_time(pk, phy_, mac_bits, payload_bits, rate, channel_rate_, control);
+    tx_busy_ = true;
+    tx_complete_seen_ = false;
+    ++frames_sent_;
+    (void)op_pk_send(std::move(pk), kStrmToPhy);
+}
+
+void WlanMac::prepare_next_frame() {
+    if (hld_.empty()) return;
+    current_ = std::move(hld_.front());
+    hld_.pop_front();
+    if (queue_size_.valid()) op_stat_write(queue_size_, static_cast<double>(hld_.size()));
+    current_seq_ = seq_counter_;
+    seq_counter_ = (seq_counter_ + 1) % kSeqNumWrap;
+    short_retry_count_ = 0;
+    long_retry_count_ = 0;
+    frag_index_ = 0;
+    media_access_measured_ = false;
+    reset_cw();
+    fragment_current();
+}
+
+void WlanMac::fragment_current() {
+    fragments_.clear();
+    frag_bits_.clear();
+    if (!current_) return;
+    const std::uint64_t total = current_->bits;
+    const std::uint64_t limit_bits = frag_threshold_ * 8;
+    // The threshold is on the MAC frame, header included, so the body limit is the threshold
+    // less the header. A threshold at or below the header means "do not fragment".
+    const std::uint64_t body_limit =
+        (limit_bits > kDataHeaderBits) ? (limit_bits - kDataHeaderBits) : 0;
+    if (body_limit == 0 || total <= body_limit) {
+        fragments_.push_back(current_->body);
+        frag_bits_.push_back(total);
+        return;
+    }
+    // The first fragment carries the real packet (so the receiver can reassemble by keeping it);
+    // the others are placeholders of the right size, which is what matters for the air time.
+    std::uint64_t left = total;
+    bool first = true;
+    while (left > 0) {
+        const std::uint64_t take = std::min(left, body_limit);
+        packet::Packet frag = current_->body;
+        if (!first) {
+            frag = current_->body.clone(module().network().packet_ids(module().partition()));
+        }
+        frag.set_abstract_size(take);
+        fragments_.push_back(std::move(frag));
+        frag_bits_.push_back(take);
+        left -= take;
+        first = false;
+    }
+}
+
+packet::Packet WlanMac::build_data_frame(const packet::Packet& body, std::int64_t dest,
+                                         std::int64_t final_dest, bool more_frag, int frag_number,
+                                         bool retry, SimTime duration) {
+    auto fmt = module().network().formats().find(fmt_name::kWlanMac);
+    packet::Packet pk = packet::Packet::create(module().network().packet_ids(module().partition()),
+                                               module().now(), fmt);
+    (void)pk.set_uint(fd::kPlcp, kPlcpOverheadBits);
+    (void)pk.set_uint(fd::kType, static_cast<std::uint64_t>(FrameType::Data));
+    (void)pk.set_uint(fd::kToDs, role_ == BssRole::Station ? 1u : 0u);
+    (void)pk.set_uint(fd::kFromDs, role_ == BssRole::AccessPoint ? 1u : 0u);
+    (void)pk.set_uint(fd::kMoreFrag, more_frag ? 1u : 0u);
+    (void)pk.set_uint(fd::kRetry, retry ? 1u : 0u);
+    (void)pk.set_uint(fd::kDuration, duration_us(duration));
+    (void)pk.set_int(fd::kAddress1, dest);
+    (void)pk.set_int(fd::kAddress2, my_address_);
+    (void)pk.set_int(fd::kAddress3, final_dest);
+    (void)pk.set_uint(fd::kSequenceControl,
+                      (static_cast<std::uint64_t>(current_seq_) << kFragNumBits) |
+                          (static_cast<std::uint64_t>(frag_number) & kFragNumMask));
+    (void)pk.set_uint(fd::kMsduId, current_ ? current_->id : 0);
+    (void)pk.set_uint(fd::kMsduBits, current_ ? current_->bits : 0);
+    (void)pk.set_double(fd::kArrivalTime, current_ ? current_->arrival.seconds() : 0.0);
+    (void)pk.set_packet(fd::kFrameBody, body);
+    return pk;
+}
+
+packet::Packet WlanMac::build_control_frame(FrameType type, std::int64_t rx_addr, SimTime duration) {
+    auto fmt = module().network().formats().find(fmt_name::kWlanControl);
+    packet::Packet pk = packet::Packet::create(module().network().packet_ids(module().partition()),
+                                               module().now(), fmt);
+    (void)pk.set_uint(cfd::kPlcp, kPlcpOverheadBits);
+    (void)pk.set_uint(cfd::kType, static_cast<std::uint64_t>(type));
+    (void)pk.set_uint(cfd::kDuration, duration_us(duration));
+    (void)pk.set_int(cfd::kRxAddr, rx_addr);
+    (void)pk.set_int(cfd::kTxAddr, my_address_);
+    return pk;
+}
+
+packet::Packet WlanMac::build_beacon() {
+    auto fmt = module().network().formats().find(fmt_name::kWlanMac);
+    packet::Packet pk = packet::Packet::create(module().network().packet_ids(module().partition()),
+                                               module().now(), fmt);
+    (void)pk.set_uint(fd::kPlcp, kPlcpOverheadBits);
+    (void)pk.set_uint(fd::kType, static_cast<std::uint64_t>(FrameType::Beacon));
+    (void)pk.set_int(fd::kAddress1, kBroadcastAddr);
+    (void)pk.set_int(fd::kAddress2, my_address_);
+    (void)pk.set_int(fd::kAddress3, bss_id_);
+    (void)pk.set_double(fd::kBeaconTimestamp, module().now().seconds());
+    (void)pk.set_double(fd::kBeaconInterval, beacon_interval_.seconds());
+    return pk;
+}
+
+packet::Packet WlanMac::build_association() {
+    auto fmt = module().network().formats().find(fmt_name::kWlanMac);
+    packet::Packet pk = packet::Packet::create(module().network().packet_ids(module().partition()),
+                                               module().now(), fmt);
+    (void)pk.set_uint(fd::kPlcp, kPlcpOverheadBits);
+    (void)pk.set_uint(fd::kType, static_cast<std::uint64_t>(FrameType::Action));
+    (void)pk.set_uint(fd::kAccept, static_cast<std::uint64_t>(kAssociationBit));
+    (void)pk.set_int(fd::kAddress1, ap_address_);
+    (void)pk.set_int(fd::kAddress2, my_address_);
+    (void)pk.set_int(fd::kAddress3, bss_id_);
+    return pk;
+}
+
+// ---- frame end and responses -----------------------------------------------------------------
+
+void WlanMac::frm_end_enter() {
+    tx_complete_seen_ = false;
+    if (sending_response_) {
+        sending_response_ = false;
+        return;
+    }
+    if (expected_ != FrameType::None) {
+        const SimTime t = module().now() + (expected_ == FrameType::Cts ? cts_timeout() : ack_timeout());
+        if (auto h = op_intrpt_schedule_self(t, kFrameTimeout)) timeout_ev_ = *h;
+        return;
+    }
+    // A broadcast frame is never acknowledged: it is done the moment it has left.
+    if (current_ && expected_ == FrameType::None && current_->dest == kBroadcastAddr) {
+        if (frag_index_ + 1 < fragments_.size()) {
+            ++frag_index_;
+        } else {
+            on_success();
+        }
+    }
+}
+
+void WlanMac::wait_response_exit() {
+    handle_common_interrupt();
+    if (op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Self &&
+        op_intrpt_code().value_or(-1) == kFrameTimeout) {
+        timeout_ev_ = Evhandle{};
+        const bool was_rts = rts_in_flight_;
+        rts_in_flight_ = false;
+        expected_ = FrameType::None;
+        on_failure(was_rts);
+        return;
+    }
+    if (ack_received_) {
+        ack_received_ = false;
+        if (frag_index_ + 1 < fragments_.size()) {
+            ++frag_index_;
+            // The next fragment follows after SIFS without a new backoff: 802.11 9.2.5.5.
+            short_retry_count_ = 0;
+            rcv_idle_time_ = module().now();
+            need_backoff_ = false;
+        } else {
+            on_success();
+        }
+    }
+}
+
+void WlanMac::on_success() {
+    // MEASURED (fact 16): Retransmission Attempts is written on success, as the number of
+    // retries the frame needed (short + long), so 0 for a frame that got through first time.
+    const double attempts = static_cast<double>(short_retry_count_ + long_retry_count_);
+    if (retrans_.valid()) op_stat_write(retrans_, attempts);
+    if (g_retrans_.valid()) op_stat_write(g_retrans_, attempts);
+    if (current_) {
+        for (std::size_t i = 1; i < fragments_.size(); ++i) op_pk_destroy(fragments_[i]);
+    }
+    fragments_.clear();
+    frag_bits_.clear();
+    frag_index_ = 0;
+    current_.reset();
+    short_retry_count_ = 0;
+    long_retry_count_ = 0;
+    expected_ = FrameType::None;
+    cts_received_ = false;
+    reset_cw();
+    // The post-transmission contention window: the next frame contends again.
+    need_backoff_ = true;
+}
+
+void WlanMac::on_failure(bool short_frame) {
+    ++retry_events_;
+    if (short_frame)
+        ++short_retry_count_;
+    else
+        ++long_retry_count_;
+    cts_received_ = false;
+    // MEASURED (fact 17): the frame is discarded when either counter reaches its limit.
+    if (short_retry_count_ >= short_retry_limit_ || long_retry_count_ >= long_retry_limit_) {
+        drop_current(true);
+        return;
+    }
+    grow_cw();
+    need_backoff_ = true;
+    backoff_slots_ = kBackoffSlotsUnset;
+}
+
+void WlanMac::drop_current(bool retry_limit) {
+    const std::uint64_t bits = current_ ? current_->bits : 0;
+    if (retry_limit) {
+        ++dropped_retry_;
+        if (drop_retry_bits_.valid()) {
+            op_stat_write(drop_retry_bits_, static_cast<double>(bits));
+            op_stat_write(drop_retry_bits_, 0.0);
+        }
+        if (drop_retry_pk_.valid()) {
+            op_stat_write(drop_retry_pk_, 1.0);
+            op_stat_write(drop_retry_pk_, 0.0);
+        }
+        if (g_drop_retry_.valid()) {
+            op_stat_write(g_drop_retry_, static_cast<double>(bits));
+            op_stat_write(g_drop_retry_, 0.0);
+        }
+    }
+    for (packet::Packet& f : fragments_) op_pk_destroy(f);
+    fragments_.clear();
+    frag_bits_.clear();
+    frag_index_ = 0;
+    current_.reset();
+    short_retry_count_ = 0;
+    long_retry_count_ = 0;
+    expected_ = FrameType::None;
+    reset_cw();
+    need_backoff_ = true;
+}
+
+// ---- timing ----------------------------------------------------------------------------------
+
+SimTime WlanMac::ack_timeout() const {
+    return phy_.sifs + phy_.slot_time + air_time(phy_, kAckBits, control_rate_, true);
+}
+
+SimTime WlanMac::cts_timeout() const {
+    return phy_.sifs + phy_.slot_time + air_time(phy_, kCtsBits, control_rate_, true);
+}
+
+SimTime WlanMac::data_duration(bool more_frag, std::uint64_t next_frag_mac_bits) const {
+    SimTime d = phy_.sifs + air_time(phy_, kAckBits, control_rate_, true);
+    if (more_frag)
+        d = d + phy_.sifs + air_time(phy_, next_frag_mac_bits, data_rate_, false) + phy_.sifs +
+            air_time(phy_, kAckBits, control_rate_, true);
+    return d;
+}
+
+SimTime WlanMac::rts_duration(std::uint64_t data_mac_bits, bool more_frag,
+                              std::uint64_t next_frag_mac_bits) const {
+    return phy_.sifs + air_time(phy_, kCtsBits, control_rate_, true) + phy_.sifs +
+           air_time(phy_, data_mac_bits, data_rate_, false) + data_duration(more_frag, next_frag_mac_bits);
+}
+
+// ---- conditions ------------------------------------------------------------------------------
+
+bool WlanMac::c_frame_to_transmit() const {
+    return response_to_send_ != FrameType::None || sending_beacon_ || sending_association_ ||
+           current_.has_value() || !hld_.empty() || !relay_pending_.empty();
+}
+
+bool WlanMac::c_medium_is_idle() const { return medium_idle_now(); }
+
+bool WlanMac::c_deference_off() const {
+    const auto type = op_intrpt_type();
+    if (!type || *type != IntrptType::Self) return false;
+    const int code = op_intrpt_code().value_or(-1);
+    if (code != kDeferenceOff && code != kNavReset) return false;
+    // MEASURED: an ACK goes out even if the receiver is busy again; anything else waits.
+    return !receiver_busy_ || response_to_send_ == FrameType::Ack ||
+           response_to_send_ == FrameType::Cts;
+}
+
+bool WlanMac::c_perform_backoff() const { return need_backoff_ && response_to_send_ == FrameType::None; }
+
+bool WlanMac::c_backoff_completed() const {
+    const auto type = op_intrpt_type();
+    if (!type || *type != IntrptType::Self) return false;
+    if (op_intrpt_code().value_or(-1) != kBackoffElapsed) return false;
+    if (receiver_busy_) return false;
+    return true;
+}
+
+bool WlanMac::c_transmission_complete() const { return tx_complete_seen_; }
+
+bool WlanMac::c_wait_for_frame() const { return expected_ != FrameType::None; }
+
+bool WlanMac::c_response_done() const {
+    if (ack_received_ || cts_received_) return true;
+    const auto type = op_intrpt_type();
+    return type && *type == IntrptType::Self && op_intrpt_code().value_or(-1) == kFrameTimeout;
+}
+
+void WlanMac::log(std::string line) const {
+    module().network().log_at(module(), std::string(kModel) + ": " + std::move(line));
+}
+
+void register_mac_model(process::ProcessModelRegistry& reg) { (void)reg.add<WlanMac>(std::string(kModel)); }
+
+}  // namespace netlab::wireless

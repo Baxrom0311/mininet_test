@@ -81,9 +81,49 @@ FormatDef wlan_control_format() {
     return d;
 }
 
+// MEASURED (fact 11): `wlan_mac_request` carries dest_addr, protocol_type and type_of_service;
+// `wlan_mac_ind` carries dest_addr, src_addr and protocol_type.
+FormatDef wlan_mac_request_format() {
+    FormatDef d;
+    d.name = std::string(ici_name::kWlanMacRequest);
+    d.fields = {
+        FieldDef::int_("dest_addr", 64),
+        FieldDef::int_("protocol_type", 32),
+        FieldDef::int_("type_of_service", 32),
+    };
+    return d;
+}
+
+FormatDef wlan_mac_ind_format() {
+    FormatDef d;
+    d.name = std::string(ici_name::kWlanMacInd);
+    d.fields = {
+        FieldDef::int_("dest_addr", 64),
+        FieldDef::int_("src_addr", 64),
+        FieldDef::int_("protocol_type", 32),
+    };
+    return d;
+}
+
+// The indication the existing ip / arp modules already understand.
+FormatDef eth_mac_ind_format() {
+    FormatDef d;
+    d.name = std::string(ici_name::kEthMacInd);
+    d.fields = {
+        FieldDef::int_("dest_addr", 64),
+        FieldDef::int_("src_addr", 64),
+        FieldDef::int_("protocol_type", 32),
+        FieldDef::int_("vlan_id", 32),
+    };
+    return d;
+}
+
 void register_formats(packet::FormatRegistry& reg) {
     if (!reg.find(fmt_name::kWlanMac)) (void)reg.add(wlan_mac_format());
     if (!reg.find(fmt_name::kWlanControl)) (void)reg.add(wlan_control_format());
+    if (!reg.find(ici_name::kWlanMacRequest)) (void)reg.add(wlan_mac_request_format());
+    if (!reg.find(ici_name::kWlanMacInd)) (void)reg.add(wlan_mac_ind_format());
+    if (!reg.find(ici_name::kEthMacInd)) (void)reg.add(eth_mac_ind_format());
 }
 
 std::uint64_t bits_for_air_time(SimTime t, double channel_rate_bps) {

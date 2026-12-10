@@ -1,0 +1,245 @@
+#pragma once
+// `wlan_mac`: the IEEE 802.11 DCF as a process model.
+//
+// Scope: DCF only. CSMA/CA with physical carrier sense off the receiver's received-power
+// statistic, the NAV and virtual carrier sense, SIFS/DIFS/EIFS/slot timing, the contention
+// window with binary exponential backoff, ACKs with the short and long retry limits, the
+// RTS/CTS exchange with its threshold, the fragmentation threshold, and the beacon and
+// association minimum for an infrastructure BSS plus ad-hoc mode.
+//
+// NOT in scope, deliberately: PCF (no CFP, no polling), 802.11e / EDCA / HCF / block ack,
+// 802.11n, roaming between access points, WEP, power save. sim/docs/wireless.md section 8 lists
+// what each omission costs.
+//
+// The FSM state names, the structure of its deference and backoff decisions, the statistic
+// names and the attribute names are MEASURED from the reference's own MAC process model; the
+// code behind them is this module's own (sim/docs/wireless.md section 9).
+#include <cstdint>
+#include <deque>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "netlab/core/time.hpp"
+#include "netlab/process/kp.hpp"
+#include "netlab/process/process.hpp"
+#include "netlab/wireless/constants.hpp"
+#include "netlab/wireless/frames.hpp"
+
+namespace netlab::wireless {
+
+using process::Binder;
+using process::Evhandle;
+using process::FsmDef;
+using process::ObjId;
+using process::Process;
+using process::Stathandle;
+
+// Interrupt codes of the MAC. Self codes only.
+enum MacCode : int {
+    kDeferenceOff = 401,   // the medium has been idle long enough
+    kBackoffElapsed = 402, // the backoff counter reached zero
+    kFrameTimeout = 403,   // the expected CTS or ACK did not arrive
+    kBeaconTime = 404,     // an access point's next beacon
+    kNavReset = 405,       // the NAV set from an RTS may be released early
+    kCwElapsed = 406,      // the post-transmission contention window ended
+};
+
+// Stream indices of the MAC module.
+inline constexpr int kStrmFromHigher = 0;
+inline constexpr int kStrmFromPhy = 1;
+inline constexpr int kStrmToPhy = 0;
+inline constexpr int kStrmToHigher = 1;
+// Input statistic indices, in the reference's own order (MEASURED, fact 6).
+inline constexpr int kInstatRxPower = 0;
+inline constexpr int kInstatTxBusy = 1;
+
+enum class BssRole : std::uint8_t { AdHoc = 0, Station, AccessPoint };
+
+class WlanMac final : public Process {
+public:
+    static const FsmDef& table();
+    const FsmDef& fsm() const override { return table(); }
+    void bind(Binder& b) override;
+
+    // Introspection for tests only; the model never reads these.
+    std::int64_t address() const { return my_address_; }
+    std::int64_t bss_id() const { return bss_id_; }
+    BssRole role() const { return role_; }
+    const PhyParams& phy() const { return phy_; }
+    int cw() const { return cw_; }
+    double backoff_slots() const { return backoff_slots_; }
+    bool receiver_busy() const { return receiver_busy_; }
+    SimTime nav() const { return nav_; }
+    std::size_t queue_size() const { return hld_.size(); }
+    std::uint64_t frames_sent() const { return frames_sent_; }
+    std::uint64_t frames_received() const { return frames_received_; }
+    std::uint64_t acks_sent() const { return acks_sent_; }
+    std::uint64_t rts_sent() const { return rts_sent_; }
+    std::uint64_t cts_sent() const { return cts_sent_; }
+    std::uint64_t retries() const { return retry_events_; }
+    std::uint64_t dropped_retry() const { return dropped_retry_; }
+    std::uint64_t dropped_overflow() const { return dropped_overflow_; }
+    std::uint64_t msdus_delivered() const { return msdus_delivered_; }
+    std::uint64_t bits_delivered() const { return bits_delivered_; }
+    std::uint64_t fragments_sent() const { return fragments_sent_; }
+    std::uint64_t beacons_sent() const { return beacons_sent_; }
+    bool associated() const { return ap_address_ != kApUnconnected; }
+    std::int64_t ap_address() const { return ap_address_; }
+    const std::vector<double>& drawn_backoffs() const { return drawn_backoffs_; }
+    std::string_view state_name() const { return engine().state_name(); }
+
+private:
+    // ---- states -----------------------------------------------------------------------------
+    void init_enter();
+    void bss_init_enter();
+    void idle_exit();
+    void defer_enter();
+    void defer_exit();
+    void bkoff_needed_enter();
+    void backoff_enter();
+    void backoff_exit();
+    void transmit_enter();
+    void transmit_exit();
+    void frm_end_enter();
+    void wait_response_exit();
+
+    // ---- conditions -------------------------------------------------------------------------
+    bool c_frame_to_transmit() const;
+    bool c_medium_is_idle() const;
+    bool c_deference_off() const;
+    bool c_perform_backoff() const;
+    bool c_backoff_completed() const;
+    bool c_transmission_complete() const;
+    bool c_wait_for_frame() const;
+    bool c_response_done() const;
+
+    // ---- helpers ----------------------------------------------------------------------------
+    void register_statistics();
+    void read_attributes();
+    void handle_common_interrupt();
+    void note_medium_state();
+    void accept_from_higher();
+    void accept_from_phy();
+    void process_data_frame(packet::Packet& pk, FrameType type);
+    void process_control_frame(packet::Packet& pk, FrameType type);
+    void deliver_to_higher(packet::Packet body, SimTime arrival, std::uint64_t bits);
+    void prepare_next_frame();
+    void fragment_current();
+    void send_frame(packet::Packet pk, bool control, std::uint64_t mac_bits, std::uint64_t payload_bits,
+                    double rate);
+    packet::Packet build_data_frame(const packet::Packet& body, std::int64_t dest, std::int64_t final_dest,
+                                    bool more_frag, int frag_number, bool retry, SimTime duration);
+    packet::Packet build_control_frame(FrameType type, std::int64_t rx_addr, SimTime duration);
+    packet::Packet build_beacon();
+    packet::Packet build_association();
+    void schedule_deference();
+    void cancel_deference();
+    void start_backoff(bool fresh);
+    void freeze_backoff();
+    void reset_cw();
+    void grow_cw();
+    void on_success();
+    void on_failure(bool short_frame);
+    void drop_current(bool retry_limit);
+    SimTime ack_timeout() const;
+    SimTime cts_timeout() const;
+    SimTime data_duration(bool more_frag, std::uint64_t next_frag_mac_bits) const;
+    SimTime rts_duration(std::uint64_t data_mac_bits, bool more_frag,
+                         std::uint64_t next_frag_mac_bits) const;
+    bool medium_idle_now() const;
+    SimTime deference_target() const;
+    void write_load(std::uint64_t bits);
+    void note_sent(FrameType t, std::uint64_t bits);
+    void note_rcvd(FrameType t, std::uint64_t bits);
+    void log(std::string line) const;
+
+    // ---- identity and configuration ----------------------------------------------------------
+    ObjId self_ = process::kInvalidObjId;
+    ObjId node_ = process::kInvalidObjId;
+    std::int64_t my_address_ = kUnsetAddr;
+    std::int64_t bss_id_ = kBssidNotUsed;
+    BssRole role_ = BssRole::AdHoc;
+    PhyParams phy_{};
+    double data_rate_ = 1'000'000.0;        // the configured Data Rate
+    double control_rate_ = 1'000'000.0;     // lowest mandatory rate of the technology
+    double channel_rate_ = 1'000'000.0;     // the transmitter channel's rate
+    std::uint64_t rts_threshold_ = kDefaultRtsThresholdBytes;
+    std::uint64_t frag_threshold_ = kDefaultFragThresholdBytes;
+    int short_retry_limit_ = kDefaultShortRetryLimit;
+    int long_retry_limit_ = kDefaultLongRetryLimit;
+    double rx_power_threshold_w_ = 0.0;
+    std::uint64_t buffer_bits_ = 0;         // 0 = unlimited
+    SimTime beacon_interval_ = kDefaultBeaconInterval;
+    SimTime max_receive_lifetime_ = kDefaultMaxReceiveLifetime;
+
+    // ---- medium state ------------------------------------------------------------------------
+    bool receiver_busy_ = false;
+    SimTime rcv_idle_time_{};      // when the receiver last went idle
+    SimTime nav_{};                // absolute time the NAV expires
+    bool wait_eifs_ = false;       // an erroneous frame was seen: wait EIFS, not DIFS
+    bool tx_busy_ = false;
+    bool tx_complete_seen_ = false;
+
+    // ---- the frame in service ----------------------------------------------------------------
+    struct Msdu {
+        packet::Packet body;
+        std::int64_t dest = kBroadcastAddr;
+        SimTime arrival;
+        std::uint64_t bits = 0;
+        std::uint64_t id = 0;
+    };
+    std::deque<Msdu> hld_;                  // higher-layer data queue
+    std::optional<Msdu> current_;           // the MSDU being transmitted
+    std::vector<packet::Packet> fragments_; // its fragments, in order
+    std::vector<std::uint64_t> frag_bits_;  // MAC body bits of each fragment
+    std::size_t frag_index_ = 0;
+    bool media_access_measured_ = false;
+
+    int short_retry_count_ = 0;
+    int long_retry_count_ = 0;
+    int cw_ = 31;
+    double backoff_slots_ = kBackoffSlotsUnset;
+    SimTime backoff_target_{};
+    Evhandle backoff_ev_{}, defer_ev_{}, timeout_ev_{}, beacon_ev_{}, nav_ev_{};
+    bool backoff_pending_ = false;
+    bool need_backoff_ = false;
+    FrameType expected_ = FrameType::None;
+    FrameType response_to_send_ = FrameType::None;
+    std::int64_t response_to_ = kUnsetAddr;
+    double response_rate_ = 1'000'000.0;
+    bool rts_in_flight_ = false;
+    bool cts_received_ = false;
+    bool ack_received_ = false;
+    SimTime cts_duration_{};                // the reservation a CTS we owe must carry
+    std::vector<std::int64_t> relay_pending_;  // access point: frames to relay onwards
+    std::map<std::int64_t, std::vector<packet::Packet>> reassembly_;  // per source
+    bool sending_response_ = false;
+    bool sending_beacon_ = false;
+    bool sending_association_ = false;
+    std::uint32_t seq_counter_ = 0;
+    std::uint32_t current_seq_ = 0;
+    std::int64_t ap_address_ = kApUnconnected;
+    std::map<std::int64_t, std::uint32_t> last_seq_;   // duplicate detection, per source
+    std::map<std::int64_t, bool> associated_stations_;  // access point side
+
+    // ---- counters and statistics -------------------------------------------------------------
+    std::uint64_t frames_sent_ = 0, frames_received_ = 0, fragments_sent_ = 0;
+    std::uint64_t acks_sent_ = 0, rts_sent_ = 0, cts_sent_ = 0, beacons_sent_ = 0;
+    std::uint64_t retry_events_ = 0, dropped_retry_ = 0, dropped_overflow_ = 0;
+    std::uint64_t msdus_delivered_ = 0, bits_delivered_ = 0, msdu_counter_ = 0;
+    std::vector<double> drawn_backoffs_;
+
+    Stathandle load_bits_, load_pk_, throughput_, delay_, mac_delay_, retrans_, backoff_stat_;
+    Stathandle queue_size_, data_sent_bits_, data_sent_pk_, data_rcvd_bits_, data_rcvd_pk_;
+    Stathandle ctrl_sent_bits_, ctrl_sent_pk_, ctrl_rcvd_bits_, ctrl_rcvd_pk_;
+    Stathandle mgmt_sent_bits_, mgmt_sent_pk_, mgmt_rcvd_bits_, mgmt_rcvd_pk_;
+    Stathandle drop_retry_bits_, drop_retry_pk_, drop_of_bits_, drop_of_pk_, ap_conn_;
+    Stathandle g_throughput_, g_delay_, g_load_, g_mac_delay_, g_retrans_, g_drop_retry_, g_drop_of_;
+};
+
+void register_mac_model(process::ProcessModelRegistry& reg);
+
+}  // namespace netlab::wireless

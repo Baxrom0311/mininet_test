@@ -22,6 +22,17 @@ inline constexpr std::string_view kWlanMac = "wlan_mac";
 inline constexpr std::string_view kWlanControl = "wlan_control";
 }  // namespace fmt_name
 
+namespace ici_name {
+// MEASURED (fact 11): the reference's own two interface control information formats.
+inline constexpr std::string_view kWlanMacRequest = "wlan_mac_request";
+inline constexpr std::string_view kWlanMacInd = "wlan_mac_ind";
+// The indication format the existing ip / arp modules read, and the request format they write.
+// The MAC accepts either request and delivers with eth_mac_ind, so the existing stack runs over
+// 802.11 unchanged (sim/docs/wireless.md section 7.2).
+inline constexpr std::string_view kEthMacInd = "eth_mac_ind";
+inline constexpr std::string_view kIpMacReq = "ip_mac_req";
+}  // namespace ici_name
+
 // MEASURED frame-type codes. Only the subset a DCF-only b/g model needs is listed; the values
 // are the reference's own.
 enum class FrameType : std::int32_t {
@@ -93,6 +104,9 @@ static_assert(kDataHeaderBits == kMpduHeaderBits);
 
 packet::FormatDef wlan_mac_format();
 packet::FormatDef wlan_control_format();
+packet::FormatDef wlan_mac_request_format();
+packet::FormatDef wlan_mac_ind_format();
+packet::FormatDef eth_mac_ind_format();
 // Registers both (idempotent).
 void register_formats(packet::FormatRegistry& reg);
 
