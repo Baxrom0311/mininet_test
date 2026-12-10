@@ -348,7 +348,7 @@ void PimSm::dr_array_init() {
 }
 
 void PimSm::merge_rp_lists() {
-    const SharedRpConfig& shared = shared_rp_config();
+    const SharedRpConfig shared = shared_rp_config();  // a copy: see the declaration
     const AutoRpConfig& ar = node_->setup.pim.auto_rp;
     // A Cisco router always listens for auto-RP entries; otherwise `Discover` decides.
     const bool auto_rp_support = node_->setup.pim.vendor == "Cisco Systems" ? true : ar.discover;

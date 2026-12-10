@@ -133,7 +133,7 @@ void reset_shared_rp_config() {
     shared_rp().reset();
 }
 
-const SharedRpConfig& shared_rp_config() {
+SharedRpConfig shared_rp_config() {
     const std::lock_guard<std::mutex> lk(registry_mutex());
     if (shared_rp()) return *shared_rp();
     SharedRpConfig cfg;

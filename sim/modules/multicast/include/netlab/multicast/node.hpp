@@ -355,6 +355,20 @@ public:
 };
 
 // ---- configuration registry (set before the run) ---------------------------------------------
+// The registry is written while a run is in progress -- a node registers its module data when its
+// root process initialises, which happens on the owning partition's thread -- so every accessor
+// takes one mutex. The mutex guards the LOOKUP only: the two accessors below hand out a pointer
+// into shared state that the caller then uses with the lock gone, which is safe under exactly
+// these rules, and nowhere else:
+//
+//   * `set_mcast_setup` and `clear_mcast_setups` are called BEFORE `run()`, never during it, so
+//     no entry is added, replaced or removed while a pointer is held. `std::map` keeps references
+//     to its other elements valid across an insertion in any case.
+//   * `mcast_node_of` is meant for a module in the CALLER'S OWN partition. The `McastNode` it
+//     returns is mutable state owned by that partition's thread; reaching into another
+//     partition's node is a data race, whatever the mutex says.
+//
+// Anything that does not fit those rules must be returned by value, as `shared_rp_config` is.
 void set_mcast_setup(process::ObjId module, McastSetup setup);
 void clear_mcast_setups();
 const McastSetup* mcast_setup_of(process::ObjId module);
@@ -374,7 +388,11 @@ struct SharedRpConfig {
     std::int32_t best_bsr_priority = 0;
     netaddr::Ipv4Address best_bsr_address{};
 };
-const SharedRpConfig& shared_rp_config();
+// Returned BY VALUE. It is computed lazily on first use from the file-static registry, under the
+// registry mutex, and a caller reads it after the lock is gone; a reference into that registry
+// would be left dangling by any `set_mcast_setup` or `reset_shared_rp_config`, which both reset
+// the stored value. Each router reads it once, at its start time, so the copy costs nothing.
+SharedRpConfig shared_rp_config();
 void reset_shared_rp_config();
 
 // ---- child -> IP: hand a datagram down (spec 8.2) --------------------------------------------

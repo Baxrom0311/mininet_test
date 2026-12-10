@@ -1,6 +1,7 @@
 // The node's multicast address registration list and the class-D test (spec 4.1, 4.2).
 #include <catch2/catch_test_macros.hpp>
 
+#include "netlab/multicast/node.hpp"
 #include "netlab/multicast/registry.hpp"
 
 using namespace netlab::multicast;
@@ -102,6 +103,37 @@ TEST_CASE("acceptance 49: the three well-known groups are plain registrations wi
     CHECK(kAllSystems == a4("224.0.0.1"));
     CHECK(kAllRouters == a4("224.0.0.2"));
     CHECK(kAllPimRouters == a4("224.0.0.13"));
+}
+
+// `shared_rp_config` used to return a reference into a file-static `std::optional` that
+// `set_mcast_setup` and `reset_shared_rp_config` both reset, so a caller reading through it after
+// either call -- which is what every router does at its start time, with the lock long gone --
+// was reading freed memory. It is returned by value now, and this is the use-after-free the
+// reference version would have given the sanitizer.
+TEST_CASE("the shared RP configuration survives a reset of the registry that produced it") {
+    clear_mcast_setups();
+    McastSetup s;
+    s.multicast_routing = true;
+    s.pim.auto_rp.map_agent_status = true;
+    CandidateRpRow row;
+    row.status = true;
+    row.address_or_interface = "10.0.0.1";
+    row.filter.groups = {"225.0.0.0/8"};
+    s.pim.auto_rp.candidates.push_back(row);
+    set_mcast_setup(1234, s);
+
+    // `const auto&` deliberately: it is the pattern `merge_rp_lists` used, and it is what makes
+    // this a regression test. Bound to a by-value return it extends a temporary's lifetime;
+    // bound to a reference into the registry it dangles the moment the registry is reset.
+    const auto& held = shared_rp_config();
+    // Both calls drop the computed configuration the returned object came from.
+    reset_shared_rp_config();
+    set_mcast_setup(1234, s);
+    clear_mcast_setups();
+    // Readable afterwards, because it is a copy.
+    CHECK(held.auto_rp_agent_found);
+    CHECK(held.auto_rp.size() == 1);
+    CHECK(held.auto_rp[0].rp_addr == a4("10.0.0.1"));
 }
 
 // One relation for the querier election and the DR election, and it is the signed reading of the

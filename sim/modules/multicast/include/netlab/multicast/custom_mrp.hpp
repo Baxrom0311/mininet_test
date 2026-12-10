@@ -52,6 +52,8 @@ private:
 // The table the `ip_custom_mrp` child of `module` published, or nullptr. OPNET publishes it in
 // the process registry under the same name PIM-SM uses for a differently typed pointer; we use a
 // distinct accessor so a consumer cannot confuse the two (spec 21.2).
+// Like `mcast_node_of`, this hands out a pointer to state owned by that module's partition
+// thread: the registry mutex guards the lookup, not the use. See the note in node.hpp.
 CustomMrpTable* custom_mrp_table_of(process::ObjId module);
 
 class CustomMrp final : public process::Process {
