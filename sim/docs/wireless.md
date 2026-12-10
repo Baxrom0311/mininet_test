@@ -333,10 +333,22 @@ moot, which is why that restriction exists rather than being a convenience.
 
 ## 6. Tests (`netlab_wireless_tests`)
 
-60 test cases, 11 973 assertions. MEASURED on the shared build machine (32 cores, load average
-40+ from sibling agents, every build at `-O0` because the project sets no `CMAKE_BUILD_TYPE`):
-453 s under GCC 15 + ASan/UBSan and 396 s under Clang 21 + ASan/UBSan, 594 MB and 557 MB peak
-resident. Of that, the review's sixteen-configuration double sweep is about 160 s.
+**66 test cases, 12 088 assertions, all passing under all three configurations the house rules
+ask for.** MEASURED at the review's final revision on the shared build machine (32 cores, every
+build at `-O0` because the project sets no `CMAKE_BUILD_TYPE`):
+
+| configuration | wall | peak resident | result |
+|---|---|---|---|
+| GCC 15 + ASan/UBSan | 247 s | 600 MB | 12 088 assertions in 66 cases, 0 failed |
+| Clang 21 + ASan/UBSan | 179 s | 555 MB | 12 088 assertions in 66 cases, 0 failed |
+| GCC 15 + TSAN (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`) | 547 s | 167 MB | 12 088 assertions in 66 cases, 0 failed, **no data race reported** |
+
+The whole 30-suite `ctest` passes in each of the three: 30/30 in 1418 s (GCC), 1136 s (Clang) and
+2440 s (TSAN). Earlier measurements of the same suite on a machine carrying three sibling agents'
+builds gave 453 s, 396 s and 681 s - the same tests, two to three times the wall time, which is
+why the figures here say when they were taken. The determinism sweeps dominate the cost: the
+review's three sixteen-configuration sweeps take 51.0 s, 30.6 s and 20.8 s, and the builder's
+four take 29.7 s, 27.0 s, 26.9 s and 21.5 s.
 
 | File | What it establishes |
 |---|---|
@@ -791,10 +803,8 @@ network) per frame. It now takes a reference, which is safe because the group li
 event: the 64-station run executes 731 907 events before and after. The wall-clock effect is below
 the noise of this machine, so no speedup is claimed.
 
-**Suite cost.** `netlab_wireless_tests`: 60 test cases, 11 973 assertions, 453 s under GCC 15 +
-ASan/UBSan and 396 s under Clang 21 + ASan/UBSan, 594 MB and 557 MB peak resident, all at `-O0`.
-The review's own sixteen-configuration sweeps account for about 275 s of that. The target carried
-no `TIMEOUT`, so it ran against ctest's 1500 s default - a margin of about 2x at 453 s, and of
-2.2x at the 681 s the suite takes under TSAN, on a machine routinely above load average 40. The
-review set `TIMEOUT 2400`, which is what `validate` already does for its own long cases, so a
-loaded machine reports a slow suite rather than a failing one.
+**Suite cost.** See the table in section 6 for the measured wall times and memory under all
+three configurations. The target carried no `TIMEOUT`, so it ran against ctest's 1500 s default;
+the suite has been measured at 681 s under TSAN on a machine carrying three sibling agents'
+builds, a margin of 2.2x, and the review set `TIMEOUT 2400` - which is what `validate` already
+does for its own long cases - so a loaded machine reports a slow suite rather than a failing one.
