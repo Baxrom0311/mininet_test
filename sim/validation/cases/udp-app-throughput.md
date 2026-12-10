@@ -83,10 +83,11 @@ so both take the ordinary "a constant distribution" code path rather than a symb
 Our side used to write `constant (0)` there while the reference generator wrote
 `constant (1000)` - a real non-correspondence, found by this case's review and fixed on 2026-12-10
 in `udp_app_video_definition()`, which now builds both frame sizes from the same `frame_bytes`.
-It cost no compared number (measured: every one of the nine, and every reduction `run-stats` prints
-for all 83 statistics of the run, is bit-identical before and after, and the run executes the same
-10036 events), for two reasons worth stating because they are what makes the reverse frame
-harmless in the first place: the reverse frame arrives 9.5 s before the window opens, and our hops
+It cost no compared number: measured on seed 17001, every one of the nine, and every reduction
+`run-stats` prints for all 83 statistics of the run, is bit-identical before and after, and the run
+executes exactly the same events (10036 of them; the explicit `Duration` of the next row then took
+it to 10028, which is the count the current tree prints). Two reasons for that, worth stating
+because they are what makes the reverse frame harmless in the first place: the reverse frame arrives 9.5 s before the window opens, and our hops
 are constant delays, so its size does not even move its own arrival instant - on the reference side
 it serialises on the MAC and does. The latent part mattered more than the number: our own parser
 has no zero-frame-size rule (issue **A-V1** in `sim/docs/apps.md`), so the scenario ran happily

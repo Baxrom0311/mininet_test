@@ -182,8 +182,8 @@ application-definition reader) reads both frame sizes and applies no such rule, 
 is defined and its stream sends zero-byte frames instead.
 
 Quantified: with `Incoming Stream Frame Size` = `constant (0)` and everything else as the
-validation case configures it, our scenario runs 10036 events and writes all nine of the case's
-statistics; the reference, given the same value, defines no application, registers every statistic,
+validation case configures it, our scenario runs its full 10028 events (seed 17001) and writes all
+nine of the case's statistics, the zero changing nothing but the size of one warm-up frame; the reference, given the same value, defines no application, registers every statistic,
 writes none of them and completes a 15 s run in 246 events. Nothing in between - it is a cliff, not
 a difference in a number.
 
