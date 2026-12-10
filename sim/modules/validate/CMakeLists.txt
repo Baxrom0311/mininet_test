@@ -67,7 +67,11 @@ add_test(NAME netlab_validate_suite
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          --require-pass 59)
+          # 64 = ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 +
+          # eth-coax-bus-csmacd 4 + rip-convergence 52. The last is the first case compared
+          # against the reference simulator through two channels (probes and the OT routing-table
+          # report), and 40 of its 52 are hop counts in a forwarding table.
+          --require-pass 64)
 # The server is shared by many agents, so the wall-clock budget is generous: the suite itself runs
 # in about 90 s on an idle machine.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)
