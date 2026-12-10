@@ -663,7 +663,10 @@ Said as plainly as what is.
    destination mode, and no allowed-cell-rate statistic. The `atm_rm_cell` format is declared and
    unused. An ABR VC therefore behaves like a UBR VC with a higher scheduling priority, which is
    **not** what the reference does, and a scenario that depends on rate feedback will give the
-   wrong answer.
+   wrong answer. The reference also treats EFCI and ERICA as the two settings of one switch
+   attribute, so a switch configured for explicit-rate feedback marks no EFCI at all, and it
+   skips signalling and RM cells when marking; here EFCI marking is unconditional for a data
+   cell on an ABR VC, there being no feedback-scheme attribute to turn it off.
 5. **Only AAL5.** No AAL1, no AAL2, no AAL3/4. AAL3/4 is the one the reference actually fills the
    CPI and Length fields for.
 6. **No compound-cell mode.** The reference can represent a whole CPCS-PDU as one packet standing
