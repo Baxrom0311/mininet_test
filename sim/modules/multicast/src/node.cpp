@@ -329,6 +329,7 @@ struct DeferredSend {
     ProId sender = kInvalidProId;
     packet::Packet dgram;
     std::int32_t iface = kIfaceUndef;
+    std::int32_t minor = 0;
 };
 
 void deferred_send_trampoline(void* raw) {
@@ -338,18 +339,22 @@ void deferred_send_trampoline(void* raw) {
     node.ptc.child_pkptr = std::move(held->dgram);
     node.ptc.child_process_id = held->sender;
     node.ptc.major_port = held->iface;
-    node.ptc.minor_port = 0;
+    // Both halves of the out port travel with the datagram, as they do in the reference: the
+    // minor port is the custom hook's, and it is 0 for every other caller (spec 21.3).
+    node.ptc.minor_port = held->minor;
     (void)op_pro_invoke(node.root, nullptr);
 }
 
 }  // namespace
 
-void child_send_dgram(McastNode& node, ProId sender, packet::Packet dgram, std::int32_t out_iface) {
+void child_send_dgram(McastNode& node, ProId sender, packet::Packet dgram, std::int32_t out_iface,
+                      std::int32_t out_minor) {
     auto held = std::make_unique<DeferredSend>();
     held->node = &node;
     held->sender = sender;
     held->dgram = std::move(dgram);
     held->iface = out_iface;
+    held->minor = out_minor;
     const auto now = op_sim_time();
     if (!now) return;
     DeferredSend* raw = held.get();

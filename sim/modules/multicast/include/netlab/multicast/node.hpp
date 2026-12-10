@@ -382,7 +382,12 @@ void reset_shared_rp_config();
 // invokes the root process. The indirection matters: it lets the child finish its own executive
 // and its own state transition before IP runs, and it serialises several sends issued in one
 // executive. A synchronous call into IP would reorder events.
-void child_send_dgram(McastNode& node, process::ProId sender, packet::Packet dgram, std::int32_t out_iface);
+// `out_minor` is the outgoing MINOR port, which the reference carries through the same deferred
+// send and writes into the shared memory beside the major port; only the custom-MRP hook has a
+// non-zero one to pass, and no model acts on it while the interface table has no subinterface
+// rows (spec 21.3, unverified item 28.12).
+void child_send_dgram(McastNode& node, process::ProId sender, packet::Packet dgram, std::int32_t out_iface,
+                      std::int32_t out_minor = 0);
 
 // ---- the root process ------------------------------------------------------------------------
 class McastDispatch final : public process::Process {

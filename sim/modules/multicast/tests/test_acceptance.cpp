@@ -289,6 +289,57 @@ TEST_CASE("acceptance 46: one custom route replicates to its out ports in order"
     CHECK_FALSE(table->entry_delete(McastPortInfo{2, 0}, a4(kG)));
 }
 
+// Spec 21.3 carries BOTH halves of the out port through the deferred send and writes them into
+// the shared memory together. The hook instead wrote `ptc.minor_port` before each send, and the
+// deferred send then overwrote it with 0 unconditionally, so a row's minor port reached nothing
+// and a loop over several out ports left the last row's value in a single-slot memory nobody
+// resets. The minor port now travels with its own datagram, and forwarding still goes by the
+// major port alone, which is the documented limit while the interface table has no
+// subinterface rows.
+TEST_CASE("the custom hook carries an out-port's minor port with its own datagram") {
+    const auto run = [](std::int32_t minor_a, std::int32_t minor_b) {
+        McastSetup r = router_setup({{"10.0.0.1", 24}, {"10.0.1.1", 24}, {"10.0.2.1", 24}, {"10.0.3.1", 24}});
+        r.protocol = McastProtocol::Custom;
+        Net net;
+        net.add_node("R", r);
+        net.add_node("S", host_setup({{"10.0.2.2", 24}}));
+        net.add_node("H3", host_setup({{"10.0.3.2", 24}}));
+        net.add_node("H4", host_setup({{"10.0.0.2", 24}}));
+        net.link("S", 0, "R", 2);
+        net.link("H3", 0, "R", 3);
+        net.link("H4", 0, "R", 0);
+        AppConfig sc;
+        sc.src_addr = a4("10.0.2.2");
+        AppSource src;
+        src.start = 10.0;
+        src.stop = 11.0;
+        src.group = a4(kG);
+        src.payload_bits = 800;
+        sc.sources = {src};
+        net.add_app("S", std::move(sc));
+        net.run_to(5.0);
+        CustomMrp* mrp = net.custom("R");
+        REQUIRE(mrp != nullptr);
+        REQUIRE(mrp->routes() != nullptr);
+        // The incoming port is matched on both halves; the out ports carry the minor port
+        // under test.
+        REQUIRE(mrp->routes()->entry_add(McastPortInfo{2, 0}, a4(kG),
+                                         {McastPortInfo{3, minor_a}, McastPortInfo{0, minor_b}}));
+        net.run(20.0);
+        std::string out;
+        for (const McastNode::SentRecord& rec : net.data("R")->sent)
+            out += "if" + std::to_string(rec.iface) + "@" + netlab::to_string(rec.time) + " ";
+        // The last copy handed down carries the minor port of the LAST out-port row, which is
+        // what the shared memory holds afterwards -- not the 0 the deferred send used to write.
+        CHECK(net.data("R")->ptc.minor_port == minor_b);
+        CHECK(mrp->replicated() == 4);
+        return out;
+    };
+    const std::string plain = run(0, 0);
+    CHECK_FALSE(plain.empty());
+    CHECK(run(7, 9) == plain);
+}
+
 TEST_CASE("acceptance 51: the result is bit-identical for 1, 2 and 4 partitions and 1..8 threads") {
     const auto build = [](NetworkConfig cfg) {
         auto net = std::make_unique<Net>(cfg);

@@ -168,10 +168,14 @@ void CustomMrp::send_enter() {
         auto copy = op_pk_copy(dgram);
         if (!copy) continue;
         ++replicated_;
-        // Unlike PIM-SM this process sets the minor port too, so it is the only multicast path
-        // that can target a subinterface (spec 21.3).
-        node_->ptc.minor_port = out.minor_port;
-        child_send_dgram(*node_, me, std::move(*copy), out.major_port);
+        // Unlike PIM-SM this process has a minor port to name, so both halves of the out port
+        // travel with the copy. Writing `node_->ptc.minor_port` here instead did nothing at all:
+        // the deferred send fills the shared memory later, and it used to write 0 over this
+        // value unconditionally (spec 21.3). No model acts on an outgoing minor port while the
+        // interface table has no subinterface rows (open item 5), but it now reaches the shared
+        // memory with the datagram it belongs to rather than being left in a single-slot memory
+        // that nothing resets.
+        child_send_dgram(*node_, me, std::move(*copy), out.major_port, out.minor_port);
     }
     (void)op_pk_destroy(dgram);
 }

@@ -16,6 +16,10 @@
 
 namespace netlab::multicast {
 
+// A (major, minor) port pair. BOTH halves identify an entry's incoming port, which is what the
+// lookup compares. An out-port row's minor port travels with the replicated datagram into the
+// IP shared memory, as it does in the reference, but no model acts on it while this module's
+// interface table has no subinterface rows (see `send_enter`).
 struct McastPortInfo {
     std::int32_t major_port = 0;
     std::int32_t minor_port = 0;
