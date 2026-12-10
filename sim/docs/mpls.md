@@ -182,9 +182,9 @@ the LDP transport and the TE bandwidth counter's home.
 | 28 | `test_rsvp_msg.cpp` |
 | 32, 33 | `test_protection.cpp` |
 | 35, 37 | `test_attributes.cpp` |
-| 48 | `test_determinism.cpp` |
-| 49 | `test_ldp.cpp` |
-| 47 | `../ip/tests/test_mpls_hooks.cpp` |
+| 49 | `test_determinism.cpp` |
+| 50 | `test_ldp.cpp` |
+| 47, 48 | `../ip/tests/test_mpls_hooks.cpp` |
 | — | `test_invoke.cpp` |
 
 Tests 38 to 40 are reference comparisons against a captured `opnet.ref`, which does not exist

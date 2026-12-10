@@ -4267,7 +4267,7 @@ section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.r
     single unidirectional LSP) and the total `RSVP.RSVP Control Traffic Sent (packets/sec)`
     integral against the refresh arithmetic of section 15.7.
 
-**Added in the review wave (41 to 49), each pinning a defect the first implementation had**
+**Added in the review wave (41 to 50), each pinning a defect the first implementation had**
 
 41. **A torn-down LSP leaves nothing behind.** A three-node RSVP-TE chain with a 3 Mbit/s LSP and
     7.5 Mbit/s reservable per interface, torn down at the LSP's own end time. Run eleven refresh
@@ -4294,15 +4294,19 @@ section 26. Tests 38 to 40 are reference comparisons against a captured `opnet.r
 46. **A route flap leaves the tables as it found them.** Bind a FEC with an allocated label,
     release it, and expect the label and the NHLFE slot to come back: ten bind/release cycles
     leave `nhlfe_count()` and the free lists exactly as they started. (Section 11.8.)
-47. **The LDP-bind marker is not part of a next hop's identity.** Install a route, mark its hop,
+47. **The FEC binds to the longest-prefix match.** With an aggregate 10.0.0.0/8 through one
+    interface and 10.0.5.0/24 through another, the FEC 10.0.5.0 marks the /24's hop, the /8 is
+    untouched, and a bind naming an interface the matched route has no hop for is refused.
+    (Section 11.7.)
+48. **The LDP-bind marker is not part of a next hop's identity.** Install a route, mark its hop,
     then re-announce the identical route as every SPF run does. Expect the prefix to still have
     exactly one next hop, still marked, and one again after the mark is cleared and the route
     re-announced. (Section 11.7.)
-48. **A failure and a recovery keep a run bit-identical.** The five-node determinism scenario with
+49. **A failure and a recovery keep a run bit-identical.** The five-node determinism scenario with
     a node failure at 80 s and its recovery at 100 s, for both signalling protocols, over 1/2/4
     partitions and 1/4/8 threads: the digest — which includes each node's own LSP runtime record —
     is identical. (Sections 22.4, 24.3, 24.5.)
-49. **`Message Id` does not depend on the partitioning.** The field carries the sender's own
+50. **`Message Id` does not depend on the partitioning.** The field carries the sender's own
     counter, and never the packet id. (Section 12.1.)
 
 ---
