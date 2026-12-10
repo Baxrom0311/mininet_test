@@ -412,7 +412,8 @@ recommendation is not to drop either - they fail for the same reason and each is
 other's pairing - but to read "5 fail" as what it is.
 
 **The frame geometry and the medium, from the capture.** The reference's minimum frame delay over
-the window is 820.95 us on both segments and in every seed, which is `(8000 + 208) / 1e7 + 1.5e-7`
+the window is 820.95 us on both segments of both audit seeds (1 and 4001, and of the captured seed
+1 before them), which is `(8000 + 208) / 1e7 + 1.5e-7`
 to the last digit: it pins the payload at 8000 bits, the wire overhead at 208 bits with the 64-bit
 preamble counted, the rate at 10 Mbit/s and **one tap-to-tap propagation at 150 ns**, which is the
 geometry our side is built with. No pairing in the case depends on an assumption about any of them.
