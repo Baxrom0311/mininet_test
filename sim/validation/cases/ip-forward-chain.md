@@ -112,8 +112,9 @@ still 7 pass / 0 fail and `netlab_validate_tests "[ipchain]"` still passes 1808/
   from the other side.
 
 What the delay comparison *does* test, in the terms above: that our chain delivers over exactly
-four hops and three forwarding services and that no queue forms anywhere - i.e. the number of
-times the per-hop constant and the service time enter, not their magnitudes.
+four hops and three forwarding services and that no queue forms anywhere. The magnitude of a
+service is tested too, but by row 5 rather than by this row; the magnitude of a hop is the one
+thing the delay cannot test on our side, because it is the number the case handed the engine.
 
 ## The two mismatches the first capture found
 
