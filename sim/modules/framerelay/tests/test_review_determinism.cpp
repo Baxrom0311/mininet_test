@@ -190,10 +190,12 @@ std::string run(const RunSpec& r, const std::string& only_prefix = {}) {
 TEST_CASE("the Tc timer and a frame on the same picosecond leave the same lattice either way",
           "[framerelay][determinism][policer]") {
     // Bc = 1000 at CIR 1000 is a one-second interval anchored at t = 0. A frame at 0.5 s, then a
-    // frame AND the interval timer both at 1.0 s. The FSM can see those two in either order (the
-    // timer is a self interrupt and the frame a stream interrupt, so the kernel's event key
-    // decides), and the reference's own order is not established - so neither order may corrupt
-    // the lattice or lose the frame's bits.
+    // frame AND the interval timer both at 1.0 s. The FSM can see those two in either order: the
+    // timer is a self interrupt and the frame a stream interrupt, so the event key's source_id
+    // decides, which means the order depends on whether a model builder created the FRAD before
+    // or after the module above it. No Frame Relay process model in the reference sets an
+    // interrupt priority either, so its order is its own kernel's tie-break and not something a
+    // model defines. Neither order may corrupt the lattice or lose the frame's bits.
     const auto drive = [](bool timer_first) {
         Policer p(PvcRate{1000, 1000, 0}, SimTime{});
         (void)p.offer(SimTime::from_seconds(0.5), 900);
