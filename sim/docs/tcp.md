@@ -38,7 +38,15 @@ accounting, ECN negotiation and reaction, the persist timer, MSS negotiation and
 PUSH/urgent, the close paths including TIME_WAIT with its restart, passive reset, and every
 statistic of §10.1/§10.2.
 
-## Deviations and gaps (also listed in spec-tcp.md §15)
+## Deviations and gaps
+
+Items 1-13 are also in spec-tcp.md §15 "Open points"; 14 and 15, the two differences the
+`tcp-transfer` validation case left open, were added to that list on 2026-12-10 (they had been
+written here only, although this heading claimed otherwise). Item 16 is not an open point - it is
+fixed here and is a deviation of the *reference model* from the RFCs that we follow deliberately,
+so it is in spec-tcp.md §13 "Known OPNET simplifications and deviations from the RFCs" instead.
+Nothing below this heading is outside the list: a numbered item that ends up under a later
+heading is an item a reader of the list never sees, which is how 15 went unnoticed in §15.
 
 1. `tcp_conn_tao_v3` (T/TCP, §6) is not ported. `Acceleration.Accelerated Open = Enabled` logs a
    diagnostic and uses `tcp_conn_v3`.
@@ -84,68 +92,78 @@ statistic of §10.1/§10.2.
    correct: the SYN is built from the configured ISS, and a missing remote address or port turns
    the event into ABORT_NO_RST before anything is sent.
 14. **`TCP Connection.Congestion Window Size (bytes)` is written one extra time, at connection
-   establishment.** Found by the `tcp-transfer` validation case on 2026-12-10, and it is the ONLY
-   difference that case found in the whole TCP send path. Our model writes the statistic when the
-   connection reaches ESTABLISHED, with the initial window (`2 * MSS` = 2920 bytes in that case);
-   the reference writes it only when the window CHANGES, so its series starts at the first
-   acknowledgement, with 4380. Over that case's run the series are otherwise identical - 208
-   samples on their side, the same 208 values on ours preceded by one more - so:
+   establishment.** Found by the `tcp-transfer` validation case on 2026-12-10. It was the first
+   of the four differences that case has produced so far (the others are 15, 16 and the
+   write-count table below), and the sentence that used to stand here - "it is the ONLY
+   difference that case found in the whole TCP send path" - was false when it was written: the
+   case compared the sequence-number series by `count` alone, and issue 16 was sitting inside
+   that series unseen. Our model writes the statistic when the connection reaches ESTABLISHED,
+   with the initial window (`2 * MSS` = 2920 bytes in that case); the reference writes it only
+   when the window CHANGES, so its series starts at the first acknowledgement, with 4380. Over
+   that case's run the series are otherwise identical - 208 samples on their side, the same 208
+   values on ours preceded by one more - so:
 
    | reduction of the cwnd series | reference | ours | compared? |
    |---|---|---|---|
    | `max` | 70622 | 70622 | yes, passes exactly |
    | `count` | 208 | 209 | **no** - this difference, and nothing else |
-   | `mean` | 60702.242857142854 (over 210 rows incl. 2 non-samples) | shifted by the extra sample | no |
+   | `sum` | 12747471 | 12750391 (= theirs + 2920) | no |
+   | `mean` | 61285.918269230766 (n = 208) | 61006.65550239234 (n = 209) | no |
 
    Quantified: a `count` of the series is high by exactly 1 and a `mean` is pulled towards the
-   initial window by `(cwnd_0 - mean) / n`, which is -275 bytes on 60702 (-0.45 %) here. `max`,
-   `min` and `last` are unaffected, which is why the case compares `max` and says so. It is left
+   initial window by `(cwnd_0 - mean) / n` = `(2920 - 61285.918269230766) / 209` = **-279.26
+   bytes, -0.456 %**. `max`, `min` and `last` are unaffected, which is why the case compares
+   `max` and says so. (An earlier version of this table published the reference mean as
+   `60702.242857142854`, which is the sum of the 208 samples divided by 210 - the sample count
+   plus the converter's `0 Undefined` and `Vector end` rows. No reduction in this project
+   produces that number: `reduce()` counts samples. The reference's own summary export says
+   61285.918269230766, and so does our reduction of their staged series.) It is left
    unfixed on purpose: writing a statistic at a state transition is a defensible reading of the
    same model and the fix is one line, but it is a change to the `tcp` module's observable output
    and belongs with its own test rather than in a validation branch. The smallest reproducing
    scenario is the case itself with `file_bytes` cut to one segment: open a connection, send
    1460 bytes, and count the samples of that statistic on the sender - 2 here, 1 there.
 
-   **The same class of difference appears in `TCP Connection.Flight Size (bytes)`**, and it is
-   recorded here rather than as an issue of its own because it rests on ONE seed. Spot-checked on
-   seed 1: the reference writes that statistic 871 times over the run and we write it 609 times,
-   while its **maximum is 64240 bytes on both sides, exactly**. So the peak amount of
-   unacknowledged data - which is the quantity that says whether the send window behaves the same -
-   agrees, and only the write frequency differs, exactly as for the congestion window above. It is
-   not in the comparison because it was captured for one seed only and a captured reference entry
-   needs at least two; capturing it over the ten is one more conversion per seed and is the obvious
-   cheap addition to the next capture of this case.
+   **Two more statistics are written a different number of times, and they are NOT the same
+   shape as this one.** This issue is +1 write on our side; these are hundreds of writes fewer,
+   with the peak still exact. MEASURED on 2026-12-10 over **all ten seeds of both sides** (theirs
+   from the per-seed `-vector_header` summaries, ours from the ten run directories; every seed
+   gives the same numbers on both sides):
+
+   | statistic | reference writes | our writes | difference | peak |
+   |---|---|---|---|---|
+   | `TCP Connection.Flight Size (bytes)`, server | 871 | 609 | **-262** | 64240 on both sides, exactly |
+   | `TCP Connection.Flight Size (bytes)`, client | 482 | 3 | **-479** | 512 on both sides, exactly |
+   | `TCP.Segment Delay (sec)`, global | 616 | 617 | **+1** | 0.50508800000001219 s on both sides |
+
+   So the peak amount of unacknowledged data - the quantity that says whether the send window
+   behaves the same - agrees exactly on both connections, and only the write frequency differs.
+   But -262 and -479 are not "one extra write at establishment", and the cause is in the write
+   POINTS rather than in the quantity. Ours are four: an acknowledgement that advances SND.UNA, a
+   segment with data going out, a retransmission, and a duplicate-acknowledgement event. The
+   reference has those and two more - the end of each of its two send-buffer processing
+   procedures, and its send-delay recording procedure - and those fire whether or not a segment
+   was actually produced. That is why the gap is largest on the CLIENT: the client sends 212
+   segments of which only one carries data, but it RECEIVES 401 of them, and each reception takes
+   it through send processing that writes the statistic on their side and writes nothing on ours.
+   The value written is the same definition on both sides (SND.MAX - SND.UNA), which is why the
+   peak agrees exactly. Our global `TCP.Segment Delay` count equals the 405 + 212 segments the
+   two sides sent, so ours is the per-segment definition exactly; theirs is one fewer and which
+   segment it drops is not known from a summary export. None of the three is in the comparison: a captured reference entry needs a
+   sample series and these three were only ever exported as summaries, which is one conversion
+   per seed away and the cheapest addition the next capture of this case could make. Their
+   write-count differences are then the finding, not a surprise.
 
    The lesson the coax case left behind applies again and is why all of this was found at all: a
-   statistic's *shape* has to be compared on the series, not on a reduction.
+   statistic's *shape* has to be compared on the series, not on a reduction. Issue 16 below is
+   the same lesson paid for twice - the *shape* of the sequence-number series was compared by
+   hand on two samples out of 405 and the series disagreed in the 405th.
 
-## Determinism
-
-`collect_data` finds the packets a segment carries by binary search over the append-ordered send
-store, and the reassembly buffer is a deque that is appended to in order (it is merged, not
-re-sorted, and only if an append ever breaks the order), so neither the send nor the receive path
-is quadratic in the queue depth. Both were. Measured on a clean non-sanitised Release build,
-identical delivered bytes in every row:
-
-| scenario | before | after |
-|---|---|---|
-| 32000 x 1000-byte packets handed over in 1 batch | 599 ms | 214 ms |
-| the same in 256 batches (shallow send store) | 441 ms | 220 ms |
-| 16000 x 500-byte segments, receiver never drained | 1767 ms | 88 ms |
-| the same with the receiver draining | 344 ms | 107 ms |
-
-The module draws no random numbers. All timers are integer picosecond times: the slow-timer
-quantisation and the delayed-ACK grid are computed with integer division on `SimTime`, never with
-doubles, and the only doubles are the attribute values and the RTT estimator state (per
-connection, so their evaluation order is fixed). Nothing iterates an unordered container, and no
-decision depends on a pointer value, on wall-clock time or on the partitioning. `tests/
-test_determinism.cpp` runs two connections over four nodes with a deterministic loss pattern for
-1/2/4 partitions × 1/2/4/8 threads and compares every statistic sample, application event and
-segment byte-for-byte.
 15. **The client takes one more round-trip-time measurement than the reference does, on the
    acknowledgement of its own FIN, and that measurement is zero.** Found by the `tcp-transfer`
-   case on 2026-12-10, in a statistic the case does not compare, and it is the more interesting of
-   the two differences that case found.
+   case on 2026-12-10, in a statistic the case does not compare. Of the four differences that
+   case has produced it is the one with the widest consequences outside it, because the RTO moves
+   with it.
 
    Measured, and seed-independent on **all ten seeds of both sides** (theirs from the per-seed
    `-vector_header` summaries, ours from the ten run directories, where every one of the ten gives
@@ -190,12 +208,88 @@ segment byte-for-byte.
    behaviour (not just its statistics - the RTO moves) and it belongs with its own test, in that
    module, rather than in a validation branch.
 
+16. **A pure acknowledgement offered one past an unacknowledged FIN goes out as that FIN again,
+   which is what the reference does and NOT what the RFCs prescribe.** Found by the independent
+   review of the `tcp-transfer` case on 2026-12-10, inside a statistic the case already compared
+   - which is why it is worth stating how it hid. **FIXED** in the `tcp` module (the behaviour is
+   now the reference's); this entry records the deviation from the RFCs that the fix takes on, and
+   it is a deviation we keep on purpose, because parity with the reference model is this project's
+   goal. Both answers, stated separately, because they differ:
+
+   * **What the reference model does.** Its sequence-space accounting is the RFC's: the FIN
+     occupies one sequence number, and after sending it SND.NXT is the FIN's sequence number plus
+     one (its segment-send procedure lengthens the segment by one for the FIN and hands
+     `seq + seg_len` back to the caller as the new SND.NXT; the close path then sets SND.MAX to
+     it). But that same procedure - the ONE place every segment leaves a connection through -
+     carries a second rule: a segment of zero sequence length offered at SND.FIN_SEQ + 1, while
+     the FIN is still unacknowledged, has the FIN flag put back on, its sequence number
+     DECREMENTED to SND.FIN_SEQ and its length set to one. So the model never emits a bare
+     acknowledgement one past its own unacknowledged FIN; it retransmits the FIN with the current
+     acknowledgement number instead, and SND.NXT does not move (the rewritten segment hands back
+     the same `seq + seg_len`).
+   * **What the RFCs say.** RFC 793 section 3.3 and RFC 9293 section 3.4 agree that a FIN
+     occupies one sequence number, so SND.NXT after it is SND.FIN_SEQ + 1 - no disagreement
+     there. The difference is the segment: RFC 793 section 3.9 and RFC 9293 section 3.10.7.4
+     prescribe `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>` for the acknowledgement a connection sends
+     on receiving a peer's FIN, i.e. a pure ACK at SND.FIN_SEQ + 1 with no FIN flag. Nothing in
+     the RFCs forbids the reference's segment either - a retransmission of an unacknowledged FIN
+     is always allowed, and both segments acknowledge the same RCV.NXT, so the close completes
+     identically - but it is not the segment the event-processing rules name, and its sequence
+     number is one lower.
+
+   What it cost before it was fixed, measured on the `tcp-transfer` case over all ten seeds:
+   our last segment's sequence number was one higher than the reference's on BOTH connections
+   (server 840361 vs 840360, client 250514 vs 250513), and so was the sum of each series
+   (222082575 -> 222082576; 53107219 -> 53107220). Nothing else moved: the segment counts (405
+   and 212), every other sample of both series, the congestion window, the delays and the byte
+   counts were already identical.
+
+   **How it hid, which is the part worth keeping.** The case compared that series by `count`
+   alone, and `count` is the one reduction of it that cannot see a sequence number at all;
+   `max`, `sum` and `last` of the SAME samples all miss by one against the case's declared 0.5
+   band and fail on every seed. The case's own notes then asserted the opposite twice - "the same
+   405 segments with the same sequence numbers" and a spot check of "the first two data segments"
+   out of 405. The case now compares `max` of that series as well, so this quantity cannot hide
+   again, and the measured counterfactual is in the commit: with the fix reverted, the case fails
+   8-1 instead of passing.
+
+   Smallest reproducing scenario, and the module's own test for it: a **simultaneous close**.
+   Both FINs cross on the wire, so each side acknowledges the peer's FIN while its own is still
+   in flight, and the acknowledgement goes out as the FIN again at the FIN's own sequence number
+   (`tests/test_handshake.cpp`). The `tcp-transfer` case reaches the same rule the slow way: the
+   server's FIN is the last frame of a 4.8 s transmit queue, so the client's FIN arrives before
+   the acknowledgement of the server's.
+
+## Determinism
+
+`collect_data` finds the packets a segment carries by binary search over the append-ordered send
+store, and the reassembly buffer is a deque that is appended to in order (it is merged, not
+re-sorted, and only if an append ever breaks the order), so neither the send nor the receive path
+is quadratic in the queue depth. Both were. Measured on a clean non-sanitised Release build,
+identical delivered bytes in every row:
+
+| scenario | before | after |
+|---|---|---|
+| 32000 x 1000-byte packets handed over in 1 batch | 599 ms | 214 ms |
+| the same in 256 batches (shallow send store) | 441 ms | 220 ms |
+| 16000 x 500-byte segments, receiver never drained | 1767 ms | 88 ms |
+| the same with the receiver draining | 344 ms | 107 ms |
+
+The module draws no random numbers. All timers are integer picosecond times: the slow-timer
+quantisation and the delayed-ACK grid are computed with integer division on `SimTime`, never with
+doubles, and the only doubles are the attribute values and the RTT estimator state (per
+connection, so their evaluation order is fixed). Nothing iterates an unordered container, and no
+decision depends on a pointer value, on wall-clock time or on the partitioning. `tests/
+test_determinism.cpp` runs two connections over four nodes with a deterministic loss pattern for
+1/2/4 partitions × 1/2/4/8 threads and compares every statistic sample, application event and
+segment byte-for-byte.
+
 ## Validated against the reference simulator (2026-12-10)
 
 `tcp-transfer` (`sim/validation/cases/tcp-transfer.md`) is the first comparison of this module
 against real OPNET Modeler 14.5: one bulk transfer of 584008 bytes over a 1 Mbit/s serial link
-with a 25 ms one-way propagation delay, lossless, ten paired seeds on each side. Seven statistics
-are compared and all seven pass; five of them are **bit-identical**, and the two that are not
+with a 25 ms one-way propagation delay, lossless, ten paired seeds on each side. Eight statistics
+are compared and all eight pass; six of them are **bit-identical**, and the two that are not
 differ by amounts that are accounted for:
 
 | statistic | reduction | reference | ours | band |
@@ -204,9 +298,20 @@ differ by amounts that are accounted for:
 | `TCP.Traffic Received (bytes/sec)` at the client | sum/time | 40276.413793103449 | the same | 1e-6 |
 | `TCP.Load (bytes)` at the server | sum | 584008 | 584008 | 0.5 |
 | `TCP Connection.Sent Segment Sequence Number` at the server | count | 405 | 405 | 0.5 |
+| `TCP Connection.Sent Segment Sequence Number` at the server | max | 840360 | 840360 | 0.5 |
 | `TCP Connection.Congestion Window Size (bytes)` at the server | max | 70622 | 70622 | 0.5 |
 | `TCP.Delay (sec)` (global) | max | 4.9649520000000376 s | 4.9649520000000003 s | 1e-10 s |
 | the transfer's response time | mean | 5.6807449998710746 s | 5.6807439999999998 s | 1e-5 s |
+
+Eight comparisons are not eight independent agreements, and the difference is worth stating
+because the headline number is the one people quote. The client's `TCP.Traffic Received
+(bytes/sec)` reduced as sum/time is the SAME sample set as its `(bytes)` sum divided by the
+window length - both models write the byte count and then a 0.0 into the rate statistic - so it
+cannot disagree unless the byte sum already does. Counted as quantities, the eight are six: the
+584008-byte stream (at both ends), the 405-segment count, the highest sequence number of that
+same series, the peak congestion window, the TCP-level duration and the response time. The row
+for `max` of the sequence-number series exists because of issue 16: until 2026-12-10 the series
+was compared by `count` alone and that row's quantity was wrong by one on every seed.
 
 And one more agreement worth naming because it is not in the table: the sender's round-trip-time
 estimator. `TCP Connection.Segment Round Trip Time (sec)` at the server is **16 samples with a
@@ -215,18 +320,24 @@ Jacobson estimator, its sampling policy for data segments and its slow-timer gra
 rounding all agree exactly. It is not a compared statistic only because the harness compares one
 number per run and this is the second thing the series says; the first is issue 15 above.
 
-What that pins, beyond the numbers: the whole send path agrees segment for segment. The server
-puts out the same 405 segments with the same sequence numbers; the SYN-ACK leaves at 1.0254080 s
+What that pins, beyond the numbers: the server puts out 405 segments carrying the same 405
+sequence numbers - which is a statement about the whole series and is true since issue 16 was
+fixed, checked sample by sample on seed 1 and through the `count` and `max` reductions on all
+ten. (It was NOT true when this section was first written, and it said so anyway: the 405th
+sequence number differed by one. The claim was corrected on 2026-12-10, together with the
+reduction that lets it be checked at all.) Beyond the series: the SYN-ACK leaves at 1.0254080 s
 on both sides; the standalone acknowledgement of the request leaves at 1.2 s exactly on both
 sides, on the absolute 200 ms delayed-ACK clock grid; the congestion window runs
 2920/4380/5840/... in 1460-byte steps 24.112 ms apart through slow start, crosses
 `ssthresh` = 65535 and ends at 70622 on both sides; and the TCP-level duration of the transfer
 agrees to 3.7e-14 s, which is the floating-point noise of their double clock.
 
-The residual 1.09e-6 s in the response time is **not** ours: their generic server spends
-`1e-6 s per byte of the file` plus an overhead of 1.0887e-6 s drawn from their generator before
-it hands the data to TCP, and our harness reproduces the 0.584 s but deliberately not the draw.
-The TCP-level duration is free of it because that offset sits in both ends of its subtraction.
+The residual 1.0e-6 s in the response time is **not** ours: their generic server spends
+`1e-6 s per byte of the file` plus a small overhead drawn from their generator before it hands
+the data to TCP - MEASURED over the ten runs as their response time minus ours, mean 1.000e-6 s,
+range 8.94e-7 .. 1.17e-6 s, sd 8.31e-8 s - and our harness reproduces the 0.584 s but
+deliberately not the draw. The TCP-level duration is free of it because that offset sits in both
+ends of its subtraction.
 
 What it does NOT exercise: anything a loss triggers. Fast retransmit, fast recovery, the RTO
 timer, SACK and the whole duplicate-acknowledgement path are untouched at this operating point -
@@ -237,13 +348,13 @@ obvious next one and needs no new tooling.
 
 ## Tests
 
-`netlab_tcp_tests` (Catch2), 59 cases:
+`netlab_tcp_tests` (Catch2), 76 cases:
 
 | file | what it pins |
 |---|---|
 | `test_params.cpp` | attribute defaults, symbol maps, all presets and their override counts, the flavour derivation, raw values outside a symbol map, unknown symbols (T-32, T-40) |
 | `test_segments.cpp` | on-wire sizes with and without options, the `netaddr` header round trip, the delayed-ACK grid, Nagle, both silly-window rules, window advertisement, window scaling, timestamps, MSS auto-assignment and buffer adjustment, PUSH/urgent, segmentation (T-01, T-04..T-08, T-18, T-19, T-31, T-32) |
-| `test_handshake.cpp` | handshake and teardown timing in picoseconds, ISS, RST paths, TIME_WAIT restart, passive reset, connection threshold, port allocation, connect/data limits, FIN in SYN_RCVD (T-02, T-03, T-22..T-28, T-34, T-39) |
+| `test_handshake.cpp` | handshake and teardown timing in picoseconds, ISS, RST paths, TIME_WAIT restart, passive reset, connection threshold, port allocation, connect/data limits, FIN in SYN_RCVD, the simultaneous close and its FIN rewrite (issue 16) (T-02, T-03, T-22..T-28, T-34, T-39) |
 | `test_rtt.cpp` | the estimator against hand-computed values, timer-granularity quantisation, Karn, the RTO back-off sequence (T-11, T-12, T-13) |
 | `test_cc.cpp` | slow start, congestion avoidance, timeout recovery, Tahoe/Reno/New Reno trajectories, the idle restart, the persist probe, ECN (T-09, T-10, T-14..T-16, T-20, T-21, T-33) |
 | `test_sack.cpp` | option negotiation, block lists, hole-only retransmission, scoreboard clearing (T-17) |

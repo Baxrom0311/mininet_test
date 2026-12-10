@@ -43,13 +43,15 @@ that rather than to average anything, and where it holds the verdict takes the e
 A disagreement at this operating point is therefore a modelling difference and nothing else.
 
 MEASURED, 2026-12-10, and it is *almost* what that paragraph claimed: our side is bit-identical
-over its ten seeds for all seven statistics, and the reference side is bit-identical for its five
-counts and sums - 584008 bytes twice, 405 segments, 208 congestion-window samples, a peak of
-70622 - but **not** for the two times. Its response time spans 5.6807448935144187 s to
-5.6807451745022357 s over the ten, a range of 2.8e-7 s. That spread has one cause and it is named
+over its ten seeds for all eight statistics, and the reference side is bit-identical for its six
+counts and sums - 584008 bytes twice, 405 segments, a highest sequence number of 840360, 208
+congestion-window samples, a peak of 70622 - but **not** for the two times. Its response time
+spans 5.6807448935144187 s to 5.6807451745022357 s over the ten, a range of 2.81e-7 s (its
+standard deviation is 8.31e-8 s, and the HALF-range, 1.4e-7 s, is the number two other files
+used to quote as the range). That spread has one cause and it is named
 below: the overhead term of their generic server's service time, which is drawn from their
-generator. So five of the seven verdicts take the exact branch and two take TOST. The case is not
-weaker for it - a 2.8e-7 s spread on a 5.68 s quantity is a 5e-8 relative spread, and the band is
+generator. So six of the eight verdicts take the exact branch and two take TOST. The case is not
+weaker for it - a 2.81e-7 s spread on a 5.68 s quantity is a 5e-8 relative spread, and the band is
 1e-5 s - but "both sides deterministic" was an assumption and is now a measurement with an
 exception in it, which is worth more than the tidier sentence.
 
@@ -99,8 +101,11 @@ Three things that correspondence does **not** carry, and what each costs:
    default is not "no delay": the 512-byte request reaches the server's application at
    t = 1.080664 s and the server hands all 584008 bytes to TCP in one instant at
    t = 1.6646650886677068 s, so the service time is **1e-6 s per byte of the file = 0.584 s**,
-   plus an overhead of **1.0887e-6 s** whose value moves with the seed over a measured range of
-   1.4e-7 s. Our side reproduces the 0.584 s as the parameter `server_service_s_per_byte` and
+   plus a small overhead whose value moves with the seed - MEASURED over the ten captured runs as
+   their response time minus ours: **mean 1.000e-6 s, range 8.94e-7 .. 1.17e-6 s (2.81e-7 s
+   wide), sd 8.31e-8 s**. (Seed 1's own draw is 1.0887e-6 s, and the trajectory table below is
+   seed 1, which is why that number appears there; quoting it as "the" overhead, or the half-range
+   1.4e-7 s as "the range", is what this paragraph used to do.) Our side reproduces the 0.584 s as the parameter `server_service_s_per_byte` and
    deliberately not the overhead: inventing a distribution for it would be modelling their random
    number stream rather than their protocol.
 
@@ -134,7 +139,7 @@ Three things that correspondence does **not** carry, and what each costs:
 | `server_service_s_per_byte` | 1e-6 | Their generic server's service time per byte of the file, measured above. Not a free parameter: it is what their scenario does, and it decides the segment count. |
 | `duration_s` / `warmup_s` | 15 / 0.5 | The window `[0.5, 15)` s must contain the **whole** connection, because the transfer time is written when it closes. Nothing is written before t = 1 s or after about 6.7 s, so both edges sit in silence - which is what step 4 of "adding a case" in `sim/docs/validation.md` asks for: a window edge must never fall on a write instant, where a few picoseconds of the reference simulator's own clock drift decide a whole sample. (The coax case had an edge exactly on one and documents its own violation; this case has none, and the measured drift envelope there was ±14 ps against 500 ms of margin here.) |
 | `seeds` | 1, 9001, ..., 73001 | Ten widely separated seeds, the same list on both sides so the replications are paired. Our side draws no random numbers at all at this operating point, so all ten of ours are bit-identical. MEASURED on the reference side: every count and every sum is bit-identical over its ten too, and only the two TIMES carry a spread - 8.3e-8 s of standard deviation on the response time, which is their server's service overhead and nothing else. So five of the seven verdicts take the exact `\|d\| <= Delta` branch and two take TOST. Separated rather than consecutive because that is the form the reference simulator's seed stream was checked in (`sim/docs/validation.md` section 12). |
-| `partitions` / `threads` | 2 / 2 | Two nodes, one link, nothing shared, so the model really occupies two partitions and the gate exercises the parallel engine. The cross-partition stream delay is the 25 ms propagation, a comfortable lookahead. `RunOutcome::partitions` reports 2, so the determinism gate's coverage claim is the coverage it ran. |
+| `partitions` / `threads` | 2 / 2 | Two nodes, one link, nothing shared, so the model really occupies two partitions and the gate exercises the parallel engine. The cross-partition stream delay is the 25 ms propagation, a comfortable lookahead. `RunOutcome::partitions` reports 2, so the determinism gate's coverage claim is the coverage it ran. Since 2026-12-10 a ctest section runs this case over 1p/1t, 2p/2t and 2p/8t and checks that report (`modules/validate/tests/test_endtoend.cpp`); before that the only determinism check on it was a human running `netlab-validate determinism tcp-transfer`, which is not a gate. |
 
 ### The TCP parameters, row by row
 
@@ -212,7 +217,11 @@ from.
   our model writes the statistic once more than theirs, at connection establishment, with the
   initial window. Their series starts at the first acknowledgement with 4380; ours starts at
   2920. The 208 values after that are identical. So a `count` of our series is high by exactly 1
-  and a `mean` is pulled towards the initial window by `(cwnd_0 - mean)/n` = -0.45 % here, while
+  and a `mean` is pulled towards the initial window by `(cwnd_0 - mean)/n`
+  = `(2920 - 61285.918269230766)/209` = -279.26 bytes = **-0.456 %** here (their mean is
+  61285.918269230766 over 208 samples and ours is 61006.65550239234 over 209; an earlier version
+  of this bullet and of issue 14 divided their sample sum by 210 and published 60702.24, which is
+  no reduction this project computes), while
   `max`, `min` and `last` are untouched. It is written up as issue **14** in `sim/docs/tcp.md`
   with its smallest reproducing scenario, and the sample-by-sample comparison is in "The capture"
   below. That is the lesson the coax case left behind - "a statistic's *shape* has to be compared
@@ -230,13 +239,27 @@ from.
   anything else; it belongs in the module's doc and in the lossy case, where the estimator does
   work that matters.
 
-* **`TCP Connection.Flight Size (bytes)` is not compared, because it was captured for one seed
-  only.** Spot-checked on seed 1, it is the same picture as the congestion window: its **maximum
-  is 64240 bytes on both sides exactly** - so the peak amount of unacknowledged data, which is
-  what says whether the send window behaves the same, agrees - while the reference writes the
-  statistic 871 times over the run and we write it 609. A captured reference entry needs at least
-  two samples, so one seed cannot become a reference number; adding it is one more conversion per
-  seed and is the cheapest thing the next capture of this case could do.
+* **`TCP Connection.Flight Size (bytes)` and the global `TCP.Segment Delay (sec)` are not
+  compared, and both are written a different number of times - NOT in the same shape as the
+  congestion window.** MEASURED over all ten seeds of both sides (theirs from the per-seed
+  summary exports, ours from the ten run directories; every seed gives the same numbers):
+
+  | statistic | reference writes | our writes | difference | peak |
+  |---|---|---|---|---|
+  | `Flight Size (bytes)`, server | 871 | 609 | -262 | 64240 on both, exactly |
+  | `Flight Size (bytes)`, client | 482 | 3 | -479 | 512 on both, exactly |
+  | `TCP.Segment Delay (sec)`, global | 616 | 617 | +1 | 0.50508800000001219 s on both |
+
+  So the peak amount of unacknowledged data - what says whether the send window behaves the same
+  - agrees exactly on both connections, and the difference is in the write POINTS: the reference
+  writes the flight size at the end of its send-buffer processing and in its send-delay recorder
+  as well, so it writes even when no segment was produced, and the client - which receives 401
+  segments and sends only one with data - is where that diverges most. The earlier version of
+  this bullet called it "the same picture as the congestion window" (which is +1 write) and rested
+  on one seed; -262 and -479 are neither. None of the three is a compared statistic because a
+  captured reference entry needs a sample series and these were exported only as summaries: one
+  more conversion per seed, and the cheapest thing the next capture of this case could do.
+  Recorded as part of issue **14** of `sim/docs/tcp.md`.
 
 * **The bottleneck queue is ours, not theirs.** Their IP output interface has a real subqueue with
   its own statistics and a configurable size; our relay's wire has an unbounded FIFO. At this
@@ -361,11 +384,12 @@ tcp-transfer`. The result containers were deleted from the model directory after
 
 **Is the reference deterministic here?** Almost, and the almost is measured rather than assumed.
 Over the ten seeds every count and every sum is bit-identical - 584008 bytes twice, 405 segments,
-208 congestion-window samples, a peak of 70622 - and only the two TIMES move: the response time
-spans 5.6807448935144187 s to 5.6807451745022357 s, a range of 2.8e-7 s with a standard deviation
-of 8.3e-8 s, and the global `TCP.Delay` sum moves in its last two digits. That spread is their
-server's service overhead and nothing else. So five of the seven verdicts take the exact
-`|d| <= Delta` branch of `sim/docs/validation.md` section 2 and two take TOST.
+a highest sequence number of 840360, 208 congestion-window samples, a peak of 70622 - and only
+the two TIMES move: the response time spans 5.6807448935144187 s to 5.6807451745022357 s, a range
+of 2.81e-7 s with a standard deviation of 8.31e-8 s, and the global `TCP.Delay` sum moves in its
+last two digits. That spread is their server's service overhead and nothing else. So six of the
+eight verdicts take the exact `|d| <= Delta` branch of `sim/docs/validation.md` section 2 and two
+take TOST.
 
 **The two trajectories, side by side (seed 1).** Reduced by hand from the staged series and from
 our own run directory, because this is the comparison a reduction cannot make:
@@ -375,7 +399,8 @@ our own run directory, because this is the comparison a reduction cannot make:
 | server's SYN-ACK leaves | 1.0254079999999999 s | 1.0254080000000001 s | 2e-16 s |
 | server's standalone ACK of the request leaves | 1.2000000000000002 s | 1.2 s | 2e-16 s |
 | server hands the file to TCP | 1.6646650886677068 s | 1.664664 s | 1.0887e-6 s (the service overhead) |
-| first two data segments, sequence numbers | 256352, 257812 | 256352, 257812 | identical |
+| the sequence numbers of **all 405 segments** | 256351 .. 840360 | the same 405 values | **0 mismatches, value for value**; every instant within the 1.0887e-6 s service overhead. Sums 222082575 on both sides |
+| the last segment of the close | 840360 (the server's FIN again, acknowledging the client's) | 840360 | 0 - but **840361 before issue 16 was fixed**, which is what the old two-sample spot check could not see |
 | cwnd reaches 4380 | 1.7391530886677067 s | 1.739152 s | 1.0887e-6 s |
 | cwnd 5840 / 7300 / 8760 | 1.81364 / 1.87607 / 1.90018 s | the same, less 1.0887e-6 s | the same offset |
 | cwnd step in the saturated phase | 24.112 ms = 2 x 1507 bytes | 24.112 ms | identical |
@@ -384,7 +409,14 @@ our own run directory, because this is the comparison a reduction cannot make:
 | segments the server sent | 405 | 405 | 0 |
 | last byte delivered | 6.6296170886677439 s | 6.629616 s | 1.0887e-6 s |
 
-Every row but one is the same number offset by the one microsecond we do not model. The
+Every row but the cwnd sample count is the same number offset by the one microsecond we do not
+model - and that is only true since 2026-12-10. What used to stand in the sequence-number row was
+"first two data segments, sequence numbers | 256352, 257812 | identical": two samples out of 405,
+which is not a comparison of a series and which said nothing about the 405th, where the two sides
+really did differ (issue 16 of `sim/docs/tcp.md`). The row above is now the whole series, and it
+is also compared by the harness through `max` so that it cannot go stale again. The lesson is
+exactly the coax case's, for the third time: a *spot check* of a series is a check of the samples
+you chose, and a difference lives in the ones you did not. The
 trajectory is `2920, 4380, 5840, ...` in 1460-byte steps on both sides: the window gains one MSS
 per acknowledgement, the receiver acknowledges every second segment, so in the saturated phase
 the window grows by one MSS per two segment times - and it keeps growing past the receive buffer
@@ -412,15 +444,17 @@ chosen after seeing whether it passes.
 |---|---|---|
 | 0.5 on each of the two byte sums | commit `87d0d78`, **before any reference run existed** | half a byte on a whole-byte count; no observation involved |
 | 1e-6 absolute + 1e-9 relative on the window throughput | the same commit, the same state | the formatting noise of a quotient of two exact binary numbers |
-| 1e-5 s on the response time | the same commit, the same state | then: our picosecond grid against their double clock. **Re-justified, not changed**, once the server's service overhead was measured: the band now covers that 1.0887e-6 s with 9.2x, which is a weaker argument for the same number and the notes say so |
+| 1e-5 s on the response time | the same commit, the same state | then: our picosecond grid against their double clock. **Re-justified, not changed**, once the server's service overhead was measured: the band covers the MEAN overhead of 1.000e-6 s with 10.0x and the largest of the ten draws (1.17e-6 s) with 8.5x, which is a weaker argument for the same number and the notes say so. (It used to read "covers that 1.0887e-6 s with 9.2x", using seed 1's draw as if it were the measurement.) |
 | 0.5 on the segment count | after seed 1 was known | half a segment on a whole-number count. There is no other defensible value for a count, whatever the observation is |
 | 0.5 on the peak congestion window | after seed 1 was known | half a byte on a whole-byte window; likewise |
+| 0.5 on the highest sequence number | 2026-12-10, **after the disagreement it exposes was known** | half a unit on a whole-number sequence number, the same unique value as the two above. It is the one band in this table declared in full knowledge of what it would say, and what it said when it was declared was FAIL: our 840361 against their 840360, on every seed. The model was then changed to the reference's behaviour (issue 16) and the band was not touched; the commit holds the measured counterfactual |
 | 1e-10 s on the TCP-level duration | after seed 1 was known | `events * ulp(duration)` = 8546 * ulp(15 s) = 1.5e-11 s of drift on their double clock, rounded up once. It does NOT mention the observed 3.7e-14 s, and it is *tighter* than the looser arithmetic arguments available - a band chosen to pass would have been wider, not 2700x the observed difference |
 
-The three bands declared after seed 1 was known are the ones to be suspicious of, and the
-suspicion is answered the only way it can be: two of them are the unique defensible value for a
-whole-number quantity, and the third is derived from a property of the reference's clock and the
-run's event count with no reference to what the two sides actually produced. All three are
+The four bands declared after a reference number was known are the ones to be suspicious of, and
+the suspicion is answered the only way it can be: three of them are the unique defensible value
+for a whole-number quantity, and the fourth is derived from a property of the reference's clock
+and the run's event count with no reference to what the two sides actually produced. All of them
+are
 recomputed from the case's own parameters in `tests/test_cases.cpp`, where a later edit to any of
 them has to survive the same arithmetic.
 
@@ -431,9 +465,18 @@ ours.
 
 ## The numbers, and the verdict
 
-Ten paired seeds on each side, window [0.5, 15) s, `level` 0.95. **7 pass, 0 fail,
+Ten paired seeds on each side, window [0.5, 15) s, `level` 0.95. **8 pass, 0 fail,
 0 inconclusive, 0 without reference.** Our ten runs give the same number to the last bit for
 every statistic; the reference's do too except for the two times.
+
+Eight *comparisons*, and - said plainly, because the headline is what gets quoted - **six
+independent quantities**. The window throughput is reduced from the same samples as the client's
+byte sum on both sides (both models write the byte count and then a 0.0 into the rate statistic),
+so it is that sum divided by 14.5 s and cannot fail on its own; it is a formatting check, and a
+useful one, but not a second measurement. The two byte sums are the same 584008 bytes counted at
+the two ends, which is this case's losslessness statement rather than two findings. The six are:
+the byte stream, the segment count, the highest sequence number, the peak congestion window, the
+TCP-level duration and the response time.
 
 | statistic | reduction | reference (10 runs) | ours | difference | band | verdict |
 |---|---|---|---|---|---|---|
@@ -441,6 +484,7 @@ every statistic; the reference's do too except for the two times.
 | `client.tcp` `TCP.Traffic Received (bytes/sec)` | sum/time | 40276.413793103449 | 40276.413793103449 | 0, bit-identical | 1e-6 + 1e-9 rel | pass (exact branch) |
 | `server.tcp` `TCP.Load (bytes)` | sum | 584008 | 584008 | 0, bit-identical | 0.5 | pass (exact branch) |
 | `server.tcp` `TCP Connection.Sent Segment Sequence Number` | count | 405 | 405 | 0, bit-identical | 0.5 | pass (exact branch) |
+| `server.tcp` `TCP Connection.Sent Segment Sequence Number` | max | 840360 | 840360 | 0, bit-identical | 0.5 | pass (exact branch) |
 | `server.tcp` `TCP Connection.Congestion Window Size (bytes)` | max | 70622 | 70622 | 0, bit-identical | 0.5 | pass (exact branch) |
 | `(global)` `TCP.Delay (sec)` | max | 4.9649520000000376 s | 4.9649520000000003 s | 3.73e-14 s, -7.5e-15 rel | 1e-10 s | pass (TOST, p = 2.0e-49) |
 | `client.app` the transfer's response time | mean | 5.6807449998710746 s | 5.6807439999999998 s | 1.00e-6 s, -1.8e-7 rel | 1e-5 s | pass (TOST, p = 6.5e-21) |
@@ -451,7 +495,8 @@ The derivations, and which of these are closed forms:
 |---|---|
 | the two byte counts | `file_bytes + close_confirm_bytes` = 584008, exact arithmetic |
 | the window throughput | 584008 / (15 - 0.5) s, exact; the throughput **of the window**, not of the connection |
-| the segment count | a closed form, 405 = 1 SYN-ACK + 1 standalone ACK of the request + 401 data segments + 1 FIN + 1 ACK of the client's FIN; the standalone ACK follows from the server's 0.584 s service time outlasting the 0.200 s delayed-ACK clock tick |
+| the segment count | a closed form, 405 = 1 SYN-ACK + 1 standalone ACK of the request + 401 data segments + 1 FIN + 1 segment acknowledging the client's FIN (which is the server's FIN again, not a pure ACK - see the highest sequence number below and issue 16); the standalone ACK follows from the server's 0.584 s service time outlasting the 0.200 s delayed-ACK clock tick |
+| the highest sequence number | no closed form, and the reason is worth reading: 840360 = 256351 + 584008 + 1 is exact arithmetic except for 256351, which is the initial sequence number - the model's 250 kHz sequence clock sampled when the connection is created, identical on both sides but not fixed by this case's parameters. The exact part, `max - min` = 584009 (the stream plus the SYN, and **not** one more for the FIN), is checked against the capture in `test_cases.cpp` |
 | the window peak | no closed form; compared against the reference simulator alone |
 | the TCP-level duration | no closed form; inside the bound [4.84784, 5.097568] s that `analytic.ref` derives from the serialisation floor and the slow-start ramp |
 | the response time | no closed form; inside the bound [5.562504, 5.962232] s, which is the same bound plus the exact pre-transfer term 0.664664 s and a loose close term |
@@ -463,9 +508,17 @@ an analytic value are exactly the ones the reference file says have no closed fo
 bands against the quantities they are sized from, and pins the case's divisibility invariants and
 every reference-side pattern.
 
-The verdict rests on five quantities being bit-identical across two independently written
+The verdict rests on four quantities being bit-identical across two independently written
 simulators and two that differ by amounts with a named cause. It establishes the send path - the
 handshake, segmentation into 1460-byte segments, the delayed-ACK clock, slow start from 2 x MSS
 through `ssthresh` = 65535 into congestion avoidance, the receive-window limit and the graceful
 close - and it establishes nothing about loss recovery, because nothing is lost here. That is the
 next case.
+
+And one thing it established the hard way, worth keeping at the end of this file: **the case
+passed 7/0 with a disagreement inside one of the seven statistics it compared.** The reduction
+chosen for the sequence-number series was `count`, the only one of its reductions that cannot
+see a sequence number; the notes then claimed the series agreed, on the evidence of two samples
+out of 405. An independent review regenerated the reference scenario, re-ran a seed and read the
+series. What that costs to avoid next time is one line per case: for every compared series, ask
+which property of it the chosen reduction cannot see, and compare a second reduction that can.
