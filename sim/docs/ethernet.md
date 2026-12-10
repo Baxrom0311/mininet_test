@@ -677,6 +677,48 @@ Expect the fix to move more than the collision counter. Collisions lengthen busy
 makes further stations defer, which produces further collisions, so the frame delay at the loaded
 point - 2.6x apart today - is downstream of the same cause.
 
+### Issue E-V9 (open, OURS): our bus LINK throughput counts transmissions, theirs counts accepted receptions
+
+Found by `aloha-bus-collisions` while its statistics were being identified (2026-12-10). It is a
+difference in *what a statistic counts*, not in any modelled behaviour, and it is invisible on a
+lossless medium - which is why the two uncontended bus cases never saw it.
+
+`Network::Impl::tx_end` records `thr_bits` and `thr_pkts` on the transmitter channel **and on the
+link's own statistics** (`t.lst`) at the instant a transmission finishes, accepted or not. On the
+reference side the bus link's `bus.throughput (packets/sec)` and `(bits/sec)` series were, over
+three loads and every seed, **sample-for-sample identical to the monitor receiver's own
+`bus receiver.throughput`** - same element count, same mean, same variance - so there the link
+statistic is the union over the bus's *receivers* of ACCEPTED receptions.
+
+Measured on the ALOHA scenario, 120 transmit-only stations and one receive-only monitor:
+
+| offered load | transmissions in the window | accepted at the monitor | our link reads | theirs reads |
+|---|---|---|---|---|
+| `G = 0.25` | 9766 | 5948 | the 9766 | the 5948 |
+| `G = 0.5` | 19531 | 7245 | the 19531 | the 7245 |
+| `G = 1` | 39063 | 5375 | the 39063 | the 5375 |
+
+At `G = 1` that is a factor of 7.3. On a medium where nothing is ever lost the two definitions
+coincide exactly, which is why `eth-coax-bus-csmacd` and `eth-switched-lan` agree on their link
+numbers to the bit, and why this went unnoticed until a case was built in which most packets die.
+
+Two consequences worth stating:
+
+* the reference's definition makes the link statistic a function of how many receivers are tapped
+  onto the medium: with two monitors it would count each accepted packet twice. Ours does not. A
+  single-receiver scenario is the only one in which the two can be compared at all.
+* `low-level bus.packet loss ratio` is NOT affected: both sides write it once per reception at the
+  receiver and mirror it onto the link, and on the diagnostic run the reference's link copy was
+  identical to its receiver copy, exactly as ours is.
+
+Not fixed here, and the case does not compare through the link: `aloha-bus-collisions` reads all
+twelve of its numbers off the monitor's receiver channel, where the two definitions agree, so the
+collision comparison is not contaminated by this. The fix is netmodel's (`network.cpp`: a bus
+link's throughput statistics belong on the accepted-reception path beside `r.lst->loss`, not on
+`tx_end`), under the netmodel module's own tests, and it should be judged against the kernel's
+definition rather than against making a comparison look better. `sim/docs/netmodel.md`'s statistic
+table describes the current behaviour and will need the same correction.
+
 ### Issue E-V2 (withdrawn): local statistics ARE capturable, and as raw samples
 
 What this document said on 2026-12-09: "only `Ethcoax.Delay (sec)` can be captured at all", because
