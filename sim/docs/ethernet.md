@@ -726,8 +726,9 @@ and nothing about the magnitude. Two of its findings are worth repeating in this
 
 * the two statistics that fail hardest are **not independent evidence**. On each side the collision
   count equals the frames offered times the excess of the attempts per frame over 1, to within half
-  a percent on all four measurements - 0.1469 x 1495 = 220 against 221, 1.0822 x 3466 = 3751
-  against 3753 on the reference side; 0.0222 x 1492 = 33.1 against 33.2 and 0.1678 x 3470 = 582.3
+  a percent on all four measurements - 0.1469 x 1495 = 219.6 against 219.75, 1.0822 x 3466 = 3751
+  against 3751.75 on the reference side (its two collision counts corrected for the edge artefacts
+  below); 0.0222 x 1492 = 33.1 against 33.2 and 0.1678 x 3470 = 582.3
   against 582.1 on ours. They are two readings of one quantity, and that is exactly why their
   agreeing with each other on each side is a *check on the pairing* rather than a second
   disagreement: whatever "Collision Count" means on the reference side, it is counting the same

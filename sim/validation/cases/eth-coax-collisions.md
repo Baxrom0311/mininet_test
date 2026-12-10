@@ -394,14 +394,17 @@ reason that has nothing to do with Ethernet. Measured on the seed-1 series: the 
 
 **The arithmetic, on each side separately.** The collision count and the attempts per frame are
 tied together on each side by `collisions = frames x (attempts - 1)`, and both sides satisfy it:
-0.1469 x 1495 = 220 against 221 and 1.0822 x 3466 = 3751 against 3753 on the reference side,
+0.1469 x 1495 = 219.6 against 219.75 and 1.0822 x 3466 = 3751 against 3751.75 on the reference
+side (using the collision counts corrected for the two edge artefacts of section 5),
 0.0222 x 1492 = 33.1 against 33.2 and 0.1678 x 3470 = 582.3 against 582.1 on ours. That settles
 the two semantic questions a reader is right to ask. "Collision Count" is per **station and per
 collision it took part in**, not per segment and not cumulative: a station of a six-station segment
 that counted every collision on the medium would read about three times its own excess attempts,
 and it reads them to within half a percent. And "Transmission Attempts" has the same denominator on
 both sides - one sample per frame whose transmission finished - which the counts confirm directly:
-the seed-1 summary has 1480 attempts samples against 2958/2 = 1479 frames offered.
+seed 1's attempts series holds 1479 real samples and its load series 1478 payload writes, each
+with one sample before the window, so inside [5, 30) s it is 1478 and 1478 - exactly one attempts
+sample per frame offered.
 
 The cost of that consistency is that **the collision count and the attempts per frame are two
 readings of one quantity**, so section 8's five failures are four independent ones. The audit's
