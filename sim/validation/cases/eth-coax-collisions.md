@@ -384,13 +384,18 @@ Yes, and three independent things say so rather than one.
 each of the five exactly where ours does: `Collision Count` is a single sample of value 1.0 written
 once on entry to the collision state, under the same "not a re-entry" guard as ours;
 `Transmission Attempts` is one sample per completed transmission carrying the attempt counter, at
-one site; `Delay (sec)` is one sample per decapsulated frame at the receiver; `Load (bits/sec)` and
-`Traffic Received (bits/sec)` are written as a **pair** per frame - the payload when the frame is
-handed over and a 0 when it is finished - which is the "held level" of issue E-V5. The pair is why
-every rate in this case is compared as a `sum` and never as a `mean`: a `mean` of the reference's
-Load would read *half* the payload per frame, and the comparison would be a factor of two out for a
-reason that has nothing to do with Ethernet. Measured on the seed-1 series: the values are exactly
-{0, 8000} and the two members of a pair are 820.8 us apart, one frame time.
+one site; `Delay (sec)` is one sample per decapsulated frame at the receiver, computed there as the
+current time minus the frame's own stamp time, which a retransmitted copy keeps - so it contains
+every failed attempt, as ours does. `Load (bits/sec)` and `Traffic Received (bits/sec)` are each
+written as a **pair** per frame, the payload and a 0: for the received traffic both at the same
+instant, exactly as ours, and for the load the 0 only when the frame is finished, which is the
+"held level" of issue E-V5. The pair is why every rate in this case is compared as a `sum` and
+never as a `mean`: a `mean` of the reference's Load would read *half* the payload per frame, and
+the comparison would be a factor of two out for a reason that has nothing to do with Ethernet.
+Measured on the seed-1 series: the values are exactly {0, 8000} and the two members of a load pair
+are 820.8 us apart, one frame time. Both sides count the **payload** and not the frame - the
+reference writes the size of the decapsulated packet it hands up and of the packet its LLC handed
+down - which the sum against the closed form also says.
 
 **The arithmetic, on each side separately.** The collision count and the attempts per frame are
 tied together on each side by `collisions = frames x (attempts - 1)`, and both sides satisfy it:
