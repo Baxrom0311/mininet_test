@@ -51,9 +51,11 @@ from the model.
    then has value semantics, `op_pk_copy` is a deep copy for free, a lost packet cannot leak a
    PDU, and no result can depend on an address. The modelled size is computed separately by the
    model's own arithmetic, so PDU sizes are unaffected (but see open item 2).
-4. **A broadcast circuit's LAN id is initialised to its own** `lan_id(system id, circuit id)` at
-   FSM init. The model leaves it nil until the first DIS election, which makes early IIHs carry a
-   nil LAN ID and lets a neighbour latch it (§24.3).
+4. ~~A broadcast circuit's LAN id is initialised to its own `lan_id(system id, circuit id)`~~ —
+   **not a difference.** `isis_intf_info_parse` sets each interface FSM's `lan_id_ptr` to exactly
+   that, per level, before any FSM runs, so our initialisation agrees with the model. The earlier
+   claim that the model leaves it nil until the first election was wrong; §24.3 now records the
+   verified assignments. Kept here as a numbered entry so the list's numbering does not shift.
 5. **The point-to-point IIH chain carries the interface FSM**, not the neighbour, because the
    model's argument is freed while the chain is still armed (§24.10). One consequence: after the
    last neighbour of a point-to-point circuit dies, our chain keeps sending IIHs until the
@@ -87,7 +89,22 @@ from the model.
 13. **An interface with no attribute row is logged.** The model's writer for it
     (`isisnl_missing_interface_attr_row`) has no call site at all: the interface is skipped in
     silence (§24.15). We call the writer.
-14. **`op_prg_pmo_*` and `op_pk_format_print_proc_set` were not needed.** §21.6 lists them as
+14. **The `Id` ordering operators are not the comparison functions.** `Id::compare` and
+    `Id::compare_with_length` keep the model's `255` answer for a nil identifier, which is what
+    its `== 0` callers need; `Id::operator<` and `operator==` have their own (length, bytes)
+    total order, because a sorted container cannot use a predicate that answers "incomparable"
+    (§24.22). The two agree for every pair of non-empty ids.
+15. **Wire fields are bounded on the way in.** The Holding Time of an IIH and the LSP id of a
+    received LSP or SNP entry are validated or clamped where they enter the model (§24.20). The
+    reference never validates a field, because it decodes none; our serialised PDU can carry
+    anything, and the unbounded values reached arithmetic that is undefined for their full range.
+16. **The lookups the SPF path runs are indexed, not scans.** The area graph carries an ordered
+    index per vertex kind, `Spf::compute` uses a binary heap, and the route table and the LSP
+    database are binary-searched on the orders their inserts already maintain. Every one of them
+    answers exactly what the model's scan answered -- the lowest-indexed match -- and the
+    settle order, the equal-cost next-hop sets and the table and database order are unchanged;
+    what goes is the quadratic growth (§21.7).
+17. **`op_prg_pmo_*` and `op_pk_format_print_proc_set` were not needed.** §21.6 lists them as
     blocking KPs because every OPNET IS-IS object comes out of a named memory pool and the PDU
     print procedure is installed on the format. With owning smart pointers and a serialised PDU
     there is nothing to pool and nothing to print through the format, so `process-kp-coverage.md`
@@ -109,7 +126,7 @@ Neither is ever read for a decision.
 
 ## Tests
 
-`netlab_isis_tests`, 107 cases, 1291 assertions. Unit tests for the identifier comparisons and NET parsing, every
+`netlab_isis_tests`, 122 cases, 1511 assertions. Unit tests for the identifier comparisons and NET parsing, every
 TLV length formula and the whole T-17 size table, the header check, the serialisation round trip,
 and the graph package (simplex edges, equal-cost sets, zero-weight pseudonode merging, the
 consider callback, insertion-order independence). Integration tests on real topologies, each with
@@ -118,6 +135,24 @@ T-27, T-28 to T-33 and the determinism test T-34 over 1/2/4 partitions and 1/2/4
 plus the administrative weight with its per-prefix override, a redistribution interrupt that
 arrives before the start time, and a four-router diamond whose route table, failure time
 (60.000 + 0.1 + 0.5) and recovery are all hand-computed.
+
+The regression cases the wave-4 review added, each named after the defect it would have caught:
+
+| case | what it pins |
+|---|---|
+| T-32b | a loopback with no `Interface Information` row is still built, listed and advertised (§16.2, §24.16) |
+| T-36 | a router whose only circuit fails empties both the IS-IS table and its IS-IS FIB rows (§24.19) |
+| T-37 | a level-1-2 router withdraws its level-2 routes when its level-2 link goes at both ends (§24.19) |
+| T-38, T-38b, T-38c | the three repair sequences that deliver a redundant INTERFACE_UP, which `Point-to-Point`, `DIS`, `DIS-Other` and `Calc DIS` have no transition for |
+| T-39, T-39b | a 32-bit Holding Time is clamped to the field width and the hold timer arms at the clamped value (§24.20) |
+| T-40 | a `Timers.Retransmit Interval` beyond the tick counter's reach is clamped and counted without overflow |
+| T-41 | areas `49` and `49.0001` are one area: the adjacency forms and one level-1 database is shared (§3.4) |
+| T-42 | a malformed LSP id in an LSP or an SNP entry never reaches the database (§24.20) |
+| T-43 | the model's asymmetric kill-neighbour paths, reproduced defect and all (§24.21) |
+
+plus the unit cases for the `Id` total order with an empty id, the odd-length NET padding, the
+area-prefix matching in both directions, the graph lookups' lowest-match equivalence, and the
+packet-discard log limit's accounting.
 
 Where a prediction in §22 turned out to be wrong, the test asserts the behaviour that the
 reference sources show and §24 records the correction: T-6 (the DIS's hello rate and holding
@@ -130,11 +165,13 @@ time), T-15 (three CSNPs, not four) and T-33 (the last PDU at 80.000 on a point-
    capture from the Windows VM on the server (`sim/docs/validation.md`, step 1 of
    `sim/HANDOFF.md`), and there is no `opnet.ref` for IS-IS yet. Every number in §22 that is not
    a direct consequence of a verified constant is still a prediction from reading the model.
-2. **The size of an IS-IS PDU on the wire is not settled** (§24.8). The model passes a byte count
-   to a size argument the kernel documents in bits, and whether a structure field's size counts
-   towards the packet size at all decides between `pdu_len * 8`, `pdu_len * 9` and
-   `2 * pdu_len * 8` bits. We use `pdu_len * 8`; one line of `pdu_to_packet` changes it when a
-   capture settles the question.
+2. **The size of an IS-IS PDU on the wire is not settled** (§24.8). The total is
+   `8 * pdu_len + S`, where `S` is whatever the `PDU Fields` structure field contributes, and the
+   three coherent readings of the `op_pk_nfd_set` size argument give `S = 0` (ours),
+   `S = pdu_len` and `S = 8 * pdu_len`. The kernel documents the argument in bits, but two other
+   standard models pass `sizeof (struct)` to it, so it looks like bookkeeping rather than wire
+   size; we keep `pdu_len * 8`, the number the model's own bulk-size arithmetic was written to
+   produce. One line of `pdu_to_packet` changes it when a capture settles the question.
 3. **The convergence package's timing rule** is ours, not the model's (§23.5). When OSPF or
    another protocol lands, the rule and the package should move to one shared place.
 4. **An IP route update is a withdraw plus an install here.** The three primitives are now read

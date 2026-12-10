@@ -705,6 +705,10 @@ Reads the invoke argument (the `IsisT_Intf_FSM*`), caches the parent interface a
 and for a **broadcast** interface:
 
 * sets the DIS system id to the placeholder `ISISC_DEFAULT_SYS_ID`;
+* leaves `lan_id_ptr` alone — it was already set to `lan_id(system id, circuit id)`, per level,
+  by `isis_intf_info_parse` before any FSM ran (§24.3), so a broadcast circuit's IIHs carry the
+  circuit's own LAN id from the very first hello and the first election only confirms or replaces
+  it;
 * `lan_iih_interval = lan_iih_send_interval` (this level's configured `Hello Interval`);
 * `lan_dis_iih_interval = lan_iih_send_interval / hello_multiplier` — with the defaults
   10 / 3 = 3.3333… s.
@@ -1355,8 +1359,10 @@ packet's **bulk size** to
 bulk_size_bits = pdu_len * 8 - ISISC_PDU_HEADER_LEN        # = pdu_len*8 - 64
 ```
 
-so that the fixed 64-bit `Header` field plus the bulk makes the total exactly `pdu_len * 8` bits.
-**VERIFIED** `[intf.ex]`.
+so that the fixed 64-bit `Header` field plus the bulk makes the total exactly `pdu_len * 8` bits —
+*provided* the `PDU Fields` structure itself contributes nothing to the total. It is the one open
+question about the size, and §24.8 works the arithmetic out for each of the three coherent
+readings. **VERIFIED** `[intf.ex]`.
 
 If the parent interface's coarse state is not `Up`, `isis_interface_pdu_send` destroys the PDU and
 sends nothing. **VERIFIED** `[intf.ex]`.
@@ -3318,6 +3324,46 @@ random topology with a link failure at t = 300 — compare the convergence-durat
 the final route tables; the route tables must be identical and the convergence durations must agree
 within 5 %; (c) T-24's chain at both metric styles — the set of reachable prefixes must be identical.
 
+### 22.x Regression cases added by the wave-4 review
+
+Each of these exists because a defect got past T-1..T-34, and each states the behaviour the
+reference sources show rather than a prediction.
+
+**T-36 A router whose only circuit fails.** One point-to-point interface, no stub. Before the
+failure it holds the peer's prefixes; after it, the SPF runs again having installed *nothing*, and
+both the IS-IS route table and the node's IS-IS FIB rows must be **empty** (§24.19).
+
+**T-37 A level-1-2 router loses its level-2 link.** R1(L1, area 49.0001) — R2(L1-2, 49.0001)
+=L2= R3(L1-2, 49.0002) — R4(L1, 49.0002), the level-2 link failed at both ends at t = 60. At
+t = 120 R2 must hold exactly the three area-1 prefixes, and `10.3.0.0/24`, `10.4.0.0/24`,
+`10.0.34.0/30` and `10.0.23.0/30` must be gone from its table and its FIB (§24.19).
+
+**T-38 A redundant INTERFACE_UP.** The cable is replaced while the node is still failed and the
+node is then recovered (T-38); a recovery with no preceding failure (T-38b); a link recovery for a
+broadcast circuit that never failed (T-38c). In every case the circuit must still be in its steady
+state, the adjacency must be up and the route must be there, with no run error (§24.18).
+
+**T-39 An out-of-range Holding Time.** An injected two-way LAN IIH with Holding Time 65535,
+9 223 372 and 4 294 967 295 must each bring the neighbour up with a hold timer armed at
+`t + 65535`; T-39b asserts the decoder's clamp directly (§24.20).
+
+**T-40 An out-of-range Retransmit Interval.** `Timers.Retransmit Interval` of 1e9 is clamped to
+65535 and the tick counter counts up without overflow and without wrapping (§24.20).
+
+**T-41 Area ids of different lengths.** Two routers in areas `49` and `49.0001` form a level-1
+adjacency, share one level-1 database (two LSPs each) and route to each other's stubs at cost 20
+(§3.4).
+
+**T-42 Malformed LSP ids off the wire.** Five CSNPs each advertising an empty LSP id leave the
+database at its two entries and produce five packet discards; a CSNP carrying one malformed and
+one well-formed entry materialises exactly one placeholder; an LSP whose own id is one byte short
+is discarded and evicts nothing (§24.20).
+
+**T-43 A point-to-point MT mismatch.** An injected IPv6-only point-to-point IIH kills the
+adjacency; the neighbour entry stays in the list in `Down` with `num_up_neighbors == 0`, the
+circuit stays in `Point-to-Point`, and the peer's later hellos change nothing. This pins the
+model's own asymmetry rather than correcting it (§24.21).
+
 ---
 
 ## 23. What I could not verify, and why
@@ -3420,22 +3466,31 @@ said, what the model really does, and what our port does.
    `p2p_iih_pdu_ptr->circuit_type` for that type and the level-derived value for every other.
    That is what makes one IIH on a level-1-2 point-to-point circuit raise the adjacency at both
    levels, which T-3 requires. Our port uses the Circuit Type field.
-3. **The LAN id before the first election (§5.1, §8.1).** `isis_interface_fsm_sv_init` does not
-   set `lan_id_ptr`, and `isis_interface_create` sets it to nil; the only assignment in the whole
-   library is in `isis_interface_dis_elect`. So every IIH a broadcast circuit sends while it is
-   in `Waiting` carries a **nil LAN ID field**, and a neighbour that reaches `Up` before the
-   first election latches that nil id (§6.5). A router that then elects such a neighbour as the
-   DIS copies the nil id into its own `lan_id_ptr` and advertises a nil pseudonode in its LSP,
-   where `isis_id_compare` returns 255 (see item 4) and the SPF simply finds no vertex, so that
-   router contributes no router→pseudonode edge at all. Our port initialises a broadcast
-   circuit's LAN id to its own `lan_id(system id, circuit id)` at FSM init, which is the value
-   the election would compute for a router alone on the LAN; the modelled PDU size does not
-   change, because the LAN ID field is `L` bytes either way.
+3. **The LAN id before the first election (§5.1, §8.1) — our port agrees with the model, and
+   an earlier reading of this item was wrong.** `isis_intf_info_parse` sets **each interface
+   FSM's `lan_id_ptr`** to `lan_id(system id, circuit id)`, once per level, before any FSM runs
+   (`isis.pr.c:1541` in the level-1 branch and `isis.pr.c:1602` in the level-2 branch);
+   `isis_interface_create` does set it to nil and `isis_interface_fsm_sv_init` leaves it alone,
+   overwriting only `dis_sysid_ptr` with `ISISC_DEFAULT_SYS_ID` for a broadcast circuit; and
+   `isis_interface_dis_elect` recomputes it (`isis_interface_support.ex.c:1159` provisionally and
+   `:1213` for a DIS-Other winner). A directory-wide search for assignments finds exactly those
+   five, plus the copy into the outgoing IIH at `isis_interface_support.ex.c:361`.
+
+   So a broadcast circuit's IIHs in `Waiting` carry the circuit's **own** LAN id, which is what
+   our port sends, and there is **no** nil-LAN-id consequence to reproduce: no latched nil id, no
+   nil pseudonode in an LSP and no missing router→pseudonode SPF edge. This item previously
+   claimed the opposite and presented our initialisation as a deliberate divergence; it is not a
+   divergence at all. `Graph::find_is` refusing an empty id stays as defensive coding, not as a
+   reproduction of a reference behaviour. **VERIFIED** `[root.c]`, `[intf.c]`, `[intf.ex]`.
 4. **The comparison functions' null answer (§3.1).** `isis_id_compare` and
    `isis_id_and_id_length_compare` return **255** — not 0, not ±1 — when either identifier
-   pointer, or either `id` string, is nil. Callers that test `== 0` therefore read "not equal",
-   which is what keeps a nil id out of a vertex lookup; a caller that tests `> 0` (the DIS
-   election) would read "greater". Also verified there: the `ISISC_DEFAULT_ID_LEN` case uses
+   pointer, or either `id` string, is nil. Callers that test `== 0` therefore read "not equal";
+   a caller that tests `> 0` (the DIS election) would read "greater". (An earlier version of this
+   item justified the sentinel by "keeping a nil id out of a vertex lookup" through the
+   nil-LAN-id path of item 3 — that path does not exist, see item 3.) Note that 255 is a
+   **sentinel for callers that test for equality**, not an ordering: `Id::operator<` and
+   `operator==` have their own total (length, bytes) order, because a function that answers
+   "incomparable" cannot be the predicate of a sorted container (§24.22). Also verified there: the `ISISC_DEFAULT_ID_LEN` case uses
    `isis_id_str_len`, i.e. the **hex-string** length, so the prefix comparison really is over
    `min(strlen(a), strlen(b))` characters as §3.1 says. Our `Id::compare` and
    `Id::compare_with_length` return `Id::kIncomparable` (255) for an empty id.
@@ -3476,15 +3531,38 @@ said, what the model really does, and what our port does.
    with the rest of the event and parks it too, so the very first ISH of a run — the one that
    arrives before the peer has started — is delivered, and a point-to-point adjacency comes up
    at the start time instead of one hello interval later. The difference is observable in T-2.
-8. **The modelled packet size is not settled (§9.1).** The model sets the `PDU Fields` structure
-   field with `op_pk_nfd_set (pk, "PDU Fields", pdu, copy, destroy, pdu_ptr->pdu_len)` — a size
-   argument the kernel documents in **bits** while the model passes a byte count — and then sets
-   the bulk size to `pdu_len * 8 - 64`. Depending on whether a structure field's set size counts
-   towards `op_pk_total_size_get`, and in which unit, an IS-IS PDU on the wire is `pdu_len * 8`
-   bits (§9.1's reading, and ours), `pdu_len * 9` bits, or `2 * pdu_len * 8` bits. The relative
-   sizes are the same in all three readings, and only a reference capture can settle it; T-17
+8. **The modelled packet size is not settled (§9.1).** The packet format declares three fields:
+   `Type` at **0 bits** ("This field does not contribute towards the size of the PDU"), `Header`
+   at a fixed **64 bits**, and `PDU Fields` as a structure whose size is "the size of this field
+   when its value is set to a given data structure" (`isis_pdu.pk.m`). The two calls that decide
+   the size are `op_pk_nfd_set (pk, "PDU Fields", pdu, isis_pdu_copy, isis_pdu_destroy,
+   pdu_ptr->pdu_len)` (`isis_interface_support.ex.c:522`) and
+   `pk_bulk_size = (pdu_ptr->pdu_len * 8) - ISISC_PDU_HEADER_LEN` followed by
+   `op_pk_bulk_size_set` (`:532`, `:535`). OPNET's total size is the sum of the field sizes plus
+   the bulk size, so with `S` for whatever the `PDU Fields` structure contributes:
+
+   ```
+   total = 0 + 64 + S + (8*pdu_len - 64) = 8*pdu_len + S
+   ```
+
+   Each reading of `S` rests on one assumption, and all three are coherent:
+
+   | assumption about the `size` argument of `op_pk_nfd_set` | `S` | total |
+   |---|---|---|
+   | a structure field's set size does not count towards the total | `0` | `8*pdu_len` (ours) |
+   | it is accounted in **bits**, as the kernel documents it | `pdu_len` | `9*pdu_len` |
+   | it is accounted in **bytes**, as the model passes it | `8*pdu_len` | `16*pdu_len` |
+
+   The second is the reading of the kernel's own documentation, but the library does not behave
+   as if it held: `rip_v3.pr.c:1607` and `ethernet_mac_v2.pr.c:1385` pass `sizeof (struct)` — a
+   byte count — to the same parameter, and an Ethernet frame whose `fields` structure
+   contributed `sizeof (EthT_Frame_Fields)` **bits** would carry a header several bytes short of
+   the real one. So the argument looks like bookkeeping for the copy/destroy procedures rather
+   than the wire size, which is why we keep `8*pdu_len` — exactly the number the bulk-size
+   arithmetic was written to produce. The relative sizes are the same in all three readings, so
+   only an absolute comparison against a reference capture can settle it (open item 2). T-17
    asserts the modelled `pdu_len` field by field, which is the part that is certain, plus our
-   `pdu_len * 8`.
+   `pdu_len * 8`; `pdu_to_packet` is one line if a capture decides otherwise.
 9. **The first CSNP of a LAN carries nothing (T-15).** The CSNP timer starts when the first
    adjacency reaches `Up`, which on the LAN of T-4 is 20.000, but the first LSP is not generated
    until the DIS election at 25.000, so the tick at 20.000 finds an empty database and sends no
@@ -3540,3 +3618,52 @@ said, what the model really does, and what our port does.
 18. **`Stop` has no outgoing transition** (§4). An event there is a missing-transition abort in
    OPNET. Our port gives `Stop` a default self loop that destroys an arriving PDU, so one
    misconfigured node cannot end a whole simulation run; the node stays as dead as the model's.
+19. **`isis_system_route_table_calc` returns "the SPF ran", not "the table changed"** (§13.7,
+   §14.2, §14.5). Its last statement is an unconditional `return OPC_TRUE` and it never looks at
+   what `isis_system_route_install` answered, so the single boolean the caller keeps — and hands
+   to **both** `isis_system_old_routes_update` and the level-2 LSP regeneration of §13.7 step 4 —
+   means only that the SPF ran. The comments in §13.7 call it "the table changed", which is how
+   our first port read it, and that reading is a permanent FIB blackhole: `route_install`
+   answers false for every prefix a better-typed entry already holds, so on a level-1-2 router
+   the level-2 run's "changed" flag is false on every single run and no level-2 route could ever
+   be deleted. Step 3 also runs for **every** code, inside or outside a change. T-36 and T-37
+   pin it. **VERIFIED** `[sys.ex]`, `[root.c]`.
+20. **Wire fields the model never decodes have to be bounded by the port** (§9.3, §5.8). OPNET
+   hands PDUs around as structures and decodes nothing, so it never validates a field; our
+   serialised PDU can carry anything. Three of them reach arithmetic that is undefined for the
+   full range, and all three are now clamped where they enter the model:
+   * an IIH's **Holding Time** is 16 bits wide in ISO 10589 and in every value the model's PDU
+     structure carries, but 32 bits on our wire. Unclamped it overflowed int64 inside
+     `SimTime::from_seconds`, left the neighbour with no hold timer at all, and gave a
+     platform-dependent answer, because `llround` out of range is unspecified. Clamped to
+     `kMaxHoldingTime` on decode and, before the double-to-integer cast, on send.
+   * `isis_ls_sim_efficiency_check`'s truncation to `int` (§24.13) is undefined for an
+     out-of-range double; we clamp before truncating, which cannot change the answer.
+   * the **LSP id** of a received LSP, and of every SNP entry, must be `system_id_len + 2` bytes
+     (§3.3). An id of any other length used to create a database entry `AreaLspDb::find` could
+     never find again — the lookup is the model's prefix comparison, which answers
+     `kIncomparable` for an empty id — so it could not be replaced by the real LSP nor removed,
+     and `ls_lsp_entries_list_create` re-advertised it in every CSNP. Such an id now takes the
+     existing packet-discard path. T-39, T-39b, T-40 and T-42 pin all of it.
+21. **The two kill-neighbour paths of the model are not symmetric** (§5.7, §7.1). The
+   point-to-point address-family mismatch invokes the neighbour with `ISISC_KILL_NBR_CODE`
+   directly (`isis_interface_fsm.pr.c`, the `IsisC_PDU_P2P_IIH` branch), and the neighbour's
+   `Down` state cancels the hold timer, posts the state change and destroys **its own process**
+   and nothing else — `FSM_TRANSIT_MISSING ("Down")`. Nothing removes the `IsisT_Neighbor` from
+   the interface's neighbour list, unlike the hold-timer path, which goes through
+   `isis_interface_seek_and_destroy_neighbor`. The circuit is then stuck until the interface
+   itself goes down: the peer's ISH finds one neighbour with a matching system id and has
+   "nothing to do", and every later IIH is handed to a neighbour whose process is gone. We
+   reproduce the asymmetry, because it is the reference's; the only difference is that our
+   `op_pro_invoke` fails silently where OPNET invokes a destroyed process. The path is
+   unreachable between our own routers (`intf_info_parse` sets every interface to IPv4, so the
+   intersection is never empty) and needs an injected peer. T-43 pins it so that it cannot be
+   "tidied up" by accident. **VERIFIED** `[intf.c]`, `[nbr.c]`, `[intf.ex]`.
+22. **A comparison function that answers "incomparable" cannot order a container** (§3.1,
+   item 4). `isis_id_compare` and `isis_id_and_id_length_compare` answer 255 for a nil
+   identifier, and that is the right thing for the callers that test `== 0`. It is not an
+   ordering: 255 is neither `< 0` nor `== 0`, so an empty id was incomparable to every other id
+   without being equivalent to it, and a `std::set<Id>` silently merged two distinct keys. Our
+   `Id::operator<` and `operator==` therefore have their own (length, bytes) total order, which
+   agrees with `compare_with_length` for every pair of non-empty ids; the comparison *functions*
+   keep the model's sentinel, uniformly, for both ids nil as well.
