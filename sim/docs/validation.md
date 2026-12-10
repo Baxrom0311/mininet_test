@@ -1103,13 +1103,13 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 122`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 127`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
-a hundred and twenty-two passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. A hundred and twenty-two is the total of the statistics of the ready cases that AGREE with
-their reference (2 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8); adding such a case, or a statistic to
+a hundred and twenty-seven passing comparisons into zero and the test would still exit 0 having compared nothing at
+all. A hundred and twenty-seven is the total of the statistics of the ready cases that AGREE with
+their reference (7 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8); adding such a case, or a statistic to
 one, means raising it. `ospf-convergence` contributes all 8 of its statistics only because it has
 a capture: three of them are counts of jittered Hellos, have no closed form at all
 (`StatTarget::no_closed_form`) and could never pass against theory.

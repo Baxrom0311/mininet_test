@@ -59,36 +59,115 @@ ValidationCase ptp_link() {
         "One host sends 1000-bit packets every 10 ms over a 1 Mbit/s point-to-point link with 2 ms "
         "propagation delay; the peer sinks them. The model is built as an .nlm, written, read back "
         "and instantiated, so the case covers the model path as well as the link pipeline. Nothing "
-        "in it is random, which makes both numbers exact and makes the case a regression test for "
+        "in it is random, which makes every number exact and makes the case a regression test for "
         "the transmission-delay and propagation-delay stages.";
     c.model.kind = ModelKind::Builtin;
     c.model.builder = "ptp-link";
     c.model.params = {{"link_rate_bps", 1e6}, {"prop_delay_s", 2e-3}, {"packet_bits", 1000}, {"interval_s", 0.01}, {"pairs", 1}};
-    c.seeds = seed_range(1, 3);  // deterministic: different seeds must give identical numbers
-    c.duration_s = 100.0;
-    c.warmup_s = 10.0;
+    // A SAMPLED seed list - the first ten four-digit decimal blocks of pi, the construction
+    // rip-convergence uses for its sixty. An arithmetic ladder is refused for a case with a
+    // reference scenario (section 12.1: the reference's first draw is affine in the seed, so an
+    // arithmetic list makes the first draws a rank-1 lattice), and while nothing in THIS case is
+    // random, a case whose seed list would have to be rewritten the day a draw appears is not
+    // worth the three lines it saves. MEASURED over the capture: all ten reference runs produce
+    // byte-identical series, which is itself the evidence that the scenario holds no draw.
+    c.seeds = {1415, 9265, 3589, 7932, 3846, 2643, 3832, 7950, 2884, 1971};
+    // The window is offset by 5 ms from the round numbers, and that is load-bearing. Both sides
+    // write the link's throughput at the instant a transmission STARTS, which is exactly
+    // k * 10 ms; a window edge at 10.000 s would therefore sit on a write instant, where the
+    // reference's double-precision clock drifts either side of ours (section 8, step 4). At
+    // 10.005 s the nearest write instant of any compared series is 2 ms away. Both edges move
+    // together, so the window still spans a whole number of source intervals and every closed
+    // form below is unchanged.
+    c.duration_s = 100.005;
+    c.warmup_s = 10.005;
     // Two partitions and two threads, so the suite that gates CI runs the parallel engine and not
     // only the serial one. The numbers must be bit-identical to the single-threaded ones (that is
     // the contract, and `netlab-validate determinism` checks it over seven configurations), so
     // this costs nothing in confidence and buys the one thing the gate was missing.
     c.partitions = 2;
     c.threads = 2;
+    // The arrow in a duplex link statistic's name is one space, two hyphens and '>', and on the
+    // reference side it is appended to the WHOLE name, after the statistic, while the channel
+    // index belongs to the link component: `<subnet>.<link> [<channel>].<group>.<statistic> -->`.
+    // MEASURED, not guessed: ten candidate spellings were put in one probe file and the scenario
+    // run with the batch runner's probe-mismatch warnings enabled. '->' (one hyphen, no space),
+    // '  -->' (two spaces), the unsuffixed name, and the groups 'pt' and 'point to point' are all
+    // rejected; only this spelling is accepted, and the summary export then prints the composed
+    // name above. An earlier note in this case claimed the opposite from grepping the installed
+    // process models - a link statistic is the kernel's and is registered in none of them.
+    const std::string l = "...l1 [0].point-to-point.";
     c.stats = {
         stat("l1", "point-to-point.throughput (bits/sec) -->", Reduction::SumPerTime, "link throughput", "bits/sec",
-             EquivalenceBand{.absolute = 1e-6, .relative = 1e-9}, "...l1.point-to-point.throughput (bits/sec)->",
-             "exact: 9000 packets of 1000 bits in the 90 s window. The reference-side pattern is "
-             "UNVERIFIED: the direction suffix is spelled '->' (appended, no space) everywhere it is registered in "
-             "the installed standard models, while ' --> ' appears only in the human-readable annotation beside it; "
-             "the first real export settles which one the export carries, and re-parsing the staged file is cheap."),
+             EquivalenceBand{.absolute = 1e-6, .relative = 1e-9}, l + "throughput (bits/sec) -->",
+             "exact: 9000 packets of 1000 bits in the 90 s window. Both sides' in-window samples "
+             "sum to 9e6 exactly in binary and are divided by the same window length, so the band "
+             "is numerical and not statistical."),
+        stat("l1", "point-to-point.throughput (packets/sec) -->", Reduction::SumPerTime, "link packet rate",
+             "packets/sec", EquivalenceBand{.absolute = 1e-6, .relative = 1e-9},
+             l + "throughput (packets/sec) -->",
+             "exact: one packet every 10 ms. Ties the bit rate above to the packet size: the two "
+             "agree only if both sides carry 1000-bit packets, and a size error would move the "
+             "first statistic while leaving this one alone."),
+        stat("l1", "point-to-point.utilization -->", Reduction::TimeAverage, "link utilization", "percent",
+             EquivalenceBand{.absolute = 1e-6}, l + "utilization -->",
+             "exact: 1 ms of transmission every 10 ms, in PERCENT on both sides (MEASURED: the "
+             "reference's series is 100 at each transmission start and 0 at each end, as ours is). "
+             "This is the control on the transmission-delay stage itself - it is the only compared "
+             "number that depends on the link's data rate, so a wrong rate moves it and nothing "
+             "else."),
         stat("r1.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Mean, "end-to-end delay", "sec",
-             EquivalenceBand{.absolute = 1e-9}, "...r1.sink.Traffic Sink.End-to-End Delay (seconds)",
-             "exact: 1 ms transmission + 2 ms propagation"),
+             EquivalenceBand{.absolute = 3e-14}, "...r1.sink.Traffic Sink.End-to-End Delay (seconds)",
+             "exact: 1 ms transmission + 2 ms propagation, with no queueing (the source is slower "
+             "than the link) and no in-node stream delays. The band is the arithmetic and not the "
+             "margin the capture left: both sides form the delay as the difference of two absolute "
+             "simulation times held as doubles, so the difference of the two window means is "
+             "bounded by 2 * ulp(duration_s) = 2.9e-14 s."),
+        stat("r1.sink", "Traffic Sink.End-to-End Delay (seconds)", Reduction::Max, "worst end-to-end delay", "sec",
+             EquivalenceBand{.absolute = 3e-14}, "...r1.sink.Traffic Sink.End-to-End Delay (seconds)",
+             "the same series under the reduction the mean cannot see: a mean over 9000 samples "
+             "hides one packet that queued or took a different path, and the max does not. Same "
+             "band for the same reason - it is ulp(TIME) either way."),
+        stat("r1.sink", "Traffic Sink.Traffic Received (packets/sec)", Reduction::SumPerTime, "packets delivered",
+             "packets/sec", EquivalenceBand{.absolute = 1e-6, .relative = 1e-9},
+             "...r1.sink.Traffic Sink.Traffic Received (packets/sec)",
+             "control: everything the link carried arrived. Equal to the link's packet rate only "
+             "if nothing was lost or duplicated between the transmitter and the far-end sink, "
+             "which is the whole of the receiver chain this case can see."),
+        stat("s1.src", "Traffic Source.Traffic Sent (packets/sec)", Reduction::SumPerTime, "packets offered",
+             "packets/sec", EquivalenceBand{.absolute = 1e-6, .relative = 1e-9},
+             "...s1.gen.Generator.Traffic Sent (packets/sec)",
+             "control: the offered load, which proves the two scenarios are driven the same way "
+             "and not merely that both ends of each agree with themselves. The two sides spell the "
+             "statistic differently - ours is a netmodel behaviour and registers `Traffic Source.*`, "
+             "while the reference's constant-rate generator registers `Generator.*` (`Traffic "
+             "Source.*` is a DIFFERENT generator there, the bursty one) - so the pattern maps the "
+             "name across. The numbers are the same quantity: packets handed to the transmitter "
+             "per second."),
     };
-    c.opnet_scenario = "";
+    c.opnet_scenario = "NLPTP-link1";
+    c.opnet_probe = "NLPTP-link1";
     c.opnet_note =
-        "Equivalent reference scenario: two generic nodes, one ppp link at 1 Mbit/s with a 2 ms "
-        "delay, a packet generator at a constant 10 ms interarrival with a constant 1000-bit "
-        "packet size, a sink at the far end. Not captured yet.";
+        "Reference scenario, built by `nlptp.em.c` in ~/netlab-oracles/opnet/ema/ (never in this "
+        "repository; the recipe is sim/validation/cases/ptp-link-throughput-delay.md): a subnet "
+        "`net` holding two nodes 100 m apart, `s1` and `r1`, joined by one DUPLEX point-to-point "
+        "link `l1` whose `data rate` is 1e6, whose `delay` is 2e-3 seconds (not 'Distance Based'), "
+        "whose `ber` is 0 and whose error and error-correction stages are the zero-error ones. "
+        "Each node model holds a constant-rate generator `gen` wired to a point-to-point "
+        "transmitter on stream 0, and a point-to-point receiver wired to a sink `sink`; the "
+        "transmitter and receiver channels leave `data rate` unspecified so the link's own rate "
+        "applies. `gen` has a constant 10 ms interarrival time, a constant 1000-bit packet size, "
+        "an unformatted packet format and starts at 10 ms; on `r1` it starts at Infinity instead, "
+        "so the reverse direction stays idle and is a measurable control rather than an absent "
+        "one. The link model is built FROM SCRATCH rather than read from the installed library: "
+        "the installed point-to-point model declares the whole routing/MPLS/background-utilisation "
+        "package set, and a scenario with no router in it cannot resolve those symbols (67 "
+        "unresolved externals). Its pipeline stages are the installation's own transmission-delay "
+        "and propagation-delay stages, which compute packet size / channel data rate and the "
+        "link's `delay` attribute respectively; the propagation stage's distance-based branch "
+        "needs a support file the model no longer declares, so the network declares it in its "
+        "external file set instead - the stage itself is unmodified, and this scenario never takes "
+        "that branch. The probe file carries one probe per compared statistic plus four controls.";
     return c;
 }
 

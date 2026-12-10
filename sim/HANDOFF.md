@@ -105,7 +105,7 @@ module's work, judged against 802.3 rather than against the reference's numbers.
 
 Two ctest gates, and the second one is a gate on that disagreement:
 - `netlab_validate_suite` runs the ten agreeing cases over their full seed lists with
-  `--require-pass 122` (= 2 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8). The cases are NAMED on the
+  `--require-pass 127` (= 7 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8). The cases are NAMED on the
   command line so that none can join or leave the gate silently. MEASURED: 572 s alone.
 - `netlab_validate_case_eth_coax_collisions` runs the loaded coax case and asserts its exact
   summary line - `4 pass, 5 fail, 1 inconclusive, 0 without reference, 0 error` - through

@@ -176,7 +176,17 @@ model::Model build_ptp_model(const Params& p, double duration_s) {
         sc.statistics.push_back(
             model::StatSelection{l_name, "point-to-point.throughput (bits/sec) -->", model::StatMode::Normal, true});
         sc.statistics.push_back(
+            model::StatSelection{l_name, "point-to-point.throughput (packets/sec) -->", model::StatMode::Normal, true});
+        sc.statistics.push_back(
+            model::StatSelection{l_name, "point-to-point.utilization -->", model::StatMode::Normal, true});
+        sc.statistics.push_back(
             model::StatSelection{r_name, "Traffic Sink.End-to-End Delay (seconds)", model::StatMode::Normal, true});
+        sc.statistics.push_back(
+            model::StatSelection{r_name, "Traffic Sink.Traffic Received (packets/sec)", model::StatMode::Normal, true});
+        // The offered load, on the SENDER only: r1's generator is pushed out of the run, so the
+        // same selection there would ask for a series that is empty by construction.
+        sc.statistics.push_back(
+            model::StatSelection{s_name, "Traffic Source.Traffic Sent (packets/sec)", model::StatMode::Normal, true});
     }
     b.scenario(sc);
     auto m = b.build();

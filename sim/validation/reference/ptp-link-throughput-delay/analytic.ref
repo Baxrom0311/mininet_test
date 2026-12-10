@@ -1,16 +1,18 @@
-# netlab validation reference numbers - see sim/docs/validation.md
-# Numbers only: no model, project or result file of the reference simulator ever enters
-# this repository. The meta lines below are the provenance of these numbers.
 version 1
 case ptp-link-throughput-delay
 source analytic
-meta derivation Closed form. The source emits one 1000-bit packet every 10 ms from t = 10 ms on; the link carries 1 Mbit/s with a 2 ms propagation delay and no errors, so nothing is random.
-meta throughput 1000 bits / 0.01 s = 100000 bits/s. The 90 s measurement window [10 s, 100 s] contains exactly 9000 receptions (at 10.003 s .. 99.993 s), so the sum/time reduction is exact.
-meta delay transmission delay 1000 bits / 1 Mbit/s = 1 ms, plus 2 ms propagation = 3 ms, with no queueing (the source is slower than the link) and no in-node stream delays.
-meta bands The equivalence bands are not statistical here but numerical: 1e-9 s on the delay (summing 9000 identical picosecond-derived values in double arithmetic drifts by about 1e-14 s) and 1e-6 bits/s on the throughput (whose sum is exact in binary).
-meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes both numbers from the case parameters.
-meta author netlab validate module, 2026-12-09
-
+meta derivation Closed form. The source emits one 1000-bit packet every 10 ms from t = 10 ms on; the link carries 1 Mbit/s with a 2 ms propagation delay and no errors, so nothing is random and every number below is exact.
+meta window The measurement window is [10.005 s, 100.005 s), 90 s long, and its edges deliberately miss every write instant: a transmission starts at k*10 ms, ends at k*10 ms + 1 ms and is delivered at k*10 ms + 3 ms, so the nearest write instant to either edge is 2 ms away. The window holds exactly 9000 transmissions (the 1001st to the 10000th).
+meta throughput 1000 bits / 0.01 s = 100000 bits/s and 1 / 0.01 s = 100 packets/s. The window's 9000 samples sum to 9e6 and 9000 exactly in binary, so the sum/time reduction is exact.
+meta utilization 1000 bits / 1 Mbit/s = 1 ms of transmission per 10 ms interval = 10 percent. Both sides hold this statistic in PERCENT and write 100 at each transmission start and 0 at each end, so its time average over a whole number of intervals is exact.
+meta delay transmission delay 1000 bits / 1 Mbit/s = 1 ms, plus 2 ms propagation = 3 ms, with no queueing (the source is slower than the link) and no in-node stream delays. Every sample is the same 3 ms, so the mean and the max are the same number.
+meta bands The equivalence bands are not statistical here but numerical: 3e-14 s on the two delay reductions, which is 2 * ulp(100.005) and bounds the difference of two window means formed from absolute times held as doubles, and 1e-6 on the rates and the utilization, whose sums are exact in binary.
+meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes all seven numbers from the case parameters, independently of this file.
+meta author netlab validate module, 2026-12-09, extended 2026-12-10 when the reference capture was taken
 value "l1|point-to-point.throughput (bits/sec) -->|sum-per-time" 100000
-
+value "l1|point-to-point.throughput (packets/sec) -->|sum-per-time" 100
+value "l1|point-to-point.utilization -->|time-average" 10
 value "r1.sink|Traffic Sink.End-to-End Delay (seconds)|mean" 0.0030000000000000001
+value "r1.sink|Traffic Sink.End-to-End Delay (seconds)|max" 0.0030000000000000001
+value "r1.sink|Traffic Sink.Traffic Received (packets/sec)|sum-per-time" 100
+value "s1.src|Traffic Source.Traffic Sent (packets/sec)|sum-per-time" 100
