@@ -414,10 +414,11 @@ values, and which value a sample has depends on **when** it was taken:
 | t in [32, 64) | 0.00012104999999707 | 12800 | -2.93e-15 |
 | t in [64, 100) | 0.00012105000000417 | 14400 | +4.17e-15 |
 
-Those are the binades of a double, and the value is **constant through each binade**: ten distinct
-values over the whole series, one per binade from [0.0625, 0.125) s to [64, 128) s, with two
-single-sample exceptions where a frame's submit instant and its reception instant fall on opposite
-sides of a binade boundary. So the reference's delay sample is the difference of two absolute
+Those are the binades of a double, and the value is **constant through each binade**: the eleven
+binades the full series spans, [0.0625, 0.125) s to [64, 128) s, carry ten distinct values in all
+(two pairs of binades happen to share one), and the only departures from one value per binade are
+two single samples sitting on a binade boundary, where a frame's submit instant and its reception
+instant fall on opposite sides of it. So the reference's delay sample is the difference of two absolute
 simulation times held as doubles: the subtraction of two times within a factor of two of each
 other is itself exact, and what the sample carries is the rounding of those two times onto the
 double grid at that instant - spacing `ulp(t) = 2^-52 * 2^floor(log2 t)`, hence up to `ulp(t)` for
