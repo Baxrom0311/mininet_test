@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <limits>
@@ -11,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "case_ospf_convergence.hpp"
 #include "netlab/ethernet/constants.hpp"
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/opnet_export.hpp"
@@ -55,6 +57,26 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["s0.mac|Ethcoax.Load (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s0.mac|Ethcoax.Transmission Attempts|mean"] = 1.0;
+    } else if (c.id == "ospf-convergence") {
+        // Five of this case's eight numbers have a closed form; the three control-traffic ones do
+        // not (see the reference file's `meta no-closed-form` line) and closed_form_count() says
+        // so. The costs are recomputed from the link rates by the case's own Dijkstra, which
+        // tests/test_case_ospf_convergence.cpp in turn checks against a hand-written table.
+        const std::size_t failed = kOspfConvFailedLink;
+        const std::array<std::size_t, 1> removed = {failed};
+        const std::vector<int> costs = ospf_conv_costs(0, p.at("reference_bandwidth_bps"), removed);
+        double sum = 0;
+        double routes = 0;
+        for (int v : costs) {
+            if (v < 0) continue;
+            sum += static_cast<double>(v);
+            ++routes;
+        }
+        out["harness|OSPF.Network routes after re-convergence|last"] = routes;
+        out["harness|OSPF.Router-LSAs in the area 0 database|last"] = static_cast<double>(kOspfConvRouters);
+        out["harness|OSPF.Sum of route costs after re-convergence|last"] = sum;
+        out["r1.ospf|OSPF.Router Convergence Duration|mean"] = p.at("spf_delay_s");
+        out["r2.ospf|OSPF.Router Convergence Duration|mean"] = p.at("spf_delay_s");
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -62,6 +84,16 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["mon.rx.channel [0]|bus receiver.packet loss ratio|mean"] = 1.0 - std::exp(-2.0 * g);
     }
     return out;
+}
+
+// How many of a case's statistics have a closed form. It is the whole statistic count for every
+// case but ospf-convergence, three of whose numbers are counts of jittered Hellos and so have no
+// closed form at all; they are compared against the reference simulator only. Keeping the count
+// here, rather than loosening the equality below, is what stops a case from quietly dropping an
+// analytic number it used to have.
+std::size_t closed_form_count(const ValidationCase& c) {
+    if (c.id == "ospf-convergence") return 5;
+    return c.stats.size();
 }
 
 ValidationCase minimal() {
@@ -86,7 +118,8 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
     std::vector<std::string> ids;
     for (const auto& c : cat.all()) ids.push_back(c.id);
     CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "ip-forward-chain",
-                                          "mm1-queue", "ptp-link-throughput-delay", "tcp-transfer"});
+                                          "mm1-queue", "ospf-convergence", "ptp-link-throughput-delay",
+                                          "tcp-transfer"});
     std::size_t ready = 0, pending = 0;
     for (const auto& c : cat.all()) {
         INFO(c.id);
@@ -124,7 +157,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 4);
+    CHECK(ready == 5);
     CHECK(pending == 2);
     CHECK(cat.find("no-such-case") == nullptr);
 }
@@ -144,8 +177,8 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
             CHECK(c.blocked_by.find("module") != std::string::npos);
         }
     }
-    CHECK(runners.names() ==
-          std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm", "ptp-link"});
+    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm",
+                                                      "ospf-convergence", "ptp-link"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -161,7 +194,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
         auto bundle = load_reference_bundle(reference_root(), c.id);
         REQUIRE(bundle.has_value());
         REQUIRE(bundle->analytic.has_value());
-        CHECK(expected.size() == c.stats.size());
+        CHECK(expected.size() == closed_form_count(c));
         for (const auto& [key, value] : expected) {
             INFO(c.id << " / " << key);
             const ReferenceEntry* e = bundle->analytic->find(key);
@@ -171,7 +204,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 12);
+    CHECK(checked == 17);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",

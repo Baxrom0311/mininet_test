@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "netlab/results/writer.hpp"
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/reference.hpp"
 #include "netlab/validate/stats.hpp"
@@ -55,6 +56,11 @@ struct RunOutcome {
 };
 
 using CaseRunner = std::function<Result<RunOutcome>(const RunRequest&)>;
+
+// Creates `rq.out_dir` and the run writer for it, with the run metadata every runner must leave
+// behind (the seed and a stable digest of the run configuration). A runner living in its own
+// translation unit calls this instead of repeating the digest.
+Result<results::RunWriter> make_run_writer(const RunRequest& rq);
 
 class RunnerRegistry {
 public:

@@ -99,6 +99,18 @@ Result<void> ValidationCase::validate() const {
                 return fail(Errc::InvalidArgument, "case '" + id + "': statistic '" + k +
                                                        "' cannot be both harness-derived and unreachable");
         }
+        // A statistic with no closed form has to say why, and it has to be comparable against the
+        // reference simulator - otherwise it could never reach a verdict at all.
+        if (s.no_closed_form) {
+            if (s.comment.empty())
+                return fail(Errc::InvalidArgument, "case '" + id + "': statistic '" + k +
+                                                       "' says it has no closed form without saying why");
+            if (s.derived || s.opnet_unreachable || s.opnet_pattern.empty())
+                return fail(Errc::InvalidArgument,
+                            "case '" + id + "': statistic '" + k +
+                                "' has neither a closed form nor a reachable counterpart on the reference side, "
+                                "so nothing could ever compare it");
+        }
         if (!s.opnet_pattern.empty() && pattern_selects_everything(s.opnet_pattern))
             return fail(Errc::InvalidArgument,
                         "case '" + id + "': the reference-side pattern '" + s.opnet_pattern + "' for '" + k +

@@ -151,20 +151,29 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         CHECK_FALSE(ref.meta.empty());
         CHECK_FALSE(ref.meta_value("derivation").empty());  // every number must say where it is from
         CHECK_FALSE(ref.meta_value("checked-by").empty());
-        // Every statistic the case compares has a reference number, and nothing else is in the file.
+        // Every statistic the case compares has a reference number, and nothing else is in the
+        // file - unless the case declares that the quantity has no closed form at all, which is a
+        // property of the statistic and not a gap in the file (StatTarget::no_closed_form).
+        std::size_t without_theory = 0;
         for (const auto& t : c.stats) {
             const std::string key = t.key.to_string();
             INFO(c.id << " / " << key);
             const ReferenceEntry* e = ref.find(key);
+            if (t.no_closed_form) {
+                ++without_theory;
+                CHECK(e == nullptr);
+                CHECK_FALSE(t.comment.empty());
+                continue;
+            }
             REQUIRE(e != nullptr);
             CHECK(e->value.has_value());
         }
-        CHECK(ref.entries.size() == c.stats.size());
+        CHECK(ref.entries.size() == c.stats.size() - without_theory);
         // The file is exactly what the writer would produce, so a regenerated file diffs to nothing.
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Analytic);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(analytic_files == 4);
+    CHECK(analytic_files == 5);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

@@ -13,6 +13,7 @@
 #include <span>
 #include <system_error>
 
+#include "case_ospf_convergence.hpp"
 #include "netlab/ethernet/builder.hpp"
 #include "netlab/ethernet/constants.hpp"
 #include "netlab/ethernet/shared.hpp"
@@ -559,12 +560,15 @@ std::vector<std::string> RunnerRegistry::names() const {
     return out;
 }
 
+Result<results::RunWriter> make_run_writer(const RunRequest& rq) { return make_writer(rq); }
+
 RunnerRegistry builtin_runners() {
     RunnerRegistry r;
     r.add("ptp-link", run_ptp_link);
     r.add("mm1-queue", run_mm1);
     r.add("aloha-bus", run_aloha_bus);
     r.add("eth-coax-bus", run_eth_coax_bus);
+    r.add("ospf-convergence", run_ospf_convergence);
     r.add("nlm", run_nlm_file);
     return r;
 }

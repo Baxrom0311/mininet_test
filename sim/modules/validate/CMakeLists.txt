@@ -6,6 +6,7 @@ add_library(netlab_validate
   src/opnet_export.cpp
   src/case.cpp
   src/cases.cpp
+  src/case_ospf_convergence.cpp
   src/runner.cpp
   src/report.cpp
   src/vm.cpp)
@@ -13,7 +14,10 @@ target_include_directories(netlab_validate PUBLIC include)
 target_link_libraries(netlab_validate PUBLIC
   netlab_core netlab_kernel netlab_rng netlab_results netlab_model netlab_packet netlab_netmodel netlab_process
   netlab_ethernet
+  netlab_ip netlab_ospf
   netlab_warnings)
+# The case files sit next to the sources and are included by name (case_ospf_convergence.hpp).
+target_include_directories(netlab_validate PRIVATE src)
 
 # Default locations of the checked-in reference tree and of the OPNET-side scripts, so the CLI
 # works from any working directory inside a checkout.
@@ -34,10 +38,11 @@ add_executable(netlab_validate_tests
   tests/test_reference.cpp
   tests/test_opnet_export.cpp
   tests/test_cases.cpp
+  tests/test_case_ospf_convergence.cpp
   tests/test_report.cpp
   tests/test_endtoend.cpp
   tests/test_vm.cpp)
-target_include_directories(netlab_validate_tests PRIVATE tests)
+target_include_directories(netlab_validate_tests PRIVATE tests src)
 target_compile_definitions(netlab_validate_tests PRIVATE
   NETLAB_VALIDATE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
   NETLAB_VALIDATE_REFERENCE_DIR="${NETLAB_VALIDATE_REFERENCE_DIR}"

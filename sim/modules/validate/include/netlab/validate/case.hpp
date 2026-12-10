@@ -59,6 +59,13 @@ struct StatTarget {
     // sim/docs/validation.md section 12). No shipped case needs the flag today, so there is
     // deliberately no helper for it in cases.cpp.
     bool opnet_unreachable = false;
+    // True when this quantity has NO closed form, so the case ships no analytic number for it and
+    // it can only be compared against the reference simulator. The flag exists so that "no
+    // analytic value" stays a declared property of the statistic instead of becoming a hole in
+    // the reference file that nobody notices: a statistic without it must appear in analytic.ref,
+    // and `comment` must say why a flagged one cannot have a number (a count of jittered timer
+    // firings, a protocol with no tractable model, ...).
+    bool no_closed_form = false;
     std::string comment;
 };
 
