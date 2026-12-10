@@ -5,7 +5,10 @@
 // directions, which is the convention the IP module already uses for its interfaces.
 //
 // Outbound, per frame:
-//   1. find the PVC (from the `fr_req` ICI's PVC index or DLCI, else PVC 0),
+//   1. find the PVC: the `fr_req` ICI's PVC index or DLCI if the higher layer installed one, and
+//      PVC 0 if it installed none. An index or a DLCI the module does not have is *not* PVC 0 -
+//      the frame is destroyed and counted in `frames_without_pvc`, because quietly using PVC 0
+//      would put the traffic on another PVC's DLCI with another PVC's CIR,
 //   2. encapsulate the payload, charging 72 bits (NLPID) or 112 (SNAP),
 //   3. either POLICE it - the bit usage counter of `Policer`, which tags with DE inside Be and
 //      discards beyond Bc + Be - or SHAPE it, which is the reference's other mode: a byte

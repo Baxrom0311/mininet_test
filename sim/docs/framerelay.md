@@ -222,10 +222,16 @@ count, **no** FECN/BECN count and **no** queue-size statistic. BECN, FECN and DE
 series written once per arriving frame, and loss appears only as a residual error rate. The task's
 assumed list of statistics is not the reference's list; section 6 says what was done about that.
 
-**F8 — the link types.** Confirmed on the Windows VM: six Frame Relay point-to-point link models
-(DS0, DS1, E1, E3, T1, T3) plus an advanced one. Inspecting the T1 model showed its data rate
-(1.544 Mbit/s), a `DLC Identifier` link attribute defaulting to −1, propagation at the speed of
-light, distance-based delay, and the set of packet formats it carries.
+**F8 — the link types. Not re-confirmed; treat it as unchecked.** The claim is that the reference
+ships six Frame Relay point-to-point link models (DS0, DS1, E1, E3, T1, T3) plus an advanced one,
+with a `DLC Identifier` link attribute defaulting to −1. A review pass could not reproduce it. The
+local read-only extract contains no link model at all (39 files, none `.lk.m`), and a directory
+listing on the VM found exactly **one** `.lk.m` anywhere under the model tree whose path mentions
+Frame Relay — the advanced one. The follow-up that would have read that file's attributes came
+back with output belonging to another job, so nothing was learnt from it either. Either the six
+rate variants live somewhere these two searches did not reach, or they do not exist; until someone
+settles it, nothing in this module should rest on F8. Nothing currently does: link data rates here
+come from the module's own `port rate` attribute (section 9, open item 13), not from a link model.
 
 **F9 — there is no LMI.** A search across every file of the suite for LMI, Q.933 and Annex D found
 nothing. PVC setup is done with proprietary in-band administrative frames that build the switching
@@ -364,7 +370,10 @@ CLANG_RESULT_PLACEHOLDER
 ```
 
 Both builds are warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`.
-TSAN_RESULT_PLACEHOLDER
+A thread-sanitizer build (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`, GCC) builds the module warning-free
+and runs the whole module suite - including the determinism test's four-thread runs - with **no
+ThreadSanitizer report of any kind**: 79 cases, 115 889 assertions, all passing. That closes what was
+open item 9.
 
 A clean-room self-check compared every file of the module and this document against every file of
 the reference's Frame Relay directory and its `frms_*` headers, as n-grams of alphanumeric tokens
@@ -445,9 +454,11 @@ Plainly, so that nobody has to discover it from a failing run:
   Every PVC and every switching-table row comes from the model.
 * **No destination-to-DLCI resolution.** No Inverse ARP, no next-hop map. A frame's PVC comes from
   the `fr_req` ICI (`pvc index`, or `dlci`) if the higher layer installs one, and otherwise from
-  PVC 0. IP does not install such an ICI, so **IP over Frame Relay works with one PVC per access
-  module** — which is what `tests/test_ip_over_fr.cpp` builds. A hub-and-spoke FR cloud with
-  several PVCs on one router port needs a mapping this module does not have.
+  PVC 0; an index or a DLCI the module does not have is destroyed and counted in
+  `frames_without_pvc` rather than falling back to PVC 0. IP does not install such an ICI, so
+  **IP over Frame Relay works with one PVC per access module** — which is what
+  `tests/test_ip_over_fr.cpp` builds. A hub-and-spoke FR cloud with several PVCs on one router
+  port needs a mapping this module does not have.
 * **No CLI run factory.** Both process models are registered with their attribute interfaces,
   statistics and FSM JSON, so `netlab info` lists them and a model file can name them, but neither
   carries a `netmodel::ProcessFactory`: the adapter that hosts an FSM `process::ProcessorModule`
@@ -498,10 +509,8 @@ Plainly, so that nobody has to discover it from a failing run:
    reference's ordering across simultaneous ports was not established, and no test here can tell
    the difference because no test offers two ports' frames at exactly the same picosecond.
 8. **SVCs, ATM interworking and FRF.12**, none of which this module models at all.
-9. **A thread-sanitizer run.** The determinism test passes under ASan and UBSan with four
-   threads, which shows the results agree but does not prove the absence of a benign-looking
-   race. TSAN needs its own build (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`) and has not been
-   run against this module.
+9. ~~**A thread-sanitizer run.**~~ Done — see section 7. The module suite runs clean under TSAN,
+   four-thread determinism runs included, with no report of any kind.
 10. **`sim/HANDOFF.md` has not been updated** with this module. It is a shared file and other
     branches were being written at the same time; whoever integrates this branch should add the
     line rather than resolve a conflict over it.
@@ -531,3 +540,10 @@ Plainly, so that nobody has to discover it from a failing run:
     handed to the port's buffer**, so a run that ends with frames still queued reports them as
     load that was offered but never serialised. That is what the reference does too (its load
     update is in the send path), so it is recorded here rather than changed.
+16. **F8 is unverified** (section 5). Nothing in the module depends on it, but the fact as written
+    could not be reproduced and should be either re-checked on the VM or struck.
+17. **`state_vars` reproduces reference declarations** (section 7). Four of the five shared
+    8-grams are inside one `state_vars` list. Every FSM module in this tree writes `state_vars`
+    the same way, so this is a house convention and not something this module invented — but it
+    is a convention worth a deliberate decision rather than inheritance, and that decision is
+    not this module's to make.
