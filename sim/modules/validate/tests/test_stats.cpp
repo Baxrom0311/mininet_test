@@ -488,3 +488,80 @@ TEST_CASE("a sample with no spread is recognised as having no spread", "[validat
     REQUIRE(spread.has_value());
     CHECK(spread->stddev > 0);
 }
+
+// ================================================================================================
+// The seed lattice
+// ================================================================================================
+
+TEST_CASE("a sample that sits on an arithmetic ladder is recognised as a lattice",
+          "[validate][stats][lattice]") {
+    SECTION("the measured one") {
+        // MEASURED 2026-12-10 on the reference simulator, scenario NLRIP5, seeds 1, 9001, ...,
+        // 153001: the instant r1's RIP send series first goes non-zero, i.e. its uniform(5, 10) s
+        // start-time draw, in seed order. Numbers only - this is the reference's output reduced to
+        // twenty doubles, and it is the evidence behind sim/docs/validation.md section 12.1. The
+        // increments in seed order are all -0.1527 s; sorted, the sample is an arithmetic
+        // progression in two runs (the walk wraps once), which is what the check sees.
+        const std::vector<double> draws{8.5165, 7.0947, 6.9420, 6.7894, 6.6367, 6.4840, 6.3313,
+                                        6.1786, 6.0260, 5.8733, 5.7206, 5.5679, 5.4152, 5.2625,
+                                        5.1099, 9.9572, 9.8045, 9.6518, 9.4991, 9.3465};
+        const LatticeSignature l = lattice_signature(draws);
+        CHECK(l.applicable);
+        CHECK(l.detected);
+        CHECK(l.longest_run >= 5);
+        CHECK_THAT(l.step, WithinAbs(0.1527, 1e-3));
+    }
+
+    SECTION("a uniform sample of the same size and support is not a lattice") {
+        // The same quantity drawn properly. Our own generator, so the draw really is iid.
+        rng::Rng r(20261210);
+        std::vector<double> v;
+        for (int i = 0; i < 20; ++i) v.push_back(5.0 + 5.0 * r.uniform01());
+        const LatticeSignature l = lattice_signature(v);
+        CHECK(l.applicable);
+        CHECK_FALSE(l.detected);
+    }
+
+    SECTION("1000 independent uniform samples of 20 almost never trip the check") {
+        // The false-positive rate of the threshold, measured rather than argued: a run of five
+        // equal gaps in a sorted sample of twenty continuous draws needs five independent
+        // quantities to agree to 1e-3 of the range.
+        rng::Rng r(7);
+        int tripped = 0;
+        for (int trial = 0; trial < 1000; ++trial) {
+            std::vector<double> v;
+            for (int i = 0; i < 20; ++i) v.push_back(r.uniform01());
+            if (lattice_signature(v).detected) ++tripped;
+        }
+        CHECK(tripped == 0);
+    }
+
+    SECTION("what the check must not call a lattice") {
+        // A deterministic quantity - every exact statistic of every case - has no spread, and the
+        // harness compares it exactly. Reporting it as a lattice would put a warning on all 67
+        // exact numbers of rip-convergence.
+        const std::vector<double> constant(20, 99.2);
+        CHECK_FALSE(lattice_signature(constant).applicable);
+        CHECK_FALSE(lattice_signature(constant).detected);
+        // A discrete quantity: hop counts and message counts repeat values, and equal successive
+        // differences of zero say nothing about the seeds.
+        std::vector<double> hops(10, 16.0);
+        hops.resize(20, -1.0);
+        CHECK_FALSE(lattice_signature(hops).applicable);
+        // Too few values to say anything.
+        const std::vector<double> few{1.0, 2.0, 3.0, 4.0};
+        CHECK_FALSE(lattice_signature(few).applicable);
+        // A non-finite value is refused rather than sorted.
+        const std::vector<double> nan_sample{1.0, 2.0, 3.0, 4.0, 5.0, 6.0, std::nan("")};
+        CHECK_FALSE(lattice_signature(nan_sample).applicable);
+    }
+
+    SECTION("an exact ladder is caught and its step reported") {
+        std::vector<double> v;
+        for (int i = 0; i < 12; ++i) v.push_back(3.0 + 0.25 * i);
+        const LatticeSignature l = lattice_signature(v);
+        CHECK(l.detected);
+        CHECK(l.longest_run == 11);
+        CHECK_THAT(l.step, WithinRel(0.25, 1e-12));
+    }
+}

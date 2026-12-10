@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "netlab/ethernet/constants.hpp"
+#include "netlab/rng/generator.hpp"
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/opnet_export.hpp"
 #include "netlab/validate/reference.hpp"
@@ -129,6 +130,24 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
                 out["r" + std::to_string(i) + ".ip|Harness.FIB metric " + prefix + " (post-break)|last"] =
                     post(i, k);
             }
+        // The MIDDLE router's convergence time is the only one of the five with a closed form,
+        // and it is one the harness can check: r2 is one hop from both neighbours, each
+        // neighbour's first update carries that neighbour's connected prefix, and a route is
+        // installed the instant the update carrying it arrives (MEASURED on the reference side:
+        // 40 one-hop observations, mean lag +0.00012 s, worst 0.00054 s - see analytic.ref's
+        // `meta r2-convergence-time`). So the reduction is max of two independent uniform(a, b)
+        // start times, whose mean is a + (b - a) * 2/3. Written from the start-time support
+        // rather than from the number 8.333 so that a change to the support moves it.
+        {
+            constexpr double start_lo = 5.0, start_hi = 10.0;  // sim/docs/spec-rip.md, set explicitly
+            const int middle = routers / 2;
+            // Only true for the middle router of an odd line, which is what this case is; any
+            // other router is more than one hop from something it learns.
+            REQUIRE(routers % 2 == 1);
+            REQUIRE(middle == 2);
+            out["r" + std::to_string(middle) + ".ip|Harness.RIP convergence time (pre-break)|last"] =
+                start_lo + (start_hi - start_lo) * 2.0 / 3.0;
+        }
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -255,10 +274,11 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    // 79 = ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 +
-    // eth-coax-bus-csmacd 4 + rip-convergence 67. Raising it is how a closed form that silently
-    // stopped being recomputed here gets noticed.
-    CHECK(checked == 79);
+    // 80 = ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 +
+    // eth-coax-bus-csmacd 4 + rip-convergence 68 (67 exact numbers plus r2's convergence-time
+    // mean, which 2026-12-10 showed to have a closed form after all). Raising it is how a closed
+    // form that silently stopped being recomputed here gets noticed.
+    CHECK(checked == 80);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",
@@ -622,4 +642,195 @@ TEST_CASE("the poisoned snapshot tells a held metric-16 route apart from an abse
         CHECK(snap < c->warmup_s);
         CHECK(snap > c->model.params.at("snapshot_s"));
     }
+}
+
+// ================================================================================================
+// The seed lattice: the gate, its scope, and the captured reference it was found in
+// ================================================================================================
+
+TEST_CASE("an arithmetic seed list is refused for a case with a reference scenario",
+          "[validate][cases][lattice]") {
+    // The list that caused all this is NOT an arithmetic progression - it steps 9000 once and
+    // 8000 eighteen times - so what is detected is a RUN. The first version of this check tested
+    // the whole list and let the real list through; that is why the run form is the one here.
+    const std::vector<std::uint64_t> the_real_one{1,     9001,  17001,  25001,  33001,  41001,  49001,
+                                                  57001, 65001, 73001,  81001,  89001,  97001,  105001,
+                                                  113001, 121001, 129001, 137001, 145001, 153001};
+    CHECK(longest_arithmetic_run(the_real_one) == 18);
+    CHECK(seeds_contain_arithmetic_run(the_real_one));
+    CHECK(seeds_contain_arithmetic_run({1001, 1002, 1003, 1004, 1005}));  // consecutive: a step of 1
+    CHECK(seeds_contain_arithmetic_run({50, 40, 30, 20, 10}));            // descending counts too
+    CHECK_FALSE(seeds_contain_arithmetic_run({1, 2, 3}));                 // three terms, two steps
+    CHECK_FALSE(seeds_contain_arithmetic_run({1, 2, 3, 4}));              // four terms, three steps
+    CHECK_FALSE(seeds_contain_arithmetic_run({1415, 9265, 3589, 7932, 3846}));
+    CHECK_FALSE(seeds_contain_arithmetic_run({1, 2, 3, 5, 8, 13}));
+
+    ValidationCase c = minimal();
+    c.seeds = the_real_one;
+    // Without a reference scenario the gate does not bind: our own generator shows no lattice on
+    // such a list, which the next test measures.
+    CHECK(c.validate().has_value());
+    c.opnet_scenario = "SOMENET";
+    auto refused = c.validate();
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().message.find("arithmetic ladder") != std::string::npos);
+    CHECK(refused.error().message.find("19 of its seeds") != std::string::npos);
+    // The escape hatch is an argument, not a flag.
+    c.seeds_arithmetic_ok = "every compared statistic here is a constant";
+    CHECK(c.validate().has_value());
+    // ... and a list with no arithmetic structure needs no argument.
+    c.seeds_arithmetic_ok.clear();
+    c.seeds = {1415, 9265, 3589, 7932, 3846};
+    CHECK(c.validate().has_value());
+
+    SECTION("the shipped cases are on the right side of it") {
+        const CaseCatalogue cat = builtin_cases();
+        const ValidationCase* rip = cat.find("rip-convergence");
+        REQUIRE(rip != nullptr);
+        // The case this gate was written for. Its list must stay structureless AND must not carry
+        // an excuse: it compares five random quantities, so the excuse would be false.
+        CHECK_FALSE(seeds_contain_arithmetic_run(rip->seeds));
+        CHECK(rip->seeds_arithmetic_ok.empty());
+        const ValidationCase* eth = cat.find("eth-coax-bus-csmacd");
+        REQUIRE(eth != nullptr);
+        CHECK(seeds_contain_arithmetic_run(eth->seeds));
+        CHECK_FALSE(eth->seeds_arithmetic_ok.empty());
+    }
+}
+
+TEST_CASE("our own first draw is not a lattice over the seed list that latticed theirs",
+          "[validate][cases][lattice]") {
+    // This is what limits the gate above to cases with a reference scenario, and it is a
+    // measurement rather than an assumption. Our generator is xoshiro256** seeded through
+    // splitmix64, and a case's per-process stream is Rng(seed, (node << 32) | module, counter) -
+    // see process::Module. Over the arithmetic list that made the reference's start times an
+    // arithmetic progression, our first draw of every stream must show no ladder at all.
+    const std::vector<std::uint64_t> arithmetic{1,     9001,  17001,  25001,  33001,  41001,  49001,
+                                                57001, 65001, 73001,  81001,  89001,  97001,  105001,
+                                                113001, 121001, 129001, 137001, 145001, 153001};
+    REQUIRE(seeds_contain_arithmetic_run(arithmetic));
+    for (std::uint64_t node = 0; node < 5; ++node) {
+        std::vector<double> first;
+        for (std::uint64_t seed : arithmetic) {
+            rng::Rng r(seed, (node << 32) | 3u, 0);
+            first.push_back(r.uniform01());
+        }
+        INFO("node " << node);
+        const LatticeSignature l = lattice_signature(first);
+        CHECK(l.applicable);
+        CHECK_FALSE(l.detected);
+        // And the draws cover their support the way a sample does: the largest gap between
+        // adjacent order statistics stays under the 0.30 the seed criterion of
+        // sim/docs/validation.md 12.1 asks of the reference side. The reference's own worst
+        // router on this list had 0.45.
+        std::vector<double> sorted = first;
+        std::sort(sorted.begin(), sorted.end());
+        double worst = 1.0 - sorted.back() + sorted.front();
+        for (std::size_t i = 1; i < sorted.size(); ++i) worst = std::max(worst, sorted[i] - sorted[i - 1]);
+        CHECK(worst <= 0.30);
+    }
+}
+
+TEST_CASE("the rip case's captured reference is paired with its seeds and exact on every one",
+          "[validate][cases][opnet][rip]") {
+    const CaseCatalogue cat = builtin_cases();
+    const ValidationCase* c = cat.find("rip-convergence");
+    REQUIRE(c != nullptr);
+    auto bundle = load_reference_bundle(reference_root(), c->id);
+    REQUIRE(bundle.has_value());
+    REQUIRE(bundle->opnet.has_value());
+
+    // The seed list and the capture must be the same runs. This is the check that catches a
+    // reference left behind by a seed-list change - which is exactly what the 2026-12-10
+    // re-capture had to do, and doing it by hand is how a stale opnet.ref survives.
+    std::vector<std::uint64_t> ours = c->seeds;
+    std::sort(ours.begin(), ours.end());
+    const auto& first = bundle->opnet->entries.begin()->second;
+    std::vector<std::uint64_t> theirs;
+    for (const auto& [seed, v] : first.samples) theirs.push_back(seed);
+    std::sort(theirs.begin(), theirs.end());
+    CHECK(theirs == ours);
+
+    const auto forms = closed_forms(*c);
+    std::size_t exact = 0, statistical = 0;
+    for (const auto& t : c->stats) {
+        const std::string key = t.key.to_string();
+        INFO(key);
+        const ReferenceEntry* e = bundle->opnet->find(key);
+        REQUIRE(e != nullptr);
+        CHECK(e->samples.size() == c->seeds.size());
+        // "Exact" is not a property of the comment, it is a property of the CAPTURE: every seed
+        // gave the same number. That is the claim the case makes about 67 of its 72 statistics,
+        // and reading it off the data is what makes this check worth running.
+        const bool constant = std::all_of(e->samples.begin(), e->samples.end(), [&](const auto& p) {
+            return p.second == e->samples.front().second;
+        });
+        if (!constant) {
+            ++statistical;
+            // A sample with spread must not be sitting on an arithmetic ladder: that is the seed
+            // lattice of sim/docs/validation.md 12.1, which is what the first capture of this
+            // case was and what the re-capture replaced.
+            std::vector<double> v;
+            for (const auto& [seed, x] : e->samples) v.push_back(x);
+            CHECK_FALSE(lattice_signature(v).detected);
+            continue;
+        }
+        // Every exact statistic, checked per seed against the closed form rather than on the
+        // mean: an exact number that disagreed on one seed must not be averaged away. This is
+        // also the check that says the capture really is seed-independent where the case claims
+        // it is.
+        ++exact;
+        const double expect = forms.at(key);
+        const double tol = t.band.half_width(expect);
+        REQUIRE(tol > 0);
+        for (const auto& [seed, v] : e->samples) {
+            INFO("seed " << seed << ": reference " << v << " vs closed form " << expect);
+            CHECK(std::abs(v - expect) <= tol);
+        }
+    }
+    // 67 exact (two global traffic figures, three message counts sent, two received, 60 table
+    // metrics) and five convergence times. These two numbers are what the case CLAIMS; raising
+    // either one is a deliberate act.
+    CHECK(exact == 67);
+    CHECK(statistical == 5);
+
+    // And the one of those five that has a closed form is within the case's own band of it, on
+    // BOTH sides. This is the only statistic of the case where the reference, our model and
+    // theory meet; sim/docs/validation.md 12.2 derives it.
+    const std::string r2 = "r2.ip|Harness.RIP convergence time (pre-break)|last";
+    const ReferenceEntry* e2 = bundle->opnet->find(r2);
+    REQUIRE(e2 != nullptr);
+    std::vector<double> v2;
+    for (const auto& [seed, x] : e2->samples) v2.push_back(x);
+    auto s2 = summarize(v2);
+    REQUIRE(s2.has_value());
+    const double theory = forms.at(r2);
+    const StatTarget* t2 = c->find_stat(r2);
+    REQUIRE(t2 != nullptr);
+    INFO("reference mean " << s2->mean << " vs closed form " << theory);
+    CHECK(std::abs(s2->mean - theory) <= t2->band.half_width(theory));
+    // The closed form is the maximum of two uniform(5, 10) draws, so the reference's own sample
+    // has to live inside that support. A capture that strayed outside it would mean the start
+    // times are not what the case says they are.
+    CHECK(s2->min >= 5.0);
+    CHECK(s2->max <= 10.0);
+}
+
+TEST_CASE("the rip case's note counts the capture channels it describes", "[validate][cases][rip]") {
+    // The opnet_note is what `netlab-validate show rip-convergence` prints as the scenario's
+    // description, and it said "six vector statistics" while the case declared seven for six
+    // weeks. A count in prose that contradicts the case is worse than no count.
+    const CaseCatalogue cat = builtin_cases();
+    const ValidationCase* c = cat.find("rip-convergence");
+    REQUIRE(c != nullptr);
+    std::size_t probe_collected = 0;
+    for (const auto& t : c->stats)
+        if (!t.opnet_pattern.empty()) ++probe_collected;
+    CHECK(probe_collected == 7);
+    static const char* const kNumber[] = {"zero", "one",  "two",   "three", "four",
+                                          "five", "six",  "seven", "eight", "nine"};
+    REQUIRE(probe_collected < 10);
+    const std::string claim = std::string(kNumber[probe_collected]) + " vector statistics";
+    INFO(c->opnet_note);
+    CHECK(c->opnet_note.find(claim) != std::string::npos);
 }

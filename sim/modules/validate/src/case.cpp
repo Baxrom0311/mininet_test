@@ -18,14 +18,20 @@ Result<double> param(const Params& p, const std::string& key) {
     return it->second;
 }
 
-bool seeds_in_arithmetic_progression(const std::vector<std::uint64_t>& seeds, std::size_t min_terms) {
-    if (seeds.size() < min_terms || seeds.size() < 2) return false;
-    // Unsigned arithmetic on purpose: the difference is taken in the list's own order, and a
-    // descending list is as much a progression as an ascending one.
-    const std::uint64_t step = seeds[1] - seeds[0];
-    for (std::size_t i = 2; i < seeds.size(); ++i)
-        if (seeds[i] - seeds[i - 1] != step) return false;
-    return true;
+std::size_t longest_arithmetic_run(const std::vector<std::uint64_t>& seeds) {
+    if (seeds.size() < 3) return seeds.size() < 2 ? 0 : 1;
+    // Unsigned wrap-around arithmetic on purpose: the differences are taken in the list's own
+    // order, and a descending ladder is as much a ladder as an ascending one.
+    std::size_t run = 1, best = 1;
+    for (std::size_t i = 2; i < seeds.size(); ++i) {
+        run = (seeds[i] - seeds[i - 1]) == (seeds[i - 1] - seeds[i - 2]) ? run + 1 : 1;
+        best = std::max(best, run);
+    }
+    return best;
+}
+
+bool seeds_contain_arithmetic_run(const std::vector<std::uint64_t>& seeds, std::size_t min_run) {
+    return longest_arithmetic_run(seeds) >= min_run;
 }
 
 std::string_view to_string(CaseState s) {
@@ -67,10 +73,11 @@ Result<void> ValidationCase::validate() const {
         // seeded through splitmix64, whose first draw over an arithmetic seed list shows no
         // lattice at all (checked by tests/test_cases.cpp over the very list that latticed the
         // reference side), while the reference simulator's first draw is affine in the seed.
-        if (!opnet_scenario.empty() && seeds_arithmetic_ok.empty() && seeds_in_arithmetic_progression(seeds))
+        if (!opnet_scenario.empty() && seeds_arithmetic_ok.empty() && seeds_contain_arithmetic_run(seeds))
             return fail(Errc::InvalidArgument,
-                        "case '" + id +
-                            "' has a reference scenario and a seed list in arithmetic progression: the "
+                        "case '" + id + "' has a reference scenario and " +
+                            std::to_string(longest_arithmetic_run(seeds) + 1) +
+                            " of its seeds on one arithmetic ladder: the "
                             "reference simulator's first draw is affine in the seed, so such a list gives a "
                             "lattice of draws instead of independent replications (sim/docs/validation.md "
                             "section 12.1). Use a list with no arithmetic structure, or set "

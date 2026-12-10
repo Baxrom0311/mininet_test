@@ -22,17 +22,23 @@ using Params = std::map<std::string, double>;
 double param_or(const Params& p, const std::string& key, double fallback);
 Result<double> param(const Params& p, const std::string& key);
 
-// True when the seed list is an arithmetic progression of at least `min_terms` terms - a constant
-// successive difference, including the step-1 case of consecutive seeds.
+// The longest run of EQUAL successive differences in the seed list, counted in differences: a run
+// of n means n+1 consecutive seeds sit on one arithmetic ladder. Written as a run rather than as
+// "the whole list is a progression" because the list this check exists for is not one - the seeds
+// 1, 9001, 17001, ..., 153001 step by 9000 once and by 8000 eighteen times, and a whole-list test
+// let it through. That mistake is in the history of this function on purpose.
+std::size_t longest_arithmetic_run(const std::vector<std::uint64_t>& seeds);
+
+// True when that run reaches `min_run` (default 4, i.e. five consecutive seeds on one ladder).
 //
 // Why a case cares. MEASURED 2026-12-10 (sim/docs/validation.md section 12.1): the reference
-// simulator's seeding is affine in the seed, so an arithmetic seed list makes the first draw of
-// each run an arithmetic progression modulo the draw's support - a rank-1 lattice. A lattice is
-// not a sample: at one router of `rip-convergence` it covered 61 % of a uniform(5, 10) support,
-// never sampled a 2.25 s interval of it, and biased the twenty-run mean draw by 0.39 s. Both
-// tests of section 2 assume independent replications on each side, so a reference captured over
-// such a list cannot carry the confidence the harness prints for it.
-bool seeds_in_arithmetic_progression(const std::vector<std::uint64_t>& seeds, std::size_t min_terms = 4);
+// simulator's seeding is affine in the seed, so seeds on a ladder make the first draw of each run
+// an arithmetic progression modulo the draw's support - a rank-1 lattice. A lattice is not a
+// sample: at one router of `rip-convergence` it covered 61 % of a uniform(5, 10) support, never
+// sampled a 2.25 s interval of it, and biased the twenty-run mean draw by 0.39 s. Both tests of
+// section 2 assume independent replications on each side, so a reference captured over such a
+// list cannot carry the confidence the harness prints for it.
+bool seeds_contain_arithmetic_run(const std::vector<std::uint64_t>& seeds, std::size_t min_run = 4);
 
 // Where the model comes from.
 enum class ModelKind : std::uint8_t {

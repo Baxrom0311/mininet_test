@@ -1275,7 +1275,62 @@ stays in the report.
 
 #### The 60-run result
 
-NOT MEASURED YET at this commit. The capture runs next; its numbers go here, whatever they say.
+Captured 2026-12-10: 40 more seeds x three snapshots = 120 more reference runs, 180 in all, and
+our own 60 over the same list. `netlab-validate run rip-convergence`: **72 pass, 0 fail, 0
+inconclusive.**
+
+| router | reference mean (n=60) | our mean (n=60) | difference | ref sd | our sd | difference-test p | equivalence p |
+|---|---|---|---|---|---|---|---|
+| `r0` | 12.303 | 12.000 | -0.302 | 2.683 | 2.650 | 0.536 | 7.6e-06 |
+| `r1` | 9.754 | 9.550 | -0.204 | 1.876 | 1.961 | 0.561 | 7.8e-10 |
+| `r2` | 8.559 | 8.012 | -0.547 | 1.034 | 1.277 | 0.011 | 1.0e-15 |
+| `r3` | 10.164 | 9.588 | -0.576 | 1.784 | 1.964 | 0.095 | 6.7e-08 |
+| `r4` | 12.680 | 12.205 | -0.475 | 2.517 | 2.838 | 0.334 | 3.4e-05 |
+
+What the extra replications bought, in the two places it matters:
+
+* **`r4` is decided.** Its point estimate was 1.70 s at twenty runs and is 0.475 s at sixty -
+  which is what the 200-run estimate of our own side had already said the gap was. The 20-run
+  reading was three quarters noise.
+* **Issue R-V1 does not survive.** Our standard deviation is now the LARGER one at four of the
+  five routers (ratios ours/theirs 0.99, 1.05, 1.24, 1.10, 1.13) where the lattice capture had it
+  smaller at all five (0.60, 0.85, 0.65, 0.75, 0.93). The only ratio near significance is `r2`'s
+  variance ratio of 1.52 (F(59,59), p about 0.06), and it points the other way. "Our convergence
+  distribution is narrower than theirs" was an artefact of the reference sample being a lattice.
+
+What it did NOT buy, and this is the honest residue: all five differences of means have the same
+sign - our tables settle 0.20 to 0.58 s earlier than theirs at every router - and at `r2` that
+difference is resolvable (difference-test p = 0.011). The five are not independent (one run's five
+numbers share the same five start draws), so five-of-five is not 1/32. It is inside the
+equivalence band everywhere, and `sim/docs/rip.md` R-V1 records it with its numbers as the open
+part.
+
+#### `r2`'s convergence time has a closed form after all, and both sides match it
+
+Found while chasing that residue, and it turns one of the five statistical comparisons into an
+anchored one. `r2` is one hop from both of its neighbours, and the first update either neighbour
+sends carries that neighbour's connected prefix, so `r2`'s "latest install time over its RIP
+routes" is just `max(start[r1], start[r3])` - *if* a route is installed the instant the update
+carrying it arrives. On the reference side that last condition is MEASURED, not assumed: over the
+twenty seeds whose start draws were also measured, `r2`'s install time minus the neighbour's own
+first-send instant is
+
+    n = 40 one-hop observations, mean +0.00012 s, sd 0.00036 s, largest |lag| 0.00054 s
+
+i.e. zero to the last digit the `InsertTime` column prints (three decimals). The same check against
+`max(start[r1], start[r3])` per seed agrees to 0.00054 s on every one of the twenty. So the
+distribution is the maximum of two independent uniform(5, 10) draws: **mean 25/3 = 8.3333 s, sd
+5/sqrt(18) = 1.1785 s**, now carried in `analytic.ref` and recomputed by `test_cases.cpp`.
+
+| | mean | sd |
+|---|---|---|
+| closed form | 8.3333 | 1.1785 |
+| reference, n = 60 | 8.559 (+1.69 se) | 1.034 (-1.3 se) |
+| ours, n = 60 | 8.012 (-1.95 se) | 1.277 (+0.9 se) |
+| ours, n = 1000 | see `sim/docs/rip.md` R-V1 | |
+
+Both sides straddle the same third number, which is a better statement than either side's
+agreement with the other.
 
 ---
 

@@ -549,8 +549,11 @@ ValidationCase rip_convergence_case() {
     // Why four-digit blocks of pi: zero degrees of freedom (anybody can regenerate the list),
     // no arithmetic structure at any lag, and a range that keeps the seeds small - the one place
     // the reference's seed map was measured NOT to be affine is around the small seeds.
-    c.seeds = {1415, 9265, 3589, 7932, 3846, 2643, 3832, 7950, 2884, 1971,
-               6939, 9375, 1058, 2097, 4944, 5923, 781,  6406, 2862, 899};
+    c.seeds = {1415, 9265, 3589, 7932, 3846, 2643, 3832, 7950, 2884, 1971, 6939, 9375,
+               1058, 2097, 4944, 5923, 781,  6406, 2862, 899,  8628, 348,  2534, 2117,
+               679,  8214, 8086, 5132, 8230, 6647, 938,  4460, 9550, 5822, 3172, 5359,
+               4081, 2848, 1117, 4502, 8410, 2701, 9385, 2110, 5559, 6446, 2294, 8954,
+               9303, 8196, 4428, 8109, 7566, 5933, 4461, 2847, 5648, 2337, 8678, 3165};
     // The window is six whole update intervals and neither edge can fall on an update instant:
     // the instants are start_i + 30k with start_i drawn from a continuous uniform(5, 10), so a
     // coincidence has probability zero - and the 5 ms offset keeps both edges off the whole
@@ -695,13 +698,36 @@ ValidationCase rip_convergence_case() {
     // claim and says so: it can detect a mean that is off by more than half an update-start
     // window, and nothing finer.
     for (std::size_t i = 0; i < routers; ++i) {
-        std::snprintf(buf, sizeof buf,
-                      "no closed form: the sum of a uniform(5, 10) start and one uniform(1, 5) "
-                      "triggered-update delay per hop. Compared as a distribution over the 20 "
-                      "seeds, not seed by seed. Reference side: the latest InsertTime over r%zu's "
-                      "RIP rows in the OT forwarding-table export at the 50 s snapshot; our side: "
-                      "the same reduction over our own FIB's insert times.",
-                      i);
+        if (i == routers / 2)
+            // The MIDDLE router is the one of the five that does have a closed form, and the
+            // case compares it against the reference AND against that form. It is one hop from
+            // both of its neighbours, each neighbour's first update carries that neighbour's
+            // connected prefix, and a route is installed the instant the update carrying it
+            // arrives - MEASURED on the reference side as 40 one-hop observations with a mean lag
+            // of +0.00012 s and a worst case of 0.00054 s, i.e. zero to the last digit its
+            // InsertTime column prints. So the reduction is the maximum of two independent
+            // uniform(5, 10) draws: mean 25/3 = 8.3333 s, sd 5/sqrt(18) = 1.1785 s. Both sides
+            // agree with it (ours over 1000 runs: 8.3709, +1.05 standard errors; the reference
+            // over 60: 8.559, +1.69), which is a better statement than either agreeing with the
+            // other - see sim/docs/validation.md 12.2.
+            std::snprintf(buf, sizeof buf,
+                          "closed form: the maximum of the two neighbours' uniform(5, 10) s start "
+                          "times, mean 25/3 = 8.3333 s and sd 1.1785 s, because r%zu is one hop "
+                          "from both and the reference's install lag is measured at 0.00012 s. "
+                          "Compared as a distribution over the 60 seeds, not seed by seed. "
+                          "Reference side: the latest InsertTime over r%zu's RIP rows in the OT "
+                          "forwarding-table export at the 50 s snapshot; our side: the same "
+                          "reduction over our own FIB's insert times.",
+                          i, i);
+        else
+            std::snprintf(buf, sizeof buf,
+                          "no closed form: the sum of a uniform(5, 10) start and one uniform(1, 5) "
+                          "triggered-update delay per hop, placed in a 30 s update cycle. Compared "
+                          "as a distribution over the 60 seeds, not seed by seed. Reference side: "
+                          "the latest InsertTime over r%zu's RIP rows in the OT forwarding-table "
+                          "export at the 50 s snapshot; our side: the same reduction over our own "
+                          "FIB's insert times.",
+                          i);
         c.stats.push_back(derived_stat("r" + std::to_string(i) + ".ip",
                                        std::string(kRipConvergenceTimeStat), Reduction::Last,
                                        "r" + std::to_string(i) + " converged at", "s",

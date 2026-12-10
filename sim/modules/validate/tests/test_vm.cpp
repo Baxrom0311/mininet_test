@@ -296,7 +296,11 @@ TEST_CASE("the whole capture path works against a test double of the scripts", "
     ValidationCase c = *base;
     c.opnet_scenario = "demo-mm1";
     c.opnet_record_gstats = true;  // how the run is told to record anything at all
-    c.seeds = {1001, 1002, 1003, 1004, 1005, 1006};
+    // Six runs, and NOT six consecutive seeds: a case with a reference scenario and five or more
+    // seeds on one arithmetic ladder is refused by ValidationCase::validate() (the lattice of
+    // sim/docs/validation.md 12.1), and capture_reference validates the case it is given. The
+    // gate biting here is the gate working.
+    c.seeds = {1001, 1002, 1004, 1007, 1011, 1016};
 
     auto file = capture_reference(c, reference_root, o);
     REQUIRE(file.has_value());

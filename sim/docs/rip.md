@@ -262,7 +262,7 @@ Two minimal changes, each in its own commit with its own test:
 
 ## Validation against the reference simulator (2026-12-10)
 
-Case `rip-convergence`, 20 seeds a side: five pure serial routers in a line, RIP on every
+Case `rip-convergence`, 60 seeds a side: five pure serial routers in a line, RIP on every
 connected interface with the reference model's own defaults, link 2 broken at 60 s. Verdict
 **72 pass, 0 fail, 0 inconclusive**. The full argument is
 `sim/validation/cases/rip-convergence.md`; what matters here is what it says about this module.
@@ -290,42 +290,63 @@ entry in the message rather than omitting the ones learned on the outgoing inter
 failed interface keeps sourcing updates onto a dead wire (spec 13.3). Any of the three being wrong
 would move the bits/s figure.
 
-### R-V1. Our convergence-time distribution is narrower than theirs (open)
+### R-V1. Our convergence-time distribution is narrower than theirs (CLOSED 2026-12-10: not reproducible)
 
-The one quantity of that case that is not exact is *when* each router's table reached the
-converged state (the latest install time over its RIP routes, read the same way on both sides).
-The means agree well inside the declared band - the largest difference is 0.63 s on a mean of
-about 12 s - but the **spread does not look the same**. Over the same 20 seeds:
+**The original claim, and it was wrong.** Over the case's first 20 seeds our standard deviation of
+the per-router convergence time was smaller than the reference's at all five routers (ratios 0.60,
+0.85, 0.65, 0.75, 0.93), which five-of-five made hard to dismiss. The reference sample it was
+measured against turned out to be a **seed lattice**: that capture's seed list was an arithmetic
+progression and the reference's seeding is affine in the seed, so its twenty start-time draws were
+an arithmetic progression modulo the uniform(5, 10) support rather than a sample of it
+(`sim/docs/validation.md` section 12.1 measures this).
 
-| router | reference sd | our sd | ours / theirs |
-|---|---|---|---|
-| `r0` | 2.918 s | 1.749 s | 0.60 |
-| `r1` | 2.135 s | 1.812 s | 0.85 |
-| `r2` | 1.383 s | 0.900 s | 0.65 |
-| `r3` | 2.342 s | 1.758 s | 0.75 |
-| `r4` | 2.870 s | 2.661 s | 0.93 |
+**Re-measured properly.** The reference was re-captured over a structureless, pre-declared seed
+list, 60 runs a side:
 
-Ours is smaller at **all five** routers. Taken one router at a time this is weak evidence - the
-variance ratio reaches about 2.8 at `r0` and 2.4 at `r2`, which with 19 and 19 degrees of freedom
-is around the 5 % level, and `r1` and `r4` are nowhere near significant. Taken together it is
-harder to dismiss: five out of five in the same direction has probability 1/32 under the null that
-the two distributions are the same and the routers are independent (they are not fully
-independent - they share the same five start-time draws per seed - which weakens that figure
-without reversing it).
+| router | reference sd (n=60) | our sd (n=60) | ours / theirs | our sd (n=1000) |
+|---|---|---|---|---|
+| `r0` | 2.683 | 2.650 | 0.99 | 2.611 |
+| `r1` | 1.876 | 1.961 | 1.05 | 1.964 |
+| `r2` | 1.034 | 1.277 | 1.24 | 1.130 |
+| `r3` | 1.784 | 1.964 | 1.10 | 1.956 |
+| `r4` | 2.517 | 2.838 | 1.13 | 2.550 |
 
-**What it would mean if real.** The convergence instant is a sum of a start time drawn once per
-router and one triggered-update delay per hop the news travels. A narrower distribution on our
-side would point at a *missing* source of randomness or a narrower one: fewer triggered-update
-delays in the chain (news arriving in a scheduled update where the reference sends a triggered
-one), a triggered-update delay drawn once and reused where the reference redraws, or a different
-support for one of the two uniforms. Note that nothing about the *converged result* is affected -
-the 67 exact numbers rule out any difference in what is learned, so this is purely about when.
+Ours is now the **larger** spread at four of the five, the one variance ratio near significance is
+`r2`'s 1.52 (F(59,59), p about 0.06) and it points the other way, and our own spread is pinned to
+4 % by 1000 runs. The 5-of-5 pattern does not survive a reference sample that is a sample. Closed.
 
-**Why it is not resolved here.** Settling it needs more seeds, not more argument: the resolution
-of both the mean and the variance comparison falls as `1/sqrt(n)`, a reference run of this
-scenario costs about 0.02 s of VM time, and the case's seed list must not be extended after a
-result has been looked at - a fresh, larger, pre-declared list is the honest way to do it. Until
-then this is an observation with its numbers written down, not a finding.
+**The means, which is what is left of it, and they agree too.** The 60-versus-60 comparison shows
+all five of our means 0.20 to 0.58 s *below* theirs, which looks like the same kind of pattern -
+but our own 1000-run estimate shows that it is our 60-run sample that sits low (the five numbers
+of one run share that run's five start draws, so one fluctuation moves all five). Against the
+1000-run estimate the reference's 60-run means are:
+
+| router | reference mean (n=60) | ours (n=1000) | difference | reference se | in se |
+|---|---|---|---|---|---|
+| `r0` | 12.303 | 12.303 | +0.000 | 0.346 | 0.0 |
+| `r1` | 9.754 | 9.727 | +0.027 | 0.242 | 0.1 |
+| `r2` | 8.559 | 8.371 | +0.188 | 0.134 | 1.4 |
+| `r3` | 10.164 | 9.741 | +0.423 | 0.230 | 1.8 |
+| `r4` | 12.680 | 12.318 | +0.362 | 0.325 | 1.1 |
+
+Nothing above 1.8 standard errors. Two further checks of the same data, because "no disagreement
+detected" is worth as much as the checks behind it:
+
+* **the closed form.** `r2`'s convergence time is the maximum of the two neighbours' uniform(5, 10)
+  start draws - mean 25/3 = 8.3333 s, sd 1.1785 - because its two RIP routes are one hop each and
+  the reference's install lag was measured at +0.00012 s (n = 40, worst 0.00054 s). Ours over 1000
+  runs: 8.3709 (+1.05 se), sd 1.130 (ratio 0.96). The reference over 60: 8.559 (+1.69 se), sd
+  1.034. Both sides agree with theory;
+* **the symmetry.** The pre-break line is symmetric under i -> 4-i, so `r4 - r0` and `r3 - r1`
+  must have mean zero. Ours, paired per run over 1000 runs: +0.015 (t = 0.12) and +0.014
+  (t = 0.16). Theirs over 60: +0.378 (t = 0.90) and +0.411 (t = 1.49). Our model is symmetric to
+  15 ms; theirs is consistent with symmetry at the resolution 60 runs give.
+
+**What would still be worth measuring.** `r2`'s variance ratio of 1.52 is the only number in this
+issue that has not settled, and it needs reference runs rather than argument: 240 of them would
+pin the reference's `r2` spread to 5 %, at about four minutes of VM time. Until then the honest
+statement is the one above - no difference in the convergence-time distribution is established at
+the resolution this case has.
 
 ### R-V2. A poisoned route keeps its original install time on our side (open)
 
@@ -335,33 +356,54 @@ not the re-convergence *time*.
 When a triggered update arrives carrying metric 16 for a prefix a router already holds, the
 reference treats the replacement as a new install and **re-stamps** the forwarding table's
 `InsertTime`. Our FIB updates the entry in place and keeps the stamp of the original install.
-The clearest single demonstration, seed 1, the same route of the same router in two tables of the
-same run family:
+Re-measured on the current capture (seed 1415, the case's first seed; the reading is the latest
+install time over the router's RIP rows, which at the 95 s snapshot are the poisoned ones):
 
-| | reference | ours |
-|---|---|---|
-| `r0 -> 192.0.2.0/24` at the 50 s snapshot | metric 2, installed 10.576 s | metric 2 |
-| the same route at the 95 s snapshot | metric **16**, installed **61.807 s** | metric 16, installed 13.111 s |
+| router | reference, 95 s table | ours, 95 s reading | ours, 50 s reading |
+|---|---|---|---|
+| `r0` | **61.477 s** | 17.158894420143998 | 17.158894420143998 |
+| `r3` | **61.005 s** | 12.820814518005999 | 12.820814518005999 |
+| `r4` | **64.355 s** | 17.116661432632998 | 17.116661432632998 |
+
+Theirs is the instant the news arrived (the break plus one triggered-update delay per hop); ours
+is byte-identical to its own pre-break value. Our side's figures come from
+`netlab-validate run-stats rip-convergence --seed 1415`, which prints the runner's derived values
+- the only CLI path that shows a value the case publishes but deliberately does not compare.
 
 Both sides agree on the metric. They disagree on what the install time of a *changed* route
 means: theirs answers "when did this entry last change", ours answers "when did this prefix first
 enter the table". Each is self-consistent; they are not the same quantity.
 
 **What it costs.** The reference's number is exactly the re-convergence instant - the moment the
-news reached that router - and over the 20 seeds it is a clean measurement of the propagation:
+news reached that router - and over the case's 60 seeds it is a clean measurement of the
+propagation (the first capture's 20 seeds are in brackets, as an independent repeat):
 
 | router | hops from the break | measured mean | measured sd | theory (sum of *h* uniform(1, 5) draws) |
 |---|---|---|---|---|
-| `r0` | 1 | 63.047 s | 1.206 | 63.000, sd 1.155 |
-| `r3` | 1 | 63.050 s | 1.117 | 63.000, sd 1.155 |
-| `r4` | 2 | 65.691 s | 1.665 | 66.000, sd 1.633 |
+| `r0` | 1 | 62.848 s (63.047) | 1.172 (1.206) | 63.000, sd 1.155 |
+| `r3` | 1 | 62.954 s (63.050) | 1.154 (1.117) | 63.000, sd 1.155 |
+| `r4` | 2 | 65.726 s (65.691) | 1.425 (1.665) | 66.000, sd 1.633 |
 
-Every mean is inside 0.9 standard errors of the closed form and both standard deviations within
-5 % of it, so the reference's shipped triggered-update delay **is** uniform(1, 5) s with one
-independent draw per hop - until now a default this spec asserted and no case had checked. Our
-side cannot produce the matching number at all, because our column does not record that event, so
-the harness compares the poisoned *metrics* (exact, and they agree) and leaves the timing out.
-Comparing a re-stamped time against an original one would be comparing two definitions.
+**At one hop the delay distribution is identified**: both means are inside 1.1 standard errors of
+the closed form, both standard deviations inside 2 % of it, and the eighty one-hop draws span
+[1.005, 4.978] s without once leaving the support. The reference's shipped triggered-update delay
+**is** uniform(1, 5) s with one independent draw per hop - until now a default this spec asserted
+and no case had checked.
+
+**At two hops it is consistent with the sum of two such draws, and not more than that.** `r4`'s
+mean is 0.274 s below the prediction over 60 runs (1.5 standard errors) and was 0.309 s below it
+over the first capture's 20 (0.8 se), and its standard deviation is 13 % below the triangular's.
+Neither gap is significant and both point the same way, so the per-hop independence of the SECOND
+draw is not established. What would settle it is a longer line: in a six-router scenario a router
+sits three hops from the break, where a per-hop deficit of 0.1-0.3 s appears at three times the
+size. That is one EMA run plus twenty simulations, and it is the next measurement this issue
+wants; it is deliberately not folded into `rip-convergence`, whose 180 captured runs are of the
+five-router line.
+
+Our side cannot produce the matching number at all, because our column does not record that
+event, so the harness compares the poisoned *metrics* (exact, and they agree) and leaves the
+timing out. Comparing a re-stamped time against an original one would be comparing two
+definitions.
 
 **Which behaviour is right is not obvious, and that is why it is open.** Re-stamping loses the age
 of the prefix, which is what a route-timeout implementation needs; not re-stamping loses the age
@@ -375,9 +417,7 @@ disagreements, and tuning our model the moment one appears would destroy the evi
 difference in *what* each router learns, before the break, during it and after it; R-V2 is purely
 about the timestamp a changed entry carries. It also does not affect R-V1's numbers, which are
 read from the pre-break table where no route has been poisoned and the two definitions coincide -
-though it does narrow R-V1's list of candidate causes: "a different support for one of the two
-uniforms" can now be ruled out for the triggered-update delay, whose support and per-hop
-independence are measured above.
+and R-V1 is closed on other grounds anyway.
 
 ### What this case does NOT test about RIP
 
