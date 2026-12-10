@@ -388,7 +388,74 @@ than a sequential one in practically every scenario.
   bit-identically for 1 and 2 partitions; a 2000-host chain (~90k statistics) attaches in
   well under the quadratic-registration time.
 
-## 8. Known limitations / deviations
+## 8. What the point-to-point validation capture measured (2026-12-10)
+
+The validation case `ptp-link-throughput-delay` was compared against a real capture of the
+reference simulator on 2026-12-10 (one duplex point-to-point link at 1 Mbit/s with a 2 ms delay,
+one 1000-bit packet every 10 ms, ten seeds, a 90 s window; see
+`sim/validation/cases/ptp-link-throughput-delay.md`). Seven numbers agree. Two differences in the
+*shape* of a link statistic came out of it, and both are ours. Neither is reachable by the
+reductions the case compares, and both are recorded here rather than fixed, which is also how the
+same family of difference was handled on the Ethernet side (issues E-V5, E-V7 and E-V8 in
+`sim/docs/ethernet.md`).
+
+### Issue N-V1 (open, OURS): a link direction's `throughput` is one impulse at the END of a transmission, theirs is a held level that starts at the BEGINNING
+
+MEASURED, both sides over the same 100.005 s run of the same operating point:
+
+| | reference | ours |
+|---|---|---|
+| rows in the series | 20002 | 10000 |
+| at `t = 0` | one sample, value 0 | nothing |
+| per packet | `1000` at `k*10 ms`, then `0` at `k*10 ms + 1 ms` | `1000` at `k*10 ms + 1 ms` |
+| last row | a terminator at `t = duration` | nothing |
+| in-window `count` | 18000 | 9000 |
+| in-window `mean` | 500 | 1000 |
+| in-window `sum` | 9e6 | 9e6 |
+| in-window `sum/time` | 100000 | 100000 |
+
+So the two sides disagree about *when* a transmission is counted (they count it as it starts, we
+count it as it finishes) and about whether the counter is returned to zero afterwards. Three
+consequences, in order of how much they matter:
+
+1. a measurement window whose edge falls inside a transmission attributes that packet to a
+   different window on the two sides. This case is built so that cannot happen - the window edges
+   are 2 ms clear of every write instant (`sim/docs/validation.md` section 8, step 4) - but a case
+   that is not built that way would see a one-packet difference and have no way to tell it from a
+   model difference;
+2. `count`, `mean` and `time-average` of the series are not comparable at all between the two
+   sides. `sum` and `sum/time` are, exactly, which is why those are what the case compares;
+3. the same link's `utilization` already has the reference's shape in our code - 100 at the
+   transmission start and 0 at its end, written in `tx_begin`/`tx_end` - so the inconsistency is
+   internal: `Network::Impl::tx_begin` records `util` and `busy` and `Network::Impl::tx_end`
+   records `thr_bits` and `thr_pkts`.
+
+A fix is four lines (move the two throughput writes to `tx_begin` and add the trailing zero in
+`tx_end`), and it is deliberately not made on the branch that found it: the write instant of a
+statistic is observable behaviour, the project's standing treatment of this family is to record it
+rather than to adjust a model while a comparison is being written, and no case can currently see
+the difference.
+
+### Issue N-V2 (open, OURS): `point-to-point.queuing delay (sec)` is the waiting time for us and the waiting time plus the service time for them
+
+MEASURED on the reference side, same operating point, 1500 packets, one sample per packet:
+every sample is 1 ms (min 0.00099999999999945, max 0.00100000000000033). 1 ms is exactly this
+link's transmission time for a 1000-bit packet, and the transmitter's queue is never occupied at
+this load - the source offers one packet per 10 ms and a packet takes 1 ms to send. Ours records
+`now - enqueued` in `tx_begin`, which at this load is exactly 0.
+
+The two statistics therefore do not measure the same quantity: theirs is the interval from a
+packet arriving at the transmitter to its last bit leaving, ours is the interval from arriving to
+*starting* to leave. At an operating point with a real queue the two would differ by the service
+time of each packet, so the difference is not a constant offset either - it is the whole service
+term.
+
+The case does not compare this statistic, because comparing two different definitions is not a
+comparison; it collects it (probe `l1_qdl_fwd` in the reference scenario) so that the measurement
+above is reproducible. Deciding which definition we keep needs a second measurement at a loaded
+operating point, which this case's parameters deliberately do not reach.
+
+## 9. Known limitations / deviations
 * Radio `closure` default is planar range based; OPNET's default uses Earth-curvature
   line of sight with geodetic coordinates. Antenna patterns are not modelled (0 dB gains).
 * Background-utilisation ("bgutil") stage variants and link failure/recovery are not modelled.

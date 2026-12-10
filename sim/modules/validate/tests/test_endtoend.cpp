@@ -94,7 +94,7 @@ TEST_CASE("the point-to-point case reproduces its exact reference numbers", "[va
     expect_pass(*r);
     REQUIRE(r->comparisons.size() == 7);
     for (const auto& cmp : r->comparisons) {
-        INFO(cmp.key);
+        INFO(cmp.stat);
         // The case is compared against a real capture of the reference simulator, not against its
         // own closed forms: the analytic file is still there and still checked by test_cases.cpp,
         // but it is no longer what the case rests on.
@@ -546,7 +546,7 @@ TEST_CASE("one unmeasurable statistic costs its own comparison, not the report",
     INFO(render_text(summarize_suite({*r})));
     REQUIRE(r->comparisons.size() == c.stats.size());
     for (std::size_t i = 0; i + 1 < r->comparisons.size(); ++i) {
-        INFO(r->comparisons[i].key);
+        INFO(r->comparisons[i].stat);
         CHECK(r->comparisons[i].verdict == Verdict::Pass);
     }
     const Comparison& bad = r->comparisons.back();
