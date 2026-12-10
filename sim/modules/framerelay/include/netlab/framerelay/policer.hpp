@@ -119,6 +119,15 @@ private:
     SimTime start_{};
     SimTime interval_start_{};
     std::uint64_t counter_ = 0;
+    // The last interval boundary the lattice was advanced ACROSS, and the counter value the
+    // interval that ended there had reached. They exist so that the Tc timer and a frame arriving
+    // on the same picosecond leave the same state whichever of the two the FSM sees first: the
+    // frame's `offer()` closes the interval on the way past, and the timer's `close_interval()`
+    // then recognises that the work is already done instead of advancing a second time. Without
+    // this, one order pushes `interval_start_` a whole interval beyond `now` and the lattice never
+    // catches up again. `SimTime::max()` means "no boundary crossed yet".
+    SimTime closed_at_ = SimTime::max();
+    std::uint64_t closed_counter_ = 0;
     // Kept as doubles, and compared against the integer counter, because that is exactly what
     // the reference does: Bc and Be are double-valued attributes there and the counter is an int.
     // Rounding them to whole bits first would move the boundary for a fractional Bc.

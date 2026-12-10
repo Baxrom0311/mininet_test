@@ -58,7 +58,12 @@ void Policer::advance_to(SimTime now, bool count_efficient) {
     const std::int64_t elapsed = now.ps() - interval_start_.ps();
     const std::int64_t k = elapsed / interval_.ps();
     if (k <= 0) return;
+    // The interval that ends at the boundary we are crossing last is the one a Tc timer standing
+    // at that boundary would report. With k == 1 that is the interval in progress; with k > 1 the
+    // intervals in between carried no traffic, so it is empty.
+    closed_counter_ = k == 1 ? counter_ : 0;
     interval_start_ = SimTime::from_ps(interval_start_.ps() + k * interval_.ps());
+    closed_at_ = interval_start_;
     counter_ = 0;
     c_.intervals_closed += static_cast<std::uint64_t>(k);
     if (count_efficient) c_.efficient_intervals += static_cast<std::uint64_t>(k);
@@ -111,20 +116,38 @@ PolicerVerdict Policer::offer(SimTime now, std::uint64_t bits) {
 }
 
 std::uint64_t Policer::close_interval(SimTime now) {
-    const std::uint64_t reached = counter_;
     if (interval_ == SimTime::max() || interval_.ps() <= 0) {
+        const std::uint64_t reached = counter_;
         counter_ = 0;
         return reached;
+    }
+    // A frame offered at this same instant has already carried the lattice across this boundary
+    // and reset the counter: the interval this timer is closing is the one `offer()` closed, and
+    // its total is the value `offer()` wiped. Closing it a second time would move `interval_start_`
+    // a whole interval PAST `now`, after which `now` never reaches `next_interval_start()` again -
+    // the lattice would stay ahead of the clock for the rest of the run and every later interval
+    // would be measured against the wrong window. The FSM sees the Tc self interrupt and the
+    // stream interrupt carrying the frame in whichever order the event key gives them, so both
+    // orders have to end here.
+    if (closed_at_ == now && interval_start_ == now) {
+        // `offer()` counted the close as one the efficiency path had to do because no timer had
+        // reached the boundary yet; the timer has now reached it, so it was not an efficiency
+        // close after all. Keeps `efficient_intervals == 0` meaning "the Tc timer did all of it".
+        if (c_.efficient_intervals > 0) c_.efficient_intervals -= 1;
+        return closed_counter_;
     }
     // The timer is doing the work the efficiency path would otherwise have to: advance the
     // lattice without counting the intervals as "efficient".
     if (now >= next_interval_start()) {
         advance_to(now, /*count_efficient=*/false);
-    } else {
-        interval_start_ = next_interval_start();
-        counter_ = 0;
-        c_.intervals_closed += 1;
+        return closed_counter_;
     }
+    const std::uint64_t reached = counter_;
+    interval_start_ = next_interval_start();
+    closed_at_ = interval_start_;
+    closed_counter_ = reached;
+    counter_ = 0;
+    c_.intervals_closed += 1;
     return reached;
 }
 
