@@ -1136,3 +1136,52 @@ TEST_CASE("26.4j: the RPF ticks follow the truncated period") {
     net.run_to(155.1);
     CHECK(p->rpf_updates() == 11);
 }
+
+// A datagram a child hands to the root process waits for a procedure interrupt at the current
+// time, and the holder used to be a `std::make_unique` released into that event: ownership lived
+// only in a raw pointer, so an event discarded instead of delivered -- at the end of a
+// simulation, above all -- leaked the holder and the packet inside it, and every datagram cost an
+// allocation on the forwarding fast path. The node owns the holders now, in a slab of reused
+// slots, and this is the invariant that says so: the slab is bounded by how many sends are in
+// flight at once, never by how many datagrams went through it, and every slot is back when the
+// run is over. (LeakSanitizer is not available in this environment, so the leak cannot be
+// asserted directly.)
+TEST_CASE("the deferred-send slab is bounded and fully returned") {
+    Net net;
+    McastSetup r = router_setup({{"10.0.8.1", 24}, {"10.0.9.1", 24}});
+    r.pim_sim_efficiency = false;
+    add_static_rp(r, "10.0.8.1");
+    net.add_node("R", r);
+    net.add_node("S", host_setup({{"10.0.8.2", 24}}));
+    net.add_node("D", host_setup({{"10.0.9.2", 24}}));
+    net.link("R", 0, "S", 0);
+    net.link("R", 1, "D", 0);
+    AppConfig sc;
+    sc.src_addr = a4("10.0.8.2");
+    AppSource src;
+    src.start = 20.0;
+    src.stop = 220.0;
+    src.interval = 0.01;  // 100 datagrams a second for 200 s
+    src.group = a4(kGroup);
+    src.payload_bits = 500;
+    sc.sources = {src};
+    net.add_app("S", std::move(sc));
+    AppConfig dc;
+    dc.src_addr = a4("10.0.9.2");
+    dc.requests = {AppRequest{10.0, a4(kGroup), 0, 1000, false}};
+    net.add_app("D", std::move(dc));
+    net.run(230.0);
+
+    McastNode* d = net.data("R");
+    REQUIRE(d != nullptr);
+    INFO("sent " << d->datagrams_sent << " datagrams, slab " << d->send_slab.size() << " slots");
+    CHECK(d->datagrams_sent > 20000);
+    // Bounded by concurrency: a handful of slots, not one per datagram.
+    CHECK(d->send_slab.size() <= 16);
+    // Nothing is still holding a datagram, so nothing could have leaked one.
+    CHECK(d->free_send_slots.size() == d->send_slab.size());
+    for (const DeferredSend& held : d->send_slab) {
+        CHECK(held.node == nullptr);
+        CHECK_FALSE(held.dgram.valid());
+    }
+}

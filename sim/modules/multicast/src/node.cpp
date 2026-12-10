@@ -324,17 +324,33 @@ std::optional<packet::Packet> build_pim_dgram(packet::Packet pim_pk, std::uint64
 // ---- child -> IP -----------------------------------------------------------------------------
 namespace {
 
-struct DeferredSend {
-    McastNode* node = nullptr;
-    ProId sender = kInvalidProId;
-    packet::Packet dgram;
-    std::int32_t iface = kIfaceUndef;
-    std::int32_t minor = 0;
-};
+// A free slot of the node's slab, or a new one. A `std::deque` keeps every pointer it has ever
+// handed out valid, and nothing is ever erased from it, so the pointer the pending event carries
+// stays good for as long as the node lives.
+DeferredSend& acquire_send_slot(McastNode& node) {
+    if (!node.free_send_slots.empty()) {
+        const std::size_t i = node.free_send_slots.back();
+        node.free_send_slots.pop_back();
+        return node.send_slab[i];
+    }
+    node.send_slab.emplace_back();
+    DeferredSend& fresh = node.send_slab.back();
+    fresh.slot = node.send_slab.size() - 1;
+    return fresh;
+}
+
+void release_send_slot(McastNode& node, DeferredSend& held) {
+    if (held.dgram.valid()) (void)op_pk_destroy(held.dgram);
+    held.node = nullptr;
+    held.sender = kInvalidProId;
+    held.iface = kIfaceUndef;
+    held.minor = 0;
+    node.free_send_slots.push_back(held.slot);
+}
 
 void deferred_send_trampoline(void* raw) {
-    std::unique_ptr<DeferredSend> held(static_cast<DeferredSend*>(raw));
-    if (held->node == nullptr) return;
+    auto* held = static_cast<DeferredSend*>(raw);
+    if (held == nullptr || held->node == nullptr) return;
     McastNode& node = *held->node;
     node.ptc.child_pkptr = std::move(held->dgram);
     node.ptc.child_process_id = held->sender;
@@ -342,6 +358,9 @@ void deferred_send_trampoline(void* raw) {
     // Both halves of the out port travel with the datagram, as they do in the reference: the
     // minor port is the custom hook's, and it is 0 for every other caller (spec 21.3).
     node.ptc.minor_port = held->minor;
+    // The slot is free the moment its datagram has moved into the shared memory, and it must be
+    // freed before the invocation, which may hand another datagram down from inside it.
+    release_send_slot(node, *held);
     (void)op_pro_invoke(node.root, nullptr);
 }
 
@@ -349,18 +368,19 @@ void deferred_send_trampoline(void* raw) {
 
 void child_send_dgram(McastNode& node, ProId sender, packet::Packet dgram, std::int32_t out_iface,
                       std::int32_t out_minor) {
-    auto held = std::make_unique<DeferredSend>();
-    held->node = &node;
-    held->sender = sender;
-    held->dgram = std::move(dgram);
-    held->iface = out_iface;
-    held->minor = out_minor;
     const auto now = op_sim_time();
-    if (!now) return;
-    DeferredSend* raw = held.get();
-    const auto ev = op_intrpt_schedule_call(*now, out_iface, &deferred_send_trampoline, raw);
-    if (!ev) return;
-    (void)held.release();
+    if (!now) {
+        if (dgram.valid()) (void)op_pk_destroy(dgram);
+        return;
+    }
+    DeferredSend& held = acquire_send_slot(node);
+    held.node = &node;
+    held.sender = sender;
+    held.dgram = std::move(dgram);
+    held.iface = out_iface;
+    held.minor = out_minor;
+    const auto ev = op_intrpt_schedule_call(*now, out_iface, &deferred_send_trampoline, &held);
+    if (!ev) release_send_slot(node, held);
 }
 
 // ---- failure / recovery ----------------------------------------------------------------------

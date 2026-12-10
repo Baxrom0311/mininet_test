@@ -23,6 +23,7 @@
 // index equal to the interface-table index. Adopting this into `ip_dispatch` later is a matter
 // of calling the same functions from there.
 #include <cstdint>
+#include <deque>
 #include <map>
 #include <memory>
 #include <optional>
@@ -141,6 +142,21 @@ struct McastPtc {
 };
 
 class McastNode;
+
+// ---- a datagram a child handed down, waiting for its procedure interrupt (spec 8.2) ----------
+// The holder is owned by the NODE, in a slab of reusable slots. Ownership used to live only in a
+// raw pointer carried by the pending event, so an event that was discarded instead of delivered
+// -- at the end of a simulation, above all -- leaked the holder and the packet inside it. The
+// slab is a `std::deque`, which never invalidates a pointer to a slot, and a slot is reused, so
+// handing a datagram down costs no allocation.
+struct DeferredSend {
+    McastNode* node = nullptr;
+    process::ProId sender = process::kInvalidProId;
+    packet::Packet dgram;
+    std::int32_t iface = kIfaceUndef;
+    std::int32_t minor = 0;
+    std::size_t slot = 0;  // this holder's index in the node's slab, for returning it
+};
 
 // ---- failure / recovery (spec 20.1) ----------------------------------------------------------
 enum class FailRecKind : std::uint8_t { LinkFail, LinkRecover, NodeFail, NodeRecover };
@@ -320,6 +336,12 @@ public:
         std::int32_t msg_type = 0;
     };
     std::vector<SentRecord> sent;
+
+    // The deferred-send slab and the indices of its free slots (see `DeferredSend`). Not
+    // diagnostics: this is where a datagram in flight between a child and the root process
+    // lives, and the node owning it is what keeps it from leaking.
+    std::deque<DeferredSend> send_slab;
+    std::vector<std::size_t> free_send_slots;
 
     bool is_mcast_router() const { return setup.multicast_routing; }
     bool is_gateway() const { return setup.gateway; }
