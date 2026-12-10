@@ -198,6 +198,9 @@ void set_host_setup(const process::Network& net, process::ObjId module, HostSetu
 const SwitchSetup* switch_setup_of(const process::Network& net, process::ObjId module);
 const HostSetup* host_setup_of(const process::Network& net, process::ObjId module);
 void clear_atm_setups();
+// Forgets just one network's setups, which is what a network about to be destroyed owes the
+// registry: the key holds the network's address and addresses get reused.
+void clear_atm_setups_for(const process::Network& net);
 
 // The live switch fabric / host process of a module, for a test that wants its counters after a
 // run. Null until the process has initialised.

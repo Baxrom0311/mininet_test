@@ -1,6 +1,7 @@
 // The setup registries and the model registration shared by the two ATM process models.
 #include "netlab/atm/processes.hpp"
 
+#include <iterator>
 #include <map>
 #include <utility>
 
@@ -40,6 +41,18 @@ const HostSetup* host_setup_of(const process::Network& net, process::ObjId modul
 void clear_atm_setups() {
     switch_setups().clear();
     host_setups().clear();
+}
+
+void clear_atm_setups_for(const process::Network& net) {
+    // A destroyed network's entries have to go, or a later network allocated at the same address
+    // could read a stale setup for a module whose own setup was never installed.
+    auto erase_from = [&net](auto& m) {
+        for (auto it = m.begin(); it != m.end();) {
+            it = it->first.first == &net ? m.erase(it) : std::next(it);
+        }
+    };
+    erase_from(switch_setups());
+    erase_from(host_setups());
 }
 
 AtmSwitchProcess* switch_process_of(process::Network& net, process::ObjId module) {

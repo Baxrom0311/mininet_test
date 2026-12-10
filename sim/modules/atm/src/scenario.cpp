@@ -597,7 +597,13 @@ private:
 
 // ---- Scenario ---------------------------------------------------------------------------------
 Scenario::Scenario() = default;
-Scenario::~Scenario() = default;
+
+Scenario::~Scenario() {
+    // The builder's setups are keyed by this network's address; give them back before the
+    // network itself goes away.
+    builder_.reset();
+    if (net_ != nullptr) clear_atm_setups_for(*net_);
+}
 
 std::expected<std::unique_ptr<Scenario>, ScenarioError> Scenario::parse(std::string_view text) {
     auto s = std::unique_ptr<Scenario>(new Scenario());

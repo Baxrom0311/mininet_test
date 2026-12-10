@@ -83,6 +83,9 @@ TEST_CASE("a scenario written as text parses, runs and gives the numbers the C++
     CHECK(sw->fabric().counters(1).cells_sent == 1006);
     CHECK(sw->fabric().counters(0).cells_dropped == 0);
     CHECK(sw->fabric().counters(0).unknown_vc == 0);
+    // The source stopped well before the end, so nothing is left anywhere.
+    CHECK(sw->cells_in_flight() == 0);
+    CHECK(sw->fabric().queues(1).used_cells() == 0);
     // The CBR class was offered every cell and lost none.
     CHECK(sw->fabric().clr().offered_count(ServiceCategory::Cbr) == 1006);
     CHECK(sw->fabric().clr().ratio(ServiceCategory::Cbr) == 0.0);
@@ -292,4 +295,13 @@ sink d
     CHECK(sw->fabric().counters(2).cells_dropped > 0);
     CHECK(sw->fabric().clr().ratio(ServiceCategory::Cbr) == 0.0);
     CHECK(sw->fabric().clr().ratio(ServiceCategory::Ubr) > 0.3);
+
+    // Every cell that arrived was forwarded, dropped or is still queued. A cell the egress port
+    // is in the middle of clocking out is already counted in cells_sent, which is why it does
+    // not appear a second time here - and the port really is mid-cell at the end of this run.
+    CHECK(sw->cells_in_flight() == 1);
+    const std::uint64_t in =
+        sw->fabric().counters(0).cells_rcvd + sw->fabric().counters(1).cells_rcvd;
+    const auto& egress = sw->fabric().counters(2);
+    CHECK(in == egress.cells_sent + egress.cells_dropped + sw->fabric().queues(2).used_cells());
 }
