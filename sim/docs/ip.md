@@ -214,6 +214,34 @@ zeros have a counterpart or are a statistic we publish and they do not. It costs
 reference host in the next IP capture. Nothing compared today depends on it: no reduction of the
 case reads it.
 
+### Issue I-V2 (open, OURS, a coverage limit rather than a defect): no capture reaches our per-hop serialisation
+
+`ip-forward-chain` is the only captured IP case, and it cannot compare the cost of one hop on our
+side, only the number of hops: with no transmitter module in the process engine the case hands
+every hop the constant stream delay `prop + (dgram_bits + kPppHeaderBits)/rate`, and at
+`qos_scheme = None` no `ip_output_iface` child is spawned, so nothing in this module serialises a
+datagram at a bit rate in that scenario. MEASURED (2026-12-10, while settling the review of that
+case): setting its interfaces back to `LowerLayer::Unspecified` leaves every compared number
+bit-identical.
+
+Consequences, all of them limits on what may be claimed rather than wrong behaviour:
+
+* our PPP framing and our per-hop serialisation are pinned by unit tests only:
+  `tests/test_ppp_framing.cpp` for the 56 bits as a size on the wire (both places IP adds them -
+  the forwarding core's send site and `ip_output_iface`'s - and the strip on arrival), and
+  `tests/test_acceptance.cpp` for the output queue that paces departures at the interface rate.
+  Both framing sites are mutation-checked: disabling either one fails `test_ppp_framing.cpp` and
+  nothing else, the ip-forward-chain comparison included.
+  Whether that queue's service time counts the 56 bits is not compared with the reference
+  simulator at all;
+* a reference comparison of the *forwarding-CPU queue* needs the link rate raised or the payload
+  cut together with the interarrival, and a comparison of a *link or output-interface queue* needs
+  the transmitter module (or a per-hop output queue) first;
+* a case with a variable frame size cannot be built the way this one is at all.
+
+Closing it is a kernel/process-engine task (a transmitter model), not an IP one, which is why it
+is recorded here as a limit on the IP validation rather than as an IP defect.
+
 ## Known gaps
 
 Listed as deviation 20.31 in the spec: the Slot Based processing scheme, the IP cloud, multicast,

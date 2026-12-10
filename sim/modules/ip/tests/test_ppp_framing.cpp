@@ -74,7 +74,11 @@ struct TappedLink {
     Topology topo;
     std::shared_ptr<WireLog> log = std::make_shared<WireLog>();
 
-    TappedLink(bool with_router, LowerLayer in_lower, LowerLayer out_lower) {
+    // `queued`: give the tapped interface a FIFO output queue, so the datagram leaves through
+    // `ip_output_iface` instead of straight out of the forwarding core. That is a SECOND place
+    // where the header is added, and the ip-forward-chain case reaches neither.
+    TappedLink(bool with_router, LowerLayer in_lower, LowerLayer out_lower, bool queued = false)
+        : queued_(queued) {
         if (with_router) {
             // h1's interface is the far end of the link the router RECEIVES on, so it takes
             // `in_lower` too: the datagram then arrives at the router carrying a PPP header
@@ -83,6 +87,13 @@ struct TappedLink {
             NodeIpConfig r = router({iface("10.0.1.2", "255.255.255.0", 1500, in_lower),
                                      iface("10.0.2.1", "255.255.255.0", 1500, out_lower)});
             r.static_routes = {StaticRouteConfig{"10.0.9.0", "255.255.255.0", "10.0.2.2", 1}};
+            if (queued) {
+                r.interfaces[1].qos_scheme = QueueScheme::Fifo;
+                r.interfaces[1].qos_profile = "FIFO Profile";
+                r.interfaces[1].reserved_bandwidth_type = BandwidthType::Absolute;
+                r.interfaces[1].max_reserved_bandwidth = 1e6;
+                r.interfaces[1].buffer_size = 1000000;
+            }
             topo.add("r1", r);
             topo.connect("h1", 0, "r1", 0, SimTime::from_ms(1));
             tap_to("r1", 1);
@@ -124,6 +135,8 @@ struct TappedLink {
         REQUIRE(log->bits.size() == 1);
         return log->bits.front();
     }
+
+    bool queued_ = false;
 };
 
 // The datagram of the `ip-forward-chain` case: 500 bytes of payload and the 160-bit IPv4 header.
@@ -177,6 +190,22 @@ TEST_CASE("a router strips the header it received before adding its own") {
     }
     SECTION("neither end point-to-point: the datagram crosses the router unchanged") {
         TappedLink plain(true, LowerLayer::Unspecified, LowerLayer::Unspecified);
+        CHECK(plain.wire_size(kPayloadBits) == kDgramBits);  // 4160
+    }
+}
+
+TEST_CASE("the output-interface path frames the datagram too") {
+    // `ip_output_iface` adds the header at its own send site, which the forwarding core's path
+    // above never reaches. Both have to be pinned, because the ip-forward-chain case reaches
+    // neither: at `qos_scheme = None` no output process is spawned at all. (This test is about
+    // the SIZE only. What that output queue serialises - whether its service time counts the
+    // framing - is a separate question, paced in tests/test_acceptance.cpp and not yet compared
+    // with the reference simulator on a PPP interface.)
+    TappedLink queued(true, LowerLayer::Ppp, LowerLayer::Ppp, true);
+    CHECK(queued.wire_size(kPayloadBits) == kDgramBits + kPppHeaderBits);  // 4216
+
+    SECTION("without the point-to-point lower layer the same queue sends the bare datagram") {
+        TappedLink plain(true, LowerLayer::Unspecified, LowerLayer::Unspecified, true);
         CHECK(plain.wire_size(kPayloadBits) == kDgramBits);  // 4160
     }
 }
