@@ -32,6 +32,8 @@
 #include <vector>
 
 #include "frnet.hpp"
+#include "ipnet.hpp"
+#include "netlab/ip/types.hpp"
 
 using namespace netlab;
 using namespace netlab::framerelay;
@@ -431,4 +433,98 @@ TEST_CASE("the congestion status stays set while another port of the switch is s
     // registration, the rise, the fall, and at most one more if the DS0 refills).
     INFO("congestion status series has " << samples.size() << " samples");
     CHECK(samples.size() <= 4);
+}
+
+// ---- IP over Frame Relay across partitions -----------------------------------------------------
+
+namespace {
+namespace ipt = netlab::ip::testing;
+
+// The same IP-over-FR cloud test_ip_over_fr.cpp builds, but over a partition and thread count and
+// with the kernel's run-ahead open. Worth its own case for two reasons: the branch's determinism
+// test exercises no module outside framerelay, and in THIS topology the IP module above the FRAD
+// is created before it (the ip module's own helper builds the node), which is the opposite of the
+// order frnet.hpp uses - so a result that depended on the two modules' relative ids would differ
+// between the two test files rather than inside either one.
+//
+//   r1 (10.0.0.1/24) --DLCI 16-- S --DLCI 100-- r2 (10.0.0.2/24)
+std::string ip_over_fr_digest(std::uint32_t partitions, std::uint32_t threads, SimTime run_ahead) {
+    using netlab::ip::LowerLayer;
+    ipt::Topology topo(process::NetworkConfig{7, partitions, threads, run_ahead});
+    Builder b(topo.net());
+    auto part = [partitions](std::uint32_t i) { return i % partitions; };
+    auto& n1 = topo.add("r1", ipt::router({ipt::iface("10.0.0.1", "255.255.255.0", 1500, LowerLayer::FrameRelay)}),
+                        part(0));
+    auto& n2 = topo.add("r2", ipt::router({ipt::iface("10.0.0.2", "255.255.255.0", 1500, LowerLayer::FrameRelay)}),
+                        part(1));
+    // Enough datagrams to run the policer over several intervals, both ways.
+    for (int k = 0; k < 24; ++k) {
+        n1.hooks->sends.push_back(ipt::SendSpec{1.0 + 0.011 * static_cast<double>(k), "10.0.0.2", "", 8000});
+        n2.hooks->sends.push_back(ipt::SendSpec{1.0 + 0.017 * static_cast<double>(k), "10.0.0.1", "", 4000});
+    }
+    AccessConfig c1;
+    {
+        AccessPvc p;
+        p.dlci = 16;
+        p.port = 0;
+        p.rate = PvcRate{64'000, 8464, 4232};  // T = 0.13225 s: the run crosses several intervals
+        p.name = "r1 to r2";
+        c1.pvcs = {p};
+    }
+    c1.default_rate_bps = kRateT1;
+    AccessConfig c2 = c1;
+    c2.pvcs[0].dlci = 100;
+    c2.pvcs[0].name = "r2 to r1";
+    const ObjId fr1 = b.attach_access(n1.node, "fr", c1, 1, part(0));
+    const ObjId fr2 = b.attach_access(n2.node, "fr", c2, 1, part(1));
+    SwitchConfig cs;
+    cs.port_count = 2;
+    cs.default_rate_bps = kRateT1;
+    cs.buffer_capacity_bits = 40'000;  // small enough that the cloud congests
+    cs.table = {{0, 16, 1, 100}, {1, 100, 0, 16}};
+    const ObjId sw = b.add_switch("s", cs, part(2));
+    const auto wire = [&](ObjId ip, ObjId fr) {
+        auto up = topo.net().add_stream(ip, fr, StreamAttrs{1, 0, SimTime{}, IntrptMethod::Scheduled});
+        auto down = topo.net().add_stream(fr, ip, StreamAttrs{0, 1, SimTime{}, IntrptMethod::Scheduled});
+        REQUIRE(up.has_value());
+        REQUIRE(down.has_value());
+        topo.net().set_attr(*up, "ip addr index", AttrValue{static_cast<std::int64_t>(0)});
+        topo.net().set_attr(*down, "ip addr index", AttrValue{static_cast<std::int64_t>(0)});
+    };
+    wire(n1.ip, fr1);
+    wire(n2.ip, fr2);
+    REQUIRE(b.link(fr1, 0, sw, 0, sec(0.001)));
+    REQUIRE(b.link(sw, 1, fr2, 0, sec(0.001)));
+    REQUIRE(topo.run(sec(4.0)));
+    CHECK(topo.net().late_cancels() == 0);
+    // The receive logs of both applications as well as every statistic: a datagram delivered to
+    // the wrong application, or in a different order, has to show.
+    std::string out = digest(topo.net());
+    for (const auto* n : {&n1, &n2}) {
+        out += std::format("app {}\n", n->name);
+        for (const auto& r : n->hooks->rx) {
+            out += std::format("  rx {} {} {} {} {} {}\n", r.time.ps(), r.bits, r.src.to_string(),
+                               r.dest.to_string(), r.tos, r.incoming_iface);
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+TEST_CASE("IP over Frame Relay is bit-identical across partitions and threads",
+          "[framerelay][determinism][ip]") {
+    for (const SimTime run_ahead : {SimTime{}, sec(0.001), SimTime::max()}) {
+        const std::string base = ip_over_fr_digest(1, 1, run_ahead);
+        REQUIRE_FALSE(base.empty());
+        // Not vacuous: datagrams really were delivered and the policer really acted.
+        CHECK(base.find("  rx ") != std::string::npos);
+        CHECK(base.find("Frame Relay PVC.Bit Usage Counter") != std::string::npos);
+        for (const std::uint32_t partitions : {1u, 2u, 3u, 4u}) {
+            for (const std::uint32_t threads : {1u, 2u, 4u}) {
+                INFO("run_ahead=" << run_ahead.ps() << " partitions=" << partitions << " threads=" << threads);
+                CHECK(ip_over_fr_digest(partitions, threads, run_ahead) == base);
+            }
+        }
+    }
 }
