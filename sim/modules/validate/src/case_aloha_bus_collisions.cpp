@@ -1,6 +1,7 @@
 #include "case_aloha_bus_collisions.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -18,24 +19,24 @@ namespace netlab::validate {
 namespace {
 
 // Three independent buses in one network, one per offered load. "a" is the lightest.
-constexpr int kLoads = 3;
+constexpr std::size_t kLoads = 3;
 constexpr const char* kLoadPrefix[kLoads] = {"a", "b", "c"};
 constexpr const char* kLoadLabel[kLoads] = {"G=0.25", "G=0.5", "G=1"};
 constexpr double kLoadDefault[kLoads] = {0.25, 0.5, 1.0};
 
 // The offered load of load point k, in packets per packet time.
-double load_g(const Params& p, int k) {
+double load_g(const Params& p, std::size_t k) {
     return param_or(p, std::string("offered_load_g_") + kLoadPrefix[k], kLoadDefault[k]);
 }
 
-std::string station_name(int k, std::uint32_t i) {
+std::string station_name(std::size_t k, std::uint32_t i) {
     return std::string(kLoadPrefix[k]) + std::to_string(i);
 }
 
 // The monitor's receiver channel: the owner of every compared statistic. The module is called
 // `bus_rx0` and the monitor `mon<k>` on BOTH sides, so an owner here and the reference's
 // `<subnet>.<node>.<module>.<submodule>` differ only by the subnet the reference puts them in.
-std::string monitor_channel(int k) {
+std::string monitor_channel(std::size_t k) {
     return std::string("mon") + kLoadPrefix[k] + ".bus_rx0.channel [0]";
 }
 
@@ -111,7 +112,7 @@ StatTarget stat(std::string owner, std::string name, Reduction red, std::string 
 // `bus receiver.collision status` was rejected as the loss statistic for a measured reason too: it
 // had 1181 elements against the loss ratio's 1919 on the same run, so it is written on channel
 // state changes and not once per reception.
-std::vector<StatTarget> load_stats(int k, double band_offered, double band_loss, double band_good) {
+std::vector<StatTarget> load_stats(std::size_t k, double band_offered, double band_loss, double band_good) {
     const std::string owner = monitor_channel(k);
     const std::string at = std::string(" (") + kLoadLabel[k] + ")";
     const std::string pat = "...mon" + std::string(kLoadPrefix[k]) + ".bus_rx0.channel [0].bus receiver.";
@@ -199,7 +200,7 @@ ValidationCase aloha_bus_collisions() {
         const double band_offered[kLoads] = {0.015, 0.010, 0.0075};
         const double band_loss[kLoads] = {0.026, 0.012, 0.005};
         const double band_good[kLoads] = {0.027, 0.024, 0.028};
-        for (int k = 0; k < kLoads; ++k) {
+        for (std::size_t k = 0; k < kLoads; ++k) {
             auto s = load_stats(k, band_offered[k], band_loss[k], band_good[k]);
             c.stats.insert(c.stats.end(), s.begin(), s.end());
         }
@@ -238,7 +239,7 @@ Result<RunOutcome> run_aloha_bus(const RunRequest& rq) {
 
     netmodel::Network net(rq.seed);
     std::vector<double> g(kLoads);
-    for (int k = 0; k < kLoads; ++k) {
+    for (std::size_t k = 0; k < kLoads; ++k) {
         g[k] = load_g(c.model.params, k);
         if (!(g[k] > 0 && g[k] <= 4))
             return fail(Errc::InvalidArgument, "every offered load G must lie in (0, 4]");
@@ -252,7 +253,7 @@ Result<RunOutcome> run_aloha_bus(const RunRequest& rq) {
                         "stations or lower G");
     }
 
-    for (int k = 0; k < kLoads; ++k) {
+    for (std::size_t k = 0; k < kLoads; ++k) {
         const std::string pre = kLoadPrefix[k];
         // Per-station mean interarrival: N stations together offer g packets per packet time.
         const double mean_gap = static_cast<double>(stations) * tx_time / g[k];
@@ -311,7 +312,7 @@ Result<RunOutcome> run_aloha_bus(const RunRequest& rq) {
     out.partitions = distinct_partitions(parts);
     out.threads = rq.threads == 0 ? 1u : rq.threads;
     // The offered loads the case asked for, recorded so a report can show what was set up.
-    for (int k = 0; k < kLoads; ++k)
+    for (std::size_t k = 0; k < kLoads; ++k)
         out.derived[std::string("offered-load|G ") + kLoadPrefix[k] + "|mean"] = g[k];
     return out;
 }

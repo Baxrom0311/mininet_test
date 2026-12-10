@@ -150,6 +150,11 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 #   netlab_validate_suite, the ten agreeing cases over their full seed lists   572 s
 #   netlab_validate_case_eth_coax_collisions, 20 seeds x 30 s of contention    768 s
 #
+# and MEASURED 2026-12-10 when aloha-bus-collisions grew from 2 statistics to 12: that case alone,
+# 24 seeds x 45 s over three buses of 120 transmit-only stations each, is 148 s with other agents
+# on the machine - it was 2 statistics on one bus before, so the suite should be read as about
+# 720 s now. 407092 events per run of it, which is where the time goes.
+#
 # The figure moves with the other agents' load by a factor of about 1.5, so the number to plan
 # against is about 1.5x those. The earlier comment here recorded 469 s for a suite of five cases,
 # of which `netlab-validate run eth-switched-lan` alone was 185 s - which is the rate to estimate
