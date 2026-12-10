@@ -1414,6 +1414,33 @@ worth having - the numbers were not consulted while writing them:
   updates show; `sim/modules/udp/src/udp.cpp` writes both receive statistics at the top of its
   ARRIVE path and only then looks the port up.
 
+### What the independent review of this case changed (2026-12-10)
+
+The case was then attacked by a reviewer who regenerated the reference scenario, re-read every
+attribute and re-ran the seeds. One attribute genuinely did not correspond, and it is the kind this
+harness exists to find: our runner wrote the video application's **incoming** (reverse) frame size
+as the zero constant while the reference generator writes the same 1000 bytes as the forward stream.
+It moved no number - the reverse frame is 9.5 s before the window and our hops are constant delays -
+but it was a false correspondence claim in the notes and a trap underneath: the reference's parser
+leaves an application with a zero frame size in *either* direction undefined, so a scenario built
+from that recipe runs silently empty. Both frame sizes are now built from the same parameter, the
+rule is pinned by a test, and our own parser's missing rule is written up as issue A-V1 in
+`sim/docs/apps.md`. Both profile `Duration` fields are set explicitly as well, as the generator
+writes them; that also took our side's last writes off the window's upper edge.
+
+Six claims had to be re-measured rather than reworded, which is the general lesson worth keeping:
+a number quoted from a run that no longer exists is not a measurement. The "us" column of the case's
+verdict table was the closed form and not our simulator's own value (0.00038863999999999663, 3.4e-18 s
+from the closed form, not 0); the routing-protocol override was credited with removing a 10.4 us
+excess on the first frame, which both captures show identically present with the protocol on and
+off; the two captures were said to differ in exactly one *line* (it is one statistic, 11 lines, and
+six raw lines per seed); the in-window update was said to be at one instant in all ten seeds (it is
+seed-dependent, 5.051 s to 9.693 s plus 30 s); the discriminating alternative in the 576-bit
+Ethernet confirmation was arithmetically wrong (496 bits gives 0.00022992 s); and `analytic.ref`
+still said six of nine were exact instead of seven - now checked against the count by a test. The
+case's claim of nine statistics is also qualified: they are four independent quantities,
+cross-checked nine ways.
+
 ### Why one VM batch and not a hundred
 
 The VM is single-threaded and shared. During this capture its queue was eight batches deep and a
