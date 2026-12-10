@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstdio>
 #include <format>
+#include <limits>
 #include <set>
+#include <type_traits>
 
 #include "netlab/process/models.hpp"
 
@@ -160,6 +162,21 @@ private:
     // `stop` use it (a stop time of -1 is the source model's "Infinity"). Everything else goes
     // through `number`, which refuses a negative, an infinity and a NaN - every one of which
     // would otherwise reach a narrowing cast or SimTime::from_seconds as undefined behaviour.
+    //
+    // Refusing those three is not enough on its own: a *finite* value too large for its
+    // destination is the same undefined behaviour. `ports=1e20` used to be cast to a 32-bit
+    // count out of range, which is undefined, and the switch then tried to build the number of
+    // ports that fell out of it. So every key with an integer destination is bounded by that
+    // destination's width (`checked`), the port count is bounded by something a machine can
+    // build, and every time is bounded by what fits in SimTime's 64 signed picoseconds.
+
+    // A simulated time no scenario needs and SimTime can hold with room to spare: SimTime runs
+    // out at about 106 days, and this is one day.
+    static constexpr double kMaxSeconds = 86400.0;
+    // Far more ports than any ATM switch in the reference's library has, and still a cheap
+    // allocation. A scenario asking for more has made a mistake.
+    static constexpr std::uint32_t kMaxPorts = 1024;
+
     static std::optional<double> number(std::string_view t) {
         auto v = signed_number(t);
         if (!v || *v < 0) return std::nullopt;
@@ -197,12 +214,12 @@ private:
         for (const Suffix& suf : kSuffixes) {
             if (t.size() > suf.s.size() && t.ends_with(suf.s)) {
                 auto v = number(t.substr(0, t.size() - suf.s.size()));
-                if (!v) return std::nullopt;
+                if (!v || *v * suf.scale > kMaxSeconds) return std::nullopt;
                 return SimTime::from_seconds(*v * suf.scale);
             }
         }
         auto v = number(t);
-        if (!v) return std::nullopt;
+        if (!v || *v > kMaxSeconds) return std::nullopt;
         return SimTime::from_seconds(*v);
     }
 
@@ -254,7 +271,9 @@ private:
         return {};
     }
 
-    // Reads an optional key into `out`, reporting a bad value. Marks the key used.
+    // Reads an optional key into `out`, reporting a bad value. Marks the key used. A value that
+    // parsed but cannot be represented in `out` is refused rather than cast, because narrowing a
+    // double that is out of range is undefined behaviour and not a wrong answer.
     template <typename T, typename Parse>
     static std::expected<void, ScenarioError> opt(const Line& l, Keys& k, const std::string& key, T& out,
                                                   Parse parse, std::string_view what) {
@@ -263,8 +282,19 @@ private:
         if (it == k.kv.end()) return {};
         auto v = parse(std::string_view(it->second));
         if (!v) return err(l, std::format("{}=\"{}\" is not {}", key, it->second, what));
+        if constexpr (std::is_same_v<std::remove_cvref_t<decltype(*v)>, double> && std::is_integral_v<T>) {
+            if (!in_range<T>(*v)) {
+                return err(l, std::format("{}=\"{}\" is too large to be {}", key, it->second, what));
+            }
+        }
         out = static_cast<T>(*v);
         return {};
+    }
+
+    // True when `v` can be cast to the integer type `T` without undefined behaviour.
+    template <typename T>
+    static bool in_range(double v) {
+        return v >= 0 && v <= static_cast<double>(std::numeric_limits<T>::max());
     }
 
     static std::expected<std::string, ScenarioError> need(const Line& l, Keys& k, const std::string& key) {
@@ -279,6 +309,9 @@ private:
         if (!t) return std::unexpected(t.error());
         auto v = number(*t);
         if (!v || *v < 0) return err(l, std::format("{}=\"{}\" is not a non-negative number", key, *t));
+        if (!in_range<std::uint32_t>(*v)) {
+            return err(l, std::format("{}=\"{}\" is too large to be a non-negative number", key, *t));
+        }
         return static_cast<std::uint32_t>(*v);
     }
 
@@ -302,15 +335,21 @@ private:
         if (!v) return err(l, std::format("\"{}\" is not a number", w[1]));
         if (w[0] == "seed") {
             if (*v < 0) return err(l, "seed must not be negative");
+            if (!in_range<std::uint64_t>(*v)) return err(l, "seed is too large");
             s_.seed_ = static_cast<std::uint64_t>(*v);
         } else if (w[0] == "partitions") {
             if (*v < 1) return err(l, "partitions must be at least 1");
+            // A partition per node would already be extravagant; a partition count that does not
+            // fit in the kernel's own type is a mistake, and casting it would be undefined.
+            if (*v > kMaxPorts) return err(l, "partitions must be at most 1024");
             s_.partitions_ = static_cast<std::uint32_t>(*v);
         } else if (w[0] == "threads") {
             if (*v < 1) return err(l, "threads must be at least 1");
+            if (*v > kMaxPorts) return err(l, "threads must be at most 1024");
             s_.threads_ = static_cast<std::uint32_t>(*v);
         } else {
             if (*v <= 0) return err(l, "duration must be positive");
+            if (*v > kMaxSeconds) return err(l, "duration must be at most 86400 seconds");
             s_.duration_ = *v;
         }
         return {};
@@ -327,6 +366,7 @@ private:
         auto ports = need_uint(l, *k, "ports");
         if (!ports) return std::unexpected(ports.error());
         if (*ports == 0) return err(l, "a switch needs at least one port");
+        if (*ports > kMaxPorts) return err(l, "a switch may have at most 1024 ports");
         SwitchOptions o;
         std::string scheme = "rr";
         SimTime vc_lookup{}, vp_lookup{};

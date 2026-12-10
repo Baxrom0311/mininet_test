@@ -9,6 +9,7 @@
 
 #include "atmfix.hpp"
 #include "netlab/atm/builder.hpp"
+#include "netlab/atm/scenario.hpp"
 #include "netlab/atm/switch.hpp"
 #include "netlab/process/models.hpp"
 
@@ -306,4 +307,53 @@ TEST_CASE("the connection table refuses the keys a cell header cannot carry") {
     CHECK(t.size() == 2);
     // And the same ingress key twice is one connection too many.
     CHECK_FALSE(t.add(entry(kMaxVpi, kMaxVci, 1, 100)));
+}
+
+TEST_CASE("the scenario parser refuses a value that is finite but too large for its destination") {
+    // Refusing a negative, an infinity and a NaN is not the whole of it: a FINITE value too
+    // large for the integer it is going into is the same undefined behaviour. `ports=1e20` used
+    // to be narrowed to a 32-bit port count out of range - undefined - and the switch then tried
+    // to build whatever number came out of it: a run of this test allocated 21 TB of address
+    // space and 11 GB of resident memory before it was killed. Every one of these is now a
+    // refusal with the line it is on.
+    struct Case {
+        std::string text;
+        int line;
+        std::string message;
+    };
+    const Case cases[] = {
+        {"switch a ports=1e20\n", 1, "ports=\"1e20\" is too large to be a non-negative number"},
+        {"switch a ports=5000000000\n", 1, "ports=\"5000000000\" is too large to be a non-negative number"},
+        {"switch a ports=2000\n", 1, "a switch may have at most 1024 ports"},
+        {"switch a ports=2 buffer=1e30\n", 1, "buffer=\"1e30\" is too large to be a number of cells"},
+        {"duration 1e30\nswitch a ports=2\n", 1, "duration must be at most 86400 seconds"},
+        {"partitions 1e10\nswitch a ports=2\n", 1, "partitions must be at most 1024"},
+        {"threads 1e10\nswitch a ports=2\n", 1, "threads must be at most 1024"},
+        {"switch a ports=2\nswitch b ports=2\nlink a:0 b:0 delay=1e30s\n", 3,
+         "delay=\"1e30s\" is not a time"},
+        {"switch a ports=2\nhost h\nvc v host=h vpi=1 vci=40 mbs=1e20\n", 3,
+         "mbs=\"1e20\" is too large to be a number of cells"},
+        {"switch a ports=2\nhost h\nvc v host=h vpi=1e20 vci=40\n", 3,
+         "vpi=\"1e20\" is too large to be a non-negative number"},
+        {"switch a ports=2\nhost h\nvc v host=h vpi=1 vci=40 weight=1e20\n", 3,
+         "weight=\"1e20\" is too large to be a number"},
+        {"switch a ports=2\nhost h\nvc v host=h vpi=1 vci=40\nsource h vc=v interarrival=0.1 size=1e20\n", 4,
+         "size=\"1e20\" is too large to be a non-negative number"},
+    };
+    for (const Case& c : cases) {
+        clear_atm_setups();
+        INFO("scenario:\n" << c.text);
+        auto r = Scenario::parse(c.text);
+        REQUIRE_FALSE(r.has_value());
+        CHECK(r.error().line == c.line);
+        CHECK(r.error().message == c.message);
+    }
+
+    // The bounds are not so tight that a real scenario trips over them: a day of simulated time
+    // and a 1024-port switch are both still accepted.
+    clear_atm_setups();
+    auto big = Scenario::parse("duration 86400\nswitch a ports=1024\n");
+    if (!big) INFO("unexpected error: " << big.error().str());
+    CHECK(big.has_value());
+    clear_atm_setups();
 }
