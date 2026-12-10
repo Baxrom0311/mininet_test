@@ -1207,6 +1207,15 @@ station model's own documentation calls it a packet length in bits. A `Packet Si
 of 8000 bits; `constant (125)` produces the 1208-bit frame this case is about. The first run is
 what said so, and it said so in the delay statistic to 17 digits.
 
+So the generator program takes the payload in **bits** on its command line - the case's own
+`payload_bits`, passed verbatim on both sides - and does the division itself, refusing a payload
+that is not a whole number of bytes instead of rounding it. Checked on 2026-12-10 by rebuilding
+the program in the VM and regenerating the scenario from `... 0.01 1000 0.1`: the network model it
+writes is identical to the captured one byte for byte apart from the creation timestamps embedded
+in it (22 bytes in 11 places), and the generator attribute in it still reads `constant (125)`.
+Before that the argument was labelled "packet bits" and read as bytes, which is the one mistake
+that silently produces the 6.8x larger frame.
+
 ### The probe list, and the end of the bucket-grid caveat
 
 A probe list is a model of its own domain: one model-level attribute names the network (its base
@@ -1259,8 +1268,8 @@ into byte-for-byte the layout of one multi-statistic export, and the parser need
 
 ### The scenario, in our own words
 
-`nlcoax.em.c <base> <bus delay s/m> <spacing m> <stations> <interarrival s> <packet bytes> <start s>`
-builds, for the arguments `NETLAB-ethcoax4 5e-9 50 4 0.01 125 0.1`:
+`nlcoax.em.c <base> <bus delay s/m> <spacing m> <stations> <interarrival s> <payload bits> <start s>`
+builds, for the arguments `NETLAB-ethcoax4 5e-9 50 4 0.01 1000 0.1`:
 
 * a top-level global subnet `top`, and inside it a fixed subnet `seg` whose **grid unit is
   metres**. The grid unit is load-bearing: the bus propagation delay is the link's per-metre

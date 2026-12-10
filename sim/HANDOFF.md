@@ -233,6 +233,9 @@ most time:
    **required** at write time - without them the write fails, naming the one it is missing.
 3. the generator's `Packet Size` is in **BYTES**, not bits as the station model's own documentation
    says: `constant (1000)` gives an 8208-bit frame, `constant (125)` the 1208-bit one we wanted.
+   `nlcoax.em.c` therefore takes its payload argument in **bits** - the case's own `payload_bits`,
+   passed verbatim on both sides - and divides by 8 itself, refusing a payload that is not a whole
+   number of bytes.
 4. a probe's `capture mode` takes `"normal"`, which records **every sample**. The 101-point bucket
    grid of the earlier session was the shipped probe file's own `bucket/.../time average`, not a
    property of the probe route - so local statistics are fully comparable and the caveat that hung
