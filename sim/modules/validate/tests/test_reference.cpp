@@ -301,7 +301,7 @@ TEST_CASE("every captured reference says what it was captured from", "[validate]
     // How many cases have been compared against the reference simulator. The count is here so
     // that a capture which quietly disappears from the tree is a failure and not a silent
     // downgrade to "compared against theory only".
-    CHECK(captured == 9);
+    CHECK(captured == 10);
 }
 
 // The third guard on the CAPTURED files, and the one a hand edit cannot survive: they carry the
