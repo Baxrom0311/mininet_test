@@ -115,7 +115,11 @@ TEST_CASE("the M/M/1 case agrees with queueing theory", "[validate][e2e]") {
     auto r = run_case(c, builtin_runners(), options("e2e-mm1", shipped_reference_root()));
     REQUIRE(r.has_value());
     expect_pass(*r);
-    REQUIRE(r->comparisons.size() == 4);  // delay, bit rate, packet rate, mean number in system
+    // interarrival time, packet size, delay, bit rate, packet rate, mean number in system: the
+    // first two joined the case when it gained its reference scenario, because the arrival process
+    // and the size distribution have to be pinned where they are drawn and not only through their
+    // effect on the queue.
+    REQUIRE(r->comparisons.size() == 6);
     // The occupancy is a derived number: the runner computes it, so it exercises the hand-over
     // path as well as queueing theory. Little's law must hold between it and the sojourn time.
     const Comparison* delay = nullptr;
