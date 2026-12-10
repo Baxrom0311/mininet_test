@@ -330,7 +330,7 @@ ones and the parsers now check their own column labels against the declared form
 
 | case | what it checks | reference | verdict today |
 |---|---|---|---|
-| `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: link throughput and end-to-end delay. Also covers the `.nlm` path (the model is written, read back and instantiated). | analytic, **exact** (100000 bits/s; 1 ms transmission + 2 ms propagation) | pass |
+| `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: the link's bit rate, packet rate and utilization, the mean and worst end-to-end delay, and the offered and delivered packet rates as controls. Also covers the `.nlm` path (the model is written, read back and instantiated). | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath - everything is exact (100000 bits/s, 100 packets/s, 10 % utilization; 1 ms transmission + 2 ms propagation) | **pass** - see section 18 |
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
@@ -1156,14 +1156,13 @@ list over seven requested configurations, which is why every determinism gate li
 
 ## 11. Known gaps
 
-* Three of the eleven ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
+* Two of the eleven ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
   `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`, `ospf-convergence`,
-  `rip-convergence`, `tcp-transfer` and `udp-app-throughput` are compared against the reference
-  simulator, `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions` are not. Nothing
-  blocks them that blocked the coax case - the scenario builder route of section 13 applies to all
-  three - but each needs its own scenario written, and the point-to-point and M/M/1 cases need the
-  reference-side statistic names confirmed first (`Traffic Sink.*` is attested, the link
-  throughput's direction suffix is not).
+  `ptp-link-throughput-delay`, `rip-convergence`, `tcp-transfer` and `udp-app-throughput` are
+  compared against the reference simulator, `mm1-queue` and `aloha-bus-collisions` are not.
+  Nothing blocks them that blocked the coax case - the scenario builder route of section 13
+  applies to both - but each needs its own scenario written. The naming question that used to
+  block the point-to-point and M/M/1 cases is settled for both by section 18.
 * **The TCP comparison covers one operating point only, and it is the lossless one.** Fast
   retransmit, fast recovery, the RTO timer, SACK and the whole duplicate-acknowledgement path are
   untouched by it: nothing is lost, so neither side writes a single `TCP.Retransmission Count`

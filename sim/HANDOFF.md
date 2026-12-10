@@ -90,7 +90,8 @@ catalogue is:
 | `tcp-transfer` | reference simulator, 10 seeds | 8 pass |
 | `rip-convergence` | reference simulator, 60 seeds, two channels | 72 pass |
 | `ospf-convergence` | reference simulator, 10 seeds | 8 pass |
-| `ptp-link-throughput-delay`, `mm1-queue`, `aloha-bus-collisions` | analytic only | pass; no reference scenario yet |
+| `ptp-link-throughput-delay` | reference simulator, 10 seeds | 7 pass |
+| `mm1-queue`, `aloha-bus-collisions` | analytic only | pass; no reference scenario yet |
 
 Nothing is pending any more: every shipped case has a runner and an analytic reference.
 
@@ -165,11 +166,15 @@ outside the repo (GPL), only numbers come in.
    tests, and it should be judged against 802.3 rather than against the reference's numbers.
    The next thing that case wants is `Ethcoax.Deference Time (sec)`, which both sides register and
    which would measure the cause directly.
-2. **Three cases still have no reference scenario**, and they are the last three:
-   `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions`. The same program route
-   applies: the first two need their reference-side statistic names confirmed (`Traffic Sink.*` is
-   attested; the link throughput's direction suffix is not), and `aloha-bus-collisions` needs a bus
-   of transmit-only stations, which is `nlcoax.em.c` with a different node model.
+2. **Two cases still have no reference scenario**: `mm1-queue` and `aloha-bus-collisions`. The
+   same program route applies. `mm1-queue` can reuse `nlptp.em.c`'s node-model shape (a
+   constant-rate generator's attributes are set on the MODULE object, which is the trap that cost
+   a day there) with an exponential interarrival and a queue module behind it; `aloha-bus-collisions`
+   needs a bus of transmit-only stations, which is `nlcoax.em.c` with a different node model.
+   `ptp-link-throughput-delay` was captured on 2026-12-10 and settled the open naming question: a
+   duplex point-to-point link's statistic is `<subnet>.<link> [<channel>].<group>.<statistic> -->`,
+   with the arrow (one space, two hyphens, '>') appended after the statistic and the channel index
+   on the link component. `-> ` is rejected outright.
 3. **Two captures should be re-made over a sampled seed list**, not an arithmetic one:
    `eth-coax-collisions` and `ospf-convergence` are the two cases whose compared numbers have a
    real spread AND whose seeds sit on a ladder, which is a lattice of the reference's first draw
