@@ -189,7 +189,12 @@ time), T-15 (three CSNPs, not four) and T-33 (the last PDU at 80.000 on a point-
    reads the attribute if a configuration set one (the test harness does) and otherwise assumes
    the node is up. A node that the kernel failed before the start time therefore starts IS-IS,
    whose first PDU then goes nowhere. The `ip` module would have to keep a node-failed flag for
-   this to be exact (§21.4 assumes it does).
+   this to be exact (§21.4 assumes it does), and the contract keeps each module to its own
+   sources. The one *observable* consequence this gap used to have is gone: the IP event relay
+   could deliver a link recovery to a node that is down and then an INTERFACE_UP again when the
+   node recovered, which disabled the interface process for the rest of the run;
+   `link_fail_recover` now drops an INTERFACE_UP aimed at a circuit that is not in `Down`
+   (§24.18, T-38).
 8. **The level-2 external-reachability TLV's modelled length** is ours (§9.4, §23.3): OPNET
    computes it with the IP-internal setter over a structure that is not layout-compatible, so the
    number it produces is not predictable from the sources.
