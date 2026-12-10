@@ -412,14 +412,19 @@ values, and which value a sample has depends on **when** it was taken:
 | t in [32, 64) | 0.00012104999999707 | 12800 | -2.93e-15 |
 | t in [64, 100) | 0.00012105000000417 | 14400 | +4.17e-15 |
 
-Those are the binades of a double. Each value is exactly `fl(t + d) - t` for a `t` in that binade,
-where `d` is the double nearest 1.2105e-4 - recomputing that expression in double arithmetic
-reproduces **all ten** distinct values of the full series, the three below t = 0.25 s included. So
-the reference's delay sample is the exact difference of two absolute simulation times held as
-doubles: the subtraction itself is exact (the two operands are within a factor of two of each
-other), and what the sample carries is the rounding error of forming the later instant, which
-lands on the double grid at that instant - spacing `ulp(t) = 2^-52 * 2^floor(log2 t)`, so up to
-`ulp(t)/2` of error, 7.1e-15 s just below t = 64 s and 1.42e-14 s up to t = 128 s.
+Those are the binades of a double, and the value is **constant through each binade**: ten distinct
+values over the whole series, one per binade from [0.0625, 0.125) s to [64, 128) s, with two
+single-sample exceptions where a frame's submit instant and its reception instant fall on opposite
+sides of a binade boundary. So the reference's delay sample is the difference of two absolute
+simulation times held as doubles: the subtraction of two times within a factor of two of each
+other is itself exact, and what the sample carries is the rounding of those two times onto the
+double grid at that instant - spacing `ulp(t) = 2^-52 * 2^floor(log2 t)`, hence up to `ulp(t)` for
+their difference. Measured over all 39960 samples of the series, no sample deviates from the exact
+1.2105e-4 by more than `ulp(t)` and the largest deviation is **0.72 ulp(t)** (in [0.25, 0.5) s);
+`ulp(t)` is 7.1e-15 s just below t = 64 s and 1.42e-14 s from there to t = 128 s. What a sample is
+*not* is a function of `t` alone: reproducing the exact value needs the order in which their
+pipeline adds the transmission and the propagation terms, which we do not model. The bound does not
+need it.
 
 Our side does the same thing: `EthernetMac` stores the submit instant as a double in seconds in
 the frame (`sim/modules/ethernet/src/mac.cpp`, `kSubmitTime`) and subtracts it from
@@ -446,13 +451,21 @@ drifts by about 3e-17 s") and never accounted for the reference side's 20x large
 noise.
 
 **The band is therefore re-sized from the noise, to 3e-14 s absolute**, and the argument is a
-bound rather than a measurement: each side's sample is the difference of two doubles whose
-magnitude is at most the run duration `T`, so each sample - and hence each window mean, and hence
-the difference of the two means - carries at most `2 * ulp(T)`. For `T` = 100 s, `ulp(T)` is
-2^-46 = 1.4211e-14 s, so the bound is 2.84e-14 s, rounded up to 3e-14. That number is a property
+bound rather than a measurement: each side's sample is the difference of two absolute times no
+larger than the run duration `T`, each of them rounded onto a grid of `ulp(T)` or finer, so a
+sample carries at most `ulp(T)`, a window mean - an average of such samples - carries at most
+`ulp(T)` as well, and the difference of the two sides' means at most `2 * ulp(T)`. For `T` = 100 s,
+`ulp(T)` is 2^-46 = 1.4211e-14 s, so the bound is 2.84e-14 s, rounded up to 3e-14. The measured
+worst case above, 0.72 ulp(t) per sample, sits inside it with room to spare. That number is a property
 of `duration_s`, not of this scenario: a longer run needs a wider band, and
 `tests/test_cases.cpp` checks the declared band against `2 * ulp(duration_s)` so it cannot be
 left behind.
+
+**The verdict does not turn on this change.** The measured difference, 6.92e-16 s, is inside the
+old 1e-15 s band too (by 1.44x) and inside the new one by 43x, so nothing here is a band widened to
+keep a pass: it is a band that was too tight to be *true* - of the five windows above, two would
+have failed it on reference data that agrees with ours to the last bit the arithmetic allows. A
+band is a claim about what the two models may differ by and not a claim about this window.
 
 It still discriminates by a wide margin. Our own time grid is 1 ps, so the smallest difference
 that could be a *modelling* difference at all is 1e-12 s - 33 times the band - and the frame
