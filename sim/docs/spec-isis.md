@@ -3646,10 +3646,12 @@ said, what the model really does, and what our port does.
    the level-2 run's "changed" flag is false on every single run and no level-2 route could ever
    be deleted. Step 3 also runs for **every** code, inside or outside a change. T-36 and T-37
    pin it. **VERIFIED** `[sys.ex]`, `[root.c]`.
-21. **Wire fields the model never decodes have to be bounded by the port** (§9.3, §5.8). OPNET
-   hands PDUs around as structures and decodes nothing, so it never validates a field; our
-   serialised PDU can carry anything. Three of them reach arithmetic that is undefined for the
-   full range, and all three are now clamped where they enter the model:
+21. **Inputs the model never validates have to be bounded by the port** (§9.3, §5.8). OPNET hands
+   PDUs around as structures and decodes nothing, so it never validates a PDU field, and it
+   reads its timer attributes without a range check either; our serialised PDU and our attribute
+   reads can carry anything. Four such inputs reach arithmetic that is undefined over their full
+   range — some off the wire, some out of the attribute tree — and all four are now bounded
+   where they enter the model:
    * an IIH's **Holding Time** is 16 bits wide in ISO 10589. The model keeps it as an `int`
      (`isis_pdu_support.h`, and `isis_neighbor_hold_timer_reset` takes an `int` too) in a
      structure it never serialises, so in the reference it has no wire width at all and no
@@ -3661,9 +3663,10 @@ said, what the model really does, and what our port does.
      where the model would advertise the product. No conforming IIH can carry more.
    * `isis_ls_sim_efficiency_check`'s truncation to `int` (§24.13) is undefined for an
      out-of-range double; we clamp before truncating, which cannot change the answer.
-   * `Timers.Retransmit Interval` is counted in whole seconds by a tick counter the model keeps
-     in a signed 16-bit field (§5.8), so an interval above 32767 never reaches the reset and the
-     counter overflows on the way there. Our counter is unsigned 32-bit and the attribute is
+   * `Timers.Retransmit Interval` is counted in whole seconds by a tick counter the model really
+     does keep in a `short` (`isis_defs.h:319`, beside the `double retrans_interval` it is
+     compared against, §5.8), so an interval above 32767 never reaches the reset and the counter
+     overflows on the way there. Our counter is unsigned 32-bit and the attribute is
      clamped to `kMaxRetransmitInterval`, which keeps the documented "every
      ceil(Retransmit Interval) seconds" behaviour for every reachable configuration.
    * the **LSP id** of a received LSP, and of every SNP entry, must be `system_id_len + 2` bytes
