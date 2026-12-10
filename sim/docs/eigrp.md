@@ -105,6 +105,8 @@ reasoning is §19 of the spec; the ones that change observable behaviour are:
 | `reliable_transport` | 19.22 | has no RTP at all: one unicast datagram per neighbour, no sequence numbers, acks or retransmissions |
 | `stub_routing` | 19.25 | reads the two stub attributes and does nothing with them |
 | `opnet_summary_ext_data` | 19.28 | strips the external data from a manual summary and keeps it for an auto summary, the inverse of its own comment |
+| `opnet_summary_replace_no_upward` | 19.36 | never re-selects a summary's own route when its best component becomes more expensive, so the aggregate advertises a distance it cannot deliver |
+| `opnet_recovery_head_insert` | 19.38 | inserts a recovered connected route at the head of the cost-ordered list and takes its metric as `best_cost` whatever the other routes cost |
 
 Not switchable, because the reference's behaviour is a defect with no useful semantics: the three
 uninitialised `port_info` reads (19.6) are resolved, the four leaks (19.14) cannot happen in owning
