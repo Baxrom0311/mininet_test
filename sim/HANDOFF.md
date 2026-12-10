@@ -88,12 +88,19 @@ ns-3 3.46 is installed on the server as a second, independent oracle; its probes
 outside the repo (GPL), only numbers come in.
 
 ## Next steps
-1. **The loaded coax operating point.** It is the case the reference simulator is actually needed
-   for - backoff, jam, the collision counter and the deference timer have still never been
-   compared - and it costs one command on each side now: `nlcoax.em.x` takes the interarrival as
-   an argument, and lowering `interval_s` towards `stations * frame_time` (about 0.5 ms for these
-   parameters) reaches contention. Write it as a second case rather than changing this one, since
-   this one's exactness is what makes it a regression gate.
+1. ~~**The loaded coax operating point.**~~ **DONE 2026-12-10, and it disagrees.**
+   `eth-coax-collisions` compares two loaded operating points (about 30 % and 69 % of the channel)
+   over 20 paired seeds against the scenario `NLCOL-load2`, built by `NLCOLgen.em.c`. The traffic
+   offered and the traffic carried agree to within 0.3 %; the collision count is 6.5x lower on our
+   side at both loads, the attempts per frame are 11 % and 44 % lower, and the loaded-point frame
+   delay is 2.6x smaller. Isolated to a three-station scenario and written up as issue **E-V6** in
+   `sim/docs/ethernet.md`: two stations that defer to the same frame collide in our model only
+   when they are equidistant from the transmitter, because the medium signals carrier with no
+   propagation delay and wins the same-timestamp tie against the expiring deference timer. It is
+   quantified and deliberately NOT fixed - that is the ethernet module's work, under its own
+   tests, and it should be judged against 802.3 rather than against the reference's numbers.
+   The next thing that case wants is `Ethcoax.Deference Time (sec)`, which both sides register and
+   which would measure the cause directly.
 2. **The other three ready cases have no reference scenario yet.** The same program route applies:
    `ptp-link-throughput-delay` and `mm1-queue` need their reference-side statistic names confirmed
    first (`Traffic Sink.*` is attested; the link throughput's direction suffix is not), and

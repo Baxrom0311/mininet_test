@@ -14,6 +14,9 @@ meta selection probe=NLCOL-load2
 meta export-window 5..30 s
 meta exported 2026-12-10T06:01:33Z
 meta command cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_runsim.exe" -net_name "NLCOL-load2" -duration 30 -seed 12001 -kernel_type optimized -ov_file "NLCOL-load2-s12001" -log_file "NLCOL-load2-s12001" -noprompt -probe "NLCOL-load2" ; cd /d "C:\Users\Docker\op_models" && "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLCOL-load2-s12001" -vector_header -vector_header_format HOSF#tT-vsmM -output_file_path "\\172.30.0.1\Data\validate\NLCOL-load2-s12001.txt" -time_precision 17 -data_precision 17 -vector_min_time 5 -vector_max_time 30
+meta captured-by ~/netlab-oracles/opnet/ema/capture-eth-coax-collisions.sh (the same commands fetch_reference.sh builds, in vector_header mode clipped to the window, submitted as one VM batch because the poller is shared) then netlab-validate parse-export --case eth-coax-collisions
+meta statistic-selection probe NLCOL-load2
+meta case-duration 30.000000 s
 
 value "a2.mac|Ethcoax.Collision Count|sum" 221.75
 sample "a2.mac|Ethcoax.Collision Count|sum" 1 196
