@@ -219,6 +219,14 @@ from.
   anything else; it belongs in the module's doc and in the lossy case, where the estimator does
   work that matters.
 
+* **`TCP Connection.Flight Size (bytes)` is not compared, because it was captured for one seed
+  only.** Spot-checked on seed 1, it is the same picture as the congestion window: its **maximum
+  is 64240 bytes on both sides exactly** - so the peak amount of unacknowledged data, which is
+  what says whether the send window behaves the same, agrees - while the reference writes the
+  statistic 871 times over the run and we write it 609. A captured reference entry needs at least
+  two samples, so one seed cannot become a reference number; adding it is one more conversion per
+  seed and is the cheapest thing the next capture of this case could do.
+
 * **The bottleneck queue is ours, not theirs.** Their IP output interface has a real subqueue with
   its own statistics and a configurable size; our relay's wire has an unbounded FIFO. At this
   operating point the standing queue is about 57 kB and their default output queue does not

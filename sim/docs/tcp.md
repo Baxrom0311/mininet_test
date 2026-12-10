@@ -106,7 +106,17 @@ statistic of §10.1/§10.2.
    scenario is the case itself with `file_bytes` cut to one segment: open a connection, send
    1460 bytes, and count the samples of that statistic on the sender - 2 here, 1 there.
 
-   The lesson the coax case left behind applies again and is why this was found at all: a
+   **The same class of difference appears in `TCP Connection.Flight Size (bytes)`**, and it is
+   recorded here rather than as an issue of its own because it rests on ONE seed. Spot-checked on
+   seed 1: the reference writes that statistic 871 times over the run and we write it 609 times,
+   while its **maximum is 64240 bytes on both sides, exactly**. So the peak amount of
+   unacknowledged data - which is the quantity that says whether the send window behaves the same -
+   agrees, and only the write frequency differs, exactly as for the congestion window above. It is
+   not in the comparison because it was captured for one seed only and a captured reference entry
+   needs at least two; capturing it over the ten is one more conversion per seed and is the obvious
+   cheap addition to the next capture of this case.
+
+   The lesson the coax case left behind applies again and is why all of this was found at all: a
    statistic's *shape* has to be compared on the series, not on a reduction.
 
 ## Determinism
