@@ -6,6 +6,7 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "netlab/validate/reduction.hpp"
@@ -112,6 +113,15 @@ struct ValidationCase {
     // module matches nothing.
     std::string opnet_probe;
     bool opnet_record_gstats = false;
+    // Simulation attributes the reference run needs on the batch runner's own command line, as
+    // (name, value) pairs. They are the reference model's way of configuring something that is
+    // not part of the scenario file: `IP Dynamic Routing Protocol` = OSPF, for instance, is what
+    // turns OSPF on at all (a router interface's own `Routing Protocol(s)` default is RIP), and
+    // it cannot be set in the network model because a simulation attribute does not live there.
+    // Each pair becomes one `-"<name>" "<value>"` argument. Names and values are checked by
+    // validate() against the characters that would break the quoting on the way through cmd.exe,
+    // so a case can never smuggle a second command into the run.
+    std::vector<std::pair<std::string, std::string>> opnet_sim_attrs;
     std::string opnet_note;
 
     Window window() const;

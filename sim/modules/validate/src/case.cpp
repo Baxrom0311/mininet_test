@@ -62,6 +62,25 @@ Result<void> ValidationCase::validate() const {
         if (model.kind == ModelKind::Nlm && model.nlm_path.empty())
             return fail(Errc::InvalidArgument, "case '" + id + "' names no .nlm file");
     }
+    // A simulation attribute goes onto the batch runner's command line as -"name" "value", and
+    // that text is handed to cmd.exe, so every character that could end the argument or start a
+    // second command is refused outright. '=' and ';' additionally separate the items on the way
+    // to fetch_reference.sh.
+    std::set<std::string> attr_names;
+    for (const auto& [attr_name, attr_value] : opnet_sim_attrs) {
+        if (attr_name.empty())
+            return fail(Errc::InvalidArgument, "case '" + id + "': a simulation attribute with an empty name");
+        if (!attr_names.insert(attr_name).second)
+            return fail(Errc::InvalidArgument, "case '" + id + "': simulation attribute '" + attr_name +
+                                                   "' is set twice (the runner would keep only the last)");
+        static constexpr std::string_view kBadChars = "\"\\&|<>^%;=\r\n\t";
+        for (const std::string* part : {&attr_name, &attr_value}) {
+            if (part->find_first_of(kBadChars) != std::string::npos)
+                return fail(Errc::InvalidArgument,
+                            "case '" + id + "': simulation attribute '" + attr_name +
+                                "' contains a character that cannot survive the batch runner's command line");
+        }
+    }
     std::set<std::string> keys;
     for (const auto& s : stats) {
         const std::string k = s.key.to_string();

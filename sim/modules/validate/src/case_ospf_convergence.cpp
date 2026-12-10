@@ -489,6 +489,11 @@ ValidationCase ospf_convergence_case() {
     c.opnet_scenario = "NLOSPF-conv4";
     c.opnet_probe = "NLOSPF-conv4";
     c.opnet_record_gstats = false;
+    // MEASURED 2026-12-10: a router interface's own `Routing Protocol(s)` defaults to RIP, so the
+    // scenario would run RIP and no OSPF at all without this. The simulation attribute overrides
+    // every interface's setting and goes on the batch runner's own command line; the same
+    // scenario runs 758 events without it and 5003 with it.
+    c.opnet_sim_attrs = {{"IP Dynamic Routing Protocol", "OSPF"}};
     c.opnet_note =
         "The reference scenario is built by an EMA program, not in the GUI: `nlospf.em.c` under "
         "~/netlab-oracles/opnet/ema/ writes NLOSPF-conv4.nt.m and NLOSPF-conv4.pb.m into the "

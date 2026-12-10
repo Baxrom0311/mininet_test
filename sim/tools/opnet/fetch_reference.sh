@@ -24,6 +24,14 @@
 #               completes, and records nothing - which is the expensive failure this script
 #               refuses up front. The probe route reaches the LOCAL statistics that
 #               `-record_gstats TRUE` cannot see.
+#   sim_attrs   simulation attributes for the batch runner's own command line, as
+#               'name=value' items separated by ';'. Each becomes one -"name" "value" argument.
+#               This is how a scenario property that is NOT in the model files is set: MEASURED
+#               2026-12-10, a router interface's `Routing Protocol(s)` defaults to RIP, so a
+#               scenario that wants OSPF has to pass `IP Dynamic Routing Protocol=OSPF` here -
+#               the same four-router scenario runs 758 events without it and 5003 with it. The
+#               items are recorded in the staging header as `#@sim-attrs`, because a scenario
+#               whose behaviour depends on one is not reproducible from the model files alone.
 #   window      '<start>:<end>' in simulated seconds. A summary export (vector_header) and a
 #               scalar export carry whole-file numbers, so they are clipped to this interval
 #               (-vector_min_time/-vector_max_time) and the interval is recorded in the staging
@@ -46,7 +54,7 @@ dir=$(cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=lib.sh
 . "$dir/lib.sh"
 
-[ "$#" -ge 6 ] || nl_die "usage: fetch_reference.sh <net_name> <seed> <duration_s> <mode> <patterns> <out_file> [timeout_s]" 64
+[ "$#" -ge 6 ] || nl_die "usage: fetch_reference.sh <net_name> <seed> <duration_s> <mode> <patterns> <out_file> [timeout_s] [selection] [window] [sim_attrs]" 64
 net_name="$1"
 seed="$2"
 duration="$3"
@@ -56,6 +64,7 @@ out_file="$6"
 timeout="${7:-1800}"
 selection="${8:-}"
 window="${9:-}"
+sim_attrs="${10:-}"
 
 case "$selection" in
   probe=?*)
@@ -72,6 +81,33 @@ case "$selection" in
   "")       nl_die "no statistic selection: pass 'probe=<probe-file name>' or 'gstats' (a batch run records no vectors at all without one, so the export would be empty)" 64 ;;
   *)        nl_die "unknown selection '$selection' (probe=<probe-file name> | gstats)" 64 ;;
 esac
+
+# The attributes become part of a command line that cmd.exe parses, so the characters that could
+# end an argument or start a second command are refused before anything runs. The same set is
+# refused by ValidationCase::validate() and by fetch_opnet_exports(); this is the last of the three
+# and the one that matters, because this is where the string becomes a command.
+sim_attr_args=""
+if [ -n "$sim_attrs" ]; then
+  old_ifs="$IFS"
+  IFS=';'
+  for item in $sim_attrs; do
+    [ -n "$item" ] || continue
+    case "$item" in
+      *=*) ;;
+      *) IFS="$old_ifs"; nl_die "simulation attribute '$item' is not 'name=value'" 64 ;;
+    esac
+    a_name=${item%%=*}
+    a_value=${item#*=}
+    [ -n "$a_name" ] || { IFS="$old_ifs"; nl_die "a simulation attribute with an empty name" 64; }
+    case "$a_name$a_value" in
+      *'"'*|*'\'*|*'&'*|*'|'*|*'<'*|*'>'*|*'^'*|*'%'*|*'`'*|*'('*|*')'*|*"'"*)
+        IFS="$old_ifs"
+        nl_die "simulation attribute '$a_name' contains a character that cannot survive the batch runner's command line" 64 ;;
+    esac
+    sim_attr_args="$sim_attr_args -\"$a_name\" \"$a_value\""
+  done
+  IFS="$old_ifs"
+fi
 
 win_start=""
 win_end=""
@@ -157,6 +193,9 @@ if [ -n "$probe_file" ]; then
 else
   run_cmd="$run_cmd -record_gstats TRUE"
 fi
+# Anything the case needs that is not in the model files. op_runsim turns an unknown -name value
+# pair into a simulation attribute, which is what the models read with op_ima_sim_attr_get.
+run_cmd="$run_cmd$sim_attr_args"
 
 # --- step 2: the conversion ----------------------------------------------------------------------
 # MEASURED 2026-12-10: `-vector_patterns` takes exactly ONE pattern per invocation of the
@@ -256,7 +295,7 @@ if [ "$NETLAB_DRY_RUN" = "1" ]; then
   nl_vm "$clean_cmd" 60
   printf 'OUT> %s\n' "$out_file"
   printf 'HEADER>\n'
-  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window"
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window" "$sim_attrs"
   exit 0
 fi
 
@@ -301,7 +340,7 @@ done
 
 mkdir -p "$(dirname -- "$out_file")" || nl_die "cannot create the output directory for $out_file"
 {
-  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window"
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window" "$sim_attrs"
   # Strip the carriage returns the VM adds; keep everything else byte for byte. Several
   # single-statistic exports concatenate into exactly the layout of one multi-statistic export.
   i=1

@@ -16,6 +16,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "netlab/validate/case.hpp"
@@ -61,6 +62,10 @@ struct FetchRequest {
     // "record every global statistic". Without one the run records no vectors at all.
     std::string probe_file;
     bool record_gstats = false;
+    // Simulation attributes for the batch runner's own command line, as (name, value) pairs; see
+    // ValidationCase::opnet_sim_attrs. Checked here as well as in the case, because this struct
+    // is also built by hand in the tests.
+    std::vector<std::pair<std::string, std::string>> sim_attrs;
     std::filesystem::path staging_dir;  // where the staging files are written
 };
 

@@ -532,6 +532,44 @@ TEST_CASE("the shipped scripts build the commands we expect", "[validate][vm]") 
     REQUIRE(bad_window.has_value());
     CHECK(bad_window->exit_code == 64);
 
+    // Simulation attributes: the batch runner's own command line is how a scenario property that
+    // is not in the model files gets set. MEASURED 2026-12-10: a router interface's
+    // `Routing Protocol(s)` defaults to RIP, so a scenario that wants OSPF has to pass
+    // `IP Dynamic Routing Protocol` = OSPF this way, and the same four-router scenario runs 758
+    // events without it and 5003 with it.
+    auto attrs = run_command({fetch_sh, "proj-ospf", "1", "240", "vector_data", "a.b", "/dev/null", "900",
+                              "probe=proj-ospf", "60:240",
+                              "IP Dynamic Routing Protocol=OSPF;Routing Activity Idle Timer=5.0"},
+                             30);
+    REQUIRE(attrs.has_value());
+    CHECK(attrs->exit_code == 0);
+    INFO(attrs->output);
+    CHECK(attrs->output.find("-\"IP Dynamic Routing Protocol\" \"OSPF\"") != std::string::npos);
+    CHECK(attrs->output.find("-\"Routing Activity Idle Timer\" \"5.0\"") != std::string::npos);
+    // Part of the provenance: a capture whose behaviour depends on a simulation attribute is not
+    // reproducible from the model files alone, so the staging header records it.
+    CHECK(attrs->output.find("#@sim-attrs IP Dynamic Routing Protocol=OSPF;Routing Activity Idle Timer=5.0") !=
+          std::string::npos);
+    // ... and the attributes land on the RUN, not on the conversion.
+    CHECK(attrs->output.find("op_cvov.exe") != std::string::npos);
+    CHECK(attrs->output.find("#@command  cd /d \"C:\\Users\\Docker\\op_models\" && \"C:\\Program "
+                             "Files\\OPNET\\14.5.A\\sys\\pc_intel_win32\\bin\\op_cvov.exe\" -m "
+                             "\"proj-ospf-s1\" -vector_data") != std::string::npos);
+
+    // Anything that could end an argument or start a second command inside the VM is refused
+    // before a simulation is paid for. This is the last of three places that refuse it (the case
+    // definition and fetch_opnet_exports are the other two) and the one where the string would
+    // actually become a command.
+    for (const char* bad_attr : {"a=b\"c", "a=b&dir", "a=b|dir", "a=b>c", "a=b^c", "a=b%c", "a=b(c)",
+                                 "a=b'c", "a=b\\c", "=v", "novalue"}) {
+        auto refused = run_command({fetch_sh, "p", "1", "10", "vector_data", "a.b", "/dev/null", "900",
+                                    "probe=p", "0:10", bad_attr},
+                                   30);
+        REQUIRE(refused.has_value());
+        INFO(std::string("attribute '") + bad_attr + "': " + refused->output);
+        CHECK(refused->exit_code == 64);
+    }
+
     auto no_args = run_command({fetch_sh}, 30);
     REQUIRE(no_args.has_value());
     CHECK(no_args->exit_code == 64);
