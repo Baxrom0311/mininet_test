@@ -811,7 +811,7 @@ void WlanMac::transmit_enter() {
 
     expected_ = current_->dest == kBroadcastAddr ? FrameType::None : FrameType::Ack;
     ++fragments_sent_;
-    send_frame(std::move(pk), false, mac_bits, body_bits, data_rate_);
+    send_frame(std::move(pk), false, mac_bits, 0, data_rate_);
     note_sent(FrameType::Data, mac_bits);
 }
 
