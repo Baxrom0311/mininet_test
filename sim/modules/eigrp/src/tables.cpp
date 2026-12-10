@@ -46,34 +46,68 @@ bool TopologyTable::before(const Destination& a, const Destination& b) {
     return summary_rank(a.summary_status) < summary_rank(b.summary_status);
 }
 
+void TopologyTable::index_shift(std::size_t from, std::ptrdiff_t delta) {
+    for (auto& e : by_id_) {
+        if (e.second >= from) e.second = static_cast<std::size_t>(static_cast<std::ptrdiff_t>(e.second) + delta);
+    }
+}
+
+void TopologyTable::index_rebuild() {
+    by_id_.clear();
+    by_id_.reserve(dests_.size());
+    for (std::size_t i = 0; i < dests_.size(); ++i) by_id_.emplace_back(dests_[i].id, i);
+    std::sort(by_id_.begin(), by_id_.end(),
+              [](const auto& a, const auto& b) { return a.first < b.first; });
+}
+
 std::size_t TopologyTable::insert_sorted(Destination d) {
     // Stable: an equal key lands after the entries that already hold it, as the reference's
     // sorted insert does (its three same-category comparisons return 0).
     d.id = ++next_id_;
+    const DestId id = d.id;
     auto it = std::upper_bound(dests_.begin(), dests_.end(), d,
                                [](const Destination& x, const Destination& y) { return before(x, y); });
     const auto index = static_cast<std::size_t>(it - dests_.begin());
     dests_.insert(it, std::move(d));
+    index_shift(index, 1);
+    by_id_.emplace_back(id, index);  // the new id is the largest, so the list stays ascending
     return index;
 }
 
 std::size_t TopologyTable::insert_front(Destination d) {
     d.id = ++next_id_;
+    const DestId id = d.id;
     dests_.insert(dests_.begin(), std::move(d));
+    index_shift(0, 1);
+    by_id_.emplace_back(id, 0);
+    sorted_ = false;  // 19.13: the head insert is the only thing that can break the order
     return 0;
 }
 
+void TopologyTable::erase(std::size_t i) {
+    const DestId id = dests_[i].id;
+    dests_.erase(dests_.begin() + static_cast<std::ptrdiff_t>(i));
+    const auto it = std::lower_bound(by_id_.begin(), by_id_.end(), id,
+                                     [](const auto& e, DestId v) { return e.first < v; });
+    if (it != by_id_.end() && it->first == id) by_id_.erase(it);
+    index_shift(i, -1);
+}
+
 std::optional<std::size_t> TopologyTable::index_of(DestId id) const {
+    ++lookups_;
     if (id == kInvalidDestId) return std::nullopt;
-    for (std::size_t i = 0; i < dests_.size(); ++i) {
-        if (dests_[i].id == id) return i;
-    }
-    return std::nullopt;
+    const auto it = std::lower_bound(by_id_.begin(), by_id_.end(), id,
+                                     [](const auto& e, DestId v) { return e.first < v; });
+    if (it == by_id_.end() || it->first != id) return std::nullopt;
+    return it->second;
 }
 
 void TopologyTable::sort() {
+    if (sorted_) return;  // nothing has been inserted out of position
     std::stable_sort(dests_.begin(), dests_.end(),
                      [](const Destination& a, const Destination& b) { return before(a, b); });
+    sorted_ = true;
+    index_rebuild();
 }
 
 std::optional<std::size_t> TopologyTable::find(const Ipv4Prefix& p, DestType type) const {

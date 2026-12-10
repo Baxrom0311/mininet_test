@@ -18,6 +18,7 @@ target_link_libraries(netlab_eigrp PUBLIC netlab_core netlab_kernel netlab_packe
 
 add_executable(netlab_eigrp_tests
     tests/test_metric.cpp
+    tests/test_tables.cpp
     tests/test_dual.cpp
     tests/test_summary.cpp
     tests/test_message.cpp

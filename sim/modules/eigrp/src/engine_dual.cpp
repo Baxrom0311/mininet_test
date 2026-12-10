@@ -57,8 +57,9 @@ AsEngine::Indices AsEngine::new_destination_from_tlv_add(const RouteTlv& tlv, st
     const std::size_t index = topo_.insert_sorted(std::move(d));
     if (index_out != nullptr) *index_out = index;
     Indices summaries = summary_dest_update(index, true, false);
-    const auto fresh = topo_.index_of(topo_.at(index).id);
-    const Destination& inserted = topo_.at(fresh.value_or(index));
+    // `summary_dest_update` cannot insert or erase a destination, so `index` still addresses the
+    // entry just inserted; re-deriving it from its id cost an O(n) scan per new destination.
+    const Destination& inserted = topo_.at(index);
     if (!inserted.routes.empty()) fib_add(inserted, inserted.routes.front());
     return summaries;
 }

@@ -43,7 +43,15 @@ of §4.1 produced, so the state machine decides what runs.
 * Every working list a handler collects (`updated`, `dual`, `replied`, `delete_dests`) holds
   **stable destination ids**, not indices (deviation 19.33), because inserting a destination in the
   same loop shifts every later index. List order — and therefore the order destinations appear in a
-  message — is unchanged.
+  message — is unchanged. Resolving an id is a binary search over a `(id, index)` list the table
+  maintains in every mutator, not a scan: a link failure withdrawing n routes resolves O(n) ids and
+  the scan made that quadratic. `TopologyTable::lookups()` counts the resolutions so a test can pin
+  the cost per destination (`tests/test_tables.cpp`).
+* The sort of §5.3.1 is only *re*-applied when something can be out of order. The ordering key is
+  never changed in place — an explicit destination that becomes a summarised component keeps its
+  rank — so the head insert of deviation 19.13 is the only thing that dirties the table, and the
+  sort after every received Update (19.4) returns immediately rather than moving the whole table
+  and allocating `stable_sort`'s buffer.
 * A summary destination's `routes[0]` is a copy of its cheapest component's best route and its
   `components` are the destinations it covers; `out_ifaces` is a whitelist for a summary and a
   blacklist for a component (§11.2).

@@ -125,7 +125,8 @@ struct Destination {
 // kept sorted by (network, prefix length, summary rank), which is the order of spec 5.3.1.
 class TopologyTable {
 public:
-    std::vector<Destination>& dests() { return dests_; }
+    // Read-only: every structural change goes through the members below, which keep the id index
+    // in step. Element contents are mutated through `at()`.
     const std::vector<Destination>& dests() const { return dests_; }
     std::size_t num_destinations() const { return dests_.size(); }
     bool empty() const { return dests_.empty(); }
@@ -136,11 +137,24 @@ public:
     std::size_t insert_sorted(Destination d);
     // Inserts at the head, which is what the reference's redistribution path does (19.13).
     std::size_t insert_front(Destination d);
-    void erase(std::size_t i) { dests_.erase(dests_.begin() + static_cast<std::ptrdiff_t>(i)); }
-    // Re-sorts both lists; stable, so ties keep their order.
+    void erase(std::size_t i);
+    // Re-sorts the table; stable, so ties keep their order. The ordering key -- network, prefix
+    // length, summary rank -- is never changed in place (an explicit destination that becomes a
+    // summarised component keeps rank 2), so only `insert_front` can leave the table unsorted and
+    // a sort with nothing out of order returns immediately.
     void sort();
+    // How many id -> index resolutions the table has served. Tests pin that a handler's cost per
+    // destination is constant rather than linear in the table, which is what went wrong when a
+    // lookup sat inside the summary scan.
+    std::uint64_t lookups() const { return lookups_; }
+    void lookups_reset() { lookups_ = 0; }
 
-    // The index a stable id currently sits at, or nullopt once it has been deleted.
+    // Whether the table is known to be in the order of spec 5.3.1 (tests assert on this).
+    bool sorted() const { return sorted_; }
+
+    // The index a stable id currently sits at, or nullopt once it has been deleted. A binary
+    // search over `by_id_`, so a handler that resolves every destination of a large table costs
+    // O(n log n) rather than O(n^2); the scan it replaced was the dominant cost of a link failure.
     std::optional<std::size_t> index_of(DestId id) const;
     DestId id_at(std::size_t i) const { return dests_[i].id; }
 
@@ -158,7 +172,15 @@ public:
 
 private:
     std::vector<Destination> dests_;
+    // (id, index) for every live destination, ascending by id. Ids are handed out in increasing
+    // order and never reused, so an insertion appends here and only the stored indices shift.
+    std::vector<std::pair<DestId, std::size_t>> by_id_;
     DestId next_id_ = kInvalidDestId;
+    bool sorted_ = true;
+    mutable std::uint64_t lookups_ = 0;
+    // Shifts the stored indices of every entry at or after `from` by `delta`.
+    void index_shift(std::size_t from, std::ptrdiff_t delta);
+    void index_rebuild();
 };
 
 // `EigrpT_Interface_Info` (spec 5.1). The configuration half lives in `IfaceConfig`; this is the

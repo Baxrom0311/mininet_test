@@ -255,10 +255,12 @@ AsEngine::Indices AsEngine::summary_dest_update(std::size_t di, bool new_dest, b
     Indices out;
     if (!manual_summary_ && !auto_summary_enabled()) return out;
     if (di == 0) return out;  // any summary would sit above this entry
-    const DestId dest_id = topo_.at(di).id;
+    // The destination's index is resolved once: nothing in the loop body inserts or erases a
+    // destination (`summary_component_insert`/`_replace` and `summary_ifaces_update` only touch
+    // the `components`, `out_ifaces` and `routes` of entries that already exist), so re-resolving
+    // it per iteration made loading a table of n routes cubic.
+    const std::optional<std::size_t> dest_index = di;
     for (std::size_t t = di; t-- > 0;) {
-        const auto dest_index = topo_.index_of(dest_id);
-        if (!dest_index.has_value()) break;
         {
             const Destination& sum = topo_.at(t);
             if (!sum.summary()) continue;
