@@ -13,6 +13,7 @@
 #include <span>
 #include <system_error>
 
+#include "case_eth_coax_collisions.hpp"
 #include "netlab/ethernet/builder.hpp"
 #include "netlab/ethernet/constants.hpp"
 #include "netlab/ethernet/shared.hpp"
@@ -565,6 +566,7 @@ RunnerRegistry builtin_runners() {
     r.add("mm1-queue", run_mm1);
     r.add("aloha-bus", run_aloha_bus);
     r.add("eth-coax-bus", run_eth_coax_bus);
+    r.add("eth-coax-collisions", run_eth_coax_collisions);  // src/case_eth_coax_collisions.cpp
     r.add("nlm", run_nlm_file);
     return r;
 }

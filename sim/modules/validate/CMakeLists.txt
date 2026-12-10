@@ -6,6 +6,7 @@ add_library(netlab_validate
   src/opnet_export.cpp
   src/case.cpp
   src/cases.cpp
+  src/case_eth_coax_collisions.cpp
   src/runner.cpp
   src/report.cpp
   src/vm.cpp)

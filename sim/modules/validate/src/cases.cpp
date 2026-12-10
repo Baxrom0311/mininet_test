@@ -2,6 +2,7 @@
 #include <string>
 #include <vector>
 
+#include "case_eth_coax_collisions.hpp"
 #include "netlab/validate/case.hpp"
 
 namespace netlab::validate {
@@ -436,6 +437,7 @@ CaseCatalogue builtin_cases() {
     (void)cat.add(mm1_queue());
     (void)cat.add(aloha_bus());
     (void)cat.add(eth_coax_bus());
+    (void)cat.add(eth_coax_collisions_case());  // sim/modules/validate/src/case_eth_coax_collisions.cpp
     (void)cat.add(ip_forward_chain());
     (void)cat.add(tcp_transfer());
     return cat;
