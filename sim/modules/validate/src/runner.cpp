@@ -1,5 +1,7 @@
 #include "netlab/validate/runner.hpp"
 
+#include "case_ip_forward_chain.hpp"
+
 #include <unistd.h>
 
 #include <algorithm>
@@ -565,6 +567,7 @@ RunnerRegistry builtin_runners() {
     r.add("mm1-queue", run_mm1);
     r.add("aloha-bus", run_aloha_bus);
     r.add("eth-coax-bus", run_eth_coax_bus);
+    r.add("ip-forward-chain", run_ip_forward_chain);
     r.add("nlm", run_nlm_file);
     return r;
 }

@@ -404,7 +404,7 @@ TEST_CASE("one unmeasurable statistic costs its own comparison, not the report",
 
 TEST_CASE("a pending case is reported but not run", "[validate][e2e]") {
     const CaseCatalogue cat = builtin_cases();
-    for (const char* id : {"ip-forward-chain", "tcp-transfer"}) {
+    for (const char* id : {"tcp-transfer"}) {
         const ValidationCase& c = shipped(cat, id);
         // Its runner does not exist, so reaching the run would fail; it must not be reached.
         auto r = run_case(c, builtin_runners(), options("e2e-pending", shipped_reference_root()));
