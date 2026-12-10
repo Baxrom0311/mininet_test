@@ -724,11 +724,14 @@ Result<double> header_value(const VectorHeaderRow& row, Reduction r, const std::
 // statistic's source starts at a random time. So that is what this looks at, per statistic, as
 // the reference is being derived.
 //
-// Deliberately crude and conservative: Spearman's rank correlation with the position in the seed
-// list, reported only when it is extreme. It is a flag on the provenance, never an error - the
-// numbers are the numbers, it is the confidence statement that has to change - and it says
-// nothing at all when the instants carry no information (fewer than four seeds, or fewer than
-// half of them distinct, which is what a source that starts at t = 0 in every run looks like).
+// Deliberately crude and conservative, and it takes two criteria rather than one: Spearman's rank
+// correlation with the position in the seed list, OR a monotone run too long to be a coincidence.
+// Both are needed - in the capture that motivated this, one seed of ten sits off the affine line,
+// which leaves a monotone run of 9 but drags Spearman down to +0.455. It is a flag on the
+// provenance, never an error - the numbers are the numbers, it is the confidence statement that
+// has to change - and it says nothing at all when the instants carry no information (fewer than
+// four seeds, or fewer than half of them distinct, which is what a source that starts at t = 0 in
+// every run looks like).
 SeedOrderCheck seed_order_check(std::span<const double> in_seed_order) {
     SeedOrderCheck out;
     const std::size_t n = in_seed_order.size();
