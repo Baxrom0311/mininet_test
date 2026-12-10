@@ -418,6 +418,13 @@ section overstates what was reproduced:
   measurement, from the cell's arrival on an input port to its last bit leaving an output port.
   A comparison of the two series is meaningless whatever the name says.
 
+One thing in this group is deliberately **not** the variance: `Queue Delay Deviation (sec)` is a
+standard deviation, because its name carries the unit `(sec)` and a variance of a delay is not in
+seconds. The reference hands this series to its shared queue-manager library under a "queuing
+delay jitter" selector, and that library is only a header and a binary in the install, so what it
+computes could not be read. The name was followed instead of guessing. The AAL's `Delay
+Variation` names, which carry no unit, are the variance - see 9.1.
+
 Open item 21.
 
 ### 9.4 Per VC
