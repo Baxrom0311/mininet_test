@@ -360,7 +360,7 @@ Every figure here came out of a run of this branch's tests; nothing is estimated
 | IP over FR delay | two T1 serialisations of 4232 bits + two 1 ms propagations, exact to the picosecond | as above |
 | Policing of IP traffic, CIR 64 kbit/s, Bc 8464, Be 0, six 4232-bit datagrams in one interval | 2 conforming, 4 discarded; 2 delivered to the far IP layer | as above |
 | Determinism | bit-identical digest of every statistic sample, scalar, global series and log line for (partitions, threads) ∈ {1,2,4} × {1,4}, on a 4-FRAD / 3-switch network with a DS0 bottleneck, a policed PVC above CIR, a zero-CIR PVC and a shaped PVC | `tests/test_determinism.cpp` |
-| Module test suite | 79 cases, 115 889 assertions, all passing | `netlab_framerelay_tests` |
+| Module test suite | 80 cases, 115 899 assertions, all passing | `netlab_framerelay_tests` |
 
 The whole repository's test suite, from this branch, with ASan and UBSan on (the default):
 
@@ -372,7 +372,7 @@ CLANG_RESULT_PLACEHOLDER
 Both builds are warning-free under `-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`.
 A thread-sanitizer build (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`, GCC) builds the module warning-free
 and runs the whole module suite - including the determinism test's four-thread runs - with **no
-ThreadSanitizer report of any kind**: 79 cases, 115 889 assertions, all passing. That closes what was
+ThreadSanitizer report of any kind**. That closes what was
 open item 9.
 
 A clean-room self-check compared every file of the module and this document against every file of

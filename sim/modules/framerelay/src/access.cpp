@@ -130,8 +130,13 @@ void FrAccess::init_enter() {
         PvcState& p = pvcs_[k];
         p.cfg = cfg_.pvcs[k];
         if (!dlci_is_user(p.cfg.dlci)) {
-            // The reference logs a misconfigured DLCI and auto-assigns one; we have no
-            // signalling to assign with, so the PVC is refused and said to be refused.
+            // The reference logs a misconfigured DLCI and then assigns one over its signalling.
+            // There is no signalling here to assign with, so the PVC is kept exactly as
+            // configured and only the warning is raised: a reserved DLCI is a configuration
+            // mistake the modeller has to fix, and swallowing the PVC would hide it behind a
+            // changed PVC count. What follows from keeping it is that no switch table can hold
+            // the DLCI - `SwitchTable::add` refuses anything outside 16..1007 - so the frames
+            // are counted as sent here and dropped with no PVC at the first switch.
             op_sim_error(OPC_SIM_ERROR_WARNING, "fr_access: PVC has no usable DLCI",
                          "PVC " + std::to_string(k) + " DLCI " + std::to_string(p.cfg.dlci) +
                              " is outside 16..1007");

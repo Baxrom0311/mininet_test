@@ -479,6 +479,34 @@ TEST_CASE("an empty, a one-octet and a one-bit payload are charged the overhead 
     CHECK(r.acc()->counters(0).bits_sent == 3 * kFrameOverheadBits + 9);
 }
 
+TEST_CASE("a PVC configured with a reserved DLCI is kept, warned about, and dropped downstream",
+          "[framerelay][review]") {
+    // DLCI 10 is in the reserved range. The reference would log it and assign a DLCI over its
+    // signalling; there is none here, so the PVC stays as configured and the mistake shows up as
+    // a warning plus frames that no switch table can match. What must not happen is the PVC
+    // quietly disappearing, which would change `pvc_count` and every PVC index after it.
+    Net net;
+    AccessConfig ca;
+    ca.pvcs = {pvc(10, 0, 0, 0, 0, "reserved")};
+    SwitchConfig cs;
+    cs.port_count = 2;
+    cs.table = {{0, 16, 1, 100}};
+    const ObjId a = net.add_access("a", ca, 1, {SendSpec{0.0, 3, 0.001, 928, 0}}).fr;
+    const ObjId s = net.add_switch("s", cs);
+    REQUIRE(net.link(a, 0, s, 0, SimTime{}));
+    REQUIRE(net.run(sec(1.0)));
+    const FrAccess* acc = net.access_process("a");
+    REQUIRE(acc != nullptr);
+    CHECK(acc->pvc_count() == 1);
+    CHECK(acc->counters(0).frames_sent == 3);
+    CHECK(net.stat(a, stat_name::kPvcLoadPackets, 0).size() == 3);
+    const FrSwitch* sw = net.switch_process("s");
+    REQUIRE(sw != nullptr);
+    CHECK(sw->counters().frames_in == 3);
+    CHECK(sw->counters().dropped_no_pvc == 3);
+    CHECK(sw->counters().frames_out == 0);
+}
+
 TEST_CASE("a frame for a PVC index the module does not have is destroyed, not sent on PVC 0",
           "[framerelay][review]") {
     // The request ICI names PVC index 3 on a module that has one PVC. The DLCI form of the same
