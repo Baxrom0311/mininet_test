@@ -64,15 +64,12 @@ simplicity:
 * with one direction every compared number is exact, which is what makes a disagreement a modelling
   difference rather than noise.
 
-**How it is switched off matters, and the obvious way is wrong.** MEASURED in the installed
-`std/applications/application_config.pr.c`: the video description parser treats the WHOLE
-application as undefined when *either* frame size reads exactly `constant (0)` -
-
-```
-if ((strcmp (incoming_frame_size, "constant (0)")) && (strcmp (outgoing_frame_size, "constant (0)")))
-```
-
-- so an incoming frame size of zero would have defined no application at all, and the scenario would
+**How it is switched off matters, and the obvious way is wrong.** MEASURED in the installed video
+application's own configuration parser: it decides whether the application is defined at all by
+comparing *both* frame-size strings against the exact text of a zero constant, and treats the whole
+application as undefined if *either* of them matches. (The condition itself is the reference's
+source and stays outside this repository, quoted in `~/netlab-oracles/opnet/ema/README.md`.) So an
+incoming frame size of zero would have defined no application at all, and the scenario would
 have run with no traffic and no error. The reverse stream is therefore switched off by making its
 **interarrival** longer than any run (`constant (1e+06)`) while leaving its frame size at the same
 1000 bytes as the forward stream. The called party then sends exactly one frame when the session is
@@ -436,15 +433,13 @@ application framework will hit.
    that address defaults to the node's HIERARCHICAL name, not its node name. A destination
    preference naming the node `server` therefore matched nothing: every statistic was registered,
    none was written, the run executed 246 events in 15 s, and the only trace anywhere was one DES
-   log entry at the profile's start time -
+   log entry at the profile's start time: the transport layer could not open a connection to the
+   host named `server` for the Video Conferencing application on port 100 over `udp`, and among the
+   causes it lists is a server that carries no matching address. (That entry's own wording is the
+   reference's and stays outside this repository, quoted in
+   `~/netlab-oracles/opnet/ema/README.md`.)
 
-   ```
-   Unable to open transport connection to host: "server"
-   for application: "Video Conferencing" on port number: "100"
-   with the protocol: "udp"
-   ```
-
-   The fix is the one that log itself suggests, and it removes the dependence on a naming
+   The fix is the one that log entry itself suggests, and it removes the dependence on a naming
    convention rather than guessing it: the server carries an explicit `Server Address` of
    `server`, which is the promotion of its TPAL module's own address attribute. Our side has no
    equivalent parameter - the address book is given to the harness's transport bridge directly

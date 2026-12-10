@@ -1,0 +1,16 @@
+# Windows that collide with the reference model because they are IDENTIFIERS
+# (statistic names and one attribute symbol value), which sim/CONTRACT.md requires us to
+# reproduce exactly. Written by hand after reading the eight windows the scan reported for
+# sim/validation/cases/udp-app-throughput.md and sim/docs/udp.md against
+# ~/opnet_std/std/applications: every one of them is a name this case has to spell the
+# reference's way or match nothing in an export.
+#
+#   scan:  python3 sim/tools/opnet/cleanroom_scan.py ~/opnet_std/std/applications \
+#              --allow sim/tools/opnet/cleanroom_allow_udp_apps.txt \
+#              sim/validation/cases/udp-app-throughput.md sim/docs/udp.md
+#
+# The statistic `Video Conferencing.Packet End-to-End Delay (sec)`:
+video conferencing packet end to end delay
+conferencing packet end to end delay sec
+# The value of the server's `Type of Service` field, a symbol of the reference's own enumeration:
+type of service as requested by client
