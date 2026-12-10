@@ -310,20 +310,22 @@ hundred conversions in ONE VM batch because the VM is shared with the other agen
 | `server.udp UDP.Traffic Received (Bytes/Sec)` | 10080 | 10080 | 10080 | 0 | 1e-6 |
 | `client.tpal UDP.Session Send Rate (bytes/sec)` | 10000 | 10000 | 10000 | 0 | 1e-6 |
 
-Six of the nine are *exactly* equal as doubles on all three sides. The two delays differ from the
+Seven of the nine - every rate - are *exactly* equal as doubles on all three sides. The two delays differ from the
 closed form by 5.3e-15 s on the reference side and by 0 on ours, which is the double-grid artefact
 the band was sized for before any of this was captured: the reference's 900 in-window samples take
 exactly **three** distinct values - 0.00038863999999705 (219 of them), 0.00038864000000416 (320)
 and 0.00038864000001126 (361) - spanning 1.4209987e-14 s, which is `ulp(100 s)` to seven figures,
-and the window mean is their weighted average. The band is `2 * ulp(duration_s)` = 3e-14 s. Standard deviation is **0 on every statistic on both sides** over
-the ten seeds, so the comparison takes the harness's exact branch rather than a statistical test:
+and the window mean is their weighted average. The band is `2 * ulp(duration_s)` = 3e-14 s.
+
+Standard deviation is **0 on every statistic on both sides** over the ten seeds, so the comparison takes the harness's exact branch rather than a statistical test:
 at a deterministic operating point an interval test has nothing to work with and the question is
 only whether the two numbers differ by more than the band.
 
-Nothing was tuned to reach this. The one thing that changed on our side between the first capture
-and this one is nothing at all: our nine numbers are the same as they were before the reference
-side existed (the commit that added the case recorded them), and the reference side changed once,
-for the reason in the next section.
+Nothing was tuned to reach this. **Our side did not change at all** once the reference side
+existed: all nine of our numbers, the bands and the seed list were committed before the reference
+scenario produced a single sample (commit "feat(validate): case udp-app-throughput, netlab side"),
+and they are the numbers compared here. The reference side changed once, for the reason in the next
+section, and that change is a parameter of the scenario rather than of either model.
 
 ### The one parameter the capture itself forced: the router's routing protocol
 

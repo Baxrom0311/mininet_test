@@ -1329,7 +1329,8 @@ and it is recorded here rather than left as a footnote.
 
 The whole stack above the link, end to end: a video-conferencing application on one node sending a
 constant 1000-byte frame every 100 ms through TPAL, UDP and IP across a router to a peer
-application two hops away. Nine statistics in three layers, ten seeds, **9 pass, 0 fail**, and the
+application two hops away. Nine statistics in three layers, ten seeds, **9 pass, 0 fail** - seven of
+the nine exactly equal as doubles, the two delays 5.3e-15 s apart against a 3e-14 s band - and the
 case's own numbers never moved: they were committed with the analytic reference before the
 reference scenario existed. The case notes are `sim/validation/cases/udp-app-throughput.md`; the
 scenario builder and the capture driver live outside this repository with the rest of the reference
