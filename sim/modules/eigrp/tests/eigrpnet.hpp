@@ -253,6 +253,41 @@ public:
         return out;
     }
 
+    // Every statistic series the run wrote, with the simulation time of every sample: the part of
+    // a run that a timing-only divergence would move without changing a single converged table.
+    // Modules are walked in creation order, their statistics in registration order, so this is a
+    // pure function of the run and not of the partitioning.
+    std::string stat_digest() const {
+        std::string out;
+        for (const auto& m : net_.modules()) {
+            if (m == nullptr) continue;
+            out += "module " + std::to_string(m->objid()) + " " + net_.hname(m->objid()) + "\n";
+            for (const auto& st : m->stats()) {
+                out += "  stat " + st.name + "[" + std::to_string(st.dim_index) + "] scope=" +
+                       std::to_string(static_cast<int>(st.scope)) +
+                       " written=" + std::to_string(static_cast<int>(st.written)) + " ";
+                for (const Sample& x : st.samples) {
+                    out += std::to_string(x.time.ps()) + ":" + std::to_string(x.value) + ",";
+                }
+                out += "\n";
+            }
+        }
+        for (const std::string& name : net_.global_stat_names()) {
+            out += "global " + name + " ";
+            for (const Sample& x : net_.global_stat(name)) {
+                out += std::to_string(x.time.ps()) + ":" + std::to_string(x.value) + ",";
+            }
+            out += "\n";
+        }
+        for (const std::string& line : net_.logs()) out += "log " + line + "\n";
+        for (const RunError& e : net_.errors()) out += "error " + e.message + "\n";
+        out += "ended=" + std::to_string(static_cast<int>(net_.sim_ended())) + " at=" +
+               std::to_string(net_.end_time().ps()) + " late_cancels=" +
+               std::to_string(net_.late_cancels()) + " remote_cancels=" +
+               std::to_string(net_.remote_cancels()) + "\n";
+        return out;
+    }
+
     // A text digest of every node's EIGRP state and forwarding table: a pure function of the run.
     std::string digest() {
         std::string out;
@@ -307,6 +342,9 @@ public:
                        " conv=" + std::to_string(mm->convergence_events) + "\n";
             }
         }
+        // The converged structure alone would not notice a divergence that only moved events in
+        // time, so the statistic series, the logs and the kernel's own counters are part of it.
+        out += stat_digest();
         return out;
     }
 

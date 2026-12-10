@@ -54,6 +54,11 @@ std::string run_scenario(std::uint32_t partitions, std::uint32_t threads) {
     topo.fail_link("R1", 2, "R2", 1, sec(60));
     topo.recover_link("R1", 2, "R2", 1, sec(90));
     (void)topo.run(sec(150));
+    // A model whose results must not depend on the partitioning never has a cross-partition
+    // cancellation refused for coming too late (sim/docs/kernel.md), and never ends early.
+    REQUIRE(topo.net().late_cancels() == 0);
+    REQUIRE(topo.net().remote_cancels() == 0);
+    REQUIRE_FALSE(topo.net().sim_ended());
     return topo.digest();
 }
 
@@ -66,6 +71,10 @@ TEST_CASE("21.41 the same seed gives the same results for any partition and thre
     // The digest is substantial: every node learned every LAN, lost one and learned it again.
     REQUIRE(reference.find("node R4") != std::string::npos);
     REQUIRE(reference.find("10.4.0.0/24") != std::string::npos);
+    // It covers the statistic series too, with the simulation time of every sample, so a
+    // divergence that only moved events in time would not slip through (21.41).
+    REQUIRE(reference.find("EIGRP AS.Traffic Sent (bits/sec)") != std::string::npos);
+    REQUIRE(reference.find("late_cancels=0 remote_cancels=0") != std::string::npos);
     const std::vector<std::pair<std::uint32_t, std::uint32_t>> configs = {
         {1, 1}, {2, 1}, {4, 1}, {1, 2}, {1, 4}, {1, 8}, {2, 2}, {2, 4}, {4, 4}, {4, 8},
     };

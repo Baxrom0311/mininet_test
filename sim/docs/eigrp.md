@@ -72,7 +72,12 @@ of §4.1 produced, so the state machine decides what runs.
   ordered integer list that keeps duplicates, because its contents decide advertisement (§11.3).
 * `tests/test_determinism.cpp` runs the 21.41 scenario (a five-router chain with a link failure at
   60 s and a recovery at 90 s) for 1/2/4 partitions and 1/2/4/8 threads and compares a byte digest
-  of every node's topology table, neighbour lists, forwarding table and counters.
+  of every node's topology table, neighbour lists, forwarding table and counters — and of every
+  statistic series every module wrote, each sample with its simulation time in picoseconds, the
+  global series, the logs, the errors and the end state. Converged structure alone would not
+  notice a divergence that only moved events in time. The same runs assert the kernel's
+  `late_cancels()` and `remote_cancels()` are 0, which is what a model whose results do not depend
+  on the partitioning keeps them at.
 
 ## Deliberate divergences from the reference
 
