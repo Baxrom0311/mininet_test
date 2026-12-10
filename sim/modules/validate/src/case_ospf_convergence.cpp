@@ -496,9 +496,10 @@ ValidationCase ospf_convergence_case() {
                          "The sum of those four costs, 10 + 60 + 50 + 40 = 160, recomputed from the "
                          "link rates and the reference bandwidth by the case's own Dijkstra in "
                          "tests/test_cases.cpp. Analytic-only for the same reason as the route "
-                         "count, but the COSTS themselves are compared: all eight OSPF-learned "
-                         "per-prefix costs in the reference's own exported routing tables agree "
-                         "exactly with this case's table, in all ten runs. Both tables are in "
+                         "count, but the COSTS themselves are compared: all eighteen OSPF-learned "
+                         "per-prefix costs in the reference's own exported routing tables - eight "
+                         "after the failure in all ten runs, ten in the intact network - agree "
+                         "exactly with this case's table. Both tables are in "
                          "sim/validation/cases/ospf-convergence.md."),
     };
 
@@ -527,9 +528,9 @@ ValidationCase ospf_convergence_case() {
         "whose Link Failure/Recovery Specification fails the link named 'l23' at 120 s - one row "
         "{Name, Time, Status}, with Status a plain toggle set to Fail and `Failure/Recovery "
         "Modeling` left at the node model's own default of Enabled, because a promoted attribute "
-        "whose declaration does not match what the node model promotes is discarded in silence "
-        "and takes the rest of its Ema_Object_Attr_Set list with it (measured; see the case "
-        "notes); and a probe list of the same base name whose probes all carry capture mode "
+        "whose declaration does not match what the node model promotes is discarded in silence - "
+        "measured, in the run's own statistics: the link never failed. See the case notes, which "
+        "also say why the mechanism beyond that is a hypothesis; and a probe list of the same base name whose probes all carry capture mode "
         "\"normal\". The converged routing tables come out of the IP module's own OT report, "
         "which the simulation attribute `IP Routing Table Export/Import` = 1 turns on and "
         "`op_res_to_xml` converts to text; they are not statistics and are quoted in the case "

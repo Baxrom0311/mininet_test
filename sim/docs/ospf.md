@@ -312,8 +312,18 @@ the reference side and continuous on ours.** MEASURED 2026-12-10 over the ten se
 
 | | reference | ours |
 |---|---|---|
-| the cycle's closing instant | 30.07 .. 34.71 s, a different value in every run | **exactly 30.000000 s in all twenty** |
+| the cycle's closing instant | 24.35 .. 34.71 s, a different value in every run | **exactly 30.000000 s in all twenty** |
 | the duration it writes | **25 s in nineteen of twenty**, 15 s in the twentieth (seed 9001, r2) | 20.13 .. 24.91 s, a different value in every run |
+
+(The closing instants, per (router, seed) pair, are r1: 33.9656, 31.1625, 31.4486, 31.7348,
+32.0209, 32.3070, 32.5932, 32.8793, 33.1655, 33.4516 and r2: 31.3358, 24.3498, 32.0289, 34.7080,
+32.3872, 30.0663, 32.7454, 30.4245, 33.1036, 30.7827. An earlier version of this table said
+"30.07 .. 34.71 s", which **excluded the one pair the finding turns on**: the minimum, 24.3498 s,
+is seed 9001 at r2, i.e. exactly the pair whose duration is 15 s and not 25 s. It is also the
+earliest-closing pair and the one with the earliest cycle start, 9.3498 s - a clue to the
+scheduling rule this issue says is still to be measured. Note also that r1's closing instants are
+themselves affine in the seed, for the reason recorded in `sim/docs/validation.md` §12: the
+reference's start draw is.)
 
 The quantity is the first OSPF process start-up after t = 0: every router draws its start from
 `uniform (5, 10)` s, brings two or three adjacencies up, and installs the area's four router-LSAs

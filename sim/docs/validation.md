@@ -1075,6 +1075,40 @@ answer is almost entirely set by the offered load its random traffic mix happens
 ten runs therefore carries a ±28-32 % interval. That is a property of the scenario, not of the seed
 stream, and it is the reason a comparison needs 20-30 replications on both sides.
 
+### Correction (2026-12-10, from the `ospf-convergence` capture): the conclusion above does NOT generalise
+
+The conclusion "no seed-stream dependence is detectable" was measured on **this** scenario, and
+this scenario has no random process start: every station's traffic source begins at t = 0, and the
+quantity examined is a reduction over thousands of arrivals. It does not transfer to a scenario
+whose answer depends on **one early draw**, and the `ospf-convergence` capture is one of those.
+There, r1's first write instant *is* its `uniform (5, 10)` s process-start draw, so the staged
+series show the reference's first random number directly, and over the nine seeds 9001…73001 it is
+**affine in the seed**:
+
+    draw (s) = 5.8548 + 3.6034e-05 x seed        R^2 = 0.99952, |residual| <= 30 ms
+
+That is 3.6e-05 s of start phase per unit of seed, so one full sweep of the 5 s support takes about
+**138,800** seed units; the standard list spaced 8000 apart covers 2.796 s of it (56 %), rises
+monotonically in 9 of its 10 entries (probability 1/9! under independence), and has a spread of
+0.907 s against the distribution's own 1.443 s. (Seed 1 sits off that line, so the relation is
+affine over the measured range and not globally.) Our own engine's draws for the same seed list
+behave like replications: longest increasing run 4 of 10, correlation with the seed -0.139.
+
+Consequences for every future case:
+
+* **A `seed_range()`-style arithmetic progression is a lattice sweep of any such early draw, not a
+  sample of it.** Widening the spacing sweeps more of the support; it does not make the draws
+  independent. A case that turns on an early draw wants a seed list fixed in advance by a rule
+  that is not an arithmetic progression - and fixed *before* the capture, because re-picking seeds
+  after seeing results is exactly what section 2's method forbids.
+* **Welch and TOST p-values computed on such a set are nominal.** The direction is known: the
+  sweep deflates the sample spread, hence the standard error, hence makes TOST too eager. Quote
+  the band, the per-sample comparison and a sensitivity check instead; `ospf-convergence`'s notes
+  carry a worked example.
+* **It cannot touch a deterministic quantity.** Where both sides give the same number in every
+  run, the seed list's structure is irrelevant - which is why that case's convergence durations and
+  its eighteen per-prefix costs are unaffected.
+
 ### What this capture is *not*
 
 It is not a comparison. This scenario cannot be reproduced with today's modules - its traffic is
@@ -1365,11 +1399,37 @@ Ten widely separated seeds on each side - the same list, so the samples are pair
 | `r1.ospf` `OSPF.Router Convergence Duration` | mean | 5 s, sd 0 | 5 s, sd 0 | 2.8e-13 relative | 1 ms | pass |
 
 plus three structural numbers against the closed form: `8 pass, 0 fail, 0 inconclusive, 0 without
-reference, 0 error`. The three traffic numbers reach TOST p of 3.7e-5, 7.4e-5 and 1.4e-5 against
-α = 0.05 while the difference test rejects none of them (p = 0.20, 0.20, 0.068), which is the
-shape of agreement section 2 is built to report: equivalence established, difference
-indistinguishable. The two convergence durations are deterministic on both sides - all ten runs of
-each give exactly 5 s - so they take the exact branch of the verdict rule, no t-test involved.
+reference, 0 error`.
+
+**Five rows, three quantities, and the p-values are nominal.** Two corrections to how that verdict
+line should be read, both measured after the capture and both recorded in the case notes:
+
+* `sent|sum` and `sent|count` are **exactly collinear** in this scenario (the window holds the
+  same six non-Hello packets on both sides, so `sum = 23104 + 192 (count - 114)` identically, and
+  the harness prints the same difference p for the two rows), and the two convergence durations are
+  **the same constant** - the SPF delay, because the convergence rule's idle timer cancels out of
+  `duration = (now - tau) - start` when the timer is armed at `activity + tau`. So the five
+  reference-side rows carry two independent random quantities (how many jittered Hellos r1 sends
+  and receives) and one deterministic constant, which the case's own verdict paragraph now says.
+  The real strength is elsewhere: the per-sample histogram below, and eighteen exact per-prefix
+  costs out of the reference's own tables.
+* The reference side's **ten seeds are not independent replications**. r1's first write instant is
+  its `uniform (5, 10)` s process-start draw, and over the nine seeds 9001…73001 that draw is
+  affine in the seed - `5.8548 + 3.6034e-05 · seed`, R² = 0.99952, no residual over 30 ms - so an
+  arithmetic seed list sweeps the start phase instead of sampling it: this list covers 2.796 s of
+  the 5 s support with a spread of 0.907 s against the distribution's 1.443 s. The TOST and Welch
+  p-values the harness prints (3.65e-5 / 7.36e-5 / 1.43e-5 and 0.198 / 0.198 / 0.068) therefore
+  have no valid interpretation, and the direction of the error is known: a deflated spread deflates
+  the standard error and makes TOST too eager. Scaling the reference's sd by 1.443/0.907 - the
+  crudest defensible correction - moves the three TOST p-values to 1.3e-3, 2.1e-3 and 5.7e-5, so
+  the equivalence survives; the pass rests on that, on the declared band, and on the histogram,
+  not on the nominal p. The restricted range does not explain the measured differences either: the
+  reference's mean draw is 7.4962 s against 7.5, and the compared count rises 1.613 writes per
+  second of phase, i.e. a bias of 1.2 bits where the measured difference is -192.
+
+The two convergence durations are deterministic on both sides - all ten runs of each give exactly
+5 s - so they take the exact branch of the verdict rule, no t-test involved, and the sampling
+problem cannot touch them. Neither can it touch the eighteen per-prefix costs.
 
 **The bands were declared before the capture** (they are in the commit that predates it) and are
 untouched by it: 4 % relative on the traffic numbers, about three standard deviations of our own
@@ -1393,9 +1453,16 @@ all ten seeds, bucketed by packet size:
 | total | 580 | 575 | 574 | 580 |
 
 The two simulators use **the same four packet sizes and no others**, and every count but the
-384-bit one is identical. 352 bits is a Hello with an empty neighbour list and 384 one with a
-single neighbour, so the pair pins the Hello's geometry and its 32-bit neighbour entry; 608 and
-800 bits are the LS Updates of the re-convergence, and their counts matching to the unit - 20 sent
+384-bit one is identical. 352 bits = 44 bytes is ambiguous - header plus one LSA header, or header
+plus an empty Hello body - and in this window it is always the **LS Acknowledgement** on both
+sides, which their own per-message-type series settle: all 515 of our Hello writes in the window
+are 384 bits, our 20 352-bit writes are multicast acknowledgements (seed 1: t = 122.96168 and
+123.19727 s), and the reference's 352-bit writes all fall in 122.5…123.5 s, right after the
+120.001 s flood, never at the ~10.5 s Hello cadence. An empty Hello cannot occur in a window that
+opens at 60.005 s with every adjacency Full. So that column pins the acknowledgement's geometry and
+the delayed-acknowledgement count (2 sent, 3 received per run, identical), and the 32-bit
+neighbour-list entry is **not** pinned by this comparison - the earlier text here said it was. 608
+and 800 bits are the LS Updates of the re-convergence, and their counts matching to the unit - 20 sent
 and 10 received of one size, 20 each way of the other, over ten runs - says the flooding carries
 the same LSA bodies in the same number of packets at both ends. The 384-bit column differs by 5
 packets in 520 one way and 6 the other, which is the random quantity the seeds exist to average: a
@@ -1407,9 +1474,9 @@ per interface depending on phase.
 compared mean to the last digit; `20·352 + 515·384 + 20·608 + 20·800 = 232960` is our 23296;
 `30·352 + 514·384 + 10·608 + 20·800 = 230016` is their 23001.6 and
 `30·352 + 520·384 + 10·608 + 20·800 = 232320` is our 23232. And twice the packet count is the
-write count, 116 and 115. So the three traffic comparisons have exactly **one** degree of freedom
-between the two simulators - how many jittered Hellos the window happens to hold - and every other
-term in them is identical. A 0.8 % difference that could have been a packet-size error, a missing
+write count, 116 and 115. So the two *sent* comparisons have exactly **one** degree of freedom
+between the two simulators - how many jittered Hellos the window happens to hold - the received one
+has a second, and every other term in them is identical. A 0.8 % difference that could have been a packet-size error, a missing
 acknowledgement or a double-counted update is none of those: it is the Hello phase, and the
 arithmetic says so rather than the argument.
 
@@ -1418,11 +1485,28 @@ arithmetic says so rather than the argument.
 An OSPF cost is a deterministic function of the reference bandwidth and the link rate, so
 "approximately equal" would be meaningless for it. The reference's own converged routing tables
 come out as text through `IP Routing Table Export/Import` = 1 and `op_res_to_xml`; over the ten
-runs the whole network's table is identical in every run, and **all eight OSPF-learned per-prefix
-costs agree exactly** with the case's own Dijkstra (r1: 60; r2: 60, 50, 70; r3: 50, 70; r4: 60,
-60). The failed link's prefix is absent from every router's table in every run, so the withdrawal
-is measured too. Those are not statistics and cannot enter an `opnet.ref`; they are tabulated in
-the case notes with their provenance.
+runs the whole network's routes, metrics, interfaces and next hops are identical in every run (the
+bring-up *insertion times* are not - they follow the random process start - and only the
+post-failure ones, 120.000 s adjacent and 125.001 s two hops away, are seed-independent), and
+**all eight OSPF-learned per-prefix costs agree exactly** with the case's own Dijkstra (r1: 60;
+r2: 60, 50, 70; r3: 50, 70; r4: 60, 60). The failed link's prefix is absent from every router's
+table in every run, so the withdrawal is measured too.
+
+One extra reference run at `-duration 100.005` - before the failure - adds the **intact** table,
+which the ten 240 s runs cannot show: the failed link's prefix is withdrawn from all of them, so
+they cannot even say which subnet the reference gave that link or which end got `.1`. Its ten
+OSPF-learned rows agree exactly as well (26, 46; 60, 50, 36; 26, 70; 46, 60, 36), so the whole
+intact cost table of the case is measured and not only recomputed: **eighteen exact per-prefix
+agreements over two topology states**. None of them are statistics and none can enter an
+`opnet.ref`; both tables are in the case notes with their provenance, and pinned keyed by prefix in
+`sim/modules/validate/tests/test_case_ospf_convergence.cpp`.
+
+That test exists because the address map was the one thing this case got wrong and did not notice:
+our interfaces carried *a* consistent set of literals, but not the reference's (ours numbered the
+subnets in link order; the reference's order is l12, l41, l13, l23, l34), so the eight costs agreed
+only because the comparison was in fact matched by **link** while the notes claimed it was matched
+by prefix. Re-addressing our side to the measured map left all eight compared numbers unchanged,
+which is now the evidence that nothing compared depends on the literals.
 
 ### What disagrees
 
@@ -1447,18 +1531,24 @@ is named in the case notes for the next case to open.
 
 ### What it cost, and the two facts worth keeping
 
-**A promoted attribute that does not match is silent, and it takes its whole call with it.**
-Section 13 names this trap; this case paid it. The `Failure Recovery` node's
-`Link Failure/Recovery Specification` was written with `Failure/Recovery Modeling` as the first
-pair of the same `Ema_Object_Attr_Set` list, declared as a symbol-mapped toggle and set through
-`COMP_CONTENTS`, where the installed node model promotes a plain toggle whose own default is
-already `Enabled`. The result was a scenario that ran to completion, converged, recorded 5000
-events and plausible traffic - and never failed the link. What said so was not the model file but
-**the run's own statistics**: r1's `Traffic Sent` series held nothing but 384-bit Hellos across
-t = 120 s and its `Router Convergence Duration` held one sample, the bring-up, in a 240 s run whose
-specification said a link failed at 120 s. Reading the written model back with `nlgen` and looking
-for the attribute beside its object's `name` is **not** a check: the generated program is ~250k
-lines and a promoted attribute's assignment sits far from that block.
+**A promoted attribute that does not match is silent.** Section 13 names this trap; this case paid
+it. The `Failure Recovery` node's `Link Failure/Recovery Specification` was written with
+`Failure/Recovery Modeling` as the first pair of the same attribute-setting call, declared as a
+symbol-mapped toggle and set by contents, where the installed node model promotes a plain toggle
+whose own default is already `Enabled`. The result was a scenario that ran to completion,
+converged, recorded 5000 events and plausible traffic - and never failed the link. What said so
+was not the model file but **the run's own statistics**: r1's `Traffic Sent` series held nothing
+but 384-bit Hellos across t = 120 s and its `Router Convergence Duration` held one sample, the
+bring-up, in a 240 s run whose specification said a link failed at 120 s. That the bad pair also
+*took the rest of its varargs list with it* is a plausible mechanism and not a measurement - the
+two mistakes were corrected together and never isolated - and the case notes now say so. Reading
+the written model back through the generator and looking for the attribute beside its object's
+`name` is **not** a check either: the generated program is ~250k lines, a promoted attribute's
+assignment sits far from that block, and the read-back shares the write's own model shortage, so
+it is not independent evidence of anything. (The model write reports *"There are missing model
+files"* for every shipped node and link model it refers to; reproduced 2026-12-10 by regenerating
+the scenario under a throwaway name, and benign - the regenerated scenario reproduced seed 1's
+four staged series byte for byte.)
 
 **Both routes to an `opnet.ref` must write the same provenance.** This capture came in through
 `parse-export` rather than `capture-reference`, because the VM runs one batch at a time and is

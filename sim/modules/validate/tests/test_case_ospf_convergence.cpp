@@ -265,3 +265,53 @@ TEST_CASE("ospf-convergence: the reference's eight OSPF costs, matched by prefix
         }
     }
 }
+
+// The same table before the failure. MEASURED by one extra reference run at -duration 100.005 s,
+// which is the only way to see the fifth subnet at all: the link fails at 120 s and its prefix is
+// withdrawn from every table the 240 s runs export, so those ten tables cannot say what the
+// reference called it or what it cost. Ten OSPF-learned rows, a second exact comparison in a
+// second topology state.
+namespace {
+
+constexpr std::array<RefOspfRoute, 10> kRefOspfRoutesIntact = {{
+    {0, "192.0.3.0", 26},
+    {0, "192.0.4.0", 46},
+    {1, "192.0.1.0", 60},
+    {1, "192.0.2.0", 50},
+    {1, "192.0.4.0", 36},
+    {2, "192.0.0.0", 26},
+    {2, "192.0.1.0", 70},
+    {3, "192.0.0.0", 46},
+    {3, "192.0.2.0", 60},
+    {3, "192.0.3.0", 36},
+}};
+
+}  // namespace
+
+TEST_CASE("ospf-convergence: the reference's ten intact OSPF costs, matched by prefix",
+          "[validate][ospf]") {
+    const auto links = ospf_conv_links();
+    const auto network_index = [&](const char* net) {
+        for (std::size_t l = 0; l < links.size(); ++l)
+            if (std::string(links[l].network) == net) return l;
+        return links.size();
+    };
+    for (const RefOspfRoute& r : kRefOspfRoutesIntact) {
+        const std::size_t l = network_index(r.network);
+        INFO("intact: r" << r.router + 1 << " -> " << r.network << " ("
+                         << (l < links.size() ? links[l].name : "no such prefix") << ") should cost "
+                         << r.metric);
+        REQUIRE(l < links.size());
+        const std::vector<int> costs = ospf_conv_costs(r.router, kRefBw, {});
+        CHECK(costs[l] == r.metric);
+    }
+    // Intact, every router learns the three prefixes it is not attached to, and the reference
+    // lists exactly those: 4 x 3 = 12 rows, less the two of r1's and ... no: each router has
+    // either three or two interfaces, so it learns two or three prefixes. The ten rows above are
+    // the whole set, which this checks rather than assumes.
+    std::size_t expected = 0;
+    for (int from = 0; from < static_cast<int>(kOspfConvRouters); ++from)
+        for (std::size_t l = 0; l < links.size(); ++l)
+            if (links[l].a != from && links[l].b != from) ++expected;
+    CHECK(expected == kRefOspfRoutesIntact.size());
+}
