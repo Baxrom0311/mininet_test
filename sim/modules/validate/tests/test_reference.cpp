@@ -6,14 +6,18 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <algorithm>
+#include <cstdlib>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/reference.hpp"
 
 using namespace netlab;
 using namespace netlab::validate;
+using Catch::Matchers::WithinAbs;
 using Catch::Matchers::WithinRel;
 
 namespace {
@@ -174,6 +178,75 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         CHECK(write_reference(ref) == read_text(path));
     }
     CHECK(analytic_files == 5);
+}
+
+// The same guard for the CAPTURED files, which the test above does not look at. They are the ones
+// that carry the 1:1 claim, they are the ones a hand edit would be invisible in - the writer is
+// canonical, so an edited file no longer round-trips - and they are the ones whose provenance has
+// to say what was run: a captured number with no window, no run count and no run length cannot be
+// checked against the case it is compared with.
+TEST_CASE("the shipped captured reference files are well formed and canonical", "[validate][reference]") {
+    const CaseCatalogue cat = builtin_cases();
+    std::size_t captured_files = 0;
+    for (const auto& c : cat.all()) {
+        auto bundle = load_reference_bundle(reference_root(), c.id);
+        REQUIRE(bundle.has_value());
+        if (!bundle->opnet) continue;
+        ++captured_files;
+        const auto& ref = *bundle->opnet;
+        INFO(c.id);
+        CHECK(ref.case_id == c.id);
+        CHECK(ref.kind == ReferenceKind::Opnet);
+        // Provenance, all three mandatory: which simulated interval the numbers cover, how many
+        // runs are behind them, and the run length - without the last, run_case can only warn
+        // that a window edit since the capture cannot be detected.
+        CHECK_FALSE(ref.meta_value("window").empty());
+        CHECK_FALSE(ref.meta_value("runs").empty());
+        CHECK_FALSE(ref.meta_value("case-duration").empty());
+        CHECK_FALSE(ref.meta_value("command").empty());
+        // and all three must agree with the case, numerically: six decimals is what the writer
+        // prints, so half of the last digit is the tightest claim the file can carry.
+        const auto leading = [](const std::string& s, std::size_t from = 0) {
+            return std::strtod(s.c_str() + from, nullptr);
+        };
+        const std::string win = ref.meta_value("window");
+        const auto dots = win.find("..");
+        REQUIRE(dots != std::string::npos);
+        CHECK_THAT(leading(win), WithinAbs(c.window().start.seconds(), 5e-7));
+        CHECK_THAT(leading(win, dots + 2), WithinAbs(c.window().end.seconds(), 5e-7));
+        CHECK_THAT(leading(ref.meta_value("case-duration")), WithinAbs(c.duration_s, 5e-7));
+        CHECK(std::stoul(ref.meta_value("runs")) == c.seeds.size());
+        // Every captured entry belongs to a statistic of the case that declares a reference-side
+        // pattern, is not derived, and carries one sample per seed of the case's list. A single
+        // replication is refused when the bundle is loaded; this pins the whole list, so a
+        // capture that silently lost a seed is a failure and not a quietly narrower sample.
+        for (const auto& [stat, entry] : ref.entries) {
+            INFO(c.id << " / " << stat);
+            const StatTarget* t = nullptr;
+            for (const auto& s : c.stats)
+                if (s.key.to_string() == stat) t = &s;
+            REQUIRE(t != nullptr);
+            CHECK_FALSE(t->derived);
+            CHECK_FALSE(t->opnet_pattern.empty());
+            CHECK(entry.samples.size() == c.seeds.size());
+            std::vector<std::uint64_t> seeds;
+            for (const auto& [seed, number] : entry.samples) {
+                seeds.push_back(seed);
+                (void)number;
+            }
+            std::sort(seeds.begin(), seeds.end());
+            std::vector<std::uint64_t> want = c.seeds;
+            std::sort(want.begin(), want.end());
+            CHECK(seeds == want);
+        }
+        // The file is exactly what the writer would produce, so a regenerated file diffs to
+        // nothing and a hand edit does not survive review.
+        const auto path = reference_file(reference_root(), c.id, ReferenceKind::Opnet);
+        CHECK(write_reference(ref) == read_text(path));
+    }
+    // eth-coax-bus-csmacd and ospf-convergence, the two cases compared against the reference
+    // simulator so far. Raising this is how a third one announces itself.
+    CHECK(captured_files == 2);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {
