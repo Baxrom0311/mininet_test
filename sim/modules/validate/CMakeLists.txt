@@ -77,7 +77,12 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 #   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9
 #   + rip-convergence 72 + ospf-convergence 8 = 132.
 # aloha-bus-collisions contributes all 12 since its capture of 2026-12-10: four numbers at each of
-# three offered loads, every one of them with a closed form as well as a captured reference.
+# three offered loads, every one of them with a closed form as well as a captured reference, and
+# all twelve PASS - the two simulators are within 0.31 % of each other on every one. That case is
+# in this gate and not in a gate of its own, which is the decision the eth-coax-collisions gate
+# below documents the other side of: a case belongs here when it agrees, and there when it does
+# not. It also does NOT reproduce E-V6 (sim/docs/validation.md section 18), which is why the
+# ethernet gate below can stay a gate on a defect confined to deference.
 # ospf-convergence contributes all 8 since its reference simulator capture of 2026-12-10: its
 # three control-traffic numbers have no closed form (StatTarget::no_closed_form) and were
 # no-reference - 5 of 8 - until opnet.ref existed.
@@ -160,7 +165,8 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 #
 # and MEASURED 2026-12-10 when aloha-bus-collisions grew from 2 statistics to 12: that case alone,
 # 24 seeds x 45 s over three buses of 120 transmit-only stations each, is 148 s with other agents
-# on the machine - it was 2 statistics on one bus before, so the suite should be read as about
+# on the machine and 193 s re-measured the same day with a dozen of them building and running
+# validation at once - it was 2 statistics on one bus before, so the suite should be read as about
 # 720 s now. 407092 events per run of it, which is where the time goes.
 #
 # The figure moves with the other agents' load by a factor of about 1.5, so the number to plan

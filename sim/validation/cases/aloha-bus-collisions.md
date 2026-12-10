@@ -294,9 +294,9 @@ number was looked at, and passes both of the checks `rip-convergence` uses:
 Because it is not arithmetic, the case needs no `seeds_arithmetic_ok` waiver.
 
 24 rather than 12 or 60 is the band arithmetic of section 7 run backwards: at 24 seeds the bands
-that theory asks for are between 0.4% and 2.8%, which is a real claim about every number; at 12
-they would be half as tight again, and 60 would cost 2.5x the VM time for a 1.6x improvement that
-no statistic here needs.
+the measured spreads ask for are between **0.34% and 2.72%**, which is a real claim about every
+number; at 12 they would be half as tight again, and 60 would cost 2.5x the VM time for a 1.6x
+improvement that no statistic here needs.
 
 ## 7. The bands, each one re-derived from the measured spread
 
@@ -324,7 +324,10 @@ bands are fixed before any verdict exists; what follows is the arithmetic, with 
 | | accepted packets / bits | 1.3786 % | 1.0783 % | 0.3573 % | 1.7863 % | **1.79 %** | 2.8 % |
 
 Every band is the rule's own value rounded **up** to two decimal places, so no declared band is
-ever below the measurement that produced it. The accepted packets and the accepted bits are one
+ever below the measurement that produced it. Re-run against the shipped bands the twelve read
+`|difference| / se(difference)` between 0.025 and 0.956 and every TOST clears with `p <= 1e-4`;
+the per-run spreads are bit-identical between runs, as they have to be for a deterministic model on
+a fixed seed list, so the rule is self-consistent rather than re-fitted each time. The accepted packets and the accepted bits are one
 series scaled by 1024, so they have one relative spread and one band.
 
 **Ten of the twelve are tighter than before, one is unchanged, and one is wider.** The case first
