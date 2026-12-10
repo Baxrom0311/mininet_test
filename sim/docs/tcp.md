@@ -260,6 +260,19 @@ heading is an item a reader of the list never sees, which is how 15 went unnotic
    server's FIN is the last frame of a 4.8 s transmit queue, so the client's FIN arrives before
    the acknowledgement of the server's.
 
+   **One companion rule, and an open reachability question.** The same procedure in the reference
+   also puts the FIN on a segment that REACHES the FIN's sequence number - zero length offered at
+   SND.FIN_SEQ exactly, or the last data segment when `Send FIN with Data` is enabled. On our
+   side that half lives in the callers (`send_data` with `with_fin`, `send_fin_segment`), because
+   they own the send sequence variables the piggyback moves, and the two agree for every path we
+   can produce: when the close path is ready to send the FIN, it sends it, so no zero-length
+   segment is ever offered at SND.FIN_SEQ in between. What is NOT settled is whether some path
+   can offer one there - a pure acknowledgement emitted after the application's CLOSE but before
+   the FIN leaves - in which case the reference would turn it into the FIN and we would not. It
+   is unreachable in every scenario the module's tests and the validation case produce, and it is
+   recorded here rather than guessed at: the honest next step is the lossy case, where the close
+   overlaps retransmission.
+
 ## Determinism
 
 `collect_data` finds the packets a segment carries by binary search over the append-ordered send
