@@ -568,3 +568,10 @@ Said as plainly as what is.
     and is never computed, as in the reference.
 16. **Weighted round robin is per-cell, not per-bit.** A VC's weight counts cells, which for
     fixed-size cells is the same thing; there is no deficit accounting and no WFQ.
+17. **Only two of the nine UPC schemes are exercised end to end.** The bucket pairing of all nine
+    - which bucket is bucket 1, which is bucket 2, whether the CLP=0 bucket or the aggregate is
+    consulted, and in which order - was transcribed from reading the reference's scheme table,
+    not measured against it. The CBR scheme (one bucket, discard) and VBR1 (peak discards,
+    sustained tags) are tested through a running switch; the other seven are exercised only by
+    the unit tests of the buckets they are built from. If a scenario depends on CBR0, CBR0TAG,
+    VBR2, VBR3, ABR or UBR1 specifically, check the pairing before trusting the numbers.
