@@ -670,7 +670,7 @@ and `clang++` 21.1.8, and the full `ctest` suite was run in each. All three are 
 |---|---|---|---|
 | GCC + ASan/UBSan | **30 of 30 passed, 0 failed** | 236 s | 1 575 s |
 | Clang + ASan/UBSan | **30 of 30 passed, 0 failed** | 128 s | 1 343 s |
-| GCC + ThreadSanitizer (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`) | **29 of 29 passed, 0 failed, no data race reported anywhere** | 237 s | 1 971 s |
+| GCC + ThreadSanitizer (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`) | **29 of 29 passed, 0 failed, no data race reported anywhere** | 237 s | 1 755 s |
 
 The ThreadSanitizer run excludes one test, `netlab_validate_case_eth_coax_collisions`, and the
 reason is cost rather than a failure: that ethernet validation gate takes 768 s unsanitized and
@@ -681,7 +681,10 @@ which is what closes open item 18.
 
 `netlab_atm_tests` grew from 78 s to 236 s under GCC with ASan and UBSan, all of it the
 determinism work in section 13.1. The module's suite is 85 test cases and 3 571 assertions; the
-hidden `[.cost]` and `[.wide]` tests are additional and run on request.
+hidden `[.cost]` and `[.wide]` tests are additional and run on request. The module's own suite
+was run again at the final commit of the review in all three configurations - 85 cases and 3 571
+assertions passing under GCC with ASan and UBSan, under Clang with ASan and UBSan, and under
+ThreadSanitizer with no race.
 
 ## 15. Confirmed against the real install
 
