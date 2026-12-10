@@ -730,9 +730,11 @@ ValidationCase tcp_transfer() {
                "`events * ulp(duration)` = 8546 * ulp(15 s) = 1.5e-11 s of drift over the run; 1e-10 s covers "
                "that with 6.5x. It is still 1.2e8 times smaller than one segment time on this link (12.056 ms), "
                "2.5e8 times smaller than one propagation delay and 1e4 times smaller than one BIT of frame size "
-               "(1 us at this rate), "
-               "so it accepts the arithmetic and refuses every modelling difference this case could produce. " +
-                   kBandNote),
+               "(1 us at this rate), so it accepts the arithmetic and refuses every modelling difference this "
+               "case could produce. OUR side is deterministic over the ten seeds and so is every count and sum of "
+               "theirs, but THIS quantity carries a spread on their side - 5.1e-16 s of standard deviation, which "
+               "is their clock and not their model - so this one verdict takes the TOST branch rather than the "
+               "exact |d| <= Delta branch. The band is still sized from the arithmetic and not from that spread."),
         target("client.app", std::string(kRespTimeStat), Reduction::Mean, "transfer response time", "sec",
                EquivalenceBand{.absolute = 1e-5},
                "...client.Client Ftp.Download Response Time (sec) <FTP traffic / File Transfer (custom)>",
