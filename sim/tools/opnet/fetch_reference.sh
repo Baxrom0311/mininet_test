@@ -295,7 +295,7 @@ if [ "$NETLAB_DRY_RUN" = "1" ]; then
   nl_vm "$clean_cmd" 60
   printf 'OUT> %s\n' "$out_file"
   printf 'HEADER>\n'
-  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window" "$sim_attrs"
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window" "$sim_attrs" "$duration"
   exit 0
 fi
 
@@ -340,7 +340,7 @@ done
 
 mkdir -p "$(dirname -- "$out_file")" || nl_die "cannot create the output directory for $out_file"
 {
-  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window" "$sim_attrs"
+  nl_stage_header "$conv_tool" "$mode" "$format" "$net_name" "$seed" "$conv_cmd" "$selection" "$stage_window" "$sim_attrs" "$duration"
   # Strip the carriage returns the VM adds; keep everything else byte for byte. Several
   # single-statistic exports concatenate into exactly the layout of one multi-statistic export.
   i=1

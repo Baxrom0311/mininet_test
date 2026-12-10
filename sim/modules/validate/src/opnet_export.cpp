@@ -276,6 +276,12 @@ Result<ExportHeader> parse_export_header(std::string_view text) {
             h.window_start = *a;
             h.window_end = *b;
             h.has_window = true;
+        } else if (key == "duration") {
+            const auto d = to_double(val);
+            if (!d) return perr(i + 1, "duration '" + val + "' is not a number of seconds");
+            if (!(*d > 0.0)) return perr(i + 1, "duration must be positive, got '" + val + "'");
+            h.duration = *d;
+            h.has_duration = true;
         } else if (key == "net_name") {
             h.net_name = val;
         } else if (key == "command") {
@@ -617,6 +623,14 @@ std::string seconds(double v) {
 Result<void> check_export_window(const ExportHeader& h, const Window& w) {
     constexpr double kTol = 1e-9;
     const double ws = w.start.seconds(), we = w.end.seconds();
+    // A run that ended before the window closes left the rest of the window empty, and nothing in
+    // the numbers says so: the samples that should be there are simply absent, so every reduction
+    // happily reduces a truncated series. The declared run duration is the only witness.
+    if (h.has_duration && h.duration < we - kTol)
+        return fail(Errc::InvalidArgument, "the run was given -duration " + seconds(h.duration) +
+                                               " s, which ends before the measurement window closes at " +
+                                               seconds(we) + " s: the window would be reduced over a run that "
+                                               "never reached its end");
     if (h.mode == ExportMode::VectorData) {
         // The series is reduced over the window here, so an unclipped export is fine; an export
         // clipped to *less* than the window is not.
@@ -695,6 +709,17 @@ Result<double> header_value(const VectorHeaderRow& row, Reduction r, const std::
 
 }  // namespace
 
+Result<void> check_export_run_duration(const ExportHeader& h, double case_duration_s) {
+    if (!h.has_duration) return {};
+    constexpr double kTol = 1e-9;
+    if (std::fabs(h.duration - case_duration_s) <= kTol) return {};
+    return fail(Errc::InvalidArgument,
+                "the run was given -duration " + seconds(h.duration) + " s, the case runs to " +
+                    seconds(case_duration_s) +
+                    " s: a reference run of a different length is a different experiment, and the "
+                    "numbers cannot say which one they came from");
+}
+
 Result<ReferenceSet> build_reference(const std::string& case_id, const std::vector<ExportDocument>& docs,
                                      const std::vector<StatMapping>& mappings, const Window& w) {
     if (docs.empty()) return fail(Errc::InvalidArgument, "no export documents given");
@@ -741,12 +766,27 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
     if (docs.front().header.has_window)
         out.meta.emplace_back("export-window", seconds(docs.front().header.window_start) + ".." +
                                                    seconds(docs.front().header.window_end) + " s");
+    if (docs.front().header.has_duration)
+        out.meta.emplace_back("run-duration", seconds(docs.front().header.duration) + " s (-duration of every run)");
     if (!docs.front().header.date.empty()) out.meta.emplace_back("exported", docs.front().header.date);
     if (!docs.front().header.command.empty()) out.meta.emplace_back("command", docs.front().header.command);
 
     for (const auto& doc : docs) {
         if (auto r = check_export_window(doc.header, w); !r)
             return fail(r.error().code, "seed " + std::to_string(doc.header.seed) + ": " + r.error().message);
+        // Every run of one reference set must be the same length: a set mixing a 240 s run with a
+        // 240.005 s one is two different experiments averaged together.
+        if (doc.header.has_duration != docs.front().header.has_duration ||
+            (doc.header.has_duration && std::fabs(doc.header.duration - docs.front().header.duration) > 1e-9))
+            return fail(Errc::InvalidArgument,
+                        "seed " + std::to_string(doc.header.seed) + ": this run declares " +
+                            (doc.header.has_duration ? "-duration " + seconds(doc.header.duration) + " s"
+                                                     : std::string("no run duration")) +
+                            " where seed " + std::to_string(docs.front().header.seed) + " declares " +
+                            (docs.front().header.has_duration
+                                 ? "-duration " + seconds(docs.front().header.duration) + " s"
+                                 : std::string("none")) +
+                            ": the runs of one reference set must all be the same length");
         for (const auto& m : mappings) {
             const std::string key = m.key.to_string();
             std::size_t matches = 0;

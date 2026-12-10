@@ -147,3 +147,121 @@ TEST_CASE("ospf-convergence: nothing in this topology ties", "[validate][ospf]")
         }
     }
 }
+
+// ---- the reference side's own addresses and costs, read off its exported routing tables --------
+//
+// The case claims that a prefix NAMES THE SAME NETWORK on both sides, and that the eight
+// OSPF-learned costs in the reference's exported tables agree with this case's Dijkstra. Both
+// claims are about the address map, and the map is not derivable: the reference auto-addresses,
+// and it does NOT number the subnets in link order. So the map below is quoted from the
+// measurement (the `Direct` rows of the reference's exported tables, keyed by outgoing interface,
+// identical in all ten runs) and this test is what keeps our own literals equal to it. Written out
+// by hand on purpose: a test that read the same table the runner reads would prove nothing.
+//
+// Provenance of every number here: sim/validation/cases/ospf-convergence.md, sections "Addresses"
+// and "The converged routing tables, read off the reference side".
+namespace {
+
+struct RefDirect {
+    int router;           // 0..3
+    int iface;            // our interface index on that router; the export calls it IF(4 + i)
+    const char* network;  // the /24 the reference gave the link
+    const char* address;  // the address the reference gave this interface
+};
+
+constexpr std::array<RefDirect, 10> kRefDirect = {{
+    {0, 0, "192.0.0.0", "192.0.0.1"},
+    {0, 1, "192.0.1.0", "192.0.1.1"},
+    {0, 2, "192.0.2.0", "192.0.2.1"},
+    {1, 0, "192.0.0.0", "192.0.0.2"},
+    {1, 1, "192.0.3.0", "192.0.3.1"},
+    {2, 0, "192.0.3.0", "192.0.3.2"},
+    {2, 1, "192.0.4.0", "192.0.4.1"},
+    {2, 2, "192.0.2.0", "192.0.2.2"},
+    {3, 0, "192.0.4.0", "192.0.4.2"},
+    {3, 1, "192.0.1.0", "192.0.1.2"},
+}};
+
+// The eight OSPF-learned rows of the reference's tables after the failure, keyed BY PREFIX -
+// which is how a reader would re-do the comparison, and the keying that caught our own literals
+// naming different links from the reference's.
+struct RefOspfRoute {
+    int router;
+    const char* network;
+    int metric;
+};
+constexpr std::array<RefOspfRoute, 8> kRefOspfRoutes = {{
+    {0, "192.0.4.0", 60},
+    {1, "192.0.1.0", 60},
+    {1, "192.0.2.0", 50},
+    {1, "192.0.4.0", 70},
+    {2, "192.0.0.0", 50},
+    {2, "192.0.1.0", 70},
+    {3, "192.0.0.0", 60},
+    {3, "192.0.2.0", 60},
+}};
+
+// The prefix of the failed link, absent from every router's table in every run.
+constexpr const char* kWithdrawnNetwork = "192.0.3.0";
+
+}  // namespace
+
+TEST_CASE("ospf-convergence: our interface addresses are the reference's own, interface by interface",
+          "[validate][ospf]") {
+    const auto links = ospf_conv_links();
+    for (const RefDirect& d : kRefDirect) {
+        INFO("r" << d.router + 1 << " IF" << d.iface << " should be " << d.address << " on " << d.network);
+        const OspfConvLink* found = nullptr;
+        const char* ours = nullptr;
+        for (const OspfConvLink& l : links) {
+            if (l.a == d.router && l.a_if == d.iface) {
+                found = &l;
+                ours = l.a_address;
+            }
+            if (l.b == d.router && l.b_if == d.iface) {
+                found = &l;
+                ours = l.b_address;
+            }
+        }
+        REQUIRE(found != nullptr);
+        CHECK(std::string(found->network) == d.network);
+        CHECK(std::string(ours) == d.address);
+    }
+    // ... and no interface of ours is left over: those ten rows are the whole network.
+    CHECK(2 * links.size() == kRefDirect.size());
+}
+
+TEST_CASE("ospf-convergence: the reference's eight OSPF costs, matched by prefix", "[validate][ospf]") {
+    const auto links = ospf_conv_links();
+    const std::array<std::size_t, 1> removed = {kOspfConvFailedLink};
+    const auto network_index = [&](const char* net) {
+        for (std::size_t l = 0; l < links.size(); ++l)
+            if (std::string(links[l].network) == net) return l;
+        return links.size();
+    };
+    // The failed link really is the one whose prefix the reference withdrew.
+    REQUIRE(network_index(kWithdrawnNetwork) == kOspfConvFailedLink);
+    for (const RefOspfRoute& r : kRefOspfRoutes) {
+        const std::size_t l = network_index(r.network);
+        INFO("r" << r.router + 1 << " -> " << r.network << " ("
+                 << (l < links.size() ? links[l].name : "no such prefix") << ") should cost " << r.metric);
+        REQUIRE(l < links.size());
+        const std::vector<int> costs = ospf_conv_costs(r.router, kRefBw, removed);
+        REQUIRE(costs.size() == kOspfConvLinks);
+        CHECK(costs[l] == r.metric);
+    }
+    // Every router: exactly the remote prefixes the reference lists and no others. A prefix the
+    // reference reaches and we do not (or the other way round) would otherwise hide behind the
+    // eight rows that do agree.
+    for (int from = 0; from < static_cast<int>(kOspfConvRouters); ++from) {
+        const std::vector<int> costs = ospf_conv_costs(from, kRefBw, removed);
+        for (std::size_t l = 0; l < links.size(); ++l) {
+            const bool ours_has = costs[l] >= 0 && links[l].a != from && links[l].b != from;
+            bool ref_has = false;
+            for (const RefOspfRoute& r : kRefOspfRoutes)
+                if (r.router == from && std::string(r.network) == links[l].network) ref_has = true;
+            INFO("r" << from + 1 << " prefix " << links[l].network << " (" << links[l].name << ")");
+            CHECK(ours_has == ref_has);
+        }
+    }
+}

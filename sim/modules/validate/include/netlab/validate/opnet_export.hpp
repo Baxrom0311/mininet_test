@@ -76,6 +76,12 @@ struct ExportHeader {
     // the export itself was clipped to that window; this is where that is recorded.
     double window_start = 0, window_end = 0;
     bool has_window = false;
+    // The `-duration` the run that produced this export was given, in seconds. A run shorter than
+    // the case's duration fills only part of the measurement window and nothing in the numbers
+    // says so - the missing samples are simply absent - so this is the only place the shortfall
+    // can be caught. Written by nl_stage_header; older staging files do not carry it.
+    double duration = 0;
+    bool has_duration = false;
     std::vector<std::pair<std::string, std::string>> extra;
 };
 
@@ -146,6 +152,18 @@ bool pattern_selects_everything(std::string_view pattern);
 // Applied to reference series only; our own sample instants are exact and are taken literally.
 // See sim/docs/validation.md section 6, "The window edge".
 inline constexpr SimTime kReferenceEdgeTolerance = SimTime::from_ns(1);
+
+// Checks a staging file's declared run length against the case's own `duration_s`.
+//
+// This is the one audit the numbers themselves cannot carry. A reference run given a shorter
+// `-duration` than the case's produces a staging file that parses, reduces and compares exactly
+// like a good one: the samples past the run's end are missing, not marked, so every reduction and
+// every statistical test is computed over a window that was only partly filled. A longer run is
+// equally wrong for a case whose window closes at the run's end, because the extra samples are
+// then inside the window. `has_duration` is false for staging files written before
+// `nl_stage_header` recorded the duration; those are accepted and the caller says so, because the
+// alternative is to refuse a capture that is already in use.
+Result<void> check_export_run_duration(const ExportHeader& h, double case_duration_s);
 
 // Folds a set of staging documents (one per seed) into a reference set.
 //

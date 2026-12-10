@@ -524,11 +524,25 @@ int cmd_parse_export(const std::vector<std::string>& args) {
         }
     }
     std::vector<ExportDocument> docs;
+    std::size_t without_duration = 0;
     for (const auto& f : files) {
         auto d = load_export(f);
         if (!d) return die(d.error());
+        if (c != nullptr) {
+            // The run length is part of the case, and a staging file is the only place it is
+            // recorded: a capture made at the wrong -duration reduces and compares like a good
+            // one. See check_export_run_duration.
+            if (auto r = check_export_run_duration(d->header, c->duration_s); !r)
+                return die(Error{r.error().code, f.string() + ": " + r.error().message});
+            if (!d->header.has_duration) ++without_duration;
+        }
         docs.push_back(std::move(*d));
     }
+    if (without_duration > 0)
+        std::fprintf(stderr,
+                     "netlab-validate: warning: %zu of %zu staging files declare no '#@duration', so the run length "
+                     "they were produced at cannot be checked against the case's %g s\n",
+                     without_duration, files.size(), c->duration_s);
     auto ref = build_reference(out_case, docs, mappings, window);
     if (!ref) return die(ref.error());
     if (c != nullptr) {

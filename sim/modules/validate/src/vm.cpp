@@ -342,6 +342,10 @@ Result<fs::path> capture_reference(const ValidationCase& c, const fs::path& refe
     for (const auto& f : *files) {
         auto d = load_export(f);
         if (!d) return std::unexpected(d.error());
+        // The staging file this very function just wrote says what `-duration` the run was given;
+        // checking it here catches a drift between the runner's command line and the case.
+        if (auto r = check_export_run_duration(d->header, c.duration_s); !r)
+            return fail(r.error().code, f.string() + ": " + r.error().message);
         docs.push_back(std::move(*d));
     }
     auto ref = build_reference(c.id, docs, mappings, c.window());

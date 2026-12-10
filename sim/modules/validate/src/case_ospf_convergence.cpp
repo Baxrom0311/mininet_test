@@ -24,13 +24,20 @@ namespace pr = netlab::process;
 // The five links, with the addresses the reference simulator's own auto-addressing gave each
 // interface. We do NOT auto-address: the reference is the oracle for the addresses and our side
 // is configured with the same ones, so that "the cost to prefix X" names the same prefix on both
-// sides. See sim/validation/cases/ospf-convergence.md ("Addresses").
+// sides.
+//
+// READ OFF the reference's own exported routing tables (the `Direct` rows, keyed by outgoing
+// interface) and NOT guessed; the measurement and the earlier mistake are in
+// sim/validation/cases/ospf-convergence.md ("Addresses"). The subnets are NOT numbered in link
+// order: l12 is 192.0.0.0, l41 is 192.0.1.0, l13 is 192.0.2.0, l23 is 192.0.3.0 and l34 is
+// 192.0.4.0, which is the order the reference's addressing visits the links in and nothing we
+// control. Within a subnet the lower-numbered router holds .1.
 constexpr std::array<OspfConvLink, kOspfConvLinks> kLinks = {{
-    {"l12", 0, 1, 0, 0, 1.0e7, "192.0.1.0", "192.0.1.1", "192.0.1.2"},
-    {"l23", 1, 2, 1, 0, 6.25e6, "192.0.2.0", "192.0.2.1", "192.0.2.2"},
-    {"l34", 2, 3, 1, 0, 5.0e6, "192.0.3.0", "192.0.3.1", "192.0.3.2"},
-    {"l41", 3, 0, 1, 1, 2.0e6, "192.0.4.0", "192.0.4.1", "192.0.4.2"},
-    {"l13", 0, 2, 2, 2, 2.5e6, "192.0.5.0", "192.0.5.1", "192.0.5.2"},
+    {"l12", 0, 1, 0, 0, 1.0e7, "192.0.0.0", "192.0.0.1", "192.0.0.2"},
+    {"l23", 1, 2, 1, 0, 6.25e6, "192.0.3.0", "192.0.3.1", "192.0.3.2"},
+    {"l34", 2, 3, 1, 0, 5.0e6, "192.0.4.0", "192.0.4.1", "192.0.4.2"},
+    {"l41", 3, 0, 1, 1, 2.0e6, "192.0.1.0", "192.0.1.2", "192.0.1.1"},
+    {"l13", 0, 2, 2, 2, 2.5e6, "192.0.2.0", "192.0.2.1", "192.0.2.2"},
 }};
 
 constexpr const char* kRouterNames[kOspfConvRouters] = {"r1", "r2", "r3", "r4"};
@@ -227,8 +234,9 @@ Result<RunOutcome> run_ospf_convergence(const RunRequest& rq) {
         (void)net.add_stream(h.ip, h.encap, pr::StreamAttrs{0, 1, SimTime{}, pr::IntrptMethod::Scheduled});
     }
 
-    // IP: one interface per link end, addressed as the reference addressed it, with the link's
-    // own rate as the interface speed - which is where the OSPF auto cost comes from.
+    // IP: one interface per link end, carrying the address the reference's own export shows on
+    // that interface (kLinks), with the link's own rate as the interface speed - which is where
+    // the OSPF auto cost comes from.
     for (std::size_t i = 0; i < kOspfConvRouters; ++i) {
         ip::NodeIpConfig cfg;
         cfg.gateway = true;

@@ -11,8 +11,9 @@ meta window 60.005000..240.005000 s
 meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
 meta runs 10
 meta selection probe=NLOSPF-conv4
-meta exported 2026-12-10T08:50:29Z
-meta command one op_cvov -vector_data invocation per pattern of result set NLOSPF_s17001; see nlospf_capture.sh
+meta run-duration 240.005 s (-duration of every run)
+meta exported 2026-12-10T10:44:43Z
+meta command one op_cvov -vector_data invocation per pattern of result set NLOSPFF_s1; see nlospff_capture.sh
 meta derived-by netlab-validate parse-export --case ospf-convergence
 meta statistic-selection probe NLOSPF-conv4
 meta case-duration 240.005000 s

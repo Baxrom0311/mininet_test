@@ -587,3 +587,100 @@ TEST_CASE("every format letter our export scripts pin has an attested label", "[
     INFO(bad.error().message);
     CHECK(bad.error().message.find("'Annotation'") != std::string::npos);
 }
+
+TEST_CASE("a staging file declares the run length it came from, and a wrong one is refused",
+          "[validate][export]") {
+    // The one audit the numbers cannot carry. A reference run given a shorter -duration than the
+    // case's fills only part of the measurement window: the samples past the run's end are
+    // absent, not marked, so the series parses, reduces and compares exactly like a complete one.
+    // This is what `#@duration` and check_export_run_duration exist for; the ospf-convergence
+    // capture of 2026-12-10 is the case that showed the gap (its notes quoted `-duration 240`
+    // for a window closing at 240.005 s, and nothing would have noticed).
+    const std::string head =
+        "#!netlab-opnet-export 1\n"
+        "#@tool     op_cvov\n"
+        "#@mode     vector_data\n"
+        "#@format   HOS#\n"
+        "#@net_name NL-x\n"
+        "#@seed     7\n"
+        "#@duration 240.005\n"
+        "#@command  op_cvov ...\n"
+        "# body follows\n"
+        "\n"
+        "Hierarchical name\tnet.r1.ospf.OSPF.Traffic Sent (bits/sec)\n"
+        "Object\tospf of net.r1\n"
+        "Statistic\tOSPF.Traffic Sent (bits/sec)\n"
+        "Number of values\t4\n"
+        "Sim time\tValue\n"
+        "70\t384\n"
+        "70\t0\n"
+        "230\t384\n"
+        "230\t0\n";
+    auto doc = parse_export(head);
+    REQUIRE(doc.has_value());
+    REQUIRE(doc->header.has_duration);
+    CHECK(doc->header.duration == 240.005);
+
+    SECTION("the declared duration must be the case's own") {
+        CHECK(check_export_run_duration(doc->header, 240.005).has_value());
+        auto r = check_export_run_duration(doc->header, 240.0);
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("-duration") != std::string::npos);
+        // ... in both directions: a longer run puts samples the case never asked for inside a
+        // window that closes at the run's end.
+        CHECK_FALSE(check_export_run_duration(doc->header, 300.0).has_value());
+    }
+    SECTION("a staging file from before the field existed is accepted, not guessed at") {
+        ExportHeader old = doc->header;
+        old.has_duration = false;
+        CHECK(check_export_run_duration(old, 240.0).has_value());
+    }
+    SECTION("build_reference refuses a run that ends before the window closes") {
+        const std::vector<StatMapping> m{
+            {"...OSPF.Traffic Sent (bits/sec)", StatKey{"r1.ospf", "sent", Reduction::Sum}}};
+        std::vector<ExportDocument> two{*doc, *doc};
+        two[1].header.seed = 8;
+        CHECK(build_reference("x", two, m, win(60.005, 240.005)).has_value());
+        for (auto& d : two) d.header.duration = 240.0;
+        auto r = build_reference("x", two, m, win(60.005, 240.005));
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("never reached its end") != std::string::npos);
+    }
+    SECTION("the runs of one reference set must all be the same length") {
+        const std::vector<StatMapping> m{
+            {"...OSPF.Traffic Sent (bits/sec)", StatKey{"r1.ospf", "sent", Reduction::Sum}}};
+        std::vector<ExportDocument> two{*doc, *doc};
+        two[1].header.seed = 8;
+        two[1].header.duration = 480.005;
+        auto r = build_reference("x", two, m, win(60.005, 240.005));
+        REQUIRE_FALSE(r.has_value());
+        INFO(r.error().message);
+        CHECK(r.error().message.find("same length") != std::string::npos);
+        // ... and one run that declares nothing beside one that does is the same defect.
+        two[1].header.duration = 240.005;
+        two[1].header.has_duration = false;
+        CHECK_FALSE(build_reference("x", two, m, win(60.005, 240.005)).has_value());
+    }
+    SECTION("the declared run length reaches the reference file as provenance") {
+        const std::vector<StatMapping> m{
+            {"...OSPF.Traffic Sent (bits/sec)", StatKey{"r1.ospf", "sent", Reduction::Sum}}};
+        std::vector<ExportDocument> two{*doc, *doc};
+        two[1].header.seed = 8;
+        auto r = build_reference("x", two, m, win(60.005, 240.005));
+        REQUIRE(r.has_value());
+        CHECK(r->meta_value("run-duration").find("240.005 s") == 0);
+    }
+    SECTION("a duration that is not a positive number is a named parse error") {
+        std::string bad = head;
+        bad.replace(bad.find("240.005"), 7, "later");
+        auto d = parse_export(bad);
+        REQUIRE_FALSE(d.has_value());
+        INFO(d.error().message);
+        CHECK(d.error().message.find("duration") != std::string::npos);
+        std::string neg = head;
+        neg.replace(neg.find("240.005"), 7, "-1.0");
+        CHECK_FALSE(parse_export(neg).has_value());
+    }
+}
