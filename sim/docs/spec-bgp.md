@@ -2871,6 +2871,14 @@ model limitation in `sim/docs/bgp.md`.
 The metric part propagates with `BGPC_REDIST_ROUTE_PEER_ID` (−2): the scan feeds its routes in
 exactly as redistribution does, on the grounds that it is a narrower case of the same thing.
 
+The early-out is `ip_rte_table_ptr->last_update_time >= op_sim_time() - scan_period`, and it guards
+**both** halves of the body, the metric collection and the neighbour revival. A port must feed it
+the real quantity: with it hard-wired to "changed" a quiet network re-reads every `network` route's
+IGP metric every period and keeps reviving Idle sessions, which is protocol-visible -- a session
+that fell to `IDLE` on a hold-timer expiry, with the link and the route table untouched, is revived
+on the very next pass instead of waiting for a period in which IP's table actually changed. A node
+with no route table at all has no such time to compare, and the body runs.
+
 The scan period comes from a per-node attribute; `BGPC_TIMER_SCAN_NOT_USED` = −1 is the "Not Used"
 symbol-map value. The scan is disabled entirely in simulation-efficiency mode. **VERIFIED**
 `[bgp.c]`.

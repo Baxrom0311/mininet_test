@@ -249,6 +249,10 @@ struct LocalSystemInfo {
     // 9.9: is this next hop resolvable at all? Defaults to "yes" when unset, which is what a
     // unit test without a FIB wants.
     std::function<bool(const Addr&)> next_hop_reachable;
+    // 12.4: the IP route table's `last_update_time`, which is what the periodic scan's early-out
+    // compares against. Unset means "there is no FIB at all" -- a unit test or a node with no
+    // `RouteApi` -- and the scan then behaves as if the table had just changed, so its body runs.
+    std::function<SimTime()> fib_last_update;
     // 14.5: `bgp_update_ip_tables`. add/update/delete exactly as 9.7 decides them.
     struct IpUpdate {
         RteEntryPtr old_rte;

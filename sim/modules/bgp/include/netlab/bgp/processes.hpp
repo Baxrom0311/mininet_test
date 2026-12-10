@@ -92,6 +92,9 @@ struct SpeakerRuntime {
     std::size_t children_created = 0;
     std::size_t children_destroyed = 0;
     std::size_t scan_passes = 0;
+    // 12.4: how many of those passes got past the "the FIB changed within one scan period"
+    // early-out and actually walked the `network` routes and the neighbour list.
+    std::size_t scan_bodies = 0;
     std::size_t convergence_events = 0;
     std::size_t half_closed_drops = 0;
 };
@@ -174,6 +177,8 @@ private:
     // 12.4: the scan reschedules itself every period, unconditionally.
     void rearm_scan(double period);
     void run_scan(double period);
+    // 12.4: the scan's early-out -- "the IP route table's last update is within one scan period".
+    bool fib_changed_recently(double period) const;
     void install_route(const LocalSystemInfo::IpUpdate& u);
     // 3.8: on the first node failure, the peer-learned part of the Loc-RIB goes, IP included.
     void node_failure_ribs_purge();

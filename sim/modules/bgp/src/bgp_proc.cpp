@@ -211,6 +211,7 @@ void Bgp::init_exit() {
                 const netaddr::Ipv4Address v4 = a.family == AddrFamily::Ipv6 ? a.embedded_v4() : a.v4;
                 return rt->route_api.fib().match(v4) != nullptr;
             };
+            rt->local.fib_last_update = [rt] { return rt->route_api.fib().last_update(); };
             rt_->route_api.subscribe_events(module_);
         }
     }
@@ -408,14 +409,28 @@ void Bgp::rearm_scan(double period) {
                       .value_or(Evhandle{});
 }
 
+// 12.4: the early-out. The reference compares the IP route table's `last_update_time` with
+// `now - scan_period`, so a quiet network costs one comparison per period: nothing is re-read and
+// no session is revived in a period in which IP's table did not change. A node with no route
+// table at all -- the unit-test harness, or a `BgpSetup` without `use_route_api` -- has no such
+// time to compare, and the body runs.
+bool Bgp::fib_changed_recently(double period) const {
+    if (rt_ == nullptr || !rt_->local.fib_last_update) return true;
+    const SimTime now = op_sim_time().value_or(SimTime{});
+    const SimTime window = SimTime::from_seconds(period);
+    if (now <= window) return true;
+    return rt_->local.fib_last_update() >= now - window;
+}
+
 // 12.4: one pass of the scan. It runs inside its own procedure interrupt, so a child it revives
 // sees that interrupt (type Procedure, code BGPC_SCAN_NEIGHBOR_DOWN) and reads it as RECOVERY.
 void Bgp::run_scan(double period) {
     if (rt_ == nullptr) return;
     LocalSystemInfo& local = rt_->local;
     ++rt_->scan_passes;
-    const ScanResult r = periodic_scan(local, /*fib_changed_recently=*/true,
-                                       rt_->state == SpeakerState::NodeFailure);
+    const bool changed = fib_changed_recently(period);
+    if (changed) ++rt_->scan_bodies;
+    const ScanResult r = periodic_scan(local, changed, rt_->state == SpeakerState::NodeFailure);
     // The changed-metric routes go to every established neighbour with the REDISTRIBUTED peer
     // id, i.e. they are fed in exactly as a redistributed route is (12.4).
     const std::size_t n = local.new_rte_list.size();

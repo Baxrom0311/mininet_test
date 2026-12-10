@@ -832,3 +832,44 @@ TEST_CASE("3.8 a second failure cancels the pending recovery wait and keeps the 
     CHECK(r1->state == SpeakerState::Active);
     CHECK(net.net().errors().empty());
 }
+
+TEST_CASE("12.4 a quiet FIB means the scan does nothing at all") {
+    // The scan's early-out is "the IP route table's last update is within one scan period". The
+    // guard has to come from the real quantity: with it hard-wired to "changed", every period
+    // re-reads every `network` route's IGP metric and revives every Idle, locally initiated
+    // session, which is observable -- it decides when a session that fell to Idle on a hold-timer
+    // expiry comes back, with no route-table change anywhere.
+    BgpNet net;
+    BgpSetup s = speaker_setup(65001, {"192.168.0.0/16"});
+    s.config.router.start_time = 1.0;
+    s.config.router.scan_time = 20.0;
+    // A neighbour nothing answers for, so its child ends up Idle and the scan is the thing that
+    // could revive it.
+    s.config.neighbors.push_back(peer_row("10.0.0.9", 65009));
+    net.add("r1", "10.0.0.1", std::move(s));
+    net.wake_all();
+    REQUIRE(net.run(130.0, /*final=*/false));
+    SpeakerRuntime* r1 = net.speaker("r1");
+    REQUIRE(r1 != nullptr);
+    // With no FIB attached the body runs every period, which is what a node with no route table
+    // does in the reference too (its `last_update_time` is the table's, and there is no table).
+    REQUIRE(r1->scan_passes >= 6);
+    CHECK(r1->scan_bodies == r1->scan_passes);
+
+    // Now give the speaker a route table whose last update is in the distant past. Every later
+    // pass must take the early-out.
+    r1->local.fib_last_update = [] { return SimTime::from_seconds(5.0); };
+    const std::size_t passes_before = r1->scan_passes;
+    const std::size_t bodies_before = r1->scan_bodies;
+    REQUIRE(net.run(300.0, false));
+    CHECK(r1->scan_passes > passes_before);  // it still reschedules itself unconditionally
+    CHECK(r1->scan_bodies == bodies_before);
+
+    // A table that changed inside the last period puts the body back.
+    r1->local.fib_last_update = [&net] { return net.net().now(); };
+    const std::size_t passes_quiet = r1->scan_passes;
+    REQUIRE(net.run(400.0));
+    CHECK(r1->scan_bodies > bodies_before);
+    CHECK(r1->scan_passes > passes_quiet);
+    CHECK(net.net().errors().empty());
+}
