@@ -482,14 +482,14 @@ covers `[4.98289, 30]` s in seed 1, one sample wider at the lower edge. The esti
 arithmetic on both sides - a sum of per-frame samples, or their unweighted mean - which is the point
 of comparing a rate as a window sum rather than as a converter-side rate. The one real defect here
 is the element count, quantified in section 5: `sum` is biased up by one mean sample on the
-reference side, by between 0.014 % and 0.51 % depending on the statistic, and no verdict moves.
+reference side, by between 0.014 % and 1.03 % depending on the statistic, and no verdict moves.
 
 ### 10.4 Was the reference capture parsed correctly?
 
 **Re-derived from the real simulator, not from the file.** Seed 1 of `NLCOL-load2` was re-run on
-the reference simulator during the audit (3,325,353 events, 0.25 s) and exported twice: the same
-summary the capture used, and the raw sample series of the probed station's `Load (bits/sec)`
-clipped to the same window. Results:
+the reference simulator during the audit (3,325,353 events, 0.25 s) and exported three times: the
+same summary the capture used, and the raw sample series of the probed station's `Load (bits/sec)`
+and `Collision Count`, all three clipped to the same window. Results:
 
 * **all ten of seed 1's numbers reproduce bit for bit** what `opnet.ref` holds for seed 1 - the
   same 17 digits in every column. So the scenario in the model directory is still the one that was
