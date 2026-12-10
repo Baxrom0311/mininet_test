@@ -584,7 +584,7 @@ whose results looked wrong and going back to check.
     Bianchi charges, and unverified against the reference.
 
 The following were added by the determinism/concurrency/cost review (see section 11 for the
-measurements behind 16, 20 and 22).
+measurements behind 16, 20 and 25).
 
 14. **The receiver group is computed once per transmitter and never recomputed.** `kRxGroupRecompute`
     is defined and handled and `recompute_groups()` exists, but nothing in the module ever
@@ -651,7 +651,26 @@ measurements behind 16, 20 and 22).
     the test was killed after 25 s). It now uses `std::remainder` and reads a non-finite
     boresight as "on boresight", which is bounded and deterministic but still silent. A validating
     setter that returns `std::expected` would be better and is not there.
-22. **Nothing in this tree is ever built optimised.** `sim/CMakeLists.txt` sets no
+22. **`WlanMac::drawn_backoffs_` is a test hook in the production model and grows without
+    bound.** Every backoff drawn in the whole run is appended to a `std::vector<std::uint32_t>`
+    that nothing but the determinism tests reads - which is also why the review's fingerprint can
+    compare the whole draw sequence, so this is useful, not merely waste. It costs about 96 KB per
+    station over 8 simulated seconds of saturated traffic and is never trimmed. A long run should
+    be able to turn it off, or it should be a rolling hash of the sequence rather than the
+    sequence.
+23. **Three smaller untidinesses the review did not change, to keep the diff a review's.**
+    `WirelessShared::position_of_node` is dead code and scans every registered radio to answer;
+    `RadioTransmitter::done_` is assigned and never read; and `WlanMac::c_backoff_completed` is an
+    FSM *condition* that mutates state through a `const_cast`, which is deterministic (the kernel
+    evaluates conditions in declaration order, once each) but makes the FSM's behaviour depend on
+    whether a condition is evaluated, which the engine does not promise in general.
+24. **The per-receiver RNG stream key and the per-process one share a key space.** A receiver's
+    stream is `radio_index | (1 << 40)`; a process's is `(node_id << 32) | module_id`. Those
+    collide only for node id exactly 256 with a module id below the number of radio channels, and
+    nothing the builder exposes can produce that combination, so it is a latent hazard rather than
+    a defect. It is written down because the next thing to take a stream from this seed will not
+    know.
+25. **Nothing in this tree is ever built optimised.** `sim/CMakeLists.txt` sets no
     `CMAKE_BUILD_TYPE` and adds no `-O` flag, so every ctest timing and every cost figure in this
     document and in the module's history is `-O0`, with ASan/UBSan on top by default. The review
     measured the cost on a separate `-DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF` build to
@@ -664,7 +683,7 @@ Every figure here is MEASURED by a standalone harness
 which no part of the module may do) linked against a
 `-DCMAKE_BUILD_TYPE=Release -DNETLAB_SANITIZE=OFF` build of the libraries. That configuration is
 not one the project has: `sim/CMakeLists.txt` sets no build type and adds no `-O` flag, so every
-ctest timing in this repository is `-O0` with ASan/UBSan on top (open item 22). The machine was
+ctest timing in this repository is `-O0` with ASan/UBSan on top (open item 25). The machine was
 shared with other agents at a load average above 40 throughout, so wall times are a floor, not a
 benchmark; the event, reception, sample and memory counts are exact and load-independent.
 
