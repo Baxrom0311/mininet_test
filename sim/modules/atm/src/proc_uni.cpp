@@ -76,17 +76,10 @@ void AtmUniProcess::init_enter() {
     for (const HostConnection& c : setup_->connections) {
         q_.add_vc(c.conn_ref, c.category, c.weight);
     }
-    for (const auto& vc : setup_->terminating) {
-        rsm_.emplace(vc, Aal5Reassembler(setup_->reassembly_timeout));
-    }
-    // The class a received cell is charged to: the terminating VC's own category when the
-    // scenario declared one with the same VPI/VCI, else UBR.
-    for (const auto& vc : setup_->terminating) {
-        ServiceCategory cat = ServiceCategory::Ubr;
-        for (const HostConnection& c : setup_->connections) {
-            if (c.vpi == vc.first && c.vci == vc.second) cat = c.category;
-        }
-        in_class_.emplace(vc, cat);
+    for (const HostTermination& t : setup_->terminating) {
+        const auto key = std::make_pair(t.vpi, t.vci);
+        rsm_.emplace(key, Aal5Reassembler(setup_->reassembly_timeout));
+        in_class_.emplace(key, t.category);
     }
 
     auto reg = [](std::string_view name, process::StatScope scope) {
@@ -140,8 +133,9 @@ void AtmUniProcess::start_if_idle() {
     const SimTime now = op_sim_time().value_or(SimTime{});
     auto pk = q_.dequeue(now);
     if (!pk) return;
-    ++cells_sent_;
-    (void)op_pk_send(std::move(*pk), setup_->line_out_strm);
+    // The line is a serialiser: hold the cell for one cell time, then hand it over. The cell
+    // reaches the far end one cell time plus one propagation delay after this instant.
+    in_flight_ = std::move(*pk);
     busy_ = true;
     const double rate = setup_->port.rate_bps;
     const SimTime tx = rate > 0 ? SimTime::from_seconds(static_cast<double>(kCellBits) / rate) : SimTime{};
@@ -150,6 +144,11 @@ void AtmUniProcess::start_if_idle() {
 
 void AtmUniProcess::transmit_enter() {
     busy_ = false;
+    if (in_flight_.has_value() && setup_ != nullptr) {
+        ++cells_sent_;
+        (void)op_pk_send(std::move(*in_flight_), setup_->line_out_strm);
+        in_flight_.reset();
+    }
     start_if_idle();
 }
 

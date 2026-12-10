@@ -96,7 +96,8 @@ public:
     std::int32_t add_host_connection(HostNode& host, std::uint32_t vpi, std::uint32_t vci, ServiceCategory category,
                                      netaddr::Ipv4Address next_hop = {}, bool is_default = false,
                                      const TrafficDescriptor& contract = {}, std::uint32_t weight = 1);
-    void add_host_termination(HostNode& host, std::uint32_t vpi, std::uint32_t vci);
+    void add_host_termination(HostNode& host, std::uint32_t vpi, std::uint32_t vci,
+                              ServiceCategory category = ServiceCategory::Ubr);
 
     // Builds a whole PVC from `src` to `dst` through `hops`, in one call: the two host ends and
     // every cross-connect in between. The hops must be given in the direction src -> dst.

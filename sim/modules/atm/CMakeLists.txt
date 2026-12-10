@@ -20,7 +20,9 @@ add_executable(netlab_atm_tests
     tests/test_aal5.cpp
     tests/test_gcra.cpp
     tests/test_switching.cpp
-    tests/test_queueing.cpp)
+    tests/test_queueing.cpp
+    tests/atmnet.cpp
+    tests/test_endtoend.cpp)
 target_include_directories(netlab_atm_tests PRIVATE tests)
 target_link_libraries(netlab_atm_tests PRIVATE netlab_atm Catch2::Catch2WithMain)
 add_test(NAME netlab_atm_tests COMMAND netlab_atm_tests)

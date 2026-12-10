@@ -71,11 +71,18 @@ struct HostConnection {
     bool is_default = false;
 };
 
+// An incoming VC this host terminates. One reassembly context per entry, and the category is
+// what the per-class cell-delay statistics charge the arriving cells to.
+struct HostTermination {
+    std::uint32_t vpi = 0;
+    std::uint32_t vci = kFirstUserVci;
+    ServiceCategory category = ServiceCategory::Ubr;
+};
+
 struct HostSetup {
     SwitchPortConfig port{};
     std::vector<HostConnection> connections;
-    // Incoming VCs this host terminates: (vpi, vci) -> conn_ref, used to pick the reassembler.
-    std::vector<std::pair<std::uint32_t, std::uint32_t>> terminating;
+    std::vector<HostTermination> terminating;
     int higher_in_strm = 0;   // SDUs from the higher layer arrive here
     int line_in_strm = 1;     // cells from the line arrive here
     int higher_out_strm = 0;  // reassembled SDUs leave here
@@ -92,6 +99,8 @@ public:
 
     const AtmSwitch& fabric() const { return sw_; }
     AtmSwitch& fabric() { return sw_; }
+    // Cells whose transmission had started but not finished when the run ended.
+    std::uint32_t cells_in_flight() const;
 
 private:
     void init_enter();
@@ -108,6 +117,9 @@ private:
     const SwitchSetup* setup_ = nullptr;
     AtmSwitch sw_;
     std::vector<bool> port_busy_;
+    // The cell a port is clocking out right now. A port is a serialiser: the cell is handed to
+    // the link when its last bit has gone, which is what charges one cell time per hop.
+    std::vector<std::optional<packet::Packet>> in_flight_;
     std::vector<process::Stathandle> st_sent_pkts_, st_sent_bits_, st_rcvd_pkts_, st_rcvd_bits_;
     std::vector<process::Stathandle> st_drop_pkts_, st_drop_bits_, st_buf_pkts_, st_buf_bytes_;
     std::vector<process::Stathandle> st_qdelay_, st_qdev_, st_latency_;
@@ -132,6 +144,7 @@ public:
     std::uint64_t cells_received() const { return cells_received_; }
     std::uint64_t reassembly_errors() const { return reassembly_errors_; }
     const PortQueues& queues() const { return q_; }
+    std::uint32_t cells_in_flight() const { return in_flight_.has_value() ? 1u : 0u; }
     const DelayAccumulator& cell_delay() const { return cell_delay_; }
     const DelayAccumulator& aal5_delay() const { return aal5_delay_; }
 
@@ -154,6 +167,7 @@ private:
     // One reassembly context per incoming VC, keyed by (vpi, vci) so the order is deterministic.
     std::map<std::pair<std::uint32_t, std::uint32_t>, Aal5Reassembler> rsm_;
     std::shared_ptr<const packet::Format> cell_fmt_, pdu_fmt_;
+    std::optional<packet::Packet> in_flight_;
     bool busy_ = false;
     int intrpt_strm_ = -1;
     int intrpt_code_ = 0;

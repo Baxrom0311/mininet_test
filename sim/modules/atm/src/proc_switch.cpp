@@ -122,6 +122,7 @@ void AtmSwitchProcess::init_enter() {
         }
     }
     port_busy_.assign(sw_.port_count(), false);
+    in_flight_.assign(sw_.port_count(), std::nullopt);
     register_statistics();
     for (std::size_t p = 0; p < sw_.port_count(); ++p) write_port_statistics(static_cast<PortId>(p));
 }
@@ -150,28 +151,14 @@ void AtmSwitchProcess::start_port_if_idle(PortId p) {
     const SimTime now = op_sim_time().value_or(SimTime{});
     auto pk = sw_.dequeue(p, now);
     if (!pk) return;
-    const std::size_t qi = static_cast<std::size_t>(p);
     const PortQueues& q = sw_.queues(p);
-    if (op_stat_valid(st_qdelay_[qi])) (void)op_stat_write(st_qdelay_[qi], q.delay_mean());
-    if (op_stat_valid(st_qdev_[qi])) (void)op_stat_write(st_qdev_[qi], q.delay_deviation());
-
-    // Latency inside the switch: arrival on an input port to departure on an output port.
-    if (auto it = arrival_time_.find(pk->id()); it != arrival_time_.end()) {
-        if (op_stat_valid(st_latency_[0])) (void)op_stat_write(st_latency_[0], (now - it->second).seconds());
-        arrival_time_.erase(it);
-    }
-    if (op_stat_valid(st_sent_pkts_[qi])) {
-        (void)op_stat_write(st_sent_pkts_[qi], 1.0);
-        (void)op_stat_write(st_sent_pkts_[qi], 0.0);
-    }
-    if (op_stat_valid(st_sent_bits_[qi])) {
-        (void)op_stat_write(st_sent_bits_[qi], static_cast<double>(kCellBits));
-        (void)op_stat_write(st_sent_bits_[qi], 0.0);
-    }
+    if (op_stat_valid(st_qdelay_[i])) (void)op_stat_write(st_qdelay_[i], q.delay_mean());
+    if (op_stat_valid(st_qdev_[i])) (void)op_stat_write(st_qdev_[i], q.delay_deviation());
     write_port_statistics(p);
 
-    const int out = (setup_ != nullptr && i < setup_->out_strm.size()) ? setup_->out_strm[i] : static_cast<int>(i);
-    (void)op_pk_send(std::move(*pk), out);
+    // The port clocks the cell out over one cell time and hands it to the link when the last
+    // bit has gone, so a hop costs one cell time plus the propagation delay.
+    in_flight_[i] = std::move(*pk);
     port_busy_[i] = true;
     (void)op_intrpt_schedule_self(now + sw_.cell_transmit_time(p),
                                   intrpt_code::kPortTransmitDone + static_cast<int>(p));
@@ -179,8 +166,40 @@ void AtmSwitchProcess::start_port_if_idle(PortId p) {
 
 void AtmSwitchProcess::transmit_enter() {
     if (transmit_port_ == kNoPort) return;
-    port_busy_[static_cast<std::size_t>(transmit_port_)] = false;
+    const std::size_t i = static_cast<std::size_t>(transmit_port_);
+    port_busy_[i] = false;
+    if (in_flight_[i].has_value()) {
+        const SimTime now = op_sim_time().value_or(SimTime{});
+        packet::Packet pk = std::move(*in_flight_[i]);
+        in_flight_[i].reset();
+
+        // Latency inside the switch: arrival on an input port to the last bit leaving an
+        // output port.
+        if (auto it = arrival_time_.find(pk.id()); it != arrival_time_.end()) {
+            if (op_stat_valid(st_latency_[0])) (void)op_stat_write(st_latency_[0], (now - it->second).seconds());
+            arrival_time_.erase(it);
+        }
+        if (op_stat_valid(st_sent_pkts_[i])) {
+            (void)op_stat_write(st_sent_pkts_[i], 1.0);
+            (void)op_stat_write(st_sent_pkts_[i], 0.0);
+        }
+        if (op_stat_valid(st_sent_bits_[i])) {
+            (void)op_stat_write(st_sent_bits_[i], static_cast<double>(kCellBits));
+            (void)op_stat_write(st_sent_bits_[i], 0.0);
+        }
+        const int out =
+            (setup_ != nullptr && i < setup_->out_strm.size()) ? setup_->out_strm[i] : static_cast<int>(i);
+        (void)op_pk_send(std::move(pk), out);
+    }
     start_port_if_idle(transmit_port_);
+}
+
+std::uint32_t AtmSwitchProcess::cells_in_flight() const {
+    std::uint32_t n = 0;
+    for (const auto& c : in_flight_) {
+        if (c.has_value()) ++n;
+    }
+    return n;
 }
 
 void AtmSwitchProcess::arrival_enter() {

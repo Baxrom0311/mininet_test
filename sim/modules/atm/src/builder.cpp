@@ -139,10 +139,15 @@ std::int32_t AtmBuilder::add_host_connection(HostNode& host, std::uint32_t vpi, 
     return ref;
 }
 
-void AtmBuilder::add_host_termination(HostNode& host, std::uint32_t vpi, std::uint32_t vci) {
+void AtmBuilder::add_host_termination(HostNode& host, std::uint32_t vpi, std::uint32_t vci,
+                                      ServiceCategory category) {
     auto it = host_setups_.find(host.module);
     if (it == host_setups_.end()) return;
-    it->second.terminating.emplace_back(vpi, vci);
+    HostTermination t;
+    t.vpi = vpi;
+    t.vci = vci;
+    t.category = category;
+    it->second.terminating.push_back(t);
 }
 
 bool AtmBuilder::add_pvc(HostNode& src, HostNode& dst, const std::vector<PvcHop>& hops, ServiceCategory category,
@@ -153,7 +158,7 @@ bool AtmBuilder::add_pvc(HostNode& src, HostNode& dst, const std::vector<PvcHop>
     const PvcHop& first = hops.front();
     const PvcHop& last = hops.back();
     if (add_host_connection(src, first.in_vpi, first.in_vci, category, {}, true, contract, weight) < 0) return false;
-    add_host_termination(dst, last.out_vpi, last.out_vci);
+    add_host_termination(dst, last.out_vpi, last.out_vci, category);
     for (const PvcHop& h : hops) {
         if (h.sw == nullptr) return false;
         SwitchNode& s = const_cast<SwitchNode&>(*h.sw);
