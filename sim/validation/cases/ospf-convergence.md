@@ -319,6 +319,15 @@ What follows, and what does not:
   lesson is recorded in `sim/docs/validation.md` §12 beside the coax-case measurement it
   contradicts (that case has no random process start, so "no seed-stream dependence is detectable"
   never transferred to this one).
+* **The harness now notices by itself.** `build_reference` runs `seed_order_check` over the first
+  write instant of every exported series, in seed order, and records a `seed-order-warning` in the
+  reference file's own provenance when that sequence follows the seed list - which this capture's
+  does, for two of its four patterns (Spearman +0.455, monotone run 9 of 10, p ≤ 1.1e-5), so the
+  two lines are in `opnet.ref` and `parse-export` prints them. Nothing in the reduced numbers shows
+  this, which is why the check looks at the instants; and it needs *both* of its criteria, because
+  the one seed off the affine line drags the rank correlation under the Spearman threshold on its
+  own. Tested on exactly this data in `tests/test_opnet_export.cpp`, against our own draws for the
+  same seeds, which it does not flag.
 
 The two convergence durations and the eighteen per-prefix costs are unaffected: they are
 deterministic in every run on both sides, so how the seeds are spaced cannot change them.

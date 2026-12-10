@@ -3,8 +3,10 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 #include <ios>
+#include <map>
 #include <optional>
 #include <set>
 #include <span>
@@ -709,6 +711,75 @@ Result<double> header_value(const VectorHeaderRow& row, Reduction r, const std::
 
 }  // namespace
 
+// Is this sequence of per-seed numbers, in seed order, a sweep rather than a sample?
+//
+// MEASURED 2026-12-10 on the `ospf-convergence` capture, which is why this exists: the reference
+// simulator's first random draw of a run is an AFFINE function of the seed (there, the OSPF
+// process's uniform (5, 10) s start time, 5.8548 + 3.6034e-05 x seed over nine seeds with
+// R^2 = 0.99952). A seed list in arithmetic progression therefore sweeps that draw on a lattice
+// instead of sampling it, the per-seed numbers are not independent replications, and every
+// t-test and TOST computed from them is nominal only - in the direction of too eager, because a
+// sweep of part of the support understates the spread. Nothing in the reduced numbers shows this;
+// what shows it is the FIRST SAMPLE INSTANT of each series, which is the draw itself whenever the
+// statistic's source starts at a random time. So that is what this looks at, per statistic, as
+// the reference is being derived.
+//
+// Deliberately crude and conservative: Spearman's rank correlation with the position in the seed
+// list, reported only when it is extreme. It is a flag on the provenance, never an error - the
+// numbers are the numbers, it is the confidence statement that has to change - and it says
+// nothing at all when the instants carry no information (fewer than four seeds, or fewer than
+// half of them distinct, which is what a source that starts at t = 0 in every run looks like).
+SeedOrderCheck seed_order_check(std::span<const double> in_seed_order) {
+    SeedOrderCheck out;
+    const std::size_t n = in_seed_order.size();
+    if (n < 4) return out;
+    std::vector<double> sorted(in_seed_order.begin(), in_seed_order.end());
+    std::sort(sorted.begin(), sorted.end());
+    const std::size_t distinct =
+        static_cast<std::size_t>(std::unique(sorted.begin(), sorted.end()) - sorted.begin());
+    if (distinct * 2 < n) return out;
+    out.informative = true;
+    // Ranks with ties averaged, then Pearson on (rank, position) - i.e. Spearman.
+    std::vector<std::size_t> idx(n);
+    for (std::size_t i = 0; i < n; ++i) idx[i] = i;
+    std::sort(idx.begin(), idx.end(),
+              [&](std::size_t a, std::size_t b) { return in_seed_order[a] < in_seed_order[b]; });
+    std::vector<double> rank(n, 0.0);
+    for (std::size_t i = 0; i < n;) {
+        std::size_t j = i;
+        while (j + 1 < n && in_seed_order[idx[j + 1]] == in_seed_order[idx[i]]) ++j;
+        const double r = (static_cast<double>(i) + static_cast<double>(j)) / 2.0 + 1.0;
+        for (std::size_t k = i; k <= j; ++k) rank[idx[k]] = r;
+        i = j + 1;
+    }
+    const double mean = (static_cast<double>(n) + 1.0) / 2.0;
+    double num = 0, da = 0, db = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const double a = rank[i] - mean;
+        const double b = static_cast<double>(i) + 1.0 - mean;
+        num += a * b;
+        da += a * a;
+        db += b * b;
+    }
+    out.spearman = (da > 0 && db > 0) ? num / std::sqrt(da * db) : 0.0;
+    std::size_t up = 1, down = 1;
+    out.longest_run = 1;
+    for (std::size_t i = 1; i < n; ++i) {
+        up = in_seed_order[i] > in_seed_order[i - 1] ? up + 1 : 1;
+        down = in_seed_order[i] < in_seed_order[i - 1] ? down + 1 : 1;
+        out.longest_run = std::max(out.longest_run, std::max(up, down));
+    }
+    // P(an independent sample of n contains a monotone run of L or more) <= (n - L + 1) / L!,
+    // the union bound over the starting positions: each specified window of L is in increasing
+    // order with probability 1/L!. Doubled for "either direction".
+    double factorial = 1.0;
+    for (std::size_t k = 2; k <= out.longest_run; ++k) factorial *= static_cast<double>(k);
+    out.run_probability =
+        std::min(1.0, 2.0 * static_cast<double>(n - out.longest_run + 1) / factorial);
+    out.suspect = std::fabs(out.spearman) >= kSeedOrderRho || out.run_probability <= kSeedOrderRunP;
+    return out;
+}
+
 Result<void> check_export_run_duration(const ExportHeader& h, double case_duration_s) {
     if (!h.has_duration) return {};
     constexpr double kTol = 1e-9;
@@ -771,6 +842,10 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
     if (!docs.front().header.date.empty()) out.meta.emplace_back("exported", docs.front().header.date);
     if (!docs.front().header.command.empty()) out.meta.emplace_back("command", docs.front().header.command);
 
+    // Per statistic, the first instant each run wrote it at, in the order the documents were
+    // given - which is the order the case lists its seeds. See seed_order_check.
+    std::map<std::string, std::vector<double>> first_instants;
+
     for (const auto& doc : docs) {
         if (auto r = check_export_window(doc.header, w); !r)
             return fail(r.error().code, "seed " + std::to_string(doc.header.seed) + ": " + r.error().message);
@@ -787,6 +862,7 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                                  ? "-duration " + seconds(docs.front().header.duration) + " s"
                                  : std::string("none")) +
                             ": the runs of one reference set must all be the same length");
+        std::map<std::string, double> doc_first_instant;
         for (const auto& m : mappings) {
             const std::string key = m.key.to_string();
             std::size_t matches = 0;
@@ -795,6 +871,12 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                 for (const auto& s : doc.series) {
                     if (!hierarchical_match(m.opnet_pattern, s.hierarchical)) continue;
                     ++matches;
+                    // The first instant the series was ever written at, kept per seed for the
+                    // seed-order check below. For a statistic whose source starts at a random
+                    // time, this IS that draw. One entry per (pattern, run), even when two
+                    // mappings reduce the same pattern two ways.
+                    if (!s.samples.empty())
+                        doc_first_instant[m.opnet_pattern] = s.samples.front().time.seconds();
                     auto v = reduce(m.key.reduction, s.samples, rw);
                     if (!v) return fail(v.error().code, "statistic '" + m.opnet_pattern + "': " + v.error().message);
                     value = *v;
@@ -836,6 +918,7 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
                                                        " statistics, the pattern must select exactly one");
             out.add_sample(key, doc.header.seed, value);
         }
+        for (const auto& [pattern, t] : doc_first_instant) first_instants[pattern].push_back(t);
     }
     for (auto& [key, e] : out.entries) {
         std::vector<double> v;
@@ -844,6 +927,25 @@ Result<ReferenceSet> build_reference(const std::string& case_id, const std::vect
         auto s = summarize(v);
         if (!s) return std::unexpected(s.error());
         e.value = s->mean;
+    }
+    // Are these runs replications at all? A warning on the provenance, not an error: the numbers
+    // stand, it is the confidence statement over them that has to change.
+    for (const auto& [pattern, instants] : first_instants) {
+        if (instants.size() != docs.size()) continue;  // not one series per run: say nothing
+        const SeedOrderCheck c = seed_order_check(instants);
+        if (!c.informative || !c.suspect) continue;
+        char rho[24];
+        std::snprintf(rho, sizeof rho, "%+.3f", c.spearman);
+        char runp[24];
+        std::snprintf(runp, sizeof runp, "%.2g", c.run_probability);
+        out.meta.emplace_back(
+            "seed-order-warning",
+            "'" + pattern + "': the first write instant of this series follows the seed list (Spearman " + rho +
+                ", longest monotone run " + std::to_string(c.longest_run) + " of " +
+                std::to_string(instants.size()) + ", p <= " + runp +
+                "). These runs sweep the model's first random draw rather than sampling it, so they are NOT "
+                "independent replications and any t-test or TOST over them is nominal only - see "
+                "sim/docs/validation.md section 12");
     }
     return out;
 }

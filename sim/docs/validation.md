@@ -1109,6 +1109,24 @@ Consequences for every future case:
   run, the seed list's structure is irrelevant - which is why that case's convergence durations and
   its eighteen per-prefix costs are unaffected.
 
+**The harness checks this now, as a reference is being derived.** `build_reference` collects the
+**first write instant** of every exported series, per run, in the order the staging files were
+given - which is the order the case lists its seeds - and runs `seed_order_check` over it. For a
+statistic whose source starts at a random time, that instant *is* the draw, so this is where the
+dependence is visible; the reduced numbers never show it. When the sequence follows the seed list
+the reference file gets a `seed-order-warning` line in its own provenance and `parse-export` prints
+it to stderr. It is never an error: the numbers are the numbers, it is the confidence statement
+over them that has to change.
+
+Two criteria, because one is not enough (`sim/modules/validate/src/opnet_export.cpp`,
+`kSeedOrderRho` / `kSeedOrderRunP`): Spearman's rank correlation with the position in the seed
+list at or above 0.9, **or** a monotone run whose probability under independence,
+`2 (n - L + 1) / L!`, is at or below 1e-3. The `ospf-convergence` capture is why: one seed of its
+ten sits off the affine line, which leaves a monotone run of 9 (p ≤ 1.1e-5) but drags Spearman
+down to +0.455. The check says nothing when it cannot - fewer than four runs, or fewer than half
+the instants distinct, which is what a source that starts at t = 0 in every run looks like, and
+which is why the coax capture is silent under it.
+
 ### What this capture is *not*
 
 It is not a comparison. This scenario cannot be reproduced with today's modules - its traffic is

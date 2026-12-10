@@ -14,6 +14,8 @@ meta selection probe=NLOSPF-conv4
 meta run-duration 240.005 s (-duration of every run)
 meta exported 2026-12-10T10:44:43Z
 meta command one op_cvov -vector_data invocation per pattern of result set NLOSPFF_s1; see nlospff_capture.sh
+meta seed-order-warning '...r1.ospf.OSPF.Router Convergence Duration': the first write instant of this series follows the seed list (Spearman +0.455, longest monotone run 9 of 10, p <= 1.1e-05). These runs sweep the model's first random draw rather than sampling it, so they are NOT independent replications and any t-test or TOST over them is nominal only - see sim/docs/validation.md section 12
+meta seed-order-warning '...r1.ospf.OSPF.Traffic Sent (bits/sec)': the first write instant of this series follows the seed list (Spearman +0.455, longest monotone run 9 of 10, p <= 1.1e-05). These runs sweep the model's first random draw rather than sampling it, so they are NOT independent replications and any t-test or TOST over them is nominal only - see sim/docs/validation.md section 12
 meta derived-by netlab-validate parse-export --case ospf-convergence
 meta statistic-selection probe NLOSPF-conv4
 meta case-duration 240.005000 s

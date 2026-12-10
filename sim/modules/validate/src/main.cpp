@@ -545,6 +545,10 @@ int cmd_parse_export(const std::vector<std::string>& args) {
                      without_duration, files.size(), c->duration_s);
     auto ref = build_reference(out_case, docs, mappings, window);
     if (!ref) return die(ref.error());
+    // Loud, because it changes what the capture may be said to establish and nothing in the
+    // numbers shows it. It also stays in the reference file's own provenance.
+    for (const auto& [k, v] : ref->meta)
+        if (k == "seed-order-warning") std::fprintf(stderr, "netlab-validate: warning: %s\n", v.c_str());
     if (c != nullptr) {
         // The same case-dependent provenance `capture-reference` writes. Without it a reference
         // re-derived from staged text carries no `meta case-duration`, and `run_case` can then no
