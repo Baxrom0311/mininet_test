@@ -471,18 +471,26 @@ ValidationCase ospf_convergence_case() {
         mk_derived(kDerivedOwner, kStatRouterLsas, Reduction::Last, "router-LSAs in r1's database", "LSAs",
                          kExact,
                          "Read out of r1's area 0 database at the end of the run: one router-LSA "
-                         "per router, so exactly 4. Not a statistic either model publishes - the "
-                         "reference side holds it in its own link-state-database export, which the "
-                         "case notes quote with its provenance."),
+                         "per router, so exactly 4. Not a statistic either model publishes, and "
+                         "analytic-only: the reference's database does come out as text, but "
+                         "through a per-router promoted compound attribute the 2026-12-10 capture "
+                         "did not open, which the case notes record under 'what is NOT compared'."),
         mk_derived(kDerivedOwner, kStatRouteCount, Reduction::Last, "network routes at r1", "routes", kExact,
                          "r1's OSPF routing table after re-convergence: the four surviving link "
                          "prefixes. The failed link's prefix must be gone, which is what makes the "
-                         "withdrawal checkable rather than assumed."),
+                         "withdrawal checkable rather than assumed - and on the reference side it "
+                         "is measured, the failed link's prefix being absent from every router's "
+                         "exported table in all ten runs. The COUNT itself is analytic-only: the "
+                         "reference exports its IP forwarding table, where a router's own "
+                         "interface prefixes are Direct routes of metric 0, not the OSPF table "
+                         "this counts. See the case notes."),
         mk_derived(kDerivedOwner, kStatCostSum, Reduction::Last, "sum of r1's route costs", "cost", kExact,
                          "The sum of those four costs, 10 + 60 + 50 + 40 = 160, recomputed from the "
                          "link rates and the reference bandwidth by the case's own Dijkstra in "
-                         "tests/test_cases.cpp. The per-prefix table, and the reference "
-                         "simulator's own exported routing tables beside it, are in "
+                         "tests/test_cases.cpp. Analytic-only for the same reason as the route "
+                         "count, but the COSTS themselves are compared: all eight OSPF-learned "
+                         "per-prefix costs in the reference's own exported routing tables agree "
+                         "exactly with this case's table, in all ten runs. Both tables are in "
                          "sim/validation/cases/ospf-convergence.md."),
     };
 

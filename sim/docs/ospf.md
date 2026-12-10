@@ -283,9 +283,10 @@ neighbour schedules on reaching Full). All three are in spec §20.
    determinism rule forbids us to copy directly - the same reason the LSA sequence counter is per
    router here (§3 item 1) - so only the per-router pair exists. For a single-area scenario the
    per-router pair carries the same information (`sim/validation/cases/ospf-convergence.md`), and
-   the reference side's global number is captured and kept with the staging text so the gap is
-   measurable rather than assumed. Closing it needs a partition-safe reduction, not a shared
-   object.
+   the reference scenario's probe list collects the global number too, so the gap is measurable
+   whenever it is wanted - the capture of 2026-12-10 converted only the four compared patterns out
+   of the result container, so the staging text does not hold it and no number for it is claimed
+   here. Closing it needs a partition-safe reduction, not a shared object.
 
 ## 7. Issues found against the reference simulator
 
@@ -303,3 +304,44 @@ two sides can compute different costs: 1 000 600 bit/s gives the reference
 here because the smallest scenario that reproduces it is one link with an odd rate, and because
 the fix is one truncation in one place once it is decided which side is right for our product.
 No compared number disagrees today.
+
+**O-V2. The bring-up convergence cycle's duration is quantised to a multiple of the SPF delay on
+the reference side and continuous on ours.** MEASURED 2026-12-10 over the ten seeds of
+`ospf-convergence` on both sides (`sim/validation/cases/ospf-convergence.md`), on the
+`OSPF.Router Convergence Duration` series of r1 and r2 - so twenty (router, seed) pairs each side:
+
+| | reference | ours |
+|---|---|---|
+| the cycle's closing instant | 30.07 .. 34.71 s, a different value in every run | **exactly 30.000000 s in all twenty** |
+| the duration it writes | **25 s in nineteen of twenty**, 15 s in the twentieth (seed 9001, r2) | 20.13 .. 24.91 s, a different value in every run |
+
+The quantity is the first OSPF process start-up after t = 0: every router draws its start from
+`uniform (5, 10)` s, brings two or three adjacencies up, and installs the area's four router-LSAs
+over a stretch of several seconds. The duration is `last activity time + Routing Activity Idle
+Timer - first installation`, and the activity time is the routing table's *next scheduled SPF
+time* (§3, `convergence.cpp`). So what differs is which instant the routing table reports as that
+next SPF time during a cascade of installations:
+
+* theirs lands on a grid: the duration is a whole multiple of the 5 s SPF delay in every run, and
+  the only value other than 25 s is 15 s, which is 25 s less two slots. That is what a schedule
+  anchored on the *first* installation of the cascade and spaced by the SPF Hold Time of 10 s
+  produces - once a calculation is pending, a later installation does not move it.
+* ours closes the cycle at a seed-**independent** instant, which means our last activity time is
+  exactly 25.000 s whatever the seed, while the opening instant follows the random process start.
+  So our duration is `30 - first installation` and varies continuously.
+
+**What this is not.** It is not the SPF delay, the hold time or the idle timer, and it is not the
+closing rule: the *re-convergence* cycle of the same runs - one link failure, a flooded LS Update,
+one SPF - comes out at exactly 5.000 s on both sides in all ten seeds at both routers, to the last
+bit the two arithmetics allow, and that is the number `ospf-convergence` compares. The disagreement
+is confined to a cascade in which several installations are spread over seconds, which is what a
+cold start is and what a single link failure is not.
+
+**Why it is recorded and not fixed.** Deciding it needs the reference's SPF *scheduling* rule
+rather than its convergence rule - which installation anchors the grid, and what the hold time does
+to the next scheduled time - and that is a separate measurement against the `ospf` module's SPF
+timer, not against this case. The smallest scenario that reproduces it is this one with the window
+moved to [0, 60) s; nothing in our model was changed to make the compared number agree. The
+bring-up is deliberately outside the case's window, which is why the case passes while this
+stands, and leaving the window where it is was a decision taken before these numbers were read:
+the case exists to compare one convergence cycle whose cause is known.
