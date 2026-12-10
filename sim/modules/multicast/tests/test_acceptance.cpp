@@ -318,7 +318,11 @@ TEST_CASE("acceptance 51: the result is bit-identical for 1, 2 and 4 partitions 
         add_route(r3, "10.0.2.0", 24, "10.0.3.2", 0);
         net->add_node("R3", r3, part(3));
         McastSetup d = host_setup({{"10.0.4.4", 24}});
-        net->add_node("D", d, part(0));
+        // The receiver's partition is deliberately NOT part(0): with both application nodes on
+        // partition 0 for every partition count, the only multi-partition test in the module
+        // never ran two application processes on two threads, and the fixture's own registries
+        // were never exercised across partitions.
+        net->add_node("D", d, part(1));
         net->link("S", 0, "R1", 0);
         net->link("R1", 1, "R2", 0);
         net->link("R2", 1, "R3", 0);

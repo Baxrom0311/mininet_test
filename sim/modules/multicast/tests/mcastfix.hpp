@@ -8,6 +8,7 @@
 // a plain pair of streams.
 #include <map>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <utility>
@@ -61,6 +62,16 @@ struct AppRecord {
     std::uint64_t sent = 0;
 };
 
+// The fixture's three registries are written while a run is in progress -- a stub process
+// records its handle when it initialises -- and a parallel run initialises the nodes of
+// different partitions on different threads, so every access takes one mutex. This is the same
+// treatment `src/node.cpp` gives the module's own registries; without it two application nodes
+// on two partitions race on the map itself.
+namespace detail {
+inline std::mutex& registry_mutex() {
+    static std::mutex m;
+    return m;
+}
 inline std::map<ObjId, AppConfig>& app_configs() {
     static std::map<ObjId, AppConfig> m;
     return m;
@@ -68,6 +79,26 @@ inline std::map<ObjId, AppConfig>& app_configs() {
 inline std::map<ObjId, std::shared_ptr<AppRecord>>& app_records() {
     static std::map<ObjId, std::shared_ptr<AppRecord>> m;
     return m;
+}
+}  // namespace detail
+
+inline void app_config_put(ObjId module, AppConfig cfg) {
+    const std::lock_guard<std::mutex> lk(detail::registry_mutex());
+    detail::app_configs()[module] = std::move(cfg);
+}
+inline AppConfig app_config_get(ObjId module) {
+    const std::lock_guard<std::mutex> lk(detail::registry_mutex());
+    const auto it = detail::app_configs().find(module);
+    return it == detail::app_configs().end() ? AppConfig{} : it->second;
+}
+inline void app_record_put(ObjId module, std::shared_ptr<AppRecord> rec) {
+    const std::lock_guard<std::mutex> lk(detail::registry_mutex());
+    detail::app_records()[module] = std::move(rec);
+}
+inline std::shared_ptr<AppRecord> app_record_get(ObjId module) {
+    const std::lock_guard<std::mutex> lk(detail::registry_mutex());
+    const auto it = detail::app_records().find(module);
+    return it == detail::app_records().end() ? nullptr : it->second;
 }
 
 class TestApp final : public Process {
@@ -96,9 +127,9 @@ private:
 
     void init_enter() {
         module_ = op_id_self().value_or(kInvalidObjId);
-        if (const auto it = app_configs().find(module_); it != app_configs().end()) cfg_ = it->second;
+        cfg_ = app_config_get(module_);
         rec_ = std::make_shared<AppRecord>();
-        app_records()[module_] = rec_;
+        app_record_put(module_, rec_);
         for (std::size_t i = 0; i < cfg_.requests.size(); ++i)
             (void)op_intrpt_schedule_self(cfg_.requests[i].at, static_cast<int>(i));
         for (std::size_t i = 0; i < cfg_.sources.size(); ++i)
@@ -231,9 +262,28 @@ struct PeerConfig {
     std::vector<PeerSend> sends;
 };
 
+namespace detail {
 inline std::map<ObjId, PeerConfig>& peer_configs() {
     static std::map<ObjId, PeerConfig> m;
     return m;
+}
+}  // namespace detail
+
+inline void peer_config_put(ObjId module, PeerConfig cfg) {
+    const std::lock_guard<std::mutex> lk(detail::registry_mutex());
+    detail::peer_configs()[module] = std::move(cfg);
+}
+inline PeerConfig peer_config_get(ObjId module) {
+    const std::lock_guard<std::mutex> lk(detail::registry_mutex());
+    const auto it = detail::peer_configs().find(module);
+    return it == detail::peer_configs().end() ? PeerConfig{} : it->second;
+}
+// Called between runs, with no run in progress.
+inline void clear_test_registries() {
+    const std::lock_guard<std::mutex> lk(detail::registry_mutex());
+    detail::app_configs().clear();
+    detail::app_records().clear();
+    detail::peer_configs().clear();
 }
 
 class TestPimPeer final : public Process {
@@ -260,7 +310,7 @@ public:
 private:
     void init_enter() {
         module_ = op_id_self().value_or(kInvalidObjId);
-        if (const auto it = peer_configs().find(module_); it != peer_configs().end()) cfg_ = it->second;
+        cfg_ = peer_config_get(module_);
         for (std::size_t i = 0; i < cfg_.sends.size(); ++i)
             (void)op_intrpt_schedule_self(cfg_.sends[i].at, static_cast<int>(i));
     }
@@ -333,9 +383,7 @@ struct Net {
 
     explicit Net(NetworkConfig cfg = {}) {
         clear_mcast_setups();
-        app_configs().clear();
-        app_records().clear();
-        peer_configs().clear();
+        clear_test_registries();
         net = std::make_unique<Network>(cfg);
         register_models(*net);
         (void)net->models().add<TestApp>(std::string(TestApp::kModelName));
@@ -345,9 +393,7 @@ struct Net {
     ~Net() {
         net.reset();
         clear_mcast_setups();
-        app_configs().clear();
-        app_records().clear();
-        peer_configs().clear();
+        clear_test_registries();
     }
     Net(const Net&) = delete;
     Net& operator=(const Net&) = delete;
@@ -379,7 +425,7 @@ struct Net {
         a.process_model = std::string(TestApp::kModelName);
         n.app = *net->add_module(n.node, "app", ModuleKind::Processor, a);
         cfg.mcast_module = n.mcast;
-        app_configs()[n.app] = std::move(cfg);
+        app_config_put(n.app, std::move(cfg));
         const int hl = static_cast<int>(n.ifaces);
         StreamAttrs up;
         up.src_index = 0;
@@ -399,7 +445,7 @@ struct Net {
         ModuleAttrs a;
         a.process_model = std::string(TestPimPeer::kModelName);
         const ObjId m = *net->add_module(n, "peer", ModuleKind::Processor, a);
-        peer_configs()[m] = std::move(cfg);
+        peer_config_put(m, std::move(cfg));
         connect(m, 0, nodes[node].mcast, iface);
         return m;
     }
@@ -441,8 +487,9 @@ struct Net {
 
     McastNode* data(const std::string& name) { return mcast_node_of(nodes[name].mcast); }
     AppRecord* app_record(const std::string& name) {
-        const auto it = app_records().find(nodes[name].app);
-        return it == app_records().end() ? nullptr : it->second.get();
+        const std::shared_ptr<AppRecord> rec = app_record_get(nodes[name].app);
+        // The fixture owns a reference for as long as the net lives, so the pointer stays valid.
+        return rec == nullptr ? nullptr : rec.get();
     }
     ProcessorModule* module(const std::string& name) { return net->module(nodes[name].mcast); }
 

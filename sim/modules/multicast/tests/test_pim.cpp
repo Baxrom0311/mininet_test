@@ -846,7 +846,7 @@ TEST_CASE("29.12: a join/prune on a shared segment reaches its addressee, whoeve
         ModuleAttrs a;
         a.process_model = std::string(TestPimPeer::kModelName);
         const ObjId pmod = *net.net->add_module(pnode, "peer", ModuleKind::Processor, a);
-        peer_configs()[pmod] = pc;
+        peer_config_put(pmod, pc);
         net.connect(pmod, 0, net.hubs["LAN"], 1);
         net.run(40.0);
 
