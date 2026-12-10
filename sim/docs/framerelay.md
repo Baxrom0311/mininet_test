@@ -476,12 +476,17 @@ Plainly, so that nobody has to discover it from a failing run:
     one step function per switch and a reader cannot tell "some switch is congested" from "this
     switch is congested". Making it genuinely network-wide needs the same deterministic
     cross-partition accumulator as open item 4.
-14. **The FRAD's port subqueues are unbounded.** `Builder::attach_access` sets no `bit_capacity`
-    on an `fr_access` module's subqueues, while `attach_switch` sets the switch's. A FRAD whose
-    higher layer offers more than the port rate (or whose shaping queue is unbounded, which is the
-    default: `VC Queue Size` 0 means no limit) grows its transmit queue without bound and reports
-    no overflow. The reference's FRAD has a transmitter buffer size; this module has not
-    established its default, so no bound was invented.
+14. **The FRAD's port subqueues are unbounded, and so is its shaping queue by default.**
+    `Builder::attach_access` sets no `bit_capacity` on an `fr_access` module's subqueues, while
+    `attach_switch` sets the switch's, so a FRAD whose higher layer offers more than the port rate
+    grows its transmit queue without bound and reports no overflow. Separately,
+    `VC Queue Size` 0 is read as "no limit" (`handle_higher_layer` only enforces the bound when it
+    is `> 0`), which is this module's reading of the value and not a fact taken from the reference.
+    The reference's own buffer-capacity and discard-threshold attributes are on the SWITCH side
+    (section 5, fact F6); a read-only search of the Frame Relay models for a FRAD-side transmit
+    buffer size found none, so the unbounded transmit queue may well be faithful — but "0 means
+    unbounded" for `VC Queue Size` has not been confirmed against the reference, and the memory of
+    a long run depends on it. No bound was invented in the meantime.
 
 ---
 
@@ -554,6 +559,19 @@ when they are free to diverge. Treating that 0 as proof of lockstep would be wro
 rounding; and `fr_access::send_to_network` increments `frames_sent` before the subqueue insert, so
 a refused insert (impossible today, because the FRAD's subqueues are unbounded — open item 14)
 would count a frame that never left.
+
+**Two reference facts checked read-only, for the review's own lens.** First, **no Frame Relay
+process model in the reference sets an interrupt priority** (a search of its `frelay` models for
+any priority-setting call found none). So the relative order of a PVC's Tc timer and a frame
+arriving at the same instant is left to its kernel's own tie-breaking, which no model can control
+and no model author can rely on — which makes "both orders must produce the same measurement" the
+right shape for the fix above rather than an arbitrary choice between two defensible answers.
+Second, fact **F9 holds for Frame Relay but is overstated as written**: there is no LMI, Q.933 or
+Annex D anywhere in the reference's `frelay` models, but a search across the *whole* suite does
+return three unrelated hits (PNNI's own "LMI", an IEEE "Annex D" citation in the bridging model,
+and a case-folding coincidence in `llm`). The substantive claim — no LMI in Frame Relay, so static
+PVCs are faithful — stands. No other fact in section 5 was re-verified: this review's lens was
+determinism, concurrency and cost, and the branch's fidelity is another reviewer's subject.
 
 **Where the review found nothing.** No global or shared random generator (the module draws no
 random numbers at all), no `unordered_map` or `unordered_set` anywhere in the module, no sort by
