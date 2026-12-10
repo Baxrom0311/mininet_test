@@ -55,6 +55,25 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["s0.mac|Ethcoax.Load (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s1.mac|Ethcoax.Traffic Received (bits/sec)|sum-per-time"] = payload / p.at("interval_s");
         out["s0.mac|Ethcoax.Transmission Attempts|mean"] = 1.0;
+    } else if (c.id == "eth-switched-lan") {
+        // Every number recomputed from the case's own parameters, independently of the file.
+        // Four stations in two pairs on a learning bridge; nothing here is statistical.
+        const double payload = p.at("payload_bits");
+        const double rate = p.at("data_rate_bps");
+        const double interval = p.at("interval_s");
+        const double stations = p.at("stations");
+        const double frame = payload + static_cast<double>(ethernet::kMacHeaderSize);
+        // Store and forward: the frame is transmitted twice, propagates twice, and waits once for
+        // the bridge's MAC relay entity.
+        out["(global)|Ethernet.Delay (sec)|mean"] =
+            2 * frame / rate + 2 * p.at("link_delay_s") + 1.0 / p.at("service_rate_pps");
+        // The station MAC is handed a payload; the switch's egress port MAC is handed the frame.
+        out["s0.mac|Ethernet.Load (bits/sec)|sum-per-time"] = payload / interval;
+        out["s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time"] = payload / interval;
+        out["sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time"] = frame / interval;
+        // One forwarded copy per frame, one flow per station: nothing flooded, nothing lost.
+        out["sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time"] = stations / interval;
+        out["sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time"] = stations * frame / interval;
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -85,8 +104,9 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
     const CaseCatalogue cat = builtin_cases();
     std::vector<std::string> ids;
     for (const auto& c : cat.all()) ids.push_back(c.id);
-    CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "ip-forward-chain",
-                                          "mm1-queue", "ptp-link-throughput-delay", "tcp-transfer"});
+    CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "eth-switched-lan",
+                                          "ip-forward-chain", "mm1-queue", "ptp-link-throughput-delay",
+                                          "tcp-transfer"});
     std::size_t ready = 0, pending = 0;
     for (const auto& c : cat.all()) {
         INFO(c.id);
@@ -124,7 +144,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 4);
+    CHECK(ready == 5);
     CHECK(pending == 2);
     CHECK(cat.find("no-such-case") == nullptr);
 }
@@ -144,8 +164,8 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
             CHECK(c.blocked_by.find("module") != std::string::npos);
         }
     }
-    CHECK(runners.names() ==
-          std::vector<std::string>{"aloha-bus", "eth-coax-bus", "mm1-queue", "nlm", "ptp-link"});
+    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "eth-coax-bus", "eth-switched-lan", "mm1-queue",
+                                                      "nlm", "ptp-link"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -171,7 +191,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 12);
+    CHECK(checked == 18);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",

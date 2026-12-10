@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+#include "netlab/results/writer.hpp"
 #include "netlab/validate/case.hpp"
 #include "netlab/validate/reference.hpp"
 #include "netlab/validate/stats.hpp"
@@ -68,6 +69,11 @@ private:
 
 // The runners the built-in cases use.
 RunnerRegistry builtin_runners();
+
+// Creates a run's results directory and its writer (run id, seed and a canonical hash of the
+// run configuration). Every built-in runner goes through this, including the ones that live in
+// their own case file rather than in src/runner.cpp, so that "the same run" has one definition.
+Result<results::RunWriter> make_run_writer(const RunRequest& rq);
 
 struct RunOptions {
     std::filesystem::path work_dir;        // run directories live here; empty = a temporary directory
