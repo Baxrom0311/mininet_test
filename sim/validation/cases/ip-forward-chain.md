@@ -357,7 +357,11 @@ Re-deriving the numbers needs no VM:
     netlab-validate parse-export --case ip-forward-chain \
       --out sim/validation/reference/ip-forward-chain/opnet.ref <the ten staging files>
 
-reproduces the checked-in file, so a parser fix is re-applied to this capture for free. The staging
+reproduces the checked-in file, so a parser fix is re-applied to this capture for free. VERIFIED
+on 2026-12-10 from the ten staging files: every one of the 7 statistics x 10 runs comes out
+identical, and the only two lines that differ are provenance - `meta exported`, which is the time
+of the re-derivation, and `meta command`, which names the result set of one of the ten staging
+files and so depends on the order they are passed in. The staging
 files themselves live outside the repository
 (`~/netlab-oracles/opnet/ema/refroot/ip-forward-chain/staging/`): they are the reference
 simulator's own converter output.
