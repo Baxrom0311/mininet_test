@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "case_eth_coax_collisions.hpp"
+#include "case_aloha_bus_collisions.hpp"
 #include "case_eth_switched_lan.hpp"
 #include "case_ospf_convergence.hpp"
 #include "netlab/validate/case.hpp"
@@ -225,48 +226,7 @@ ValidationCase mm1_queue() {
     return c;
 }
 
-// ---- 3. shared bus ----------------------------------------------------------------------------
-ValidationCase aloha_bus() {
-    ValidationCase c;
-    c.id = "aloha-bus-collisions";
-    c.title = "Shared bus: collision loss and useful throughput";
-    c.description =
-        "120 transmit-only stations offer Poisson traffic of fixed-length packets to one shared "
-        "bus; a single receive-only monitor taps the same bus. Every tap sits at the same place, so "
-        "a reception is destroyed exactly when another transmission overlaps it: the vulnerability "
-        "period is two packet times and the medium behaves as unslotted ALOHA. Closed form with "
-        "offered load G (in packets per packet time): useful throughput S = G exp(-2G) and loss "
-        "ratio 1 - exp(-2G). This is the collision-detection case we can run before a CSMA/CD MAC "
-        "exists; a CSMA/CD case belongs here once the ethernet module lands.";
-    c.model.kind = ModelKind::Builtin;
-    c.model.builder = "aloha-bus";
-    c.model.params = {
-        {"stations", 120.0}, {"data_rate_bps", 1e6}, {"packet_bits", 1024.0}, {"offered_load_g", 0.4}};
-    c.seeds = seed_range(2001, 12);
-    c.duration_s = 70.0;
-    c.warmup_s = 10.0;
-    c.stats = {
-        stat("mon.rx.channel [0]", "bus receiver.throughput (packets/sec)", Reduction::SumPerTime,
-             "useful throughput", "packets/sec", EquivalenceBand{.relative = 0.03},
-             "...mon.rx.channel [0].throughput (packets/sec)",
-             "G exp(-2G) / packet time. The reference-side pattern is UNVERIFIED: the owner "
-             "'channel [0]' and the statistic 'throughput (packets/sec)' are both attested in the installed standard "
-             "models, but the composition is not - a promoted channel statistic is named "
-             "'<module>.channel [0].<statistic>' there with the model group ('point-to-point receiver', 'bus "
-             "receiver') kept as a separate field, so the alternative candidate is "
-             "'...mon.rx.channel [0].bus receiver.throughput (packets/sec)'."),
-        stat("mon.rx.channel [0]", "bus receiver.packet loss ratio", Reduction::Mean, "loss ratio", "fraction",
-             EquivalenceBand{.relative = 0.02}, "...mon.rx.channel [0].packet loss ratio",
-             "1 - exp(-2G). The reference-side pattern is UNVERIFIED for the same reason as the throughput above; "
-             "the alternative candidate is '...mon.rx.channel [0].bus receiver.packet loss ratio'."),
-    };
-    c.opnet_note =
-        "Equivalent reference scenario: a bus link with N transmit-only stations and one "
-        "receive-only monitor, all at the same bus position, each station generating exponential "
-        "interarrivals of constant-size packets. Not captured yet.";
-    return c;
-}
-
+// ---- 3. shared bus: src/case_aloha_bus_collisions.cpp ------------------------------------------
 // ---- 4. shared coaxial Ethernet (CSMA/CD) ------------------------------------------------------
 ValidationCase eth_coax_bus() {
     ValidationCase c;
@@ -473,7 +433,7 @@ CaseCatalogue builtin_cases() {
     // here and caught by the catalogue test, which asserts the expected set of ids.
     (void)cat.add(ptp_link());
     (void)cat.add(mm1_queue());
-    (void)cat.add(aloha_bus());
+    (void)cat.add(aloha_bus_collisions());  // src/case_aloha_bus_collisions.cpp
     (void)cat.add(eth_coax_bus());
     (void)cat.add(eth_coax_collisions_case());  // sim/modules/validate/src/case_eth_coax_collisions.cpp
     (void)cat.add(eth_switched_lan());  // src/case_eth_switched_lan.cpp

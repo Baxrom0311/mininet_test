@@ -148,20 +148,28 @@ TEST_CASE("the M/M/1 case agrees with queueing theory", "[validate][e2e]") {
 
 TEST_CASE("the shared-bus case agrees with the ALOHA formula", "[validate][e2e]") {
     const CaseCatalogue cat = builtin_cases();
-    ValidationCase c = shrink(shipped(cat, "aloha-bus-collisions"), 6, 5.0, 25.0, 0.08);
-    c.model.params["stations"] = 40;  // fewer stations keeps the run short
+    // Only the seed list is shrunk, and the bands are widened to match the larger standard error.
+    // The WINDOW and the STATION COUNT have to stay as shipped: eight of this case's twelve
+    // numbers are a count or a sum over the window rather than a rate, so the checked-in analytic
+    // values scale with both, and shrinking either would compare our short run against a long
+    // run's theory.
+    const ValidationCase c = shrink(shipped(cat, "aloha-bus-collisions"), 6, 5.0, 45.0, 0.08);
     auto r = run_case(c, builtin_runners(), options("e2e-bus", shipped_reference_root()));
     REQUIRE(r.has_value());
     expect_pass(*r);
-    REQUIRE(r->comparisons.size() == 2);
-    // The loss ratio must be the lion's share of the offered load at G = 0.4, not a rounding
-    // error: this is the check that collisions are really happening.
-    const Comparison* loss = nullptr;
+    REQUIRE(r->comparisons.size() == 12);  // four numbers at each of three offered loads
+    // The loss must rise with the offered load and must be the lion's share of the traffic at the
+    // top: this is the check that collisions are really happening, and that they get worse rather
+    // than better as the medium fills. Only the `mean` reduction of the loss-ratio statistic is a
+    // ratio; its `count` reduction is the offered-packet control.
+    std::vector<double> loss;
     for (const auto& cmp : r->comparisons)
-        if (cmp.stat.find("packet loss ratio") != std::string::npos) loss = &cmp;
-    REQUIRE(loss != nullptr);
-    CHECK(loss->ours.mean > 0.4);
-    CHECK(loss->ours.mean < 0.7);
+        if (cmp.stat.find("packet loss ratio|mean") != std::string::npos) loss.push_back(cmp.ours.mean);
+    REQUIRE(loss.size() == 3);  // G = 0.25, 0.5, 1, in that order
+    CHECK(loss[0] > 0.3);
+    CHECK(loss[0] < loss[1]);
+    CHECK(loss[1] < loss[2]);
+    CHECK(loss[2] > 0.8);
 }
 
 TEST_CASE("the switched-LAN case reproduces its store-and-forward closed form", "[validate][e2e]") {

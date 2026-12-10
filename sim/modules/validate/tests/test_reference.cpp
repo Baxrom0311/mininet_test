@@ -248,9 +248,10 @@ TEST_CASE("every shipped captured reference declares the window and run length i
             CHECK(e.samples.size() >= 2);
         }
     }
-    CHECK(captured_files == 9);  // eth-coax-bus-csmacd, eth-coax-collisions, eth-switched-lan,
-                                 // ip-forward-chain, ospf-convergence, ptp-link-throughput-delay,
-                                 // rip-convergence, tcp-transfer and udp-app-throughput
+    CHECK(captured_files == 10);  // aloha-bus-collisions, eth-coax-bus-csmacd,
+                                  // eth-coax-collisions, eth-switched-lan, ip-forward-chain,
+                                  // ospf-convergence, ptp-link-throughput-delay,
+                                  // rip-convergence, tcp-transfer and udp-app-throughput
 }
 
 TEST_CASE("every captured reference says what it was captured from", "[validate][reference]") {
@@ -342,7 +343,7 @@ TEST_CASE("the shipped captured reference files are canonical, and every entry b
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Opnet);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(captured_files == 9);
+    CHECK(captured_files == 10);
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

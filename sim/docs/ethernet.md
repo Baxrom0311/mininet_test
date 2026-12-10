@@ -583,6 +583,10 @@ with the reference simulator that **changes a compared number**, and it is large
 operating points the case measures, our stations collide **6.7 and 6.4 times less often** than the
 reference's, and at the loaded point our mean frame delay is **2.6 times smaller**.
 
+It is also **bounded**: `aloha-bus-collisions` ran the same bus medium with no deference process in
+the path at all and agreed with the reference simulator on the collision rate to 0.07 % at three
+offered loads (see "Independent reading" below). The defect is in deference and nowhere else.
+
 #### What was measured
 
 Twenty paired seeds on each side, window [5, 30) s, six stations per segment, 1000-byte payloads,
@@ -739,6 +743,155 @@ and nothing about the magnitude. Two of its findings are worth repeating in this
   the converter's own "Vector end" row and the clip also pulls in the one collision sample
   immediately before the window. Measured on seed 1: 196 in the file, 194 inside [5, 30) s. It is
   1.0 % and 0.05 % on a disagreement of 85 %.
+
+#### Independent reading: the same medium with nothing deferring on it (2026-12-10)
+
+`aloha-bus-collisions` is the case that bounds this issue, and it bounds it tightly: **the shortfall
+does not appear when the deference machinery is taken out of the path.** 120 transmit-only stations
+offer Poisson traffic to a shared bus at three offered loads and one receive-only monitor taps the
+same bus. The stations have no receiver and no MAC, so carrier sense is not disabled but physically
+impossible and nothing in a station can defer; whatever that case measures is the medium.
+
+Twenty-four paired seeds a side, window `[5, 45)` s, against the reference scenario `NLAL-aloha3`:
+
+| offered load | destroyed receptions per offered packet, reference | ours | ours / reference |
+|---|---|---|---|
+| `G = 0.25` packets per packet time | 0.390095 | 0.390041 | **0.99986** |
+| `G = 0.5` | 0.629375 | 0.629089 | **0.99955** |
+| `G = 1` | 0.863457 | 0.862909 | **0.99936** |
+
+33748 destroyed receptions per run against 33702 at the heaviest load, 0.13 % apart, where the two
+rows of the coax table above read 0.149 and 0.155. All twelve of that case's comparisons pass, the
+offered-load control included, and the accepted count comes back down past the throughput peak to
+0.739 of it where the reference comes back to 0.738.
+
+Two things follow for this issue.
+
+* **The medium's collision machinery is correct and is not the cause.** Overlap detection, the
+  rejection of an overlapped reception and the two-packet-time vulnerability period are all
+  exercised at three loads, one of them where 86 % of receptions are destroyed, and they agree with
+  the reference simulator to 0.07 % and with the ALOHA closed form to 0.41 %.
+* **The geometry is not the cause either, and that is the sharper statement.** The isolation table
+  above has the row "the three taps at the SAME place (zero propagation)" reading **zero
+  collisions**. Every tap in the ALOHA case is at the same place and it reads the full ALOHA
+  collision rate. The geometry that suppresses every collision with a deference process in the path
+  suppresses none without one, which is the event-key tie of "The cause" above and nothing else.
+
+So the fix stated above - let an already-due deference release win against a carrier arriving at
+the same timestamp, in `eth_defer_v2` / `EthernetMac`'s DEF_WAIT handling - is in the right place,
+and "nothing needs to change in the medium" is now measured rather than argued.
+`sim/validation/cases/aloha-bus-collisions.md` section 9 is the long form.
+
+### Issue E-V9 (open, OURS): our bus LINK throughput counts transmissions, theirs counts accepted receptions
+
+Found by `aloha-bus-collisions` while its statistics were being identified (2026-12-10). It is a
+difference in *what a statistic counts*, not in any modelled behaviour, and it is invisible on a
+lossless medium - which is why the two uncontended bus cases never saw it.
+
+`Network::Impl::tx_end` records `thr_bits` and `thr_pkts` on the transmitter channel **and on the
+link's own statistics** (`t.lst`) at the instant a transmission finishes, accepted or not. On the
+reference side the bus link's `bus.throughput (packets/sec)` and `(bits/sec)` series were, over
+three loads and every seed, **sample-for-sample identical to the monitor receiver's own
+`bus receiver.throughput`** - same element count, same mean, same variance - so there the link
+statistic is the union over the bus's *receivers* of ACCEPTED receptions.
+
+Measured on the ALOHA scenario, 120 transmit-only stations and one receive-only monitor:
+
+| offered load | transmissions in the window | accepted at the monitor | our link reads | theirs reads |
+|---|---|---|---|---|
+| `G = 0.25` | 9766 | 5948 | the 9766 | the 5948 |
+| `G = 0.5` | 19531 | 7245 | the 19531 | the 7245 |
+| `G = 1` | 39063 | 5375 | the 39063 | the 5375 |
+
+At `G = 1` that is a factor of 7.3. On a medium where nothing is ever lost the two definitions
+coincide exactly, which is why `eth-coax-bus-csmacd` and `eth-switched-lan` agree on their link
+numbers to the bit, and why this went unnoticed until a case was built in which most packets die.
+
+Two consequences worth stating:
+
+* the reference's definition makes the link statistic a function of how many receivers are tapped
+  onto the medium: with two monitors it would count each accepted packet twice. Ours does not. A
+  single-receiver scenario is the only one in which the two can be compared at all.
+* `low-level bus.packet loss ratio` is NOT affected: both sides write it once per reception at the
+  receiver and mirror it onto the link, and on the diagnostic run the reference's link copy was
+  identical to its receiver copy, exactly as ours is.
+
+#### The evidence, line by line (completed 2026-12-10)
+
+Three independent readings, so that a reader does not have to take the paragraph above on trust.
+
+**Our side, at the write sites in `sim/modules/netmodel/src/network.cpp`.** There are exactly two,
+and they disagree with each other:
+
+* `Network::Impl::tx_end` records `t.lst->thr_bits` and `t.lst->thr_pkts` unconditionally, in the
+  same breath as the transmitter channel's own copies. It runs once per transmission that finishes,
+  and no information about the fate of that transmission exists at that point - the receptions it
+  caused have not been closed yet.
+* `Network::Impl::rx_end` records `r.lst->loss` as `accept ? 0 : 1` once per reception, and the
+  receiver channel's `r.st.thr_bits` / `r.st.thr_pkts` **only** under `if (td.accept)`.
+
+So within one link object the loss ratio is a per-reception quantity and the throughput is a
+per-transmission one. That is the defect: not that either site is wrong on its own, but that the
+link publishes two statistics with two different denominators.
+
+**Our side, as a measurement.** `sim/modules/validate/tests/test_case_aloha_bus_collisions.cpp`,
+tag `[isolation]`, builds the smallest scenario that separates the two: three transmit-only
+stations and one receive-only monitor on one bus, all taps at the same position, one packet time
+1.024 ms, each station sending every 4 ms with starts at 1.000, 1.500 and 3.000 ms - so the first
+two always overlap, the third never does, and **exactly one transmission in three is accepted by
+construction, on every period**. Over 1 s:
+
+| statistic | reads | should read on the reference's definition |
+|---|---|---|
+| `bus` `bus.throughput (packets/sec)` count and sum | **750** | 250 |
+| `mon.bus_rx0.channel [0]` `bus receiver.throughput (packets/sec)` sum | 250 | 250 |
+| `mon.bus_rx0.channel [0]` `bus receiver.packet loss ratio` count / mean | 750 / 2/3 | 750 / 2/3 |
+| `bus` `low-level bus.packet loss ratio` count / mean | 750 / 2/3 | 750 / 2/3 |
+
+**Their side.** The bus link's `bus.throughput` series was compared with the monitor receiver's own
+`bus receiver.throughput` series on the capture's own cross-check probes, at all three loads and
+every seed, and the two were sample-for-sample identical - same element count, same mean, same
+extremes. Those probes were exported but are deliberately not checked in: the case keeps the link
+out of its comparisons (next paragraph), so there is nothing for a reference number to be compared
+against. The staging exports are in the reference-tooling tree outside this repository.
+
+#### The size, and what it does and does not affect
+
+The ratio is the reciprocal of the ALOHA throughput fraction, so it grows with the load:
+
+| offered load | our link / their link |
+|---|---|
+| `G = 0.25` | **1.64x** |
+| `G = 0.5` | **2.70x** |
+| `G = 1` | **7.27x** |
+
+and it is exactly 1.00 on a medium where nothing is lost, which is why `eth-coax-bus-csmacd` and
+`eth-switched-lan` agree on their link numbers to the bit.
+
+**No comparison of `aloha-bus-collisions` is affected.** All twelve of its numbers are read off the
+monitor's receiver channel, where the two sides' definitions coincide; the case's own test checks
+that each of its twelve `StatTarget`s owns a `.bus_rx0.channel [0]` statistic, so a later edit
+cannot route one through the link without the test saying so. No other shipped case compares a bus
+link's throughput on a lossy medium. The issue is therefore a real defect with, today, no wrong
+number in any verdict - which is the only reason it can be left open.
+
+#### Left open on purpose, and whose it is
+
+**The fix belongs to the netmodel module** and is not made on the validation branch that found it.
+It is one move: a bus link's `thr_bits` and `thr_pkts` belong on the accepted-reception path in
+`rx_end`, beside `r.lst->loss` and under the same `td.accept` guard as the receiver channel's own
+copies, instead of in `tx_end`. It needs the netmodel module's own tests and it should be judged
+against the kernel's definition of a link statistic rather than against making a comparison look
+better - and it needs one decision this document cannot make for it: the reference's definition
+makes the statistic a function of how many receivers are tapped on the medium (with two monitors it
+would count each accepted packet twice), so "the union over the bus's receivers" is a choice and
+not an identity, and a single-receiver scenario is the only one in which the two definitions can be
+compared at all.
+
+`sim/docs/netmodel.md`'s statistic table describes the current behaviour and will need the same
+correction when the fix lands. The `[isolation]` test above pins today's numbers, so the issue
+cannot be closed by accident; it will fail on the day the fix lands, which is when this issue
+should be closed by hand.
 
 ### Issue E-V2 (withdrawn): local statistics ARE capturable, and as raw samples
 

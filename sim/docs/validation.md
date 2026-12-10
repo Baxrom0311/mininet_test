@@ -332,7 +332,7 @@ ones and the parsers now check their own column labels against the declared form
 |---|---|---|---|
 | `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: the link's bit rate, packet rate and utilization, the mean and worst end-to-end delay, and the offered and delivered packet rates as controls. Also covers the `.nlm` path (the model is written, read back and instantiated). | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath - everything is exact (100000 bits/s, 100 packets/s, 10 % utilization; 1 ms transmission + 2 ms propagation) | **pass** - see section 18 |
 | `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
-| `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
+| `aloha-bus-collisions` | 120 transmit-only stations and one receive-only monitor on a shared bus, all taps at the same position and the medium's per-metre delay zero, at THREE offered loads on three independent buses in one network: `G` = 0.25 (below the throughput peak), 0.5 (at it) and 1 (past it, where 86 % of receptions are destroyed). The stations have no receiver and no MAC, so carrier sense is not disabled but physically impossible and the medium is unslotted ALOHA - which is established from the node models' behaviour rather than from any name (`sim/validation/cases/aloha-bus-collisions.md` section 1). Four numbers per load: the offered packet count as the CONTROL, the loss ratio, and the accepted packets and bits. It is the second independent reading on collision behaviour after `eth-coax-collisions`, and the first with no deference machinery in the picture at all | **the reference simulator, 24 sampled seeds** (`opnet.ref`, scenario `NLAL-aloha3`), and analytic underneath for all twelve - the finite-`N` closed form `1 - exp(-2G(N-1)/N)` and `G exp(-2G(N-1)/N)` | **pass** - 12 of 12, the two simulators within 0.31 % on every number and both within 0.72 % of the closed form. It does NOT reproduce E-V6 (destroyed receptions per offered packet, ours/reference = 0.99986, 0.99955, 0.99936, against 0.149 and 0.155 in `eth-coax-collisions`), which confines that defect to the deference machinery; section 18 |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
 | `eth-coax-collisions` | the LOADED coaxial segment, and the first case that exercises contention: two independent 10Base2 segments in one model, six stations each, Poisson traffic at about 30 % and 69 % of the channel, so deference, collisions, the truncated binary exponential backoff, the jam and the 16-attempt retransmission limit all fire. Nothing in it is exact: the backoff draws random numbers, so only the aggregate over the seed list is comparable. Compares the collision count, the attempts per frame, the mean frame delay, the carried load and - as the control - the offered load, at both operating points | **the reference simulator, 20 seeds** (`opnet.ref`); analytic only for the two offered loads | **4 pass, 1 inconclusive, 5 fail** - the traffic agrees, the contention does not: issue E-V6. Independently audited 2026-12-10 (case notes section 10): verdict stands |
 | `eth-switched-lan` | four stations on four full-duplex 10 Mbit/s links into the four ports of one learning bridge, built through `EthBuilder` (station MAC in full duplex, point-to-point transceivers, bridge dispatch + MAC relay entity + spanning-tree entity). The stations talk in pairs, so every frame crosses the switch between two different ports; the streams are staggered and the runner refuses the case if the switch could ever be busy when a frame arrives, so all six numbers are exact. Checks the store-and-forward delay (two transmissions, two propagations, one relay service time - 244.6 us), that the delay statistic is NOT restarted at the bridge port, what `Load` counts on each side of the bridge (payload at the station, whole frame at the switch port) and that one forwarded copy per frame means nothing was flooded and nothing was lost | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
@@ -376,15 +376,19 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**Eight of the eleven cases are now compared against the real reference simulator** (all
+**Nine of the eleven cases are now compared against the real reference simulator** (all
 2026-12-10): `eth-coax-bus-csmacd`, the first in the project, `eth-switched-lan`,
 `eth-coax-collisions`, `ip-forward-chain` (section 14), `udp-app-throughput` (section 15),
-`tcp-transfer`, `rip-convergence` (section 16) and `ospf-convergence` (section 17). Each one's
+`tcp-transfer`, `rip-convergence` (section 16), `ospf-convergence` (section 17) and
+`aloha-bus-collisions` (section 18). Each one's
 reference numbers come from runs of a scenario that exists on the reference side, built by an EMA
-program rather than by hand (section 13) - ten runs each, twenty for the loaded coax case and sixty
-for the RIP case (section 12.2 measures why twenty was not enough for its five distributional
-comparisons). Seven of the eight agree on every compared statistic; the loaded coax case does not,
-and that disagreement (E-V6) is the most valuable thing these captures have produced.
+program rather than by hand (section 13) - ten runs each, twenty for the loaded coax case,
+twenty-four for the ALOHA bus and sixty for the RIP case (section 12.2 measures why twenty was not
+enough for its five distributional comparisons). Eight of the nine agree on every compared
+statistic; the loaded coax case does not, and that disagreement (E-V6) is the most valuable thing
+these captures have produced. `aloha-bus-collisions` (section 18) is the case that bounded it: the
+same medium with the deference machinery taken out of the picture agrees on all twelve, which is
+what confines E-V6 to deference.
 
 `rip-convergence` is the first comparison in the project that is about a *protocol's decisions*
 rather than a link's arithmetic: 60 of its 72 compared numbers are metrics in a forwarding table,
@@ -707,11 +711,17 @@ comparable scenario) is closed by section 13: the scenario was written as a prog
 
 Caveats recorded in the reference files themselves:
 
-* the ALOHA closed form assumes a Poisson offered process, while the real one is a superposition of
-  renewal processes with a hard minimum gap of one packet time, which collides slightly less often;
-  the measured bias is below 1% at G = 0.4 and the bands (2-3%) are sized for it. The case therefore
-  tests the collision mechanism and the vulnerability period, not the ALOHA formula to high
-  precision.
+* the ALOHA closed form assumes a Poisson offered process on the wire, while the real one is a
+  superposition of 120 renewal processes whose gaps carry a hard minimum of one packet time,
+  perturbed at order `G/N`. The bias is now MEASURED on the reference capture rather than
+  estimated: it is inside the standard error at `G = 0.25` and `G = 0.5` (0.48 and 0.42 se of the
+  24-run mean on the loss ratio) and is `+0.0009` on the loss ratio and `-0.65 %` on the accepted
+  count at `G = 1`, which is 2.5 se and about a quarter of that load point's band. The closed form
+  also carries a self-exclusion factor `G(N-1)/N`, because a station's own packets are serialised
+  by its transmitter and cannot destroy each other; the capture resolves that factor against the
+  textbook `N -> infinity` form at the two lighter loads. The case therefore tests the collision
+  mechanism and the vulnerability period to a few tenths of a percent, not the ALOHA formula to
+  arbitrary precision.
 * the M/M/1 estimators are unbiased only asymptotically; the 200 s warm-up and 1800 s window leave
   a residual transient well inside the bands. The two wide bands (sojourn time and mean number in
   the system) are sized as three standard errors plus that measured bias, which is 5% relative for
@@ -1128,14 +1138,19 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 127`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 137`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
-`sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
-a hundred and twenty-seven passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. A hundred and twenty-seven is the total of the statistics of the ready cases that AGREE with
-their reference (7 + 4 + 4 + 2 + 8 + 6 + 7 + 9 + 72 + 8); adding such a case, or a statistic to
-one, means raising it. `ospf-convergence` contributes all 8 of its statistics only because it has
+`sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn a
+hundred and thirty-seven passing comparisons into zero and the test would still exit 0 having
+compared nothing at all. A hundred and thirty-seven is the total of the statistics of the ready
+cases that AGREE with their reference, and every term is RECOMPUTED FROM A RUN rather than carried
+forward: `ptp-link-throughput-delay` 7 + `mm1-queue` 4 + `aloha-bus-collisions` 12 +
+`eth-coax-bus-csmacd` 4 + `eth-switched-lan` 6 + `ip-forward-chain` 7 + `tcp-transfer` 8 +
+`udp-app-throughput` 9 + `rip-convergence` 72 + `ospf-convergence` 8 = 137. It was 122 until the
+two captures of 2026-12-10: `aloha-bus-collisions` went from 2 compared statistics to 12 and
+`ptp-link-throughput-delay` from 2 to 7. Adding such a case, or a statistic to one, means raising
+it. `ospf-convergence` contributes all 8 of its statistics only because it has
 a capture: three of them are counts of jittered Hellos, have no closed form at all
 (`StatTarget::no_closed_form`) and could never pass against theory.
 `eth-coax-collisions` is not in that total and not in that gate: it disagrees on purpose, and its
@@ -1154,10 +1169,16 @@ The suite's cost. Ten cases now run in `netlab_validate_suite` and an eleventh,
 integration. MEASURED on this machine, GCC 15 + ASan/UBSan, each one alone with the rest of the
 suite idle:
 
-| run | wall clock |
-|---|---|
-| `netlab_validate_suite` (the ten agreeing cases, full seed lists) | **572 s** |
-| `netlab_validate_case_eth_coax_collisions` (20 seeds x 30 s, two loaded segments) | **768 s** |
+| run | 2026-12-10 | re-measured alone, 2026-12-11 |
+|---|---|---|
+| `netlab_validate_suite` (the ten agreeing cases, full seed lists) | **572 s** | **1219 s** |
+| `netlab_validate_case_eth_coax_collisions` (20 seeds x 30 s, two loaded segments) | **768 s** | **1256 s** |
+
+Both roughly doubled between the two days, and neither is a regression in the simulator: the suite
+grew because `aloha-bus-collisions` went from 2 statistics on one bus to 12 over three (about 190 s
+of it), and both figures were taken while a dozen other agents were building and running validation
+on the same machine, which the next paragraph puts a factor on. "Alone" here means no *other test of
+this tree* was running, not that the machine was quiet.
 
 Where it goes: M/M/1 (20 seeds x 2000 simulated seconds), `eth-switched-lan` (10 seeds x 100 s,
 about 950 000 events per seed, 185 s of the total when it was measured alone on this branch),
@@ -1167,10 +1188,32 @@ suite, and the 590/536/452 s and 475/347/320 s it cost inside a full `ctest -j4`
 Clang - were measured when the suite held five cases, and are kept only as the record of how the
 number grows: a ten-seed, 100 s case costs about 185 s of it. The machine is shared with other
 agents and the figure moves with their load by a factor of about 1.5, so the number to plan against
-is about 1.5x the largest seen. The `TIMEOUT` on both tests is 2400 s, which leaves the suite about
-4x of headroom and the collisions gate about 3x; the comment in
+is about 1.5x the largest seen.
+
+The `TIMEOUT` on both tests was raised from 2400 s to **5400 s on 2026-12-11**, because the
+figures above were taken with each test run *alone* and `ctest` does not run them alone. Under
+`ctest -j4` the two start together and then share the machine with the other agents - about 30
+concurrent `netlab-validate` processes when this was measured:
+
+| test | alone (GCC) | concurrent under `ctest -j4` |
+|---|---|---|
+| `netlab_validate_suite` | 1219 s | **1925 s** Clang / **1526 s** GCC |
+| `netlab_validate_case_eth_coax_collisions` | 1256 s | **2276 s** Clang / **1709 s** GCC |
+
+2276 s is 95 % of a 2400 s budget. The Clang pair passed at those times; on the same tree under
+GCC both were *killed* at 2400 s, both then passed when re-run one at a time (1219 s with
+`summary: 132 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`, and 1256 s matching the
+collisions gate's exact line), and both then passed concurrently again at 1526 s and 1709 s once
+the budget was 5400 s. That spread - 1526 s to over 2400 s for the same test on the same tree - is
+itself the measurement: the figure is set by what the other agents happen to be doing. So the claim
+this paragraph used to make, "about 4x of headroom and the collisions gate about 3x", was an
+artefact of measuring alone; concurrently the worst case left 1.05x. A contention case is exactly
+the test whose runtime moves most with the load, which is why it was the one with none left.
+5400 s is 2.4x the measured 2276 s and about 4.3x a quiet-machine run. **No assertion, band, regex
+or pass criterion changed**: this is the wall-clock allowance only, and a timeout is a statement
+about the machine rather than about the simulator. The comment in
 `sim/modules/validate/CMakeLists.txt` that used to say "about 90 s" was ~5x wrong even before any
-of these cases were added, and it now carries the measured numbers.
+of these cases were added, and it now carries all of these measured numbers.
 
 Why the seed lists are paid in full: a comparison is PAIRED against the reference runs, so the
 harness runs the case's own seed list on our side whatever the seed does to the numbers (for five
@@ -1181,13 +1224,13 @@ list over seven requested configurations, which is why every determinism gate li
 
 ## 11. Known gaps
 
-* Two of the eleven ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
-  `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`, `ospf-convergence`,
-  `ptp-link-throughput-delay`, `rip-convergence`, `tcp-transfer` and `udp-app-throughput` are
-  compared against the reference simulator, `mm1-queue` and `aloha-bus-collisions` are not.
-  Nothing blocks them that blocked the coax case - the scenario builder route of section 13
-  applies to both - but each needs its own scenario written. The naming question that used to
-  block the point-to-point and M/M/1 cases is settled for both by section 18.
+* **One of the eleven ready cases still has no `opnet.ref`**, and it is now only `mm1-queue`.
+  The other ten - `aloha-bus-collisions`, `eth-coax-bus-csmacd`, `eth-coax-collisions`,
+  `eth-switched-lan`, `ip-forward-chain`, `ospf-convergence`, `ptp-link-throughput-delay`,
+  `rip-convergence`, `tcp-transfer` and `udp-app-throughput` - are compared against the
+  reference simulator. Nothing blocks the last one that blocked the coax case - the
+  scenario-builder route of section 13 applies - and the naming question that used to block it
+  is settled by section 18.
 * **The TCP comparison covers one operating point only, and it is the lossless one.** Fast
   retransmit, fast recovery, the RTO timer, SACK and the whole duplicate-acknowledgement path are
   untouched by it: nothing is lost, so neither side writes a single `TCP.Retransmission Count`
@@ -2857,3 +2900,163 @@ All three cost real time on this case and all three are now in the EMA README be
    discarded silently as well. This is the same family as the promoted-attribute trap of section
    13, and it is the single most expensive mistake available in this API: it produces a scenario
    that runs, finishes, exports and is wrong.
+
+---
+
+## 19. The ALOHA bus: `aloha-bus-collisions`, and the case that bounded E-V6 (2026-12-10)
+
+`eth-coax-collisions` found the project's one real disagreement with the reference simulator - our
+stations collide 6.5 times less often than theirs on a loaded CSMA/CD segment, issue **E-V6** in
+`sim/docs/ethernet.md` - and one case seeing a defect is not the same as knowing where the defect
+is. A CSMA/CD station holds two mechanisms that can each produce too few collisions: the
+**collision machinery** in the medium, where two overlapping transmissions must destroy each other,
+and the **deference machinery** in the MAC, where a station must start transmitting when its own
+backoff says so rather than when the medium is conveniently quiet. This case removes the second one
+entirely, and that is its whole reason to exist.
+
+The scenario: 120 **transmit-only** stations offer Poisson traffic of 1024-bit unformatted packets
+to a shared bus at 1 Mbit/s, and one **receive-only** monitor taps the same bus. A station holds a
+source and a bus transmitter and nothing else - no receiver, no MAC - so carrier sense is not
+disabled but physically impossible, and a station transmits at the instant its source hands it a
+packet. Every tap is at the same position and the medium's per-metre delay is zero, so propagation
+is exactly zero and the vulnerability period is exactly two packet times. That is **unslotted (pure)
+ALOHA**: loss ratio `1 - exp(-2G')` and useful throughput `S = G exp(-2G')`, with the self-exclusion
+refinement `G' = G(N-1)/N` because a station's own packets are serialised by its transmitter and
+cannot destroy each other. Three independent buses in one network model, one per offered load:
+`G = 0.25` below the throughput peak, `G = 0.5` at it and `G = 1` past it, where 86 % of receptions
+are destroyed and the medium accepts **fewer** packets than at `G = 0.25` while carrying four times
+the offered traffic.
+
+`sim/validation/cases/aloha-bus-collisions.md` is the long form - which ALOHA, on what evidence,
+every parameter, how each statistic was identified, the seed list, the band arithmetic. What belongs
+here is what was measured, what it establishes and what it cost.
+
+### The verdict
+
+Twenty-four paired seeds a side, window `[5, 45)` s, scenario `NLAL-aloha3`, four statistics at each
+of three loads, all of them read off the monitor's receiver channel `mon<k>.bus_rx0.channel [0]`:
+
+| load | statistic | closed form | reference | ours | ours vs ref | band | verdict |
+|---|---|---|---|---|---|---|---|
+| `G = 0.25` | offered packets (the control) | 9765.625 | 9778.42 | 9759.62 | -0.192 % | 1.50 % | pass |
+| | loss ratio | 0.390937 | 0.390095 | 0.390041 | -0.014 % | 2.72 % | pass |
+| | accepted packets | 5947.88 | 5962.30 | 5952.79 | -0.160 % | 1.72 % | pass |
+| | accepted bits | 6090631.4 | 6105400.2 | 6095658.7 | -0.160 % | 1.72 % | pass |
+| `G = 0.5` | offered packets | 19531.25 | 19517.75 | 19544.79 | +0.139 % | 0.93 % | pass |
+| | loss ratio | 0.629042 | 0.629375 | 0.629089 | -0.045 % | 1.03 % | pass |
+| | accepted packets | 7245.27 | 7232.81 | 7249.00 | +0.224 % | 1.42 % | pass |
+| | accepted bits | 7419158.2 | 7406397.8 | 7422976.0 | +0.224 % | 1.42 % | pass |
+| `G = 1` | offered packets | 39062.5 | 39091.00 | 39050.13 | -0.105 % | 0.72 % | pass |
+| | loss ratio | 0.862390 | 0.863457 | 0.862909 | -0.064 % | 0.34 % | pass |
+| | accepted packets | 5375.38 | 5336.94 | 5353.50 | +0.310 % | 1.79 % | pass |
+| | accepted bits | 5504390.9 | 5465029.9 | 5481984.0 | +0.310 % | 1.79 % | pass |
+
+`summary: 12 pass, 0 fail, 0 inconclusive, 0 without reference, 0 error`. The largest |difference|
+of the twelve is 0.956 standard errors of the difference, the smallest 0.025; every TOST clears its
+band with `p < 1.4e-4` and the difference tests give `p` between 0.46 and 0.98.
+
+Unusually for this catalogue, **all three sides of the comparison are present for every number**.
+The harness compares ours against the capture; `tests/test_cases.cpp` recomputes all twelve closed
+forms from the case's own parameters, and a run against a reference tree holding only `analytic.ref`
+reports the same 12 pass. The reference agrees with the closed form to 0.72 % and we agree with it
+to 0.41 %.
+
+### What it establishes about E-V6, which is the point
+
+| offered load | destroyed receptions per offered packet, reference | ours | ours / reference |
+|---|---|---|---|
+| `G = 0.25` | 0.390095 | 0.390041 | **0.99986** |
+| `G = 0.5` | 0.629375 | 0.629089 | **0.99955** |
+| `G = 1` | 0.863457 | 0.862909 | **0.99936** |
+
+33748 destroyed receptions per run against 33702 at the heaviest load. The same ratio in
+`eth-coax-collisions` is **0.149 and 0.155**. So the medium's collision machinery and the
+two-packet-time vulnerability period are right, and **E-V6 is confined to the deference
+machinery** - which is where the independent audit of that case placed it (section 10 of its notes:
+a deference timer expiring at the same instant a carrier arrives loses the event-key tie). Two
+readings of one medium from opposite directions now agree on where the defect is, and that is worth
+more than either alone.
+
+The sharpest single line of it is geometric. E-V6's isolation table has the row "the three taps at
+the SAME place (zero propagation)" reading **zero collisions**; every tap in this case is at the same
+place and it reads the full ALOHA collision rate at three loads. The geometry that suppresses every
+collision with a deference process in the path suppresses none without one.
+
+### Three things this case measured that no earlier one could
+
+* **The closed form's own error, separated from both models.** The accepted count at `G = 1` sits
+  0.72 % below the finite-`N` closed form on the reference side and 0.41 % below it on ours - the
+  same sign, and the residual survives conditioning each run on its **own** measured offered count
+  (`+0.00088` on the loss ratio, t = 2.49). It is the declared order-`G/N` approximation of the
+  ALOHA formula (0.83 % at this load), not a property of either simulator. Shipping a closed form
+  means shipping the error it has, and this is the first case in the catalogue that could put a
+  number on one by having two independent simulators either side of it.
+* **The self-exclusion factor `G(N-1)/N`, resolved by measurement.** At `G = 0.25` and `G = 0.5` the
+  capture sits 0.4 to 0.9 standard errors from the finite-`N` form and 1.9 to 3.5 from the textbook
+  `N -> infinity` one. At `G = 1` it sits between them and decides nothing. A reference capture can
+  therefore settle a modelling question about the *theory*, which is a use for one that none of the
+  earlier cases had.
+* **Which ALOHA the scenario realises, read off the numbers rather than off the node models.** The
+  slotted closed form is 97, 300 and 499 standard errors from the captured loss ratio at the three
+  loads; the unslotted one is 0.48, 0.42 and 2.27. The structural argument (nothing in a station
+  could round a start instant up to a slot edge) and the capture agree, and neither rests on the
+  other.
+
+### The seed list is a sample, and needed no waiver
+
+24 seeds: the first 24 four-digit blocks of the decimal expansion of `e`, in order, fixed in the
+case definition and in the capture script before any number was looked at. This is a contention case
+in which **every** compared number has real spread on both sides, so section 12.1's lattice would
+have landed on all twelve; an arithmetic ladder was never an option here. The list passes both of
+the criteria `rip-convergence` declared, measured on the list itself: longest run of equal successive
+differences **1** against a limit of 4 (and 1 again on the sorted list, which is the reading that
+matters - a rank-1 lattice sorted is an arithmetic progression), largest order-statistic gap **0.21**
+of the support against a limit of 0.30, and Spearman's rank correlation between value and position
+**-0.04**. `ValidationCase::validate()` therefore does not ask for `seeds_arithmetic_ok`, and the
+case does not supply one. `tests/test_case_aloha_bus_collisions.cpp` checks all of that, so the list
+cannot be replaced by a ladder without the test saying so.
+
+24 rather than 12 or 60 is the band arithmetic run backwards: at 24 seeds the bands the measured
+spreads ask for are between 0.34 % and 2.72 %, which is a real claim about every number; 60 would
+cost 2.5x the VM time for a 1.6x improvement no statistic here needs.
+
+### The bands came from the measurement, and one of them had to be widened
+
+Every band is `5 x se(difference of the two 24-run means) / |reference mean|` with both standard
+deviations measured, which is the rule `eth-coax-collisions` uses with 5 standard errors in place of
+its 3 (twelve statistics at three standard errors would land two or three inconclusive verdicts per
+run from the TOST machinery alone). The case first shipped with bands sized from the closed-form
+per-run spread before any reference number existed; the measurement then moved ten of the twelve
+**tighter**, by up to 1.7x, left one unchanged, and forced one **wider**: the loss ratio at
+`G = 0.25`, from 2.60 % to 2.72 %, because the reference side's per-run spread there is 2.204 %
+where a Poisson-plus-pairing argument predicted 1.786 %. That is a widening and it is recorded as
+one, in the case notes section 7 with its inputs; it is 4.6 %, and the comparison it governs sits
+0.025 standard errors from zero either way, so no verdict turns on it.
+
+The general lesson is the one `eth-coax-collisions` section 6 drew and this case confirms: a
+first-order argument about the per-run spread of a contention statistic is not a usable predictor.
+It was right to within 1 standard error on the three offered-load controls (Poisson counts) and
+wrong in both directions on the nine collision-coupled numbers.
+
+### One open issue came out of it, and it is not about collisions
+
+**E-V9** (`sim/docs/ethernet.md`): our bus **link's** throughput is recorded in
+`Network::Impl::tx_end` once per transmission while its loss ratio is mirrored from the receiver
+once per reception, so one link object publishes two statistics with two different denominators. On
+the reference side the link's throughput series was sample-for-sample identical to the monitor
+receiver's, i.e. it counts accepted receptions. The factor is 1.64x, 2.70x and 7.27x at the three
+loads and exactly 1.00 on a lossless medium, which is why the two uncontended bus cases never saw
+it. It is **open and unfixed**: the fix belongs to the netmodel module. No comparison of this case
+runs through the link - all twelve numbers come off the receiver channel, and the case's own test
+checks that they do - and no other shipped case compares a bus link's throughput on a lossy medium,
+so the issue today has no wrong number in any verdict. A three-station arithmetic isolation test
+pins the current behaviour (the link reads 750 where the receiver reads 250), so it cannot be closed
+by accident.
+
+### Cost
+
+24 runs x 45 s on each side. The reference side is 0.06 s of VM time and about 400 000 events per
+run, one batch, one summary export per seed clipped to the window. Our side is **193 s** for the
+whole case, measured 2026-12-10 with a dozen other agents' builds and validation runs on the
+machine - three buses of 120 transmit-only stations each, 24 times. That is the figure the
+`netlab_validate_suite` timeout is sized against.

@@ -266,10 +266,24 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["r1.ospf|OSPF.Router Convergence Duration|mean"] = p.at("spf_delay_s");
         out["r2.ospf|OSPF.Router Convergence Duration|mean"] = p.at("spf_delay_s");
     } else if (c.id == "aloha-bus-collisions") {
-        const double g = p.at("offered_load_g");
+        // All twelve numbers have a closed form, four per load point. The survival probability
+        // carries the self-exclusion factor (N-1)/N: a station's own packets are serialised by its
+        // transmitter and cannot overlap each other, so a tagged packet is exposed to the other
+        // N-1 stations only. At 120 stations that is a 0.3% to 1.7% correction to the textbook
+        // N -> infinity formulas - several standard errors of a 24-run mean, so it is not
+        // optional. See validation/reference/aloha-bus-collisions/analytic.ref.
+        const double n = p.at("stations");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
-        out["mon.rx.channel [0]|bus receiver.throughput (packets/sec)|sum-per-time"] = g * std::exp(-2.0 * g) / tx;
-        out["mon.rx.channel [0]|bus receiver.packet loss ratio|mean"] = 1.0 - std::exp(-2.0 * g);
+        const double window = (c.duration_s - c.warmup_s) / tx;  // the window in packet times
+        for (const char* pre : {"a", "b", "c"}) {
+            const double g = p.at(std::string("offered_load_g_") + pre);
+            const double survive = std::exp(-2.0 * g * (n - 1.0) / n);
+            const std::string owner = std::string("mon") + pre + ".bus_rx0.channel [0]|bus receiver.";
+            out[owner + "packet loss ratio|count"] = g * window;
+            out[owner + "packet loss ratio|mean"] = 1.0 - survive;
+            out[owner + "throughput (packets/sec)|sum"] = g * survive * window;
+            out[owner + "throughput (bits/sec)|sum"] = p.at("packet_bits") * g * survive * window;
+        }
     }
     return out;
 }
@@ -486,13 +500,14 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    // 113 = ptp-link-throughput-delay 7 + mm1-queue 4 + aloha-bus-collisions 2 +
+    // 128 = ptp-link-throughput-delay 7 + mm1-queue 4 + aloha-bus-collisions 12 (four numbers
+    // at each of three offered loads) +
     // eth-coax-bus-csmacd 4 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6 +
     // ip-forward-chain 7 + udp-app-throughput 9 + rip-convergence 68 (67 exact numbers plus r2's
     // convergence-time mean, which 2026-12-10 showed to have a closed form after all) +
     // ospf-convergence 5 of its 8. Raising it is how a closed form that silently stopped being
     // recomputed here gets noticed.
-    CHECK(checked == 118);
+    CHECK(checked == 128);
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",

@@ -8,6 +8,7 @@ add_library(netlab_validate
   src/case.cpp
   src/cases.cpp
   src/case_tcp_transfer.cpp
+  src/case_aloha_bus_collisions.cpp
   src/case_eth_coax_collisions.cpp
   src/case_eth_switched_lan.cpp
   src/case_ip_forward_chain.cpp
@@ -47,6 +48,7 @@ add_executable(netlab_validate_tests
   tests/test_opnet_export.cpp
   tests/test_opnet_rtable.cpp
   tests/test_cases.cpp
+  tests/test_case_aloha_bus_collisions.cpp
   tests/test_case_eth_coax_collisions.cpp
   tests/test_case_ip_forward_chain.cpp
   tests/test_udp_app_case.cpp
@@ -71,13 +73,25 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # sim/validation/reference/, or a stale NETLAB_VALIDATE_REFERENCE in the environment, turns every
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
-#   ptp-link-throughput-delay 7 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
+#   ptp-link-throughput-delay 7 + mm1-queue 4 + aloha-bus-collisions 12 + eth-coax-bus-csmacd 4
 #   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9
-#   + rip-convergence 72 + ospf-convergence 8 = 127.
+#   + rip-convergence 72 + ospf-convergence 8 = 137.
+# Every term is RECOMPUTED FROM A RUN rather than trusted: the per-case pass counts are read back
+# out of --json for exactly this command line, and no comparison may sit in any other verdict -
+# no fail, no inconclusive, no no-reference and no error. The arithmetic above and the number
+# passed to --require-pass are the same number the run produces, which is the only way this gate
+# is worth anything.
 # ptp-link-throughput-delay contributes all 7 since its reference-simulator capture of
 # 2026-12-10: it had 2 statistics compared against its own closed forms, and the capture added
 # the link's packet rate, its utilization, a second reduction of the delay series and the two
 # offered/delivered packet-rate controls.
+# aloha-bus-collisions contributes all 12 since its capture of 2026-12-10: four numbers at each
+# of three offered loads, every one of them with a closed form as well as a captured reference,
+# and all twelve PASS - the two simulators are within 0.31 % of each other on every one. That
+# case is in this gate and not in a gate of its own, which is the decision the
+# eth-coax-collisions gate below documents the other side of: a case belongs here when it
+# agrees, and there when it does not. It also does NOT reproduce E-V6 (see validation.md), which
+# is why the ethernet gate below can stay a gate on a defect confined to deference.
 # ospf-convergence contributes all 8 since its reference simulator capture of 2026-12-10: its
 # three control-traffic numbers have no closed form (StatTarget::no_closed_form) and were
 # no-reference - 5 of 8 - until opnet.ref existed.
@@ -114,11 +128,11 @@ add_test(NAME netlab_validate_suite
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          # Of the 127, rip-convergence contributes 72 - the first case compared against the
+          # Of the 137, rip-convergence contributes 72 - the first case compared against the
           # reference simulator through two channels (probes and the OT routing-table report),
           # and 60 of its 72 are metrics in a forwarding table, read at three instants:
           # converged, mid-break with the poisoned routes still held, and final.
-          --require-pass 127)
+          --require-pass 137)
 
 # `eth-coax-collisions` has its own gate, and it is a gate on a DISAGREEMENT. The loaded coaxial
 # case compares ten numbers against twenty runs of the reference simulator: four of them pass, one
@@ -149,7 +163,9 @@ add_test(NAME netlab_validate_case_eth_coax_collisions
           --json "${CMAKE_CURRENT_BINARY_DIR}/collisions-report.json")
 set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
   PASS_REGULAR_EXPRESSION "summary: 4 pass, 5 fail, 1 inconclusive, 0 without reference, 0 error"
-  TIMEOUT 2400)
+  # 5400 s, not 2400 s: see the measurement below. This test was killed at 2400 s under
+  # `ctest -j4` on 2026-12-11 and passed in 1256 s when re-run on its own.
+  TIMEOUT 5400)
 
 # The server is shared by many agents, so the wall-clock budget is generous - but the figure has to
 # be the measured one, because the next person adding a case needs to know how much of it is left.
@@ -158,13 +174,36 @@ set_tests_properties(netlab_validate_case_eth_coax_collisions PROPERTIES
 #   netlab_validate_suite, the ten agreeing cases over their full seed lists   572 s
 #   netlab_validate_case_eth_coax_collisions, 20 seeds x 30 s of contention    768 s
 #
-# The figure moves with the other agents' load by a factor of about 1.5, so the number to plan
-# against is about 1.5x those. The earlier comment here recorded 469 s for a suite of five cases,
-# of which `netlab-validate run eth-switched-lan` alone was 185 s - which is the rate to estimate
-# a new ten-seed, 100 s case by. The 2400 s budget leaves the suite about 4x of headroom and the
-# collisions gate about 3x; the comment this replaced said "about 90 s", which was ~5x wrong even
-# before any of these cases existed.
-set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)
+# and MEASURED 2026-12-10 when aloha-bus-collisions grew from 2 statistics to 12: that case alone,
+# 24 seeds x 45 s over three buses of 120 transmit-only stations each, is 148 s with other agents
+# on the machine and 193 s re-measured the same day with a dozen of them building and running
+# validation at once - it was 2 statistics on one bus before. 407092 events per run of it, which
+# is where the time goes.
+#
+# RE-MEASURED 2026-12-11, and the budget had to go up, because the figures above were all taken
+# with the test run ALONE and ctest does not run them alone. Under `ctest -j4` these two tests
+# start together and then share the machine with whatever the other agents are doing - about 30
+# concurrent `netlab-validate` processes while this was measured:
+#
+#                                             alone (GCC)   concurrent under ctest -j4
+#   netlab_validate_suite                        1219 s        1925 s Clang / 1526 s GCC
+#   netlab_validate_case_eth_coax_collisions     1256 s        2276 s Clang / 1709 s GCC
+#
+# The Clang pair passed - 2276 s is 95 % of a 2400 s budget - while on the same tree under GCC
+# both were first KILLED at 2400 s, then both passed when re-run one at a time, and then both
+# passed concurrently again at 1526/1709 s once the budget was 5400 s. That spread, 1526 s to over
+# 2400 s for the same test on the same tree, IS the measurement: it is set by what the other
+# agents happen to be doing, and a contention case is exactly the test whose runtime moves most
+# with the load. So the old claim here, "about 4x of headroom ... and about 3x", was wrong:
+# measured concurrently the worst case left 1.05x. The budget is now 5400 s, which is 2.4x that
+# worst case and about 4.3x a quiet-machine run. Nothing about either test's assertions changed -
+# this is the wall-clock allowance only, and the pass criteria are untouched.
+#
+# The earlier comment here recorded 469 s for a suite of five cases, of which
+# `netlab-validate run eth-switched-lan` alone was 185 s - which is the rate to estimate a new
+# ten-seed, 100 s case by. The comment that one replaced said "about 90 s", which was ~5x wrong
+# even before any of these cases existed.
+set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 5400)
 
 # A runner may publish a DERIVED value that its case deliberately does not compare -
 # rip-convergence publishes the install time of the poisoned snapshot, which is the evidence for
