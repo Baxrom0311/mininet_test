@@ -204,19 +204,45 @@ What it builds, and the four things that had to be measured to build it:
    carries the `Distance Based` symbol. A bus link's `delay` is a per-metre figure instead, which
    is the form the coax case needed; confusing the two would silently scale every delay by the
    link's length.
-3. **The link failure is a node.** A `Failure Recovery` utility node with
-   `Failure/Recovery Modeling` enabled and a one-row `Link Failure/Recovery Specification`
-   (`Name` = the link object's name as a string, `Time` = seconds, `Status` = Fail) fails exactly
-   one duplex link at exactly one time. The attribute forms came from generating the EMA code of
-   the installation's own OSPF topology-change example with `nlgen`, which is the way to learn an
-   attribute rather than guess it.
-4. **The routing tables come out as plain text.** An `IP Attribute Config` utility node with
-   `IP Route Table Export` enabled (`Status` on, one `Export Time(s) Specification` row with
-   `Time` = -1, which means the end of the simulation) makes every router write its IP common
-   route table - destination and prefix length, next hop, interface name, **metric**, protocol and
-   **insertion time** - to `<run name>-ip_route_tables_1.gdf` in the model directory. That file is
-   how the converged costs are read on the reference side; it is not a statistic and cannot go
-   into `opnet.ref`, so the measured table is quoted here with its provenance instead.
+3. **The link failure is a node, and its two attributes have to be written the way the node model
+   promotes them.** A `Failure Recovery` utility node with a one-row
+   `Link Failure/Recovery Specification` (`Name` = the link object's name as a string,
+   `Time` = seconds, `Status` = Fail) fails exactly one duplex link at exactly one time.
+
+   The first version of the generator wrote that table and it **never reached the model**, which
+   is the trap `sim/docs/validation.md` §13 names ("the simulator silently discards a value for a
+   promoted attribute it cannot match, which is a trap worth naming because the scenario then runs
+   and produces plausible, wrong numbers"). MEASURED 2026-12-10, reading the written
+   `NLOSPF-conv4` back with `nlgen` - which emits the EMA program that recreates a model, so it
+   says exactly which attributes a model really carries - the `failrec` node carried **neither**
+   `Failure/Recovery Modeling` **nor** `Link Failure/Recovery Specification`, and the run's own
+   statistics agree: r1's `Traffic Sent` series holds nothing but 384-bit Hellos from t = 115 s to
+   t = 135 s and its `Router Convergence Duration` holds a single sample, the bring-up cycle at
+   t = 33.97 s, and none at all after 120 s. Two mistakes, in one `Ema_Object_Attr_Set` list:
+
+   * `Failure/Recovery Modeling` was declared as a toggle **with** a symbol map and set through
+     `COMP_CONTENTS 1`. The installed node model promotes it from `failrec.Failure/Recovery
+     Modeling`, whose own declared default is already `Enabled` (read from the process model's
+     attribute declaration in the installation, which is also where `Status`'s two symbols
+     `Fail`/`Recover` and the row's field names come from). So the right thing is not to set it at
+     all, and the generator no longer does.
+   * `Status` was set through `COMP_CONTENTS 1` against a symbol-mapped declaration. It is a plain
+     toggle - data type 2, no symbol map - and is set with `COMP_TOGGLE EMAC_DISABLED`, which is
+     `Fail`.
+
+   Because the first pair of the list did not match, the specification table that followed it in
+   the **same** call was abandoned with it: one wrong pair cost both attributes. That is the
+   measured reason a promoted attribute is now set in its own call per attribute.
+4. **The routing tables come out of the IP module's own OT report.** The simulation attribute
+   `IP Routing Table Export/Import` set to **1** makes every router write its IP common route
+   table - destination and prefix length, next hop, interface name, **metric**, protocol and
+   insertion time - into the run's `.ot` report file, which `op_res_to_xml` converts to text. 1 is
+   `IP_RTE_TABLE_EXPORT` in the installed model's own header (0 = not used, 2 = import), and the
+   OSPF process reads the same attribute. That channel is used in place of an `IP Attribute
+   Config` node with `IP Route Table Export`: it needs no second utility node, no second promoted
+   compound attribute and no file in the model directory to clean up, and it is the channel the
+   `rip-convergence` case established. It is not a statistic and cannot go into `opnet.ref`, so
+   the measured table is quoted below with its provenance instead.
 
 The probe list carries one probe per compared statistic, every one with `capture mode "normal"` so
 that the raw sample series is recorded rather than a bucket grid, plus the two global OSPF

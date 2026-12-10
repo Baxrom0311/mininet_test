@@ -493,7 +493,13 @@ ValidationCase ospf_convergence_case() {
     // scenario would run RIP and no OSPF at all without this. The simulation attribute overrides
     // every interface's setting and goes on the batch runner's own command line; the same
     // scenario runs 758 events without it and 5003 with it.
-    c.opnet_sim_attrs = {{"IP Dynamic Routing Protocol", "OSPF"}};
+    // The second one is not needed for any statistic this case compares: it makes every router
+    // write its converged IP common route table into the run's own OT report, which is how the
+    // per-prefix costs - the numbers that must agree EXACTLY, being a deterministic function of
+    // the reference bandwidth and the link rates - are read on the reference side. 1 is that
+    // attribute's EXPORT value in the installed model's own header (0 = not used, 2 = import).
+    c.opnet_sim_attrs = {{"IP Dynamic Routing Protocol", "OSPF"},
+                         {"IP Routing Table Export/Import", "1"}};
     c.opnet_note =
         "The reference scenario is built by an EMA program, not in the GUI: `nlospf.em.c` under "
         "~/netlab-oracles/opnet/ema/ writes NLOSPF-conv4.nt.m and NLOSPF-conv4.pb.m into the "
@@ -502,12 +508,16 @@ ValidationCase ospf_convergence_case() {
         "links whose `data rate` is overridden per link (1e7, 6.25e6, 5e6, 2e6, 2.5e6 bit/s) and "
         "whose `delay` - which is a propagation delay in SECONDS for a point-to-point link, not "
         "the per-metre figure a bus link takes - is set to 1 ms; a `Failure Recovery` utility node "
-        "whose Link Failure/Recovery Specification fails the link named 'l23' at 120 s; an `IP "
-        "Attribute Config` utility node with `IP Route Table Export` enabled once at the end of "
-        "the simulation, which writes every router's common routing table (destination, next hop, "
-        "interface, metric, protocol, insertion time) as plain text to "
-        "<run name>-ip_route_tables_1.gdf in the model directory; and a probe list of the same "
-        "base name whose probes all carry capture mode \"normal\". OSPF is enabled on every "
+        "whose Link Failure/Recovery Specification fails the link named 'l23' at 120 s - one row "
+        "{Name, Time, Status}, with Status a plain toggle set to Fail and `Failure/Recovery "
+        "Modeling` left at the node model's own default of Enabled, because a promoted attribute "
+        "whose declaration does not match what the node model promotes is discarded in silence "
+        "and takes the rest of its Ema_Object_Attr_Set list with it (measured; see the case "
+        "notes); and a probe list of the same base name whose probes all carry capture mode "
+        "\"normal\". The converged routing tables come out of the IP module's own OT report, "
+        "which the simulation attribute `IP Routing Table Export/Import` = 1 turns on and "
+        "`op_res_to_xml` converts to text; they are not statistics and are quoted in the case "
+        "notes rather than in opnet.ref. OSPF is enabled on every "
         "interface through the simulation attribute `IP Dynamic Routing Protocol` = OSPF, which "
         "overrides the per-interface default of RIP. Everything else is left at the model's own "
         "defaults, which is the point: Hello 10 s, Router Dead 40 s, Retransmission 5 s, "
