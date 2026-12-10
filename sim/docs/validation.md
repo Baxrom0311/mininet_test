@@ -633,7 +633,7 @@ four busy partitions, a cross-partition stream per chain and twelve independent 
 asserts that the four chains produce different numbers, since a determinism check over identical
 chains would pass for the wrong reason.
 
-`ip-forward-chain` (section 14) is the first *protocol* model in this list that uses the whole
+`ip-forward-chain` (section 14) is the *protocol* model in this list that uses the whole
 sweep: a line of five IP nodes with a millisecond of lookahead on every link occupies all four
 requested partitions, so its gate reports seven effective configurations rather than four, and
 every one of them gives bit-identical numbers. It has no randomness either, so it complements the
@@ -1426,8 +1426,8 @@ what you expected.
     2p/2t, 2p/4t, 4p/4t, 4p/8t)
 
 (verbatim, 2026-12-10.) Every one of the seven requested configurations is effective here, which
-no previous case could say: the coax case is single-partition by construction and reports four, and
-M/M/1 with one chain only ever occupies two. A line of five nodes with a millisecond of lookahead
+no case on this branch could say before: the coax case is single-partition by construction and
+reports four, and M/M/1 with one chain only ever occupies two. A line of five nodes with a millisecond of lookahead
 on every link is genuinely cuttable, so this is the first *protocol* model the determinism gate
 runs four ways - and all ten seeds in all seven configurations give bit-identical numbers.
 

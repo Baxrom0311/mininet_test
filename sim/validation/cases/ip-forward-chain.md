@@ -45,7 +45,7 @@ GUI, and never inside this repository.
 | lower layer | PPP | `IfaceConfig::lower = LowerLayer::Ppp` | `ppp_ip_station_adv` / `slip2_gtwy_adv` on PPP links | both sides' IP layer therefore adds one 56-bit PPP header per datagram on the way out and strips it on the way in. This is the parameter the first capture caught; see below. |
 | `seeds` | 2, 9002, ..., 73002 | the same ten | the same ten | ten widely separated seeds, the same list on both sides so the replications are paired. The operating point is deterministic on both sides, so they PROVE that rather than average anything (all ten runs of each side give the same number to the last bit, and the reference executed exactly 173,425 events for every one of them). Separated rather than consecutive, which is the form the seed-stream check of `sim/docs/validation.md` section 12 settled on. |
 | window | [10.005, 100.005) s | `warmup_s` / `duration_s` | `-duration 100.005`, the window applied by our own reduction of their series | offset off every write instant by a quarter of an interarrival (the generator fires at 1.0 + 0.02k), which is step 4 of "adding a case": a window edge on a write instant is where a few picoseconds of the reference converter's clock drift decide a whole sample. Both ends are offset by the same amount, so the window is exactly 4500 interarrivals long and every sum and count over it is exact. |
-| `partitions` / `threads` | 4 / 4 | node *i* on partition *i* mod 4 | n/a - their kernel is sequential | the chain is a line of five nodes with a millisecond of lookahead on every link, so this is the first case in which a *protocol* model is really cut four ways. Every number must be bit-identical to the single-threaded one. |
+| `partitions` / `threads` | 4 / 4 | node *i* on partition *i* mod 4 | n/a - their kernel is sequential | the chain is a line of five nodes with a millisecond of lookahead on every link, so a *protocol* model is really cut four ways here - the determinism gate reports all seven requested configurations as effective, which no case on this branch could say before. Every number must be bit-identical to the single-threaded one. |
 
 ### Parameters that could not be made to correspond
 
@@ -183,8 +183,9 @@ smallest difference that could be a *modelling* difference at all is already out
 (verbatim output of `netlab-validate determinism ip-forward-chain`, 2026-12-10.) All seven
 requested configurations are **effective** here - unlike the coax case, where a shared medium
 forces one partition and three of the seven repeat another - because the chain is a line of five
-nodes with a millisecond of lookahead on every link. So this is the first case in which a protocol
-model is really cut four ways and every per-seed number is still bit-identical.
+nodes with a millisecond of lookahead on every link. So a protocol model is genuinely cut four
+ways here - no case on this branch could report that before - and every per-seed number is still
+bit-identical.
 
 ### What agrees beyond the reduced numbers
 
