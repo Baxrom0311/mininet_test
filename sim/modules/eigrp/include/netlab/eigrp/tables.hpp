@@ -8,8 +8,10 @@
 // the list, so the two tables cannot fall out of step and no index-parallel invariant has to be
 // policed. `Destination::route_table_count()` is what the reference's
 // `EigrpT_Route_Table_Destination::route_count` reports.
+#include <algorithm>
 #include <cstdint>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -83,6 +85,80 @@ struct SummaryComponent {
 // an index (deviation 19.33).
 using DestId = std::uint64_t;
 inline constexpr DestId kInvalidDestId = 0;
+
+// The handlers' working lists ("updated", "dual", "replied", "deleted", "summary"). They hold
+// stable destination ids, not topology-table indices (deviation 19.33), and keep the order in
+// which the handler added them, which is the order a message lists them in.
+//
+// A link failure pushes every affected destination onto these lists, so they grow to the size of
+// the table and the duplicate test `AsEngine::add_unique` performs was quadratic in it (31 million
+// comparisons at 8 000 routes). Membership is therefore answered by an ordered set, which the list
+// builds once it is long enough for a scan to matter and then keeps exact; short lists, which is
+// nearly all of them, stay a bare vector and allocate nothing. The set is never iterated, so it
+// cannot affect any order a result depends on.
+class DestIdList {
+public:
+    using const_iterator = std::vector<DestId>::const_iterator;
+    const_iterator begin() const { return v_.begin(); }
+    const_iterator end() const { return v_.end(); }
+    std::size_t size() const { return v_.size(); }
+    bool empty() const { return v_.empty(); }
+    DestId front() const { return v_.front(); }
+    DestId operator[](std::size_t i) const { return v_[i]; }
+    bool contains(DestId id) const {
+        if (!set_.empty()) return set_.contains(id);
+        return std::find(v_.begin(), v_.end(), id) != v_.end();
+    }
+    void push_back(DestId id) {
+        v_.push_back(id);
+        note(id);
+    }
+    // The summary scan builds its list from the bottom up, so the summary nearest the top
+    // ends up first.
+    void push_front(DestId id) {
+        v_.insert(v_.begin(), id);
+        note(id);
+    }
+    void pop_front() { erase_at(0); }
+    void erase_at(std::size_t i) {
+        set_.erase(v_[i]);
+        v_.erase(v_.begin() + static_cast<std::ptrdiff_t>(i));
+    }
+    template <class Pred>
+    void erase_if(Pred pred) {
+        // The kept ids are collected rather than compacted in place: the tail `remove_if`
+        // leaves behind holds unspecified values, so erasing *those* from the membership set
+        // could drop an id the list still holds and let a duplicate in.
+        std::vector<DestId> kept;
+        kept.reserve(v_.size());
+        for (const DestId id : v_) {
+            if (!pred(id)) kept.push_back(id);
+        }
+        if (kept.size() == v_.size()) return;
+        v_ = std::move(kept);
+        if (set_.empty()) return;
+        set_.clear();
+        if (v_.size() > kSetFrom) set_.insert(v_.begin(), v_.end());
+    }
+    void clear() {
+        v_.clear();
+        set_.clear();
+    }
+
+private:
+    void note(DestId id) {
+        if (!set_.empty()) {
+            set_.insert(id);
+        } else if (v_.size() > kSetFrom) {
+            set_.insert(v_.begin(), v_.end());
+        }
+    }
+    // Below this length the scan is cheaper than a node allocation.
+    static constexpr std::size_t kSetFrom = 32;
+    std::vector<DestId> v_;
+    std::set<DestId> set_;
+};
+
 
 // `EigrpT_Destination` plus the fields the reference keeps in the parallel
 // `EigrpT_Route_Table_Destination` (spec 5.2, 5.3).

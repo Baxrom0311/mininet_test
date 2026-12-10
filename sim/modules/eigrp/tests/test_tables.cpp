@@ -185,3 +185,91 @@ TEST_CASE("a withdrawal longer than the membership threshold lists each destinat
         CHECK(f.eng->topology().index_of(id) == i);
     }
 }
+
+TEST_CASE("a working list answers membership exactly, scan path and set path alike",
+          "[eigrp][tables]") {
+    // `add_unique` is `if (!list.contains(id)) list.push_back(id)`, so a membership answer that
+    // is wrong in either direction either drops a destination from a message or names it twice.
+    // The list scans itself while it is short and keeps an ordered set once it is long, and both
+    // paths have to give the same answers through every erase the handlers perform.
+    auto fill = [](DestIdList& l, DestId from, DestId to) {
+        for (DestId id = from; id <= to; ++id) l.push_back(id);
+    };
+
+    SECTION("the scan path") {
+        DestIdList l;
+        fill(l, 1, 8);
+        CHECK(l.size() == 8);
+        CHECK(l.contains(1));
+        CHECK(l.contains(8));
+        CHECK_FALSE(l.contains(9));
+        l.erase_at(3);  // id 4
+        CHECK_FALSE(l.contains(4));
+        CHECK(l.contains(5));
+        l.pop_front();
+        CHECK_FALSE(l.contains(1));
+        CHECK(l.front() == 2);
+    }
+
+    SECTION("the set path keeps the same answers") {
+        DestIdList l;
+        fill(l, 1, 100);  // well past the length at which the set is built
+        for (DestId id = 1; id <= 100; ++id) CHECK(l.contains(id));
+        CHECK_FALSE(l.contains(0));
+        CHECK_FALSE(l.contains(101));
+
+        // Erasing every even id must leave exactly the odd ones reachable -- this is the shape
+        // `exclude_active_destinations` uses, and compacting the vector in place while erasing the
+        // leftover tail values from the set would drop ids the list still holds.
+        l.erase_if([](DestId id) { return id % 2 == 0; });
+        CHECK(l.size() == 50);
+        for (DestId id = 1; id <= 100; ++id) {
+            INFO("id " << id);
+            CHECK(l.contains(id) == (id % 2 == 1));
+        }
+        // The order of what is left is the order it was added in.
+        DestId expect = 1;
+        for (const DestId id : l) {
+            CHECK(id == expect);
+            expect += 2;
+        }
+        // An id that was erased can be added again, and exactly once: this is the merge a
+        // handler performs after excluding the active destinations.
+        for (DestId id = 2; id <= 100; id += 2) {
+            if (!l.contains(id)) l.push_back(id);
+            if (!l.contains(id)) l.push_back(id);  // the second attempt must be refused
+        }
+        CHECK(l.size() == 100);
+        std::vector<DestId> seen(l.begin(), l.end());
+        std::sort(seen.begin(), seen.end());
+        CHECK(std::unique(seen.begin(), seen.end()) == seen.end());
+
+        // Erasing everything falls back to the scan path, still exactly.
+        l.erase_if([](DestId) { return true; });
+        CHECK(l.empty());
+        CHECK_FALSE(l.contains(1));
+        l.push_back(7);
+        CHECK(l.contains(7));
+        l.clear();
+        CHECK(l.empty());
+        CHECK_FALSE(l.contains(7));
+    }
+
+    SECTION("erase_if that removes nothing leaves the list alone") {
+        DestIdList l;
+        fill(l, 1, 60);
+        l.erase_if([](DestId) { return false; });
+        CHECK(l.size() == 60);
+        for (DestId id = 1; id <= 60; ++id) CHECK(l.contains(id));
+    }
+
+    SECTION("push_front keeps the order and the membership") {
+        DestIdList l;
+        fill(l, 1, 40);
+        l.push_front(99);
+        CHECK(l.front() == 99);
+        CHECK(l.contains(99));
+        CHECK(l[1] == 1);
+        CHECK(l.size() == 41);
+    }
+}
