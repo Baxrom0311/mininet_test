@@ -793,6 +793,8 @@ the noise of this machine, so no speedup is claimed.
 
 **Suite cost.** `netlab_wireless_tests`: 60 test cases, 11 973 assertions, 453 s under GCC 15 +
 ASan/UBSan and 396 s under Clang 21 + ASan/UBSan, 594 MB and 557 MB peak resident, all at `-O0`.
-The review's own sixteen-configuration sweeps account for about 275 s of that. The target carries
-no `TIMEOUT`, so it runs against ctest's 1500 s default; at 453 s on an already loaded machine
-that is a margin worth keeping an eye on.
+The review's own sixteen-configuration sweeps account for about 275 s of that. The target carried
+no `TIMEOUT`, so it ran against ctest's 1500 s default - a margin of about 2x at 453 s, and of
+2.2x at the 681 s the suite takes under TSAN, on a machine routinely above load average 40. The
+review set `TIMEOUT 2400`, which is what `validate` already does for its own long cases, so a
+loaded machine reports a slow suite rather than a failing one.

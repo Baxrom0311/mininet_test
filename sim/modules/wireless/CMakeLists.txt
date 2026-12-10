@@ -29,3 +29,8 @@ add_executable(netlab_wireless_tests
 target_include_directories(netlab_wireless_tests PRIVATE tests)
 target_link_libraries(netlab_wireless_tests PRIVATE netlab_wireless Catch2::Catch2WithMain)
 add_test(NAME netlab_wireless_tests COMMAND netlab_wireless_tests)
+# MEASURED on the shared build machine at -O0: 453 s under GCC + ASan/UBSan, 396 s under Clang,
+# 681 s under TSAN, against ctest's 1500 s default - a margin of about 2x on a machine that is
+# routinely at a load average above 40. `validate` already sets its own TIMEOUT for the same
+# reason; this follows it, so a loaded machine reports a slow suite rather than a failing one.
+set_tests_properties(netlab_wireless_tests PROPERTIES TIMEOUT 2400)
