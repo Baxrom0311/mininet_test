@@ -1376,9 +1376,31 @@ simulators**; the two that are not are the two time quantities, and both differe
 `ulp` of the run length, which is the bound section 6 derived. The bands were declared before the
 capture and not touched afterwards; the measured differences use 38 % and 8 % of the time band.
 
-The closed form is the third party: `4 * (1 ms + 4216/1e6 s) + 3 * 1e-5 s` = 20.894 ms exactly, so
-this case is a **three-way** agreement (theory, them, us) on all seven numbers rather than a
-two-way one.
+The closed form is the third party on the numbers: `4 * (1 ms + 4216/1e6 s) + 3 * 1e-5 s` =
+20.894 ms exactly, and every row agrees with it as well as with the reference. What that is worth
+needs two qualifications, which the case notes carry in full
+(`sim/validation/cases/ip-forward-chain.md`, "what our side's delay is made of" and "how many
+independent quantities are really compared"):
+
+* **the seven statistics are four quantities.** The delay; the hop count; the per-hop CPU service
+  (which is also the 30 us the delay contains three times); and the flow's packet rate, reported
+  at three places along the chain - of which the sink's throughput in bits is row 2 times the
+  constant 4000-bit payload, exactly, on both sides, so it is the arithmetic image of another row
+  rather than a quantity of its own. It is kept because it is the one bits-per-second statistic
+  both sides register.
+* **on the delay, our side and the closed form are not independent parties.** This case has no
+  transmitter module, so our runner gives every hop the stream delay
+  `prop + (dgram_bits + kPppHeaderBits)/rate` taken straight from the closed form, and with
+  `qos_scheme = None` nothing in our model serialises a packet at a bit rate at all. 20.864 ms of
+  the compared 20.894 ms (99.86 %) is therefore a constant the case computes, and 30 us comes out
+  of a model mechanism. MEASURED: with the case's interfaces set back to
+  `LowerLayer::Unspecified`, so that our IP adds no PPP header anywhere, `run-stats` is
+  byte-identical and the comparison still passes 7/7. So this row compares **the closed form
+  against the reference simulator** on the serialisation term - which is a real result, their
+  framing is measured by it - while our side contributes the hop count, the service count and the
+  fact that nothing queues. Our own framing and serialisation are guarded where they are
+  observable instead: `sim/modules/ip/tests/test_ppp_framing.cpp` pins the SIZE our IP puts on the
+  wire on a PPP interface, add path and strip path separately.
 
 ### What the capture was actually worth: two parameters that were wrong
 
@@ -1390,8 +1412,11 @@ in the same two places - which is exactly the failure mode that a theory-only ca
    (`ppp_ip_station_adv`, `slip2_gtwy_adv`) put IP on PPP point-to-point interfaces, where their IP
    layer adds a 56-bit PPP header. Our `ip` module models exactly that already
    (`ip::kPppHeaderBits`, and the `tcp-transfer` work measured the same 7 bytes independently), but
-   the case's interfaces were left at `LowerLayer::Unspecified`, so our scenario's links were not
-   the same kind of link. 4 * 56 bits = **224 us** of a 20.894 ms delay, 1.1 %.
+   neither the case's closed form nor its interfaces had the header: 4 * 56 bits = **224 us** of a
+   20.894 ms delay, 1.1 %. The fix that moved our number was the closed form's `frame_bits`;
+   declaring the interfaces `LowerLayer::Ppp` made the two scenarios the same kind of link but
+   changes no compared number, for the reason stated above. Stating it the other way round, as
+   this section first did, credited a comparison with something it does not cover.
 2. **The forwarding-CPU service rate.** The case asserted 100000 packets/s was the installed
    router's own default and that the reference side needed no attribute for it. 100,000 is the
    `ip_dispatch` **process** model's documented default (its attribute block lists it with the
@@ -1412,13 +1437,19 @@ value settles three things at once:
   discarded for (section 13's trap);
 - the forwarding CPU charges **one** service per forwarded datagram, not two - the hypothesis that
   would have explained the measured 2e-5 s just as well at the shipped default;
-- the part of the delay independent of the forwarding rate is 0.020864 s = 4 * (1 ms + 4216/1e6 s),
-  which *is* the PPP framing, measured rather than argued.
+- the part of **their** delay independent of the forwarding rate is 0.020864 s =
+  4 * (1 ms + 4216/1e6 s), which *is* their PPP framing, measured rather than argued. It is a
+  measurement of the reference simulator, not of ours.
 
 The general lesson is worth stating as a rule: **a default nobody read is not a parameter
 correspondence.** A process model's documented default is not the node model's, and a comparison
 that rests on one is resting on a guess. Set the attribute, then measure that setting it changed
-what you expected.
+what you expected. The rule has a second half, which this case needed a reviewer to find: **a
+parameter that was set is not a correspondence either until something shows it changed a number.**
+Two parameters of this case fail that test and are now written down as such - our
+`LowerLayer::Ppp`, which no compared number can see, and the two reference-side values the
+generator never writes (`Type of Service` on the flow row and `QoS Information` on the interface
+rows, which are the node models' own declared defaults, read back rather than set).
 
 ### Determinism, with four partitions that are really four
 
@@ -1455,13 +1486,22 @@ that case used). Done here, and this time the two sides agree:
 It is one operating point and the queue-free one: every queue in the chain is empty, so the case
 pins the forwarding path's *fixed* costs (route lookup, TTL decrement, one CPU service per hop,
 PPP framing, per-hop losslessness) and says nothing about the queue discipline under load.
-Fragmentation, TTL expiry, ICMP, multipath and QoS are not reached at all. The loaded point needs
-no new tooling on either side - `interval_s` towards `1/forwarding_rate` on ours and the same
-argument to the generator on theirs - and is the natural next case. One statistic is deliberately
-left out of the comparison rather than compared badly: `IP.Processing Delay (sec)` at the *hosts*,
-which ours registers as 4951 zeros and theirs was not probed for; "zero against unmeasured" is not
-a comparison, and the claim that neither side charges a host service is carried by the delay
-decomposition instead (the fixed part is 4 hops and 3 services, not 5).
+Fragmentation, TTL expiry, ICMP, multipath and QoS are not reached at all. The loaded point is the
+natural next case, and it does **not** come for free by lowering `interval_s`, as this section
+first claimed: at 4216 bits and 1 Mbit/s the runner's own load guard refuses any `interval_s`
+below 8.432 ms, while the forwarding CPU's queue needs about 10 us, so the link rate has to be
+raised (above 422 Mbit/s for `interval_s` = 2e-5 s) or the payload cut at the same time, on both
+sides. Loading the *link* instead is what our side cannot model today at all: with the
+serialisation folded into a constant stream delay there is no link queue to fill, so that case
+needs a transmitter module or a per-hop output queue first - new tooling, not a parameter.
+
+One statistic is deliberately left out of the comparison rather than compared badly:
+`IP.Processing Delay (sec)` at the *hosts*, which ours registers as 4951 zeros and theirs was not
+probed for; "zero against unmeasured" is not a comparison. That neither side charges a host
+service rests on two things instead, and on the second one only since the review: the delay
+decomposition (the fixed part is 4 hops and 3 services, not 5) and the reference host node
+model's own declared forwarding rate, which is Infinity - read back from the written model
+alongside the 100,000 the generator sets on each router (`sim/docs/ip.md`).
 
 ### One tool change came out of it
 

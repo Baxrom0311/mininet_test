@@ -347,19 +347,28 @@ ip::IfaceConfig chain_iface(const std::string& address, double speed_bps, std::u
     f.subnet_mask = std::string(kMask);
     f.mtu = mtu;
     f.speed = speed_bps;
-    // `QoS Information` = None on every interface, which is the default on both sides and the one
-    // configuration in which neither simulator has an IP output queue: MEASURED in the installed
-    // `ip_dispatch`, an `ip_output_iface` child is spawned only for an interface that appears in
-    // the QoS interface list with a queue-management attribute, and our own dispatch skips an
-    // interface whose scheme is None for the same reason. So on both sides the only queue a
-    // datagram can wait in is the forwarding CPU's.
+    // `QoS Information` = None on every interface: set here, and on the reference side the
+    // promoted default of every interface row of both node models (READ BACK from the written
+    // model, 2026-12-10 - the generator writes no such field). It is the one configuration in
+    // which neither simulator has an IP output queue: MEASURED in the installed `ip_dispatch`, an
+    // `ip_output_iface` child is spawned only for an interface that appears in the QoS interface
+    // list with a queue-management attribute, and our own dispatch skips an interface whose scheme
+    // is None for the same reason. So on both sides the only queue a datagram can wait in is the
+    // forwarding CPU's.
     f.qos_scheme = ip::QueueScheme::None;
     f.routing_protocols = 0;  // static routes only: no RIP, no OSPF, no control traffic at all
     // A PPP point-to-point interface, which is what the reference node models of this scenario
     // have (`ppp_ip_station_adv`, `slip2_gtwy_adv` on PPP links): IP adds one 56-bit PPP header
-    // per datagram on the way out and strips it on the way in. Leaving it Unspecified is what the
-    // first capture caught - it made our links a different kind of link from theirs, worth 224 us
-    // of end-to-end delay over four hops.
+    // per datagram on the way out and strips it on the way in, so the two scenarios describe the
+    // same kind of link.
+    //
+    // It changes no number this case compares, and that has to be said here rather than implied.
+    // There is no transmitter module, so the serialisation is a constant stream delay the case
+    // computes from `kPppHeaderBits` (see `hop_delay` below), and with `qos_scheme = None` no
+    // `ip_output_iface` child is spawned, so nothing here ever serialises a packet. MEASURED: set
+    // this line back to `Unspecified` and the whole `run-stats` output of the case is
+    // byte-identical. The add/strip path is guarded in the ip module's own tests
+    // (`sim/modules/ip/tests/test_ppp_framing.cpp`), as a size on the wire.
     f.lower = ip::LowerLayer::Ppp;
     return f;
 }
@@ -396,7 +405,10 @@ IpChainClosedForm ip_forward_chain_closed_form(const Params& p) {
     // Both sides' interfaces are PPP point-to-point interfaces, and an IP layer that puts a
     // datagram on one adds a 56-bit PPP header to it (`ip::kPppHeaderBits`, spec 10.3). So what a
     // link serialises is the datagram PLUS that header - MEASURED on the reference side, where it
-    // is 4 * 56 bits = 224 us of this case's end-to-end delay (see the case notes).
+    // is 4 * 56 bits = 224 us of this case's end-to-end delay (see the case notes). On OUR side
+    // this line is the only place the 56 bits enter a compared number, because the stream delay
+    // below is computed from it: the comparison of the delay is therefore the closed form against
+    // the reference simulator on this term, not our framing against theirs.
     c.frame_bits = c.dgram_bits + static_cast<double>(ip::kPppHeaderBits);
     c.transmission_s = c.frame_bits / rate;
     c.per_link_s = prop + c.transmission_s;
@@ -506,6 +518,13 @@ Result<RunOutcome> run_ip_forward_chain(const RunRequest& rq) {
     // our process engine has no transmitter module, so the serialisation a reference ptp
     // transmitter performs is folded into the stream delay. With a constant datagram size that is
     // numerically exact, and the operating point keeps the link queue it replaces empty.
+    //
+    // This line is what makes 99.86 % of the compared end-to-end delay (4 * 5.216 ms of 20.894 ms)
+    // a constant the case supplies rather than a model result; the remaining 30 us is the three
+    // forwarding-CPU services. What the delay comparison tests on our side is therefore the
+    // NUMBER of hops and services and that nothing queues, not the size of a hop. The case notes
+    // say so where the claim is made, and the framing itself is guarded in
+    // sim/modules/ip/tests/test_ppp_framing.cpp.
     const SimTime hop_delay = SimTime::from_seconds(cf.per_link_s);
     for (std::size_t k = 0; k < links; ++k) {
         const ChainNode& left = chain[k];
@@ -607,8 +626,13 @@ ValidationCase ip_forward_chain() {
     //  start_s 1.0          - the first datagram leaves after the model has settled; the routes are
     //                         static, so there is nothing to converge and 1 s is ample.
     //  mtu_bytes 1500       - the reference host interface's own MTU default ("Ethernet").
-    //  tos 0                - Best Effort, the default on both sides. With no QoS scheme anywhere
-    //                         the ToS reaches no decision; it is pinned so it cannot drift.
+    //  tos 0                - Best Effort. Ours is set explicitly; on the reference side it is
+    //                         the host node model's own declared default for that field of the
+    //                         flow row (READ BACK 2026-12-10: the attribute is declared with
+    //                         default value Best Effort (0); the generator does not write it). So
+    //                         it is a known default, not a pinned parameter. With no QoS scheme
+    //                         anywhere the ToS reaches no decision and no compared number depends
+    //                         on it.
     c.model.params = {{"routers", 3.0},
                       {"link_rate_bps", 1e6},
                       {"prop_delay_s", 1e-3},
@@ -747,12 +771,17 @@ ValidationCase ip_forward_chain() {
         "default: MEASURED 2026-12-10, 100000 packets/s is the ip_dispatch process model's "
         "default while the router node model's is 50000, and the first capture disagreed by "
         "exactly the resulting 10 us per router. Both node models put IP on PPP interfaces, where "
-        "their IP layer adds a 56-bit PPP header per datagram - 224 us of this case's four-hop "
-        "delay, which is why our own interfaces declare LowerLayer::Ppp. MEASURED on the "
-        "installed `ip_traf_gen`: its "
+        "their IP layer adds a 56-bit PPP header per datagram - 224 us of their four-hop delay, "
+        "and our own interfaces declare LowerLayer::Ppp so that the two scenarios are the same "
+        "kind of link (that declaration reaches no number this case compares; see the case "
+        "notes). Two reference-side values are NOT set by the program and are node-model defaults "
+        "that were read back from the written model: `Type of Service` on the flow row, declared "
+        "with default value Best Effort (0), and `QoS Information` on every interface row, "
+        "promoted with the symbol None. MEASURED on the installed `ip_traf_gen`: its "
         "`Traffic Generation Parameters` rows carry `Packet Inter-Arrival Time`, `Packet Size` "
         "(in BYTES - the generator computes 8 * (int) outcome), `Destination IP Address`, "
-        "`Start Time` and `Type of Service`, and it registers five local statistics under the "
+        "`Start Time` and `Type of Service` - the program writes the first four - and it "
+        "registers five local statistics under the "
         "group `IP Traffic Generator`, whose delay is spelled `Delay (secs)`. The generators of "
         "every node but h1 are left at `None`, which is how that model says 'no flow'.";
     return c;
