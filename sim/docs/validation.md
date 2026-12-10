@@ -1427,9 +1427,9 @@ what you expected.
 
 (verbatim, 2026-12-10.) Every one of the seven requested configurations is effective here, which
 no case on this branch could say before: the coax case is single-partition by construction and
-reports four, and M/M/1 with one chain only ever occupies two. A line of five nodes with a millisecond of lookahead
-on every link is genuinely cuttable, so this is the first *protocol* model the determinism gate
-runs four ways - and all ten seeds in all seven configurations give bit-identical numbers.
+reports four, and M/M/1 with one chain only ever occupies two. A line of five nodes with a millisecond of
+lookahead on every link is genuinely cuttable, so a *protocol* model is run four ways here - and
+all ten seeds in all seven configurations give bit-identical numbers.
 
 ### The shape check, which the coax case made mandatory
 
