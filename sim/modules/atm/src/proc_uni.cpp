@@ -68,9 +68,20 @@ bool AtmUniProcess::cond_from_line() {
 void AtmUniProcess::init_enter() {
     setup_ = host_setup_of(module().network(), module().objid());
     if (setup_ == nullptr) return;
-    register_formats(module().network().formats());
+    // The formats are registered before the run, by `register_models` (which `AtmBuilder` and the
+    // scenario loader both call). This executive used to call `register_formats` again, and that
+    // is a latent data race: `init_enter` runs as a begin-simulation EVENT, so two hosts in
+    // different partitions reach it concurrently at t = 0, and `packet::FormatRegistry` is a plain
+    // vector plus map with no locking. It never fired only because the formats were always there
+    // already and the call stopped at `find`. Reading is safe; writing from inside the run is not,
+    // so the write is gone and a missing format is reported instead of repaired.
     cell_fmt_ = module().network().formats().find(fmt_name::cell);
     pdu_fmt_ = module().network().formats().find(fmt_name::aal5_cpcs_pdu);
+    if (cell_fmt_ == nullptr || pdu_fmt_ == nullptr) {
+        module().network().log_at(module(),
+                                  "ATM: the cell or AAL5 format is not registered; call "
+                                  "netlab::atm::register_models before the run");
+    }
 
     q_ = PortQueues(setup_->port.queues);
     for (const HostConnection& c : setup_->connections) {

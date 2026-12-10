@@ -520,9 +520,11 @@ item 18.
 ## 15. Confirmed against the real install
 
 Eighteen behavioural facts were read out of the reference install read-only, and the install was
-confirmed to be the real one: the byte sizes of three of its compiled process models, listed
-through the simulator's own Windows VM, match the extracted copies exactly
-(`ams_aal5_conn_v3` 54,110, `ams_atm_layer_v3` 145,354, `ams_atm_sw_v3` 241,418).
+confirmed to be the real one: the byte sizes of three of its compiled process models — the AAL5
+connection model, the ATM layer model and the ATM switch model — listed through the simulator's
+own Windows VM, match the extracted copies exactly, at 54,110, 145,354 and 241,418 bytes. (Their
+file names are the reference library's own identifiers and are deliberately not written down
+here; the sizes are the fact that establishes provenance.)
 
 | | Fact | What was found |
 |---|---|---|
@@ -612,8 +614,55 @@ Said as plainly as what is.
     sustained tags) are tested through a running switch; the other seven are exercised only by
     the unit tests of the buckets they are built from. If a scenario depends on CBR0, CBR0TAG,
     VBR2, VBR3, ABR or UBR1 specifically, check the pairing before trusting the numbers.
-18. **No ThreadSanitizer run.** The module is built and tested under AddressSanitizer and
-    UndefinedBehaviorSanitizer, and the determinism tests do run the four-thread path, but no
-    TSAN build of `netlab_atm_tests` has been made. The module's own mutable state is per-module
-    and the setup registries are written before the run and read-only during it, which is the
-    house pattern, but that is an argument rather than a measurement.
+18. ~~**No ThreadSanitizer run.**~~ **CLOSED by the determinism review.** `netlab_atm_tests`
+    was built and run under GCC 15 with `-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON` and passed in
+    79 s with no race reported, and the whole tree's TSAN suite reports no race either. See
+    section 14.2 for the counts and for the one unrelated gate that times out under TSAN.
+19. **The per-class cell loss ratio is a per-switch quantity here and a network-wide one in the
+    reference, and our denominator counts a cell once per hop.** The reference keeps
+    process-wide accumulators: the sent counter is incremented by the ATM layer at the SOURCE as
+    a cell enters the network, the discarded counter by whichever switch or translation stage
+    drops it, and the statistic is written with the class of one cell - on a discard, and on the
+    cell's final acceptance at its destination. Ours keeps the pair per switch, counts a cell as
+    offered at every switch that resolves it, and writes all five classes on every arrival. On a
+    one-switch scenario the two agree; over an n-hop PVC our denominator is about n times larger
+    and the ratio correspondingly smaller. It is NOT fixed here, and the reason is architectural
+    rather than lazy: the reference's accumulator is a file-scope global, which in a partitioned
+    deterministic kernel is exactly the shared mutable state the contract forbids. A faithful
+    network-wide CLR needs a deterministic cross-partition reduction, which is shared
+    infrastructure and a design decision, not an ATM detail.
+20. **Writing all five class cell-loss ratios on every cell arrival is the module's largest
+    cost.** Measured (section 14.1): the module writes **24.4 statistic samples per cell** and
+    retains about **850 bytes per cell** for the whole run, because `op_stat_write` keeps every
+    sample. Five of those 24.4 are the class CLRs, four of which cannot have changed; eight more
+    are the `1.0` then `0.0` impulse pairs of the four traffic counters. The retention is linear
+    in cells x switches and never released, so a long loaded run is memory-bound long before it
+    is CPU-bound: 8 switches at 21 000 cells already costs 129 MB. Reducing it means changing
+    which samples the statistics carry, which is a fidelity decision and is deliberately not
+    taken by a determinism review.
+21. **A partitioned ATM run is slower than a serial one, not faster.** Measured (section 14.1) on
+    four switches and four flows in a release build: 1 partition / 1 thread is 0.84 s, and
+    8 partitions / 8 threads is 9.05 s - 10.7x worse - because `process::NetworkConfig`
+    leaves `end_lookahead` at 0, the kernel turns that into `max_run_ahead = 0`, and a 1 s run
+    then takes 446 001 windows (one barrier per distinct event time) instead of one. Raising the
+    run-ahead to the links' 100 us cuts that to 8 001 windows and the 8-thread time to 1.41 s,
+    still 1.7x worse than serial: an ATM scenario of this shape is a narrow chain, about a
+    hundred events per window spread over eight partitions, and there is not enough width for
+    threads to pay for their barriers. Partitioning this module buys determinism coverage, not
+    speed. A wide scenario - many independent host pairs - was not measured.
+22. **`AtmSwitchProcess::arrival_time_` grows with the cells in the switch and is keyed by packet
+    id.** The entry is erased when the cell's last bit leaves, so the map is bounded by the cells
+    inside the switch - but a cell still queued when the run ends leaves its entry behind, and
+    the per-cell `std::map` insert and erase is one allocation each on the hot path. A small
+    ring indexed by a per-cell slot would cost nothing.
+23. **The input port of an arriving cell is found by a linear scan of the port table.**
+    `arrival_enter` walks `setup_->in_strm` looking for the stream the interrupt came in on, so a
+    32-port switch compares up to 32 entries per cell. Measured per-cell cost does not blow up
+    (section 14.1 shows 4 to 128 VCs on one egress port costing 1.7x, not 32x, so nothing here is
+    quadratic) but the scan is avoidable with a stream-to-port map built in `init`.
+24. **The AAL5 CRC serialises the whole SDU twice per PDU, once on each side.** `crc_image`
+    calls `Packet::to_bytes()`, which allocates and fills a byte vector of the SDU, and the pad
+    octets are fed to `crc32_update` one byte at a time in up to 47 separate calls. It is O(SDU)
+    per PDU in each direction rather than O(1), which for a 1500-octet SDU is 1500 bytes copied
+    and CRC'd twice. This is a consequence of open item 13 (we check a CRC the reference does
+    not) and would disappear with it.
