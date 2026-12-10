@@ -179,6 +179,16 @@ the default and make it configurable. The partial run is discarded *before* the 
 it, so a cell arriving after a long idle period starts a fresh PDU rather than being absorbed
 into a stale one.
 
+It is an **idle check, not a scheduled timer**, and the difference is worth stating: the
+reference arms a real timer and the buffer is emptied 600 seconds after its last activity whether
+or not another cell ever arrives, while here the stale run is noticed by the next cell on that
+connection. A connection that goes silent with a partial PDU therefore keeps those cells to the
+end of the run and never increments `timeouts()`, and one whose next cell comes at T+900 records
+the timeout at T+900 rather than at T+600. Nothing delivered or dropped changes - a partial run
+is discarded either way and its cells were never going anywhere - but the timeout counter
+under-reports, and so does any reading of how much the reassembler is holding. Arming a real
+self-interrupt per connection would fix it and was left out of this branch. Open item 26.
+
 ## 5. Switching
 
 `ConnTable` holds VP and VC cross-connects in two maps over an insertion-ordered vector, so
@@ -780,6 +790,10 @@ where the reference's behaviour is now known and the module does not reproduce i
     which arrives with the interrupt rather than with the packet. In this tree the ip module
     writes the field, so nothing is broken today, but a higher layer written to the reference's
     habit would be ignored.
-25. **`BT` is clamped at zero and the division guarded; the reference does neither.** A contract
+25. **The 600-second reassembly flush is an idle check, not a timer.** A stale partial PDU is
+    noticed by the next cell on its connection rather than by a scheduled event, so a connection
+    that goes silent never records the timeout and the `timeouts()` counter under-reports.
+    Section 4.4 has the detail.
+26. **`BT` is clamped at zero and the division guarded; the reference does neither.** A contract
     with SCR above PCR gives the reference a negative burst tolerance and a class that carried
     nothing gives it `0/0`. Both of ours are the safer answer and neither is the same answer.
