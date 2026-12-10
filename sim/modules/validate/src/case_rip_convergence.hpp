@@ -29,10 +29,19 @@ Result<RunOutcome> run_rip_convergence(const RunRequest& rq);
 // from the parameters instead of trusting the reference file (the rule section 4 of
 // sim/docs/validation.md states for every analytic reference).
 
+// Which of the three tables a derived routing-table number is read out of. The tag is also the
+// reference staging file's `#@snapshot`, so the two sides name the same instant.
+enum class RipSnapshot {
+    PreBreak,   // "pre-break": converged, before the link fails
+    Poisoned,   // "poisoned":  after the triggered updates have landed, before the flush timers
+    PostBreak,  // "post-break": the final table at the end of the run
+};
+std::string_view rip_snapshot_tag(RipSnapshot s);
+
 // The statistic key of a derived routing-table number: the FIB metric router `r` holds for the
-// prefix of link `link` (1-based, as the addressing names it), in the pre-break snapshot or in
-// the post-break final table. Absent routes are reported as kRipAbsentMetric.
-std::string rip_fib_metric_key(std::size_t router, std::size_t link, bool pre_break);
+// prefix of link `link` (1-based, as the addressing names it), in one of the three snapshots.
+// Absent routes are reported as kRipAbsentMetric.
+std::string rip_fib_metric_key(std::size_t router, std::size_t link, RipSnapshot snap);
 // The dotted prefix of link `link` (1-based): 192.0.<link-1>.0/24. The reference numbers its
 // links from zero; see dotted() in case_rip_convergence.cpp.
 std::string rip_link_prefix(std::size_t link);
@@ -44,13 +53,26 @@ std::string rip_link_prefix(std::size_t link);
 // (RtableTimeMapping in netlab/validate/opnet_rtable.hpp), which reads the same reduction out of
 // the reference's own `InsertTime` column; the snapshot tag in it is what ties the two together.
 inline constexpr std::string_view kRipConvergenceTimeStat = "Harness.RIP convergence time (pre-break)";
-// Its statistic key for router `router`.
+// The same reduction read at the `poisoned` snapshot. There it is a different quantity: the
+// routes RIP owns in that table are the POISONED ones, installed at metric 16 when the triggered
+// update carrying the break arrived, so the latest install time is the instant the router heard
+// about the break. That is the re-convergence time, and it is the same reduction of the same
+// column on both sides - see sim/validation/cases/rip-convergence.md.
+inline constexpr std::string_view kRipPoisonTimeStat = "Harness.RIP convergence time (poisoned)";
+// Their statistic keys for router `router`.
 std::string rip_convergence_time_key(std::size_t router);
+std::string rip_poison_time_key(std::size_t router);
 
 // What a missing route reads as. It has to be a number, because the harness compares numbers, and
 // it has to be outside the metric range 0..15 so that "no route" can never be confused with a
 // real metric. -1 is what the reference's own `Metric` column can never hold.
 inline constexpr double kRipAbsentMetric = -1.0;
+
+// What a poisoned route reads as: RIP's infinity, which is a real value of the reference's own
+// `RouteMetric` column and must NOT be confused with kRipAbsentMetric. The difference between
+// the two is the whole content of the `poisoned` snapshot: 16 is "the table still holds this
+// prefix and knows it is unreachable", -1 is "the table does not hold this prefix at all".
+inline constexpr double kRipPoisonMetric = 16.0;
 
 // Closed form for the metric of the link-`link` prefix at router `router` in a line of `routers`
 // routers, before the break: 0 on the two routers the link joins, otherwise the hop distance.
@@ -62,6 +84,17 @@ double rip_metric_pre_break(std::size_t routers, std::size_t router, std::size_t
 // is flushed.
 double rip_metric_post_break(std::size_t routers, std::size_t router, std::size_t link,
                              std::size_t broken);
+// The same in the `poisoned` snapshot, which is the state the break propagates INTO before the
+// flush timers clear it. MEASURED 2026-12-10 on the reference side and a closed form:
+//  * a connected prefix is 0, except the failed link's own, whose connected route leaves the
+//    table the moment the interface goes down (so it is absent at BOTH of its routers);
+//  * a prefix on the router's own side of the partition keeps its pre-break hop count;
+//  * a prefix the router can no longer reach is kRipPoisonMetric (16) at every router that
+//    LEARNED about the break from a triggered update, and absent at the two routers that
+//    DETECTED the failure themselves - those delete the routes learned on the dead interface
+//    instead of poisoning their own table.
+double rip_metric_poisoned(std::size_t routers, std::size_t router, std::size_t link,
+                           std::size_t broken);
 // Number of RIP route-table entries router `router` holds in the post-break steady state. Under
 // split horizon with poison reverse every entry is advertised (poisoned or not), so this is also
 // the number of route entries in each message the router sends, and the message is
@@ -71,6 +104,10 @@ std::size_t rip_table_entries_post_break(std::size_t routers, std::size_t router
 // `rip_link_fail` poisons the routes learned on the interface and leaves its operational mode
 // Active, so the router keeps broadcasting on a dead link (spec-rip.md 13.3).
 std::size_t rip_active_interfaces(std::size_t routers, std::size_t router);
+// Whether router `router` LEARNS of the break from a triggered update rather than detecting it
+// itself. The two routers that own an end of the broken link are the detectors; everyone else
+// hears about it, installs metric 16 and therefore has a re-convergence instant to publish.
+bool rip_hears_poison(std::size_t routers, std::size_t router, std::size_t broken);
 // Number of interfaces router `router` can still RECEIVE an update on after the break.
 std::size_t rip_live_interfaces(std::size_t routers, std::size_t router, std::size_t broken);
 // Bits one update round puts on the wire across the whole network, and bits one round delivers.

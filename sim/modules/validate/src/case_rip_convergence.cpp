@@ -92,13 +92,26 @@ StatTarget derived_stat(std::string owner, std::string name, Reduction red, std:
 
 std::string rip_link_prefix(std::size_t link) { return dotted(link, 0) + "/24"; }
 
+std::string_view rip_snapshot_tag(RipSnapshot s) {
+    switch (s) {
+        case RipSnapshot::PreBreak: return "pre-break";
+        case RipSnapshot::Poisoned: return "poisoned";
+        case RipSnapshot::PostBreak: break;
+    }
+    return "post-break";
+}
+
 std::string rip_convergence_time_key(std::size_t router) {
     return "r" + std::to_string(router) + ".ip|" + std::string(kRipConvergenceTimeStat) + "|last";
 }
 
-std::string rip_fib_metric_key(std::size_t router, std::size_t link, bool pre_break) {
+std::string rip_poison_time_key(std::size_t router) {
+    return "r" + std::to_string(router) + ".ip|" + std::string(kRipPoisonTimeStat) + "|last";
+}
+
+std::string rip_fib_metric_key(std::size_t router, std::size_t link, RipSnapshot snap) {
     return "r" + std::to_string(router) + ".ip|Harness.FIB metric " + rip_link_prefix(link) + " (" +
-           (pre_break ? "pre-break" : "post-break") + ")|last";
+           std::string(rip_snapshot_tag(snap)) + ")|last";
 }
 
 double rip_metric_pre_break(std::size_t routers, std::size_t router, std::size_t link) {
@@ -123,6 +136,27 @@ double rip_metric_post_break(std::size_t routers, std::size_t router, std::size_
     return rip_metric_pre_break(routers, router, link);     // inside one side: unchanged
 }
 
+double rip_metric_poisoned(std::size_t routers, std::size_t router, std::size_t link,
+                           std::size_t broken) {
+    if (link < 1 || link > routers - 1) return kRipAbsentMetric;
+    std::size_t conn[2];
+    const std::size_t nconn = links_of(routers, router, conn);
+    for (std::size_t i = 0; i < nconn; ++i)
+        if (conn[i] == link)
+            // A connected prefix: 0, unless it is the failed link's own, in which case the
+            // interface is down and its connected route is no longer in the table.
+            return link == broken ? kRipAbsentMetric : 0.0;
+    // Not connected. Inside the router's own side of the partition the hop count is untouched.
+    const bool router_left = router < broken;
+    const bool link_left = link < broken;
+    if (link != broken && router_left == link_left) return rip_metric_pre_break(routers, router, link);
+    // Unreachable. The two routers that own an end of the broken link saw the interface go down
+    // themselves and deleted every route they had learned through it; everyone else was TOLD, by
+    // a triggered update carrying metric 16, and holds that entry until its flush timer fires.
+    const bool detector = (router == broken - 1 || router == broken);
+    return detector ? kRipAbsentMetric : kRipPoisonMetric;
+}
+
 std::size_t rip_table_entries_post_break(std::size_t routers, std::size_t router, std::size_t broken) {
     std::size_t conn[2];
     const std::size_t nconn = links_of(routers, router, conn);
@@ -143,6 +177,11 @@ std::size_t rip_table_entries_post_break(std::size_t routers, std::size_t router
 std::size_t rip_active_interfaces(std::size_t routers, std::size_t router) {
     std::size_t conn[2];
     return links_of(routers, router, conn);
+}
+
+bool rip_hears_poison(std::size_t routers, std::size_t router, std::size_t broken) {
+    if (router >= routers) return false;
+    return router != broken - 1 && router != broken;
 }
 
 std::size_t rip_live_interfaces(std::size_t routers, std::size_t router, std::size_t broken) {
@@ -259,9 +298,14 @@ Result<RunOutcome> run_rip_convergence(const RunRequest& rq) {
     const auto broken = static_cast<std::size_t>(broken_d);
     const double break_time = param_or(c.model.params, "break_time_s", 60.0);
     const double snapshot = param_or(c.model.params, "snapshot_s", 50.0);
+    const double poison_snapshot = param_or(c.model.params, "poison_snapshot_s", 95.0);
     const double update_interval = param_or(c.model.params, "update_interval_s", 30.0);
     if (!(snapshot > 0 && snapshot < break_time))
         return fail(Errc::InvalidArgument, "'snapshot_s' must fall between 0 and 'break_time_s'");
+    if (!(poison_snapshot > break_time && poison_snapshot < c.warmup_s))
+        return fail(Errc::InvalidArgument,
+                    "'poison_snapshot_s' must fall between 'break_time_s' and the end of the "
+                    "warm-up, so that it sees the poisoned state and not the window");
     if (!(break_time < c.warmup_s))
         return fail(Errc::InvalidArgument,
                     "'break_time_s' must fall before the warm-up ends, so that the measurement "
@@ -361,6 +405,21 @@ Result<RunOutcome> run_rip_convergence(const RunRequest& rq) {
                                        "pre-break snapshot, so it never converged");
     }
 
+    // The second snapshot: the poisoned state. By now every triggered update carrying the break
+    // has landed (the last of them at break + 2 x the triggered-update delay bound) and no flush
+    // timer has fired yet (the first of them at break + the delay bound + the route timeout), so
+    // this is the one instant at which the propagation of the break is visible as a TABLE rather
+    // than as an event. It is also where the re-convergence time is read: the routes RIP owns
+    // here are the poisoned ones, and their install time is when the news arrived.
+    if (auto r = net.run_until(SimTime::from_seconds(poison_snapshot), false); !r)
+        return fail(Errc::Run, "the RIP run was refused by the engine before the poison snapshot");
+    std::vector<std::vector<double>> poisoned(routers);
+    std::vector<double> heard_at(routers, -1.0);
+    for (std::size_t i = 0; i < routers; ++i) {
+        poisoned[i] = fib_metrics(net, ip_mod[i], routers);
+        heard_at[i] = fib_rip_convergence_time(net, ip_mod[i], routers);
+    }
+
     if (auto r = net.run_until(SimTime::from_seconds(c.duration_s), true); !r)
         return fail(Errc::Run, "the RIP run was refused by the engine");
     const auto errors = net.errors();
@@ -387,10 +446,33 @@ Result<RunOutcome> run_rip_convergence(const RunRequest& rq) {
     out.threads = rq.threads == 0 ? 1u : rq.threads;
     for (std::size_t i = 0; i < routers; ++i) {
         for (std::size_t link = 1; link <= routers - 1; ++link) {
-            out.derived[rip_fib_metric_key(i, link, true)] = pre[i][link];
-            out.derived[rip_fib_metric_key(i, link, false)] = post[i][link];
+            out.derived[rip_fib_metric_key(i, link, RipSnapshot::PreBreak)] = pre[i][link];
+            out.derived[rip_fib_metric_key(i, link, RipSnapshot::Poisoned)] = poisoned[i][link];
+            out.derived[rip_fib_metric_key(i, link, RipSnapshot::PostBreak)] = post[i][link];
         }
         out.derived[rip_convergence_time_key(i)] = converged_at[i];
+        // The same reduction at the poisoned snapshot. It is published so that it can be read
+        // with `run-stats`, and it is deliberately NOT one of the case's compared statistics:
+        // issue R-V2 in sim/docs/rip.md is that the two simulators' install-time columns do not
+        // answer the same question once a route has been poisoned. The reference RE-STAMPS the
+        // entry when the triggered update replaces it at metric 16, so its number is the instant
+        // the break arrived; our FIB keeps the stamp of the original install, so ours is still
+        // the pre-break convergence time. Both are self-consistent and they are not the same
+        // quantity, so comparing them would be comparing two different definitions.
+        //
+        // Only the routers that HEAR about the break can have such a number at all: the two that
+        // own an end of the broken link detected it themselves and deleted the routes they had
+        // learned through the dead interface rather than poisoning them, so on BOTH sides their
+        // table holds no RIP row to read a time out of (MEASURED on both; it is what the -1
+        // entries of the poisoned snapshot say). A negative value is refused rather than reported
+        // as 0, exactly as at the pre-break snapshot.
+        if (!rip_hears_poison(routers, i, broken)) continue;
+        if (heard_at[i] < 0.0)
+            return fail(Errc::Run,
+                        "router r" + std::to_string(i) +
+                            " holds no RIP route at all at the poisoned snapshot, so the break "
+                            "was over-propagated");
+        out.derived[rip_poison_time_key(i)] = heard_at[i];
     }
     return out;
 }
@@ -426,6 +508,14 @@ ValidationCase rip_convergence_case() {
                       {"break_link", 2.0},
                       {"break_time_s", 60.0},
                       {"snapshot_s", 50.0},
+                      // The centre of the interval in which every router holds the full poisoned
+                      // state: no earlier than break + 2 x the 5 s triggered-update bound (70 s,
+                      // when the last router can still be learning) and no later than break +
+                      // the 1 s lower bound + the 60 s route timeout (121 s, when the first flush
+                      // can fire). MEASURED 2026-12-10 on the reference side: a route poisoned at
+                      // 61.807 s is still in the table at 120 s and gone at 122 s, i.e. flushed
+                      // at poison + 60 s exactly.
+                      {"poison_snapshot_s", 95.0},
                       {"update_interval_s", 30.0},
                       {"link_rate_bps", 44736000.0},
                       {"link_delay_s", 0.0}};
@@ -510,14 +600,35 @@ ValidationCase rip_convergence_case() {
     // it is `derived` because no statistic of any module publishes a route's metric. On the
     // reference side the same numbers come out of the OT report the run writes when the
     // simulation attribute "IP Routing Table Export/Import" is 1, not out of a vector probe.
-    for (bool pre : {true, false})
+    for (RipSnapshot snap : {RipSnapshot::PreBreak, RipSnapshot::Poisoned, RipSnapshot::PostBreak})
         for (std::size_t i = 0; i < routers; ++i)
             for (std::size_t link = 1; link <= routers - 1; ++link) {
-                const double expect = pre ? rip_metric_pre_break(routers, i, link)
-                                          : rip_metric_post_break(routers, i, link, broken);
+                double expect = 0;
+                const char* when = "";
+                const char* tag = "";
+                switch (snap) {
+                    case RipSnapshot::PreBreak:
+                        expect = rip_metric_pre_break(routers, i, link);
+                        when = "at 50 s, after the initial convergence and before the break";
+                        tag = "pre ";
+                        break;
+                    case RipSnapshot::Poisoned:
+                        expect = rip_metric_poisoned(routers, i, link, broken);
+                        when = "at 95 s, after every triggered update carrying the break has "
+                               "landed and before the first flush timer fires";
+                        tag = "mid ";
+                        break;
+                    case RipSnapshot::PostBreak:
+                        expect = rip_metric_post_break(routers, i, link, broken);
+                        when = "at the end of the run, after the re-convergence";
+                        tag = "post ";
+                        break;
+                }
                 std::string what;
                 if (expect == kRipAbsentMetric)
                     what = "no route";
+                else if (expect == kRipPoisonMetric)
+                    what = "metric 16 (poisoned: held, and known unreachable)";
                 else if (expect == 0.0)
                     what = "0 (directly connected)";
                 else
@@ -526,17 +637,16 @@ ValidationCase rip_convergence_case() {
                               "exact: %s. Read out of r%zu's forwarding table %s; -1 means the "
                               "table holds no route for the prefix, which is what a partitioned "
                               "line, a poisoned-and-flushed route and a failed interface's own "
-                              "connected route all come to.",
-                              what.c_str(), i,
-                              pre ? "at 50 s, after the initial convergence and before the break"
-                                  : "at the end of the run, after the re-convergence");
+                              "connected route all come to. 16 is RIP's infinity and is a route "
+                              "the table still holds - the two are different states and the "
+                              "mid-run snapshot is where they are told apart.",
+                              what.c_str(), i, when);
                 c.stats.push_back(derived_stat(
                     "r" + std::to_string(i) + ".ip",
                     "Harness.FIB metric " + rip_link_prefix(link) + " (" +
-                        (pre ? "pre-break" : "post-break") + ")",
+                        std::string(rip_snapshot_tag(snap)) + ")",
                     Reduction::Last,
-                    std::string(pre ? "pre " : "post ") + "r" + std::to_string(i) + " -> " +
-                        rip_link_prefix(link),
+                    std::string(tag) + "r" + std::to_string(i) + " -> " + rip_link_prefix(link),
                     "hops", EquivalenceBand{.absolute = 1e-9}, buf));
             }
 
@@ -571,6 +681,28 @@ ValidationCase rip_convergence_case() {
                                        "r" + std::to_string(i) + " converged at", "s",
                                        EquivalenceBand{.absolute = 2.5}, buf));
     }
+
+    // The RE-convergence TIME is deliberately absent from this list, and that absence is a
+    // measured result rather than a missing channel. The break IS timestamped on the reference
+    // side: a router that hears about it installs the prefix again at metric 16 and the OT
+    // report's InsertTime column is re-stamped with the instant the triggered update arrived
+    // (MEASURED 2026-12-10, seed 1: r0's 192.0.2.0/24 reads 10.576 s in the pre-break table and
+    // 61.807 s in the poisoned one - the same route, the same run family, a new stamp). Our FIB
+    // updates the entry in place and keeps the original install time, so the same reduction of
+    // the same column gives us the pre-break convergence time instead. The two numbers are each
+    // self-consistent and they answer different questions, so comparing them would compare two
+    // definitions rather than two simulators. It is issue R-V2 in sim/docs/rip.md, our side's
+    // number is published for inspection by the runner anyway, and what the case compares
+    // instead is the one thing both sides agree the table should SAY - the 20 metrics of the
+    // poisoned snapshot above, where a held-and-poisoned 16 and an absent -1 are told apart.
+    //
+    // The jitter itself, which is what a re-convergence time would be measured against, does
+    // have a closed form and is stated here so the capture can be checked against it: the
+    // detector reacts at the break instant and every hop adds one triggered-update delay drawn
+    // from uniform(1, 5), so a router h hops from the nearer end of the broken link hears at
+    // break + the sum of h such draws - mean 3h, sd sqrt(h x 16/12), uniform on [1, 5] at one hop
+    // and triangular on [2, 10] at two. The reference's own numbers match it: over 20 seeds r0
+    // and r3 are one hop out and r4 is two.
 
     c.opnet_scenario = "NLRIP5";
     c.opnet_probe = "NLRIP5";
