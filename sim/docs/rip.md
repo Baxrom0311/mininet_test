@@ -264,7 +264,7 @@ Two minimal changes, each in its own commit with its own test:
 
 Case `rip-convergence`, 20 seeds a side: five pure serial routers in a line, RIP on every
 connected interface with the reference model's own defaults, link 2 broken at 60 s. Verdict
-**52 pass, 0 fail, 0 inconclusive**. The full argument is
+**72 pass, 0 fail, 0 inconclusive**. The full argument is
 `sim/validation/cases/rip-convergence.md`; what matters here is what it says about this module.
 
 **What agreed, exactly.** All 60 forwarding-table metrics - five routers x four prefixes x three
