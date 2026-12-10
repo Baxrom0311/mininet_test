@@ -1,6 +1,7 @@
 #include "netlab/bgp/session.hpp"
 
 #include <algorithm>
+#include <memory>
 
 namespace netlab::bgp {
 
@@ -180,6 +181,28 @@ ConnInfo* LocalSystemInfo::conn_by_address(const Addr& address) {
 std::size_t LocalSystemInfo::count_log(LogKind k) const {
     return static_cast<std::size_t>(
         std::count_if(logs.begin(), logs.end(), [k](const LogEntry& e) { return e.kind == k; }));
+}
+
+void policy_info_copy(const ConnInfo& from, ConnInfo& to) {
+    for (std::size_t f = 0; f < BgpC_Addr_Family_Count; ++f) {
+        if (!from.af_info_array[f]) continue;
+        auto af = std::make_unique<ConnAddrFamilyInfo>();
+        af->family = from.af_info_array[f]->family;
+        af->flags = from.af_info_array[f]->flags;
+        af->mrai_timer_value = from.af_info_array[f]->mrai_timer_value;
+        af->weight = from.af_info_array[f]->weight;
+        af->filters = from.af_info_array[f]->filters;
+        af->default_originate_policy = from.af_info_array[f]->default_originate_policy;
+        // The MRAI store starts empty: the reference creates a fresh hash table here, on the
+        // grounds that this runs at connection setup, when nothing can be delayed yet.
+        to.af_info_array[f] = std::move(af);
+    }
+    to.neighbor_site_vrf_name = from.neighbor_site_vrf_name;
+    to.flags = from.flags;
+    to.route_file_name = from.route_file_name;
+    to.hold_timer_value = from.hold_timer_value;
+    to.keepalive_timer_sec = from.keepalive_timer_sec;
+    if (from.update_source_addr.is_valid) to.update_source_addr = from.update_source_addr;
 }
 
 ConnType connection_type_set(const LocalSystemInfo& local, AsNumber neighbor_as) {

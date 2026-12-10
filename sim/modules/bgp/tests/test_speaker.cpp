@@ -810,3 +810,67 @@ TEST_CASE("9.7 IP's route protocol follows the admin distance, not the advertisi
     CHECK(ext->admin == 20);
     CHECK(Bgp::route_proto_of(*ext, f.local.ibgp_admin_distance) == netlab::ip::RouteProto::Bgp);
 }
+
+TEST_CASE("3.5 the collision copy moves the configured side's policy, not the AS number") {
+    // `bgp_neighbor_policy_info_copy` is what the three collision branches call -- under the
+    // guard "the surviving record's neighbour AS is still the default", i.e. the copy has not
+    // been made yet. It must carry the whole configured side over, because the record that
+    // survives a collision is the one the PEER opened, which otherwise runs with the defaults:
+    // no route maps, no filters, no administrative weight, the default MRAI and the default
+    // timers. And it must leave the AS number alone, because that is the guard's own quantity.
+    SpeakerFixture f(65001, "1.1.1.1");
+    ConnInfo& configured = f.add_peer({.remote_as = 65002,
+                                       .address = "10.0.0.2",
+                                       .update_source = "10.0.0.1",
+                                       .state = ConnState::OpenSent,
+                                       .next_hop_self = true,
+                                       .send_community = SendCommunity::Both,
+                                       .mrai = 17.0,
+                                       .weight = 4242});
+    configured.hold_timer_value = 33.0;
+    configured.keepalive_timer_sec = 11.0;
+    configured.flags |= BGPC_CONN_FLAG_ALLOW_AS_IN;
+    configured.route_file_name = "routes.gdf";
+    configured.neighbor_site_vrf_name = "red";
+    configured.af(AddrFamily::Ipv4)->filters.pre_filter_out = "out-list";
+    configured.af(AddrFamily::Ipv4)->default_originate_policy = "dio-map";
+    // The peer-initiated twin, as `bgp_ptc_mem_create` leaves it: the default AS number, no
+    // policy of its own, the default timers.
+    auto twin = std::make_shared<ConnInfo>();
+    twin->local_info = &f.local;
+    twin->neighbor_ip_address = nh("10.0.0.2");
+    twin->neighbor_as_number = BGPC_DEFAULT_AS_NUMBER;
+    twin->locally_initiated = false;
+    twin->peer_id = 77;
+    twin->tcp_connection_id = 9;
+
+    policy_info_copy(configured, *twin);
+
+    // The per-family block, whole.
+    const ConnAddrFamilyInfo* af = twin->af(AddrFamily::Ipv4);
+    REQUIRE(af != nullptr);
+    CHECK(af->flags == configured.af(AddrFamily::Ipv4)->flags);
+    CHECK(af->has(BGPC_CONN_AF_FLAG_NHS));
+    CHECK(af->mrai_timer_value == 17.0);
+    CHECK(af->weight == 4242);
+    CHECK(af->filters.pre_filter_out == "out-list");
+    CHECK(af->default_originate_policy == "dio-map");
+    // A fresh, empty MRAI store rather than the source's.
+    CHECK(af->mrai.size() == 0);
+    // And the rest of the configured side.
+    CHECK(twin->flags == configured.flags);
+    CHECK(twin->allow_as_in());
+    CHECK(twin->route_file_name == "routes.gdf");
+    CHECK(twin->neighbor_site_vrf_name == "red");
+    CHECK(twin->hold_timer_value == 33.0);
+    CHECK(twin->keepalive_timer_sec == 11.0);
+    CHECK(twin->update_source_addr == nh("10.0.0.1"));
+    // Not the identity of the connection: the AS number is the guard, and the address, peer id,
+    // transport and state belong to the record that survives.
+    CHECK(twin->neighbor_as_number == BGPC_DEFAULT_AS_NUMBER);
+    CHECK(twin->neighbor_ip_address == nh("10.0.0.2"));
+    CHECK(twin->peer_id == 77);
+    CHECK(twin->tcp_connection_id == 9);
+    CHECK_FALSE(twin->locally_initiated);
+    CHECK(twin->bgp_connection_state == ConnState::Idle);
+}

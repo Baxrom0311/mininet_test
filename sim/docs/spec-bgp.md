@@ -420,7 +420,7 @@ The condition names are macros in the header block. **VERIFIED** `[bgp.c]`.
 | `ENABLED` | the `disabled` state variable is false |
 | `disabled` | the `disabled` state variable is true (lower-case: it is the variable itself, used directly as a condition) |
 | `IMPORT_TABLE` | remote interrupt, code `IP_IMPORT_TABLE`, and the simulation-wide import/export flag equals `IP_RTE_TABLE_IMPORT` |
-| `BGP_START` | self interrupt with code `BGPC_PROCESS_START` **or** a recovery interrupt after the configured start time whose source is this node |
+| `BGP_START` | self interrupt with code `BGPC_PROCESS_START` **or** a recovery interrupt whose source is this node and whose time is **strictly** later than the configured start time (`op_sim_time () > start_time`) — one that lands exactly at the start time takes `Init_too`'s default self-loop, and the start interrupt of the same instant is what starts BGP |
 | `IP_RTE_IND` | process **or** remote interrupt with code `IPC_EXT_RTE_REMOTE_INTRPT_CODE`, and the import/export flag is not "import" — an IGP/redistribution route change |
 | `BGP_CHILD_IND` | process interrupt with any code other than `IPC_EXT_RTE_REMOTE_INTRPT_CODE` — a child reporting back |
 | `TCP_OPEN_IND` | remote interrupt with code `TCPC_IND_CONNECT_REQUEST` |
@@ -595,6 +595,16 @@ elif dup.state == Established:
 else:
     return true          # any other state: not a real collision
 ```
+
+"Copy policy from X into Y" is `bgp_neighbor_policy_info_copy(X, Y)`, the same function the
+inbound-open path of §3.6 calls: the whole per-address-family block (flags, weight, MRAI interval,
+the filters and the default-originate policy, with a fresh and empty MRAI store), the VRF name, the
+connection flags, the route-file name, the hold and keepalive timers, and the update source when
+the source has one. It does **not** copy `neighbor_as_number` -- that is the guard's own quantity,
+and "still the default" is precisely how the code tells that the copy has not been made yet. A port
+that copies only the AS number leaves the surviving connection with no route maps, no filters, no
+administrative weight and the default MRAI and timers. **VERIFIED** `[bgp.c]`
+`bgp_neighbor_policy_info_copy`, read in full.
 
 Two things a reimplementation must copy exactly, because they are deviations:
 

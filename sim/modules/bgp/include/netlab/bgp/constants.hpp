@@ -9,6 +9,8 @@
 #include <cstdint>
 #include <string_view>
 
+#include "netlab/tcp/constants.hpp"
+
 namespace netlab::bgp {
 
 // ---- 2.1 interrupt codes ----------------------------------------------------------------------
@@ -169,15 +171,25 @@ enum class PathMatchCondition : std::uint8_t { Contains = 1, StartsWith = 2, End
 enum class RtmapAction : std::uint8_t { Permit = 0, Deny = 1, Default = 2 };
 enum class ExtComType : std::uint8_t { RouteOrigin = 0, RouteTarget = 1 };
 
-// 2.5: the TCP indication codes BGP aliases.
-enum class TcpConnStatus : std::uint8_t {
-    None = 0,
-    OpenRequested = 1,
-    Established = 2,
-    Closed = 3,
-    Aborted = 4,
-    FinReceived = 5,
+// 2.5: the TCP indication codes BGP aliases. The reference defines each member AS the
+// corresponding TCPC_IND_* macro, so the values are the transport's, not a dense enumeration of
+// its own: the five status codes BGP cares about are 0..4, and FIN_RECEIVED is 9 because the four
+// codes in between belong to the connection-request handshake. The static_asserts below make the
+// aliasing the compiler's business rather than a comment's.
+enum class TcpConnStatus : std::int32_t {
+    None = tcp::TCPC_IND_NONE,
+    OpenRequested = tcp::TCPC_IND_SEG_FWD,
+    Established = tcp::TCPC_IND_ESTAB,
+    Closed = tcp::TCPC_IND_CLOSED,
+    Aborted = tcp::TCPC_IND_ABORTED,
+    FinReceived = tcp::TCPC_IND_FIN_RECEIVED,
 };
+static_assert(static_cast<int>(TcpConnStatus::None) == 0);
+static_assert(static_cast<int>(TcpConnStatus::OpenRequested) == 1);
+static_assert(static_cast<int>(TcpConnStatus::Established) == 2);
+static_assert(static_cast<int>(TcpConnStatus::Closed) == 3);
+static_assert(static_cast<int>(TcpConnStatus::Aborted) == 4);
+static_assert(static_cast<int>(TcpConnStatus::FinReceived) == 9);
 std::string_view to_string(TcpConnStatus s);
 
 // ---- 2.6 per-address-family connection flags --------------------------------------------------

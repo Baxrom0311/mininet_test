@@ -64,7 +64,10 @@ bool Bgp::bgp_start() const {
     if (t == IntrptType::Self && op_intrpt_code().value_or(0) == BGPC_PROCESS_START) return true;
     if (t != IntrptType::Recover) return false;
     const double start = rt_ != nullptr ? rt_->local.router.start_time : 0.0;
-    return op_sim_time_sec().value_or(0.0) >= start && op_intrpt_source().value_or(kInvalidObjId) == node_;
+    // STRICTLY later than the start time: a recovery interrupt that lands exactly at it takes
+    // Init_too's default self-loop, and the `BGPC_PROCESS_START` self interrupt is what starts
+    // BGP, one event later (3.2).
+    return op_sim_time_sec().value_or(0.0) > start && op_intrpt_source().value_or(kInvalidObjId) == node_;
 }
 
 bool Bgp::ip_rte_ind() const {
@@ -594,12 +597,17 @@ bool Bgp::collision_clear(ConnInfo& neu, ConnInfo& dup) {
         // connection is closed (3.5).
         if (dup.neighbor_bgp_id > my_id) {
             if (neu.locally_initiated) {
-                if (dup.neighbor_as_number == 0) dup.neighbor_as_number = neu.neighbor_as_number;
+                // The surviving record is the peer-initiated one. Unless it has already been
+                // given the configured side's settings -- which is what a neighbour AS number
+                // other than the default means -- it inherits them now, so the session that
+                // survives runs with the configured policy, filters, weight, MRAI and timers
+                // rather than with the defaults (3.5).
+                if (dup.neighbor_as_number == BGPC_DEFAULT_AS_NUMBER) policy_info_copy(neu, dup);
                 dup.neighbor_ip_address = neu.neighbor_ip_address;
                 neighbor_connection_close(neu);
                 return false;
             }
-            if (neu.neighbor_as_number == 0) neu.neighbor_as_number = dup.neighbor_as_number;
+            if (neu.neighbor_as_number == BGPC_DEFAULT_AS_NUMBER) policy_info_copy(dup, neu);
             neu.neighbor_ip_address = dup.neighbor_ip_address;
             neighbor_connection_close(dup);
             return true;
@@ -614,7 +622,7 @@ bool Bgp::collision_clear(ConnInfo& neu, ConnInfo& dup) {
     if (dup.bgp_connection_state == ConnState::Established) {
         // The newer connection always loses against an established one.
         if (neu.locally_initiated) {
-            if (dup.neighbor_as_number == 0) dup.neighbor_as_number = neu.neighbor_as_number;
+            if (dup.neighbor_as_number == BGPC_DEFAULT_AS_NUMBER) policy_info_copy(neu, dup);
             dup.neighbor_ip_address = neu.neighbor_ip_address;
         }
         neighbor_connection_close(neu);
@@ -751,27 +759,11 @@ void Bgp::open_indication_enter() {
     conn->neighbor_ip_address = remote;
     conn->neighbor_as_number = dup->neighbor_as_number;
     conn->bgp_connection_type = dup->bgp_connection_type;
-    conn->hold_timer_value = dup->hold_timer_value;
-    conn->keepalive_timer_sec = dup->keepalive_timer_sec;
     conn->connect_retry_timer_value = dup->connect_retry_timer_value;
     conn->fast_external_fallover = dup->fast_external_fallover;
-    conn->flags = dup->flags;
-    conn->route_file_name = dup->route_file_name;
-    conn->neighbor_site_vrf_name = dup->neighbor_site_vrf_name;
-    conn->update_source_addr = dup->update_source_addr;
-    // `bgp_neighbor_policy_info_copy`: the configured neighbour's policy, send-community,
-    // next-hop-self and filter settings (3.6, 11.6).
-    for (std::size_t f = 0; f < BgpC_Addr_Family_Count; ++f) {
-        if (!dup->af_info_array[f]) continue;
-        auto af = std::make_unique<ConnAddrFamilyInfo>();
-        af->family = dup->af_info_array[f]->family;
-        af->flags = dup->af_info_array[f]->flags;
-        af->mrai_timer_value = dup->af_info_array[f]->mrai_timer_value;
-        af->weight = dup->af_info_array[f]->weight;
-        af->filters = dup->af_info_array[f]->filters;
-        af->default_originate_policy = dup->af_info_array[f]->default_originate_policy;
-        conn->af_info_array[f] = std::move(af);
-    }
+    // `bgp_neighbor_policy_info_copy`: the configured neighbour's per-family block, VRF name,
+    // flags, route file, hold and keepalive timers and update source (3.6, 11.6).
+    policy_info_copy(*dup, *conn);
     // A fresh id from the speaker's counter, as `bgp_ptc_mem_create` allocates one for every
     // record it builds. It must never be `conn_list.size()`: connections ARE removed (just below,
     // and in `open_confirm_enter`), so the size is not monotonic, and two live connections

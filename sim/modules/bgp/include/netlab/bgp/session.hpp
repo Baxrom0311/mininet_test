@@ -293,4 +293,13 @@ struct LocalSystemInfo {
 // 11.1: `bgp_connection_type_set`. Recomputed when a peer's AS is learned from its OPEN (4.11).
 ConnType connection_type_set(const LocalSystemInfo& local, AsNumber neighbor_as);
 
+// 3.5 / 3.6 / 11.6: `bgp_neighbor_policy_info_copy`. Copies the configured side of one connection
+// record onto another -- the whole per-address-family block (flags, weight, MRAI interval, the
+// filters and the default-originate policy, with a FRESH and empty MRAI store), the VRF name, the
+// connection flags, the route-file name, the hold and keepalive timers, and the update source when
+// the source has one. It deliberately does NOT touch `neighbor_as_number`, `neighbor_ip_address`,
+// the peer id, the transport or the FSM state: the AS number is what the two call sites test to
+// decide whether the copy has already been made.
+void policy_info_copy(const ConnInfo& from, ConnInfo& to);
+
 }  // namespace netlab::bgp
