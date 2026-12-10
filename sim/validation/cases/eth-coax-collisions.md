@@ -555,3 +555,21 @@ every module in this model runs at priority 0 and the medium is created before a
 * anything about `Deference Time (sec)`, still the first statistic to add, and still the most
   direct measure of what this case is about - the audit used it on our side only, in the isolation
   tests.
+
+### 10.8 Everything the audit changed, in one list
+
+1. **E-V6's stated cause** (`sim/docs/ethernet.md`): the medium does carry the per-tap propagation
+   delay, and the defect is the same-timestamp tie alone. Two new tests measure both halves.
+2. **E-V6's magnitude is now derived** rather than only observed: the geometric count (20 % of the
+   deferring pairs) and a first-principles collision rate, which together account for the whole
+   factor at both operating points and put the reference's own rate where theory puts it.
+3. **The element-count bias** on every `sum` from a summary export (section 5), measured against
+   raw series re-exported from the reference simulator, bounded per statistic, and recorded in
+   `sim/docs/validation.md` as an open item.
+4. **The warm-up's provenance** (section 3 and 10.3): the sub-window study behind it was run at a
+   250-byte payload; re-run at this case's geometry over two seeds, the conclusion holds.
+5. **The window's frame count** (section 3): 8 900 and 20 800, not 12 500 and 29 200 - the old
+   figures were seven stations over 30 s instead of six over 25.
+6. **That the collision count and the attempts per frame are two readings of one quantity**
+   (section 10.1), so "5 fail" is four independent failures and one corroboration.
+7. Nothing in the model, nothing in a band, nothing in the verdict, and nothing in `opnet.ref`.
