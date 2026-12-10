@@ -121,6 +121,28 @@ public:
     // An active open: the transport may refuse (returns false) or complete instantly (UDP/DDP).
     virtual bool open(TpalRoot& root, Session& s) = 0;
     virtual void close(TpalRoot& root, Session& s) { (void)root; (void)s; }
+
+    // Who sent an arriving transport packet, as the ICI installed with it says.
+    struct Arrival {
+        std::string src_address;  // the peer's TPAL address
+        std::int32_t src_port = kPortUnspec;
+        std::int32_t dest_port = kPortUnspec;
+        std::int32_t tos = 0;
+    };
+    // True when a stream interrupt arriving from `src_module` carries transport data of this
+    // transport rather than a request from an application. TPAL's own classification - "a
+    // stream from another `tpal` module is transport data, anything else is an application" -
+    // is right for Direct Delivery only: UDP and TCP sit in a module of the SAME node, so their
+    // interface child has to claim that stream. Default false, so `ddp` keeps its own rule.
+    virtual bool owns_input(ObjId src_module) const {
+        (void)src_module;
+        return false;
+    }
+    // Reads the sender's identity out of the ICI installed with an arriving packet this
+    // transport owns. The default is the `tpal_ddp_cmd` layout (`src_addr` already holds the
+    // peer's TPAL address); a transport that names the peer by a network address translates
+    // here, so that TPAL keeps matching sessions on TPAL addresses only.
+    virtual Arrival read_arrival(const packet::Ici& ici) const;
 };
 
 // `ddp`: Direct Delivery. The wrapper packet is sent on the output stream of our `tpal` module
@@ -165,6 +187,11 @@ public:
     // application-side helper reads it from the TPAL process right after the forced remote
     // interrupt returns - the same synchronous semantics without a shared mutable ICI.
     const OpenResultData& last_open() const { return last_open_; }
+
+    // Attaches a transport interface child. Called by the scenario builder before the run (the
+    // process exists as soon as the module does), the way a node model adds a
+    // `tpal_intf_<protocol>_v3` module. A protocol that is already attached is kept.
+    void attach_transport(std::unique_ptr<TpalTransport> t);
 
     // The ten session statistics of spec 5.7, one set per transport protocol (group name =
     // the protocol in upper case, e.g. "UDP.Session Delay (sec)", "DDP.Session Delay (sec)").
@@ -229,6 +256,9 @@ private:
     std::int64_t ev_session_ = kSessionNil;
     std::optional<packet::Ici> ev_ici_;
     int ev_strm_ = -1;
+    // The transport that claimed the arriving stream, or nullptr for a Direct Delivery peer.
+    // Only valid inside the handling of one stream interrupt.
+    TpalTransport* ev_transport_ = nullptr;
     std::map<std::string, SessionStats, std::less<>> stats_;
     std::map<std::string, std::uint64_t, std::less<>> open_sessions_;
     OpenResultData last_open_{};

@@ -57,6 +57,13 @@ struct RunOutcome {
 
 using CaseRunner = std::function<Result<RunOutcome>(const RunRequest&)>;
 
+// Creates the results run directory a runner must leave behind (meta.bin + scalars.bin +
+// vectors/), with the run id, the seed and the stable hash of the run configuration in its
+// meta. Exposed so that a case living in its own translation unit does not have to duplicate
+// that hash - two runners that hashed differently would write run directories a reader cannot
+// tell apart.
+Result<results::RunWriter> make_run_writer(const RunRequest& rq);
+
 class RunnerRegistry {
 public:
     void add(std::string name, CaseRunner r);

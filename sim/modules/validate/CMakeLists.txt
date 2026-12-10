@@ -10,6 +10,8 @@ add_library(netlab_validate
   src/case_eth_coax_collisions.cpp
   src/case_eth_switched_lan.cpp
   src/case_ip_forward_chain.cpp
+  src/case_udp_app_throughput.cpp
+  src/udp_app_bridge.cpp
   src/run_support.cpp
   src/runner.cpp
   src/report.cpp
@@ -17,7 +19,7 @@ add_library(netlab_validate
 target_include_directories(netlab_validate PUBLIC include)
 target_link_libraries(netlab_validate PUBLIC
   netlab_core netlab_kernel netlab_rng netlab_results netlab_model netlab_packet netlab_netmodel netlab_process
-  netlab_ethernet netlab_ip netlab_tcp
+  netlab_ethernet netlab_ip netlab_tcp netlab_udp netlab_apps
   netlab_warnings)
 
 # Default locations of the checked-in reference tree and of the OPNET-side scripts, so the CLI
@@ -41,6 +43,7 @@ add_executable(netlab_validate_tests
   tests/test_cases.cpp
   tests/test_case_eth_coax_collisions.cpp
   tests/test_case_ip_forward_chain.cpp
+  tests/test_udp_app_case.cpp
   tests/test_report.cpp
   tests/test_endtoend.cpp
   tests/test_vm.cpp)
@@ -62,7 +65,7 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
 #   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
-#   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 = 33.
+#   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9 = 42.
 # Adding a ready case (or a statistic to one) means raising it, which is the point.
 # tcp-transfer contributes all 8 of its statistics since 2026-12-10: three of them have a closed
 # form and five do not, and the five that do not are compared against the reference simulator's
@@ -92,7 +95,7 @@ add_test(NAME netlab_validate_suite
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          --require-pass 33)
+          --require-pass 42)
 
 # `eth-coax-collisions` has its own gate, and it is a gate on a DISAGREEMENT. The loaded coaxial
 # case compares ten numbers against twenty runs of the reference simulator: four of them pass, one

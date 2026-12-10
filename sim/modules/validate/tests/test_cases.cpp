@@ -123,6 +123,24 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         out["r2.ip|IP.Processing Delay (sec)|mean"] = service;
         out["r2.ip|IP.Traffic Received (packets/sec)|sum-per-time"] = 1.0 / interval;
         out["r2.ip|IP.Traffic Sent (packets/sec)|sum-per-time"] = 1.0 / interval;
+    } else if (c.id == "udp-app-throughput") {
+        // One application frame becomes one UDP datagram, one IP datagram and one wire frame, so
+        // every number here is a function of the frame geometry and the interval alone.
+        const double bytes = p.at("frame_bytes");
+        const double interval = p.at("frame_interval_s");
+        const double wire_bits = (bytes + p.at("udp_header_bytes") + p.at("ip_header_bytes")) * 8.0 +
+                                 p.at("mac_overhead_bits");
+        const double hop = wire_bits / p.at("link_rate_bps") + p.at("link_delay_s");
+        const double e2e = 2.0 * hop + 1.0 / p.at("router_forward_pps");
+        out["(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean"] = e2e;
+        out["server.tpal|UDP.Session Delay (sec)|mean"] = e2e;
+        out["server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time"] = bytes / interval;
+        out["server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time"] = 1.0 / interval;
+        out["client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time"] = bytes / interval;
+        out["client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time"] = 1.0 / interval;
+        out["client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time"] = (bytes + p.at("udp_header_bytes")) / interval;
+        out["server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time"] = (bytes + p.at("udp_header_bytes")) / interval;
+        out["client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time"] = bytes / interval;
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -206,9 +224,8 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
     std::vector<std::string> ids;
     for (const auto& c : cat.all()) ids.push_back(c.id);
     CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "eth-coax-collisions",
-                                          "eth-switched-lan",
-                                          "ip-forward-chain", "mm1-queue", "ptp-link-throughput-delay",
-                                          "tcp-transfer"});
+                                          "eth-switched-lan", "ip-forward-chain", "mm1-queue",
+                                          "ptp-link-throughput-delay", "tcp-transfer", "udp-app-throughput"});
     std::size_t ready = 0, pending = 0;
     for (const auto& c : cat.all()) {
         INFO(c.id);
@@ -246,7 +263,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 8);
+    CHECK(ready == 9);
     // Every shipped case is ready as of this integration: the last pending one
     // (`ip-forward-chain`) acquired its runner and its reference numbers. The pending branch above
     // is kept, because the next case to be written starts there.
@@ -271,7 +288,8 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
     }
     CHECK(runners.names() ==
           std::vector<std::string>{"aloha-bus", "eth-coax-bus", "eth-coax-collisions", "eth-switched-lan",
-                                   "ip-forward-chain", "mm1-queue", "nlm", "ptp-link", "tcp-transfer"});
+                                   "ip-forward-chain", "mm1-queue", "nlm", "ptp-link", "tcp-transfer",
+                                   "udp-app-throughput"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -312,8 +330,8 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 31);  // 12 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6
-                           // + ip-forward-chain 7
+    CHECK(checked == 40);  // 12 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6
+                           // + ip-forward-chain 7 + udp-app-throughput 9
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",

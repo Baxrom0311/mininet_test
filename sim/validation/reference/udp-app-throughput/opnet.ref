@@ -1,0 +1,125 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case udp-app-throughput
+source opnet
+meta tool op_cvov
+meta mode vector_data
+meta net_name NLUDP-vconf
+meta window 10.005000..100.005000 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
+meta runs 10
+meta selection probe=NLUDP-vconf
+meta exported 2026-12-10T09:10:44Z
+meta command cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_runsim.exe" -net_name "NLUDP-vconf" -duration 100.005 -seed 17001 -kernel_type optimized -ov_file "NLUDPs17001" -log_file "NLUDPs17001" -noprompt -probe "NLUDP-vconf" -"IP Dynamic Routing Protocol" None ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLUDPs17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nludp\NLUDPser-s17001.1.txt" -time_precision 17 -data_precision 17 -vector_patterns "Video Conferencing.Packet End-to-End Delay (sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLUDPs17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nludp\NLUDPser-s17001.2.txt" -time_precision 17 -data_precision 17 -vector_patterns "...server.application.Video Conferencing.Traffic Received (bytes/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLUDPs17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nludp\NLUDPser-s17001.3.txt" -time_precision 17 -data_precision 17 -vector_patterns "...server.application.Video Conferencing.Traffic Received (packets/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLUDPs17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nludp\NLUDPser-s17001.4.txt" -time_precision 17 -data_precision 17 -vector_patterns "...client.application.Video Conferencing.Traffic Sent (bytes/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLUDPs17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nludp\NLUDPser-s17001.5.txt" -time_precision 17 -data_precision 17 -vector_patterns "...client.application.Video Conferencing.Traffic Sent (packets/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLUDPs17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nludp\NLUDPser-s17001.6.txt" -time_precision 17 -data_precision 17 -vector_patterns "...client.udp.UDP.Traffic Sent (Bytes/Sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLUDPs17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nludp\NLUDPser-s17001.7.txt" -time_precision 17 -data_precision 17 -vector_patterns "...server.udp.UDP.Traffic Received (Bytes/Sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLUDPs17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nludp\NLUDPser-s17001.8.txt" -time_precision 17 -data_precision 17 -vector_patterns "...client.tpal.UDP.Session Send Rate (bytes/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLUDPs17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nludp\NLUDPser-s17001.9.txt" -time_precision 17 -data_precision 17 -vector_patterns "...server.tpal.UDP.Session Delay (sec)"
+meta captured-by netlab-validate parse-export
+meta case-duration 100.005000 s
+
+value "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 1 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 9001 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 17001 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 25001 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 33001 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 41001 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 49001 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 57001 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 65001 0.00038864000000527914
+sample "(global)|Video Conferencing.Packet End-to-End Delay (sec)|mean" 73001 0.00038864000000527914
+
+value "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 1 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 9001 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 17001 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 25001 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 33001 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 41001 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 49001 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 57001 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 65001 10000
+sample "client.application|Video Conferencing.Traffic Sent (bytes/sec)|sum-per-time" 73001 10000
+
+value "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 1 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 9001 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 17001 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 25001 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 33001 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 41001 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 49001 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 57001 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 65001 10
+sample "client.application|Video Conferencing.Traffic Sent (packets/sec)|sum-per-time" 73001 10
+
+value "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 1 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 9001 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 17001 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 25001 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 33001 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 41001 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 49001 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 57001 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 65001 10000
+sample "client.tpal|UDP.Session Send Rate (bytes/sec)|sum-per-time" 73001 10000
+
+value "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 1 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 9001 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 17001 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 25001 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 33001 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 41001 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 49001 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 57001 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 65001 10080
+sample "client.udp|UDP.Traffic Sent (Bytes/Sec)|sum-per-time" 73001 10080
+
+value "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 1 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 9001 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 17001 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 25001 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 33001 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 41001 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 49001 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 57001 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 65001 10000
+sample "server.application|Video Conferencing.Traffic Received (bytes/sec)|sum-per-time" 73001 10000
+
+value "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 1 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 9001 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 17001 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 25001 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 33001 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 41001 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 49001 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 57001 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 65001 10
+sample "server.application|Video Conferencing.Traffic Received (packets/sec)|sum-per-time" 73001 10
+
+value "server.tpal|UDP.Session Delay (sec)|mean" 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 1 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 9001 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 17001 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 25001 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 33001 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 41001 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 49001 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 57001 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 65001 0.00038864000000527914
+sample "server.tpal|UDP.Session Delay (sec)|mean" 73001 0.00038864000000527914
+
+value "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 1 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 9001 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 17001 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 25001 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 33001 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 41001 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 49001 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 57001 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 65001 10080
+sample "server.udp|UDP.Traffic Received (Bytes/Sec)|sum-per-time" 73001 10080

@@ -99,7 +99,26 @@ the `tpal_req` / `tpal_ind` ICIs). The transport below it is a `tpal::TpalTransp
   (`tpal_intf_udp_v3`, `tpal_intf_tcp_v3`) through the same interface, or by moving `tpal_v3` into
   one of those modules. See item 12 of spec section 21: **this is the one interface that must be
   reconciled** with the parallel wave-3 work. Until then, a node's
-  `Application: Transport Protocol Specification` is set to `ddp` in every test.
+  `Application: Transport Protocol Specification` is set to `ddp` in every test of this module.
+
+`TpalTransport` grew two virtuals for that interface, and they are what makes a transport whose
+peer module sits in the **same node** possible at all:
+
+- `owns_input(src_module)` — TPAL's own classification of a stream interrupt is "from another
+  `tpal` module ⇒ transport data, anything else ⇒ an application request", which is right for
+  Direct Delivery and wrong for UDP and TCP: their datagram comes back up from a module of this
+  node, so without the claim it would be taken for an application's send. Default false, so `ddp`
+  keeps the old rule exactly.
+- `read_arrival(ici)` — the sender's identity, as the ICI installed with an arriving packet says
+  it. The default is the `tpal_ddp_cmd` layout, where `src_addr` already holds the peer's TPAL
+  address; a transport that names the peer by a *network* address translates here, so that TPAL
+  keeps matching sessions on TPAL addresses only.
+
+`TpalRoot::attach_transport` adds one before the run, the way a node model adds a
+`tpal_intf_<protocol>_v3` module. The first user is
+`sim/modules/validate/src/udp_app_bridge.{hpp,cpp}`, the `udp` transport the validation case
+`udp-app-throughput` needs; that file states what it is, what it is not, and that it disappears
+when the two modules' TPALs reconcile.
 
 ## Memory and the hot path
 
@@ -148,3 +167,31 @@ silence-suppressed call, the server service time, the segment counts, the E-mode
 
 Green under GCC 15 + ASan/UBSan, Clang 21 + ASan/UBSan and GCC + TSAN
 (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`).
+
+## Open items measured against the reference simulator
+
+### Issue A-V1 (open, OURS): a zero frame size does not make a video application undefined
+
+MEASURED 2026-12-10 while making the `udp-app-throughput` scenarios correspond
+(`sim/validation/cases/udp-app-throughput.md`). The reference's video configuration parser decides
+whether the application is defined **at all** by testing *both* frame-size strings of a Video
+Conferencing row against the exact text of a zero constant, and treats the whole application as
+undefined if **either** of them matches - no error, no log entry, and the scenario then runs with
+no traffic. Our parser (`sim/modules/apps/src/config.cpp`, the `AppKind::Video` branch of the
+application-definition reader) reads both frame sizes and applies no such rule, so the application
+is defined and its stream sends zero-byte frames instead.
+
+Quantified: with `Incoming Stream Frame Size` = `constant (0)` and everything else as the
+validation case configures it, our scenario runs its full 10028 events (seed 17001) and writes all
+nine of the case's statistics - the zero changes nothing in that run but the size of one warm-up
+frame, measured: `run-stats --seed 17001` is byte-identical with it and without it. The reference,
+given the same value, defines no application, registers every statistic, writes none of them and
+completes a 15 s run in 246 events. Nothing in between: it is a cliff, not a difference in a
+number, which is why it cannot show up as a failing statistic anywhere.
+
+Not fixed here: the fix is a change to this module's own definition reader (a video row whose
+incoming **or** outgoing frame size is the zero constant defines no application), not to a
+validation case, and it moves no number in any case we run. When it lands,
+`sim/modules/validate/src/case_udp_app_throughput.cpp` must keep the non-zero reverse frame size it
+now has - with the rule implemented, a zero there would make that case run empty on our side too,
+which is exactly what the test in `sim/modules/validate/tests/test_udp_app_case.cpp` pins.

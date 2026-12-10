@@ -33,6 +33,8 @@
 #include "case_tcp_transfer.hpp"
 #include "run_support.hpp"
 
+#include "case_udp_app_throughput.hpp"
+
 namespace netlab::validate {
 namespace {
 
@@ -86,7 +88,7 @@ Result<RunOutcome> finish_netmodel_run(netmodel::Network& net, const RunRequest&
     kernel::Simulation sim(kernel::Config{.partitions = rq.partitions, .threads = rq.threads});
     if (auto r = net.attach(sim, parts); !r) return fail(Errc::Run, "attach failed: " + r.error().message);
     if (auto r = net.run(sim, until); !r) return fail(Errc::Run, "run failed: " + r.error().message);
-    auto w = make_writer(rq);
+    auto w = make_run_writer(rq);
     if (!w) return std::unexpected(w.error());
     if (auto r = net.write_results(*w); !r) return fail(Errc::Io, "writing results failed: " + r.error().message);
     if (auto r = w->close(); !r) return fail(Errc::Io, "closing the run directory failed: " + r.error().message);
@@ -307,7 +309,7 @@ Result<RunOutcome> run_mm1(const RunRequest& rq) {
     const auto errors = net.errors();
     if (!errors.empty()) return fail(Errc::Run, "the M/M/1 run reported an error: " + errors.front().message);
 
-    auto w = make_writer(rq);
+    auto w = make_run_writer(rq);
     if (!w) return std::unexpected(w.error());
     if (auto r = net.write_results(*w); !r) return fail(Errc::Io, "writing results failed: " + r.error().message);
     if (auto r = w->close(); !r) return fail(Errc::Io, "closing the run directory failed: " + r.error().message);
@@ -502,7 +504,7 @@ Result<RunOutcome> run_eth_coax_bus(const RunRequest& rq) {
     const auto errors = net.errors();
     if (!errors.empty()) return fail(Errc::Run, "the coax bus run reported an error: " + errors.front().message);
 
-    auto w = make_writer(rq);
+    auto w = make_run_writer(rq);
     if (!w) return std::unexpected(w.error());
     if (auto r = net.write_results(*w); !r) return fail(Errc::Io, "writing results failed: " + r.error().message);
     if (auto r = w->close(); !r) return fail(Errc::Io, "closing the run directory failed: " + r.error().message);
@@ -546,6 +548,7 @@ RunnerRegistry builtin_runners() {
     r.add("eth-coax-collisions", run_eth_coax_collisions);  // src/case_eth_coax_collisions.cpp
     r.add("eth-switched-lan", run_eth_switched_lan);  // src/case_eth_switched_lan.cpp
     r.add("ip-forward-chain", run_ip_forward_chain);
+    r.add("udp-app-throughput", run_udp_app_throughput);
     register_tcp_transfer_runner(r);  // sim/modules/validate/src/case_tcp_transfer.{hpp,cpp}
     r.add("nlm", run_nlm_file);
     return r;

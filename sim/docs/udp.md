@@ -126,6 +126,51 @@ Spec section 5.8.5. In short: the `ip_encap` process registers `protocol = "ip_e
 `Primary IP Address`, and the tests drive UDP through a stand-in in `tests/harness.*` that only
 carries datagrams between two nodes with a propagation and a transmission delay.
 
+## Driven end to end by a validation case (2026-12-10)
+
+`sim/validation/cases/udp-app-throughput.md` is the first scenario in which this module carries a
+real application's traffic over real IP: `gna_clsvr_mgr`/`gna_video_calling_mgr` (the `apps`
+module) → `tpal_v3` (the `apps` module's) → **`rip_udp_v3` (this module)** → `ip_encap_v4` →
+`ip_dispatch` → a router → back up the same five layers. Every number it compares is exact and
+all nine match the closed form; `UDP.Traffic Sent (Bytes/Sec)` and
+`UDP.Traffic Received (Bytes/Sec)` are two of them, and they are what pins this module's 8-byte
+header: the application layer's own rate statistic and UDP's differ by exactly 8 bytes per frame.
+
+Three things that scenario established about *using* this module, recorded here because each cost
+a debugging round and none of them is in the spec:
+
+1. **`udp` must be created before the application module.** A module's events at one simulation
+   instant are ordered by its objid, and the application manager's t = 0 self interrupt forces a
+   CREATE_PORT at UDP. With the application module created first, UDP was still parked in `init`,
+   reported "no transition for this interrupt", bound no port, and the whole scenario ran 41
+   events with every layer reporting success.
+2. **`op_ici_install` takes a copy**, so the `status` UDP writes back has to be read out of the
+   *installed* ICI (`op_kp_module()->installed_ici()`), not out of the local object the caller
+   filled in. `TpalIntfUdp` already does it that way; a second caller that did not made every
+   open fail silently.
+3. **`register_udp` registers this module's own `tpal_v3`.** A scenario that uses the `apps`
+   module's TPAL must register only `UdpProcess` and `formats::register_all`, or the two
+   process-model names clash and a foreign model runs on every node.
+
+### Measured against the reference simulator (2026-12-10)
+
+That case is now compared against the reference simulator over ten seeds, and **both of this
+module's statistics agree exactly**: `UDP.Traffic Sent (Bytes/Sec)` and
+`UDP.Traffic Received (Bytes/Sec)` are 10080 on both sides and on all ten seeds, against an
+application rate of 10000 bytes/s, which pins the 8-byte header per datagram to the byte. No
+disagreement about this module was found.
+
+One behaviour of ours was confirmed rather than assumed, and it is confirmed by an *accident* of
+the reference scenario rather than by anything we asked it: with the reference router's default
+routing protocol left on, its updates arrive at a host on a port nothing is bound to, and the
+reference's UDP **counts the datagram and then discards it** - the measured
+`UDP.Traffic Received (Bytes/Sec)` carries one 52-byte sample (a 44-byte update plus this header)
+at the instant of the update, followed by the log entry that says it was dropped for having no
+listener. `UdpProcess::arrive_enter` writes both receive statistics at the top of the ARRIVE path
+and only then looks the port up, which is the same order. (The compared capture switches that
+routing protocol off, because our scenario has none; see
+`sim/validation/cases/udp-app-throughput.md`.)
+
 ## Known gaps
 
 - No TCP interface child (`tpal_intf_tcp_v3`): `TpalRoot` knows the protocol name and will create

@@ -9,6 +9,8 @@
 
 #include "case_ip_forward_chain.hpp"
 
+#include "case_udp_app_throughput.hpp"
+
 namespace netlab::validate {
 namespace {
 
@@ -379,6 +381,7 @@ CaseCatalogue builtin_cases() {
     (void)cat.add(eth_coax_bus());
     (void)cat.add(eth_coax_collisions_case());  // sim/modules/validate/src/case_eth_coax_collisions.cpp
     (void)cat.add(eth_switched_lan());  // src/case_eth_switched_lan.cpp
+    (void)cat.add(udp_app_throughput());  // sim/modules/validate/src/case_udp_app_throughput.cpp
     (void)cat.add(ip_forward_chain());
     (void)cat.add(tcp_transfer());
     return cat;

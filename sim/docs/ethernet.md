@@ -261,6 +261,26 @@ spanning tree beyond "it has converged by 5 s": the case steps over the converge
 deliberately, and `Bridge.Traffic Filtered (packets)` is never written by either side at this
 operating point (measured; `sim/docs/validation.md` section 6 has both exports).
 
+### Confirmed by a capture of another module's case: the 576-bit minimum frame (2026-12-10)
+
+`kMinFrameSize` = 512 bits, `kPreambleSize` = 64 and `kMinFrameTotal` = 576 - the minimum frame
+*excludes* the preamble, and `pad_to_minimum` pads the payload until the frame reaches 576 bits in
+total. That split was taken from the standard and not from a measurement. The
+`udp-app-throughput` capture measured it on the reference side as a by-product:
+
+* the video application's SETUP packet is 8 bytes of payload, so 8 (UDP) + 20 (IP) + 8 = 36 bytes
+  and 36 * 8 + 208 = **496 bits** unpadded - under the minimum;
+* its measured TPAL-to-TPAL delay over two 100 Mbit/s hops with 100 us of link delay each and one
+  20 us router service time is **0.00023151999999993 s**, and
+  `2 * (576/1e8 + 1e-4) + 1/50000 = 0.00023152`. An unpadded 496-bit frame would have given
+  `2 * (496/1e8 + 1e-4) + 1/50000 = 0.00022992` and 512 bits (a minimum frame that swallowed the
+  preamble) 0.00023024 - the first 1.6 us and the second 1.28 us away from the measurement, both
+  ten orders of magnitude outside its own last digit.
+
+So the reference also pads to 512 bits of frame and then prepends 64 bits of preamble, exactly as
+this module does. It is a confirmation, not a disagreement, and it is recorded because the
+alternative reading (preamble inside the minimum) is the common one and is wrong here.
+
 ### Issue E-V5 (open, OURS): `Ethcoax.Load` is an impulse here and a held level there
 
 This is the one real modelling difference the first comparison found. It does not make the case
