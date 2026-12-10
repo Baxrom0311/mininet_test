@@ -1450,6 +1450,19 @@ The two convergence durations are deterministic on both sides - all ten runs of 
 5 s - so they take the exact branch of the verdict rule, no t-test involved, and the sampling
 problem cannot touch them. Neither can it touch the eighteen per-prefix costs.
 
+**What the durations hide, and what it measures.** A duration is a difference, so anything common
+to both ends of the cycle cancels. The absolute instants do not, and putting them side by side
+turns the one parameter that cannot correspond into a number: r2's cycle, which has no packet in
+it, closes at **125.000000 s on both sides exactly**, while r1's closes at 125.0011224 s on the
+reference's side and 125.0010000 s on ours - a seed-independent **122.4 µs**, which is also exactly
+the gap between the two sides' arrival of the first flooded LS Update (120.0011224 against
+120.0010000 s, i.e. propagation plus serialisation against propagation alone; 122.4 µs is 1224 bits
+at l12's 10 Mbit/s). It shifts the cycle's opening and closing instant together, so it cancels in
+the duration - which is why the durations agree to 2.8e-13 relative instead of differing by 0.1 ms,
+and why the 1 ms band on them is conservative by construction rather than by luck. The band is
+therefore not being exercised, and the agreement is evidence about this regime - one disturbance,
+one SPF run - and not about the convergence rule to a millisecond in general.
+
 **The bands were declared before the capture** (they are in the commit that predates it) and are
 untouched by it: 4 % relative on the traffic numbers, about three standard deviations of our own
 measured spread, and 1 ms absolute on the durations, which is the bound the one parameter that

@@ -337,6 +337,36 @@ What follows, and what does not:
 The two convergence durations and the eighteen per-prefix costs are unaffected: they are
 deterministic in every run on both sides, so how the seeds are spaced cannot change them.
 
+### The cycle's absolute instants, which the compared duration cannot see
+
+The duration is a *difference*, so everything common to both ends of the cycle cancels out of it.
+The instants themselves do not cancel, and they are worth putting side by side because they are
+where the one parameter that cannot correspond - the reference serialises a packet onto the link
+and our streams do not - becomes a number instead of a bound. Both sides are seed-independent here,
+in all ten runs:
+
+| instant | reference | ours | difference |
+|---|---|---|---|
+| the failure | 120.000000 | 120.000000 | 0 |
+| r2's cycle closes (adjacent to the failure) | 125.000000 | 125.000000 | **0, exactly** |
+| the first flooded LS Update reaches r1 | 120.0011224 | 120.0010000 | +122.4 µs |
+| r1's cycle closes (two hops away) | 125.0011224 | 125.0010000 | +122.4 µs |
+
+So **r2's cycle is exact on both sides** - it opens at the interface event and closes one SPF delay
+later, with no packet in between - and **r1's whole cycle is shifted by 122.4 µs**, which is the
+serialisation of the frame that carries the first flooded update on l12 (122.4 µs is 1224 bits at
+that link's 10 Mbit/s; the breakdown of the 608-bit OSPF packet plus the reference's IP and
+link-layer overhead into those 1224 bits has not been measured). The shift lands on the cycle's
+opening *and* its closing instant, because the close is the opening plus the SPF delay on both
+sides, so it **cancels exactly in the duration** - which is why the two durations agree to 2.8e-13
+relative rather than differing by 0.1 ms.
+
+That makes the 1 ms band on the durations conservative by construction rather than by luck: the
+mechanism it was sized for cannot move the compared quantity at all in this scenario, and the
+measurement above is what says so. It also means the band is *not* being exercised, so it is not
+evidence that the two convergence rules agree to a millisecond - only that they agree in this
+regime, where the whole cycle is one disturbance and one SPF run.
+
 ### The packet series, compared sample by sample
 
 A reduction cannot see a statistic's *shape*, which is the lesson issue E-V5 left behind
@@ -591,6 +621,10 @@ statistics for cross-checking.
    that, twice, so it bounds the difference in the re-convergence duration at 0.9 ms - which is
    the equivalence band this case declares for that number (1e-3 s), and 1/5000 of the quantity.
    It cannot move a compared *sum* at all, because a sum does not care when a packet was sent.
+   **Now measured rather than bounded**: the shift is 122.4 µs, seed-independent, visible in the
+   absolute instants of r1's convergence cycle and in the arrival of the first flooded update, and
+   it cancels exactly in the compared duration because it moves both ends of the cycle together.
+   See "The cycle's absolute instants" above.
 2. **The interface bandwidth's unit.** The reference reads the connected link's `data rate` in
    bit/s and then stores it as a whole number of **kbit/s** before OSPF divides the reference
    bandwidth by it; we keep bit/s. For a rate that is a whole number of kbit/s - which all five
