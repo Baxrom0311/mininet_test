@@ -112,7 +112,10 @@ TEST_CASE("the M/M/1 case agrees with queueing theory", "[validate][e2e]") {
     // 10 seeds over a 1000 s window instead of 20 over 1800 s; the band is widened to match the
     // larger standard error (the shipped case keeps the tighter band).
     const ValidationCase c = shrink(shipped(cat, "mm1-queue"), 10, 100.0, 1100.0, 0.12);
-    auto r = run_case(c, builtin_runners(), options("e2e-mm1", shipped_reference_root()));
+    // The case has a captured reference since 2026-12-10, and a shortened variant may not be
+    // compared against it: a theory check needs a root with the analytic file alone.
+    auto r = run_case(c, builtin_runners(),
+                      options("e2e-mm1", analytic_only_root("e2e-mm1-ref", "mm1-queue")));
     REQUIRE(r.has_value());
     expect_pass(*r);
     // interarrival time, packet size, delay, bit rate, packet rate, mean number in system: the
