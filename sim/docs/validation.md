@@ -310,7 +310,9 @@ this section were wrong and are corrected there and in the scripts:
   refuses a path shape up front and passes a bare name.
 * `-record_gstats TRUE` records **global** statistics only: 37 rows, all `<group>.<statistic>`. The
   probe route is the one that reaches a statistic a model registers locally - 315 rows on the same
-  scenario, local ones named `<network>.<node>.<group>.<statistic>`.
+  scenario, local ones named `<network>.<node>.<group>.<statistic>`. (That is the composition of a
+  probe file that names no module, which is what the shipped ones do. Our own probe list names a
+  module, and then the name has five parts - section 13.)
 
 The text layouts the parsers were written for were wrong in both modes; section 12 has the measured
 ones and the parsers now check their own column labels against the declared format.

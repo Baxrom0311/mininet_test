@@ -294,7 +294,7 @@ ValidationCase eth_coax_bus() {
              EquivalenceBand{.absolute = 1e-9, .relative = 1e-12}, "...s1.mac.Ethcoax.Traffic Received (bits/sec)",
              "exact: payload/interval = 100 kbit/s. s1 receives from s0 alone, and the statistic counts the "
              "decapsulated payload, so this is the offered load arriving unchanged - nothing lost, nothing "
-             "duplicated. On the reference side this is an OPC_STAT_LOCAL statistic of the ethcoax MAC, so it is "
+             "duplicated. On the reference side this is a per-module (local) statistic of the ethcoax MAC, so it is "
              "captured through the probe route (-probe <name>) with capture mode \"normal\". Measured: 100000 on "
              "both sides, bit-identical over ten seeds."),
         stat("s0.mac", "Ethcoax.Load (bits/sec)", Reduction::SumPerTime, "offered load", "bits/sec",
@@ -375,6 +375,12 @@ ValidationCase ip_forward_chain() {
                       {"interval_s", 0.02}};
     c.seeds = seed_range(3001, 10);
     c.duration_s = 100.0;
+    // Pending, and the window still has to be placed before it is enabled: 10 s is an exact
+    // multiple of `interval_s`, which is the one arrangement that lets a few picoseconds of the
+    // reference simulator's clock drift decide a whole sample (step 4 of "adding a case" in
+    // sim/docs/validation.md, and section 6, "The window edge"). Offset both ends by the same
+    // amount - 10.01 / 100.01 for a 20 ms source - when the runner lands, while the reference
+    // numbers are still unwritten and nothing has to be re-captured.
     c.warmup_s = 10.0;
     c.stats = {
         stat("h2.ip", "IP.End-to-end Delay (sec)", Reduction::Mean, "end-to-end delay", "sec",
