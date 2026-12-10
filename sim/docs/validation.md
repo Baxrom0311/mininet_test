@@ -326,6 +326,7 @@ ones and the parsers now check their own column labels against the declared form
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
 | `eth-coax-collisions` | the LOADED coaxial segment, and the first case that exercises contention: two independent 10Base2 segments in one model, six stations each, Poisson traffic at about 30 % and 69 % of the channel, so deference, collisions, the truncated binary exponential backoff, the jam and the 16-attempt retransmission limit all fire. Nothing in it is exact: the backoff draws random numbers, so only the aggregate over the seed list is comparable. Compares the collision count, the attempts per frame, the mean frame delay, the carried load and - as the control - the offered load, at both operating points | **the reference simulator, 20 seeds** (`opnet.ref`); analytic only for the two offered loads | **4 pass, 1 inconclusive, 5 fail** - the traffic agrees, the contention does not: issue E-V6 |
+| `eth-switched-lan` | four stations on four full-duplex 10 Mbit/s links into the four ports of one learning bridge, built through `EthBuilder` (station MAC in full duplex, point-to-point transceivers, bridge dispatch + MAC relay entity + spanning-tree entity). The stations talk in pairs, so every frame crosses the switch between two different ports; the streams are staggered and the runner refuses the case if the switch could ever be busy when a frame arrives, so all six numbers are exact. Checks the store-and-forward delay (two transmissions, two propagations, one relay service time - 244.6 us), that the delay statistic is NOT restarted at the bridge port, what `Load` counts on each side of the bridge (payload at the station, whole frame at the switch port) and that one forwarded copy per frame means nothing was flooded and nothing was lost | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
 | `tcp-transfer` | one 584008-byte TCP transfer over a 1 Mbit/s serial link with a 25 ms one-way propagation delay, lossless by construction: the delivered and offered byte counts, the window throughput, the number of segments the server sent, the highest sequence number it sent, the peak congestion window, the TCP-level duration of the transfer and the application-level response time. Exercises the handshake, segmentation, the delayed-ACK clock, slow start to `ssthresh` = 65535 and congestion avoidance beyond it, the receive-window limit and the graceful close. Exercises nothing a loss triggers | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath for four of the seven | **pass** - see below |
 
@@ -363,10 +364,13 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**Two cases are now validated against the real reference simulator** (both 2026-12-10):
-`eth-coax-bus-csmacd` and `tcp-transfer`. Their reference numbers come from ten runs each of
-scenarios that exist on the reference side, built by EMA programs rather than by hand
-(section 13). The other three cases are still checked against closed-form theory only, which is a
+**Four cases are now compared against the real reference simulator** (all 2026-12-10):
+`eth-coax-bus-csmacd`, the first in the project, `eth-switched-lan`, `eth-coax-collisions` and
+`tcp-transfer`. Each one's reference numbers come from runs of a scenario that exists on the
+reference side, built by an EMA program rather than by hand (section 13) - ten runs each, twenty
+for the loaded coax case. Three of the four agree on every compared statistic; the loaded coax case
+does not, and that disagreement (E-V6) is the most valuable thing these captures have produced.
+The remaining ready cases are still checked against closed-form theory only, which is a
 strong check of our arithmetic and of the mechanisms (transmission and propagation delay, queueing,
 collision detection, the random streams) but says nothing about *fidelity to OPNET's choices* where
 OPNET had a choice. The reports say which of the two each line rests on.
@@ -792,6 +796,120 @@ The general lesson is the one this whole document exists for: our side had been 
 and wrong about all three for as long as the case had existed, its own tests passed, and its
 analytic reference agreed with it - because the analytic reference had been derived from the same
 three assumptions. A closed form checks arithmetic. It cannot check a premise.
+### The second simulator-vs-simulator comparison: a switched LAN
+
+`eth-switched-lan`, captured 2026-12-10. Ten seeds on each side (1, 9001, 17001, ..., 73001 - the
+same list, so the runs are paired), window [10.0005, 100.0005) s, our side through `EthBuilder`,
+the reference side through `-probe NLSW-lan4` with `capture mode "normal"` on every probe. What
+the ten seeds are, and are not, is measured below: at this operating point the seed is **inert**,
+so they are ten reproductions of one observation, not ten replications.
+
+| statistic | reduction | reference | ours | difference | band | verdict |
+|---|---|---|---|---|---|---|
+| `(global)` `Ethernet.Delay (sec)` | mean | 0.00024459999999876112 s | 0.00024459999999997824 s | 1.21713e-15 s, +4.976e-12 relative | 3e-14 s | pass |
+| `s0.mac` `Ethernet.Load (bits/sec)` | sum/time | 100000 | 100000 | 0, bit-identical | 1e-7 | pass |
+| `s1.mac` `Ethernet.Traffic Received (bits/sec)` | sum/time | 100000 | 100000 | 0, bit-identical | 1e-7 | pass |
+| `sw.mac_1` `Ethernet.Load (bits/sec)` | sum/time | 120800 | 120800 | 0, bit-identical | 1.208e-7 | pass |
+| `sw.eth_switch` `Bridge.Traffic Forwarded (packets/sec)` | sum/time | 400 | 400 | 0, bit-identical | 1e-9 | pass |
+| `sw.eth_switch` `Bridge.Traffic Forwarded (bits/sec)` | sum/time | 483200 | 483200 | 0, bit-identical | 4.832e-7 | pass |
+
+Both sides are deterministic again - all ten runs of each give the same number to the last bit -
+so the verdict takes the exact branch (`|d| <= Delta`) and no t-test is involved.
+
+**The ten seeds are not ten replications, and that is measured rather than argued.** Stripping the
+provenance header from the ten reference staging files leaves ten byte-identical bodies - one md5
+for all ten, every sample line of all six vectors included - and the files differ only in the
+seed, the date and the seed inside the recorded command. On our side the ten runs are identical in
+the same strong sense: 950166 events each, and `netlab-validate run-stats eth-switched-lan --seed
+<s>` prints a byte-identical statistic listing for every one of the ten. So the seed reaches
+nothing either side samples, and the honest statement of the sample size is **one distinct
+observation per side, reproduced ten times**. What the ten runs establish is that the two
+pipelines are reproducible end to end (the same scenario, converter, parser and reduction, ten
+times); what they cannot establish is any confidence interval, and the case claims none - the
+verdict is a single comparison of two deterministic numbers against a band derived from
+arithmetic. `opnet.ref` carries that statement as a `meta seed-sensitivity` line, and
+`test_cases.cpp` pins it in both directions: every statistic's ten samples must stay bit-identical,
+and the meta line must be there, so a recapture that produced real spread would force the claim to
+be rewritten instead of quietly inheriting this one. The harness's rule (section 2) is satisfied -
+n >= 2 with zero variance on both sides takes the exact branch - and it is satisfied for the right
+reason, not by accident.
+
+**Six statistics, but not six independent numbers.** Each of the six is measured on a different
+object and reaches a different code path, which is the point of comparing all six; but as
+*numbers* the reference values carry two independent scales, one time and one rate. 244.6 us is
+the time. The other five are 400 frames/s through the switch times a known constant: 1000 bits at
+the station MACs (100 kbit/s offered and 100 kbit/s received), 1208 at the port MAC (120.8
+kbit/s), 1 and 1208 at the bridge (400 /s and 483.2 kbit/s). The case's own tests assert those
+ratios on the reference's numbers (1208/1000 and 1208 to within 1e-12), so the relations are
+checked rather than assumed - and the claim to make from the table is "six statistics on five
+objects agree, and they are consistent with one frame rate and one delay", not "six independent
+quantities agree".
+
+**No compared number disagrees**, five of the six are bit-identical, and what the six together pin
+is the part of the stack the coax case cannot reach: the store-and-forward delay (two transmissions, two
+propagations and exactly one relay service time: 244.6 us, and a cut-through or a per-hop delay
+would be 121.3 us), that a bridge port does **not** restart the delay statistic, that `Load` counts
+a payload at the station MAC and a whole frame at the switch's egress port MAC (the ratio
+1208/1000, so the two sides agree which object owns the MAC header), and that the filtering
+database forwards exactly one copy per frame (flooding would treble the 400 /s).
+
+**The delay difference is the same arithmetic the coax case quantified, and this capture confirms
+that derivation independently.** The reference's 36000 in-window samples take exactly **four**
+distinct values, one per binade of `t`:
+
+| submit instant | printed delay | samples in [10.0005, 100.0005) | offset from 2.446e-4 | as a fraction of ulp(t) |
+|---|---|---|---|---|
+| t in [10, 16) | 0.00024460000000026 | 2399 | +2.60e-16 | 0.15 |
+| t in [16, 32) | 0.00024459999999848 | 6400 | -1.52e-15 | 0.43 |
+| t in [32, 64) | 0.00024459999999493 | 12801 | -5.07e-15 | 0.71 |
+| t in [64, 100) | 0.00024460000000204 | 14400 | +2.04e-15 | 0.14 |
+
+Their count-weighted mean is 0.00024459999999876031, which reproduces the captured number to
+8e-19 (the remainder is summation order). So a sample is again the difference of two absolute
+simulation times held as doubles, constant through a binade, and bounded by `ulp(t)` - the largest
+deviation here is 0.71 ulp(t) against 0.72 in the coax capture, measured on a different statistic
+of a different process model. The band is therefore `2 * ulp(duration_s)` = 2.84e-14, declared
+3e-14 **before** the capture was looked at, and the measured difference clears it by 24.6x. Ours
+sits 2.2e-17 below the exact closed form and the reference 1.2e-15 below it, so the two bracket
+the theory from the same side the coax pair did.
+
+**One real difference did come out of this capture too, and again it is a property of a statistic
+that no reduction of this case looks at**: the station MAC's `Ethernet.Traffic Received (bits/sec)`
+carries **three** rows per received frame on the reference side (the value and two zeros, all at
+the same instant) and two on ours. `sum` and `sum-per-time` are identical, `count` differs by 1.5x
+and `mean` by 50 %. It is written up as issue **E-V7** in `sim/docs/ethernet.md`, and it is a
+defect of ours against our own spec, which already asks for the extra zero. That is the second
+time the *shape* of a statistic disagreed while every reduction the case compares agreed, which is
+the lesson of E-V5 repeating itself: a capture should always be read as a series before it is
+reduced.
+
+**And a third one, smaller still**: their station and switch-port MAC rate vectors end with a pair
+of zeros at exactly `t = duration` and ours end at the last real write (issue **E-V8**). It is
+outside the half-open window and inert for every reduction here; one extra VM batch of two 10 s
+runs showed that it is an end-of-run flush of those statistics and not an artefact of the 100 s
+run geometry, and that the bridge's own rate statistics do not do it. With E-V7's extra row it
+accounts for every row of difference between the two sides' series, with nothing left over.
+
+**What this case does NOT compare, measured rather than assumed.**
+`Bridge.Traffic Filtered (packets)` is registered by both sides (identically named, local, on the
+dispatch's module) and probed on the reference side, and in this scenario **neither side ever
+writes it**. Two independent exports of a 15 s run say so: the summary row exists with every
+numeric column - element count included - **empty**, which is one of the three "registered but
+never written" shapes `build_reference` refuses by name (section 12); and the series export of the
+same vector holds `Number of values 2`, which is one `Undefined` row at t = 0 and the `Vector end`
+terminator, i.e. **zero samples**. The series is the stronger evidence and is why it was worth
+exporting both. On our side the run directory holds no vector for it at all, so a comparison would
+be a confident `0` against an `error`. The reason is structural and the same on both sides: a frame
+is counted as filtered when its ingress port is Blocking, Learning, Listening or Disabled, or when
+a VLAN ingress/egress rule rejects it, and a frame destined for the LAN it arrived from is
+destroyed *without* being counted; with one station per port, every destination learned, every port
+forwarding and no VLANs, none of those paths is ever taken. `Bridge.Traffic Dropped (packets)` is
+**not** evidence either way here: the scenario's probe list carries no probe for it, so the
+conversion that asked for it came back with a column header and no row - the "pattern matched
+nothing" outcome, not a measurement. What would make the filtered count comparable is a different
+scenario (a port held in Blocking by a second bridge, or a port-based VLAN that rejects a flow),
+which is a different case with a different claim; `sim/validation/cases/eth-switched-lan.md` says
+so and what it would cost.
 
 ## 7. Determinism
 
@@ -928,13 +1046,16 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 20`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 26`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
 twelve passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. Twenty is the total of the five ready cases' statistics (2 + 4 + 4 + 2 + 8); adding a ready
-case, or a statistic to one, means raising it.
+all. Twenty-six is the total of the statistics of the ready cases that AGREE with their
+reference (2 + 4 + 4 + 2 + 8 + 6); adding such a case, or a statistic to one, means raising it.
+`eth-coax-collisions` is not in that total and not in that gate: it disagrees on purpose, and its
+own ctest asserts its exact verdict instead (section 10 below, and the comment in
+`sim/modules/validate/CMakeLists.txt`).
 
 It counts **comparisons, not independent agreements**, and the two are not the same number: a
 case may compare two reductions that are each other's arithmetic image. `tcp-transfer` does -
@@ -943,22 +1064,31 @@ samples on both sides - so its eight comparisons are six independent quantities.
 are worth stating when a case's verdict is quoted; the gate needs the first and a reader of the
 verdict needs the second.
 
-The suite's cost is dominated by two cases: M/M/1 (20 seeds x 2000 simulated seconds) and, since
-the coax case was paired with its ten captured reference runs, `eth-coax-bus-csmacd`
-(10 seeds x 100 s, about 25 s of wall clock each). The ten seeds are not there to average anything
-- the case is deterministic on both sides - but the comparison is paired against ten reference
-runs, and the harness runs the case's seed list on our side. `netlab-validate determinism
-eth-coax-bus-csmacd` pays the same list over seven requested configurations, which is why the
-determinism gate for this case lives in `netlab_validate_tests` on a reduced variant rather than
-in the suite.
+The suite's cost is dominated by three cases: M/M/1 (20 seeds x 2000 simulated seconds) and the two
+Ethernet cases that are paired with ten captured reference runs each, `eth-coax-bus-csmacd` and
+`eth-switched-lan` (10 seeds x 100 s apiece; the switched one is the more expensive of the two,
+about 950 000 events per seed). MEASURED 2026-12-10 on clean builds of this branch: the suite is
+**469 s** with nothing else running; inside a full `ctest -j4` it is 590, 536 and 452 s over three
+GCC 15 + ASan/UBSan runs and 475, 347 and 320 s over three Clang 21 + ASan/UBSan runs, of which
+`netlab-validate run eth-switched-lan` alone is **185 s**. The whole 27-suite `ctest -j4` is 703 s
+on GCC and 547 s on Clang. Three runs each because the machine is shared with other agents and the
+figure moves with their load by a factor of about 1.5, so the number to plan against, against the
+2400 s TIMEOUT is the largest seen (590 s, about 4x of headroom). The ctest TIMEOUT is 2400 s, so about 4x the loaded figure is
+still free; the comment in `sim/modules/validate/CMakeLists.txt` that used to say "about 90 s" was
+~5x wrong even before the switched case was added, and it now carries these numbers. The ten seeds
+are not there to average anything - at these two operating points the seed is inert on both sides
+(section 6) - but each comparison is paired against ten reference runs, and the harness runs the
+case's seed list on our side. `netlab-validate determinism` on
+either case pays the same list over seven requested configurations, which is why the determinism
+gate for both lives in `netlab_validate_tests` on reduced variants rather than in the suite.
 
 ## 11. Known gaps
 
-* Three of the six ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
-  `eth-coax-collisions` and `tcp-transfer` are validated against the reference simulator,
-  `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions` are not. Nothing blocks them
-  that blocked the coax case - the scenario builder route of section 13 applies to all three - but
-  each needs its own scenario written, and the point-to-point and M/M/1 cases need the
+* Three of the seven ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
+  `eth-coax-collisions`, `eth-switched-lan` and `tcp-transfer` are compared against the reference
+  simulator, `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions` are not. Nothing
+  blocks them that blocked the coax case - the scenario builder route of section 13 applies to all
+  three - but each needs its own scenario written, and the point-to-point and M/M/1 cases need the
   reference-side statistic names confirmed first (`Traffic Sink.*` is attested, the link
   throughput's direction suffix is not).
 * **The TCP comparison covers one operating point only, and it is the lossless one.** Fast
@@ -977,6 +1107,11 @@ in the suite.
   2.6x smaller, while the offered and carried traffic agree to 0.3 %. The deference TIMER is still
   not compared - `Ethcoax.Deference Time (sec)` exists on both sides and is the first statistic to
   add to that case - and neither is the jam, which no statistic exposes directly.
+* **The switched-LAN comparison needs a switch that is never busy**, so nothing that needs a
+  *busy* bridge is compared: the case is built so that the relay is idle when every frame arrives,
+  which leaves the bridge's per-port queues, its queueing delay and its buffer usage untouched -
+  and those are the statistics our own module does not implement yet (`sim/docs/ethernet.md`
+  section 6), so that comparison needs the model extended and is not a parameter change.
 * The export parsers and the command construction **have** now been run against the real tools
   (section 12), and were wrong in four places, all fixed: both body layouts, the meaning of
   `-ov_file`, the need for a narrowing pattern, and the probe route. Three of the open questions

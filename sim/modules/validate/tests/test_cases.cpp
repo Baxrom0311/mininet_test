@@ -82,6 +82,25 @@ std::map<std::string, double> closed_forms(const ValidationCase& c) {
         const double window = c.duration_s - c.warmup_s;
         out["a2.mac|Ethcoax.Load (bits/sec)|sum"] = payload * window / p.at("interval_a_s");
         out["b2.mac|Ethcoax.Load (bits/sec)|sum"] = payload * window / p.at("interval_b_s");
+    } else if (c.id == "eth-switched-lan") {
+        // Every number recomputed from the case's own parameters, independently of the file.
+        // Four stations in two pairs on a learning bridge; nothing here is statistical.
+        const double payload = p.at("payload_bits");
+        const double rate = p.at("data_rate_bps");
+        const double interval = p.at("interval_s");
+        const double stations = p.at("stations");
+        const double frame = payload + static_cast<double>(ethernet::kMacHeaderSize);
+        // Store and forward: the frame is transmitted twice, propagates twice, and waits once for
+        // the bridge's MAC relay entity.
+        out["(global)|Ethernet.Delay (sec)|mean"] =
+            2 * frame / rate + 2 * p.at("link_delay_s") + 1.0 / p.at("service_rate_pps");
+        // The station MAC is handed a payload; the switch's egress port MAC is handed the frame.
+        out["s0.mac|Ethernet.Load (bits/sec)|sum-per-time"] = payload / interval;
+        out["s1.mac|Ethernet.Traffic Received (bits/sec)|sum-per-time"] = payload / interval;
+        out["sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time"] = frame / interval;
+        // One forwarded copy per frame, one flow per station: nothing flooded, nothing lost.
+        out["sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time"] = stations / interval;
+        out["sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time"] = stations * frame / interval;
     } else if (c.id == "aloha-bus-collisions") {
         const double g = p.at("offered_load_g");
         const double tx = p.at("packet_bits") / p.at("data_rate_bps");
@@ -165,6 +184,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
     std::vector<std::string> ids;
     for (const auto& c : cat.all()) ids.push_back(c.id);
     CHECK(ids == std::vector<std::string>{"aloha-bus-collisions", "eth-coax-bus-csmacd", "eth-coax-collisions",
+                                          "eth-switched-lan",
                                           "ip-forward-chain", "mm1-queue", "ptp-link-throughput-delay",
                                           "tcp-transfer"});
     std::size_t ready = 0, pending = 0;
@@ -204,7 +224,7 @@ TEST_CASE("the catalogue holds the expected cases and every one of them is well 
             CHECK_FALSE(c.opnet_note.empty());
         }
     }
-    CHECK(ready == 6);
+    CHECK(ready == 7);
     CHECK(pending == 1);
     CHECK(cat.find("no-such-case") == nullptr);
 }
@@ -224,8 +244,9 @@ TEST_CASE("every ready case has a runner, every pending case names the module it
             CHECK(c.blocked_by.find("module") != std::string::npos);
         }
     }
-    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "eth-coax-bus", "eth-coax-collisions", "mm1-queue",
-                                                      "nlm", "ptp-link", "tcp-transfer"});
+    CHECK(runners.names() == std::vector<std::string>{"aloha-bus", "eth-coax-bus", "eth-coax-collisions",
+                                                      "eth-switched-lan", "mm1-queue", "nlm", "ptp-link",
+                                                      "tcp-transfer"});
 }
 
 TEST_CASE("the checked-in analytic numbers are the closed forms of the case parameters",
@@ -266,7 +287,7 @@ TEST_CASE("the checked-in analytic numbers are the closed forms of the case para
             ++checked;
         }
     }
-    CHECK(checked == 18);  // 16 + the two offered-load controls of eth-coax-collisions
+    CHECK(checked == 24);  // 12 + tcp-transfer 4 + eth-coax-collisions 2 + eth-switched-lan 6
 }
 
 TEST_CASE("the coax case's captured reference is paired with our seeds and exact",
@@ -587,6 +608,131 @@ TEST_CASE("the tcp-transfer case's arithmetic and its bands come from its own pa
         // and NOT the module, which is the mistake that costs a whole empty capture.
         CHECK(t.opnet_pattern.find("." + module + ".") == std::string::npos);
     }
+}
+
+TEST_CASE("the switched-LAN case's captured reference is paired with our seeds and exact",
+          "[validate][cases][opnet]") {
+    const CaseCatalogue cat = builtin_cases();
+    const ValidationCase* c = cat.find("eth-switched-lan");
+    REQUIRE(c != nullptr);
+
+    // The capture route is part of the claim: one run per seed of the case's OWN seed list,
+    // recorded through a probe list of the same base name as the scenario, because five of the
+    // six compared statistics are ones the reference registers LOCALLY and `-record_gstats TRUE`
+    // never reaches those.
+    CHECK(c->opnet_scenario == "NLSW-lan4");
+    CHECK(c->opnet_probe == "NLSW-lan4");
+    CHECK_FALSE(c->opnet_record_gstats);
+    for (const auto& t : c->stats) {
+        INFO(t.key.to_string());
+        // MEASURED: a local statistic is named <subnet>.<node>.<module>.<group>.<statistic> when
+        // the probe names a module, so a pattern for a local statistic has to carry the module -
+        // the station MAC (`mac`), a switch port MAC (`mac_<i>`) or the bridge's dispatch module
+        // (`eth_switch`, which owns the relay's statistics because the relay is a child process
+        // of it). Dropping the module is the one mistake that makes a pattern match nothing.
+        if (t.opnet_pattern.rfind("...", 0) == 0)
+            CHECK((t.opnet_pattern.find(".mac.Ethernet.") != std::string::npos ||
+                   t.opnet_pattern.find(".mac_1.Ethernet.") != std::string::npos ||
+                   t.opnet_pattern.find(".eth_switch.Bridge.") != std::string::npos));
+        else
+            CHECK(t.opnet_pattern == "Ethernet.Delay (sec)");
+    }
+
+    // The delay band is sized from the ARITHMETIC of the two sides and not from the margin this
+    // capture happened to leave: both form the frame delay as the difference of two absolute
+    // simulation times held as doubles, so one sample carries up to ulp(t) and the difference of
+    // the two window means at most 2 * ulp(duration_s). Pinned here because the bound grows with
+    // the run length. See sim/docs/validation.md section 6.
+    {
+        const StatTarget* delay = c->find_stat("(global)|Ethernet.Delay (sec)|mean");
+        REQUIRE(delay != nullptr);
+        const double ulp_t =
+            std::nextafter(c->duration_s, std::numeric_limits<double>::infinity()) - c->duration_s;
+        CHECK(ulp_t > 0);
+        CHECK(delay->band.absolute >= 2 * ulp_t);
+        CHECK(delay->band.relative == 0.0);
+        CHECK(delay->band.absolute < 1e-12);  // still refuses a difference our picosecond grid can hold
+    }
+
+    auto bundle = load_reference_bundle(reference_root(), c->id);
+    REQUIRE(bundle.has_value());
+    // The captured file is the evidence this case rests on: renamed, deleted or emptied, the case
+    // silently falls back to its analytic reference, which is exactly the regression this guards.
+    REQUIRE(bundle->opnet.has_value());
+    CHECK(bundle->opnet->kind == ReferenceKind::Opnet);
+
+    const auto forms = closed_forms(*c);
+    REQUIRE(forms.size() == c->stats.size());
+    for (const auto& t : c->stats) {
+        const std::string key = t.key.to_string();
+        INFO(key);
+        const ReferenceEntry* e = bundle->opnet->find(key);
+        REQUIRE(e != nullptr);
+        // Paired replications: one reference run per seed of ours, the same seeds in the same
+        // order.
+        std::vector<std::uint64_t> seeds;
+        for (const auto& [seed, v] : e->samples) seeds.push_back(seed);
+        CHECK(seeds == c->seeds);
+        // Every captured replication is inside the case's own band of the number the case derives
+        // from its parameters - per seed rather than on the mean, so one disagreeing run cannot be
+        // averaged away.
+        const double expect = forms.at(key);
+        const double tol = t.band.half_width(expect);
+        REQUIRE(tol > 0);
+        for (const auto& [seed, v] : e->samples) {
+            INFO("seed " << seed << ": reference " << v << " vs closed form " << expect);
+            CHECK(std::abs(v - expect) <= tol);
+        }
+    }
+
+    // The seed is INERT in this scenario, and that is a measurement rather than a hope: the ten
+    // staging exports are byte-identical below their provenance header, so the file carries one
+    // distinct observation reproduced ten times and not ten independent replications. What that
+    // looks like here is zero spread on every statistic. Pinned, in both directions:
+    //
+    //   * every statistic's ten samples must be bit-identical - if a recapture ever produced real
+    //     spread, the case's claim (an exact comparison against an arithmetic band, no t-test, no
+    //     confidence interval) would no longer be the right one and this test says so;
+    //   * the reference file must carry the `seed-sensitivity` meta line that states it, so the
+    //     numbers cannot be read as ten replications by someone who only has the file.
+    for (const auto& t : c->stats) {
+        const std::string key = t.key.to_string();
+        INFO(key);
+        const ReferenceEntry* e = bundle->opnet->find(key);
+        REQUIRE(e != nullptr);
+        REQUIRE(e->samples.size() == c->seeds.size());
+        for (const auto& [seed, v] : e->samples) {
+            INFO("seed " << seed);
+            CHECK(v == e->samples.front().second);
+        }
+    }
+    const std::string seed_note = bundle->opnet->meta_value("seed-sensitivity");
+    INFO(seed_note);
+    CHECK(seed_note.find("MEASURED") != std::string::npos);
+    CHECK(seed_note.find("not ten independent replications") != std::string::npos);
+
+    // The two structural statements of the case, asserted on the REFERENCE's own numbers rather
+    // than on ours: the frame carries the 208-bit MAC header across the bridge and not into the
+    // station's Load, and the bridge forwards one unchanged copy of each frame.
+    const ReferenceEntry* st_load = bundle->opnet->find("s0.mac|Ethernet.Load (bits/sec)|sum-per-time");
+    const ReferenceEntry* sw_load = bundle->opnet->find("sw.mac_1|Ethernet.Load (bits/sec)|sum-per-time");
+    const ReferenceEntry* fwd_pk =
+        bundle->opnet->find("sw.eth_switch|Bridge.Traffic Forwarded (packets/sec)|sum-per-time");
+    const ReferenceEntry* fwd_bits =
+        bundle->opnet->find("sw.eth_switch|Bridge.Traffic Forwarded (bits/sec)|sum-per-time");
+    REQUIRE(st_load != nullptr);
+    REQUIRE(sw_load != nullptr);
+    REQUIRE(fwd_pk != nullptr);
+    REQUIRE(fwd_bits != nullptr);
+    REQUIRE(st_load->value.has_value());
+    REQUIRE(sw_load->value.has_value());
+    REQUIRE(fwd_pk->value.has_value());
+    REQUIRE(fwd_bits->value.has_value());
+    const double frame_bits = 1000.0 + static_cast<double>(ethernet::kMacHeaderSize);
+    CHECK_THAT(*sw_load->value / *st_load->value, WithinRel(frame_bits / 1000.0, 1e-12));
+    CHECK_THAT(*fwd_bits->value / *fwd_pk->value, WithinRel(frame_bits, 1e-12));
+    // One copy per frame: four flows at 100 frames/s each. Flooding would treble this.
+    CHECK_THAT(*fwd_pk->value, WithinRel(4.0 * *st_load->value / 1000.0, 1e-12));
 }
 
 TEST_CASE("a case definition that cannot be compared is refused", "[validate][cases]") {

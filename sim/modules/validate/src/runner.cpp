@@ -1,5 +1,7 @@
 #include "netlab/validate/runner.hpp"
 
+#include "case_eth_switched_lan.hpp"
+
 #include <unistd.h>
 
 #include <algorithm>
@@ -514,6 +516,12 @@ Result<RunOutcome> run_eth_coax_bus(const RunRequest& rq) {
 
 }  // namespace
 
+// Exposed so that a runner can live beside its own case definition instead of in this file: the
+// run directory is the harness's whole contract with a runner, and every runner has to create it
+// the same way - same meta, same configuration hash. A second copy of that hash would be a second
+// definition of "the same run", so there is one.
+Result<results::RunWriter> make_run_writer(const RunRequest& rq) { return make_writer(rq); }
+
 void RunnerRegistry::add(std::string name, CaseRunner r) { runners_[std::move(name)] = std::move(r); }
 
 const CaseRunner* RunnerRegistry::find(const std::string& name) const {
@@ -535,6 +543,7 @@ RunnerRegistry builtin_runners() {
     r.add("aloha-bus", run_aloha_bus);
     r.add("eth-coax-bus", run_eth_coax_bus);
     r.add("eth-coax-collisions", run_eth_coax_collisions);  // src/case_eth_coax_collisions.cpp
+    r.add("eth-switched-lan", run_eth_switched_lan);  // src/case_eth_switched_lan.cpp
     register_tcp_transfer_runner(r);  // sim/modules/validate/src/case_tcp_transfer.{hpp,cpp}
     r.add("nlm", run_nlm_file);
     return r;

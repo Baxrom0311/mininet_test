@@ -193,7 +193,7 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         const auto path = reference_file(reference_root(), c.id, ReferenceKind::Analytic);
         CHECK(write_reference(ref) == read_text(path));
     }
-    CHECK(analytic_files == 6);
+    CHECK(analytic_files == 7);
 }
 
 // A captured reference is only comparable against the window and the run length it was reduced
@@ -233,7 +233,8 @@ TEST_CASE("every shipped captured reference declares the window and run length i
             CHECK(e.samples.size() >= 2);
         }
     }
-    CHECK(captured_files == 3);  // eth-coax-bus-csmacd, eth-coax-collisions and tcp-transfer
+    CHECK(captured_files == 4);  // eth-coax-bus-csmacd, eth-coax-collisions,
+                                 // eth-switched-lan and tcp-transfer
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {

@@ -21,6 +21,31 @@ std::vector<std::pair<std::string, std::vector<std::uint8_t>>> dir_bytes(const s
     return out;
 }
 
+// Every field name in a JSON document: a quoted token followed by a colon. Values are skipped
+// whole, escapes included, so a value that happens to contain a quote or a word that is forbidden
+// as a field name cannot be mistaken for one.
+std::vector<std::string> json_keys(const std::string& doc) {
+    std::vector<std::string> keys;
+    for (std::size_t i = 0; i < doc.size(); ++i) {
+        if (doc[i] != '"') continue;
+        std::string token;
+        std::size_t j = i + 1;
+        for (; j < doc.size() && doc[j] != '"'; ++j) {
+            if (doc[j] == '\\' && j + 1 < doc.size()) ++j;  // a JSON escape
+            token += doc[j];
+        }
+        std::size_t after = j + 1;
+        while (after < doc.size() && (doc[after] == ' ' || doc[after] == '\t' || doc[after] == '\n')) ++after;
+        if (after < doc.size() && doc[after] == ':') keys.push_back(token);
+        i = j;  // never rescan inside a string
+    }
+    return keys;
+}
+
+// The words a manifest field name may not contain: anything that would make two runs of the same
+// configuration differ, or that would record who ran it.
+constexpr const char* kForbiddenFieldWords[] = {"wall", "time_utc", "host", "user", "date", "pid"};
+
 }  // namespace
 
 TEST_CASE("the same command twice writes byte-identical run directories") {
@@ -125,6 +150,35 @@ TEST_CASE("results are independent of the partition count and the thread count")
     }
 }
 
+// The scan the manifest test relies on, checked on documents whose answer is known - so that a
+// bug in the scan cannot make the manifest test pass by finding nothing. The second document is
+// the shape that made the old whole-document scan fail: a legitimate field whose VALUE contains
+// a forbidden word, because the caller's temporary directory sat under /home/user.
+TEST_CASE("the manifest's forbidden-word scan looks at field names only") {
+    const std::string bad =
+        "{\n  \"tool\": \"netlab\",\n  \"host\": \"buildbox\",\n  \"run\": {\"start_date\": \"2026-12-10\"}\n}";
+    const std::string good =
+        "{\n  \"tool\": \"netlab\",\n  \"model\": {\"path\": \"/home/user/tmp/pid-wall-date-time_utc/line.nlm\",\n"
+        "  \"name\": \"a \\\"host\\\": quoted\"},\n  \"run\": {\"seed\": 0}\n}";
+    const auto offending = [](const std::string& doc) {
+        std::vector<std::string> found;
+        for (const auto& key : json_keys(doc))
+            for (const char* forbidden : kForbiddenFieldWords)
+                if (key.find(forbidden) != std::string::npos) found.push_back(key);
+        return found;
+    };
+    CHECK(json_keys(bad) == std::vector<std::string>{"tool", "host", "run", "start_date"});
+    CHECK(offending(bad) == std::vector<std::string>{"host", "start_date"});
+    // The good document mentions every forbidden word inside values - a path and a name carrying
+    // an escaped quote - and none of them is a field name.
+    CHECK(json_keys(good) == std::vector<std::string>{"tool", "model", "path", "name", "run", "seed"});
+    CHECK(offending(good).empty());
+    for (const char* forbidden : kForbiddenFieldWords) {
+        CAPTURE(forbidden);
+        CHECK(good.find(forbidden) != std::string::npos);  // the old scan would have failed here
+    }
+}
+
 TEST_CASE("the manifest differs from the reference only in the configuration it records") {
     TempDir tmp("det_manifest");
     const auto model_path = write_model(line_model(4, 0.01, 5, 0.2), tmp / "line.nlm");
@@ -151,9 +205,38 @@ TEST_CASE("the manifest differs from the reference only in the configuration it 
         return text.substr(at, text.find(',', at) - at);
     };
     CHECK(events_of(a) == events_of(b));
-    // Nothing in the manifest looks like a wall-clock timestamp or a host name.
-    for (const char* forbidden : {"wall", "time_utc", "host", "user", "date", "pid"})
-        CHECK(a.find(forbidden) == std::string::npos);
+    // The manifest records no wall-clock time, host name, user name or process id. The check is
+    // on its FIELD NAMES and not on the whole document: the manifest also records the model path,
+    // which is a path the caller chose, and scanning the document for the word "user" made this
+    // test fail for every temporary directory under /home/<user> or /tmp/<anything-user> - which
+    // is most of them on a shared machine. The stronger guard against a wall clock is the first
+    // test in this file: two runs of the same configuration write byte-identical directories,
+    // manifest.json included.
+    const auto keys = json_keys(a);
+    CAPTURE(keys.size());
+    REQUIRE(keys.size() > 10);
+    for (const auto& key : keys)
+        for (const char* forbidden : kForbiddenFieldWords) {
+            CAPTURE(key, forbidden);
+            CHECK(key.find(forbidden) == std::string::npos);
+        }
+    // And the field names really were found: "model" and "config_hash" are two of them, so a
+    // bug in the scan above cannot turn this into a check of an empty list.
+    CHECK(std::find(keys.begin(), keys.end(), "model") != keys.end());
+    CHECK(std::find(keys.begin(), keys.end(), "config_hash") != keys.end());
+    CHECK(std::find(keys.begin(), keys.end(), "path") != keys.end());
+}
+
+// The manifest is the one file in a run directory that records the configuration, so it is also
+// the one that could leak the environment into a result. It must not depend on where the run was
+// told to write: the same model and the same options, into two different output directories, must
+// give the same manifest byte for byte.
+TEST_CASE("the manifest does not depend on the output directory") {
+    TempDir tmp("det_manifest_out");
+    const auto model_path = write_model(line_model(4, 0.01, 5, 0.2), tmp / "line.nlm");
+    REQUIRE(run_cli({"run", model_path, "--out", (tmp / "one").string()}).code == cli::ExitCode::Ok);
+    REQUIRE(run_cli({"run", model_path, "--out", (tmp / "two").string()}).code == cli::ExitCode::Ok);
+    CHECK(read_text(tmp / "one" / "manifest.json") == read_text(tmp / "two" / "manifest.json"));
 }
 
 TEST_CASE("a json model and the equivalent nlm model give identical results") {
