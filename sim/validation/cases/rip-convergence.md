@@ -200,8 +200,8 @@ The quantity is the latest post-break install time minus the break instant; the 
 drop out of it entirely, because the detector reacts to its own interface going down and every hop
 after that adds one triggered-update delay:
 
-Re-measured over the case's sixty seeds (the first capture's twenty are in the table below it, so
-the two can be compared):
+Re-measured over the case's sixty seeds (the first capture's twenty follow the table, so the two
+can be compared):
 
 | router | hops | measured mean | measured sd | observed range | theory: sum of *h* uniform(1, 5) | mean vs theory |
 |---|---|---|---|---|---|---|
