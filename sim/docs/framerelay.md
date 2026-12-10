@@ -639,15 +639,16 @@ a refused insert (impossible today, because the FRAD's subqueues are unbounded �
 would count a frame that never left.
 
 **Two reference facts checked read-only, for the review's own lens.** First, **no Frame Relay
-process model in the reference sets an interrupt priority** (a search of its `frelay` models for
-any priority-setting call found none). So the relative order of a PVC's Tc timer and a frame
+process model in the reference sets an interrupt priority** (a search of its Frame Relay models
+for any priority-setting call found none). So the relative order of a PVC's Tc timer and a frame
 arriving at the same instant is left to its kernel's own tie-breaking, which no model can control
 and no model author can rely on — which makes "both orders must produce the same measurement" the
 right shape for the fix above rather than an arbitrary choice between two defensible answers.
 Second, fact **F9 holds for Frame Relay but is overstated as written**: there is no LMI, Q.933 or
-Annex D anywhere in the reference's `frelay` models, but a search across the *whole* suite does
-return three unrelated hits (PNNI's own "LMI", an IEEE "Annex D" citation in the bridging model,
-and a case-folding coincidence in `llm`). The substantive claim — no LMI in Frame Relay, so static
+Annex D anywhere in the reference's Frame Relay models, but a search across the *whole* suite does
+return three unrelated hits: an ATM routing model's own unrelated use of the same three letters,
+an IEEE "Annex D" citation in a bridging model, and one case-folding coincidence. The substantive
+claim — no LMI in Frame Relay, so static
 PVCs are faithful — stands. No other fact in section 5 was re-verified: this review's lens was
 determinism, concurrency and cost, and the branch's fidelity is another reviewer's subject.
 
