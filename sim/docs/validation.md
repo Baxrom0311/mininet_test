@@ -1747,6 +1747,19 @@ sixteen blocks they share are right in both. Nothing was re-chosen: the correcte
 pi's digits say, not what any result preferred - and, as section 12.2 records, the corrected list
 is the one with the *weaker* verdict of the two.
 
+**The rule has a second application, and it was applied before the capture rather than after.**
+`mm1-queue` (section 18) is a queue driven entirely by random interarrivals, so a lattice in the
+reference's first draw is exactly the wrong failure for it. Its case notes declare the same three
+candidates and the same two criteria - rescaled for sixty seeds: L2 at 0.15 instead of 0.30,
+because the expected largest gap of a sample shrinks with n - and the diagnostic (sixty 3 s runs,
+the first value of the source's packet-size series) was run before any reference number existed.
+`C1` there is the first sixty four-digit blocks of **e**, and it passed: longest run of equal
+successive differences 1, largest gap 0.1158. Two differences from this case worth copying: the
+list is **computed rather than transcribed** - which is the direct answer to the slip disclosed
+above, and it is re-verified against a from-scratch summation of 1/k! in the case notes - and the
+diagnostic reads the first draw from a SERIES export, because the summary export's first-value
+column was measured to read `Undefined` for a probe-collected vector.
+
 ### 12.2 Twenty runs a side do not decide this statistic (measured 2026-12-10)
 
 The re-capture produced a result that no amount of rewording can soften: **the verdict of the five

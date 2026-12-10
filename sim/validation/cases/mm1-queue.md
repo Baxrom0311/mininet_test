@@ -212,6 +212,12 @@ standard deviation is within 4 % of the value a uniform sample has. The first dr
 from 10 bits to 5260 bits with a median of 594 - a geometric sample of mean 1024, as it should be -
 and every run's first draw is at t = 0, which also confirms that `Start Time` 0 reached the model.
 
+The list itself was **re-verified by recomputation** after it was committed: e to 320 digits by
+summing 1/k! in exact integer arithmetic, sliced into four-digit blocks, matches the sixty values
+above exactly, and all sixty are distinct. That check is here because of the transcription slip
+disclosed in validation.md 12.1 - four of the twenty seeds of the RIP case were written out by hand
+and wrong. A list that a rule picks has to be reproducible by the rule, not by a copy of it.
+
 One measured fact about the converter came out of the diagnostic and is worth keeping: the
 `vector_header` format's **first-value column (`[`) reads `Undefined`** for a probe-collected
 vector, while the last-value column is filled. So a first draw cannot be read from a summary export
