@@ -277,8 +277,8 @@ Every figure here came out of a run of this branch's tests; nothing is estimated
 | IP over FR delay | two T1 serialisations of 4232 bits + two 1 ms propagations, exact to the picosecond | as above |
 | Policing of IP traffic, CIR 64 kbit/s, Bc 8464, Be 0, six 4232-bit datagrams in one interval | 2 conforming, 4 discarded; 2 delivered to the far IP layer | as above |
 | Determinism | bit-identical digest of every statistic sample, scalar, global series and log line for (partitions, threads) ∈ {1,2,4} × {1,4}, on a 4-FRAD / 3-switch network with a DS0 bottleneck, a policed PVC above CIR, a zero-CIR PVC and a shaped PVC | `tests/test_determinism.cpp` |
-| Determinism with the kernel's run-ahead open | the same, over (partitions, threads) ∈ {1,2,4,8} × {1,2,4,8} and `max_run_ahead` ∈ {0, one link delay, unbounded}, on a 14-node / 8-PVC / two-bottleneck network, with the build order of the two halves reversed and with each half run alone | `tests/test_review_determinism.cpp` |
-| Module test suite | 69 cases, 116 716 assertions, all passing | `netlab_framerelay_tests` |
+| Determinism with the kernel's run-ahead open | the same, over (partitions, threads) ∈ {1,2,4,8} × {1,2,4,8} and `max_run_ahead` ∈ {0, one link delay, unbounded}, on a 14-node / 8-PVC / two-bottleneck network, with the build order of the two halves reversed and with each half run alone; 1040 windows pinned vs 418 with the cap lifted, so the regimes really differ | `tests/test_review_determinism.cpp` |
+| Module test suite | 72 cases, 117 166 assertions, all passing | `netlab_framerelay_tests` |
 
 ### 7.1 Cost
 
@@ -502,10 +502,21 @@ and a genuine run-ahead bug cannot show. `tests/test_review_determinism.cpp` re-
 {1,2,4,8} × {1,2,4,8} and `max_run_ahead` ∈ {0, one link delay, unbounded}, comparing a digest
 keyed by module *name* rather than registration order. **All of them agree**, with
 `late_cancels() == 0` on every run, and the two halves of the network are bit-identical whether
-the other half is present or not. The module's partition-invariance is real, not an artefact of
-the conservative window.
+the other half is present or not. A separate case on the IP-over-FR cloud agrees across 1 to 4
+partitions and 1 to 4 threads, including both applications' receive logs. The module's
+partition-invariance is real, not an artefact of the conservative window.
 
-**Two defects were found and fixed.**
+That the window policy genuinely differed is itself measured, because otherwise the claim would be
+empty: at 4 partitions this scenario runs in **1040 windows with `max_run_ahead` at 0 and 418 with
+the cap lifted** (reproducible to the window), and at 8 partitions with the cap lifted
+`observed_run_ahead()` reaches 1 ms — a partition demonstrably executed an event later than the
+earliest event still unexecuted anywhere, which the zero cap forbids. Note for anyone reusing this
+pattern: `observed_run_ahead()` alone is *not* a usable witness at 1, 2 or 4 partitions here. It
+reads 0 ps whatever the cap says, because every serialisation in this network (0.65–2 ms) is the
+same order as every link delay (1–2 ms), so the partitions mostly stay inside one instant even
+when they are free to diverge. Treating that 0 as proof of lockstep would be wrong.
+
+**Three defects were found and fixed.**
 
 1. `Policer::close_interval` advanced the interval lattice unconditionally. When a frame and the
    PVC's Tc self interrupt fall on the same picosecond and the FSM sees the frame first,
@@ -528,6 +539,21 @@ the conservative window.
    OR over the switch's own ports, and the arrival path's "below Enable congestion status" branch
    no longer implies an exit from the congested state — the ladder's exit is `Disable congestion
    status`, which only the falling edge tests.
+3. A frame offered to a PVC whose DLCI does not fit the 10-bit field was destroyed without
+   touching any counter and without a log line, while `frames_offered` had already been
+   incremented — so the module's own accounting did not add up and the loss was invisible. The
+   path is the default one: `DLC Identifier` defaults to the reference's auto-assign value of -1
+   and this module has no signalling to assign with (open item 1), so a PVC row that names no
+   DLCI swallows every frame offered to it after a single warning at `init`. Now counted in
+   `AccessPvcCounters::frames_bad_dlci` with a per-frame diagnostic, so
+   `frames_sent + frames_discarded + frames_oversize + frames_queue_full + frames_bad_dlci ==
+   frames_offered` holds.
+
+**Two smaller things recorded and not changed.** `fr_switch::write_rer` computes
+`1 - ((sent - destroyed) / sent)` where `destroyed / sent` is the same quantity with less
+rounding; and `fr_access::send_to_network` increments `frames_sent` before the subqueue insert, so
+a refused insert (impossible today, because the FRAD's subqueues are unbounded — open item 14)
+would count a frame that never left.
 
 **Where the review found nothing.** No global or shared random generator (the module draws no
 random numbers at all), no `unordered_map` or `unordered_set` anywhere in the module, no sort by
