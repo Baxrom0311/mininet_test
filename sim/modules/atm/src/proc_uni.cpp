@@ -114,12 +114,30 @@ const HostConnection* AtmUniProcess::connection_for(const packet::Packet& sdu) c
     // The destination the higher layer asked for, when it said so. IP writes the chosen next hop
     // into the datagram, so the mapping is next hop -> VC, which is what classical IP over ATM
     // resolves with ARP and what the reference's example resolves from a static table.
+    //
+    // Three things this has to get right, and the first version got none of them:
+    //  * the datagram field is unsigned, but the same attribute on an ICI is written as a signed
+    //    64-bit value, so both kinds are read. Asking a signed attribute for an unsigned value
+    //    fails in this packet module, which made the whole ICI branch unreachable.
+    //  * the ICI is consulted whether or not the SDU has a format of its own. The old condition
+    //    only looked at it for a formatless SDU, which is not where a next hop ever arrives.
+    //  * the unspecified address is "no next hop", not a hop of 0.0.0.0. Otherwise a datagram
+    //    with no chosen next hop matches any connection whose next hop was never configured,
+    //    ahead of the host's declared default - a silent send on a VC nobody chose.
     std::optional<netaddr::Ipv4Address> next;
-    if (auto v = sdu.get_uint("next_addr"); v) next = netaddr::Ipv4Address(static_cast<std::uint32_t>(*v));
-    if (!next && sdu.format() == nullptr) {
+    auto take = [&next](std::uint64_t v) {
+        const std::uint32_t a = static_cast<std::uint32_t>(v);
+        if (a != 0) next = netaddr::Ipv4Address(a);
+    };
+    if (auto v = sdu.get_uint("next_addr"); v) take(*v);
+    if (!next) {
+        if (auto v = sdu.get_int("next_addr"); v) take(static_cast<std::uint64_t>(*v));
+    }
+    if (!next) {
         if (const packet::Ici* ici = sdu.ici(); ici != nullptr) {
-            if (auto v = ici->get_uint("next_addr"); v) {
-                next = netaddr::Ipv4Address(static_cast<std::uint32_t>(*v));
+            if (auto v = ici->get_int("next_addr"); v) take(static_cast<std::uint64_t>(*v));
+            if (!next) {
+                if (auto v = ici->get_uint("next_addr"); v) take(*v);
             }
         }
     }

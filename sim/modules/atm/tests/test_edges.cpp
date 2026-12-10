@@ -80,6 +80,59 @@ struct Tiny {
     ~Tiny() { clear_atm_setups_for(net); }
 };
 
+// A source that hands the AAL one SDU a millisecond into the run with its next hop on an ICI
+// rather than in a field of the SDU, which is how the ip module tells an output interface where
+// a datagram is going. The attribute is a signed 64-bit value there, so that is what this
+// writes, and the address is fixed so the test needs no handle on the live process.
+constexpr std::string_view kIciFormat = "atm_test_next_hop_ici";
+constexpr std::uint32_t kIciNextHop = 0x0A000207u;  // 10.0.2.7
+
+class IciSource final : public process::Process {
+public:
+    static constexpr int kCodeSend = 11;
+
+    const process::FsmDef& fsm() const override {
+        static const process::FsmDef def = [] {
+            process::FsmDef d;
+            d.model = "ici_source";
+            d.initial = "init";
+            d.states = {{"init", true, "init", "", "arm the single send"},
+                        {"idle", false, "", "", "waiting for the send interrupt"},
+                        {"send", true, "send", "", "hand one SDU down with an ICI"}};
+            d.transitions = {{"init", "idle", "default", "", "tr_0"},
+                             {"idle", "send", "SEND", "", "tr_1"},
+                             {"idle", "idle", "default", "", "tr_2"},
+                             {"send", "idle", "default", "", "tr_3"}};
+            d.intrpts.begsim = true;
+            return d;
+        }();
+        return def;
+    }
+
+    void bind(process::Binder& b) override {
+        b.exec("init", &IciSource::init_enter);
+        b.exec("send", &IciSource::send_enter);
+        b.cond("SEND", &IciSource::is_send);
+    }
+
+private:
+    void init_enter() {
+        (void)netlab::process::kp::op_intrpt_schedule_self(SimTime::from_ms(1), kCodeSend);
+    }
+    bool is_send() const { return intrpt().type == process::IntrptType::Self && intrpt().code == kCodeSend; }
+    void send_enter() {
+        using namespace netlab::process::kp;
+        const SimTime now = op_sim_time().value_or(SimTime{});
+        packet::Packet sdu =
+            packet::Packet::abstract(module().network().packet_ids(module().partition()), now, 320);
+        if (auto ici = op_ici_create(kIciFormat); ici) {
+            (void)op_ici_attr_set_int64(*ici, "next_addr", static_cast<std::int64_t>(kIciNextHop));
+            (void)op_pk_ici_set(sdu, std::move(*ici));
+        }
+        (void)op_pk_send(std::move(sdu), 0);
+    }
+};
+
 }  // namespace
 
 TEST_CASE("an SDU of no octets at all still costs one whole cell and arrives") {
@@ -356,4 +409,95 @@ TEST_CASE("the scenario parser refuses a value that is finite but too large for 
     if (!big) INFO("unexpected error: " << big.error().str());
     CHECK(big.has_value());
     clear_atm_setups();
+}
+
+TEST_CASE("a next hop that arrives on an ICI rather than in the SDU still chooses the VC") {
+    // The ip module writes the chosen next hop into the datagram AND onto the ICI it hands down,
+    // and the ICI attribute is a signed 64-bit value. The first version of this module read the
+    // ICI with the unsigned accessor, which fails on a signed field, and only looked at the ICI
+    // at all for an SDU with no format - so the branch could never fire and an SDU whose hop was
+    // only on the ICI went out on whichever VC was the default. Two PVCs to two different hosts
+    // make the wrong choice visible.
+    process::Network net({.seed = 1, .partitions = 1, .threads = 1});
+    process::models::register_std_models(net.models());
+    REQUIRE(net.models().add<IciSource>("ici_source"));
+    packet::FormatDef fd;
+    fd.name = std::string(kIciFormat);
+    fd.fields = {packet::FieldDef::int_("next_addr", 64)};
+    REQUIRE(net.formats().add(fd));
+
+    AtmBuilder b{net};
+    HostOptions ho;
+    ho.rate_bps = kRateOc3;
+    ho.buffer_cells = 1000;
+    ho.thresholds.efci = 1.0;
+    ho.thresholds.clp0_epd = 1.1;
+    ho.thresholds.clp1_epd = 1.1;
+    ho.thresholds.clp0_ppd = 1.1;
+    ho.thresholds.clp1_ppd = 1.1;
+    SwitchOptions so;
+    so.buffer_cells = 5000;
+    SwitchNode sw = b.add_switch("sw", 3, so);
+    HostNode src = b.add_host("src", ho);
+    HostNode first = b.add_host("first", ho);
+    HostNode second = b.add_host("second", ho);
+    b.connect(src.port, sw.ports[0], SimTime::from_us(10));
+    b.connect(first.port, sw.ports[1], SimTime::from_us(10));
+    b.connect(second.port, sw.ports[2], SimTime::from_us(10));
+
+    process::ModuleAttrs sa;
+    sa.process_model = "ici_source";
+    const process::ObjId gen = *net.add_module(src.node, "gen", process::ModuleKind::Processor, sa);
+    (void)net.add_stream(gen, src.module,
+                         process::StreamAttrs{.src_index = 0, .dest_index = src.higher_in_strm});
+
+    auto add_sink = [&](HostNode& h) {
+        process::ModuleAttrs ka;
+        ka.process_model = "sink";
+        const process::ObjId k = *net.add_module(h.node, "sink", process::ModuleKind::Processor, ka);
+        (void)net.add_stream(h.module, k,
+                             process::StreamAttrs{.src_index = h.higher_out_strm, .dest_index = 0});
+    };
+    add_sink(first);
+    add_sink(second);
+
+    // The first PVC is made the host's default, so a wrong read of the hop lands on it rather
+    // than on the one the ICI names.
+    PvcHop h1;
+    h1.sw = &sw;
+    h1.in_port = 0;
+    h1.out_port = 1;
+    h1.in_vpi = 1;
+    h1.in_vci = 100;
+    h1.out_vpi = 1;
+    h1.out_vci = 100;
+    REQUIRE(b.add_pvc(src, first, {h1}, ServiceCategory::Ubr));
+    PvcHop h2;
+    h2.sw = &sw;
+    h2.in_port = 0;
+    h2.out_port = 2;
+    h2.in_vpi = 2;
+    h2.in_vci = 200;
+    h2.out_vpi = 2;
+    h2.out_vci = 200;
+    REQUIRE(b.add_pvc(src, second, {h2}, ServiceCategory::Ubr));
+    REQUIRE(b.set_host_connection_next_hop(src, 0, netaddr::Ipv4Address(0x0A000101u)));
+    REQUIRE(b.set_host_connection_next_hop(src, 1, netaddr::Ipv4Address(kIciNextHop)));
+    REQUIRE(b.set_host_connection_default(src, 0));
+    b.commit();
+
+    (void)net.run_until(SimTime::from_ms(20));
+    CHECK(net.errors().empty());
+
+    const AtmUniProcess* s = uni_process_of(net, src.module);
+    const AtmUniProcess* a = uni_process_of(net, first.module);
+    const AtmUniProcess* c = uni_process_of(net, second.module);
+    REQUIRE(s != nullptr);
+    REQUIRE(a != nullptr);
+    REQUIRE(c != nullptr);
+    CHECK(s->sdus_sent() == 1);
+    CHECK(s->sdus_unroutable() == 0);
+    CHECK(c->sdus_delivered() == 1);  // the host the ICI named
+    CHECK(a->sdus_delivered() == 0);  // not the host that happens to be the default
+    clear_atm_setups_for(net);
 }

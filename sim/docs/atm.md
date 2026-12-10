@@ -743,6 +743,12 @@ where the reference's behaviour is now known and the module does not reproduce i
     equal to the aggregate one is a deliberate deviation and the better behaviour, but it is a
     deviation: a scenario that leaves `pcr0` unset under CBR0, CBR0TAG, VBR2 or VBR3 will not
     match.
-24. **`BT` is clamped at zero and the division guarded; the reference does neither.** A contract
+24. **The ICI of the stream interrupt is not consulted for a next hop.** The AAL reads the next
+    hop from a field of the SDU and from an ICI *attached to the SDU*; it does not look at the
+    ICI the sending process installed, which is where an OPNET-style higher layer puts it and
+    which arrives with the interrupt rather than with the packet. In this tree the ip module
+    writes the field, so nothing is broken today, but a higher layer written to the reference's
+    habit would be ignored.
+25. **`BT` is clamped at zero and the division guarded; the reference does neither.** A contract
     with SCR above PCR gives the reference a negative burst tolerance and a class that carried
     nothing gives it `0/0`. Both of ours are the safer answer and neither is the same answer.
