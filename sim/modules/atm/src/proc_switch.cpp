@@ -257,7 +257,14 @@ void AtmSwitchProcess::arrival_enter() {
     // configured with zero. With both delays zero - still the default - the cell is processed at
     // this instant and the behaviour is what it was.
     SimTime wait{};
-    if (auto h = read_cell(pk)) wait = sw_.lookup_delay(in_port, h->vpi, h->vci);
+    // Only ask when a lookup can cost something. Working out WHICH delay applies means reading
+    // the cell header and finding the connection, and `arrive` is about to do both: on the
+    // default configuration, where neither delay is set, that work would be pure overhead on
+    // every cell.
+    const SwitchDelays& ld = sw_.delays();
+    if (ld.vc_lookup > SimTime{} || ld.vp_lookup > SimTime{}) {
+        if (auto h = read_cell(pk)) wait = sw_.lookup_delay(in_port, h->vpi, h->vci);
+    }
     if (wait <= SimTime{}) {
         process_cell(std::move(pk), in_port, now, now);
         return;
