@@ -8,7 +8,22 @@
 #include <array>
 #include <cstdio>
 #include <cstdlib>
+// GCC 15 raises -Wmaybe-uninitialized false positives from inside its own <regex> headers as
+// soon as this translation unit is optimised: std::function's move constructor is inlined into
+// std::__detail::_NFA<...>::_M_insert_subexpr_begin/_end, and the diagnostic points at
+// std_function.h, not at any code here. The project sets no default CMAKE_BUILD_TYPE and is
+// clean that way, but with -Werror the warnings make any optimised configuration (for instance
+// -DCMAKE_BUILD_TYPE=RelWithDebInfo, which is -O2 -g -DNDEBUG on top of the project's
+// ASan/UBSan flags) fail to build. Suppressed here rather than globally: it is this header's
+// bug, and the suppression must not cover our own code.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wmaybe-uninitialized"
+#endif
 #include <regex>
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 #include <sstream>
 #include <string>
 #include <vector>
