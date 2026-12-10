@@ -134,7 +134,7 @@ heading is an item a reader of the list never sees, which is how 15 went unnotic
    |---|---|---|---|---|
    | `TCP Connection.Flight Size (bytes)`, server | 871 | 609 | **-262** | 64240 on both sides, exactly |
    | `TCP Connection.Flight Size (bytes)`, client | 482 | 3 | **-479** | 512 on both sides, exactly |
-   | `TCP.Segment Delay (sec)`, global | 616 | 617 | **+1** | 0.50508800000001219 s on both sides |
+   | `TCP.Segment Delay (sec)`, global | 616 | 617 | **+1** | 0.505088 s on both sides (theirs prints 0.50508800000001219, their double clock) |
 
    So the peak amount of unacknowledged data - the quantity that says whether the send window
    behaves the same - agrees exactly on both connections, and only the write frequency differs.
@@ -144,12 +144,12 @@ heading is an item a reader of the list never sees, which is how 15 went unnotic
    reference has those and two more - the end of each of its two send-buffer processing
    procedures, and its send-delay recording procedure - and those fire whether or not a segment
    was actually produced. That is why the gap is largest on the CLIENT: the client sends 212
-   segments of which only one carries data, but it RECEIVES 401 of them, and each reception takes
-   it through send processing that writes the statistic on their side and writes nothing on ours.
+   segments of which only one carries data, but it RECEIVES 401 data segments, and each reception
+   takes it through send processing that writes the statistic on their side and nothing on ours.
    The value written is the same definition on both sides (SND.MAX - SND.UNA), which is why the
    peak agrees exactly. Our global `TCP.Segment Delay` count equals the 405 + 212 segments the
    two sides sent, so ours is the per-segment definition exactly; theirs is one fewer and which
-   segment it drops is not known from a summary export. None of the three is in the comparison: a captured reference entry needs a
+   segment it drops is not known from a summary export. None of them is in the comparison: a captured reference entry needs a
    sample series and these three were only ever exported as summaries, which is one conversion
    per seed away and the cheapest addition the next capture of this case could make. Their
    write-count differences are then the finding, not a surprise.
@@ -250,8 +250,8 @@ heading is an item a reader of the list never sees, which is how 15 went unnotic
    band and fail on every seed. The case's own notes then asserted the opposite twice - "the same
    405 segments with the same sequence numbers" and a spot check of "the first two data segments"
    out of 405. The case now compares `max` of that series as well, so this quantity cannot hide
-   again, and the measured counterfactual is in the commit: with the fix reverted, the case fails
-   8-1 instead of passing.
+   again, and the measured counterfactual is in the commit: with the fix reverted, the case
+   reports 7 pass / 1 fail instead of 8 pass / 0 fail.
 
    Smallest reproducing scenario, and the module's own test for it: a **simultaneous close**.
    Both FINs cross on the wire, so each side acknowledges the peer's FIN while its own is still
