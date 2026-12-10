@@ -55,7 +55,7 @@ RadioPipeline RadioPipeline::standard(const PipelineDefaults& d) {
     // rather than written a second time; the four this module changes or adds are its own.
     p.stages_[stage_order(StageId::TxDel)] = netmodel::stages::radio_txdel();
     p.stages_[stage_order(StageId::Closure)] = stages::closure(d.max_range_m, d.earth_line_of_sight);
-    p.stages_[stage_order(StageId::ChanMatch)] = netmodel::stages::radio_chanmatch();
+    p.stages_[stage_order(StageId::ChanMatch)] = stages::chanmatch();
     p.stages_[stage_order(StageId::TaGain)] = stages::tagain(d.antennas);
     p.stages_[stage_order(StageId::PropDel)] = netmodel::stages::radio_propdel();
     p.stages_[stage_order(StageId::RaGain)] = stages::ragain(d.antennas);
@@ -175,7 +175,15 @@ Stage closure(double max_range_m, bool earth_line_of_sight) {
     return netmodel::stages::radio_closure(max_range_m, earth_line_of_sight);
 }
 
-Stage chanmatch() { return netmodel::stages::radio_chanmatch(); }
+Stage chanmatch() {
+    const Stage base = netmodel::stages::radio_chanmatch();
+    return [base](TransmissionData& td, const StageContext& c) {
+        base(td, c);
+        // A half-duplex radio cannot decode its own transmitter. The reception is kept as Noise
+        // so its power still reaches the carrier sense, but it is never delivered.
+        if (td.match == MatchStatus::Valid && td.rx.node == td.tx.node) td.match = MatchStatus::Noise;
+    };
+}
 
 Stage tagain(const AntennaRegistry* antennas) {
     return [antennas](TransmissionData& td, const StageContext&) {

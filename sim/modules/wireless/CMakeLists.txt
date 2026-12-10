@@ -28,3 +28,8 @@ add_executable(netlab_wireless_tests
 target_include_directories(netlab_wireless_tests PRIVATE tests)
 target_link_libraries(netlab_wireless_tests PRIVATE netlab_wireless Catch2::Catch2WithMain)
 add_test(NAME netlab_wireless_tests COMMAND netlab_wireless_tests)
+
+# Temporary diagnostic driver; removed before the branch is finished.
+add_executable(netlab_wireless_diag tests/diag_main.cpp tests/test_helpers.cpp)
+target_include_directories(netlab_wireless_diag PRIVATE tests)
+target_link_libraries(netlab_wireless_diag PRIVATE netlab_wireless)

@@ -259,11 +259,15 @@ void WlanMac::note_medium_state() {
 }
 
 bool WlanMac::medium_idle_now() const {
-    if (receiver_busy_) return false;
     const SimTime now = module().now();
-    const SimTime space = (response_to_send_ != FrameType::None)
-                              ? phy_.sifs
-                              : (wait_eifs_ ? eifs(phy_) : phy_.difs());
+    // A response (an ACK or a CTS) and the frame that follows a CTS go out a SIFS after the
+    // frame that caused them, whatever the medium is doing: that is the whole point of the short
+    // interframe space, and MEASURED - the reference's deference condition exempts an ACK from
+    // the receiver-busy test.
+    if (response_to_send_ != FrameType::None || cts_received_)
+        return now + kPrecisionRecovery >= response_due_;
+    if (receiver_busy_) return false;
+    const SimTime space = wait_eifs_ ? eifs(phy_) : phy_.difs();
     if (now + kPrecisionRecovery < rcv_idle_time_ + space) return false;
     // The NAV is an absolute time and the station must also wait an interframe space after it.
     if (now + kPrecisionRecovery < nav_ + phy_.difs()) return false;
@@ -271,19 +275,19 @@ bool WlanMac::medium_idle_now() const {
 }
 
 SimTime WlanMac::deference_target() const {
-    const SimTime space = (response_to_send_ != FrameType::None)
-                              ? phy_.sifs
-                              : (wait_eifs_ ? eifs(phy_) : phy_.difs());
+    const SimTime now = module().now();
+    if (response_to_send_ != FrameType::None || cts_received_)
+        return response_due_ < now ? now : response_due_;
+    const SimTime space = wait_eifs_ ? eifs(phy_) : phy_.difs();
     SimTime t = rcv_idle_time_ + space;
     const SimTime nav_target = nav_ + phy_.difs();
     if (nav_target > t) t = nav_target;
-    const SimTime now = module().now();
     return t < now ? now : t;
 }
 
 void WlanMac::schedule_deference() {
     cancel_deference();
-    if (receiver_busy_ && response_to_send_ != FrameType::Ack && response_to_send_ != FrameType::Cts) {
+    if (receiver_busy_ && response_to_send_ == FrameType::None && !cts_received_) {
         // Nothing to wait for yet: the deference clock restarts when the medium goes idle.
         return;
     }
@@ -467,11 +471,10 @@ void WlanMac::process_control_frame(packet::Packet& pk, FrameType type) {
             response_to_send_ = FrameType::Cts;
             response_to_ = tx_addr;
             response_rate_ = control_rate_;
+            response_due_ = now + phy_.sifs;
             // The CTS carries the RTS's reservation less the SIFS and the CTS itself.
-            nav_ = now;  // our own reservation, not somebody else's
             {
                 const SimTime rest = dur - phy_.sifs - air_time(phy_, kCtsBits, control_rate_, true);
-                response_to_send_ = FrameType::Cts;
                 cts_duration_ = rest.ps() > 0 ? rest : SimTime{};
             }
             break;
@@ -481,9 +484,9 @@ void WlanMac::process_control_frame(packet::Packet& pk, FrameType type) {
                 rts_in_flight_ = false;
                 if (op_ev_valid(timeout_ev_)) (void)op_ev_cancel(timeout_ev_);
                 timeout_ev_ = Evhandle{};
-                // The data frame follows after SIFS without a new backoff.
-                rcv_idle_time_ = now;
+                // The data frame follows the CTS after a SIFS and without a new backoff.
                 cts_received_ = true;
+                response_due_ = now + phy_.sifs;
             }
             break;
         case FrameType::Ack:
@@ -538,6 +541,7 @@ void WlanMac::process_data_frame(packet::Packet& pk, FrameType type) {
         response_to_send_ = FrameType::Ack;
         response_to_ = a2;
         response_rate_ = control_rate_;
+        response_due_ = now + phy_.sifs;
     }
 
     const std::uint32_t seq = static_cast<std::uint32_t>(pk.get_uint(fd::kSequenceControl).value_or(0));
@@ -676,7 +680,12 @@ void WlanMac::bkoff_needed_enter() {
     need_backoff_ = need_backoff_ || short_retry_count_ + long_retry_count_ > 0;
 }
 
-void WlanMac::backoff_enter() { start_backoff(backoff_slots_ == kBackoffSlotsUnset); }
+void WlanMac::backoff_enter() {
+    // Same guard: re-entering must not re-arm the timer, which would stretch the backoff by the
+    // remaining slots every time an interrupt arrived.
+    if (backoff_pending_) return;
+    start_backoff(backoff_slots_ == kBackoffSlotsUnset);
+}
 
 void WlanMac::backoff_exit() { handle_common_interrupt(); }
 
@@ -722,6 +731,11 @@ void WlanMac::grow_cw() {
 }
 
 void WlanMac::transmit_enter() {
+    // Guard against the self-loop re-entering: TRANSMIT stays the current state until the
+    // transmitter's busy statistic falls, and every interrupt that arrives meanwhile runs this
+    // enter executive again.
+    if (transmitting_) return;
+    transmitting_ = true;
     const SimTime now = module().now();
     cancel_deference();
     backoff_pending_ = false;
@@ -790,6 +804,7 @@ void WlanMac::transmit_enter() {
     }
 
     cts_received_ = false;
+    response_due_ = SimTime{};
     const std::int64_t immediate = (role_ == BssRole::Station && ap_address_ != kApUnconnected &&
                                     current_->dest != kBroadcastAddr)
                                        ? ap_address_
@@ -942,31 +957,20 @@ packet::Packet WlanMac::build_association() {
 // ---- frame end and responses -----------------------------------------------------------------
 
 void WlanMac::frm_end_enter() {
+    // FRM_END is the one place that consumes the outcome of a transmission or of a wait for a
+    // response. The exit executive of WAIT_FOR_RESPONSE must NOT consume it, because the
+    // transition condition is evaluated after that executive has run.
     tx_complete_seen_ = false;
+    transmitting_ = false;
+    const SimTime now = module().now();
+
     if (sending_response_) {
+        // An ACK or a CTS has left; nothing follows it.
         sending_response_ = false;
         return;
     }
-    if (expected_ != FrameType::None) {
-        const SimTime t = module().now() + (expected_ == FrameType::Cts ? cts_timeout() : ack_timeout());
-        if (auto h = op_intrpt_schedule_self(t, kFrameTimeout)) timeout_ev_ = *h;
-        return;
-    }
-    // A broadcast frame is never acknowledged: it is done the moment it has left.
-    if (current_ && expected_ == FrameType::None && current_->dest == kBroadcastAddr) {
-        if (frag_index_ + 1 < fragments_.size()) {
-            ++frag_index_;
-        } else {
-            on_success();
-        }
-    }
-}
-
-void WlanMac::wait_response_exit() {
-    handle_common_interrupt();
-    if (op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Self &&
-        op_intrpt_code().value_or(-1) == kFrameTimeout) {
-        timeout_ev_ = Evhandle{};
+    if (response_timeout_) {
+        response_timeout_ = false;
         const bool was_rts = rts_in_flight_;
         rts_in_flight_ = false;
         expected_ = FrameType::None;
@@ -976,15 +980,45 @@ void WlanMac::wait_response_exit() {
     if (ack_received_) {
         ack_received_ = false;
         if (frag_index_ + 1 < fragments_.size()) {
+            // The next fragment follows the ACK after a SIFS and without a new backoff
+            // (802.11 9.2.5.5): the station keeps the medium for the whole MSDU.
             ++frag_index_;
-            // The next fragment follows after SIFS without a new backoff: 802.11 9.2.5.5.
             short_retry_count_ = 0;
-            rcv_idle_time_ = module().now();
             need_backoff_ = false;
+            cts_received_ = true;  // reuses the "continue after SIFS" path
+            response_due_ = now + phy_.sifs;
         } else {
             on_success();
         }
+        return;
     }
+    if (cts_received_) {
+        // The CTS arrived; the data frame is next, and transmit_enter will send it.
+        expected_ = FrameType::None;
+        return;
+    }
+    if (expected_ != FrameType::None) {
+        const SimTime t = now + (expected_ == FrameType::Cts ? cts_timeout() : ack_timeout());
+        if (auto h = op_intrpt_schedule_self(t, kFrameTimeout)) timeout_ev_ = *h;
+        return;
+    }
+    // A broadcast frame is never acknowledged: it is done the moment it has left.
+    if (current_ && current_->dest == kBroadcastAddr) {
+        if (frag_index_ + 1 < fragments_.size())
+            ++frag_index_;
+        else
+            on_success();
+    }
+}
+
+void WlanMac::wait_response_exit() {
+    if (op_intrpt_type().value_or(IntrptType::Invalid) == IntrptType::Self &&
+        op_intrpt_code().value_or(-1) == kFrameTimeout) {
+        timeout_ev_ = Evhandle{};
+        response_timeout_ = true;
+        return;
+    }
+    handle_common_interrupt();
 }
 
 void WlanMac::on_success() {
@@ -1004,6 +1038,9 @@ void WlanMac::on_success() {
     long_retry_count_ = 0;
     expected_ = FrameType::None;
     cts_received_ = false;
+    ack_received_ = false;
+    response_timeout_ = false;
+    response_due_ = SimTime{};
     reset_cw();
     // The post-transmission contention window: the next frame contends again.
     need_backoff_ = true;
@@ -1051,6 +1088,10 @@ void WlanMac::drop_current(bool retry_limit) {
     short_retry_count_ = 0;
     long_retry_count_ = 0;
     expected_ = FrameType::None;
+    cts_received_ = false;
+    ack_received_ = false;
+    response_timeout_ = false;
+    response_due_ = SimTime{};
     reset_cw();
     need_backoff_ = true;
 }
@@ -1112,11 +1153,7 @@ bool WlanMac::c_transmission_complete() const { return tx_complete_seen_; }
 
 bool WlanMac::c_wait_for_frame() const { return expected_ != FrameType::None; }
 
-bool WlanMac::c_response_done() const {
-    if (ack_received_ || cts_received_) return true;
-    const auto type = op_intrpt_type();
-    return type && *type == IntrptType::Self && op_intrpt_code().value_or(-1) == kFrameTimeout;
-}
+bool WlanMac::c_response_done() const { return ack_received_ || cts_received_ || response_timeout_; }
 
 void WlanMac::log(std::string line) const {
     module().network().log_at(module(), std::string(kModel) + ": " + std::move(line));

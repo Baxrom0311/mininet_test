@@ -182,6 +182,11 @@ private:
     bool wait_eifs_ = false;       // an erroneous frame was seen: wait EIFS, not DIFS
     bool tx_busy_ = false;
     bool tx_complete_seen_ = false;
+    // A transition from an unforced state to itself re-runs that state's enter executive, which
+    // is correct FSM semantics and a trap for any enter executive with a side effect. TRANSMIT
+    // hands a frame to the PHY and BACKOFF arms a timer, so both are guarded: the Ethernet model
+    // learned the same lesson and carries the same kind of flag.
+    bool transmitting_ = false;
 
     // ---- the frame in service ----------------------------------------------------------------
     struct Msdu {
@@ -213,6 +218,11 @@ private:
     bool rts_in_flight_ = false;
     bool cts_received_ = false;
     bool ack_received_ = false;
+    bool response_timeout_ = false;
+    // When the response we owe (or the frame that follows a CTS) may go out: the end of the
+    // frame that triggered it plus a SIFS. The deference clock cannot be used for this, because
+    // it measures idleness and the medium is still busy when the frame is handed to us.
+    SimTime response_due_{};
     SimTime cts_duration_{};                // the reservation a CTS we owe must carry
     std::vector<std::int64_t> relay_pending_;  // access point: frames to relay onwards
     std::map<std::int64_t, std::vector<packet::Packet>> reassembly_;  // per source

@@ -223,6 +223,13 @@ Stage closure(double max_range_m, bool earth_line_of_sight);
 // Ignore when the bands do not overlap at all; Valid when they overlap and the data rate,
 // spreading code and modulation agree and the receiver accepts the packet's format; Noise when
 // they overlap but something else does not match. Writes match.
+//
+// A receiver of the TRANSMITTING node is always Noise, never Valid: a half-duplex radio cannot
+// decode while its own transmitter is driving the antenna. It still sees the power, which is
+// what makes a station's own transmission show up in its carrier sense, and that is why the
+// receiver group includes same-node receivers at all. [INFERRED, not measured: the reference's
+// `wlan_chanmatch` is compiled into its kernel, so only the consequence could be observed -
+// that its stations do not set their own NAV from their own frames. See wireless.md 8.]
 Stage chanmatch();
 
 // Gain of the transmitter's antenna towards the receiver's position at start_tx. 0 dB when the
