@@ -331,7 +331,7 @@ ones and the parsers now check their own column labels against the declared form
 | case | what it checks | reference | verdict today |
 |---|---|---|---|
 | `ptp-link-throughput-delay` | one periodic source over a 1 Mbit/s point-to-point link with 2 ms delay: link throughput and end-to-end delay. Also covers the `.nlm` path (the model is written, read back and instantiated). | analytic, **exact** (100000 bits/s; 1 ms transmission + 2 ms propagation) | pass |
-| `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: sojourn time, bit rate, packet rate, mean number in the system. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | analytic, M/M/1 closed form (`W = 1/(µ-λ)`, `L = ρ/(1-ρ)`, throughput = λ), with Little's law tying the four together | pass |
+| `mm1-queue` | source → autonomous-service FIFO → sink built from the standard process models on the FSM/KP engine: the mean interarrival time and the mean packet size where they are drawn, the sojourn time, the carried bit and packet rates, and the mean number in the system. The cleanest three-way check in the catalogue - every one of the six numbers has an exact closed form - and the one case whose closed form had to be corrected to match the model: both source models round the drawn packet size UP to a whole number of bits, so the service time is a scaled geometric and the queue is M/G/1, whose Pollaczek-Khinchine mean is 0.159 % above the M/M/1 idealisation. Runs on 2 partitions / 2 threads, so the gate exercises the parallel engine; `chains > 1` builds several independent queues and spreads them over the partitions (used by the determinism test) | **the reference simulator, 60 seeds** (`opnet.ref`, scenario `NLMM1-queue`), and the M/G/1 closed form underneath for all six | **pass** - see section 18 and `sim/validation/cases/mm1-queue.md` |
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
 | `eth-coax-collisions` | the LOADED coaxial segment, and the first case that exercises contention: two independent 10Base2 segments in one model, six stations each, Poisson traffic at about 30 % and 69 % of the channel, so deference, collisions, the truncated binary exponential backoff, the jam and the 16-attempt retransmission limit all fire. Nothing in it is exact: the backoff draws random numbers, so only the aggregate over the seed list is comparable. Compares the collision count, the attempts per frame, the mean frame delay, the carried load and - as the control - the offered load, at both operating points | **the reference simulator, 20 seeds** (`opnet.ref`); analytic only for the two offered loads | **4 pass, 1 inconclusive, 5 fail** - the traffic agrees, the contention does not: issue E-V6 |
@@ -352,6 +352,14 @@ the catalogue to that list, so a new case cannot reintroduce a near miss. (There
 netmodel sink behaviour spelled the delay statistic `(sec)`, so our simulator published one
 statistic of theirs under two names and the point-to-point case's pattern would have matched
 nothing in a real export. It is now `(seconds)` everywhere.)
+
+`Generator.Packet Size (bits)` and `Generator.Packet Interarrival Time (secs)` join that list as of
+the `mm1-queue` capture (section 18), and with them the two attribute facts the case rests on, both
+read from the generated EMA code of an installed node model rather than from documentation: the
+source's `Packet Size` is declared in **bits** (default `constant (1024)`), where the bursty
+source's attribute of the same name is a size in bytes, and `Start Time` is a double while the three
+distribution attributes are strings - in a varargs attribute list that difference is not an error,
+it is a garbage value.
 
 **Which names are still guesswork.** Three of the compared names are *not* attested as composed:
 
@@ -376,15 +384,17 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**Eight of the eleven cases are now compared against the real reference simulator** (all
+**Nine of the eleven cases are now compared against the real reference simulator** (all
 2026-12-10): `eth-coax-bus-csmacd`, the first in the project, `eth-switched-lan`,
 `eth-coax-collisions`, `ip-forward-chain` (section 14), `udp-app-throughput` (section 15),
-`tcp-transfer`, `rip-convergence` (section 16) and `ospf-convergence` (section 17). Each one's
+`tcp-transfer`, `rip-convergence` (section 16), `ospf-convergence` (section 17) and `mm1-queue`
+(section 18). Each one's
 reference numbers come from runs of a scenario that exists on the reference side, built by an EMA
 program rather than by hand (section 13) - ten runs each, twenty for the loaded coax case and sixty
-for the RIP case (section 12.2 measures why twenty was not enough for its five distributional
-comparisons). Seven of the eight agree on every compared statistic; the loaded coax case does not,
-and that disagreement (E-V6) is the most valuable thing these captures have produced.
+for the RIP and M/M/1 cases (section 12.2 measures why twenty was not enough for its five
+distributional comparisons). Eight of the nine agree on every compared statistic; the loaded coax
+case does not, and that disagreement (E-V6) is the most valuable thing these captures have
+produced.
 
 `rip-convergence` is the first comparison in the project that is about a *protocol's decisions*
 rather than a link's arithmetic: 60 of its 72 compared numbers are metrics in a forwarding table,
@@ -1156,14 +1166,15 @@ list over seven requested configurations, which is why every determinism gate li
 
 ## 11. Known gaps
 
-* Three of the eleven ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
-  `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`, `ospf-convergence`,
+* Two of the eleven ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd`,
+  `eth-coax-collisions`, `eth-switched-lan`, `ip-forward-chain`, `mm1-queue`, `ospf-convergence`,
   `rip-convergence`, `tcp-transfer` and `udp-app-throughput` are compared against the reference
-  simulator, `ptp-link-throughput-delay`, `mm1-queue` and `aloha-bus-collisions` are not. Nothing
-  blocks them that blocked the coax case - the scenario builder route of section 13 applies to all
-  three - but each needs its own scenario written, and the point-to-point and M/M/1 cases need the
+  simulator, `ptp-link-throughput-delay` and `aloha-bus-collisions` are not. Nothing
+  blocks them that blocked the coax case - the scenario builder route of section 13 applies to
+  both - but each needs its own scenario written, and the point-to-point case needs the
   reference-side statistic names confirmed first (`Traffic Sink.*` is attested, the link
-  throughput's direction suffix is not).
+  throughput's direction suffix is not; the M/M/1 case's five were settled by exporting the
+  summary of one run before a pattern was written, section 18).
 * **The TCP comparison covers one operating point only, and it is the lossless one.** Fast
   retransmit, fast recovery, the RTO timer, SACK and the whole duplicate-acknowledgement path are
   untouched by it: nothing is lost, so neither side writes a single `TCP.Retransmission Count`

@@ -12,6 +12,7 @@ simulator. One file per case, named after its id.
 | file | case |
 |---|---|
 | `eth-coax-bus-csmacd.md` | shared coaxial Ethernet segment, four stations, collision-free operating point |
+| `mm1-queue.md` | the textbook single-server queue: closed form, reference simulator and us on the same six numbers, and why the queue is M/G/1 rather than M/M/1 |
 | `udp-app-throughput.md` | one application's traffic over UDP over IP across a router: the whole stack above the link |
 | `rip-convergence.md` | RIP on a line of five routers: converged tables, a mid-run link break read while the poisoned routes are still held, update traffic |
 | `ospf-convergence.md` | four routers in one OSPF area over five point-to-point links; one link fails at 120 s and the network re-converges |

@@ -71,9 +71,15 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # sim/validation/reference/, or a stale NETLAB_VALIDATE_REFERENCE in the environment, turns every
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
-#   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
+#   ptp-link-throughput-delay 2 + mm1-queue 6 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
 #   + tcp-transfer 8 + eth-switched-lan 6 + ip-forward-chain 7 + udp-app-throughput 9
-#   + rip-convergence 72 + ospf-convergence 8 = 122.
+#   + rip-convergence 72 + ospf-convergence 8 = 124.
+# mm1-queue went from 4 to 6 on 2026-12-10, when it gained its reference scenario: the two
+# statistics added are the mean interarrival time and the mean packet size at the source, which
+# are what pin the arrival process and the service-time distribution on both sides. Five of its
+# six are now compared against the reference simulator's own numbers (`opnet.ref`, 60 seeds) and
+# the sixth - the mean number in the system - is derived from two counting processes in different
+# modules, so it has no counterpart to export and stays analytic-only.
 # ospf-convergence contributes all 8 since its reference simulator capture of 2026-12-10: its
 # three control-traffic numbers have no closed form (StatTarget::no_closed_form) and were
 # no-reference - 5 of 8 - until opnet.ref existed.
@@ -110,11 +116,11 @@ add_test(NAME netlab_validate_suite
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          # Of the 122, rip-convergence contributes 72 - the first case compared against the
+          # Of the 124, rip-convergence contributes 72 - the first case compared against the
           # reference simulator through two channels (probes and the OT routing-table report),
           # and 60 of its 72 are metrics in a forwarding table, read at three instants:
           # converged, mid-break with the poisoned routes still held, and final.
-          --require-pass 122)
+          --require-pass 124)
 
 # `eth-coax-collisions` has its own gate, and it is a gate on a DISAGREEMENT. The loaded coaxial
 # case compares ten numbers against twenty runs of the reference simulator: four of them pass, one
