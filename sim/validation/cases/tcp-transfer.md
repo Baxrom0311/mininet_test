@@ -391,6 +391,33 @@ delay, a full data segment's, and the instant the server's `TCP.Load` sample is 
 than by reading our own code. That is the argument for this whole sweep in one paragraph: our
 side had been self-consistent and wrong about all three, and no test of ours could have said so.
 
+## When each band was declared, and on what argument
+
+This is the one part of a validation case that cannot be checked by a test, so it is written down
+in full and a reviewer can hold the git history against it. No band here was widened, and none was
+chosen after seeing whether it passes.
+
+| band | declared | the argument, and whether it mentions the observed difference |
+|---|---|---|
+| 0.5 on each of the two byte sums | commit `87d0d78`, **before any reference run existed** | half a byte on a whole-byte count; no observation involved |
+| 1e-6 absolute + 1e-9 relative on the window throughput | the same commit, the same state | the formatting noise of a quotient of two exact binary numbers |
+| 1e-5 s on the response time | the same commit, the same state | then: our picosecond grid against their double clock. **Re-justified, not changed**, once the server's service overhead was measured: the band now covers that 1.0887e-6 s with 9.2x, which is a weaker argument for the same number and the notes say so |
+| 0.5 on the segment count | after seed 1 was known | half a segment on a whole-number count. There is no other defensible value for a count, whatever the observation is |
+| 0.5 on the peak congestion window | after seed 1 was known | half a byte on a whole-byte window; likewise |
+| 1e-10 s on the TCP-level duration | after seed 1 was known | `events * ulp(duration)` = 8546 * ulp(15 s) = 1.5e-11 s of drift on their double clock, rounded up once. It does NOT mention the observed 3.7e-14 s, and it is *tighter* than the looser arithmetic arguments available - a band chosen to pass would have been wider, not 2700x the observed difference |
+
+The three bands declared after seed 1 was known are the ones to be suspicious of, and the
+suspicion is answered the only way it can be: two of them are the unique defensible value for a
+whole-number quantity, and the third is derived from a property of the reference's clock and the
+run's event count with no reference to what the two sides actually produced. All three are
+recomputed from the case's own parameters in `tests/test_cases.cpp`, where a later edit to any of
+them has to survive the same arithmetic.
+
+What was NOT done, and would have been the dishonest version of this case: the first comparison
+missed by 276 ms against a 1e-5 s band. Widening the band to 1 s would have turned that into a
+pass in one line of code. Instead the three causes were found and two of them were defects of
+ours.
+
 ## The numbers, and the verdict
 
 Ten paired seeds on each side, window [0.5, 15) s, `level` 0.95. **7 pass, 0 fail,
