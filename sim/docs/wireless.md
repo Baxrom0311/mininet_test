@@ -1,0 +1,490 @@
+# wireless module (netlab::wireless)
+
+Library `netlab_wireless`, namespace `netlab::wireless`, module dir `sim/modules/wireless`.
+Depends on `core`, `kernel`, `packet`, `rng`, `results`, `netaddr`, `netmodel` and `process`.
+
+This file describes what the code provides, what it does not, and where every number in it came
+from. Section 9 lists the behavioural facts established from the real install, each with the file
+it came from. Section 10 is a numbered list of open items.
+
+## 1. What it is
+
+The 802.11b/g radio layer and its DCF MAC, written the way the rest of this simulator is
+written: process models with static `FsmDef` tables and `op_*` KPs on `netlab::process`, a radio
+pipeline of independently replaceable named stages, and mobility as a function of simulated time.
+
+| Process model | Module kind | Role |
+|---|---|---|
+| `wlan_mac` (`WlanMac`) | queue, 1 subqueue | the MAC: DCF, NAV, backoff, ACK, RTS/CTS, fragmentation, beacons, association, relaying |
+| `wlan_mac_interface` (`WlanMacInterface`) | processor | generic higher-layer glue: attaches the `wlan_mac_request` ICI downwards, passes indications up |
+| `wlan_radio_tx` (`RadioTransmitter`) | processor | one transmitter channel: serialises frames, reports `radio transmitter.busy` |
+| `wlan_radio_rx` (`RadioReceiver`) | processor | one receiver channel: segments, noise, SNR, the ecc decision, `received power (W)` |
+| `wlan_radio_medium` (`RadioMedium`) | processor | the medium: runs the transmitter-side stages per (tx, rx) pair and posts the two propagated interrupts |
+
+`WlanBuilder` assembles the station node model - MAC, transceivers, the two measured statistic
+wires, and either a traffic stack or a named higher-layer model - so a scenario is a few lines:
+
+```cpp
+WirelessShared shared;                       // must outlive the network
+process::Network net{{.seed = 1}};
+register_models(net);
+WlanBuilder b{net, shared};
+StationOptions o;
+o.address = 1; o.position = Position{0, 0, 0}; o.traffic_destination = 2;
+auto a = b.add_station("a", o);
+```
+
+The module reuses `netmodel`'s radio stage implementations rather than reimplementing the
+physics: `netmodel` already had a verified 14-stage pipeline, `friis_power_w`, `band_overlap`,
+`sample_bit_errors`, the modulation tables and `Trajectory`. Ten of the fourteen stages are
+netmodel's; four are this module's own (section 3).
+
+## 2. The pipeline: stages, order and sides
+
+`StageId` has fourteen values and `stage_order` fixes their evaluation order. The order and the
+split between transmitter side and receiver side are MEASURED from the reference's own station
+node model (fact 1 and fact 2).
+
+Transmitter side, evaluated once per (transmitter, receiver channel) pair when a transmission
+starts:
+
+| # | Stage | What it must write | Owner |
+|---|---|---|---|
+| 0 | `RxGroup` | which receiver channels this transmitter can reach at all | this module |
+| 1 | `TxDel` | `tx_delay`: how long the frame occupies the transmitter | netmodel |
+| 2 | `Closure` | `closure`: whether a path exists; false ends the evaluation | netmodel |
+| 3 | `ChanMatch` | `match`: Valid, Noise or Ignore; Ignore ends the evaluation | this module |
+| 4 | `TaGain` | `tx_gain_db` from the transmitter's antenna pattern | this module |
+| 5 | `PropDel` | `prop_delay` and `end_prop_delay` | netmodel |
+
+Receiver side, evaluated per reception and then per segment of it:
+
+| # | Stage | What it must write | Owner |
+|---|---|---|---|
+| 6 | `RaGain` | `rx_gain_db` from the receiver's antenna pattern | this module |
+| 7 | `Power` | `rcvd_power_w` | netmodel |
+| 8 | `BkgNoise` | `bkg_noise_w` | netmodel |
+| 9 | `INoise` | `noise_accum_w` from the other receptions in progress | netmodel |
+| 10 | `Snr` | `snr_db` | netmodel |
+| 11 | `Ber` | `ber` from the modulation curve | netmodel |
+| 12 | `Error` | `num_errors` over the bits the segment carries | netmodel |
+| 13 | `Ecc` | `accept`: whether the frame survives | this module |
+
+Both antenna-gain stages are `NONE` in the reference's WLAN station, which is the measured fact;
+this module supplies real stages there instead, because a pattern hook that does not exist cannot
+be used, and they reduce to 0 dB when no pattern is mounted.
+
+A stage is a `std::function<void(TransmissionData&, const StageContext&)>`. `RadioPipeline::replace`
+takes a `StageId` or a stage name and refuses an empty stage, an unknown name, and the name
+`rxgroup` (the group stage has a different signature and `set_rxgroup` replaces it). The four
+phase runners - `run_txdel`, `run_tx_side`, `run_rx_prologue`, `run_segment`, `run_ecc` - are what
+the medium and the receiver call, so no caller has to know the order.
+
+### 2.1 The default stages' contracts
+
+* **RxGroup** filters every receiver channel in the network by the criteria of fact 3: same-node
+  include or exclude (shipped default: include), a distance threshold, a free-space pathloss
+  threshold, and whether the two are ANDed or ORed. The result is sorted by `ChannelRef`, so it
+  never depends on container order.
+* **TxDel** is `bits / rate` in picoseconds, exactly; 1024 bits at 1 Mbit/s is 1 024 000 000 ps.
+* **Closure** is planar range: a path exists when the distance is within `max_range_m`. Line of
+  sight over a curved earth is a flag that is not implemented (open item 3).
+* **ChanMatch** is netmodel's band and rate comparison, with one addition of this module's: a
+  receiver of the TRANSMITTING node is always `Noise` and never `Valid`. A half-duplex radio
+  cannot decode while its own transmitter drives the antenna. The reception still carries its
+  power, which is what makes a station's own transmission appear in its carrier sense - and is
+  why the receiver group includes same-node receivers at all. Without this every station set its
+  own NAV from its own frame. [INFERRED: the reference's stage is compiled into its kernel, so
+  only the consequence could be observed.]
+* **TaGain / RaGain** look up the mounted `AntennaPattern` by nearest great-circle direction and
+  return its gain in dB; with no pattern mounted, 0 dB. Patterns are data: `from_points`,
+  `isotropic()` and `sector(peak, beamwidth, sidelobe)`.
+* **Power** is Friis: `P_t * G_t * G_r * (lambda / 4 pi d)^2`. At 5 mW and 2.412 GHz that is
+  4.891443880259642e-09 W at 10 m, 4.891443880259643e-11 W at 100 m and 5.434937644732937e-12 W
+  at 300 m; the free-space loss is 40.09532929124565 dB at 1 m and 6.020599913279624 dB per
+  doubling.
+* **BkgNoise** is thermal: `k T B F`. At 290 K over 22 MHz with a 1.0 noise figure the floor is
+  8.798042e-14 W.
+* **INoise** is the sum of the other receptions' powers at this receiver, less this one's own.
+* **Snr** is `10 log10(signal / (background + interference))`. 47.45051044335249 dB at 10 m,
+  27.450510443352492 dB at 100 m, 17.908085348959247 dB at 300 m with the figures above.
+* **Ber** is the modulation curve's value at that SNR. The WLAN default modulation is `dpsk`
+  (fact 4), not the kernel's `bpsk`.
+* **Error** draws a binomial count over the bits the segment carries, from the receiver's own
+  RNG stream.
+* **Ecc** accepts when the match is Valid, the node has not failed, the received power is at or
+  above the reception threshold, and the actual bit error ratio is within the channel's
+  `ecc_threshold`.
+
+## 3. The medium, and how carrier sense was kept honest
+
+The owner's record notes open defect **E-V6** in `sim/docs/ethernet.md`: two Ethernet stations
+that defer to the same frame collide far less often than in the reference, because the bus medium
+signals carrier through its per-tap busy statistic **with no propagation delay**, so a carrier
+that arrives exactly when a deference expires wins the tie and the collision never happens.
+
+This module does not inherit that, and the reason is structural rather than a rule somewhere in
+the MAC. `RadioMedium` has no write access to any receiver's state or statistics. The only thing
+it can do for a receiver is post two remote interrupts:
+
+* one at `start_tx + prop_delay`, when the first bit arrives;
+* one at `start_tx + tx_delay + end_prop_delay`, when the last bit arrives.
+
+`RadioReceiver` owns everything else: it is the only module that touches the receiver's active
+set, its accumulated noise and its `received power (W)` statistic. A receiver's power therefore
+cannot rise before the signal has travelled, because nothing at that receiver runs until the
+interrupt the medium posted at the propagated time. A station closer to the transmitter senses
+the carrier strictly earlier than one further away, with no ordering rule to get right.
+
+`test_medium.cpp` measures it: with a transmitter at the origin, a station at 300 m sees its
+power rise 1 000 692 ps after the transmitter's own busy statistic rises, and a station at
+3000 m sees it 10 006 923 ps after - nine microseconds later, which in 802.11b is almost half a
+slot time. The transmitter's own busy statistic rises strictly before either.
+
+The MAC side is checked too, and more sharply. `test_dcf.cpp` collects every transmission in a
+saturated ten-station BSS and classifies every overlap: either the two starts are within a
+microsecond of each other (two stations chose the same slot, the only way a correct DCF station
+can collide) or one began while the other was already on the air at it. The second count is
+asserted to be **zero**, with no tolerance, at 2, 5 and 10 stations.
+
+## 4. The MAC
+
+Nine states, 20 transitions, in the reference's own state names (fact 23): INIT, BSS_INIT, IDLE,
+DEFER, BKOFF_NEEDED, BACKOFF, TRANSMIT, FRM_END, WAIT_FOR_RESPONSE.
+
+### 4.1 Timing, all derived from the measured per-technology table (fact 5)
+
+`difs = sifs + 2 * slot`, `pifs = sifs + slot`,
+`eifs = difs + sifs + air_time(ACK at the minimum mandatory rate)` (fact 18). For 802.11b DSSS
+that gives slot 20 us, SIFS 10 us, DIFS 50 us, PIFS 30 us and EIFS 364 us; for FHSS DIFS is
+128 us and for 11a OFDM it is 34 us. `test_phy.cpp` pins every constant and every derivation.
+
+Air time is `plcp + bits / rate`, plus the 802.11g signal extension when the rate is above
+5.5 Mbit/s and not 11 Mbit/s (fact 20). A 1023-octet MSDU at 11 Mbit/s behind a long preamble is
+192 us + 8408 / 11e6 = 956 363 636 ps, measured off the transmitter's busy statistic to the
+picosecond.
+
+### 4.2 Carrier sense, deference and backoff
+
+Physical carrier sense reads the receiver's `received power (W)` through the measured statistic
+wire and compares it with the threshold from the `"Packet Reception-Power Threshold"` attribute,
+converted from dBm as `pow(10, dBm/10)/1000` (fact 7). Virtual carrier sense is the NAV, an
+absolute time; a station must also wait an interframe space after it (fact 24).
+
+A response - an ACK, a CTS, or the frame that follows a CTS - goes out at an explicit due time of
+`(end of the frame that caused it) + SIFS`, and not off the idleness clock. The idleness clock
+cannot serve: the medium is still busy at the instant the frame is handed to the MAC, because the
+packet is delivered at the end of the reception and the power falls immediately after. Measured:
+the ACK leaves exactly 10 000 000 ps after the data frame's last bit arrives.
+
+The backoff is `floor(op_dist_uniform(cw + 1))` slots, drawn from the process's own stream, with
+the drawn value written to `Wireless Lan.Backoff Slots (slots)` (fact 14). A freeze keeps
+`ceil(remaining / slot_time)`, so a partly elapsed slot is kept whole and the station never gains
+time. The window grows as `min(2 * cw + 1, cw_max)`: 31, 63, 127, ..., 1023 for DSSS.
+
+Two things about the backoff are worth stating because they were bugs:
+
+* A station whose medium has been idle for a DIFS when the frame arrives transmits at once and
+  draws no backoff at all. That is correct DCF. The backoff distribution therefore has to be
+  measured from a *saturated* station, where the mandatory post-transmission backoff applies.
+* The backoff counter only runs while the medium is idle. BACKOFF arms its timer only when the
+  medium is idle, and a frozen backoff is marked with a flag of its own rather than inferred from
+  "no timer armed" - because the transition condition is evaluated after the exit executive that
+  freezes, so a condition written on the timer sees the freeze already undone. Getting this wrong
+  starved one station completely while every aggregate number still looked plausible (open
+  item 11 records how it was found).
+
+### 4.3 Fragmentation and RTS/CTS
+
+Both thresholds are attributes in OCTETS which the model multiplies by 8, with -1 ("None") as the
+sentinel, and neither applies to a broadcast MSDU (facts 29 and 30).
+
+* The **fragmentation** threshold is compared against the MSDU's own size; the MAC header is not
+  counted. `num = size / thr`, `remainder = size - num * thr`; a non-zero remainder adds one more
+  fragment and a zero remainder makes the last fragment a full one. Each fragment but the last
+  carries exactly the threshold in bits, and the 224-bit header goes on top. At most 16 fragments,
+  because the fragment number is 4 bits.
+* The **RTS** threshold is compared against `(MSDU size + 224)`, the whole MSDU's and not the
+  fragment's.
+* A failed RTS, or a failed data frame that did not require RTS, counts against the **short**
+  retry limit; only an RTS-protected data frame counts against the **long** one (fact 31).
+
+Duration fields are 16 bits of whole microseconds, as in the standard, and this model rounds a
+reservation **up** so it never under-reserves. A CTS answering an RTS for a 2046-octet frame at
+11 Mbit/s carries 2 025 000 000 ps where the exact figure is 2 024.3636 us.
+
+### 4.4 Statistics
+
+Local statistics are under `"Wireless Lan."` and the seven globals under `"Wireless LAN."`; the
+capitalisation genuinely differs and is measured (fact 21). Load is an impulse-then-zero written
+when the MSDU arrives from the higher layer; Throughput is the same at the receiver on delivery
+(fact 12). Delay is `now - the stamp the sending MAC put on the packet` (fact 13). Media Access
+Delay is written once per MSDU, when fragment number 0 first goes out, and not once per retry
+(fact 15). Retransmission Attempts is `short + long` on success (fact 16).
+
+An access point keeps the ORIGINAL sender's stamp on a relayed MSDU, so the Delay the far station
+writes measures both hops.
+
+## 5. Determinism
+
+`test_determinism.cpp` builds a fingerprint of everything observable - every sample of every
+statistic the module writes, with its exact picosecond and the exact bit pattern of its value,
+every MAC counter, every global statistic and the medium's counters - and compares it byte for
+byte across 1, 2 and 4 partitions times 1 and 4 threads, for four scenarios: contended ad-hoc,
+RTS/CTS with fragmentation, an infrastructure BSS with beacons and relaying, and every node in
+motion. A fifth test checks the fingerprint is sensitive at all: two seeds differ, the same seed
+twice does not.
+
+What that sweep can and cannot show must be stated plainly. **Every radio node shares the
+medium's partition**, for netmodel's own reason: the medium holds the receiver groups and
+evaluates propagation delay against positions that change continuously, so splitting it would
+need a lookahead no conservative window can give. A wireless network on its own therefore leaves
+the other partitions empty, and a partition-count sweep over it proves nothing. The test adds
+three `simple_source`/`sink` pairs that spread across whatever partitions exist, so the windows
+genuinely interact and the global statistics genuinely have to be merged from several partitions
+in a defined order. **No radio traffic crosses a partition boundary in any of these runs, because
+the module cannot make it**; that is open item 1.
+
+Mobility does not threaten determinism because a position is a pure function of simulated time:
+`Trajectory::at(t, start)` is linear within a segment, clamped at both ends, and independent of
+the order it is asked in. `test_mobility.cpp` pins that directly and then pins its consequence - a
+node receding at 300 m/s shows flight times of 1 000 692, 2 001 385, 3 002 077, 4 002 769 and
+5 003 461 ps on five successive frames, each `d / 299 792 458` rounded to the nearest picosecond
+per distance.
+
+The lookahead interaction: a moving node changes the propagation delay between itself and every
+other node, so the minimum delay across a partition boundary - which is what `max_run_ahead`
+would have to be safe for - changes during the run. A single radio partition makes the question
+moot, which is why that restriction exists rather than being a convenience.
+
+## 6. Tests (`netlab_wireless_tests`)
+
+52 test cases, 11 626 assertions.
+
+| File | What it establishes |
+|---|---|
+| `test_pipeline.cpp` | stage set, order and sides; replaceability by name and its refusals; hand-computed free-space loss, Friis power, noise floor, SNR, DPSK error counts; the ecc acceptance matrix; closure and channel-match early exits; propagation delay at both ends; receiver-group thresholds and sortedness |
+| `test_antenna.cpp` | isotropic 0 dB; direction geometry including coincident points; table validation; nearest-direction lookup with azimuth wrap; orientation; the sector pattern; both gain stages through the pipeline |
+| `test_phy.cpp` | every measured PHY constant and every derivation; frame and PLCP sizes; the 802.11b channel plan; air time including the `11 * 192 - 57 = 2055` case the reference documents; frame-type codes; statistic and attribute names |
+| `test_medium.cpp` | a two-node link and its ACK; the distance cliff, measured and explained; carrier sensed only after propagation; a receiver outside closure never reached; two overlapping transmissions destroying each other |
+| `test_dcf.cpp` | the backoff distribution (1565 draws over 0..31, chi-square under the 99.9% critical value); binary exponential growth; the interframe spaces off the air; fragmentation and reassembly; saturated throughput against Bianchi; zero mid-frame transmission starts |
+| `test_hidden_terminal.cpp` | the senders proved hidden; RTS/CTS lifting the success rate from 0.462 to 0.995; fairness between the two senders; the light-load case where the handshake is only overhead; the CTS reservation to the picosecond |
+| `test_bss.cpp` | beacons on their interval; association and relaying; two BSSs on one channel; the ICI contract the existing `ip` and `arp` modules rely on; the retry-threshold drop statistics |
+| `test_mobility.cpp` | the trajectory as a function of time; the link lost and gained through the measured cliff; the propagation delay following the node |
+| `test_determinism.cpp` | the fingerprint invariant over partitions and threads, with cross-partition load |
+
+### 6.1 Saturated throughput against the published analysis
+
+Bianchi's saturation analysis (IEEE JSAC 18(3), 2000, equations 7, 9 and 15) for basic access
+with W = 32 and m = 7, solved numerically, predicts a share of the collision-free ceiling of
+0.871 at 2 stations, 0.877 at 5 and 0.844 at 10, with collision probabilities 0.057, 0.178 and
+0.287. The ceiling itself is one 1023-octet payload per
+`T_data + SIFS + T_ack + DIFS = 1320.3636 us`, i.e. 6.198 Mbit/s.
+
+This model measures **0.860, 0.869 and 0.847** - within two percent at every point, including the
+analysis's own slight rise from two stations to five. That agreement is the test's point, and it
+was not there until the backoff freeze bug was fixed: before it, the same test read 0.969, 0.543
+and 0.530, which looks like a plausible degradation curve and is nothing of the kind. Comparing
+against a published analysis is what caught the bug.
+
+## 7. Integration
+
+The MAC reads `dest_addr` and `protocol_type` from whatever request ICI arrives, so both
+`wlan_mac_request` (registered with the measured field set, fact 11) and the `ip` module's
+`ip_mac_req` work, and it indicates upward with `eth_mac_ind`, which `ip` and `arp` already read.
+So the existing IP stack runs over 802.11 with no change to it. `wlan_mac_ind` is registered
+beside `eth_mac_ind` with its measured fields, for a model file that names it.
+
+This is a deliberate compatibility choice rather than a copy of the reference's wiring, and it is
+the reason `test_bss.cpp` asserts the ICI contract rather than running IP end to end: the
+end-to-end run belongs in a binary that links the `ip` module (open item 7).
+
+### 7.1 Air time charged for the whole frame
+
+The reference charges only the preamble as bits, through a 57-bit `PLCP_Preamble_and_Header`
+field plus a bulk-size correction (fact 10). This module charges the whole frame's air time as
+bits at the channel rate. The difference shows up for a control frame sent at 1 Mbit/s on an
+11 Mbit/s channel: 3344 bits here, where the reference's preamble-only correction does not cover
+the body's rate difference. That is a deliberate improvement and `test_phy.cpp` pins both the
+reference's documented case and this one.
+
+## 8. Not implemented
+
+Stated as plainly as what is.
+
+* **No PCF.** No contention-free period, no point coordinator, no CF-Poll, no beacon CFP
+  parameters. The measured attribute names for them exist in `attr::` and nothing reads them.
+* **No 802.11e.** No QoS, no access categories, no TXOP, no block ack. The `QoS Control` field is
+  declared in the frame format (as the reference declares it, 16 bits) and is never set; the
+  measured BAR and BA frame sizes and type codes are in `constants.hpp` and nothing sends them.
+* **No 802.11n.** No aggregation, no MIMO, no HT rates.
+* **No scanning or roaming.** A station takes its BSS identifier from its attribute and
+  associates with the first access point it hears a beacon from in that BSS. There is no probe
+  request, no channel scan, no reassociation and no `"Roaming Capability"` behaviour. The SCAN
+  state the reference's FSM has is not present.
+* **The association exchange is not the reference's.** `WLANC_ASSOCIATION_BIT = 0x01` is
+  measured, but the association frame's body encoding was not established, so this module sends a
+  minimal Action frame instead of a real association request and response. A capture would be
+  needed to make it the same bytes.
+* **Antenna patterns are nearest-neighbour, not interpolated.** `gain_db` returns the gain of the
+  nearest tabulated direction by great-circle angle, with ties broken by table order. It is
+  deterministic and it is not smooth.
+* **Closure is planar range only.** `earth_line_of_sight` is a flag in `PipelineDefaults` that
+  nothing reads. No terrain, no diffraction, no multipath, no fading, no shadowing - the path loss
+  is free space and nothing else.
+* **One radio medium per network**, and every radio node in its partition (section 5).
+* **No CLI or model-file support.** A wireless scenario has to be built in C++ through
+  `WlanBuilder`. There is no `.nlm` node-model support and no CLI verb, so the module cannot yet
+  be driven from a scenario file like the `ethernet` or `ip` modules can.
+* **Not compared against the reference simulator.** No run was obtained from the Windows VM, so
+  there is no `validation.md` section for this module and no reference numbers for any statistic.
+  Everything in this document is measured either from this model or from the installed model
+  files; the saturation comparison is against a published analysis, not against the reference.
+* **The radio KPs are still stubs.** `op_radio_txch_rxgroup_get/set`, `op_tbl_modulation_get`,
+  `op_tbl_pat_gain`, `op_ima_obj_pos_get` and `op_ima_obj_pos_notification_register` are declared
+  unimplemented in the `process` module and this module does not use them; it calls its own C++
+  interfaces instead. The same is true of every `op_sar_*` KP, which is why fragmentation is
+  implemented inside the MAC rather than through the segmentation-and-reassembly KPs the
+  reference uses. The `process` module was deliberately left untouched.
+* **A collision costs more here than Bianchi charges**, and that is a real difference even though
+  it no longer shows in the throughput. A station waits out the ACK timeout and then an EIFS;
+  the analysis charges `T_data + DIFS`. The analysis is the approximation, but neither is the
+  reference simulator.
+
+## 9. The behavioural facts, and where each came from
+
+All MEASURED read-only from the installed model files under `~/opnet_std/std`; no file from there
+is in this repository and none is quoted. Facts 29 to 31 were established late, by writing tests
+whose results looked wrong and going back to check.
+
+1. Transmitter-side stage order, from `wireless_lan/wlan_station_adv.nd.m`: rxgroup, txdel,
+   closure, chanmatch, NONE (tagain), propdel.
+2. Receiver-side stage order, same file: NONE (ragain), power, bkgnoise, inoise, snr, ber, error,
+   ecc. Both antenna-gain stages are NONE in the WLAN station.
+3. Receiver-group selection, from `wireless/receiver_group_config.pr.m`: "All Transmitters" or a
+   per-rxgroup model; a calculation start time and a recomputation interval whose special value
+   "Never" means once; a Distance Threshold and a Pathloss Threshold with "Distance and Pathloss
+   Match" / "Distance or Pathloss Match"; explicit Exclude/Consider for the transmitting node's
+   own receivers, shipped default Consider.
+4. The WLAN default modulation is `dpsk` on both the transmitter and the receiver channel, not
+   the kernel's `bpsk`.
+5. PHY constants per technology, from `wireless_lan/wlan_mac.pr.m`: FHSS slot 50 us, SIFS 28 us,
+   CWmin 15, CWmax 1023, PLCP 128 us. DSSS slot 20 us, SIFS 10 us, CWmin 31, CWmax 1023, PLCP
+   long 192 us / short 96 us. IR slot 8 us, SIFS 10 us, CWmin 63, PLCP 57 us at 1 Mbit/s and
+   45 us at 2 Mbit/s. OFDM-11a slot 9 us, SIFS 16 us, CWmin 15, PLCP 20 us, minimum mandatory
+   6 Mbit/s. ERP-OFDM-11g slot 9 us, SIFS 10 us, CWmin 15, signal extension 6 us.
+6. Statistic wiring, from the station node model: transmitter `radio transmitter.busy` to MAC
+   `instat [1]`; receiver `radio receiver.received power (W)` to MAC `instat [0]`.
+7. Physical carrier sense is `op_stat_local_read(channel) > threshold`, the threshold coming from
+   the attribute `"Packet Reception-Power Threshold"` in dBm converted as `pow(10, dBm/10)/1000`.
+   The statistic wire's `"high threshold trigger"` is set to the same value.
+8. Frame and PLCP sizes in bits: ACK 112, CTS 112, RTS 160, BAR 192, BA 1216, MPDU header 224,
+   QoS MPDU header 240, maximum MSDU 18432, SERVICE+TAIL 22, default PLCP overhead field 57.
+9. Frame-type codes (`WlanT_Mac_Frame_Type`): Beacon 0x08, Action 0x0D, BAR 0x18, BA 0x19,
+   RTS 0x1B, CTS 0x1C, ACK 0x1D, Data 0x20, None 0xFF.
+10. The PLCP-as-bits trick: the `PLCP_Preamble_and_Header` field is 57 bits because 57 bits at
+    1 Mbit/s is the 57 us IR preamble, and the difference between the real preamble time in bits
+    at the frame's rate and 57 is added as bulk size. The format's own documentation gives
+    `11 * 192 - 57 = 2055` bits for a long-preamble DSSS frame at 11 Mbit/s.
+11. ICI formats: `wlan_mac_request` = {dest_addr (int, -1), protocol_type (int, -1),
+    type_of_service (int, 0)}; `wlan_mac_ind` = {dest_addr, src_addr, protocol_type}.
+12. Load semantics: on a higher-layer arrival, `Load (packets/sec)` gets 1.0 then 0.0 and
+    `Load (bits/sec)` gets the data size then 0.0. Throughput is the same shape at the receiver
+    on delivery to the higher layer.
+13. `Delay (sec)` is `current_time - op_pk_stamp_time_get(pk)`, measured at the receiver.
+14. Backoff accounting: `backoff_slots = floor(op_dist_uniform(max_backoff + 1))`; the interrupt
+    is at `current_time + backoff_slots * slot_time`; the drawn value is written to
+    `Wireless Lan.Backoff Slots (slots)`; a freeze keeps
+    `ceil((intrpt_time - current_time - PRECISION_RECOVERY) / slot_time)`.
+15. Media Access Delay is `current_time - receive_time_dcf`, written only when the first fragment
+    (fragment number 0) begins its first transmission - once per MSDU, not per retry.
+16. Retransmission Attempts is written on success as `short_retry_count + long_retry_count`.
+17. Retry limits come from `"Short Retry Limit"` and `"Long Retry Limit"`; the frame is discarded
+    when either counter reaches its limit.
+18. Derived spaces: `difs = sifs + 2 * slot`, `pifs = sifs + slot`,
+    `eifs = difs + sifs + TXTIME_CTRL_DR(ACK, minimum mandatory rate)`.
+19. The 802.11b channel plan: bandwidth 22 MHz, spacing 5 MHz, 11 channels, channel 1 minimum
+    frequency 2401 MHz, channel 11 maximum 2473 MHz, chip rate 11 Mcps, minimum mandatory
+    1 Mbit/s, and `WLANC_CH_STEP_FOR_NO_OVERLAP = ceil(bandwidth / spacing) = 5`. For 11a:
+    20 MHz bandwidth and spacing, first channel 5170 MHz, 12 channels.
+20. The 802.11g signal extension applies above 5.5 Mbit/s but NOT at 11 Mbit/s.
+21. Statistic names: local under `"Wireless Lan."`, the seven globals under `"Wireless LAN."` -
+    the capitalisation differs, confirmed by the `OPC_STAT_GLOBAL` registrations. The globals are
+    Throughput (bits/sec), Delay (sec), Load (bits/sec), Media Access Delay (sec),
+    Retransmission Attempts (packets), Data Dropped (Retry Threshold Exceeded) (bits/sec) and
+    Data Dropped (Buffer Overflow) (bits/sec).
+22. The attribute names the MAC reads, including `"Rts Threshold"` with exactly that spelling.
+    The full list is in `attr::`.
+23. FSM state names in `wlan_mac.pr.m`: IDLE, DEFER, BKOFF_NEEDED, TRANSMIT, BACKOFF, FRM_END,
+    WAIT_FOR_RESPONSE, BSS_INIT, SCAN, plus the `DEFERENCE_OFF` macro label.
+24. The medium-idle macro: `receiver_busy == FALSE` and
+    `now - rcv_idle_time + PRECISION_RECOVERY >= difs_time` and
+    `now - nav_duration + PRECISION_RECOVERY >= difs_time` and, when an undecodable frame was
+    received, `now - rcv_idle_time + PRECISION_RECOVERY >= eifs_time`. The NAV is an absolute
+    time. `DEFERENCE_OFF` lets an ACK through even when the receiver is busy.
+    `TRANSMISSION_COMPLETE` is the transmitter-busy statistic interrupt.
+25. `wlan_mac.pk.m` fields: PLCP_Preamble_and_Header (57), Type, Wlan Header (structure, 186
+    bits), QoS Control (16, unset), Frame Body (packet, inherited), FCS (32), Accept, Data Packet
+    ID. 6 + 186 + 32 = 224, the measured MPDU header. The header's members are protocol_version
+    2, toDS 1, fromDS 1, more_frag 1, retry 1, pwr_mgt 1, more_data 1, wep 1, order 1,
+    duration 16, address_1 48, address_2 48, address_3 48, sequence_control 16, address_4 0.
+26. Sequence control: sequence number 12 bits, fragment number 4 bits, mask 0x000F, wrap 4096.
+27. `WLANC_ASSOCIATION_BIT = 0x01`. The association frame's body encoding was NOT established.
+28. No `.ps.c` pipeline-stage sources are present in the extracted install - `include/dra.h`
+    declares only `DraT_Rxch_State_Info { Boolean signal_lock; }` - so stage ORDER is verified
+    from the attribute lists and stage BEHAVIOUR remains inferred. This matches netmodel's own
+    `[verified order; behaviour inferred]` annotation.
+29. Fragmentation, from `wlan_mac.pr.m`: the threshold is in OCTETS and multiplied by 8, -1 is
+    the sentinel, and the comparison is against the MSDU's own size and not the MAC frame's. Each
+    fragment but the last carries exactly the threshold in bits and the MPDU header is added on
+    top (`tx_datapacket_size = frag_threshold + WLANC_MPDU_HEADER_SIZE`). The count is
+    `num = size / thr`, `remainder = size - num * thr`, a non-zero remainder adds one more
+    fragment and a zero remainder sets the last fragment's size to the threshold. A broadcast
+    MSDU is never fragmented whatever its size. More than 16 fragments is an error naming
+    `"Large Packet Processing"`.
+30. The RTS threshold has the same octets-times-8 and -1 treatment and compares
+    `(packet_size + WLANC_MPDU_HEADER_SIZE) > rts_threshold`, using the whole MSDU's size.
+31. The retry counters: `if (last_frametx_type == Rts || frame_size_req_rts == FALSE)`
+    `short_retry_count++` else `long_retry_count++`. So a failed RTS, or a failed data frame that
+    did not require RTS, counts SHORT; only an RTS-protected data frame counts LONG.
+
+## 10. Open items
+
+1. **Radio traffic cannot cross a partition boundary.** Every radio node shares the medium's
+   partition, so the determinism sweep over partition counts exercises the kernel's parallel
+   machinery with non-radio load but never with radio load. Lifting it needs a lookahead bound
+   for a medium whose propagation delays change with position - the same problem netmodel has.
+2. **No comparison against the reference simulator.** No VM run was obtained, so no statistic of
+   this module has been compared with the reference's and there is no `validation.md` section for
+   it. Section 6.1's comparison is against a published analysis.
+3. **Closure is planar range.** `earth_line_of_sight` is a flag nothing reads; there is no
+   terrain, diffraction, multipath, fading or shadowing.
+4. **Antenna gain is nearest-neighbour.** No interpolation between tabulated directions.
+5. **No PCF, no 802.11e, no 802.11n** (section 8). The measured constants and attribute names for
+   PCF and for block ack exist and nothing reads them, which is a trap for a future reader who
+   assumes a name in `attr::` means a behaviour.
+6. **No scanning, probing or roaming**, and no SCAN state.
+7. **The IP-over-WLAN end-to-end run is asserted as a contract, not executed.** The test binary
+   does not link the `ip` module; `test_bss.cpp` checks that the ICI formats and model names the
+   stack needs are present and correct, which is the part that can silently rot, but the packets
+   are not actually pushed through `ip` here.
+8. **No CLI and no model-file support.** A wireless scenario must be built in C++.
+9. **The association exchange is not the reference's bytes** (fact 27).
+10. **The radio and SAR KPs remain unimplemented in `process`**, so a model written against the
+    `op_*` layer rather than against this module's C++ cannot drive a radio. Deliberate: the
+    `process` module was left untouched so three sibling branches could be merged.
+11. **Five bugs were found by these tests and fixed on this branch**, and they are worth recording
+    because four of them are the same shape - a side effect in a state's enter executive that an
+    unforced self-loop ran again, or a flag consumed before the condition that tested it:
+    (a) TRANSMIT re-sent a frame on every interrupt during a transmission; (b) BACKOFF re-armed
+    its timer; (c) WAIT_FOR_RESPONSE's exit executive consumed the ACK flag its own transition
+    condition then tested, so the station never left the state; (d) a frozen backoff was re-armed
+    while the medium was still busy, so its timer expired inside another station's frame, the
+    transition refused it, and the station dropped out of contention entirely - 1818 transmissions
+    against 24 in a two-sender scenario; (e) the access point recorded the address it should relay
+    to in a vector nothing read and destroyed the frame. A reviewer should assume the same shape
+    exists elsewhere in this FSM and look for it; the guards that exist now are
+    `transmitting_`, `backoff_pending_` and `backoff_frozen_`, and anything added to an enter
+    executive needs the same treatment.
+12. **A collision costs the ACK timeout plus an EIFS here.** Correct per the standard, more than
+    Bianchi charges, and unverified against the reference.
