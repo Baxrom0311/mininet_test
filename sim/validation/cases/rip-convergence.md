@@ -24,8 +24,9 @@ Four things are compared, which is what the case exists to do:
    metric in a forwarding table, each of which has to agree **exactly**;
 2. **the number of RIP updates sent and received** in the window, per router;
 3. **the traffic RIP generates**, in bits/s, globally and as delivered;
-4. **when each router's table reached the converged state** - the only statistic of this case
-   that is a distribution rather than an exact number.
+4. **when each router's table reached the converged state** - the five statistics of this case
+   that are distributions rather than exact numbers, of which one (`r2`'s) also has a closed
+   form of its own.
 
 The middle snapshot is the one that makes the **re-convergence** comparable, and it was added
 second (2026-12-10) after the first version of this case concluded, wrongly, that the reference
