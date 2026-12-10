@@ -123,7 +123,7 @@ int channels_for_no_overlap(const PhyParams& p);
 // standard, which is what the reference's station node model ships.
 inline constexpr int kDefaultShortRetryLimit = 7;
 inline constexpr int kDefaultLongRetryLimit = 4;
-// MEASURED (wlan_mac.pr.m): both thresholds are attributes in OCTETS which the model multiplies
+// MEASURED (from the reference MAC process model): both thresholds are attributes in OCTETS which the model multiplies
 // by 8 to get bits, and -1 is the sentinel the model tests for - the value the GUI shows as
 // "None". The RTS threshold is compared against the MSDU size plus the 224-bit MPDU header; the
 // fragmentation threshold is compared against the MSDU size alone. Neither applies to a

@@ -840,7 +840,7 @@ void WlanMac::transmit_enter() {
     const std::uint64_t next_bits =
         more_frag ? kDataHeaderBits + frag_bits_[frag_index_ + 1] : 0;
 
-    // RTS/CTS. MEASURED (fact 30, wlan_mac.pr.m): the comparison is
+    // RTS/CTS. MEASURED (fact 30): the comparison is
     // (MSDU size + MPDU header) > threshold, in bits, with the threshold in octets times 8 and
     // -1 meaning never; it uses the WHOLE MSDU's size and not the fragment's, and a broadcast
     // MSDU is never protected because there is nobody to send the CTS.
@@ -919,7 +919,7 @@ void WlanMac::fragment_current() {
     // with -1 meaning never, and never for a broadcast MSDU - there is nobody to send the CTS.
     rts_required_ = rts_threshold_octets_ >= 0 && current_->dest >= 0 &&
                     total + kDataHeaderBits > static_cast<std::uint64_t>(rts_threshold_octets_) * 8;
-    // MEASURED (fact 29, wlan_mac.pr.m): the threshold is an attribute in OCTETS which the model
+    // MEASURED (fact 29): the threshold is an attribute in OCTETS which the model
     // multiplies by 8 to get bits, -1 means "None", the comparison is against the MSDU's own size
     // and NOT against the MAC frame's, each fragment but the last carries exactly the threshold
     // in bits, and a broadcast MSDU is never fragmented whatever its size.

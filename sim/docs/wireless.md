@@ -322,7 +322,7 @@ Stated as plainly as what is.
   associates with the first access point it hears a beacon from in that BSS. There is no probe
   request, no channel scan, no reassociation and no `"Roaming Capability"` behaviour. The SCAN
   state the reference's FSM has is not present.
-* **The association exchange is not the reference's.** `WLANC_ASSOCIATION_BIT = 0x01` is
+* **The association exchange is not the reference's.** The association bit's value (0x01) is
   measured, but the association frame's body encoding was not established, so this module sends a
   minimal Action frame instead of a real association request and response. A capture would be
   needed to make it the same bytes.
@@ -366,18 +366,20 @@ All MEASURED read-only from the installed model files under `~/opnet_std/std`; n
 is in this repository and none is quoted. Facts 29 to 31 were established late, by writing tests
 whose results looked wrong and going back to check.
 
-1. Transmitter-side stage order, from `wireless_lan/wlan_station_adv.nd.m`: rxgroup, txdel,
+1. Transmitter-side stage order, from the WLAN station node model's pipeline attributes:
+   rxgroup, txdel,
    closure, chanmatch, NONE (tagain), propdel.
 2. Receiver-side stage order, same file: NONE (ragain), power, bkgnoise, inoise, snr, ber, error,
    ecc. Both antenna-gain stages are NONE in the WLAN station.
-3. Receiver-group selection, from `wireless/receiver_group_config.pr.m`: "All Transmitters" or a
+3. Receiver-group selection, from the receiver-group configuration process model: "All
+   Transmitters" or a
    per-rxgroup model; a calculation start time and a recomputation interval whose special value
    "Never" means once; a Distance Threshold and a Pathloss Threshold with "Distance and Pathloss
    Match" / "Distance or Pathloss Match"; explicit Exclude/Consider for the transmitting node's
    own receivers, shipped default Consider.
 4. The WLAN default modulation is `dpsk` on both the transmitter and the receiver channel, not
    the kernel's `bpsk`.
-5. PHY constants per technology, from `wireless_lan/wlan_mac.pr.m`: FHSS slot 50 us, SIFS 28 us,
+5. PHY constants per technology, from the MAC process model: FHSS slot 50 us, SIFS 28 us,
    CWmin 15, CWmax 1023, PLCP 128 us. DSSS slot 20 us, SIFS 10 us, CWmin 31, CWmax 1023, PLCP
    long 192 us / short 96 us. IR slot 8 us, SIFS 10 us, CWmin 63, PLCP 57 us at 1 Mbit/s and
    45 us at 2 Mbit/s. OFDM-11a slot 9 us, SIFS 16 us, CWmin 15, PLCP 20 us, minimum mandatory
@@ -389,7 +391,7 @@ whose results looked wrong and going back to check.
    The statistic wire's `"high threshold trigger"` is set to the same value.
 8. Frame and PLCP sizes in bits: ACK 112, CTS 112, RTS 160, BAR 192, BA 1216, MPDU header 224,
    QoS MPDU header 240, maximum MSDU 18432, SERVICE+TAIL 22, default PLCP overhead field 57.
-9. Frame-type codes (`WlanT_Mac_Frame_Type`): Beacon 0x08, Action 0x0D, BAR 0x18, BA 0x19,
+9. Frame-type codes, from the MAC frame-type enumeration: Beacon 0x08, Action 0x0D, BAR 0x18, BA 0x19,
    RTS 0x1B, CTS 0x1C, ACK 0x1D, Data 0x20, None 0xFF.
 10. The PLCP-as-bits trick: the `PLCP_Preamble_and_Header` field is 57 bits because 57 bits at
     1 Mbit/s is the 57 us IR preamble, and the difference between the real preamble time in bits
@@ -414,48 +416,55 @@ whose results looked wrong and going back to check.
     `eifs = difs + sifs + TXTIME_CTRL_DR(ACK, minimum mandatory rate)`.
 19. The 802.11b channel plan: bandwidth 22 MHz, spacing 5 MHz, 11 channels, channel 1 minimum
     frequency 2401 MHz, channel 11 maximum 2473 MHz, chip rate 11 Mcps, minimum mandatory
-    1 Mbit/s, and `WLANC_CH_STEP_FOR_NO_OVERLAP = ceil(bandwidth / spacing) = 5`. For 11a:
+    1 Mbit/s, and a non-overlapping channel step of `ceil(bandwidth / spacing)` = 5. For 11a:
     20 MHz bandwidth and spacing, first channel 5170 MHz, 12 channels.
 20. The 802.11g signal extension applies above 5.5 Mbit/s but NOT at 11 Mbit/s.
 21. Statistic names: local under `"Wireless Lan."`, the seven globals under `"Wireless LAN."` -
-    the capitalisation differs, confirmed by the `OPC_STAT_GLOBAL` registrations. The globals are
+    the capitalisation genuinely differs, confirmed by which registrations carry the global
+    scope flag. The globals are
     Throughput (bits/sec), Delay (sec), Load (bits/sec), Media Access Delay (sec),
     Retransmission Attempts (packets), Data Dropped (Retry Threshold Exceeded) (bits/sec) and
     Data Dropped (Buffer Overflow) (bits/sec).
 22. The attribute names the MAC reads, including `"Rts Threshold"` with exactly that spelling.
     The full list is in `attr::`.
-23. FSM state names in `wlan_mac.pr.m`: IDLE, DEFER, BKOFF_NEEDED, TRANSMIT, BACKOFF, FRM_END,
+23. FSM state names in the MAC process model: IDLE, DEFER, BKOFF_NEEDED, TRANSMIT, BACKOFF, FRM_END,
     WAIT_FOR_RESPONSE, BSS_INIT, SCAN, plus the `DEFERENCE_OFF` macro label.
-24. The medium-idle macro: `receiver_busy == FALSE` and
-    `now - rcv_idle_time + PRECISION_RECOVERY >= difs_time` and
-    `now - nav_duration + PRECISION_RECOVERY >= difs_time` and, when an undecodable frame was
-    received, `now - rcv_idle_time + PRECISION_RECOVERY >= eifs_time`. The NAV is an absolute
-    time. `DEFERENCE_OFF` lets an ACK through even when the receiver is busy.
-    `TRANSMISSION_COMPLETE` is the transmitter-busy statistic interrupt.
-25. `wlan_mac.pk.m` fields: PLCP_Preamble_and_Header (57), Type, Wlan Header (structure, 186
+24. The medium counts as idle when all of these hold: the receiver is not busy; a DIFS has
+    passed since the receiver last went idle; a DIFS has passed since the NAV expired; and, when
+    the last reception could not be decoded, an EIFS rather than a DIFS has passed since the
+    receiver went idle. Each comparison carries a small precision-recovery tolerance. The NAV is
+    an absolute time, not a remaining duration. The deference rule has an exemption that lets an
+    ACK out even while the receiver is busy, and a transmission is treated as complete on the
+    transmitter-busy statistic's interrupt.
+25. The MAC frame format's fields: PLCP_Preamble_and_Header (57), Type, Wlan Header (structure, 186
     bits), QoS Control (16, unset), Frame Body (packet, inherited), FCS (32), Accept, Data Packet
     ID. 6 + 186 + 32 = 224, the measured MPDU header. The header's members are protocol_version
     2, toDS 1, fromDS 1, more_frag 1, retry 1, pwr_mgt 1, more_data 1, wep 1, order 1,
     duration 16, address_1 48, address_2 48, address_3 48, sequence_control 16, address_4 0.
 26. Sequence control: sequence number 12 bits, fragment number 4 bits, mask 0x000F, wrap 4096.
-27. `WLANC_ASSOCIATION_BIT = 0x01`. The association frame's body encoding was NOT established.
-28. No `.ps.c` pipeline-stage sources are present in the extracted install - `include/dra.h`
-    declares only `DraT_Rxch_State_Info { Boolean signal_lock; }` - so stage ORDER is verified
-    from the attribute lists and stage BEHAVIOUR remains inferred. This matches netmodel's own
+27. The association bit in the capability field is 0x01. The association frame's body encoding
+    was NOT established.
+28. No pipeline-stage sources are present in the extracted install at all; the only radio
+    header there declares a single receiver-channel state structure holding one signal-lock
+    flag. So stage ORDER is verified from the attribute lists and stage BEHAVIOUR remains
+    inferred. This matches netmodel's own
     `[verified order; behaviour inferred]` annotation.
-29. Fragmentation, from `wlan_mac.pr.m`: the threshold is in OCTETS and multiplied by 8, -1 is
-    the sentinel, and the comparison is against the MSDU's own size and not the MAC frame's. Each
-    fragment but the last carries exactly the threshold in bits and the MPDU header is added on
-    top (`tx_datapacket_size = frag_threshold + WLANC_MPDU_HEADER_SIZE`). The count is
-    `num = size / thr`, `remainder = size - num * thr`, a non-zero remainder adds one more
-    fragment and a zero remainder sets the last fragment's size to the threshold. A broadcast
-    MSDU is never fragmented whatever its size. More than 16 fragments is an error naming
-    `"Large Packet Processing"`.
-30. The RTS threshold has the same octets-times-8 and -1 treatment and compares
-    `(packet_size + WLANC_MPDU_HEADER_SIZE) > rts_threshold`, using the whole MSDU's size.
-31. The retry counters: `if (last_frametx_type == Rts || frame_size_req_rts == FALSE)`
-    `short_retry_count++` else `long_retry_count++`. So a failed RTS, or a failed data frame that
-    did not require RTS, counts SHORT; only an RTS-protected data frame counts LONG.
+29. Fragmentation, from the MAC process model: the threshold is an attribute in OCTETS which the
+    model multiplies by 8 to get bits, -1 is the sentinel for "do not fragment", and the
+    comparison is against the MSDU's own size and not the MAC frame's. Each fragment but the
+    last carries exactly the threshold in bits, and the transmitted frame's size is that plus
+    the MPDU header. The fragment count is the integer quotient of the MSDU size by the
+    threshold; the remainder is what is left over; a non-zero remainder adds one more fragment,
+    and a zero remainder makes the last fragment a full one. A broadcast MSDU is never
+    fragmented whatever its size. Needing more than 16 fragments is a fatal error whose
+    diagnostic points the reader at the large-packet-processing attribute.
+30. The RTS threshold has the same octets-times-8 and -1 treatment, and what it is compared
+    against is the MSDU's size plus the MPDU header - the whole MSDU's, not a fragment's.
+31. The retry counters: the short counter is the one that advances when the frame that failed
+    was an RTS, or was a data frame that did not require RTS protection; the long counter
+    advances only for a data frame that did. So an ordinary unprotected data frame counts
+    SHORT, which is the opposite of what the names suggest and of what this module did until the
+    tests caught it.
 
 ## 10. Open items
 

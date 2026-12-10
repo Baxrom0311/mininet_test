@@ -194,7 +194,7 @@ TEST_CASE("the interframe spaces appear on the air exactly as derived", "[wirele
 }
 
 TEST_CASE("fragmentation splits an MSDU and reassembly puts it back", "[wireless][dcf]") {
-    // A 1023-octet MSDU with a 256-octet fragmentation threshold. MEASURED (wlan_mac.pr.m): the
+    // A 1023-octet MSDU with a 256-octet fragmentation threshold. MEASURED (from the reference MAC process model): the
     // threshold is in octets, is multiplied by 8, and is compared against the MSDU's OWN size -
     // the MAC header is not counted. So each fragment but the last carries exactly 2048 bits and
     // 8184 bits give num = 8184 / 2048 = 3, remainder = 8184 - 3 * 2048 = 2040, which is

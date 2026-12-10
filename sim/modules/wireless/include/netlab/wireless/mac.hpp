@@ -234,7 +234,7 @@ private:
     double response_rate_ = 1'000'000.0;
     bool rts_in_flight_ = false;
     // Whether the MSDU in hand is above the RTS threshold, which is what decides WHICH retry
-    // counter a failure increments. MEASURED (fact 31, wlan_mac.pr.m):
+    // counter a failure increments. MEASURED (fact 31):
     //   if (last tx was an RTS || the frame did not require RTS) short++; else long++;
     // so an unprotected data frame counts as SHORT and only an RTS-protected one counts as LONG.
     bool rts_required_ = false;
