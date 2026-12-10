@@ -1,5 +1,7 @@
 #include "case_eth_switched_lan.hpp"
 
+#include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <vector>

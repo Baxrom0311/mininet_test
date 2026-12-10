@@ -106,9 +106,9 @@ scenario **neither side ever writes it**, and that is measured rather than assum
   directory simply holds no vector for it. A comparison would be a confident `0` on one side
   against an `error` on the other;
 * and the reason it is never written is structural, not accidental. Reading the reference's relay
-  and ours side by side: a frame is counted as filtered when it arrives on a port in the
-  **Disabled, Blocking, Listening or Learning** state, or is rejected by a **VLAN ingress or
-  egress rule**. A frame whose destination is on the port it arrived from is destroyed **without**
+  and ours side by side: a frame is counted as filtered when it arrives on a port whose
+  spanning-tree state is **Blocking, Learning, Listening or Disabled**, or when it is rejected by
+  a **VLAN ingress or egress rule**. A frame whose destination is on the port it arrived from is destroyed **without**
   being counted - on both sides. With one station per port, every destination learned, every port
   forwarding and no VLANs, none of those paths is taken, and the frames of the convergence
   transient are outside the window by construction (`start_s` = 5 s).
@@ -195,6 +195,14 @@ writes two repaired **copies** into the model directory and never touches the in
 This case writes its own copies under its own `NLSW` prefix rather than depending on those,
 because the model directory is shared with other agents and a name without a prefix is a collision
 waiting to happen.)
+
+Honest limit: the repair is applied **pre-emptively**, on the strength of E-V4 and of the fact
+that `ethernet_station_adv` contains a `sink` module whose process model is the damaged one and
+that its LLC interface does hand every received payload to it. The unrepaired node model was not
+run, so this scenario is not an independent confirmation of E-V4 - it is a second scenario that
+would have hit it. What the repair cannot have moved is any compared number: the sink registers
+only `Traffic Sink.*` statistics, none of which this case compares, and the repair removes exactly
+one transition out of `DISCARD` and changes nothing else.
 
 ### The MAC addresses are auto assigned, and that is checked rather than assumed
 
