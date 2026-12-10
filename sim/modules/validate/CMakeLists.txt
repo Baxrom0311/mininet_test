@@ -57,17 +57,18 @@ add_test(NAME netlab_validate_tests COMMAND netlab_validate_tests)
 # comparison into 'no-reference', which is not a failure, and the suite would exit 0 having
 # compared nothing at all. The number is the total of the ready cases' statistics:
 #   ptp-link-throughput-delay 2 + mm1-queue 4 + aloha-bus-collisions 2 + eth-coax-bus-csmacd 4
-#   + tcp-transfer 3 = 15.
+#   + tcp-transfer 7 = 19.
 # Adding a ready case (or a statistic to one) means raising it, which is the point.
-# tcp-transfer contributes 3 and not 4: its transfer time has no closed form, so that comparison
-# is `no-reference` until the reference simulator's own numbers land beside the analytic file.
+# tcp-transfer contributes all 7 of its statistics since 2026-12-10: three of them have a closed
+# form and four do not, and the four that do not are compared against the reference simulator's
+# own captured numbers (`opnet.ref`), which is also why the case went from 3 to 7 rather than to 4.
 add_test(NAME netlab_validate_suite
   COMMAND netlab-validate run
           --reference-root "${NETLAB_VALIDATE_REFERENCE_DIR}"
           --work-dir "${CMAKE_CURRENT_BINARY_DIR}/suite-work"
           --json "${CMAKE_CURRENT_BINARY_DIR}/validation-report.json"
           --ci "${CMAKE_CURRENT_BINARY_DIR}/validation-report.ci"
-          --require-pass 15)
+          --require-pass 19)
 # The server is shared by many agents, so the wall-clock budget is generous: the suite itself runs
 # in about 90 s on an idle machine.
 set_tests_properties(netlab_validate_suite PROPERTIES TIMEOUT 2400)

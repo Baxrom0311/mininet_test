@@ -326,7 +326,7 @@ ones and the parsers now check their own column labels against the declared form
 | `aloha-bus-collisions` | 120 transmit-only stations and one monitor on a shared bus, all taps at the same position: useful throughput and collision loss | analytic, unslotted ALOHA (`S = G e^{-2G}`, loss `1 - e^{-2G}`) | pass |
 | `eth-coax-bus-csmacd` | four stations on one 10Base2 coaxial segment, built from the ethernet module's own process models through `EthBuilder` (bus MAC, deference process, bus transceivers, bus medium). Collision-free by construction - the periodic streams are staggered by interval/stations and the runner refuses the case if that stops holding - so the frame delay, the offered and carried load and the attempts per frame are all exact. Checks the frame geometry (payload + 208 bits, preamble included), the tap-to-tap propagation, the span of the delay statistic, that nothing is lost or duplicated, and that an idle medium costs one attempt per frame | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath | **pass** - see below |
 | `ip-forward-chain` | four-hop IP chain: per-hop delay accumulation and lossless forwarding | pending | blocked on the `ip` module |
-| `tcp-transfer` | one TCP transfer over a bottleneck: throughput and segment delay | pending | blocked on the `tcp` module |
+| `tcp-transfer` | one 584008-byte TCP transfer over a 1 Mbit/s serial link with a 25 ms one-way propagation delay, lossless by construction: the delivered and offered byte counts, the window throughput, the number of segments the server sent, the peak congestion window, the TCP-level duration of the transfer and the application-level response time. Exercises the handshake, segmentation, the delayed-ACK clock, slow start to `ssthresh` = 65535 and congestion avoidance beyond it, the receive-window limit and the graceful close. Exercises nothing a loss triggers | **the reference simulator, 10 seeds** (`opnet.ref`), and analytic underneath for four of the seven | **pass** - see below |
 
 **Which names were actually checked.** `Traffic Sink.Traffic Received (bits)`, `(bits/sec)`,
 `(packets)`, `(packets/sec)` and `Traffic Sink.End-to-End Delay (seconds)` are registered exactly
@@ -362,9 +362,9 @@ puts the module in the hierarchical name. That is exactly the failure the paragr
 "a named error rather than silent data loss", and it was - the conversion came back empty and said
 which pattern produced it.
 
-**One case is now validated against the real reference simulator** (2026-12-10), and it is the
-first in the project: `eth-coax-bus-csmacd`. Its reference numbers come from ten runs of a
-scenario that exists on the reference side, built by an EMA program rather than by hand
+**Two cases are now validated against the real reference simulator** (both 2026-12-10):
+`eth-coax-bus-csmacd` and `tcp-transfer`. Their reference numbers come from ten runs each of
+scenarios that exist on the reference side, built by EMA programs rather than by hand
 (section 13). The other three cases are still checked against closed-form theory only, which is a
 strong check of our arithmetic and of the mechanisms (transmission and propagation delay, queueing,
 collision detection, the random streams) but says nothing about *fidelity to OPNET's choices* where
@@ -592,6 +592,82 @@ Caveats recorded in the reference files themselves:
   determinism is covered by the other two cases, by a four-link variant of the point-to-point case
   and by a four-chain variant of the M/M/1 case (section 7).
 
+### The second simulator-vs-simulator comparison: `tcp-transfer`
+
+Ten seeds on each side (the same list, so the samples are paired), window [0.5, 15) s, our side
+through the runner in `src/case_tcp_transfer.cpp`, the reference side through
+`-probe NLTCP-xfer`. Seven statistics, seven passes:
+
+| statistic | reduction | reference | ours | difference | band |
+|---|---|---|---|---|---|
+| `client.tcp` `TCP.Traffic Received (bytes)` | sum | 584008 | 584008 | 0, bit-identical | 0.5 |
+| `client.tcp` `TCP.Traffic Received (bytes/sec)` | sum/time | 40276.413793103449 | the same | 0, bit-identical | 1e-6 |
+| `server.tcp` `TCP.Load (bytes)` | sum | 584008 | 584008 | 0, bit-identical | 0.5 |
+| `server.tcp` `TCP Connection.Sent Segment Sequence Number` | count | 405 | 405 | 0, bit-identical | 0.5 |
+| `server.tcp` `TCP Connection.Congestion Window Size (bytes)` | max | 70622 | 70622 | 0, bit-identical | 0.5 |
+| `(global)` `TCP.Delay (sec)` | max | 4.9649520000000376 s | 4.9649520000000003 s | 3.7e-14 s, -7.5e-15 relative | 1e-10 s |
+| `client.app` the transfer's response time | mean | 5.6807449998710746 s | 5.6807439999999998 s | 1.0e-6 s, -1.8e-7 relative | 1e-5 s |
+
+Five of the seven are bit-identical and take the exact `|d| <= Delta` branch; the two times take
+TOST, because the reference side has a spread there (8.3e-8 s of standard deviation on the
+response time) while ours has none. Beyond the reductions, the two trajectories were compared
+sample by sample: the server puts out the same 405 segments with the same sequence numbers, the
+SYN-ACK leaves at 1.0254080 s on both sides, the standalone acknowledgement of the request leaves
+at 1.2 s exactly on both sides (the absolute 200 ms delayed-ACK clock grid), and the congestion
+window runs 2920/4380/5840/... in 1460-byte steps 24.112 ms apart to a peak of 70622.
+
+**One difference was found**, and it is in a property no reduction of this case looks at except
+the two it deliberately avoids: our model writes `TCP Connection.Congestion Window Size (bytes)`
+once more than theirs, at connection establishment, with the initial window. Their series has 208
+samples beginning at 4380; ours has 209, beginning at 2920, and the 208 after that are identical.
+So `count` is high by exactly 1 and `mean` by -0.45 % here, while `max`, `min` and `last` are
+untouched - which is why the case compares `max` and says in its notes why not the other two. It
+is written up as issue **14** in `sim/docs/tcp.md` with its smallest reproducing scenario. Exactly
+like E-V5 on the coax case, it is a *shape* difference that only the series shows, which is now
+twice that this lesson has paid.
+
+### What this case cost us: three things our side had wrong, and no test of ours could have said so
+
+This is the most useful thing in this section, so it is written down in full. Before the capture,
+this case's transfer time was 5.4043840 s against the reference's 5.6807450886677451 s - a 276 ms,
+4.9 % disagreement that looked exactly like a congestion-control difference. None of it was.
+
+1. **The propagation delay was applied twice.** The runner's IP relay added it to the delay it
+   handed `op_pk_send_delayed`, *and* the stream connecting the two relays carried it as the
+   stream delay, where it is also the parallel engine's lookahead. The one-way delay was
+   therefore `serialisation + 2 * prop_delay_s`, so the scenario ran a 100.7 ms round trip while
+   declaring 50.4 ms - and a doubled round trip makes slow start take twice as long to fill the
+   pipe. Found by comparing one number: a SYN's one-way delay, 50.352 ms here against 25.408 ms
+   there.
+2. **The reference's wire carries 7 bytes more per frame than we modelled.** The case had reasoned
+   that a PPP interface adds nothing below IP, so the frame is `20 + 20 + payload`. Measured from
+   the reference's own `TCP.Segment Delay (sec)` series: an unqueued SYN is 51 bytes, an unqueued
+   full data segment 1507, two back to back 3014 - all 7 bytes per frame more. Then confirmed
+   independently in the installed library, where `IPC_PPP_HEADER_SIZE_BITS` is 56. Over 401 data
+   segments that is 22.456 ms of serialisation the reference pays and we did not.
+3. **Their server's service time is not zero.** The case had assumed it was, and said so. Measured:
+   the request reaches the server's application at t = 1.080664 s and it hands all 584008 bytes to
+   TCP at t = 1.6646650886677068 s, i.e. 1e-6 s per byte of the file (0.584 s) plus an overhead of
+   1.0887e-6 s drawn from their generator. And it is not a pure offset: 0.584 s outlasts the 200 ms
+   delayed-ACK clock tick, so the server acknowledges the request with a **segment of its own**
+   instead of letting the ACK ride on the first data segment - one whole segment in the count, 405
+   where the case's own arithmetic had predicted 404.
+
+All three are parameters of the SCENARIO rather than of TCP, and fixing them is not tuning a model
+to match: the first was a defect against the case's own declared parameter, and the other two are
+quantities measured on the reference side and then reproduced, each with its measurement recorded
+in `analytic.ref` and in the case notes. The `tcp` module was not touched. The one thing that was
+deliberately NOT reproduced is the 1.0887e-6 s service overhead, because it is a draw of their
+random number stream rather than a protocol behaviour - and it is the entire residual of the
+compared response time, which is why that one band (1e-5 s) is sized from a measured
+non-correspondence while the band on the quantity free of it (`TCP.Delay` max, 1e-10 s) is sized
+from the arithmetic alone and is 1e5 times tighter.
+
+The general lesson is the one this whole document exists for: our side had been self-consistent
+and wrong about all three for as long as the case had existed, its own tests passed, and its
+analytic reference agreed with it - because the analytic reference had been derived from the same
+three assumptions. A closed form checks arithmetic. It cannot check a premise.
+
 ## 7. Determinism
 
 `netlab-validate determinism <case>` re-runs a case for 1/2/4 partitions × 1/2/4/8 threads (seven
@@ -725,13 +801,13 @@ with reduced variants of the cases) and `netlab_validate_suite`, which runs the 
 its full seed lists against the checked-in reference numbers. The second one is the test that would
 notice a protocol regression, so it is in `ctest` and not only in a human's terminal.
 
-The suite target passes `--require-pass 12`, and that number is load-bearing. A missing reference
+The suite target passes `--require-pass 19`, and that number is load-bearing. A missing reference
 file is not an error - the statistic becomes `no-reference`, which is the normal state of a case
 whose scenario has not been captured yet - so without the gate a rename, a deletion, a typo under
 `sim/validation/reference/` or a stale `NETLAB_VALIDATE_REFERENCE` in the environment would turn
 twelve passing comparisons into zero and the test would still exit 0 having compared nothing at
-all. Twelve is the total of the four ready cases' statistics (2 + 4 + 4 + 2); adding a ready case
-means raising it.
+all. Nineteen is the total of the five ready cases' statistics (2 + 4 + 4 + 2 + 7); adding a ready
+case, or a statistic to one, means raising it.
 
 The suite's cost is dominated by two cases: M/M/1 (20 seeds x 2000 simulated seconds) and, since
 the coax case was paired with its ten captured reference runs, `eth-coax-bus-csmacd`
@@ -744,12 +820,21 @@ in the suite.
 
 ## 11. Known gaps
 
-* Three of the four ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd` is validated
-  against the reference simulator, `ptp-link-throughput-delay`, `mm1-queue` and
-  `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case - the scenario
-  builder route of section 13 applies to all three - but each needs its own scenario written, and
-  the point-to-point and M/M/1 cases need the reference-side statistic names confirmed first
-  (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
+* Three of the five ready cases still have no `opnet.ref`: `eth-coax-bus-csmacd` and
+  `tcp-transfer` are validated against the reference simulator, `ptp-link-throughput-delay`,
+  `mm1-queue` and `aloha-bus-collisions` are not. Nothing blocks them that blocked the coax case -
+  the scenario builder route of section 13 applies to all three - but each needs its own scenario
+  written, and the point-to-point and M/M/1 cases need the reference-side statistic names
+  confirmed first (`Traffic Sink.*` is attested, the link throughput's direction suffix is not).
+* **The TCP comparison covers one operating point only, and it is the lossless one.** Fast
+  retransmit, fast recovery, the RTO timer, SACK and the whole duplicate-acknowledgement path are
+  untouched by it: nothing is lost, so neither side writes a single `TCP.Retransmission Count`
+  sample - which is measured on both sides rather than assumed, and is also why that statistic is
+  not in the comparison (a reference number has to come from a sample, and there is none). A
+  deterministic-loss case needs no new tooling: the installation ships a `tcp_traffic_analyzer`
+  node that discards segments by arrival sequence number, and our `tcp` module has a drop hook in
+  its own test harness. The loss pattern must be deterministic - a fixed drop at a fixed segment,
+  never a random one - or the comparison measures the two generators.
 * **The coax comparison covers one operating point only**, and it is the collision-free one. No
   contention mechanism (backoff, jam, the collision counter, the deference timer) has been compared
   with the reference simulator yet.
@@ -1250,6 +1335,20 @@ The module **is** in the name when the probe names a module. The earlier reading
 (`<network>.<node>.<group>.<statistic>`) came from the shipped probe file, whose probes name no
 module. A global statistic keeps its bare `<group>.<statistic>`.
 
+**And then the TCP capture measured the opposite, with probes that also name a module** (2026-12-10).
+On `NLTCP-xfer`, whose probes name `tcp` and `application`, the names have FOUR parts and no
+module:
+
+    <subnet>.<node>.<group>.<statistic>              Logical Network.client.TCP.Traffic Received (bytes)
+    annotation column:  "<node> of <subnet>"
+
+A pattern that names the module (`...client.tcp.TCP.Traffic Received (bytes)`) matched nothing -
+measured side by side with one that does not, in the same batch, against the same container. So
+the composition is a property of **the statistic**, not of the probe: the ethernet MAC's local
+statistics carry their module, these TCP ones do not, and the only safe procedure is to export the
+`-vector_header` summary of one run first and read the names out of it before writing a single
+pattern. That costs one conversion and it is the cheapest step in a capture.
+
 ### `-vector_patterns` takes ONE pattern per invocation
 
 Section 5 recorded, as a guess, that a `<string list>` preference takes one comma-separated value.
@@ -1262,6 +1361,19 @@ silent.
 | `-vector_patterns "a,b"` | **empty export** - no rows, no error, exit 0 |
 | `-vector_patterns "a" -vector_patterns "b"` | only `b` is exported (a second assignment of the same preference, as the help says) |
 | `-vector_patterns "...Ethcoax..."` (leading **and** trailing `...`) | **empty export** |
+
+Two more forms were measured on 2026-12-10 against the `tcp-transfer` container, and both
+matter because both fail silently in the same way:
+
+| form | result |
+|---|---|
+| `-vector_patterns "...<exact remainder of the name>"` | works, and it is the ONLY form that does |
+| `-vector_patterns "...<prefix>*"` (a trailing `*`) | **empty export** - no rows, no error, exit 0 |
+
+So a hierarchical name that carries an annotation suffix has to carry it *in the pattern*,
+brackets and all: `...server.TCP Connection.Sent Segment Sequence Number <Conn 1 [Ftp]: (Port 20)
+<-> Logical_Network_client (Port 1024)>`. `cmd.exe` does not treat `<` and `>` inside double
+quotes as redirection, so such a pattern survives a batch file unharmed.
 
 So a multi-statistic capture is one conversion per pattern of the same result container.
 `fetch_reference.sh` now does that, checks each conversion on its own and names the pattern that

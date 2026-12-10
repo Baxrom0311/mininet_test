@@ -1,0 +1,100 @@
+# netlab validation reference numbers - see sim/docs/validation.md
+# Numbers only: no model, project or result file of the reference simulator ever enters
+# this repository. The meta lines below are the provenance of these numbers.
+version 1
+case tcp-transfer
+source opnet
+meta tool op_cvov
+meta mode vector_data
+meta net_name NLTCP-xfer
+meta window 0.500000..15.000000 s
+meta edge-tolerance 1000 ps (a sample printed within this of a window edge is reduced as if it sat on it)
+meta runs 10
+meta selection probe=NLTCP-xfer
+meta exported 2026-12-10T07:34:03Z
+meta command cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLTCP-xfer-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nltcp\NLTCPser-s17001.1.txt" -time_precision 17 -data_precision 17 -vector_patterns "...client.TCP.Traffic Received (bytes)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLTCP-xfer-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nltcp\NLTCPser-s17001.2.txt" -time_precision 17 -data_precision 17 -vector_patterns "...client.TCP.Traffic Received (bytes/sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLTCP-xfer-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nltcp\NLTCPser-s17001.3.txt" -time_precision 17 -data_precision 17 -vector_patterns "...server.TCP.Load (bytes)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLTCP-xfer-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nltcp\NLTCPser-s17001.4.txt" -time_precision 17 -data_precision 17 -vector_patterns "...server.TCP Connection.Sent Segment Sequence Number <Conn 1 [Ftp]: (Port 20) <-> Logical_Network_client (Port 1024)>" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLTCP-xfer-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nltcp\NLTCPser-s17001.5.txt" -time_precision 17 -data_precision 17 -vector_patterns "...server.TCP Connection.Congestion Window Size (bytes) <Conn 1 [Ftp]: (Port 20) <-> Logical_Network_client (Port 1024)>" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLTCP-xfer-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nltcp\NLTCPser-s17001.6.txt" -time_precision 17 -data_precision 17 -vector_patterns "TCP.Delay (sec)" ; cd /d "C:\Users\Docker\op_models" & "C:\Program Files\OPNET\14.5.A\sys\pc_intel_win32\bin\op_cvov.exe" -m "NLTCP-xfer-s17001" -vector_data -vector_data_format HOS# -output_file_path "\\172.30.0.1\Data\export\nltcp\NLTCPser-s17001.7.txt" -time_precision 17 -data_precision 17 -vector_patterns "...client.Client Ftp.Download Response Time (sec) <FTP traffic / File Transfer (custom)>"
+meta case-duration 15.000000 s
+
+value "(global)|TCP.Delay (sec)|max" 4.9649520000000376
+sample "(global)|TCP.Delay (sec)|max" 1 4.9649520000000376
+sample "(global)|TCP.Delay (sec)|max" 9001 4.9649520000000376
+sample "(global)|TCP.Delay (sec)|max" 17001 4.9649520000000367
+sample "(global)|TCP.Delay (sec)|max" 25001 4.9649520000000367
+sample "(global)|TCP.Delay (sec)|max" 33001 4.9649520000000376
+sample "(global)|TCP.Delay (sec)|max" 41001 4.9649520000000376
+sample "(global)|TCP.Delay (sec)|max" 49001 4.9649520000000367
+sample "(global)|TCP.Delay (sec)|max" 57001 4.9649520000000376
+sample "(global)|TCP.Delay (sec)|max" 65001 4.9649520000000376
+sample "(global)|TCP.Delay (sec)|max" 73001 4.9649520000000376
+
+value "client.app|Harness.Transfer Response Time (sec)|mean" 5.6807449998710746
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 1 5.6807450886677451
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 9001 5.6807449656270634
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 17001 5.6807449530689027
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 25001 5.6807449410199391
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 33001 5.680745052373509
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 41001 5.6807451745022357
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 49001 5.6807450044965329
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 57001 5.6807449547547568
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 65001 5.6807448935144187
+sample "client.app|Harness.Transfer Response Time (sec)|mean" 73001 5.6807449706856392
+
+value "client.tcp|TCP.Traffic Received (bytes)|sum" 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 1 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 9001 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 17001 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 25001 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 33001 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 41001 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 49001 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 57001 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 65001 584008
+sample "client.tcp|TCP.Traffic Received (bytes)|sum" 73001 584008
+
+value "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 1 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 9001 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 17001 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 25001 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 33001 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 41001 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 49001 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 57001 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 65001 40276.413793103449
+sample "client.tcp|TCP.Traffic Received (bytes/sec)|sum-per-time" 73001 40276.413793103449
+
+value "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 1 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 9001 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 17001 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 25001 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 33001 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 41001 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 49001 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 57001 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 65001 70622
+sample "server.tcp|TCP Connection.Congestion Window Size (bytes) [1]|max" 73001 70622
+
+value "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 1 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 9001 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 17001 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 25001 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 33001 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 41001 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 49001 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 57001 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 65001 405
+sample "server.tcp|TCP Connection.Sent Segment Sequence Number [1]|count" 73001 405
+
+value "server.tcp|TCP.Load (bytes)|sum" 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 1 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 9001 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 17001 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 25001 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 33001 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 41001 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 49001 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 57001 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 65001 584008
+sample "server.tcp|TCP.Load (bytes)|sum" 73001 584008

@@ -658,13 +658,13 @@ ValidationCase tcp_transfer() {
     c.stats = {
         target("client.tcp", "TCP.Traffic Received (bytes)", Reduction::Sum, "bytes delivered to the client",
                "bytes", EquivalenceBand{.absolute = 0.5},
-               "...client.tcp.TCP.Traffic Received (bytes)",
+               "...client.TCP.Traffic Received (bytes)",
                "exact: file_bytes + close_confirm_bytes = 584008. A whole-byte count on both sides, so the band is "
                "half a byte - it refuses a difference of one byte and accepts nothing else. " +
                    kBandNote),
         target("client.tcp", "TCP.Traffic Received (bytes/sec)", Reduction::SumPerTime,
                "throughput over the window", "bytes/sec", EquivalenceBand{.absolute = 1e-6, .relative = 1e-9},
-               "...client.tcp.TCP.Traffic Received (bytes/sec)",
+               "...client.TCP.Traffic Received (bytes/sec)",
                "exact: (file_bytes + close_confirm_bytes) / (duration - warmup) = 584008 / 14.5 = 40276.4137... "
                "This is the throughput of the WINDOW, not of the connection: the connection's own average rate is "
                "file bytes / response time and is compared through the response time below. Note that our side "
@@ -672,20 +672,79 @@ ValidationCase tcp_transfer() {
                "the sum is unaffected. " +
                    kBandNote),
         target("server.tcp", "TCP.Load (bytes)", Reduction::Sum, "bytes the server handed to TCP", "bytes",
-               EquivalenceBand{.absolute = 0.5}, "...server.tcp.TCP.Load (bytes)",
+               EquivalenceBand{.absolute = 0.5}, "...server.TCP.Load (bytes)",
                "exact: the same 584008 bytes, counted where they enter TCP instead of where they leave it. The "
                "pair pins that nothing was lost, duplicated or added between the two ends. " +
                    kBandNote),
+        // ---- the segment count ----------------------------------------------------------------
+        // Every segment the model sends writes one sample of this statistic, so its `count` IS
+        // the number of segments the server put on the wire. 405 of them, and all five parts of
+        // that number are a consequence of the parameters (see `analytic.ref`): one SYN-ACK, one
+        // STANDALONE acknowledgement of the request - which exists only because the server's
+        // service time, 0.584 s, outlasts the 200 ms delayed-ACK clock tick, so the ACK cannot
+        // ride on the first data segment - 401 data segments, one FIN (`Acceleration.Send FIN
+        // with Data` is Disabled on both sides) and one ACK of the client's FIN.
+        target("server.tcp", "TCP Connection.Sent Segment Sequence Number [1]", Reduction::Count,
+               "segments the server sent", "segments", EquivalenceBand{.absolute = 0.5},
+               "...server.TCP Connection.Sent Segment Sequence Number <Conn 1 [Ftp]: (Port 20) <-> "
+               "Logical_Network_client (Port 1024)>",
+               "The number of segments the server put on the wire, as the count of this statistic's samples. A "
+               "count is a whole number on both sides, so the band is half a segment: it refuses a difference of "
+               "one segment and accepts nothing else. This is the discrete test of the send path - segmentation, "
+               "the handshake, the delayed-ACK clock and the close all contribute to it, and no two of them can "
+               "cancel. " +
+                   kBandNote),
+        // ---- the peak congestion window -------------------------------------------------------
+        target("server.tcp", "TCP Connection.Congestion Window Size (bytes) [1]", Reduction::Max,
+               "peak congestion window", "bytes", EquivalenceBand{.absolute = 0.5},
+               "...server.TCP Connection.Congestion Window Size (bytes) <Conn 1 [Ftp]: (Port 20) <-> "
+               "Logical_Network_client (Port 1024)>",
+               "The highest value the sender's congestion window reaches. It has NO closed form - it is the "
+               "outcome of slow start up to ssthresh = 65535 and then of congestion avoidance, and which value "
+               "the window holds at the last acknowledgement depends on exactly when every acknowledgement "
+               "arrived - which is why it is compared against the reference simulator and not against theory. It "
+               "is a whole number of bytes on both sides, so the band is half a byte. " +
+                   kBandNote),
+        // ---- the TCP-level duration of the transfer -------------------------------------------
+        // The quantity the case is really about, and the one place where the two sides measure
+        // between the SAME two instants: `TCP.Delay (sec)` is the end-to-end delay of an
+        // application packet, from the instant the sender's application handed it to the
+        // transport to the instant the receiver's application got it. Its MAXIMUM over the run is
+        // the last packet's delay, and because the server hands the whole file to TCP in one
+        // instant, that is exactly the duration of the transfer as TCP sees it. It is immune to
+        // the one difference this case cannot remove - the ~1.09 us service overhead of their
+        // generic server - because that offset sits in the start instant of BOTH sides of the
+        // subtraction and cancels.
+        target("(global)", "TCP.Delay (sec)", Reduction::Max, "TCP-level duration of the transfer", "sec",
+               EquivalenceBand{.absolute = 1e-10}, "TCP.Delay (sec)",
+               "The delay of the LAST application packet: the time from the server's application handing the file "
+               "to TCP to the client's application holding the last byte of it. No closed form (it is the slow-"
+               "start ramp plus the saturated phase); `analytic.ref` carries a two-sided bound instead. The band "
+               "is a bound on the two sides' time arithmetic and nothing else: our instants are exact integer "
+               "picoseconds, theirs are doubles on a double clock, so their absolute times accumulate at most "
+               "`events * ulp(duration)` = 8546 * ulp(15 s) = 1.5e-11 s of drift over the run; 1e-10 s covers "
+               "that with 6.5x. It is still 1.2e8 times smaller than one segment time on this link (12.056 ms), "
+               "2.5e8 times smaller than one propagation delay and 8e4 times smaller than one BIT of frame size, "
+               "so it accepts the arithmetic and refuses every modelling difference this case could produce. " +
+                   kBandNote),
         target("client.app", std::string(kRespTimeStat), Reduction::Mean, "transfer response time", "sec",
-               EquivalenceBand{.absolute = 1e-5}, "...client.application.Client Ftp.Download Response Time (sec)",
+               EquivalenceBand{.absolute = 1e-5},
+               "...client.Client Ftp.Download Response Time (sec) <FTP traffic / File Transfer (custom)>",
                "The connection's total transfer time: from the instant the application asked for the connection to "
                "the instant it was told the connection had closed. The two sides compute it between the same two "
                "instants but PUBLISH it under different names - theirs is written by the FTP client of their "
                "application framework, ours by the harness's own application, because our apps module has no TCP "
-               "transport interface yet. There is no closed form; the analytic file carries a two-sided bound. The "
-               "band, 10 us, is the accumulated picosecond rounding of our integer time grid over the run's "
-               "transmissions plus the double-precision drift of theirs, rounded up by three orders of magnitude, "
-               "and is still seven orders below the quantity."),
+               "transport interface yet. There is no closed form; the analytic file carries a two-sided bound. "
+               "THE BAND, 10 us, IS SIZED FROM THE ONE NON-CORRESPONDENCE THIS CASE CANNOT REMOVE, not from the "
+               "arithmetic: their generic server spends `1e-6 s per byte of the file` plus a small overhead "
+               "before it hands the data to TCP, and that overhead is a draw of their generator - measured at "
+               "1.0887e-6 s with a spread of 1.4e-7 s over the ten seeds. Our side reproduces the 0.584 s but "
+               "deliberately not the overhead, because inventing a distribution for it would be modelling their "
+               "random number stream rather than their protocol. So the two response times differ by that "
+               "overhead by construction, the band is ten times it, and the quantity that is free of it - the "
+               "TCP-level duration above - carries a band 1e5 times tighter. Sizing a band from a known "
+               "non-correspondence is only honest when the non-correspondence is MEASURED and named, which is "
+               "what this paragraph is."),
     };
     c.opnet_scenario = "NLTCP-xfer";
     c.opnet_probe = "NLTCP-xfer";

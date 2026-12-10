@@ -4,6 +4,8 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cstdio>
+#include <catch2/catch_approx.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 #include <filesystem>
 #include <fstream>
@@ -183,6 +185,46 @@ TEST_CASE("the shipped reference files are well formed and canonical", "[validat
         CHECK(write_reference(ref) == read_text(path));
     }
     CHECK(analytic_files == 5);
+}
+
+// A captured reference is only comparable against the window and the run length it was reduced
+// over, and `run_case` says so: it refuses a file whose `meta window` or `meta case-duration`
+// disagrees with the case, and WARNS when the file carries neither, because then it cannot tell.
+// Both lines are therefore part of a captured file, not optional provenance - and a file derived
+// offline from staging text (`parse-export --case`) has to carry them exactly like one written by
+// `capture-reference`, which until 2026-12-10 it did not.
+TEST_CASE("every shipped captured reference declares the window and run length it was reduced over",
+          "[validate][reference]") {
+    const CaseCatalogue cat = builtin_cases();
+    std::size_t captured_files = 0;
+    for (const auto& c : cat.all()) {
+        auto bundle = load_reference_bundle(reference_root(), c.id);
+        REQUIRE(bundle.has_value());
+        if (!bundle->opnet) continue;
+        ++captured_files;
+        const auto& ref = *bundle->opnet;
+        INFO(c.id);
+        CHECK(ref.kind == ReferenceKind::Opnet);
+        // The run length, which is what the captured numbers were produced by.
+        const std::string dur = ref.meta_value("case-duration");
+        REQUIRE_FALSE(dur.empty());
+        CHECK(std::stod(dur) == Catch::Approx(c.duration_s).epsilon(0).margin(1e-6));
+        // The measurement window the series were reduced over.
+        const std::string win = ref.meta_value("window");
+        REQUIRE_FALSE(win.empty());
+        double a = 0, b = 0;
+        REQUIRE(std::sscanf(win.c_str(), "%lf..%lf", &a, &b) == 2);
+        CHECK(a == Catch::Approx(c.warmup_s).epsilon(0).margin(1e-6));
+        CHECK(b == Catch::Approx(c.duration_s).epsilon(0).margin(1e-6));
+        // Every captured entry carries one sample per run of a replication, never a single one:
+        // a one-sample captured entry is what the loader refuses, and a shipped file must not be
+        // sitting on the edge of that rule.
+        for (const auto& [key, e] : ref.entries) {
+            INFO(c.id << " / " << key);
+            CHECK(e.samples.size() >= 2);
+        }
+    }
+    CHECK(captured_files == 2);  // eth-coax-bus-csmacd and tcp-transfer
 }
 
 TEST_CASE("the reference bundle prefers measured numbers over theory", "[validate][reference]") {
