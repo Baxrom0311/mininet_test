@@ -76,9 +76,9 @@ struct TappedLink {
 
     TappedLink(bool with_router, LowerLayer in_lower, LowerLayer out_lower) {
         if (with_router) {
-            // h1's interface is the other end of the link the router RECEIVES on, so it takes
-            // `in_lower`: a sender that adds no header and a receiver that strips none is the
-            // configuration that isolates the add path on the router's far side.
+            // h1's interface is the far end of the link the router RECEIVES on, so it takes
+            // `in_lower` too: the datagram then arrives at the router carrying a PPP header
+            // exactly when `in_lower` is Ppp, which is what lets the strip be tested on its own.
             topo.add("h1", host({iface("10.0.1.1", "255.255.255.0", 1500, in_lower)}, "10.0.1.2"));
             NodeIpConfig r = router({iface("10.0.1.2", "255.255.255.0", 1500, in_lower),
                                      iface("10.0.2.1", "255.255.255.0", 1500, out_lower)});
