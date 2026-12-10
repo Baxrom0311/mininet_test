@@ -1376,6 +1376,33 @@ void TcpConn::send_segment(SegFields& f, std::vector<DataPiece> data, bool is_re
         f.set_option(opt::sack);
         for (std::size_t i = 0; i < sack_list_.size() && i < max_blocks; ++i) f.sack.push_back(sack_list_[i]);
     }
+    // The FIN rule of the reference's single segment-output procedure, which this function is:
+    // a ZERO-LENGTH segment offered one past an unacknowledged FIN of ours - a pure
+    // acknowledgement built after our own FIN went out and before the peer acknowledged it - is
+    // turned back into a RETRANSMISSION of that FIN. The FIN flag goes on, the sequence number
+    // goes back to SND.FIN_SEQ and the segment occupies one sequence number again, so the two
+    // models put the same sequence number on the wire for the last segment of a close that
+    // crosses. SND.NXT is deliberately NOT touched: it already counts the FIN's byte (see
+    // `send_fin_segment`), and the reference's own call sites pass `&snd_nxt` and get
+    // `seq + seg_len` = the same value back.
+    //
+    // The other half of the rule - a segment that REACHES the FIN's sequence number carries the
+    // FIN with it - lives in the callers (`send_data` with `with_fin`, `send_fin_segment`),
+    // because they also own the send sequence variables the piggyback moves.
+    //
+    // This is a deviation from the RFCs and we take it on purpose, because parity with the
+    // reference model is this project's goal: RFC 793 section 3.9 and RFC 9293 section 3.10.7.4
+    // prescribe `<SEQ=SND.NXT><ACK=RCV.NXT><CTL=ACK>` here, i.e. a pure ACK one past the FIN.
+    // Both segments are legal on the wire and both acknowledge the same RCV.NXT, but they carry
+    // different sequence numbers, which `TCP Connection.Sent Segment Sequence Number` shows.
+    // sim/docs/tcp.md issue 16 and sim/docs/spec-tcp.md section 13 item 22 state both behaviours.
+    if ((f.flags & flag::rst) == 0 && snd_fin_valid_ && !fin_acked_ && f.data_len == 0 &&
+        f.seq == snd_fin_seq_ + 1) {
+        f.flags |= flag::fin;
+        f.seq = snd_fin_seq_;
+        f.data_len = 1;
+        fin_sent_ = true;
+    }
     if ((tcb_->ecn_status & ecn::send_ece) != 0) f.flags |= flag::ece;
     if ((tcb_->ecn_status & ecn::send_cwr) != 0 && f.data_bytes() > 0) {
         f.flags |= flag::cwr;

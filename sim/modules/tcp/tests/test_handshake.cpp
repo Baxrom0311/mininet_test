@@ -351,3 +351,56 @@ TEST_CASE("T-22: the interval-based retransmission limit sends the RST at start 
     CHECK(rsts[0].time == ms(480'500));
     CHECK(p->b->stat_sum(p->client, "TCP.Connection Aborts (RST Sent)") == 1);
 }
+
+TEST_CASE("a pure ACK one past an unacknowledged FIN goes out as that FIN again (issue 16)") {
+    // The reference model applies its FIN rules in the ONE procedure every segment leaves the
+    // connection through, so they also catch a segment the close path did not build: a
+    // zero-length segment offered at SND.FIN_SEQ + 1 while our own FIN is still unacknowledged
+    // is rewritten into a retransmission of that FIN (the FIN flag goes on, the sequence number
+    // goes back to SND.FIN_SEQ) instead of going out as the pure acknowledgement RFC 793
+    // section 3.9 / RFC 9293 section 3.10.7.4 prescribe. sim/docs/tcp.md issue 16 states both
+    // behaviours and why this model follows the reference.
+    //
+    // A SIMULTANEOUS CLOSE is the smallest scenario that reaches the rule: both FINs cross on
+    // the wire, so when each side acknowledges the peer's FIN its own is still in flight. The
+    // `tcp-transfer` validation case reaches the same rule the slow way - there the server's FIN
+    // is the last frame of a 4.8 s transmit queue, so the client's FIN arrives before the
+    // acknowledgement of the server's - and the sequence number of the last of its 405 segments
+    // is what caught this.
+    const SimTime d = ms(50);
+    auto p = make_pair(d, {{ms(10), AppAction::Kind::open}, {ms(300), AppAction::Kind::close}},
+                       {{ms(1), AppAction::Kind::listen}, {ms(300), AppAction::Kind::close}});
+    REQUIRE(p->b->run(sec(30)));
+    CHECK(p->b->net().errors().empty());
+
+    // SYN, SYN-ACK, ACK, the two crossing FINs, and the two rewritten acknowledgements of them.
+    REQUIRE(p->trace.size() == 7);
+    const ObjId client_ip = p->b->at(p->client).ip;
+    for (const bool from_client : {true, false}) {
+        INFO(std::string(from_client ? "client" : "server"));
+        auto mine = filter(p->trace, [&](const SegRecord& r) { return (r.from == client_ip) == from_client; });
+        auto fins = filter(mine, [](const SegRecord& r) { return has_flags(r, flag::fin); });
+        // Two FIN segments on each side: the close's own, and the rewritten acknowledgement of
+        // the peer's FIN. Without the rewrite the second is a pure ACK and this is 1.
+        REQUIRE(fins.size() == 2);
+        CHECK(fins[0].time == ms(300));
+        CHECK(fins[1].time == ms(350));
+        // The rewritten segment carries the FIN's OWN sequence number, not SND.NXT, ...
+        CHECK(fins[1].seq == fins[0].seq);
+        // ... occupies one sequence number again, ...
+        CHECK(fins[1].data_len == 1);
+        CHECK(fins[1].bytes == fins[0].bytes);
+        // ... and still acknowledges the peer's FIN, which is the work it was built to do.
+        CHECK(fins[1].ack == fins[0].ack + 1);
+        // Nothing this side sends ever goes past its own FIN, because the only segment that
+        // could is the one that was rewritten.
+        for (const SegRecord& r : mine) CHECK(seq_leq(r.seq, fins[0].seq));
+    }
+    // Both applications are told the connection closed when the rewritten segment arrives: the
+    // FIN in it is a duplicate, and the acknowledgement in it is the one each side was waiting
+    // for, so neither answers it and the exchange ends at 400 ms.
+    auto closed = events_of(p->log, "closed");
+    REQUIRE(closed.size() == 2);
+    CHECK(closed[0].time == ms(400));
+    CHECK(closed[1].time == ms(400));
+}
