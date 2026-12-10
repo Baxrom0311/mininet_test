@@ -147,8 +147,9 @@ segment byte-for-byte.
    case on 2026-12-10, in a statistic the case does not compare, and it is the more interesting of
    the two differences that case found.
 
-   Measured, and seed-independent (checked on four of the ten captured seeds and on all ten of
-   ours):
+   Measured, and seed-independent on **all ten seeds of both sides** (theirs from the per-seed
+   `-vector_header` summaries, ours from the ten run directories, where every one of the ten gives
+   exactly `0.4375, 0.3828125`):
 
    | `TCP Connection.Segment Round Trip Time (sec)` | reference | ours |
    |---|---|---|
