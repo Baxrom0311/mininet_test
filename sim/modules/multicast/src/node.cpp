@@ -888,6 +888,9 @@ void McastDispatch::handle_app_request() {
                     "multicast router");
         return;
     }
+    // A failed node's modules are disabled, so an application request reaches nothing
+    // (spec 20.1, correction 29.11).
+    if (n.node_failed) return;
     n.ptc.type = mcast_type;
     n.ptc.ip_grp_addr = group;
     n.ptc.major_port = major;

@@ -541,3 +541,56 @@ TEST_CASE("29.16: a robustness of 3 still puts exactly two group-specific querie
     // The startup count DOES follow the robustness variable: 3 startup queries, then the period.
     CHECK(general_queries(*r).size() >= 3);
 }
+
+// Correction 29.11, the IGMP half: a failed node's modules are disabled, so it neither sends
+// nor counts anything until it recovers. Only PIM-SM was gated; the three IGMP models never
+// looked at `node_failed`, so their self interrupts kept firing -- queries were built, the
+// counters advanced and both `IGMP Router.IGMP Traffic Sent` series kept taking samples, which
+// puts every aggregate of a scenario with a node failure out by those samples.
+TEST_CASE("29.11: a failed node's IGMP stops querying and stops writing statistics") {
+    Net net;
+    McastSetup r = router_setup({{"10.0.5.1", 24}});
+    net.add_node("R", r);
+    McastSetup h = host_setup({{"10.0.5.2", 24}});
+    net.add_node("H", h);
+    net.link("R", 0, "H", 0);
+    AppConfig c;
+    c.src_addr = a4("10.0.5.2");
+    c.requests = {AppRequest{10.0, a4("225.1.1.1"), 0, 1000, false}};
+    net.add_app("H", std::move(c));
+    net.run_to(99.0);
+
+    const IgmpRouterIface* intf = net.igmp_iface("R", 0);
+    const IgmpHost* host = net.igmp_host("H");
+    REQUIRE(intf != nullptr);
+    REQUIRE(host != nullptr);
+    const auto sent_samples = [&net](const std::string& node) {
+        const auto* rec = net.module(node)->find_stat(stat_name::igmp_rte_sent_pkts);
+        return rec == nullptr ? 0u : rec->samples.size();
+    };
+    const std::uint64_t queries_before = intf->general_queries_sent();
+    const std::size_t samples_before = sent_samples("R");
+    const std::uint64_t reports_before = host->reports_sent();
+    CHECK(queries_before >= 3);  // the startup queries plus the first period
+    CHECK(samples_before >= queries_before);
+
+    REQUIRE(post_fail_rec(*net.net, net.nodes["R"].mcast, FailRecEvent{FailRecKind::NodeFail, kIfaceUndef},
+                          SimTime::from_seconds(100.0))
+                .has_value());
+    net.run_to(299.0);
+    // The query interval is 60 s, so three more queries would have gone out at 140, 200 and 260.
+    CHECK(intf->general_queries_sent() == queries_before);
+    CHECK(sent_samples("R") == samples_before);
+    // The group child's membership timer must not expire the membership while the node is down,
+    // and must not notify PIM-SM of a leave.
+    CHECK(intf->children().size() == 1);
+
+    REQUIRE(post_fail_rec(*net.net, net.nodes["R"].mcast, FailRecEvent{FailRecKind::NodeRecover, kIfaceUndef},
+                          SimTime::from_seconds(300.0))
+                .has_value());
+    net.run_to(400.0);
+    // Querying resumes once the node is back, and the host answers again.
+    CHECK(intf->general_queries_sent() > queries_before);
+    CHECK(sent_samples("R") > samples_before);
+    CHECK(host->reports_sent() > reports_before);
+}

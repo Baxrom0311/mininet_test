@@ -17,6 +17,14 @@ SimTime now_time() { return op_sim_time().value_or(SimTime{}); }
 double now_sec() { return op_sim_time_sec().value_or(0.0); }
 ProId own_id(const Process& p) { return op_pro_id(p.self()).value_or(kInvalidProId); }
 
+// A failed node's modules are disabled, so it neither sends nor receives (spec 20.1, correction
+// 29.11): the reference kernel does that for every module of the node at once. The dispatch
+// already drops every arrival and every outgoing datagram, and PIM-SM cancels its own timers;
+// the three IGMP models ask this before they build a message, write a statistic or notify
+// PIM-SM, so a self interrupt that fires while the node is down does nothing observable, and a
+// periodic timer re-arms instead of being lost.
+bool node_down(const McastNode* n) { return n != nullptr && n->node_failed; }
+
 }  // namespace
 
 // =================================================================================================
@@ -250,6 +258,12 @@ void IgmpHost::timer_enter() {
         for (IgmpHostGrp& e : grps_[i]) {
             if (e.delay_timer_id != code) continue;
             e.timer_on = false;
+            if (node_down(node_)) {
+                // A response to a query that arrived before the failure; nothing can go out and
+                // the query is long gone, so the repeat count is dropped with it.
+                e.unsolicited_count = 0;
+                return;
+            }
             if (e.unsolicited_count > 0) {
                 --e.unsolicited_count;
                 if (e.unsolicited_count > 0) {
@@ -300,6 +314,7 @@ void IgmpHost::send_leave(const IgmpHostGrp& e) {
 }
 
 void IgmpHost::send_message(const IgmpMsg& m, netaddr::Ipv4Address dest, std::int32_t iface) {
+    if (node_down(node_)) return;  // a failed node sends nothing and counts nothing
     write_rate(stats_.sent_bits, static_cast<double>(kIgmpMsgBits));
     write_rate(stats_.sent_pkts, 1);
     auto dgram = build_igmp_dgram(m, dest);
@@ -526,6 +541,14 @@ void IgmpRouterIface::query_recvd_enter() {
 }
 
 void IgmpRouterIface::query_timer_expired() {
+    if (node_down(node_)) {
+        // Nothing goes out and no startup query is consumed; the timer is re-armed so the
+        // process is querying again once the node recovers.
+        start_timer(kCodeIgmpQueryTimer, static_cast<double>(initial_query_msg_count_ > 0
+                                                                 ? timers_.startup_query_interval
+                                                                 : timers_.query_interval));
+        return;
+    }
     send_query();
     --initial_query_msg_count_;
     if (initial_query_msg_count_ > 0) {
@@ -550,6 +573,7 @@ void IgmpRouterIface::start_timer(int code, double seconds) {
 }
 
 void IgmpRouterIface::send_query() {
+    if (node_down(node_)) return;  // a failed node sends nothing and counts nothing
     IgmpMsg m;
     m.type = IgmpType::MembershipQuery;
     // The unit defect of spec 11.4: `Query Response Time` is written in SECONDS into a field the
@@ -767,6 +791,13 @@ void IgmpRouterGroup::decode() {
 bool IgmpRouterGroup::handle_destroy_paths(bool in_checking_members) {
     const bool immediate_leave = !in_checking_members && arg_.sim_efficiency && code_ == Code::LeaveRecvd;
     if (code_ != Code::GroupTimerExpd && !immediate_leave) return false;
+    if (node_down(node_)) {
+        // The membership of a node that is down must not expire: the reference kernel would not
+        // have delivered this interrupt at all. The timer is re-armed instead of being lost, so
+        // the child is alive again when the node recovers.
+        start_group_timer(static_cast<double>(arg_.timers.group_membership_interval));
+        return true;
+    }
     notify_router(MemberChange::Minus);
     if (arg_.parent_list != nullptr) {
         auto& list = *arg_.parent_list;
@@ -846,6 +877,7 @@ void IgmpRouterGroup::cancel_rexmt_timer() {
 }
 
 void IgmpRouterGroup::send_gs_query() {
+    if (node_down(node_)) return;  // a failed node sends nothing and counts nothing
     IgmpMsg m;
     m.type = IgmpType::MembershipQuery;
     // `Last Member Query Interval` (milliseconds) written into a tenths-of-a-second field; the
@@ -861,6 +893,7 @@ void IgmpRouterGroup::send_gs_query() {
 }
 
 void IgmpRouterGroup::notify_router(MemberChange type) {
+    if (node_down(node_)) return;  // PIM-SM is down too, and it has cleared its table
     if (!arg_.pim_sm.valid()) return;
     PimArg arg;
     arg.kind = PimArg::Kind::Notify;

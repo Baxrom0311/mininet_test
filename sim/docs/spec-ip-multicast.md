@@ -4832,6 +4832,29 @@ Join/Prune rebuilds the state of a node that is supposed to be down, and accepta
 Our root process therefore drops everything arriving at, and everything leaving, a failed node
 until it recovers.
 
+Dropping the datagram at the root is not enough on its own, because the IGMP models' own self
+interrupts keep firing: an interface process still built its general query, still incremented its
+counter and still wrote both `IGMP Router.IGMP Traffic Sent` series before handing the datagram to
+a root process that discarded it, so every aggregate of a scenario with a node failure was out by
+those samples. Measured before the fix, on a router and a host with a failure at t = 100 s: three
+general queries and six statistic samples by t = 99 s, and six queries and twelve samples by
+t = 300 s although the node was down for the whole interval. The three IGMP models therefore ask
+whether the node is down before they build a message, write a statistic or notify PIM-SM of a
+membership change, which is our stand-in for the kernel disabling the module. Two consequences are
+worth stating, because the reference model has no failure code of its own to compare against:
+
+* A periodic timer **re-arms** rather than being cancelled, so the process is querying again on
+  its normal cadence once the node recovers, and a per-group membership timer that comes due while
+  the node is down restarts its full `Group Membership Interval` rather than expiring the
+  membership and notifying PIM-SM of a leave it could not have sent. PIM-SM's own node failure
+  (section 20.1) does cancel and then restart its timers, so the two differ in which simulated
+  instants the first message after recovery lands on.
+* A one-shot host delay timer is **dropped**: it is the answer to a query that arrived before the
+  failure, the query is long gone, and a failed node sends nothing. The unsolicited repeat count
+  goes with it.
+
+An application join or leave arriving at a failed node is refused for the same reason.
+
 ### 29.12 A control message's body belongs to its sender, not to its receivers
 
 Section 6.4 describes the per-type body as a structure field holding a pointer, and the reference
