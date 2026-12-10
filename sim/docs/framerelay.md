@@ -534,8 +534,13 @@ Plainly, so that nobody has to discover it from a failing run:
     `Start discarding all frames` is below 1.0, because the ladder refuses a frame before the
     buffer can reach the limit. With the threshold configured at 1.0 the subqueue refuses the
     frame instead, which this module counts as `dropped_queue_refused` rather than as
-    `dropped_buffer_full`. Whether the reference's subqueue has its own limit at all was not
-    established; its code has a separate `occupancy == capacity` branch, which suggests it does.
+    `dropped_buffer_full`. The reference does the same thing: the attribute's own description says
+    "the total number of bits stored in any single subqueue must not exceed this value", the
+    module sets every subqueue's capacity from it, **and** the six fractions are taken of it. Its
+    decision function opens with a separate exactly-`== buffer_capacity` branch for the full case
+    and bounds its discard-all branch above by `< buffer_capacity`, which only makes sense if
+    occupancy can equal the capacity — so this double use is the reference's design, not a
+    shortcut here. Settled; this item can be closed.
 15. **The access module's `Load` statistics and `frames_sent` count a frame at the moment it is
     handed to the port's buffer**, so a run that ends with frames still queued reports them as
     load that was offered but never serialised. That is what the reference does too (its load
