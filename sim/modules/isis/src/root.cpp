@@ -689,6 +689,17 @@ void Isis::link_fail_recover(std::int32_t iface, bool up, Level& affected) {
     for (const Level l : {Level::L1, Level::L2}) {
         IntfFsm* fsm = intf->fsm_of(l);
         if (fsm == nullptr || !fsm->proc.valid()) continue;
+        // Only `Down` and `Waiting` have a default transition (spec 5), so an INTERFACE_UP
+        // delivered to a circuit that is not in `Down` is a missing-transition failure that
+        // disables the process for the rest of the run. The model cannot produce one: its
+        // circuits are all in `Down` whenever a node or link recovery invokes them, and an
+        // INTERFACE_UP in `Point-to-Point`, `DIS`, `DIS-Other` or `Calc DIS` would abort the
+        // simulation through FSM_TEST_LOGIC. Our IP event relay does produce one (a link
+        // repaired while the node is failed, a recovery with no preceding failure, a link
+        // recovery for a link that never failed), so the redundant event is dropped here
+        // rather than handed to a state that has no answer for it (spec 24.18). The down
+        // direction needs no guard: `Down` absorbs INTERFACE_DOWN through tr_49.
+        if (up && fsm->state != IntfState::Down) continue;
         InvokeInfo info{up ? code::kInterfaceUp : code::kInterfaceDown, fsm};
         (void)op_pro_invoke(fsm->proc, &info);
         affected = level_or(affected, l);

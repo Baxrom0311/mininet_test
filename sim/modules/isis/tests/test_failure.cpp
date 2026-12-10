@@ -204,3 +204,147 @@ TEST_CASE("a node that is failed at the IS-IS start time never starts IS-IS") {
     CHECK(t.fsm("B", 0, Level::L1)->num_up_neighbors == 0);
     CHECK(t.errors().empty());
 }
+
+namespace {
+
+std::size_t isis_fib_rows(const IsisNet& t, const std::string& who) {
+    std::size_t n = 0;
+    const netlab::ip::ModuleData* md = t.ip_data(who);
+    if (md == nullptr) return 0;
+    for (const netlab::ip::RouteEntry& e : md->fib.entries()) {
+        if (e.proto == netlab::ip::RouteProto::Isis) ++n;
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("T-36: a router whose only circuit fails drops every route it learned") {
+    // The deletion walk of spec 14.5 is reached with the SPF having installed NOTHING: A has one
+    // IS-IS interface and no stub, so once the link is gone its own LSP carries no reachability
+    // entry at all and `route_install` is never called. Gating the walk on "the table changed"
+    // instead of "the SPF ran" left both tables holding the dead routes for the rest of the run.
+    IsisNet t;
+    t.add("A", router("1111.1111.1111", {p2p("10.0.1.1", "255.255.255.252", Level::L1)}, Level::L1));
+    t.add("B", router("2222.2222.2222",
+                      {p2p("10.0.1.2", "255.255.255.252", Level::L1), bcast("10.2.0.1")}, Level::L1));
+    t.connect("A", 0, "B", 0);
+    t.fail_link("A", 0, sec(60.0));
+    t.fail_link("B", 0, sec(60.0));
+    REQUIRE(t.run(sec(40.0)));
+    REQUIRE(t.cost("A", "10.2.0.0/24").has_value());
+    // One FIB row: the IS-IS route to A's own connected subnet loses to the connected route of
+    // the same prefix, and the FIB keeps one winner per destination.
+    CHECK(isis_fib_rows(t, "A") == 1);
+    const std::uint64_t runs_before = t.counters("A").spf_runs;
+    // The link fails at 60.000, A's own LSP is regenerated with no reachability entry, and the
+    // SPF runs again half a second later.
+    REQUIRE(t.run(sec(100.0)));
+    CHECK(t.counters("A").spf_runs > runs_before);
+    CHECK(t.system("A")->rte_table.entries.empty());
+    CHECK(isis_fib_rows(t, "A") == 0);
+    CHECK(t.errors().empty());
+}
+
+TEST_CASE("T-37: a level-1-2 router that loses its level-2 link withdraws its level-2 routes") {
+    // R1(L1) -- R2(L1-2) =L2= R3(L1-2) -- R4(L1), two areas. Every prefix R2's level-2 SPF
+    // recomputes is normally already held as a level-1 route, so `route_install` answers false
+    // for all of them and the level-2 run's "changed" flag is false on every single run: with
+    // the walk gated on it, no level-2 route of a level-1-2 router could ever be deleted and
+    // area 2 stayed blackholed for the rest of the run.
+    IsisNet t;
+    t.add("R1", router("1111.1111.1111",
+                       {p2p("10.0.12.1", "255.255.255.252", Level::L1), bcast("10.1.0.1")}, Level::L1,
+                       "49.0001"));
+    t.add("R2", router("2222.2222.2222",
+                       {p2p("10.0.12.2", "255.255.255.252", Level::L1),
+                        p2p("10.0.23.1", "255.255.255.252", Level::L2), bcast("10.2.0.1")},
+                       Level::L1L2, "49.0001"));
+    t.add("R3", router("3333.3333.3333",
+                       {p2p("10.0.23.2", "255.255.255.252", Level::L2),
+                        p2p("10.0.34.1", "255.255.255.252", Level::L1), bcast("10.3.0.1")},
+                       Level::L1L2, "49.0002"));
+    t.add("R4", router("4444.4444.4444",
+                       {p2p("10.0.34.2", "255.255.255.252", Level::L1), bcast("10.4.0.1")}, Level::L1,
+                       "49.0002"));
+    t.connect("R1", 0, "R2", 0);
+    t.connect("R2", 1, "R3", 0);
+    t.connect("R3", 1, "R4", 0);
+    t.fail_link("R2", 1, sec(60.0));
+    t.fail_link("R3", 0, sec(60.0));
+    REQUIRE(t.run(sec(50.0)));
+    // Before the failure R2 reaches area 2 across the level-2 link.
+    REQUIRE(t.cost("R2", "10.3.0.0/24").has_value());
+    CHECK(*t.cost("R2", "10.3.0.0/24") == 20);
+    CHECK(t.route("R2", "10.3.0.0/24")->rte_type == RteType::L2Internal);
+    REQUIRE(t.cost("R2", "10.4.0.0/24").has_value());
+    REQUIRE(t.run(sec(120.0)));
+    // The level-2 link is gone at both ends: nothing of area 2 may survive in either table.
+    CHECK(!t.cost("R2", "10.3.0.0/24").has_value());
+    CHECK(!t.cost("R2", "10.4.0.0/24").has_value());
+    CHECK(!t.cost("R2", "10.0.34.0/30").has_value());
+    CHECK(!t.cost("R2", "10.0.23.0/30").has_value());
+    // What is left is exactly area 1: R1's stub, R2's own stub and the level-1 link.
+    CHECK(t.system("R2")->rte_table.entries.size() == 3);
+    CHECK(t.cost("R2", "10.1.0.0/24").has_value());
+    const netlab::ip::ModuleData* md = t.ip_data("R2");
+    REQUIRE(md != nullptr);
+    for (const netlab::ip::RouteEntry& e : md->fib.entries()) {
+        if (e.proto != netlab::ip::RouteProto::Isis) continue;
+        CHECK(e.prefix != p4("10.3.0.0/24"));
+        CHECK(e.prefix != p4("10.4.0.0/24"));
+        CHECK(e.prefix != p4("10.0.34.0/30"));
+    }
+    CHECK(t.errors().empty());
+}
+
+TEST_CASE("T-38: a redundant INTERFACE_UP must not disable a circuit that is already up") {
+    // The IP event relay produces one on an ordinary repair sequence: the cable is replaced
+    // while the node is still failed, so the circuit leaves `Down` on the link recovery and the
+    // node recovery then invokes it a second time. `Point-to-Point` has no default transition
+    // (spec 5), so the second event used to be a missing-transition failure that disabled the
+    // interface process -- no hellos, no neighbour and no LSP from that circuit ever again.
+    IsisNet t;
+    t.add("A", router("1111.1111.1111",
+                      {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.0.1")}, Level::L1));
+    t.add("B", router("2222.2222.2222",
+                      {p2p("10.0.1.2", "255.255.255.252", Level::L1), bcast("10.2.0.1")}, Level::L1));
+    t.connect("A", 0, "B", 0);
+    t.fail_link("B", 0, sec(40.0));
+    t.fail_node("B", sec(60.0));
+    t.recover_link("B", 0, sec(80.0));
+    t.recover_node("B", sec(100.0));
+    REQUIRE(t.run(sec(140.0)));
+    CHECK(t.errors().empty());
+    CHECK(t.fsm("B", 0, Level::L1)->state == IntfState::P2P);
+    CHECK(t.fsm("B", 0, Level::L1)->num_up_neighbors == 1);
+    CHECK(t.cost("B", "10.1.0.0/24").has_value());
+}
+
+TEST_CASE("T-38b: a recovery with no preceding failure leaves the circuit alone") {
+    IsisNet t;
+    t.add("A", router("1111.1111.1111",
+                      {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.0.1")}, Level::L1));
+    t.add("B", router("2222.2222.2222",
+                      {p2p("10.0.1.2", "255.255.255.252", Level::L1), bcast("10.2.0.1")}, Level::L1));
+    t.connect("A", 0, "B", 0);
+    t.recover_node("B", sec(60.0));
+    t.recover_link("B", 0, sec(70.0));
+    REQUIRE(t.run(sec(100.0)));
+    CHECK(t.errors().empty());
+    CHECK(t.fsm("B", 0, Level::L1)->state == IntfState::P2P);
+    CHECK(t.fsm("B", 0, Level::L1)->num_up_neighbors == 1);
+    CHECK(t.cost("B", "10.1.0.0/24").has_value());
+}
+
+TEST_CASE("T-38c: a broadcast circuit in DIS survives a redundant recovery") {
+    IsisNet t;
+    t.add("A", router("1111.1111.1111", {bcast("10.0.0.1"), bcast("10.1.0.1")}));
+    t.add("B", router("2222.2222.2222", {bcast("10.0.0.2"), bcast("10.2.0.1")}));
+    t.lan({{"A", 0}, {"B", 0}});
+    t.recover_link("B", 0, sec(60.0));
+    REQUIRE(t.run(sec(100.0)));
+    CHECK(t.errors().empty());
+    CHECK(t.fsm("B", 0, Level::L1)->num_up_neighbors == 1);
+    CHECK(t.cost("B", "10.1.0.0/24").has_value());
+}

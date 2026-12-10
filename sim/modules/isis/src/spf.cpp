@@ -231,16 +231,20 @@ void rte_table_calc_new(System& sys, RteCalcCode code) {
     const Topology topo = topology_of(code);
     const SimTime now = op_sim_time().value_or(SimTime{});
     const CalcResult r = route_table_calc(sys, level, topo);
-    if (r.ran) {
-        // The adds, the updates and the deletions, with the level's own "changed" flag deciding
-        // whether an entry this run did not recompute may be deleted (spec 14.5).
-        (void)old_routes_update(sys, level, r.changed, now);
-        // A level-1-2 router whose level-1 table changed regenerates its level-2 LSP at once, in
-        // the same event and with no damping, so that the new level-1 routes appear in it
-        // (spec 13.4, 13.7).
-        if (level == Level::L1 && sys.system_type == Level::L1L2 && r.changed) {
-            (void)ls_lsp_generate(sys, Level::L2);
-        }
+    // `isis_system_route_table_calc` returns "the SPF ran", not "the table changed": its last
+    // statement is an unconditional `return true` and it never looks at what `route_install`
+    // answered (spec 14.2, 13.7, 24.17). That one boolean is what the model hands to BOTH
+    // `isis_system_old_routes_update` and the level-2 LSP regeneration, so `r.ran` -- not
+    // `r.changed` -- is the gate for both. Gating the deletion walk on "the table changed"
+    // would make every stale route permanent on a level-1-2 router, because `route_install`
+    // answers false for a prefix a better-typed entry already holds.
+    // Step 3 runs for every code, whether the SPF ran or not (spec 13.7).
+    (void)old_routes_update(sys, level, r.ran, now);
+    // A level-1-2 router that ran its level-1 SPF regenerates its level-2 LSP at once, in the
+    // same event and with no damping, so that the new level-1 routes appear in it
+    // (spec 13.4, 13.7).
+    if (r.ran && level == Level::L1 && sys.system_type == Level::L1L2) {
+        (void)ls_lsp_generate(sys, Level::L2);
     }
     // Spec 18.2 trigger 1: "a route calculation just happened", with the current time.
     sys.stats.convergence_trigger(now);
