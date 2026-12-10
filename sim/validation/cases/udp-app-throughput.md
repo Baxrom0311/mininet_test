@@ -291,3 +291,31 @@ See `sim/docs/validation.md` section 6 for where this case stands: what is captu
 measured numbers are, and any disagreement the capture found. Re-deriving the numbers from the
 staged text needs no VM (`netlab-validate parse-export --case udp-app-throughput --out <file>
 <staging files>`); a fresh capture is `netlab-validate capture-reference udp-app-throughput`.
+
+### What the first run of the reference scenario measured (2026-12-10)
+
+The scenario loads, compiles and runs - and in its first form it produced **no application
+traffic at all**, silently. Recorded here because the diagnosis is the expensive part and the
+symptom is easy to mistake for a capture problem:
+
+* a 15 s run (`-probe NLUDP-vconf`) executed **246 events** in total;
+* `net.client.application.Video Conferencing.Traffic Sent (bytes/sec)` and `(packets/sec)` have
+  **no summary row at all** in a `-vector_header` export, although both are probed. A probed
+  statistic that was never *written* still gets a row (`sim/docs/validation.md` section 6), so a
+  missing row means the statistic was never **registered**: the client's video calling manager was
+  never created, i.e. the client ran no application instance;
+* `net.server.application.Video Conferencing.Traffic Received (bytes/sec)`/`(packets/sec)`,
+  `net.client.udp.UDP.Traffic Sent (Bytes/Sec)`, `net.client.tpal.UDP.Session Send Rate
+  (bytes/sec)`, `net.server.tpal.UDP.Session Delay (sec)` and the global
+  `Video Conferencing.Packet End-to-End Delay (sec)` all have a row and **no samples**;
+* the only sample written anywhere in the scenario is
+  `net.server.udp.UDP.Traffic Received (Bytes/Sec)` = 52 at t = 8.272326959878276 s. That is not
+  the application: it is the routing protocol the router runs by default (a 44-byte update plus the
+  8-byte UDP header), and it is the one thing that proves the UDP module, the links and IP
+  forwarding are all alive while the application layer is not.
+
+The hierarchical names are confirmed by the same export, and they are the five-part form:
+`net.server.application.Video Conferencing.Traffic Received (bytes/sec)`, annotation
+`application of net.server`; the global statistic is `Video Conferencing.Packet End-to-End Delay
+(sec)` with annotation `(global)` and no node path. The nine patterns the case declares therefore
+match what the reference writes.
