@@ -71,15 +71,23 @@ TEST_CASE("LAN, LSP and neighbour ids are built by appending bytes (spec 3.3)") 
     CHECK(Id::lsp_id(sys, 3, 0).prefix(6) == sys);
 }
 
-TEST_CASE("two area lists share an area when any pair of ids is equal (spec 3.4)") {
+TEST_CASE("two area lists share an area when any pair of ids matches as a prefix (spec 3.4)") {
     const std::vector<Id> a{id("490001"), id("490002")};
     const std::vector<Id> b{id("490003"), id("490002")};
     const std::vector<Id> c{id("490004")};
     CHECK(area_lists_compare(a, b));
     CHECK(!area_lists_compare(a, c));
     CHECK(!area_lists_compare({}, a));
-    // An area id that is a prefix of another is NOT a match: the test compares lengths too.
-    CHECK(!area_lists_compare({id("49")}, {id("490001")}));
+    // The overlap test is `isis_id_compare(x, y, ISISC_DEFAULT_ID_LEN)`, i.e. a comparison over
+    // the SHORTER of the two renderings, so an area id that is a prefix of another IS a match,
+    // in both directions.
+    CHECK(area_lists_compare({id("49")}, {id("490001")}));
+    CHECK(area_lists_compare({id("490001")}, {id("49")}));
+    // A genuinely different area of a different length still does not match.
+    CHECK(!area_lists_compare({id("49")}, {id("4A0001")}));
+    CHECK(!area_lists_compare({id("490001")}, {id("4A")}));
+    // Equal lengths keep comparing byte for byte.
+    CHECK(!area_lists_compare({id("490001")}, {id("490002")}));
 }
 
 TEST_CASE("NET parsing follows the model's rules exactly (spec 3.2)") {
@@ -118,6 +126,25 @@ TEST_CASE("NET parsing follows the model's rules exactly (spec 3.2)") {
         CHECK(net_parse("49.0001.1111.1111.1111.00", 0).error() == NetError::InvalidSysIdLen);
         CHECK(net_parse("49.0001.1111.1111.1111.00", 17).error() == NetError::InvalidSysIdLen);
         CHECK(net_parse("49.0001.zz11.1111.1111.00", 6).error() == NetError::BadNet);
+    }
+    SECTION("an odd-length area part is left-padded with a zero, not rejected") {
+        // `isis_id_set` prepends a '0' to an odd-length id string and the NET parser applies no
+        // parity check of its own, so this is a NET the model runs IS-IS on (spec 3.2).
+        const auto r = net_parse("4.0001.0000.0000.0001.00", 6);
+        REQUIRE(r.has_value());
+        CHECK(r->area.hex() == "040001");
+        CHECK(r->area.len() == 3);
+        CHECK(r->system.hex() == "000000000001");
+        // Three hex digits of area pad the same way. (A single digit is still rejected, by the
+        // minimum-length rule `net_len >= sys_id_str_len + 4`, not by any parity test.)
+        const auto three = net_parse("400.1111.1111.1111.00", 6);
+        REQUIRE(three.has_value());
+        CHECK(three->area.hex() == "0400");
+        CHECK(!net_parse("4.1111.1111.1111.00", 6).has_value());
+        // The padding does not change an even-length area.
+        const auto even = net_parse("49.0001.1111.1111.1111.00", 6);
+        REQUIRE(even.has_value());
+        CHECK(even->area.hex() == "490001");
     }
     SECTION("a non-default system id length") {
         const auto r = net_parse("49.0001.1111.2222.00", 4);

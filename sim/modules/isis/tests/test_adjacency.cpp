@@ -323,3 +323,28 @@ TEST_CASE("T-39: a Holding Time above the field width is clamped, and the hold t
         CHECK(secs(netlab::process::kp::op_ev_time(timer)) == 12.0 + static_cast<double>(kMaxHoldingTime));
     }
 }
+
+TEST_CASE("T-41: area ids of different lengths overlap when one is a prefix of the other") {
+    // `isis_id_area_lists_compare` compares each pair with the DEFAULT length sentinel, i.e.
+    // over the shorter of the two renderings, so 49 and 49.0001 are one area: the level-1
+    // adjacency forms and both routers share one level-1 database. An exact-length comparison
+    // rejected the IIH on a level-1 circuit and gave each router its own database (spec 3.4).
+    IsisNet t;
+    t.add("A", router("1111.1111.1111", {p2p("10.0.1.1", "255.255.255.252", Level::L1), bcast("10.1.0.1")},
+                      Level::L1, "49"));
+    t.add("B", router("2222.2222.2222", {p2p("10.0.1.2", "255.255.255.252", Level::L1), bcast("10.2.0.1")},
+                      Level::L1, "49.0001"));
+    t.connect("A", 0, "B", 0);
+    REQUIRE(t.run(sec(60.0)));
+    CHECK(t.errors().empty());
+    REQUIRE(t.fsm("A", 0, Level::L1) != nullptr);
+    CHECK(t.fsm("A", 0, Level::L1)->num_up_neighbors == 1);
+    CHECK(t.fsm("B", 0, Level::L1)->num_up_neighbors == 1);
+    // One shared level-1 database with both LSPs in it, and the routes that follow from it.
+    CHECK(t.lsp_count("A", Level::L1) == 2);
+    CHECK(t.lsp_count("B", Level::L1) == 2);
+    REQUIRE(t.cost("A", "10.2.0.0/24").has_value());
+    CHECK(*t.cost("A", "10.2.0.0/24") == 20);
+    REQUIRE(t.cost("B", "10.1.0.0/24").has_value());
+    CHECK(*t.cost("B", "10.1.0.0/24") == 20);
+}

@@ -353,10 +353,6 @@ void Isis::intf_info_parse() {
                 break;
             }
         }
-        if (row == nullptr) {
-            isisnl_missing_interface_attr_row(sys.log, sys.node_name, f.name);
-            continue;
-        }
         auto intf = std::make_unique<Interface>();
         intf->system = &sys;
         intf->index = index;
@@ -369,10 +365,13 @@ void Isis::intf_info_parse() {
         }
         intf->ip_support = IpSupport::Ipv4;
         intf->connected = f.out_strm != ip::kPortNumInvalid;
-        intf->retrans_interval = row->retransmit_interval;
         if (f.is_loopback()) {
             // A loopback gets the system's own type as its circuit type, goes into both level
-            // interface lists and gets NO interface FSM (spec 16.2).
+            // interface lists and gets NO interface FSM (spec 16.2). The attribute-row lookup
+            // and the `continue` on a missing row sit INSIDE the model's non-loopback branch,
+            // so a loopback needs no `Interface Information` row at all: it is built, listed
+            // and advertised whatever the row table holds (spec 16.2, 24.16). It never uses
+            // the row's retransmit interval either, because it has no FSM.
             intf->loopback = true;
             intf->type = IntfType::P2P;
             intf->circuit_type = sys.system_type;
@@ -384,6 +383,11 @@ void Isis::intf_info_parse() {
             }
             continue;
         }
+        if (row == nullptr) {
+            isisnl_missing_interface_attr_row(sys.log, sys.node_name, f.name);
+            continue;
+        }
+        intf->retrans_interval = row->retransmit_interval;
         intf->type = row->interface_type;
         Level circuit = row->circuit_type;
         // Circuit-type consistency (spec 15.1): a single-level circuit on the other

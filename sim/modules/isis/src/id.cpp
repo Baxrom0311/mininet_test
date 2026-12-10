@@ -98,7 +98,12 @@ int Id::compare_with_length(const Id& a, const Id& b) {
 bool area_lists_compare(const std::vector<Id>& a, const std::vector<Id>& b) {
     for (const Id& x : a) {
         for (const Id& y : b) {
-            if (Id::compare_with_length(x, y) == 0) return true;
+            // `isis_id_area_lists_compare` compares with the DEFAULT length sentinel, so this is
+            // a PREFIX test: two area ids of different lengths match when the shorter is a
+            // prefix of the longer (49 and 49.0001 are the same area here). The exact-length
+            // comparison would refuse a level-1 adjacency the model forms, and would give the
+            // two routers separate level-1 databases (spec 3.4).
+            if (Id::compare(x, y, kDefaultIdLen) == 0) return true;
         }
     }
     return false;
@@ -125,13 +130,19 @@ std::expected<ParsedNet, NetError> net_parse(std::string_view net, std::size_t s
     const std::string_view sys_hex{s.data() + (n - sys_id_str_len), sys_id_str_len};
     n -= sys_id_str_len;
     if (n > kAreaIdStrMaxLen) return std::unexpected(NetError::BadNet);
-    const std::string_view area_hex{s.data(), n};
+    // `isis_id_set` left-pads an odd-length id string with a '0' before storing it, and the NET
+    // parser hands it whatever is left of the string with no parity check of its own, so
+    // `4.0001.0000.0000.0001.00` is a NET the model accepts with area id `040001`. `Id::from_hex`
+    // stays strict -- it is the general hex parser -- and the padding is done here, which is the
+    // only path the model pads (spec 3.2).
+    std::string area_padded;
+    area_padded.reserve(n + 1);
+    if (n % 2 != 0) area_padded.push_back('0');
+    area_padded.append(s.data(), n);
     ParsedNet out;
-    const auto area = Id::from_hex(area_hex);
+    const auto area = Id::from_hex(area_padded);
     const auto system = Id::from_hex(sys_hex);
     if (!area || !system) return std::unexpected(NetError::BadNet);
-    // An odd number of area hex characters cannot be a whole number of bytes.
-    if (n % 2 != 0) return std::unexpected(NetError::BadNet);
     out.area = *area;
     out.system = *system;
     return out;

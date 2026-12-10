@@ -378,11 +378,24 @@ drop the last two characters;      n -= 2
 system_id = the last sys_id_str_len characters;  drop them;  n -= sys_id_str_len
 if n > 32                                         -> IsisC_Error_Bad_NET
 area_id = what remains (2..32 hex characters)
+if len(area_id) is ODD: isis_id_set left-pads it with one '0'      # isis_id_support.ex.c:188-198
 ```
 
 So the shortest legal NET is area (at least 2 hex chars) + system id + `00`, the N-selector must be
 exactly `00`, and dots are purely cosmetic. The area id is *everything* in front of the system id —
 the model does not require the AFI/IDI structure of a real NSAP. **VERIFIED** `[sys.ex]`.
+
+There is **no parity check** on the area part: `isis_system_net_parse` copies whatever is left into
+the area-id string (`strncpy (area_id_str, temp_str, net_len)`), and `isis_id_set` — reached through
+`isis_id_from_str_create` — prepends a `'0'` to any odd-length id string before storing it. So
+`4.0001.0000.0000.0001.00` with `System ID Length` 6 is a NET the model accepts, with area id
+`040001` (3 bytes). A port that refuses an odd number of area hex digits loses IS-IS on that node
+entirely: no NET is accepted, `isis_sv_init` fails and the node ends in `Stop`. Our `net_parse`
+left-pads the area part the same way; `Id::from_hex` itself stays strict, because it is the general
+hex parser and this is the only path the model pads. **VERIFIED** `[sys.ex]`, `[id.ex]`.
+
+A single hex digit of area is still rejected, but by the length rule `n >= sys_id_str_len + 4`
+rather than by any parity test.
 
 `isis_net_list_parse` reads the `Network Entity Titles` rows and enforces
 (**VERIFIED** `[root.c]`, `[log.ex]`):
@@ -417,10 +430,18 @@ it, `isis_system_route_table_calc` explicitly builds the local LSP id (system id
 looking up the root vertex. Our port should use full-length typed ids and avoid the problem
 entirely. **VERIFIED** `[sys.ex]`.
 
-### 3.4 Area matching — **VERIFIED** `[intf.ex]`, `[id.h]`
+### 3.4 Area matching — **VERIFIED** `[intf.ex]`, `[id.h]`, `[id.ex]`
 
-Two systems "share an area" if any area id in one list equals any area id in the other
-(`isis_id_area_lists_compare`). That test drives the level-1 adjacency check of §7.3.
+Two systems "share an area" if any area id in one list matches any area id in the other
+(`isis_id_area_lists_compare`). The match is a **prefix** test, not an equality test:
+`isis_id_area_lists_compare` compares each pair with `isis_id_compare(a, b, ISISC_DEFAULT_ID_LEN)`
+(`isis_id_support.ex.c:461`), and that sentinel makes `isis_id_compare` take
+`len = min(isis_id_str_len(a), isis_id_str_len(b))` and `strncmp` over exactly that many
+characters (`isis_id_support.ex.c:372-375`). So area ids `49` and `49.0001` are the SAME area for
+every purpose this test serves: two such routers form a level-1 adjacency and share one level-1
+database. Only when the shorter id differs from the longer one inside its own length (`49` vs
+`4A.0001`) is there no overlap. That test drives the level-1 adjacency check of §7.3 and the
+level-1 database lookup of §11.1.
 
 ---
 
@@ -2569,7 +2590,17 @@ CSNP 10 s, PSNP tick 1 s, LSP retransmission every 5 s.
 Interfaces are matched to attribute rows by the IP interface **name**, through a lookup table the
 model builds once over `Interface Information`, `Loopback Interfaces` and `Tunnel Interfaces`
 (`ip_rte_proto_intf_attr_objid_table_build`). An interface that runs IS-IS but has no matching row
-produces `isisnl_missing_interface_attr_row` (a configuration warning) and is skipped. An interface
+is **skipped in silence** by the model (`isis.pr.c`, `if (intf_objid == OPC_OBJID_INVALID) continue;`);
+`isisnl_missing_interface_attr_row` is defined and has no call site anywhere in the library, so our
+port deliberately calls the writer where the model stays quiet (§24.15, open item 13).
+
+Both that lookup and that `continue` sit **inside** the model's `! ip_rte_intf_is_loopback` branch,
+so a **loopback needs no `Interface Information` row at all**: it is created, given the system's own
+circuit type, inserted into both level interface lists and the system interface table, and
+`continue`d before any row attribute is read (§24.16). A loopback therefore never uses the row's
+`Retransmit Interval` either — it has no interface FSM to retransmit from. Our port does the same;
+doing the row lookup first would drop the loopback and with it the prefix every other router in the
+area routes to. An interface
 is considered to run IS-IS when IP's own interface record lists `IpC_Rte_Isis` (IPv4) or
 `IpC_Rte_Misis` (IPv6) in its `routing_protocols` and the corresponding family is active; a
 shut-down interface is skipped. **VERIFIED** `[root.c]`.
@@ -2791,13 +2822,20 @@ Seven handles, created once, each `(category, "IS-IS", subclass, limit)`:
 Of the seven, only **three** are ever written to: configuration error, configuration warning and
 packet discards. (`isis_prot_error_loghndl`, `isis_prot_warning_loghndl`, `isis_kp_error_loghndl`
 and `isis_results_warn_loghndl` are created and never used.) **VERIFIED** `[log.ex]` — there are
-**eight** `op_prg_log_entry_write` call sites, one per writer function of §20.2, and they use
+**eight** `op_prg_log_entry_write` call sites, one per writer function of §20.2, of which **seven
+are reachable**: `isisnl_missing_interface_attr_row` is never called from anywhere in the library
+(§24.15), so the model emits only the other seven. They use
 `isis_config_error_loghndl` ×3 (`no_net_configured`, `invalid_net`,
 `nets_with_different_system_id`), `isis_config_warning_loghndl` ×4 (`too_many_nets`,
 `misconfigured_interface`, `missing_interface_attr_row`, `intf_metric_too_large`) and
 `isis_packet_discard_loghndl` ×1 (`discard_packet`).
 
-### 20.2 The eight writers — **VERIFIED** `[log.ex]`, `[root.c]`
+### 20.2 The eight writers, seven of them live — **VERIFIED** `[log.ex]`, `[root.c]`
+
+One of the eight, `isisnl_missing_interface_attr_row`, is **defined and never called** in the
+reference library (declaration, definition and its own FIN marker are its only three references);
+the model skips an interface with no attribute row in silence. Our port calls it (§24.15, open
+item 13), so that row of the table describes OUR behaviour, not the reference's.
 
 | function | handle | fired when | the message tells the user |
 |---|---|---|---|
@@ -2806,12 +2844,14 @@ and `isis_results_warn_loghndl` are created and never used.) **VERIFIED** `[log.
 | `isisnl_too_many_nets(num, max)` | config **warning** | more NETs than `Maximum Area Addresses` | the node, both counts, that only the first `max` are used, and the two ways to fix it |
 | `isisnl_nets_with_different_system_id(net1, net2, len)` | config **error** | two NETs disagree on the system id | the node, both NETs, the system-id length in hex characters, and that the first NET's id is used |
 | `isisnl_misconfigured_interface(iprmd, idx, circuit_type, system_type)` | config **warning** | an interface whose single-level circuit type is the level the single-level system does not run (either crossed combination, §15.1) | the interface and the two incompatible levels |
-| `isisnl_missing_interface_attr_row(iprmd, idx)` | config **warning** | an interface runs IS-IS but has no `Interface Information` row | the interface |
+| `isisnl_missing_interface_attr_row(iprmd, idx)` | config **warning** | **defined, never called in the model** — our port calls it when a non-loopback interface runs IS-IS and has no `Interface Information` row (§24.15, §24.16: a loopback needs no row) | the interface |
 | `isisnl_intf_metric_too_large(idx, level, configured, max)` | config **warning** | a configured interface metric exceeds the level's link limit | the interface, the level, the configured and the maximum metric (the level-2 call site passes level 1's values — §14.3) |
 | `isisnl_discard_packet(header, node_name, reason)` | **packet discard** | the PDU header check fails (§9.2), or a PDU arrives on an interface in `Down` (§5.2). A third call site, "a PDU arrived from a neighbour in `Initializing`", is unreachable (§5.7) | the node, the decoded PDU header and the reason string |
 
-Our port keeps the same eight messages, the same categories and subclasses, and the same default
-limit of 25 per category, writing them through `op_prg_log_entry_write` into the network log.
+Our port keeps the same eight message *writers*, the same categories and subclasses, and the same
+default limit of 25 per category, writing them through `op_prg_log_entry_write` into the network
+log. Seven of them match the reference run message for message; the eighth,
+`isisnl_missing_interface_attr_row`, is one the reference never emits and we do (§24.15).
 
 ### 20.3 Unconditional diagnostics a port should **not** copy — **VERIFIED** `[ls.ex]`, `[root.c]`
 

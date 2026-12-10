@@ -348,3 +348,52 @@ TEST_CASE("T-38c: a broadcast circuit in DIS survives a redundant recovery") {
     CHECK(t.fsm("B", 0, Level::L1)->num_up_neighbors == 1);
     CHECK(t.cost("B", "10.1.0.0/24").has_value());
 }
+
+TEST_CASE("T-32b: a loopback with no Interface Information row is still built and advertised") {
+    // The model's attribute-row lookup and its `continue` on a missing row sit inside the
+    // non-loopback branch (isis.pr.c, the `! ip_rte_intf_is_loopback` test), so a loopback needs
+    // no row at all -- which is the normal shape of a reference configuration, where loopbacks
+    // live in their own sub-table. Doing the lookup first dropped the loopback entirely: it was
+    // absent from the interface table and from both level interface lists, and its prefix never
+    // reached any LSP, so no other router in the area had a route to it.
+    IsisNet t;
+    IfaceSpec loop;
+    loop.address = "10.255.0.1";
+    loop.mask = "255.255.255.255";
+    loop.loopback = true;
+    loop.isis = true;
+    RouterSpec a = router("1111.1111.1111", {p2p("10.0.0.1", "255.255.255.252", Level::L1), loop}, Level::L1);
+    a.loopback_attr_rows = false;  // rows only for the physical interfaces
+    t.add("A", a);
+    t.add("B", router("2222.2222.2222", {p2p("10.0.0.2", "255.255.255.252", Level::L1)}, Level::L1));
+    t.connect("A", 0, "B", 0);
+    REQUIRE(t.run(sec(40.0)));
+    System* sys = t.system("A");
+    REQUIRE(sys != nullptr);
+    const Interface* lo = nullptr;
+    for (const auto& intf : sys->intf_table) {
+        if (intf != nullptr && intf->loopback) lo = intf.get();
+    }
+    REQUIRE(lo != nullptr);
+    CHECK(lo->circuit_type == Level::L1);
+    CHECK(lo->fsm_of(Level::L1) == nullptr);
+    // In the level's interface list, and no warning about a missing row.
+    const std::vector<Interface*>& list = sys->control(Level::L1).interfaces;
+    CHECK(std::find(list.begin(), list.end(), lo) != list.end());
+    CHECK(sys->log.count(LogKind::MissingInterfaceAttrRow) == 0);
+    // Advertised with the hard-coded loopback metric, so B has a route to it.
+    const Pdu* lsp = t.lsp("A", Level::L1, Id::lsp_id(sysid("111111111111"), 0, 0));
+    REQUIRE(lsp != nullptr);
+    const Tlv* reach = lsp->find(TlvType::IpIntReachability);
+    REQUIRE(reach != nullptr);
+    bool found = false;
+    for (const IpReach& e : *reach->reach()) {
+        if (e.prefix != p4("10.255.0.1/32")) continue;
+        CHECK(e.metric == kLoopbackMetric);
+        found = true;
+    }
+    CHECK(found);
+    REQUIRE(t.cost("B", "10.255.0.1/32").has_value());
+    CHECK(*t.cost("B", "10.255.0.1/32") == 20);
+    CHECK(t.errors().empty());
+}

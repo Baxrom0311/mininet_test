@@ -325,6 +325,10 @@ struct RouterSpec {
     std::string routes_propagation = "Level 1 to 2";
     bool import_routing_table = false;     // IP wakes the protocols with the import code
     bool node_up = true;                   // the node's `condition` attribute
+    // When false, no `Interface Information` row is written for a loopback, which is the normal
+    // shape of a reference configuration: loopbacks live in a separate sub-table there and the
+    // model's row lookup is skipped for them entirely (spec 16.2, 24.16).
+    bool loopback_attr_rows = true;
     kernel::PartitionId partition = 0;
 };
 
@@ -448,10 +452,12 @@ public:
                                                 spec.mesh_group, spec.lsp_interval, spec.retransmit_throttle));
             ++index;
         }
-        for (const IfaceSpec& f : spec.ifaces) {
-            if (!f.loopback) continue;
-            icfg.interfaces.push_back(iface_row(loopback_name(spec, f), f, spec.mesh_group, spec.lsp_interval,
-                                                spec.retransmit_throttle));
+        if (spec.loopback_attr_rows) {
+            for (const IfaceSpec& f : spec.ifaces) {
+                if (!f.loopback) continue;
+                icfg.interfaces.push_back(iface_row(loopback_name(spec, f), f, spec.mesh_group,
+                                                    spec.lsp_interval, spec.retransmit_throttle));
+            }
         }
         apply_config(net_, r.isis, icfg);
         routers_[name] = r;
