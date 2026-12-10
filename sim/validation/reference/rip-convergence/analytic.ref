@@ -14,22 +14,31 @@ meta absent-encoding A route the forwarding table does not hold is reported as -
 meta not-in-this-file The TIME at which each route is installed is random on both sides (start time uniform(5,10) per router, triggered-update delay uniform(1,5) per hop) and has no closed form, so it is not an analytic number. It is compared against the reference simulator's own insert times instead - see sim/validation/cases/rip-convergence.md.
 meta checked-by sim/modules/validate/tests/test_cases.cpp recomputes all 47 numbers from the case parameters, independently of this file.
 meta author netlab validate module, 2026-12-10
+meta poisoned-snapshot The third table, read at 95 s. MEASURED 2026-12-10 and a closed form: a router that HEARS about the break installs the prefix again at metric 16 - RIP's infinity, a route the table still holds - and flushes it exactly 60 s later, while the two routers that own an end of the broken link saw the interface go down themselves and DELETED what they had learned through it, so they show no metric-16 row at all. The failed link's own connected route leaves the table at both of its routers, and a prefix on the router's own side of the partition keeps its pre-break hop count. The snapshot sits at the centre of [70, 121] s, the interval in which every router holds that full state on every seed: no earlier than break + 2 x the 5 s triggered-update bound, no later than break + the 1 s lower bound + the 60 s route timeout.
 
 value "(global)|RIP.Traffic Received (bits/sec)|sum-per-time" 70.400000000000006
 
 value "(global)|RIP.Traffic Sent (bits/sec)|sum-per-time" 99.200000000000003
 
+value "r0.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 0
+
 value "r0.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 0
 
 value "r0.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 0
+
+value "r0.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 16
 
 value "r0.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
 
 value "r0.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1
 
+value "r0.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 16
+
 value "r0.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" -1
 
 value "r0.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 2
+
+value "r0.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 16
 
 value "r0.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" -1
 
@@ -39,17 +48,25 @@ value "r0.rip|RIP.Traffic Received (packets/sec)|sum" 6
 
 value "r0.rip|RIP.Traffic Sent (packets/sec)|sum" 6
 
+value "r1.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 0
+
 value "r1.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" 0
 
 value "r1.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 0
+
+value "r1.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" -1
 
 value "r1.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
 
 value "r1.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 0
 
+value "r1.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" -1
+
 value "r1.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" -1
 
 value "r1.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1
+
+value "r1.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" -1
 
 value "r1.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" -1
 
@@ -57,33 +74,49 @@ value "r1.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 2
 
 value "r1.rip|RIP.Traffic Sent (packets/sec)|sum" 12
 
+value "r2.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" -1
+
 value "r2.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" -1
 
 value "r2.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 1
+
+value "r2.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" -1
 
 value "r2.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
 
 value "r2.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 0
 
+value "r2.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 0
+
 value "r2.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 0
 
 value "r2.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 0
+
+value "r2.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 1
 
 value "r2.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 1
 
 value "r2.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 1
 
+value "r3.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 16
+
 value "r3.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" -1
 
 value "r3.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 2
+
+value "r3.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 16
 
 value "r3.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
 
 value "r3.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 1
 
+value "r3.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 0
+
 value "r3.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 0
 
 value "r3.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 0
+
+value "r3.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 0
 
 value "r3.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 0
 
@@ -91,17 +124,25 @@ value "r3.ip|Harness.FIB metric 192.0.3.0/24 (pre-break)|last" 0
 
 value "r3.rip|RIP.Traffic Sent (packets/sec)|sum" 12
 
+value "r4.ip|Harness.FIB metric 192.0.0.0/24 (poisoned)|last" 16
+
 value "r4.ip|Harness.FIB metric 192.0.0.0/24 (post-break)|last" -1
 
 value "r4.ip|Harness.FIB metric 192.0.0.0/24 (pre-break)|last" 3
+
+value "r4.ip|Harness.FIB metric 192.0.1.0/24 (poisoned)|last" 16
 
 value "r4.ip|Harness.FIB metric 192.0.1.0/24 (post-break)|last" -1
 
 value "r4.ip|Harness.FIB metric 192.0.1.0/24 (pre-break)|last" 2
 
+value "r4.ip|Harness.FIB metric 192.0.2.0/24 (poisoned)|last" 1
+
 value "r4.ip|Harness.FIB metric 192.0.2.0/24 (post-break)|last" 1
 
 value "r4.ip|Harness.FIB metric 192.0.2.0/24 (pre-break)|last" 1
+
+value "r4.ip|Harness.FIB metric 192.0.3.0/24 (poisoned)|last" 0
 
 value "r4.ip|Harness.FIB metric 192.0.3.0/24 (post-break)|last" 0
 
