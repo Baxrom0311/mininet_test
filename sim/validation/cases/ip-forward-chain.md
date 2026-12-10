@@ -103,9 +103,10 @@ still 7 pass / 0 fail and `netlab_validate_tests "[ipchain]"` still passes 1808/
   outside this case: `sim/modules/ip/tests/test_ppp_framing.cpp` asserts the SIZE our IP puts on
   the wire out of a PPP interface and the size a router puts on the wire when it received the
   datagram on one, over the four combinations of (incoming PPP?, outgoing PPP?), so the add path
-  and the strip path are isolated from each other. Disabling either one fails that file and
-  nothing else - the chain case and the other 110 ip test cases stay green, which is the measured
-  statement of the paragraph above.
+  and the strip path are isolated from each other. Mutation-checked: disabling the add fails 2 of
+  its test cases (10 assertions) and disabling the strip 1 of them (4 assertions), and in both
+  cases nothing else fails - not the rest of the ip suite, not this case's seven comparisons and
+  not its 1808 assertions. That is the paragraph above, measured from the other side.
 
 What the delay comparison *does* test, in the terms above: that our chain delivers over exactly
 four hops and three forwarding services and that no queue forms anywhere - i.e. the number of
