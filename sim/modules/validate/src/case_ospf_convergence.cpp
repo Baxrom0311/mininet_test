@@ -532,7 +532,7 @@ ValidationCase ospf_convergence_case() {
         "measured, in the run's own statistics: the link never failed. See the case notes, which "
         "also say why the mechanism beyond that is a hypothesis; and a probe list of the same base name whose probes all carry capture mode "
         "\"normal\". The converged routing tables come out of the IP module's own OT report, "
-        "which the simulation attribute `IP Routing Table Export/Import` = 1 turns on and "
+        "which `IP Routing Table Export/Import` = 1, given as a simulation attribute, turns on and "
         "`op_res_to_xml` converts to text; they are not statistics and are quoted in the case "
         "notes rather than in opnet.ref. OSPF is enabled on every "
         "interface through the simulation attribute `IP Dynamic Routing Protocol` = OSPF, which "

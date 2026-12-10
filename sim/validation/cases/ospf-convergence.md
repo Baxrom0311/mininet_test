@@ -483,8 +483,8 @@ Two further facts come out of the same export and are recorded because they are 
 because anything compares them: the insertion time of a reinstalled route is **120.000 s** at a
 router attached to the failed link (r2's and r3's changed routes) and **125.001 s** two hops away
 (r1's and r4's), i.e. the adjacent routers reinstall at the interface event and the distant ones
-after the 5 s SPF delay; and every table's gateway of last resort is "not set", so no default
-route is interfering with the count.
+after the 5 s SPF delay; and no table has a default route (every one of them reports its gateway
+of last resort as unset), so nothing of the kind is interfering with the count.
 
 **What this export is NOT.** It is the IP *forwarding* table after administrative-distance
 resolution, so a router's own interface prefixes appear in it as `Direct` with metric 0 and carry
@@ -599,8 +599,9 @@ What it builds, and the four things that had to be measured to build it:
    has the same cause.)
 4. **The routing tables come out of the IP module's own OT report.** The simulation attribute
    `IP Routing Table Export/Import` set to **1** makes every router write its IP common route
-   table - destination and prefix length, next hop, interface name, **metric**, protocol and
-   insertion time - into the run's `.ot` report file, which `op_res_to_xml` converts to text. 1 is
+   table - one row per route, carrying the destination with its prefix length, the **metric**,
+   the protocol that put it there, the outgoing interface, the next hop and the insertion time -
+   into the run's `.ot` report file, which `op_res_to_xml` converts to text. 1 is
    the attribute's **export** value in the installed model's own header (0 = not used,
    2 = import), and the OSPF process reads the same attribute. That channel is used in place of an `IP Attribute
    Config` node with `IP Route Table Export`: it needs no second utility node, no second promoted
