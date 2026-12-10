@@ -77,8 +77,7 @@ struct TappedLink {
     // `queued`: give the tapped interface a FIFO output queue, so the datagram leaves through
     // `ip_output_iface` instead of straight out of the forwarding core. That is a SECOND place
     // where the header is added, and the ip-forward-chain case reaches neither.
-    TappedLink(bool with_router, LowerLayer in_lower, LowerLayer out_lower, bool queued = false)
-        : queued_(queued) {
+    TappedLink(bool with_router, LowerLayer in_lower, LowerLayer out_lower, bool queued = false) {
         if (with_router) {
             // h1's interface is the far end of the link the router RECEIVES on, so it takes
             // `in_lower` too: the datagram then arrives at the router carrying a PPP header
@@ -135,8 +134,6 @@ struct TappedLink {
         REQUIRE(log->bits.size() == 1);
         return log->bits.front();
     }
-
-    bool queued_ = false;
 };
 
 // The datagram of the `ip-forward-chain` case: 500 bytes of payload and the 160-bit IPv4 header.
