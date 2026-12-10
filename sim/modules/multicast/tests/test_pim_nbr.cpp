@@ -68,6 +68,38 @@ TEST_CASE("acceptance 21: the DR is the numerically highest interface address") 
     CHECK(f.scheduled[0].second == SimTime::from_seconds(110.0));
 }
 
+// The election's relation is `ip_address_compare_fast`, the signed reading of the address
+// difference, which the IGMP querier election uses too (spec 11.2, 16.3). This module compared
+// the values as UNSIGNED here, which picks the other winner whenever the two addresses are more
+// than 2^31 apart: with the router on 16.0.0.0 and a neighbour on 144.0.0.1 the difference is
+// 0x7FFFFFFF, positive, so the reference keeps the router as DR, where an unsigned comparison
+// hands the role to the neighbour. Reachable only with manual addressing on one segment.
+TEST_CASE("16.3: the DR election uses the address difference, not an unsigned comparison") {
+    Fixture f;
+    (void)f.drs.create(0, a4("16.0.0.0"));
+    f.at(5.0);
+    f.nbrs.add(a4("144.0.0.1"), 0, 105.0);
+    // 0x10000000 - 0x90000001 = 0x7FFFFFFF > 0: this router stays the DR.
+    CHECK_FALSE(perform_dr_election(f.nbrs, f.drs, 0, a4("16.0.0.0"), false));
+    const DrEntry* dr = f.drs.at(0);
+    REQUIRE(dr != nullptr);
+    CHECK(dr->i_am_dr_flag);
+    CHECK(dr->dr_ip_addr == a4("16.0.0.0"));
+    CHECK(dr->nbr_id == kNoNbr);
+    CHECK(f.scheduled.empty());
+
+    // The other side of the same pair: a router on 144.0.0.1 with a neighbour on 16.0.0.0 gives
+    // the role away, although 16.0.0.0 is the numerically lower address.
+    Fixture g;
+    (void)g.drs.create(0, a4("144.0.0.1"));
+    g.at(5.0);
+    g.nbrs.add(a4("16.0.0.0"), 0, 105.0);
+    CHECK(perform_dr_election(g.nbrs, g.drs, 0, a4("144.0.0.1"), false));
+    REQUIRE(g.drs.at(0) != nullptr);
+    CHECK_FALSE(g.drs.at(0)->i_am_dr_flag);
+    CHECK(g.drs.at(0)->dr_ip_addr == a4("16.0.0.0"));
+}
+
 TEST_CASE("a lower-addressed neighbour leaves this router the DR") {
     Fixture f;
     (void)f.drs.create(0, a4("10.0.0.9"));

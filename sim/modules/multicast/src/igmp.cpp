@@ -482,7 +482,7 @@ void IgmpRouterIface::decode() {
         case IgmpType::MembershipQuery:
             if (m->is_group_specific_query()) {
                 // A group-specific query from a higher address is ignored.
-                if (signed_address_compare(arg_.address, src) < 0) {
+                if (compare_fast(arg_.address, src) < 0) {
                     log_internal("a group-specific query arrived from the higher address " + src.to_string() +
                                  ": ignored");
                     (void)op_pk_destroy(*inner);
@@ -492,7 +492,7 @@ void IgmpRouterIface::decode() {
                 msg_pk_ = std::move(*inner);
                 break;
             }
-            if (signed_address_compare(arg_.address, src) > 0) code_ = Code::QueryFromLowerAddr;
+            if (compare_fast(arg_.address, src) > 0) code_ = Code::QueryFromLowerAddr;
             (void)op_pk_destroy(*inner);  // a query carries no further state
             break;
         case IgmpType::MembershipReport:

@@ -1124,10 +1124,15 @@ else if invoked indirectly (by IP):
 
 [V `ip_igmp_rte_intf.pr.c` `ip_igmp_rte_intf_get_transition_code`, read in full]
 
-The address comparison is a plain signed comparison of the two 32-bit addresses
-(`ip_address_compare_fast` is `(int)(a − b)`). [V `include/ip_addr_v4.h`] Addresses above
-`0x7fffffff` therefore compare as negative; with real IPv4 unicast interface addresses this does not
-arise, but an implementation must either copy the signed comparison or document the difference.
+The address comparison is `ip_address_compare_fast`, which is `(int)(a − b)`: the signed reading
+of the 32-bit **difference**, not a comparison of the two values. [V `include/ip_addr_v4.h`] It is
+a circular relation and it agrees with neither a signed nor an unsigned comparison of the values in
+general: `100.0.0.1 − 200.0.0.1` is `0x9C000000`, read signed negative, so 100.0.0.1 is the lower,
+where the values compared as `int32` make it the higher; `16.0.0.0 − 144.0.0.1` is `0x7FFFFFFF`,
+positive, so 16.0.0.0 is the higher, where the values compared as unsigned make it the lower. The
+DR election (16.3) uses the same macro, so the two elections share one relation and an
+implementation must reproduce that one. Addresses far enough apart for the difference to matter
+need manual addressing on one segment, so a normal scenario cannot tell the three relations apart.
 
 ### 11.3 Querier election
 
@@ -2160,7 +2165,11 @@ perform_dr_election (intf, dr_timed_out):
 
 [V `ip_pim_sm_perform_dr_election`, read in full]
 
-- **The tie-break is "highest IP address wins", full stop.** The GUI offers a per-interface PIM
+- **The tie-break is "highest IP address wins", full stop** -- where "highest" is
+  `ip_address_compare_fast`, the signed reading of the address difference that the IGMP querier
+  election uses as well (11.2), and not a numeric comparison of the two addresses. The RP
+  tie-breaks (17.4) and the candidate-BSR election (17.3) are *not* this relation: they go through
+  the library functions `ip_address_ptr_compare` and `ip_address_compare`. The GUI offers a per-interface PIM
   `Priority` attribute for DR election and it carries the "does not affect simulation behavior"
   marker; the code never reads it. [V `ip_dispatch.pr.m` strings for `Priority` under PIM
   Parameters -> Interface Information; V the only `"Priority"` reads in `ip_pim_sm.pr.c` are the

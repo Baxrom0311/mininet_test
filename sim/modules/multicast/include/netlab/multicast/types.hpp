@@ -142,18 +142,29 @@ enum class DiscardReason : std::uint8_t {
 std::string_view to_string(DiscardReason r);
 
 // ---- helpers ---------------------------------------------------------------------------------
-// OPNET compares two IPv4 addresses with `(int)(a - b)`, a plain SIGNED comparison of the
-// 32-bit values, in the IGMP querier election (spec 11.2). Addresses above 0x7fffffff therefore
-// compare as negative. Real unicast interface addresses never reach that range, but the
-// comparison is reproduced exactly so that a scenario which does is still bit-identical.
-constexpr int signed_address_compare(netaddr::Ipv4Address a, netaddr::Ipv4Address b) {
-    const auto x = static_cast<std::int32_t>(a.value());
-    const auto y = static_cast<std::int32_t>(b.value());
-    return x < y ? -1 : (x > y ? 1 : 0);
+// The IGMP querier election and the PIM-SM DR election both compare interface addresses with one
+// macro, `(int)(a - b)`: the signed reading of the 32-bit DIFFERENCE (spec 11.2, 16.3). That is a
+// circular relation, not an ordering of the two values, and it is not the same as either a signed
+// or an unsigned comparison of them:
+//
+//   100.0.0.1 vs 200.0.0.1  ->  0x64000001 - 0xC8000001 = 0x9C000000, read signed: NEGATIVE,
+//                               so 100.0.0.1 is the lower, where comparing the values as signed
+//                               int32 makes it the higher;
+//   16.0.0.0  vs 144.0.0.1  ->  0x10000000 - 0x90000001 = 0x7FFFFFFF, POSITIVE, so 16.0.0.0 is
+//                               the higher, where comparing the values as unsigned makes it the
+//                               lower.
+//
+// Addresses that far apart on one segment need manual addressing, but the relation is reproduced
+// exactly so that such a scenario is still bit-identical. Returns < 0, 0 or > 0 like a C
+// comparator; the sign is all a caller may read.
+constexpr std::int32_t compare_fast(netaddr::Ipv4Address a, netaddr::Ipv4Address b) {
+    return static_cast<std::int32_t>(a.value() - b.value());
 }
 
-// The PIM-SM DR election and the RP tie-breaks compare addresses NUMERICALLY ("highest IP
-// address wins", spec 16.3), which is not the same relation as above.
+// A NUMERIC "higher address wins", for the comparisons the reference makes with its library
+// functions `ip_address_ptr_compare` (the RP tie-breaks, spec 17.4) and `ip_address_compare` (the
+// candidate-BSR election, 17.3) rather than with the macro above. Those are separate relations,
+// and nothing about them says they are the difference comparison.
 constexpr bool address_greater(netaddr::Ipv4Address a, netaddr::Ipv4Address b) { return a.value() > b.value(); }
 
 // A holdtime that means "never expire".

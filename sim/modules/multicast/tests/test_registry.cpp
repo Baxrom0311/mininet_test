@@ -104,13 +104,39 @@ TEST_CASE("acceptance 49: the three well-known groups are plain registrations wi
     CHECK(kAllPimRouters == a4("224.0.0.13"));
 }
 
-TEST_CASE("the signed and numeric address comparisons differ above 0x7fffffff") {
-    // Real unicast interface addresses never reach that range, but the two relations must stay
-    // distinguishable (spec 11.2, 16.3).
-    const Ipv4Address low = a4("10.0.0.1");
-    const Ipv4Address high = a4("200.0.0.1");  // 0xC8000001, negative as a signed int32
-    CHECK(signed_address_compare(low, high) == 1);
-    CHECK(address_greater(high, low));
-    CHECK(signed_address_compare(low, a4("20.0.0.1")) == -1);
-    CHECK(signed_address_compare(low, low) == 0);
+// One relation for the querier election and the DR election, and it is the signed reading of the
+// address DIFFERENCE -- not a signed comparison of the two values (which is what this module used
+// in the querier election) and not an unsigned one (which it used in the DR election). Each of
+// those two disagrees with it on a different pair, so neither can stand in for it.
+TEST_CASE("compare_fast is the signed reading of the address difference (spec 11.2, 16.3)") {
+    const auto signed_values = [](Ipv4Address a, Ipv4Address b) {
+        const auto x = static_cast<std::int32_t>(a.value());
+        const auto y = static_cast<std::int32_t>(b.value());
+        return x < y ? -1 : (x > y ? 1 : 0);
+    };
+    const auto sign = [](std::int32_t v) { return v < 0 ? -1 : (v > 0 ? 1 : 0); };
+
+    // Ordinary same-subnet addresses: all three relations agree, which is why nothing in a
+    // normal scenario can tell them apart.
+    CHECK(sign(compare_fast(a4("10.0.0.5"), a4("10.0.0.1"))) == 1);
+    CHECK(sign(compare_fast(a4("10.0.0.1"), a4("10.0.0.5"))) == -1);
+    CHECK(compare_fast(a4("10.0.0.1"), a4("10.0.0.1")) == 0);
+
+    // 0x64000001 - 0xC8000001 = 0x9C000000, read signed: negative. A signed comparison of the
+    // VALUES says the opposite, because 200.0.0.1 is negative as an int32.
+    const Ipv4Address a = a4("100.0.0.1");
+    const Ipv4Address b = a4("200.0.0.1");
+    CHECK(sign(compare_fast(a, b)) == -1);
+    CHECK(signed_values(a, b) == 1);
+
+    // 0x10000000 - 0x90000001 = 0x7FFFFFFF, positive. An UNSIGNED comparison of the values says
+    // the opposite.
+    const Ipv4Address c = a4("16.0.0.0");
+    const Ipv4Address d = a4("144.0.0.1");
+    CHECK(sign(compare_fast(c, d)) == 1);
+    CHECK(address_greater(d, c));
+
+    // The relation is antisymmetric on every pair that is not 2^31 apart exactly.
+    CHECK(sign(compare_fast(b, a)) == 1);
+    CHECK(sign(compare_fast(d, c)) == -1);
 }

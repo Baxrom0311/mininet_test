@@ -112,7 +112,9 @@ bool perform_dr_election(PimNeighbours& nbrs, DrArray& drs, std::int32_t iface, 
         const netaddr::Ipv4Address probe_addr = probe.nbr_ip_addr;
         ++pos;
         if (probe_intf != iface) continue;
-        if (address_greater(probe_addr, dr_address)) {
+        // The reference's own relation, shared with the querier election: the signed reading of
+        // the address difference, not a numeric comparison (spec 16.3).
+        if (compare_fast(probe_addr, dr_address) > 0) {
             dr_address = probe_addr;
             dr_nbr = id;
             changed = true;
