@@ -1493,7 +1493,9 @@ that case used). Done here, and this time the two sides agree:
 
 It is one operating point and the queue-free one: every queue in the chain is empty, so the case
 pins the forwarding path's *fixed* costs (route lookup, TTL decrement, one CPU service per hop,
-PPP framing, per-hop losslessness) and says nothing about the queue discipline under load.
+per-hop losslessness, and that the delay is four hops and three services and nothing more) and
+says nothing about the queue discipline under load. It does not pin our own PPP framing or the
+cost of one hop, for the reason given above.
 Fragmentation, TTL expiry, ICMP, multipath and QoS are not reached at all. The loaded point is the
 natural next case, and it does **not** come for free by lowering `interval_s`, as this section
 first claimed: at 4216 bits and 1 Mbit/s the runner's own load guard refuses any `interval_s`
