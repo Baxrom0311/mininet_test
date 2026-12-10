@@ -87,7 +87,9 @@ so the two sides must agree on them. We do not reproduce the auto-addressing rul
 side carries the same literals (the table in `case_ospf_convergence.cpp`).
 
 The map, read off the `Direct` rows of the reference's own exported tables (metric 0, keyed by the
-outgoing interface), identical in all ten runs:
+outgoing interface). Four of the five links appear in all ten captured runs, identically; the l23
+row comes from the one extra run described below, the only one in which that link still exists at
+the end:
 
 | link | routers | prefix | reference's `IFn` | lower router | upper router |
 |---|---|---|---|---|---|
