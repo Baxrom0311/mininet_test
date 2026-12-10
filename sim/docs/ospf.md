@@ -103,7 +103,12 @@ Each one is also listed in spec §20.7.
 9. **The trace-tag predicate is the module's own.** `op_prg_odb_ltrace_active` is a constant false
    in our KP layer (§17.5), so `Journal::enable_trace(tag)` decides which of the §15.4 tags are
    active and the lines are recorded per module. A test enables the tags it wants and reads the
-   lines back; the texts are the §15 texts verbatim, because an acceptance test may match on them.
+   lines back. **The wording of every line is ours**, not the reference model's: a diagnostic
+   sentence is expression, not interface, and `sim/CONTRACT.md` forbids reproducing it. What is
+   stable, and what a test asserts, is the tag of a trace line and the writer name of a log entry;
+   the reference wording stays in the untracked `docs/opnet-study` notes. The statistic names,
+   attribute names and log category/subcategory names *are* interface identifiers and are
+   reproduced exactly.
 10. **The routing table's two-version swap happens even when no IP module is attached**, so a unit
     fixture (and a node whose IP module is absent) still ends a calculation with a current table.
 
@@ -125,6 +130,25 @@ Each one is also listed in spec §20.7.
 * **Authentication, graceful restart and demand circuits** are not implemented because the
   reference model does not implement them either (§11.1-§11.3). The 24 bytes the authentication
   fields would occupy are inside the 184-bit `header info` accounting, so packet sizes match.
+
+## 4a. Keeping the clean-room rule honest
+
+`sim/tools/opnet/cleanroom_scan.py` compares every word window of `sim/docs/spec-ospf.md`,
+`sim/docs/ospf.md` and the module's sources against the reference tree (which lives outside the
+repository and is named on the command line) on a normalised word stream, so re-wrapping a line or
+turning a `%s` into a `{}` cannot hide a copy:
+
+```
+python3 sim/tools/opnet/cleanroom_scan.py ~/opnet_std/std/ospf \
+    --allow sim/tools/opnet/cleanroom_allow_ospf.txt \
+    sim/docs/spec-ospf.md sim/docs/ospf.md sim/modules/ospf
+```
+
+The allow file holds the 254 windows that collide because they are **identifiers** -- statistic
+names, attribute names, enumeration and constant names, state and transition names, KP names --
+which the contract requires us to reproduce exactly. A clean run therefore means "no new overlap",
+and the run is clean today. Anything the tool reports that is a *sentence* is a violation to
+paraphrase.
 
 ## 5. Tests
 

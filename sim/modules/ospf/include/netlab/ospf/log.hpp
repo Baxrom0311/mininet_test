@@ -148,12 +148,16 @@ std::string hello_inconsistent_address(std::string_view got, std::string_view mi
 std::string hello_inconsistent_hello_interval(double got, double mine);
 std::string hello_inconsistent_dead_interval(double got, double mine);
 std::string hello_inconsistent_ext_capability();
+std::string hello_lls_on_non_manet();
+std::string hello_lls_missing_on_manet();
 std::string dd_inconsistent_header();
 std::string dd_neighbor_not_found(std::string_view intf);
 std::string lsr_inconsistent_header();
 std::string lsu_inconsistent_header();
 std::string lsack_inconsistent_header();
 std::string invalid_lsa_type();
+std::string unknown_lsa_type_in_dd();
+std::string self_orig_unknown_type();
 std::string lsa_older_than_database(std::int32_t seq, std::string_view intf);
 std::string pkt_header_mismatch(std::string_view rcv_intf, std::string_view src);
 std::string router_id_invalid();

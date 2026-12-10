@@ -85,139 +85,170 @@ void Journal::clear() {
 
 namespace msg {
 
+// Every text below is this project's own wording. The reference model's own diagnostic sentences
+// are its expression, not its interface, and the clean-room rule of sim/CONTRACT.md forbids
+// reproducing them; what a reader or a test may rely on is the stable machine-readable name each
+// entry carries (the `ospf_warn` name and the `ospf_trace` tag), never the prose. Spec 15.2 and
+// 15.4 describe what each entry reports.
+
 std::string interface_state_change(std::string_view addr, InterfaceState from, InterfaceState to) {
-    return std::format("Interface ({}) changed states from ({}) to ({})", addr, to_string(from), to_string(to));
+    return std::format("interface {}: operational state {} -> {}", addr, to_string(from), to_string(to));
 }
 
 std::string neighbor_state_change(std::string_view id, NeighborState from, NeighborState to, NeighborEvent e) {
-    return std::format("Neighbor ({}) changed states from ({}) to ({}) with event {}", id, to_string(from),
-                       to_string(to), to_string(e));
+    return std::format("neighbour {}: state {} -> {}, driven by event {}", id, to_string(from), to_string(to),
+                       to_string(e));
 }
 
 std::string interface_event(std::string_view addr, InterfaceState st, InterfaceEvent e) {
-    return std::format("On interface {} in state {} invoked event {}", addr, to_string(st), to_string(e));
+    return std::format("interface {} is invoked with event {} while in state {}", addr, to_string(e),
+                       to_string(st));
 }
 
 std::string neighbor_event(std::string_view id, NeighborState st, NeighborEvent e) {
-    return std::format("On neighbor {} in state {}, invoked event {}", id, to_string(st), to_string(e));
+    return std::format("neighbour {} is invoked with event {} while in state {}", id, to_string(e), to_string(st));
 }
 
 std::string lsa_received(std::int32_t seq, int type, std::string_view intf, std::string_view nbr,
                          std::string_view orig) {
-    return std::format("LSA ({}) of type {} received on interface {} from neighbor {} originated by router {}", seq,
-                       type, intf, nbr, orig);
+    return std::format("advertisement seq {} (type {}) arrived over interface {} from neighbour {}; it was "
+                       "originated by router {}",
+                       seq, type, intf, nbr, orig);
 }
 
 std::string self_originated_received(std::string_view intf) {
-    return std::format("Received self-originated LSA on interface {}", intf);
+    return std::format("one of our own advertisements came back over interface {}", intf);
 }
 
 std::string network_lsa_originated(std::string_view router, std::int32_t seq, std::string_view net) {
-    return std::format("Router {} originates network LSA ({}) for network {}", router, seq, net);
+    return std::format("router {} builds network advertisement seq {} for segment {}", router, seq, net);
 }
 
-std::string network_lsa_suppressed() { return "Network LSA installation suppressed."; }
+std::string network_lsa_suppressed() { return "the network advertisement was not installed"; }
 
 std::string lsa_flushed(std::int32_t seq, std::string_view area) {
-    return std::format("Flushing LSA ({}) out of area ({})", seq, area);
+    return std::format("advertisement seq {} is withdrawn from area {}", seq, area);
 }
 
 std::string lsa_flooded(std::int32_t seq, std::string_view intf, std::string_view router) {
-    return std::format("LSA ({}) flooded on interface {} on router {}", seq, intf, router);
+    return std::format("router {} sends advertisement seq {} out of interface {}", router, seq, intf);
 }
 
 std::string lsa_retransmitted(std::string_view node, std::string_view intf, std::int32_t seq, std::string_view nbr) {
-    return std::format("Node {} on Interface {} retransmits LSA ({}) to neighbor {}", node, intf, seq, nbr);
+    return std::format("node {} resends advertisement seq {} to neighbour {} over interface {}", node, seq, nbr,
+                       intf);
 }
 
 std::string lsa_acknowledged(std::int32_t seq, std::string_view orig, std::string_view nbr) {
-    return std::format("LSA ({}) originated by router {}, is acknowledged by neighbor {}", seq, orig, nbr);
+    return std::format("neighbour {} has acknowledged advertisement seq {}, originated by router {}", nbr, seq,
+                       orig);
 }
 
 std::string unicast_message_sent(std::string_view type, std::string_view nbr, std::string_view intf) {
-    return std::format("Unicast {} message sent to neighbor {} on interface {}", type, nbr, intf);
+    return std::format("a {} message was unicast to neighbour {} over interface {}", type, nbr, intf);
 }
 
 std::string hello_successive_unicasts(std::size_t n, std::string_view intf) {
-    return std::format("Hello message sent as successive unicasts to {} neighbors on interface {}", n, intf);
+    return std::format("the Hello of interface {} went out as {} separate unicasts", intf, n);
 }
 
 std::string spf_calculation(std::string_view router, std::string_view area) {
-    return std::format("Performing SPF calculation for router {}, area {}", router, area);
+    return std::format("router {} recomputes the shortest-path tree of area {}", router, area);
 }
 
-std::string ospf_starting() { return "OSPF now Starting ..."; }
+std::string ospf_starting() { return "OSPF begins operating on this node"; }
 
-std::string start_time_set(double t) { return std::format("Setting the OSPF start time on this node to {}", t); }
+std::string start_time_set(double t) { return std::format("this node will start OSPF at {} s", t); }
 
-std::string not_yet_active() { return "OSPF not yet active. Dropping received OSPF packet."; }
+std::string not_yet_active() {
+    return "an OSPF packet arrived before this node started OSPF, and is discarded";
+}
 
 std::string invalid_interface_state_event(InterfaceEvent e, InterfaceState s, std::string_view addr) {
-    return std::format("Invalid state/event combination: Event {} received in state {} in interface {}.",
-                       to_string(e), to_string(s), addr);
+    return std::format("interface {}: event {} has no meaning in state {}, and is ignored", addr, to_string(e),
+                       to_string(s));
 }
 
 std::string invalid_neighbor_state_event(NeighborEvent e, NeighborState s, std::string_view id) {
-    return std::format("Invalid state/event combination: Event {} received in state {} in neighbor {}", to_string(e),
-                       to_string(s), id);
+    return std::format("neighbour {}: event {} has no meaning in state {}, and is ignored", id, to_string(e),
+                       to_string(s));
 }
 
-std::string hello_inconsistent_header() { return "Hello packet received with inconsistent header. Packet will be dropped"; }
+std::string hello_inconsistent_header() {
+    return "Hello discarded: its header does not match the receiving interface";
+}
 
 std::string hello_inconsistent_mask(std::string_view got, std::string_view mine) {
-    return std::format("Hello packet received with inconsistent network mask: {} received on interface mask {}", got,
-                       mine);
+    return std::format("Hello discarded: it carries network mask {} while this interface uses {}", got, mine);
 }
 
 std::string hello_inconsistent_address(std::string_view got, std::string_view mine) {
-    return std::format("Hello packet received with inconsistent network address: {} of source mismatch with {}", got,
-                       mine);
+    return std::format("Hello discarded: its source {} is not on this interface's network {}", got, mine);
 }
 
 std::string hello_inconsistent_hello_interval(double got, double mine) {
-    return std::format("Hello packet received with inconsistent hello interval: {} received on interface with {}",
+    return std::format("Hello discarded: it advertises a hello interval of {} s against this interface's {} s",
                        got, mine);
 }
 
 std::string hello_inconsistent_dead_interval(double got, double mine) {
-    return std::format("Hello packet received with inconsistent dead interval: {} received on interface with {}", got,
+    return std::format("Hello discarded: it advertises a dead interval of {} s against this interface's {} s", got,
                        mine);
 }
 
 std::string hello_inconsistent_ext_capability() {
-    return "Hello packet received with inconsistent ExternalRoutingCapability for area.";
+    return "Hello discarded: its E bit disagrees with this area's external-routing setting";
+}
+
+std::string hello_lls_on_non_manet() {
+    return "Hello discarded: it carries the L bit but the receiving interface is not a MANET interface";
+}
+
+std::string hello_lls_missing_on_manet() {
+    return "Hello discarded: it carries no L bit although the receiving interface is a MANET interface";
 }
 
 std::string dd_inconsistent_header() {
-    return "Database Description packet received with inconsistent header. Packet will be dropped";
+    return "Database Description discarded: its header does not match the receiving interface";
 }
 
 std::string dd_neighbor_not_found(std::string_view intf) {
-    return std::format("Unable to find neighbor for Database Description received on interface {}", intf);
+    return std::format("Database Description discarded: no neighbour of interface {} owns it", intf);
 }
 
 std::string lsr_inconsistent_header() {
-    return "Link State Request packet received with inconsistent header. Packet will be dropped";
+    return "Link State Request discarded: its header does not match the receiving interface";
 }
 
 std::string lsu_inconsistent_header() {
-    return "Link State Update packet received with inconsistent header. Packet will be dropped";
+    return "Link State Update discarded: its header does not match the receiving interface";
 }
 
 std::string lsack_inconsistent_header() {
-    // The reference model spells this one "Acknowledgment" and every statistic name
-    // "Acknowledgement"; both spellings are reproduced deliberately (spec 15.3).
-    return "Link State Acknowledgment packet received with inconsistent header. Packet will be dropped";
+    return "Link State Acknowledgement discarded: its header does not match the receiving interface";
 }
 
-std::string invalid_lsa_type() { return "Invalid LSA type found."; }
+std::string invalid_lsa_type() {
+    return "advertisement skipped: its type is outside the five types OSPFv2 defines";
+}
+
+std::string unknown_lsa_type_in_dd() {
+    return "a Database Description listed an advertisement whose type is outside the five types OSPFv2 defines";
+}
+
+std::string self_orig_unknown_type() {
+    return "one of our own advertisements came back with a type this model does not know";
+}
 
 std::string lsa_older_than_database(std::int32_t seq, std::string_view intf) {
-    return std::format("Received LSA ({}) on interface {} that is older than database instance.", seq, intf);
+    return std::format("advertisement seq {} from interface {} is staler than the instance already in the "
+                       "database",
+                       seq, intf);
 }
 
 std::string pkt_header_mismatch(std::string_view rcv_intf, std::string_view src) {
-    return std::format("OSPF packet with an inconsistent header received on interface {} from {}", rcv_intf, src);
+    return std::format("an OSPF packet from {} does not agree with receiving interface {}, and is discarded",
+                       rcv_intf, src);
 }
 
 std::string router_id_invalid() { return "No router id could be assigned to this node; its interfaces are ignored."; }
@@ -261,7 +292,7 @@ std::string nssa_refused(std::string_view area) {
                        area);
 }
 
-std::string too_many_parameters() { return "OSPF has none or too many parameters."; }
+std::string too_many_parameters() { return "The OSPF Parameters attribute must hold exactly one row."; }
 
 }  // namespace msg
 

@@ -90,11 +90,11 @@ void hello_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address rcv_
     // The LLS / MANET gate of spec 6.17.
     if ((fields->options & msg_option::kLls) != 0) {
         if (intf_ptr != nullptr && intf_ptr->interface_type != InterfaceType::Manet) {
-            ospf_warn(md, "hello_lls", "Packet with L bit received on non-MANET interface. Dropping it");
+            ospf_warn(md, "hello_lls", msg::hello_lls_on_non_manet());
             return;
         }
     } else if (intf_ptr != nullptr && intf_ptr->interface_type == InterfaceType::Manet) {
-        ospf_warn(md, "hello_lls", "Packet without L bit received on MANET interface. Dropping it");
+        ospf_warn(md, "hello_lls", msg::hello_lls_missing_on_manet());
         return;
     }
     if (intf_ptr == nullptr) {
@@ -338,7 +338,7 @@ void dbase_desc_message_rcvd(OspfRouter& router, packet::Packet& pk, Ipv4Address
     OspfArea* area = intf.parent_area;
     for (const LsaHeader& h : fields->headers) {
         if (!lsa_type_valid_v2(static_cast<int>(h.type))) {
-            (void)op_sim_error(OPC_SIM_ERROR_ABORT, "Received unknown LS type in Database Description.", "");
+            (void)op_sim_error(OPC_SIM_ERROR_ABORT, msg::unknown_lsa_type_in_dd(), "");
             return;
         }
         LsaRef db = lsa_lookup(router, area, h.type, h.link_state_id, h.router_id);

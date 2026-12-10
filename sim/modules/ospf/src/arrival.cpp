@@ -74,7 +74,7 @@ void lsa_self_orig_rcvd(OspfRouter& router, OspfArea& area, OspfInterface& intf,
         case LsaType::NetworkLinks: (void)interface_network_links_originate(intf, flood, true); break;
         default:
             // Only types 1 and 2 are re-originated (spec 8.13).
-            ospf_warn(md, "self_orig_unknown_type", "Received self-originated advertisement of unknown type");
+            ospf_warn(md, "self_orig_unknown_type", msg::self_orig_unknown_type());
             return;
     }
     if (flood.empty()) return;

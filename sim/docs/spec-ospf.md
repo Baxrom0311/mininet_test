@@ -155,7 +155,7 @@ At `OPC_INTRPT_BEGSIM`, in the `Init` enter executive, `ospf_v2`: **VERIFIED** `
 - registers the global statistics (§14) once per simulation, guarded by a global
   `OspfI_Global_Init` flag;
 - initialises the notification-log handles and all the support packages;
-- reads the simulation attribute `IP Routing Table Export/Import` once (cached in
+- reads `IP Routing Table Export/Import` (a simulation attribute) once, caching it in
   `routing_table_import_export_flag`);
 - registers the convergence statistics under `OmsC_Protocol_OSPF` with the local names
   `OSPF.Router Convergence Duration`, `OSPF.Router Convergence Activity` and the parent (global)
@@ -666,7 +666,7 @@ Two facts to carry over exactly:
 |---|---|
 | `Virtual_Link` | **unicast** to `interface.neighbor_interface_addr` |
 | `Pt_To_Pt`, `Broadcast`, `MANET` | `224.0.0.5` (AllSPFRouters), with `multicast_major_port` and `out_intf_index` set to the interface index |
-| `Non_Broadcast`, `Pt_To_Multi_Pt` | **successive unicasts**: one `op_pk_copy` of the Hello per neighbour on the interface's neighbour list, each sent through `ospf_neighbor_message_send(..., rxmt_message = false)`, and the original packet destroyed. The trace line is `Hello message sent as successive unicasts to <n> neighbors on interface <addr>` |
+| `Non_Broadcast`, `Pt_To_Multi_Pt` | **successive unicasts**: one `op_pk_copy` of the Hello per neighbour on the interface's neighbour list, each sent through `ospf_neighbor_message_send(..., rxmt_message = false)`, and the original packet destroyed. One `ospf_message_hello` trace line reports how many unicasts went out of which interface (`msg::hello_successive_unicasts`) |
 
 Note that a broadcast interface sends its **Hello** to `224.0.0.5` whatever its state, while its
 LS Updates and LS Acks go to `224.0.0.6` when it is `DR Other` (§8.15). Note also that the NBMA
@@ -746,7 +746,7 @@ dr_elect():
         best_backup := (self_id, self_addr, self_ifnum)
     else:
         best_declares := (cand.router_id == cand.backup_dr_id)
-        if best_declares == self_declares:      # neither or both declare themselves
+        if best_declares == self_declares:      # the two agree: both claim it, or neither does
             best_backup := better_of_by(prio, then int(router_id))  of {self, cand}
         else:
             best_backup := (self_declares and self_prio > 0) ? self : cand
@@ -866,8 +866,8 @@ if cost == OSPFC_COST_AUTO_CALCULATE (-1):
 applied **only on the auto path** — an explicitly configured `Cost` is used as given and is not
 clamped. **VERIFIED** `[intf.c]`.
 
-A warning is raised (recoverable simulation error) when the IP interface is unnumbered but the OSPF
-interface type is not point-to-point. **VERIFIED** `[intf.c]`.
+A warning is raised (recoverable simulation error) for an unnumbered IP interface whose OSPF
+interface type is anything other than `Pt_To_Pt`. **VERIFIED** `[intf.c]`.
 
 ### 5.12 Other interface state initialised at `Init`
 
@@ -1339,11 +1339,11 @@ fields := packet's "fields" structure
 intf   := header_check(fields, receiving address)
 # --- LLS / MANET gate ---
 if fields.options has LLS:
-    if the dynamic field at index 3 is absent: warn "Packet received with L bit does not have HSN TLV"; drop
-    if intf != nil and intf is not MANET:     warn "Packet with L bit received on non-MANET interface. Dropping it"; drop
+    if the dynamic field at index 3 is absent: warn (the L bit is set but the HSN TLV is missing); drop
+    if intf != nil and intf is not MANET:     warn name `hello_lls` (L bit on a non-MANET interface); drop
 else:
-    if intf != nil and intf is MANET:         warn "Packet without L bit received on MANET interface. Dropping it"; drop
-if intf == nil: warn "Hello packet received with inconsistent header. ..."; drop
+    if intf != nil and intf is MANET:         warn name `hello_lls` (no L bit on a MANET interface); drop
+if intf == nil: warn name `hello_inconsistent_header`; drop
 
 # --- consistency checks, each dropping the packet with its own warning (§15.4) ---
 if the interface is numbered and v2 and its type is neither Pt_To_Pt nor Virtual_Link:
@@ -1478,7 +1478,7 @@ if nbr.state in {Loading, Full}:
 
 # ---------- process the carried LSA headers ----------
 for each header in the packet's LSA_header_list (removed from the head, in order):
-    if v2 and type outside 1..5: FATAL "Received unknown LS type in Database Description."
+    if v2 and type outside 1..5: FATAL (a Database Description listed an unknown LSA type)
     db := lookup(area, intf, header.link_state_id, header.router_id, header.type)
     if db == nil or compare(header, db.header) == +1:                   # we need this LSA
         remove and destroy the first matching header (same link_state_id, router_id, type)
@@ -2138,8 +2138,7 @@ if compare(lsa, db) == +1:
     switch lsa.type:
         Router_Links:   originate the area's router-LSA, flood it into the area
         Network_Links:  originate this interface's network-LSA, flood it into the area
-        anything else:  warn "Received self-originated advertisement of unknown type"
-                        and do NOTHING
+        anything else:  warn name `self_orig_unknown_type` and do NOTHING
 ```
 
 Only types 1 and 2 are re-originated. A self-originated **type 3, 4 or 5** LSA that comes back
@@ -2328,8 +2327,8 @@ ABR and ASBR), `dest_prefix`, `area_id`, `path_type`
 `OspfT_Rte_Path`: `next_hop`, `adv_router`, `link_name` (an MPLS LSP name when the path is an IGP
 shortcut), `out_intf_index`.
 
-**The two-version trick.** Every route entry keeps a *current* version and a *new* version
-(`new_rte_entry_ptr`). An SPF run writes the new version only; afterwards
+**The two-version trick.** Each route entry holds two instances of itself: the one in force and
+the one an SPF run is building (`new_rte_entry_ptr`). An SPF run writes the second only; afterwards
 `ospf_rte_ptree_and_ip_rte_update` "corroborates" the new version against the current one and
 pushes only the **difference** into the IP forwarding table, then resets the new version to nil.
 That is how OPNET makes route installation incremental. **VERIFIED** `[rte.ex]`
@@ -2410,7 +2409,7 @@ Three points:
 
 ```
 for each edge:
-    if the SOURCE vertex is a Router:
+    when the edge leaves a Router vertex:
         weight := (double) link_entry.link_cost          # from the router-LSA link entry
         (0.0 when the edge has no link entry as client state)
     else:
@@ -3248,7 +3247,7 @@ in our own words. **VERIFIED** `[log.h] [log.ex]`.
 | `ospfnl_pttopt_rtrlinks_adv_missing(adv_rtr_id, adv_rtr_intf_addr, missing_vertex_rtr_id)` | the Dijkstra graph wants a router-LSA that is not in the database, for a point-to-point/multipoint link | the topology database is missing a router-LSA; names the advertising router, its interface address and the router whose LSA is missing; says routes will be absent and suggests the data-link technology (ATM, Frame Relay) is misconfigured |
 | `ospfnl_netlinks_adv_missing(adv_rtr_id, adv_rtr_intf_addr, missing_vertex_rtr_intf_addr)` | the same for a missing network-LSA of a transit network | as above, for the transit network |
 | `ospfnl_sim_eff_enabled()` | at init when simulation efficiency is on | explains that Hellos and timers stop after the stop time and how to turn it off |
-| `ospfnl_sim_terminate()` | a fatal model error | "an error has been detected by the OSPF model", points at the simulation log |
+| `ospfnl_sim_terminate()` | a fatal model error | says the OSPF model detected an error and points the reader at the simulation log |
 | `ospf_router_id_invalid_log_write()` | no router id could be assigned | no router id for this node; its interfaces are ignored |
 | `ospfnl_intf_area_id_invalid_log_write(intf_name)` | an interface's `Area ID` cannot be parsed | names the interface |
 | `ospfnl_summary_area_id_invalid_log_write(area_id_str)` | an `Area Summarization` row names an unknown area | names the area id |
@@ -3265,15 +3264,21 @@ in our own words. **VERIFIED** `[log.h] [log.ex]`.
 
 ### 15.3 Simulation errors (not log entries)
 
-- **Abort**, with these exact texts: `OSPF has none or too many parameters.` (`OSPF Parameters` has
-  anything other than one row); `Trying to create LSA of unknown or unsupported type (<n>)`
-  (`ospf_lsa_create`); `Trying to add a Link State Advertisement to a non-Link State Update
-  message.`; `Received unknown LS type in Database Description.` (a DD header outside types 1–5);
-  `Hello count exceeded 2HopRefresh` / `Simulation terminating` (MANET).
-  **VERIFIED** `[v2.c] [lsa.ex] [msg.ex] [proc.c]`.
+The reference model raises these through `ospf_warn_error` / `ospf_fatal_error` `[err.ex]`. Its own
+sentences are its expression, not its interface, so they are not reproduced here or in the code
+(sim/CONTRACT.md); what is reproduced is **when** each one fires and whether it aborts. The
+reference wording stays in the untracked `docs/opnet-study` notes.
+
+- **Abort**, on: an `OSPF Parameters` attribute that does not hold exactly one row (`[v2.c]`);
+  an attempt to create an LSA of an unknown or unsupported type, with the type number
+  (`ospf_lsa_create`, `[lsa.ex]`); an attempt to add an LSA to a message that is not an LS Update
+  (`[msg.ex]`); a Database Description that lists an LSA type outside 1–5 (`[proc.c]`); and, on
+  MANET, a Hello count past 2HopRefresh. **VERIFIED** `[v2.c] [lsa.ex] [msg.ex] [proc.c]`.
 - **Recoverable**: an unnumbered IP interface whose OSPF type is not point-to-point.
   **VERIFIED** `[intf.c]`.
-- `ospf_warn_error(msg)` / `ospf_fatal_error(msg)` from `[err.ex]` wrap these.
+
+Our port's own texts live in `msg::` (`log.cpp`); `op_sim_error` carries `msg::unknown_lsa_type_in_dd()`
+and `msg::too_many_parameters()`.
 
 ### 15.4 Trace tags
 
@@ -3292,51 +3297,50 @@ MANET-only `ospf_adjacency`. That is the complete set produced by
 `grep -oh 'op_prg_odb_ltrace_active *("[^"]*"' ospf/*.c | sort -u` — 39 tags, of which
 `ospf_interface_MDR` and `ospf_manet_hello_send` are MANET-only.
 
-The trace lines whose exact wording matters because a test may match on them (all **VERIFIED** at
-the cited site, paraphrased here only in punctuation):
+**The tag is the interface; the sentence is not.** The reference model's trace and warning
+sentences are its own expression and are therefore neither quoted here nor reproduced in the code
+(sim/CONTRACT.md); the table below says, in our words, what each line reports, and names the
+`msg::` function that writes our wording. A test asserts the tag, the writer name and the
+recorded count — never the prose.
 
-| tag | line |
-|---|---|
-| `ospf_state` | `Interface (<addr>) changed states from (<old>) to (<new>)` — `[intf.c]` |
-| `ospf_state` | `Neighbor (<id>) changed states from (<old>) to (<new>) with event <event>` — `[nbr.c]` |
-| `ospf_lsa` | `LSA (<seq>) of type <n> received on interface <addr> from neighbor <id> originated by router <id>` — `[lsa.ex]` |
-| `ospf_lsa` | `Received self-originated LSA on interface <addr>` — `[lsa.ex]` |
-| `ospf_lsa` | `Router <id> originates network LSA (<seq>) for network <addr>` / `... (NIL) ...` / `Network LSA installation suppressed.` — `[intf.ex]` |
-| `ospf_flush` | `Flushing LSA (<seq>) out of area (<area id>)` — `[lsa.ex]` |
-| `ospf_flood` | `LSA (<seq>) flooded on interface <addr> on router <id>` — `[area.ex]`. Note the tag is `ospf_flood`, **not** `ospf_flush`, and that the `sprintf` sits inside the per-LSA loop while the print sits after it, so only the **last** LSA of each packet is actually traced |
-| `ospf_event` | `On interface <addr> in state <state> invoked event <event>` — `[intf.ex]`, written by `ospf_interface_invoke` before dispatch (§5.13) |
-| `ospf_event` | `On neighbor <id> in state <state>, invoked event <event>` — `[nbr.ex]`, written by `ospf_neighbor_invoke` before dispatch (§6.22) |
-| `ospf_lsa_rxmt` | `Node <name> on Interface <addr> retransmits LSA (<seq>) to neighbor <id>` — `[nbr.ex]` |
-| `ospf_message_ls_ack` | `LSA (<seq>) originated by router <id>, is acknowledged by neighbor <id>` — `[proc.c]` |
-| `ospf_message_send` | `Unicast <type> message sent to neighbor <addr> on interface <addr>` — `[nbr.ex]` |
-| `ospf_rte_table` | `Performing SPF calculation for router <id>, area <id>` — `[rte.ex]` |
-| `ospf_start` | `OSPF now Starting ...` and `Setting the OSPF start time on this node to <t>` — `[proc.c]` |
-| `ospf_message` | `OSPF not yet active. Dropping received OSPF packet.` — `[proc.c]` and the root-process equivalent in `[v2.c]` |
+| tag | what the line reports | our writer |
+|---|---|---|
+| `ospf_state` | an interface's operational state moved from one state to another — `[intf.c]`, inside the trigger condition (§5.10) | `msg::interface_state_change` |
+| `ospf_state` | a neighbour's state moved, and which event drove it — `[nbr.c]`, unconditional | `msg::neighbor_state_change` |
+| `ospf_lsa` | an advertisement arrived: its sequence number, type, receiving interface, sending neighbour and originating router — `[lsa.ex]` | `msg::lsa_received` |
+| `ospf_lsa` | an advertisement this router originated came back on an interface — `[lsa.ex]` | `msg::self_originated_received` |
+| `ospf_lsa` | the DR builds a network-LSA for a segment, with its sequence number; or the installation was suppressed — `[intf.ex]` | `msg::network_lsa_originated`, `msg::network_lsa_suppressed` |
+| `ospf_flush` | an advertisement is being withdrawn from an area — `[lsa.ex]` | `msg::lsa_flushed` |
+| `ospf_flood` | an advertisement left an interface of a router — `[area.ex]`. Note the tag is `ospf_flood`, **not** `ospf_flush`, and that in the reference the `sprintf` sits inside the per-LSA loop while the print sits after it, so only the **last** LSA of each packet is actually traced | `msg::lsa_flooded` |
+| `ospf_event` | an interface was invoked with an event while in a state — `[intf.ex]`, written by `ospf_interface_invoke` before dispatch (§5.13) | `msg::interface_event` |
+| `ospf_event` | a neighbour was invoked with an event while in a state — `[nbr.ex]`, written by `ospf_neighbor_invoke` before dispatch (§6.22) | `msg::neighbor_event` |
+| `ospf_lsa_rxmt` | a node resent an advertisement to a neighbour over an interface — `[nbr.ex]` | `msg::lsa_retransmitted` |
+| `ospf_message_ls_ack` | a neighbour acknowledged an advertisement, naming its originator — `[proc.c]` | `msg::lsa_acknowledged` |
+| `ospf_message_send` | a message of a given type was unicast to a neighbour over an interface — `[nbr.ex]` | `msg::unicast_message_sent` |
+| `ospf_rte_table` | a router recomputes the shortest-path tree of one area — `[rte.ex]` | `msg::spf_calculation` |
+| `ospf_start` | OSPF begins operating on the node, and at which start time — `[proc.c]` | `msg::ospf_starting`, `msg::start_time_set` |
+| `ospf_message` | an OSPF packet arrived before this node started OSPF and was discarded — `[proc.c]` and the root-process equivalent in `[v2.c]` | `msg::not_yet_active` |
 
-Warning texts produced by `ospf_warn_error` that are observable through the Protocol log
-(**VERIFIED** `[proc.c] [lsa.ex]`):
+The warning entries `ospf_warn_error` produces, which are observable through the Protocol log
+(**VERIFIED** `[proc.c] [lsa.ex]`), report:
 
-- `Hello packet received with inconsistent header. Packet will be dropped`
-- `Hello packet received with inconsistent network mask: <a> received on interface mask <b>`
-- `Hello packet received with inconsistent network address: <a> of source mismatch with <b>`
-- `Hello packet received with inconsistent hello interval: <a> received on interface with <b>`
-- `Hello packet received with inconsistent dead interval: <a> received on interface with <b>`
-- `Hello packet received with inconsistent ExternalRoutingCapability for area. ...`
-- `Database Description packet received with inconsistent header. Packet will be dropped`
-- `Unable to find neighbor for Database Description received on interface <addr>`
-- `Link State Request packet received with inconsistent header. Packet will be dropped`
-- `Link State Update packet received with inconsistent header. Packet will be dropped`
-- `Link State Acknowledgment packet received with inconsistent header. Packet will be dropped`
-  (note the American spelling of "Acknowledgment" here and the British-style
-  "Acknowledgement" in every statistic name)
-- `Invalid state/event combination: Event <e> received in state <s> in interface <addr>.` and
-  `Invalid state/event combination: Event <e> received in state <s> in neighbor <id>` — the
-  dispatch tables' `undef_handler` cells (§5.13, §6.22)
-- `Invalid LSA type found.`
-- `Received LSA (<seq>) on interface <addr> that is older than database instance.`
-- `Trying to add Link State Advertisement of unknown type to message.`
-- `Trying to determine size of an LSA of undetermined type`
-- `Packet received with L bit does not have HSN TLV` / `Packet with L bit received on non-MANET interface. Dropping it` / `Packet without L bit received on MANET interface. Dropping it`
+| writer name | what it reports | our writer |
+|---|---|---|
+| `hello_inconsistent_header` | a Hello whose header does not match the receiving interface; dropped | `msg::hello_inconsistent_header` |
+| `hello_inconsistent_mask` | a Hello whose network mask differs from the interface's, with both values | `msg::hello_inconsistent_mask` |
+| `hello_inconsistent_address` | a Hello whose source address is not on the interface's network, with both values | `msg::hello_inconsistent_address` |
+| `hello_inconsistent_hello_interval` | a Hello whose hello interval differs, with both values | `msg::hello_inconsistent_hello_interval` |
+| `hello_inconsistent_dead_interval` | a Hello whose dead interval differs, with both values | `msg::hello_inconsistent_dead_interval` |
+| `hello_inconsistent_ext_capability` | a Hello whose E bit disagrees with the area's external-routing setting | `msg::hello_inconsistent_ext_capability` |
+| `hello_lls` | a Hello with the L bit on a non-MANET interface, or without it on a MANET interface; dropped | `msg::hello_lls_on_non_manet`, `msg::hello_lls_missing_on_manet` |
+| `dd_inconsistent_header` | a Database Description whose header does not match the receiving interface; dropped | `msg::dd_inconsistent_header` |
+| `dd_neighbor_not_found` | a Database Description for which no neighbour of the interface could be found | `msg::dd_neighbor_not_found` |
+| `lsr_inconsistent_header` / `lsu_inconsistent_header` / `lsack_inconsistent_header` | the same header mismatch for LS Request, LS Update and LS Acknowledgement. The reference spells the acknowledgement message's own word with the American "-gment" and every statistic name with "-gement"; only the **statistic** spelling is an interface and it is reproduced exactly (§14) | `msg::lsr_inconsistent_header`, `msg::lsu_inconsistent_header`, `msg::lsack_inconsistent_header` |
+| `invalid_state_event` | the dispatch tables' `undef_handler` cells: an event with no meaning in the current interface or neighbour state (§5.13, §6.22) | `msg::invalid_interface_state_event`, `msg::invalid_neighbor_state_event` |
+| `invalid_lsa_type` | an advertisement whose type is outside the five OSPFv2 types, skipped (§8.12) | `msg::invalid_lsa_type` |
+| `lsa_older_than_database` | an arriving advertisement staler than the database instance, with its sequence number and the receiving interface | `msg::lsa_older_than_database` |
+| `self_orig_unknown_type` | a self-originated advertisement of a type the model does not know (§8.13) | `msg::self_orig_unknown_type` |
+| — | the reference also warns about adding an LSA of unknown type to a message, and about sizing an LSA of undetermined type; both are unreachable here because `lsa.hpp` has no untyped LSA | — |
 
 ---
 
