@@ -437,9 +437,12 @@ finding and no implied reverse direction.
 
 Nothing is guessed. An unknown directive, an unknown key, a key given twice, an unknown name, a
 port out of range, a duplicate VPI/VCI, a bad value or a missing required key is an error naming
-the line it is on. Forty-four of those messages are pinned by a test together with the line
-number they report, and a forty-fifth in the continuation test, which checks that a continued
-directive reports the line it began on rather than the line it ended on.
+the line it is on. Fifty-five of those messages are pinned by a test together with the line
+number they report, and a fifty-sixth in the continuation test, which checks that a continued
+directive reports the line it began on rather than the line it ended on. A negative value, an
+infinity and a NaN are refused everywhere a number is read, because each of them would reach a
+narrowing cast or `SimTime::from_seconds` as undefined behaviour rather than as a wrong answer;
+only a source's `stop` may be negative, where -1 is the source model's "Infinity".
 
 A scenario in this form was checked against the equivalent C++: the same 503 PDUs, 1006 cells and
 zero loss, and bit-identical results under one, two and four partitions crossed with one and four
@@ -464,7 +467,7 @@ partitions never changes which node is which.
 ## 14. Measured numbers in this document, and what measured them
 
 Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 15 and Clang at
-`-O0` with ASan and UBSan on, and the whole module is 73 test cases and 3366 assertions:
+`-O0` with ASan and UBSan on, and the whole module is 73 test cases and 3399 assertions:
 
 | Figure | Where |
 |---|---|

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include <cstdio>
 #include <format>
 #include <set>
@@ -144,7 +145,17 @@ private:
     }
 
     // ---- scalars ------------------------------------------------------------------------------
+    // `signed_number` is the only parser that admits a negative value, and only `start` and
+    // `stop` use it (a stop time of -1 is the source model's "Infinity"). Everything else goes
+    // through `number`, which refuses a negative, an infinity and a NaN - every one of which
+    // would otherwise reach a narrowing cast or SimTime::from_seconds as undefined behaviour.
     static std::optional<double> number(std::string_view t) {
+        auto v = signed_number(t);
+        if (!v || *v < 0) return std::nullopt;
+        return v;
+    }
+
+    static std::optional<double> signed_number(std::string_view t) {
         if (t.empty()) return std::nullopt;
         // A single-letter multiplier, so a rate can be written 155.52M.
         double mult = 1.0;
@@ -161,6 +172,7 @@ private:
         const char* last = t.data() + t.size();
         const auto r = std::from_chars(first, last, v);
         if (r.ec != std::errc{} || r.ptr != last) return std::nullopt;
+        if (!std::isfinite(v)) return std::nullopt;
         return v * mult;
     }
 
@@ -274,7 +286,8 @@ private:
     // ---- directives ---------------------------------------------------------------------------
     std::expected<void, ScenarioError> run_parameter(const Line& l, const std::vector<std::string>& w) {
         if (w.size() != 2) return err(l, std::format("\"{}\" takes exactly one value", w[0]));
-        auto v = number(w[1]);
+        // Signed here so that a negative value gets its own message rather than "not a number".
+        auto v = signed_number(w[1]);
         if (!v) return err(l, std::format("\"{}\" is not a number", w[1]));
         if (w[0] == "seed") {
             if (*v < 0) return err(l, "seed must not be negative");
@@ -544,7 +557,8 @@ private:
         if (*size == 0) return err(l, "size must be at least one bit");
         double start = 0.0, stop = -1.0;
         if (auto e = opt(l, *k, "start", start, number, "a time in seconds"); !e) return e;
-        if (auto e = opt(l, *k, "stop", stop, number, "a time in seconds"); !e) return e;
+        // The source model reads -1 as "Infinity", so a stop time alone may be negative.
+        if (auto e = opt(l, *k, "stop", stop, signed_number, "a time in seconds"); !e) return e;
         if (auto e = no_leftovers(l, *k); !e) return e;
 
         // The VC a source feeds becomes that host's default, which is what makes a source on a

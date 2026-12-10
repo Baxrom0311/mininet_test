@@ -222,6 +222,20 @@ TEST_CASE("every way of writing a scenario wrong is reported, with its line") {
         {"link a:0 b:0 delay=soon\n", 1, "no switch or host called \"a\""},
         {"host h\nswitch sw ports=2\nlink h:0 sw:0 delay=5fortnights\n", 3,
          "delay=\"5fortnights\" is not a time"},
+        // A negative or non-finite value never reaches a narrowing cast or SimTime, because
+        // every one of those would be undefined behaviour rather than a wrong answer.
+        {"switch sw ports=2 buffer=-5\n", 1, "buffer=\"-5\" is not a number of cells"},
+        {"switch sw ports=2 rate=-1M\n", 1, "rate=\"-1M\" is not a rate in bits/s"},
+        {"switch sw ports=2 rate=inf\n", 1, "rate=\"inf\" is not a rate in bits/s"},
+        {"switch sw ports=2 rate=nan\n", 1, "rate=\"nan\" is not a rate in bits/s"},
+        {"switch sw ports=-1\n", 1, "ports=\"-1\" is not a non-negative number"},
+        {"host h\nvc v host=h vpi=1 vci=40 weight=-2\n", 2, "weight=\"-2\" is not a number"},
+        {"host h\nvc v host=h vpi=1 vci=40 cdvt=-0.5\n", 2, "cdvt=\"-0.5\" is not a time in seconds"},
+        {"host h\nswitch sw ports=2\nlink h:0 sw:0 delay=-1ms\n", 3, "delay=\"-1ms\" is not a time"},
+        {"duration inf\n", 1, "\"inf\" is not a number"},
+        {"seed -1\n", 1, "seed must not be negative"},
+        {"host h\nvc v host=h vpi=1 vci=40\nsource h vc=v interarrival=inf size=100\n", 3,
+         "interarrival=\"inf\" is not a positive time"},
     };
     for (const Case& c : cases) {
         clear_atm_setups();
