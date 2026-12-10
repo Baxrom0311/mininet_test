@@ -514,6 +514,10 @@ struct ResvState {
     // same as `resv_interface` only on a node with a global label space.
     std::int32_t label_iface = kNoOutgoingInterface;
     std::uint32_t lsp_label = 0;
+    // True when THIS node allocated `lsp_label` out of its own label space, i.e. on a transit
+    // LSR. At the head end `lsp_label` is the label the downstream hop handed us and at the
+    // egress it is the null label, and neither may be given back here.
+    bool owns_label = false;
     SimTime exp_time{};
     // True when this node's admission control actually took the bandwidth for this state. The
     // egress answers a session without reserving anything, so a release must not guess from the

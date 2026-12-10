@@ -448,7 +448,9 @@ void Rsvp::path_tear_send(const PathState& ps) {
     f.sender_descrs = {d};
     f.sender_nd_objid = module().node();
     for (const auto& [iface, next_hop] : ps.out_intf_list) {
-        f.hop = ps.previous_hop;
+        // The hop object names the sender on the interface the message leaves by (section 15.7).
+        const LdpLink* out = link_of_iface(iface);
+        f.hop = out != nullptr ? out->local_addr : ps.previous_hop;
         msg_send(r::MessageType::RsvpC_Path_Tear, f, iface, next_hop);
     }
 }
@@ -456,7 +458,8 @@ void Rsvp::path_tear_send(const PathState& ps) {
 void Rsvp::resv_tear_send(const ResvState& rs, std::int32_t iface, netaddr::Ipv4Address next_hop) {
     r::MessageFields f;
     f.session = rs.session;
-    f.hop = next_hop;
+    const LdpLink* out = link_of_iface(iface);
+    f.hop = out != nullptr ? out->local_addr : next_hop;
     f.style = rs.style;
     r::SenderDescr d;
     d.traff_spec = rs.flowspec;
@@ -470,10 +473,11 @@ void Rsvp::release_reservation(const ResvState& rs) {
     if (nd_ == nullptr) return;
     // 1. The bandwidth, on the interface the Resv arrived on -- which is where it was taken.
     if (rs.reserved && rs.flowspec.bucket_rate > 0) nd_->te.free(rs.resv_interface, rs.flowspec.bucket_rate);
-    // 2. The label this node handed the upstream hop, and its ILM binding. The egress answers
-    //    with the null label and allocates nothing, so there is nothing to give back there.
+    // 2. The label this node handed the upstream hop, and its ILM binding -- only if this node
+    //    allocated it. The head end's state carries the label its DOWNSTREAM hop handed it, out
+    //    of that node's label space, and the egress allocates nothing at all.
     const auto label = static_cast<std::int32_t>(rs.lsp_label);
-    if (label > MPLSC_MAX_RESERVED_LABEL) {
+    if (rs.owns_label && label > MPLSC_MAX_RESERVED_LABEL) {
         LabelSpace& ls = nd_->spaces.handle_get(rs.label_iface >= 0 ? rs.label_iface : 0);
         if (LabelInfo* ilm = ls.ilm_entry(label)) {
             for (const NhlfeInfo& b : ilm->nhlfes) {
@@ -892,6 +896,7 @@ void Rsvp::act_process_resv_msg() {
         rs.flowspec = ps.tspec;
         rs.flowspec.lsp_label = my_label;
         rs.lsp_label = my_label;
+        rs.owns_label = true;
         rs.next_hop = ps.previous_hop;
         // The interface the Resv arrived on, which is where the bandwidth was taken and
         // therefore where it has to be given back. Not the interface the Path came in on.
@@ -1023,10 +1028,13 @@ void Rsvp::act_process_tear_msg() {
         // and release what the matching reservation state holds. Without the forwarding step
         // every node past the first keeps its state and its share of the bandwidth for the rest
         // of the run, and its ILM keeps label-switching packets into a dead LSP.
+        // The LSP's own object id is the key every state here carries, so the whole unwind is
+        // one call.
         const process::ObjId objid = fields_.session->lsp_id->lsp_objid;
         lsp_teardown(objid);
-        // A state whose object id does not match (a session this node only knows by name) is
-        // torn by name, so nothing of the LSP is left behind either way.
+        // Then the same sweep keyed on the session itself, which catches a state whose object id
+        // the sender left unset, so nothing of the LSP is left behind either way. A state already
+        // torn above is gone, so nothing is torn or released twice.
         for (const PathState& ps : path_states_) {
             if (same_session(ps.session, *fields_.session)) path_tear_send(ps);
         }

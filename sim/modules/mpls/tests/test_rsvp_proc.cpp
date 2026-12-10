@@ -462,6 +462,76 @@ TEST_CASE("a torn-down LSP leaves no state, no label binding and no reserved ban
     CHECK(c.sc.router("B").data->spaces.handle_get(0).allocate_new_label() == 16);
 }
 
+// A head end's reservation state carries the label its DOWNSTREAM hop allocated, out of that
+// node's label space. Releasing that state must not hand the number back in the local space: on a
+// node that is a head end for one LSP and a transit LSR for another, the first LSP's teardown
+// would otherwise free the second LSP's incoming label and clear its ILM binding.
+TEST_CASE("tearing an LSP down frees only the labels this node allocated itself") {
+    Scenario sc;
+    for (const char* n : {"A", "B", "C", "D"}) sc.add_router(n);
+    sc.connect("A", 1, "B", 0);
+    sc.connect("B", 1, "C", 0);
+    sc.connect("A", 2, "D", 0);
+
+    // L1: A -> B -> C, head end A, torn down at its own end time of 60.
+    // L2: C -> B -> A -> D, head end C, so A is a transit LSR and allocates a label of its own.
+    auto lsp_of = [](const std::string& name, const std::vector<std::string>& hops, double end_time) {
+        PathObject p;
+        p.lsp_name = name;
+        p.attrs.lsp_name = name;
+        p.attrs.lsp_type = MplsC_Lsp_Type_Dyn_Elsp;
+        p.attrs.start_time = 20.0;
+        p.attrs.end_time = end_time;
+        p.attrs.weight = 1.0;
+        p.attrs.retry_timer = 45.0;
+        p.hops.resize(hops.size());
+        for (std::size_t i = 0; i < hops.size(); ++i) {
+            p.hops[i].node_name = hops[i];
+            p.hops[i].hop_ip_address = Scenario::addr_of(hops[i], 0);
+        }
+        p.attrs.dest_address = Scenario::addr_of(hops.back(), 0);
+        p.attrs.source_address = Scenario::addr_of(hops.front(), 0);
+        p.binding.bound_ifaces = {0};
+        p.binding.bound_fecs = {fec_info_create(-1, -1, std::nullopt, std::nullopt, -1, -1, -1)};
+        return p;
+    };
+    const process::ObjId l1 = sc.add_lsp(lsp_of("L1", {"A", "B", "C"}, 60.0));
+    (void)sc.add_lsp(lsp_of("L2", {"C", "B", "A", "D"}, -1.0));
+    sc.configure([](Router& rt) {
+        rt.setup.lsp_signaling_protocol = MPLSC_LSP_SIGNALING_PROTOCOL_RSVP;
+        rt.setup.rsvp_jitter = false;
+        rt.data->gateway = true;
+    });
+    sc.publish();
+
+    REQUIRE(sc.run(sec(50), false).has_value());
+    // A is the transit LSR of L2 and allocated one label for it.
+    LabelSpace& als = *sc.router("A").data->spaces.find(0);
+    REQUIRE(als.next_available_max_label() == 17);
+    const LabelInfo* a_ilm = als.ilm_entry(16);
+    REQUIRE(a_ilm != nullptr);
+    REQUIRE(a_ilm->nhlfes.size() == 1);
+    // And it is the head end of L1, whose reservation state carries B's label -- also 16, but in
+    // B's label space.
+    Rsvp* a = sc.rsvp_of("A");
+    REQUIRE(a != nullptr);
+    const ResvState* head = nullptr;
+    for (const ResvState& rs : a->resv_states()) {
+        if (rs.lsp_name == "L1") head = &rs;
+    }
+    REQUIRE(head != nullptr);
+    CHECK(head->lsp_label == 16u);
+
+    // L1 reaches its end time and is torn down.
+    REQUIRE(sc.run(sec(200)).has_value());
+    for (const ResvState& rs : a->resv_states()) CHECK(rs.lsp_name != "L1");
+    CHECK_FALSE(sc.router("A").data->lsp_is_active(l1));
+    // L2 is untouched: A's own incoming label is still bound and still allocated.
+    REQUIRE(als.ilm_entry(16) != nullptr);
+    CHECK(als.ilm_entry(16)->nhlfes.size() == 1);
+    CHECK(als.allocate_new_label() == 17);  // 16 did not go back on the free list
+}
+
 // The ordering of spec 15.6: a repeated Resv for a session this node already answered is a
 // refresh and must be absorbed BEFORE admission control, or every re-signalling event takes the
 // bandwidth a second time and counts a second success, until the node rejects its own LSP.

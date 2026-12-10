@@ -229,6 +229,11 @@ yet (see `sim/HANDOFF.md`); they are listed as open items below.
   but never sampled, because spec 26.14 could not establish their sampling rules.
 * **Acceptance tests 38 to 40 need a reference capture.** They compare aggregates against a
   captured `opnet.ref`, and the validate module has none yet.
+* **A reservation state knows whether it owns its label.** `ResvState::owns_label` is true only
+  on a transit LSR, which allocated the label out of its own space; a head end's state carries the
+  label its downstream hop allocated and the egress's carries the null label. The release path
+  checks it, so tearing one LSP down on a node that is a head end for it and a transit LSR for
+  another cannot free the other LSP's incoming label.
 * **Only RSVP-TE sessions are handled.** A Path whose session carries no LSP identifier — a plain
   RSVP reservation — is counted (`Rsvp::non_te_sessions_ignored()`) and dropped at the entry
   point, because the application interface of spec 13.4 that would create one is not modelled and
