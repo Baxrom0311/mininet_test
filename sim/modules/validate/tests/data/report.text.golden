@@ -30,6 +30,7 @@ case demo-exact  [PASS]
 
   statistic                                               source         reference          ours    rel.diff      band  verdict
   l1|link.throughput (bits/sec)|sum-per-time              analytic            1000          1000          0%     1e-09  pass
+      exact: reference 1000  ours 1000  difference 0  band 1e-09
       note: deterministic quantity (zero variance on every side): exact comparison against the band
       ours: n=2 sd=0 ci=[1000, 1000] min/median/max=1000/1000/1000
 

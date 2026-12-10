@@ -1,6 +1,7 @@
 #include "netlab/validate/report.hpp"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -51,9 +52,11 @@ std::string json_string(std::string_view s) {
     return out;
 }
 
+// The JSON rendering is the archival one: a tool reading it must get the double the harness
+// compared, not a rounded picture of it, so every number in it round-trips.
 std::string json_number(double v) {
     if (!std::isfinite(v)) return "null";
-    return format_number(v, 12);
+    return format_exact(v);
 }
 
 void json_series(std::string& out, const char* name, const SeriesSummary& s, const std::string& indent) {
@@ -88,6 +91,24 @@ std::string format_number(double v, int precision) {
     return buf;
 }
 
+std::string format_exact(double v) {
+    if (std::isnan(v)) return "nan";
+    if (std::isinf(v)) return v > 0 ? "inf" : "-inf";
+    char buf[48];
+    const auto r = std::to_chars(buf, buf + sizeof buf, v);
+    return std::string(buf, r.ptr);
+}
+
+bool band_below_print_resolution(double value, double band) {
+    if (!std::isfinite(value) || !std::isfinite(band)) return false;
+    if (!(band > 0) || value == 0) return false;
+    // Place value of the last digit "%.<kReportPrecision>g" prints at this magnitude. If the band
+    // is finer than that, the band - and so the difference the verdict turned on - is invisible
+    // between the printed reference and the printed mean.
+    const double step = std::pow(10.0, std::floor(std::log10(std::abs(value))) - (kReportPrecision - 1));
+    return band < step;
+}
+
 std::string render_text(const SuiteResult& s) {
     std::string out;
     out += "netlab validation report\n";
@@ -119,6 +140,13 @@ std::string render_text(const SuiteResult& s) {
                        lpad(format_number(cmp.band), 10);
             }
             out += "  " + std::string(to_string(cmp.verdict)) + "\n";
+            // The six-digit columns above cannot show a band this fine, so the four numbers the
+            // verdict was taken on are repeated in a form that reads back exactly. Without this
+            // line a sub-ulp verdict is not auditable from the report at all.
+            if (cmp.verdict != Verdict::NoReference && band_below_print_resolution(cmp.reference_value, cmp.band))
+                out += "      exact: reference " + format_exact(cmp.reference_value) + "  ours " +
+                       format_exact(cmp.ours.mean) + "  difference " + format_exact(cmp.difference) + "  band " +
+                       format_exact(cmp.band) + "\n";
             if (!cmp.note.empty()) out += "      note: " + cmp.note + "\n";
             if (cmp.ours.n >= 2)
                 out += "      ours: n=" + std::to_string(cmp.ours.n) + " sd=" + format_number(cmp.ours.stddev) +
@@ -232,13 +260,18 @@ std::string render_ci(const SuiteResult& s) {
             out += cmp.stat;
             out += '\t';
             out += to_string(cmp.kind);
+            // A CI summary is diffed and awk'd, not read in a column layout, so the four numbers
+            // that carry the verdict are printed exactly whenever six digits cannot resolve the
+            // band - the same rule the text rendering's `exact:` line follows.
+            const bool exact = band_below_print_resolution(cmp.reference_value, cmp.band);
+            const auto num = [exact](double v) { return exact ? format_exact(v) : format_number(v); };
             out += '\t' + std::to_string(cmp.ours.n);
-            out += '\t' + format_number(cmp.ours.mean);
+            out += '\t' + num(cmp.ours.mean);
             out += '\t' + format_number(cmp.ours.stddev);
-            out += '\t' + format_number(cmp.reference_value);
-            out += '\t' + format_number(cmp.difference);
+            out += '\t' + num(cmp.reference_value);
+            out += '\t' + num(cmp.difference);
             out += '\t' + format_number(cmp.relative_difference);
-            out += '\t' + format_number(cmp.band);
+            out += '\t' + num(cmp.band);
             out += '\t' + (cmp.difference_test.defined ? format_number(cmp.difference_test.p_two_sided) : std::string("na"));
             out += '\t' + (cmp.equivalence_test.defined ? format_number(cmp.equivalence_test.p) : std::string("na"));
             out += '\t';

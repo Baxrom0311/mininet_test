@@ -10,8 +10,10 @@
 #include <filesystem>
 #include <fstream>
 #include <ios>
+#include <limits>
 #include <sstream>
 #include <string>
+#include <vector>
 
 #include "netlab/validate/report.hpp"
 
@@ -131,6 +133,134 @@ TEST_CASE("format_number is stable and readable", "[validate][report]") {
     CHECK(format_number(std::nan("")) == "nan");
     CHECK(format_number(1.0 / 0.0) == "inf");
     CHECK(format_number(1.0 / 3.0, 12) == "0.333333333333");
+}
+
+TEST_CASE("format_exact reads back as the same double", "[validate][report]") {
+    // Round-trip is the whole point: a report is the artefact a verdict is audited from, so every
+    // number it prints exactly must parse back to the bit pattern the harness compared.
+    const double values[] = {0.0,
+                             1.0,
+                             0.95,
+                             3e-14,
+                             1e-12,
+                             0.00024459999999876112,   // eth-switched-lan, the reference mean
+                             0.00024459999999997824,   // eth-switched-lan, our mean
+                             0.000244599999999999992,  // the closed form, a third nearby double
+                             100000.0,
+                             -1.0 / 3.0,
+                             std::numeric_limits<double>::min(),
+                             std::numeric_limits<double>::max()};
+    for (double v : values) {
+        const std::string text = format_exact(v);
+        CAPTURE(v, text);
+        CHECK(std::strtod(text.c_str(), nullptr) == v);
+    }
+    // Short values stay short - the exact form is the SHORTEST that round-trips, not 17 digits
+    // of noise, so it can be used in a machine-read rendering without making it unreadable.
+    CHECK(format_exact(0.95) == "0.95");
+    CHECK(format_exact(3e-14) == "3e-14");
+    CHECK(format_exact(100000.0) == "1e+05");  // whichever of fixed and scientific is shorter
+    CHECK(format_exact(120800.0) == "120800");
+    CHECK(format_exact(std::nan("")) == "nan");
+    CHECK(format_exact(-1.0 / 0.0) == "-inf");
+}
+
+TEST_CASE("a verdict finer than the printed resolution is still auditable", "[validate][report]") {
+    // The eth-switched-lan and eth-coax-bus-csmacd shape: a deterministic quantity whose whole
+    // claim is a difference of about 1e-15 s against a 3e-14 s band on a 2.4e-4 s value. At six
+    // significant digits both value columns print "0.0002446", so a reader recomputing the
+    // difference from the text report gets 0, and from a 12-digit JSON gets 1e-15 against a true
+    // 1.2171253588e-15 - 18 % out. Every rendering must therefore also carry the four numbers in
+    // a form that reads back exactly.
+    const double ref = 0.00024459999999876112;
+    const double ours = 0.00024459999999997824;
+    const double band = 3e-14;
+    REQUIRE(band_below_print_resolution(ref, band));
+    REQUIRE(format_number(ref) == format_number(ours));  // the premise: the columns cannot show it
+
+    CaseResult c;
+    c.case_id = "demo-subulp";
+    c.title = "A deterministic case whose difference is a few ulp";
+    c.state = CaseState::Ready;
+    c.seeds = {1, 2};
+    c.duration_s = 100.0005;
+    c.warmup_s = 10.0005;
+    c.level = 0.95;
+    c.comparisons.push_back(compare_to_reference("(global)|Ethernet.Delay (sec)|mean",
+                                                 fixed_series({ours, ours}), fixed_series({ref, ref}),
+                                                 EquivalenceBand{.absolute = band}));
+    c.verdict = c.comparisons.front().verdict;
+    REQUIRE(c.verdict == Verdict::Pass);
+    const Comparison& cmp = c.comparisons.front();
+    const SuiteResult s = summarize_suite({c});
+
+    // Pull the four numbers back out of each rendering and check that the arithmetic the reader
+    // would do reproduces the one the harness did.
+    const auto field_after = [](const std::string& text, const std::string& key) {
+        const auto at = text.find(key);
+        REQUIRE(at != std::string::npos);
+        const char* p = text.c_str() + at + key.size();
+        return std::strtod(p, nullptr);
+    };
+    const std::string full = render_text(s);
+    CAPTURE(full);
+    // The `exact:` line alone, so that a key is not matched against the column header above it.
+    const auto at = full.find("      exact: ");
+    REQUIRE(at != std::string::npos);
+    const std::string txt = full.substr(at, full.find('\n', at) - at);
+    CAPTURE(txt);
+    CHECK(field_after(txt, "exact: reference ") == ref);
+    CHECK(field_after(txt, "  ours ") == ours);
+    CHECK(field_after(txt, "  difference ") == cmp.difference);
+    CHECK(field_after(txt, "  band ") == band);
+    CHECK(field_after(txt, "  ours ") - field_after(txt, "exact: reference ") == cmp.difference);
+    // And the six-digit columns of the same row really do print the two values identically, so
+    // the line above is the only thing in the report that carries the verdict.
+    CHECK(full.find(format_number(ref) + format_number(ours)) == std::string::npos);
+
+    const std::string json = render_json(s);
+    CAPTURE(json);
+    CHECK(field_after(json, "\"reference_value\": ") == ref);
+    CHECK(field_after(json, "\"difference\": ") == cmp.difference);
+    CHECK(field_after(json, "\"band\": ") == band);
+    CHECK(field_after(json, "\"mean\": ") == ours);
+    // Per-seed samples round-trip too: they are what a re-derivation is checked against.
+    CHECK(field_after(json, "\"values\": [") == ours);
+    CHECK(field_after(json, "\"reference_value\": ") - field_after(json, "\"mean\": ") == -cmp.difference);
+
+    // The CI line: tab-separated, columns case, statistic, source, n, mean, stddev, reference,
+    // difference, ...
+    const std::string ci = render_ci(s);
+    CAPTURE(ci);
+    std::vector<std::string> cols;
+    for (const std::string& line : [&] {
+             std::vector<std::string> ls;
+             std::istringstream in(ci);
+             for (std::string l; std::getline(in, l);)
+                 if (!l.empty() && l[0] != '#') ls.push_back(l);
+             return ls;
+         }()) {
+        std::istringstream f(line);
+        for (std::string col; std::getline(f, col, '\t');) cols.push_back(col);
+    }
+    REQUIRE(cols.size() == 13);
+    CHECK(std::strtod(cols[4].c_str(), nullptr) == ours);        // mean
+    CHECK(std::strtod(cols[6].c_str(), nullptr) == ref);         // reference
+    CHECK(std::strtod(cols[7].c_str(), nullptr) == cmp.difference);
+    CHECK(std::strtod(cols[9].c_str(), nullptr) == band);
+
+    // And a comparison whose band IS resolvable keeps the short form: the exact line is for the
+    // cases that need it, not a blanket switch to 17 digits of noise.
+    CHECK_FALSE(band_below_print_resolution(100.0, 5.0));  // a 5 % band on 100
+    CHECK_FALSE(band_below_print_resolution(0.3, 0.03));    // a 10 % band on 0.3
+    // Of the sample suite's four comparisons only the deterministic one (band 1e-9 on 1000) is
+    // below the printed resolution, so exactly one `exact:` line appears.
+    const std::string sample = render_text(sample_suite());
+    std::size_t exact_lines = 0;
+    for (std::size_t i = sample.find("exact: reference "); i != std::string::npos;
+         i = sample.find("exact: reference ", i + 1))
+        ++exact_lines;
+    CHECK(exact_lines == 1);
 }
 
 TEST_CASE("the suite summary counts every comparison once", "[validate][report]") {

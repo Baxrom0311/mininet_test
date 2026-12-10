@@ -15,10 +15,26 @@
 
 namespace netlab::validate {
 
-// Significant digits used for every number in a report (both renderings).
+// Significant digits used for every number a report prints for a human to read.
 inline constexpr int kReportPrecision = 6;
 
 std::string format_number(double v, int precision = kReportPrecision);
+
+// The shortest decimal that reads back as exactly this double (std::to_chars' shortest
+// round-trip form). Used wherever a number has to be re-readable rather than readable: the JSON
+// rendering, and the extra `exact:` line the text and CI renderings emit for a comparison whose
+// band `kReportPrecision` cannot resolve. Byte-stable: the shortest round-trip form of a double
+// is unique and specified, so it is the same on every platform and compiler.
+std::string format_exact(double v);
+
+// True when printing `value` at `kReportPrecision` significant digits cannot resolve `band`: the
+// reference and our mean then print as the same string, and `reference - ours` recomputed from a
+// report does not reproduce the `difference` the verdict was taken on - it can come out with the
+// wrong sign and a thousand times the real magnitude. A report answers this by printing those
+// four numbers with `format_exact` as well, so that every verdict in it is auditable from the
+// artefact alone. Both eth-coax-bus-csmacd's and eth-switched-lan's whole claim is such a
+// difference (about 1e-15 s against a 3e-14 s band on a 2.4e-4 s quantity).
+bool band_below_print_resolution(double value, double band);
 
 std::string render_text(const SuiteResult& s);
 std::string render_json(const SuiteResult& s);
