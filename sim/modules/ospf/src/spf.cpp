@@ -155,14 +155,19 @@ void path_insert(RteEntry& entry, const RtePath& path) {
     entry.path_list.push_back(path);
 }
 
-RteEntry& entry_add(OspfRteTable& table, const netaddr::Ipv4Prefix& prefix, RouteDestType type) {
+RteEntry& entry_add(OspfRteTable& table, const netaddr::Ipv4Prefix& prefix, RouteDestType type,
+                    bool* created = nullptr) {
     for (RteEntry& e : table.next) {
-        if (e.dest_prefix == prefix && e.route_dest_type == type) return e;
+        if (e.dest_prefix == prefix && e.route_dest_type == type) {
+            if (created != nullptr) *created = false;
+            return e;
+        }
     }
     table.next.push_back(RteEntry{});
     RteEntry& e = table.next.back();
     e.dest_prefix = prefix;
     e.route_dest_type = type;
+    if (created != nullptr) *created = true;
     return e;
 }
 
@@ -206,21 +211,39 @@ void node_entries_add(OspfRouter& router, OspfArea& area, const AreaGraph& ag, c
 
         const NextHopResult first = next_hop_of(router, ag, hops.front());
         if (!first.valid) cost = kIntInfinity;
-        RteEntry& entry = entry_add(router.table, prefix, dest_type);
+        // The paths are built before the entry is touched, so that a destination reachable in two
+        // of this router's areas can be judged on cost rather than on which area was walked last.
+        std::vector<RtePath> paths;
+        auto collect = [&paths](const NextHopResult& nh, Ipv4Address adv) {
+            if (!nh.valid) return;
+            const RtePath p{nh.next_hop, adv, nh.out_iface};
+            if (std::find(paths.begin(), paths.end(), p) == paths.end()) paths.push_back(p);
+        };
+        collect(first, lsa->header.router_id);
+        for (std::size_t i = 1; i < hops.size(); ++i) {
+            collect(next_hop_of(router, ag, hops[i]), lsa->header.router_id);
+        }
+
+        bool created = false;
+        RteEntry& entry = entry_add(router.table, prefix, dest_type, &created);
+        if (!created) {
+            // Spec 9.8 and sim/docs/ospf.md: an earlier area of this same calculation already
+            // produced a route to this destination. The reference model lets the later area's
+            // entry take the prefix-tree node unconditionally, which makes the result depend on
+            // the order of the configured areas; we keep the cheaper path and merge equal-cost
+            // ones, so the same network always gives the same table.
+            if (entry.cost < cost) continue;
+            if (entry.cost == cost) {
+                for (const RtePath& p : paths) path_insert(entry, p);
+                continue;
+            }
+        }
         entry.additional_route_dest_type = additional;
         entry.area_id = area.area_id;
         entry.path_type = PathType::IntraArea;
         entry.cost = cost;
         entry.adv_router = lsa->header.router_id;
-        entry.path_list.clear();
-        if (first.valid) {
-            path_insert(entry, RtePath{first.next_hop, lsa->header.router_id, first.out_iface});
-        }
-        for (std::size_t i = 1; i < hops.size(); ++i) {
-            const NextHopResult nh = next_hop_of(router, ag, hops[i]);
-            if (!nh.valid) continue;
-            path_insert(entry, RtePath{nh.next_hop, lsa->header.router_id, nh.out_iface});
-        }
+        entry.path_list = paths;
         // A virtual link through this area whose remote endpoint is this ABR comes up here.
         if (dest_type == RouteDestType::Abr) {
             VirtualLink* vl = virtual_link_find(router, area, lsa->header.link_state_id);
@@ -267,7 +290,12 @@ void inter_area_rtes_add(OspfRouter& router, LsaType summary_type) {
     const std::vector<LsaRef>& list =
         summary_type == LsaType::NetworkSummaryLinks ? src->summary_lsas : src->asbr_summary_lsas;
     for (const LsaRef& lsa : list) {
-        if (!lsa || lsa->header.router_id == router.router_id) continue;
+        // Spec 10.5: a summary LSA whose cost is LSInfinity, and one that has been MaxAge-flushed,
+        // describe no destination and are ignored -- which is what keeps a flushed type-3 from
+        // going on producing a route until the purge happens to run.
+        if (!lsa || lsa->header.age == kMaxAge) continue;
+        if (lsa->summary.network_cost == kLsInfinity) continue;
+        if (lsa->header.router_id == router.router_id) continue;
         // The ABR entry's cost and paths are COPIED out before `entry_add`, which may reallocate
         // the vector the entry lives in.
         const RteEntry* base = router.table.find_next(host_prefix(lsa->header.router_id), RouteDestType::Abr);
@@ -327,19 +355,88 @@ void inter_area_external_rtes_add(OspfRouter& router) {
             cost = lsa->external.network_cost;  // the intra-AS cost is NOT added
             path_type = PathType::Type2External;
         }
+        // Spec 10.6 / RFC 2328 16.4 (6): the candidate is compared against the entry that is
+        // already there, instead of overwriting it, so that two ASBRs announcing one prefix do
+        // not make the winner depend on which type-5 LSA sits last in the router-wide list.
         if (const RteEntry* have = router.table.find_next(prefix, RouteDestType::Network);
-            have != nullptr &&
-            (have->path_type == PathType::IntraArea || have->path_type == PathType::InterArea)) {
-            continue;
+            have != nullptr) {
+            // (a) an internal path always wins.
+            if (have->path_type == PathType::IntraArea || have->path_type == PathType::InterArea) continue;
+            // (b) an E1 path is preferred over an E2 path whatever the two costs are. The
+            // reference model tests only one direction of this (an existing E1 is kept against an
+            // E2 candidate, but an E2 entry is given up for an E1 candidate only when the E1 is
+            // also cheaper), which makes the winner depend on which type-5 LSA was seen first.
+            // We apply the rule both ways, so the answer is a function of the network only; the
+            // deviation is recorded in spec 20.8 and sim/docs/ospf.md.
+            const bool have_t1 = have->path_type == PathType::Type1External;
+            const bool cand_t1 = path_type == PathType::Type1External;
+            if (have_t1 && !cand_t1) continue;
+            // (c) same metric type: the costs decide.
+            if (have_t1 == cand_t1 && have->cost < cost) continue;
+            if (have_t1 == cand_t1 && have->cost == cost) {
+                // (d) equal cost: the two exits are equally good, so the destination inherits
+                // both sets of next hops (equal-cost multipath across two ASBRs).
+                RteEntry& entry = *router.table.find_next_mut(prefix, RouteDestType::Network);
+                const std::vector<RtePath> extra = base->path_list;
+                for (const RtePath& p : extra) path_insert(entry, p);
+                continue;
+            }
         }
         const std::vector<RtePath> hops = base->path_list;
         RteEntry& entry = entry_add(router.table, prefix, RouteDestType::Network);
-        entry.area_id = lsa->external.area_id;
+        // The candidate has won, so the entry takes its metric type as well as its cost. The
+        // reference model rewrites only the cost and the paths and leaves `path_type` as the
+        // first type-5 LSA left it; with the preference rule applied both ways that would label
+        // the entry with a metric type it no longer has (spec 20.8).
         entry.path_type = path_type;
+        entry.area_id = lsa->external.area_id;
         entry.cost = cost;
         entry.adv_router = lsa->header.router_id;
         entry.path_list.clear();
         for (const RtePath& p : hops) path_insert(entry, p);
+    }
+}
+
+// Spec 10.4: MaxAge-flush every summary LSA this router originated whose destination has gone
+// away. Runs before the generation pass, so that the generation pass can re-originate the ones
+// that are still needed. A type-3 LSA covers a range; the destination counts as present when the
+// table the calculation has just produced holds any entry inside that range.
+void summary_lsa_flush(OspfRouter& router) {
+    const bool exchanging = router.neighbors_in_exchange_or_loading() > 0;
+    for (const auto& area_up : router.areas) {
+        OspfArea& area = *area_up;
+        std::size_t i = 0;
+        while (i < area.summary_lsas.size()) {
+            const LsaRef lsa = area.summary_lsas[i];
+            if (!lsa || lsa->header.router_id != router.router_id || lsa->header.age == kMaxAge) {
+                ++i;
+                continue;
+            }
+            const netaddr::Ipv4Prefix range =
+                prefix_of(lsa->header.link_state_id, lsa->summary.network_mask);
+            bool found = false;
+            for (const RteEntry& e : router.table.next) {
+                if (range.contains(e.dest_prefix.network())) {
+                    found = true;
+                    break;
+                }
+            }
+            if (found) {
+                ++i;
+                continue;
+            }
+            lsa_flush(area, lsa);
+            // Spec 8.14: a MaxAge LSA leaves the database as soon as nothing is retransmitting it
+            // and no neighbour is in the middle of a database exchange.
+            if (lsa->header.age == kMaxAge && lsa->rxmt_count == 0 && !exchanging) {
+                const auto it = std::find(area.summary_lsas.begin(), area.summary_lsas.end(), lsa);
+                if (it != area.summary_lsas.end()) {
+                    area.summary_lsas.erase(it);
+                    continue;  // the element at `i` is a different LSA now
+                }
+            }
+            ++i;
+        }
     }
 }
 
@@ -495,6 +592,11 @@ void routing_table_calc(OspfRouter& router) {
     }
     inter_area_external_rtes_add(router);
     router.table.dirty_flag = false;
+    // Spec 9.7: the flush pass runs immediately before the generation pass, so that a summary
+    // this router originated for a destination that has since gone away is withdrawn instead of
+    // sitting in every other area's database for the rest of the run (OPNET does not age LSAs
+    // with time, spec 8.4).
+    summary_lsa_flush(router);
     // The summary LSAs are generated from the table the calculation just produced, so this runs
     // before the two-version swap hands that table over as the current one.
     summary_lsa_generate(router);

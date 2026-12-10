@@ -285,14 +285,15 @@ public:
         mark_link(b, b_if, up, at);
     }
 
+    // The event is posted to the *ip* module with the interface encoded in the interrupt code, so
+    // that ip fills `last_fail_rec` when the interrupt is delivered and force-relays it to its
+    // registered clients inside the same event -- the way the real observer does. Writing a
+    // shared `last_fail_rec` slot here instead would collapse two link events queued for the same
+    // node into one, because the OSPF module only reads the slot at delivery time.
     void mark_link(const std::string& name, std::int32_t iface, bool up, double at) {
-        auto* md = const_cast<ipm::ModuleData*>(ip_data(name));
+        const ipm::ModuleData* md = ip_data(name);
         if (md == nullptr || !md->ifaces.valid(iface)) return;
-        md->ifaces.at(iface).link_up = up;
-        md->last_fail_rec.code = up ? ipm::kCodeLinkRecover : ipm::kCodeLinkFail;
-        md->last_fail_rec.iface_index = iface;
-        md->last_fail_rec.time = SimTime::from_seconds(at);
-        (void)net_->post_remote(nodes_.at(name).ospf, SimTime::from_seconds(at), md->last_fail_rec.code);
+        (void)ipm::post_iface_event(*net_, nodes_.at(name).ip, iface, !up, SimTime::from_seconds(at));
     }
 
     OspfModuleData* data(const std::string& name) {

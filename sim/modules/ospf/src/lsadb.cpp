@@ -87,8 +87,19 @@ void lsa_install(OspfArea& area, LsaRef lsa) {
     ++router.lsas_installed;
     if (area.area_index < kMaxAreaStat) write_rate(md.stats.lsa_installation[area.area_index], 1.0);
     lsa_neighbor_rxmt_list_purge(router, *lsa);
-    router.table.dirty_flag = true;
-    lsa_spf_calc_schedule(router);
+    // Spec 8.17: only a router-LSA or a network-LSA changes the shortest-path tree, and only
+    // those two arms of the installation dirty the routing table and re-arm the SPF timer. The
+    // reference model answers a summary or AS-external installation with a single-LSA
+    // incremental route add instead; we have no incremental pass, so an installation of one of
+    // those three types that did NOT come from this router dirties the table and a full
+    // calculation picks the route up. A self-originated summary must not, or an ABR would
+    // re-originate its own summaries on every run and never settle (sim/docs/ospf.md).
+    const bool topological =
+        lsa->header.type == LsaType::RouterLinks || lsa->header.type == LsaType::NetworkLinks;
+    if (topological || lsa->header.router_id != router.router_id) {
+        router.table.dirty_flag = true;
+        lsa_spf_calc_schedule(router);
+    }
 }
 
 void lsa_flush(OspfArea& area, const LsaRef& lsa) {
