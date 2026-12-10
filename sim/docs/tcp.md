@@ -188,8 +188,9 @@ heading is an item a reader of the list never sees, which is how 15 went unnotic
    the full estimator gain by a measurement of zero. The reference arms no measurement there.
 
    What it can and cannot cost. In this case: nothing compared. It happens on the client, after
-   the client's last segment, on a connection that is closing; the seven compared numbers are all
-   bytes, segments, the congestion window and two times, and none of them is downstream of it.
+   the client's last segment, on a connection that is closing; the eight compared numbers are all
+   bytes, segments, sequence numbers, the congestion window and two times, and none of them is
+   downstream of it.
    In general it is a defect worth fixing: any acknowledgement that arrives inside one timer tick
    of the segment it covers yields a zero sample, so a low-RTT connection would see its SRTT and
    RTO pulled towards zero rather than towards the true RTT - the floor at `Minimum RTO` is what

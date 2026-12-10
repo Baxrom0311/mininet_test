@@ -673,7 +673,8 @@ entry needs a sample series and these were exported only as summaries; one more 
 seed fixes that and is the obvious addition to the next capture.
 
 The procedural lesson: **export every statistic the two sides both register, not only the ones the
-case compares.** This capture carried seven patterns for seven compared statistics and a
+case compares.** This capture carried seven patterns - eight compared statistics now reduce from
+them, since two reductions of one series are compared - and a
 `-vector_header` summary of every run. The summary is what found these - it costs one conversion
 per seed, it lists every statistic with its sample count, mean, variance, minimum and maximum, and
 a count that differs by one between the two sides is visible in it at a glance. Its limit is
