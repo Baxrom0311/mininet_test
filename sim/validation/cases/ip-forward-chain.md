@@ -19,7 +19,9 @@ Our side builds it from the `ip` module's own process models (`ip_dispatch` + `i
 raw IP traffic generator above `ip_encap` - which is the shape the reference library offers traffic
 to IP in without the application/profile framework. Runner: `ip-forward-chain` in
 `src/case_ip_forward_chain.cpp` (the case function and its runner live in the same file so that
-neither can move without the other, and `cases.cpp` / `runner.cpp` each gained exactly one line).
+neither can move without the other). `runner.cpp` gained one line, the runner's registration;
+`cases.cpp` gained one include and lost the Pending placeholder this case used to be - the call in
+`builtin_cases()` did not have to change at all, because the function kept its name.
 
 Reference side: `nlipchain.em.c` under `~/netlab-oracles/opnet/ema/`, which writes
 `NLIP-chain3.nt.m` and `NLIP-chain3.pb.m` straight into the simulator's model directory. Never the
@@ -30,7 +32,7 @@ GUI, and never inside this repository.
 | parameter | value | ours | theirs | why |
 |---|---|---|---|---|
 | `routers` | 3 | three `ip_dispatch` nodes between the hosts | three `slip2_gtwy_adv` nodes | the smallest chain in which a router has a router on **both** sides (r2), so the middle hop's statistics are a test of transit rather than of originating or delivering. It also makes the hop count 4, so an off-by-one in the TTL decrement shows as 3 or 5. |
-| `link_rate_bps` | 1e6 | the hop's serialisation term | `data rate` of the `PPP_DS3` link, OVERRIDDEN as a plain double | 1 Mbit/s makes the transmission time of one datagram (4.216 ms) four times the propagation delay, so the two terms of a hop cannot be confused: dropping either would be a 19 % or an 81 % error, not a rounding difference. Overridden rather than left at the DS3 symbol so the number is the case's own. |
+| `link_rate_bps` | 1e6 | the hop's serialisation term | `data rate` of the `PPP_DS3` link, OVERRIDDEN as a plain double | 1 Mbit/s makes the transmission time of one frame (4.216 ms) four times the propagation delay, so the two terms of a hop cannot be confused: dropping either would be a 19 % or an 81 % error, not a rounding difference. Overridden rather than left at the DS3 symbol so the number is the case's own. |
 | `prop_delay_s` | 1e-3 | the stream delay | `delay` of the link, an explicit NUMBER of seconds | 1 ms per hop, non-zero on purpose so the delay statistic shows whether propagation is in it at all. Explicit so the link model cannot fall back to its distance-based default, which at this geometry would be a third of a microsecond - a difference the comparison would then have had to explain. |
 | `payload_bytes` | 500 | `Packet Size` of our generator | `Packet Size` of `ip_traf_gen`, in **BYTES** | 4000 bits of payload, 4160 with the IPv4 header, 4216 on the wire. Well under the MTU, so nothing is fragmented. A whole number of bytes because their generator computes `8 * (int) outcome` and would truncate. |
 | `interval_s` | 0.02 | `Packet Inter-Arrival Time`, `constant (0.02)` | the same attribute, `constant (0.02)` | 50 packets/s: 21.1 % of a link and 0.05 % of a forwarding CPU. Both queues stay empty, which is what makes the closed form exact. Constant on both sides, set explicitly - the generator's own default is a distribution. |
