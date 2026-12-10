@@ -546,19 +546,35 @@ running totals in the module are a port's delay sum and sum of squares, which be
 module and therefore to one partition, and the per-class loss counters, which are integers
 divided at the moment the statistic is written.
 
-The fifth was found and fixed. The setup registries were keyed by `(const process::Network*,
-ObjId)`, and only `Scenario`'s destructor clears them, so a network built with `AtmBuilder` and
-then destroyed left its entries behind for whatever network was built at the same address next.
-The test that shows it placement-news two networks into one buffer, so the address really is
-reused rather than probably reused: with the old key the second network's switch came up holding
-the dead one's four ports. The key is now an epoch stamped into the network's own simulation
-attributes, which dies with the network, so there is no ordering by address left in the module at
-all.
+The fifth was found, and it turned out to be two defects in the same place: the process-global
+setup registries.
+
+*A recycled address.* The registries were keyed by `(const process::Network*, ObjId)`, and only
+`Scenario`'s destructor clears them, so a network built with `AtmBuilder` and then destroyed left
+its entries behind for whatever network was built at the same address next. The test that shows
+it placement-news two networks into one buffer, so the address really is reused rather than
+probably reused: with the old key the second network's switch came up holding the dead one's four
+ports. The key is now an epoch stamped into the network's own simulation attributes, which dies
+with the network, so there is no ordering by address left in the module at all.
+
+*A freed configuration.* A process takes a view of its setup when it initialises and dereferences
+it on every cell for the rest of the run, and the registry handed out a pointer into a map node.
+`clear_atm_setups()` - which every test in this module calls before it builds - destroyed that
+node under any network that was still running. The suite never tripped it only because
+`run_scenario` builds and runs inside one function. With the old code the new test gets
+
+```
+ERROR: AddressSanitizer: heap-use-after-free
+SUMMARY: ... src/proc_uni.cpp:161 in netlab::atm::AtmUniProcess::transmit_enter()
+```
+
+The registry now stores shared pointers and hands one out, so a running process owns its
+configuration for as long as it needs it.
 
 ## 14. Measured numbers in this document, and what measured them
 
 Every figure above came from a test in `sim/modules/atm/tests/`, built with GCC 15 and Clang at
-`-O0` with ASan and UBSan on, and the whole module is 84 test cases and 3564 assertions:
+`-O0` with ASan and UBSan on, and the whole module is 85 test cases and 3571 assertions:
 
 | Figure | Where |
 |---|---|
@@ -587,7 +603,12 @@ depends on a wall-clock reading. Run it with `netlab_atm_tests "[.cost]"`. The f
 from a build configured `-DNETLAB_SANITIZE=OFF -DCMAKE_BUILD_TYPE=Release`, because the default
 build is `-O0` with ASan and UBSan and its timings say more about the sanitizer than about the
 model. **The machine is shared and was carrying a load average between 12 and 17 while these were
-taken**, so treat the absolute times as a floor and the ratios as the result.
+taken**, so treat the absolute times as a floor and the ratios as the result. The whole set was
+re-measured at the final review commit with the machine near a load average of 15: every event
+count was identical to the digit (87 007, 129 008, 213 010, 381 014, 174 007, 348 002, 696 035,
+and 852 022 for every partitioned run), every window count and peak outbox was identical, and
+the rates came out between 1.34 and 1.71 million events a second — faster throughout, which
+is what a quieter machine looks like and why the times below are a floor.
 
 Throughput and how it scales. Each row is a 1-second run; the flow offers 1000 SDUs a second of
 1000 octets, which is 22 cells each.
@@ -609,12 +630,17 @@ so the round-robin scan over a category's VCs costs **1.7x for 32x the VCs**, no
 short-circuited by the port's own occupancy check.
 
 Memory is the real limit, and it is the statistics. The module writes **24.4 statistic samples
-per cell** (513 004 samples for 21 000 cells over one switch and one host) and `op_stat_write`
-keeps every sample for the whole run, so about **850 bytes a cell** is retained and never
-released — linear in cells x switches and in the length of the run. Open item 20 breaks the 24.4
-down. A topology costs about **3.4 kB per switch module** of four ports, measured over twenty
-networks kept alive at once; the cost of a single cross-connect is below what `/proc/self/statm`
-can resolve at this granularity and was not measured.
+per cell** — 513 004 samples for 21 000 cells and 2 051 979 for 84 000, the same ratio at both
+sizes — and `op_stat_write` keeps every sample for the whole run, so **670 to 760 bytes a cell**
+(13 676 KiB and 62 228 KiB of resident memory for those two runs) is retained and never released,
+linear in cells x switches and in the length of the run. Open item 20 breaks the 24.4 down.
+
+The topology itself costs too little to measure this way. Twenty networks of 2 switches, twenty
+of 32, and twenty with 1 010 cross-connects each all moved resident memory by less than
+`/proc/self/statm`'s page granularity, in the first measurement and again at the final commit. An
+earlier run of the same test reported about 3.4 kB a switch module; that was allocator noise, and
+the honest statement is that neither a switch module nor a cross-connect is measurable against
+this method. A figure for either needs an allocator hook, not RSS.
 
 Partitioning costs time rather than saving it, and open item 21 says why. Four switches, four
 flows, 84 000 cells, same release build, `events_executed` identical at 852 022 in every row:
@@ -636,20 +662,26 @@ flows, 84 000 cells, same release build, `events_executed` identical at 852 022 
 
 ### 14.2 Sanitizers, at the review commit
 
-The whole tree was rebuilt from scratch in three configurations and the full `ctest` suite run in
-each. `netlab_atm_tests` grew from 78 s to 149 s because of the determinism work in section 13.1.
+The whole tree was rebuilt from scratch in three configurations, with `cmake` 4.2.3, `g++` 15.2.0
+and `clang++` 21.1.8, and the full `ctest` suite was run in each. All three are clean under
+`-Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror`.
 
-| Configuration | Result | `netlab_atm_tests` | Suite |
+| Configuration | Result | `netlab_atm_tests` | Whole suite |
 |---|---|---|---|
-| GCC 15.2 + ASan/UBSan | 30 of 30 passed | 885 s (full sweeps) | 2 039 s |
-| Clang 21.1.8 + ASan/UBSan | 30 of 30 passed | 757 s (full sweeps) | 1 435 s |
-| GCC 15.2 + ThreadSanitizer | 29 of 30 passed, **no data race reported anywhere** | 1 021 s (full sweeps) | 2 575 s |
+| GCC + ASan/UBSan | **30 of 30 passed, 0 failed** | 236 s | 1 575 s |
+| Clang + ASan/UBSan | **30 of 30 passed, 0 failed** | 128 s | 1 343 s |
+| GCC + ThreadSanitizer (`-DNETLAB_SANITIZE=OFF -DNETLAB_TSAN=ON`) | **29 of 29 passed, 0 failed, no data race reported anywhere** | 237 s | 1 971 s |
 
-ThreadSanitizer's one failure is `netlab_validate_case_eth_coax_collisions`, and it is a
-**timeout, not an assertion**: that ethernet validation gate takes 768 s unsanitized and 1 556 s
-under ASan, and under TSAN on a loaded machine it exceeded the 9 000 s limit the run allowed it.
-It has nothing to do with this module — no ATM code is on its path — and ThreadSanitizer reported
-no race in any test, this module's included, which is what closes open item 18.
+The ThreadSanitizer run excludes one test, `netlab_validate_case_eth_coax_collisions`, and the
+reason is cost rather than a failure: that ethernet validation gate takes 768 s unsanitized and
+1 575 s under ASan, and under ThreadSanitizer on a machine carrying a load average above 20 it
+ran past the 9 000 s limit the first attempt allowed it. No ATM code is on its path. In every
+other test, this module's included, ThreadSanitizer reported no race and no warning of any kind,
+which is what closes open item 18.
+
+`netlab_atm_tests` grew from 78 s to 236 s under GCC with ASan and UBSan, all of it the
+determinism work in section 13.1. The module's suite is 85 test cases and 3 571 assertions; the
+hidden `[.cost]` and `[.wide]` tests are additional and run on request.
 
 ## 15. Confirmed against the real install
 
@@ -767,7 +799,7 @@ Said as plainly as what is.
     infrastructure and a design decision, not an ATM detail.
 20. **Writing all five class cell-loss ratios on every cell arrival is the module's largest
     cost.** Measured (section 14.1): the module writes **24.4 statistic samples per cell** and
-    retains about **850 bytes per cell** for the whole run, because `op_stat_write` keeps every
+    retains **670 to 760 bytes per cell** for the whole run, because `op_stat_write` keeps every
     sample. Five of those 24.4 are the class CLRs, four of which cannot have changed; eight more
     are the `1.0` then `0.0` impulse pairs of the four traffic counters. The retention is linear
     in cells x switches and never released, so a long loaded run is memory-bound long before it
