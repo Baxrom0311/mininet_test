@@ -1,6 +1,7 @@
 // The setup registries and the model registration shared by the two ATM process models.
 #include "netlab/atm/processes.hpp"
 
+#include <atomic>
 #include <cstdint>
 #include <iterator>
 #include <map>
@@ -42,8 +43,10 @@ std::int64_t epoch_for_write(process::Network& net) {
     if (auto v = net.sim_attr(kEpochAttr); v) {
         if (const auto* n = std::get_if<std::int64_t>(&*v)) return *n;
     }
-    static std::int64_t next = 1;
-    const std::int64_t mine = next++;
+    // Atomic because nothing stops a caller from building two networks on two threads; it costs
+    // nothing, since this runs while a network is being built and never during a run.
+    static std::atomic<std::int64_t> next{1};
+    const std::int64_t mine = next.fetch_add(1, std::memory_order_relaxed);
     net.set_sim_attr(kEpochAttr, process::AttrValue{mine});
     return mine;
 }
